@@ -913,14 +913,19 @@
           return;
         }
         var text = String(loc(t, 'text'));
-        bubble.body.textContent = text;
+        if (t.role === 'assistant') renderChatAnswer(bubble.body, text);
+        else bubble.body.textContent = text;
         chatTurns.push({ role: t.role, content: text.slice(0, 3500) });
         if (t.role === 'assistant') {
           var cites = (Array.isArray(t.citations) ? t.citations : []).map(function (c) {
             var doc = c ? findDoc(c.document_id) : null;
+            // #1020: the category and the document date, never the filename
+            // (it often carries the patient's name)
+            var cat = doc ? CATEGORY_TEXT[doc.category] : null;
             return {
               document_id: c && c.document_id, page: c && c.page,
-              label: doc ? doc.filename : '', label_en: doc ? (doc.filename_en || doc.filename) : ''
+              doc_label: cat ? cat[0] : '', doc_label_en: cat ? cat[1] : '',
+              doc_date: doc ? doc.document_date : null
             };
           });
           chatAppendSources(bubble, cites);
@@ -1183,10 +1188,14 @@
       b.type = 'button';
       b.className = 'chat-cite' + (c.unverified ? ' is-unverified' : '');
       b.setAttribute('data-action', 'openChatCitation|' + Number(c.document_id) + '|@this');
-      var label = String(c.label || '').slice(0, 60);
-      // the demo's scripted citations (#1024) carry an English twin of the label
-      var labelEn = String(c.label_en || c.label || '').slice(0, 60);
-      var date = c.date ? fmtDate(String(c.date).slice(0, 10)) : '';
+      // #1020: the core names the cited document by its category (or a short
+      // title without the patient's name) in doc_label / doc_label_en; never
+      // the raw filename. The demo's scripted citations (#1024) carry label /
+      // label_en (an English twin of the label).
+      var label = String(c.doc_label || c.label || '').slice(0, 60);
+      var labelEn = String(c.doc_label_en || c.label_en || c.doc_label || c.label || '').slice(0, 60);
+      var when = c.doc_date || c.date;
+      var date = when ? fmtDate(String(when).slice(0, 10)) : '';
       var parts = [label || 'Dokument'];
       var partsEn = [labelEn || 'Document'];
       if (date) { parts.push(date); partsEn.push(date); }
@@ -1202,6 +1211,110 @@
       }
       b.appendChild(setI18n(document.createElement('span'), sk, en));
       return b;
+    }
+
+    /** #1020: simple markdown in an assistant answer. Pipe tables become a real
+     *  table (scrollable at phone width) and bullet / numbered lines a list;
+     *  everything else stays plain text with its line breaks. Built only with
+     *  createElement + textContent only: the model's text is never parsed as markup. */
+    var CHAT_TABLE_ROW = /^\s*\|.*\|\s*$/;
+    var CHAT_TABLE_SEP = /^\s*\|?(\s*:?-{2,}:?\s*\|)+\s*(:?-{2,}:?\s*)?\|?\s*$/;
+    var CHAT_LIST_ITEM = /^\s*(?:[-*•]|\d{1,3}[.)])\s+/;
+
+    function chatPlain(s) {
+      // emphasis markers would show as raw characters: drop them, keep the words
+      return String(s).replace(/\*\*([^*]+)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1');
+    }
+
+    function chatTableCells(line) {
+      var s = String(line).trim();
+      if (s.charAt(0) === '|') s = s.slice(1);
+      if (s.charAt(s.length - 1) === '|') s = s.slice(0, -1);
+      return s.split('|').map(function (c) { return chatPlain(c.trim()); });
+    }
+
+    function chatTable(head, rows) {
+      var wrap = document.createElement('div');
+      wrap.className = 'chat-table-wrap';
+      wrap.setAttribute('tabindex', '0');  // keyboard scroll when wider than the phone
+      wrap.setAttribute('role', 'region');
+      wrap.setAttribute('aria-label', dashLang === 'sk' ? 'Tabuľka' : 'Table');
+      var table = document.createElement('table');
+      table.className = 'chat-table';
+      var thead = document.createElement('thead');
+      var tr = document.createElement('tr');
+      head.forEach(function (cell) {
+        var th = document.createElement('th');
+        th.setAttribute('scope', 'col');
+        th.textContent = cell;
+        tr.appendChild(th);
+      });
+      thead.appendChild(tr);
+      table.appendChild(thead);
+      var tbody = document.createElement('tbody');
+      rows.forEach(function (cells) {
+        var row = document.createElement('tr');
+        for (var k = 0; k < Math.max(head.length, cells.length); k++) {
+          var td = document.createElement('td');
+          td.textContent = cells[k] == null ? '' : cells[k];
+          row.appendChild(td);
+        }
+        tbody.appendChild(row);
+      });
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      return wrap;
+    }
+
+    function renderChatAnswer(el, text) {
+      clearEl(el);
+      var lines = String(text || '').split('\n');
+      var plain = [];
+      var flush = function () {
+        while (plain.length && !plain[0].trim()) plain.shift();
+        while (plain.length && !plain[plain.length - 1].trim()) plain.pop();
+        if (plain.length) {
+          var p = document.createElement('div');
+          p.className = 'chat-text';
+          p.textContent = chatPlain(plain.join('\n'));
+          el.appendChild(p);
+        }
+        plain = [];
+      };
+      var i = 0;
+      while (i < lines.length) {
+        var line = lines[i];
+        if (CHAT_TABLE_ROW.test(line) && i + 1 < lines.length && CHAT_TABLE_SEP.test(lines[i + 1])) {
+          flush();
+          var head = chatTableCells(line);
+          var rows = [];
+          i += 2;
+          while (i < lines.length && CHAT_TABLE_ROW.test(lines[i])) {
+            rows.push(chatTableCells(lines[i]));
+            i++;
+          }
+          el.appendChild(chatTable(head, rows));
+          continue;
+        }
+        if (CHAT_LIST_ITEM.test(line)) {
+          flush();
+          var ordered = /^\s*\d/.test(line);
+          var list = document.createElement(ordered ? 'ol' : 'ul');
+          list.className = 'chat-list';
+          while (i < lines.length && CHAT_LIST_ITEM.test(lines[i]) && /^\s*\d/.test(lines[i]) === ordered) {
+            var li = document.createElement('li');
+            li.textContent = chatPlain(lines[i].replace(CHAT_LIST_ITEM, ''));
+            list.appendChild(li);
+            i++;
+          }
+          el.appendChild(list);
+          continue;
+        }
+        plain.push(line);
+        i++;
+      }
+      flush();
+      return el;
     }
 
     function openChatCitation(id, el) {
@@ -1500,7 +1613,7 @@
       if (disclaimer && body.slice(-disclaimer.length) === disclaimer) {
         body = body.slice(0, -disclaimer.length).replace(/\s+$/, '');
       }
-      answer.body.textContent = body;
+      renderChatAnswer(answer.body, body);  // #1020: tables and lists as real HTML
       chatTurns.push({ role: 'assistant', content: body.slice(0, 3500) });
       chatAppendSources(answer, citations);
       setChatState(null);
