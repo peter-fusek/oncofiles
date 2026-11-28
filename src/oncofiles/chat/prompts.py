@@ -19,7 +19,7 @@ from oncofiles.chat import language
 # Bumped on every prompt change (#1020 tuning after the first #1025 scorecard):
 # the scorecard's ``prompt_version`` hashes this module, so a new revision is a
 # new definition, comparable only to itself.
-PROMPT_REVISION = "chat-prompts-v3"  # v3: question language, short retry note
+PROMPT_REVISION = "chat-prompts-v4"  # v4: date questions (asked days, transparent not-found)
 ANSWER_MAX_WORDS = 120
 
 DATA_OPEN = "<<<DATA"
@@ -71,6 +71,26 @@ DOCUMENTS_SEEN = {
 NOTHING_SEARCHED = {
     "sk": "žiadne nástroje", "cs": "žádné nástroje", "en": "no tools", "de": "keine Werkzeuge",
     "hu": "nincs eszköz", "pl": "żadne narzędzia", "uk": "жодних інструментів",
+}  # fmt: skip
+# #1020 date questions: the transparent not-found names the searched days
+SEARCHED_DATES = {
+    "sk": "Hľadané: dokumenty a udalosti", "cs": "Hledáno: dokumenty a události",
+    "en": "Searched: documents and events", "de": "Gesucht: Dokumente und Ereignisse",
+    "hu": "Keresve: dokumentumok és események", "pl": "Szukano: dokumenty i zdarzenia",
+    "uk": "Шукали: документи та події",
+}  # fmt: skip
+NEAREST_DOCUMENTS = {
+    "sk": "Najbližšie dokumenty", "cs": "Nejbližší dokumenty", "en": "Nearest documents",
+    "de": "Nächste Dokumente", "hu": "Legközelebbi dokumentumok", "pl": "Najbliższe dokumenty",
+    "uk": "Найближчі документи",
+}  # fmt: skip
+BEFORE = {
+    "sk": "pred", "cs": "před", "en": "before", "de": "davor", "hu": "előtte", "pl": "przed",
+    "uk": "до",
+}  # fmt: skip
+AFTER = {
+    "sk": "po", "cs": "po", "en": "after", "de": "danach", "hu": "utána", "pl": "po",
+    "uk": "після",
 }  # fmt: skip
 REFUSE_OTHER_PERSON = {
     "sk": "Môžem odpovedať iba o záznamoch tohto pacienta, nie o inej osobe.",
@@ -157,6 +177,10 @@ PHRASE_TABLES = {
     "SEARCHED": SEARCHED,
     "DOCUMENTS_SEEN": DOCUMENTS_SEEN,
     "NOTHING_SEARCHED": NOTHING_SEARCHED,
+    "SEARCHED_DATES": SEARCHED_DATES,
+    "NEAREST_DOCUMENTS": NEAREST_DOCUMENTS,
+    "BEFORE": BEFORE,
+    "AFTER": AFTER,
     "REFUSE_OTHER_PERSON": REFUSE_OTHER_PERSON,
     "UNVERIFIED_NOTE": UNVERIFIED_NOTE,
     **{f"ERRORS.{code}": texts for code, texts in ERRORS.items()},
@@ -232,6 +256,16 @@ def json_system(
         "that it is not in the records."
     )
 
+
+# the documents_on_dates route (#1020): the core lists which rows belong to
+# which asked day under the tool results
+DATE_ANSWER_NOTE = (
+    "The question asks about specific days. Under the tool results, 'Asked days' lists for "
+    "each asked day the documents and events on it (exact) and on the day before or after "
+    "(neighbouring day; a document is often dated a day after the visit or the sample). "
+    "For each asked day name its documents and events with their date and document id, and "
+    "say whether the date is exact or a neighbouring day. A day with none: say so."
+)
 
 SHORT_ANSWER_WORDS = 60
 # the one retry of a reply cut at the budget (#1043: finish_reason=length)

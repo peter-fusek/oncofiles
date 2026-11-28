@@ -13,7 +13,8 @@ the language; the fixed phrases (disclaimer, not found, refusal, errors) come
 from the ``prompts`` tables in that language, English for a language the
 tables lack. ``done.answer_lang`` is the language asked for,
 ``done.phrase_lang`` the language of the fixed phrases. A question detected
-as a language other than SK/EN never takes a keyword route (JSON loop).
+as a language other than SK/EN never takes a keyword route (JSON loop); only
+the language-neutral ``documents_on_dates`` intent (``chat.dates``) applies.
 
 Contract with the caller (the adapter: dashboard route #1023, WhatsApp, …):
 ``patient_id`` is already resolved and ACL-checked (caregiver of that
@@ -67,10 +68,10 @@ import re
 import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 
 from oncofiles import cloud_guard
-from oncofiles.chat import grounding, language, prompts, router
+from oncofiles.chat import dates, grounding, language, prompts, router
 from oncofiles.chat import tools as chat_tools
 from oncofiles.chat.scope import chat_scope
 from oncofiles.curated import llm
@@ -154,6 +155,12 @@ class Stats:
     # why a not_found / grounding_replaced result: truncated | answer_error |
     # uncited | early_stop | max_steps | no_data | grounding
     not_found_reason: str | None = None
+    # #1020 date questions, codes and counts only (never a date or a value):
+    date_intent: bool = False  # the documents_on_dates route answered
+    dates_parsed: int = 0  # asked days / ranges ``chat.dates`` read in the question
+    date_args_normalized: int = 0  # tool date arguments rewritten (``normalize_args``)
+    # every tool call of the turn: its name and the argument KEYS it used
+    tool_trace: list = field(default_factory=list)
 
 
 def _today() -> str:
@@ -330,6 +337,8 @@ async def _frame(db, pid: str) -> Frame:
     for terms in [*vocab.institutions.values(), *vocab.codes.values()]:
         allowed |= router.name_tokens(*terms)
     vocab.allowed_names = allowed
+    vocab.doc_days = await db.document_days(patient_id=pid)
+    vocab.event_days = await db.timeline_days(patient_id=pid)
     return Frame(patient_name=display, vocab=vocab)
 
 
@@ -444,12 +453,19 @@ async def _model_retry_short(
     return text
 
 
-async def _tool(db, name: str, args, stats: Stats, emit) -> chat_tools.ToolResult:
+async def _tool(db, name: str, args, stats: Stats, emit, frame=None) -> chat_tools.ToolResult:
     emit(ChatEvent("status", {"status": f"tool:{name if name in chat_tools.SPECS else 'unknown'}"}))
     stats.tool_calls += 1
-    result = await chat_tools.run_tool(db, name, args)
+    result = await chat_tools.run_tool(
+        db, name, args, today=_today(), data_days=frame.vocab.data_days() if frame else None
+    )
     if not result.ok:
         stats.tool_errors += 1
+    stats.date_args_normalized += result.normalized
+    stats.tool_trace.append({
+        "tool": result.name if result.name in chat_tools.SPECS else "unknown",
+        "arg_keys": sorted(k for k in result.args if isinstance(k, str))[:12],
+    })  # fmt: skip
     return result
 
 
@@ -462,19 +478,33 @@ def _newest_document_id(result: chat_tools.ToolResult) -> int | None:
     return max(rows, key=lambda d: (str(d.get("document_date") or ""), d["id"]))["id"]
 
 
+async def _no_regenerate(bad: list[str]) -> str:
+    return ""
+
+
 async def _router_path(db, frame, plan, question, history, today, stats, emit, answer_lang):
     results: list[chat_tools.ToolResult] = []
     for name, args in plan.calls:
-        result = await _tool(db, name, args, stats, emit)
+        result = await _tool(db, name, args, stats, emit, frame)
         results.append(result)
         if plan.detail_newest and (doc_id := _newest_document_id(result)) is not None:
-            results.append(await _tool(db, "document_detail", {"document_id": doc_id}, stats, emit))
+            results.append(
+                await _tool(db, "document_detail", {"document_id": doc_id}, stats, emit, frame)
+            )
     blocks = "\n\n".join(prompts.data_block(r.name, r.args, r.text) for r in results)
+    matches = ""
+    if plan.intent == "documents_on_dates":
+        summary, found = date_matches(plan.windows, results)
+        if not found:  # nothing on or next to any asked day: the transparent not-found
+            return "", results, _no_regenerate
+        matches = f"\n\n{summary}"
     user = (
         prompts.history_block(history)
-        + f"Question: {question}\n\nTool results:\n{blocks or '(none)'}"
+        + f"Question: {question}\n\nTool results:\n{blocks or '(none)'}{matches}"
     )
     system = prompts.router_system(frame.patient_name, today, answer_lang)
+    if matches:
+        system += "\n\n" + prompts.DATE_ANSWER_NOTE
     emit(ChatEvent("status", {"status": "writing"}))
     text = await _model_retry_short(
         system, user, stats, ROUTER_ANSWER_BUDGET, prompts.SHORT_RETRY_NOTE
@@ -625,7 +655,7 @@ async def _json_path(db, frame, question, history, today, stats, emit, answer_la
             note = "\n[note] You already called this tool with these arguments; answer now.\n"
             new_data = False
         else:
-            result = await _tool(db, action["name"], action["args"], stats, emit)
+            result = await _tool(db, action["name"], action["args"], stats, emit, frame)
             seen[key] = result
             results.append(result)
             note = ""
@@ -667,11 +697,120 @@ async def _json_path(db, frame, question, history, today, stats, emit, answer_la
     return text, results, regenerate
 
 
-def _not_found_text(results: list[chat_tools.ToolResult], lang: str) -> str:
+# ── #1020 date questions: which result belongs to which asked day ──
+
+
+def _day(value) -> date | None:
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except (TypeError, ValueError):
+        return None
+
+
+def _rows_of(results: list[chat_tools.ToolResult]) -> list[tuple[str, list[date]]]:
+    """(label, days) of every document and timeline row of the results."""
+    out: list[tuple[str, list[date]]] = []
+    for r in results:
+        if not r.ok or not isinstance(r.data, dict):
+            continue
+        if r.name == "search_documents":
+            for d in r.data.get("documents") or []:
+                if not isinstance(d, dict) or not isinstance(d.get("id"), int):
+                    continue
+                events = d.get("event_dates") or []
+                days = [_day(d.get("document_date")), *(_day(x) for x in events)]
+                out.append((f"doc {d['id']}", [x for x in days if x]))
+        elif r.name == "timeline":
+            for row in r.data.get("rows") or []:
+                if not isinstance(row, dict) or row.get("kind") == "document":
+                    continue  # a document row: the search lists it with its own days
+                if day := _day(row.get("at")):
+                    did = row.get("source_document_id")
+                    kind = str(row.get("kind") or "event")[:20]
+                    ref = f" doc {did}" if isinstance(did, int) else ""
+                    out.append((f"{kind}{ref}", [day]))
+    return out
+
+
+def date_matches(windows: list[tuple[str, str]], results) -> tuple[str, bool]:
+    """(the block telling the model which rows belong to which asked day,
+    whether anything is on or next to an asked day). A row is ``exact`` for
+    the first window holding one of its days (document date, a sample or
+    visit day of its facts, a timeline date), else ``neighbouring`` for the
+    first window within ``router.DATE_PAD_DAYS`` of one."""
+    asked = [(a, b) for w in windows if (a := _day(w[0])) and (b := _day(w[1]))]
+    pad = timedelta(days=router.DATE_PAD_DAYS)
+    exact: dict[int, list[str]] = {i: [] for i in range(len(asked))}
+    near: dict[int, list[str]] = {i: [] for i in range(len(asked))}
+    found = False
+    for label, days in _rows_of(results):
+        bucket = exact
+        slot = next((i for i, (a, b) in enumerate(asked) if any(a <= d <= b for d in days)), None)
+        if slot is None:
+            bucket = near
+            slot = next(
+                (i for i, (a, b) in enumerate(asked) if any(a - pad <= d <= b + pad for d in days)),
+                None,
+            )
+        if slot is None:
+            continue
+        found = True
+        shown = f"{label} ({', '.join(sorted({d.isoformat() for d in days}))})"
+        if shown not in bucket[slot]:
+            bucket[slot].append(shown)
+    lines = ["Asked days (each searched one day before and after):"]
+    for i, (a, b) in enumerate(asked):
+        day = a.isoformat() if a == b else f"{a.isoformat()} to {b.isoformat()}"
+        lines.append(
+            f"- {day}: exact: {'; '.join(exact[i][:12]) or 'none'} | neighbouring day: "
+            f"{'; '.join(near[i][:12]) or 'none'}"
+        )
+    return "\n".join(lines), found
+
+
+def _searched_windows(results: list[chat_tools.ToolResult]) -> list[tuple[date, date]]:
+    out: list[tuple[date, date]] = []
+    for r in results:
+        lo, hi = _day(r.args.get("date_from")), _day(r.args.get("date_to"))
+        if lo is None and hi is None:
+            continue
+        w = (lo or hi, hi or lo)
+        if w not in out:
+            out.append(w)
+    return out
+
+
+def _nearest(doc_days, windows) -> tuple[tuple[str, int] | None, tuple[str, int] | None]:
+    """The newest document before the earliest searched day and the oldest
+    after the latest one (``Vocab.doc_days``, oldest first)."""
+    lo = min(a for a, _b in windows).isoformat()
+    hi = max(b for _a, b in windows).isoformat()
+    before = next((x for x in reversed(doc_days) if x[0] < lo), None)
+    after = next((x for x in doc_days if x[0] > hi), None)
+    return before, after
+
+
+def _not_found_text(
+    results: list[chat_tools.ToolResult], lang: str, doc_days: list | None = None
+) -> str:
+    """The deterministic not-found answer: what was searched (tools and, for a
+    date search, the searched days), the nearest documents before and after
+    those days, and the documents seen."""
     lang = language.phrase_lang(lang)
     names = list(dict.fromkeys(r.name for r in results))
     searched = ", ".join(names) if names else prompts.NOTHING_SEARCHED[lang]
-    lines = [prompts.NOT_FOUND[lang], f"{prompts.SEARCHED[lang]}: {searched}."]
+    lines = [prompts.NOT_FOUND[lang]]
+    windows = _searched_windows(results)
+    if windows:
+        shown = ", ".join(dates.window_text(a, b, lang) for a, b in windows[:6])
+        lines.append(f"{prompts.SEARCHED_DATES[lang]} {shown}.")
+    lines.append(f"{prompts.SEARCHED[lang]}: {searched}.")
+    if windows and doc_days:
+        before, after = _nearest(doc_days, windows)
+        near = [f"[doc {x[1]}, {x[0]}] ({word[lang]})"
+                for x, word in ((before, prompts.BEFORE), (after, prompts.AFTER)) if x]  # fmt: skip
+        if near:
+            lines.append(f"{prompts.NEAREST_DOCUMENTS[lang]}: {', '.join(near)}.")
     docs: list[str] = []
     for c in chat_tools.citation_candidates(results):
         if c.document_id is None:
@@ -758,11 +897,11 @@ def _fallback_citations(text: str, results: list[chat_tools.ToolResult], route: 
     return _cited(picked)
 
 
-async def _guard(text, results, question, today, regenerate, stats, lang) -> str:
+async def _guard(text, results, question, today, regenerate, stats, lang, doc_days=None) -> str:
     """Empty-answer and grounding guards; returns the text to show."""
     if not text.strip():
         stats.result, stats.not_found_reason = "not_found", _empty_reason(stats, results)
-        return _not_found_text(results, lang)
+        return _not_found_text(results, lang, doc_days)
     sources = [r.text for r in results] + [question, today]
     check = grounding.check(text, sources)
     stats.grounding["checked"] += check.checked
@@ -774,7 +913,7 @@ async def _guard(text, results, question, today, regenerate, stats, lang) -> str
     text = await regenerate(check.ungrounded)
     if not text.strip():
         stats.result, stats.not_found_reason = "not_found", "grounding"
-        return _not_found_text(results, lang)
+        return _not_found_text(results, lang, doc_days)
     check = grounding.check(text, sources)
     stats.grounding["checked"] += check.checked
     stats.grounding["computed_allowed"] += check.computed_allowed
@@ -783,7 +922,7 @@ async def _guard(text, results, question, today, regenerate, stats, lang) -> str
     stats.grounding["ungrounded"] += len(check.ungrounded)
     stats.grounding["replaced"] += 1
     stats.result, stats.not_found_reason = "grounding_replaced", "grounding"
-    return _not_found_text(results, lang)
+    return _not_found_text(results, lang, doc_days)
 
 
 def _empty_reason(stats: Stats, results: list[chat_tools.ToolResult]) -> str:
@@ -833,12 +972,14 @@ async def _turn(
                 stats.route, stats.result = "refused", "refused"
                 shown = prompts.REFUSE_OTHER_PERSON[phrase_lang]
             else:
+                stats.dates_parsed = len(dates.parse(question, today, frame.vocab.data_days()))
                 plan = router.route(question, frame.vocab, today, detected)
                 # #1026: every later status names the route kind (router | json)
                 # so the adapter can update its ETA once the route is known
                 routed = _route_tagger(emit, "router" if plan is not None else "json")
                 if plan is not None:
                     stats.route = f"router:{plan.intent}"
+                    stats.date_intent = plan.intent == "documents_on_dates"
                     text, results, regen = await _router_path(
                         db, frame, plan, question, history, today, stats, routed, lang
                     )
@@ -846,7 +987,8 @@ async def _turn(
                     text, results, regen = await _json_path(
                         db, frame, question, history, today, stats, routed, lang
                     )
-                shown = await _guard(text, results, question, today, regen, stats, lang)
+                doc_days = frame.vocab.doc_days
+                shown = await _guard(text, results, question, today, regen, stats, lang, doc_days)
                 if stats.result == "answered":
                     citations = _citations(shown, results) or _fallback_citations(
                         shown, results, stats.route
@@ -859,7 +1001,7 @@ async def _turn(
                         stats.not_found_reason = (
                             "uncited" if chat_tools.citation_candidates(results) else "no_data"
                         )
-                        shown = _not_found_text(results, lang)
+                        shown = _not_found_text(results, lang, doc_days)
             emit(ChatEvent("delta", {"text": shown}))
             if any(c["unverified"] for c in citations):
                 emit(ChatEvent("delta", {"text": "\n\n" + prompts.UNVERIFIED_NOTE[phrase_lang]}))
@@ -938,6 +1080,10 @@ async def _audit(db, pid, principal, stats: Stats, seconds: float, error_code, l
         "lane_timeouts": stats.lane_timeouts,
         "model": llm.model_id(),
         "answer_lang": lang,
+        "date_intent": stats.date_intent,
+        "dates_parsed": stats.dates_parsed,
+        "date_args_normalized": stats.date_args_normalized,
+        "tool_trace": stats.tool_trace,
     }
     try:
         await db.insert_activity_log(

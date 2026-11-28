@@ -126,6 +126,11 @@ ORIGINAL_SK_EN = {
     "SEARCHED": ("Prehľadané", "Searched"),
     "DOCUMENTS_SEEN": ("dokumenty", "documents"),
     "NOTHING_SEARCHED": ("žiadne nástroje", "no tools"),
+    # #1020 date questions (new tables, pinned like the others)
+    "SEARCHED_DATES": ("Hľadané: dokumenty a udalosti", "Searched: documents and events"),
+    "NEAREST_DOCUMENTS": ("Najbližšie dokumenty", "Nearest documents"),
+    "BEFORE": ("pred", "before"),
+    "AFTER": ("po", "after"),
     "REFUSE_OTHER_PERSON": (
         "Môžem odpovedať iba o záznamoch tohto pacienta, nie o inej osobe.",
         "I can only answer about this patient's records, not about another person.",
@@ -339,8 +344,8 @@ def test_default_set_has_two_other_language_questions():
     assert other["other_language_de"].lang == "de" and "HGB" in other["other_language_de"].text
     for q in other.values():  # built so that detection reads them as intended
         assert language.detect(q.text, None) == q.lang
-    assert chs.SCORECARD_VERSION == "chat-scorecard-v3"
-    assert chs.DEFAULT_SET_VERSION == "default-v2"
+    assert chs.SCORECARD_VERSION == "chat-scorecard-v4"
+    assert chs.DEFAULT_SET_VERSION == "default-v3"
 
 
 def test_answer_language_match_metric():

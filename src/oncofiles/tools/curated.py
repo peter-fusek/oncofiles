@@ -5375,7 +5375,13 @@ async def _chat_question_set(db, pid: str, question_set: str):
         frame = await chat_core._frame(db, pid)
         catalog = await db.fact_catalog_rows(patient_id=pid)
         institutions = await db.document_institution_counts(patient_id=pid)
-        return chs.build_default(catalog, institutions, frame.vocab.allowed_names)
+        return chs.build_default(
+            catalog,
+            institutions,
+            frame.vocab.allowed_names,
+            document_days=frame.vocab.doc_days,
+            today=chat_core._today(),
+        )
     return await asyncio.to_thread(chs.load_file, question_set)
 
 
