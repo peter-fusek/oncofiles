@@ -8,6 +8,10 @@ stays thin:
   is false both routes raise the app's unknown-path 404 before anything else
   (``hidden_routes.unknown_path``) and ``/api/patients`` says
   ``chat_enabled: false``, so the dashboard hides the Chat section.
+* ``available_to(email)`` (#1026): the flag AND the go-live allowlist
+  ``CHAT_ALLOWED_EMAILS`` (runtime env, comma list; empty = everyone the
+  caregiver ACL admits). An unlisted caller, no session and the operator
+  bearer get the unknown-path 404 on every chat route, as with the flag off.
 * ``TurnLimiter``: sliding-window turn limits per principal (the keyed hash of
   the session e-mail, never the address) and per client IP (``ratelimit``'s
   ``client_ip`` with ``TRUSTED_PROXIES``), per minute and per hour, each
@@ -15,8 +19,9 @@ stays thin:
   ``CHAT_IP_TURNS_PER_MIN`` / ``_PER_HOUR``; ``0`` switches that window off).
   In memory, bounded, nothing is consumed by a refused turn.
 * ``stream()``: the NDJSON framing of ``chat.core.answer`` (one JSON object
-  per line, ``{"type": …, "data": …}``). The response carries only the core's
-  events; the one log line per turn carries event counts and an error code,
+  per line, ``{"type": …, "data": …}``). The response carries the core's
+  events plus the adapter's ``heartbeat`` lines and ETA fields (#1026, counts
+  and codes only); the one log line per turn carries event counts and an error code,
   never a question, an answer, a tool result or a citation.
 * ``suggestions()``: three to five suggested questions (SK + EN) built from the
   patient's own data without any model call: the most recently measured lab
@@ -85,6 +90,38 @@ STREAM_HEADERS = {
 def enabled() -> bool:
     """The runtime flag, read at call time (tests patch ``config.CHAT_ENABLED``)."""
     return bool(config.CHAT_ENABLED)
+
+
+# ── #1026: the chat for the listed callers only (go-live allowlist) ──
+
+
+def allowed_emails() -> list[str]:
+    """``CHAT_ALLOWED_EMAILS`` (runtime env, comma list), read at call time.
+    Empty = no allowlist: every caregiver (the ACL decides) may use the chat."""
+    raw = os.environ.get("CHAT_ALLOWED_EMAILS", "")
+    return [e.strip() for e in raw.split(",") if e.strip()]
+
+
+def caller_allowed(email: str | None) -> bool:
+    """True when no allowlist is set, or when ``email`` (a verified dashboard
+    session e-mail; None for the operator bearer or no session) is listed.
+    Compared by the sign-in matching rule of the caregiver check
+    (``persistent_oauth._email_matches_caregiver``: case-insensitive, Gmail by
+    its canonical form), so one rule decides who a caller is."""
+    listed = allowed_emails()
+    if not listed:
+        return True
+    if not email:
+        return False
+    from oncofiles.persistent_oauth import _email_matches_caregiver
+
+    return _email_matches_caregiver(email, ",".join(listed))
+
+
+def available_to(email: str | None) -> bool:
+    """The chat exists for this caller: the flag is on and the allowlist (when
+    set) lists them. Otherwise every chat route is the unknown-path 404."""
+    return enabled() and caller_allowed(email)
 
 
 def _env_int(name: str, default: int) -> int:
@@ -173,6 +210,98 @@ def client_ip(scope) -> str:
 
 def frame(event_type: str, data: dict) -> bytes:
     return (json.dumps({"type": event_type, "data": data}, ensure_ascii=False) + "\n").encode()
+
+
+# ── #1026: "still working" — heartbeat, phase, ETA from recent turns ──
+
+# Seconds without a line before the adapter sends a ``heartbeat``.
+HEARTBEAT_S = 3.0
+# Turns remembered per route kind for the ETA (in memory, since process start).
+ETA_WINDOW = 20
+ROUTE_KINDS = ("router", "json", "refused")
+# Until a kind has a measured turn: rough seeds (seconds) so the first turns
+# after a restart still show a countdown; ``eta_basis`` says which one it is.
+DEFAULT_ETA_S = {"router": 20, "json": 40, "refused": 1}
+
+
+def route_kind(route) -> str | None:
+    """``router:<intent>`` → ``router``; ``json`` / ``refused`` as they are."""
+    if not isinstance(route, str) or not route:
+        return None
+    if route.startswith("router:") or route == "router":
+        return "router"
+    return route if route in ROUTE_KINDS else None
+
+
+class EtaWindow:
+    """Durations of the last ``ETA_WINDOW`` finished turns per route kind."""
+
+    def __init__(self, size: int = ETA_WINDOW) -> None:
+        self._turns = {kind: deque(maxlen=size) for kind in ROUTE_KINDS}
+
+    def reset(self) -> None:
+        for d in self._turns.values():
+            d.clear()
+
+    def record(self, route, seconds) -> None:
+        kind = route_kind(route)
+        if kind is None or not isinstance(seconds, int | float) or isinstance(seconds, bool):
+            return
+        if seconds < 0:
+            return
+        self._turns[kind].append(float(seconds))
+
+    def expected_kind(self) -> str:
+        """The kind most recent turns took (``router`` while nothing is known)."""
+        counts = {k: len(v) for k, v in self._turns.items() if k != "refused"}
+        best = max(counts.values())
+        if not best:
+            return "router"
+        return next(k for k in ("router", "json") if counts[k] == best)
+
+    def estimate(self, kind: str | None = None) -> tuple[int, str]:
+        """(seconds, basis): the median of ``kind``'s window (``median``), else
+        the seed for it (``default``)."""
+        kind = kind if kind in ROUTE_KINDS else self.expected_kind()
+        values = sorted(self._turns[kind])
+        if not values:
+            return DEFAULT_ETA_S[kind], "default"
+        mid = len(values) // 2
+        median = values[mid] if len(values) % 2 else (values[mid - 1] + values[mid]) / 2
+        return max(1, int(round(median))), "median"
+
+    def counts(self) -> dict[str, int]:
+        return {k: len(v) for k, v in self._turns.items()}
+
+
+eta = EtaWindow()
+
+
+def _queue_position() -> int:
+    """Interactive requests waiting for a local-model slot (``llm_lanes``;
+    counts only). Zero when the arbiter cannot tell."""
+    try:
+        from oncofiles.curated import llm_lanes
+
+        waiting = llm_lanes.status().get("waiting") or {}
+        value = waiting.get(llm_lanes.INTERACTIVE, 0)
+        return int(value) if isinstance(value, int) and value > 0 else 0
+    except Exception:  # noqa: BLE001 - telemetry never breaks the stream
+        return 0
+
+
+_MODEL_PHASES = ("queued", "routing", "writing")
+
+
+def heartbeat_data(phase: str, elapsed: float, eta_s: int | None) -> dict:
+    """One ``heartbeat``: elapsed seconds, the phase (``queued`` with
+    ``position`` while interactive requests wait for a model slot during a
+    model phase), and the current ETA. Codes and counts only, never text."""
+    data: dict = {"elapsed_s": int(elapsed), "phase": phase, "eta_s": eta_s}
+    position = _queue_position() if phase in _MODEL_PHASES else 0
+    if position:
+        data["phase"], data["position"] = "queued", position
+    return data
 
 
 # ── server-side history of a conversation (#1022) ──
@@ -345,7 +474,15 @@ async def stream(
 ) -> AsyncIterator[bytes]:
     """NDJSON lines of one turn; one count-only log line at the end. With a
     ``plan`` that names a conversation, the turn is stored before ``done`` is
-    sent and ``done`` carries ``conversation_id``."""
+    sent and ``done`` carries ``conversation_id``.
+
+    #1026: the first ``status`` carries ``eta_s`` (+ ``eta_basis``) for the
+    expected route kind, the first status naming the route (``route``) an
+    updated one; a ``heartbeat`` line (``heartbeat_data``) follows whenever
+    ``HEARTBEAT_S`` passed without a line. A finished turn's seconds join the
+    ETA window of its route kind."""
+    import asyncio
+
     from oncofiles.chat import core
 
     counts: Counter[str] = Counter()
@@ -355,21 +492,60 @@ async def stream(
     parts: list[str] = []
     cites: list[dict] = []
     stored = None
-    try:
+    phase = "queued"
+    eta_s, eta_basis = eta.estimate()
+    eta_sent = False
+    route_seen = False
+    heartbeats = 0
+    queue: asyncio.Queue = asyncio.Queue()
+    _end = object()
+
+    async def produce() -> None:
         # ``lang`` (the UI language) is only the fallback: the core answers in
         # the language of the question and says so in ``done.answer_lang`` (#1020)
-        async for ev in core.answer(
-            db, patient_id=patient_id, principal=principal, messages=messages, lang=lang
-        ):
+        try:
+            async for ev in core.answer(
+                db, patient_id=patient_id, principal=principal, messages=messages, lang=lang
+            ):
+                await queue.put(ev)
+        finally:
+            queue.put_nowait(_end)
+
+    producer = asyncio.create_task(produce())
+    try:
+        while True:
+            try:
+                ev = await asyncio.wait_for(queue.get(), timeout=HEARTBEAT_S)
+            except TimeoutError:
+                heartbeats += 1
+                yield frame("heartbeat", heartbeat_data(phase, time.monotonic() - t0, eta_s))
+                continue
+            if ev is _end:
+                break
             counts[ev.type] += 1
             data = ev.data
-            if ev.type == "error":
+            if ev.type == "status":
+                phase = str(data.get("status") or phase)
+                extra: dict = {}
+                if not eta_sent:
+                    eta_sent = True
+                    extra = {"eta_s": eta_s, "eta_basis": eta_basis}
+                kind = route_kind(data.get("route"))
+                if kind is not None and not route_seen:
+                    route_seen = True
+                    eta_s, eta_basis = eta.estimate(kind)
+                    extra = {"eta_s": eta_s, "eta_basis": eta_basis}
+                if extra:
+                    data = {**data, **extra}
+            elif ev.type == "error":
                 error_code = str(data.get("code") or "internal_error")
             elif ev.type == "delta":
                 parts.append(str(data.get("text") or ""))
             elif ev.type == "citation":
                 cites.append(data)
-            elif ev.type == "done" and plan is not None:
+            elif ev.type == "done":
+                eta.record(data.get("route"), data.get("seconds"))
+            if ev.type == "done" and plan is not None:
                 cid = None
                 if plan.conversation_id is not None:
                     stored = await _store_turn(
@@ -386,12 +562,18 @@ async def stream(
                     cid = plan.conversation_id if (plan.existing or stored) else None
                 data = {**data, "conversation_id": cid, "history_stored": bool(stored)}
             yield frame(ev.type, data)
+        await producer  # re-raises a failure of the core generator
         outcome = "error" if error_code else "done"
     finally:
+        if not producer.done():
+            producer.cancel()  # a client that left: the core's turn is cancelled
+            await asyncio.gather(producer, return_exceptions=True)
         logger.info(
-            "chat http: outcome=%s events=%s error=%s history=%s seconds=%.1f patient=%s",
+            "chat http: outcome=%s events=%s heartbeats=%d error=%s history=%s "
+            "seconds=%.1f patient=%s",
             outcome,
             json.dumps(dict(sorted(counts.items()))),
+            heartbeats,
             error_code,
             "off" if plan is None or plan.conversation_id is None else stored,
             time.monotonic() - t0,

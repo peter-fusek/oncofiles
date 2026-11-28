@@ -392,9 +392,26 @@ def _first(d: dict, *keys):
     return None
 
 
+def _first_source_document(sources: Any) -> int | None:
+    """The first document id of a grouped row's ``sources`` (#1026: a model-read
+    row merged from several documents keeps the FIRST row's
+    ``source_document_id``, which may be empty while a later source names a
+    document; such a row used to yield no citation at all)."""
+    for s in sources if isinstance(sources, list) else []:
+        did = s.get("document_id") if isinstance(s, dict) else None
+        if isinstance(did, int) and not isinstance(did, bool):
+            return did
+    return None
+
+
 def _candidate(d: dict, doc_id: int | None) -> Candidate | None:
     src = d.get("source") if isinstance(d.get("source"), dict) else {}
-    did = _first(d, "source_document_id") or src.get("document_id") or doc_id
+    did = (
+        _first(d, "source_document_id")
+        or src.get("document_id")
+        or _first_source_document(d.get("sources"))
+        or doc_id
+    )
     if not isinstance(did, int) or isinstance(did, bool):
         return None
     verification = d.get("verification")

@@ -6937,7 +6937,8 @@ async def api_list_patients(request: Request) -> JSONResponse:
                 "is_admin": is_admin,
                 # #1023: the Chat section shows only for "own" patients (the
                 # server refuses an admin's read-only view of another one).
-                "chat_enabled": chat_dashboard.enabled(),
+                # #1026: and only for a caller the go-live allowlist lists
+                "chat_enabled": chat_dashboard.available_to(email),
             }
         )
     except Exception:
@@ -8236,12 +8237,20 @@ async def api_curated_confirm_review(request: Request) -> JSONResponse:
 # ── #1023: the dashboard chat (caregiver only, local model only) ───────────
 
 
-def _chat_disabled() -> bool:
-    """True while ``CHAT_ENABLED`` is off: the chat routes then raise the app's
-    unknown-path 404 before anything else (no auth, no body read)."""
+def _chat_hidden(request: Request) -> bool:
+    """True when the chat does not exist for this caller: ``CHAT_ENABLED`` is
+    off, or the go-live allowlist ``CHAT_ALLOWED_EMAILS`` is set and does not
+    list the caller (#1026: no session, an unlisted session e-mail and the
+    operator bearer alike). The chat routes then raise the app's unknown-path
+    404 before anything else: only the request headers are read (the session
+    token's HMAC and the in-memory revocation set), never the body, no DB."""
     from oncofiles import chat_dashboard
 
-    return not chat_dashboard.enabled()
+    if not chat_dashboard.enabled():
+        return True
+    if not chat_dashboard.allowed_emails():
+        return False
+    return not chat_dashboard.caller_allowed(_get_dashboard_email(request))
 
 
 async def _chat_caregiver_refusal(
@@ -8278,7 +8287,9 @@ async def api_chat(request: Request) -> Response:
     """Ask the chat about ONE patient's records (#1023); NDJSON event stream.
 
     Order: (rate-limit class ``api`` with a 32 KiB body cap, in the middleware)
-    → flag (off = the unknown-path 404) → dashboard auth → body (capped again
+    → flag + go-live allowlist (``_chat_hidden``, #1026: off, or a caller
+    ``CHAT_ALLOWED_EMAILS`` does not list = the unknown-path 404, headers only)
+    → dashboard auth → body (capped again
     here) → ``_dashboard_body_patient`` (#867: unknown and foreign are the same
     404) → caregiver only (admin non-caregiver and operator bearer: the same
     404, recorded as #868) → Origin check → request validation and the
@@ -8287,11 +8298,13 @@ async def api_chat(request: Request) -> Response:
     recent turns come from the encrypted history, not the client) → one running
     answer per principal (409 ``busy``) → turn limits per principal and per IP
     (429 + Retry-After) → ``chat.core.answer`` streamed as NDJSON lines
-    ``{"type": status|delta|citation|done|error, "data": …}``; the turn is
+    ``{"type": status|delta|citation|done|error|heartbeat, "data": …}`` (the
+    adapter adds ``heartbeat`` every few silent seconds and ETA fields, #1026);
+    the turn is
     stored before ``done``, which carries ``conversation_id``. The local model
     only (the core; no cloud fallback). Logs: counts and codes only.
     """
-    if _chat_disabled():
+    if _chat_hidden(request):
         from oncofiles.hidden_routes import unknown_path
 
         raise unknown_path()
@@ -8384,7 +8397,7 @@ async def api_chat_suggestions(request: Request) -> JSONResponse:
 
     The same ACL as ``POST /api/chat`` (#867 helper, then caregiver only), no
     model call, no Drive call: ``chat_dashboard.suggestions`` (SK + EN)."""
-    if _chat_disabled():
+    if _chat_hidden(request):
         from oncofiles.hidden_routes import unknown_path
 
         raise unknown_path()
@@ -8429,7 +8442,7 @@ async def api_chat_conversations(request: Request) -> Response:
     get the same 404). Per conversation: id, a short title (the start of its
     first question), last activity, turn count; in the trash also the days
     until the purge. No other text. Logs: counts only."""
-    if _chat_disabled():
+    if _chat_hidden(request):
         from oncofiles.hidden_routes import unknown_path
 
         raise unknown_path()
@@ -8464,7 +8477,7 @@ async def api_chat_conversation(request: Request) -> Response:
     not a live one of THIS patient (foreign, unknown, malformed, trashed) is
     the same 404 as a foreign patient. Turns: role, text, citations (document
     ids + pages), time. Logs: counts only."""
-    if _chat_disabled():
+    if _chat_hidden(request):
         from oncofiles.hidden_routes import unknown_path
 
         raise unknown_path()
@@ -8548,7 +8561,7 @@ async def _chat_conversation_write(request: Request, action: str) -> Response:
 @mcp.custom_route("/api/chat/conversation/delete", methods=["POST"])
 async def api_chat_conversation_delete(request: Request) -> Response:
     """Move one conversation to the trash (restorable until the purge, #1022)."""
-    if _chat_disabled():
+    if _chat_hidden(request):
         from oncofiles.hidden_routes import unknown_path
 
         raise unknown_path()
@@ -8561,7 +8574,7 @@ async def api_chat_conversation_delete(request: Request) -> Response:
 @mcp.custom_route("/api/chat/conversation/restore", methods=["POST"])
 async def api_chat_conversation_restore(request: Request) -> Response:
     """Bring one conversation back from the trash (#1022)."""
-    if _chat_disabled():
+    if _chat_hidden(request):
         from oncofiles.hidden_routes import unknown_path
 
         raise unknown_path()

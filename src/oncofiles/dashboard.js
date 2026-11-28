@@ -733,8 +733,10 @@
     }
 
     function resetChat() {
+      chatRetryQuestion = null;  // a patient switch never resends the old question
       if (chatAbort) { try { chatAbort.abort(); } catch (e) { /* already done */ } }
       chatAbort = null;
+      stopChatProgress();
       chatTurns = [];
       chatFor = null;
       chatSuggestionsData = [];
@@ -1037,6 +1039,115 @@
       if (!on && stop && document.activeElement === stop && input) input.focus();
     }
 
+    // ── #1026: "still working" under the pending answer ──
+    // The server sends a heartbeat every few silent seconds (elapsed seconds,
+    // phase, queue position) and an ETA (eta_s = the median duration of recent
+    // turns of the expected route) on the first status and again once the
+    // route is known. Shown here: the phase in plain words, the elapsed
+    // seconds and "about N s left", counting down; past the ETA "taking longer
+    // than usual"; 15 s without any line "no response yet, still trying";
+    // after 120 s of silence a Retry button. Stop always works.
+    var CHAT_SILENT_MS = 15000;
+    var CHAT_RETRY_MS = 120000;
+    var chatProgress = null;       // the running turn's progress state
+    var chatRetryQuestion = null;  // set by retryChat: resend after the abort
+
+    function chatTickMs() {
+      return demoReducedMotion() ? 5000 : 1000;  // fewer updates with reduced motion
+    }
+
+    function startChatProgress(answer, question) {
+      stopChatProgress();
+      var box = document.createElement('div');
+      box.className = 'chat-progress';
+      var mark = document.createElement('span');
+      mark.className = 'state-mark progress chat-progress-mark';
+      mark.setAttribute('aria-hidden', 'true');
+      var phase = document.createElement('span');
+      phase.className = 'chat-progress-phase';
+      // the ticking numbers are visual only: the log would announce every tick
+      var time = document.createElement('span');
+      time.className = 'chat-progress-time';
+      time.setAttribute('aria-hidden', 'true');
+      var retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'copy-btn chat-retry';
+      retry.hidden = true;
+      retry.setAttribute('data-action', 'retryChat');
+      setI18n(retry, 'Skúsiť znova', 'Retry');
+      box.appendChild(mark);
+      box.appendChild(phase);
+      box.appendChild(time);
+      box.appendChild(retry);
+      answer.msg.appendChild(box);
+      var now = Date.now();
+      chatProgress = {
+        box: box, phaseEl: phase, timeEl: time, retryEl: retry, question: question,
+        start: now, last: now, phase: 'queued', position: 0, eta: null, timer: null,
+        phaseKey: ''
+      };
+      renderChatProgress();
+      chatProgress.timer = setInterval(renderChatProgress, chatTickMs());
+    }
+
+    function stopChatProgress() {
+      if (!chatProgress) return;
+      if (chatProgress.timer) clearInterval(chatProgress.timer);
+      if (chatProgress.box && chatProgress.box.parentNode) chatProgress.box.parentNode.removeChild(chatProgress.box);
+      chatProgress = null;
+    }
+
+    /** A line of the stream arrived: phase, position and ETA from its data. */
+    function noteChatProgress(type, d) {
+      if (!chatProgress) return;
+      chatProgress.last = Date.now();
+      if (type === 'status' && d.status) { chatProgress.phase = String(d.status); chatProgress.position = 0; }
+      if (type === 'heartbeat') {
+        if (d.phase) chatProgress.phase = String(d.phase);
+        chatProgress.position = Number(d.position) > 0 ? Number(d.position) : 0;
+      }
+      if ((type === 'status' || type === 'heartbeat') && Number(d.eta_s) > 0) chatProgress.eta = Number(d.eta_s);
+      renderChatProgress();
+    }
+
+    /** [sk, en] of the phase line. */
+    function chatProgressPhaseText(p, silentMs) {
+      if (silentMs >= CHAT_SILENT_MS) return ['Spojenie mlčí, skúšam ďalej…', 'No response yet, still trying…'];
+      if (p.phase === 'queued' && p.position > 0) {
+        return ['Čakám na model (v poradí ' + p.position + '.)…', 'Waiting for the model (number ' + p.position + ' in line)…'];
+      }
+      return chatStatusText(p.phase);
+    }
+
+    function renderChatProgress() {
+      var p = chatProgress;
+      if (!p) return;
+      var now = Date.now();
+      var elapsed = Math.max(0, Math.floor((now - p.start) / 1000));
+      var silent = now - p.last;
+      var ph = chatProgressPhaseText(p, silent);
+      var over = p.eta !== null && elapsed >= p.eta;
+      if (over && silent < CHAT_SILENT_MS) ph = ['Trvá to dlhšie ako zvyčajne…', 'Taking longer than usual…'];
+      var key = ph[0];
+      if (key !== p.phaseKey) { p.phaseKey = key; setI18n(p.phaseEl, ph[0], ph[1]); }
+      var sk = elapsed + ' s';
+      var en = elapsed + ' s';
+      if (p.eta !== null && !over) {
+        var left = p.eta - elapsed;
+        sk += ' · asi ešte ' + left + ' s';
+        en += ' · about ' + left + ' s left';
+      }
+      setI18n(p.timeEl, sk, en);
+      p.retryEl.hidden = silent < CHAT_RETRY_MS;
+    }
+
+    /** Retry after a long silence: stop this request and ask the same question again. */
+    function retryChat() {
+      if (!chatProgress || !chatAbort) return;
+      chatRetryQuestion = chatProgress.question;
+      stopChat();
+    }
+
     function chatBubble(role) {
       var log = document.getElementById('chat-log');
       var empty = document.getElementById('chat-empty');
@@ -1134,7 +1245,32 @@
         if (answers[i] && (demoChatNorm(s.sk) === q || demoChatNorm(s.en) === q)) return answers[i];
       }
       var free = script.free_text || {};
-      return { status: [], text: String(free.text || ''), text_en: String(free.text_en || ''), citations: [] };
+      return { status: [], text: String(free.text || ''), text_en: String(free.text_en || ''), citations: [], free: true };
+    }
+
+    // #1026: the free-text reply follows the language of the QUESTION, not the
+    // UI (as the real chat does): Slovak or English; any other language → EN.
+    var DEMO_SK_WORDS = ['je', 'sú', 'aký', 'aká', 'aké', 'akú', 'ako', 'kedy', 'čo', 'kde', 'prečo', 'mám', 'moja',
+      'moje', 'môj', 'bol', 'bola', 'bolo', 'som', 'sa', 'na', 'v', 'vo', 'z', 'zo', 'pre', 'ktoré', 'ktorý', 'mi',
+      'posledná', 'posledný', 'hodnota', 'správa', 'výsledky', 'lekár', 'prosím', 'ďakujem', 'nie', 'áno'];
+    var DEMO_EN_WORDS = ['the', 'what', 'is', 'was', 'are', 'my', 'when', 'how', 'which', 'of', 'and', 'did', 'do',
+      'does', 'last', 'latest', 'value', 'report', 'next', 'please', 'show', 'me', 'in', 'from', 'have', 'i', 'it'];
+
+    /** 'sk' or 'en' for a question: Slovak letters and words vs English words. */
+    function demoQuestionLang(text) {
+      var t = String(text || '').toLowerCase();
+      // letters of other languages (Czech ě ř ů, German ö ü ß, Polish, Hungarian, Cyrillic …): not Slovak
+      if (/[ěřůöüßąęłśźżćńőűñçàèùâêîûëïõЀ-ӿ]/.test(t)) return 'en';
+      var sk = 0;
+      var en = 0;
+      if (/[ľĺŕôäťďň]/.test(t)) sk += 3;          // Slovak-only letters
+      if (/[áčéíóšúýž]/.test(t)) sk += 1;          // shared with Czech
+      var words = t.match(/[a-záäčďéíĺľňóôŕšťúýž]+/g) || [];
+      words.forEach(function (w) {
+        if (DEMO_SK_WORDS.indexOf(w) !== -1) sk += 2;
+        if (DEMO_EN_WORDS.indexOf(w) !== -1) en += 2;
+      });
+      return sk > en && sk >= 2 ? 'sk' : 'en';
     }
 
     function demoReducedMotion() {
@@ -1181,6 +1317,12 @@
       setChatRunning(true);
       var sk = String(reply.text || '');
       var en = String(reply.text_en || sk);
+      if (reply.free) {
+        // the fixed free-text reply in the question's language, kept on a UI switch
+        var asked = demoQuestionLang(text) === 'sk' ? sk : en;
+        sk = asked;
+        en = asked;
+      }
       var shown = dashLang === 'sk' ? sk : en;
       var log = document.getElementById('chat-log');
       try {
@@ -1238,7 +1380,8 @@
       chatBubble('user').body.textContent = text;
       var answer = chatBubble('assistant');
       answer.msg.classList.add('is-streaming');
-      setChatState('progress', CHAT_STATUS_TEXT.queued[0], CHAT_STATUS_TEXT.queued[1]);
+      setChatState(null);
+      startChatProgress(answer, text);  // #1026: phase, elapsed, ETA under the answer
       var ac = new AbortController();
       chatAbort = ac;
       setChatRunning(true);
@@ -1279,9 +1422,9 @@
             var ev;
             try { ev = JSON.parse(line); } catch (e) { return; }
             var d = (ev && ev.data) || {};
-            if (ev.type === 'status') {
-              var st = chatStatusText(d.status);
-              setChatState('progress', st[0], st[1]);
+            noteChatProgress(ev.type, d);  // every line proves the turn is alive
+            if (ev.type === 'status' || ev.type === 'heartbeat') {
+              // shown under the pending answer (renderChatProgress)
             } else if (ev.type === 'delta') {
               raw += String(d.text || '');
               answer.body.textContent = raw;
@@ -1310,6 +1453,9 @@
         }
       } catch (e) {
         if (ac.signal.aborted) {
+          stopChatProgress();
+          if (chatAbort === ac) chatAbort = null;
+          setChatRunning(false);
           answer.msg.classList.remove('is-streaming');
           answer.msg.classList.add('is-stopped');
           var note = document.createElement('p');
@@ -1317,10 +1463,22 @@
           answer.msg.appendChild(setI18n(note, 'Zastavené.', 'Stopped.'));
           chatTurns.pop();  // the stopped question is not sent again as history
           setChatState(null);
+          var again = chatRetryQuestion;
+          chatRetryQuestion = null;
+          if (again && forPatient === currentPatientId) {
+            // #1026 Retry: the same question once more, after the server let go of the turn
+            setTimeout(function () {
+              var box = document.getElementById('chat-input');
+              if (!box || chatAbort) return;
+              box.value = again;
+              window._dispatch('sendChat', box);
+            }, 800);
+          }
           return;
         }
         errorCode = 'network';
       } finally {
+        stopChatProgress();
         if (chatAbort === ac) chatAbort = null;
         setChatRunning(false);
       }

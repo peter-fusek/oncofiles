@@ -112,11 +112,13 @@ FORBIDDEN_NAMES = {
 }
 
 AUTH_GATES = {"_check_dashboard_auth", "_require_admin", "_check_bearer"}
-# Argument-less feature-flag checks that may precede the auth gate as
-# ``if CHECK(): [import]; raise unknown_path()``: they read an env flag only
-# and answer the app's unknown-path 404 (#1023: a disabled chat route must not
-# reveal itself with a 401). Nothing else may sit in that ``if``.
-FEATURE_OFF_CHECKS = {"_chat_disabled"}
+# Feature checks that may precede the auth gate as
+# ``if CHECK(request): [import]; raise unknown_path()``: they read an env flag
+# and, for the #1026 go-live allowlist, the request HEADERS only (the session
+# token's HMAC, no body, no DB) and answer the app's unknown-path 404 (#1023:
+# a disabled chat route must not reveal itself with a 401). The only argument
+# allowed is the bare name ``request``. Nothing else may sit in that ``if``.
+FEATURE_OFF_CHECKS = {"_chat_hidden"}
 
 # ── allowlists (may only shrink) ─────────────────────────────────────────
 
@@ -630,7 +632,9 @@ def _is_feature_off(stmt: ast.stmt) -> bool:
         and isinstance(stmt.test, ast.Call)
         and isinstance(stmt.test.func, ast.Name)
         and stmt.test.func.id in FEATURE_OFF_CHECKS
-        and not stmt.test.args
+        and len(stmt.test.args) == 1
+        and isinstance(stmt.test.args[0], ast.Name)
+        and stmt.test.args[0].id == "request"
         and not stmt.test.keywords
     ):
         return False
