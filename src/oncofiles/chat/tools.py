@@ -17,6 +17,7 @@ Tool output reaches the model only through ``ToolResult.text``: compacted
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import re
@@ -31,7 +32,11 @@ from oncofiles.fact_labels import verification_label
 
 logger = logging.getLogger(__name__)
 
-RESULT_MAX_BYTES = 4_000  # one tool result as the model sees it
+RESULT_MAX_BYTES = 4_000  # one tool result as the model sees it (JSON tools)
+# #1020 full series: ``fact_series`` is rendered as compact rows (one point per
+# line, header once), so ~60 points fit; a series is never cut in the middle.
+SERIES_RESULT_MAX_BYTES = 5_000
+SERIES_HARD_MAX_BYTES = 10_000  # an explicitly requested window may exceed the budget up to this
 MAX_CODES = 8
 MAX_LIST_LIMIT = 20
 EXCLUDED = "raw_genotype_excluded"
@@ -292,6 +297,312 @@ def fit(obj: Any, budget: int = RESULT_MAX_BYTES) -> str:
     return raw.decode("utf-8", "ignore") + "…(truncated)"
 
 
+# ── compact rows for series-like tools (#1020 full series) ──
+#
+# A JSON list of points repeats every key per point, so a 28-point series did
+# not fit the per-tool cap and ``fit`` dropped its middle: the model saw the
+# first and the last value and said the rest was "not available". Series-like
+# results are rendered as rows instead (header once, one point per line).
+# When a result still does not fit, metadata columns go first, then points
+# OUTSIDE the requested window (else the oldest) are summarised; points are
+# never dropped silently: every omission is written into the text with its
+# count, its span and why.
+
+SERIES_COLUMNS = "date | value unit | flag | ref | doc:<id> p:<n> | (unverified)"
+_ALL_SERIES_COLS = ("unit", "flag", "ref", "doc", "page")
+# column sets from the fullest to the leanest; the leanest keeps date + value + flag
+_SERIES_LEVELS: tuple[frozenset[str], ...] = (
+    frozenset(_ALL_SERIES_COLS),
+    frozenset({"unit", "flag", "doc", "page"}),
+    frozenset({"flag", "doc"}),
+    frozenset({"flag"}),
+)
+OMITTED_MARK = "OMITTED:"
+OMITTED_NOTE = (
+    "These points exist in the records; when asked, say how many were omitted and why, "
+    "never that they are unavailable."
+)
+
+
+def _num(v: Any) -> str:
+    if isinstance(v, float) and v == int(v):
+        return str(int(v))
+    return str(v)
+
+
+def _ref(ref: Any) -> str:
+    if not isinstance(ref, list) or len(ref) != 2:
+        return "-"
+    low, high = ref
+    if low is not None and high is not None:
+        return f"{_num(low)}-{_num(high)}"
+    if low is not None:
+        return f">={_num(low)}"
+    if high is not None:
+        return f"<={_num(high)}"
+    return "-"
+
+
+def _point_date(p: dict) -> str:
+    at = str(p.get("at") or "?")[:10]
+    if p.get("date_precision") == "range":
+        return f"{str(p.get('at_from') or '?')[:10]}..{at}"
+    return at
+
+
+def _doc_of(p: dict) -> tuple[Any, Any]:
+    src = p.get("source") if isinstance(p.get("source"), dict) else {}
+    did = p.get("source_document_id") or src.get("document_id")
+    if did is None:
+        did = _first_source_document(p.get("sources"))
+    page = p.get("page") or p.get("page_number") or src.get("page")
+    return did, page
+
+
+def _point_row(p: dict, unit: str | None, cols: frozenset[str]) -> str:
+    value = _num(p.get("value")) if p.get("value") is not None else "-"
+    if "unit" in cols and (p.get("unit") or unit):
+        value = f"{value} {p.get('unit') or unit}"
+    cells = [_point_date(p), value]
+    if "flag" in cols:
+        cells.append(str(p.get("flag") or "-"))
+    if "ref" in cols:
+        cells.append(_ref(p.get("ref")))
+    if "doc" in cols:
+        did, page = _doc_of(p)
+        cell = f"doc:{did}" if did is not None else "doc:-"
+        if "page" in cols and page is not None:
+            cell += f" p:{page}"
+        cells.append(cell)
+    if p.get("verification") == "unverified":
+        cells.append("(unverified)")
+    return " | ".join(cells)
+
+
+def _columns_text(cols: frozenset[str]) -> str:
+    parts = ["date", "value unit" if "unit" in cols else "value"]
+    parts += [c for c in ("flag", "ref") if c in cols]
+    if "doc" in cols:
+        parts.append("doc:<id> p:<n>" if "page" in cols else "doc:<id>")
+    return " | ".join([*parts, "(unverified)"])
+
+
+def _in_window(p: dict, window: tuple[str | None, str | None]) -> bool:
+    day = str(p.get("at") or "")[:10]
+    start, end = window
+    return (not start or day >= start) and (not end or day <= end)
+
+
+def _summary_line(code: str, points: list[dict], why: str) -> str:
+    days = sorted(str(p.get("at") or "")[:10] for p in points)
+    nums = [p["value"] for p in points if isinstance(p.get("value"), int | float)]
+    span = f"{days[0]} .. {days[-1]}" if days else "?"
+    rng = f", min {_num(min(nums))}, max {_num(max(nums))}" if nums else ""
+    return f"{OMITTED_MARK} {len(points)} points of {code} ({why}), {span}{rng}. {OMITTED_NOTE}"
+
+
+def _series_points(s: dict) -> list[dict]:
+    every = (*(s.get("values") or []), *(s.get("unverified") or []))
+    pts = [p for p in every if isinstance(p, dict)]
+    return sorted(pts, key=lambda p: str(p.get("at") or ""))
+
+
+def _series_head(code: str, s: dict, points: list[dict]) -> list[str]:
+    names = " / ".join(str(n) for n in (s.get("name_sk"), s.get("name_en")) if n)
+    unit = s.get("unit")
+    head = code + (f" ({names})" if names else "") + (f", unit {unit}" if unit else "")
+    head += f": {len(points)} points"
+    unverified = sum(1 for p in points if p.get("verification") == "unverified")
+    if unverified:
+        head += f" ({unverified} unverified, marked, not in stats)"
+    lines = [head]
+    st = s.get("stats")
+    if isinstance(st, dict):
+        first, last = st.get("first") or {}, st.get("last") or {}
+        lines.append(
+            f"stats: n={st.get('n')} min={_num(st.get('min'))} max={_num(st.get('max'))} "
+            f"first={str(first.get('at') or '')[:10]} {_num(first.get('value'))} "
+            f"last={str(last.get('at') or '')[:10]} {_num(last.get('value'))} "
+            f"out_of_range={st.get('out_of_range')}"
+        )
+    return lines
+
+
+def _series_text(
+    data: dict,
+    series: dict[str, dict],
+    full: dict[str, list[dict]],
+    cols: frozenset[str],
+    keep: dict[str, list[dict]],
+    omitted: dict[str, str],
+) -> str:
+    lines = ["fact_series: one point per line, oldest first. Columns: " + _columns_text(cols)]
+    dropped = [c for c in _ALL_SERIES_COLS if c not in cols]
+    if dropped:
+        lines.append(
+            "Columns dropped to fit (not points): " + ", ".join(dropped) + "; the unit is in "
+            "the header."
+        )
+    for code, s in series.items():
+        lines += _series_head(code, s, full[code])
+        if code in omitted:
+            lines.append(omitted[code])
+        lines += [_point_row(p, s.get("unit"), cols) for p in keep.get(code, full[code])]
+    if not series:
+        lines.append("(no values)")
+    dup = data.get("duplicates_removed")
+    if isinstance(dup, int) and dup:
+        lines.append(
+            f"Hidden duplicates: {dup} (the same measurement printed in another document)."
+        )
+    return "\n".join(lines)
+
+
+def render_series(
+    data: Any, args: dict | None = None, budget: int = SERIES_RESULT_MAX_BYTES
+) -> str:
+    """``fact_series`` as compact rows within ``budget`` (see the section comment).
+
+    Order of shortening: metadata columns (ref, then page and the per-row unit,
+    then document ids), then the points OUTSIDE the requested window
+    (``date_from`` / ``date_to``) are summarised to one line with their count,
+    span and min/max; the points of an explicitly requested window are all
+    kept, up to ``SERIES_HARD_MAX_BYTES``. Only past that (or without a window)
+    are the OLDEST points of the longest series summarised, never the middle."""
+    if not isinstance(data, dict) or not isinstance(data.get("series"), dict):
+        return fit(copy.deepcopy(data), budget)
+    args = args or {}
+    window = (args.get("date_from"), args.get("date_to"))
+    explicit = bool(window[0] or window[1])
+    series = {c: s for c, s in data["series"].items() if isinstance(s, dict)}
+    full = {c: _series_points(s) for c, s in series.items()}
+
+    def text(cols, keep, omitted) -> str:
+        return _series_text(data, series, full, cols, keep, omitted)
+
+    for cols in _SERIES_LEVELS:
+        out = text(cols, full, {})
+        if len(out.encode()) <= budget:
+            return out
+    cols = _SERIES_LEVELS[-1]
+    keep = dict(full)
+    omitted: dict[str, str] = {}
+    limit = budget
+    if explicit:  # everything outside the window goes first; the window stays whole
+        limit = max(budget, SERIES_HARD_MAX_BYTES)
+        for code, pts in full.items():
+            keep[code] = [p for p in pts if _in_window(p, window)]
+            outside = [p for p in pts if not _in_window(p, window)]
+            if outside:
+                omitted[code] = _summary_line(code, outside, "outside the requested window")
+    for _ in range(1_000):
+        out = text(cols, keep, omitted)
+        if len(out.encode()) <= limit:
+            return out
+        code = max(keep, key=lambda c: len(keep[c]))
+        if len(keep[code]) <= 1:
+            break
+        keep[code] = keep[code][max(1, len(keep[code]) // 10) :]
+        kept = {id(p) for p in keep[code]}
+        gone = [p for p in full[code] if id(p) not in kept]
+        why = "older than the newest points listed; ask with date_from for them"
+        omitted[code] = _summary_line(code, gone, why)
+    return text(cols, keep, omitted)
+
+
+TIMELINE_COLUMNS = (
+    "date | kind | title | value unit | flag | doc:<id> p:<n> | detail | (unverified)"
+)
+
+
+def _timeline_row(r: dict, with_page: bool) -> str:
+    title = r.get("title") or r.get("label") or r.get("code")
+    value = r.get("value")
+    cells = [
+        str(r.get("at") or "?")[:10],
+        str(r.get("kind") or "-"),
+        str(title)[:80] if title else "-",
+        f"{_num(value)} {r.get('unit') or ''}".strip() if value is not None else "-",
+        str(r.get("flag") or "-"),
+    ]
+    did, page = _doc_of(r)
+    cell = f"doc:{did}" if did is not None else "doc:-"
+    if with_page and page is not None:
+        cell += f" p:{page}"
+    cells.append(cell)
+    if r.get("detail"):
+        cells.append(str(r["detail"])[:60])
+    if r.get("verification") == "unverified":
+        cells.append("(unverified)")
+    return " | ".join(cells)
+
+
+def render_timeline(data: Any, args: dict | None = None, budget: int = RESULT_MAX_BYTES) -> str:
+    """``timeline`` as compact rows (newest first, as the tool returns them).
+    Over the budget the page column goes, then the OLDEST rows are summarised
+    to one line with their count and span (never the middle)."""
+    rows = data.get("rows") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return fit(copy.deepcopy(data), budget)
+    rows = [r for r in rows if isinstance(r, dict)]
+    dup = data.get("duplicates_removed")
+
+    def text(shown: list[dict], with_page: bool) -> str:
+        cols = TIMELINE_COLUMNS if with_page else TIMELINE_COLUMNS.replace(" p:<n>", "")
+        lines = [f"timeline: {len(rows)} rows, newest first. Columns: {cols}"]
+        lines += [_timeline_row(r, with_page) for r in shown]
+        gone = rows[len(shown) :]
+        if gone:
+            days = sorted(str(r.get("at") or "")[:10] for r in gone)
+            lines.append(
+                f"{OMITTED_MARK} {len(gone)} older rows ({days[0]} .. {days[-1]}) to fit. "
+                + OMITTED_NOTE
+            )
+        if not rows:
+            lines.append("(no rows)")
+        if isinstance(dup, int) and dup:
+            lines.append(f"Hidden duplicates: {dup} (the same row from another document).")
+        return "\n".join(lines)
+
+    for with_page in (True, False):
+        out = text(rows, with_page)
+        if len(out.encode()) <= budget:
+            return out
+    keep = len(rows)
+    while keep > 1:
+        keep -= max(1, keep // 10)
+        out = text(rows[:keep], False)
+        if len(out.encode()) <= budget:
+            return out
+    return text(rows[:1], False)
+
+
+_RENDERERS: dict[str, Callable[..., str]] = {
+    "fact_series": render_series,
+    "timeline": render_timeline,
+}
+
+
+def result_budget(name: str) -> int:
+    """The byte budget of one tool result as the model sees it."""
+    return SERIES_RESULT_MAX_BYTES if name == "fact_series" else RESULT_MAX_BYTES
+
+
+def has_renderer(name: str) -> bool:
+    return name in _RENDERERS
+
+
+def render(name: str, data: Any, args: dict | None = None, budget: int | None = None) -> str:
+    """One tool result as the model sees it: compact rows for series-like tools,
+    compact JSON (``fit``) otherwise. Works on a copy, so ``data`` stays whole
+    for citations."""
+    limit = result_budget(name) if budget is None else budget
+    renderer = _RENDERERS.get(name)
+    if renderer is not None:
+        return renderer(data, args or {}, limit)
+    return fit(copy.deepcopy(data), limit)
+
+
 # ── execution ──
 
 
@@ -365,7 +676,7 @@ async def _run_tool(db, name: str, args: Any) -> ToolResult:
     data = _compact(_exclude_documents(name, data))
     if len(_RSID.findall(_dumps(data))) >= 3:  # genotype markers in any field: excluded
         return _error(name, clean, EXCLUDED)
-    return ToolResult(name, clean, True, data, fit(data))
+    return ToolResult(name, clean, True, data, render(name, data, clean))
 
 
 # ── citations (only from tool results) ──

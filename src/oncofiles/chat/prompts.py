@@ -19,7 +19,8 @@ from oncofiles.chat import language
 # Bumped on every prompt change (#1020 tuning after the first #1025 scorecard):
 # the scorecard's ``prompt_version`` hashes this module, so a new revision is a
 # new definition, comparable only to itself.
-PROMPT_REVISION = "chat-prompts-v3"  # v3: question language, short retry note
+# v3: question language, short retry note; v4: full series (list every point, OMITTED lines)
+PROMPT_REVISION = "chat-prompts-v4"
 ANSWER_MAX_WORDS = 120
 
 DATA_OPEN = "<<<DATA"
@@ -177,11 +178,24 @@ def _language_rule(answer_lang: str | None) -> str:
     )
     return (
         f"8. {lead}, concisely: at most about {ANSWER_MAX_WORDS} words or a short list, with "
-        "the values, dates and document ids. Do not restate the question, add no long caveats "
-        "and no disclaimer (one is added automatically).\n"
+        "the values, dates and document ids, unless the user asks for all values, the "
+        "intermediate values or a full list (rule 10). Do not restate the question, add no "
+        "long caveats and no disclaimer (one is added automatically).\n"
         "9. Never translate or convert document titles, file names, lab codes, units or "
-        "numeric values: copy them exactly as they appear in the tool data."
+        "numeric values: copy them exactly as they appear in the tool data.\n" + LIST_RULE
     )
+
+
+# #1020 full series: the model said intermediate values were "not available"
+# while the tool had returned them (they had been cut from its view).
+LIST_RULE = (
+    "10. When the user asks for all values, the values over time or the intermediate "
+    "values, list EVERY point the tool data returned, one per line (date, value, unit, "
+    "document id), in date order; a simple table with | columns is fine. Never say that "
+    "values are unavailable or missing when the tool data lists them. When the tool data "
+    "has an OMITTED line, say how many points were omitted and why (for example outside "
+    "the requested period); never call them unavailable."
+)
 
 
 def _rules(patient_name: str, today: str, answer_lang: str | None = None) -> str:

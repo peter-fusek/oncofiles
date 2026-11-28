@@ -161,6 +161,20 @@ def institution_terms(value: str, names: list[str] | None = None) -> set[str]:
     return out
 
 
+_LIST = re.compile(
+    r"\b(vsetk\w*|vsetky|kazd\w*|jednotliv\w*|medzi\w*|priebezn\w*|zoznam\w*|vypis\w*|"
+    r"tabul\w*|all|every|each|intermediate|list\w*|table|tabular|history|"
+    r"vsech\w*|alle|jede\w*|wszystk\w*|osszes)\b"
+)
+
+
+def wants_list(question: str) -> bool:
+    """True when the question asks for all / every / the intermediate values or
+    a list or table (#1020 full series): the core then gives the answer room
+    for a full list (``core.LIST_ANSWER_BUDGET``)."""
+    return bool(_LIST.search(fold(question or "")))
+
+
 ROUTER_LANGS = ("sk", "en")  # the keyword intents are Slovak / English only
 
 
