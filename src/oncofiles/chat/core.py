@@ -799,6 +799,19 @@ def _empty_reason(stats: Stats, results: list[chat_tools.ToolResult]) -> str:
     return "no_data"
 
 
+def _route_tagger(
+    emit: Callable[[ChatEvent | None], None], kind: str
+) -> Callable[[ChatEvent | None], None]:
+    """``emit`` that adds ``route`` (a route kind code) to every status event."""
+
+    def routed(ev: ChatEvent | None) -> None:
+        if ev is not None and ev.type == "status":
+            ev = ChatEvent("status", {**ev.data, "route": kind})
+        emit(ev)
+
+    return routed
+
+
 async def _turn(
     db, pid, principal, messages, lang, detected, emit: Callable[[ChatEvent | None], None]
 ):
@@ -821,14 +834,17 @@ async def _turn(
                 shown = prompts.REFUSE_OTHER_PERSON[phrase_lang]
             else:
                 plan = router.route(question, frame.vocab, today, detected)
+                # #1026: every later status names the route kind (router | json)
+                # so the adapter can update its ETA once the route is known
+                routed = _route_tagger(emit, "router" if plan is not None else "json")
                 if plan is not None:
                     stats.route = f"router:{plan.intent}"
                     text, results, regen = await _router_path(
-                        db, frame, plan, question, history, today, stats, emit, lang
+                        db, frame, plan, question, history, today, stats, routed, lang
                     )
                 else:
                     text, results, regen = await _json_path(
-                        db, frame, question, history, today, stats, emit, lang
+                        db, frame, question, history, today, stats, routed, lang
                     )
                 shown = await _guard(text, results, question, today, regen, stats, lang)
                 if stats.result == "answered":
@@ -837,7 +853,12 @@ async def _turn(
                     )
                     if not citations:  # invariant: an answer always names its source
                         stats.result, stats.uncited_replaced = "not_found", True
-                        stats.not_found_reason = "uncited"
+                        # #1026: ``uncited`` only when the tools returned rows
+                        # that could have been cited; no row at all (an empty
+                        # timeline, a failed tool) is ``no_data``
+                        stats.not_found_reason = (
+                            "uncited" if chat_tools.citation_candidates(results) else "no_data"
+                        )
                         shown = _not_found_text(results, lang)
             emit(ChatEvent("delta", {"text": shown}))
             if any(c["unverified"] for c in citations):

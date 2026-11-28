@@ -392,6 +392,10 @@ def card(
         else round(seconds, 2),
         "expected_met": met,
         "question_lang": _code(question_lang),
+        # #1026: the language the core answered in and the one of its fixed
+        # phrases (``done`` / ``error``), next to the match computed above
+        "answer_lang": _code(lane_src.get("answer_lang")),
+        "phrase_lang": _code(lane_src.get("phrase_lang")),
         "answer_language_match": language_match(result, shown, question_lang),
     }
 
