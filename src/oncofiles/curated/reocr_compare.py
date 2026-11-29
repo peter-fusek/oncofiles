@@ -134,7 +134,8 @@ def compare_one(
     ``model`` (validated by the tool): another loaded LM Studio model for
     every call of this read, passed to the reader only when given.
     ``reasoning_marker`` (validated by the tool, #1044): the per-job #770
-    marker A/B (``reocr._vision_passes``), passed only when given."""
+    marker A/B (``reocr._vision_passes``), passed only when given: ``True``
+    = production's OCR request, ``False`` = the pre-switch request."""
     reader = reader or reocr.reread_isolated
     cur = (d.get("structured_metadata") or {}).get("curated") or {}
     res: dict = {"document_id": d["id"], "result": "compared", "error": None}
