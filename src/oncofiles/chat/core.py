@@ -93,6 +93,15 @@ JSON_STEP_BUDGET = 800  # max_tokens of one JSON-loop reply (an action or the an
 # #1020 full series: a question asking for all / the intermediate values gets
 # room for a full list of ~60 rows (``router.wants_list``); others stay short.
 LIST_ANSWER_BUDGET = 1_600
+# #1020 p95: the grounding regeneration rewrites one sentence, so it gets a
+# short cap; a list question keeps its full budget (a capped table would be cut).
+REGENERATE_BUDGET = 500
+# A documents_on_dates answer is a list of at most ``router.DATE_LIST_LIMIT``
+# matches (production: ~680 tokens), never a full lab table: its regeneration
+# is capped here whatever ``router.wants_list`` says, and not lower, so the
+# short list is never cut.
+REGENERATE_DATE_BUDGET = ROUTER_ANSWER_BUDGET
+SEARCHED_DAYS_MAX = 62  # a longer searched range is not spelled out day by day
 TOOL_RESULT_MODEL_BYTES = 2_500  # one tool result as the JSON loop shows it (series: own budget)
 TOOL_CONTEXT_BYTES = 8_000  # all tool results of one JSON-loop prompt (a full series + one more)
 EMPTY_RESULTS_STOP = 2  # tool calls in a row without new data end the JSON loop
@@ -146,6 +155,7 @@ class Stats:
             "checked": 0,
             "ungrounded": 0,
             "computed_allowed": 0,
+            "pruned": 0,
             "regenerated": 0,
             "replaced": 0,
         }  # fmt: skip
@@ -498,6 +508,16 @@ def answer_budget(question: str, default: int) -> int:
     return max(default, LIST_ANSWER_BUDGET) if router.wants_list(question) else default
 
 
+def regenerate_budget(question: str, budget: int, intent: str | None = None) -> int:
+    """max_tokens of the grounding regeneration: ``REGENERATE_BUDGET`` at most,
+    except for a list question, which keeps ``budget`` (its table must fit);
+    the ``documents_on_dates`` intent is keyed on the intent, not the wording:
+    ``REGENERATE_DATE_BUDGET`` at most."""
+    if intent == "documents_on_dates":
+        return min(budget, REGENERATE_DATE_BUDGET)
+    return budget if router.wants_list(question) else min(budget, REGENERATE_BUDGET)
+
+
 async def _router_path(db, frame, plan, question, history, today, stats, emit, answer_lang):
     results: list[chat_tools.ToolResult] = []
     for name, args in plan.calls:
@@ -509,11 +529,13 @@ async def _router_path(db, frame, plan, question, history, today, stats, emit, a
             )
     blocks = "\n\n".join(prompts.data_block(r.name, r.args, r.text) for r in results)
     matches = ""
+    extra_sources: list[str] = []
     if plan.intent == "documents_on_dates":
         summary, found = date_matches(plan.windows, results)
         if not found:  # nothing on or next to any asked day: the transparent not-found
-            return "", results, _no_regenerate
+            return "", results, _no_regenerate, []
         matches = f"\n\n{summary}"
+        extra_sources = [summary, searched_days(plan.calls)]
     user = (
         prompts.history_block(history)
         + f"Question: {question}\n\nTool results:\n{blocks or '(none)'}{matches}"
@@ -528,9 +550,10 @@ async def _router_path(db, frame, plan, question, history, today, stats, emit, a
     async def regenerate(bad: list[str]) -> str:
         emit(ChatEvent("status", {"status": "writing"}))
         again = user + "\n\n" + prompts.regenerate_note(bad)
-        return await _model(system, again, stats, budget)
+        cap = regenerate_budget(question, budget, plan.intent)
+        return await _model(system, again, stats, cap)
 
-    return text, results, regenerate
+    return text, results, regenerate, extra_sources
 
 
 def _parse_action(raw: str) -> dict | None:
@@ -718,12 +741,16 @@ async def _json_path(db, frame, question, history, today, stats, emit, answer_la
             + f"\nYour action: {prior}\n[note] {prompts.regenerate_note(bad)} Reply with "
             '{"action": "answer", "text": "..."}.\n'
         )
-        action = _parse_action(await _model(system, again, stats, budget))
+        action = _parse_action(
+            await _model(system, again, stats, regenerate_budget(question, budget))
+        )
         return action["text"].strip() if action and action["action"] == "answer" else ""
 
     if text:
         emit(ChatEvent("status", {"status": "writing"}))
-    return text, results, regenerate
+    # nothing deterministic to add: the loop's tool arguments come from the
+    # model, so they never ground its own answer
+    return text, results, regenerate, []
 
 
 # ── #1020 date questions: which result belongs to which asked day ──
@@ -759,6 +786,19 @@ def _rows_of(results: list[chat_tools.ToolResult]) -> list[tuple[str, list[date]
                     ref = f" doc {did}" if isinstance(did, int) else ""
                     out.append((f"{kind}{ref}", [day]))
     return out
+
+
+def searched_days(calls: list[tuple[str, dict]]) -> str:
+    """Every day the router's date plan searched (``date_from`` … ``date_to``
+    of its own calls, built from the question and today, never by the model):
+    a grounding source, so "nothing on <the neighbouring day>" is grounded."""
+    days: list[str] = []
+    for _name, args in calls:
+        lo, hi = _day(args.get("date_from")), _day(args.get("date_to"))
+        if lo is None or hi is None or (hi - lo).days > SEARCHED_DAYS_MAX:
+            continue
+        days += [(lo + timedelta(days=i)).isoformat() for i in range((hi - lo).days + 1)]
+    return "Searched days: " + " ".join(dict.fromkeys(days))
 
 
 def date_matches(windows: list[tuple[str, str]], results) -> tuple[str, bool]:
@@ -989,18 +1029,30 @@ async def _label_citations(db, pid: str, citations: list[dict], frame: Frame) ->
         c["doc_date"] = (row or {}).get("document_date")
 
 
-async def _guard(text, results, question, today, regenerate, stats, lang, doc_days=None) -> str:
-    """Empty-answer and grounding guards; returns the text to show."""
+async def _guard(
+    text, results, question, today, regenerate, stats, lang, doc_days=None, extra_sources=()
+) -> str:
+    """Empty-answer and grounding guards; returns the text to show.
+
+    ``extra_sources``: deterministic text the path showed the model besides the
+    tool results (the date plan's "Asked days" summary and searched days,
+    built only from the question, today and the tool results)."""
     if not text.strip():
         stats.result, stats.not_found_reason = "not_found", _empty_reason(stats, results)
         return _not_found_text(results, lang, doc_days)
-    sources = [r.text for r in results] + [question, today]
+    sources = [r.text for r in results] + [question, today, *extra_sources]
+    chat_tools.record_sources(list(extra_sources))
     check = grounding.check(text, sources)
     stats.grounding["checked"] += check.checked
     stats.grounding["computed_allowed"] += check.computed_allowed
     if check.ok:
         return text
     stats.grounding["ungrounded"] += len(check.ungrounded)
+    # the cheap repair first: drop the one line / sentence with the bad token
+    pruned = grounding.prune(text, check.ungrounded, sources)
+    if pruned is not None:
+        stats.grounding["pruned"] += 1
+        return pruned
     stats.grounding["regenerated"] += 1
     text = await regenerate(check.ungrounded)
     if not text.strip():
@@ -1072,15 +1124,17 @@ async def _turn(
                 if plan is not None:
                     stats.route = f"router:{plan.intent}"
                     stats.date_intent = plan.intent == "documents_on_dates"
-                    text, results, regen = await _router_path(
+                    text, results, regen, extra = await _router_path(
                         db, frame, plan, question, history, today, stats, routed, lang
                     )
                 else:
-                    text, results, regen = await _json_path(
+                    text, results, regen, extra = await _json_path(
                         db, frame, question, history, today, stats, routed, lang
                     )
                 doc_days = frame.vocab.doc_days
-                shown = await _guard(text, results, question, today, regen, stats, lang, doc_days)
+                shown = await _guard(
+                    text, results, question, today, regen, stats, lang, doc_days, extra
+                )
                 if stats.result == "answered":
                     citations = _citations(shown, results) or _fallback_citations(
                         shown, results, stats.route

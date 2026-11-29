@@ -416,11 +416,11 @@ def test_lane_snapshot_and_peaks():
                      "waiting_interactive": 1, "waiting_background": 3}  # fmt: skip
     t = chs.totals([], lane_peak=peaks)
     assert t["lanes"]["max_active_background"] == 3 and t["lanes"]["max_waiting_background"] == 3
-    assert chs.SCORECARD_VERSION == "chat-scorecard-v5"
+    assert chs.SCORECARD_VERSION == "chat-scorecard-v6"
 
 
 def test_prompt_revision_is_part_of_the_prompt_version():
-    assert prompts.PROMPT_REVISION == "chat-prompts-v5"  # date questions on top of full series
+    assert prompts.PROMPT_REVISION == "chat-prompts-v6"  # regeneration: only the offending sentence
     assert len(chs.prompt_version()) == 16
 
 
@@ -452,7 +452,7 @@ async def test_scorecard_job_records_lane_peaks(db, admin_scope, monkeypatch):
         lanes = report["totals"]["lanes"]
         assert lanes["max_active_background"] == TWO and lanes["max_waiting_background"] == TWO
         assert lanes["timeouts"] == 0
-        assert report["versions"]["scorecard_version"] == "chat-scorecard-v5"
+        assert report["versions"]["scorecard_version"] == "chat-scorecard-v6"
         assert report["totals"]["citations"]["pct_answered_with_citations"] == 100.0
     finally:
         tool._reocr_jobs.clear()
