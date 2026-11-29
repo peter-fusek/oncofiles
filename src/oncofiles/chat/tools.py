@@ -263,10 +263,16 @@ PROVENANCE_KEYS = frozenset({
     "verification_label", "method", "extracted_by", "unit_source", "ref_source",
     "ref_document_id", "unit_document_id", "duplicates", "date_source", "date_precision",
 })  # fmt: skip
-# Left out of the MODEL's text copy only (data keeps them): long links the
-# answer never repeats (the citations carry them) and notes the prompts state.
+# Left out of the MODEL's text copy only (data keeps them for citations,
+# grounding and channels): long links the answer never repeats (the citations
+# carry them), notes the prompts state, and the #1052 SourceRef / stable fact
+# ids, which only the renderers use. Production scorecard "eighth" showed the
+# model prompt growing by about half on list questions when these reached it,
+# so the model's copy is exactly what it saw before #1052 (pre-#1052
+# ``_DROP_KEYS`` minus the true noise that ``_DROP_KEYS`` still drops).
 MODEL_TEXT_OMIT = frozenset({
     "gdrive_url", "source_url", "url", "drive_url", "dashboard_url", "note", "llm_note", "links",
+    "duplicates", "extracted_by", "flag_source", "source_ref", "fact_id",
 })  # fmt: skip
 
 
