@@ -268,6 +268,7 @@ class FactsMixin:
         facts: list[dict],
         extracted_by: str,
         family: str | None = None,
+        journal: list | None = None,
     ) -> dict:
         """Re-extraction of one document: soft-delete its machine facts, insert new ones.
 
@@ -298,6 +299,12 @@ class FactsMixin:
         the inserted row ids under ``inserted`` (for provenance). Each side
         never touches the other's rows, and ``extracted_by`` must belong to
         the family (checked here, not trusted).
+
+        Afterwards the document's fact review journal (#1052) is applied
+        (``apply_fact_review_journal``): ``journal`` is the sidecar's list as
+        the indexer just read it; None reads the one the last index stored.
+        So a re-extraction (also from an empty DB) restores the reviews a
+        person made, and the result carries the counts under ``journal``.
         """
         from oncofiles.curated.facts_rules import range_window
 
@@ -449,6 +456,9 @@ class FactsMixin:
             )
         out = {"added": added, "removed": removed, "kept_verified": len(protected),
                "id_churn": churn, "skipped_by_identity": by_identity}  # fmt: skip
+        out["journal"] = await self.apply_fact_review_journal(
+            patient_id=patient_id, document_id=document_id, journal=journal
+        )
         if family is not None:
             out["inserted"] = inserted
         return out

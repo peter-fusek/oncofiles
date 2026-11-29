@@ -146,6 +146,7 @@ OPERATOR_TOOLS: frozenset[str] = frozenset(
         "curated_clinical_extract_preview",
         "curated_clinical_retract",
         "curated_extraction_scorecard",
+        "curated_fact_review_backfill",
         "curated_folder_run",
         "curated_index",
         "curated_lab_extract",

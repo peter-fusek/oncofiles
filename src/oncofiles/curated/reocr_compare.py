@@ -17,6 +17,7 @@ import hashlib
 from datetime import UTC, datetime
 
 from oncofiles.curated import reocr
+from oncofiles.curated.fact_review_journal import content_sha
 from oncofiles.curated.indexer import parse_sidecar
 
 COMPARE_MAX_DOCS = 10
@@ -140,7 +141,7 @@ def compare_one(
     res: dict = {"document_id": d["id"], "result": "compared", "error": None}
     raw_side = drive.download(cur.get("sidecar_id") or "")
     source = drive.download(d["gdrive_id"])
-    sha = hashlib.sha256(raw_side).hexdigest()
+    sha = content_sha(raw_side)  # #1052: without the fact review journal line
     md5 = hashlib.md5(source).hexdigest()  # noqa: S324 (Drive's own checksum)
     res["sidecar_matches_index"] = bool(cur.get("sidecar_sha")) and sha == cur.get("sidecar_sha")
     res["source_matches_index"] = (md5 == cur["source_md5"]) if cur.get("source_md5") else None
