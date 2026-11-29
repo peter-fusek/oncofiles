@@ -62,13 +62,20 @@ def _ink_pdf() -> bytes:
     return data
 
 
+def _is_retry(kw: dict) -> bool:
+    """The near-empty retry, by its #1044 caller code: since #1044 every OCR
+    call is sent with thinking off and the marker, so the mode no longer
+    tells a retry apart."""
+    return kw.get("caller") in ("ocr_retry", "reocr_retry")
+
+
 def _fake_chat(first: str, retry: str, *, reasoning=950, completion=1000, calls=None):
     """``llm.chat`` stand-in: a normal call answers ``first`` with the given
     counts, a thinking-off retry answers ``retry``. Both put a long sentinel
     into the raw reasoning channel, which must never become text."""
 
     def chat(system, content, **kw):
-        is_retry = kw.get("reasoning_marker") is True
+        is_retry = _is_retry(kw)
         if calls is not None:
             calls.append({"system": system, "content": content, **kw})
         info = kw.get("info")
@@ -168,10 +175,12 @@ def test_near_empty_reasoning_heavy_page_is_retried_with_thinking_off(monkeypatc
     assert ex.ok and ex.retried_pages == [1]
     assert "Leukocyty 7,93" in ex.text and SENTINEL not in ex.text
     ocr = [c for c in calls if c["system"] == extract.OCR_SYSTEM_PROMPT]
-    normal = [c for c in ocr if "reasoning_marker" not in c]
-    retries = [c for c in ocr if c.get("reasoning_marker") is True]
+    normal = [c for c in ocr if not _is_retry(c)]
+    retries = [c for c in ocr if _is_retry(c)]
     assert len(normal) == len(retries) == 1
     assert retries[0]["thinking"] is False  # per call, nothing global
+    # #1044: the first read is sent the same way (thinking off, marker on)
+    assert (normal[0]["thinking"], normal[0]["reasoning_marker"]) == (False, True)
     assert retries[0]["content"] == normal[0]["content"]  # same image, same prompt
 
 
@@ -200,7 +209,7 @@ def test_unknown_token_counts_never_retry(monkeypatch, model):
     monkeypatch.setattr(llm, "chat", chat)
     ex = extract.extract("scan.pdf", _ink_pdf())
     assert ex.retried_pages == []
-    assert not [k for k in calls if k.get("reasoning_marker")]
+    assert not [k for k in calls if _is_retry(k)]
 
 
 @pytest.mark.parametrize("retry_text", ["", "ab"])
@@ -212,7 +221,7 @@ def test_retry_text_is_kept_only_when_longer(monkeypatch, model, retry_text):
 
 def test_a_failed_retry_keeps_the_first_answer(monkeypatch, model, caplog):
     def chat(system, content, **kw):
-        if kw.get("reasoning_marker"):
+        if _is_retry(kw):
             raise llm.LocalLLMError("synthetic timeout")
         kw["info"].update(reasoning_tokens=990, completion_tokens=1000)
         return "abc"
@@ -256,7 +265,7 @@ def test_ignored_layer_is_counted_in_the_run_report(monkeypatch, model):
 
 
 def test_ocr_version_bumped():
-    assert extract.OCR_VERSION == "ocr-v4"
+    assert extract.OCR_VERSION == "ocr-v5"  # #1044 bumped it again
 
 
 # --- 4. infra review: the OCR_VERSION bump changes nothing over existing sidecars ----

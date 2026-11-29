@@ -154,11 +154,18 @@ def test_flag_on_thinking_off_marker_only_at_end_of_system(local_llm, bodies, mo
     assert body["chat_template_kwargs"] == {"enable_thinking": False}  # still sent
 
 
-def test_flag_on_classify_and_extract_py_are_clean(local_llm, bodies, monkeypatch):
+def test_flag_on_classify_is_clean_and_extract_py_sends_its_own_marker(
+    local_llm, bodies, monkeypatch
+):
     monkeypatch.setattr(config, "LLM_REASONING_MARKER", True)
     classify.propose(CONTRACT, TEXT)
     extract._vision_pages([b"\x89PNG synthetic"])
-    assert len(bodies) == 2 and all(_clean(b) for b in bodies)
+    assert len(bodies) == 2 and _clean(bodies[0])
+    # #1044: ingest OCR sends thinking off + the marker per call, env or not
+    assert _marker_only_at_system_end(bodies[1], extract.OCR_SYSTEM_PROMPT)
+    monkeypatch.setattr(config, "OCR_REASONING_MARKER", False)  # the rollback env
+    extract._vision_pages([b"\x89PNG synthetic"])
+    assert _clean(bodies[2])
 
 
 def _scan_pdf() -> bytes:
