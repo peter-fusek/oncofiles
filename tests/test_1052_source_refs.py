@@ -425,3 +425,47 @@ async def test_signal_lines_end_with_the_deep_link(db):
     assert lines == [
         f"• Lab results, 2027-08-31, p. 4 https://oncofiles.com/dashboard#doc={DOC_MONTH}&page=4"
     ]
+
+
+# ── 7. backward compatibility: no pre-existing key changes its value ──
+
+SNAPSHOT = Path(__file__).parent / "fixtures" / "source_refs_compat_snapshot.json"
+
+
+def _changed(old, new, path: str = "") -> list[str]:
+    """Every key path of ``old`` whose value differs in ``new`` (new keys in
+    ``new`` are allowed: #1051 only ADDS keys)."""
+    if isinstance(old, dict):
+        if not isinstance(new, dict):
+            return [path or "/"]
+        out: list[str] = []
+        for k, v in old.items():
+            out += [f"{path}/{k} missing"] if k not in new else _changed(v, new[k], f"{path}/{k}")
+        return out
+    if isinstance(old, list):
+        if not isinstance(new, list) or len(old) != len(new):
+            return [f"{path} length"]
+        return [c for i, (a, b) in enumerate(zip(old, new, strict=True))
+                for c in _changed(a, b, f"{path}[{i}]")]  # fmt: skip
+    return [] if old == new else [f"{path}: {old!r} -> {new!r}"]
+
+
+async def test_pre_existing_keys_keep_their_values(db):
+    """The snapshot was made by ``tests/source_refs_compat_fixture.py`` on
+    origin/main's code before #1051: fact_series, document_detail, timeline,
+    search_documents and dashboard_feed may only gain keys (``source_ref``,
+    ``fact_id``, ``dashboard_url``, ``drive_url``), never change one."""
+    from tests import source_refs_compat_fixture as fx
+
+    await fx.seed(db)
+    now = await fx.outputs(db)
+    snap = json.loads(SNAPSHOT.read_text())
+    assert set(snap) == set(now)
+    assert _changed(snap, now) == []
+    # the legacy fact_series source still means the DOCUMENT date
+    point = now["fact_series"]["series"]["HGB"]["values"][0]
+    assert point["source"]["date"] == "2027-02-03" and point["source_ref"]["date"] == "2027-02-02"
+    # the comparator itself notices a changed value
+    tampered = json.loads(json.dumps(now))
+    tampered["dashboard_feed"]["documents"][1]["url"] = None
+    assert _changed(snap, tampered)

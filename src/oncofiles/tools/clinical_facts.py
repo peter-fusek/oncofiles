@@ -1138,7 +1138,8 @@ async def dashboard_feed(
     {facts: [{id, code, at, value, value_text, unit, unit_source, unit_document_id, ref_low,
     ref_high, ref_source, ref_document_id, flag, verification, document_id, page}],
     documents: [{id, title, date,
-    category, institution, url, drive_url, dashboard_url}], duplicates: [...], generated_at, next_cursor}.
+    category, institution, url, drive_url, dashboard_url}], duplicates: [...], generated_at,
+    next_cursor}.
 
     * ``id`` is a stable fact id (UUID): the same fact keeps it across re-indexing.
     * ``at`` is ISO (date, or date and time as printed). A value dated from a
