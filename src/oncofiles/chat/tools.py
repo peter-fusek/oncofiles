@@ -802,6 +802,7 @@ class Candidate:
     date_precision: str | None = None  # day | month | range
     drive_url: str | None = None  # the row's own Drive copy (none for holding:)
     dashboard_url: str | None = None  # /dashboard#doc=<id>[&page=<n>]
+    match_text: str | None = None  # a search hit's page-text snippet (#1061)
 
 
 def _first(d: dict, *keys):
@@ -865,6 +866,7 @@ def _candidate(d: dict, doc_id: int | None) -> Candidate | None:
         date_precision=src.get("date_precision") or d.get("date_precision"),
         drive_url=drive if isinstance(drive, str) and drive.startswith("https://") else None,
         dashboard_url=dash,
+        match_text=d["match_snippet"] if isinstance(d.get("match_snippet"), str) else None,
     )
 
 

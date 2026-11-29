@@ -6,6 +6,7 @@ import asyncio
 import io
 import json
 import logging
+import re
 
 from fastmcp import Context
 
@@ -463,6 +464,8 @@ async def search_documents(
 
         update_peak_rss()
         rows = [_doc_to_dict(d) for d in docs]
+        if text and rows:
+            await _add_page_matches(db, pid, docs, rows, text.split())
         if match_event_dates and (date_from or date_to) and not text and offset == 0:
             rows = await _with_event_dates(db, pid, query, rows)
         await _add_sources(db, pid, rows)
@@ -471,17 +474,88 @@ async def search_documents(
         return json.dumps({"error": str(e)})
 
 
+# #1061: a hit on page text says which page matched and shows a short snippet
+# around the match (never the page), so a chat answer can cite that page.
+SNIPPET_MAX_CHARS = 240
+SNIPPET_BEFORE_CHARS = 60
+_SNIPPET_RSID = re.compile(r"\brs\d{3,}\b", re.I)
+
+
+def page_snippet(text: str, terms: list[str]) -> tuple[int, str] | None:
+    """(number of ``terms`` on the page, at most ``SNIPPET_MAX_CHARS`` of the
+    page text around the first one found), or None when no term is on it."""
+    flat = " ".join((text or "").split())
+    low = flat.casefold()
+    found = [(low.find(t.casefold()), t) for t in terms if t and t.casefold() in low]
+    if not found:
+        return None
+    pos = min(p for p, _t in found)
+    start = max(0, pos - SNIPPET_BEFORE_CHARS)
+    end = min(len(flat), start + SNIPPET_MAX_CHARS)
+    snippet = flat[start:end]
+    if start > 0:
+        snippet = "…" + snippet[1:]
+    if end < len(flat):
+        snippet = snippet[:-1] + "…"
+    return len({t.casefold() for _p, t in found}), snippet
+
+
+def _snippet_excluded(doc: Document, snippet: str) -> bool:
+    """Raw genotype documents (``llm_input.extraction_exclusion``) and any
+    snippet holding an rsID never get a snippet."""
+    from oncofiles.curated.llm_input import extraction_exclusion
+
+    try:
+        meta = json.loads(doc.structured_metadata) if doc.structured_metadata else None
+    except ValueError:
+        meta = "unreadable"
+    probe = {
+        "filename": doc.filename,
+        "mime_type": doc.mime_type,
+        "category": doc.category.value,
+        "structured_metadata": meta,
+    }
+    return extraction_exclusion(probe) is not None or bool(_SNIPPET_RSID.search(snippet))
+
+
+async def _add_page_matches(
+    db, pid: str, docs: list[Document], rows: list[dict], terms: list[str]
+) -> None:
+    """``matched_page`` + ``match_snippet`` (new keys, #1061) on every row
+    whose page text holds a query term: the page with the most terms (the
+    first such page on a tie). Patient-scoped read; rows without a page match
+    stay exactly as before."""
+    by_id = {d.id: d for d in docs}
+    pages = await db.matching_pages(patient_id=pid, document_ids=list(by_id), terms=terms)
+    for row in rows:
+        best: tuple[int, int, str] | None = None
+        for number, text in pages.get(row.get("id"), []):
+            hit = page_snippet(text, terms)
+            if hit and (best is None or hit[0] > best[0]):
+                best = (hit[0], number, hit[1])
+        doc = by_id.get(row.get("id"))
+        if best is None or doc is None or _snippet_excluded(doc, best[2]):
+            continue
+        row["matched_page"] = best[1]
+        row["match_snippet"] = best[2]
+
+
 async def _add_sources(db, pid: str, rows: list[dict]) -> None:
     """``source_ref`` (a SourceRef, #1051, a new key) on every search row: title without the
     patient's name, the document date (month precision #919), drive and
-    dashboard links (none of another patient: rows are this patient's)."""
+    dashboard links (none of another patient: rows are this patient's). A row
+    with a page match (#1061) points at that page, the snippet as evidence."""
     from oncofiles import source_refs
 
     docs = await source_refs.document_rows(db, pid, [r.get("id") for r in rows])
     tokens = await source_refs.patient_tokens(db, pid) if docs else set()
     for row in rows:
         row["source_ref"] = source_refs.build(
-            docs.get(row.get("id")), document_id=row.get("id"), patient_tokens=tokens
+            docs.get(row.get("id")),
+            document_id=row.get("id"),
+            page=row.get("matched_page"),
+            evidence=row.get("match_snippet"),
+            patient_tokens=tokens,
         )
 
 
