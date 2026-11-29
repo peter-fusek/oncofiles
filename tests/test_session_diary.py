@@ -425,6 +425,7 @@ DIARY_ACCESS_ALLOWLIST = {
     "request; never a model, Drive or fact source",
     "patient_erasure.py": "#856 erasure: FTS5 'optimize' of conversation_entries_fts after the "
     "erase commit, so erased diary tokens do not linger; reads no diary text",
+    "store_map.py": "#1052 table classification: names the table only, reads nothing",
 }
 # Extractors, indexers and every module that talks to a model.
 FORBIDDEN = ("curated/", "enhance.py", "doc_analysis.py", "tools/curated.py",
