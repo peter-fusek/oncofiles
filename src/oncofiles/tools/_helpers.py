@@ -10,7 +10,7 @@ from datetime import date
 from fastmcp import Context
 from fastmcp.utilities.types import Image
 
-from oncofiles import patient_context
+from oncofiles import patient_context, source_refs
 from oncofiles.database import Database
 from oncofiles.files_api import FilesClient
 from oncofiles.gdrive_client import GDriveClient
@@ -491,6 +491,8 @@ def _doc_to_dict(d: Document) -> dict:
         "category": d.category.value,
         "description": d.description,
         "gdrive_url": _gdrive_url(d.gdrive_id),
+        # #1051: the dashboard deep link ("Open in Oncofiles"), ids only
+        "dashboard_url": source_refs.dashboard_url(d.id),
     }
     if d.version > 1:
         result["version"] = d.version

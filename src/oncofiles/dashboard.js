@@ -913,19 +913,22 @@
           return;
         }
         var text = String(loc(t, 'text'));
-        if (t.role === 'assistant') renderChatAnswer(bubble.body, text);
+        if (t.role === 'assistant') renderChatAnswer(bubble.body, text, chatKnownIds(t.citations));
         else bubble.body.textContent = text;
         chatTurns.push({ role: t.role, content: text.slice(0, 3500) });
         if (t.role === 'assistant') {
           var cites = (Array.isArray(t.citations) ? t.citations : []).map(function (c) {
             var doc = c ? findDoc(c.document_id) : null;
-            // #1020: the category and the document date, never the filename
-            // (it often carries the patient's name)
+            // #1052: the server resolves stored ids through source_refs (label
+            // without the patient's name, date, links); the loaded row is the
+            // fallback. Never the filename (it often carries the patient's name).
             var cat = doc ? CATEGORY_TEXT[doc.category] : null;
             return {
-              document_id: c && c.document_id, page: c && c.page,
-              doc_label: cat ? cat[0] : '', doc_label_en: cat ? cat[1] : '',
-              doc_date: doc ? doc.document_date : null
+              document_id: c && c.document_id, page: c && c.page, fact_id: c && c.fact_id,
+              doc_label: (c && c.doc_label) || (cat ? cat[0] : ''),
+              doc_label_en: (c && c.doc_label_en) || (cat ? cat[1] : ''),
+              doc_date: (c && c.doc_date) || (doc ? doc.document_date : null),
+              dashboard_url: c && c.dashboard_url, drive_url: c && c.drive_url
             };
           });
           chatAppendSources(bubble, cites);
@@ -1187,7 +1190,7 @@
       var b = document.createElement('button');
       b.type = 'button';
       b.className = 'chat-cite' + (c.unverified ? ' is-unverified' : '');
-      b.setAttribute('data-action', 'openChatCitation|' + Number(c.document_id) + '|@this');
+      b.setAttribute('data-action', 'openChatCitation|' + Number(c.document_id) + '|@this|' + (Number(c.page) > 0 ? Number(c.page) : 0));
       // #1020: the core names the cited document by its category (or a short
       // title without the patient's name) in doc_label / doc_label_en; never
       // the raw filename. The demo's scripted citations (#1024) carry label /
@@ -1233,7 +1236,7 @@
       return s.split('|').map(function (c) { return chatPlain(c.trim()); });
     }
 
-    function chatTable(head, rows) {
+    function chatTable(head, rows, known) {
       var wrap = document.createElement('div');
       wrap.className = 'chat-table-wrap';
       wrap.setAttribute('tabindex', '0');  // keyboard scroll when wider than the phone
@@ -1256,7 +1259,7 @@
         var row = document.createElement('tr');
         for (var k = 0; k < Math.max(head.length, cells.length); k++) {
           var td = document.createElement('td');
-          td.textContent = cells[k] == null ? '' : cells[k];
+          chatTextWithRefs(td, cells[k] == null ? '' : cells[k], known);
           row.appendChild(td);
         }
         tbody.appendChild(row);
@@ -1266,7 +1269,49 @@
       return wrap;
     }
 
-    function renderChatAnswer(el, text) {
+    /** #1051: inline references "[doc 413 …]" / "[doc 9, 2027-…]" in an answer
+     *  become buttons that open that document, but ONLY for ids this answer's
+     *  citations or tool results named (``known``): an id the model invented
+     *  stays plain text. Built with createElement + textContent only. */
+    var CHAT_DOC_REF = /\[doc\s*#?\s*(\d{1,12})([^\]\n]{0,80})\]/gi;
+
+    function chatTextWithRefs(parent, text, known) {
+      var s = String(text);
+      var hits = [];
+      var m;
+      CHAT_DOC_REF.lastIndex = 0;
+      while (known && known.size && (m = CHAT_DOC_REF.exec(s)) !== null) {
+        if (known.has(Number(m[1]))) hits.push({ index: m.index, text: m[0], id: Number(m[1]) });
+      }
+      if (!hits.length) { parent.textContent = s; return parent; }  // plain text, as before
+      var last = 0;
+      for (var h = 0; h < hits.length; h++) {
+        m = hits[h];
+        var id = m.id;
+        if (m.index > last) parent.appendChild(document.createTextNode(s.slice(last, m.index)));
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'chat-doc-ref';
+        b.textContent = m.text;
+        b.setAttribute('aria-label', (dashLang === 'sk' ? 'Otvoriť dokument ' : 'Open document ') + id);
+        b.setAttribute('data-action', 'openChatCitation|' + id + '|@this|0');
+        parent.appendChild(b);
+        last = m.index + m.text.length;
+      }
+      if (last < s.length) parent.appendChild(document.createTextNode(s.slice(last)));
+      return parent;
+    }
+
+    /** The document ids an answer may link inline: its citations plus the
+     *  tool-result ids the core sent in ``done.doc_ids``. */
+    function chatKnownIds(citations, extra) {
+      var known = new Set();
+      (citations || []).forEach(function (c) { if (c && Number(c.document_id) > 0) known.add(Number(c.document_id)); });
+      (extra || []).forEach(function (id) { if (Number(id) > 0) known.add(Number(id)); });
+      return known;
+    }
+
+    function renderChatAnswer(el, text, known) {
       clearEl(el);
       var lines = String(text || '').split('\n');
       var plain = [];
@@ -1276,7 +1321,7 @@
         if (plain.length) {
           var p = document.createElement('div');
           p.className = 'chat-text';
-          p.textContent = chatPlain(plain.join('\n'));
+          chatTextWithRefs(p, chatPlain(plain.join('\n')), known);
           el.appendChild(p);
         }
         plain = [];
@@ -1293,7 +1338,7 @@
             rows.push(chatTableCells(lines[i]));
             i++;
           }
-          el.appendChild(chatTable(head, rows));
+          el.appendChild(chatTable(head, rows, known));
           continue;
         }
         if (CHAT_LIST_ITEM.test(line)) {
@@ -1303,7 +1348,7 @@
           list.className = 'chat-list';
           while (i < lines.length && CHAT_LIST_ITEM.test(lines[i]) && /^\s*\d/.test(lines[i]) === ordered) {
             var li = document.createElement('li');
-            li.textContent = chatPlain(lines[i].replace(CHAT_LIST_ITEM, ''));
+            chatTextWithRefs(li, chatPlain(lines[i].replace(CHAT_LIST_ITEM, '')), known);
             list.appendChild(li);
             i++;
           }
@@ -1317,13 +1362,13 @@
       return el;
     }
 
-    function openChatCitation(id, el) {
+    function openChatCitation(id, el, page) {
+      // #1051: the quick look of a listed row; a row not loaded (inbox, not yet
+      // indexed) goes the deep-link way (ACL'd detail, neutral 404)
       var docId = Number(id);
-      if (!findDoc(docId)) {
-        setChatState('info', 'Tento dokument nie je v zozname nižšie.', 'This document is not in the list below.');
-        return;
-      }
-      openQuickLook(docId, el);
+      var pg = Number(page) > 0 ? Number(page) : null;
+      if (findDoc(docId)) { quickLook.page = pg; openQuickLook(docId, el); return; }
+      openDocById(docId, pg, el);
     }
 
     function chatMessages() {
@@ -1500,6 +1545,7 @@
       setChatRunning(true);
       var raw = '';
       var citations = [];
+      var answerDocIds = [];  // #1051: tool-result ids the answer may link inline
       var disclaimer = '';
       var errorCode = null;
       var done = false;
@@ -1548,6 +1594,7 @@
             } else if (ev.type === 'done') {
               done = true;
               disclaimer = String(d.disclaimer || '');
+              if (Array.isArray(d.doc_ids)) answerDocIds = d.doc_ids;
               if (typeof d.conversation_id === 'string' && d.conversation_id) newConversation = d.conversation_id;
             } else if (ev.type === 'error') {
               errorCode = String(d.code || 'internal_error');
@@ -1613,7 +1660,8 @@
       if (disclaimer && body.slice(-disclaimer.length) === disclaimer) {
         body = body.slice(0, -disclaimer.length).replace(/\s+$/, '');
       }
-      renderChatAnswer(answer.body, body);  // #1020: tables and lists as real HTML
+      // #1020: tables and lists as real HTML; #1051: known "[doc N]" refs as links
+      renderChatAnswer(answer.body, body, chatKnownIds(citations, answerDocIds));
       chatTurns.push({ role: 'assistant', content: body.slice(0, 3500) });
       chatAppendSources(answer, citations);
       setChatState(null);
@@ -3365,6 +3413,7 @@
       // Clear the tiles and the list at once so the previous patient's data never lingers
       showSkeletons();
       docsData = [];
+      deepLinkDoc = null;
       docsSignature = '';
       openDoc = { id: null, data: null };
       activityData = null;
@@ -4947,6 +4996,7 @@
         renderDocs(docs);
         _swrSet('documents', docs);
         anyOk = true;
+        openPendingDeepLink();  // #1051: /dashboard#doc=<id>, once the list is there
       } catch (e) {
         if (!trackBreaker(e)) errors.push('documents: ' + e.message);
       }
@@ -5804,6 +5854,11 @@
         data.pages.forEach(function(page) {
           var pageDiv = document.createElement('div');
           pageDiv.className = 'doc-ocr-page';
+          // #1051: the cited page of a deep link or a chat chip is marked and scrolled to
+          if (overlay && quickLook.page && Number(page.page_number) === Number(quickLook.page)) {
+            pageDiv.classList.add('is-cited');
+            setTimeout(function () { if (pageDiv.isConnected) pageDiv.scrollIntoView({ block: 'nearest' }); }, 0);
+          }
 
           var header = document.createElement('div');
           header.className = 'doc-ocr-page-header';
@@ -5988,7 +6043,7 @@
     var thumbsOff = false;             // the route is not there (404): marks only
     var thumbPumpTimer = null;
     var thumbObserver = null;
-    var quickLook = { id: null, opener: null, details: {} };
+    var quickLook = { id: null, opener: null, details: {}, page: null };
     var IMAGE_EXT = { jpg: 1, jpeg: 1, png: 1, gif: 1, webp: 1, heic: 1, heif: 1, tif: 1, tiff: 1, bmp: 1 };
     var TEXT_DOC_EXT = { doc: 1, docx: 1, odt: 1, rtf: 1, txt: 1, md: 1, pages: 1 };
     var SORT_DIR_TEXT = {
@@ -6005,8 +6060,121 @@
 
     function findDoc(id) {
       for (var i = 0; i < docsData.length; i++) if (String(docsData[i].id) === String(id)) return docsData[i];
+      // #1051: a deep-linked document that is not in the list (not yet indexed)
+      if (deepLinkDoc && String(deepLinkDoc.id) === String(id)) return deepLinkDoc;
       return null;
     }
+
+    // ── Deep link to one document (#1051): /dashboard#doc=<id>[&page=<n>] ──
+    // Every channel (MCP dashboard_url, the chat chips, Signal) links here. The
+    // fragment never reaches a server log; the patient is the session's selected
+    // one, and the document is read only through the ACL'd /api/doc-detail
+    // (#867: a foreign and an unknown id give the same 404, so the page shows
+    // the same neutral message for both). Ids only, never a name or a token.
+    var deepLinkDoc = null;      // a pseudo row for a document not in the list
+    var deepLinkPending = null;  // {id, page} until the patient's documents are loaded
+    var DEEP_LINK_RE = /^#doc=(\d{1,12})(?:&page=(\d{1,5}))?$/;
+
+    function parseDocHash(hash) {
+      var m = DEEP_LINK_RE.exec(String(hash || ''));
+      if (!m) return null;
+      var id = Number(m[1]);
+      var page = m[2] ? Number(m[2]) : null;
+      return id > 0 ? { id: id, page: page && page > 0 ? page : null } : null;
+    }
+
+    var docLinkNoticeTimer = null;
+    function docLinkNotice(sk, en) {
+      var el = document.getElementById('doc-link-toast');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'doc-link-toast';
+        el.className = 'demo-toast';
+        el.setAttribute('role', 'status');
+        document.body.appendChild(el);
+      }
+      setI18n(el, sk, en);
+      el.classList.add('visible');
+      if (docLinkNoticeTimer) clearTimeout(docLinkNoticeTimer);
+      docLinkNoticeTimer = setTimeout(function () { el.classList.remove('visible'); }, 4500);
+    }
+
+    function docNotFound() {
+      // one neutral text for "not yours" and "does not exist" (#867, no oracle)
+      docLinkNotice('Tento dokument sa nenašiel.', 'This document was not found.');
+    }
+
+    /** Detail of a document of ``pid`` through the ACL'd route, or null (any refusal). */
+    async function fetchDocDetail(id, pid) {
+      if (DEMO) {
+        try {
+          var demoDetail = await apiFetch('/api/doc-detail/' + Number(id));
+          return demoDetail && !demoDetail.error ? demoDetail : null;
+        } catch (e) { return null; }
+      }
+      try {
+        var resp = await fetch('/api/doc-detail/' + Number(id) + '?patient_id=' + encodeURIComponent(pid), {
+          headers: { 'Authorization': authHeader() }
+        });
+        if (resp.status === 401) { logout(); return null; }
+        if (!resp.ok) return null;
+        var data = await resp.json();
+        return data && !data.error ? data : null;
+      } catch (e) { return null; }
+    }
+
+    /** Open one document by id: the quick look of a listed row, else its detail
+     *  fetched through the ACL'd route, else another of the caregiver's OWN
+     *  patients (switched only through the patient selector), else the neutral
+     *  not-found notice. */
+    async function openDocById(id, page, opener) {
+      var docId = Number(id);
+      if (!(docId > 0)) { docNotFound(); return; }
+      quickLook.page = page || null;
+      if (findDoc(docId)) { openQuickLook(docId, opener); return; }
+      var forPatient = currentPatientId;
+      var data = await fetchDocDetail(docId, forPatient);
+      if (forPatient !== currentPatientId) return;
+      if (data) {
+        deepLinkDoc = {
+          id: docId, filename: data.filename || '', category: data.category || null,
+          date: data.document_date || null, document_date: data.document_date || null,
+          institution: data.institution || '', stage: null, steps: {}
+        };
+        quickLook.details[docId] = data;
+        openQuickLook(docId, opener);
+        return;
+      }
+      if (!DEMO) {
+        var others = patientsCache.filter(function (p) {
+          return p.patient_id !== forPatient && !adminPatientIds.has(p.patient_id);
+        }).slice(0, 10);
+        for (var i = 0; i < others.length; i++) {
+          if (await fetchDocDetail(docId, others[i].patient_id)) {
+            var select = document.getElementById('patient-select');
+            if (select) select.value = others[i].patient_id;
+            deepLinkPending = { id: docId, page: page || null };
+            switchPatient(others[i].patient_id);  // the existing selector path
+            return;
+          }
+        }
+      }
+      docNotFound();
+    }
+
+    /** After the documents are loaded (or on hashchange): open the deep link. */
+    function openPendingDeepLink() {
+      var link = deepLinkPending || parseDocHash(location.hash);
+      if (!link || !currentPatientId) return;
+      deepLinkPending = null;
+      // consumed: the 60 s refresh never reopens it
+      try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+      openDocById(link.id, link.page, null);
+    }
+
+    window.addEventListener('hashchange', function () {
+      if (parseDocHash(location.hash)) openPendingDeepLink();
+    });
 
     function indexOfDoc(list, id) {
       for (var i = 0; i < list.length; i++) if (String(list[i].id) === String(id)) return i;
@@ -6396,7 +6564,8 @@
       if (!overlay || quickLook.id === null) return;
       var lastId = quickLook.id;
       var opener = quickLook.opener;
-      quickLook = { id: null, opener: null, details: {} };
+      quickLook = { id: null, opener: null, details: {}, page: null };
+      deepLinkDoc = null;  // #1051: a deep-linked row lives only while it is shown
       thumbLargeWanted = null;
       qLook = null;  // #976
       qPreviewLargeWanted = null;

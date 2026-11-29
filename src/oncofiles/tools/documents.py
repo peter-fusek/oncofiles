@@ -439,6 +439,9 @@ async def search_documents(
             (``document_date`` | ``event_date``) and an event match its
             ``event_dates``. Not combined with ``text``; ``institution`` and
             ``category`` still apply.
+
+    Every row has ``gdrive_url`` ("View original"), ``dashboard_url`` ("Open
+    in Oncofiles") and ``source`` (the channel-independent source reference).
     """
     from oncofiles.memory import query_slot
 
@@ -462,9 +465,24 @@ async def search_documents(
         rows = [_doc_to_dict(d) for d in docs]
         if match_event_dates and (date_from or date_to) and not text and offset == 0:
             rows = await _with_event_dates(db, pid, query, rows)
+        await _add_sources(db, pid, rows)
         return json.dumps({"documents": rows, "total": len(rows)})
     except ValueError as e:
         return json.dumps({"error": str(e)})
+
+
+async def _add_sources(db, pid: str, rows: list[dict]) -> None:
+    """``source`` (a SourceRef, #1051) on every search row: title without the
+    patient's name, the document date (month precision #919), drive and
+    dashboard links (none of another patient: rows are this patient's)."""
+    from oncofiles import source_refs
+
+    docs = await source_refs.document_rows(db, pid, [r.get("id") for r in rows])
+    tokens = await source_refs.patient_tokens(db, pid) if docs else set()
+    for row in rows:
+        row["source"] = source_refs.build(
+            docs.get(row.get("id")), document_id=row.get("id"), patient_tokens=tokens
+        )
 
 
 async def _with_event_dates(db, pid: str, query: SearchQuery, rows: list[dict]) -> list[dict]:

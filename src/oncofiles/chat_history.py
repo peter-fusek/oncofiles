@@ -14,8 +14,9 @@ it, so a foreign patient or conversation is simply "not found".
 * **Fail closed.** Without a key nothing is stored: :func:`store_message`
   returns None and counts ``key_missing``; the chat still answers, it just
   keeps no history.
-* **What is stored.** The text, citations as document ids + pages only (never
-  text), the local model id, grounding counts, a keyed hash of the caller.
+* **What is stored.** The text, citations as document ids + pages (+ the
+  stable ``fact_id`` of a fact, #1052) only (never text), the local model id,
+  grounding counts, a keyed hash of the caller.
 * **Never logged.** Logs and counters carry codes and counts only; the text
   never reaches a log, an e-mail, a cloud model or the index.
 * **Retention.** 90 days, then the trash, then purged 30 days later
@@ -52,6 +53,7 @@ TITLE_CHARS = 80
 
 _CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,59}$")
 _MODEL_RE = re.compile(r"^[A-Za-z0-9._:/@-]{1,200}$")
+_FACT_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 # In-memory counters since process start (codes -> counts), for operator
 # /readiness via the retention job's status. Never a patient id or text.
@@ -169,9 +171,19 @@ def _open_text(row: dict, patient_id: str) -> str | None:
 # ── sanitising the side data ──────────────────────────────────────────────
 
 
+def _fact_id(value) -> str | None:
+    """A stable fact id (``clinical_records.fhir_id``, a UUID) or None."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip().lower()
+    return value if _FACT_ID_RE.match(value) else None
+
+
 def clean_citations(citations: Any) -> list[dict]:
-    """Document ids and pages only: ``[{"document_id": int, "page": int|None}]``.
-    Every other key (text, evidence, file names) is dropped."""
+    """Ids only: ``[{"document_id": int, "page": int|None, "fact_id": str}]``
+    (``fact_id`` only when the citation is a fact, #1052). Every other key
+    (text, evidence, labels, links, file names) is dropped; titles, dates and
+    links are resolved again at read time (``source_refs``)."""
     out: list[dict] = []
     for item in citations or []:
         if not isinstance(item, dict):
@@ -183,6 +195,9 @@ def clean_citations(citations: Any) -> list[dict]:
         if isinstance(page, bool) or not isinstance(page, int) or page <= 0:
             page = None
         entry = {"document_id": doc, "page": page}
+        fact_id = _fact_id(item.get("fact_id"))
+        if fact_id:
+            entry["fact_id"] = fact_id
         if entry not in out:
             out.append(entry)
         if len(out) >= MAX_CITATIONS:

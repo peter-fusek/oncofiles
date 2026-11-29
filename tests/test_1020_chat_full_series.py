@@ -283,7 +283,8 @@ def test_chip_uses_doc_label_and_reopened_turns_never_show_the_filename():
     assert "c.label_en" in chip  # the demo's scripted twins keep working
     reopen = _js_fn("openChatConversation")
     assert "CATEGORY_TEXT[doc.category]" in reopen and "doc.filename" not in reopen
-    assert "renderChatAnswer(bubble.body, text)" in reopen
+    # #1051: known "[doc N]" refs of the reopened answer become links
+    assert "renderChatAnswer(bubble.body, text, chatKnownIds(t.citations))" in reopen
 
 
 # ── 5. tables and lists in the answer: real HTML, no innerHTML ──
@@ -295,7 +296,10 @@ def test_answer_rendering_never_uses_innerhtml():
     for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
         assert sink not in block
     assert "createElement('table')" in block and ".textContent =" in block
-    assert "renderChatAnswer(answer.body, body)" in _js_fn("sendChat")
+    # #1051: the answer's known document ids (citations + done.doc_ids)
+    assert "renderChatAnswer(answer.body, body, chatKnownIds(citations, answerDocIds))" in (
+        _js_fn("sendChat")
+    )
     assert ".chat-table-wrap { max-width: 100%; overflow-x: auto;" in CSS
 
 
