@@ -93,6 +93,9 @@ JSON_STEP_BUDGET = 800  # max_tokens of one JSON-loop reply (an action or the an
 # #1020 full series: a question asking for all / the intermediate values gets
 # room for a full list of ~60 rows (``router.wants_list``); others stay short.
 LIST_ANSWER_BUDGET = 1_600
+# #1020 p95: the grounding regeneration rewrites one sentence, so it gets a
+# short cap; a list question keeps its full budget (a capped table would be cut).
+REGENERATE_BUDGET = 500
 TOOL_RESULT_MODEL_BYTES = 2_500  # one tool result as the JSON loop shows it (series: own budget)
 TOOL_CONTEXT_BYTES = 8_000  # all tool results of one JSON-loop prompt (a full series + one more)
 EMPTY_RESULTS_STOP = 2  # tool calls in a row without new data end the JSON loop
@@ -146,6 +149,7 @@ class Stats:
             "checked": 0,
             "ungrounded": 0,
             "computed_allowed": 0,
+            "pruned": 0,
             "regenerated": 0,
             "replaced": 0,
         }  # fmt: skip
@@ -498,6 +502,12 @@ def answer_budget(question: str, default: int) -> int:
     return max(default, LIST_ANSWER_BUDGET) if router.wants_list(question) else default
 
 
+def regenerate_budget(question: str, budget: int) -> int:
+    """max_tokens of the grounding regeneration: ``REGENERATE_BUDGET`` at most,
+    except for a list question, which keeps ``budget`` (its table must fit)."""
+    return budget if router.wants_list(question) else min(budget, REGENERATE_BUDGET)
+
+
 async def _router_path(db, frame, plan, question, history, today, stats, emit, answer_lang):
     results: list[chat_tools.ToolResult] = []
     for name, args in plan.calls:
@@ -528,7 +538,7 @@ async def _router_path(db, frame, plan, question, history, today, stats, emit, a
     async def regenerate(bad: list[str]) -> str:
         emit(ChatEvent("status", {"status": "writing"}))
         again = user + "\n\n" + prompts.regenerate_note(bad)
-        return await _model(system, again, stats, budget)
+        return await _model(system, again, stats, regenerate_budget(question, budget))
 
     return text, results, regenerate
 
@@ -718,7 +728,9 @@ async def _json_path(db, frame, question, history, today, stats, emit, answer_la
             + f"\nYour action: {prior}\n[note] {prompts.regenerate_note(bad)} Reply with "
             '{"action": "answer", "text": "..."}.\n'
         )
-        action = _parse_action(await _model(system, again, stats, budget))
+        action = _parse_action(
+            await _model(system, again, stats, regenerate_budget(question, budget))
+        )
         return action["text"].strip() if action and action["action"] == "answer" else ""
 
     if text:
@@ -1001,6 +1013,11 @@ async def _guard(text, results, question, today, regenerate, stats, lang, doc_da
     if check.ok:
         return text
     stats.grounding["ungrounded"] += len(check.ungrounded)
+    # the cheap repair first: drop the one line / sentence with the bad token
+    pruned = grounding.prune(text, check.ungrounded, sources)
+    if pruned is not None:
+        stats.grounding["pruned"] += 1
+        return pruned
     stats.grounding["regenerated"] += 1
     text = await regenerate(check.ungrounded)
     if not text.strip():

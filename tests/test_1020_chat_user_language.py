@@ -344,7 +344,7 @@ def test_default_set_has_two_other_language_questions():
     assert other["other_language_de"].lang == "de" and "HGB" in other["other_language_de"].text
     for q in other.values():  # built so that detection reads them as intended
         assert language.detect(q.text, None) == q.lang
-    assert chs.SCORECARD_VERSION == "chat-scorecard-v5"
+    assert chs.SCORECARD_VERSION == "chat-scorecard-v6"
     assert chs.DEFAULT_SET_VERSION == "default-v3"
 
 

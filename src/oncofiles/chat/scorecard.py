@@ -55,7 +55,10 @@ from oncofiles.curated.scorecard import flatten, percentile
 # is decided by the core's reported ``answer_lang`` / ``phrase_lang`` (the text
 # detector only for cards without them); cards without answer text are not
 # counted.
-SCORECARD_VERSION = "chat-scorecard-v5"
+# v6 (#1020 prune): ``grounding.pruned`` per card and in the totals (an answer
+# repaired by dropping one line, without a second model call), so
+# ``regenerated`` alone no longer counts every ungrounded first answer.
+SCORECARD_VERSION = "chat-scorecard-v6"
 KIND = "chat"
 DEFAULT_SET_VERSION = "default-v3"  # v3: a documents_on_date question
 DEFAULT_LANG = "sk"
@@ -433,7 +436,14 @@ def card(
         "completion_tokens": _int((done or {}).get("completion_tokens")),
         "grounding": {
             k: _int(g.get(k))
-            for k in ("checked", "ungrounded", "computed_allowed", "regenerated", "replaced")
+            for k in (
+                "checked",
+                "ungrounded",
+                "computed_allowed",
+                "pruned",
+                "regenerated",
+                "replaced",
+            )
         },  # fmt: skip
         "ungrounded_shown": ungrounded,
         "citations": len(citations),
@@ -588,6 +598,7 @@ def totals(cards: list[dict], *, repeat: int = 1, lane_peak: dict | None = None)
             "pct_value_found": _pct(checks["found"], checks["found"] + checks["missing"]),
         },
         "grounding": {
+            "pruned": sum(c["grounding"].get("pruned", 0) for c in turns),
             "regenerated": sum(c["grounding"]["regenerated"] for c in turns),
             "replaced": sum(c["grounding"]["replaced"] for c in turns),
             "ungrounded_tokens": sum(c["grounding"]["ungrounded"] for c in turns),
