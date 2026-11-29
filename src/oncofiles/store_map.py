@@ -1,0 +1,135 @@
+"""Which store is authoritative for every DB table (#1052 store map).
+
+``docs/architecture/store_map.md`` is the one-page human map (Drive, DB, local
+encrypted files, memory, backups); this module is its machine-checked half for
+the database: every table of the migrated schema is classified as
+
+* ``AUTHORITATIVE_DB``: the database row IS the record. Losing it loses data
+  (only the backups and the pre-store copies hold it again).
+* ``READ_MODEL``: a copy rebuilt from another store: the patient's Drive
+  (curated indexer, local extraction jobs over the sidecar text), Gmail /
+  Calendar, the repo's migrations, or another table (full-text indexes).
+* ``OPERATIONAL``: queues, run history, audit and telemetry, rate counters,
+  bookkeeping. Needed to run the service, not part of the medical record.
+
+``tests/test_1052_store_map.py`` builds the schema from ``migrations/`` and
+fails on a table missing here (a new table is classified in the same PR) or a
+stale entry, and checks that the classified set equals the #856 data rights
+classification (``data_rights.REGISTRY`` + ``data_rights.NOT_PATIENT_DATA``),
+which says what an export and an erasure do with each table. The two lists
+answer different questions; neither copies the other's reasons.
+
+A ``note`` says what the copy is rebuilt from (read model) or why the row is
+authoritative where that is not obvious. Codes only, no patient data.
+"""
+
+from __future__ import annotations
+
+AUTHORITATIVE_DB = "authoritative_db"
+READ_MODEL = "read_model"
+OPERATIONAL = "operational"
+KINDS = frozenset({AUTHORITATIVE_DB, READ_MODEL, OPERATIONAL})
+
+# Verification and corrections of facts live only in the DB today; #1052
+# option A (maintainer decision 2026-11-28) journals them into the Drive sidecar.
+_MOVING = "verification/corrections: being moved to Drive journaling (#1052 option A)"
+
+_A, _R, _O = AUTHORITATIVE_DB, READ_MODEL, OPERATIONAL
+
+# table -> (kind, note)
+TABLES: dict[str, tuple[str, str]] = {
+    # ── read model: rebuilt from Drive by the curated indexer (#603) ─────
+    "documents": (
+        _R,
+        "curated mirror rows (gdrive:) rebuilt from the Drive tree by index_patient; "
+        "holding: rows index the local holding store (authoritative there until moved)",
+    ),
+    "document_pages": (_R, "curated-sidecar text from Drive; holding-local text from held files"),
+    "clinical_records": (_R, "rule / LLM facts re-derived from the sidecar text; " + _MOVING),
+    "fact_rereads": (_R, "verify-only re-read of the Drive original; " + _MOVING),
+    "encounters": (_R, "derived by fact extraction from the sidecar text"),
+    "practitioners": (_R, "derived by fact extraction from the sidecar text"),
+    "organizations": (_R, "shared directory, derived by fact extraction"),
+    "departments": (_R, "shared directory, derived by fact extraction"),
+    "devices": (_R, "shared list of extractor/model versions, written by extraction"),
+    # hard-data tables (#711): written by user-invoked local extraction jobs
+    "conditions": (_R, "LLM clinical extraction from the sidecar text; " + _MOVING),
+    "cancer_stages": (_R, "LLM clinical extraction from the sidecar text"),
+    "treatment_courses": (_R, "LLM clinical extraction from the sidecar text"),
+    "treatment_cycles": (_R, "LLM clinical extraction from the sidecar text"),
+    "medication_events": (_R, "LLM clinical extraction from the sidecar text"),
+    "procedures": (_R, "LLM clinical extraction from the sidecar text"),
+    "specimens": (_R, "hard-data table (#711), written only through database/_hard_facts.py"),
+    "reports": (_R, "hard-data table (#711), written only through database/_hard_facts.py"),
+    "codings": (_R, "codes attached by extraction; local lab codes seeded by migrations"),
+    "provenance": (_R, "one row per extracted fact, written with it"),
+    "identifiers": (_R, "attached by extraction (allowlisted systems only)"),
+    "links": (_R, "links between extracted entities"),
+    "document_cross_references": (
+        _R,
+        "legacy cloud call over document text (off while cloud AI is off)",
+    ),
+    "lab_values": (_R, "legacy cloud lab extraction; read only for patients without coded facts"),
+    "fact_codes": (_R, "vocabulary seeded by migrations (git)"),
+    # ── read model: other sources ────────────────────────────────────────
+    "email_entries": (_R, "copied from the patient's Gmail (legacy sync)"),
+    "calendar_entries": (_R, "copied from the patient's Calendar (legacy sync)"),
+    "documents_fts": (_R, "full-text index of documents, kept by triggers"),
+    "documents_fts_config": (_R, "FTS5 shadow table"),
+    "documents_fts_data": (_R, "FTS5 shadow table"),
+    "documents_fts_docsize": (_R, "FTS5 shadow table"),
+    "documents_fts_idx": (_R, "FTS5 shadow table"),
+    "conversation_entries_fts": (_R, "full-text index of the diary, kept by triggers"),
+    "conversation_entries_fts_config": (_R, "FTS5 shadow table"),
+    "conversation_entries_fts_data": (_R, "FTS5 shadow table"),
+    "conversation_entries_fts_docsize": (_R, "FTS5 shadow table"),
+    "conversation_entries_fts_idx": (_R, "FTS5 shadow table"),
+    # ── authoritative in the DB ──────────────────────────────────────────
+    "patients": (_A, "the patient profile"),
+    "patient_context": (_A, "profile and treatment context (DOB may also be in the README)"),
+    "patient_consents": (_A, "consent record"),
+    "curated_settings": (_A, "per-patient automatic-processing switch"),
+    "clinical_record_audit": (_A, "change history of facts; " + _MOVING),
+    "clinical_record_notes": (_A, "user notes on facts"),
+    "clinical_analyses": (_A, "stored analyses written through MCP"),
+    "treatment_events": (_A, "legacy user-entered treatment events"),
+    "document_references": (_A, "legacy event references to documents"),
+    "research_entries": (_A, "research notes written through MCP"),
+    "agent_state": (_A, "assistant state written through MCP"),
+    "conversation_entries": (_A, "session diary, local only (never Drive)"),
+    "chat_messages": (_A, "encrypted chat history (#1022)"),
+    "signal_bindings": (_A, "connected Signal senders (#1032)"),
+    "signal_link_codes": (_A, "one-time Signal link code hashes"),
+    "inbound_addresses": (_A, "document e-mail address token hashes (#950)"),
+    "inbound_quarantine": (_A, "quarantine items; files in local encrypted store until approved"),
+    "trial_accounts": (_A, "welcome@ trial state (#950)"),
+    "oauth_tokens": (_A, "Google grant + folder link (credential)"),
+    "patient_tokens": (_A, "patient bearer token hashes (credential)"),
+    "mcp_oauth_clients": (_A, "registered MCP OAuth apps"),
+    "mcp_oauth_tokens": (_A, "MCP connector token digests (credential)"),
+    "newsletter_subscribers": (_A, "waitlist addresses"),
+    # ── operational ──────────────────────────────────────────────────────
+    "inbound_jobs": (_O, "durable inbound mail queue (#952); done rows kept"),
+    "inbound_claimed_jobs": (_O, "unverified mail awaiting DKIM verification"),
+    "inbound_quarantine_tokens": (_O, "single-use quarantine action links"),
+    "curated_runs": (_O, "curated run / job / scorecard history"),
+    "sync_history": (_O, "legacy sync runs"),
+    "onboarding_events": (_O, "onboarding milestones"),
+    "activity_log": (_O, "audit of tool calls and user actions"),
+    "prompt_log": (_O, "cloud-AI call telemetry, 90-day retention"),
+    "dashboard_access_log": (_O, "dashboard access audit, 90-day retention (#868)"),
+    "patient_selection": (_O, "UI state: last selected patient"),
+    "session_revocations": (_O, "dashboard logout denylist"),
+    "signal_sender_limits": (_O, "per-sender Signal throttle counters"),
+    "schema_migrations": (_O, "migration bookkeeping"),
+    "sqlite_sequence": (_O, "SQLite internal"),
+}
+
+
+def kind_of(table: str) -> str:
+    """The table's class; KeyError for an unclassified table."""
+    return TABLES[table][0]
+
+
+def tables_of(kind: str) -> set[str]:
+    return {t for t, (k, _) in TABLES.items() if k == kind}
