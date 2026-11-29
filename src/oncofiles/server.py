@@ -2504,6 +2504,12 @@ and `gdrive_url`. Never state medical facts without a traceable source.
 4. `get_related_documents` returns related documents when links exist; an empty result \
 with a `note` is normal. Never present documents as linked unless the tool returns them.
 5. For lab trend analysis, reference the source `document_id` for each data point.
+6. Values, timeline rows and documents carry a `source_ref` object (document_id, fact_id, \
+page, title, date with date_kind, verification, `drive_url`, `dashboard_url`). \
+`drive_url` / `gdrive_url` opens the original in the user's Google Drive ("View \
+original"); `dashboard_url` opens the document in the Oncofiles dashboard after sign-in \
+("Open in Oncofiles"). Show both as clickable links next to every cited value; a \
+document without a Drive copy has only `dashboard_url`.
 
 CROSS-REFERENCES — links appear when available:
 - `same_visit` (`source: computed`): the same document date AND the same known institution \
@@ -2515,6 +2521,7 @@ documents of the same day or visit instead.
 
 RECOMMENDED WORKFLOW for chat clients:
 - Show GDrive links as clickable "View original" buttons alongside document summaries.
+- Show `dashboard_url` as a clickable "Open in Oncofiles" link next to each source.
 - Show PubMed/ClinicalTrials.gov links alongside research citations.
 - Use `get_related_documents` for drill-down into connected records when links exist.
 - In export packages, all entries include `gdrive_url` for offline verification.

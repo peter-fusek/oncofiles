@@ -20,8 +20,9 @@ from oncofiles.chat import language
 # the scorecard's ``prompt_version`` hashes this module, so a new revision is a
 # new definition, comparable only to itself.
 # v3: question language, short retry note; v4: full series (list every point, OMITTED lines);
-# v5: date questions (asked days, transparent not-found)
-PROMPT_REVISION = "chat-prompts-v5"
+# v5: date questions (asked days, transparent not-found);
+# v6: the grounding regeneration changes only the offending sentence, same length
+PROMPT_REVISION = "chat-prompts-v6"
 ANSWER_MAX_WORDS = 120
 
 DATA_OPEN = "<<<DATA"
@@ -329,5 +330,6 @@ def regenerate_note(tokens: list[str]) -> str:
         "Your previous answer contained numbers or dates that are not in the tool data: "
         + ", ".join(tokens[:12])
         + ". Answer again using only values copied from the tool data; if the data does not "
-        "contain them, say so."
+        "contain them, say so. Change only the sentence or line that holds them and keep the "
+        "answer as short as before."
     )

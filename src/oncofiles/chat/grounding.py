@@ -15,6 +15,9 @@ model). Tokens are normalised before they are compared:
   tokenising, so ``×10⁹/L`` is not the number 109;
 * marker names with digits (``CA 19-9``, ``CA 125``, ``CA 15-3``) are names.
 
+``prune`` is the cheap repair before a regeneration (#1020): it drops the one
+line or sentence that holds an ungrounded token, under strict conditions.
+
 A number the model computed is allowed only when the two source values it
 comes from (difference, sum or percent change) are both in the same answer
 and both grounded (``computed_ok``).
@@ -101,8 +104,9 @@ def _strip_notation(text: str) -> str:
     return _SUPERSCRIPT_RE.sub(" ", text)
 
 
-def tokens(text: str) -> list[str]:
-    """Normalised numbers and dates of a text, in order (see the module docstring)."""
+def _dates_masked(text: str) -> tuple[str, list[str]]:
+    """The folded text with notation, marker names and dates blanked out, and
+    the normalised dates found (the first stage of ``tokens``)."""
     folded = _MARKER_NAME_RE.sub(" ", fold(_strip_notation(text)))
     out: list[str] = []
     for pattern, conv in _DATE_PATTERNS:
@@ -115,6 +119,12 @@ def tokens(text: str) -> list[str]:
             return " " * len(m[0])
 
         folded = pattern.sub(repl, folded)
+    return folded, out
+
+
+def tokens(text: str) -> list[str]:
+    """Normalised numbers and dates of a text, in order (see the module docstring)."""
+    folded, out = _dates_masked(text)
     for m in _NUMBER_RE.finditer(folded):
         num = _norm_number(m[0])
         if re.fullmatch(r"\d", num):
@@ -193,3 +203,157 @@ def check(answer: str, sources: Iterable[str]) -> Check:
         if tok not in result.ungrounded:
             result.ungrounded.append(tok)
     return result
+
+
+# ── #1020 prune: drop the offending line instead of regenerating the answer ──
+
+# At most this many units may be dropped; a list (or table) with at least
+# ``PRUNE_LONG_LIST_ROWS`` data rows may lose ``PRUNE_MAX_UNITS_LONG_LIST``
+# rows (one bad row in six is still a mostly correct list; two in a short
+# list is not).
+PRUNE_MAX_UNITS = 1
+PRUNE_MAX_UNITS_LONG_LIST = 2
+PRUNE_LONG_LIST_ROWS = 6
+
+_TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$")
+_LIST_ROW_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
+# A sentence ends at . ! ? followed by space and an upper-case letter or "["
+# ("10. júna 2027" and "6. cyklus" never split; a date is checked again anyway).
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[A-ZÁÄČĎÉÍĹĽŇÓÔŔŠŤÚÝŽ\[])")
+_COUNT_RE = re.compile(r"(?<![\w.,])\d+(?![\w]|[.,]\d)")
+
+
+@dataclass
+class _Unit:
+    line: int  # index of the line it belongs to
+    text: str
+    kind: str  # header | sep | row | prose
+    table: int | None = None  # table id of a header / sep / row line
+
+
+def _units(text: str) -> list[_Unit]:
+    """Lines of a multi-line answer (list / table rows whole, prose lines split
+    into sentences), or the sentences of a single-paragraph answer."""
+    lines = text.split("\n")
+    units: list[_Unit] = []
+    table = None
+    tables = 0
+    for i, line in enumerate(lines):
+        if not line.strip():
+            table = None
+            continue
+        if line.lstrip().startswith("|") or _TABLE_SEP_RE.match(line):
+            nxt = lines[i + 1] if i + 1 < len(lines) else ""
+            if _TABLE_SEP_RE.match(line) and "-" in line:
+                units.append(_Unit(i, line, "sep", table))
+            elif table is None and _TABLE_SEP_RE.match(nxt) and "-" in nxt:
+                tables += 1
+                table = tables
+                units.append(_Unit(i, line, "header", table))
+            else:
+                units.append(_Unit(i, line, "row", table))
+            continue
+        table = None
+        if _LIST_ROW_RE.match(line):
+            units.append(_Unit(i, line, "row"))
+            continue
+        units.extend(_Unit(i, part, "prose") for part in _SENTENCE_SPLIT_RE.split(line) if part)
+    return units
+
+
+def _counts(text: str) -> list[int]:
+    """Bare integers of two or more outside a date (e.g. the 3 of "3 documents")."""
+    folded, _ = _dates_masked(text)
+    return [int(m[0]) for m in _COUNT_RE.finditer(folded) if int(m[0]) >= 2]
+
+
+def _recount(sentence: str, old: int, new: int) -> str | None:
+    """``sentence`` with its one bare ``old`` integer outside a date replaced by
+    ``new``, or None when there is not exactly one such integer."""
+    # fold character by character so positions match the original text
+    masked = "".join((fold(c) or " ")[0] for c in sentence)
+    for pattern, conv in _DATE_PATTERNS:
+        masked = pattern.sub(lambda m, conv=conv: " " * len(m[0]) if conv(m) else m[0], masked)
+    hits = list(re.finditer(rf"(?<![\w.,]){old}(?![\w]|[.,]\d)", masked))
+    if len(hits) != 1:
+        return None
+    start, end = hits[0].span()
+    return sentence[:start] + str(new) + sentence[end:]
+
+
+def prune(text: str, ungrounded: Iterable[str], sources: Iterable[str]) -> str | None:
+    """``text`` without the line(s) / sentence(s) that hold an ungrounded token,
+    or None when that is not safe (the caller then regenerates as before).
+
+    Accepted only when: at most ``PRUNE_MAX_UNITS`` units are dropped
+    (``PRUNE_MAX_UNITS_LONG_LIST`` for a list of ``PRUNE_LONG_LIST_ROWS``+ rows);
+    no table header / separator and not the first prose sentence (the direct
+    answer) is among them; a table keeps at least one data row; at least one
+    grounded number or date remains; and the pruned text passes ``check``.
+
+    Counts: when list rows are dropped, remaining prose that states a count (a
+    bare integer of two or more outside a date) would mislead. When only rows
+    are dropped and every such sentence holds exactly one count, equal to the
+    ORIGINAL number of rows (the list's own count, "On 10 June 2027 there are
+    3 documents:"), that integer is rewritten to the remaining row count when
+    it is two or more (a one would break the plural); otherwise those
+    sentences are dropped, the first one included, as long as a row remains.
+    Any other count → None. The rewritten text still has to pass ``check``
+    (single-digit integers are never checked; a larger new count must be in
+    the sources). Uses the same ``tokens`` as ``check``; pure, no logging.
+    """
+    bad_tokens = set(ungrounded)
+    sources = list(sources)
+    units = _units(text)
+    if not bad_tokens or not units:
+        return None
+    bad = [u for u in units if bad_tokens & set(tokens(u.text))]
+    if not bad:
+        return None
+    rows = sum(1 for u in units if u.kind == "row")
+    limit = PRUNE_MAX_UNITS_LONG_LIST if rows >= PRUNE_LONG_LIST_ROWS else PRUNE_MAX_UNITS
+    if len(bad) > limit:
+        return None
+    if any(u.kind in ("header", "sep") for u in bad):
+        return None
+    dropped = {id(u) for u in bad}
+    first_prose = next((u for u in units if u.kind == "prose"), None)
+    if first_prose is not None and id(first_prose) in dropped:
+        return None
+    kept = [u for u in units if id(u) not in dropped]
+    for t in {u.table for u in bad if u.table is not None}:
+        if not any(u.kind == "row" and u.table == t for u in kept):
+            return None
+    edited: dict[int, str] = {}  # id(unit) → rewritten text
+    if any(u.kind == "row" for u in bad):
+        counted = [u for u in kept if u.kind == "prose" and _counts(u.text)]
+        if counted:
+            if not all(u.kind == "row" for u in bad):
+                return None
+            if any(_counts(u.text) != [rows] for u in counted):
+                return None  # a count that is not the list's own
+            remaining = rows - len(bad)
+            if remaining < 1 or not any(u.kind == "row" for u in kept):
+                return None
+            rewritten = {id(u): _recount(u.text, rows, remaining) for u in counted}
+            if remaining >= 2 and all(rewritten.values()):
+                edited.update(rewritten)
+            else:
+                dropped |= {id(u) for u in counted}
+    out_lines: list[str] = []
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        if not line.strip():
+            if out_lines and out_lines[-1] != "":
+                out_lines.append("")
+            continue
+        parts = [u for u in units if u.line == i]
+        if all(id(u) in dropped for u in parts):
+            continue  # every unit of the line dropped
+        if any(id(u) in dropped or id(u) in edited for u in parts):
+            line = " ".join(edited.get(id(u), u.text) for u in parts if id(u) not in dropped)
+        out_lines.append(line)
+    pruned = "\n".join(out_lines).strip()
+    if not pruned or not tokens(pruned):
+        return None
+    return pruned if check(pruned, sources).ok else None

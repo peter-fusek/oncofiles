@@ -877,6 +877,23 @@ class FactsMixin:
         ) as cur:
             return {r["institution"]: r["n"] for r in _rows(await cur.fetchall())}
 
+    async def page_texts_like(
+        self, *, patient_id: str, patterns: tuple[str, ...], limit: int = 50
+    ) -> list[str]:
+        """Page texts of one patient's active documents matching any SQL LIKE
+        pattern (ASCII case-insensitive), at most ``limit``; the chat
+        scorecard's data-driven expectations (#1020). Never logged."""
+        if not patterns:
+            return []
+        likes = " OR ".join("dp.extracted_text LIKE ?" for _ in patterns)
+        async with self.db.execute(
+            "SELECT dp.extracted_text FROM document_pages dp "
+            "JOIN documents d ON d.id = dp.document_id "
+            f"WHERE d.patient_id = ? AND d.deleted_at IS NULL AND ({likes}) LIMIT ?",  # noqa: S608
+            (patient_id, *patterns, limit),
+        ) as cur:
+            return [r["extracted_text"] or "" for r in _rows(await cur.fetchall())]
+
     async def document_days(self, *, patient_id: str) -> list[tuple[str, int]]:
         """``(document_date, id)`` of one patient's visible dated documents,
         oldest first (the chat's year inference and the nearest documents of
@@ -1034,13 +1051,60 @@ class FactsMixin:
             return []
         async with self.db.execute(
             "SELECT d.id, COALESCE(d.title, d.filename) AS title, d.document_date, d.category, "
-            "COALESCE(o.code, d.institution) AS institution, d.gdrive_id, d.source_url "
-            "FROM documents d LEFT JOIN organizations o ON o.id = d.organization_id "
+            "COALESCE(o.code, d.institution) AS institution, d.gdrive_id, d.source_url, "
+            "d.file_id FROM documents d LEFT JOIN organizations o ON o.id = d.organization_id "
             f"WHERE d.patient_id = ? AND d.deleted_at IS NULL "
             f"AND d.id IN ({','.join('?' * len(document_ids))}) ORDER BY d.id",
             (patient_id, *document_ids),
         ) as cur:
             return _rows(await cur.fetchall())
+
+    # ── source references (#1051) ─────────────────────────────────────
+
+    async def source_document_rows(self, *, patient_id: str, document_ids: list[int]) -> list[dict]:
+        """The columns ``source_refs.build`` reads, for THIS patient's live
+        documents (a foreign, unknown or soft-deleted id is missing)."""
+        ids = sorted({int(d) for d in document_ids if d is not None})
+        out: list[dict] = []
+        for start in range(0, len(ids), 500):
+            chunk = ids[start : start + 500]
+            async with self.db.execute(
+                "SELECT id, title, filename, category, document_date, gdrive_id, file_id, "
+                "structured_metadata FROM documents WHERE patient_id = ? AND deleted_at IS NULL "
+                f"AND id IN ({','.join('?' * len(chunk))}) ORDER BY id",
+                (patient_id, *chunk),
+            ) as cur:
+                out += _rows(await cur.fetchall())
+        return out
+
+    async def fact_ids_for_rows(self, *, patient_id: str, row_ids: list[int]) -> dict[int, str]:
+        """Row id → stable fact id (stored ``fhir_id``, else computed as the
+        insert path would, ``effective_fact_ids``) of THIS patient's active
+        facts; a foreign or unknown row id is missing."""
+        ids = sorted({int(i) for i in row_ids if isinstance(i, int) and not isinstance(i, bool)})
+        stored: dict[int, str] = {}
+        missing_docs: set[int | None] = set()
+        wanted: set[int] = set()
+        for start in range(0, len(ids), 500):
+            chunk = ids[start : start + 500]
+            async with self.db.execute(
+                "SELECT id, fhir_id, source_document_id FROM clinical_records "
+                "WHERE patient_id = ? AND deleted_at IS NULL "
+                f"AND id IN ({','.join('?' * len(chunk))})",
+                (patient_id, *chunk),
+            ) as cur:
+                for r in _rows(await cur.fetchall()):
+                    if r["fhir_id"]:
+                        stored[r["id"]] = r["fhir_id"]
+                    else:
+                        wanted.add(r["id"])
+                        missing_docs.add(r["source_document_id"])
+        if wanted:
+            computed = await self.effective_fact_ids(
+                patient_id=patient_id, document_ids=list(missing_docs)
+            )
+            stored.update({rid: computed[rid] for rid in wanted if rid in computed})
+        return stored
 
     async def fact_code_local_codes(self) -> dict[str, dict[str, str]]:
         """Our code → {local system: the institution's abbreviation} (shared

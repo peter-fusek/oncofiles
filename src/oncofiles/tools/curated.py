@@ -5402,12 +5402,18 @@ async def _chat_question_set(db, pid: str, question_set: str):
         frame = await chat_core._frame(db, pid)
         catalog = await db.fact_catalog_rows(patient_id=pid)
         institutions = await db.document_institution_counts(patient_id=pid)
+        today = chat_core._today()
+        # #1020: q05 / q06 expectations from the patient's own data
+        planned = await db.planned_rows(patient_id=pid, from_day=today, limit=1)
+        pages = await db.page_texts_like(patient_id=pid, patterns=chs.BLOOD_GROUP_LIKE)
         return chs.build_default(
             catalog,
             institutions,
             frame.vocab.allowed_names,
             document_days=frame.vocab.doc_days,
-            today=chat_core._today(),
+            today=today,
+            planned_ahead=len(planned),
+            blood_group_on_record=chs.mentions_blood_group(pages),
         )
     return await asyncio.to_thread(chs.load_file, question_set)
 

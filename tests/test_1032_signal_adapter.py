@@ -427,8 +427,12 @@ async def test_sources_as_short_lines(db, family):
     parts = await sig.format_answer(db, family["first"], result, "sk")
     text = parts[0]
     assert "Zdroje:" in text
-    assert "• 20270115_AlphaOne_Clinic_Labs_BloodCount, 2027-01-15, s. 2" in text
-    assert "• dokument #999999, 2027-01-16" in text
+    # #1051: the label (category, never the file name) and the deep link
+    assert (
+        f"• Ostatné, 2027-01-15, s. 2 https://oncofiles.com/dashboard#doc={doc.id}&page=2" in text
+    )
+    assert "AlphaOne" not in text
+    assert "• dokument #999999, 2027-01-16 https://oncofiles.com/dashboard#doc=999999" in text
     assert text.endswith(prompts.DISCLAIMER["sk"])
     # a document of another patient is never named
     other = await sig.source_lines(db, family["beta"], result["citations"][:1], "sk")

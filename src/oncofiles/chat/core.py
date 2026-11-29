@@ -70,7 +70,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
-from oncofiles import cloud_guard
+from oncofiles import cloud_guard, source_refs
 from oncofiles.chat import dates, grounding, language, prompts, router
 from oncofiles.chat import tools as chat_tools
 from oncofiles.chat.scope import chat_scope
@@ -93,6 +93,15 @@ JSON_STEP_BUDGET = 800  # max_tokens of one JSON-loop reply (an action or the an
 # #1020 full series: a question asking for all / the intermediate values gets
 # room for a full list of ~60 rows (``router.wants_list``); others stay short.
 LIST_ANSWER_BUDGET = 1_600
+# #1020 p95: the grounding regeneration rewrites one sentence, so it gets a
+# short cap; a list question keeps its full budget (a capped table would be cut).
+REGENERATE_BUDGET = 500
+# A documents_on_dates answer is a list of at most ``router.DATE_LIST_LIMIT``
+# matches (production: ~680 tokens), never a full lab table: its regeneration
+# is capped here whatever ``router.wants_list`` says, and not lower, so the
+# short list is never cut.
+REGENERATE_DATE_BUDGET = ROUTER_ANSWER_BUDGET
+SEARCHED_DAYS_MAX = 62  # a longer searched range is not spelled out day by day
 TOOL_RESULT_MODEL_BYTES = 2_500  # one tool result as the JSON loop shows it (series: own budget)
 TOOL_CONTEXT_BYTES = 8_000  # all tool results of one JSON-loop prompt (a full series + one more)
 EMPTY_RESULTS_STOP = 2  # tool calls in a row without new data end the JSON loop
@@ -146,6 +155,7 @@ class Stats:
             "checked": 0,
             "ungrounded": 0,
             "computed_allowed": 0,
+            "pruned": 0,
             "regenerated": 0,
             "replaced": 0,
         }  # fmt: skip
@@ -498,6 +508,16 @@ def answer_budget(question: str, default: int) -> int:
     return max(default, LIST_ANSWER_BUDGET) if router.wants_list(question) else default
 
 
+def regenerate_budget(question: str, budget: int, intent: str | None = None) -> int:
+    """max_tokens of the grounding regeneration: ``REGENERATE_BUDGET`` at most,
+    except for a list question, which keeps ``budget`` (its table must fit);
+    the ``documents_on_dates`` intent is keyed on the intent, not the wording:
+    ``REGENERATE_DATE_BUDGET`` at most."""
+    if intent == "documents_on_dates":
+        return min(budget, REGENERATE_DATE_BUDGET)
+    return budget if router.wants_list(question) else min(budget, REGENERATE_BUDGET)
+
+
 async def _router_path(db, frame, plan, question, history, today, stats, emit, answer_lang):
     results: list[chat_tools.ToolResult] = []
     for name, args in plan.calls:
@@ -509,11 +529,13 @@ async def _router_path(db, frame, plan, question, history, today, stats, emit, a
             )
     blocks = "\n\n".join(prompts.data_block(r.name, r.args, r.text) for r in results)
     matches = ""
+    extra_sources: list[str] = []
     if plan.intent == "documents_on_dates":
         summary, found = date_matches(plan.windows, results)
         if not found:  # nothing on or next to any asked day: the transparent not-found
-            return "", results, _no_regenerate
+            return "", results, _no_regenerate, []
         matches = f"\n\n{summary}"
+        extra_sources = [summary, searched_days(plan.calls)]
     user = (
         prompts.history_block(history)
         + f"Question: {question}\n\nTool results:\n{blocks or '(none)'}{matches}"
@@ -528,9 +550,10 @@ async def _router_path(db, frame, plan, question, history, today, stats, emit, a
     async def regenerate(bad: list[str]) -> str:
         emit(ChatEvent("status", {"status": "writing"}))
         again = user + "\n\n" + prompts.regenerate_note(bad)
-        return await _model(system, again, stats, budget)
+        cap = regenerate_budget(question, budget, plan.intent)
+        return await _model(system, again, stats, cap)
 
-    return text, results, regenerate
+    return text, results, regenerate, extra_sources
 
 
 def _parse_action(raw: str) -> dict | None:
@@ -620,10 +643,11 @@ def _model_view(result: chat_tools.ToolResult) -> str:
     text = result.text
     budget = model_budget(result.name)
     if result.ok and len(text.encode()) > budget:
+        shown = chat_tools.model_data(result.data)  # a new copy: data stays whole
         if chat_tools.has_renderer(result.name):  # compact rows; omissions are written out
-            text = chat_tools.render(result.name, result.data, result.args, budget)
+            text = chat_tools.render(result.name, shown, result.args, budget)
         else:
-            text = chat_tools.fit(copy.deepcopy(result.data), budget)
+            text = chat_tools.fit(copy.deepcopy(shown), budget)
     return prompts.data_block(result.name, result.args, text)
 
 
@@ -718,12 +742,16 @@ async def _json_path(db, frame, question, history, today, stats, emit, answer_la
             + f"\nYour action: {prior}\n[note] {prompts.regenerate_note(bad)} Reply with "
             '{"action": "answer", "text": "..."}.\n'
         )
-        action = _parse_action(await _model(system, again, stats, budget))
+        action = _parse_action(
+            await _model(system, again, stats, regenerate_budget(question, budget))
+        )
         return action["text"].strip() if action and action["action"] == "answer" else ""
 
     if text:
         emit(ChatEvent("status", {"status": "writing"}))
-    return text, results, regenerate
+    # nothing deterministic to add: the loop's tool arguments come from the
+    # model, so they never ground its own answer
+    return text, results, regenerate, []
 
 
 # ── #1020 date questions: which result belongs to which asked day ──
@@ -759,6 +787,19 @@ def _rows_of(results: list[chat_tools.ToolResult]) -> list[tuple[str, list[date]
                     ref = f" doc {did}" if isinstance(did, int) else ""
                     out.append((f"{kind}{ref}", [day]))
     return out
+
+
+def searched_days(calls: list[tuple[str, dict]]) -> str:
+    """Every day the router's date plan searched (``date_from`` … ``date_to``
+    of its own calls, built from the question and today, never by the model):
+    a grounding source, so "nothing on <the neighbouring day>" is grounded."""
+    days: list[str] = []
+    for _name, args in calls:
+        lo, hi = _day(args.get("date_from")), _day(args.get("date_to"))
+        if lo is None or hi is None or (hi - lo).days > SEARCHED_DAYS_MAX:
+            continue
+        days += [(lo + timedelta(days=i)).isoformat() for i in range((hi - lo).days + 1)]
+    return "Searched days: " + " ".join(dict.fromkeys(days))
 
 
 def date_matches(windows: list[tuple[str, str]], results) -> tuple[str, bool]:
@@ -870,6 +911,9 @@ def _cited(candidates) -> list[dict]:
             "date": c.date, "evidence": c.evidence, "verification": c.verification,
             "verification_label": c.verification_label,
             "unverified": c.verification == "unverified",
+            # #1052: the row's own source (``_label_citations`` completes it)
+            "fact_id": c.fact_id, "date_kind": c.date_kind, "date_precision": c.date_precision,
+            "drive_url": c.drive_url, "dashboard_url": c.dashboard_url,
         })  # fmt: skip
         if len(out) >= MAX_CITATIONS:
             break
@@ -926,81 +970,71 @@ def _fallback_citations(text: str, results: list[chat_tools.ToolResult], route: 
     return _cited(picked)
 
 
-_GENERIC_CATEGORIES = frozenset({"", "other", "unknown"})
-_DOC_LABEL_FALLBACK = ("Dokument", "Document")
-
-
-def _safe_title(title, patient_tokens: set[str]) -> str | None:
-    """A short document title for a chip, or None: never one holding a name
-    token of this patient (a filename-like title often carries it), never a
-    file name (an extension) and never a long one."""
-    if not isinstance(title, str):
-        return None
-    title = " ".join(title.split())
-    if not title or len(title) > 60 or re.search(r"\.[A-Za-z0-9]{2,4}$", title):
-        return None
-    if patient_tokens and any(
-        router._matches(w, patient_tokens) for w in router.name_tokens(title)
-    ):
-        return None
-    return title
-
-
-def doc_label(row: dict | None, patient_tokens: set[str]) -> tuple[str, str]:
-    """(SK, EN) chip label of a cited document: the category label, else a
-    short title from its metadata (no patient name, no file name), else
-    "Dokument" / "Document". Never the raw filename."""
-    from oncofiles import vocab
-
-    if not row:
-        return _DOC_LABEL_FALLBACK
-    category = str(row.get("category") or "")
-    if category not in _GENERIC_CATEGORIES:
-        sk = vocab.label("document_category", category, "sk")
-        en = vocab.label("document_category", category, "en")
-        if sk and en:
-            return sk, en
-    title = _safe_title(row.get("title"), patient_tokens)
-    if title:
-        return title, title
-    if category == "other":
-        return vocab.label("document_category", "other", "sk") or "Iné", "Other"
-    return _DOC_LABEL_FALLBACK
+# #1052: the chip label lives in ``source_refs`` (one implementation for every
+# channel); these names stay for the callers and tests of #1050.
+_safe_title = source_refs.safe_title
+doc_label = source_refs.doc_label
 
 
 async def _label_citations(db, pid: str, citations: list[dict], frame: Frame) -> None:
-    """Add ``doc_label`` / ``doc_label_en`` / ``doc_category`` / ``doc_date`` to
-    every document citation (#1020: chips read "Document · date" before).
-    Sequential reads on the one connection, this patient only."""
-    rows: dict[int, dict | None] = {}
+    """Complete every citation with its SourceRef (``source``, #1051) and the
+    chip fields ``doc_label`` / ``doc_label_en`` / ``doc_category`` /
+    ``doc_date``. One read of this patient's documents (a foreign id is
+    simply missing and gets the generic label and no Drive link)."""
+    ids = [c.get("document_id") for c in citations if isinstance(c.get("document_id"), int)]
+    try:
+        rows = await source_refs.document_rows(db, pid, ids)
+    except Exception as exc:  # noqa: BLE001 - a label never breaks the answer
+        logger.warning("chat: citation label read failed (%s)", type(exc).__name__)
+        rows = {}
     for c in citations:
         did = c.get("document_id")
-        if not isinstance(did, int):
-            continue
-        if did not in rows:
-            try:
-                rows[did] = await db.document_row(patient_id=pid, document_id=did)
-            except Exception as exc:  # noqa: BLE001 - a label never breaks the answer
-                logger.warning("chat: citation label read failed (%s)", type(exc).__name__)
-                rows[did] = None
-        row = rows[did]
-        c["doc_label"], c["doc_label_en"] = doc_label(row, frame.patient_tokens)
-        c["doc_category"] = (row or {}).get("category")
-        c["doc_date"] = (row or {}).get("document_date")
+        row = rows.get(did) if isinstance(did, int) else None
+        ref = source_refs.build(
+            row,
+            document_id=did,
+            fact_id=c.get("fact_id"),
+            page=c.get("page"),
+            evidence=c.get("evidence"),
+            date=c.get("date"),
+            date_kind=c.get("date_kind"),
+            date_precision=c.get("date_precision"),
+            verification=c.get("verification"),
+            verification_label=c.get("verification_label"),
+            patient_tokens=frame.patient_tokens,
+        )
+        c["source"] = ref
+        c["drive_url"], c["dashboard_url"] = ref["drive_url"], ref["dashboard_url"]
+        if isinstance(did, int):
+            c["doc_label"], c["doc_label_en"] = doc_label(row, frame.patient_tokens)
+            c["doc_category"] = (row or {}).get("category")
+            c["doc_date"] = source_refs.document_date(row)[0]
 
 
-async def _guard(text, results, question, today, regenerate, stats, lang, doc_days=None) -> str:
-    """Empty-answer and grounding guards; returns the text to show."""
+async def _guard(
+    text, results, question, today, regenerate, stats, lang, doc_days=None, extra_sources=()
+) -> str:
+    """Empty-answer and grounding guards; returns the text to show.
+
+    ``extra_sources``: deterministic text the path showed the model besides the
+    tool results (the date plan's "Asked days" summary and searched days,
+    built only from the question, today and the tool results)."""
     if not text.strip():
         stats.result, stats.not_found_reason = "not_found", _empty_reason(stats, results)
         return _not_found_text(results, lang, doc_days)
-    sources = [r.text for r in results] + [question, today]
+    sources = [r.text for r in results] + [question, today, *extra_sources]
+    chat_tools.record_sources(list(extra_sources))
     check = grounding.check(text, sources)
     stats.grounding["checked"] += check.checked
     stats.grounding["computed_allowed"] += check.computed_allowed
     if check.ok:
         return text
     stats.grounding["ungrounded"] += len(check.ungrounded)
+    # the cheap repair first: drop the one line / sentence with the bad token
+    pruned = grounding.prune(text, check.ungrounded, sources)
+    if pruned is not None:
+        stats.grounding["pruned"] += 1
+        return pruned
     stats.grounding["regenerated"] += 1
     text = await regenerate(check.ungrounded)
     if not text.strip():
@@ -1060,6 +1094,7 @@ async def _turn(
             today = _today()
             emit(ChatEvent("status", {"status": "routing"}))
             citations: list[dict] = []
+            doc_ids: list[int] = []  # #1051: ids the answer may link inline
             if router.other_person(question, frame.vocab.allowed_names, detected):
                 stats.route, stats.result = "refused", "refused"
                 shown = prompts.REFUSE_OTHER_PERSON[phrase_lang]
@@ -1072,15 +1107,17 @@ async def _turn(
                 if plan is not None:
                     stats.route = f"router:{plan.intent}"
                     stats.date_intent = plan.intent == "documents_on_dates"
-                    text, results, regen = await _router_path(
+                    text, results, regen, extra = await _router_path(
                         db, frame, plan, question, history, today, stats, routed, lang
                     )
                 else:
-                    text, results, regen = await _json_path(
+                    text, results, regen, extra = await _json_path(
                         db, frame, question, history, today, stats, routed, lang
                     )
                 doc_days = frame.vocab.doc_days
-                shown = await _guard(text, results, question, today, regen, stats, lang, doc_days)
+                shown = await _guard(
+                    text, results, question, today, regen, stats, lang, doc_days, extra
+                )
                 if stats.result == "answered":
                     citations = _citations(shown, results) or _fallback_citations(
                         shown, results, stats.route
@@ -1096,13 +1133,14 @@ async def _turn(
                         shown = _not_found_text(results, lang, doc_days)
                     else:
                         await _label_citations(db, pid, citations, frame)
+                doc_ids = linkable_ids(shown, results, citations, doc_days)
             emit(ChatEvent("delta", {"text": shown}))
             if any(c["unverified"] for c in citations):
                 emit(ChatEvent("delta", {"text": "\n\n" + prompts.UNVERIFIED_NOTE[phrase_lang]}))
             for c in citations:
                 emit(ChatEvent("citation", c))
             emit(ChatEvent("delta", {"text": "\n\n" + prompts.DISCLAIMER[phrase_lang]}))
-            emit(ChatEvent("done", _done(stats, t0, len(citations), lang)))
+            emit(ChatEvent("done", {**_done(stats, t0, len(citations), lang), "doc_ids": doc_ids}))
     except ModelUnavailableError as exc:
         error_code = exc.code
         err = _error(exc.code, lang)
@@ -1129,6 +1167,22 @@ async def _turn(
         if error_code != "cancelled":
             await _audit(db, pid, principal, stats, seconds, error_code, lang)
         emit(None)
+
+
+MAX_LINKABLE_IDS = 50
+
+
+def linkable_ids(shown: str, results, citations: list[dict], doc_days=None) -> list[int]:
+    """Document ids an inline "[doc N]" of this answer may link (#1051): the
+    citations' and this turn's tool results' ids, plus, in the server-built
+    not-found text, the patient's own nearest documents (``doc_days``). An id
+    the model wrote that none of these named is never linked. Ids only."""
+    ids = {c.get("document_id") for c in citations}
+    ids |= {c.document_id for c in chat_tools.citation_candidates(results)}
+    if not citations:  # the not-found text (server-built) names the nearest own documents
+        own = {i for _d, i in doc_days or []}
+        ids |= {int(m) for m in _DOC_REF.findall(grounding.fold(shown))} & own
+    return sorted(i for i in ids if isinstance(i, int) and i > 0)[:MAX_LINKABLE_IDS]
 
 
 def _done(stats: Stats, t0: float, n_citations: int, lang: str) -> dict:
