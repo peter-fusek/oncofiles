@@ -4435,6 +4435,16 @@ async def readiness(request: Request) -> JSONResponse:
         from oncofiles import inbound_quarantine as _inbound_quarantine
 
         result["inbound_quarantine_purge"] = _inbound_quarantine.purge_overview()
+        # #1052: where incoming documents are (received / stored locally /
+        # Drive inbox / failed) per patient id prefix, with age alerts.
+        # Three bounded sequential queries, cached 60 s; operator-only,
+        # never on /health. Codes and counts only.
+        from oncofiles import delivery_ledger
+
+        try:
+            result["delivery_ledger"] = await delivery_ledger.ledger(db)
+        except Exception:
+            result["delivery_ledger"] = None
         return JSONResponse(result)
     except Exception:
         logger.exception("Readiness check failed")
