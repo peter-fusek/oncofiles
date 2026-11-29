@@ -2896,8 +2896,10 @@ async def start_reocr_compare(
     a separate OCR model), validated and checked ``loaded`` exactly like the
     scorecards' override before any job, slot or Drive call.
     ``reasoning_marker`` ("on" | "off" | None, #1044): the per-job #770 marker
-    A/B, validated like the extractors' override before anything starts;
-    None keeps today's requests exactly."""
+    A/B, validated like the extractors' override before anything starts.
+    Since the #1044 switch "on" = production's OCR request (thinking off +
+    marker), "off" = the pre-switch request, None = production as configured
+    (``LOCAL_LLM_OCR_REASONING_MARKER``)."""
     from oncofiles.curated import llm, llm_extract_call
     from oncofiles.curated.reocr_compare import COMPARE_MAX_DOCS
 
@@ -2981,11 +2983,13 @@ async def curated_reocr_compare(
             is loaded or downloaded. Echoed in the report's ``settings``.
         reasoning_marker: "on" | "off" | null, for this job only (#1044):
             the #770 reasoning-marker A/B. "on" sends the marker and
-            thinking off on every transcription call (both passes, the
-            halves, the probe readings) and the marker on the orientation
-            question; "off" sends no marker; the near-empty retry keeps its
-            own thinking-off marker, as in production. null = today's
-            requests exactly. Echoed in ``settings`` and the usage records.
+            thinking off on every call of the read (both passes, the
+            halves, the probe readings, the orientation question): the
+            production OCR request since the #1044 switch; "off" reproduces
+            the pre-switch requests (no marker; passes per REOCR_THINKING,
+            the orientation question thinking off); the near-empty retry
+            keeps its own thinking-off marker either way. null = production
+            as configured. Echoed in ``settings`` and the usage records.
     """
     from oncofiles.tools._helpers import _require_admin_or_raise
 

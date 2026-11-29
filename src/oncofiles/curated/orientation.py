@@ -73,7 +73,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from oncofiles import config
-from oncofiles.curated import llm
+from oncofiles.curated import llm, ocr_mode
 from oncofiles.curated.ocr_markers import ROTATED_REGION
 
 logger = logging.getLogger(__name__)
@@ -360,8 +360,10 @@ def ask_rotation(
     ``model`` (``None`` = ``LOCAL_LLM_MODEL``): another loaded LM Studio model
     for this call only; only the dry re-OCR compare passes it, and only then
     is it sent, so every production request is unchanged.
-    ``reasoning_marker`` (``None`` = env, #1044): the dry re-OCR compare's
-    per-job marker override, passed to ``llm.chat`` only when given."""
+    Sent with thinking off through the reasoning marker (``ocr_mode``,
+    #1044; rollback ``LOCAL_LLM_OCR_REASONING_MARKER=false``).
+    ``reasoning_marker`` (``None`` = production): the dry re-OCR compare's
+    per-job override; ``False`` reproduces the pre-#1044 request."""
     try:
         small = _render(png, 0, ORIENT_MAX_SIDE)
     except Exception as exc:  # not a decodable image: nothing to ask about
@@ -375,12 +377,11 @@ def ask_rotation(
             ORIENTATION_PROMPT,
             [{"type": "text", "text": "How is this page turned?"}, llm.image_part(small)],
             max_tokens=ORIENT_BUDGET,
-            thinking=False,
             client=client,
             caller="orientation",
+            **ocr_mode.orientation_mode(reasoning_marker),  # #1044: thinking off + marker
             **({"info": info} if info is not None else {}),
             **({"model": model} if model is not None else {}),
-            **({"reasoning_marker": reasoning_marker} if reasoning_marker is not None else {}),
         )
         guess = parse_orientation(answer)
     except llm.LocalLLMError as exc:

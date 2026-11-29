@@ -474,8 +474,9 @@ def chat(
     ``reasoning_marker`` (``None`` = env ``LLM_REASONING_MARKER``; #770): when
     on, no ``/no_think`` is sent anywhere; with ``thinking=False`` the system
     message ends with ``REASONING_OFF_MARKER``, otherwise it is sent bare.
-    Only the extractor call path passes it, explicitly per call (never global
-    state); every other caller follows the env. Off = byte-identical request.
+    The extractor call path, the chat and every OCR call (``ocr_mode``,
+    #1044) pass it explicitly per call (never global state); every other
+    caller (classification) follows the env. Off = byte-identical request.
     ``model`` (``None`` = ``LOCAL_LLM_MODEL``): another LM Studio model id for
     this call only. Only the dry-run scorecards pass it (validated with
     ``model_override_error`` and ``model_refusal`` first); every production

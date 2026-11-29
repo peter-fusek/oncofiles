@@ -109,7 +109,14 @@ from datetime import datetime
 
 from oncofiles import config
 from oncofiles.curated import extract as extract_mod
-from oncofiles.curated import fact_review_journal, llm, llm_lanes, ocr_markers, orientation
+from oncofiles.curated import (
+    fact_review_journal,
+    llm,
+    llm_lanes,
+    ocr_markers,
+    ocr_mode,
+    orientation,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -469,13 +476,15 @@ def _vision_passes(
     (validated by the tool first); it is sent only when given, so every
     production request body is unchanged, and the usage records then carry it.
 
-    ``reasoning_marker`` (``None`` = today's behaviour, #1044): the dry re-OCR
-    compare's per-job #770 marker A/B. Given, it is passed explicitly to every
-    call of this read: the orientation question, the probe readings, both
-    passes and the second-pass halves get ``reasoning_marker=<it>`` and, when
-    on, ``thinking=False`` (off keeps ``REOCR_THINKING``); the near-empty
-    retry keeps ``extract.RETRY_MODE`` (thinking off, marker on), which is what
-    production's retry already sends, so "off" reproduces production exactly.
+    Every call of this read (orientation question, probe readings, both
+    passes, second-pass halves) is sent with thinking off through the #770
+    marker (``ocr_mode``, #1044; rollback ``LOCAL_LLM_OCR_REASONING_MARKER=
+    false``, and ``REOCR_THINKING=on`` for the passes only).
+    ``reasoning_marker`` (``None`` = production): the dry re-OCR compare's
+    per-job A/B. ``True`` = the marker mode above; ``False`` = the pre-#1044
+    requests (passes per ``REOCR_THINKING``, the orientation question
+    ``thinking=False``, both without the marker). The near-empty retry always
+    keeps ``extract.RETRY_MODE`` (thinking off, marker on), as before #1044.
     The usage records then carry ``reasoning_marker: "on" | "off"``.
     """
     import threading
@@ -507,12 +516,8 @@ def _vision_passes(
         if retry:  # #806: thinking off through the per-call marker, nothing global
             mode = dict(extract_mod.RETRY_MODE)
             caller = "reocr_retry"
-        else:
-            mode = {"thinking": False if config.REOCR_THINKING == "off" else None}
-            if marked:  # #1044 compare A/B: explicit marker, thinking off when on
-                mode.update(marked)
-                if reasoning_marker:
-                    mode["thinking"] = False
+        else:  # #1044: thinking off through the marker; the compare may override
+            mode = ocr_mode.reocr_pass_mode(reasoning_marker)
             caller = ("orientation_probe" if probe
                       else "reocr_tile" if tile is not None else "reocr_pass")  # fmt: skip
         try:

@@ -214,16 +214,34 @@ def _system(body: dict) -> str:
     return body["messages"][0]["content"]
 
 
-def test_null_keeps_every_request_body_unchanged(lmstudio):  # noqa: F811
+def test_null_is_the_production_request_and_off_reproduces_the_old_one(
+    lmstudio,  # noqa: F811
+    monkeypatch,
+):
+    """Since the #1044 switch: null = production = "on"; "off" = the
+    pre-switch request, i.e. what the rollback env sends."""
     base = _read()
     base_bodies, lmstudio.bodies = lmstudio.bodies, []
-    off = _read(marker=False)
-    # "off" with the env off is today's request byte for byte
-    assert lmstudio.bodies == base_bodies
+    _read(marker=True)
+    on_bodies, lmstudio.bodies = lmstudio.bodies, []
+    assert base_bodies == on_bodies  # null is the new default byte for byte
     assert all("reasoning_marker" not in rec for rec in base.llm_passes)
+    off = _read(marker=False)
+    off_bodies, lmstudio.bodies = lmstudio.bodies, []
+    monkeypatch.setattr(config, "OCR_REASONING_MARKER", False)  # the rollback env
+    _read()
+    assert off_bodies == lmstudio.bodies  # "off" = the old request (env off)
+    question, first_pass = off_bodies[:2]
+    assert _system(question).startswith(orientation.ORIENTATION_PROMPT[:40])
+    assert question["chat_template_kwargs"] == {"enable_thinking": False}
+    # the first pass is sent with the model's default thinking (no kwarg)
+    assert "chat_template_kwargs" not in first_pass
+    for body in (question, first_pass):
+        assert not _system(body).endswith(llm.REASONING_OFF_MARKER)
+        assert _system(body).endswith(llm.NO_THINK)  # the pre-#770 soft switch
     passes = [r for r in off.llm_passes if r.get("kind") != "orientation"]
     assert {r["reasoning_marker"] for r in passes if not r.get("retry")} == {"off"}
-    # the near-empty retry always sends its own marker (as in production)
+    # the near-empty retry always sends its own marker (as before the switch)
     assert {r["reasoning_marker"] for r in passes if r.get("retry")} == {"on"}
     assert any(r.get("kind") == "orientation" and r["reasoning_marker"] == "off"
                for r in off.llm_passes)  # fmt: skip

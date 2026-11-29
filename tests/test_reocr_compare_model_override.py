@@ -140,8 +140,12 @@ def _kinds(bodies: list[dict]) -> list[str]:
 def test_without_a_model_every_request_body_is_the_production_one(lmstudio):
     rr = _read()
     kinds = _kinds(lmstudio.bodies)
-    # orientation, pass 1 + its retry, two pass-2 halves + their retries
-    assert kinds == ["orientation", "transcribe", "retry", *["transcribe", "retry"] * 2]
+    # orientation, pass 1, two pass-2 halves: since #1044 every transcription is
+    # sent with thinking off (the marker), so the page comes back at once and
+    # no near-empty retry is needed
+    assert kinds == ["orientation", "retry", "retry", "retry"]
+    assert all(b["messages"][0]["content"].endswith(llm.REASONING_OFF_MARKER)
+               for b in lmstudio.bodies)  # fmt: skip
     allowed = {"model", "temperature", "max_tokens", "reasoning_effort", "messages",
                "chat_template_kwargs"}  # fmt: skip
     for body in lmstudio.bodies:
@@ -152,7 +156,12 @@ def test_without_a_model_every_request_body_is_the_production_one(lmstudio):
     assert all("model" not in rec for rec in rr.llm_passes)  # records unchanged too
 
 
-def test_with_a_model_every_call_of_the_read_carries_it_and_nothing_else_changes(lmstudio):
+@pytest.mark.parametrize("ocr_marker", [True, False], ids=["production", "rollback"])
+def test_with_a_model_every_call_of_the_read_carries_it_and_nothing_else_changes(
+    lmstudio, monkeypatch, ocr_marker
+):
+    # the rollback env (pre-#1044 requests) also exercises the near-empty retry
+    monkeypatch.setattr(config, "OCR_REASONING_MARKER", ocr_marker)
     base = _read()
     base_bodies, lmstudio.bodies = lmstudio.bodies, []
     rr = _read(model=BENCH_MODEL)
@@ -167,7 +176,7 @@ def test_with_a_model_every_call_of_the_read_carries_it_and_nothing_else_changes
     assert rr.pages == base.pages
     assert {rec.get("model") for rec in rr.llm_passes} == {BENCH_MODEL}
     assert any(rec.get("kind") == "orientation" for rec in rr.llm_passes)
-    assert any(rec.get("retry") for rec in rr.llm_passes)
+    assert any(rec.get("retry") for rec in rr.llm_passes) is not ocr_marker
     assert any(rec.get("tile") == 2 for rec in rr.llm_passes)
 
 
