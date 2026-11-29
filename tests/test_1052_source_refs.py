@@ -266,7 +266,29 @@ def test_no_provenance_key_is_dropped():
     assert data == {"flag_source": "generic", "note": "n", "gdrive_url": "https://x",
                     "links": [{"a": 1}]}  # fmt: skip
     shown = chat_tools.model_data(data)
-    assert shown == {"flag_source": "generic"}  # links and notes only leave the model's copy
+    assert shown == {}  # links, notes and flag_source only leave the model's copy
+
+
+# The model's copy must stay what the model saw before #1052: the pre-#1052
+# chat dropped exactly these keys (146b8fb ``_DROP_KEYS``); SourceRefs and
+# fact ids are for the renderers only (production "eighth": +54 % prompt).
+_PRE_1052_DROPPED = frozenset({
+    "note", "llm_note", "gdrive_url", "source_url", "url", "file_id", "duplicates",
+    "local_codes", "links", "extracted_by", "ai_tags", "flag_source",
+})  # fmt: skip
+
+
+def test_model_copy_matches_the_pre_1052_view():
+    hidden = chat_tools.MODEL_TEXT_OMIT | chat_tools._DROP_KEYS
+    assert hidden >= _PRE_1052_DROPPED
+    assert {"source_ref", "fact_id", "drive_url", "dashboard_url"} <= chat_tools.MODEL_TEXT_OMIT
+    row = {"id": 7, "document_date": "2027-03-04", "value": 12.5, "unit": "g/L",
+           "fact_id": "fact-abc", "source_ref": {"document_id": 7, "dashboard_url": "u"},
+           "source": {"document_id": 7, "date": "2027-03-04"},
+           "flag_source": "printed"}  # fmt: skip
+    shown = chat_tools.model_data(chat_tools._compact(row))
+    assert shown == {"id": 7, "document_date": "2027-03-04", "value": 12.5, "unit": "g/L",
+                     "source": {"document_id": 7, "date": "2027-03-04"}}  # fmt: skip
 
 
 def test_data_unchanged_after_over_budget_render():
