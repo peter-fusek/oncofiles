@@ -58,6 +58,13 @@ def _pdf(*kinds: str) -> bytes:
     return data
 
 
+def _is_retry(kw: dict) -> bool:
+    """The near-empty retry, by its #1044 caller code: since #1044 every OCR
+    call is sent with thinking off and the marker, so the mode no longer
+    tells a retry apart."""
+    return kw.get("caller") in ("ocr_retry", "reocr_retry")
+
+
 def _fake_chat(first: str, retry: str, *, reasoning=950, completion=1000, calls=None):
     """``llm.chat`` stand-in: the normal call answers ``first`` with the given
     counts, a thinking-off retry answers ``retry``. Both put a long sentinel
@@ -65,7 +72,7 @@ def _fake_chat(first: str, retry: str, *, reasoning=950, completion=1000, calls=
     lock = threading.Lock()
 
     def chat(system, content, **kw):
-        is_retry = kw.get("reasoning_marker") is True
+        is_retry = _is_retry(kw)
         with lock:
             if calls is not None:
                 calls.append({"system": system, "content": content, **kw})
@@ -92,8 +99,8 @@ def test_near_empty_reasoning_heavy_pass_is_retried_with_thinking_off(monkeypatc
     rr = reocr.reread("scan.pdf", _pdf("ink"))
     assert rr.error is None and rr.retried_pages == [1]
     assert "Leukocyty 7,93" in rr.pages[0]
-    normal = [c for c in calls if "reasoning_marker" not in c]
-    retries = [c for c in calls if c.get("reasoning_marker") is True]
+    normal = [c for c in calls if not _is_retry(c)]
+    retries = [c for c in calls if _is_retry(c)]
     # pass 1 and both halves of pass 2 (#883), each retried once
     assert len(normal) == len(retries) == 3
     for r in retries:
@@ -145,7 +152,7 @@ def test_retry_text_is_kept_only_when_longer(monkeypatch, model, retry_text):
 def test_a_failed_retry_keeps_the_first_answer(monkeypatch, model):
     def chat(system, content, **kw):
         kw["info"].update(completion_tokens=1000, reasoning_tokens=990)
-        if kw.get("reasoning_marker"):
+        if _is_retry(kw):
             raise llm.LocalLLMError("local LLM answer truncated: reasoning used the whole budget")
         return "abc"
 
@@ -173,7 +180,7 @@ def _per_call_chat(answers: dict[tuple[int, bool], str]):
     lock = threading.Lock()
 
     def chat(system, content, **kw):
-        retry = kw.get("reasoning_marker") is True
+        retry = _is_retry(kw)
         with lock:
             normals = sum(1 for r in seen if not r)
             k = normals if retry else normals + 1  # a retry follows its own pass

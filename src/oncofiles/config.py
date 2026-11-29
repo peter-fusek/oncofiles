@@ -110,10 +110,21 @@ REOCR_SECOND_PASS_TILES: int = (
 # skips the second pass only where it provably cannot change what is confirmed
 # (see reocr._vision_passes); verification semantics never loosen.
 REOCR_PASSES_MODE: str = os.environ.get("REOCR_PASSES_MODE", "fixed2").strip().lower()
-# Model reasoning for re-OCR / re-read transcription (perf): "on" (default, the
-# model's own behaviour) or "off" (chat_template_kwargs.enable_thinking=false).
-# Transcription only; classification and extraction are not affected.
-REOCR_THINKING: str = os.environ.get("REOCR_THINKING", "on").strip().lower()
+# Model reasoning for re-OCR / re-read transcription. Unset ("auto", default
+# since #1044): follow LOCAL_LLM_OCR_REASONING_MARKER below (thinking off
+# through the reasoning marker). "on" (explicit): rollback for the re-OCR passes
+# only, the model's own thinking and no marker (the pre-#1044 request). "off":
+# thinking off. Transcription only; classification and extraction unaffected.
+REOCR_THINKING: str = os.environ.get("REOCR_THINKING", "auto").strip().lower()
+# OCR reasoning marker (#1044, curated/ocr_mode.py): every OCR call (ingest,
+# orientation question and probes, re-OCR passes and halves; the near-empty
+# retry always did) is sent with thinking off through the #770 reasoning marker,
+# per call. "false" = rollback to the pre-#1044 requests of every OCR caller.
+# Default true; only the exact value "false" turns it off. The LOCAL_LLM_ prefix
+# lets the re-OCR child inherit it. Needs the LM Studio Prompt Template rule.
+OCR_REASONING_MARKER: bool = (
+    os.environ.get("LOCAL_LLM_OCR_REASONING_MARKER", "true").strip().lower() != "false"
+)
 # Page orientation before vision OCR (#609, curated/orientation.py), ingest and
 # re-OCR (#882): "prefilter" (default) honours an explicit EXIF / PDF rotation
 # and takes a portrait page without one as upright, asking the local model only

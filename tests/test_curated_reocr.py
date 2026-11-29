@@ -477,17 +477,48 @@ def test_a_transparent_text_layer_is_not_born_digital():
     doc.close()
 
 
-def test_thinking_off_is_sent_only_when_configured(monkeypatch):
-    """perf: REOCR_THINKING=off asks the template to skip reasoning; default sends nothing."""
+@pytest.mark.parametrize(
+    ("ocr_marker", "reocr_thinking", "expected"),
+    [
+        (True, "auto", (False, True)),  # #1044 production: thinking off + marker
+        (True, "off", (False, True)),
+        (True, "on", (None, None)),  # explicit "on": the re-OCR passes' rollback
+        (False, "auto", (None, None)),  # the rollback env: the pre-#1044 requests
+        (False, "on", (None, None)),
+        (False, "off", (False, None)),
+    ],
+)
+def test_pass_mode_follows_the_ocr_marker_and_reocr_thinking(
+    monkeypatch, ocr_marker, reocr_thinking, expected
+):
     from oncofiles import config
 
     sent = []
-    monkeypatch.setattr(llm, "chat", lambda *a, **k: sent.append(k.get("thinking")) or "x")
-    pdf = _scan_pdf(1)
-    reocr._vision_passes(pdf, "pdf", [100], client=object())
-    monkeypatch.setattr(config, "REOCR_THINKING", "off")
-    reocr._vision_passes(pdf, "pdf", [100], client=object())
-    assert sent == [None, False]
+    monkeypatch.setattr(config, "OCR_REASONING_MARKER", ocr_marker)
+    monkeypatch.setattr(config, "REOCR_THINKING", reocr_thinking)
+    monkeypatch.setattr(
+        llm,
+        "chat",
+        lambda *a, **k: sent.append((k.get("thinking"), k.get("reasoning_marker"))) or "x",
+    )
+    reocr._vision_passes(_scan_pdf(1), "pdf", [100], client=object())
+    assert sent == [expected]
+
+
+def test_reocr_thinking_defaults_to_auto(monkeypatch):
+    import importlib
+
+    from oncofiles import config
+
+    monkeypatch.delenv("REOCR_THINKING", raising=False)
+    monkeypatch.delenv("LOCAL_LLM_OCR_REASONING_MARKER", raising=False)
+    try:
+        importlib.reload(config)
+        assert config.REOCR_THINKING == "auto"
+        assert config.OCR_REASONING_MARKER is True
+    finally:
+        monkeypatch.undo()
+        importlib.reload(config)
 
 
 def test_chat_payload_carries_enable_thinking(monkeypatch):
