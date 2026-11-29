@@ -942,10 +942,28 @@ def _label_words(label: str | None) -> set[str]:
     return {w for w in words if w not in _LABEL_STOP}
 
 
+SNIPPET_MIN_SHARED_WORDS = 2  # #1061: answer words a search snippet must hold
+
+
+def _snippet_hit(snippet: str | None, answer_words: set[str]) -> bool:
+    """A search hit's page-text snippet supports the answer when it holds at
+    least ``SNIPPET_MIN_SHARED_WORDS`` of the answer's label words (the
+    ``_label_words`` rule: five or more letters, folded, no stop words),
+    compared by their first five letters so a declined form counts
+    ("skupina" / "skupinu")."""
+    if not snippet:
+        return False
+    stems = {w[:5] for w in _label_words(snippet)}
+    shared = {w[:5] for w in answer_words if w not in _LABEL_STOP} & stems
+    return len(shared) >= SNIPPET_MIN_SHARED_WORDS
+
+
 def _fallback_citations(text: str, results: list[chat_tools.ToolResult], route: str) -> list[dict]:
     """Citations when no row matched the answer's values, dates or document
     ids: (1) the rows of every tool result that holds a number or date of the
-    answer; (2) the rows whose label words the answer repeats; (3) on the
+    answer; (2) the rows whose label words the answer repeats, or whose
+    page-text snippet (a search hit, #1061) holds at least two of the answer's
+    words, cited at the page that matched; (3) on the
     planned route, the nearest planned row. Empty = nothing supports it."""
     answer_tokens = set(grounding.tokens(text))
     picked: list[chat_tools.Candidate] = []
@@ -956,7 +974,9 @@ def _fallback_citations(text: str, results: list[chat_tools.ToolResult], route: 
     if not picked:
         words = set(re.findall(r"[a-z]{5,}", grounding.fold(text)))
         picked = [
-            c for c in chat_tools.citation_candidates(results) if _label_words(c.label) & words
+            c
+            for c in chat_tools.citation_candidates(results)
+            if _label_words(c.label) & words or _snippet_hit(c.match_text, words)
         ]
     if not picked and route == "router:planned":
         rows = [

@@ -605,6 +605,36 @@ class DocumentMixin:
             rows = await cursor.fetchall()
             return {(r["document_id"] if isinstance(r, dict) else r[0]) for r in rows}
 
+    async def matching_pages(
+        self, *, patient_id: str, document_ids: list[int], terms: list[str]
+    ) -> dict[int, list[tuple[int, str]]]:
+        """Pages (number, text) of THIS patient's documents ``document_ids``
+        whose text contains any of ``terms`` (SQL ``LIKE``, as the search),
+        ordered by page number (#1061: the page a search hit matched)."""
+        ids = [i for i in document_ids if isinstance(i, int) and not isinstance(i, bool)]
+        terms = [t for t in terms if t]
+        if not ids or not terms:
+            return {}
+        out: dict[int, list[tuple[int, str]]] = {}
+        for start in range(0, len(ids), 200):
+            chunk = ids[start : start + 200]
+            marks = ",".join("?" * len(chunk))
+            likes = " OR ".join("dp.extracted_text LIKE ?" for _ in terms)
+            sql = (
+                "SELECT dp.document_id, dp.page_number, dp.extracted_text FROM document_pages dp "
+                "JOIN documents d ON d.id = dp.document_id "
+                f"WHERE d.patient_id = ? AND dp.document_id IN ({marks}) AND ({likes}) "
+                "ORDER BY dp.document_id, dp.page_number"
+            )
+            params = (patient_id, *chunk, *(f"%{t}%" for t in terms))
+            async with self.db.execute(sql, params) as cursor:
+                for r in await cursor.fetchall():
+                    row = dict(r)
+                    out.setdefault(row["document_id"], []).append(
+                        (row["page_number"], row["extracted_text"] or "")
+                    )
+        return out
+
     async def get_ocr_pages(self, document_id: int, *, patient_id: str | None = None) -> list[dict]:
         """Get cached OCR text for a document, ordered by page number."""
         if patient_id is not None:
