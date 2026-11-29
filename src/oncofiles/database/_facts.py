@@ -867,6 +867,23 @@ class FactsMixin:
         ) as cur:
             return {r["institution"]: r["n"] for r in _rows(await cur.fetchall())}
 
+    async def page_texts_like(
+        self, *, patient_id: str, patterns: tuple[str, ...], limit: int = 50
+    ) -> list[str]:
+        """Page texts of one patient's active documents matching any SQL LIKE
+        pattern (ASCII case-insensitive), at most ``limit``; the chat
+        scorecard's data-driven expectations (#1020). Never logged."""
+        if not patterns:
+            return []
+        likes = " OR ".join("dp.extracted_text LIKE ?" for _ in patterns)
+        async with self.db.execute(
+            "SELECT dp.extracted_text FROM document_pages dp "
+            "JOIN documents d ON d.id = dp.document_id "
+            f"WHERE d.patient_id = ? AND d.deleted_at IS NULL AND ({likes}) LIMIT ?",  # noqa: S608
+            (patient_id, *patterns, limit),
+        ) as cur:
+            return [r["extracted_text"] or "" for r in _rows(await cur.fetchall())]
+
     async def document_days(self, *, patient_id: str) -> list[tuple[str, int]]:
         """``(document_date, id)`` of one patient's visible dated documents,
         oldest first (the chat's year inference and the nearest documents of

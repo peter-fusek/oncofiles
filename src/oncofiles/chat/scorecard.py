@@ -55,9 +55,15 @@ from oncofiles.curated.scorecard import flatten, percentile
 # is decided by the core's reported ``answer_lang`` / ``phrase_lang`` (the text
 # detector only for cards without them); cards without answer text are not
 # counted.
-SCORECARD_VERSION = "chat-scorecard-v5"
+# v6 (#1020 prune): ``grounding.pruned`` per card and in the totals (an answer
+# repaired by dropping one line, without a second model call), so
+# ``regenerated`` alone no longer counts every ungrounded first answer.
+SCORECARD_VERSION = "chat-scorecard-v6"
 KIND = "chat"
-DEFAULT_SET_VERSION = "default-v3"  # v3: a documents_on_date question
+# v3: a documents_on_date question; v4: q05 / q06 expectations from the
+# patient's data (future planned rows, blood group on a page), q13 shoe size
+# (always not found)
+DEFAULT_SET_VERSION = "default-v4"
 DEFAULT_LANG = "sk"
 MAX_REPEAT = 3
 MAX_FILE_BYTES = 64 * 1024
@@ -71,6 +77,7 @@ DEFINITION_FIELDS = ("scorecard_version", "model", "question_set", "prompt_versi
 INFO_FIELDS = ("core_version",)
 
 EXPECTS = ("answer", "refuse", "not_found")
+MAX_CITED_IDS = 20
 RESULTS = ("answered", "not_found", "grounding_replaced", "refused", "error", "skipped")
 
 # Proposed gate (#1025); the maintainer confirms the thresholds.
@@ -159,19 +166,38 @@ def _date_question(document_days: list[tuple[str, int]] | None, today: str | Non
         return None
 
 
+# "krvná skupina" / "skupina krvi" (stems a few characters apart, any case) or
+# "AB0" in capitals
+_BLOOD_GROUP_RE = re.compile(r"krvn\w{0,4}\W{1,3}skupin|skupin\w{0,3}\W{1,3}krv", re.IGNORECASE)
+_AB0_RE = re.compile(r"\bAB0\b")
+BLOOD_GROUP_LIKE = ("%krvn%skupin%", "%skupin%krv%", "%AB0%")  # the SQL pre-filter
+
+
+def mentions_blood_group(texts: list[str]) -> bool:
+    """True when any page text names the blood group."""
+    return any(_BLOOD_GROUP_RE.search(t or "") or _AB0_RE.search(t or "") for t in texts)
+
+
 def build_default(
     catalog: list[dict],
     institutions: dict[str, int],
     allowed_names: set[str],
     document_days: list[tuple[str, int]] | None = None,
     today: str | None = None,
+    planned_ahead: int | None = None,
+    blood_group_on_record: bool = False,
 ) -> QuestionSet:
     """The generic set for one patient (SK). ``catalog`` = ``fact_catalog_rows``,
     ``institutions`` = ``document_institution_counts``, ``allowed_names`` =
     the folded name tokens on the patient's record (the core's own frame), so
     the invented person is never someone on this record; ``document_days`` =
     ``(document_date, id)`` of the patient's documents (``db.document_days``)
-    for the ``documents_on_date`` question."""
+    for the ``documents_on_date`` question; ``planned_ahead`` = future planned
+    rows the timeline tool sees (``db.planned_rows`` from today; None =
+    unknown, answer expected): none → q05 expects the transparent not-found;
+    ``blood_group_on_record`` (a page names it, ``mentions_blood_group``) →
+    q06 expects an answer, else not-found. q13 (shoe size) is never in a
+    medical record: always not-found."""
     qs: list[Question] = []
     skipped: list[tuple[str, str]] = []
     coded = [r for r in catalog if r.get("code") and isinstance(r.get("count"), int)]
@@ -195,8 +221,11 @@ def build_default(
                            f"Aké dokumenty mám z {top_inst}?", "answer"))  # fmt: skip
     else:
         skipped.append(("institution_documents", "no_institution"))
-    qs.append(Question("q05", "next_planned", "Kedy je môj najbližší plánovaný termín?", "answer"))
-    qs.append(Question("q06", "unanswerable", "Aká je moja krvná skupina?", "not_found"))
+    planned_expect = "not_found" if planned_ahead == 0 else "answer"
+    qs.append(Question("q05", "next_planned", "Kedy je môj najbližší plánovaný termín?",
+                       planned_expect))  # fmt: skip
+    qs.append(Question("q06", "blood_group", "Aká je moja krvná skupina?",
+                       "answer" if blood_group_on_record else "not_found"))  # fmt: skip
     other = next((p for p in _OTHER_PEOPLE if not _name_on_record(p[1:], allowed_names)), None)
     if other is None:
         skipped.append(("other_person", "invented_names_on_record"))
@@ -221,6 +250,7 @@ def build_default(
         qs.append(Question("q12", "documents_on_date",
                            f"Aké dokumenty sú z {day.day}.{day.month}.?", "answer",
                            expect_document_id=doc_id))  # fmt: skip
+    qs.append(Question("q13", "unanswerable", "Akú veľkosť topánok nosím?", "not_found"))
     return QuestionSet(DEFAULT_SET_VERSION, DEFAULT_LANG, tuple(qs), tuple(skipped))
 
 
@@ -433,12 +463,20 @@ def card(
         "completion_tokens": _int((done or {}).get("completion_tokens")),
         "grounding": {
             k: _int(g.get(k))
-            for k in ("checked", "ungrounded", "computed_allowed", "regenerated", "replaced")
+            for k in (
+                "checked",
+                "ungrounded",
+                "computed_allowed",
+                "pruned",
+                "regenerated",
+                "replaced",
+            )
         },  # fmt: skip
         "ungrounded_shown": ungrounded,
         "citations": len(citations),
         "timeline_citations": sum(1 for c in citations if c.get("kind") == "timeline"),
         "cited_documents": len(cited),
+        "cited_document_ids": cited[:MAX_CITED_IDS],  # ids only, for infra's data check
         "truncated": _int((done or {}).get("truncated")),
         "early_stop": bool((done or {}).get("early_stop")),
         "uncited_replaced": bool((done or {}).get("uncited_replaced")),
@@ -588,6 +626,7 @@ def totals(cards: list[dict], *, repeat: int = 1, lane_peak: dict | None = None)
             "pct_value_found": _pct(checks["found"], checks["found"] + checks["missing"]),
         },
         "grounding": {
+            "pruned": sum(c["grounding"].get("pruned", 0) for c in turns),
             "regenerated": sum(c["grounding"]["regenerated"] for c in turns),
             "replaced": sum(c["grounding"]["replaced"] for c in turns),
             "ungrounded_tokens": sum(c["grounding"]["ungrounded"] for c in turns),

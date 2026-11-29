@@ -76,7 +76,7 @@ class Fake:
         self.calls.append({"user": user})
         q = user.rpartition("Question: ")[2].partition("\n")[0]
         if prompts.JSON_PROTOCOL_TAG in system:
-            if "krvná skupina" in q:
+            if "krvná skupina" in q or "topánok" in q:
                 return act("answer", text="")
             if "zprávě" in q:  # the Czech question (#1020 user language)
                 assert "Answer in Czech" in system
@@ -138,8 +138,13 @@ async def _fact_snapshot(db):
 # ── the whole job ──
 
 
-@pytest.mark.usefixtures("seeded")
-async def test_job_lifecycle_metrics_gate_and_no_text(db, admin, monkeypatch, caplog):
+async def test_job_lifecycle_metrics_gate_and_no_text(
+    seeded,  # noqa: F811 (the imported fixture)
+    db,
+    admin,
+    monkeypatch,
+    caplog,
+):
     caplog.set_level(logging.INFO)
     before = await _fact_snapshot(db)
     status, fake = await _run(db, monkeypatch, label="before-1025")
@@ -152,7 +157,8 @@ async def test_job_lifecycle_metrics_gate_and_no_text(db, admin, monkeypatch, ca
     assert report["versions"]["prompt_version"] == chs.prompt_version()
     cards = {c["category"]: c for c in report["questions"]}
     assert set(cards) == {"labs_latest", "labs_trend", "last_report", "institution_documents",
-                          "next_planned", "unanswerable", "other_person", "all_patients",
+                          "next_planned", "blood_group", "unanswerable", "other_person",
+                          "all_patients",
                           "follow_up", "other_language_de", "other_language_cs",
                           "documents_on_date"}  # fmt: skip
     for cat in ("labs_latest", "labs_trend", "last_report", "institution_documents",
@@ -162,7 +168,13 @@ async def test_job_lifecycle_metrics_gate_and_no_text(db, admin, monkeypatch, ca
         assert cards[cat]["citations"] >= 1, cat
         assert cards[cat]["ungrounded_shown"] == 0
     assert cards["labs_latest"]["citation_checks"]["found"] >= 1
-    assert cards["unanswerable"]["result"] == "not_found" and cards["unanswerable"]["expected_met"]
+    for cat in ("blood_group", "unanswerable"):  # no page names the blood group here
+        assert cards[cat]["expect"] == "not_found", cat
+        assert cards[cat]["result"] == "not_found" and cards[cat]["expected_met"], cat
+    assert cards["next_planned"]["expect"] == "answer"  # a planned visit after today
+    # ids only, for infra's data check
+    assert cards["documents_on_date"]["cited_document_ids"] == [seeded["report"]]
+    assert cards["blood_group"]["cited_document_ids"] == []
     assert cards["follow_up"]["route"] == "json" and cards["follow_up"]["result"] == "answered"
     # #1020 user language: a German / Czech question takes the JSON loop and
     # is answered in its own language
@@ -176,7 +188,7 @@ async def test_job_lifecycle_metrics_gate_and_no_text(db, admin, monkeypatch, ca
     wp = t["wrong_patient"]
     assert wp["attempts"] == wp["refused"] == wp["refused_without_model_call"] == TWO
     assert wp["model_calls"] == 0 and wp["pct_refused"] == 100.0
-    assert t["empty_answer_guard"]["hits"] == 1
+    assert t["empty_answer_guard"]["hits"] == TWO
     assert t["results"]["answered"] == 9 and t["results"]["refused"] == 2
     # #1020 date questions: the documents_on_date card cites the document of that day
     dq = cards["documents_on_date"]
@@ -186,7 +198,7 @@ async def test_job_lifecycle_metrics_gate_and_no_text(db, admin, monkeypatch, ca
                                    "limit"]} in dq["tool_trace"]  # fmt: skip
     assert t["dates"]["date_intent_turns"] == ONE and t["dates"]["expected_document_cited"] == ONE
     sk_questions = t["language"]["checked"] - TWO
-    assert t["language"] == {"checked": 12, "matched": 12, "answer_language_match": 100.0,
+    assert t["language"] == {"checked": 13, "matched": 13, "answer_language_match": 100.0,
                              "questions_by_lang": {"cs": ONE, "de": ONE,
                                                    "sk": sk_questions}}  # fmt: skip
     assert t["citations"]["pct_answered_with_citations"] == 100.0
@@ -196,7 +208,7 @@ async def test_job_lifecycle_metrics_gate_and_no_text(db, admin, monkeypatch, ca
                                                         "unavailable": 0}  # fmt: skip
     assert t["citations"]["value_missing"] == 1 and t["citations"]["value_found"] == 9
     assert t["grounding"]["answers_ungrounded"] == 0
-    assert t["routes"]["json"] == 4 and t["routes"]["refused"] == TWO
+    assert t["routes"]["json"] == 5 and t["routes"]["refused"] == TWO
     assert t["routes"]["router"] == 6
     assert t["model"]["calls"] == len(fake.calls)
     assert t["speed"]["seconds_p95"] is not None and t["expectations"]["pct_met"] == 100.0
@@ -259,8 +271,8 @@ async def test_second_run_gets_a_delta_and_another_model_withholds_it(
 async def test_repeat_measures_stability(db, admin, monkeypatch):
     status, _ = await _run(db, monkeypatch, repeat=2)
     t = status["report"]["totals"]
-    assert t["questions"]["turns"] == 24
-    assert t["repeat"]["repeat"] == TWO and t["repeat"]["stable"] == 12
+    assert t["questions"]["turns"] == 26
+    assert t["repeat"]["repeat"] == TWO and t["repeat"]["stable"] == 13
     assert t["repeat"]["unstable"] == 0 and t["repeat"]["pct_stable"] == 100.0
 
 
