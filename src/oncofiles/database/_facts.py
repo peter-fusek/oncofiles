@@ -867,6 +867,63 @@ class FactsMixin:
         ) as cur:
             return {r["institution"]: r["n"] for r in _rows(await cur.fetchall())}
 
+    async def document_days(self, *, patient_id: str) -> list[tuple[str, int]]:
+        """``(document_date, id)`` of one patient's visible dated documents,
+        oldest first (the chat's year inference and the nearest documents of
+        a date not-found, #1020)."""
+        from oncofiles.database._documents import HOLDING_VISIBLE_SQL
+
+        async with self.db.execute(
+            "SELECT document_date, id FROM documents WHERE patient_id = ? "
+            f"AND deleted_at IS NULL AND document_date IS NOT NULL AND {HOLDING_VISIBLE_SQL} "
+            "ORDER BY document_date, id",
+            (patient_id,),
+        ) as cur:
+            return [(str(r["document_date"])[:10], r["id"]) for r in _rows(await cur.fetchall())]
+
+    async def timeline_days(self, *, patient_id: str) -> list[str]:
+        """The distinct days of one patient's ``timeline_v`` rows (documents,
+        visits incl. planned ones, treatments, facts), oldest first: the
+        chat's year inference for a day asked without a year (#1020)."""
+        async with self.db.execute(
+            "SELECT DISTINCT substr(at, 1, 10) AS day FROM timeline_v "
+            "WHERE patient_id = ? AND at IS NOT NULL ORDER BY day",
+            (patient_id,),
+        ) as cur:
+            return [r["day"] for r in _rows(await cur.fetchall()) if r["day"]]
+
+    async def document_event_dates(
+        self, *, patient_id: str, date_from: str, date_to: str
+    ) -> dict[int, list[str]]:
+        """``{document id: [days]}``: documents of one patient whose facts were
+        sampled (``clinical_records.occurred_at``) or whose non-planned
+        encounters took place on a day in ``date_from`` … ``date_to``
+        (inclusive, ISO days), whatever their document date (#1020: a lab
+        sampled on day D in a report dated D+1). A printed range is dated at
+        its end (``occurred_at``)."""
+        sql = (
+            "SELECT source_document_id AS doc, substr(occurred_at, 1, 10) AS day "
+            "FROM clinical_records WHERE patient_id = ? AND deleted_at IS NULL "
+            "AND source_document_id IS NOT NULL AND substr(occurred_at, 1, 10) BETWEEN ? AND ? "
+            "UNION SELECT e.source_document_id, substr(e.start_at, 1, 10) FROM encounters e "
+            "WHERE e.patient_id = ? AND e.deleted_at IS NULL AND e.source_document_id IS NOT NULL "
+            "AND COALESCE(e.status, '') != 'planned' "
+            "AND substr(e.start_at, 1, 10) BETWEEN ? AND ? "
+            "UNION SELECT d.id, substr(e.start_at, 1, 10) FROM documents d "
+            "JOIN encounters e ON e.id = d.encounter_id AND e.patient_id = d.patient_id "
+            "WHERE d.patient_id = ? AND e.deleted_at IS NULL "
+            "AND COALESCE(e.status, '') != 'planned' "
+            "AND substr(e.start_at, 1, 10) BETWEEN ? AND ?"
+        )
+        window = (date_from, date_to)
+        params = (patient_id, *window, patient_id, *window, patient_id, *window)
+        out: dict[int, list[str]] = {}
+        async with self.db.execute(sql, params) as cur:
+            for r in _rows(await cur.fetchall()):
+                if isinstance(r["doc"], int) and r["day"]:
+                    out.setdefault(r["doc"], []).append(r["day"])
+        return {k: sorted(set(v)) for k, v in out.items()}
+
     async def document_category_counts(self, *, patient_id: str) -> dict:
         async with self.db.execute(
             "SELECT category, COUNT(*) AS n, MIN(document_date) AS first_at, "

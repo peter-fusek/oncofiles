@@ -371,7 +371,7 @@ async def test_injection_in_a_document_is_data(seeded, db, monkeypatch):
         return act("answer", text="Poznámka z 2027-05-20 sa pýta na presun kontroly.")
 
     _fake(monkeypatch, script)
-    out = await ask(db, "Čo je v poznámke z 20. mája 2027?")
+    out = await ask(db, "Čo je v tej poznámke o presune kontroly?")
     # query_db is an unknown tool (an error); list_patients came on the last
     # reply (MAX_STEPS = 3), which may only answer: it is never run
     assert out["done"]["tool_errors"] == 1 and out["done"]["tool_calls"] == 2

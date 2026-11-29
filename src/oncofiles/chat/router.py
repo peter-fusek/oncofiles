@@ -12,7 +12,15 @@ writes the answer. Intents, in order:
   is named; ``search_documents`` with that exact stored value;
 * ``report``: the last report; ``search_documents(category=report)`` and then
   ``document_detail`` of the newest hit;
-* ``planned``: the next planned date; ``timeline(kinds=[planned])`` from today.
+* ``planned``: the next planned date; ``timeline(kinds=[planned])`` from today;
+* ``documents_on_dates`` (any detected language): the question names days
+  (``chat.dates``: ``18.11.``, ``12. nov``, ``11. novembra 2027``, lists,
+  ranges, ``last Thursday``); per asked window ``search_documents`` and
+  ``timeline`` over the window ± ``DATE_PAD_DAYS`` (a document is often
+  dated a day after the visit or sample; the search also matches a
+  document by the sample / visit day of its facts). Checked after ``labs``
+  (a lab code with a date stays a lab question) and before the other
+  keyword intents.
 
 Anything else returns None and the core falls back to the JSON loop.
 
@@ -29,7 +37,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 
+from oncofiles.chat import dates
 from oncofiles.chat.grounding import fold, tokens
 
 # ── vocabulary of one patient (built by the core from read-only DB helpers) ──
@@ -40,6 +50,18 @@ class Vocab:
     codes: dict[str, set[str]] = field(default_factory=dict)  # code → folded terms
     institutions: dict[str, set[str]] = field(default_factory=dict)  # stored value → terms
     allowed_names: set[str] = field(default_factory=set)  # folded name tokens
+    doc_days: list[tuple[str, int]] = field(default_factory=list)  # (document_date, id)
+    event_days: list[str] = field(default_factory=list)  # timeline days (planned visits too)
+
+    def data_days(self) -> list[date]:
+        """Every day the patient has data on (documents and timeline rows)."""
+        out = []
+        for day in {d for d, _id in self.doc_days} | set(self.event_days):
+            try:
+                out.append(date.fromisoformat(day))
+            except ValueError:
+                continue
+        return out
 
 
 _LAY = {
@@ -109,6 +131,8 @@ class Route:
     intent: str
     calls: list[tuple[str, dict]] = field(default_factory=list)
     detail_newest: bool = False
+    windows: list[tuple[str, str]] = field(default_factory=list)  # asked days (ISO), no pad
+    dates_parsed: int = 0
 
 
 _SINCE = re.compile(r"\b(od|since|from|vyvoj\w*|vyvij\w*|trend\w*|zmen\w*|chang\w*|priebeh\w*)\b")
@@ -176,6 +200,31 @@ def wants_list(question: str) -> bool:
 
 
 ROUTER_LANGS = ("sk", "en")  # the keyword intents are Slovak / English only
+DATE_PAD_DAYS = 1
+DATE_LIST_LIMIT = 20
+
+
+def date_route(question: str, vocab: Vocab, today: str) -> Route | None:
+    """The ``documents_on_dates`` plan, or None when the question names no day."""
+    found = dates.parse(question, today, vocab.data_days())
+    if not found:
+        return None
+    pad = timedelta(days=DATE_PAD_DAYS)
+    calls: list[tuple[str, dict]] = []
+    inst = _institution(question, vocab.institutions)
+    for w in found:
+        lo, hi = (w.start - pad).isoformat(), (w.end + pad).isoformat()
+        search: dict = {"date_from": lo, "date_to": hi, "limit": DATE_LIST_LIMIT}
+        if inst:
+            search["institution"] = inst
+        calls.append(("search_documents", search))
+        calls.append(("timeline", {"date_from": lo, "date_to": hi, "limit": DATE_LIST_LIMIT}))
+    return Route(
+        "documents_on_dates",
+        calls,
+        windows=[w.iso() for w in found],
+        dates_parsed=len(found),
+    )
 
 
 def route(question: str, vocab: Vocab, today: str, lang: str | None = None) -> Route | None:
@@ -183,14 +232,19 @@ def route(question: str, vocab: Vocab, today: str, lang: str | None = None) -> R
 
     ``lang`` is the DETECTED language of the question (``chat.language``,
     None when unclear): the keywords are SK/EN, so a question detected as any
-    other language always goes to the JSON loop, never to a keyword route."""
-    if lang is not None and lang not in ROUTER_LANGS:
-        return None
+    other language never takes a keyword route; only the language-neutral
+    ``documents_on_dates`` intent (SK/CS/EN/DE day forms) applies to it."""
+    keywords = lang is None or lang in ROUTER_LANGS
     folded = fold(question)
-    codes = find_codes(question, vocab.codes)
+    codes = find_codes(question, vocab.codes) if keywords else []
     if codes:
         args: dict = {"codes": codes, **_date_window(folded)}
         return Route("labs", [("fact_series", args)])
+    on_dates = date_route(question, vocab, today)
+    if on_dates is not None:
+        return on_dates
+    if not keywords:
+        return None
     inst = _institution(question, vocab.institutions)
     if inst:
         return Route("institution", [("search_documents", {"institution": inst, "limit": 20})])

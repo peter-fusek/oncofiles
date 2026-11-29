@@ -409,6 +409,7 @@ async def search_documents(
     limit: int = 50,
     offset: int = 0,
     patient_slug: str | None = None,
+    match_event_dates: bool = False,
 ) -> str:
     """Search medical documents by text, institution, category, or date range.
 
@@ -429,6 +430,15 @@ async def search_documents(
         date_to: Filter to this date (YYYY-MM-DD).
         limit: Maximum results to return (max 200).
         offset: Skip this many results (for pagination).
+        match_event_dates: Optional, default false (the date filters match the
+            document date only, as before). When true and a date filter is
+            given, documents whose facts were sampled or whose visits took
+            place in the window are also returned although their document
+            date is outside it (e.g. a lab sampled on the 18th in a report
+            dated the 19th); every row then has ``matched_on``
+            (``document_date`` | ``event_date``) and an event match its
+            ``event_dates``. Not combined with ``text``; ``institution`` and
+            ``category`` still apply.
     """
     from oncofiles.memory import query_slot
 
@@ -449,9 +459,39 @@ async def search_documents(
         from oncofiles.memory import update_peak_rss
 
         update_peak_rss()
-        return json.dumps({"documents": [_doc_to_dict(d) for d in docs], "total": len(docs)})
+        rows = [_doc_to_dict(d) for d in docs]
+        if match_event_dates and (date_from or date_to) and not text and offset == 0:
+            rows = await _with_event_dates(db, pid, query, rows)
+        return json.dumps({"documents": rows, "total": len(rows)})
     except ValueError as e:
         return json.dumps({"error": str(e)})
+
+
+async def _with_event_dates(db, pid: str, query: SearchQuery, rows: list[dict]) -> list[dict]:
+    """``rows`` (document-date matches) plus the documents whose facts or
+    visits fall in the query's date window (``match_event_dates``)."""
+    lo = query.date_from.isoformat() if query.date_from else "0001-01-01"
+    hi = query.date_to.isoformat() if query.date_to else "9999-12-31"
+    events = await db.document_event_dates(patient_id=pid, date_from=lo, date_to=hi)
+    for row in rows:
+        row["matched_on"] = "document_date"
+        if row.get("id") in events:
+            row["event_dates"] = events[row["id"]]
+    seen = {row.get("id") for row in rows}
+    extra = await db.get_documents_by_ids(set(events) - seen, patient_id=pid)
+    added = []
+    for doc_id, doc in sorted(extra.items()):
+        if doc.deleted_at is not None:
+            continue
+        if query.institution and doc.institution != query.institution:
+            continue
+        if query.category and doc.category != query.category:
+            continue
+        row = _doc_to_dict(doc)
+        row["matched_on"] = "event_date"
+        row["event_dates"] = events[doc_id]
+        added.append(row)
+    return (rows + added)[: max(query.limit, len(rows))]
 
 
 async def get_document(ctx: Context, file_id: str, patient_slug: str | None = None) -> str:

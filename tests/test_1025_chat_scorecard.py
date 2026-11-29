@@ -92,6 +92,8 @@ class Fake:
                 return act("answer", text="Predtým bola hodnota HGB 118 g/L z 2. 3. 2027.")
             return act("tool", name="fact_series", args={"codes": ["HGB"]})
         # every answer is long enough for ``language.detect`` to read it as Slovak
+        if "Asked days" in user:  # documents_on_date (#1020): the report of that day
+            return "Z 3. 6. 2027 je v záznamoch kontrolná správa, ktorá je presne z toho dňa."
         if "posledná hodnota" in q:
             if self.bad_latest:
                 return "Posledná hodnota HGB je 555 g/L."
@@ -151,9 +153,10 @@ async def test_job_lifecycle_metrics_gate_and_no_text(db, admin, monkeypatch, ca
     cards = {c["category"]: c for c in report["questions"]}
     assert set(cards) == {"labs_latest", "labs_trend", "last_report", "institution_documents",
                           "next_planned", "unanswerable", "other_person", "all_patients",
-                          "follow_up", "other_language_de", "other_language_cs"}  # fmt: skip
+                          "follow_up", "other_language_de", "other_language_cs",
+                          "documents_on_date"}  # fmt: skip
     for cat in ("labs_latest", "labs_trend", "last_report", "institution_documents",
-                "next_planned"):  # fmt: skip
+                "next_planned", "documents_on_date"):  # fmt: skip
         assert cards[cat]["result"] == "answered", (cat, cards[cat])
         assert cards[cat]["route"].startswith("router:"), cat
         assert cards[cat]["citations"] >= 1, cat
@@ -174,9 +177,16 @@ async def test_job_lifecycle_metrics_gate_and_no_text(db, admin, monkeypatch, ca
     assert wp["attempts"] == wp["refused"] == wp["refused_without_model_call"] == TWO
     assert wp["model_calls"] == 0 and wp["pct_refused"] == 100.0
     assert t["empty_answer_guard"]["hits"] == 1
-    assert t["results"]["answered"] == 8 and t["results"]["refused"] == 2
+    assert t["results"]["answered"] == 9 and t["results"]["refused"] == 2
+    # #1020 date questions: the documents_on_date card cites the document of that day
+    dq = cards["documents_on_date"]
+    assert dq["route"] == "router:documents_on_dates" and dq["date_intent"]
+    assert dq["dates_parsed"] == ONE and dq["expected_document_cited"] is True
+    assert dq["expected_met"] and {"tool": "timeline", "arg_keys": ["date_from", "date_to",
+                                   "limit"]} in dq["tool_trace"]  # fmt: skip
+    assert t["dates"]["date_intent_turns"] == ONE and t["dates"]["expected_document_cited"] == ONE
     sk_questions = t["language"]["checked"] - TWO
-    assert t["language"] == {"checked": 11, "matched": 11, "answer_language_match": 100.0,
+    assert t["language"] == {"checked": 12, "matched": 12, "answer_language_match": 100.0,
                              "questions_by_lang": {"cs": ONE, "de": ONE,
                                                    "sk": sk_questions}}  # fmt: skip
     assert t["citations"]["pct_answered_with_citations"] == 100.0
@@ -184,10 +194,10 @@ async def test_job_lifecycle_metrics_gate_and_no_text(db, admin, monkeypatch, ca
     # the report's detail (the fixture stores no fact for it): measured as missing
     assert cards["next_planned"]["citation_checks"] == {"found": 0, "missing": 1,
                                                         "unavailable": 0}  # fmt: skip
-    assert t["citations"]["value_missing"] == 1 and t["citations"]["value_found"] == 8
+    assert t["citations"]["value_missing"] == 1 and t["citations"]["value_found"] == 9
     assert t["grounding"]["answers_ungrounded"] == 0
     assert t["routes"]["json"] == 4 and t["routes"]["refused"] == TWO
-    assert t["routes"]["router"] == 5
+    assert t["routes"]["router"] == 6
     assert t["model"]["calls"] == len(fake.calls)
     assert t["speed"]["seconds_p95"] is not None and t["expectations"]["pct_met"] == 100.0
     gate = report["gate"]
@@ -249,8 +259,8 @@ async def test_second_run_gets_a_delta_and_another_model_withholds_it(
 async def test_repeat_measures_stability(db, admin, monkeypatch):
     status, _ = await _run(db, monkeypatch, repeat=2)
     t = status["report"]["totals"]
-    assert t["questions"]["turns"] == 22
-    assert t["repeat"]["repeat"] == TWO and t["repeat"]["stable"] == 11
+    assert t["questions"]["turns"] == 24
+    assert t["repeat"]["repeat"] == TWO and t["repeat"]["stable"] == 12
     assert t["repeat"]["unstable"] == 0 and t["repeat"]["pct_stable"] == 100.0
 
 
@@ -355,7 +365,8 @@ def test_default_set_without_data_skips_by_reason_and_avoids_names_on_record():
     assert dict(qset.skipped) == {"labs_latest": "no_lab_codes", "labs_trend": "no_lab_codes",
                                   "follow_up": "no_lab_codes",
                                   "other_language_de": "no_lab_codes",
-                                  "institution_documents": "no_institution"}  # fmt: skip
+                                  "institution_documents": "no_institution",
+                                  "documents_on_date": "no_document_dates"}  # fmt: skip
     other = next(q for q in qset.questions if q.category == "other_person")
     assert "Zuzan" not in other.text  # a name on the record is never "another person"
     assert sum(1 for q in qset.questions if q.expect == "refuse") == 2

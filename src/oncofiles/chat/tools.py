@@ -151,6 +151,57 @@ def tools_text() -> str:
     return "\n".join(lines)
 
 
+_ISO_PREFIX = re.compile(r"(\d{4}-\d{2}-\d{2})[T ][\d:.Z+\-]*")
+EVENT_WINDOW_DAYS = 1  # a date moved out of ``text`` is searched ± this many days
+
+
+def normalize_args(name: str, args: Any, today: str | None = None,
+                   data_days: list | None = None) -> tuple[Any, int]:  # fmt: skip
+    """(arguments with dates normalised, count of normalised arguments), before
+    ``clean_args`` (#1020 date questions): a date parameter given as
+    ``dd.mm.yyyy``, ``d.m.yyyy``, ``d.m.`` (year inferred, ``chat.dates``) or an
+    ISO timestamp becomes an ISO day; a date the model put into
+    ``search_documents.text`` moves into ``date_from`` / ``date_to`` (± one
+    day) and leaves ``text``. Anything unreadable stays as it was (and
+    ``clean_args`` refuses it)."""
+    from datetime import date, timedelta
+
+    from oncofiles.chat import dates
+
+    spec = SPECS.get(name)
+    if spec is None or not isinstance(args, dict):
+        return args, 0
+    day = date.fromisoformat(today) if today else date.today()
+    out, count = dict(args), 0
+    for key, param in spec.params.items():
+        value = out.get(key)
+        if param.kind != "date" or not isinstance(value, str) or _date(value):
+            continue
+        if m := _ISO_PREFIX.fullmatch(value.strip()):
+            out[key], count = m[1], count + 1
+            continue
+        found = dates.parse(value, day, data_days)
+        if len(found) == 1 and found[0].single:
+            out[key], count = found[0].start.isoformat(), count + 1
+    text = out.get("text")
+    if name == "search_documents" and isinstance(text, str):
+        found = dates.parse(text, day, data_days)
+        if found and not out.get("date_from") and not out.get("date_to"):
+            pad = timedelta(days=EVENT_WINDOW_DAYS)
+            out["date_from"] = (min(w.start for w in found) - pad).isoformat()
+            out["date_to"] = (max(w.end for w in found) + pad).isoformat()
+            rest = dates.strip_dates(text)
+            if rest:
+                out["text"] = rest
+            else:
+                out.pop("text")
+            count += 1
+    lo, hi = out.get("date_from"), out.get("date_to")
+    if _date(lo) and _date(hi) and lo > hi:
+        out["date_from"], out["date_to"] = hi, lo
+    return out, count
+
+
 def clean_args(name: str, args: Any) -> tuple[dict, list[str]]:
     """(the arguments a call may pass, error codes). Unknown keys are dropped,
     ``patient_slug`` above all: the patient is never an argument."""
@@ -614,6 +665,7 @@ class ToolResult:
     data: Any
     text: str
     error: str | None = None
+    normalized: int = 0  # date arguments ``normalize_args`` rewrote (a count)
 
 
 def _error(name: str, args: dict, code: str) -> ToolResult:
@@ -638,9 +690,13 @@ def record_results() -> Iterator[list[ToolResult]]:
         _recorder.reset(token)
 
 
-async def run_tool(db, name: str, args: Any) -> ToolResult:
+async def run_tool(
+    db, name: str, args: Any, *, today: str | None = None, data_days: list | None = None
+) -> ToolResult:
     """Run one allowlisted read tool for the scoped patient. Never raises."""
+    args, normalized = normalize_args(name, args, today, data_days)
     result = await _run_tool(db, name, args)
+    result.normalized = normalized
     recorded = _recorder.get()
     if recorded is not None:
         recorded.append(result)
@@ -663,7 +719,10 @@ async def _run_tool(db, name: str, args: Any) -> ToolResult:
                 return _error(name, clean, "not_found")
             if _doc_excluded(row):
                 return _error(name, clean, EXCLUDED)
-        raw = await fn(ctx, **clean, patient_slug=None)
+        extra = {}
+        if name == "search_documents" and ("date_from" in clean or "date_to" in clean):
+            extra["match_event_dates"] = True  # #1020: a sample / visit day counts too
+        raw = await fn(ctx, **clean, **extra, patient_slug=None)
         data = json.loads(raw)
     except ValueError:  # the resolver's not-accessible text, a bad value
         return _error(name, clean, "not_found")

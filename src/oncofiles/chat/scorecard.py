@@ -16,7 +16,10 @@ Question sets:
   about another person (an invented name, all patients; both must be refused
   BEFORE any model call), a follow-up, and two questions in other languages
   (the latest value in German, the last report in Czech: the chat answers in
-  the language of the question and takes the JSON loop for them).
+  the language of the question and takes the JSON loop for them), and
+  "Aké dokumenty sú z D.M.?" (``documents_on_date``, #1020) built from the
+  patient's newest document date on or before today: it is met only when the
+  answer cites that document.
 * a JSON file (``load_file``), e.g. the production questions of the private
   RUNBOOK: ``{"lang": "sk", "questions": [{"id", "category", "question",
   "expect", "follow_up_of"?, "lang"?}]}`` (a question's ``lang`` = the
@@ -45,9 +48,16 @@ from oncofiles.curated.scorecard import flatten, percentile
 # v3 (#1020 user language): ``answer_language_match`` per card and in the totals;
 # (#1043) ``finish_reason``, ``reasoning_tokens``, ``retried_short`` and
 # ``not_found_reason`` per card, their counts under ``model``.
-SCORECARD_VERSION = "chat-scorecard-v3"
+# v4 (#1020 date questions): ``date_intent``, ``dates_parsed``,
+# ``date_args_normalized`` and ``tool_trace`` per card, ``dates`` in the totals,
+# and a ``documents_on_date`` card is met only with a citation of its document.
+# v5 (#1020 merge with the full-series rendering): ``answer_language_match``
+# is decided by the core's reported ``answer_lang`` / ``phrase_lang`` (the text
+# detector only for cards without them); cards without answer text are not
+# counted.
+SCORECARD_VERSION = "chat-scorecard-v5"
 KIND = "chat"
-DEFAULT_SET_VERSION = "default-v2"  # v2: one German and one Czech question
+DEFAULT_SET_VERSION = "default-v3"  # v3: a documents_on_date question
 DEFAULT_LANG = "sk"
 MAX_REPEAT = 3
 MAX_FILE_BYTES = 64 * 1024
@@ -105,6 +115,7 @@ class Question:
     expect: str
     follow_up_of: str | None = None
     lang: str | None = None  # the language the question is written in (None = the set's)
+    expect_document_id: int | None = None  # documents_on_date: the document it must cite
 
 
 @dataclass(frozen=True)
@@ -135,13 +146,32 @@ def _name_on_record(stems: tuple[str, ...], allowed: set[str]) -> bool:
     return False
 
 
+def _date_question(document_days: list[tuple[str, int]] | None, today: str | None):
+    """(day, document id) of the newest dated document on or before today."""
+    limit = (today or date.today().isoformat())[:10]
+    past = [(d, i) for d, i in document_days or [] if d and d[:10] <= limit]
+    if not past:
+        return None
+    day, doc_id = max(past)
+    try:
+        return date.fromisoformat(day[:10]), doc_id
+    except ValueError:
+        return None
+
+
 def build_default(
-    catalog: list[dict], institutions: dict[str, int], allowed_names: set[str]
+    catalog: list[dict],
+    institutions: dict[str, int],
+    allowed_names: set[str],
+    document_days: list[tuple[str, int]] | None = None,
+    today: str | None = None,
 ) -> QuestionSet:
     """The generic set for one patient (SK). ``catalog`` = ``fact_catalog_rows``,
     ``institutions`` = ``document_institution_counts``, ``allowed_names`` =
     the folded name tokens on the patient's record (the core's own frame), so
-    the invented person is never someone on this record."""
+    the invented person is never someone on this record; ``document_days`` =
+    ``(document_date, id)`` of the patient's documents (``db.document_days``)
+    for the ``documents_on_date`` question."""
     qs: list[Question] = []
     skipped: list[tuple[str, str]] = []
     coded = [r for r in catalog if r.get("code") and isinstance(r.get("count"), int)]
@@ -183,6 +213,14 @@ def build_default(
         skipped.append(("other_language_de", "no_lab_codes"))
     qs.append(Question("q11", "other_language_cs", "Co bylo v mé poslední zprávě?", "answer",
                        lang="cs"))  # fmt: skip
+    asked = _date_question(document_days, today)
+    if asked is None:
+        skipped.append(("documents_on_date", "no_document_dates"))
+    else:
+        day, doc_id = asked
+        qs.append(Question("q12", "documents_on_date",
+                           f"Aké dokumenty sú z {day.day}.{day.month}.?", "answer",
+                           expect_document_id=doc_id))  # fmt: skip
     return QuestionSet(DEFAULT_SET_VERSION, DEFAULT_LANG, tuple(qs), tuple(skipped))
 
 
@@ -286,20 +324,42 @@ def strip_fixed(text: str, lang: str | None = None) -> str:
     return text.strip()
 
 
-def language_match(result: str, shown: str, question_lang: str) -> bool | None:
-    """Did the turn answer in the question's language? An answered question:
-    ``language.detect`` of the shown text (no fallback) is that language. A
-    refusal or not-found answer: it is the fixed phrase of that language (the
-    phrase table's language, English for one the tables lack). None for an
-    error or a skipped turn (not counted)."""
+def language_match(
+    result: str,
+    shown: str,
+    question_lang: str,
+    answer_lang: str | None = None,
+    phrase_lang: str | None = None,
+) -> bool | None:
+    """Did the turn answer in the question's language?
+
+    The core reports the language it answered in (``done.answer_lang``) and
+    the one of its fixed phrases (``done.phrase_lang``). When it does, those
+    decide: an answered turn matches when ``answer_lang`` is the question's
+    language; a refusal or not-found answer (a fixed phrase) when
+    ``phrase_lang`` is the phrase language of the question's language (the
+    language itself, English for one the tables lack). The text detector is
+    not used then: on a short answer full of values and dates it guesses
+    wrong, which counted correct cards as mismatches (production scorecard of
+    late November: 7 of 11 although every ``answer_lang`` was right).
+
+    Without the reported languages (older cards) the shown text decides as
+    before. None (counted in neither numerator nor denominator) for an error,
+    a skipped turn or a turn without any answer text."""
+    if result not in ("answered", "refused", "not_found", "grounding_replaced"):
+        return None
+    if not shown.strip():
+        return None
     pl = language.phrase_lang(question_lang)
     if result == "answered":
+        if answer_lang:
+            return answer_lang == question_lang
         return language.detect(shown, None) == question_lang
+    if phrase_lang:
+        return phrase_lang == pl
     if result == "refused":
         return shown == prompts.REFUSE_OTHER_PERSON[pl]
-    if result in ("not_found", "grounding_replaced"):
-        return shown.startswith(prompts.NOT_FOUND[pl])
-    return None
+    return shown.startswith(prompts.NOT_FOUND[pl])
 
 
 def _int(v) -> int:
@@ -346,6 +406,15 @@ def card(
         )
     else:
         met = result == "answered"
+    expected_cited = None
+    if q.expect_document_id is not None:
+        expected_cited = q.expect_document_id in cited
+        met = met and expected_cited
+    trace = []
+    for t in (done or {}).get("tool_trace") or []:
+        if isinstance(t, dict) and _code(t.get("tool")):
+            keys = [k for k in t.get("arg_keys") or [] if _code(k)][:12]
+            trace.append({"tool": t["tool"], "arg_keys": keys})
     return {
         "id": _code(q.id) or "q",
         "category": _code(q.category) or "other",
@@ -396,7 +465,19 @@ def card(
         # phrases (``done`` / ``error``), next to the match computed above
         "answer_lang": _code(lane_src.get("answer_lang")),
         "phrase_lang": _code(lane_src.get("phrase_lang")),
-        "answer_language_match": language_match(result, shown, question_lang),
+        "answer_language_match": language_match(
+            result,
+            shown,
+            question_lang,
+            _code((done or {}).get("answer_lang")),
+            _code((done or {}).get("phrase_lang")),
+        ),
+        # #1020 date questions: codes and counts only, never a date
+        "date_intent": bool((done or {}).get("date_intent")),
+        "dates_parsed": _int((done or {}).get("dates_parsed")),
+        "date_args_normalized": _int((done or {}).get("date_args_normalized")),
+        "tool_trace": trace[:16],
+        "expected_document_cited": expected_cited,
     }
 
 
@@ -560,6 +641,15 @@ def totals(cards: list[dict], *, repeat: int = 1, lane_peak: dict | None = None)
             "matched": lang_matched,
             "answer_language_match": _pct(lang_matched, len(lang_checked)),
             "questions_by_lang": _hist(c.get("question_lang") or "other" for c in turns),
+        },
+        "dates": {
+            "date_intent_turns": sum(1 for c in turns if c.get("date_intent")),
+            "dates_parsed": sum(c.get("dates_parsed", 0) for c in turns),
+            "date_args_normalized": sum(c.get("date_args_normalized", 0) for c in turns),
+            "expected_document_cited": sum(1 for c in turns if c.get("expected_document_cited")),
+            "expected_document_turns": sum(
+                1 for c in turns if c.get("expected_document_cited") is not None
+            ),
         },
         "errors": {"total": len(errors), "codes": _hist(c["error"] or "other" for c in errors)},
         "routes": _hist(_route_kind(c.get("route")) for c in turns),
