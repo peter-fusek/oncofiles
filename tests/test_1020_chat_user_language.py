@@ -344,7 +344,7 @@ def test_default_set_has_two_other_language_questions():
     assert other["other_language_de"].lang == "de" and "HGB" in other["other_language_de"].text
     for q in other.values():  # built so that detection reads them as intended
         assert language.detect(q.text, None) == q.lang
-    assert chs.SCORECARD_VERSION == "chat-scorecard-v4"
+    assert chs.SCORECARD_VERSION == "chat-scorecard-v5"
     assert chs.DEFAULT_SET_VERSION == "default-v3"
 
 
@@ -532,3 +532,46 @@ def test_scorecard_card_carries_the_new_codes():
     t = chs.totals([c])
     assert t["model"]["retried_short"] == 1 and t["model"]["reasoning_tokens"] == 1600
     assert t["model"]["not_found_reasons"] == {"truncated": 1}
+
+
+def test_answer_language_match_uses_the_reported_languages():
+    """Production finding: every card answered in the question's language but
+    the metric said 7 of 11, because the text detector misread short answers.
+    The core's reported ``answer_lang`` / ``phrase_lang`` decide; an error
+    card counts in neither numerator nor denominator."""
+
+    def card(qid, lang, result, text, answer_lang, model_calls=1):
+        q = chs.Question(qid, "c", "otázka", "answer", lang=lang)
+        done = {"result": result, "model_calls": model_calls, "answer_lang": answer_lang,
+                "phrase_lang": language.phrase_lang(answer_lang)}  # fmt: skip
+        out = {"text": text + "\n\n" + prompts.phrase(prompts.DISCLAIMER, answer_lang),
+               "done": done, "citations": [{"document_id": 1}]}  # fmt: skip
+        return chs.card(q, out, recorded_texts=[], today="2027-06-05", lang="sk",
+                        citation_checks={}, seconds=1.0, run=1)  # fmt: skip
+
+    # a short answer of values and a document reference: the detector cannot read it
+    mix = [
+        card("a", "sk", "answered", "HGB 131 g/l [doc 7, 2027-03-04].", "sk"),
+        card("b", "sk", "refused", prompts.REFUSE_OTHER_PERSON["sk"], "sk", 0),
+        card("c", "de", "not_found", prompts.NOT_FOUND["de"] + "\nGesucht: timeline.", "de"),
+        card("d", "cs", "answered", "Poslední hodnota HGB byla vysoká.", "cs"),
+    ]
+    error = chs.card(chs.Question("e", "c", "x", "answer", lang="sk"),
+                     {"text": "", "done": None, "error": {"code": "model_busy",
+                                                          "answer_lang": "sk"}},
+                     recorded_texts=[], today="2027-06-05", lang="sk", citation_checks={},
+                     seconds=1.0, run=1)  # fmt: skip
+    assert [c["answer_language_match"] for c in mix] == [True, True, True, True]
+    assert error["answer_language_match"] is None
+    t = chs.totals([*mix, error])
+    assert t["language"]["checked"] == 4 and t["language"]["matched"] == 4
+    assert t["language"]["answer_language_match"] == 100.0
+
+    # a real mismatch: a German question the core answered in Slovak
+    wrong = card("f", "de", "answered", "Posledná hodnota HGB bola vysoká.", "sk")
+    wrong_nf = card("g", "de", "not_found", prompts.NOT_FOUND["sk"], "sk")
+    assert wrong["answer_language_match"] is False
+    assert wrong_nf["answer_language_match"] is False
+    t = chs.totals([*mix, wrong, error])
+    assert t["language"]["checked"] == 5 and t["language"]["matched"] == 4
+    assert t["language"]["answer_language_match"] == 80.0

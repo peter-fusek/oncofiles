@@ -51,7 +51,11 @@ from oncofiles.curated.scorecard import flatten, percentile
 # v4 (#1020 date questions): ``date_intent``, ``dates_parsed``,
 # ``date_args_normalized`` and ``tool_trace`` per card, ``dates`` in the totals,
 # and a ``documents_on_date`` card is met only with a citation of its document.
-SCORECARD_VERSION = "chat-scorecard-v4"
+# v5 (#1020 merge with the full-series rendering): ``answer_language_match``
+# is decided by the core's reported ``answer_lang`` / ``phrase_lang`` (the text
+# detector only for cards without them); cards without answer text are not
+# counted.
+SCORECARD_VERSION = "chat-scorecard-v5"
 KIND = "chat"
 DEFAULT_SET_VERSION = "default-v3"  # v3: a documents_on_date question
 DEFAULT_LANG = "sk"
@@ -320,20 +324,42 @@ def strip_fixed(text: str, lang: str | None = None) -> str:
     return text.strip()
 
 
-def language_match(result: str, shown: str, question_lang: str) -> bool | None:
-    """Did the turn answer in the question's language? An answered question:
-    ``language.detect`` of the shown text (no fallback) is that language. A
-    refusal or not-found answer: it is the fixed phrase of that language (the
-    phrase table's language, English for one the tables lack). None for an
-    error or a skipped turn (not counted)."""
+def language_match(
+    result: str,
+    shown: str,
+    question_lang: str,
+    answer_lang: str | None = None,
+    phrase_lang: str | None = None,
+) -> bool | None:
+    """Did the turn answer in the question's language?
+
+    The core reports the language it answered in (``done.answer_lang``) and
+    the one of its fixed phrases (``done.phrase_lang``). When it does, those
+    decide: an answered turn matches when ``answer_lang`` is the question's
+    language; a refusal or not-found answer (a fixed phrase) when
+    ``phrase_lang`` is the phrase language of the question's language (the
+    language itself, English for one the tables lack). The text detector is
+    not used then: on a short answer full of values and dates it guesses
+    wrong, which counted correct cards as mismatches (production scorecard of
+    late November: 7 of 11 although every ``answer_lang`` was right).
+
+    Without the reported languages (older cards) the shown text decides as
+    before. None (counted in neither numerator nor denominator) for an error,
+    a skipped turn or a turn without any answer text."""
+    if result not in ("answered", "refused", "not_found", "grounding_replaced"):
+        return None
+    if not shown.strip():
+        return None
     pl = language.phrase_lang(question_lang)
     if result == "answered":
+        if answer_lang:
+            return answer_lang == question_lang
         return language.detect(shown, None) == question_lang
+    if phrase_lang:
+        return phrase_lang == pl
     if result == "refused":
         return shown == prompts.REFUSE_OTHER_PERSON[pl]
-    if result in ("not_found", "grounding_replaced"):
-        return shown.startswith(prompts.NOT_FOUND[pl])
-    return None
+    return shown.startswith(prompts.NOT_FOUND[pl])
 
 
 def _int(v) -> int:
@@ -439,7 +465,13 @@ def card(
         # phrases (``done`` / ``error``), next to the match computed above
         "answer_lang": _code(lane_src.get("answer_lang")),
         "phrase_lang": _code(lane_src.get("phrase_lang")),
-        "answer_language_match": language_match(result, shown, question_lang),
+        "answer_language_match": language_match(
+            result,
+            shown,
+            question_lang,
+            _code((done or {}).get("answer_lang")),
+            _code((done or {}).get("phrase_lang")),
+        ),
         # #1020 date questions: codes and counts only, never a date
         "date_intent": bool((done or {}).get("date_intent")),
         "dates_parsed": _int((done or {}).get("dates_parsed")),
