@@ -1589,6 +1589,16 @@ async def curated_nightly_loop(
             raise
         except Exception:
             logger.exception("curated loop iteration failed")
+        if time.monotonic() >= grace_until and not _stopping.is_set():
+            # #1052: fact reviews queued while the patient was busy or Drive
+            # was unreachable go into their sidecars when the patient is idle
+            try:
+                await drain_fact_review_outboxes(db)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("curated: fact review outbox pass failed (%s)",
+                               type(exc).__name__)  # fmt: skip
         pause = poll_s or (cont_poll if cont else 300)
         await asyncio.sleep(min(pause, ROUND_PAUSE_S) if flowing else pause)
 
@@ -1709,12 +1719,18 @@ async def _index_patient(db, pid: str, *, force_ids: set[int] | None = None) -> 
     _readme_births[pid] = set(scanned.birth_dates)  # DOB guard of the LLM extractors (#726)
     vocab = Vocabulary.from_rows(await db.fact_code_vocabulary())
     stats = {"created": 0, "updated": 0, "unchanged": 0, "removed": 0, "pages": 0, "errors": 0,
-             "facts": 0}  # fmt: skip
+             "facts": 0, "journal_unreadable": 0}  # fmt: skip
     seen: set[str] = set()
     ids: list[int] = []
     for rec in scanned.records:
         seen.add(rec.gdrive_id)
         existing = state.get(rec.gdrive_id)
+        if getattr(rec, "fact_review_unreadable", False):
+            # #1052: a hand-edited fact_review line; the outbox still restores
+            # the DB's reviews, and the next journal write refuses the sidecar
+            stats["journal_unreadable"] += 1
+            logger.warning("curated index: fact review journal unreadable "
+                           "(code=journal_unreadable)")  # fmt: skip
         meta = None
         text_fields = None
         if not rec.unchanged:
@@ -1732,6 +1748,9 @@ async def _index_patient(db, pid: str, *, force_ids: set[int] | None = None) -> 
                         # #919: codes and a boolean only (document_stage reads them)
                         "review_reasons": rec.review_reasons,
                         "review_override": rec.review_override,
+                        # #1052: the sidecar's fact review journal (restored on
+                        # every re-extraction, also by the LLM lab writer)
+                        **({"fact_review": rec.fact_review} if rec.fact_review else {}),
                     },
                     **rec.metadata,
                 },
@@ -1946,8 +1965,9 @@ async def _extract_facts(db, pid: str, doc_id: int, rec, entities: dict, vocab) 
             )
         f["metadata"] = meta
     res = await db.replace_document_facts(
-        patient_id=pid, document_id=doc_id, facts=facts, extracted_by=extractor
-    )
+        patient_id=pid, document_id=doc_id, facts=facts, extracted_by=extractor,
+        journal=list(getattr(rec, "fact_review", None) or []),
+    )  # fmt: skip
     return res["added"]
 
 
@@ -2516,7 +2536,10 @@ def _reread_one(drive, d: dict, old: list[dict], vocab, *, fingerprint: bool = F
     cur = (d.get("structured_metadata") or {}).get("curated") or {}
     raw_side = drive.download(cur.get("sidecar_id") or "")
     source = drive.download(d["gdrive_id"])
-    sha, md5 = hashlib.sha256(raw_side).hexdigest(), hashlib.md5(source).hexdigest()  # noqa: S324
+    from oncofiles.curated.fact_review_journal import content_sha
+
+    # #1052: the journal line is not part of the re-read key (as in the index)
+    sha, md5 = content_sha(raw_side), hashlib.md5(source).hexdigest()  # noqa: S324
     if not cur.get("sidecar_sha") or sha != cur.get("sidecar_sha"):
         return {**res, "result": "skipped", "error": "sidecar changed since the index; index first"}
     if cur.get("source_md5") and md5 != cur.get("source_md5"):
@@ -5818,6 +5841,318 @@ async def confirm_review_for(
                    finished_at=datetime.now(UTC).isoformat())  # fmt: skip
 
 
+# ── fact reviews journaled into the curated sidecar (#1052) ─────────────
+
+# Documents (sidecars) written per drain: one tool call, one loop pass or one
+# backfill call stays short; the rest waits in the outbox.
+FACT_REVIEW_DRAIN_DOCS = 20
+FACT_REVIEW_BACKFILL_DOCS = 20
+_FACT_REVIEW_ACTIONS = ("verified", "unverified", "corrected")
+
+
+def _journal_sidecar(doc) -> str | None:
+    """The sidecar Drive id of a curated mirror row, else None (a legacy or
+    Drive-only row, a text note without a sidecar, a deleted row)."""
+    from oncofiles import document_stage
+
+    if doc is None or doc.deleted_at is not None or not doc.gdrive_id:
+        return None
+    meta = document_stage._metadata(doc.structured_metadata)
+    if not meta or not document_stage.is_curated_row(doc.file_id, meta):
+        return None
+    if meta.get("text_source"):
+        return None
+    return document_stage._curated(meta).get("sidecar_id") or None
+
+
+async def _fact_review_entry(db, pid: str, action: str, fact: dict, fid: str | None,
+                             agent_user: str | None) -> dict | None:  # fmt: skip
+    from oncofiles.curated import fact_review_journal as fj
+
+    if action == "corrected":  # the day the extractor dated the fact (first version)
+        day = await db.original_fact_day(fact, patient_id=pid)
+    else:
+        day = (fact.get("occurred_at") or "")[:10] or None
+    at = fj.normalise_at(fact.get("updated_at")) or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return fj.make_entry(action, fact, fact_id=fid, day=day, at=at, by=fj.by_of(agent_user))
+
+
+async def journal_fact_review(db, pid: str, result: dict, agent_user: str) -> str | None:
+    """After a committed ``verify_fact`` / ``unverify_fact`` / ``correct_fact``:
+    queue the review for the fact's curated sidecar and try to write it now.
+
+    Returns None for a fact that is not on a curated mirror row with a sidecar
+    (legacy rows are unchanged), else ``written`` (in Drive now), ``pending``
+    (queued: a run or job of the patient is active, Drive is unreachable; the
+    curated loop writes it when idle) or ``skipped`` (an entry that would not
+    validate, e.g. an e-mail-like corrected text; the DB change stands).
+    """
+    action = result.get("status")
+    fact = result.get("fact") or {}
+    if action not in _FACT_REVIEW_ACTIONS or fact.get("source_document_id") is None:
+        return None
+    doc_id = int(fact["source_document_id"])
+    doc = await db.get_document(doc_id, patient_id=pid)
+    if _journal_sidecar(doc) is None:
+        return None
+    fid = fact.get("fhir_id")
+    if not fid:
+        fid = (await db.effective_fact_ids(patient_id=pid, document_ids=[doc_id])).get(fact["id"])
+    entry = await _fact_review_entry(db, pid, action, fact, fid, agent_user)
+    if entry is None:
+        return "skipped"
+    row_id = await db.enqueue_fact_review(patient_id=pid, document_id=doc_id, entry=entry)
+    try:
+        await drain_fact_review_outbox(db, pid)
+    except Exception as exc:  # the row stays pending; the loop retries
+        logger.warning("fact review journal: drain failed (%s)", type(exc).__name__)
+    state = await db.fact_review_outbox_state(row_id, patient_id=pid)
+    return "written" if state == "written" else "pending"
+
+
+async def drain_fact_review_outbox(db, pid: str, *, max_docs: int = FACT_REVIEW_DRAIN_DOCS) -> dict:
+    """Write the patient's pending fact review entries into their sidecars.
+
+    Never during a curated run, a write-capable job, a restore / confirm or a
+    held patient lock of the patient (``_confirm_blocked``: ``busy``, nothing
+    touched). Takes a ``_restoring`` slot (kind ``fact_review_journal``, so
+    ``run_active()`` counts it and CI deploys wait), holds ``patient_lock`` and
+    writes inside ``contract_writes()`` through ``drive_ops`` (one
+    ``update_text`` per sidecar, read back, never retried). A Drive error keeps
+    the rows pending (one attempt counted) and stops the drain; a refusal of
+    the sidecar (``JournalRefusedError``) or a row that is no longer curated
+    ends ``failed``. Counts only.
+    """
+    from oncofiles.curated import fact_review_journal as fj
+    from oncofiles.server import _create_patient_clients
+
+    if _confirm_blocked(pid):
+        return {"status": "busy"}
+    # the slot is reserved before any await: two drains never both start
+    _restoring[pid] = job = {
+        "kind": "fact_review_journal", "state": "running",
+        "started_at": datetime.now(UTC).isoformat(),
+    }  # fmt: skip
+    out = {"status": "ok", "written": 0, "unchanged": 0, "failed": 0, "remaining": 0}
+    try:
+        rows = await db.pending_fact_reviews(patient_id=pid)
+        if not rows:
+            out["status"] = "idle"
+            return out
+        async with patient_lock(pid):
+            try:
+                clients = await _create_patient_clients(db, pid)
+            except Exception as exc:
+                logger.warning("fact review journal: Drive client failed (%s)",
+                               type(exc).__name__)  # fmt: skip
+                clients = None
+            if not clients or clients[0] is None:
+                out.update(status="drive_unavailable", remaining=len(rows))
+                return out
+            gdrive = clients[0]
+            groups: dict[int, list[dict]] = {}
+            for r in rows:
+                groups.setdefault(r["source_document_id"], []).append(r)
+            for n, (doc_id, group) in enumerate(groups.items()):
+                ids = [r["id"] for r in group]
+                if n >= max_docs or out["status"] != "ok":
+                    out["remaining"] += len(ids)
+                    continue
+                sidecar_id = _journal_sidecar(await db.get_document(doc_id, patient_id=pid))
+                if sidecar_id is None:
+                    await db.mark_fact_reviews_failed(ids, patient_id=pid, error="not_curated",
+                                                      permanent=True)  # fmt: skip
+                    out["failed"] += len(ids)
+                    continue
+                entries = [r["entry"] for r in group]
+
+                def _blocking(sidecar_id=sidecar_id, entries=entries):
+                    from oncofiles.curated.drive_ops import DriveOps
+
+                    own = gdrive.dedicated_copy()
+                    try:
+                        with own.contract_writes():
+                            return fj.write(DriveOps(own), sidecar_id, entries)
+                    finally:
+                        own.close()
+
+                try:
+                    res = await asyncio.to_thread(_blocking)
+                except fj.JournalRefusedError as exc:
+                    await db.mark_fact_reviews_failed(ids, patient_id=pid, error=exc.code,
+                                                      permanent=True)  # fmt: skip
+                    out["failed"] += len(ids)
+                except Exception as exc:
+                    await db.mark_fact_reviews_failed(ids, patient_id=pid,
+                                                      error=type(exc).__name__)  # fmt: skip
+                    out.update(status="drive_failed")
+                    out["remaining"] += len(ids)
+                    logger.warning("fact review journal: document_id=%s write failed (%s)",
+                                   doc_id, type(exc).__name__)  # fmt: skip
+                else:
+                    await db.mark_fact_reviews_written(ids, patient_id=pid)
+                    out[res] += len(ids)
+        logger.info("fact review journal %s: %s", pid[:8], out)
+        return out
+    finally:
+        job.update(state="done", finished_at=datetime.now(UTC).isoformat())
+
+
+async def drain_fact_review_outboxes(db) -> None:
+    """The curated loop's idle pass: drain every patient with pending entries
+    whose curated work is idle (a busy patient waits for the next pass)."""
+    for pid in await db.patients_with_pending_fact_reviews():
+        if _stopping.is_set():
+            return
+        if _confirm_blocked(pid):
+            continue
+        try:
+            await drain_fact_review_outbox(db, pid)
+        except Exception as exc:
+            logger.warning("fact review journal: drain of %s failed (%s)", pid[:8],
+                           type(exc).__name__)  # fmt: skip
+
+
+async def _audit_fact_review_backfill(db, pid: str, out: dict, *, caller_hash) -> None:
+    from oncofiles.models import ActivityLogEntry
+
+    try:
+        await db.insert_activity_log(
+            ActivityLogEntry(
+                patient_id=pid,
+                session_id="curated-fact-review-backfill",
+                agent_id="mcp",
+                tool_name="curated_fact_review_backfill",
+                input_summary=json.dumps({"caller_email_hash": caller_hash, "dry_run": False}),
+                output_summary=json.dumps(
+                    {k: out.get(k) for k in ("totals", "enqueued", "drain", "remaining_documents")},
+                    default=str,
+                ),
+                duration_ms=0,
+                status="ok" if not out.get("error") else "error",
+                tags='["fact_review","curated","1052"]',
+            )
+        )
+    except Exception:
+        logger.exception("could not write the activity_log row for a fact review backfill")
+
+
+async def fact_review_backfill(db, pid: str, *, dry_run: bool = True,
+                               caller_hash: str | None = None) -> dict:  # fmt: skip
+    """Journal the patient's EXISTING verifications and corrections (#1052).
+
+    Active ``verified`` / ``corrected`` facts on curated mirror rows with a
+    sidecar, minus those the sidecar journal (as last indexed) or the outbox
+    (pending / written) already holds. Dry run: counts per document, nothing
+    written. Real run: refused while any curated work of the patient runs
+    (``patient_work_reason``); enqueues the entries of at most
+    ``FACT_REVIEW_BACKFILL_DOCS`` documents, drains them, reports
+    ``remaining_documents`` (call again), one ``activity_log`` row. Counts only.
+    """
+    from oncofiles.curated import fact_review_journal as fj
+
+    facts = await db.reviewed_curated_facts(patient_id=pid)
+    doc_ids = sorted({f["source_document_id"] for f in facts})
+    sidecars = {d: _journal_sidecar(await db.get_document(d, patient_id=pid)) for d in doc_ids}
+    fids = await db.effective_fact_ids(patient_id=pid, document_ids=doc_ids) if doc_ids else {}
+    held: set[tuple] = set()
+    for row in await db.fact_review_entries(patient_id=pid, states=("pending", "written")):
+        e = fj.clean_entry(row["entry"])
+        if e:
+            held.add((e["fact_id"], e["action"], e["at"]))
+    journals: dict[int, dict] = {}
+    per_doc: dict[int, dict] = {}
+    todo: dict[int, list[dict]] = {}
+    skipped = {"not_curated": 0, "invalid": 0}
+    for f in facts:
+        d = f["source_document_id"]
+        if not sidecars.get(d):
+            skipped["not_curated"] += 1
+            continue
+        if d not in journals:
+            journals[d] = fj.latest_by_fact(
+                await db.stored_fact_review_journal(patient_id=pid, document_id=d)
+            )
+        fid = f.get("fhir_id") or fids.get(f["id"])
+        entry = await _fact_review_entry(db, pid, f["verification"], f, fid, f.get("updated_by"))
+        if entry is None:
+            skipped["invalid"] += 1
+            continue
+        doc = per_doc.setdefault(d, {"document_id": d, "verified": 0, "corrected": 0,
+                                     "already_journaled": 0})  # fmt: skip
+        stored = journals[d].get(entry["fact_id"])
+        # idempotent: the same review (action, time, value) already in the sidecar
+        # journal or the outbox, or a NEWER sidecar entry for the fact
+        if (
+            (entry["fact_id"], entry["action"], entry["at"]) in held
+            or fj.same_review(stored, entry)
+            or (stored and stored["at"] > entry["at"])
+        ):
+            doc["already_journaled"] += 1
+            continue
+        doc[entry["action"]] += 1
+        todo.setdefault(d, []).append(entry)
+    documents = [per_doc[d] for d in sorted(per_doc)]
+    totals = {
+        "documents": len(documents),
+        "documents_to_journal": len(todo),
+        "verified": sum(x["verified"] for x in documents),
+        "corrected": sum(x["corrected"] for x in documents),
+        "already_journaled": sum(x["already_journaled"] for x in documents),
+        "skipped": skipped,
+    }
+    out: dict = {"dry_run": dry_run, "totals": totals, "documents": documents}
+    if dry_run:
+        out["result"] = "previewed"
+        return out
+    if reason := patient_work_reason(pid):
+        return {**out, "error": "busy", "reason": reason}
+    batch = list(todo)[:FACT_REVIEW_BACKFILL_DOCS]
+    enqueued = 0
+    for d in batch:
+        for entry in todo[d]:
+            await db.enqueue_fact_review(patient_id=pid, document_id=d, entry=entry)
+            enqueued += 1
+    out["enqueued"] = enqueued
+    out["drain"] = await drain_fact_review_outbox(db, pid, max_docs=FACT_REVIEW_BACKFILL_DOCS)
+    pending_docs = {r["source_document_id"] for r in await db.pending_fact_reviews(patient_id=pid)}
+    out["remaining_documents"] = len(set(todo) - set(batch)) + len(pending_docs)
+    out["result"] = "journaled"
+    await _audit_fact_review_backfill(db, pid, out, caller_hash=caller_hash)
+    return out
+
+
+async def curated_fact_review_backfill(
+    ctx: Context,
+    patient_slug: str | None = None,
+    dry_run: bool = True,
+) -> str:
+    """ADMIN: journal a patient's existing fact verifications and corrections
+    into the curated Drive sidecars (#1052), so a re-index restores them.
+
+    Dry run (default) lists per document how many verified / corrected facts
+    would be journaled and how many the sidecar or the outbox already holds;
+    nothing is written. A real run (dry_run=false) is refused while any
+    curated run or job of the patient is active, writes the entries of at most
+    20 documents (one front-matter line per sidecar, read back, the body byte
+    for byte), and reports ``remaining_documents`` (call again until zero).
+    Counts only; never a value. ``patient_slug`` is required.
+    """
+    from oncofiles.tools._helpers import _require_admin_or_raise
+
+    try:
+        _require_admin_or_raise("curated_fact_review_backfill")
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)})
+    if not (patient_slug or "").strip():
+        return json.dumps({"error": "patient_slug is required"})
+    pid = await _resolve_patient_id(patient_slug, ctx)
+    out = await fact_review_backfill(
+        _get_db(ctx), pid, dry_run=bool(dry_run), caller_hash=caller_email_hash(_caller_email())
+    )
+    return json.dumps(out, ensure_ascii=False, default=str)
+
+
 async def curated_restore_sidecar(
     ctx: Context,
     document_id: int,
@@ -6166,3 +6501,7 @@ def register(mcp):
     # admin, user-invoked (#831): promotes kept candidates of Tesseract-era
     # sidecars through the restore path; dry run by default, never scheduled
     mcp.tool(annotations=_RETRACT_ANNOTATIONS)(curated_promote_candidates)
+    # admin, user-invoked (#1052): journals existing fact reviews into the
+    # sidecars; dry run by default, never scheduled
+    mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False,
+                          "openWorldHint": False})(curated_fact_review_backfill)  # fmt: skip

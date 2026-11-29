@@ -109,7 +109,14 @@ from datetime import datetime
 
 from oncofiles import config
 from oncofiles.curated import extract as extract_mod
-from oncofiles.curated import llm, llm_lanes, ocr_markers, ocr_mode, orientation
+from oncofiles.curated import (
+    fact_review_journal,
+    llm,
+    llm_lanes,
+    ocr_markers,
+    ocr_mode,
+    orientation,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1684,7 +1691,8 @@ def run_reocr(
             # create_text still refuses an existing name, it never overwrites
             name = f"_reocr-backup-{now:%Y%m%d-%H%M%S}-{d['filename']}.md"
             res.backup = drive.create_text(logs_id, name, old)  # before any change
-            drive.update_text(d["sidecar_id"], new)
+            # #1052: a person's fact reviews survive the new transcription
+            drive.update_text(d["sidecar_id"], fact_review_journal.carry(old, new))
             res.result = "rewritten"
         except Exception as exc:
             logger.exception("re-OCR of doc %s failed", d.get("document_id"))
@@ -1791,8 +1799,9 @@ def restore_sidecar(
 
     ``logs_id``: the logs folder when the caller already resolved it.
     ``candidate_front`` (#831, ``promote_candidates`` only): front-matter keys
-    set on a promoted CANDIDATE's sidecar text; a backup is always restored
-    verbatim."""
+    set on a promoted CANDIDATE's sidecar text; a backup is restored verbatim
+    except the #1052 ``fact_review`` line, which is merged in from the CURRENT
+    sidecar (``fact_review_journal.carry``) so a person's reviews survive."""
     logs_id = logs_id or _logs_folder_id(drive, root_id)
     backup = next((i for i in drive.list_children(logs_id) if i.id == backup_id), None)
     if backup is None:
@@ -1814,6 +1823,9 @@ def restore_sidecar(
             raise RestoreRefusedError("candidate_malformed")
         if candidate_front:
             restored = with_front_keys(restored, candidate_front)
+    # #1052: the CURRENT sidecar's fact review journal is merged into the restored
+    # text (a backup or candidate predates later reviews); everything else verbatim
+    restored = fact_review_journal.carry(current, restored)
     out = {"document_id": doc["document_id"], "dry_run": dry_run, "backup_kind": kind,
            **restore_counts(current, restored)}  # fmt: skip
     if current == restored:

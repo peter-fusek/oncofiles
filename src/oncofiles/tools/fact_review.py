@@ -15,6 +15,12 @@ by re-extraction (``replace_document_facts``) and count in statistics.
   normalised email, #590/#604), never the plaintext email; callers without an
   email are recorded by their kind of credential (``mcp-bearer:operator``,
   ``mcp-bearer:patient``, ``local``).
+* #1052: for a fact on a curated mirror row the review is also journaled into
+  the source document's Drive sidecar (front-matter key ``fact_review``,
+  ``curated/fact_review_journal.py``) through the ``fact_review_outbox``; the
+  answer's ``drive_journal`` says ``written`` (in Drive now), ``pending``
+  (queued: the patient's curated work is active or Drive is unreachable; the
+  curated loop writes it when idle) or ``skipped``. Legacy rows: no key.
 """
 
 from __future__ import annotations
@@ -110,20 +116,24 @@ async def _run(ctx, tool: str, fact_id, patient_slug, action) -> str:
         await _log(ctx, db, pid="", tool=tool, inputs=inputs, outputs={}, status="denied",
                    started=started)  # fmt: skip
         raise
+    agent = _agent_user()
     try:
-        result = await action(db, pid, _agent_user())
+        result = await action(db, pid, agent)
     except ValueError as exc:
         await _log(ctx, db, pid=pid, tool=tool, inputs=inputs, outputs={"error": "invalid"},
                    status="error", started=started)  # fmt: skip
         return json.dumps({"error": "invalid_input", "detail": str(exc), "fact_id": fact_id})
     status = result["status"]
     fact = result.get("fact")
+    drive_journal = await _journal(db, pid, result, agent)
     outputs = {
         "status": status,
         "fact_id": fact["id"] if fact else None,
         "old_fact_id": result["old"]["id"] if result.get("old") else None,
         "provenance_id": result.get("provenance_id"),
     }
+    if drive_journal is not None:
+        outputs["drive_journal"] = drive_journal
     await _log(ctx, db, pid=pid, tool=tool, inputs=inputs, outputs=outputs,
                status="ok" if status != "not_found" else "not_found", started=started)  # fmt: skip
     if status == "not_found":
@@ -133,7 +143,28 @@ async def _run(ctx, tool: str, fact_id, patient_slug, action) -> str:
         out["previous_version"] = _fact_view(result["old"])
     if result.get("provenance_id") is not None:
         out["provenance_id"] = result["provenance_id"]
+    if drive_journal is not None:
+        out["drive_journal"] = drive_journal
     return json.dumps(out, ensure_ascii=False, default=str)
+
+
+async def _journal(db, pid: str, result: dict, agent: str) -> str | None:
+    """#1052: journal a committed review into the fact's curated sidecar.
+
+    None for a fact on a legacy (non-curated) row: nothing changes there.
+    ``written`` / ``pending`` / ``skipped`` otherwise (see
+    ``tools.curated.journal_fact_review``). Never raises: the DB change is
+    already committed; a failure before the outbox row exists is ``failed``.
+    """
+    if result.get("status") not in ("verified", "unverified", "corrected"):
+        return None
+    try:
+        from oncofiles.tools.curated import journal_fact_review
+
+        return await journal_fact_review(db, pid, result, agent)
+    except Exception as exc:
+        logger.warning("fact_review: Drive journal not queued (%s)", type(exc).__name__)
+        return "failed"
 
 
 async def verify_fact(

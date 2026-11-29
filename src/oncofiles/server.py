@@ -4423,6 +4423,14 @@ async def readiness(request: Request) -> JSONResponse:
             result["inbound_jobs"] = await db.inbound_job_counts(include_done=False)
         except Exception:
             result["inbound_jobs"] = None
+        # #1052: fact reviews on their way into the curated sidecars: counts per
+        # state, oldest pending age, unreadable journal refusals (counts only;
+        # a busy patient or an unreachable Drive keeps rows pending, so they must
+        # stay visible here; never on /health)
+        try:
+            result["fact_review_outbox"] = await db.fact_review_outbox_overview()
+        except Exception:
+            result["fact_review_outbox"] = None
         # #950: inbound alert codes (in memory, counts only; never on /health)
         from oncofiles import inbound_email as _inbound_email
 

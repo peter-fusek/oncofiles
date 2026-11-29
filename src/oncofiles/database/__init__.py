@@ -15,6 +15,7 @@ from ._clinical_records import ClinicalRecordsMixin
 from ._conversations import ConversationMixin
 from ._curated import CuratedMixin
 from ._documents import DocumentMixin
+from ._fact_review import FactReviewMixin
 from ._facts import FactsMixin
 from ._gmail import GmailMixin
 from ._hard_extract import HardExtractMixin
@@ -38,6 +39,7 @@ class Database(
     ClinicalRecordsMixin,
     FactsMixin,
     FactVerificationMixin,
+    FactReviewMixin,
     HardFactsMixin,
     HardExtractMixin,
     GmailMixin,
