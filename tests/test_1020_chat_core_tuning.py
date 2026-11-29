@@ -420,7 +420,7 @@ def test_lane_snapshot_and_peaks():
 
 
 def test_prompt_revision_is_part_of_the_prompt_version():
-    assert prompts.PROMPT_REVISION == "chat-prompts-v4"
+    assert prompts.PROMPT_REVISION == "chat-prompts-v5"  # date questions on top of full series
     assert len(chs.prompt_version()) == 16
 
 

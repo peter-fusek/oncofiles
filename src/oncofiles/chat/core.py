@@ -90,8 +90,11 @@ MAX_STEPS = 3  # model calls of the JSON loop (the regeneration is extra)
 # sends the marker (``_call_llm``) and keeps headroom.
 ROUTER_ANSWER_BUDGET = 800  # max_tokens of the router's answer call, thinking off
 JSON_STEP_BUDGET = 800  # max_tokens of one JSON-loop reply (an action or the answer)
-TOOL_RESULT_MODEL_BYTES = 2_500  # one tool result as the JSON loop shows it
-TOOL_CONTEXT_BYTES = 6_000  # all tool results of one JSON-loop prompt
+# #1020 full series: a question asking for all / the intermediate values gets
+# room for a full list of ~60 rows (``router.wants_list``); others stay short.
+LIST_ANSWER_BUDGET = 1_600
+TOOL_RESULT_MODEL_BYTES = 2_500  # one tool result as the JSON loop shows it (series: own budget)
+TOOL_CONTEXT_BYTES = 8_000  # all tool results of one JSON-loop prompt (a full series + one more)
 EMPTY_RESULTS_STOP = 2  # tool calls in a row without new data end the JSON loop
 # A person waits for an interactive turn; a background caller (the scorecard,
 # ``llm.job_call_overrides()``) may wait longer for a slot before model_busy.
@@ -295,6 +298,9 @@ async def answer_text(
 class Frame:
     patient_name: str
     vocab: router.Vocab
+    # folded name tokens of THIS patient only (display, chart name): a document
+    # title holding one is never shown as a citation label
+    patient_tokens: set[str] = field(default_factory=set)
 
 
 async def _frame(db, pid: str) -> Frame:
@@ -339,7 +345,10 @@ async def _frame(db, pid: str) -> Frame:
     vocab.allowed_names = allowed
     vocab.doc_days = await db.document_days(patient_id=pid)
     vocab.event_days = await db.timeline_days(patient_id=pid)
-    return Frame(patient_name=display, vocab=vocab)
+    own = router.name_tokens(
+        display, str(ctx.get("name") or ""), str(ctx.get("medical_record_name") or "")
+    )
+    return Frame(patient_name=display, vocab=vocab, patient_tokens=own)
 
 
 def _background() -> bool:
@@ -482,6 +491,13 @@ async def _no_regenerate(bad: list[str]) -> str:
     return ""
 
 
+def answer_budget(question: str, default: int) -> int:
+    """max_tokens of an answer call: ``LIST_ANSWER_BUDGET`` when the question
+    asks for all / the intermediate values or a list (a full table of ~60
+    rows must fit), else the short ``default``."""
+    return max(default, LIST_ANSWER_BUDGET) if router.wants_list(question) else default
+
+
 async def _router_path(db, frame, plan, question, history, today, stats, emit, answer_lang):
     results: list[chat_tools.ToolResult] = []
     for name, args in plan.calls:
@@ -505,15 +521,14 @@ async def _router_path(db, frame, plan, question, history, today, stats, emit, a
     system = prompts.router_system(frame.patient_name, today, answer_lang)
     if matches:
         system += "\n\n" + prompts.DATE_ANSWER_NOTE
+    budget = answer_budget(question, ROUTER_ANSWER_BUDGET)
     emit(ChatEvent("status", {"status": "writing"}))
-    text = await _model_retry_short(
-        system, user, stats, ROUTER_ANSWER_BUDGET, prompts.SHORT_RETRY_NOTE
-    )
+    text = await _model_retry_short(system, user, stats, budget, prompts.SHORT_RETRY_NOTE)
 
     async def regenerate(bad: list[str]) -> str:
         emit(ChatEvent("status", {"status": "writing"}))
         again = user + "\n\n" + prompts.regenerate_note(bad)
-        return await _model(system, again, stats, ROUTER_ANSWER_BUDGET)
+        return await _model(system, again, stats, budget)
 
     return text, results, regenerate
 
@@ -603,9 +618,22 @@ def _model_view(result: chat_tools.ToolResult) -> str:
     with a marker, or cuts the text with one). ``fit`` shortens in place, so
     it works on a copy: citations still see the whole result."""
     text = result.text
-    if result.ok and len(text.encode()) > TOOL_RESULT_MODEL_BYTES:
-        text = chat_tools.fit(copy.deepcopy(result.data), TOOL_RESULT_MODEL_BYTES)
+    budget = model_budget(result.name)
+    if result.ok and len(text.encode()) > budget:
+        if chat_tools.has_renderer(result.name):  # compact rows; omissions are written out
+            text = chat_tools.render(result.name, result.data, result.args, budget)
+        else:
+            text = chat_tools.fit(copy.deepcopy(result.data), budget)
     return prompts.data_block(result.name, result.args, text)
+
+
+def model_budget(name: str) -> int:
+    """The JSON loop's cap for one tool result: a series (compact rows, #1020
+    full series) keeps its own larger budget, so ~60 points are never cut;
+    every other tool keeps ``TOOL_RESULT_MODEL_BYTES``."""
+    if name == "fact_series":
+        return chat_tools.SERIES_RESULT_MAX_BYTES
+    return TOOL_RESULT_MODEL_BYTES
 
 
 async def _json_path(db, frame, question, history, today, stats, emit, answer_lang):
@@ -617,6 +645,7 @@ async def _json_path(db, frame, question, history, today, stats, emit, answer_la
         answer_lang=answer_lang,
     )
     head = prompts.history_block(history) + f"Question: {question}\n"
+    budget = answer_budget(question, JSON_STEP_BUDGET)
     steps: list[_Step] = []
     notes = ""  # loop notes after the steps (invalid actions)
     results: list[chat_tools.ToolResult] = []
@@ -632,7 +661,7 @@ async def _json_path(db, frame, question, history, today, stats, emit, answer_la
             system,
             _render(head, steps, tail, stats),
             stats,
-            JSON_STEP_BUDGET,
+            budget,
             prompts.SHORT_RETRY_JSON_NOTE,
         )
         action = _parse_action(raw)
@@ -689,7 +718,7 @@ async def _json_path(db, frame, question, history, today, stats, emit, answer_la
             + f"\nYour action: {prior}\n[note] {prompts.regenerate_note(bad)} Reply with "
             '{"action": "answer", "text": "..."}.\n'
         )
-        action = _parse_action(await _model(system, again, stats, JSON_STEP_BUDGET))
+        action = _parse_action(await _model(system, again, stats, budget))
         return action["text"].strip() if action and action["action"] == "answer" else ""
 
     if text:
@@ -897,6 +926,69 @@ def _fallback_citations(text: str, results: list[chat_tools.ToolResult], route: 
     return _cited(picked)
 
 
+_GENERIC_CATEGORIES = frozenset({"", "other", "unknown"})
+_DOC_LABEL_FALLBACK = ("Dokument", "Document")
+
+
+def _safe_title(title, patient_tokens: set[str]) -> str | None:
+    """A short document title for a chip, or None: never one holding a name
+    token of this patient (a filename-like title often carries it), never a
+    file name (an extension) and never a long one."""
+    if not isinstance(title, str):
+        return None
+    title = " ".join(title.split())
+    if not title or len(title) > 60 or re.search(r"\.[A-Za-z0-9]{2,4}$", title):
+        return None
+    if patient_tokens and any(
+        router._matches(w, patient_tokens) for w in router.name_tokens(title)
+    ):
+        return None
+    return title
+
+
+def doc_label(row: dict | None, patient_tokens: set[str]) -> tuple[str, str]:
+    """(SK, EN) chip label of a cited document: the category label, else a
+    short title from its metadata (no patient name, no file name), else
+    "Dokument" / "Document". Never the raw filename."""
+    from oncofiles import vocab
+
+    if not row:
+        return _DOC_LABEL_FALLBACK
+    category = str(row.get("category") or "")
+    if category not in _GENERIC_CATEGORIES:
+        sk = vocab.label("document_category", category, "sk")
+        en = vocab.label("document_category", category, "en")
+        if sk and en:
+            return sk, en
+    title = _safe_title(row.get("title"), patient_tokens)
+    if title:
+        return title, title
+    if category == "other":
+        return vocab.label("document_category", "other", "sk") or "Iné", "Other"
+    return _DOC_LABEL_FALLBACK
+
+
+async def _label_citations(db, pid: str, citations: list[dict], frame: Frame) -> None:
+    """Add ``doc_label`` / ``doc_label_en`` / ``doc_category`` / ``doc_date`` to
+    every document citation (#1020: chips read "Document · date" before).
+    Sequential reads on the one connection, this patient only."""
+    rows: dict[int, dict | None] = {}
+    for c in citations:
+        did = c.get("document_id")
+        if not isinstance(did, int):
+            continue
+        if did not in rows:
+            try:
+                rows[did] = await db.document_row(patient_id=pid, document_id=did)
+            except Exception as exc:  # noqa: BLE001 - a label never breaks the answer
+                logger.warning("chat: citation label read failed (%s)", type(exc).__name__)
+                rows[did] = None
+        row = rows[did]
+        c["doc_label"], c["doc_label_en"] = doc_label(row, frame.patient_tokens)
+        c["doc_category"] = (row or {}).get("category")
+        c["doc_date"] = (row or {}).get("document_date")
+
+
 async def _guard(text, results, question, today, regenerate, stats, lang, doc_days=None) -> str:
     """Empty-answer and grounding guards; returns the text to show."""
     if not text.strip():
@@ -1002,6 +1094,8 @@ async def _turn(
                             "uncited" if chat_tools.citation_candidates(results) else "no_data"
                         )
                         shown = _not_found_text(results, lang, doc_days)
+                    else:
+                        await _label_citations(db, pid, citations, frame)
             emit(ChatEvent("delta", {"text": shown}))
             if any(c["unverified"] for c in citations):
                 emit(ChatEvent("delta", {"text": "\n\n" + prompts.UNVERIFIED_NOTE[phrase_lang]}))
