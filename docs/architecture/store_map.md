@@ -33,10 +33,12 @@ is the one source, not repeated here.
   `email_entries` / `calendar_entries` (Gmail / Calendar); `fact_codes` (migrations);
   the FTS tables (triggers).
 - **Verification and corrections of facts** (`clinical_records.verification`,
-  `clinical_record_audit`, `fact_rereads`): today only in the DB, so a re-index
-  cannot restore them. **Being moved to Drive journaling, #1052 option A**
-  (maintainer decision 2026-11-28: journaled into the sidecar through `drive_ops`,
-  re-indexing restores them). Until then they count as authoritative here.
+  `clinical_record_audit`, `fact_rereads`): for curated facts they are
+  **journaled into the Drive sidecar** (front-matter key `fact_review`,
+  #1052 option A, maintainer decision 2026-11-28) through `drive_ops`, queued in
+  `fact_review_outbox` while the patient is busy or Drive is unavailable, and a
+  re-index restores them (a verification only while the value is unchanged).
+  Legacy (non-curated) rows stay DB-only and count as authoritative here.
 - **`authoritative_db`** (nothing else holds it): `patients`, `patient_context`,
   `patient_consents`, `curated_settings`, `clinical_record_audit`,
   `clinical_record_notes`, `clinical_analyses`, `treatment_events`,
@@ -50,6 +52,7 @@ is the one source, not repeated here.
   `newsletter_subscribers`.
 - **`operational`**: `inbound_jobs` (durable mail queue #952; no row deleted
   yet, a lifecycle entry is a maintainer TODO), `inbound_claimed_jobs`,
+  `fact_review_outbox` (fact_review journal writes waiting for Drive, #1052),
   `inbound_quarantine_tokens`, `curated_runs`, `sync_history`,
   `onboarding_events`, `activity_log`, `prompt_log` (90 days),
   `dashboard_access_log` (90 days, #868), `patient_selection`,

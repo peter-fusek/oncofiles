@@ -30,9 +30,13 @@ READ_MODEL = "read_model"
 OPERATIONAL = "operational"
 KINDS = frozenset({AUTHORITATIVE_DB, READ_MODEL, OPERATIONAL})
 
-# Verification and corrections of facts live only in the DB today; #1052
-# option A (maintainer decision 2026-11-28) journals them into the Drive sidecar.
-_MOVING = "verification/corrections: being moved to Drive journaling (#1052 option A)"
+# Verification and corrections of curated facts are journaled into the Drive
+# sidecar (`fact_review`, #1052 option A, maintainer decision 2026-11-28);
+# a re-index restores them. Legacy (non-curated) rows stay DB-only.
+_MOVING = (
+    "verification/corrections of curated facts journaled to the Drive sidecar "
+    "(#1052 option A); legacy rows DB-only"
+)
 
 _A, _R, _O = AUTHORITATIVE_DB, READ_MODEL, OPERATIONAL
 
@@ -91,6 +95,11 @@ TABLES: dict[str, tuple[str, str]] = {
     "curated_settings": (_A, "per-patient automatic-processing switch"),
     "clinical_record_audit": (_A, "change history of facts; " + _MOVING),
     "clinical_record_notes": (_A, "user notes on facts"),
+    "fact_review_outbox": (
+        _O,
+        "queue of fact_review journal writes to the Drive sidecar (#1052); "
+        "drained when the patient is idle, kept as written/failed",
+    ),
     "clinical_analyses": (_A, "stored analyses written through MCP"),
     "treatment_events": (_A, "legacy user-entered treatment events"),
     "document_references": (_A, "legacy event references to documents"),
