@@ -261,10 +261,24 @@ def _units(text: str) -> list[_Unit]:
     return units
 
 
-def _has_count(text: str) -> bool:
-    """A bare integer of two or more outside a date (e.g. "3 documents")."""
+def _counts(text: str) -> list[int]:
+    """Bare integers of two or more outside a date (e.g. the 3 of "3 documents")."""
     folded, _ = _dates_masked(text)
-    return any(int(m[0]) >= 2 for m in _COUNT_RE.finditer(folded))
+    return [int(m[0]) for m in _COUNT_RE.finditer(folded) if int(m[0]) >= 2]
+
+
+def _recount(sentence: str, old: int, new: int) -> str | None:
+    """``sentence`` with its one bare ``old`` integer outside a date replaced by
+    ``new``, or None when there is not exactly one such integer."""
+    # fold character by character so positions match the original text
+    masked = "".join((fold(c) or " ")[0] for c in sentence)
+    for pattern, conv in _DATE_PATTERNS:
+        masked = pattern.sub(lambda m, conv=conv: " " * len(m[0]) if conv(m) else m[0], masked)
+    hits = list(re.finditer(rf"(?<![\w.,]){old}(?![\w]|[.,]\d)", masked))
+    if len(hits) != 1:
+        return None
+    start, end = hits[0].span()
+    return sentence[:start] + str(new) + sentence[end:]
 
 
 def prune(text: str, ungrounded: Iterable[str], sources: Iterable[str]) -> str | None:
@@ -274,11 +288,19 @@ def prune(text: str, ungrounded: Iterable[str], sources: Iterable[str]) -> str |
     Accepted only when: at most ``PRUNE_MAX_UNITS`` units are dropped
     (``PRUNE_MAX_UNITS_LONG_LIST`` for a list of ``PRUNE_LONG_LIST_ROWS``+ rows);
     no table header / separator and not the first prose sentence (the direct
-    answer) is among them; a table keeps at least one data row; when a list row
-    is dropped no remaining prose states a count (a bare integer of two or more
-    outside a date: "3 documents" would now mislead); at least one grounded
-    number or date remains; and the pruned text passes ``check`` cleanly.
-    Uses the same ``tokens`` as ``check``; pure, no logging.
+    answer) is among them; a table keeps at least one data row; at least one
+    grounded number or date remains; and the pruned text passes ``check``.
+
+    Counts: when list rows are dropped, remaining prose that states a count (a
+    bare integer of two or more outside a date) would mislead. When only rows
+    are dropped and every such sentence holds exactly one count, equal to the
+    ORIGINAL number of rows (the list's own count, "On 10 June 2027 there are
+    3 documents:"), that integer is rewritten to the remaining row count when
+    it is two or more (a one would break the plural); otherwise those
+    sentences are dropped, the first one included, as long as a row remains.
+    Any other count → None. The rewritten text still has to pass ``check``
+    (single-digit integers are never checked; a larger new count must be in
+    the sources). Uses the same ``tokens`` as ``check``; pure, no logging.
     """
     bad_tokens = set(ungrounded)
     sources = list(sources)
@@ -302,10 +324,22 @@ def prune(text: str, ungrounded: Iterable[str], sources: Iterable[str]) -> str |
     for t in {u.table for u in bad if u.table is not None}:
         if not any(u.kind == "row" and u.table == t for u in kept):
             return None
-    if any(u.kind == "row" for u in bad) and any(
-        u.kind == "prose" and _has_count(u.text) for u in kept
-    ):
-        return None
+    edited: dict[int, str] = {}  # id(unit) → rewritten text
+    if any(u.kind == "row" for u in bad):
+        counted = [u for u in kept if u.kind == "prose" and _counts(u.text)]
+        if counted:
+            if not all(u.kind == "row" for u in bad):
+                return None
+            if any(_counts(u.text) != [rows] for u in counted):
+                return None  # a count that is not the list's own
+            remaining = rows - len(bad)
+            if remaining < 1 or not any(u.kind == "row" for u in kept):
+                return None
+            rewritten = {id(u): _recount(u.text, rows, remaining) for u in counted}
+            if remaining >= 2 and all(rewritten.values()):
+                edited.update(rewritten)
+            else:
+                dropped |= {id(u) for u in counted}
     out_lines: list[str] = []
     lines = text.split("\n")
     for i, line in enumerate(lines):
@@ -316,8 +350,8 @@ def prune(text: str, ungrounded: Iterable[str], sources: Iterable[str]) -> str |
         parts = [u for u in units if u.line == i]
         if all(id(u) in dropped for u in parts):
             continue  # every unit of the line dropped
-        if any(id(u) in dropped for u in parts):
-            line = " ".join(u.text for u in parts if id(u) not in dropped)
+        if any(id(u) in dropped or id(u) in edited for u in parts):
+            line = " ".join(edited.get(id(u), u.text) for u in parts if id(u) not in dropped)
         out_lines.append(line)
     pruned = "\n".join(out_lines).strip()
     if not pruned or not tokens(pruned):

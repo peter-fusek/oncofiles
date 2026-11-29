@@ -6,10 +6,14 @@ fake of the chat core tests; the network guard is active.
 
 from __future__ import annotations
 
+import pytest
+
 from oncofiles.chat import core, grounding, prompts
 from oncofiles.chat import scorecard as chs
+from oncofiles.chat import tools as chat_tools
 from tests import test_1020_chat_core as _base
 from tests.test_1020_chat_core import (  # noqa: F401 (fixtures)
+    TODAY,
     _chat_state,
     _fake,
     ask,
@@ -88,12 +92,36 @@ def test_prune_refuses_too_many_bad_units():
     assert _prune(long_three_bad) is None
 
 
-def test_prune_refuses_when_a_count_sentence_remains_after_a_dropped_row():
+DATE_ROWS = [
+    "- Krvný obraz, 2. 3. 2027 (118 g/L)",
+    "- Krvný obraz, 4. 5. 2027 (109 g/L)",
+]
+BAD_ROW = "- Správa, 6. 6. 2027 (555 g/L)"
+THREE_WORD = str(len(DATE_ROWS) + ONE)  # the list's own count before the prune
+
+
+def test_prune_rewrites_the_lists_own_count():
+    text = f"Na 2. 3. 2027 až 4. 5. 2027 sú {THREE_WORD} dokumenty:\n" + "\n".join(
+        [*DATE_ROWS, BAD_ROW]
+    )
+    out = _prune(text)
+    assert out == "Na 2. 3. 2027 až 4. 5. 2027 sú 2 dokumenty:\n" + "\n".join(DATE_ROWS)
+    assert grounding.check(out, SOURCES).ok
+
+
+def test_prune_drops_the_count_sentence_when_one_row_would_remain():
+    text = "Na 2. 3. 2027 sú 2 dokumenty:\n" + "\n".join([DATE_ROWS[0], BAD_ROW])
+    assert _prune(text) == DATE_ROWS[0]  # "1 dokumenty" would break the plural
+
+
+def test_prune_refuses_a_count_that_is_not_the_row_count():
     text = (
-        "Hemoglobín z 2. 3. 2027 až 2. 9. 2027.\nNašla som 3 merania:\n"
+        "Hemoglobín z 2. 3. 2027 až 2. 9. 2027.\nNašla som 5 meraní:\n"
         "- 2. 3. 2027: 118 g/L\n- 4. 5. 2027: 109 g/L\n- 6. 6. 2027: 555 g/L"
     )
     assert _prune(text) is None
+    other_value = "Spolu 131 g/L.\n" + "\n".join([*DATE_ROWS, BAD_ROW])
+    assert _prune(other_value) is None  # a value is never a row count
 
 
 def test_prune_refuses_header_or_last_table_row_or_nothing_grounded_left():
@@ -147,6 +175,33 @@ async def test_regeneration_of_a_list_question_keeps_its_budget(seeded, db, monk
     assert fake.calls[-1]["kw"]["max_tokens"] >= core.LIST_ANSWER_BUDGET
 
 
+async def test_documents_on_date_answer_is_pruned_without_a_model_call(seeded, db, monkeypatch):
+    answer = f"Na 4. 5. 2027 sú {THREE_WORD} dokumenty:\n" + "\n".join(
+        [
+            f"- Krvný obraz, 4. 5. 2027 [doc {seeded['lab_new']}]",
+            f"- Výsledky odberu, 4. 5. 2027 [doc {seeded['lab_new']}]",
+            "- Poznámka, 9. 9. 2027",
+        ]
+    )
+    fake = _fake(monkeypatch, lambda s, u, n: answer)
+    out = await ask(db, "Aké dokumenty sú z 4.5.?")
+    done = out["done"]
+    assert done["route"] == "router:documents_on_dates"
+    assert len(fake.calls) == ONE and done["grounding"]["pruned"] == ONE
+    assert done["grounding"]["regenerated"] == 0
+    assert "sú 2 dokumenty" in out["text"] and "9. 9. 2027" not in out["text"]
+
+
+async def test_documents_on_date_regeneration_is_capped_by_intent(seeded, db, monkeypatch):
+    answers = ("Z 4. 5. 2027 je správa z 8. 8. 2027.", "Z 4. 5. 2027 je krvný obraz.")
+    fake = _fake(monkeypatch, lambda s, u, n: answers[min(n, TWO) - 1])
+    out = await ask(db, "Vypíš všetky dokumenty z 4.5.")  # list wording AND the date intent
+    assert out["done"]["route"] == "router:documents_on_dates"
+    assert out["done"]["grounding"]["regenerated"] == ONE
+    assert fake.calls[0]["kw"]["max_tokens"] == core.LIST_ANSWER_BUDGET
+    assert fake.calls[1]["kw"]["max_tokens"] == core.REGENERATE_DATE_BUDGET
+
+
 def test_regenerate_budget_caps_non_list_questions_only():
     assert core.regenerate_budget("Aká je posledná hodnota CEA?", core.ROUTER_ANSWER_BUDGET) == (
         core.REGENERATE_BUDGET
@@ -155,6 +210,9 @@ def test_regenerate_budget_caps_non_list_questions_only():
     assert core.regenerate_budget("Vypíš všetky hodnoty CEA.", core.LIST_ANSWER_BUDGET) == (
         core.LIST_ANSWER_BUDGET
     )
+    dated = core.regenerate_budget("Vypíš dokumenty z 4.5.", core.LIST_ANSWER_BUDGET,
+                                   "documents_on_dates")  # fmt: skip
+    assert dated == core.REGENERATE_DATE_BUDGET < core.LIST_ANSWER_BUDGET
 
 
 def test_stats_key_and_scorecard_totals():
@@ -166,3 +224,100 @@ def test_stats_key_and_scorecard_totals():
     assert chs.totals([pruned, _card()])["grounding"]["pruned"] == ONE  # older cards count 0
     assert chs.SCORECARD_VERSION == "chat-scorecard-v6"
     assert prompts.PROMPT_REVISION == "chat-prompts-v6"
+
+
+# ── the date plan's own text grounds the answer (q12 shape) ──
+
+
+def test_a_year_less_question_alone_never_grounds_the_full_date():
+    # "5.5." in the question is the number 5.5 to the tokenizer, not a day:
+    # the date plan's summary and searched days are what ground the full date
+    assert not grounding.check("Na 5. 5. 2027 nie je nič.", ["Aké dokumenty sú z 5.5.?", TODAY]).ok
+
+
+async def test_date_answer_naming_the_asked_and_searched_days_is_grounded(seeded, db, monkeypatch):
+    answer = (
+        "Na 2027-05-05 nie je žiadny dokument; o deň skôr, 2027-05-04, je krvný obraz "
+        f"[doc {seeded['lab_new']}]. Na 2027-05-06 tiež nič."
+    )
+    fake = _fake(monkeypatch, lambda s, u, n: answer)
+    with chat_tools.record_results() as recorded:
+        out = await ask(db, "Aké dokumenty sú z 5.5.?")
+    done = out["done"]
+    assert done["route"] == "router:documents_on_dates" and done["result"] == "answered"
+    assert len(fake.calls) == ONE and done["model_calls"] == ONE
+    g = done["grounding"]
+    assert not any(g[k] for k in ("ungrounded", "pruned", "regenerated"))
+    assert "2027-05-06" in out["text"]
+    # the scorecard's independent re-check sees the same sources
+    extra = [r.text for r in recorded if r.name == chat_tools.RECORDED_SOURCE]
+    assert any("Asked days" in t for t in extra) and any("2027-05-06" in t for t in extra)
+    assert grounding.check(out["text"], [r.text for r in recorded] + [TODAY]).ok
+
+
+def test_searched_days_spell_out_the_router_window_only():
+    calls = [("search_documents", {"date_from": "2027-05-04", "date_to": "2027-05-06"}),
+             ("timeline", {"date_from": "2027-05-04", "date_to": "2027-05-06"}),
+             ("timeline", {"date_from": "2027-01-01", "date_to": "2027-12-31"})]  # fmt: skip
+    assert core.searched_days(calls) == "Searched days: 2027-05-04 2027-05-05 2027-05-06"
+
+
+# ── the scorecard's question set follows the patient's data ──
+
+
+def _expects(**kw) -> dict[str, str]:
+    qset = chs.build_default([], {}, set(), **kw)
+    return {q.id: q.expect for q in qset.questions}
+
+
+def test_default_set_expectations_follow_the_data():
+    assert chs.DEFAULT_SET_VERSION == "default-v4"
+    base = _expects()
+    assert base["q05"] == "answer" and base["q06"] == "not_found" and base["q13"] == "not_found"
+    assert _expects(planned_ahead=0)["q05"] == "not_found"  # the transparent not-found
+    assert _expects(planned_ahead=ONE)["q05"] == "answer"
+    assert _expects(blood_group_on_record=True)["q06"] == "answer"
+    assert _expects(planned_ahead=0, blood_group_on_record=True)["q13"] == "not_found"
+
+
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ("Krvná skupina: A Rh+", True),
+        ("KRVNÁ SKUPINA B", True),
+        ("skupina krvi 0 Rh-", True),
+        ("Systém AB0: A", True),
+        ("Krvný obraz bez nálezu.", False),
+        ("skupina pacientov, krv odobratá ráno, ďalšie vyšetrenia", False),
+        ("ab0 v názve súboru", False),
+    ],
+)
+def test_mentions_blood_group(text, found):
+    assert chs.mentions_blood_group([text]) is found
+
+
+async def test_question_set_reads_the_record(seeded, db):
+    from oncofiles.tools import curated as tool
+
+    qset = await tool._chat_question_set(db, _base.A, "default")
+    by_id = {q.id: q.expect for q in qset.questions}
+    assert by_id["q05"] == "answer" and by_id["q06"] == "not_found"  # a visit is planned
+    await db.save_ocr_page(seeded["report"], ONE, "Krvná skupina: A Rh+", "test")
+    await db.db.execute("UPDATE encounters SET start_at = '2027-01-15' WHERE patient_id = ?",
+                        (_base.A,))  # fmt: skip
+    await db.db.commit()
+    qset = await tool._chat_question_set(db, _base.A, "default")
+    by_id = {q.id: q.expect for q in qset.questions}
+    assert by_id["q06"] == "answer" and by_id["q05"] == "not_found"
+    # another patient's page never counts
+    assert await db.page_texts_like(patient_id=_base.B, patterns=chs.BLOOD_GROUP_LIKE) == []
+
+
+def test_card_lists_cited_document_ids_only():
+    q = chs.Question("q12", "documents_on_date", "Aké dokumenty sú z 4.5.?", "answer")
+    out = {"text": "x", "done": {"result": "answered"},
+           "citations": [{"document_id": TWO, "label": "x"}, {"document_id": ONE},
+                         {"document_id": TWO}, {"document_id": "no"}]}  # fmt: skip
+    c = chs.card(q, out, recorded_texts=[], today=TODAY, lang="sk", citation_checks={},
+                 seconds=1.0, run=ONE)  # fmt: skip
+    assert c["cited_document_ids"] == [ONE, TWO]

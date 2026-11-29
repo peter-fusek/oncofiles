@@ -690,6 +690,18 @@ def record_results() -> Iterator[list[ToolResult]]:
         _recorder.reset(token)
 
 
+RECORDED_SOURCE = "grounding_source"  # name of a recorded non-tool grounding source
+
+
+def record_sources(texts: list[str]) -> None:
+    """Inside ``record_results()``: also keep the deterministic texts the core
+    grounds an answer against besides the tool results (the date plan's
+    summary), so the scorecard's independent re-check sees the same pool."""
+    recorded = _recorder.get()
+    if recorded is not None:
+        recorded.extend(ToolResult(RECORDED_SOURCE, {}, True, {}, t) for t in texts if t)
+
+
 async def run_tool(
     db, name: str, args: Any, *, today: str | None = None, data_days: list | None = None
 ) -> ToolResult:
