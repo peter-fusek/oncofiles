@@ -17,9 +17,13 @@ entry per fact::
 * ``fact_id``: the fact's stable ``fhir_id`` (the match key);
 * ``code`` / ``day``: the fact's code and its day as the extractor dated it
   (the fallback match key; a later correction keeps the first ``day``);
+* ``family``: the writer family of the row (``rule`` | ``llm-lab`` |
+  ``llm-clinical``); a fallback match never crosses families;
 * ``action``: ``verified`` | ``unverified`` | ``corrected``;
-* a correction carries the corrected STATE: ``value_num`` or ``value_text``,
-  ``unit``, and ``occurred_at`` only when the date was corrected;
+* ``value_num`` or ``value_text`` and ``unit``: for ``verified`` /
+  ``unverified`` the value the person saw (a verification is restored only
+  onto a row that still holds it, :func:`holds_value`); for ``corrected`` the
+  corrected STATE, plus ``occurred_at`` only when the date was corrected;
 * ``at``: UTC time of the review (newer wins in a conflict);
 * ``by``: a keyed caller hash prefix (``secrets_keys.caller_email_hash``) or
   the credential kind (``operator``, ``patient``, ``local``), never an e-mail.
@@ -46,6 +50,8 @@ from oncofiles.curated.runner import _split_sidecar
 
 JOURNAL_KEY = "fact_review"
 ACTIONS = ("verified", "unverified", "corrected")
+# writer families (``database._facts``): the rule parsers first, then the LLM ones
+FAMILIES = ("rule", "llm-lab", "llm-clinical")
 MAX_ENTRIES = 400  # per sidecar; beyond it the write is refused (journal_full)
 
 _LINE_RE = re.compile(rf"^{JOURNAL_KEY}:[ \t]*(.*?)[ \t]*$", re.M)
@@ -114,6 +120,37 @@ def by_of(agent_user: str | None) -> str:
     return "local" if agent in ("", "local") else "unknown"
 
 
+def family_of(extracted_by: str | None) -> str:
+    """The writer family of a fact row: ``llm-lab`` | ``llm-clinical`` | ``rule``
+    (rule parsers, manual rows and everything else that no LLM family wrote)."""
+    eb = str(extracted_by or "")
+    for fam in FAMILIES[1:]:
+        if eb.startswith(fam):
+            return fam
+    return "rule"
+
+
+def _value_fields(raw: dict, out: dict) -> bool:
+    """Copy ``value_num`` / ``value_text`` / ``unit`` of ``raw`` into ``out``;
+    False when a present value does not validate."""
+    num, text = raw.get("value_num"), raw.get("value_text")
+    if isinstance(num, bool):
+        num = None
+    if isinstance(num, int | float):
+        out["value_num"] = float(num)
+    elif text is not None:
+        text = _plain(text, _TEXT_MAX)
+        if text is None:
+            return False
+        out["value_text"] = text
+    if raw.get("unit") is not None:
+        unit = _plain(raw.get("unit"), _UNIT_MAX)
+        if unit is None:
+            return False
+        out["unit"] = unit
+    return True
+
+
 def clean_entry(raw) -> dict | None:
     """A validated entry (only known keys, safe values), or None."""
     if not isinstance(raw, dict):
@@ -130,23 +167,11 @@ def clean_entry(raw) -> dict | None:
     code = raw.get("code")
     out["code"] = code if isinstance(code, str) and _CODE_RE.match(code) else None
     out["day"] = _iso_day(raw.get("day"))
+    out["family"] = raw.get("family") if raw.get("family") in FAMILIES else "rule"
     out["action"] = action
+    if not _value_fields(raw, out):
+        return None
     if action == "corrected":
-        num, text = raw.get("value_num"), raw.get("value_text")
-        if isinstance(num, bool):
-            num = None
-        if isinstance(num, int | float):
-            out["value_num"] = float(num)
-        elif text is not None:
-            text = _plain(text, _TEXT_MAX)
-            if text is None:
-                return None
-            out["value_text"] = text
-        if raw.get("unit") is not None:
-            unit = _plain(raw.get("unit"), _UNIT_MAX)
-            if unit is None:
-                return None
-            out["unit"] = unit
         if raw.get("occurred_at") is not None:
             occurred = raw.get("occurred_at")
             if _iso_day(occurred) is None or not isinstance(occurred, str) or len(occurred) > 25:
@@ -163,16 +188,18 @@ def make_entry(action: str, fact: dict, *, fact_id: str | None, day: str | None,
                by: str) -> dict | None:  # fmt: skip
     """The journal entry for a review just made on ``fact`` (the row after the
     change). ``day``: the fact's day as the extractor dated it (the old row's
-    day for a correction). None when the entry would not validate."""
+    day for a correction). Every entry carries the value and unit the person
+    saw (a correction: the corrected ones) and the writer family. None when
+    the entry would not validate."""
     raw: dict = {"fact_id": fact_id, "code": fact.get("code"), "day": day, "action": action,
-                 "at": at, "by": by}  # fmt: skip
+                 "family": family_of(fact.get("extracted_by")), "at": at, "by": by}  # fmt: skip
+    if fact.get("value_num") is not None:
+        raw["value_num"] = fact["value_num"]
+    elif fact.get("value_text") is not None:
+        raw["value_text"] = fact["value_text"]
+    if fact.get("unit") is not None:
+        raw["unit"] = fact["unit"]
     if action == "corrected":
-        if fact.get("value_num") is not None:
-            raw["value_num"] = fact["value_num"]
-        elif fact.get("value_text") is not None:
-            raw["value_text"] = fact["value_text"]
-        if fact.get("unit") is not None:
-            raw["unit"] = fact["unit"]
         try:
             meta = json.loads(fact.get("metadata_json") or "{}")
         except (TypeError, ValueError):
@@ -180,6 +207,39 @@ def make_entry(action: str, fact: dict, *, fact_id: str | None, day: str | None,
         if isinstance(meta, dict) and meta.get("date_source") == "corrected":
             raw["occurred_at"] = fact.get("occurred_at")
     return clean_entry(raw)
+
+
+def unit_key(unit: str | None) -> str:
+    """The facts model's unit comparison key (``_verification._unit_key``)."""
+    return (unit or "").lower().replace("µ", "u").replace("μ", "u").replace(" ", "")
+
+
+def holds_value(row: dict, entry: dict) -> bool:
+    """Does ``row`` still hold the value (and unit) the entry was made on?
+
+    Numbers compare at six decimals, texts stripped and case-folded, units by
+    the facts model's unit key. An entry without a value matches a row without
+    one. A verification is restored only onto the very value a person checked.
+    """
+    if "value_num" in entry:
+        num = row.get("value_num")
+        if num is None or round(float(num), 6) != round(float(entry["value_num"]), 6):
+            return False
+    elif "value_text" in entry:
+        text = row.get("value_text")
+        if text is None or str(text).strip().casefold() != entry["value_text"].casefold():
+            return False
+    elif row.get("value_num") is not None or (row.get("value_text") or "").strip():
+        return False
+    return "unit" not in entry or unit_key(row.get("unit")) == unit_key(entry["unit"])
+
+
+def same_review(a: dict | None, b: dict | None) -> bool:
+    """Same action, time and value (the backfill's idempotence check)."""
+    if not a or not b:
+        return False
+    keys = ("action", "at", "value_num", "value_text", "unit", "occurred_at")
+    return all(a.get(k) == b.get(k) for k in keys)
 
 
 def merge(entries: list[dict], new: dict) -> list[dict]:
@@ -241,16 +301,23 @@ def _entries_of_front(front: str) -> list[dict]:
     return merge_all([], raw)
 
 
-def entries_of(sidecar_text: str) -> list[dict]:
-    """The valid journal entries of a sidecar ([] without front matter or key;
-    an unreadable line also gives [] here: the reader never fails on it)."""
+def read_journal(sidecar_text: str) -> tuple[list[dict], bool]:
+    """``(valid entries, unreadable)`` of a sidecar: ``unreadable`` is True when
+    a ``fact_review:`` line exists but is not a JSON list (a hand edit); the
+    caller counts it (``journal_unreadable``), never ignores it silently."""
     parts = _split_sidecar(sidecar_text or "")
     if parts is None:
-        return []
+        return [], False
     try:
-        return _entries_of_front(parts[0])
+        return _entries_of_front(parts[0]), False
     except JournalRefusedError:
-        return []
+        return [], True
+
+
+def entries_of(sidecar_text: str) -> list[dict]:
+    """The valid journal entries of a sidecar ([] without front matter or key,
+    and for an unreadable line: use :func:`read_journal` to tell them apart)."""
+    return read_journal(sidecar_text)[0]
 
 
 def _set_line(front: str, value: str) -> str:

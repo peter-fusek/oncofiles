@@ -80,14 +80,20 @@ class FactReviewMixin(DatabaseBase):
                 r["entry"] = {}
         return rows
 
-    async def fact_review_entries(self, *, patient_id: str, states: tuple[str, ...]) -> list[dict]:
+    async def fact_review_entries(
+        self, *, patient_id: str, states: tuple[str, ...], document_id: int | None = None
+    ) -> list[dict]:
         """``(source_document_id, entry)`` of the patient's outbox rows in ``states``."""
         marks = ", ".join("?" for _ in states)
-        async with self.db.execute(
+        sql = (
             "SELECT source_document_id, entry_json FROM fact_review_outbox "
-            f"WHERE patient_id = ? AND state IN ({marks}) ORDER BY id",
-            (patient_id, *states),
-        ) as cur:
+            f"WHERE patient_id = ? AND state IN ({marks})"
+        )
+        params: tuple = (patient_id, *states)
+        if document_id is not None:
+            sql += " AND source_document_id = ?"
+            params += (document_id,)
+        async with self.db.execute(sql + " ORDER BY id", params) as cur:
             rows = _rows(await cur.fetchall())
         out = []
         for r in rows:
@@ -119,7 +125,9 @@ class FactReviewMixin(DatabaseBase):
     async def mark_fact_reviews_failed(
         self, ids: list[int], *, patient_id: str, error: str, permanent: bool = False
     ) -> None:
-        """One failed attempt (``permanent``: the row can never be written)."""
+        """One failed attempt (``permanent``: the row can never be written).
+        Returns how many rows ended ``failed``; each such end is logged as a
+        WARNING with its code (counts and codes only)."""
         for row_id in ids:
             await self.db.execute(
                 "UPDATE fact_review_outbox SET attempts = attempts + 1, error = ?, "
@@ -129,6 +137,21 @@ class FactReviewMixin(DatabaseBase):
                 (error[:80], 1 if permanent else 0, FACT_REVIEW_MAX_ATTEMPTS, row_id, patient_id),
             )
         await self.db.commit()
+        if not ids:
+            return 0
+        marks = ", ".join("?" for _ in ids)
+        async with self.db.execute(
+            f"SELECT COUNT(*) FROM fact_review_outbox WHERE id IN ({marks}) "
+            "AND patient_id = ? AND state = 'failed'",
+            (*ids, patient_id),
+        ) as cur:
+            ended = int((await cur.fetchone())[0])
+        if ended:
+            logger.warning(
+                "fact review outbox: %d row(s) of patient %s ended failed (code=%s)",
+                ended, patient_id[:8], error[:80],
+            )  # fmt: skip
+        return ended
 
     async def patients_with_pending_fact_reviews(self) -> list[str]:
         async with self.db.execute(
@@ -144,12 +167,38 @@ class FactReviewMixin(DatabaseBase):
         ) as cur:
             return {r[0]: int(r[1]) for r in await cur.fetchall()}
 
+    async def fact_review_outbox_overview(self) -> dict:
+        """Operator ``/readiness`` (#1052): counts per state over all patients,
+        the age of the oldest pending row and the rows refused because a
+        hand-edited journal line is unreadable. Counts only, never an id."""
+        async with self.db.execute(
+            "SELECT state, COUNT(*), MIN(created_at) FROM fact_review_outbox GROUP BY state"
+        ) as cur:
+            rows = await cur.fetchall()
+        out: dict = {"pending": 0, "written": 0, "failed": 0, "oldest_pending_age_s": None}
+        for state, n, oldest in rows:
+            out[state] = int(n)
+            if state == "pending" and oldest:
+                from datetime import UTC, datetime
+
+                try:
+                    t = datetime.fromisoformat(str(oldest).replace("Z", "+00:00"))
+                    out["oldest_pending_age_s"] = int((datetime.now(UTC) - t).total_seconds())
+                except ValueError:
+                    pass
+        async with self.db.execute(
+            "SELECT COUNT(*) FROM fact_review_outbox WHERE state = 'failed' "
+            "AND error = 'journal_unreadable'"
+        ) as cur:
+            out["journal_unreadable"] = int((await cur.fetchone())[0])
+        return out
+
     async def reviewed_curated_facts(self, *, patient_id: str) -> list[dict]:
         """Active verified / corrected facts on the patient's curated mirror rows
         (``gdrive:`` documents), for the backfill. Ids, codes and values only."""
         async with self.db.execute(
             "SELECT c.id, c.fhir_id, c.code, c.occurred_at, c.value_num, c.value_text, c.unit, "
-            "c.verification, c.metadata_json, c.updated_at, c.updated_by, "
+            "c.verification, c.metadata_json, c.updated_at, c.updated_by, c.extracted_by, "
             "c.source_document_id FROM clinical_records c JOIN documents d "
             "ON d.id = c.source_document_id AND d.patient_id = c.patient_id "
             "WHERE c.patient_id = ? AND c.deleted_at IS NULL AND d.deleted_at IS NULL "
@@ -207,15 +256,21 @@ class FactReviewMixin(DatabaseBase):
         """Restore journaled reviews onto the document's active facts (#1052).
 
         ``journal``: the sidecar entries (None = the ones the last index stored
-        for the document). The document's PENDING outbox entries are merged in
-        (newer intentions not yet in Drive). Per fact the newest entry wins:
+        for the document, which may be older than the outbox). EVERY outbox
+        row of the document is merged in (pending, written and failed: each is
+        a review the DB made, possibly newer than the stored or sidecar
+        journal), and per fact the newest ``at`` wins:
 
-        * the fact is matched by ``fhir_id``, else by code + day when exactly
-          one active fact of the document has them;
+        * the fact is matched by ``fhir_id`` within the entry's writer family,
+          else by code + day when exactly one active fact of THAT family has
+          them (a fallback never lands on another family's row);
         * a human-reviewed row (verified / corrected) whose last change is
           NEWER than the entry is kept (the DB wins; its own entry is in the
           outbox);
-        * ``verified`` on a machine / unverified row → verified;
+        * ``verified`` on a machine / unverified row → verified, but only when
+          the row still holds the value and unit the person checked
+          (``fact_review_journal.holds_value``); a changed value (a re-OCR, a
+          new parser) is left unverified and counted ``value_changed``;
           ``unverified`` on a verified row → back to its earlier state;
           ``corrected`` → a corrected version with the journaled value, unit
           and date, unless the row already holds exactly that correction.
@@ -228,11 +283,13 @@ class FactReviewMixin(DatabaseBase):
             journal = await self.stored_fact_review_journal(
                 patient_id=patient_id, document_id=document_id
             )
-        pending = [r["entry"] for r in await self.pending_fact_reviews(
-            patient_id=patient_id, document_id=document_id)]  # fmt: skip
-        latest = fj.latest_by_fact(list(journal or []) + pending)
+        outbox = await self.fact_review_entries(
+            patient_id=patient_id, states=FACT_REVIEW_OUTBOX_STATES, document_id=document_id
+        )
+        queued = [r["entry"] for r in outbox]
+        latest = fj.latest_by_fact(list(journal or []) + queued)
         counts = {"verified": 0, "unverified": 0, "corrected": 0, "kept_newer": 0,
-                  "unmatched": 0, "unchanged": 0}  # fmt: skip
+                  "unmatched": 0, "unchanged": 0, "value_changed": 0}  # fmt: skip
         if not latest:
             return counts
         async with self.db.execute(
@@ -242,17 +299,20 @@ class FactReviewMixin(DatabaseBase):
         ) as cur:
             rows = _rows(await cur.fetchall())
         ids = await self.effective_fact_ids(patient_id=patient_id, document_ids=[document_id])
-        by_fid: dict[str, dict] = {}
+        by_fid: dict[tuple, dict] = {}
         by_key: dict[tuple, list[dict]] = {}
         for r in rows:
+            fam = fj.family_of(r.get("extracted_by"))
             fid = r.get("fhir_id") or ids.get(r["id"])
             if fid:
-                by_fid.setdefault(fid, r)
-            by_key.setdefault((r.get("code"), (r.get("occurred_at") or "")[:10]), []).append(r)
+                by_fid.setdefault((fam, fid), r)
+            day = (r.get("occurred_at") or "")[:10]
+            by_key.setdefault((fam, r.get("code"), day), []).append(r)
         for e in latest.values():
-            row = by_fid.get(e["fact_id"])
+            fam = e.get("family") or "rule"
+            row = by_fid.get((fam, e["fact_id"]))
             if row is None and e.get("code") and e.get("day"):
-                cands = by_key.get((e["code"], e["day"])) or []
+                cands = by_key.get((fam, e["code"], e["day"])) or []
                 row = cands[0] if len(cands) == 1 else None
             if row is None:
                 counts["unmatched"] += 1
@@ -264,7 +324,9 @@ class FactReviewMixin(DatabaseBase):
                 continue
             try:
                 if e["action"] == "verified":
-                    if state in ("machine", "unverified"):
+                    if state in ("machine", "unverified") and not fj.holds_value(row, e):
+                        counts["value_changed"] += 1  # nobody checked this value
+                    elif state in ("machine", "unverified"):
                         await self.verify_fact(row["id"], patient_id=patient_id,
                                                agent_user=agent, note=RESTORE_REASON)  # fmt: skip
                         counts["verified"] += 1
@@ -298,12 +360,10 @@ class FactReviewMixin(DatabaseBase):
 
 def _holds_correction(row: dict, e: dict) -> bool:
     """Does an active corrected row already carry exactly the journaled correction?"""
+    from oncofiles.curated import fact_review_journal as fj
+
     if row.get("verification") != "corrected":
         return False
-    if "value_num" in e and row.get("value_num") != e["value_num"]:
-        return False
-    if "value_text" in e and row.get("value_text") != e["value_text"]:
-        return False
-    if "unit" in e and (row.get("unit") or None) != e["unit"]:
+    if ("value_num" in e or "value_text" in e or "unit" in e) and not fj.holds_value(row, e):
         return False
     return not ("occurred_at" in e and row.get("occurred_at") != e["occurred_at"])

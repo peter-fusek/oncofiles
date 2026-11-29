@@ -394,9 +394,35 @@ def test_restore_backs_up_first_then_updates_verified():
     assert drive.writes == [("create", name), ("update", DOC_NAME + ".md")]
     assert drive.items[out["restore_backup_id"]]["content"] == CURRENT.encode()
     assert drive.items[out["restore_backup_id"]]["parent"] == drive.folder[LOGS]
+    # byte for byte except the #1052 fact_review line (none here: CURRENT has no journal)
+    assert _without_journal(drive.items[side]["content"].decode()) == BACKUP
     assert drive.items[side]["content"] == BACKUP.encode()
     assert drive.items[backup]["content"] == BACKUP.encode()  # the re-OCR backup stays
     assert not any(i["trashed"] for i in drive.items.values())
+
+
+def _without_journal(text: str) -> str:
+    return "\n".join(ln for ln in text.split("\n") if not ln.startswith("fact_review:"))
+
+
+def test_restore_carries_the_current_fact_review_journal():
+    """#1052: the restored text is the backup byte for byte except the
+    fact_review line, which comes from the CURRENT sidecar."""
+    from oncofiles.curated import fact_review_journal as fj
+
+    entry = fj.clean_entry(
+        {"fact_id": "abcdefab-cdef-fabc-adef-abcdefabcdef", "code": "HGB", "action": "verified",
+         "value_num": 5.5, "at": "2027-05-01 12:34:56Z", "by": "local"}
+    )  # fmt: skip
+    journal = "fact_review: " + fj.serialize([entry])
+    drive, doc, side, backup = _restore_setup()
+    current = CURRENT.replace("\n---\n", f"\n{journal}\n---\n", 1)
+    drive.items[side]["content"] = current.encode()
+    out = reocr.restore_sidecar(drive, drive.root, doc, backup, dry_run=False, now=NOW)
+    assert out["result"] == "restored"
+    restored = drive.items[side]["content"].decode()
+    assert _without_journal(restored) == BACKUP
+    assert journal in restored.split("\n")
 
 
 def test_restore_stops_when_the_backup_copy_cannot_be_verified():

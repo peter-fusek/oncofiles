@@ -25,7 +25,7 @@ from datetime import date
 
 from oncofiles.curated.contract import ContractError, nfc, parse_contract
 from oncofiles.curated.drive_ops import Item
-from oncofiles.curated.fact_review_journal import content_sha, entries_of
+from oncofiles.curated.fact_review_journal import content_sha, read_journal
 from oncofiles.curated.naming import PRECISION_KEY, PRECISION_MONTH, date_precision
 from oncofiles.curated.review_codes import codes_of
 from oncofiles.curated.runner import _is_sidecar, review_override, walk
@@ -280,6 +280,9 @@ class IndexRecord:
     month_from_filename: bool = False
     # #1052: the sidecar's fact review journal (validated entries)
     fact_review: list[dict] = field(default_factory=list)
+    # #1052: a fact_review line exists but is not readable (a hand edit):
+    # counted in the index stats as journal_unreadable, never ignored silently
+    fact_review_unreadable: bool = False
 
     @property
     def file_id(self) -> str:
@@ -371,7 +374,7 @@ def _apply_sidecar(rec: IndexRecord, front: dict, pages: list[str], text: str = 
     rec.review_reasons = codes_of(front.get("review_reasons"))
     # an ACTIVE #900 override: non-empty and not parked by a failed hard check
     rec.review_override = bool(text) and review_override(text) is not None
-    rec.fact_review = entries_of(text) if text else []
+    rec.fact_review, rec.fact_review_unreadable = read_journal(text) if text else ([], False)
 
 
 def scan(

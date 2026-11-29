@@ -1799,8 +1799,9 @@ def restore_sidecar(
 
     ``logs_id``: the logs folder when the caller already resolved it.
     ``candidate_front`` (#831, ``promote_candidates`` only): front-matter keys
-    set on a promoted CANDIDATE's sidecar text; a backup is always restored
-    verbatim."""
+    set on a promoted CANDIDATE's sidecar text; a backup is restored verbatim
+    except the #1052 ``fact_review`` line, which is merged in from the CURRENT
+    sidecar (``fact_review_journal.carry``) so a person's reviews survive."""
     logs_id = logs_id or _logs_folder_id(drive, root_id)
     backup = next((i for i in drive.list_children(logs_id) if i.id == backup_id), None)
     if backup is None:

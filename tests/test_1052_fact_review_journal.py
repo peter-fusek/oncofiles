@@ -402,7 +402,8 @@ async def test_conflicts_are_resolved_by_at(db, lab_env):
     # within one journal the newer entry per fact wins (here: verified after unverified)
     res = await db.apply_fact_review_journal(
         patient_id=PRIMARY_TEST_UUID, document_id=doc.id,
-        journal=[new, _entry(fact_id=wbc["fhir_id"], code="WBC", at="2099-01-02 00:00:00Z")],
+        journal=[new, _entry(fact_id=wbc["fhir_id"], code="WBC", at="2099-01-02 00:00:00Z",
+                             value_num=wbc["value_num"])],
     )  # fmt: skip
     assert res["verified"] == 1
 
@@ -431,7 +432,12 @@ async def test_code_and_day_fallback_needs_a_single_match(db, lab_env):
     doc = await db.get_document_by_gdrive_id(src, patient_id=PRIMARY_TEST_UUID)
     wbc = await _fact(db, "WBC")
     e = _entry(fact_id="00000000-0000-5000-8000-00000000abcd", code="WBC",
-               day=wbc["occurred_at"][:10])  # fmt: skip
+               day=wbc["occurred_at"][:10], value_num=wbc["value_num"])  # fmt: skip
+    # the fallback never crosses writer families: an llm-lab entry finds no rule row
+    res = await db.apply_fact_review_journal(
+        patient_id=PRIMARY_TEST_UUID, document_id=doc.id, journal=[{**e, "family": "llm-lab"}]
+    )
+    assert res["unmatched"] == 1 and (await _fact(db, "WBC"))["verification"] == "machine"
     res = await db.apply_fact_review_journal(
         patient_id=PRIMARY_TEST_UUID, document_id=doc.id, journal=[e]
     )
@@ -460,6 +466,97 @@ async def test_reocr_restore_carries_the_journal(db, lab_env):
     assert out["result"] == "restored"
     text = d.items[side]["content"].decode()
     assert "Stary obraz" in text and fj.entries_of(text) == [fj.clean_entry(_entry())]
+
+
+async def test_a_verification_never_lands_on_a_changed_value(db, lab_env):
+    """A verified entry carries the value: a row with another value under the
+    same fact id (a re-OCR, a new parser) is not verified."""
+    _d, src, _side = lab_env
+    await tool.index_patient(db, PRIMARY_TEST_UUID)
+    doc = await db.get_document_by_gdrive_id(src, patient_id=PRIMARY_TEST_UUID)
+    wbc = await _fact(db, "WBC")
+    other = _entry(fact_id=wbc["fhir_id"], code="WBC", value_num=wbc["value_num"] + 1)
+    res = await db.apply_fact_review_journal(
+        patient_id=PRIMARY_TEST_UUID, document_id=doc.id, journal=[other]
+    )
+    assert res["value_changed"] == 1 and (await _fact(db, "WBC"))["verification"] == "machine"
+    unit = _entry(fact_id=wbc["fhir_id"], code="WBC", value_num=wbc["value_num"], unit="mmol/l")
+    res = await db.apply_fact_review_journal(
+        patient_id=PRIMARY_TEST_UUID, document_id=doc.id, journal=[unit]
+    )
+    assert res["value_changed"] == 1
+
+
+async def test_rewrite_then_empty_db_reindex_does_not_verify_the_new_value(db, lab_env, caller):
+    """The review scenario: verify, a re-OCR rewrite carries the journal but
+    reads another value, a re-index from an empty DB must not verify it."""
+    d, _src, side = lab_env
+    await tool.index_patient(db, PRIMARY_TEST_UUID)
+    wbc = await _fact(db, "WBC")
+    await fr.verify_fact(_Ctx(db), wbc["id"])
+    old = d.items[side]["content"].decode()
+    rewritten = fj.carry(old, BORY_SIDECAR.replace("...11.42", "...11.47"))
+    assert fj.entries_of(rewritten)[0]["value_num"] == wbc["value_num"]
+    d.items[side]["content"] = rewritten.encode()
+    fresh = await _fresh_db()
+    try:
+        await tool.index_patient(fresh, PRIMARY_TEST_UUID)
+        n_wbc = await _fact(fresh, "WBC")
+        assert n_wbc["value_num"] != wbc["value_num"]
+        assert n_wbc["verification"] == "machine"
+    finally:
+        await fresh.close()
+
+
+async def test_a_stale_stored_journal_never_undoes_a_newer_written_unverify(db, lab_env):
+    """journal=None reads the last-indexed journal; a WRITTEN outbox row with a
+    newer unverify must still win."""
+    _d, src, _side = lab_env
+    await tool.index_patient(db, PRIMARY_TEST_UUID)
+    doc = await db.get_document_by_gdrive_id(src, patient_id=PRIMARY_TEST_UUID)
+    wbc = await _fact(db, "WBC")
+    verified = _entry(fact_id=wbc["fhir_id"], code="WBC", value_num=wbc["value_num"], at=AT1)
+    meta = json.loads(doc.structured_metadata or "{}")
+    meta.setdefault("curated", {})["fact_review"] = [fj.clean_entry(verified)]
+    await db.update_structured_metadata(doc.id, json.dumps(meta))
+    row = await db.enqueue_fact_review(
+        patient_id=PRIMARY_TEST_UUID, document_id=doc.id,
+        entry=_entry(fact_id=wbc["fhir_id"], code="WBC", action="unverified", at=AT2),
+    )  # fmt: skip
+    await db.mark_fact_reviews_written([row], patient_id=PRIMARY_TEST_UUID)
+    res = await db.apply_fact_review_journal(patient_id=PRIMARY_TEST_UUID, document_id=doc.id)
+    assert res["verified"] == 0 and (await _fact(db, "WBC"))["verification"] == "machine"
+    # without the outbox row the stored journal alone would verify it
+    assert (await db.stored_fact_review_journal(
+        patient_id=PRIMARY_TEST_UUID, document_id=doc.id))[0]["action"] == "verified"  # fmt: skip
+
+
+async def test_an_unreadable_journal_is_counted_never_silent(db, lab_env, caller, caplog):
+    d, _src, side = lab_env
+    broken = BORY_SIDECAR.replace("summary:", "fact_review: [not json\nsummary:")
+    d.items[side]["content"] = broken.encode()
+    stats = await tool.index_patient(db, PRIMARY_TEST_UUID)
+    assert stats["journal_unreadable"] == 1
+    hgb = await _fact(db, "HGB")
+    with caplog.at_level("WARNING"):
+        out = json.loads(await fr.verify_fact(_Ctx(db), hgb["id"]))
+    assert out["drive_journal"] == "pending"  # refused: the row ended failed
+    assert d.items[side]["content"] == broken.encode()  # never rewritten
+    overview = await db.fact_review_outbox_overview()
+    assert overview["failed"] == 1 and overview["journal_unreadable"] == 1
+    assert any("journal_unreadable" in r.getMessage() for r in caplog.records)
+
+
+async def test_outbox_overview_counts_pending_and_age(db, lab_env, caller):
+    d, _src, _side = lab_env
+    await tool.index_patient(db, PRIMARY_TEST_UUID)
+    d.fail_on.add("update_text")
+    await fr.verify_fact(_Ctx(db), (await _fact(db, "HGB"))["id"])
+    overview = await db.fact_review_outbox_overview()
+    assert overview["pending"] == 1 and overview["failed"] == 0
+    assert isinstance(overview["oldest_pending_age_s"], int)
+    assert set(overview) == {"pending", "written", "failed", "oldest_pending_age_s",
+                             "journal_unreadable"}  # fmt: skip
 
 
 # ── the backfill ──────────────────────────────────────────────────────
@@ -503,6 +600,13 @@ async def test_backfill_dry_run_and_real_run(db, lab_env):
     again = await tool.fact_review_backfill(db, PRIMARY_TEST_UUID, dry_run=True)
     assert again["totals"]["already_journaled"] == 2
     assert again["totals"]["documents_to_journal"] == 0
+    # idempotent also against the sidecar alone (a fresh outbox, e.g. another DB)
+    await db.db.execute("UPDATE fact_review_outbox SET state = 'failed'")
+    await db.db.commit()
+    await tool.index_patient(db, PRIMARY_TEST_UUID, force_ids={doc.id})
+    d.writes.clear()
+    third = await tool.fact_review_backfill(db, PRIMARY_TEST_UUID, dry_run=False)
+    assert third["enqueued"] == 0 and d.writes == []
 
 
 async def test_backfill_tool_is_admin_only_and_needs_a_slug(db):

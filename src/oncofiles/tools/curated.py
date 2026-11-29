@@ -1719,12 +1719,18 @@ async def _index_patient(db, pid: str, *, force_ids: set[int] | None = None) -> 
     _readme_births[pid] = set(scanned.birth_dates)  # DOB guard of the LLM extractors (#726)
     vocab = Vocabulary.from_rows(await db.fact_code_vocabulary())
     stats = {"created": 0, "updated": 0, "unchanged": 0, "removed": 0, "pages": 0, "errors": 0,
-             "facts": 0}  # fmt: skip
+             "facts": 0, "journal_unreadable": 0}  # fmt: skip
     seen: set[str] = set()
     ids: list[int] = []
     for rec in scanned.records:
         seen.add(rec.gdrive_id)
         existing = state.get(rec.gdrive_id)
+        if getattr(rec, "fact_review_unreadable", False):
+            # #1052: a hand-edited fact_review line; the outbox still restores
+            # the DB's reviews, and the next journal write refuses the sidecar
+            stats["journal_unreadable"] += 1
+            logger.warning("curated index: fact review journal unreadable "
+                           "(code=journal_unreadable)")  # fmt: skip
         meta = None
         text_fields = None
         if not rec.unchanged:
@@ -6069,8 +6075,12 @@ async def fact_review_backfill(db, pid: str, *, dry_run: bool = True,
         doc = per_doc.setdefault(d, {"document_id": d, "verified": 0, "corrected": 0,
                                      "already_journaled": 0})  # fmt: skip
         stored = journals[d].get(entry["fact_id"])
-        if (entry["fact_id"], entry["action"], entry["at"]) in held or (
-            stored and stored["action"] == entry["action"] and stored["at"] >= entry["at"]
+        # idempotent: the same review (action, time, value) already in the sidecar
+        # journal or the outbox, or a NEWER sidecar entry for the fact
+        if (
+            (entry["fact_id"], entry["action"], entry["at"]) in held
+            or fj.same_review(stored, entry)
+            or (stored and stored["at"] > entry["at"])
         ):
             doc["already_journaled"] += 1
             continue
