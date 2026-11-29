@@ -2504,7 +2504,7 @@ and `gdrive_url`. Never state medical facts without a traceable source.
 4. `get_related_documents` returns related documents when links exist; an empty result \
 with a `note` is normal. Never present documents as linked unless the tool returns them.
 5. For lab trend analysis, reference the source `document_id` for each data point.
-6. Values, timeline rows and documents carry a `source` object (document_id, fact_id, \
+6. Values, timeline rows and documents carry a `source_ref` object (document_id, fact_id, \
 page, title, date with date_kind, verification, `drive_url`, `dashboard_url`). \
 `drive_url` / `gdrive_url` opens the original in the user's Google Drive ("View \
 original"); `dashboard_url` opens the document in the Oncofiles dashboard after sign-in \

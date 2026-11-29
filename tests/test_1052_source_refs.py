@@ -146,18 +146,20 @@ async def test_fact_series_points_carry_fact_id_and_source(db):
     out = json.loads(await cf.fact_series(ctx, codes=["HGB"]))
     points = {p["source"]["document_id"]: p for p in out["series"]["HGB"]["values"]}
     lab, hold = points[DOC_LAB], points[DOC_HOLD]
-    assert lab["fact_id"] == FACT_UUID == lab["source"]["fact_id"]
-    assert lab["source"]["dashboard_url"] == f"https://oncofiles.com/dashboard#doc={DOC_LAB}&page=1"
-    assert lab["source"]["drive_url"].endswith(f"/{DRIVE_ID}/view")
-    assert lab["source"]["url"] == lab["source"]["drive_url"]  # legacy key kept
-    assert lab["source"]["date_kind"] == "sample" and lab["source"]["date"] == "2027-06-01"
-    assert lab["source"]["document_date"] == "2027-06-02"
+    ref = lab["source_ref"]
+    assert lab["fact_id"] == FACT_UUID == ref["fact_id"]
+    assert ref["dashboard_url"] == f"https://oncofiles.com/dashboard#doc={DOC_LAB}&page=1"
+    assert ref["drive_url"].endswith(f"/{DRIVE_ID}/view")
+    assert ref["date_kind"] == "sample" and ref["date"] == "2027-06-01"
+    # the legacy ``source`` keeps its old meaning: the document date
+    assert lab["source"]["date"] == "2027-06-02" and lab["source"]["title"] == "Krvny obraz"
+    assert set(lab["source"]) == {"document_id", "title", "date", "url", "page"}
     # a NULL fhir_id gets the computed stable id, never an invented one
     async with db.db.execute("SELECT id FROM clinical_records") as cur:
         row_ids = [r[0] for r in await cur.fetchall()]
     computed = await db.fact_ids_for_rows(patient_id=PRIMARY_TEST_UUID, row_ids=row_ids)
     assert hold["fact_id"] and hold["fact_id"] in computed.values()
-    assert hold["source"]["drive_url"] is None  # holding: never a Drive link
+    assert hold["source_ref"]["drive_url"] is None  # holding: never a Drive link
     assert out["series"]["HGB"]["latest_any"]["fact_id"] == hold["fact_id"]
 
 
@@ -169,22 +171,22 @@ async def test_document_detail_timeline_and_search_carry_dashboard_url(db):
     detail = json.loads(await cf.document_detail(ctx, document_id=DOC_LAB))
     doc = detail["document"]
     assert doc["dashboard_url"] == f"https://oncofiles.com/dashboard#doc={DOC_LAB}"
-    assert doc["gdrive_url"].endswith(f"/{DRIVE_ID}/view") and doc["source"]["document_id"]
+    assert doc["gdrive_url"].endswith(f"/{DRIVE_ID}/view") and doc["source_ref"]["document_id"]
     [fact] = detail["facts"]
-    assert fact["fact_id"] == FACT_UUID and fact["source"]["page"] == 1
+    assert fact["fact_id"] == FACT_UUID and fact["source_ref"]["page"] == 1
 
     rows = json.loads(await cf.timeline(ctx, kinds=["lab"]))["rows"]
     lab = next(r for r in rows if r["source_document_id"] == DOC_LAB)
-    assert lab["source"]["fact_id"] == FACT_UUID
-    assert lab["source"]["dashboard_url"].startswith(
+    assert lab["source_ref"]["fact_id"] == FACT_UUID
+    assert lab["source_ref"]["dashboard_url"].startswith(
         f"https://oncofiles.com/dashboard#doc={DOC_LAB}"
     )
 
     found = json.loads(await documents.search_documents(ctx, category="labs"))["documents"]
     by_id = {d["id"]: d for d in found}
     assert by_id[DOC_LAB]["dashboard_url"].endswith(f"#doc={DOC_LAB}")
-    assert by_id[DOC_LAB]["source"]["drive_url"].endswith(f"/{DRIVE_ID}/view")
-    assert by_id[DOC_HOLD]["source"]["drive_url"] is None
+    assert by_id[DOC_LAB]["source_ref"]["drive_url"].endswith(f"/{DRIVE_ID}/view")
+    assert by_id[DOC_HOLD]["source_ref"]["drive_url"] is None
 
 
 def test_feed_document_and_server_instructions_name_both_links():
@@ -193,7 +195,9 @@ def test_feed_document_and_server_instructions_name_both_links():
     d = cf._feed_document({"id": 3, "title": "t", "document_date": None, "category": "labs",
                            "institution": None, "gdrive_id": DRIVE_ID, "source_url": None,
                            "file_id": "holding:x"})  # fmt: skip
-    assert d["url"] is None and d["dashboard_url"] == "https://oncofiles.com/dashboard#doc=3"
+    # ``url`` keeps its pre-#1051 value (Drive link of gdrive_id); drive_url is new
+    assert d["url"].endswith(f"/{DRIVE_ID}/view") and d["drive_url"] is None
+    assert d["dashboard_url"] == "https://oncofiles.com/dashboard#doc=3"
     text = (ROOT / "server.py").read_text()
     assert "View original" in text and "`drive_url` / `gdrive_url`" in text
     assert '"Open in Oncofiles"' in text and "`dashboard_url`" in text
@@ -282,7 +286,7 @@ def _series_result() -> chat_tools.ToolResult:
                             date="2027-07-05", verification="machine")  # fmt: skip
     data = {"series": {"HGB": {"unit": "g/L", "values": [
         {"at": "2027-07-05", "value": 121, "verification": "machine", "fact_id": FACT_UUID,
-         "flag_source": None, "source": ref}]}}}  # fmt: skip
+         "flag_source": None, "source_ref": ref}]}}}  # fmt: skip
     return chat_tools.ToolResult("fact_series", {"codes": ["HGB"]}, True, data, "x")
 
 

@@ -258,7 +258,7 @@ _DROP_KEYS = frozenset({"file_id", "local_codes", "ai_tags"})
 # channels): what a value is, where it was printed and how it was verified.
 PROVENANCE_KEYS = frozenset({
     "flag_source", "note", "llm_note", "gdrive_url", "source_url", "url", "links",
-    "source", "sources", "fact_id", "dashboard_url", "drive_url", "document_id",
+    "source", "source_ref", "sources", "fact_id", "dashboard_url", "drive_url", "document_id",
     "source_document_id", "page", "page_number", "evidence", "verification",
     "verification_label", "method", "extracted_by", "unit_source", "ref_source",
     "ref_document_id", "unit_document_id", "duplicates", "date_source", "date_precision",
@@ -807,7 +807,9 @@ def _first_source_document(sources: Any) -> int | None:
 
 
 def _candidate(d: dict, doc_id: int | None) -> Candidate | None:
-    src = d.get("source") if isinstance(d.get("source"), dict) else {}
+    # #1051: the SourceRef (``source_ref``) first, else the legacy ``source``
+    ref = d.get("source_ref") if isinstance(d.get("source_ref"), dict) else None
+    src = ref or (d.get("source") if isinstance(d.get("source"), dict) else {})
     did = (
         _first(d, "source_document_id")
         or src.get("document_id")
@@ -876,7 +878,7 @@ def citation_candidates(results: list[ToolResult]) -> list[Candidate]:
         for k, v in obj.items():
             # a ``source`` is the row's own SourceRef, read by ``_candidate``,
             # never a row of its own
-            if k not in ("document", "source"):
+            if k not in ("document", "source", "source_ref"):
                 walk(v, inner)
 
     for r in results:

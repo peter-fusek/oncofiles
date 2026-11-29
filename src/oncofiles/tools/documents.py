@@ -441,7 +441,7 @@ async def search_documents(
             ``category`` still apply.
 
     Every row has ``gdrive_url`` ("View original"), ``dashboard_url`` ("Open
-    in Oncofiles") and ``source`` (the channel-independent source reference).
+    in Oncofiles") and ``source_ref`` (the channel-independent source reference).
     """
     from oncofiles.memory import query_slot
 
@@ -472,7 +472,7 @@ async def search_documents(
 
 
 async def _add_sources(db, pid: str, rows: list[dict]) -> None:
-    """``source`` (a SourceRef, #1051) on every search row: title without the
+    """``source_ref`` (a SourceRef, #1051, a new key) on every search row: title without the
     patient's name, the document date (month precision #919), drive and
     dashboard links (none of another patient: rows are this patient's)."""
     from oncofiles import source_refs
@@ -480,7 +480,7 @@ async def _add_sources(db, pid: str, rows: list[dict]) -> None:
     docs = await source_refs.document_rows(db, pid, [r.get("id") for r in rows])
     tokens = await source_refs.patient_tokens(db, pid) if docs else set()
     for row in rows:
-        row["source"] = source_refs.build(
+        row["source_ref"] = source_refs.build(
             docs.get(row.get("id")), document_id=row.get("id"), patient_tokens=tokens
         )
 

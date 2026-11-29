@@ -27,7 +27,7 @@ from oncofiles.fact_labels import (
     label_row,
     norm,
 )
-from oncofiles.tools._helpers import _get_db, _is_admin_caller, _resolve_patient_id
+from oncofiles.tools._helpers import _gdrive_url, _get_db, _is_admin_caller, _resolve_patient_id
 
 READ_ONLY = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True}
 KEY_CODES = ("WBC", "HGB", "PLT", "NEUT", "CREA", "ALT", "AST", "BILI", "CRP", "CEA", "CA19_9")
@@ -212,16 +212,18 @@ def _feed_duplicate(twin: tuple[dict, dict, dict], fact_id: str, at: str, ids: d
 
 
 def _feed_document(d: dict) -> dict:
-    """One cited document of the feed. ``url`` (Drive, else the stored
-    source url) and ``dashboard_url`` come from ``source_refs`` (#1051); a
-    ``holding:`` row has no Drive link."""
+    """One cited document of the feed. Every pre-#1051 key keeps its value
+    (``url`` = Drive link of ``gdrive_id``, else the stored source url);
+    ``drive_url`` (``source_refs``: none for a ``holding:`` row) and
+    ``dashboard_url`` are new keys."""
     return {
         "id": d["id"],
         "title": d["title"],
         "date": d["document_date"],
         "category": d["category"],
         "institution": d["institution"],
-        "url": source_refs.drive_url(d.get("gdrive_id"), d.get("file_id")) or d["source_url"],
+        "url": _gdrive_url(d["gdrive_id"]) or d["source_url"],
+        "drive_url": source_refs.drive_url(d.get("gdrive_id"), d.get("file_id")),
         "dashboard_url": source_refs.dashboard_url(d["id"]),
     }
 
@@ -234,10 +236,22 @@ async def _ref_context(db, pid: str, document_ids) -> tuple[dict[int, dict], set
     return docs, tokens
 
 
-def _source(row: dict, docs: dict | None = None, tokens=(), fact_ids: dict | None = None) -> dict:
-    """The SourceRef of one fact row (``source_refs.build``), plus the legacy
-    keys of this dict: ``url`` (Drive link, else the stored source url) and
-    ``document_date``. ``date`` is the fact's own date (``date_kind`` sample)."""
+def _source(row: dict) -> dict:
+    """The pre-#1051 ``source`` of a ``fact_series`` point, unchanged: every
+    key keeps its old value (``date`` = the document date, ``url`` = the
+    stored source url). The SourceRef is the new ``source_ref`` key."""
+    return {
+        "document_id": row.get("source_document_id"),
+        "title": row.get("source_title"),
+        "date": row.get("source_date"),
+        "url": row.get("source_url"),
+        "page": row.get("page_number"),
+    }
+
+
+def _source_ref(row: dict, docs: dict, tokens=(), fact_ids: dict | None = None) -> dict:
+    """The SourceRef (``source_refs.build``) of one fact row: ``date`` is the
+    fact's own date (``date_kind`` sample)."""
     did = row.get("source_document_id")
     doc = (docs or {}).get(did)
     ranged = _meta(row).get("date_precision") == "range"
@@ -254,8 +268,6 @@ def _source(row: dict, docs: dict | None = None, tokens=(), fact_ids: dict | Non
         extracted_by=row.get("extracted_by"),
         patient_tokens=tokens,
     )
-    ref["url"] = ref["drive_url"] or row.get("source_url")
-    ref["document_date"] = row.get("source_date") or (doc or {}).get("document_date")
     return ref
 
 
@@ -268,8 +280,9 @@ def _timeline_kind(r: dict) -> str:
 
 
 def _timeline_sources(rows: list[dict], docs: dict, tokens, fact_ids: dict) -> None:
-    """Add ``source`` (a SourceRef, #1051) to every timeline row and
-    ``dashboard_url`` to each entry of a grouped row's ``sources``."""
+    """Add ``source_ref`` (a SourceRef, #1051) to every timeline row and
+    ``dashboard_url`` to each entry of a grouped row's ``sources`` (new keys
+    only; no existing key changes)."""
     for r in rows:
         grouped = r.get("sources") if isinstance(r.get("sources"), list) else []
         did = r.get("source_document_id")
@@ -277,7 +290,7 @@ def _timeline_sources(rows: list[dict], docs: dict, tokens, fact_ids: dict) -> N
             did = next((s.get("document_id") for s in grouped
                         if isinstance(s.get("document_id"), int)), None)  # fmt: skip
         entity_fact = r.get("entity") == "fact"
-        r["source"] = source_refs.build(
+        r["source_ref"] = source_refs.build(
             docs.get(did),
             document_id=did,
             fact_id=fact_ids.get(r.get("entity_id")) if entity_fact else None,
@@ -838,8 +851,8 @@ async def timeline(
     documents (same code, day and value, a report quote, or the same value
     inside a printed date range) is shown once, as in fact_series; every
     hidden row is listed in ``duplicates`` with both documents and pages.
-    Every row has ``source`` (document id, fact_id for a fact, page, title,
-    date with date_kind, verification, ``drive_url`` = "View original",
+    Every row has ``source_ref`` (document id, fact_id for a fact, page,
+    title, date with date_kind, verification, ``drive_url`` = "View original",
     ``dashboard_url`` = "Open in Oncofiles"). Read-only.
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
@@ -931,10 +944,11 @@ async def fact_series(
     and the donor ``unit_document_id``, an offer, never converted; a point
     whose inferred unit is not the series unit is left out of the statistics
     (``stats_excluded_inferred_unit``). No ``unit_source``: no unit printed or
-    inferred. Each point has its stable ``fact_id`` and ``source``: document,
-    fact_id, page, evidence, the sample date (``date_kind``), verification,
-    ``drive_url`` ("View original", also as the legacy ``url``) and
-    ``dashboard_url`` ("Open in Oncofiles"). Read-only.
+    inferred. Each point has ``source`` (document, title, document date, url,
+    page), its stable ``fact_id`` and ``source_ref``: document, fact_id, page,
+    evidence, the sample date (``date``, ``date_kind`` sample), verification,
+    ``drive_url`` ("View original") and ``dashboard_url`` ("Open in
+    Oncofiles"). Read-only.
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
@@ -975,8 +989,9 @@ async def fact_series(
             "verification": r["verification"],
             **_llm_marks(r),
             "evidence": r["evidence"],
+            "source": _source(r),
             "fact_id": fact_ids.get(r["id"]),
-            "source": _source(r, docs, tokens, fact_ids),
+            "source_ref": _source_ref(r, docs, tokens, fact_ids),
         }
         offer = offers.get(r["id"])
         if _unit_key(r["unit"]):
@@ -1013,8 +1028,9 @@ async def fact_series(
                     "verification",
                     "method",
                     "verification_label",
-                    "fact_id",
                     "source",
+                    "fact_id",
+                    "source_ref",
                 )
                 if k in newest
             }  # fmt: skip
@@ -1036,7 +1052,7 @@ async def document_detail(ctx: Context, document_id: int, patient_slug: str | No
 
     The original opens via ``gdrive_url`` ("View original") or view_document;
     ``dashboard_url`` opens it in Oncofiles. The document and every fact carry
-    ``source`` (each fact with its stable ``fact_id``). A fact printed
+    ``source_ref`` (each fact with its stable ``fact_id``). A fact printed
     under a date range carries ``date_precision="range"`` with
     ``at_from``/``at_to``: for a range, ``at`` is the latest possible day, not
     a sample date. Read-only.
@@ -1054,7 +1070,7 @@ async def document_detail(ctx: Context, document_id: int, patient_slug: str | No
                                 patient_tokens=tokens)  # fmt: skip
     doc["gdrive_url"] = doc_ref["drive_url"]
     doc["dashboard_url"] = doc_ref["dashboard_url"]
-    doc["source"] = doc_ref
+    doc["source_ref"] = doc_ref
     return _dump(
         {
             "document": doc,
@@ -1074,7 +1090,7 @@ async def document_detail(ctx: Context, document_id: int, patient_slug: str | No
                     "verification": f["verification"],
                     **_llm_marks(f),
                     "evidence": f["evidence"],
-                    "source": _source(f, docs, tokens, fact_ids),
+                    "source_ref": _source_ref(f, docs, tokens, fact_ids),
                 }
                 for f in facts
             ],  # fmt: skip
@@ -1122,7 +1138,7 @@ async def dashboard_feed(
     {facts: [{id, code, at, value, value_text, unit, unit_source, unit_document_id, ref_low,
     ref_high, ref_source, ref_document_id, flag, verification, document_id, page}],
     documents: [{id, title, date,
-    category, institution, url, dashboard_url}], duplicates: [...], generated_at, next_cursor}.
+    category, institution, url, drive_url, dashboard_url}], duplicates: [...], generated_at, next_cursor}.
 
     * ``id`` is a stable fact id (UUID): the same fact keeps it across re-indexing.
     * ``at`` is ISO (date, or date and time as printed). A value dated from a
