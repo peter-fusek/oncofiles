@@ -565,32 +565,48 @@ def chunk_text(
 
 
 async def source_lines(db, patient_id: str, citations: list[dict], lang: str) -> list[str]:
-    """Short source lines: document, date, page. Documents are read only for
-    THIS patient (a foreign id simply gives the generic label)."""
+    """Short source lines through ``source_refs`` (#1051): label (category or
+    a title without the patient's name, never the file name), date, page,
+    then the link (the dashboard deep link, else the Drive link). Plain URLs,
+    ids only. Documents are read only for THIS patient: a foreign id gets the
+    generic label and its deep link (which answers the #867 404 there)."""
+    from oncofiles import source_refs
+
+    ids = [c.get("document_id") for c in citations if isinstance(c, dict)]
+    try:
+        rows = await source_refs.document_rows(db, patient_id, ids)
+        tokens = await source_refs.patient_tokens(db, patient_id) if rows else set()
+    except Exception:  # noqa: BLE001 - a source line never breaks the answer
+        rows, tokens = {}, set()
     lines, seen = [], set()
     for c in citations:
+        if not isinstance(c, dict):
+            continue
         key = (c.get("document_id"), c.get("page"), c.get("date"))
         if key in seen:
             continue
         seen.add(key)
-        title = None
         doc_id = c.get("document_id")
+        row = rows.get(doc_id) if isinstance(doc_id, int) else None
+        ref = source_refs.build(
+            row, document_id=doc_id, fact_id=c.get("fact_id"), page=c.get("page"),
+            date=c.get("date"), date_kind=c.get("date_kind"), patient_tokens=tokens,
+        )  # fmt: skip
         if isinstance(doc_id, int):
-            try:
-                doc = await db.get_document(doc_id, patient_id=patient_id)
-            except Exception:  # noqa: BLE001 - a source line never breaks the answer
-                doc = None
-            name = getattr(doc, "filename", None) if doc else None
-            if name:
-                title = name.rsplit(".", 1)[0][:SOURCE_TITLE_CHARS]
-        if not title:
-            title = f"{_t('document', lang)} #{doc_id}" if doc_id is not None else c.get("label")
-        bits = [str(title or "")]
-        if c.get("date"):
-            bits.append(str(c["date"]))
-        if c.get("page"):
-            bits.append(f"{_t('page', lang)} {c['page']}")
-        lines.append("• " + ", ".join(b for b in bits if b))
+            label = ref["label"] or {}
+            title = label.get("sk" if lang == "sk" else "en") or f"{_t('document', lang)} #{doc_id}"
+        else:
+            title = c.get("label")
+        bits = [str(title or "")[:SOURCE_TITLE_CHARS]]
+        if ref["date"]:
+            bits.append(str(ref["date"])[:10])
+        if ref["page"]:
+            bits.append(f"{_t('page', lang)} {ref['page']}")
+        line = "• " + ", ".join(b for b in bits if b)
+        url = source_refs.link(ref)
+        if url:
+            line += f" {url}"
+        lines.append(line)
         if len(lines) >= MAX_SOURCES:
             break
     return lines

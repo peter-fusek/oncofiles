@@ -70,7 +70,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
-from oncofiles import cloud_guard
+from oncofiles import cloud_guard, source_refs
 from oncofiles.chat import dates, grounding, language, prompts, router
 from oncofiles.chat import tools as chat_tools
 from oncofiles.chat.scope import chat_scope
@@ -643,10 +643,11 @@ def _model_view(result: chat_tools.ToolResult) -> str:
     text = result.text
     budget = model_budget(result.name)
     if result.ok and len(text.encode()) > budget:
+        shown = chat_tools.model_data(result.data)  # a new copy: data stays whole
         if chat_tools.has_renderer(result.name):  # compact rows; omissions are written out
-            text = chat_tools.render(result.name, result.data, result.args, budget)
+            text = chat_tools.render(result.name, shown, result.args, budget)
         else:
-            text = chat_tools.fit(copy.deepcopy(result.data), budget)
+            text = chat_tools.fit(copy.deepcopy(shown), budget)
     return prompts.data_block(result.name, result.args, text)
 
 
@@ -910,6 +911,9 @@ def _cited(candidates) -> list[dict]:
             "date": c.date, "evidence": c.evidence, "verification": c.verification,
             "verification_label": c.verification_label,
             "unverified": c.verification == "unverified",
+            # #1052: the row's own source (``_label_citations`` completes it)
+            "fact_id": c.fact_id, "date_kind": c.date_kind, "date_precision": c.date_precision,
+            "drive_url": c.drive_url, "dashboard_url": c.dashboard_url,
         })  # fmt: skip
         if len(out) >= MAX_CITATIONS:
             break
@@ -966,67 +970,45 @@ def _fallback_citations(text: str, results: list[chat_tools.ToolResult], route: 
     return _cited(picked)
 
 
-_GENERIC_CATEGORIES = frozenset({"", "other", "unknown"})
-_DOC_LABEL_FALLBACK = ("Dokument", "Document")
-
-
-def _safe_title(title, patient_tokens: set[str]) -> str | None:
-    """A short document title for a chip, or None: never one holding a name
-    token of this patient (a filename-like title often carries it), never a
-    file name (an extension) and never a long one."""
-    if not isinstance(title, str):
-        return None
-    title = " ".join(title.split())
-    if not title or len(title) > 60 or re.search(r"\.[A-Za-z0-9]{2,4}$", title):
-        return None
-    if patient_tokens and any(
-        router._matches(w, patient_tokens) for w in router.name_tokens(title)
-    ):
-        return None
-    return title
-
-
-def doc_label(row: dict | None, patient_tokens: set[str]) -> tuple[str, str]:
-    """(SK, EN) chip label of a cited document: the category label, else a
-    short title from its metadata (no patient name, no file name), else
-    "Dokument" / "Document". Never the raw filename."""
-    from oncofiles import vocab
-
-    if not row:
-        return _DOC_LABEL_FALLBACK
-    category = str(row.get("category") or "")
-    if category not in _GENERIC_CATEGORIES:
-        sk = vocab.label("document_category", category, "sk")
-        en = vocab.label("document_category", category, "en")
-        if sk and en:
-            return sk, en
-    title = _safe_title(row.get("title"), patient_tokens)
-    if title:
-        return title, title
-    if category == "other":
-        return vocab.label("document_category", "other", "sk") or "Iné", "Other"
-    return _DOC_LABEL_FALLBACK
+# #1052: the chip label lives in ``source_refs`` (one implementation for every
+# channel); these names stay for the callers and tests of #1050.
+_safe_title = source_refs.safe_title
+doc_label = source_refs.doc_label
 
 
 async def _label_citations(db, pid: str, citations: list[dict], frame: Frame) -> None:
-    """Add ``doc_label`` / ``doc_label_en`` / ``doc_category`` / ``doc_date`` to
-    every document citation (#1020: chips read "Document · date" before).
-    Sequential reads on the one connection, this patient only."""
-    rows: dict[int, dict | None] = {}
+    """Complete every citation with its SourceRef (``source``, #1051) and the
+    chip fields ``doc_label`` / ``doc_label_en`` / ``doc_category`` /
+    ``doc_date``. One read of this patient's documents (a foreign id is
+    simply missing and gets the generic label and no Drive link)."""
+    ids = [c.get("document_id") for c in citations if isinstance(c.get("document_id"), int)]
+    try:
+        rows = await source_refs.document_rows(db, pid, ids)
+    except Exception as exc:  # noqa: BLE001 - a label never breaks the answer
+        logger.warning("chat: citation label read failed (%s)", type(exc).__name__)
+        rows = {}
     for c in citations:
         did = c.get("document_id")
-        if not isinstance(did, int):
-            continue
-        if did not in rows:
-            try:
-                rows[did] = await db.document_row(patient_id=pid, document_id=did)
-            except Exception as exc:  # noqa: BLE001 - a label never breaks the answer
-                logger.warning("chat: citation label read failed (%s)", type(exc).__name__)
-                rows[did] = None
-        row = rows[did]
-        c["doc_label"], c["doc_label_en"] = doc_label(row, frame.patient_tokens)
-        c["doc_category"] = (row or {}).get("category")
-        c["doc_date"] = (row or {}).get("document_date")
+        row = rows.get(did) if isinstance(did, int) else None
+        ref = source_refs.build(
+            row,
+            document_id=did,
+            fact_id=c.get("fact_id"),
+            page=c.get("page"),
+            evidence=c.get("evidence"),
+            date=c.get("date"),
+            date_kind=c.get("date_kind"),
+            date_precision=c.get("date_precision"),
+            verification=c.get("verification"),
+            verification_label=c.get("verification_label"),
+            patient_tokens=frame.patient_tokens,
+        )
+        c["source"] = ref
+        c["drive_url"], c["dashboard_url"] = ref["drive_url"], ref["dashboard_url"]
+        if isinstance(did, int):
+            c["doc_label"], c["doc_label_en"] = doc_label(row, frame.patient_tokens)
+            c["doc_category"] = (row or {}).get("category")
+            c["doc_date"] = source_refs.document_date(row)[0]
 
 
 async def _guard(
@@ -1112,6 +1094,7 @@ async def _turn(
             today = _today()
             emit(ChatEvent("status", {"status": "routing"}))
             citations: list[dict] = []
+            doc_ids: list[int] = []  # #1051: ids the answer may link inline
             if router.other_person(question, frame.vocab.allowed_names, detected):
                 stats.route, stats.result = "refused", "refused"
                 shown = prompts.REFUSE_OTHER_PERSON[phrase_lang]
@@ -1150,13 +1133,14 @@ async def _turn(
                         shown = _not_found_text(results, lang, doc_days)
                     else:
                         await _label_citations(db, pid, citations, frame)
+                doc_ids = linkable_ids(shown, results, citations, doc_days)
             emit(ChatEvent("delta", {"text": shown}))
             if any(c["unverified"] for c in citations):
                 emit(ChatEvent("delta", {"text": "\n\n" + prompts.UNVERIFIED_NOTE[phrase_lang]}))
             for c in citations:
                 emit(ChatEvent("citation", c))
             emit(ChatEvent("delta", {"text": "\n\n" + prompts.DISCLAIMER[phrase_lang]}))
-            emit(ChatEvent("done", _done(stats, t0, len(citations), lang)))
+            emit(ChatEvent("done", {**_done(stats, t0, len(citations), lang), "doc_ids": doc_ids}))
     except ModelUnavailableError as exc:
         error_code = exc.code
         err = _error(exc.code, lang)
@@ -1183,6 +1167,22 @@ async def _turn(
         if error_code != "cancelled":
             await _audit(db, pid, principal, stats, seconds, error_code, lang)
         emit(None)
+
+
+MAX_LINKABLE_IDS = 50
+
+
+def linkable_ids(shown: str, results, citations: list[dict], doc_days=None) -> list[int]:
+    """Document ids an inline "[doc N]" of this answer may link (#1051): the
+    citations' and this turn's tool results' ids, plus, in the server-built
+    not-found text, the patient's own nearest documents (``doc_days``). An id
+    the model wrote that none of these named is never linked. Ids only."""
+    ids = {c.get("document_id") for c in citations}
+    ids |= {c.document_id for c in chat_tools.citation_candidates(results)}
+    if not citations:  # the not-found text (server-built) names the nearest own documents
+        own = {i for _d, i in doc_days or []}
+        ids |= {int(m) for m in _DOC_REF.findall(grounding.fold(shown))} & own
+    return sorted(i for i in ids if isinstance(i, int) and i > 0)[:MAX_LINKABLE_IDS]
 
 
 def _done(stats: Stats, t0: float, n_citations: int, lang: str) -> dict:

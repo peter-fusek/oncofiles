@@ -161,10 +161,16 @@ async def test_new_conversation_is_stored_and_reloaded(chat_db, monkeypatch):
     question, answer = turns
     assert [question["role"], answer["role"]] == ["user", "assistant"]
     assert question["text"] == SECRET_Q and answer["text"] == SECRET_A
-    # citations are document ids + pages only, never evidence or labels
+    # citations are STORED as document ids + pages only, never evidence or
+    # labels; #1052: the reopened turn resolves label and links at read time
     sent = [ln["data"] for ln in lines if ln["type"] == "citation"]
-    expected = [{"document_id": c["document_id"], "page": c["page"]} for c in sent]
-    assert answer["citations"] == expected and expected
+    expected = [(c["document_id"], c["page"]) for c in sent]
+    assert [(c["document_id"], c["page"]) for c in answer["citations"]] == expected and expected
+    for c in answer["citations"]:
+        assert c["dashboard_url"].startswith(
+            f"https://oncofiles.com/dashboard#doc={c['document_id']}"
+        )
+        assert c["doc_label"] and c["source"]["document_id"] == c["document_id"]
     assert SECRET_EVIDENCE not in json.dumps(turns)
 
 

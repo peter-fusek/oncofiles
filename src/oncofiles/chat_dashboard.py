@@ -640,15 +640,67 @@ async def conversation_turns(db, patient_id: str, conversation_id) -> list[dict]
     )
     if not msgs:
         return None
+    citations = await resolve_citations(
+        db, patient_id, [c for m in msgs for c in m["citations"] or []]
+    )
     return [
         {
             "role": m["role"],
             "text": m["text"],
-            "citations": m["citations"],
+            "citations": [citations.get(_cite_key(c)) or c for c in m["citations"] or []],
             "created_at": m["created_at"],
         }
         for m in msgs
     ]
+
+
+def _cite_key(c: dict) -> tuple:
+    return (c.get("document_id"), c.get("page"), c.get("fact_id"))
+
+
+async def resolve_citations(db, patient_id: str, stored: list[dict]) -> dict[tuple, dict]:
+    """Stored citations (ids only, #1052) → chip-ready citations, resolved at
+    read time through ``source_refs``: ``source`` (title without the
+    patient's name, date, links), ``doc_label`` / ``doc_label_en``,
+    ``doc_date``, ``fact_id``, ``dashboard_url``, ``drive_url``. One read of
+    THIS patient's documents: a foreign or deleted id keeps the generic label
+    and gets no Drive link (its deep link answers the #867 404)."""
+    from oncofiles import source_refs
+
+    try:
+        rows = await source_refs.document_rows(
+            db, patient_id, [c.get("document_id") for c in stored]
+        )
+        tokens = await source_refs.patient_tokens(db, patient_id) if rows else set()
+    except Exception as exc:  # noqa: BLE001 - a label never breaks the reopened conversation
+        logger.warning("chat history: citation resolve failed (%s)", type(exc).__name__)
+        rows, tokens = {}, set()
+    out: dict[tuple, dict] = {}
+    for c in stored:
+        if not isinstance(c, dict) or _cite_key(c) in out:
+            continue
+        row = rows.get(c.get("document_id"))
+        ref = source_refs.build(
+            row,
+            document_id=c.get("document_id"),
+            fact_id=c.get("fact_id"),
+            page=c.get("page"),
+            patient_tokens=tokens,
+        )
+        sk, en = source_refs.doc_label(row, tokens)
+        out[_cite_key(c)] = {
+            "document_id": ref["document_id"],
+            "page": ref["page"],
+            "fact_id": ref["fact_id"],
+            "doc_label": sk,
+            "doc_label_en": en,
+            "doc_category": ref["category"],
+            "doc_date": ref["date"],
+            "dashboard_url": ref["dashboard_url"],
+            "drive_url": ref["drive_url"],
+            "source": ref,
+        }
+    return out
 
 
 # ── suggested questions (no model call) ──

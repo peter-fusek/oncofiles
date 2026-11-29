@@ -8,11 +8,15 @@ can ever be added. The tool functions are called in-process with
 ``patient_slug=None``: the patient is the one ``chat.scope.chat_scope`` fixed,
 and the resolver refuses any other one.
 
-Tool output reaches the model only through ``ToolResult.text``: compacted
-(links and notes dropped), raw genotype content excluded by the
-``curated.llm_input`` rules (when in doubt, excluded) and cut to
-``RESULT_MAX_BYTES``. Citations come only from these results
-(``citation_candidates``).
+Tool output reaches the model only through ``ToolResult.text``: compacted,
+raw genotype content excluded by the ``curated.llm_input`` rules (when in
+doubt, excluded) and cut to ``RESULT_MAX_BYTES``. ``ToolResult.data`` keeps
+every provenance key (``PROVENANCE_KEYS``: ``flag_source``, notes, links,
+``source`` SourceRefs, fact ids; #1052): only true noise is dropped
+(``_DROP_KEYS``), and the model's text copy leaves out the links and notes
+(``MODEL_TEXT_OMIT``; the citations carry the links, the prompts the rules).
+Citations come only from these results (``citation_candidates``) and carry
+the ``source_refs`` SourceRef of their row.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
+from oncofiles import source_refs
 from oncofiles.curated.llm_input import extraction_exclusion
 from oncofiles.fact_labels import verification_label
 
@@ -247,9 +252,21 @@ def clean_args(name: str, args: Any) -> tuple[dict, list[str]]:
 
 # ── output: compact, exclude, cut ──
 
-_DROP_KEYS = frozenset({
-    "note", "llm_note", "gdrive_url", "source_url", "url", "file_id", "duplicates",
-    "local_codes", "links", "extracted_by", "ai_tags", "flag_source",
+# True noise only (#1052): never a provenance key (lock: PROVENANCE_KEYS ∩ _DROP_KEYS = ∅).
+_DROP_KEYS = frozenset({"file_id", "local_codes", "ai_tags"})
+# Provenance a tool result keeps in ``ToolResult.data`` (citations, grounding,
+# channels): what a value is, where it was printed and how it was verified.
+PROVENANCE_KEYS = frozenset({
+    "flag_source", "note", "llm_note", "gdrive_url", "source_url", "url", "links",
+    "source", "source_ref", "sources", "fact_id", "dashboard_url", "drive_url", "document_id",
+    "source_document_id", "page", "page_number", "evidence", "verification",
+    "verification_label", "method", "extracted_by", "unit_source", "ref_source",
+    "ref_document_id", "unit_document_id", "duplicates", "date_source", "date_precision",
+})  # fmt: skip
+# Left out of the MODEL's text copy only (data keeps them): long links the
+# answer never repeats (the citations carry them) and notes the prompts state.
+MODEL_TEXT_OMIT = frozenset({
+    "gdrive_url", "source_url", "url", "drive_url", "dashboard_url", "note", "llm_note", "links",
 })  # fmt: skip
 
 
@@ -284,6 +301,16 @@ def _compact(obj: Any) -> Any:
         return out
     if isinstance(obj, list):
         return [_compact(v) for v in obj]
+    return obj
+
+
+def model_data(obj: Any) -> Any:
+    """A copy of ``obj`` without ``MODEL_TEXT_OMIT`` keys: what the model's
+    text is rendered from. ``obj`` itself is never changed."""
+    if isinstance(obj, dict):
+        return {k: model_data(v) for k, v in obj.items() if k not in MODEL_TEXT_OMIT}
+    if isinstance(obj, list):
+        return [model_data(v) for v in obj]
     return obj
 
 
@@ -747,7 +774,7 @@ async def _run_tool(db, name: str, args: Any) -> ToolResult:
     data = _compact(_exclude_documents(name, data))
     if len(_RSID.findall(_dumps(data))) >= 3:  # genotype markers in any field: excluded
         return _error(name, clean, EXCLUDED)
-    return ToolResult(name, clean, True, data, render(name, data, clean))
+    return ToolResult(name, clean, True, data, render(name, model_data(data), clean))
 
 
 # ── citations (only from tool results) ──
@@ -764,6 +791,11 @@ class Candidate:
     evidence: str | None
     values: list[str]
     kind: str = "document"  # document | timeline
+    fact_id: str | None = None  # clinical_records.fhir_id of a fact row (#1052)
+    date_kind: str | None = None  # document | sample | planned | event
+    date_precision: str | None = None  # day | month | range
+    drive_url: str | None = None  # the row's own Drive copy (none for holding:)
+    dashboard_url: str | None = None  # /dashboard#doc=<id>[&page=<n>]
 
 
 def _first(d: dict, *keys):
@@ -787,7 +819,9 @@ def _first_source_document(sources: Any) -> int | None:
 
 
 def _candidate(d: dict, doc_id: int | None) -> Candidate | None:
-    src = d.get("source") if isinstance(d.get("source"), dict) else {}
+    # #1051: the SourceRef (``source_ref``) first, else the legacy ``source``
+    ref = d.get("source_ref") if isinstance(d.get("source_ref"), dict) else None
+    src = ref or (d.get("source") if isinstance(d.get("source"), dict) else {})
     did = (
         _first(d, "source_document_id")
         or src.get("document_id")
@@ -803,16 +837,28 @@ def _candidate(d: dict, doc_id: int | None) -> Candidate | None:
     if not isinstance(vlabel, dict):
         vlabel = verification_label(verification, None)
     values = [str(v) for v in (d.get("value"), date) if v is not None and not isinstance(v, dict)]
-    evidence = d.get("evidence")
+    evidence = d.get("evidence") or src.get("evidence")
+    page = _first(d, "page", "page_number") or src.get("page")
+    drive = src.get("drive_url") or d.get("drive_url") or d.get("gdrive_url")
+    dash = (
+        src.get("dashboard_url")
+        if src.get("document_id") == did and src.get("dashboard_url")
+        else source_refs.dashboard_url(did, page)
+    )
     return Candidate(
         document_id=did,
-        page=_first(d, "page", "page_number") or src.get("page"),
+        page=page,
         label=str(label)[:80] if label is not None else None,
         date=str(date)[:25] if date is not None else None,
         verification=verification,
         verification_label=vlabel,
         evidence=str(evidence)[:160] if evidence else None,
         values=values,
+        fact_id=_first(d, "fact_id") or src.get("fact_id"),
+        date_kind=src.get("date_kind"),
+        date_precision=src.get("date_precision") or d.get("date_precision"),
+        drive_url=drive if isinstance(drive, str) and drive.startswith("https://") else None,
+        dashboard_url=dash,
     )
 
 
@@ -842,7 +888,9 @@ def citation_candidates(results: list[ToolResult]) -> list[Candidate]:
             if cand:
                 out.append(cand)
         for k, v in obj.items():
-            if k != "document":
+            # a ``source`` is the row's own SourceRef, read by ``_candidate``,
+            # never a row of its own
+            if k not in ("document", "source", "source_ref"):
                 walk(v, inner)
 
     for r in results:
