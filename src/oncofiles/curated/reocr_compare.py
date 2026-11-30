@@ -124,7 +124,7 @@ def _totals(pages: list[dict]) -> dict:
 
 def compare_one(
     drive, d: dict, vocab, *, reader=None, parallel: int = 1, model: str | None = None,
-    reasoning_marker: bool | None = None,
+    reasoning_marker: bool | None = None, ocr_prompt: str | None = None,
 ) -> dict:  # fmt: skip
     """Blocking. Read one curated document again and compare (see module doc).
 
@@ -136,7 +136,11 @@ def compare_one(
     every call of this read, passed to the reader only when given.
     ``reasoning_marker`` (validated by the tool, #1044): the per-job #770
     marker A/B (``reocr._vision_passes``), passed only when given: ``True``
-    = production's OCR request, ``False`` = the pre-switch request."""
+    = production's OCR request, ``False`` = the pre-switch request.
+    ``ocr_prompt`` (validated by the tool, #1059): ``"plain"`` = the minimal
+    transcription prompt for specialised OCR models, orientation skipped
+    (``reocr._vision_passes``); passed only when given. The comparison below
+    is the same code either way."""
     reader = reader or reocr.reread_isolated
     cur = (d.get("structured_metadata") or {}).get("curated") or {}
     res: dict = {"document_id": d["id"], "result": "compared", "error": None}
@@ -151,7 +155,8 @@ def compare_one(
                 parallel=parallel, purpose="reocr",
                 **({"model": model} if model is not None else {}),
                 **({"reasoning_marker": reasoning_marker}
-                   if reasoning_marker is not None else {}))  # fmt: skip
+                   if reasoning_marker is not None else {}),
+                **({"ocr_prompt": ocr_prompt} if ocr_prompt is not None else {}))  # fmt: skip
     summary, warnings = reocr.report_usage(d["id"], getattr(rr, "llm_passes", None) or [])
     res.update(summary, warnings=warnings)  # #884: per-pass records (counts, sizes, sha)
     if rr.error or not any((p or "").strip() for p in rr.pages):

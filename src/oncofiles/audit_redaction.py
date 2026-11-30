@@ -135,6 +135,8 @@ ENUM_VALUES: dict[str, frozenset[str]] = {
     "thinking": frozenset({"on", "off"}),
     "sampling": frozenset({"greedy", "qwen"}),
     "reasoning_marker": frozenset({"on", "off"}),
+    # the dry re-OCR compare's per-job prompt (#1059), mirrored from reocr.OCR_PROMPTS
+    "ocr_prompt": frozenset({"plain"}),
 }
 
 
