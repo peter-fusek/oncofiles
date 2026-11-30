@@ -9,7 +9,8 @@ writes the answer. Intents, in order:
   becomes a trend (``date_from``), a year alone a ``date_from``/``date_to``
   window; ``fact_series``;
 * ``institution``: an institution of the patient's documents or organisations
-  is named; ``search_documents`` with that exact stored value;
+  is named; ``search_documents`` with that exact stored value (a list route,
+  #1063: the model sees the newest ``LIST_PREVIEW_ROWS`` unless ``wants_list``);
 * ``report``: the last report; ``search_documents(category=report)`` and then
   ``document_detail`` of the newest hit;
 * ``planned``: the next planned date; ``timeline(kinds=[planned])`` from today;
@@ -133,6 +134,10 @@ class Route:
     detail_newest: bool = False
     windows: list[tuple[str, str]] = field(default_factory=list)  # asked days (ISO), no pad
     dates_parsed: int = 0
+    # #1063: the route lists documents; unless the question ``wants_list``, the
+    # core shows the model only the newest ``LIST_PREVIEW_ROWS`` of them and
+    # adds the count of the rest itself
+    lists_documents: bool = False
 
 
 _SINCE = re.compile(r"\b(od|since|from|vyvoj\w*|vyvij\w*|trend\w*|zmen\w*|chang\w*|priebeh\w*)\b")
@@ -199,6 +204,13 @@ def wants_list(question: str) -> bool:
     return bool(_LIST.search(fold(question or "")))
 
 
+# #1063 bounded list answers: a document list route fetches up to
+# ``LIST_FETCH_LIMIT`` rows (so the count of the rest comes from the tool
+# result, never from the model) and, unless the question ``wants_list``, the
+# model sees only the newest ``LIST_PREVIEW_ROWS``.
+LIST_PREVIEW_ROWS = 10
+LIST_FETCH_LIMIT = 100
+
 ROUTER_LANGS = ("sk", "en")  # the keyword intents are Slovak / English only
 DATE_PAD_DAYS = 1
 DATE_LIST_LIMIT = 20
@@ -247,7 +259,11 @@ def route(question: str, vocab: Vocab, today: str, lang: str | None = None) -> R
         return None
     inst = _institution(question, vocab.institutions)
     if inst:
-        return Route("institution", [("search_documents", {"institution": inst, "limit": 20})])
+        return Route(
+            "institution",
+            [("search_documents", {"institution": inst, "limit": LIST_FETCH_LIMIT})],
+            lists_documents=True,
+        )
     if _REPORT.search(folded):
         return Route(
             "report", [("search_documents", {"category": "report", "limit": 5})], detail_newest=True

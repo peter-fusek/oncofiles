@@ -44,6 +44,10 @@ slug can widen it) and ``cloud_guard.local_only("chat")`` covers every step.
    tools and documents searched; every number and date must be grounded in
    this turn's tool results or the question (``grounding``), otherwise one
    regeneration naming the offending tokens, then the safe not-found text.
+   A document list route (``router.Route.lists_documents``) whose question
+   is not ``router.wants_list`` shows the model only the newest
+   ``router.LIST_PREVIEW_ROWS`` rows; the core appends the count of the rest
+   (``prompts.MORE_ROWS``, from the tool result) after the answer (#1063).
 4. Citations only from tool results, unverified values marked, one fixed
    disclaimer line (in the answer's language) on every answer. An ``answered`` result always
    carries at least one citation (a ``timeline`` citation without a document
@@ -175,6 +179,10 @@ class Stats:
     date_args_normalized: int = 0  # tool date arguments rewritten (``normalize_args``)
     # every tool call of the turn: its name and the argument KEYS it used
     tool_trace: list = field(default_factory=list)
+    # #1063 bounded list answers: the model saw only the newest rows of a
+    # document list; ``rows_hidden`` = rows of the tool result it did not see
+    list_trimmed: bool = False
+    rows_hidden: int = 0
 
 
 def _today() -> str:
@@ -516,12 +524,19 @@ async def _model_retry_short(
     return text
 
 
-async def _tool(db, name: str, args, stats: Stats, emit, frame=None) -> chat_tools.ToolResult:
+async def _tool(
+    db, name: str, args, stats: Stats, emit, frame=None, limit_max: int | None = None
+) -> chat_tools.ToolResult:
     emit(ChatEvent("status", {"status": f"tool:{name if name in chat_tools.SPECS else 'unknown'}"}))
     stats.tool_calls += 1
     t0 = time.monotonic()
     result = await chat_tools.run_tool(
-        db, name, args, today=_today(), data_days=frame.vocab.data_days() if frame else None
+        db,
+        name,
+        args,
+        today=_today(),
+        data_days=frame.vocab.data_days() if frame else None,
+        limit_max=limit_max,
     )
     if not result.ok:
         stats.tool_errors += 1
@@ -588,10 +603,44 @@ def regenerate_budget(question: str, budget: int, intent: str | None = None) -> 
     return budget if router.wants_list(question) else min(budget, REGENERATE_BUDGET)
 
 
+def _doc_order(row) -> tuple[str, int]:
+    if not isinstance(row, dict):
+        return ("", 0)
+    did = row.get("id")
+    return (str(row.get("document_date") or ""), did if isinstance(did, int) else 0)
+
+
+def list_preview(
+    result: chat_tools.ToolResult, rows: int = router.LIST_PREVIEW_ROWS
+) -> tuple[chat_tools.ToolResult, int]:
+    """(the result as the model sees it, rows hidden) for a document list
+    (#1063): more than ``rows`` documents -> a new ``ToolResult`` with only the
+    newest ``rows`` (data and text; citations, grounding and links then see
+    exactly what the model saw) and the count of the rest, from the tool
+    result. Otherwise the result itself and 0."""
+    docs = result.data.get("documents") if result.ok and isinstance(result.data, dict) else None
+    if not isinstance(docs, list) or len(docs) <= rows:
+        return result, 0
+    shown = sorted(docs, key=_doc_order, reverse=True)[:rows]
+    data = {**result.data, "documents": shown, "total": len(shown)}
+    text = chat_tools.render(result.name, chat_tools.model_data(data), result.args)
+    trimmed = chat_tools.ToolResult(
+        result.name, result.args, True, data, text, normalized=result.normalized
+    )
+    return trimmed, len(docs) - len(shown)
+
+
 async def _router_path(db, frame, plan, question, history, today, stats, emit, answer_lang):
     results: list[chat_tools.ToolResult] = []
+    trim = plan.lists_documents and not router.wants_list(question)
+    limit_max = router.LIST_FETCH_LIMIT if plan.lists_documents else None
     for name, args in plan.calls:
-        result = await _tool(db, name, args, stats, emit, frame)
+        result = await _tool(db, name, args, stats, emit, frame, limit_max)
+        if trim:
+            result, hidden = list_preview(result)
+            if hidden:
+                stats.list_trimmed = True
+                stats.rows_hidden += hidden
         results.append(result)
         if plan.detail_newest and (doc_id := _newest_document_id(result)) is not None:
             results.append(
@@ -614,6 +663,9 @@ async def _router_path(db, frame, plan, question, history, today, stats, emit, a
     system = prompts.router_system(frame.patient_name, today, answer_lang)
     if matches:
         system += "\n\n" + prompts.DATE_ANSWER_NOTE
+    if stats.list_trimmed:
+        system += "\n\n" + prompts.list_preview_note(router.LIST_PREVIEW_ROWS)
+        turn_trace.record("list_preview", rows_hidden=stats.rows_hidden)
     budget = answer_budget(question, ROUTER_ANSWER_BUDGET)
     emit(ChatEvent("status", {"status": "writing"}))
     text = await _model_retry_short(
@@ -1348,6 +1400,11 @@ async def _turn(
                         await _label_citations(db, pid, citations, frame)
                 doc_ids = linkable_ids(shown, results, citations, doc_days)
             emit(ChatEvent("delta", {"text": shown}))
+            if stats.result == "answered" and stats.rows_hidden:
+                # #1063: the count of the rows the model did not see, from the
+                # tool result (never the model's), like the disclaimer
+                more = prompts.more_rows(stats.rows_hidden, phrase_lang, source_refs.DASHBOARD_URL)
+                emit(ChatEvent("delta", {"text": "\n\n" + more}))
             if any(c["unverified"] for c in citations):
                 emit(ChatEvent("delta", {"text": "\n\n" + prompts.UNVERIFIED_NOTE[phrase_lang]}))
             for c in citations:

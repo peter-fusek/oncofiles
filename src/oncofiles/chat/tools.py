@@ -207,9 +207,13 @@ def normalize_args(name: str, args: Any, today: str | None = None,
     return out, count
 
 
-def clean_args(name: str, args: Any) -> tuple[dict, list[str]]:
+def clean_args(name: str, args: Any, limit_max: int | None = None) -> tuple[dict, list[str]]:
     """(the arguments a call may pass, error codes). Unknown keys are dropped,
-    ``patient_slug`` above all: the patient is never an argument."""
+    ``patient_slug`` above all: the patient is never an argument.
+
+    ``limit_max`` raises the cap of ``limit`` above ``MAX_LIST_LIMIT``; only
+    the deterministic router passes it (#1063: a list route counts the rows
+    it does not show from the tool result), never the model's JSON loop."""
     spec = SPECS.get(name)
     if spec is None:
         return {}, ["unknown_tool"]
@@ -234,7 +238,10 @@ def clean_args(name: str, args: Any) -> tuple[dict, list[str]]:
         elif param.kind == "int":
             ok = isinstance(value, int) and not isinstance(value, bool) and value >= 0
             if ok and param.maximum is not None:
-                value = min(value, param.maximum)
+                cap = param.maximum
+                if key == "limit" and limit_max is not None:
+                    cap = max(cap, limit_max)
+                value = min(value, cap)
         else:  # list of short strings
             ok = (
                 isinstance(value, list)
@@ -736,11 +743,18 @@ def record_sources(texts: list[str]) -> None:
 
 
 async def run_tool(
-    db, name: str, args: Any, *, today: str | None = None, data_days: list | None = None
+    db,
+    name: str,
+    args: Any,
+    *,
+    today: str | None = None,
+    data_days: list | None = None,
+    limit_max: int | None = None,
 ) -> ToolResult:
-    """Run one allowlisted read tool for the scoped patient. Never raises."""
+    """Run one allowlisted read tool for the scoped patient. Never raises.
+    ``limit_max``: see ``clean_args`` (router only)."""
     args, normalized = normalize_args(name, args, today, data_days)
-    result = await _run_tool(db, name, args)
+    result = await _run_tool(db, name, args, limit_max)
     result.normalized = normalized
     recorded = _recorder.get()
     if recorded is not None:
@@ -748,8 +762,8 @@ async def run_tool(
     return result
 
 
-async def _run_tool(db, name: str, args: Any) -> ToolResult:
-    clean, errors = clean_args(name, args)
+async def _run_tool(db, name: str, args: Any, limit_max: int | None = None) -> ToolResult:
+    clean, errors = clean_args(name, args, limit_max)
     if errors:
         return _error(name if name in SPECS else "unknown", clean, errors[0])
     fn = _functions()[name]
