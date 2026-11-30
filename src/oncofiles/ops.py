@@ -136,6 +136,10 @@ async def run(argv: list[str] | None = None, *, out=None, err=None) -> int:
             return 2
         tool = _STATUS_TOOL_BY_KIND.get(args.status, _DEFAULT_STATUS_TOOL)
         arguments = {"patient_slug": args.patient}
+        if tool == _DEFAULT_STATUS_TOOL:
+            # the server answers only for a job of this kind (#1067): a lost
+            # job is "state: none" in the JSON, never another kind's old row
+            arguments["kind"] = args.status
     elif not args.tool:
         print("error: give a tool name, 'list' or --status KIND", file=err)
         return 2
@@ -169,13 +173,14 @@ async def run(argv: list[str] | None = None, *, out=None, err=None) -> int:
     if getattr(result, "is_error", False):
         print(text or "error: the tool reported an error", file=err)
         return 1
-    if args.status and text:
+    if args.status and text and args.status not in _STATUS_TOOL_BY_KIND:
         try:
-            kind = (json.loads(text) or {}).get("kind")
-        except (ValueError, AttributeError):
-            kind = None
-        if kind and args.status not in _STATUS_TOOL_BY_KIND and kind != args.status:
-            print(f"note: the patient's last job is of kind {kind!r}", file=err)
+            body = json.loads(text) or {}
+        except ValueError:
+            body = {}
+        if isinstance(body, dict) and body.get("result") == "kind_mismatch":
+            other = (body.get("found") or {}).get("kind")
+            print(f"note: no {args.status!r} job; the last job is of kind {other!r}", file=err)
     print(text, file=out)
     return 0
 
