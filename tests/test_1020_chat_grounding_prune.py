@@ -223,7 +223,7 @@ def test_stats_key_and_scorecard_totals():
                               "pruned": ONE, "regenerated": 0, "replaced": 0})  # fmt: skip
     assert chs.totals([pruned, _card()])["grounding"]["pruned"] == ONE  # older cards count 0
     assert chs.SCORECARD_VERSION == "chat-scorecard-v6"
-    assert prompts.PROMPT_REVISION == "chat-prompts-v6"
+    assert prompts.PROMPT_REVISION == "chat-prompts-v7"
 
 
 # ── the date plan's own text grounds the answer (q12 shape) ──

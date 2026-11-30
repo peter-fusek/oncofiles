@@ -345,13 +345,14 @@ def versions(*, question_set: str, model: str) -> dict:
 
 
 def strip_fixed(text: str, lang: str | None = None) -> str:
-    """The answer without the core's fixed lines (disclaimer, unverified note)
-    in any phrase language (the answer follows the question's language, so
-    ``lang`` no longer decides which ones)."""
+    """The answer without the core's fixed lines (disclaimer, unverified note,
+    the #1063 "N more" line of a trimmed list) in any phrase language (the
+    answer follows the question's language, so ``lang`` no longer decides
+    which ones)."""
     for table in (prompts.DISCLAIMER, prompts.UNVERIFIED_NOTE):
         for fixed in table.values():
             text = text.replace(fixed, "")
-    return text.strip()
+    return prompts.strip_more_rows(text).strip()
 
 
 def language_match(
@@ -514,6 +515,9 @@ def card(
         "date_intent": bool((done or {}).get("date_intent")),
         "dates_parsed": _int((done or {}).get("dates_parsed")),
         "date_args_normalized": _int((done or {}).get("date_args_normalized")),
+        # #1063 bounded list answers: the model saw only the newest rows
+        "list_trimmed": bool((done or {}).get("list_trimmed")),
+        "rows_hidden": _int((done or {}).get("rows_hidden")),
         "tool_trace": trace[:16],
         "expected_document_cited": expected_cited,
     }
@@ -689,6 +693,11 @@ def totals(cards: list[dict], *, repeat: int = 1, lane_peak: dict | None = None)
             "expected_document_turns": sum(
                 1 for c in turns if c.get("expected_document_cited") is not None
             ),
+        },
+        # #1063: turns whose document list the model saw trimmed, rows it did not see
+        "lists": {
+            "list_trimmed": sum(1 for c in turns if c.get("list_trimmed")),
+            "rows_hidden": sum(c.get("rows_hidden", 0) for c in turns),
         },
         "errors": {"total": len(errors), "codes": _hist(c["error"] or "other" for c in errors)},
         "routes": _hist(_route_kind(c.get("route")) for c in turns),

@@ -13,6 +13,7 @@ prompt names it, and the fixed phrases exist in every language of
 from __future__ import annotations
 
 import json
+import re
 
 from oncofiles.chat import language
 
@@ -21,8 +22,9 @@ from oncofiles.chat import language
 # new definition, comparable only to itself.
 # v3: question language, short retry note; v4: full series (list every point, OMITTED lines);
 # v5: date questions (asked days, transparent not-found);
-# v6: the grounding regeneration changes only the offending sentence, same length
-PROMPT_REVISION = "chat-prompts-v6"
+# v6: the grounding regeneration changes only the offending sentence, same length;
+# v7: a long document list shows the newest rows only (LIST_PREVIEW_NOTE, #1063)
+PROMPT_REVISION = "chat-prompts-v7"
 ANSWER_MAX_WORDS = 120
 
 DATA_OPEN = "<<<DATA"
@@ -116,6 +118,19 @@ UNVERIFIED_NOTE = {
     "pl": "Niektóre z tych wartości są niezweryfikowane (odczytane maszynowo z niepewnego tekstu).",
     "uk": "Деякі з цих значень не перевірені (машинно зчитані з нечіткого тексту).",
 }
+# #1063: a long document list shows the newest rows; the core adds this line
+# with the count of the rest (from the tool result, never from the model) and
+# the dashboard link. ``{n}`` = rows not shown, ``{url}`` = the dashboard.
+# "Label: count" wording, so no language needs plural forms.
+MORE_ROWS = {
+    "sk": "Ďalšie dokumenty: {n}. Všetky sú v prehľade Oncofiles: {url}",
+    "cs": "Další dokumenty: {n}. Všechny jsou v přehledu Oncofiles: {url}",
+    "en": "More documents: {n}. All of them are in the Oncofiles dashboard: {url}",
+    "de": "Weitere Dokumente: {n}. Alle finden Sie im Oncofiles-Dashboard: {url}",
+    "hu": "További dokumentumok: {n}. Mindegyik megtalálható az Oncofiles irányítópulton: {url}",
+    "pl": "Więcej dokumentów: {n}. Wszystkie są w panelu Oncofiles: {url}",
+    "uk": "Ще документів: {n}. Усі вони є на панелі Oncofiles: {url}",
+}
 ERRORS = {
     "model_busy": {
         "sk": "Model je práve zaneprázdnený. Skúste to prosím o chvíľu.",
@@ -186,6 +201,7 @@ PHRASE_TABLES = {
     "AFTER": AFTER,
     "REFUSE_OTHER_PERSON": REFUSE_OTHER_PERSON,
     "UNVERIFIED_NOTE": UNVERIFIED_NOTE,
+    "MORE_ROWS": MORE_ROWS,
     **{f"ERRORS.{code}": texts for code, texts in ERRORS.items()},
 }
 
@@ -193,6 +209,24 @@ PHRASE_TABLES = {
 def phrase(table: dict[str, str], lang: str | None) -> str:
     """One fixed phrase in ``lang``; English for a language the table lacks."""
     return table.get(language.phrase_lang(lang), table["en"])
+
+
+def more_rows(n: int, lang: str | None, url: str) -> str:
+    """The deterministic "N more in the dashboard" line of a trimmed list."""
+    return phrase(MORE_ROWS, lang).format(n=int(n), url=url)
+
+
+_MORE_ROWS_RE = re.compile(
+    "|".join(
+        re.escape(t).replace(re.escape("{n}"), r"\d+").replace(re.escape("{url}"), r"\S+")
+        for t in MORE_ROWS.values()
+    )
+)
+
+
+def strip_more_rows(text: str) -> str:
+    """``text`` without the core's "N more" line (any phrase language)."""
+    return _MORE_ROWS_RE.sub("", text)
 
 
 def _language_rule(answer_lang: str | None) -> str:
@@ -282,6 +316,17 @@ DATE_ANSWER_NOTE = (
     "For each asked day name its documents and events with their date and document id, and "
     "say whether the date is exact or a neighbouring day. A day with none: say so."
 )
+
+
+# #1063: a list route whose question does not ask for every row
+def list_preview_note(n: int) -> str:
+    return (
+        f"The tool data lists only the {n} newest documents of a longer list. Name them "
+        "briefly, newest first, one short line each (date, title, document id). Do not say "
+        "how many documents there are in total or how many are not shown: a line with that "
+        "count is added automatically."
+    )
+
 
 SHORT_ANSWER_WORDS = 60
 # the one retry of a reply cut at the budget (#1043: finish_reason=length)

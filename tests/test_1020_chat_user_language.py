@@ -139,6 +139,11 @@ ORIGINAL_SK_EN = {
         "Niektoré uvedené hodnoty sú neoverené (strojovo prečítané z neistého textu).",
         "Some of these values are unverified (machine-read from uncertain text).",
     ),
+    # #1063: the "N more" line of a trimmed document list (a template)
+    "MORE_ROWS": (
+        "Ďalšie dokumenty: {n}. Všetky sú v prehľade Oncofiles: {url}",
+        "More documents: {n}. All of them are in the Oncofiles dashboard: {url}",
+    ),
     "ERRORS.model_busy": (
         "Model je práve zaneprázdnený. Skúste to prosím o chvíľu.",
         "The model is busy right now. Please try again in a moment.",
