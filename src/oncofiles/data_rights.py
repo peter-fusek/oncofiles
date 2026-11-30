@@ -179,6 +179,8 @@ REGISTRY: tuple[TableRule, ...] = (
     _direct("conversation_entries", True, "session diary"),
     # #1022: the patient's chat questions and answers, exported decrypted
     _direct("chat_messages", True, "chat history (text decrypted)", decoder="chat"),
+    # #1049: the 7-day debugging trace of each chat answer, exported decrypted
+    _direct("chat_turn_traces", True, "chat answer traces (decrypted)", decoder="chat_trace"),
     _direct("research_entries", True, "research notes"),
     _direct("agent_state", True, "assistant state"),
     _direct("patient_context", True, "patient context (profile, treatment)"),
@@ -298,9 +300,16 @@ def _chat_decoder(row: dict, patient_id: str) -> dict:
     return chat_history.export_row(row, patient_id)
 
 
+def _chat_trace_decoder(row: dict, patient_id: str) -> dict:
+    from oncofiles import chat_trace
+
+    return chat_trace.export_row(row, patient_id)
+
+
 # decoder name -> (raw columns it reads, function(row, patient_id) -> exported row)
 _DECODERS = {
     "chat": (("conversation_id", "row_uuid", "body_enc"), _chat_decoder),
+    "chat_trace": (("trace_uuid", "trace_enc"), _chat_trace_decoder),
 }
 
 

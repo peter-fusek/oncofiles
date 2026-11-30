@@ -612,7 +612,23 @@ def dry_chat_history_retention(conn: sqlite3.Connection, *, now: datetime, **_op
 
     would_trash = n(q.TRASH_WHERE, (q.trash_cutoff(now),))
     would_purge = n(q.PURGE_WHERE, (q.purge_cutoff(now),))
+    # #1049: the 7-day trace deletion of the same pass (None on a copy made
+    # before migration 111)
+    has_traces = _count(
+        conn, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='chat_turn_traces'"
+    )
+    traces_total = would_delete_traces = None
+    if has_traces:
+        traces_total = _count(conn, "SELECT COUNT(*) FROM chat_turn_traces")
+        would_delete_traces = _count(
+            conn,
+            f"SELECT COUNT(*) FROM chat_turn_traces WHERE {q.TRACE_WHERE}",
+            (q.trace_cutoff(now),),
+        )
     return {
+        "trace_keep_days": q.TRACE_KEEP_DAYS,
+        "traces_total": traces_total,
+        "would_delete_traces": would_delete_traces,
         "trash_after_days": q.TRASH_AFTER_DAYS,
         "purge_after_trash_days": q.PURGE_AFTER_TRASH_DAYS,
         "rows_total": n(),

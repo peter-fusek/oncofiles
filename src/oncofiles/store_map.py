@@ -107,6 +107,7 @@ TABLES: dict[str, tuple[str, str]] = {
     "agent_state": (_A, "assistant state written through MCP"),
     "conversation_entries": (_A, "session diary, local only (never Drive)"),
     "chat_messages": (_A, "encrypted chat history (#1022)"),
+    "chat_turn_traces": (_A, "encrypted per-turn chat trace, 7 days, owner only (#1049)"),
     "signal_bindings": (_A, "connected Signal senders (#1032)"),
     "signal_link_codes": (_A, "one-time Signal link code hashes"),
     "inbound_addresses": (_A, "document e-mail address token hashes (#950)"),

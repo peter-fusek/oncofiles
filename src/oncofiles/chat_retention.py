@@ -26,6 +26,12 @@ operator ``/readiness.jobs.chat_history_retention`` (``mode``, counts,
 ``last_deleted`` = rows purged by the last run, and the storage API's
 ``chat_history`` counters) and in the admin job list; never ``/health``.
 Logs carry counts only, never a patient id or text.
+
+#1049 (maintainer decision 2026-11-29, /privacy "7 days"): the same pass, in
+the same mode, deletes ``chat_turn_traces`` rows older than
+``chat_retention_sql.TRACE_KEEP_DAYS`` (a hard delete of the encrypted
+debugging trace, chunked; the one allowlisted delete of that table in the #734
+lock), and ``report`` counts them (``would_delete_traces``).
 """
 
 from __future__ import annotations
@@ -72,6 +78,8 @@ def summarize(c: dict[str, int]) -> dict[str, int]:
         "purged": c.get("purged", 0),
         "would_trash": c.get("would_trash", 0),
         "would_purge": c.get("would_purge", 0),
+        "traces_deleted": c.get("traces_deleted", 0),
+        "would_delete_traces": c.get("would_delete_traces", 0),
     }
 
 
@@ -79,11 +87,13 @@ class ChatRetentionJob(DailyJob):
     """The daily job plus its mode and the storage API counters in ``status``."""
 
     def status(self) -> dict:
-        from oncofiles import chat_history
+        from oncofiles import chat_history, chat_trace
 
         out = super().status()
         out["mode"] = retention_mode()
         out["chat_history"] = chat_history.counters()
+        # #1049: counts only (stored, key_missing, …), never a trace or an id
+        out["chat_trace"] = {"mode": chat_trace.mode(), **chat_trace.counters()}
         return out
 
 
@@ -102,21 +112,34 @@ async def chat_retention_iteration(
         return {"mode_off": 1}
     now = now or datetime.now(UTC)
     trash_cut, purge_cut = q.trash_cutoff(now), q.purge_cutoff(now)
+    trace_cut = q.trace_cutoff(now)
     async with semaphore:
         if mode == "report":
             counts = await db.count_chat_retention(trash_cutoff=trash_cut, purge_cutoff=purge_cut)
+            counts["would_delete_traces"] = await db.count_expired_chat_traces(
+                trace_cutoff=trace_cut
+            )
             logger.info(
-                "Chat history retention (report): would trash %d, would purge %d rows",
+                "Chat history retention (report): would trash %d, would purge %d rows, "
+                "would delete %d traces",
                 counts["would_trash"],
                 counts["would_purge"],
+                counts["would_delete_traces"],
             )
             return {"mode_report": 1, **counts}
         # Purge first: a row trashed by this very pass never loses its text today.
         stamp = q.ts(now)
         purged = await db.purge_trashed_chat_messages(now=stamp, purge_cutoff=purge_cut)
         trashed = await db.trash_expired_chat_messages(now=stamp, trash_cutoff=trash_cut)
-    logger.info("Chat history retention: trashed %d, purged %d rows", trashed, purged)
-    return {"mode_on": 1, "trashed": trashed, "purged": purged}
+        # #1049: the per-turn traces are kept 7 days, then deleted (/privacy)
+        traces = await db.delete_expired_chat_traces(trace_cutoff=trace_cut)
+    logger.info(
+        "Chat history retention: trashed %d, purged %d rows, deleted %d traces",
+        trashed,
+        purged,
+        traces,
+    )
+    return {"mode_on": 1, "trashed": trashed, "purged": purged, "traces_deleted": traces}
 
 
 async def chat_retention_loop(

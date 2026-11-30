@@ -20,6 +20,8 @@ for every API path the dashboard calls an answer of the same shape:
                  (?trash=0|1; #1022, two invented saved conversations, empty trash)
     chat_conversation_turns ~ GET /api/chat/conversation   (keyed by
                  conversation_id; the invented conversation's turns)
+    chat_trace ~ GET /api/chat/trace   (#1049, one invented trace every demo
+                 answer opens under "Show trace")
     inbound_quarantine ~ GET /api/inbound-quarantine   (#950 quarantine, one
                  invented item from an invented sender, with an invented text)
     inbound_quarantine_previews ~ GET /api/inbound-quarantine/preview  (#976,
@@ -210,6 +212,82 @@ _DEMO_CONVERSATIONS = [
 ]
 
 
+# #1049: the invented trace every demo answer opens under "Show trace" (the
+# shape of GET /api/chat/trace; invented values, dates in 2027, no real data).
+DEMO_TRACE_ID = "00000000-0000-4000-8000-00000000d1ce"
+
+
+def _demo_trace() -> dict:
+    return {
+        "trace_id": DEMO_TRACE_ID,
+        "created_at": "2027-04-14T09:12:00Z",
+        "trace": {
+            "version": 1,
+            "trace_id": DEMO_TRACE_ID,
+            "route": "router:labs_latest",
+            "result": "answered",
+            "not_found_reason": None,
+            "citations": [{"kind": "document", "document_id": 11, "page": 1}],
+            "doc_ids": [10, 11],
+            "error": None,
+            "exception": None,
+            "grounding": {
+                "checked": 3,
+                "ungrounded": 0,
+                "pruned": 0,
+                "regenerated": 0,
+                "replaced": 0,
+                "computed_allowed": 0,
+            },
+            "model": "demo-local-model",
+            "answer_lang": "sk",
+            "seconds": 4.2,
+            "steps": [
+                {
+                    "kind": "route",
+                    "t": 0.1,
+                    "route": "router:labs_latest",
+                    "intent": "labs_latest",
+                    "calls": [{"name": "fact_series", "args": {"codes": '["HGB"]'}}],
+                },
+                {
+                    "kind": "tool",
+                    "t": 0.3,
+                    "name": "fact_series",
+                    "args": {"codes": '["HGB"]'},
+                    "ok": True,
+                    "error": None,
+                    "result_bytes": 812,
+                    "truncated": False,
+                    "seconds": 0.1,
+                },
+                {
+                    "kind": "model",
+                    "t": 4.0,
+                    "purpose": "router_answer",
+                    "max_tokens": 800,
+                    "prompt_bytes": 2400,
+                    "outcome": "ok",
+                    "finish_reason": "stop",
+                    "prompt_tokens": 610,
+                    "completion_tokens": 42,
+                    "seconds": 3.7,
+                    "lane_wait_s": 0.0,
+                    "reply": "Posledná hodnota HGB je 127 g/L z odberu 13. 4. 2027.",
+                },
+                {
+                    "kind": "grounding",
+                    "t": 4.1,
+                    "attempt": 1,
+                    "ok": True,
+                    "checked": 3,
+                    "ungrounded": [],
+                },
+            ],
+        },
+    }
+
+
 def _chat_demo() -> dict:
     convs: list[dict] = []
     turns: dict[str, dict] = {}
@@ -248,7 +326,10 @@ def _chat_demo() -> dict:
         }
     convs.sort(key=lambda c: c["last_at"], reverse=True)
     retention = {"history_available": True, "trash_after_days": 90, "purge_after_trash_days": 30}
+    for conv in turns.values():  # #1049: each saved answer shows the invented trace
+        conv["turns"][-1]["trace_id"] = DEMO_TRACE_ID
     return {
+        "chat_trace": _demo_trace(),
         "chat_conversations": {"conversations": convs, **retention},
         "chat_conversations_trash": {"conversations": [], **retention},
         "chat_conversation_turns": turns,

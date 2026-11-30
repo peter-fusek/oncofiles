@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
-CONSENT_VERSION = "2026-11-28"  # #1022: chat history (encrypted, 90 days + 30-day trash)
+CONSENT_VERSION = "2026-11-29"  # #1049: 7-day encrypted chat trace (owner only)
 
 # ``patient_consents.kind`` (migration 097): ``wizard`` = the #857 checkbox,
 # ``by_sending`` = consent by sending documents to welcome@ (#950 phase 2,

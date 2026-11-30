@@ -70,9 +70,10 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
-from oncofiles import cloud_guard, source_refs
+from oncofiles import chat_trace, cloud_guard, source_refs
 from oncofiles.chat import dates, grounding, language, prompts, router
 from oncofiles.chat import tools as chat_tools
+from oncofiles.chat import trace as turn_trace
 from oncofiles.chat.scope import chat_scope
 from oncofiles.curated import llm
 
@@ -424,15 +425,49 @@ def _count_tokens(stats: Stats, info: dict) -> None:
             setattr(stats, key, getattr(stats, key) + value)
 
 
-async def _model_call(system: str, user: str, stats: Stats, max_tokens: int) -> tuple[str, bool]:
+def _trace_model(
+    purpose: str,
+    system: str,
+    user: str,
+    max_tokens: int,
+    info: dict,
+    t0: float,
+    outcome: str,
+    reply: str = "",
+    exc: Exception | None = None,
+) -> None:
+    """#1049: one model call into the owner-only trace (sizes, never the prompt)."""
+    if turn_trace.current() is None:
+        return
+    nums = {k: info.get(k) for k in ("prompt_tokens", "completion_tokens", "reasoning_tokens")}
+    turn_trace.record(
+        "model",
+        purpose=purpose,
+        max_tokens=max_tokens,
+        prompt_bytes=len(system.encode()) + len(user.encode()),
+        outcome=outcome,
+        finish_reason=turn_trace.cap(info.get("finish_reason"), 32) or None,
+        **{k: v for k, v in nums.items() if isinstance(v, int) and not isinstance(v, bool)},
+        seconds=round(time.monotonic() - t0, 2),
+        lane_wait_s=info.get("lane_wait_s"),
+        lane_timeout=bool(info.get("lane_timeout")),
+        reply=turn_trace.cap(reply, turn_trace.REPLY_MAX_CHARS),
+        **({"exception": type(exc).__name__} if exc is not None else {}),
+    )
+
+
+async def _model_call(
+    system: str, user: str, stats: Stats, max_tokens: int, purpose: str = "answer"
+) -> tuple[str, bool]:
     """(text, truncated). A cut reply (``finish_reason=length``, or the
     answer error ``llm.chat`` raises when reasoning used the whole budget) is
     never shown: ``("", True)``. Tokens are counted on every path."""
     stats.model_calls += 1
     info: dict = {}
+    t0 = time.monotonic()
     try:
         text = await asyncio.to_thread(_call_llm, system, user, info, max_tokens)
-    except llm.LocalLLMAnswerError:
+    except llm.LocalLLMAnswerError as exc:
         _lane_counts(stats, info)
         _count_tokens(stats, info)
         truncated = info.get("finish_reason") == "length"
@@ -441,10 +476,13 @@ async def _model_call(system: str, user: str, stats: Stats, max_tokens: int) -> 
             stats.truncated += 1
         else:
             stats.answer_errors += 1
+        outcome = "truncated" if truncated else "answer_error"
+        _trace_model(purpose, system, user, max_tokens, info, t0, outcome, exc=exc)
         return "", truncated
     except llm.LocalLLMError as exc:
         _lane_counts(stats, info)
         _count_tokens(stats, info)
+        _trace_model(purpose, system, user, max_tokens, info, t0, "unavailable", exc=exc)
         raise ModelUnavailableError(_unavailable_code(exc)) from exc
     _lane_counts(stats, info)
     _count_tokens(stats, info)
@@ -452,29 +490,36 @@ async def _model_call(system: str, user: str, stats: Stats, max_tokens: int) -> 
     stats.finish_reason = reason if isinstance(reason, str) and len(reason) <= 32 else None
     if reason == "length":
         stats.truncated += 1  # never a silent cut: the short retry or the safe path
+        _trace_model(purpose, system, user, max_tokens, info, t0, "truncated", text or "")
         return "", True
+    _trace_model(purpose, system, user, max_tokens, info, t0, "ok", text or "")
     return (text or "").strip(), False
 
 
-async def _model(system: str, user: str, stats: Stats, max_tokens: int) -> str:
-    return (await _model_call(system, user, stats, max_tokens))[0]
+async def _model(
+    system: str, user: str, stats: Stats, max_tokens: int, purpose: str = "answer"
+) -> str:
+    return (await _model_call(system, user, stats, max_tokens, purpose))[0]
 
 
 async def _model_retry_short(
-    system: str, user: str, stats: Stats, max_tokens: int, note: str
+    system: str, user: str, stats: Stats, max_tokens: int, note: str, purpose: str = "answer"
 ) -> str:
     """One call; a cut reply is asked ONCE more with ``note`` (answer in at
     most ``prompts.SHORT_ANSWER_WORDS`` words) before the safe path."""
-    text, truncated = await _model_call(system, user, stats, max_tokens)
+    text, truncated = await _model_call(system, user, stats, max_tokens, purpose)
     if truncated and not stats.retried_short:
         stats.retried_short = True
-        text, _ = await _model_call(system, user + "\n\n" + note, stats, max_tokens)
+        text, _ = await _model_call(
+            system, user + "\n\n" + note, stats, max_tokens, f"{purpose}:short_retry"
+        )
     return text
 
 
 async def _tool(db, name: str, args, stats: Stats, emit, frame=None) -> chat_tools.ToolResult:
     emit(ChatEvent("status", {"status": f"tool:{name if name in chat_tools.SPECS else 'unknown'}"}))
     stats.tool_calls += 1
+    t0 = time.monotonic()
     result = await chat_tools.run_tool(
         db, name, args, today=_today(), data_days=frame.vocab.data_days() if frame else None
     )
@@ -485,7 +530,32 @@ async def _tool(db, name: str, args, stats: Stats, emit, frame=None) -> chat_too
         "tool": result.name if result.name in chat_tools.SPECS else "unknown",
         "arg_keys": sorted(k for k in result.args if isinstance(k, str))[:12],
     })  # fmt: skip
+    _trace_tool(result, args, t0)
     return result
+
+
+def _trace_tool(result: chat_tools.ToolResult, asked, t0: float) -> None:
+    """#1049: one tool call into the owner-only trace: the arguments WITH
+    values (as asked and as run), the result's size and truncation marks;
+    never the result text."""
+    if turn_trace.current() is None:
+        return
+    text = result.text or ""
+    turn_trace.record(
+        "tool",
+        name=result.name if result.name in chat_tools.SPECS else "unknown",
+        args_asked=turn_trace.clean_args(asked),
+        args=turn_trace.clean_args(result.args),
+        ok=result.ok,
+        error=result.error,
+        normalized=result.normalized,
+        result_bytes=len(text.encode()),
+        truncated="…(truncated)" in text,
+        items_omitted="items omitted)" in text,
+        points_omitted=chat_tools.OMITTED_MARK in text,
+        has_data=bool(result.ok and _has_data(result.data)),
+        seconds=round(time.monotonic() - t0, 2),
+    )
 
 
 def _newest_document_id(result: chat_tools.ToolResult) -> int | None:
@@ -532,6 +602,7 @@ async def _router_path(db, frame, plan, question, history, today, stats, emit, a
     extra_sources: list[str] = []
     if plan.intent == "documents_on_dates":
         summary, found = date_matches(plan.windows, results)
+        turn_trace.record("date_match", found=found, windows=[list(w) for w in plan.windows][:20])
         if not found:  # nothing on or next to any asked day: the transparent not-found
             return "", results, _no_regenerate, []
         matches = f"\n\n{summary}"
@@ -545,13 +616,15 @@ async def _router_path(db, frame, plan, question, history, today, stats, emit, a
         system += "\n\n" + prompts.DATE_ANSWER_NOTE
     budget = answer_budget(question, ROUTER_ANSWER_BUDGET)
     emit(ChatEvent("status", {"status": "writing"}))
-    text = await _model_retry_short(system, user, stats, budget, prompts.SHORT_RETRY_NOTE)
+    text = await _model_retry_short(
+        system, user, stats, budget, prompts.SHORT_RETRY_NOTE, "router_answer"
+    )
 
     async def regenerate(bad: list[str]) -> str:
         emit(ChatEvent("status", {"status": "writing"}))
         again = user + "\n\n" + prompts.regenerate_note(bad)
         cap = regenerate_budget(question, budget, plan.intent)
-        return await _model(system, again, stats, cap)
+        return await _model(system, again, stats, cap, "regenerate")
 
     return text, results, regenerate, extra_sources
 
@@ -687,8 +760,15 @@ async def _json_path(db, frame, question, history, today, stats, emit, answer_la
             stats,
             budget,
             prompts.SHORT_RETRY_JSON_NOTE,
+            "json_step",
         )
         action = _parse_action(raw)
+        turn_trace.record(
+            "action",
+            step=step,
+            action=action["action"] if action else "invalid",
+            name=turn_trace.cap(action.get("name"), 60) if action else None,
+        )
         if action is None:
             stats.invalid_actions += 1
             notes += (
@@ -707,6 +787,7 @@ async def _json_path(db, frame, question, history, today, stats, emit, answer_la
             result = seen[key]
             note = "\n[note] You already called this tool with these arguments; answer now.\n"
             new_data = False
+            turn_trace.record("tool_repeat", name=turn_trace.cap(result.name, 60))
         else:
             result = await _tool(db, action["name"], action["args"], stats, emit, frame)
             seen[key] = result
@@ -727,6 +808,9 @@ async def _json_path(db, frame, question, history, today, stats, emit, answer_la
             )
         )
         empty_in_a_row = 0 if new_data else empty_in_a_row + 1
+        turn_trace.record(
+            "step_result", step=step, new_data=new_data, empty_in_a_row=empty_in_a_row
+        )
         if empty_in_a_row >= EMPTY_RESULTS_STOP:
             stats.early_stop = True  # nothing new twice: the not-found answer, no more calls
             break
@@ -743,7 +827,7 @@ async def _json_path(db, frame, question, history, today, stats, emit, answer_la
             '{"action": "answer", "text": "..."}.\n'
         )
         action = _parse_action(
-            await _model(system, again, stats, regenerate_budget(question, budget))
+            await _model(system, again, stats, regenerate_budget(question, budget), "regenerate")
         )
         return action["text"].strip() if action and action["action"] == "answer" else ""
 
@@ -1041,17 +1125,20 @@ async def _guard(
     built only from the question, today and the tool results)."""
     if not text.strip():
         stats.result, stats.not_found_reason = "not_found", _empty_reason(stats, results)
+        turn_trace.record("empty_answer", reason=stats.not_found_reason)
         return _not_found_text(results, lang, doc_days)
     sources = [r.text for r in results] + [question, today, *extra_sources]
     chat_tools.record_sources(list(extra_sources))
     check = grounding.check(text, sources)
     stats.grounding["checked"] += check.checked
     stats.grounding["computed_allowed"] += check.computed_allowed
+    _trace_check(1, check)
     if check.ok:
         return text
     stats.grounding["ungrounded"] += len(check.ungrounded)
     # the cheap repair first: drop the one line / sentence with the bad token
     pruned = grounding.prune(text, check.ungrounded, sources)
+    turn_trace.record("grounding_prune", pruned=pruned is not None)
     if pruned is not None:
         stats.grounding["pruned"] += 1
         return pruned
@@ -1059,16 +1146,31 @@ async def _guard(
     text = await regenerate(check.ungrounded)
     if not text.strip():
         stats.result, stats.not_found_reason = "not_found", "grounding"
+        turn_trace.record("empty_answer", reason="grounding")
         return _not_found_text(results, lang, doc_days)
     check = grounding.check(text, sources)
     stats.grounding["checked"] += check.checked
     stats.grounding["computed_allowed"] += check.computed_allowed
+    _trace_check(2, check)
     if check.ok:
         return text
     stats.grounding["ungrounded"] += len(check.ungrounded)
     stats.grounding["replaced"] += 1
     stats.result, stats.not_found_reason = "grounding_replaced", "grounding"
     return _not_found_text(results, lang, doc_days)
+
+
+def _trace_check(attempt: int, check) -> None:
+    """#1049: one grounding check with the offending tokens themselves (why a
+    turn was pruned / regenerated / replaced; encrypted, owner only)."""
+    turn_trace.record(
+        "grounding",
+        attempt=attempt,
+        ok=check.ok,
+        checked=check.checked,
+        computed_allowed=check.computed_allowed,
+        ungrounded=turn_trace.tokens(check.ungrounded),
+    )
 
 
 def _empty_reason(stats: Stats, results: list[chat_tools.ToolResult]) -> str:
@@ -1097,6 +1199,91 @@ def _route_tagger(
     return routed
 
 
+def _trace_route(plan, stats: Stats, detected, today: str, history_turns: int) -> None:
+    """#1049: the router decision (intent, planned calls with their arguments,
+    the parsed date windows) into the owner-only trace."""
+    if turn_trace.current() is None:
+        return
+    if plan is None:
+        turn_trace.record(
+            "route",
+            route="json",
+            detected_lang=detected,
+            dates_parsed=stats.dates_parsed,
+            history_turns=history_turns,
+        )
+        return
+    turn_trace.record(
+        "route",
+        route=f"router:{plan.intent}",
+        intent=plan.intent,
+        detected_lang=detected,
+        today=today,
+        dates_parsed=stats.dates_parsed,
+        windows=[list(w) for w in plan.windows][:20],
+        calls=[{"name": n, "args": turn_trace.clean_args(a)} for n, a in plan.calls][:10],
+        detail_newest=plan.detail_newest,
+        history_turns=history_turns,
+    )
+
+
+async def _store_trace(
+    db,
+    pid: str,
+    trace,
+    stats: Stats,
+    t0: float,
+    lang: str,
+    citations: list[dict] | None = None,
+    doc_ids: list[int] | None = None,
+    error: str | None = None,
+    exception: str | None = None,
+) -> str | None:
+    """#1049: the turn's end state into the trace, then sealed and stored
+    (``chat_trace.store`` never raises). Returns the trace id, or None."""
+    if trace is None:
+        return None
+    trace.summary.update(
+        route=stats.route,
+        result=stats.result if error is None else "error",
+        not_found_reason=stats.not_found_reason,
+        uncited_replaced=stats.uncited_replaced,
+        citations=[
+            {k: c.get(k) for k in ("kind", "document_id", "page", "fact_id") if c.get(k)}
+            for c in (citations or [])
+        ][:MAX_CITATIONS],
+        doc_ids=list(doc_ids or [])[:MAX_LINKABLE_IDS],
+        error=error,
+        exception=exception,
+        counts={
+            k: getattr(stats, k)
+            for k in (
+                "model_calls",
+                "tool_calls",
+                "tool_errors",
+                "invalid_actions",
+                "truncated",
+                "tool_context_summarised",
+                "prompt_tokens",
+                "completion_tokens",
+                "reasoning_tokens",
+                "lane_timeouts",
+            )
+        },
+        flags={
+            k: getattr(stats, k)
+            for k in ("max_steps_hit", "early_stop", "retried_short", "date_intent")
+        },
+        grounding=dict(stats.grounding),
+        lane_wait_seconds=stats.lane_wait_seconds,
+        finish_reason=stats.finish_reason,
+        model=llm.model_id(),
+        answer_lang=lang,
+        seconds=round(time.monotonic() - t0, 2),
+    )
+    return await chat_trace.store(db, patient_id=pid, trace=trace.as_dict())
+
+
 async def _turn(
     db, pid, principal, messages, lang, detected, emit: Callable[[ChatEvent | None], None]
 ):
@@ -1106,6 +1293,10 @@ async def _turn(
     stats = Stats()
     phrase_lang = language.phrase_lang(lang)
     error_code: str | None = None
+    # #1049: the owner-only trace (CHAT_TRACE_MODE=owner); never for the
+    # background scorecard. ``trace_id`` is only set once the trace is stored.
+    trace = turn_trace.start() if chat_trace.enabled() and not _background() else None
+    trace_id: str | None = None
     try:
         with chat_scope(pid), cloud_guard.local_only(CHAT_JOB):
             emit(ChatEvent("status", {"status": "queued"}))
@@ -1117,6 +1308,7 @@ async def _turn(
             doc_ids: list[int] = []  # #1051: ids the answer may link inline
             if router.other_person(question, frame.vocab.allowed_names, detected):
                 stats.route, stats.result = "refused", "refused"
+                turn_trace.record("route", route="refused", reason="other_person")
                 shown = prompts.REFUSE_OTHER_PERSON[phrase_lang]
             else:
                 stats.dates_parsed = len(dates.parse(question, today, frame.vocab.data_days()))
@@ -1124,6 +1316,7 @@ async def _turn(
                 # #1026: every later status names the route kind (router | json)
                 # so the adapter can update its ETA once the route is known
                 routed = _route_tagger(emit, "router" if plan is not None else "json")
+                _trace_route(plan, stats, detected, today, len(history))
                 if plan is not None:
                     stats.route = f"router:{plan.intent}"
                     stats.date_intent = plan.intent == "documents_on_dates"
@@ -1160,13 +1353,36 @@ async def _turn(
             for c in citations:
                 emit(ChatEvent("citation", c))
             emit(ChatEvent("delta", {"text": "\n\n" + prompts.DISCLAIMER[phrase_lang]}))
-            emit(ChatEvent("done", {**_done(stats, t0, len(citations), lang), "doc_ids": doc_ids}))
+            trace_id = await _store_trace(db, pid, trace, stats, t0, lang, citations, doc_ids)
+            emit(
+                ChatEvent(
+                    "done",
+                    {
+                        **_done(stats, t0, len(citations), lang),
+                        "doc_ids": doc_ids,
+                        "trace_id": trace_id,
+                    },
+                )
+            )
     except ModelUnavailableError as exc:
         error_code = exc.code
+        cause = exc.__cause__
+        trace_id = await _store_trace(
+            db,
+            pid,
+            trace,
+            stats,
+            t0,
+            lang,
+            error=error_code,
+            exception=type(cause).__name__ if cause else None,
+        )
         err = _error(exc.code, lang)
         # counts only: how long the turn waited for a model slot (scorecard #1025)
         err.data.update(lane_wait_seconds=stats.lane_wait_seconds,
                         lane_timeouts=stats.lane_timeouts)  # fmt: skip
+        if trace_id:
+            err.data["trace_id"] = trace_id
         emit(err)
     except asyncio.CancelledError:
         error_code = "cancelled"
@@ -1174,15 +1390,21 @@ async def _turn(
     except Exception as exc:  # noqa: BLE001 - one failed turn never takes the caller down
         error_code = "internal_error"
         logger.warning("chat: turn failed (%s)", type(exc).__name__)
-        emit(_error("internal_error", lang))
+        trace_id = trace_id or await _store_trace(
+            db, pid, trace, stats, t0, lang, error=error_code, exception=type(exc).__name__
+        )
+        err = _error("internal_error", lang)
+        if trace_id:
+            err.data["trace_id"] = trace_id
+        emit(err)
     finally:
         seconds = time.monotonic() - t0
         logger.info(
             "chat turn: route=%s result=%s model_calls=%d tool_calls=%d tool_errors=%d "
-            "invalid_actions=%d grounding=%s seconds=%.1f model=%s error=%s lang=%s",
+            "invalid_actions=%d grounding=%s seconds=%.1f model=%s error=%s lang=%s trace=%s",
             stats.route, stats.result, stats.model_calls, stats.tool_calls, stats.tool_errors,
             stats.invalid_actions, json.dumps(stats.grounding, sort_keys=True), seconds,
-            llm.model_id(), error_code, lang,
+            llm.model_id(), error_code, lang, trace_id or "-",
         )  # fmt: skip
         if error_code != "cancelled":
             await _audit(db, pid, principal, stats, seconds, error_code, lang)

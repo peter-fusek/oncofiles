@@ -454,6 +454,7 @@ async def _store_turn(
             model=done.get("model"),
             grounding=done.get("grounding") if isinstance(done.get("grounding"), dict) else None,
             caller_email=caller_email,
+            trace_id=done.get("trace_id"),  # #1049: a random id, never text
         )
     except Exception as exc:  # noqa: BLE001 - storage never breaks the answer
         _count("store_failed")
@@ -643,15 +644,21 @@ async def conversation_turns(db, patient_id: str, conversation_id) -> list[dict]
     citations = await resolve_citations(
         db, patient_id, [c for m in msgs for c in m["citations"] or []]
     )
-    return [
-        {
+    from oncofiles import chat_trace
+
+    tracing = chat_trace.enabled()
+    out = []
+    for m in msgs:
+        turn = {
             "role": m["role"],
             "text": m["text"],
             "citations": [citations.get(_cite_key(c)) or c for c in m["citations"] or []],
             "created_at": m["created_at"],
         }
-        for m in msgs
-    ]
+        if tracing and m.get("trace_id"):  # #1049: the answer's owner-only trace
+            turn["trace_id"] = m["trace_id"]
+        out.append(turn)
+    return out
 
 
 def _cite_key(c: dict) -> tuple:

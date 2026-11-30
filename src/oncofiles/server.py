@@ -2687,8 +2687,8 @@ async def privacy_policy(request: Request) -> HTMLResponse:
             "Privacy Policy",
             path="/privacy",
             body_html="""
-<p class="meta">Effective: March 25, 2026 · Last updated: November 28, 2026 ·
-Consent version 2026-11-28</p>
+<p class="meta">Effective: March 25, 2026 · Last updated: November 29, 2026 ·
+Consent version 2026-11-29</p>
 
 <p>Oncofiles is operated by <strong>Instarea s.r.o.</strong> ("we", "us").
 This policy describes how Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>)
@@ -2772,7 +2772,8 @@ server, encrypted separately for each patient, so that a conversation can be con
 processed only by the local AI model on our own server, never by a cloud AI model. After 90 days
 a conversation moves to the trash, where it can still be restored, and 30 days later its text is
 permanently deleted. The chat history is included in the patient's data export and is deleted
-together with the patient.</p>
+together with the patient. To fix errors, we keep an encrypted record of the steps of each chat
+answer for 7 days; only the account owner can see it.</p>
 <p>We do <strong>not</strong> use your data for advertising, profiling, or any purpose
 unrelated to managing your medical documents.</p>
 
@@ -2887,7 +2888,7 @@ async def terms_of_service(request: Request) -> HTMLResponse:
             path="/terms",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: November 27, 2026 ·
-Consent version 2026-11-28</p>
+Consent version 2026-11-29</p>
 
 <p>These terms govern your use of Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>),
 operated by <strong>Instarea s.r.o.</strong> ("we", "us").</p>
@@ -8526,6 +8527,41 @@ async def api_chat_conversation(request: Request) -> Response:
         return _patient_not_found()
     logger.info("chat conversation: turns=%d patient=%s", len(turns), patient_id[:4])
     return JSONResponse({"turns": turns}, headers={"Cache-Control": "no-store"})
+
+
+@mcp.custom_route("/api/chat/trace", methods=["GET"])
+async def api_chat_trace(request: Request) -> Response:
+    """The encrypted debugging trace of one chat answer, decrypted for the
+    patient's caregiver only (#1049).
+
+    ``?patient_id=&trace_id=``. The chat ACL (flag + allowlist → auth → #867
+    helper → caregiver only; an admin non-caregiver and the operator bearer
+    get the same 404). A trace that is not THIS patient's, unknown, malformed,
+    older than 7 days, unreadable, or ``CHAT_TRACE_MODE`` off is the same 404.
+    The trace itself is never logged: the log line carries a code only."""
+    if _chat_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    from oncofiles import chat_trace
+
+    db_inst, patient_id, refusal = await _chat_get_patient(request)
+    if refusal is not None:
+        return refusal
+    try:
+        data = await chat_trace.read(
+            db_inst, patient_id=patient_id, trace_id=request.query_params.get("trace_id")
+        )
+    except Exception as exc:
+        logger.warning("chat trace failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    logger.info("chat trace: %s patient=%s", "found" if data else "not_found", patient_id[:4])
+    if data is None:
+        return _patient_not_found()
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
 
 CHAT_WRITE_MAX_BODY_BYTES = 4096

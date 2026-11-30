@@ -13,8 +13,8 @@ PRIVACY_TITLE = "Zásady ochrany osobných údajov"
 TERMS_TITLE = "Podmienky používania"
 
 PRIVACY_BODY = """
-<p class="meta">Účinné od: 25. marca 2026 · Naposledy aktualizované: 28. novembra 2026 ·
-Verzia súhlasu 2026-11-28</p>
+<p class="meta">Účinné od: 25. marca 2026 · Naposledy aktualizované: 29. novembra 2026 ·
+Verzia súhlasu 2026-11-29</p>
 
 <p>Oncofiles prevádzkuje spoločnosť <strong>Instarea s.r.o.</strong> („my“). Tieto zásady
 opisujú, ako Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>) zaobchádza s vašimi
@@ -95,7 +95,9 @@ nevyužitej skúšobnej dobe sa ešte najviac 6 mesiacov dajú obnoviť zo šifr
 serveri, zašifrované zvlášť pre každého pacienta, aby sa v konverzácii dalo pokračovať. Spracúva
 ich len lokálny AI model na našom vlastnom serveri, nikdy cloudový AI model. Po 90 dňoch sa
 konverzácia presunie do koša, kde sa ešte dá obnoviť, a o 30 dní neskôr sa jej text natrvalo
-vymaže. História chatu je súčasťou exportu údajov pacienta a vymaže sa spolu s pacientom.</p>
+vymaže. História chatu je súčasťou exportu údajov pacienta a vymaže sa spolu s pacientom.
+Pre opravu chýb ukladáme 7 dní šifrovaný záznam krokov každej odpovede chatu; vidí ho len
+vlastník účtu.</p>
 <p>Vaše údaje <strong>nepoužívame</strong> na reklamu, profilovanie ani na žiadny účel, ktorý
 nesúvisí so správou vašich zdravotných dokumentov.</p>
 
@@ -197,7 +199,7 @@ Services User Data Policy</a> vrátane požiadaviek Limited Use.</p>
 
 TERMS_BODY = """
 <p class="meta">Účinné od: 25. marca 2026 · Naposledy aktualizované: 27. novembra 2026 ·
-Verzia súhlasu 2026-11-28</p>
+Verzia súhlasu 2026-11-29</p>
 
 <p>Tieto podmienky upravujú používanie služby Oncofiles
 (<a href="https://oncofiles.com">oncofiles.com</a>), ktorú prevádzkuje spoločnosť

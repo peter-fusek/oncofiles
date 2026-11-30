@@ -349,6 +349,20 @@ def chat_history_key() -> bytes:
     return hmac.new(holding_store_key(), _CHAT_HISTORY_PURPOSE, hashlib.sha256).digest()
 
 
+# #1049 chat debugging trace (maintainer decision 2026-11-28/29): one encrypted
+# trace per chat turn, owner only, 7 days. Its own versioned purpose string,
+# derived from the chat history key (so the same source env applies, and a
+# rotation of it makes old traces unreadable exactly like the history).
+# Raises ``ChatHistorySecretMissingError`` when no source is set: nothing is
+# stored.
+_CHAT_TRACE_PURPOSE = b"oncofiles.chat_trace.v1"
+
+
+def chat_trace_key() -> bytes:
+    """32-byte AES-GCM key of the encrypted per-turn chat trace (#1049)."""
+    return hmac.new(chat_history_key(), _CHAT_TRACE_PURPOSE, hashlib.sha256).digest()
+
+
 def signal_identity_hash_key() -> bytes:
     """HMAC key of ``signal_bindings.identity_hash`` (the sender's identity-key
     fingerprint pinned at bind time; never stored raw)."""
