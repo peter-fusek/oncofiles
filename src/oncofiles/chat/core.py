@@ -641,6 +641,7 @@ async def _router_path(db, frame, plan, question, history, today, stats, emit, a
             if hidden:
                 stats.list_trimmed = True
                 stats.rows_hidden += hidden
+                chat_tools.record_result(result)  # the scorecard re-checks what the model saw
         results.append(result)
         if plan.detail_newest and (doc_id := _newest_document_id(result)) is not None:
             results.append(

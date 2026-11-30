@@ -194,3 +194,62 @@ def test_more_rows_line_in_every_language_and_stripped():
         assert prompts.strip_more_rows(f"Odpoveď.\n\n{line}").strip() == "Odpoveď.", lang
     assert prompts.more_rows(15, "fr", URL) == lines["en"]  # any other language: English
     assert "Weitere Dokumente: 15" in lines["de"]
+
+
+async def _seed_spread(db, count: int) -> dict[int, str]:
+    """``count`` documents of one institution, one per day from 2027-01-01."""
+    await db.db.execute(
+        "UPDATE patients SET display_name = ?, slug = ?, caregiver_email = ? WHERE patient_id = ?",
+        ("Klara Zoznamova", "klara-zoznamova", PRINCIPAL, A),
+    )
+    await db.db.commit()
+    days: dict[int, str] = {}
+    for n in range(count):
+        day = date.fromordinal(date(2027, 1, 1).toordinal() + n)
+        name = f"{day:%Y%m%d}_KlaraZoznamova_{INST}_Labs_Kontrola{n:03d}.pdf"
+        doc = make_doc(
+            file_id=f"spread_{n}",
+            filename=name,
+            original_filename=name,
+            document_date=day,
+            institution=INST,
+            category=DocumentCategory.LABS,
+            gdrive_id=f"gdspread{n}",
+        )
+        days[(await db.insert_document(doc, patient_id=A)).id] = day.isoformat()
+    return days
+
+
+async def test_scorecard_recheck_sees_the_rows_the_model_saw(db, monkeypatch):
+    """eleventh-r3: a long list's full tool text omits middle rows under the
+    byte budget, so the scorecard re-check (against recorded results) flagged
+    the newest rows the model was shown. The trimmed result is recorded too."""
+    big = 90
+    await _seed_spread(db, big)
+
+    def every_seen_row(user: str) -> str:
+        rows = re.findall(r'"id":(\d+)[^}]*?"filename":"([^"]+)"', user)
+        return "\n".join(f"- {fn} [doc {i}]" for i, fn in rows)
+
+    monkeypatch.setattr(llm, "chat", Fake(every_seen_row))
+    with chat_tools.record_results() as recorded:
+        out = await _ask(db, "Ktoré dokumenty sú z Nemocnice Brezová?", "sk")
+    done = out["done"]
+    assert done["result"] == "answered" and done["list_trimmed"] is True
+    assert done["grounding"]["ungrounded"] == 0
+    docs = [r for r in recorded if r.name == "search_documents"]
+    full = [r for r in docs if len(r.data["documents"]) == big]
+    q = chs.Question("q04", "institution", "Ktoré dokumenty sú z Nemocnice Brezová?", "answer",
+                     lang="sk")  # fmt: skip
+
+    def ungrounded(results) -> int:
+        card = chs.card(q, out, recorded_texts=[r.text for r in results], today=TODAY,
+                        lang="sk", citation_checks={}, seconds=1.0, run=1)  # fmt: skip
+        return card["ungrounded_shown"]
+
+    # the full tool text alone (the pool before the fix) misses rows the model saw
+    assert full and "items omitted" in full[0].text
+    assert ungrounded(full) > 0
+    # with the recorded preview the re-check agrees with the core's guard
+    assert any(len(r.data["documents"]) == PREVIEW for r in docs)
+    assert ungrounded(recorded) == 0
