@@ -404,6 +404,27 @@ def _parse_iso(value) -> str | None:
 _STAT_KEYS = ("finish_reason", "prompt_tokens", "completion_tokens", "reasoning_tokens")
 
 
+def marker_kwargs(reasoning_marker: str | None) -> dict:
+    """The ``llm.chat`` keywords of the classification scorecard's per-job
+    #770 marker (#1059; dry run only, validated by the tool). The meaning is
+    the extractors': ``"on"`` = send ``REASONING_OFF_MARKER`` with thinking
+    off, i.e. classification WITHOUT reasoning, on either request (v1: the
+    greedy request with ``thinking=False`` + marker instead of ``/no_think``;
+    v2: ``thinking=True`` is replaced by ``thinking=False`` + marker, sampling
+    profile and examples unchanged). ``"off"`` = the request with the marker
+    explicitly off (v1: ``/no_think`` in the system prompt, which LM Studio
+    ignores for Qwen3.x, so the model reasons; v2: unchanged, reasoning on);
+    that is the production body while ``LLM_REASONING_MARKER`` is off. None =
+    no keyword at all (production follows the env)."""
+    if reasoning_marker is None:
+        return {}
+    if reasoning_marker == "on":
+        return {"thinking": False, "reasoning_marker": True}
+    if reasoning_marker == "off":
+        return {"reasoning_marker": False}
+    raise ValueError(f"reasoning_marker must be 'on', 'off' or None, got {reasoning_marker!r}")
+
+
 def propose(
     contract: Contract,
     text: str,
@@ -413,6 +434,7 @@ def propose(
     stats: dict | None = None,
     model: str | None = None,
     reasoning_effort: str | None = None,
+    reasoning_marker: str | None = None,
 ) -> dict:
     """Ask the local model for the fields (blocking).
 
@@ -424,7 +446,8 @@ def propose(
     ``retried``, ``prompt_variant``, ``sampling`` (``legacy`` under v1).
     ``model`` / ``reasoning_effort``: per-job overrides of the classification
     scorecard only (dry run, validated there); sent only when given, so a
-    curated run's request is unchanged."""
+    curated run's request is unchanged. ``reasoning_marker`` ("on" | "off",
+    #1059): the same scorecard's per-job marker, see ``marker_kwargs``."""
     chosen = prompt_variant(variant)
     system = system_prompt(contract, chosen)
     user = f"TEXT:\n{text[:MAX_TEXT_CHARS]}"
@@ -433,6 +456,7 @@ def propose(
         kwargs = {"thinking": True, **llm.sampling_profile(SAMPLING_MODES[mode])}
     else:
         mode, kwargs = "legacy", {}
+    kwargs.update(marker_kwargs(reasoning_marker))
     if model is not None:
         kwargs["model"] = model
     if reasoning_effort is not None:

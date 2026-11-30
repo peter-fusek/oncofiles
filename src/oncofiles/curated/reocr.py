@@ -172,6 +172,28 @@ REOCR_SYSTEM_PROMPT = extract_mod.OCR_SYSTEM_PROMPT + (
     "If a digit is not clearly legible, write the value followed by [?]."
 )
 
+# Dry re-OCR compare only (#1059): ``ocr_prompt="plain"`` sends this minimal
+# request (as the system message and as the text before the image) to every
+# vision call of the read, for specialised OCR models (GLM-OCR, PaddleOCR-VL,
+# dots.ocr, DeepSeek-OCR, olmOCR) benched through the per-job ``model``.
+# No write path or production caller ever passes it (lock tests).
+PLAIN_OCR_PROMPT = "Transcribe this page as plain text / markdown. Output only the text."
+OCR_PROMPTS = ("plain",)
+
+
+def pass_marker(reasoning_marker: bool | None = None) -> str:
+    """Whether ("on" / "off") a re-OCR pass sends the #770 marker under
+    ``ocr_mode.reocr_pass_mode`` (the configured mode for None) — what the dry
+    compare reports as its effective ``reasoning_marker`` (#1059)."""
+    return "on" if ocr_mode.reocr_pass_mode(reasoning_marker).get("reasoning_marker") else "off"
+
+
+def ocr_prompt_error(value) -> str | None:
+    """None when ``value`` is a valid per-job OCR prompt (``"plain"`` or None)."""
+    if value is None or (isinstance(value, str) and value in OCR_PROMPTS):
+        return None
+    return f"ocr_prompt must be one of {list(OCR_PROMPTS)} or null, got {value!r}"
+
 
 def is_local_engine(engine: str | None) -> bool:
     return any(k in (engine or "").lower() for k in LOCAL_ENGINE_KEYS)
@@ -424,6 +446,7 @@ def _vision_passes(
     second_pass_pages: Collection[int] | None = None, adaptive: bool = False,
     usage: list[dict] | None = None, retry_thin: bool = False, diag: dict | None = None,
     model: str | None = None, reasoning_marker: bool | None = None,
+    ocr_prompt: str | None = None,
 ) -> list[list[str | None]]:  # fmt: skip
     """One answer list per DPI. Memory-bounded (#667): one page is rendered,
     sent and freed at a time. With ``parallel`` ≥ 2 (#593) the passes of that
@@ -486,6 +509,17 @@ def _vision_passes(
     ``thinking=False``, both without the marker). The near-empty retry always
     keeps ``extract.RETRY_MODE`` (thinking off, marker on), as before #1044.
     The usage records then carry ``reasoning_marker: "on" | "off"``.
+
+    ``ocr_prompt`` (``None`` = production, the structured OCR request): the
+    dry re-OCR compare's per-job prompt (#1059). ``"plain"`` sends
+    ``PLAIN_OCR_PROMPT`` instead (system message and text before the image)
+    on every transcription call (both passes, the second-pass halves, the
+    near-empty retry) and skips the orientation question: the page is read as
+    rendered (MuPDF already applies an explicit PDF /Rotate or JPEG EXIF
+    rotation), ``rotation_source`` ``skipped_plain``, so a specialised OCR
+    model is never asked a question it may not answer. The usage records then
+    carry ``ocr_prompt: "plain"``. Reconcile and everything after it are the
+    same code.
     """
     import threading
     from concurrent.futures import ThreadPoolExecutor
@@ -502,6 +536,10 @@ def _vision_passes(
     # what the usage records carry (codes only): the model and the marker override
     rec_over = {**over, **({"reasoning_marker": "on" if reasoning_marker else "off"}
                            if reasoning_marker is not None else {})}  # fmt: skip
+    plain = ocr_prompt == "plain"
+    if plain:
+        rec_over["ocr_prompt"] = "plain"
+    system_prompt = PLAIN_OCR_PROMPT if plain else REOCR_SYSTEM_PROMPT
 
     def call(part: dict, i: int, total: int, k: int = 0, retry: bool = False,
              probe: bool = False, tile: tuple[int, int] | None = None,
@@ -520,10 +558,11 @@ def _vision_passes(
             mode = ocr_mode.reocr_pass_mode(reasoning_marker)
             caller = ("orientation_probe" if probe
                       else "reocr_tile" if tile is not None else "reocr_pass")  # fmt: skip
+        lead = PLAIN_OCR_PROMPT if plain else tile_prompt(i, total, tile)
         try:
             text = llm.chat(
-                REOCR_SYSTEM_PROMPT,
-                [{"type": "text", "text": tile_prompt(i, total, tile)}, part],
+                system_prompt,
+                [{"type": "text", "text": lead}, part],
                 max_tokens=REOCR_BUDGET,
                 reasoning_effort="high",
                 client=client,
@@ -625,6 +664,8 @@ def _vision_passes(
         probe readings are recorded in ``usage`` but never used as text.
         #882: ``orientation.decide`` first honours an explicit rotation or
         takes a portrait page as upright, without a model call."""
+        if plain:  # #1059: never asked of a specialised OCR model; read as rendered
+            return orientation.Oriented(0, orientation.SOURCE_SKIPPED_PLAIN, b"")
         if not orientation.enabled():
             return orientation.Oriented(0, orientation.SOURCE_OFF, b"")
         if blank.get(i):  # a blank back side has no direction to ask about
@@ -856,6 +897,7 @@ def reread(
     name: str, content: bytes, mime: str = "", *, passes: int = 2, doc_ref: object = None,
     parallel: int = 1, second_pass_pages: Collection[int] | None = None,
     purpose: str = "reocr", model: str | None = None, reasoning_marker: bool | None = None,
+    ocr_prompt: str | None = None,
 ) -> Reread:  # fmt: skip
     """Read a source again, locally. Never raises. ``doc_ref`` (a document id)
     is what logs show: filenames can carry names or diagnoses.
@@ -865,7 +907,8 @@ def reread(
     it picks the dpi settings (``reocr_dpis``).
     ``model``: see ``_vision_passes`` (dry re-OCR compare only); the
     ``engine`` then names that model. ``reasoning_marker``: see
-    ``_vision_passes`` (dry re-OCR compare only, #1044)."""
+    ``_vision_passes`` (dry re-OCR compare only, #1044); so is ``ocr_prompt``
+    (#1059)."""
     ext = extract_mod._ext(name)
     engine = model or llm.model_id()
     usage: list[dict] = []  # per-pass LLM usage (#800), kept also when a pass fails
@@ -894,6 +937,7 @@ def reread(
                 second_pass_pages=second_pass_pages if adaptive else None, usage=usage,
                 retry_thin=purpose == "reocr", diag=diag, model=model,
                 reasoning_marker=reasoning_marker,
+                **({"ocr_prompt": ocr_prompt} if ocr_prompt is not None else {}),
             )  # fmt: skip
         seconds = round(time.monotonic() - t0, 1)
         first, hand = _strip_handwritten(answers[0])
@@ -930,6 +974,7 @@ def reread_isolated(
     name: str, content: bytes, mime: str = "", *, passes: int = 2, doc_ref: object = None,
     parallel: int = 1, second_pass_pages: Collection[int] | None = None,
     purpose: str = "reocr", model: str | None = None, reasoning_marker: bool | None = None,
+    ocr_prompt: str | None = None,
 ) -> Reread:  # fmt: skip
     """``reread`` in a short-lived child process (#667).
 
@@ -939,7 +984,7 @@ def reread_isolated(
     reads inside ``local_only``. Never raises: a failed child is a failed
     document, not a failed job. ``model`` (dry re-OCR compare only) rides in
     the header only when given, so every production header is unchanged;
-    so does ``reasoning_marker`` (#1044)."""
+    so do ``reasoning_marker`` (#1044) and ``ocr_prompt`` (#1059)."""
     import json as _json
     import subprocess
     import sys
@@ -964,6 +1009,7 @@ def reread_isolated(
                     if reasoning_marker is not None
                     else {}
                 ),
+                **({"ocr_prompt": ocr_prompt} if ocr_prompt is not None else {}),
             },
             default=str,  # fmt: skip
         ).encode()

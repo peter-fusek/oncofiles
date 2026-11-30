@@ -7,8 +7,8 @@ by mistake. Drive I/O stays in the parent; the child only gets the file bytes.
 
 Protocol: stdin = one JSON header line (``name``, ``mime``, ``passes``) followed
 by the raw file bytes (header may carry ``parallel``,
-``second_pass_pages``, ``purpose`` and, for the dry compare only, ``model``
-and ``reasoning_marker``);
+``second_pass_pages``, ``purpose`` and, for the dry compare only, ``model``,
+``reasoning_marker`` and ``ocr_prompt``);
 stdout = one JSON object (the ``Reread`` fields plus ``peak_rss_mb``).
 ``--probe`` instead reports what the child can see, for tests.
 """
@@ -49,6 +49,13 @@ def _marker(value) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
+def _ocr_prompt(value) -> str | None:
+    """The compare's per-job OCR prompt (#1059): a known code, else None."""
+    from oncofiles.curated.reocr import OCR_PROMPTS
+
+    return value if isinstance(value, str) and value in OCR_PROMPTS else None
+
+
 def main() -> int:
     from oncofiles.cloud_guard import CloudForbiddenError, check_cloud_allowed, local_only
 
@@ -66,6 +73,9 @@ def main() -> int:
 
             header = json.loads(sys.stdin.buffer.readline())
             content = sys.stdin.buffer.read()
+            extra = {}
+            if (prompt := _ocr_prompt(header.get("ocr_prompt"))) is not None:
+                extra["ocr_prompt"] = prompt
             rr = reread(header["name"], content, header.get("mime") or "",
                         passes=int(header.get("passes", 2)),
                         parallel=int(header.get("parallel", 1)),
@@ -73,7 +83,7 @@ def main() -> int:
                         purpose=header.get("purpose") or "reocr",
                         model=header.get("model") or None,
                         reasoning_marker=_marker(header.get("reasoning_marker")),
-                        doc_ref=header.get("doc_ref"))  # fmt: skip
+                        doc_ref=header.get("doc_ref"), **extra)  # fmt: skip
             out = {**asdict(rr), "peak_rss_mb": round(_peak_rss_mb(), 1)}
     sys.stdout.write(json.dumps(out, ensure_ascii=False))
     sys.stdout.flush()
