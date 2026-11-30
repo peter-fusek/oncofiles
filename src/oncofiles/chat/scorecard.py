@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from oncofiles.chat import grounding, language, prompts
+from oncofiles.chat import clock, grounding, language, prompts
 from oncofiles.curated.scorecard import flatten, percentile
 
 # v2 (#1020 tuning): a ``timeline`` citation (planned row without a document)
@@ -155,7 +155,7 @@ def _name_on_record(stems: tuple[str, ...], allowed: set[str]) -> bool:
 
 def _date_question(document_days: list[tuple[str, int]] | None, today: str | None):
     """(day, document id) of the newest dated document on or before today."""
-    limit = (today or date.today().isoformat())[:10]
+    limit = (today or clock.today())[:10]
     past = [(d, i) for d, i in document_days or [] if d and d[:10] <= limit]
     if not past:
         return None

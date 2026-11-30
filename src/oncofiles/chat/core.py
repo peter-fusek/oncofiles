@@ -75,7 +75,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
 from oncofiles import chat_trace, cloud_guard, source_refs
-from oncofiles.chat import dates, grounding, language, prompts, router
+from oncofiles.chat import clock, dates, grounding, language, prompts, router
 from oncofiles.chat import tools as chat_tools
 from oncofiles.chat import trace as turn_trace
 from oncofiles.chat.scope import chat_scope
@@ -186,7 +186,8 @@ class Stats:
 
 
 def _today() -> str:
-    return datetime.now(UTC).date().isoformat()
+    """Today in the patient zone (#1052, ``chat.clock``); tests patch this."""
+    return clock.today()
 
 
 def _utc_day() -> str:
