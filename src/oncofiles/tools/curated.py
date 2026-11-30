@@ -2804,12 +2804,14 @@ async def _compare_targets(db, pid: str, ids: list[int]) -> tuple[list[dict], li
 async def _reocr_compare_job(
     db, pid: str, docs: list[dict], counts: dict[int, dict[str, int]], skipped: list[dict],
     *, model: str | None = None, reasoning_marker: str | None = None,
+    ocr_prompt: str | None = None,
 ) -> None:  # fmt: skip
     """Background part of ``curated_reocr_compare``. Writes NOTHING: no Drive
     (two downloads per document), no DB row (not even a run row), no index.
     One document and one vision call at a time: one LM Studio slot.
-    ``model`` / ``reasoning_marker`` ("on" | "off", #1044): the validated
-    per-job overrides, passed explicitly per call."""
+    ``model`` / ``reasoning_marker`` ("on" | "off", #1044) / ``ocr_prompt``
+    ("plain", #1059): the validated per-job overrides, passed explicitly per
+    call."""
     from oncofiles import config
     from oncofiles.cloud_guard import local_only
     from oncofiles.curated import reocr_compare
@@ -2847,6 +2849,7 @@ async def _reocr_compare_job(
                             DriveOps(own), d, vocab, parallel=1, model=model,
                             **({"reasoning_marker": reasoning_marker == "on"}
                                if reasoning_marker is not None else {}),
+                            **({"ocr_prompt": ocr_prompt} if ocr_prompt is not None else {}),
                         )  # fmt: skip
                 finally:
                     own.close()
@@ -2864,7 +2867,7 @@ async def _reocr_compare_job(
         for k in ("agree", "value_differs", "missing_in_new", "missing_in_today"):
             totals[f"facts_{k}"] = sum(r["facts"][k] for r in done)
         job.update(state="done", report={
-            "dry_run": True, "settings": _compare_settings(model, reasoning_marker),
+            "dry_run": True, "settings": _compare_settings(model, reasoning_marker, ocr_prompt),
             "compared": len(done),
             "totals": totals, "warnings": warnings, "documents": [*report, *skipped],
         })  # fmt: skip
@@ -2872,29 +2875,37 @@ async def _reocr_compare_job(
         logger.exception("re-OCR compare failed for %s", pid)
         job.update(state="failed", error=type(exc).__name__,
                    report={"dry_run": True,
-                           "settings": _compare_settings(model, reasoning_marker),
+                           "settings": _compare_settings(model, reasoning_marker,
+                                                         ocr_prompt),
                            "documents": [*report, *skipped]})  # fmt: skip
     finally:
         job["finished_at"] = datetime.now(UTC).isoformat()
 
 
-def _compare_settings(model: str | None, reasoning_marker: str | None = None) -> dict:
-    """The compare's effective model and its per-job overrides (ids and codes
-    only). ``reasoning_marker`` ("on" | "off", #1044) appears only when given,
-    so a job without it reports exactly what it did before."""
-    from oncofiles.curated import llm
+def _compare_settings(
+    model: str | None, reasoning_marker: str | None = None, ocr_prompt: str | None = None
+) -> dict:
+    """The compare's EFFECTIVE settings and its per-job overrides (ids and
+    codes only, #1059): ``model``; ``reasoning_marker`` "on" | "off" (never
+    None: without an override it is what the passes send under the configured
+    ``ocr_mode``); ``ocr_prompt`` "plain" | "production". ``overrides`` holds
+    only what the job set."""
+    from oncofiles.curated import llm, reocr
 
     overrides: dict = {"model": model} if model is not None else {}
-    out: dict = {"model": model or llm.model_id()}
-    if reasoning_marker is not None:
-        overrides["reasoning_marker"] = reasoning_marker
-        out["reasoning_marker"] = reasoning_marker
-    return {**out, "overrides": overrides}
+    if reasoning_marker is None:
+        marker = reocr.pass_marker()
+    else:
+        overrides["reasoning_marker"] = marker = reasoning_marker
+    if ocr_prompt is not None:
+        overrides["ocr_prompt"] = ocr_prompt
+    return {"model": model or llm.model_id(), "reasoning_marker": marker,
+            "ocr_prompt": ocr_prompt or "production", "overrides": overrides}  # fmt: skip
 
 
 async def start_reocr_compare(
     db, pid: str, document_ids: list[int], *, actor: str = "mcp", model: str | None = None,
-    reasoning_marker: str | None = None,
+    reasoning_marker: str | None = None, ocr_prompt: str | None = None,
 ) -> dict:  # fmt: skip
     """Start a dry re-OCR compare (#883) in the background; ``pid`` is resolved.
     Explicit ids only, at most ``COMPARE_MAX_DOCS``; more is refused, not cut.
@@ -2905,11 +2916,16 @@ async def start_reocr_compare(
     A/B, validated like the extractors' override before anything starts.
     Since the #1044 switch "on" = production's OCR request (thinking off +
     marker), "off" = the pre-switch request, None = production as configured
-    (``LOCAL_LLM_OCR_REASONING_MARKER``)."""
-    from oncofiles.curated import llm, llm_extract_call
+    (``LOCAL_LLM_OCR_REASONING_MARKER``).
+    ``ocr_prompt`` ("plain" | None, #1059): the minimal transcription prompt
+    for specialised OCR models (orientation skipped), validated here before
+    anything starts; None = the production OCR request."""
+    from oncofiles.curated import llm, llm_extract_call, reocr
     from oncofiles.curated.reocr_compare import COMPARE_MAX_DOCS
 
     if err := llm.model_override_error(model, None):
+        return {"error": err}
+    if err := reocr.ocr_prompt_error(ocr_prompt):
         return {"error": err}
     try:
         llm_extract_call.validate_overrides(reasoning_marker=reasoning_marker)
@@ -2936,7 +2952,7 @@ async def start_reocr_compare(
     job = {
         "state": "running", "kind": COMPARE_KIND, "dry_run": True, "passes": 2,
         "started_at": datetime.now(UTC).isoformat(), "actor": actor, "skipped": skipped,
-        **_compare_settings(model, reasoning_marker),
+        **_compare_settings(model, reasoning_marker, ocr_prompt),
         "documents": [{"document_id": d["id"], "category": d.get("category"),
                        "machine_facts": (counts.get(d["id"]) or {}).get("machine", 0)}
                       for d in docs],
@@ -2944,7 +2960,7 @@ async def start_reocr_compare(
     return await _launch(
         db, pid, job,
         lambda: _reocr_compare_job(db, pid, docs, counts, skipped, model=model,
-                                   reasoning_marker=reasoning_marker),
+                                   reasoning_marker=reasoning_marker, ocr_prompt=ocr_prompt),
         dry_run=True, busy=busy,
     )  # fmt: skip
 
@@ -2955,6 +2971,7 @@ async def curated_reocr_compare(
     patient_slug: str | None = None,
     model: str | None = None,
     reasoning_marker: str | None = None,
+    ocr_prompt: str | None = None,
 ) -> str:
     """Dry audit of re-OCR'd sidecars (#883): read again, compare, write nothing.
 
@@ -2995,7 +3012,20 @@ async def curated_reocr_compare(
             the pre-switch requests (no marker; passes per REOCR_THINKING,
             the orientation question thinking off); the near-empty retry
             keeps its own thinking-off marker either way. null = production
-            as configured. Echoed in ``settings`` and the usage records.
+            as configured. ``settings.reasoning_marker`` always shows the
+            effective value ("on" / "off"); ``settings.overrides`` shows
+            whether the job set it. Also in the usage records when set.
+        ocr_prompt: "plain" | null, for this job only (#1059). "plain" sends
+            a minimal "Transcribe this page as plain text / markdown. Output
+            only the text." request (system message and text before the
+            image) on every transcription call (both passes, the second-pass
+            halves, the near-empty retry), for specialised OCR models
+            (GLM-OCR, PaddleOCR-VL, dots.ocr, DeepSeek-OCR, olmOCR) used
+            through ``model``; the orientation question is skipped and the
+            page is read as rendered (``rotation_source`` / orientation
+            ``by_source``: ``skipped_plain``). The comparison counters are
+            the same code. null = the production structured OCR request.
+            Echoed in ``settings.ocr_prompt``.
     """
     from oncofiles.tools._helpers import _require_admin_or_raise
 
@@ -3007,7 +3037,8 @@ async def curated_reocr_compare(
         return json.dumps({"error": "patient_slug is required"})
     pid = await _resolve_patient_id(patient_slug, ctx)
     out = await start_reocr_compare(_get_db(ctx), pid, document_ids, model=model,
-                                    reasoning_marker=reasoning_marker)  # fmt: skip
+                                    reasoning_marker=reasoning_marker,
+                                    ocr_prompt=ocr_prompt)  # fmt: skip
     return json.dumps(out, ensure_ascii=False)
 
 
@@ -4761,7 +4792,7 @@ async def _scorecard_job(
             extractor=llm_extract.EXTRACTOR_VERSION, verifier=verifier.VERIFIER_VERSION,
             clinical_extractor=lx.EXTRACTOR_VERSION,
             clinical_verifier=verifier_clinical.CLINICAL_VERIFIER_VERSION,
-            model=model, reasoning_effort=reasoning_effort,
+            model=model, reasoning_effort=reasoning_effort, reasoning_marker=reasoning_marker,
         )  # fmt: skip
         job.update(state="done", report={
             "dry_run": True, "scorecard": scorecard.SCORECARD_VERSION, "label": label,
@@ -4873,7 +4904,10 @@ async def curated_extraction_scorecard(
         reasoning_effort: "none" | "low" | "medium" | "high", sent for this
             job only; null = the default request. Both are echoed in
             ``settings`` and, when given, recorded in ``versions``: a baseline
-            with another (or no) override is not comparable.
+            with another (or no) override is not comparable. So is
+            ``reasoning_marker`` (#1059): ``settings.reasoning_marker`` is the
+            effective "on" / "off", ``settings.overrides`` says whether the
+            job set it, and a set marker is recorded in ``versions``.
     """
     from oncofiles import config
     from oncofiles.curated import llm, llm_extract_call
@@ -4995,22 +5029,23 @@ async def _classify_scorecard_job(
     prompt_variant: str | None = None,
     model: str | None = None,
     reasoning_effort: str | None = None,
+    reasoning_marker: str | None = None,
 ) -> None:
     """Re-run ``classify.propose`` + ``validate`` on each document's stored
     sidecar text (#926). DRY RUN: no Drive write, no filing, no sidecar, no
     fact; the only write is the job's own ``curated_runs`` row (trigger
     ``scorecard``, report ``kind: classification``). DB reads first, then the
     model calls one at a time in a worker thread (one LM Studio slot); the
-    task runs inside ``local_only()``. ``model`` / ``reasoning_effort``
-    (validated by the tool) are passed explicitly to every call of this job
-    only; never config or module state."""
+    task runs inside ``local_only()``. ``model`` / ``reasoning_effort`` /
+    ``reasoning_marker`` (validated by the tool) are passed explicitly to
+    every call of this job only; never config or module state."""
     from oncofiles.curated import classify_scorecard as csc
     from oncofiles.curated import llm, llm_input
     from oncofiles.curated import vocabulary as vocab_mod
 
     started = time.monotonic()
     job = _reocr_jobs[pid]
-    request = csc.request_settings(sampling, prompt_variant)
+    request = csc.request_settings(sampling, prompt_variant, reasoning_marker)
     variant = request["prompt_variant"]
     auto_vocab = vocab_mod.enabled()
     cards: list[dict] = []
@@ -5051,6 +5086,7 @@ async def _classify_scorecard_job(
                     prompt_variant=variant,
                     sampling=request["sampling"] if variant == "v2" else None,
                     auto_vocab=auto_vocab, model=model, reasoning_effort=reasoning_effort,
+                    reasoning_marker=reasoning_marker,
                 ))  # fmt: skip
                 progress["calls_done"] += 1
             cards.append(csc.card(d["id"], d.get("category"), runs))
@@ -5068,18 +5104,23 @@ async def _classify_scorecard_job(
         )
         prev_report = (prev or {}).get("report") or {}
         versions = csc.versions(sampling=request["sampling"], prompt_variant=variant,
-                                model=model, reasoning_effort=reasoning_effort)  # fmt: skip
+                                model=model, reasoning_effort=reasoning_effort,
+                                reasoning_marker=reasoning_marker)  # fmt: skip
         job.update(state="done", report={
             "kind": csc.KIND, "dry_run": True, "scorecard": csc.SCORECARD_VERSION,
             "label": label, "partial": stopped, "versions": versions,
             "settings": {**request, "repeat": repeat, "auto_vocab": auto_vocab,
                          "max_age_days": None, "model": model or llm.model_id(),
                          "reasoning_effort": reasoning_effort or llm.DEFAULT_REASONING_EFFORT,
+                         # effective (#1059): the marker is sent only by an "on" override
+                         "reasoning_marker": reasoning_marker or "off",
                          "overrides": {k: v for k, v in (("prompt_variant", prompt_variant),
                                                          ("sampling", sampling),
                                                          ("model", model),
                                                          ("reasoning_effort",
-                                                          reasoning_effort)) if v}},
+                                                          reasoning_effort),
+                                                         ("reasoning_marker",
+                                                          reasoning_marker)) if v}},
             "totals": totals,
             "compared_to": {"row_id": prev["id"], "label": prev_report.get("label"),
                             "finished_at": prev.get("finished_at")} if prev else None,
@@ -5117,6 +5158,7 @@ async def curated_classify_scorecard(
     prompt_variant: str | None = None,
     model: str | None = None,
     reasoning_effort: str | None = None,
+    reasoning_marker: str | None = None,
 ) -> str:
     """DRY RUN classification scorecard (#926): re-run the curated
     classification (LOCAL model, ``classify.propose`` + ``validate``) on the
@@ -5169,8 +5211,20 @@ async def curated_classify_scorecard(
             with ``across_definitions: true``.
         reasoning_effort: "none" | "low" | "medium" | "high", sent for this
             job only; null = the default request. Same versions rule.
+        reasoning_marker: "on" | "off" | null, for this job only (#1059; dry
+            run). "on" = classification WITHOUT reasoning: every call is sent
+            with thinking off plus the #770 marker ``REASONING_OFF_MARKER`` (v1:
+            instead of ``/no_think``; v2: instead of reasoning on, sampling
+            profile and examples unchanged); it works only while the model's
+            LM Studio Prompt Template holds the marker rule. "off" = the
+            marker explicitly off (v1: ``/no_think``, which Qwen3.x ignores,
+            so it reasons; v2: reasoning on), the production body while
+            LLM_REASONING_MARKER is off. null = the production request. In
+            ``settings`` (effective value, ``thinking``, ``overrides``) and,
+            when given, in ``versions``: another definition, so no aggregate
+            ``delta`` against a baseline without it.
     """
-    from oncofiles.curated import classify, llm
+    from oncofiles.curated import classify, llm, llm_extract_call
     from oncofiles.curated import classify_scorecard as csc
 
     for name, value in (("label", label), ("compare_to_label", compare_to_label)):
@@ -5193,6 +5247,10 @@ async def curated_classify_scorecard(
         return json.dumps({"error": f"repeat must be an int, 1-{CLASSIFY_SCORECARD_MAX_REPEAT}"})
     if err := llm.model_override_error(model, reasoning_effort):
         return json.dumps({"error": err})
+    try:
+        llm_extract_call.validate_overrides(reasoning_marker=reasoning_marker)
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)})
     ids = list(dict.fromkeys(int(i) for i in (document_ids or [])))
     if not ids:
         return json.dumps({"error": "document_ids is required"})
@@ -5217,8 +5275,9 @@ async def curated_classify_scorecard(
     _reocr_jobs[pid] = job = {
         "state": "running", "kind": "classify_scorecard", "dry_run": True, "label": label,
         "compare_to_label": compare_to_label, "started_at": datetime.now(UTC).isoformat(),
-        "repeat": repeat, **csc.request_settings(sampling, prompt_variant),
-        "overrides": {k: v for k, v in (("model", model), ("reasoning_effort", reasoning_effort))
+        "repeat": repeat, **csc.request_settings(sampling, prompt_variant, reasoning_marker),
+        "overrides": {k: v for k, v in (("model", model), ("reasoning_effort", reasoning_effort),
+                                        ("reasoning_marker", reasoning_marker))
                       if v is not None},
         "documents": [{"document_id": d["id"], "category": d.get("category")} for d in docs],
         "missing_document_ids": missing,
@@ -5241,6 +5300,7 @@ async def curated_classify_scorecard(
                 db, pid, docs, row_id=row_id, label=label, compare_to_label=compare_to_label,
                 requested=len(ids), missing=len(missing), repeat=repeat, sampling=sampling,
                 prompt_variant=prompt_variant, model=model, reasoning_effort=reasoning_effort,
+                reasoning_marker=reasoning_marker,
             )
         )  # fmt: skip
     return json.dumps(_public_job(pid), ensure_ascii=False)

@@ -62,7 +62,9 @@ _LEGACY_EXTRACTORS = {
 # only when a job overrode them (absent = the configured LOCAL_LLM_MODEL and
 # the default reasoning effort), so earlier baselines stay comparable; a
 # differing value (also absent vs set) is another definition.
-OVERRIDE_FIELDS = ("model", "reasoning_effort")
+# per-job overrides recorded in ``versions`` only when set (another definition);
+# ``reasoning_marker`` since #1059
+OVERRIDE_FIELDS = ("model", "reasoning_effort", "reasoning_marker")
 REASONING_TOKENS_MAX = 50
 LAB_KIND = "lab"
 
@@ -364,12 +366,13 @@ def _version(value) -> str | int | None:
 
 def versions(
     *, extractor, verifier, clinical_extractor, clinical_verifier, model=None,
-    reasoning_effort=None,
+    reasoning_effort=None, reasoning_marker=None,
 ) -> dict[str, str | int | None]:  # fmt: skip
     """The versions a scorecard's numbers were produced under: this module's,
     the lab extractor + generic verifier (``extractor_version``,
     ``verifier_version``) and the clinical pair; plus ``model`` /
-    ``reasoning_effort`` only when the job overrode them."""
+    ``reasoning_effort`` / ``reasoning_marker`` (#1059) only when the job
+    overrode them."""
     out = {
         "scorecard_version": SCORECARD_VERSION,
         "extractor_version": _version(extractor),
@@ -377,7 +380,8 @@ def versions(
         "clinical_extractor_version": _version(clinical_extractor),
         "clinical_verifier_version": _version(clinical_verifier),
     }
-    for key, value in (("model", model), ("reasoning_effort", reasoning_effort)):
+    for key, value in (("model", model), ("reasoning_effort", reasoning_effort),
+                       ("reasoning_marker", reasoning_marker)):  # fmt: skip
         if value is not None:
             out[key] = str(value)[:200]
     return out

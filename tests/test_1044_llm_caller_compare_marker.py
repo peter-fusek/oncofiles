@@ -350,6 +350,7 @@ async def test_the_job_threads_and_echoes_the_marker(db, bench, marker, flag):  
     job = tool._reocr_jobs[PRIMARY_TEST_UUID]
     assert job["state"] == "done", job
     assert job["report"]["settings"] == {"model": PROD_MODEL, "reasoning_marker": marker,
+                                         "ocr_prompt": "production",
                                          "overrides": {"reasoning_marker": marker}}  # fmt: skip
     assert job["reasoning_marker"] == marker
     assert [c["reasoning_marker"] for c in bench] == [flag]
@@ -361,7 +362,9 @@ async def test_without_a_marker_the_job_report_and_reader_are_unchanged(db, benc
     await _start(db)
     await asyncio.wait_for(tool._reocr_jobs[PRIMARY_TEST_UUID]["task"], 10)
     job = tool._reocr_jobs[PRIMARY_TEST_UUID]
-    assert job["report"]["settings"] == {"model": PROD_MODEL, "overrides": {}}
+    # #1059: the effective marker (production = the marker mode), not overridden
+    assert job["report"]["settings"] == {"model": PROD_MODEL, "reasoning_marker": "on",
+                                         "ocr_prompt": "production", "overrides": {}}  # fmt: skip
     assert ["reasoning_marker" in c for c in bench] == [False]
 
 

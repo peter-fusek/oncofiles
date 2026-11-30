@@ -320,7 +320,8 @@ async def test_with_a_loaded_model_the_job_reads_with_it_and_echoes_it(db, bench
     job = tool._reocr_jobs[PRIMARY_TEST_UUID]
     assert job["state"] == "done", job
     assert job["model"] == BENCH_MODEL and job["overrides"] == {"model": BENCH_MODEL}
-    assert job["report"]["settings"] == {"model": BENCH_MODEL,
+    assert job["report"]["settings"] == {"model": BENCH_MODEL, "reasoning_marker": "on",
+                                         "ocr_prompt": "production",
                                          "overrides": {"model": BENCH_MODEL}}  # fmt: skip
     assert [c["model"] for c in bench] == [BENCH_MODEL]
     assert job["report"]["documents"][0]["engine"] == BENCH_MODEL
@@ -332,7 +333,8 @@ async def test_without_a_model_the_job_is_unchanged_and_says_so(db, bench, lmstu
     await _start(db)
     await asyncio.wait_for(tool._reocr_jobs[PRIMARY_TEST_UUID]["task"], 10)
     job = tool._reocr_jobs[PRIMARY_TEST_UUID]
-    assert job["report"]["settings"] == {"model": PROD_MODEL, "overrides": {}}
+    assert job["report"]["settings"] == {"model": PROD_MODEL, "reasoning_marker": "on",
+                                         "ocr_prompt": "production", "overrides": {}}  # fmt: skip
     assert ["model" in c for c in bench] == [False]
     assert lmstudio.model_requests == 0  # no model check without an override
 

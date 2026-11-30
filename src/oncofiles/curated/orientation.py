@@ -90,6 +90,9 @@ SOURCE_EXIF = "exif"  # #882: the JPEG's EXIF Orientation, no model call
 SOURCE_PDF = "pdf"  # #882: the PDF page's /Rotate, no model call
 SOURCE_PREFILTER = "prefilter"  # #882: portrait page without a flag → upright
 SOURCE_PREFILTER_MODEL = "prefilter+model"  # #882: safety net, the model was sure
+# dry re-OCR compare with ``ocr_prompt="plain"`` only (#1059): no question asked,
+# the page is read as rendered (a specialised OCR model may not answer it)
+SOURCE_SKIPPED_PLAIN = "skipped_plain"
 UNSURE_SOURCES = frozenset({SOURCE_MODEL_SCORE, SOURCE_SCORE})
 # Decided without the model; the safety net (``settle``) may still ask once.
 PREFILTER_SOURCES = frozenset({SOURCE_EXIF, SOURCE_PDF, SOURCE_PREFILTER})
