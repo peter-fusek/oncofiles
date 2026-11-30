@@ -742,6 +742,16 @@ def record_sources(texts: list[str]) -> None:
         recorded.extend(ToolResult(RECORDED_SOURCE, {}, True, {}, t) for t in texts if t)
 
 
+def record_result(result: ToolResult) -> None:
+    """Inside ``record_results()``: also keep a result the core derived from a
+    tool result and showed the model instead (the #1063 list preview). The full
+    tool result's text may omit middle rows under the byte budget, so without
+    this the scorecard's re-check would miss rows the model really saw."""
+    recorded = _recorder.get()
+    if recorded is not None:
+        recorded.append(result)
+
+
 async def run_tool(
     db,
     name: str,
