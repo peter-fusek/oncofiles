@@ -353,6 +353,16 @@ async def test_cli_runs_a_read_tool(live_server, monkeypatch):
     assert OPERATOR_TOKEN not in out + err
 
 
+async def test_cli_status_of_a_lost_job_is_none_in_the_json(live_server, monkeypatch):
+    """#1067: no in-memory job of the asked kind → ``state: none`` on stdout."""
+    code, out, err = await _cli(
+        ["--status", "classify_scorecard", "--patient", "q1b"], live_server, monkeypatch
+    )
+    assert code == 0, err
+    body = json.loads(out)
+    assert body["state"] == "none" and body["kind"] == "classify_scorecard"
+
+
 async def test_cli_list_marks_operator_tools(live_server, monkeypatch):
     code, out, _ = await _cli(["list"], live_server, monkeypatch)
     assert code == 0

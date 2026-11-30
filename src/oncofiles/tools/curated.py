@@ -3042,9 +3042,49 @@ async def curated_reocr_compare(
     return json.dumps(out, ensure_ascii=False)
 
 
-async def reocr_status(db, pid: str) -> dict:
-    """State and report of the last re-OCR / re-read job (#660, #667)."""
+_STATUS_KIND_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+# kinds whose DB row (curated_runs.trigger) the status may fall back to (#667)
+_DB_STATUS_KINDS = ("reocr", "reread")
+
+
+def _mismatch(kind: str, source: str, other: dict, *, run_row: bool) -> dict:
+    """``state: none`` for the requested kind plus what WAS found (#1067):
+    kind, state and times only (and the run row ids for a DB row), never a
+    report, so another job is never presented as the requested one."""
+    found = {"source": source, "kind": other.get("trigger" if run_row else "kind")}
+    if run_row:
+        found |= {"run_row_id": other.get("id"), "run_id": other.get("run_id"),
+                  "state": other.get("status")}  # fmt: skip
+    else:
+        found["state"] = other.get("state")
+    found |= {"started_at": other.get("started_at"), "finished_at": other.get("finished_at")}
+    return {"state": "none", "kind": kind, "result": "kind_mismatch", "found": found}
+
+
+async def reocr_status(db, pid: str, kind: str | None = None) -> dict:
+    """State and report of the last re-OCR / re-read job (#660, #667).
+
+    With ``kind`` (#1067) only a job of that kind is returned: the in-memory
+    job when its kind matches, else a ``curated_runs`` row only when its
+    trigger IS that kind (re-OCR / re-read rows only). Anything else answers
+    ``state: none`` (``result: kind_mismatch`` + the other job's kind, ids and
+    times when one exists). Without ``kind`` the behaviour is unchanged."""
     job = _reocr_jobs.get(pid)
+    if kind is not None:
+        if job and job.get("kind") != kind:
+            return _mismatch(kind, "memory", job, run_row=False)
+        if not job:
+            last = await db.get_last_reocr_job(patient_id=pid)  # survives a restart (#667)
+            if last and last.get("trigger") != kind:
+                return _mismatch(kind, "db", last, run_row=True)
+            if kind not in _DB_STATUS_KINDS:  # no row of this kind is ever looked up
+                return {"state": "none", "kind": kind}
+            targets = await _reocr_targets(db, pid, None)
+            if last:
+                return {"state": last["status"], "kind": kind, "job": last,
+                        "candidates": len(targets)}  # fmt: skip
+            return {"state": "none", "kind": kind, "candidates": len(targets)}
+        return {k: v for k, v in job.items() if k != "task"}
     if not job:
         last = await db.get_last_reocr_job(patient_id=pid)  # survives a restart (#667)
         targets = await _reocr_targets(db, pid, None)
@@ -5599,10 +5639,18 @@ async def curated_chat_scorecard(
     return json.dumps(_public_job(pid), ensure_ascii=False)
 
 
-async def curated_reocr_status(ctx: Context, patient_slug: str | None = None) -> str:
-    """State and report of the last re-OCR job for this patient (#660). Read-only."""
+async def curated_reocr_status(
+    ctx: Context, patient_slug: str | None = None, kind: str | None = None
+) -> str:
+    """State and report of the last re-OCR job for this patient (#660). Read-only.
+
+    ``kind`` (e.g. ``reocr``, ``classify_scorecard``; #1067): answer only for a
+    job of that kind; another job (in memory or the last re-OCR row) gives
+    ``state: none`` with ``result: kind_mismatch`` and that job's kind."""
+    if kind is not None and not _STATUS_KIND_RE.match(kind):
+        return json.dumps({"error": "invalid kind"})
     pid = await _resolve_patient_id(patient_slug, ctx)
-    out = await reocr_status(_get_db(ctx), pid)
+    out = await reocr_status(_get_db(ctx), pid, kind)
     return json.dumps(out, ensure_ascii=False, default=str)
 
 
