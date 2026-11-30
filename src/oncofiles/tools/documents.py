@@ -6,6 +6,7 @@ import asyncio
 import io
 import json
 import logging
+import re
 
 from fastmcp import Context
 
@@ -409,6 +410,7 @@ async def search_documents(
     limit: int = 50,
     offset: int = 0,
     patient_slug: str | None = None,
+    match_event_dates: bool = False,
 ) -> str:
     """Search medical documents by text, institution, category, or date range.
 
@@ -429,6 +431,18 @@ async def search_documents(
         date_to: Filter to this date (YYYY-MM-DD).
         limit: Maximum results to return (max 200).
         offset: Skip this many results (for pagination).
+        match_event_dates: Optional, default false (the date filters match the
+            document date only, as before). When true and a date filter is
+            given, documents whose facts were sampled or whose visits took
+            place in the window are also returned although their document
+            date is outside it (e.g. a lab sampled on the 18th in a report
+            dated the 19th); every row then has ``matched_on``
+            (``document_date`` | ``event_date``) and an event match its
+            ``event_dates``. Not combined with ``text``; ``institution`` and
+            ``category`` still apply.
+
+    Every row has ``gdrive_url`` ("View original"), ``dashboard_url`` ("Open
+    in Oncofiles") and ``source_ref`` (the channel-independent source reference).
     """
     from oncofiles.memory import query_slot
 
@@ -449,9 +463,127 @@ async def search_documents(
         from oncofiles.memory import update_peak_rss
 
         update_peak_rss()
-        return json.dumps({"documents": [_doc_to_dict(d) for d in docs], "total": len(docs)})
+        rows = [_doc_to_dict(d) for d in docs]
+        if text and rows:
+            await _add_page_matches(db, pid, docs, rows, text.split())
+        if match_event_dates and (date_from or date_to) and not text and offset == 0:
+            rows = await _with_event_dates(db, pid, query, rows)
+        await _add_sources(db, pid, rows)
+        return json.dumps({"documents": rows, "total": len(rows)})
     except ValueError as e:
         return json.dumps({"error": str(e)})
+
+
+# #1061: a hit on page text says which page matched and shows a short snippet
+# around the match (never the page), so a chat answer can cite that page.
+SNIPPET_MAX_CHARS = 240
+SNIPPET_BEFORE_CHARS = 60
+_SNIPPET_RSID = re.compile(r"\brs\d{3,}\b", re.I)
+
+
+def page_snippet(text: str, terms: list[str]) -> tuple[int, str] | None:
+    """(number of ``terms`` on the page, at most ``SNIPPET_MAX_CHARS`` of the
+    page text around the first one found), or None when no term is on it."""
+    flat = " ".join((text or "").split())
+    low = flat.casefold()
+    found = [(low.find(t.casefold()), t) for t in terms if t and t.casefold() in low]
+    if not found:
+        return None
+    pos = min(p for p, _t in found)
+    start = max(0, pos - SNIPPET_BEFORE_CHARS)
+    end = min(len(flat), start + SNIPPET_MAX_CHARS)
+    snippet = flat[start:end]
+    if start > 0:
+        snippet = "…" + snippet[1:]
+    if end < len(flat):
+        snippet = snippet[:-1] + "…"
+    return len({t.casefold() for _p, t in found}), snippet
+
+
+def _snippet_excluded(doc: Document, snippet: str) -> bool:
+    """Raw genotype documents (``llm_input.extraction_exclusion``) and any
+    snippet holding an rsID never get a snippet."""
+    from oncofiles.curated.llm_input import extraction_exclusion
+
+    try:
+        meta = json.loads(doc.structured_metadata) if doc.structured_metadata else None
+    except ValueError:
+        meta = "unreadable"
+    probe = {
+        "filename": doc.filename,
+        "mime_type": doc.mime_type,
+        "category": doc.category.value,
+        "structured_metadata": meta,
+    }
+    return extraction_exclusion(probe) is not None or bool(_SNIPPET_RSID.search(snippet))
+
+
+async def _add_page_matches(
+    db, pid: str, docs: list[Document], rows: list[dict], terms: list[str]
+) -> None:
+    """``matched_page`` + ``match_snippet`` (new keys, #1061) on every row
+    whose page text holds a query term: the page with the most terms (the
+    first such page on a tie). Patient-scoped read; rows without a page match
+    stay exactly as before."""
+    by_id = {d.id: d for d in docs}
+    pages = await db.matching_pages(patient_id=pid, document_ids=list(by_id), terms=terms)
+    for row in rows:
+        best: tuple[int, int, str] | None = None
+        for number, text in pages.get(row.get("id"), []):
+            hit = page_snippet(text, terms)
+            if hit and (best is None or hit[0] > best[0]):
+                best = (hit[0], number, hit[1])
+        doc = by_id.get(row.get("id"))
+        if best is None or doc is None or _snippet_excluded(doc, best[2]):
+            continue
+        row["matched_page"] = best[1]
+        row["match_snippet"] = best[2]
+
+
+async def _add_sources(db, pid: str, rows: list[dict]) -> None:
+    """``source_ref`` (a SourceRef, #1051, a new key) on every search row: title without the
+    patient's name, the document date (month precision #919), drive and
+    dashboard links (none of another patient: rows are this patient's). A row
+    with a page match (#1061) points at that page, the snippet as evidence."""
+    from oncofiles import source_refs
+
+    docs = await source_refs.document_rows(db, pid, [r.get("id") for r in rows])
+    tokens = await source_refs.patient_tokens(db, pid) if docs else set()
+    for row in rows:
+        row["source_ref"] = source_refs.build(
+            docs.get(row.get("id")),
+            document_id=row.get("id"),
+            page=row.get("matched_page"),
+            evidence=row.get("match_snippet"),
+            patient_tokens=tokens,
+        )
+
+
+async def _with_event_dates(db, pid: str, query: SearchQuery, rows: list[dict]) -> list[dict]:
+    """``rows`` (document-date matches) plus the documents whose facts or
+    visits fall in the query's date window (``match_event_dates``)."""
+    lo = query.date_from.isoformat() if query.date_from else "0001-01-01"
+    hi = query.date_to.isoformat() if query.date_to else "9999-12-31"
+    events = await db.document_event_dates(patient_id=pid, date_from=lo, date_to=hi)
+    for row in rows:
+        row["matched_on"] = "document_date"
+        if row.get("id") in events:
+            row["event_dates"] = events[row["id"]]
+    seen = {row.get("id") for row in rows}
+    extra = await db.get_documents_by_ids(set(events) - seen, patient_id=pid)
+    added = []
+    for doc_id, doc in sorted(extra.items()):
+        if doc.deleted_at is not None:
+            continue
+        if query.institution and doc.institution != query.institution:
+            continue
+        if query.category and doc.category != query.category:
+            continue
+        row = _doc_to_dict(doc)
+        row["matched_on"] = "event_date"
+        row["event_dates"] = events[doc_id]
+        added.append(row)
+    return (rows + added)[: max(query.limit, len(rows))]
 
 
 async def get_document(ctx: Context, file_id: str, patient_slug: str | None = None) -> str:
@@ -691,19 +823,39 @@ async def get_document_versions(ctx: Context, doc_id: int, patient_slug: str | N
 
 
 RELATED_DOCUMENTS_NONE_NOTE = (
-    "No cross-referenced documents are stored for this document. Links are not created "
-    "automatically at the moment; use timeline or encounter_detail to find documents "
-    "of the same day or visit."
+    "No related documents found. same_visit links are computed only for a document with a "
+    "date and a known institution; other links (related, follow_up) are not created "
+    "automatically at the moment. Use timeline or encounter_detail to find documents of "
+    "the same day or visit."
 )
+
+# Basis of a link computed at read time (#930), as opposed to a stored one.
+SAME_VISIT_BASIS = "same_date_and_institution"
+SAME_VISIT_LIMIT = 50
+
+
+def _same_visit_institution(institution: str | None) -> str | None:
+    """The institution usable for the same-visit rule, or None (empty / Unknown)."""
+    value = (institution or "").strip()
+    if not value or value.lower() == "unknown":
+        return None
+    return value
 
 
 async def get_related_documents(ctx: Context, doc_id: int, patient_slug: str | None = None) -> str:
-    """Get documents cross-referenced with the given document.
+    """Get documents related to the given document.
 
-    Returns related documents from stored cross-references, each with the
-    relationship type and a confidence score. No local path writes
-    cross-references today (#930), so an empty list comes with an explicit
-    `note`; links are never invented.
+    Two sources (#930), never a model call and never an invented link:
+    - `same_visit`, computed at read time: other documents of the same patient
+      with the same document date and the same institution (trimmed,
+      case-insensitive; a missing or `Unknown` institution or a missing date
+      gives no such link). These carry `basis: "same_date_and_institution"`
+      and `source: "computed"`, with confidence 1.0 for the rule itself
+      (it says nothing about the content).
+    - stored cross-references (`source: "stored"`), which no local path
+      writes today. A stored link to the same document wins over the
+      computed one.
+    An empty result comes with an explicit `note`.
 
     Args:
         doc_id: The integer database ID of the document.
@@ -746,8 +898,42 @@ async def get_related_documents(ctx: Context, doc_id: int, patient_slug: str | N
                 "gdrive_url": _gdrive_url(related.gdrive_id),
                 "relationship": ref["relationship"],
                 "confidence": ref["confidence"],
+                "source": "stored",
             }
         )
+
+    # Deterministic same-visit links, computed locally at read time (#930).
+    institution = _same_visit_institution(doc.institution)
+    if doc.document_date and institution:
+        seen = {item["id"] for item in items}
+        same_visit = await db.find_same_visit_documents(
+            doc_id,
+            patient_id=pid,
+            document_date=doc.document_date.isoformat(),
+            institution=institution,
+            limit=SAME_VISIT_LIMIT,
+        )
+        for other in same_visit:
+            if other.id in seen:
+                continue
+            items.append(
+                {
+                    "id": other.id,
+                    "file_id": other.file_id,
+                    "filename": other.filename,
+                    "document_date": other.document_date.isoformat()
+                    if other.document_date
+                    else None,
+                    "category": other.category.value,
+                    "institution": other.institution,
+                    "gdrive_url": _gdrive_url(other.gdrive_id),
+                    "relationship": "same_visit",
+                    "confidence": 1.0,
+                    "source": "computed",
+                    "basis": SAME_VISIT_BASIS,
+                }
+            )
+
     result = {"document_id": doc_id, "related": items, "total": len(items)}
     if not items:
         result["note"] = RELATED_DOCUMENTS_NONE_NOTE

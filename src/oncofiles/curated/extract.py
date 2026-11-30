@@ -14,7 +14,9 @@
    orientation sends the document to review (``review_notes``); a confident
    rotation alone does not. A page answering near-empty although nearly all
    its completion was reasoning is asked once more with thinking off
-   (``retry_near_empty``, #806 shared with re-OCR, #931).
+   (``retry_near_empty``, #806 shared with re-OCR, #931). Every call is sent
+   with thinking off through the reasoning marker (``ocr_mode``, #1044;
+   rollback ``LOCAL_LLM_OCR_REASONING_MARKER=false``).
 
 Plain-text sources (``.md``, ``.txt``, ``.csv``, ``.json``) are decoded as-is.
 Google Docs and Slides are exported by Drive as plain text, Sheets as CSV
@@ -29,7 +31,8 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from oncofiles.curated import llm, llm_input, ocr_markers, orientation
+from oncofiles import cloud_guard
+from oncofiles.curated import llm, llm_input, ocr_markers, ocr_mode, orientation
 
 logger = logging.getLogger(__name__)
 
@@ -51,13 +54,15 @@ RENDER_DPI = 150
 # orientation pre-filter (EXIF / PDF rotation, portrait = upright). ocr-v4
 # (#931): a PDF whose text layer is not born-digital is vision-read, and a
 # near-empty reasoning-heavy page answer is retried once with thinking off.
-OCR_VERSION = "ocr-v4"
+# ocr-v5 (#1044): every OCR call is sent with thinking off through the
+# reasoning marker (ocr_mode); the request changed, so transcripts may.
+OCR_VERSION = "ocr-v5"
 
 # #806, shared by ingest and re-OCR (#931); thresholds may only become stricter
 NEAR_EMPTY_CHARS = 50  # a page answer with fewer stripped characters is near-empty
 RETRY_REASONING_RATIO = 0.8  # near-empty answer with reasoning/completion above this → 1 retry
 # the retry's per-call mode: thinking off through the reasoning marker, nothing global
-RETRY_MODE = {"thinking": False, "reasoning_marker": True}
+RETRY_MODE = dict(ocr_mode.MARKER_MODE)
 MIN_OWN_TEXT_CHARS = 100  # re-OCR's floor for a born-digital text layer
 
 OCR_SYSTEM_PROMPT = (
@@ -226,6 +231,10 @@ def _vision_pages(png_pages: list[bytes], hints: list | None = None) -> VisionRe
     ``hints``: per page an ``orientation.Hint`` or None."""
     calls = 0
     retried: set[int] = set()
+    # #1044 log code: the holding reader shares this ingest path
+    ingest = (
+        "holding_extract" if cloud_guard.local_only_job() == "holding_extract" else "ocr_ingest"
+    )
 
     def ask(image: bytes, *, client=None):
         nonlocal calls
@@ -244,17 +253,20 @@ def _vision_pages(png_pages: list[bytes], hints: list | None = None) -> VisionRe
             content = [{"type": "text", "text": f"Page {i} of {len(png_pages)}."},
                        llm.image_part(image)]  # fmt: skip
 
-            def once(**mode) -> tuple[str, tuple]:
+            def once(retry: bool = False) -> tuple[str, tuple]:
+                # #1044: thinking off through the marker (ocr_mode), per call
+                mode = dict(RETRY_MODE) if retry else ocr_mode.ingest_mode()
                 info: dict = {}
                 try:
-                    text = llm.chat(OCR_SYSTEM_PROMPT, content, info=info, **mode)
+                    text = llm.chat(OCR_SYSTEM_PROMPT, content, info=info,
+                                    caller="ocr_retry" if retry else ingest, **mode)  # fmt: skip
                     return text, (info.get("reasoning_tokens"), info.get("completion_tokens"))
                 finally:
                     info.clear()  # the raw answer channels never outlive the call
 
             text, tokens = once()
             answer, again = retry_near_empty(
-                text, tokens, lambda: once(**RETRY_MODE)[0], where=f"page={i}"
+                text, tokens, lambda: once(retry=True)[0], where=f"page={i}"
             )
             if again:
                 retried.add(i)

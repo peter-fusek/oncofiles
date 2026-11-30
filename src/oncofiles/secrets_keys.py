@@ -254,3 +254,116 @@ def quarantine_csrf_key() -> bytes:
 def quarantine_sender_key() -> bytes:
     """HMAC key of the quarantine sender hash (throttle per sender, dedupe)."""
     return hmac.new(holding_store_key(), _QUARANTINE_SENDER_PURPOSE, hashlib.sha256).digest()
+
+
+# #1032 chat over Signal: the sender's account UUID is stored only as a keyed
+# hash (lookup) and AES-GCM (to reply); link codes and the caregiver only as keyed
+# hashes. Every key derives from ``SIGNAL_SECRET`` when set, else from the
+# MANDATORY ``HOLDING_STORE_SECRET`` (never from the bearer), each with its own
+# purpose string. Neither set → ``SignalSecretMissingError``: the adapter does
+# not start and no code is issued.
+SIGNAL_SECRET_ENV = "SIGNAL_SECRET"
+_SIGNAL_BASE_PURPOSE = b"oncofiles.signal.v1"
+_SIGNAL_SENDER_HASH_PURPOSE = b"oncofiles.signal.sender_uuid_hash.v1"
+_SIGNAL_PHONE_HASH_PURPOSE = b"oncofiles.signal.phone_hash.v1"
+_SIGNAL_PHONE_ENC_PURPOSE = b"oncofiles.signal.phone_enc.v1"
+_SIGNAL_LINK_CODE_PURPOSE = b"oncofiles.signal.link_code.v1"
+_SIGNAL_CAREGIVER_PURPOSE = b"oncofiles.signal.caregiver.v1"
+_SIGNAL_IDENTITY_PURPOSE = b"oncofiles.signal.identity_hash.v1"
+
+
+class SignalSecretMissingError(RuntimeError):
+    """Neither ``SIGNAL_SECRET`` nor ``HOLDING_STORE_SECRET`` is set (#1032)."""
+
+
+def signal_secret_set() -> bool:
+    return bool(os.environ.get(SIGNAL_SECRET_ENV, "")) or holding_store_secret_set()
+
+
+def _signal_base() -> bytes:
+    secret = os.environ.get(SIGNAL_SECRET_ENV, "")
+    if secret:
+        return hmac.new(secret.encode(), _SIGNAL_BASE_PURPOSE, hashlib.sha256).digest()
+    try:
+        base = holding_store_key()
+    except HoldingStoreSecretMissingError as exc:
+        raise SignalSecretMissingError(SIGNAL_SECRET_ENV) from exc
+    return hmac.new(base, _SIGNAL_BASE_PURPOSE, hashlib.sha256).digest()
+
+
+def signal_sender_hash_key() -> bytes:
+    """HMAC key of ``sender_uuid_hash`` (the Signal account UUID, the lookup key
+    of bindings and of ``signal_sender_limits``)."""
+    return hmac.new(_signal_base(), _SIGNAL_SENDER_HASH_PURPOSE, hashlib.sha256).digest()
+
+
+def signal_phone_hash_key() -> bytes:
+    """HMAC key of ``signal_bindings.phone_hash`` (informational, never a lookup key)."""
+    return hmac.new(_signal_base(), _SIGNAL_PHONE_HASH_PURPOSE, hashlib.sha256).digest()
+
+
+def signal_phone_key() -> bytes:
+    """32-byte AES-GCM key of ``signal_bindings.reply_enc``."""
+    return hmac.new(_signal_base(), _SIGNAL_PHONE_ENC_PURPOSE, hashlib.sha256).digest()
+
+
+def signal_link_code_key() -> bytes:
+    """HMAC key of ``signal_link_codes.code_hash`` (only the hash is stored)."""
+    return hmac.new(_signal_base(), _SIGNAL_LINK_CODE_PURPOSE, hashlib.sha256).digest()
+
+
+def signal_caregiver_hash_key() -> bytes:
+    """HMAC key of the caregiver hash on Signal codes and bindings."""
+    return hmac.new(_signal_base(), _SIGNAL_CAREGIVER_PURPOSE, hashlib.sha256).digest()
+
+
+# #1022 chat history (maintainer decision 2026-11-27/28): every chat question
+# and answer is stored AES-GCM encrypted per patient. The key has its own
+# versioned purpose string. Source, in this order: the dedicated runtime env
+# ``CHAT_HISTORY_SECRET`` when set (raw string, stretched with the purpose
+# string, like ``HOLDING_STORE_SECRET``), else derived from the holding store
+# key (the MANDATORY ``HOLDING_STORE_SECRET``, the quarantine pattern). Never
+# derived from ``MCP_BEARER_TOKEN``, so a bearer rotation never makes stored
+# history unreadable. Neither set → ``ChatHistorySecretMissingError``: the
+# storage API stores nothing (counter ``key_missing``). Rotating the source
+# makes stored history unreadable (the export then marks rows ``unreadable``).
+_CHAT_HISTORY_PURPOSE = b"oncofiles.chat_history.v1"
+CHAT_HISTORY_SECRET_ENV = "CHAT_HISTORY_SECRET"
+
+
+class ChatHistorySecretMissingError(RuntimeError):
+    """Neither ``CHAT_HISTORY_SECRET`` nor ``HOLDING_STORE_SECRET`` is set (#1022)."""
+
+
+def chat_history_secret_set() -> bool:
+    return bool(os.environ.get(CHAT_HISTORY_SECRET_ENV, "")) or holding_store_secret_set()
+
+
+def chat_history_key() -> bytes:
+    """32-byte AES-GCM key of the encrypted chat history (#1022)."""
+    dedicated = os.environ.get(CHAT_HISTORY_SECRET_ENV, "")
+    if dedicated:
+        return hmac.new(dedicated.encode(), _CHAT_HISTORY_PURPOSE, hashlib.sha256).digest()
+    if not holding_store_secret_set():
+        raise ChatHistorySecretMissingError(CHAT_HISTORY_SECRET_ENV)
+    return hmac.new(holding_store_key(), _CHAT_HISTORY_PURPOSE, hashlib.sha256).digest()
+
+
+# #1049 chat debugging trace (maintainer decision 2026-11-28/29): one encrypted
+# trace per chat turn, owner only, 7 days. Its own versioned purpose string,
+# derived from the chat history key (so the same source env applies, and a
+# rotation of it makes old traces unreadable exactly like the history).
+# Raises ``ChatHistorySecretMissingError`` when no source is set: nothing is
+# stored.
+_CHAT_TRACE_PURPOSE = b"oncofiles.chat_trace.v1"
+
+
+def chat_trace_key() -> bytes:
+    """32-byte AES-GCM key of the encrypted per-turn chat trace (#1049)."""
+    return hmac.new(chat_history_key(), _CHAT_TRACE_PURPOSE, hashlib.sha256).digest()
+
+
+def signal_identity_hash_key() -> bytes:
+    """HMAC key of ``signal_bindings.identity_hash`` (the sender's identity-key
+    fingerprint pinned at bind time; never stored raw)."""
+    return hmac.new(_signal_base(), _SIGNAL_IDENTITY_PURPOSE, hashlib.sha256).digest()

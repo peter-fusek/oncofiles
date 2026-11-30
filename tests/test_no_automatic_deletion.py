@@ -28,6 +28,13 @@ removing a deletion path also removes its permission.
    (file, function) pair; ``shutil.rmtree`` / ``os.removedirs`` never appear.
    The #950 quarantine purge (maintainer decision 2026-11-22, RUNBOOK
    lifecycle) is the only one that removes stored user files on a schedule.
+   The #1022 chat history retention (maintainer decision 2026-11-28, RUNBOOK
+   lifecycle) is the only job that soft-deletes (90 days -> trash) and purges
+   (30 days later: the encrypted text NULLed, the row kept) user data; it
+   never hard-deletes a row and ships with ``CHAT_RETENTION_MODE=off``.
+   The same loop hard-deletes the #1049 per-turn chat trace after 7 days
+   (maintainer decision 2026-11-29, /privacy: 7-day debug trace), the one
+   allowlisted delete of ``chat_turn_traces``.
 7. The #856 erasure of a patient on request (``patient_erasure``, operator
    tool ``erase_patient``) is the one user-invoked hard delete of a patient's
    rows, core tables included: its registry-built ``DELETE FROM {table}`` is
@@ -70,6 +77,11 @@ SQL_DELETE_ALLOWLIST: dict[tuple[str, str], str] = {
         "database/_documents.py",
         "document_pages",
     ): "delete_ocr_pages: OCR cache reset right before it is rewritten from the current source",
+    ("database/_chat_trace.py", "chat_turn_traces"): (
+        "delete_expired_chat_traces: the #1049 chat debugging trace, maintainer decision "
+        "2026-11-29, /privacy: 7-day debug trace (encrypted, owner only), reached only from "
+        "the chat_history_retention loop (CHAT_RETENTION_MODE)"
+    ),
     ("database/_operational.py", "oauth_tokens"): (
         "delete_oauth_tokens: the caregiver's Drive disconnect (#856): removes the stored "
         "Google token of one patient (credential cleanup), Drive files untouched"
@@ -352,11 +364,14 @@ def test_document_trash_allowlist_no_stale_entries():
 
 # Tables a scheduled job may hard-delete from: credentials and telemetry only.
 JOB_SQL_ALLOWLIST = {
+    # oauth_token_cleanup: credential cleanup; reached from the lifespan loop
+    # oauth_cleanup_loop.oauth_token_cleanup_loop (#999), not add_job.
     "mcp_oauth_tokens",
     "prompt_log",
     "session_revocations",
     # dashboard_access_log_retention: maintainer decision 2026-11-16 (#868): access log
-    # telemetry, 90-day retention; no patient documents or facts
+    # telemetry, 90-day retention; no patient documents or facts. Reached from the
+    # lifespan loop access_log_loop.access_log_retention_loop (#999), not add_job.
     "dashboard_access_log",
 }
 
@@ -380,7 +395,21 @@ FORBIDDEN_IN_JOBS = (
         "_delete_rows_sync",
         "delete_oauth_tokens",
         "disconnect_drive",
+        # #1022 chat history: the user's delete (never from a job) and the two
+        # retention steps (allowlisted below for the retention loop only)
+        "soft_delete_chat_conversation",
+        "trash_expired_chat_messages",
+        "purge_trashed_chat_messages",
+        # #1049: the 7-day trace deletion (allowlisted below for the retention loop only)
+        "delete_expired_chat_traces",
     }
+)
+
+# #1022 retention of the chat history (issue #1022, infra condition: ships off).
+CHAT_RETENTION_REASON = (
+    "chat history retention, maintainer decision 2026-11-28, RUNBOOK lifecycle: 90 days "
+    "-> trash (soft delete), 30 more days -> encrypted text purged (row kept); "
+    "CHAT_RETENTION_MODE default off"
 )
 
 # (module file, function, reference) reachable from a job -> reason. May only shrink.
@@ -405,6 +434,21 @@ JOB_REACHABLE_ALLOWLIST: dict[tuple[str, str, str], str] = {
         "_index_patient",
         "delete_ocr_pages",
     ): "curated pages rewritten from the Drive sidecar in the same step",
+    (
+        "chat_retention.py",
+        "chat_retention_iteration",
+        "trash_expired_chat_messages",
+    ): CHAT_RETENTION_REASON,
+    (
+        "chat_retention.py",
+        "chat_retention_iteration",
+        "purge_trashed_chat_messages",
+    ): CHAT_RETENTION_REASON,
+    (
+        "chat_retention.py",
+        "chat_retention_iteration",
+        "delete_expired_chat_traces",
+    ): "maintainer decision 2026-11-29, /privacy: 7-day debug trace (#1049)",
 }
 
 REMOVED_JOB_IDS = {"trash_cleanup", "empty_folder_cleanup"}
@@ -521,8 +565,11 @@ def _job_offenders(modules: dict[str, _Module]) -> list[tuple[str, str, str]]:
 def test_scheduler_roots_are_found():
     """Guard the guard: discovery must see the real job functions."""
     roots, ids = _job_registrations(_load_modules()["oncofiles.server"])
-    assert {"_run_sync", "_run_oauth_token_cleanup", "_startup_catchup"} <= roots
-    assert "oauth_token_cleanup" in ids
+    assert {"_run_sync", "_run_prompt_log_cleanup", "_startup_catchup"} <= roots
+    assert "prompt_log_cleanup" in ids
+    # #999: lifespan loops are roots too (create_task inside lifespan)
+    assert {"oauth_token_cleanup_loop", "access_log_retention_loop"} <= roots
+    assert "chat_retention_loop" in roots  # #1022
 
 
 def test_removed_jobs_are_not_registered():
@@ -658,7 +705,10 @@ async def test_replace_document_facts_soft_deletes_with_audit(db):
 LOCAL_DELETE_ALLOWLIST: dict[tuple[str, str], str] = {
     ("pre_store.py", "_prune"): (
         "pre-store DB safety copies (technical artifact): keeps the newest KEEP, removes "
-        "exact pattern-matched older copy filenames"
+        "exact pattern-matched older copy filenames; erase copies also once older than 30 "
+        "days (maintainer decision 2026-11-26, erase copies honour the 30-day erasure "
+        "promise; RUNBOOK lifecycle; also run by the daily pre_store_erase_retention "
+        "lifespan loop, erase_retention.py, independent of SYNC_ENABLED)"
     ),
     ("pre_store.py", "make_copy"): "removes only the partial copy this call created on failure",
     ("inbound_quarantine.py", "_purge_item_files"): (

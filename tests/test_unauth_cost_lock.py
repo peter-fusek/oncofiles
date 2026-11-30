@@ -112,6 +112,13 @@ FORBIDDEN_NAMES = {
 }
 
 AUTH_GATES = {"_check_dashboard_auth", "_require_admin", "_check_bearer"}
+# Feature checks that may precede the auth gate as
+# ``if CHECK(request): [import]; raise unknown_path()``: they read an env flag
+# and, for the #1026 go-live allowlist, the request HEADERS only (the session
+# token's HMAC, no body, no DB) and answer the app's unknown-path 404 (#1023:
+# a disabled chat route must not reveal itself with a 401). The only argument
+# allowed is the bare name ``request``. Nothing else may sit in that ``if``.
+FEATURE_OFF_CHECKS = {"_chat_hidden"}
 
 # ── allowlists (may only shrink) ─────────────────────────────────────────
 
@@ -133,9 +140,12 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     ("/oncoteam", "oncoteam_page"): "static HTML",
     ("/privacy", "privacy_policy"): "static HTML",
     ("/terms", "terms_of_service"): "static HTML",
+    ("/sk/privacy", "privacy_policy_sk"): "static HTML (#1008, Slovak)",
+    ("/sk/terms", "terms_of_service_sk"): "static HTML (#1008, Slovak)",
     ("/favicon.svg", "favicon_svg"): "static asset",
     ("/og-image.svg", "og_image_svg"): "static asset",
     ("/og-image.png", "og_image_png"): "static asset",
+    ("/icon-256.png", "icon_png"): "static asset",
     ("/apple-touch-icon.png", "apple_touch_icon"): "redirect",
     ("/favicon.ico", "favicon_ico"): "redirect",
     ("/dashboard.css", "dashboard_css"): "static asset",
@@ -188,13 +198,15 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
         "inbound_brevo_webhook",
     ): "Brevo inbound webhook (#950): 404 while INBOUND_BREVO_TOKEN is unset; body capped "
     "before reading; the custom X-Inbound-Token header compared in constant time before the "
-    "JSON is parsed (Brevo does not sign; tests/test_950_inbound_address.py)",
+    "JSON is parsed (Brevo does not sign; tests/test_950_inbound_address.py); every other "
+    "method and the slash form are the unknown-path 404 (tests/test_hidden_routes.py)",
     (
         "/inbound/email",
         "inbound_email_webhook",
     ): "inbound mail webhook (#950): 404 while INBOUND_MIME_HMAC_SECRET is unset; body capped "
     "before reading; HMAC-SHA256 signature checked in constant time before any parsing "
-    "(tests/test_950_inbound_address.py)",
+    "(tests/test_950_inbound_address.py); every other method and the slash form are the "
+    "unknown-path 404 (tests/test_hidden_routes.py)",
 }
 
 # MCP OAuth (FastMCP / mcp SDK) routes: open by the OAuth / DCR specs.
@@ -612,6 +624,30 @@ def _is_gate_pair(stmt: ast.stmt, nxt: ast.stmt | None, gates: set[str]) -> bool
     )
 
 
+def _is_feature_off(stmt: ast.stmt) -> bool:
+    """``if CHECK(): [from … import unknown_path] raise unknown_path()``."""
+    if not (
+        isinstance(stmt, ast.If)
+        and not stmt.orelse
+        and isinstance(stmt.test, ast.Call)
+        and isinstance(stmt.test.func, ast.Name)
+        and stmt.test.func.id in FEATURE_OFF_CHECKS
+        and len(stmt.test.args) == 1
+        and isinstance(stmt.test.args[0], ast.Name)
+        and stmt.test.args[0].id == "request"
+        and not stmt.test.keywords
+    ):
+        return False
+    body = [s for s in stmt.body if not isinstance(s, (ast.Import, ast.ImportFrom))]
+    return (
+        len(body) == 1
+        and isinstance(body[0], ast.Raise)
+        and isinstance(body[0].exc, ast.Call)
+        and isinstance(body[0].exc.func, ast.Name)
+        and body[0].exc.func.id == "unknown_path"
+    )
+
+
 def _is_gated(fn: ast.AST) -> bool:
     """The handler's first real statement pair is an auth gate.
 
@@ -633,6 +669,8 @@ def _is_gated(fn: ast.AST) -> bool:
             i += 1
         elif _is_gate_pair(stmt, nxt, {"_check_rate_limit"}):
             i += 2
+        elif _is_feature_off(stmt):
+            i += 1
         else:
             return False
     return False
@@ -701,22 +739,90 @@ def prod_routes():
 def test_mcp_endpoint_requires_auth(prod_routes):
     from fastmcp.server.auth.middleware import RequireAuthMiddleware
 
+    from oncofiles.mcp_anon import ANON_METHODS, AnonCatalogGate
+
     mcp_routes = [r for r in prod_routes if getattr(r, "path", None) == "/mcp"]
     assert mcp_routes, "no /mcp route"
     for r in mcp_routes:
-        assert isinstance(r.endpoint, RequireAuthMiddleware), type(r.endpoint)
+        # #1004: the reviewed exception is AnonCatalogGate around the SAME
+        # auth wrapper; only the tool list skips it (initialize stays 401)
+        assert isinstance(r.endpoint, AnonCatalogGate), type(r.endpoint)
+        assert isinstance(r.endpoint.app, RequireAuthMiddleware), type(r.endpoint.app)
+        assert r.endpoint.inner is r.endpoint.app.app
+    assert frozenset({"tools/list"}) == ANON_METHODS
+
+
+def test_anonymous_catalogue_module_reaches_nothing():
+    """#1004: the anonymous path imports only stdlib / starlette / fastmcp's
+    auth wrapper type; no DB, Drive, model or patient module."""
+    tree = ast.parse((SRC / "mcp_anon.py").read_text())
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+    allowed_roots = {"__future__", "json", "os", "collections", "typing", "starlette", "fastmcp"}
+    assert {m.split(".")[0] for m in imported} <= allowed_roots, imported
+    assert not any(m.startswith("oncofiles") for m in imported), imported
 
 
 def test_ops_endpoint_is_gated(prod_routes):
     """#887: /ops/mcp is OpsGate around the same auth-wrapped MCP handler."""
     from fastmcp.server.auth.middleware import RequireAuthMiddleware
 
+    from oncofiles.hidden_routes import HiddenRoute
     from oncofiles.tool_surface import OpsGate
 
     ops = [r for r in prod_routes if getattr(r, "path", None) == "/ops/mcp"]
     assert len(ops) == 1
     assert isinstance(ops[0].endpoint, OpsGate)
     assert isinstance(ops[0].endpoint.app, RequireAuthMiddleware)
+    # pentest 2026-11-27: every method reaches the gate (no 405 + Allow)
+    assert isinstance(ops[0], HiddenRoute)
+
+
+# Pentest 2026-11-27 (tests/test_hidden_routes.py): the slash forms of the
+# hidden routes are catch-alls that answer the unknown-path 404 and nothing else.
+def _hidden_slash_paths() -> set[str]:
+    from oncofiles.hidden_routes import HIDDEN_PATHS, SLASH_SUFFIX
+
+    return {p + SLASH_SUFFIX for p in HIDDEN_PATHS}
+
+
+def test_hidden_routes_answer_like_an_unknown_path(prod_routes):
+    """/ops/mcp and /inbound/* are HiddenRoutes (every method reaches the gate
+    or gets the unknown 404); each slash form is an UnknownPath catch-all."""
+    from oncofiles.hidden_routes import HIDDEN_PATHS, HiddenRoute, UnknownPath
+
+    by_path: dict[str, list] = defaultdict(list)
+    for r in prod_routes:
+        by_path[getattr(r, "path", None)].append(r)
+    for path in HIDDEN_PATHS:
+        assert len(by_path[path]) == 1 and isinstance(by_path[path][0], HiddenRoute), path
+    for path in _hidden_slash_paths():
+        assert len(by_path[path]) == 1, path
+        assert isinstance(by_path[path][0].endpoint, UnknownPath), path
+
+
+def test_hidden_routes_module_reaches_nothing():
+    """The guard answers before any work: it imports only starlette, stdlib and
+    the ops path constant; UnknownPath only raises the 404."""
+    tree = ast.parse((SRC / "hidden_routes.py").read_text())
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+    oncofiles_imports = {m for m in imported if m.startswith("oncofiles")}
+    assert oncofiles_imports == {"oncofiles.tool_surface"}, oncofiles_imports
+    assert {m.split(".")[0] for m in imported} <= {
+        "__future__",
+        "collections",
+        "starlette",
+        "oncofiles",
+    }, imported
 
 
 def test_every_route_is_classified(prod_routes):
@@ -735,6 +841,10 @@ def test_every_route_is_classified(prod_routes):
         if path == "/ops/mcp":
             # #887: operator surface, gated by OpsGate (static bearer only);
             # see test_ops_endpoint_is_gated and tests/test_tool_surface.py
+            continue
+        if path in _hidden_slash_paths():
+            # pentest 2026-11-27: the unknown-path 404 for a hidden route's
+            # slash form; see test_hidden_routes_answer_like_an_unknown_path
             continue
         if getattr(endpoint, "__module__", None) == server.__name__:
             key = (path, endpoint.__name__)

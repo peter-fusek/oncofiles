@@ -147,6 +147,7 @@ _NO_WRITE_KINDS = frozenset(
         "lab_preview",
         "reocr_compare",
         "classify_scorecard",
+        "chat_scorecard",
     }  # fmt: skip
 )
 
@@ -799,7 +800,7 @@ class _Watch:
 
 _watch: dict[str, _Watch] = {}
 
-# ── heartbeat and loop detection (in-memory; /health shows booleans and ages only) ──
+# ── heartbeat and loop detection (in-memory; operator /readiness, #1027) ──
 LOOP_ALERT_RUNS = 5  # this many real runs in a row, moving nothing, over the same documents
 _last_probe_at: float | None = None  # monotonic time of the last completed probe
 _empty_streak: dict[str, tuple[tuple, int]] = {}  # pid -> (documents seen, consecutive runs)
@@ -828,7 +829,7 @@ def loop_suspected_patients() -> list[str]:
 
 
 def heartbeat() -> dict:
-    """Public, non-sensitive: an age and a boolean (no counts, ids or names)."""
+    """An age and a boolean (no counts, ids or names); operator /readiness since #1027."""
     age = None if _last_probe_at is None else int(time.monotonic() - _last_probe_at)
     return {
         "curated_last_probe_age_s": age,
@@ -1588,6 +1589,16 @@ async def curated_nightly_loop(
             raise
         except Exception:
             logger.exception("curated loop iteration failed")
+        if time.monotonic() >= grace_until and not _stopping.is_set():
+            # #1052: fact reviews queued while the patient was busy or Drive
+            # was unreachable go into their sidecars when the patient is idle
+            try:
+                await drain_fact_review_outboxes(db)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("curated: fact review outbox pass failed (%s)",
+                               type(exc).__name__)  # fmt: skip
         pause = poll_s or (cont_poll if cont else 300)
         await asyncio.sleep(min(pause, ROUND_PAUSE_S) if flowing else pause)
 
@@ -1708,12 +1719,18 @@ async def _index_patient(db, pid: str, *, force_ids: set[int] | None = None) -> 
     _readme_births[pid] = set(scanned.birth_dates)  # DOB guard of the LLM extractors (#726)
     vocab = Vocabulary.from_rows(await db.fact_code_vocabulary())
     stats = {"created": 0, "updated": 0, "unchanged": 0, "removed": 0, "pages": 0, "errors": 0,
-             "facts": 0}  # fmt: skip
+             "facts": 0, "journal_unreadable": 0}  # fmt: skip
     seen: set[str] = set()
     ids: list[int] = []
     for rec in scanned.records:
         seen.add(rec.gdrive_id)
         existing = state.get(rec.gdrive_id)
+        if getattr(rec, "fact_review_unreadable", False):
+            # #1052: a hand-edited fact_review line; the outbox still restores
+            # the DB's reviews, and the next journal write refuses the sidecar
+            stats["journal_unreadable"] += 1
+            logger.warning("curated index: fact review journal unreadable "
+                           "(code=journal_unreadable)")  # fmt: skip
         meta = None
         text_fields = None
         if not rec.unchanged:
@@ -1731,6 +1748,9 @@ async def _index_patient(db, pid: str, *, force_ids: set[int] | None = None) -> 
                         # #919: codes and a boolean only (document_stage reads them)
                         "review_reasons": rec.review_reasons,
                         "review_override": rec.review_override,
+                        # #1052: the sidecar's fact review journal (restored on
+                        # every re-extraction, also by the LLM lab writer)
+                        **({"fact_review": rec.fact_review} if rec.fact_review else {}),
                     },
                     **rec.metadata,
                 },
@@ -1945,8 +1965,9 @@ async def _extract_facts(db, pid: str, doc_id: int, rec, entities: dict, vocab) 
             )
         f["metadata"] = meta
     res = await db.replace_document_facts(
-        patient_id=pid, document_id=doc_id, facts=facts, extracted_by=extractor
-    )
+        patient_id=pid, document_id=doc_id, facts=facts, extracted_by=extractor,
+        journal=list(getattr(rec, "fact_review", None) or []),
+    )  # fmt: skip
     return res["added"]
 
 
@@ -2515,7 +2536,10 @@ def _reread_one(drive, d: dict, old: list[dict], vocab, *, fingerprint: bool = F
     cur = (d.get("structured_metadata") or {}).get("curated") or {}
     raw_side = drive.download(cur.get("sidecar_id") or "")
     source = drive.download(d["gdrive_id"])
-    sha, md5 = hashlib.sha256(raw_side).hexdigest(), hashlib.md5(source).hexdigest()  # noqa: S324
+    from oncofiles.curated.fact_review_journal import content_sha
+
+    # #1052: the journal line is not part of the re-read key (as in the index)
+    sha, md5 = content_sha(raw_side), hashlib.md5(source).hexdigest()  # noqa: S324
     if not cur.get("sidecar_sha") or sha != cur.get("sidecar_sha"):
         return {**res, "result": "skipped", "error": "sidecar changed since the index; index first"}
     if cur.get("source_md5") and md5 != cur.get("source_md5"):
@@ -2778,11 +2802,16 @@ async def _compare_targets(db, pid: str, ids: list[int]) -> tuple[list[dict], li
 
 
 async def _reocr_compare_job(
-    db, pid: str, docs: list[dict], counts: dict[int, dict[str, int]], skipped: list[dict]
-) -> None:
+    db, pid: str, docs: list[dict], counts: dict[int, dict[str, int]], skipped: list[dict],
+    *, model: str | None = None, reasoning_marker: str | None = None,
+    ocr_prompt: str | None = None,
+) -> None:  # fmt: skip
     """Background part of ``curated_reocr_compare``. Writes NOTHING: no Drive
     (two downloads per document), no DB row (not even a run row), no index.
-    One document and one vision call at a time: one LM Studio slot."""
+    One document and one vision call at a time: one LM Studio slot.
+    ``model`` / ``reasoning_marker`` ("on" | "off", #1044) / ``ocr_prompt``
+    ("plain", #1059): the validated per-job overrides, passed explicitly per
+    call."""
     from oncofiles import config
     from oncofiles.cloud_guard import local_only
     from oncofiles.curated import reocr_compare
@@ -2816,7 +2845,12 @@ async def _reocr_compare_job(
                 own = gdrive.dedicated_copy()
                 try:
                     with local_only("curated re-OCR compare"):
-                        return reocr_compare.compare_one(DriveOps(own), d, vocab, parallel=1)
+                        return reocr_compare.compare_one(
+                            DriveOps(own), d, vocab, parallel=1, model=model,
+                            **({"reasoning_marker": reasoning_marker == "on"}
+                               if reasoning_marker is not None else {}),
+                            **({"ocr_prompt": ocr_prompt} if ocr_prompt is not None else {}),
+                        )  # fmt: skip
                 finally:
                     own.close()
 
@@ -2833,23 +2867,70 @@ async def _reocr_compare_job(
         for k in ("agree", "value_differs", "missing_in_new", "missing_in_today"):
             totals[f"facts_{k}"] = sum(r["facts"][k] for r in done)
         job.update(state="done", report={
-            "dry_run": True, "compared": len(done), "totals": totals, "warnings": warnings,
-            "documents": [*report, *skipped],
+            "dry_run": True, "settings": _compare_settings(model, reasoning_marker, ocr_prompt),
+            "compared": len(done),
+            "totals": totals, "warnings": warnings, "documents": [*report, *skipped],
         })  # fmt: skip
     except Exception as exc:
         logger.exception("re-OCR compare failed for %s", pid)
         job.update(state="failed", error=type(exc).__name__,
-                   report={"dry_run": True, "documents": [*report, *skipped]})  # fmt: skip
+                   report={"dry_run": True,
+                           "settings": _compare_settings(model, reasoning_marker,
+                                                         ocr_prompt),
+                           "documents": [*report, *skipped]})  # fmt: skip
     finally:
         job["finished_at"] = datetime.now(UTC).isoformat()
 
 
-async def start_reocr_compare(db, pid: str, document_ids: list[int], *, actor: str = "mcp") -> dict:
+def _compare_settings(
+    model: str | None, reasoning_marker: str | None = None, ocr_prompt: str | None = None
+) -> dict:
+    """The compare's EFFECTIVE settings and its per-job overrides (ids and
+    codes only, #1059): ``model``; ``reasoning_marker`` "on" | "off" (never
+    None: without an override it is what the passes send under the configured
+    ``ocr_mode``); ``ocr_prompt`` "plain" | "production". ``overrides`` holds
+    only what the job set."""
+    from oncofiles.curated import llm, reocr
+
+    overrides: dict = {"model": model} if model is not None else {}
+    if reasoning_marker is None:
+        marker = reocr.pass_marker()
+    else:
+        overrides["reasoning_marker"] = marker = reasoning_marker
+    if ocr_prompt is not None:
+        overrides["ocr_prompt"] = ocr_prompt
+    return {"model": model or llm.model_id(), "reasoning_marker": marker,
+            "ocr_prompt": ocr_prompt or "production", "overrides": overrides}  # fmt: skip
+
+
+async def start_reocr_compare(
+    db, pid: str, document_ids: list[int], *, actor: str = "mcp", model: str | None = None,
+    reasoning_marker: str | None = None, ocr_prompt: str | None = None,
+) -> dict:  # fmt: skip
     """Start a dry re-OCR compare (#883) in the background; ``pid`` is resolved.
-    Explicit ids only, at most ``COMPARE_MAX_DOCS``; more is refused, not cut."""
-    from oncofiles.curated import llm
+    Explicit ids only, at most ``COMPARE_MAX_DOCS``; more is refused, not cut.
+    ``model``: a per-job LM Studio model for every call of the read (benching
+    a separate OCR model), validated and checked ``loaded`` exactly like the
+    scorecards' override before any job, slot or Drive call.
+    ``reasoning_marker`` ("on" | "off" | None, #1044): the per-job #770 marker
+    A/B, validated like the extractors' override before anything starts.
+    Since the #1044 switch "on" = production's OCR request (thinking off +
+    marker), "off" = the pre-switch request, None = production as configured
+    (``LOCAL_LLM_OCR_REASONING_MARKER``).
+    ``ocr_prompt`` ("plain" | None, #1059): the minimal transcription prompt
+    for specialised OCR models (orientation skipped), validated here before
+    anything starts; None = the production OCR request."""
+    from oncofiles.curated import llm, llm_extract_call, reocr
     from oncofiles.curated.reocr_compare import COMPARE_MAX_DOCS
 
+    if err := llm.model_override_error(model, None):
+        return {"error": err}
+    if err := reocr.ocr_prompt_error(ocr_prompt):
+        return {"error": err}
+    try:
+        llm_extract_call.validate_overrides(reasoning_marker=reasoning_marker)
+    except ValueError as exc:
+        return {"error": str(exc)}
     ids = list(dict.fromkeys(int(i) for i in (document_ids or [])))
     if not ids:
         return {"error": "document_ids is required"}
@@ -2857,6 +2938,8 @@ async def start_reocr_compare(db, pid: str, document_ids: list[int], *, actor: s
         return {"error": f"too many documents: at most {COMPARE_MAX_DOCS} per job"}
     if not llm.configured():
         return {"error": "local model not configured (LOCAL_LLM_BASE_URL/MODEL)"}
+    if refused := await _model_override_refusal(model):
+        return refused
     busy = "busy: a run, re-OCR, re-read or other job is in progress for this patient"
     if _busy(pid) or run_block_reason(pid):
         return {"error": busy}
@@ -2869,12 +2952,15 @@ async def start_reocr_compare(db, pid: str, document_ids: list[int], *, actor: s
     job = {
         "state": "running", "kind": COMPARE_KIND, "dry_run": True, "passes": 2,
         "started_at": datetime.now(UTC).isoformat(), "actor": actor, "skipped": skipped,
+        **_compare_settings(model, reasoning_marker, ocr_prompt),
         "documents": [{"document_id": d["id"], "category": d.get("category"),
                        "machine_facts": (counts.get(d["id"]) or {}).get("machine", 0)}
                       for d in docs],
     }  # fmt: skip
     return await _launch(
-        db, pid, job, lambda: _reocr_compare_job(db, pid, docs, counts, skipped),
+        db, pid, job,
+        lambda: _reocr_compare_job(db, pid, docs, counts, skipped, model=model,
+                                   reasoning_marker=reasoning_marker, ocr_prompt=ocr_prompt),
         dry_run=True, busy=busy,
     )  # fmt: skip
 
@@ -2883,6 +2969,9 @@ async def curated_reocr_compare(
     ctx: Context,
     document_ids: list[int],
     patient_slug: str | None = None,
+    model: str | None = None,
+    reasoning_marker: str | None = None,
+    ocr_prompt: str | None = None,
 ) -> str:
     """Dry audit of re-OCR'd sidecars (#883): read again, compare, write nothing.
 
@@ -2903,6 +2992,40 @@ async def curated_reocr_compare(
     minutes per page.
     Admin-only (it spends the shared local model on an audit), and
     ``patient_slug`` is required: there is no implicit patient.
+
+    Args:
+        document_ids: curated documents (explicit ids, at most 10).
+        patient_slug: the patient (required).
+        model: LM Studio model id for this job only, to bench a separate OCR
+            model through the same path (1-200 of ``A-Za-z0-9._:/@-``); null
+            = LOCAL_LLM_MODEL. Every call of the read uses it (orientation
+            question, both passes, the second-pass halves, the near-empty
+            retry). Refused (``model_not_loaded``) unless the configured LM
+            Studio reports it ``loaded`` at its native ``/api/v0/models``
+            (``model_state_unknown`` when that list is unavailable); nothing
+            is loaded or downloaded. Echoed in the report's ``settings``.
+        reasoning_marker: "on" | "off" | null, for this job only (#1044):
+            the #770 reasoning-marker A/B. "on" sends the marker and
+            thinking off on every call of the read (both passes, the
+            halves, the probe readings, the orientation question): the
+            production OCR request since the #1044 switch; "off" reproduces
+            the pre-switch requests (no marker; passes per REOCR_THINKING,
+            the orientation question thinking off); the near-empty retry
+            keeps its own thinking-off marker either way. null = production
+            as configured. ``settings.reasoning_marker`` always shows the
+            effective value ("on" / "off"); ``settings.overrides`` shows
+            whether the job set it. Also in the usage records when set.
+        ocr_prompt: "plain" | null, for this job only (#1059). "plain" sends
+            a minimal "Transcribe this page as plain text / markdown. Output
+            only the text." request (system message and text before the
+            image) on every transcription call (both passes, the second-pass
+            halves, the near-empty retry), for specialised OCR models
+            (GLM-OCR, PaddleOCR-VL, dots.ocr, DeepSeek-OCR, olmOCR) used
+            through ``model``; the orientation question is skipped and the
+            page is read as rendered (``rotation_source`` / orientation
+            ``by_source``: ``skipped_plain``). The comparison counters are
+            the same code. null = the production structured OCR request.
+            Echoed in ``settings.ocr_prompt``.
     """
     from oncofiles.tools._helpers import _require_admin_or_raise
 
@@ -2913,7 +3036,9 @@ async def curated_reocr_compare(
     if not (patient_slug or "").strip():
         return json.dumps({"error": "patient_slug is required"})
     pid = await _resolve_patient_id(patient_slug, ctx)
-    out = await start_reocr_compare(_get_db(ctx), pid, document_ids)
+    out = await start_reocr_compare(_get_db(ctx), pid, document_ids, model=model,
+                                    reasoning_marker=reasoning_marker,
+                                    ocr_prompt=ocr_prompt)  # fmt: skip
     return json.dumps(out, ensure_ascii=False)
 
 
@@ -4667,7 +4792,7 @@ async def _scorecard_job(
             extractor=llm_extract.EXTRACTOR_VERSION, verifier=verifier.VERIFIER_VERSION,
             clinical_extractor=lx.EXTRACTOR_VERSION,
             clinical_verifier=verifier_clinical.CLINICAL_VERIFIER_VERSION,
-            model=model, reasoning_effort=reasoning_effort,
+            model=model, reasoning_effort=reasoning_effort, reasoning_marker=reasoning_marker,
         )  # fmt: skip
         job.update(state="done", report={
             "dry_run": True, "scorecard": scorecard.SCORECARD_VERSION, "label": label,
@@ -4779,7 +4904,10 @@ async def curated_extraction_scorecard(
         reasoning_effort: "none" | "low" | "medium" | "high", sent for this
             job only; null = the default request. Both are echoed in
             ``settings`` and, when given, recorded in ``versions``: a baseline
-            with another (or no) override is not comparable.
+            with another (or no) override is not comparable. So is
+            ``reasoning_marker`` (#1059): ``settings.reasoning_marker`` is the
+            effective "on" / "off", ``settings.overrides`` says whether the
+            job set it, and a set marker is recorded in ``versions``.
     """
     from oncofiles import config
     from oncofiles.curated import llm, llm_extract_call
@@ -4901,22 +5029,23 @@ async def _classify_scorecard_job(
     prompt_variant: str | None = None,
     model: str | None = None,
     reasoning_effort: str | None = None,
+    reasoning_marker: str | None = None,
 ) -> None:
     """Re-run ``classify.propose`` + ``validate`` on each document's stored
     sidecar text (#926). DRY RUN: no Drive write, no filing, no sidecar, no
     fact; the only write is the job's own ``curated_runs`` row (trigger
     ``scorecard``, report ``kind: classification``). DB reads first, then the
     model calls one at a time in a worker thread (one LM Studio slot); the
-    task runs inside ``local_only()``. ``model`` / ``reasoning_effort``
-    (validated by the tool) are passed explicitly to every call of this job
-    only; never config or module state."""
+    task runs inside ``local_only()``. ``model`` / ``reasoning_effort`` /
+    ``reasoning_marker`` (validated by the tool) are passed explicitly to
+    every call of this job only; never config or module state."""
     from oncofiles.curated import classify_scorecard as csc
     from oncofiles.curated import llm, llm_input
     from oncofiles.curated import vocabulary as vocab_mod
 
     started = time.monotonic()
     job = _reocr_jobs[pid]
-    request = csc.request_settings(sampling, prompt_variant)
+    request = csc.request_settings(sampling, prompt_variant, reasoning_marker)
     variant = request["prompt_variant"]
     auto_vocab = vocab_mod.enabled()
     cards: list[dict] = []
@@ -4957,6 +5086,7 @@ async def _classify_scorecard_job(
                     prompt_variant=variant,
                     sampling=request["sampling"] if variant == "v2" else None,
                     auto_vocab=auto_vocab, model=model, reasoning_effort=reasoning_effort,
+                    reasoning_marker=reasoning_marker,
                 ))  # fmt: skip
                 progress["calls_done"] += 1
             cards.append(csc.card(d["id"], d.get("category"), runs))
@@ -4974,18 +5104,23 @@ async def _classify_scorecard_job(
         )
         prev_report = (prev or {}).get("report") or {}
         versions = csc.versions(sampling=request["sampling"], prompt_variant=variant,
-                                model=model, reasoning_effort=reasoning_effort)  # fmt: skip
+                                model=model, reasoning_effort=reasoning_effort,
+                                reasoning_marker=reasoning_marker)  # fmt: skip
         job.update(state="done", report={
             "kind": csc.KIND, "dry_run": True, "scorecard": csc.SCORECARD_VERSION,
             "label": label, "partial": stopped, "versions": versions,
             "settings": {**request, "repeat": repeat, "auto_vocab": auto_vocab,
                          "max_age_days": None, "model": model or llm.model_id(),
                          "reasoning_effort": reasoning_effort or llm.DEFAULT_REASONING_EFFORT,
+                         # effective (#1059): the marker is sent only by an "on" override
+                         "reasoning_marker": reasoning_marker or "off",
                          "overrides": {k: v for k, v in (("prompt_variant", prompt_variant),
                                                          ("sampling", sampling),
                                                          ("model", model),
                                                          ("reasoning_effort",
-                                                          reasoning_effort)) if v}},
+                                                          reasoning_effort),
+                                                         ("reasoning_marker",
+                                                          reasoning_marker)) if v}},
             "totals": totals,
             "compared_to": {"row_id": prev["id"], "label": prev_report.get("label"),
                             "finished_at": prev.get("finished_at")} if prev else None,
@@ -5023,6 +5158,7 @@ async def curated_classify_scorecard(
     prompt_variant: str | None = None,
     model: str | None = None,
     reasoning_effort: str | None = None,
+    reasoning_marker: str | None = None,
 ) -> str:
     """DRY RUN classification scorecard (#926): re-run the curated
     classification (LOCAL model, ``classify.propose`` + ``validate``) on the
@@ -5075,8 +5211,20 @@ async def curated_classify_scorecard(
             with ``across_definitions: true``.
         reasoning_effort: "none" | "low" | "medium" | "high", sent for this
             job only; null = the default request. Same versions rule.
+        reasoning_marker: "on" | "off" | null, for this job only (#1059; dry
+            run). "on" = classification WITHOUT reasoning: every call is sent
+            with thinking off plus the #770 marker ``REASONING_OFF_MARKER`` (v1:
+            instead of ``/no_think``; v2: instead of reasoning on, sampling
+            profile and examples unchanged); it works only while the model's
+            LM Studio Prompt Template holds the marker rule. "off" = the
+            marker explicitly off (v1: ``/no_think``, which Qwen3.x ignores,
+            so it reasons; v2: reasoning on), the production body while
+            LLM_REASONING_MARKER is off. null = the production request. In
+            ``settings`` (effective value, ``thinking``, ``overrides``) and,
+            when given, in ``versions``: another definition, so no aggregate
+            ``delta`` against a baseline without it.
     """
-    from oncofiles.curated import classify, llm
+    from oncofiles.curated import classify, llm, llm_extract_call
     from oncofiles.curated import classify_scorecard as csc
 
     for name, value in (("label", label), ("compare_to_label", compare_to_label)):
@@ -5099,6 +5247,10 @@ async def curated_classify_scorecard(
         return json.dumps({"error": f"repeat must be an int, 1-{CLASSIFY_SCORECARD_MAX_REPEAT}"})
     if err := llm.model_override_error(model, reasoning_effort):
         return json.dumps({"error": err})
+    try:
+        llm_extract_call.validate_overrides(reasoning_marker=reasoning_marker)
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)})
     ids = list(dict.fromkeys(int(i) for i in (document_ids or [])))
     if not ids:
         return json.dumps({"error": "document_ids is required"})
@@ -5123,8 +5275,9 @@ async def curated_classify_scorecard(
     _reocr_jobs[pid] = job = {
         "state": "running", "kind": "classify_scorecard", "dry_run": True, "label": label,
         "compare_to_label": compare_to_label, "started_at": datetime.now(UTC).isoformat(),
-        "repeat": repeat, **csc.request_settings(sampling, prompt_variant),
-        "overrides": {k: v for k, v in (("model", model), ("reasoning_effort", reasoning_effort))
+        "repeat": repeat, **csc.request_settings(sampling, prompt_variant, reasoning_marker),
+        "overrides": {k: v for k, v in (("model", model), ("reasoning_effort", reasoning_effort),
+                                        ("reasoning_marker", reasoning_marker))
                       if v is not None},
         "documents": [{"document_id": d["id"], "category": d.get("category")} for d in docs],
         "missing_document_ids": missing,
@@ -5147,6 +5300,300 @@ async def curated_classify_scorecard(
                 db, pid, docs, row_id=row_id, label=label, compare_to_label=compare_to_label,
                 requested=len(ids), missing=len(missing), repeat=repeat, sampling=sampling,
                 prompt_variant=prompt_variant, model=model, reasoning_effort=reasoning_effort,
+                reasoning_marker=reasoning_marker,
+            )
+        )  # fmt: skip
+    return json.dumps(_public_job(pid), ensure_ascii=False)
+
+
+# ── chat scorecard (#1025): the chat's quality gate, counts only ──────────
+
+CHAT_SCORECARD_PRINCIPAL = "chat-scorecard"
+
+
+async def _chat_citation_checks(db, pid: str, shown: str, citations: list[dict]) -> dict[int, str]:
+    """Per cited document: does its detail (re-read through the chat's own
+    ``document_detail`` tool, in the chat scope) hold a number or date of the
+    answer? ``found`` | ``missing`` | ``unavailable``."""
+    from oncofiles.chat import grounding
+    from oncofiles.chat import scorecard as chs
+    from oncofiles.chat import tools as chat_tools
+    from oncofiles.chat.scope import chat_scope
+
+    answer_tokens = set(grounding.tokens(shown))
+    out: dict[int, str] = {}
+    for doc_id in sorted({c["document_id"] for c in citations
+                          if isinstance(c.get("document_id"), int)}):  # fmt: skip
+        with chat_scope(pid):
+            result = await chat_tools.run_tool(db, "document_detail", {"document_id": doc_id})
+        detail = json.dumps(result.data, ensure_ascii=False, default=str) if result.ok else None
+        out[doc_id] = chs.citation_value_found(answer_tokens, detail)
+    return out
+
+
+async def _chat_scorecard_job(
+    db,
+    pid: str,
+    qset,
+    *,
+    row_id: int,
+    label: str,
+    compare_to_label: str | None,
+    repeat: int,
+    model: str | None,
+) -> None:
+    """Run every question of ``qset`` through the REAL chat core
+    (``chat.core.answer_text``, chat scope, local model) ``repeat`` times.
+    DRY RUN: the chat tools are read-only and nothing is filed or stored as a
+    fact; the writes are this job's ``curated_runs`` row and the core's own
+    per-turn ``activity_log`` row (counts only). Every model call of the job
+    goes to the BACKGROUND lane (``llm.scorecard_call_overrides``), so a
+    scorecard never takes the slot reserved for a person in a chat, and gets
+    ``model`` (validated by the tool) when given. Question and answer texts
+    live in memory for one turn only (the follow-up needs the previous
+    answer); the job report and the row hold codes and counts."""
+    from oncofiles.chat import core as chat_core
+    from oncofiles.chat import scorecard as chs
+    from oncofiles.chat import tools as chat_tools
+    from oncofiles.curated import llm, llm_lanes
+
+    started = time.monotonic()
+    job = _reocr_jobs[pid]
+    cards: list[dict] = [chs.skipped_card(cat, reason) for cat, reason in qset.skipped]
+    # #1020 tuning: the arbiter's active / waiting counts at every question
+    # start; only the max per count reaches the totals (diagnosis of a wait)
+    lane_snaps: list[dict] = []
+    stopped = False
+    lang = qset.lang
+    principal = f"{CHAT_SCORECARD_PRINCIPAL}:{row_id}"
+    try:
+        progress = job["progress"] = {"turns_total": len(qset.questions) * repeat,
+                                      "turns_done": 0}  # fmt: skip
+        for run in range(1, repeat + 1):
+            answers: dict[str, tuple[str, str]] = {}  # id → (question, shown answer), in memory
+            for q in qset.questions:
+                if _stopping.is_set():
+                    stopped = True
+                    break
+                history: list[dict] = []
+                if q.follow_up_of:
+                    prior = answers.get(q.follow_up_of)
+                    if prior is None:
+                        cards.append(chs.skipped_card(q.category, "follow_up_base_missing", run))
+                        progress["turns_done"] += 1
+                        continue
+                    history = [{"role": "user", "content": prior[0]},
+                               {"role": "assistant", "content": prior[1]}]  # fmt: skip
+                messages = [*history, {"role": "user", "content": q.text}]
+                lane_snaps.append(chs.lane_snapshot(llm_lanes.status()))
+                t0 = time.monotonic()
+                with (
+                    chat_tools.record_results() as recorded,
+                    llm.scorecard_call_overrides(model=model),
+                ):
+                    out = await chat_core.answer_text(
+                        db, patient_id=pid, principal=principal, messages=messages, lang=lang
+                    )
+                seconds = time.monotonic() - t0
+                shown = chs.strip_fixed(out.get("text") or "", lang)
+                if shown and not out.get("error"):
+                    cut = shown.encode()[: chat_core.MAX_MESSAGE_BYTES - 500]
+                    answers[q.id] = (q.text, cut.decode("utf-8", "ignore"))
+                checks = await _chat_citation_checks(db, pid, shown, out.get("citations") or [])
+                c = chs.card(
+                    q, out, recorded_texts=[r.text for r in recorded],
+                    today=chat_core._today(), lang=lang, citation_checks=checks,
+                    seconds=seconds, run=run,
+                )  # fmt: skip
+                cards.append(c)
+                progress["turns_done"] += 1
+                logger.info(
+                    "chat scorecard row=%s %d/%d category=%s result=%s route=%s model_calls=%d "
+                    "seconds=%.1f",
+                    row_id, progress["turns_done"], progress["turns_total"], c["category"],
+                    c["result"], c["route"], c["model_calls"], c["seconds"],
+                )  # fmt: skip
+            if stopped:
+                break
+        totals = chs.totals(cards, repeat=repeat, lane_peak=chs.lane_peaks(lane_snaps))
+        totals["speed"]["wall_seconds"] = round(time.monotonic() - started, 1)
+        versions = chs.versions(question_set=qset.name, model=model or llm.model_id())
+        prev = await db.get_last_scorecard(
+            patient_id=pid, label_prefix=compare_to_label, before_id=row_id, kind=chs.KIND
+        )
+        prev_report = (prev or {}).get("report") or {}
+        job.update(state="done", report={
+            "kind": chs.KIND, "dry_run": True, "scorecard": chs.SCORECARD_VERSION,
+            "label": label, "partial": stopped, "versions": versions,
+            "settings": {"question_set": qset.name, "lang": lang, "repeat": repeat,
+                         "model": model or llm.model_id(), "lane": "background",
+                         "overrides": {"model": model} if model else {}},
+            "totals": totals, "gate": chs.gate(totals),
+            "compared_to": {"row_id": prev["id"], "label": prev_report.get("label"),
+                            "finished_at": prev.get("finished_at")} if prev else None,
+            **chs.compare(prev_report if prev else None, versions, totals),
+            "questions": cards,
+        })  # fmt: skip
+    except Exception as exc:
+        logger.exception("chat scorecard failed for %s", pid[:8])
+        job.update(state="failed", error=type(exc).__name__,
+                   report={"kind": chs.KIND, "dry_run": True, "label": label,
+                           "questions": cards})  # fmt: skip
+    finally:
+        job["finished_at"] = datetime.now(UTC).isoformat()
+        status = "failed"
+        if job.get("state") == "done":
+            status = "partial" if stopped else "ok"  # only "ok" is a delta baseline
+        try:
+            await db.finish_curated_run(
+                row_id, patient_id=pid, status=status, message=job.get("error") or "",
+                report=chs.persisted(job.get("report") or {}),
+            )  # fmt: skip
+        except Exception:
+            logger.exception("could not persist the chat scorecard for %s", pid[:8])
+
+
+async def _chat_question_set(db, pid: str, question_set: str):
+    """The default set built from this patient's own data, or a question file."""
+    from oncofiles.chat import core as chat_core
+    from oncofiles.chat import scorecard as chs
+
+    if question_set == "default":
+        frame = await chat_core._frame(db, pid)
+        catalog = await db.fact_catalog_rows(patient_id=pid)
+        institutions = await db.document_institution_counts(patient_id=pid)
+        today = chat_core._today()
+        # #1020: q05 / q06 expectations from the patient's own data
+        planned = await db.planned_rows(patient_id=pid, from_day=today, limit=1)
+        pages = await db.page_texts_like(patient_id=pid, patterns=chs.BLOOD_GROUP_LIKE)
+        return chs.build_default(
+            catalog,
+            institutions,
+            frame.vocab.allowed_names,
+            document_days=frame.vocab.doc_days,
+            today=today,
+            planned_ahead=len(planned),
+            blood_group_on_record=chs.mentions_blood_group(pages),
+        )
+    return await asyncio.to_thread(chs.load_file, question_set)
+
+
+async def curated_chat_scorecard(
+    ctx: Context,
+    patient_slug: str,
+    question_set: str = "default",
+    label: str | None = None,
+    compare_to_label: str | None = None,
+    model: str | None = None,
+    repeat: int = 1,
+) -> str:
+    """DRY RUN chat scorecard (#1025): the quality gate of the chat before
+    caregivers get it, and for every later model or prompt change.
+
+    Runs a question set through the REAL chat core for ONE patient (chat
+    scope as in production, read-only tools, LOCAL model on the background
+    lane, so it never takes the slot reserved for a person in a chat) and
+    reports counts and codes only: answered / refused / not found, citations
+    present and whether each cited document holds a number or date of the
+    answer (re-read through the chat's ``document_detail``), grounding
+    regenerations and replacements plus an independent re-check of every
+    shown answer, wrong-patient questions refused without a model call,
+    empty-answer guard hits, p50/p95 seconds and tokens, route mix (router vs
+    JSON loop), and a ``gate`` (0 ungrounded answers, 100 % other-person
+    refusals, citations on ≥ 95 % of answered questions, p95 ≤ 30 s; pass /
+    fail per item; thresholds to be confirmed by the maintainer).
+
+    Nothing is filed or stored as a fact. The writes are one summary row
+    (trigger ``scorecard``, report ``kind: chat``: label, settings, versions,
+    totals, gate) and the chat core's own per-turn activity row (counts
+    only); no question, answer, name or value is kept. ``delta`` against the
+    previous ok chat scorecard (or the newest whose label starts with
+    ``compare_to_label``), withheld when the scorecard version, model,
+    question set or chat prompt version differs. Poll curated_reocr_status
+    (kind ``chat_scorecard``). Admin only; refused while any curated run or a
+    job of this patient is active.
+
+    Args:
+        patient_slug: the patient (required).
+        question_set: "default" (generic questions built from this patient's
+            own lab codes, institutions, report and planned dates at run time)
+            or an absolute path to a JSON question file on the server (e.g.
+            the production questions of the private RUNBOOK; its content is
+            never stored or echoed, only a digest).
+        label: short name, e.g. "before-1025" (letters, digits, ``. _ : -``;
+            max 60); null = "chat".
+        compare_to_label: compare with the newest chat scorecard whose label
+            starts with this; null = the previous one.
+        model: LM Studio model id for this job only (dry run); null =
+            LOCAL_LLM_MODEL. Refused unless LM Studio reports it loaded.
+            Another model is another definition (no delta).
+        repeat: runs of the whole set (1-3); 2 measures stability.
+    """
+    from oncofiles.chat import scorecard as chs
+    from oncofiles.curated import llm
+    from oncofiles.tools._helpers import _require_admin_or_raise
+
+    try:
+        _require_admin_or_raise("curated_chat_scorecard")
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)})
+    if not (patient_slug or "").strip():
+        return json.dumps({"error": "patient_slug is required"})
+    label = "chat" if label is None else label
+    for name, value in (("label", label), ("compare_to_label", compare_to_label)):
+        if value is not None and not _SCORECARD_LABEL.fullmatch(str(value)):
+            return json.dumps({"error": f"{name} must be 1-60 letters, digits or . _ : - "
+                               "(starting with a letter or digit)"})  # fmt: skip
+    if isinstance(repeat, bool) or not isinstance(repeat, int) or not 1 <= repeat <= chs.MAX_REPEAT:
+        return json.dumps({"error": f"repeat must be an int, 1-{chs.MAX_REPEAT}"})
+    if not isinstance(question_set, str) or not question_set:
+        return json.dumps({"error": "question_set must be 'default' or a JSON file path"})
+    if err := llm.model_override_error(model, None):
+        return json.dumps({"error": err})
+    if not llm.configured():
+        return json.dumps({"error": "local model not configured (LOCAL_LLM_BASE_URL/MODEL)"})
+    if run_active():
+        return json.dumps({"error": "busy: a curated run or a writing job is in progress"})
+    if refused := await _model_override_refusal(model):
+        return json.dumps(refused)
+    pid = await _resolve_patient_id(patient_slug, ctx)
+    db = _get_db(ctx)
+    if _busy(pid):
+        return json.dumps({"error": "busy: a curated run, re-OCR, re-read, extraction, "
+                           "scorecard or preview is in progress for this patient"})  # fmt: skip
+    try:
+        qset = await _chat_question_set(db, pid, question_set)
+    except chs.QuestionFileError as exc:
+        return json.dumps({"error": "question_file_invalid", "reason": exc.code})
+    if not qset.questions:
+        return json.dumps({"status": "nothing to do", "skipped": len(qset.skipped)})
+    if run_active() or _busy(pid):  # re-checked after the awaits above
+        return json.dumps({"error": "busy: a curated run or job started meanwhile"})
+    previous = _reocr_jobs.get(pid)
+    _reocr_jobs[pid] = job = {
+        "state": "running", "kind": "chat_scorecard", "dry_run": True, "label": label,
+        "compare_to_label": compare_to_label, "started_at": datetime.now(UTC).isoformat(),
+        "repeat": repeat, "question_set": qset.name, "questions": len(qset.questions),
+        "skipped": len(qset.skipped), "lane": "background",
+        "overrides": {"model": model} if model else {},
+    }  # fmt: skip
+    try:
+        row_id = await db.insert_curated_run(patient_id=pid, dry_run=True, trigger="scorecard")
+    except Exception as exc:
+        if previous is not None:
+            _reocr_jobs[pid] = previous
+        else:
+            _reocr_jobs.pop(pid, None)
+        logger.exception("could not start the chat scorecard for %s", pid[:8])
+        return json.dumps({"error": f"could not record the scorecard ({type(exc).__name__})"})
+    job["run_row_id"] = row_id
+    from oncofiles.cloud_guard import local_only
+
+    with local_only("curated chat scorecard"):
+        job["task"] = asyncio.create_task(
+            _chat_scorecard_job(
+                db, pid, qset, row_id=row_id, label=label, compare_to_label=compare_to_label,
+                repeat=repeat, model=model,
             )
         )  # fmt: skip
     return json.dumps(_public_job(pid), ensure_ascii=False)
@@ -5452,6 +5899,318 @@ async def confirm_review_for(
     finally:
         job.update(state="done" if status == 200 else "failed",
                    finished_at=datetime.now(UTC).isoformat())  # fmt: skip
+
+
+# ── fact reviews journaled into the curated sidecar (#1052) ─────────────
+
+# Documents (sidecars) written per drain: one tool call, one loop pass or one
+# backfill call stays short; the rest waits in the outbox.
+FACT_REVIEW_DRAIN_DOCS = 20
+FACT_REVIEW_BACKFILL_DOCS = 20
+_FACT_REVIEW_ACTIONS = ("verified", "unverified", "corrected")
+
+
+def _journal_sidecar(doc) -> str | None:
+    """The sidecar Drive id of a curated mirror row, else None (a legacy or
+    Drive-only row, a text note without a sidecar, a deleted row)."""
+    from oncofiles import document_stage
+
+    if doc is None or doc.deleted_at is not None or not doc.gdrive_id:
+        return None
+    meta = document_stage._metadata(doc.structured_metadata)
+    if not meta or not document_stage.is_curated_row(doc.file_id, meta):
+        return None
+    if meta.get("text_source"):
+        return None
+    return document_stage._curated(meta).get("sidecar_id") or None
+
+
+async def _fact_review_entry(db, pid: str, action: str, fact: dict, fid: str | None,
+                             agent_user: str | None) -> dict | None:  # fmt: skip
+    from oncofiles.curated import fact_review_journal as fj
+
+    if action == "corrected":  # the day the extractor dated the fact (first version)
+        day = await db.original_fact_day(fact, patient_id=pid)
+    else:
+        day = (fact.get("occurred_at") or "")[:10] or None
+    at = fj.normalise_at(fact.get("updated_at")) or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return fj.make_entry(action, fact, fact_id=fid, day=day, at=at, by=fj.by_of(agent_user))
+
+
+async def journal_fact_review(db, pid: str, result: dict, agent_user: str) -> str | None:
+    """After a committed ``verify_fact`` / ``unverify_fact`` / ``correct_fact``:
+    queue the review for the fact's curated sidecar and try to write it now.
+
+    Returns None for a fact that is not on a curated mirror row with a sidecar
+    (legacy rows are unchanged), else ``written`` (in Drive now), ``pending``
+    (queued: a run or job of the patient is active, Drive is unreachable; the
+    curated loop writes it when idle) or ``skipped`` (an entry that would not
+    validate, e.g. an e-mail-like corrected text; the DB change stands).
+    """
+    action = result.get("status")
+    fact = result.get("fact") or {}
+    if action not in _FACT_REVIEW_ACTIONS or fact.get("source_document_id") is None:
+        return None
+    doc_id = int(fact["source_document_id"])
+    doc = await db.get_document(doc_id, patient_id=pid)
+    if _journal_sidecar(doc) is None:
+        return None
+    fid = fact.get("fhir_id")
+    if not fid:
+        fid = (await db.effective_fact_ids(patient_id=pid, document_ids=[doc_id])).get(fact["id"])
+    entry = await _fact_review_entry(db, pid, action, fact, fid, agent_user)
+    if entry is None:
+        return "skipped"
+    row_id = await db.enqueue_fact_review(patient_id=pid, document_id=doc_id, entry=entry)
+    try:
+        await drain_fact_review_outbox(db, pid)
+    except Exception as exc:  # the row stays pending; the loop retries
+        logger.warning("fact review journal: drain failed (%s)", type(exc).__name__)
+    state = await db.fact_review_outbox_state(row_id, patient_id=pid)
+    return "written" if state == "written" else "pending"
+
+
+async def drain_fact_review_outbox(db, pid: str, *, max_docs: int = FACT_REVIEW_DRAIN_DOCS) -> dict:
+    """Write the patient's pending fact review entries into their sidecars.
+
+    Never during a curated run, a write-capable job, a restore / confirm or a
+    held patient lock of the patient (``_confirm_blocked``: ``busy``, nothing
+    touched). Takes a ``_restoring`` slot (kind ``fact_review_journal``, so
+    ``run_active()`` counts it and CI deploys wait), holds ``patient_lock`` and
+    writes inside ``contract_writes()`` through ``drive_ops`` (one
+    ``update_text`` per sidecar, read back, never retried). A Drive error keeps
+    the rows pending (one attempt counted) and stops the drain; a refusal of
+    the sidecar (``JournalRefusedError``) or a row that is no longer curated
+    ends ``failed``. Counts only.
+    """
+    from oncofiles.curated import fact_review_journal as fj
+    from oncofiles.server import _create_patient_clients
+
+    if _confirm_blocked(pid):
+        return {"status": "busy"}
+    # the slot is reserved before any await: two drains never both start
+    _restoring[pid] = job = {
+        "kind": "fact_review_journal", "state": "running",
+        "started_at": datetime.now(UTC).isoformat(),
+    }  # fmt: skip
+    out = {"status": "ok", "written": 0, "unchanged": 0, "failed": 0, "remaining": 0}
+    try:
+        rows = await db.pending_fact_reviews(patient_id=pid)
+        if not rows:
+            out["status"] = "idle"
+            return out
+        async with patient_lock(pid):
+            try:
+                clients = await _create_patient_clients(db, pid)
+            except Exception as exc:
+                logger.warning("fact review journal: Drive client failed (%s)",
+                               type(exc).__name__)  # fmt: skip
+                clients = None
+            if not clients or clients[0] is None:
+                out.update(status="drive_unavailable", remaining=len(rows))
+                return out
+            gdrive = clients[0]
+            groups: dict[int, list[dict]] = {}
+            for r in rows:
+                groups.setdefault(r["source_document_id"], []).append(r)
+            for n, (doc_id, group) in enumerate(groups.items()):
+                ids = [r["id"] for r in group]
+                if n >= max_docs or out["status"] != "ok":
+                    out["remaining"] += len(ids)
+                    continue
+                sidecar_id = _journal_sidecar(await db.get_document(doc_id, patient_id=pid))
+                if sidecar_id is None:
+                    await db.mark_fact_reviews_failed(ids, patient_id=pid, error="not_curated",
+                                                      permanent=True)  # fmt: skip
+                    out["failed"] += len(ids)
+                    continue
+                entries = [r["entry"] for r in group]
+
+                def _blocking(sidecar_id=sidecar_id, entries=entries):
+                    from oncofiles.curated.drive_ops import DriveOps
+
+                    own = gdrive.dedicated_copy()
+                    try:
+                        with own.contract_writes():
+                            return fj.write(DriveOps(own), sidecar_id, entries)
+                    finally:
+                        own.close()
+
+                try:
+                    res = await asyncio.to_thread(_blocking)
+                except fj.JournalRefusedError as exc:
+                    await db.mark_fact_reviews_failed(ids, patient_id=pid, error=exc.code,
+                                                      permanent=True)  # fmt: skip
+                    out["failed"] += len(ids)
+                except Exception as exc:
+                    await db.mark_fact_reviews_failed(ids, patient_id=pid,
+                                                      error=type(exc).__name__)  # fmt: skip
+                    out.update(status="drive_failed")
+                    out["remaining"] += len(ids)
+                    logger.warning("fact review journal: document_id=%s write failed (%s)",
+                                   doc_id, type(exc).__name__)  # fmt: skip
+                else:
+                    await db.mark_fact_reviews_written(ids, patient_id=pid)
+                    out[res] += len(ids)
+        logger.info("fact review journal %s: %s", pid[:8], out)
+        return out
+    finally:
+        job.update(state="done", finished_at=datetime.now(UTC).isoformat())
+
+
+async def drain_fact_review_outboxes(db) -> None:
+    """The curated loop's idle pass: drain every patient with pending entries
+    whose curated work is idle (a busy patient waits for the next pass)."""
+    for pid in await db.patients_with_pending_fact_reviews():
+        if _stopping.is_set():
+            return
+        if _confirm_blocked(pid):
+            continue
+        try:
+            await drain_fact_review_outbox(db, pid)
+        except Exception as exc:
+            logger.warning("fact review journal: drain of %s failed (%s)", pid[:8],
+                           type(exc).__name__)  # fmt: skip
+
+
+async def _audit_fact_review_backfill(db, pid: str, out: dict, *, caller_hash) -> None:
+    from oncofiles.models import ActivityLogEntry
+
+    try:
+        await db.insert_activity_log(
+            ActivityLogEntry(
+                patient_id=pid,
+                session_id="curated-fact-review-backfill",
+                agent_id="mcp",
+                tool_name="curated_fact_review_backfill",
+                input_summary=json.dumps({"caller_email_hash": caller_hash, "dry_run": False}),
+                output_summary=json.dumps(
+                    {k: out.get(k) for k in ("totals", "enqueued", "drain", "remaining_documents")},
+                    default=str,
+                ),
+                duration_ms=0,
+                status="ok" if not out.get("error") else "error",
+                tags='["fact_review","curated","1052"]',
+            )
+        )
+    except Exception:
+        logger.exception("could not write the activity_log row for a fact review backfill")
+
+
+async def fact_review_backfill(db, pid: str, *, dry_run: bool = True,
+                               caller_hash: str | None = None) -> dict:  # fmt: skip
+    """Journal the patient's EXISTING verifications and corrections (#1052).
+
+    Active ``verified`` / ``corrected`` facts on curated mirror rows with a
+    sidecar, minus those the sidecar journal (as last indexed) or the outbox
+    (pending / written) already holds. Dry run: counts per document, nothing
+    written. Real run: refused while any curated work of the patient runs
+    (``patient_work_reason``); enqueues the entries of at most
+    ``FACT_REVIEW_BACKFILL_DOCS`` documents, drains them, reports
+    ``remaining_documents`` (call again), one ``activity_log`` row. Counts only.
+    """
+    from oncofiles.curated import fact_review_journal as fj
+
+    facts = await db.reviewed_curated_facts(patient_id=pid)
+    doc_ids = sorted({f["source_document_id"] for f in facts})
+    sidecars = {d: _journal_sidecar(await db.get_document(d, patient_id=pid)) for d in doc_ids}
+    fids = await db.effective_fact_ids(patient_id=pid, document_ids=doc_ids) if doc_ids else {}
+    held: set[tuple] = set()
+    for row in await db.fact_review_entries(patient_id=pid, states=("pending", "written")):
+        e = fj.clean_entry(row["entry"])
+        if e:
+            held.add((e["fact_id"], e["action"], e["at"]))
+    journals: dict[int, dict] = {}
+    per_doc: dict[int, dict] = {}
+    todo: dict[int, list[dict]] = {}
+    skipped = {"not_curated": 0, "invalid": 0}
+    for f in facts:
+        d = f["source_document_id"]
+        if not sidecars.get(d):
+            skipped["not_curated"] += 1
+            continue
+        if d not in journals:
+            journals[d] = fj.latest_by_fact(
+                await db.stored_fact_review_journal(patient_id=pid, document_id=d)
+            )
+        fid = f.get("fhir_id") or fids.get(f["id"])
+        entry = await _fact_review_entry(db, pid, f["verification"], f, fid, f.get("updated_by"))
+        if entry is None:
+            skipped["invalid"] += 1
+            continue
+        doc = per_doc.setdefault(d, {"document_id": d, "verified": 0, "corrected": 0,
+                                     "already_journaled": 0})  # fmt: skip
+        stored = journals[d].get(entry["fact_id"])
+        # idempotent: the same review (action, time, value) already in the sidecar
+        # journal or the outbox, or a NEWER sidecar entry for the fact
+        if (
+            (entry["fact_id"], entry["action"], entry["at"]) in held
+            or fj.same_review(stored, entry)
+            or (stored and stored["at"] > entry["at"])
+        ):
+            doc["already_journaled"] += 1
+            continue
+        doc[entry["action"]] += 1
+        todo.setdefault(d, []).append(entry)
+    documents = [per_doc[d] for d in sorted(per_doc)]
+    totals = {
+        "documents": len(documents),
+        "documents_to_journal": len(todo),
+        "verified": sum(x["verified"] for x in documents),
+        "corrected": sum(x["corrected"] for x in documents),
+        "already_journaled": sum(x["already_journaled"] for x in documents),
+        "skipped": skipped,
+    }
+    out: dict = {"dry_run": dry_run, "totals": totals, "documents": documents}
+    if dry_run:
+        out["result"] = "previewed"
+        return out
+    if reason := patient_work_reason(pid):
+        return {**out, "error": "busy", "reason": reason}
+    batch = list(todo)[:FACT_REVIEW_BACKFILL_DOCS]
+    enqueued = 0
+    for d in batch:
+        for entry in todo[d]:
+            await db.enqueue_fact_review(patient_id=pid, document_id=d, entry=entry)
+            enqueued += 1
+    out["enqueued"] = enqueued
+    out["drain"] = await drain_fact_review_outbox(db, pid, max_docs=FACT_REVIEW_BACKFILL_DOCS)
+    pending_docs = {r["source_document_id"] for r in await db.pending_fact_reviews(patient_id=pid)}
+    out["remaining_documents"] = len(set(todo) - set(batch)) + len(pending_docs)
+    out["result"] = "journaled"
+    await _audit_fact_review_backfill(db, pid, out, caller_hash=caller_hash)
+    return out
+
+
+async def curated_fact_review_backfill(
+    ctx: Context,
+    patient_slug: str | None = None,
+    dry_run: bool = True,
+) -> str:
+    """ADMIN: journal a patient's existing fact verifications and corrections
+    into the curated Drive sidecars (#1052), so a re-index restores them.
+
+    Dry run (default) lists per document how many verified / corrected facts
+    would be journaled and how many the sidecar or the outbox already holds;
+    nothing is written. A real run (dry_run=false) is refused while any
+    curated run or job of the patient is active, writes the entries of at most
+    20 documents (one front-matter line per sidecar, read back, the body byte
+    for byte), and reports ``remaining_documents`` (call again until zero).
+    Counts only; never a value. ``patient_slug`` is required.
+    """
+    from oncofiles.tools._helpers import _require_admin_or_raise
+
+    try:
+        _require_admin_or_raise("curated_fact_review_backfill")
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)})
+    if not (patient_slug or "").strip():
+        return json.dumps({"error": "patient_slug is required"})
+    pid = await _resolve_patient_id(patient_slug, ctx)
+    out = await fact_review_backfill(
+        _get_db(ctx), pid, dry_run=bool(dry_run), caller_hash=caller_email_hash(_caller_email())
+    )
+    return json.dumps(out, ensure_ascii=False, default=str)
 
 
 async def curated_restore_sidecar(
@@ -5795,9 +6554,14 @@ def register(mcp):
     mcp.tool()(curated_extraction_scorecard)
     # dry run (#926): re-classifies stored sidecar texts; only its summary row
     mcp.tool()(curated_classify_scorecard)
+    mcp.tool()(curated_chat_scorecard)
     # admin, user-invoked (#806): replaces a sidecar's text, its current text
     # is backed up first; never scheduled
     mcp.tool(annotations=_RETRACT_ANNOTATIONS)(curated_restore_sidecar)
     # admin, user-invoked (#831): promotes kept candidates of Tesseract-era
     # sidecars through the restore path; dry run by default, never scheduled
     mcp.tool(annotations=_RETRACT_ANNOTATIONS)(curated_promote_candidates)
+    # admin, user-invoked (#1052): journals existing fact reviews into the
+    # sidecars; dry run by default, never scheduled
+    mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False,
+                          "openWorldHint": False})(curated_fact_review_backfill)  # fmt: skip

@@ -49,7 +49,11 @@
       showOnboarding: 1, showGdriveSetup: 1, showGdriveSetupAndToggle: 1, triggerManualSync: 1,
       generateShareCode: 1, togglePatientArchive: 1, logout: 1, rotateInboundAddress: 1,
       approveQuarantine: 1, rejectQuarantine: 1, restoreQuarantine: 1, confirmReviewAsIs: 1,
-      disconnectDrive: 1, downloadPatientExport: 1
+      disconnectDrive: 1, downloadPatientExport: 1,
+      // #1024: sendChat is NOT here: in the demo it answers from the scripted
+      // set inside the page (demoSendChat) and never sends anything
+      // #1022: deleting and restoring a saved conversation write on the server
+      deleteChatConversation: 1, restoreChatConversation: 1
     };
 
     window._dispatch = function (spec, target) {
@@ -145,9 +149,17 @@
           el.textContent = text;
         }
       });
+      // Links with a page per language (#1008: /sk/privacy vs /privacy)
+      document.querySelectorAll('[data-sk-href][data-en-href]').forEach(function(el) {
+        el.setAttribute('href', el.getAttribute('data-' + dashLang + '-href'));
+      });
       // Placeholder i18n for inputs
       document.querySelectorAll('[data-sk-placeholder][data-en-placeholder]').forEach(function(el) {
         el.placeholder = dashLang === 'sk' ? el.getAttribute('data-sk-placeholder') : el.getAttribute('data-en-placeholder');
+      });
+      // aria-label i18n (#1023: the chat's suggestion group)
+      document.querySelectorAll('[data-sk-label][data-en-label]').forEach(function(el) {
+        el.setAttribute('aria-label', el.getAttribute('data-' + dashLang + '-label'));
       });
     }
 
@@ -634,6 +646,1123 @@
       }
     }
 
+    // ── Chat over this patient's records (#1023) ────────────────────────
+    // POST /api/chat streams NDJSON lines {type, data} from the chat core:
+    // status (queued | routing | tool:<name> | writing), delta (text),
+    // citation (document_id, page, label, date, unverified), done, error.
+    // The local model only; caregiver only (hidden in an admin's read-only
+    // view, the server refuses it too). History (#1022): the server keeps each
+    // conversation encrypted; the page sends conversation_id + the new question
+    // and the server reads the earlier turns itself. While the server keeps no
+    // history (done says conversation_id: null) the page sends the last few
+    // turns, as before. The conversation list (newest first), delete (armed
+    // second click) and the trash (Restore, days until the purge) use
+    // /api/chat/conversations, /api/chat/conversation, …/delete, …/restore.
+    // In the demo nothing is sent (#1024): sendChat answers from the scripted
+    // set of /api/demo-data (demoSendChat, streamed in the page), and
+    // deleteChatConversation / restoreChatConversation are in
+    // DEMO_BLOCKED_ACTIONS.
+
+    var chatEnabled = false;
+    var chatFor = null;          // patient whose suggestions are shown
+    var chatTurns = [];          // [{role, content}] of this page view
+    var chatAbort = null;        // AbortController of the running answer
+    var chatSuggestionsData = [];
+    var chatConversationId = null;  // the open stored conversation, or null = new
+    var chatConvs = [];          // live conversations (newest first)
+    var chatTrash = [];          // trashed conversations
+    var chatHistoryOn = false;   // the server keeps history (a key is configured)
+    var chatDeleteArmed = null;  // conversation id armed for delete
+    var chatDeleteTimer = null;
+    var CHAT_MAX_TURNS = 12;     // = chat.core.MAX_MESSAGES
+    var CHAT_MAX_CHARS = 2000;   // the composer's maxlength (≤ 4000 bytes in UTF-8 for SK text)
+    var CHAT_STATUS_TEXT = {
+      queued: ['Čakám na model…', 'Waiting for the model…'],
+      routing: ['Premýšľam, kde hľadať…', 'Working out where to look…'],
+      writing: ['Píšem odpoveď…', 'Writing the answer…']
+    };
+    var CHAT_TOOL_TEXT = {
+      patient_overview: ['prehľad pacienta', 'the patient overview'],
+      fact_catalog: ['zoznam meraných hodnôt', 'the list of measured values'],
+      fact_series: ['výsledky vyšetrení', 'the test results'],
+      timeline: ['časovú os', 'the timeline'],
+      search_documents: ['zoznam dokumentov', 'the document list'],
+      document_detail: ['detail dokumentu', 'a document'],
+      encounter_detail: ['detail návštevy', 'a visit'],
+      people_and_places: ['lekárov a zariadenia', 'doctors and institutions']
+    };
+    var CHAT_ERROR_TEXT = {
+      model_busy: ['Model je práve zaneprázdnený. Skúste to prosím o chvíľu.', 'The model is busy right now. Please try again in a moment.'],
+      model_unavailable: ['Model je momentálne nedostupný. Skúste to prosím neskôr.', 'The model is unavailable right now. Please try again later.'],
+      busy: ['Ešte odpovedám na vašu predchádzajúcu otázku.', 'I am still answering your previous question.'],
+      rate_limited: ['Príliš veľa otázok za krátky čas. Skúste to prosím o chvíľu.', 'Too many questions in a short time. Please try again in a moment.'],
+      daily_limit: ['Dnešný limit otázok pre tohto pacienta je vyčerpaný.', "Today's question limit for this patient has been reached."],
+      refused: ['Chat pre tohto pacienta nie je dostupný.', 'The chat is not available for this patient.'],
+      invalid_request: ['Otázku sa nepodarilo spracovať. Skráťte ju alebo začnite nový rozhovor.', 'The question could not be processed. Shorten it or start a new conversation.'],
+      conversation_gone: ['Tento rozhovor už nie je dostupný (možno je v koši). Otázka pôjde do nového rozhovoru.', 'This conversation is no longer available (it may be in the trash). Your question goes to a new conversation.'],
+      network: ['Spojenie sa prerušilo. Skúste to znova.', 'The connection was interrupted. Please try again.'],
+      internal_error: ['Nastala chyba. Skúste to prosím znova.', 'Something went wrong. Please try again.']
+    };
+
+    function chatCurrentPatient() {
+      return patientsCache.find(function (p) { return p.patient_id === currentPatientId; }) || null;
+    }
+
+    function updateChatVisibility() {
+      var card = document.getElementById('chat-card');
+      if (!card) return;
+      // the demo (#1024) always shows the chat on its invented patient
+      var show = (chatEnabled || DEMO) && !isAdminMode && !!currentPatientId;
+      card.hidden = !show;
+      if (!show) { resetChat(); return; }
+      var p = chatCurrentPatient();
+      var nameEl = document.getElementById('chat-patient-name');
+      if (nameEl) {
+        var nameSk = p ? String(p.display_name || '') : '';
+        setI18n(nameEl, nameSk, p ? String(p.display_name_en || nameSk) : '');
+      }
+    }
+
+    function clearChatLog() {
+      var log = document.getElementById('chat-log');
+      var empty = document.getElementById('chat-empty');
+      if (log) {
+        Array.prototype.slice.call(log.children).forEach(function (el) { if (el !== empty) log.removeChild(el); });
+      }
+      if (empty) empty.hidden = false;
+    }
+
+    function resetChat() {
+      chatRetryQuestion = null;  // a patient switch never resends the old question
+      if (chatAbort) { try { chatAbort.abort(); } catch (e) { /* already done */ } }
+      chatAbort = null;
+      stopChatProgress();
+      chatTurns = [];
+      chatFor = null;
+      chatSuggestionsData = [];
+      chatConversationId = null;
+      chatConvs = [];
+      chatTrash = [];
+      chatHistoryOn = false;
+      disarmChatDelete();
+      clearChatLog();
+      var sugg = document.getElementById('chat-suggestions');
+      if (sugg) clearEl(sugg);
+      renderChatConversations();
+      setChatState(null);
+      setChatRunning(false);
+    }
+
+    async function loadChat() {
+      var card = document.getElementById('chat-card');
+      if (!card || card.hidden || chatFor === currentPatientId) return;
+      chatFor = currentPatientId;
+      var data = null;
+      try {
+        data = await apiFetch('/api/chat/suggestions');
+      } catch (e) {
+        data = null;  // the chat works without suggestions
+      }
+      if (chatFor !== currentPatientId) return;  // the patient changed meanwhile
+      chatSuggestionsData = (data && Array.isArray(data.suggestions)) ? data.suggestions : [];
+      renderChatSuggestions();
+      await loadChatConversations();
+    }
+
+    // ── saved conversations (#1022) ──
+
+    async function loadChatConversations() {
+      var forPatient = currentPatientId;
+      var live = null;
+      var trash = null;
+      // one request at a time (the server holds one DB connection)
+      try { live = await apiFetch('/api/chat/conversations?trash=0'); } catch (e) { live = null; }
+      try { trash = await apiFetch('/api/chat/conversations?trash=1'); } catch (e) { trash = null; }
+      if (forPatient !== currentPatientId) return;
+      chatHistoryOn = !!(live && live.history_available);
+      chatConvs = (live && Array.isArray(live.conversations)) ? live.conversations : [];
+      chatTrash = (trash && Array.isArray(trash.conversations)) ? trash.conversations : [];
+      renderChatConversations();
+    }
+
+    function skDays(n) {
+      return n === 1 ? '1 deň' : (n >= 2 && n <= 4) ? n + ' dni' : n + ' dní';
+    }
+
+    function chatConvTitle(c) {
+      // the stored title is the start of the first question, in its own language
+      // (the demo twin carries an English *_en twin, read through loc)
+      var sk = String((c && c.title) || '').replace(/\s+/g, ' ').trim();
+      var en = String((c && (c.title_en || c.title)) || '').replace(/\s+/g, ' ').trim();
+      return sk ? [sk, en] : ['Rozhovor bez názvu', 'Untitled conversation'];
+    }
+
+    function chatConvItem(c, inTrash) {
+      var id = String(c.conversation_id || '');
+      var li = document.createElement('li');
+      li.className = 'chat-conv' + (!inTrash && id === chatConversationId ? ' is-current' : '');
+      var title = chatConvTitle(c);
+      var turns = Number(c.turns) || 0;
+      var when = c.last_at ? fmtDate(String(c.last_at).slice(0, 10)) : '';
+      var main;
+      if (inTrash) {
+        main = document.createElement('div');
+        main.className = 'chat-conv-main';
+      } else {
+        main = document.createElement('button');
+        main.type = 'button';
+        main.className = 'chat-conv-main chat-conv-open';
+        main.setAttribute('data-action', 'openChatConversation|' + id + '|@this');
+        if (id === chatConversationId) main.setAttribute('aria-current', 'true');
+      }
+      var tEl = document.createElement('span');
+      tEl.className = 'chat-conv-title';
+      main.appendChild(setI18n(tEl, title[0], title[1]));
+      var meta = document.createElement('span');
+      meta.className = 'chat-conv-meta';
+      var sk = (when ? when + ' · ' : '') + turns + ' správ';
+      var en = (when ? when + ' · ' : '') + turns + ' messages';
+      if (inTrash && c.purge_in_days != null) {
+        var left = Math.max(0, Number(c.purge_in_days) || 0);
+        sk += ' · vymaže sa o ' + skDays(left);
+        en += ' · deleted in ' + left + (left === 1 ? ' day' : ' days');
+      }
+      main.appendChild(setI18n(meta, sk, en));
+      li.appendChild(main);
+      var act = document.createElement('button');
+      act.type = 'button';
+      if (inTrash) {
+        act.className = 'copy-btn chat-conv-restore';
+        act.setAttribute('data-action', 'restoreChatConversation|' + id + '|@this');
+        setI18n(act, 'Obnoviť', 'Restore');
+      } else {
+        var armed = chatDeleteArmed === id;
+        act.className = 'copy-btn chat-conv-delete' + (armed ? ' armed' : '');
+        act.setAttribute('data-action', 'deleteChatConversation|' + id + '|@this');
+        if (armed) setI18n(act, 'Naozaj zmazať? Kliknite znova', 'Delete? Click again');
+        else setI18n(act, 'Zmazať', 'Delete');
+      }
+      li.appendChild(act);
+      return li;
+    }
+
+    function renderChatConversations() {
+      var box = document.getElementById('chat-convs');
+      var list = document.getElementById('chat-conv-list');
+      var empty = document.getElementById('chat-conv-empty');
+      var trashBox = document.getElementById('chat-trash');
+      var trashList = document.getElementById('chat-trash-list');
+      var trashSum = document.getElementById('chat-trash-summary');
+      if (!box || !list) return;
+      box.hidden = !(chatHistoryOn || chatConvs.length || chatTrash.length);
+      clearEl(list);
+      chatConvs.forEach(function (c) { if (c && c.conversation_id) list.appendChild(chatConvItem(c, false)); });
+      if (empty) empty.hidden = chatConvs.length > 0;
+      if (trashBox && trashList) {
+        clearEl(trashList);
+        chatTrash.forEach(function (c) { if (c && c.conversation_id) trashList.appendChild(chatConvItem(c, true)); });
+        trashBox.hidden = chatTrash.length === 0;
+        if (trashSum) setI18n(trashSum, 'Kôš (' + chatTrash.length + ')', 'Trash (' + chatTrash.length + ')');
+      }
+    }
+
+    function disarmChatDelete() {
+      chatDeleteArmed = null;
+      if (chatDeleteTimer) { clearTimeout(chatDeleteTimer); chatDeleteTimer = null; }
+    }
+
+    function newChatConversation() {
+      if (chatAbort) return;  // finish or stop the running answer first
+      chatConversationId = null;
+      chatTurns = [];
+      clearChatLog();
+      setChatState(null);
+      renderChatSuggestions();
+      renderChatConversations();
+      var input = document.getElementById('chat-input');
+      if (input) input.focus();
+    }
+
+    async function openChatConversation(id, el) {
+      if (chatAbort || !id) return;
+      var forPatient = currentPatientId;
+      var data = null;
+      try {
+        data = await apiFetch('/api/chat/conversation?conversation_id=' + encodeURIComponent(String(id)));
+      } catch (e) {
+        data = null;
+      }
+      if (forPatient !== currentPatientId) return;
+      if (!data || !Array.isArray(data.turns)) {
+        setChatState('error', 'Rozhovor sa nepodarilo otvoriť.', 'The conversation could not be opened.');
+        await loadChatConversations();
+        return;
+      }
+      chatConversationId = String(id);
+      chatTurns = [];
+      clearChatLog();
+      setChatState(null);
+      var sugg = document.getElementById('chat-suggestions');
+      if (sugg) clearEl(sugg);
+      data.turns.forEach(function (t) {
+        if (!t || (t.role !== 'user' && t.role !== 'assistant')) return;
+        var bubble = chatBubble(t.role);
+        if (typeof t.text !== 'string') {
+          bubble.msg.classList.add('is-unreadable');
+          setI18n(bubble.body, 'Túto správu sa nepodarilo prečítať.', 'This message could not be read.');
+          return;
+        }
+        var text = String(loc(t, 'text'));
+        if (t.role === 'assistant') renderChatAnswer(bubble.body, text, chatKnownIds(t.citations));
+        else bubble.body.textContent = text;
+        chatTurns.push({ role: t.role, content: text.slice(0, 3500) });
+        if (t.role === 'assistant') {
+          var cites = (Array.isArray(t.citations) ? t.citations : []).map(function (c) {
+            var doc = c ? findDoc(c.document_id) : null;
+            // #1052: the server resolves stored ids through source_refs (label
+            // without the patient's name, date, links); the loaded row is the
+            // fallback. Never the filename (it often carries the patient's name).
+            var cat = doc ? CATEGORY_TEXT[doc.category] : null;
+            return {
+              document_id: c && c.document_id, page: c && c.page, fact_id: c && c.fact_id,
+              doc_label: (c && c.doc_label) || (cat ? cat[0] : ''),
+              doc_label_en: (c && c.doc_label_en) || (cat ? cat[1] : ''),
+              doc_date: (c && c.doc_date) || (doc ? doc.document_date : null),
+              dashboard_url: c && c.dashboard_url, drive_url: c && c.drive_url
+            };
+          });
+          chatAppendSources(bubble, cites);
+          chatAppendTrace(bubble, t.trace_id);
+        }
+      });
+      renderChatConversations();
+      var log = document.getElementById('chat-log');
+      if (log) log.scrollTop = log.scrollHeight;
+      var input = document.getElementById('chat-input');
+      if (input && el) input.focus();
+    }
+
+    async function chatConversationWrite(action, id) {
+      var resp = await fetch('/api/chat/conversation/' + action, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': authHeader() },
+        body: JSON.stringify({ patient_id: currentPatientId, conversation_id: String(id) })
+      });
+      if (resp.status === 401) { logout(); return false; }
+      return resp.ok;
+    }
+
+    async function deleteChatConversation(id, btn) {
+      if (!currentPatientId || isAdminMode || !id) return;
+      id = String(id);
+      if (chatDeleteArmed !== id) {
+        disarmChatDelete();
+        chatDeleteArmed = id;
+        renderChatConversations();
+        chatDeleteTimer = setTimeout(function () { disarmChatDelete(); renderChatConversations(); }, 6000);
+        return;
+      }
+      disarmChatDelete();
+      if (btn) btn.disabled = true;
+      var ok = false;
+      try { ok = await chatConversationWrite('delete', id); } catch (e) { ok = false; }
+      if (ok) {
+        if (chatConversationId === id) newChatConversation();
+        setChatState('info', 'Rozhovor je v koši. Dá sa obnoviť ešte 30 dní.',
+          'The conversation is in the trash. It can be restored for 30 days.');
+      } else {
+        setChatState('error', 'Rozhovor sa teraz nepodarilo zmazať. Skúste to neskôr.',
+          'The conversation could not be deleted right now. Try again later.');
+      }
+      await loadChatConversations();
+    }
+
+    async function restoreChatConversation(id, btn) {
+      if (!currentPatientId || isAdminMode || !id) return;
+      if (btn) btn.disabled = true;
+      var ok = false;
+      try { ok = await chatConversationWrite('restore', String(id)); } catch (e) { ok = false; }
+      if (ok) setChatState('info', 'Rozhovor je obnovený.', 'The conversation is restored.');
+      else setChatState('error', 'Rozhovor sa teraz nepodarilo obnoviť. Skúste to neskôr.',
+        'The conversation could not be restored right now. Try again later.');
+      await loadChatConversations();
+    }
+
+    function renderChatSuggestions() {
+      var host = document.getElementById('chat-suggestions');
+      if (!host) return;
+      clearEl(host);
+      host.setAttribute('data-sk-label', 'Návrhy otázok');
+      host.setAttribute('data-en-label', 'Suggested questions');
+      host.setAttribute('aria-label', dashLang === 'sk' ? 'Návrhy otázok' : 'Suggested questions');
+      if (chatTurns.length) return;  // only before the first question
+      chatSuggestionsData.forEach(function (q, i) {
+        if (!q || typeof q.sk !== 'string' || typeof q.en !== 'string') return;
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'chat-chip';
+        b.setAttribute('data-action', 'askChatSuggestion|' + i + '|@this');
+        setI18n(b, q.sk, q.en);
+        host.appendChild(b);
+      });
+    }
+
+    function askChatSuggestion(i, el) {
+      var q = chatSuggestionsData[Number(i)];
+      var input = document.getElementById('chat-input');
+      if (!q || !input) return;
+      input.value = dashLang === 'sk' ? q.sk : q.en;
+      window._dispatch('sendChat', el);  // the demo answers from its scripted set
+    }
+
+    function setChatState(kind, sk, en) {
+      var el = document.getElementById('chat-state');
+      if (!el) return;
+      if (!kind) { el.hidden = true; el.textContent = ''; el.className = 'chat-state'; return; }
+      el.className = 'chat-state is-' + kind;
+      clearEl(el);
+      var mark = document.createElement('span');
+      mark.className = 'state-mark ' + (kind === 'error' ? 'attention' : 'progress');
+      mark.setAttribute('aria-hidden', 'true');
+      el.appendChild(mark);
+      el.appendChild(setI18n(document.createElement('span'), sk, en));
+      el.hidden = false;
+    }
+
+    function chatStatusText(status) {
+      if (CHAT_STATUS_TEXT[status]) return CHAT_STATUS_TEXT[status];
+      if (String(status).indexOf('tool:') === 0) {
+        var t = CHAT_TOOL_TEXT[String(status).slice(5)] || ['dokumenty', 'the records'];
+        return ['Čítam ' + t[0] + '…', 'Reading ' + t[1] + '…'];
+      }
+      return CHAT_STATUS_TEXT.routing;
+    }
+
+    function setChatRunning(on) {
+      var send = document.getElementById('chat-send-btn');
+      var stop = document.getElementById('chat-stop-btn');
+      var input = document.getElementById('chat-input');
+      if (send) send.hidden = on;
+      if (stop) stop.hidden = !on;
+      if (input) input.setAttribute('aria-busy', on ? 'true' : 'false');
+      if (!on && stop && document.activeElement === stop && input) input.focus();
+    }
+
+    // ── #1026: "still working" under the pending answer ──
+    // The server sends a heartbeat every few silent seconds (elapsed seconds,
+    // phase, queue position) and an ETA (eta_s = the median duration of recent
+    // turns of the expected route) on the first status and again once the
+    // route is known. Shown here: the phase in plain words, the elapsed
+    // seconds and "about N s left", counting down; past the ETA "taking longer
+    // than usual"; 15 s without any line "no response yet, still trying";
+    // after 120 s of silence a Retry button. Stop always works.
+    var CHAT_SILENT_MS = 15000;
+    var CHAT_RETRY_MS = 120000;
+    var chatProgress = null;       // the running turn's progress state
+    var chatRetryQuestion = null;  // set by retryChat: resend after the abort
+
+    function chatTickMs() {
+      return demoReducedMotion() ? 5000 : 1000;  // fewer updates with reduced motion
+    }
+
+    function startChatProgress(answer, question) {
+      stopChatProgress();
+      var box = document.createElement('div');
+      box.className = 'chat-progress';
+      var mark = document.createElement('span');
+      mark.className = 'state-mark progress chat-progress-mark';
+      mark.setAttribute('aria-hidden', 'true');
+      var phase = document.createElement('span');
+      phase.className = 'chat-progress-phase';
+      // the ticking numbers are visual only: the log would announce every tick
+      var time = document.createElement('span');
+      time.className = 'chat-progress-time';
+      time.setAttribute('aria-hidden', 'true');
+      var retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'copy-btn chat-retry';
+      retry.hidden = true;
+      retry.setAttribute('data-action', 'retryChat');
+      setI18n(retry, 'Skúsiť znova', 'Retry');
+      box.appendChild(mark);
+      box.appendChild(phase);
+      box.appendChild(time);
+      box.appendChild(retry);
+      answer.msg.appendChild(box);
+      var now = Date.now();
+      chatProgress = {
+        box: box, phaseEl: phase, timeEl: time, retryEl: retry, question: question,
+        start: now, last: now, phase: 'queued', position: 0, eta: null, timer: null,
+        phaseKey: ''
+      };
+      renderChatProgress();
+      chatProgress.timer = setInterval(renderChatProgress, chatTickMs());
+    }
+
+    function stopChatProgress() {
+      if (!chatProgress) return;
+      if (chatProgress.timer) clearInterval(chatProgress.timer);
+      if (chatProgress.box && chatProgress.box.parentNode) chatProgress.box.parentNode.removeChild(chatProgress.box);
+      chatProgress = null;
+    }
+
+    /** A line of the stream arrived: phase, position and ETA from its data. */
+    function noteChatProgress(type, d) {
+      if (!chatProgress) return;
+      chatProgress.last = Date.now();
+      if (type === 'status' && d.status) { chatProgress.phase = String(d.status); chatProgress.position = 0; }
+      if (type === 'heartbeat') {
+        if (d.phase) chatProgress.phase = String(d.phase);
+        chatProgress.position = Number(d.position) > 0 ? Number(d.position) : 0;
+      }
+      if ((type === 'status' || type === 'heartbeat') && Number(d.eta_s) > 0) chatProgress.eta = Number(d.eta_s);
+      renderChatProgress();
+    }
+
+    /** [sk, en] of the phase line. */
+    function chatProgressPhaseText(p, silentMs) {
+      if (silentMs >= CHAT_SILENT_MS) return ['Spojenie mlčí, skúšam ďalej…', 'No response yet, still trying…'];
+      if (p.phase === 'queued' && p.position > 0) {
+        return ['Čakám na model (v poradí ' + p.position + '.)…', 'Waiting for the model (number ' + p.position + ' in line)…'];
+      }
+      return chatStatusText(p.phase);
+    }
+
+    function renderChatProgress() {
+      var p = chatProgress;
+      if (!p) return;
+      var now = Date.now();
+      var elapsed = Math.max(0, Math.floor((now - p.start) / 1000));
+      var silent = now - p.last;
+      var ph = chatProgressPhaseText(p, silent);
+      var over = p.eta !== null && elapsed >= p.eta;
+      if (over && silent < CHAT_SILENT_MS) ph = ['Trvá to dlhšie ako zvyčajne…', 'Taking longer than usual…'];
+      var key = ph[0];
+      if (key !== p.phaseKey) { p.phaseKey = key; setI18n(p.phaseEl, ph[0], ph[1]); }
+      var sk = elapsed + ' s';
+      var en = elapsed + ' s';
+      if (p.eta !== null && !over) {
+        var left = p.eta - elapsed;
+        sk += ' · asi ešte ' + left + ' s';
+        en += ' · about ' + left + ' s left';
+      }
+      setI18n(p.timeEl, sk, en);
+      p.retryEl.hidden = silent < CHAT_RETRY_MS;
+    }
+
+    /** Retry after a long silence: stop this request and ask the same question again. */
+    function retryChat() {
+      if (!chatProgress || !chatAbort) return;
+      chatRetryQuestion = chatProgress.question;
+      stopChat();
+    }
+
+    function chatBubble(role) {
+      var log = document.getElementById('chat-log');
+      var empty = document.getElementById('chat-empty');
+      if (empty) empty.hidden = true;
+      var msg = document.createElement('div');
+      msg.className = 'chat-msg chat-' + role;
+      var who = document.createElement('span');
+      who.className = 'sr-only';
+      setI18n(who, role === 'user' ? 'Vy:' : 'Odpoveď:', role === 'user' ? 'You:' : 'Answer:');
+      msg.appendChild(who);
+      var body = document.createElement('div');
+      body.className = 'chat-body';
+      msg.appendChild(body);
+      log.appendChild(msg);
+      log.scrollTop = log.scrollHeight;
+      return { msg: msg, body: body };
+    }
+
+    function chatError(bubble, code) {
+      var t = CHAT_ERROR_TEXT[code] || CHAT_ERROR_TEXT.internal_error;
+      bubble.msg.classList.add('is-error');
+      clearEl(bubble.body);
+      var mark = document.createElement('span');
+      mark.className = 'state-mark attention';
+      mark.setAttribute('aria-hidden', 'true');
+      bubble.body.appendChild(mark);
+      bubble.body.appendChild(setI18n(document.createElement('span'), t[0], t[1]));
+      setChatState(null);
+    }
+
+    function chatCitationChip(c) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'chat-cite' + (c.unverified ? ' is-unverified' : '');
+      b.setAttribute('data-action', 'openChatCitation|' + Number(c.document_id) + '|@this|' + (Number(c.page) > 0 ? Number(c.page) : 0));
+      // #1020: the core names the cited document by its category (or a short
+      // title without the patient's name) in doc_label / doc_label_en; never
+      // the raw filename. The demo's scripted citations (#1024) carry label /
+      // label_en (an English twin of the label).
+      var label = String(c.doc_label || c.label || '').slice(0, 60);
+      var labelEn = String(c.doc_label_en || c.label_en || c.doc_label || c.label || '').slice(0, 60);
+      var when = c.doc_date || c.date;
+      var date = when ? fmtDate(String(when).slice(0, 10)) : '';
+      var parts = [label || 'Dokument'];
+      var partsEn = [labelEn || 'Document'];
+      if (date) { parts.push(date); partsEn.push(date); }
+      var sk = parts.join(' · ') + (c.page ? ' · s. ' + Number(c.page) : '');
+      var en = partsEn.join(' · ') + (c.page ? ' · p. ' + Number(c.page) : '');
+      if (c.unverified) {
+        var mark = document.createElement('span');
+        mark.className = 'state-mark progress';
+        mark.setAttribute('aria-hidden', 'true');
+        b.appendChild(mark);
+        sk += ' (neoverené)';
+        en += ' (unverified)';
+      }
+      b.appendChild(setI18n(document.createElement('span'), sk, en));
+      return b;
+    }
+
+    /** #1020: simple markdown in an assistant answer. Pipe tables become a real
+     *  table (scrollable at phone width) and bullet / numbered lines a list;
+     *  everything else stays plain text with its line breaks. Built only with
+     *  createElement + textContent only: the model's text is never parsed as markup. */
+    var CHAT_TABLE_ROW = /^\s*\|.*\|\s*$/;
+    var CHAT_TABLE_SEP = /^\s*\|?(\s*:?-{2,}:?\s*\|)+\s*(:?-{2,}:?\s*)?\|?\s*$/;
+    var CHAT_LIST_ITEM = /^\s*(?:[-*•]|\d{1,3}[.)])\s+/;
+
+    function chatPlain(s) {
+      // emphasis markers would show as raw characters: drop them, keep the words
+      return String(s).replace(/\*\*([^*]+)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1');
+    }
+
+    function chatTableCells(line) {
+      var s = String(line).trim();
+      if (s.charAt(0) === '|') s = s.slice(1);
+      if (s.charAt(s.length - 1) === '|') s = s.slice(0, -1);
+      return s.split('|').map(function (c) { return chatPlain(c.trim()); });
+    }
+
+    function chatTable(head, rows, known) {
+      var wrap = document.createElement('div');
+      wrap.className = 'chat-table-wrap';
+      wrap.setAttribute('tabindex', '0');  // keyboard scroll when wider than the phone
+      wrap.setAttribute('role', 'region');
+      wrap.setAttribute('aria-label', dashLang === 'sk' ? 'Tabuľka' : 'Table');
+      var table = document.createElement('table');
+      table.className = 'chat-table';
+      var thead = document.createElement('thead');
+      var tr = document.createElement('tr');
+      head.forEach(function (cell) {
+        var th = document.createElement('th');
+        th.setAttribute('scope', 'col');
+        th.textContent = cell;
+        tr.appendChild(th);
+      });
+      thead.appendChild(tr);
+      table.appendChild(thead);
+      var tbody = document.createElement('tbody');
+      rows.forEach(function (cells) {
+        var row = document.createElement('tr');
+        for (var k = 0; k < Math.max(head.length, cells.length); k++) {
+          var td = document.createElement('td');
+          chatTextWithRefs(td, cells[k] == null ? '' : cells[k], known);
+          row.appendChild(td);
+        }
+        tbody.appendChild(row);
+      });
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      return wrap;
+    }
+
+    /** #1051: inline references "[doc 413 …]" / "[doc 9, 2027-…]" in an answer
+     *  become buttons that open that document, but ONLY for ids this answer's
+     *  citations or tool results named (``known``): an id the model invented
+     *  stays plain text. Built with createElement + textContent only. */
+    var CHAT_DOC_REF = /\[doc\s*#?\s*(\d{1,12})([^\]\n]{0,80})\]/gi;
+
+    function chatTextWithRefs(parent, text, known) {
+      var s = String(text);
+      var hits = [];
+      var m;
+      CHAT_DOC_REF.lastIndex = 0;
+      while (known && known.size && (m = CHAT_DOC_REF.exec(s)) !== null) {
+        if (known.has(Number(m[1]))) hits.push({ index: m.index, text: m[0], id: Number(m[1]) });
+      }
+      if (!hits.length) { parent.textContent = s; return parent; }  // plain text, as before
+      var last = 0;
+      for (var h = 0; h < hits.length; h++) {
+        m = hits[h];
+        var id = m.id;
+        if (m.index > last) parent.appendChild(document.createTextNode(s.slice(last, m.index)));
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'chat-doc-ref';
+        b.textContent = m.text;
+        b.setAttribute('aria-label', (dashLang === 'sk' ? 'Otvoriť dokument ' : 'Open document ') + id);
+        b.setAttribute('data-action', 'openChatCitation|' + id + '|@this|0');
+        parent.appendChild(b);
+        last = m.index + m.text.length;
+      }
+      if (last < s.length) parent.appendChild(document.createTextNode(s.slice(last)));
+      return parent;
+    }
+
+    /** The document ids an answer may link inline: its citations plus the
+     *  tool-result ids the core sent in ``done.doc_ids``. */
+    function chatKnownIds(citations, extra) {
+      var known = new Set();
+      (citations || []).forEach(function (c) { if (c && Number(c.document_id) > 0) known.add(Number(c.document_id)); });
+      (extra || []).forEach(function (id) { if (Number(id) > 0) known.add(Number(id)); });
+      return known;
+    }
+
+    function renderChatAnswer(el, text, known) {
+      clearEl(el);
+      var lines = String(text || '').split('\n');
+      var plain = [];
+      var flush = function () {
+        while (plain.length && !plain[0].trim()) plain.shift();
+        while (plain.length && !plain[plain.length - 1].trim()) plain.pop();
+        if (plain.length) {
+          var p = document.createElement('div');
+          p.className = 'chat-text';
+          chatTextWithRefs(p, chatPlain(plain.join('\n')), known);
+          el.appendChild(p);
+        }
+        plain = [];
+      };
+      var i = 0;
+      while (i < lines.length) {
+        var line = lines[i];
+        if (CHAT_TABLE_ROW.test(line) && i + 1 < lines.length && CHAT_TABLE_SEP.test(lines[i + 1])) {
+          flush();
+          var head = chatTableCells(line);
+          var rows = [];
+          i += 2;
+          while (i < lines.length && CHAT_TABLE_ROW.test(lines[i])) {
+            rows.push(chatTableCells(lines[i]));
+            i++;
+          }
+          el.appendChild(chatTable(head, rows, known));
+          continue;
+        }
+        if (CHAT_LIST_ITEM.test(line)) {
+          flush();
+          var ordered = /^\s*\d/.test(line);
+          var list = document.createElement(ordered ? 'ol' : 'ul');
+          list.className = 'chat-list';
+          while (i < lines.length && CHAT_LIST_ITEM.test(lines[i]) && /^\s*\d/.test(lines[i]) === ordered) {
+            var li = document.createElement('li');
+            chatTextWithRefs(li, chatPlain(lines[i].replace(CHAT_LIST_ITEM, '')), known);
+            list.appendChild(li);
+            i++;
+          }
+          el.appendChild(list);
+          continue;
+        }
+        plain.push(line);
+        i++;
+      }
+      flush();
+      return el;
+    }
+
+    function openChatCitation(id, el, page) {
+      // #1051: the quick look of a listed row; a row not loaded (inbox, not yet
+      // indexed) goes the deep-link way (ACL'd detail, neutral 404)
+      var docId = Number(id);
+      var pg = Number(page) > 0 ? Number(page) : null;
+      if (findDoc(docId)) { quickLook.page = pg; openQuickLook(docId, el); return; }
+      openDocById(docId, pg, el);
+    }
+
+    function chatMessages() {
+      // the last turns, oldest first, ending with the question just asked
+      return chatTurns.slice(-CHAT_MAX_TURNS).map(function (t) { return { role: t.role, content: t.content }; });
+    }
+
+    // ── the scripted demo chat (#1024) ──
+    // /demo answers from chat_script in the /api/demo-data payload: a suggested
+    // question gets its pre-written answer and citations, any other text the
+    // one fixed free-text answer. The answer is streamed here in small chunks
+    // (20–40 ms apart) so it looks like the real thing; with
+    // prefers-reduced-motion it appears at once. No request is ever made.
+    var DEMO_CHUNK_MIN_MS = 20;
+    var DEMO_CHUNK_MAX_MS = 40;
+
+    function demoChatScript() {
+      return (demoData && demoData.dashboard && demoData.dashboard.chat_script) || {};
+    }
+
+    function demoChatNorm(s) {
+      return String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    }
+
+    /** The scripted answer for a question: a suggestion's, else the free-text one. */
+    function demoChatAnswer(text) {
+      var script = demoChatScript();
+      var answers = Array.isArray(script.answers) ? script.answers : [];
+      var q = demoChatNorm(text);
+      for (var i = 0; i < chatSuggestionsData.length; i++) {
+        var s = chatSuggestionsData[i] || {};
+        if (answers[i] && (demoChatNorm(s.sk) === q || demoChatNorm(s.en) === q)) return answers[i];
+      }
+      var free = script.free_text || {};
+      return { status: [], text: String(free.text || ''), text_en: String(free.text_en || ''), citations: [], free: true };
+    }
+
+    // #1026: the free-text reply follows the language of the QUESTION, not the
+    // UI (as the real chat does): Slovak or English; any other language → EN.
+    var DEMO_SK_WORDS = ['je', 'sú', 'aký', 'aká', 'aké', 'akú', 'ako', 'kedy', 'čo', 'kde', 'prečo', 'mám', 'moja',
+      'moje', 'môj', 'bol', 'bola', 'bolo', 'som', 'sa', 'na', 'v', 'vo', 'z', 'zo', 'pre', 'ktoré', 'ktorý', 'mi',
+      'posledná', 'posledný', 'hodnota', 'správa', 'výsledky', 'lekár', 'prosím', 'ďakujem', 'nie', 'áno'];
+    var DEMO_EN_WORDS = ['the', 'what', 'is', 'was', 'are', 'my', 'when', 'how', 'which', 'of', 'and', 'did', 'do',
+      'does', 'last', 'latest', 'value', 'report', 'next', 'please', 'show', 'me', 'in', 'from', 'have', 'i', 'it'];
+
+    /** 'sk' or 'en' for a question: Slovak letters and words vs English words. */
+    function demoQuestionLang(text) {
+      var t = String(text || '').toLowerCase();
+      // letters of other languages (Czech ě ř ů, German ö ü ß, Polish, Hungarian, Cyrillic …): not Slovak
+      if (/[ěřůöüßąęłśźżćńőűñçàèùâêîûëïõЀ-ӿ]/.test(t)) return 'en';
+      var sk = 0;
+      var en = 0;
+      if (/[ľĺŕôäťďň]/.test(t)) sk += 3;          // Slovak-only letters
+      if (/[áčéíóšúýž]/.test(t)) sk += 1;          // shared with Czech
+      var words = t.match(/[a-záäčďéíĺľňóôŕšťúýž]+/g) || [];
+      words.forEach(function (w) {
+        if (DEMO_SK_WORDS.indexOf(w) !== -1) sk += 2;
+        if (DEMO_EN_WORDS.indexOf(w) !== -1) en += 2;
+      });
+      return sk > en && sk >= 2 ? 'sk' : 'en';
+    }
+
+    function demoReducedMotion() {
+      try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); }
+      catch (e) { return false; }
+    }
+
+    function demoSleep(ms, signal) {
+      return new Promise(function (resolve) {
+        if (signal.aborted) { resolve(); return; }
+        var t = setTimeout(resolve, ms);
+        signal.addEventListener('abort', function () { clearTimeout(t); resolve(); }, { once: true });
+      });
+    }
+
+    /** Small chunks of a few words each, keeping the spaces. */
+    function demoChunks(text) {
+      var words = String(text).match(/\S+\s*/g) || [];
+      var out = [];
+      for (var i = 0; i < words.length;) {
+        var n = 1 + Math.floor(Math.random() * 3);
+        out.push(words.slice(i, i + n).join(''));
+        i += n;
+      }
+      return out;
+    }
+
+    async function demoSendChat() {
+      var input = document.getElementById('chat-input');
+      if (!input || chatAbort) return;
+      var text = String(input.value || '').trim().slice(0, CHAT_MAX_CHARS);
+      if (!text) { input.focus(); return; }
+      input.value = '';
+      var forPatient = currentPatientId;
+      var reply = demoChatAnswer(text);
+      chatTurns.push({ role: 'user', content: text });
+      var sugg = document.getElementById('chat-suggestions');
+      if (sugg) clearEl(sugg);
+      chatBubble('user').body.textContent = text;
+      var answer = chatBubble('assistant');
+      answer.msg.classList.add('is-streaming');
+      var ac = new AbortController();
+      chatAbort = ac;
+      setChatRunning(true);
+      var sk = String(reply.text || '');
+      var en = String(reply.text_en || sk);
+      if (reply.free) {
+        // the fixed free-text reply in the question's language, kept on a UI switch
+        var asked = demoQuestionLang(text) === 'sk' ? sk : en;
+        sk = asked;
+        en = asked;
+      }
+      var shown = dashLang === 'sk' ? sk : en;
+      var log = document.getElementById('chat-log');
+      try {
+        if (demoReducedMotion()) {
+          answer.body.textContent = shown;  // no animation: the whole text at once
+        } else {
+          var steps = ['queued', 'routing'].concat((reply.status || []).map(function (t) { return 'tool:' + t; }), ['writing']);
+          for (var s = 0; s < steps.length && !ac.signal.aborted; s++) {
+            var st = chatStatusText(steps[s]);
+            setChatState('progress', st[0], st[1]);
+            await demoSleep(260, ac.signal);
+          }
+          var raw = '';
+          var chunks = demoChunks(shown);
+          for (var c = 0; c < chunks.length && !ac.signal.aborted; c++) {
+            raw += chunks[c];
+            answer.body.textContent = raw;
+            if (log) log.scrollTop = log.scrollHeight;
+            await demoSleep(DEMO_CHUNK_MIN_MS + Math.floor(Math.random() * (DEMO_CHUNK_MAX_MS - DEMO_CHUNK_MIN_MS + 1)), ac.signal);
+          }
+        }
+      } finally {
+        if (chatAbort === ac) chatAbort = null;
+        setChatRunning(false);
+      }
+      if (forPatient !== currentPatientId) return;
+      answer.msg.classList.remove('is-streaming');
+      if (ac.signal.aborted) {
+        answer.msg.classList.add('is-stopped');
+        var note = document.createElement('p');
+        note.className = 'chat-stopped';
+        answer.msg.appendChild(setI18n(note, 'Zastavené.', 'Stopped.'));
+        chatTurns.pop();
+        setChatState(null);
+        return;
+      }
+      setI18n(answer.body, sk, en);  // both languages, so the language switch follows
+      chatTurns.push({ role: 'assistant', content: shown.slice(0, 3500) });
+      chatAppendSources(answer, Array.isArray(reply.citations) ? reply.citations : []);
+      chatAppendTrace(answer, DEMO_TRACE_ID);  // #1049: an invented trace (demoRoute)
+      setChatState(null);
+      if (log) log.scrollTop = log.scrollHeight;
+    }
+
+    async function sendChat() {
+      if (DEMO) { await demoSendChat(); return; }  // #1024: scripted, never a request
+      var input = document.getElementById('chat-input');
+      if (!input || chatAbort) return;
+      var text = String(input.value || '').trim().slice(0, CHAT_MAX_CHARS);
+      if (!text) { input.focus(); return; }
+      input.value = '';
+      var forPatient = currentPatientId;
+      chatTurns.push({ role: 'user', content: text });
+      var sugg = document.getElementById('chat-suggestions');
+      if (sugg) clearEl(sugg);
+      chatBubble('user').body.textContent = text;
+      var answer = chatBubble('assistant');
+      answer.msg.classList.add('is-streaming');
+      setChatState(null);
+      startChatProgress(answer, text);  // #1026: phase, elapsed, ETA under the answer
+      var ac = new AbortController();
+      chatAbort = ac;
+      setChatRunning(true);
+      var raw = '';
+      var citations = [];
+      var answerDocIds = [];  // #1051: tool-result ids the answer may link inline
+      var disclaimer = '';
+      var errorCode = null;
+      var traceId = null;  // #1049: the owner-only trace of this answer (done / error)
+      var done = false;
+      var sentConversation = chatConversationId;
+      var newConversation = null;
+      // a stored conversation: the server reads the earlier turns itself
+      var payload = { patient_id: forPatient, lang: dashLang, messages: chatMessages() };
+      if (sentConversation) {
+        payload.conversation_id = sentConversation;
+        payload.messages = [{ role: 'user', content: text }];
+      }
+      try {
+        var resp = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Authorization': authHeader(), 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: ac.signal
+        });
+        if (resp.status === 401) { logout(); return; }
+        if (!resp.ok || !resp.body) {
+          errorCode = (resp.status === 404 && sentConversation) ? 'conversation_gone'
+            : resp.status === 409 ? 'busy'
+            : resp.status === 429 ? 'rate_limited'
+            : (resp.status === 404 || resp.status === 403) ? 'refused'
+            : (resp.status === 400 || resp.status === 413) ? 'invalid_request'
+            : 'internal_error';
+        } else {
+          var reader = resp.body.getReader();
+          var decoder = new TextDecoder();
+          var buf = '';
+          var handle = function (line) {
+            if (!line.trim()) return;
+            var ev;
+            try { ev = JSON.parse(line); } catch (e) { return; }
+            var d = (ev && ev.data) || {};
+            noteChatProgress(ev.type, d);  // every line proves the turn is alive
+            if (ev.type === 'status' || ev.type === 'heartbeat') {
+              // shown under the pending answer (renderChatProgress)
+            } else if (ev.type === 'delta') {
+              raw += String(d.text || '');
+              answer.body.textContent = raw;
+              var log = document.getElementById('chat-log');
+              if (log) log.scrollTop = log.scrollHeight;
+            } else if (ev.type === 'citation') {
+              citations.push(d);
+            } else if (ev.type === 'done') {
+              done = true;
+              disclaimer = String(d.disclaimer || '');
+              if (Array.isArray(d.doc_ids)) answerDocIds = d.doc_ids;
+              if (typeof d.conversation_id === 'string' && d.conversation_id) newConversation = d.conversation_id;
+              if (typeof d.trace_id === 'string') traceId = d.trace_id;
+            } else if (ev.type === 'error') {
+              errorCode = String(d.code || 'internal_error');
+              if (typeof d.trace_id === 'string') traceId = d.trace_id;
+            }
+          };
+          while (true) {
+            var chunk = await reader.read();
+            if (chunk.done) break;
+            buf += decoder.decode(chunk.value, { stream: true });
+            var lines = buf.split('\n');
+            buf = lines.pop();
+            lines.forEach(handle);
+          }
+          handle(buf);
+          if (!done && !errorCode) errorCode = 'network';
+        }
+      } catch (e) {
+        if (ac.signal.aborted) {
+          stopChatProgress();
+          if (chatAbort === ac) chatAbort = null;
+          setChatRunning(false);
+          answer.msg.classList.remove('is-streaming');
+          answer.msg.classList.add('is-stopped');
+          var note = document.createElement('p');
+          note.className = 'chat-stopped';
+          answer.msg.appendChild(setI18n(note, 'Zastavené.', 'Stopped.'));
+          chatTurns.pop();  // the stopped question is not sent again as history
+          setChatState(null);
+          var again = chatRetryQuestion;
+          chatRetryQuestion = null;
+          if (again && forPatient === currentPatientId) {
+            // #1026 Retry: the same question once more, after the server let go of the turn
+            setTimeout(function () {
+              var box = document.getElementById('chat-input');
+              if (!box || chatAbort) return;
+              box.value = again;
+              window._dispatch('sendChat', box);
+            }, 800);
+          }
+          return;
+        }
+        errorCode = 'network';
+      } finally {
+        stopChatProgress();
+        if (chatAbort === ac) chatAbort = null;
+        setChatRunning(false);
+      }
+      if (forPatient !== currentPatientId) return;  // switched patient: the log was reset
+      answer.msg.classList.remove('is-streaming');
+      if (errorCode) {
+        chatTurns.pop();
+        chatError(answer, errorCode);
+        chatAppendTrace(answer, traceId);
+        if (errorCode === 'conversation_gone') {
+          // the next question starts a new conversation; the list shows where it went
+          chatConversationId = null;
+          chatTurns = [];
+          await loadChatConversations();
+        }
+        return;
+      }
+      // The disclaimer the core appends goes on its own line under the answer.
+      var body = raw;
+      if (disclaimer && body.slice(-disclaimer.length) === disclaimer) {
+        body = body.slice(0, -disclaimer.length).replace(/\s+$/, '');
+      }
+      // #1020: tables and lists as real HTML; #1051: known "[doc N]" refs as links
+      renderChatAnswer(answer.body, body, chatKnownIds(citations, answerDocIds));
+      chatTurns.push({ role: 'assistant', content: body.slice(0, 3500) });
+      chatAppendSources(answer, citations);
+      chatAppendTrace(answer, traceId);
+      setChatState(null);
+      // #1022: the server stored the turn; the next question continues it
+      if (newConversation) {
+        chatConversationId = newConversation;
+        await loadChatConversations();
+      } else if (sentConversation) {
+        await loadChatConversations();
+      }
+    }
+
+    /** Citation chips and the disclaimer under an answer (live or reopened). */
+    function chatAppendSources(answer, citations) {
+      if (citations && citations.length) {
+        var cites = document.createElement('div');
+        cites.className = 'chat-cites';
+        cites.setAttribute('role', 'group');
+        cites.setAttribute('data-sk-label', 'Zdroje');
+        cites.setAttribute('data-en-label', 'Sources');
+        cites.setAttribute('aria-label', dashLang === 'sk' ? 'Zdroje' : 'Sources');
+        citations.forEach(function (c) {
+          if (c && Number(c.document_id) > 0) cites.appendChild(chatCitationChip(c));
+        });
+        answer.msg.appendChild(cites);
+      }
+      var disc = document.createElement('p');
+      disc.className = 'chat-disclaimer';
+      answer.msg.appendChild(setI18n(disc,
+        'Toto nie je lekárska rada. Pri rozhodnutiach o liečbe sa poraďte so svojím lekárom.',
+        'This is not medical advice. Ask your doctor before any decision about treatment.'));
+    }
+
+    // ── #1049: the owner-only trace of an answer ("Show trace") ──
+    // The server keeps an encrypted record of the steps of each answer for 7
+    // days (CHAT_TRACE_MODE=owner); only this patient's caregiver can read it
+    // through GET /api/chat/trace. Shown as plain text (textContent), never HTML.
+    var DEMO_TRACE_ID = '00000000-0000-4000-8000-00000000d1ce';
+    var TRACE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+    function chatAppendTrace(answer, traceId) {
+      if (typeof traceId !== 'string' || !TRACE_ID_RE.test(traceId)) return;
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chat-trace-toggle';
+      btn.setAttribute('aria-expanded', 'false');
+      btn.setAttribute('data-action', 'toggleChatTrace|' + traceId + '|@this');
+      answer.msg.appendChild(setI18n(btn, 'Zobraziť priebeh', 'Show trace'));
+    }
+
+    async function toggleChatTrace(traceId, btn) {
+      if (!btn || !TRACE_ID_RE.test(String(traceId))) return;
+      var box = btn.nextElementSibling;
+      if (box && box.classList.contains('chat-trace')) {
+        box.hidden = !box.hidden;
+        btn.setAttribute('aria-expanded', box.hidden ? 'false' : 'true');
+        return;
+      }
+      box = document.createElement('pre');
+      box.className = 'chat-trace';
+      btn.parentNode.insertBefore(box, btn.nextSibling);
+      btn.setAttribute('aria-expanded', 'true');
+      setI18n(box, 'Načítavam…', 'Loading…');
+      var data = null;
+      try {
+        data = await apiFetch('/api/chat/trace?trace_id=' + encodeURIComponent(String(traceId)));
+      } catch (e) {
+        data = null;
+      }
+      if (!data || !data.trace) {
+        setI18n(box, 'Priebeh nie je k dispozícii (uchováva sa 7 dní).',
+          'The trace is not available (it is kept for 7 days).');
+        return;
+      }
+      box.removeAttribute('data-sk');
+      box.removeAttribute('data-en');
+      box.textContent = JSON.stringify(data.trace, null, 2);
+    }
+
+    function stopChat() {
+      if (chatAbort) chatAbort.abort();
+    }
+
+    (function initChatComposer() {
+      var input = document.getElementById('chat-input');
+      if (!input) return;
+      input.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+          e.preventDefault();
+          window._dispatch('sendChat', input);
+        }
+      });
+    })();
+
     // ── Demo data (public /demo) ────────────────────────────────────────
     var demoData = null;
 
@@ -661,8 +1790,18 @@
         return (d.inbound_quarantine_previews || {})[qp.get('item_id') + ':' + qp.get('n')] || { src: null };
       }
       if (path === '/api/patients') return d.patients;
+      if (path === '/api/chat/suggestions') return d.chat_suggestions;  // #1023: invented questions
+      if (path === '/api/chat/conversations') {
+        // #1022: an invented saved conversation; the demo trash is empty
+        var ct = new URL(url, location.origin).searchParams.get('trash') === '1';
+        return ct ? d.chat_conversations_trash : d.chat_conversations;
+      }
+      if (path === '/api/chat/conversation') {
+        var cid = new URL(url, location.origin).searchParams.get('conversation_id');
+        return (d.chat_conversation_turns || {})[cid] || { turns: [] };
+      }
+      if (path === '/api/chat/trace') return d.chat_trace;  // #1049: an invented trace
       if (path === '/api/patient-budget') return { show_pill: false };
-      if (path === '/api/manifest') return { generated_at: new Date().toISOString(), invented: true, documents: (d.documents || {}).documents || [] };
       if (path.indexOf('/api/doc-detail/') === 0) {
         var detailId = path.split('/').pop();
         return (d.details || {})[detailId] || { error: 'not found' };
@@ -1101,7 +2240,8 @@
     }
 
     // #856 data rights: the export ZIP (caregiver, or an admin for the selected
-    // patient) and the caregiver's Drive disconnect (armed second click, no dialog).
+    // patient; the one export button, in the docs toolbar) and the caregiver's
+    // Drive disconnect (armed second click, no dialog).
     var disconnectArmed = null;
 
     function dataRightsStatus(sk, en) {
@@ -1112,18 +2252,26 @@
       el.hidden = false;
     }
 
+    // The one export button (docs toolbar): progress on the button itself,
+    // a failure in the error banner. The button label is restored afterwards.
+    var EXPORT_LABEL_SK = 'Stiahnuť všetky údaje (ZIP)';
+    var EXPORT_LABEL_EN = 'Download all data (ZIP)';
+
+    function exportFailed(sk, en) {
+      showError(dashLang === 'sk' ? sk : en);
+    }
+
     async function downloadPatientExport() {
       if (DEMO || !currentPatientId) return;
       var btn = document.getElementById('patient-export-btn');
-      if (btn) btn.disabled = true;
-      dataRightsStatus('Pripravujem export…', 'Preparing the export…');
+      if (btn) { btn.disabled = true; setI18n(btn, 'Pripravujem export…', 'Preparing the export…'); }
       try {
         var resp = await fetch('/api/patient-export?patient_id=' + encodeURIComponent(currentPatientId), {
           headers: { 'Authorization': authHeader() }
         });
         if (resp.status === 401) { logout(); return; }
         if (resp.status === 429) {
-          dataRightsStatus('Jeden export už prebieha. Skúste to o chvíľu znova.',
+          exportFailed('Jeden export už prebieha. Skúste to o chvíľu znova.',
             'An export is already running. Try again in a moment.');
           return;
         }
@@ -1137,12 +2285,11 @@
         a.click();
         document.body.removeChild(a);
         setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
-        dataRightsStatus('Export je stiahnutý.', 'The export has been downloaded.');
       } catch (e) {
-        dataRightsStatus('Export sa nepodaril. Skúste to znova neskôr.',
+        exportFailed('Export sa nepodaril. Skúste to znova neskôr.',
           'The export failed. Try again later.');
       } finally {
-        if (btn) btn.disabled = false;
+        if (btn) { btn.disabled = false; setI18n(btn, EXPORT_LABEL_SK, EXPORT_LABEL_EN); }
       }
     }
 
@@ -2118,6 +3265,7 @@
         var adminPatients = data.admin || [];
         var isAdmin = data.is_admin || false;
         isGlobalAdmin = isAdmin;
+        chatEnabled = !!data.chat_enabled;  // #1023: the server's CHAT_ENABLED
 
         // Build combined cache (own + admin)
         patientsCache = ownPatients.concat(adminPatients);
@@ -2194,6 +3342,8 @@
       var disconnectBtn = document.getElementById('drive-disconnect-btn');
       if (disconnectBtn) disconnectBtn.hidden = isAdminMode;
       dataRightsStatus('', '');
+      // #1023: the chat is the caregiver's only (an admin's read-only view has none).
+      updateChatVisibility();
     }
 
     function switchPatient(patientId) {
@@ -2317,6 +3467,7 @@
       // Clear the tiles and the list at once so the previous patient's data never lingers
       showSkeletons();
       docsData = [];
+      deepLinkDoc = null;
       docsSignature = '';
       openDoc = { id: null, data: null };
       activityData = null;
@@ -2324,6 +3475,7 @@
       inboundFor = null;
       hideTrialCard();
       trialFor = null;
+      resetChat();
       tableMessage('Načítavam…', 'Loading…');
       var countEl = document.getElementById('docs-count');
       if (countEl) countEl.textContent = '';
@@ -2618,7 +3770,7 @@
 
     // #857: version of the privacy + terms text the consent checkbox refers to.
     // Must equal oncofiles.patient_consent.CONSENT_VERSION (a test keeps them equal).
-    var CONSENT_VERSION = '2026-11-26';
+    var CONSENT_VERSION = '2026-11-29';
 
     async function wizardStep1Submit() {
       var btn = document.getElementById('wiz-create-btn');
@@ -2982,9 +4134,9 @@
       var go = document.getElementById('wiz-folder-confirm-go');
       var t = wizardPatientType;
       var setSk = 'Oncofiles do neho zapíše kontrakt README.md' +
-        (t === 'general' ? ' (typ všeobecné zdravie)' : t === 'oncology' ? ' (typ onkologický)' : '') + ', súbory _index.json, _changelog.md, _actions.jsonl a pevnú sadu priečinkov (00-inbox, labs, report, …). Nič sa nezmaže ani nepresunie. Potom ho spracúva kurátorovaná pipeline (lokálne OCR).';
+        (t === 'general' ? ' (typ všeobecné zdravie)' : t === 'oncology' ? ' (typ onkologický)' : '') + ', súbory _index.json, _changelog.md, _actions.jsonl a pevnú sadu priečinkov (00-inbox, labs, report, …). Nič sa nezmaže ani nepresunie. Súbory v ňom potom číta lokálny model na našom serveri.';
       var setEn = 'Oncofiles writes a README.md contract' +
-        (t === 'general' ? ' (general health type)' : t === 'oncology' ? ' (oncology type)' : '') + ', _index.json, _changelog.md, _actions.jsonl and a fixed set of folders (00-inbox, labs, report, …) into it. Nothing is deleted or moved. The curated pipeline (local OCR) then processes it.';
+        (t === 'general' ? ' (general health type)' : t === 'oncology' ? ' (oncology type)' : '') + ', _index.json, _changelog.md, _actions.jsonl and a fixed set of folders (00-inbox, labs, report, …) into it. Nothing is deleted or moved. The local model on our server then reads the files in it.';
       if (info.curated) {
         wizSetBi(text,
           'Tento priečinok má vlastný kontrakt README; pripojením sa v ňom nič nevytvorí ani nepresunie.',
@@ -2995,13 +4147,13 @@
         wizSetBi(go, 'Vytvoriť a pripojiť', 'Create and connect');
       } else if (body.folder_id && body.folder_id !== wizardFolderParent) {
         wizSetBi(text,
-          'Ak priečinok z odkazu ešte nemá kontrakt README: ' + setSk + ' Musí byť bez podpriečinkov; súbory v ňom ostanú na mieste a pipeline ich zatriedi pri prvom spracovaní.',
-          'If the linked folder has no README contract yet: ' + setEn + ' It must have no subfolders; files in it stay where they are and the pipeline files them on its first run.');
+          'Ak priečinok z odkazu ešte nemá kontrakt README: ' + setSk + ' Musí byť bez podpriečinkov; súbory v ňom ostanú na mieste a Oncofiles ich zatriedi pri prvom spracovaní.',
+          'If the linked folder has no README contract yet: ' + setEn + ' It must have no subfolders; files in it stay where they are and Oncofiles files them on its first run.');
         wizSetBi(go, 'Nastaviť a pripojiť', 'Set up and connect');
       } else {
         wizSetBi(text,
-          setSk + ' Súbory, ktoré už v priečinku sú, ostanú na mieste a pipeline ich zatriedi pri prvom spracovaní.',
-          setEn + ' Files already in the folder stay where they are; the pipeline files them on its first run.');
+          setSk + ' Súbory, ktoré už v priečinku sú, ostanú na mieste a Oncofiles ich zatriedi pri prvom spracovaní.',
+          setEn + ' Files already in the folder stay where they are; Oncofiles files them on its first run.');
         wizSetBi(go, 'Nastaviť a pripojiť', 'Set up and connect');
       }
     }
@@ -3171,13 +4323,13 @@
         sk = 'Spracovanie je teraz na serveri pozastavené. Priečinok je zaradený a spracuje sa, keď ho správca zapne.';
         en = 'Processing is paused on the server right now. The folder is enrolled and will be processed once the maintainer switches it on.';
       } else {
-        sk = 'Spracovanie: kurátorovaná pipeline s lokálnym OCR. Server kontroluje priečinok každé ' + poll + ' min; nové súbory spracuje, keď sú ' + settle +
+        sk = 'Spracovanie: lokálny model na našom serveri. Server kontroluje priečinok každé ' + poll + ' min; nové súbory spracuje, keď sú ' + settle +
           ' min bez zmeny. Prvý beh je náhľad (nič nemení), potom najviac ' + (p.docs_per_run || 5) + ' dokumentov na beh. ';
-        en = 'Processing: the curated pipeline with local OCR. The server checks the folder every ' + poll + ' min and processes new files once they have been unchanged for ' + settle +
+        en = 'Processing: the local model on our server. The server checks the folder every ' + poll + ' min and processes new files once they have been unchanged for ' + settle +
           ' min. The first run is a preview (changes nothing), then up to ' + (p.docs_per_run || 5) + ' documents per run. ';
         // #865: what happens to a new institution/doctor follows CURATED_AUTO_VOCAB.
         if (p.auto_vocab) {
-          sk += 'Nového lekára alebo inštitúciu vytlačenú v dokumente pipeline sama doplní do README; nejasné prípady počkajú v 00-inbox na kontrolu.';
+          sk += 'Nového lekára alebo inštitúciu vytlačenú v dokumente Oncofiles sám doplní do README; nejasné prípady počkajú v 00-inbox na kontrolu.';
           en += 'A new doctor or institution printed in a document is added to the README automatically; unclear cases wait in 00-inbox for review.';
         } else {
           sk += 'Dokument s novým lekárom alebo inštitúciou, ktoré ešte nie sú v README, počká v 00-inbox na kontrolu; po doplnení do README ho zatriedi ďalší beh.';
@@ -3297,8 +4449,8 @@
              'Runs are on: every hour at most ' + n.max_runs + ' real runs (a preview once per 24 h) for patients with the switch on.']
           : ['Nočný beh je zapnutý na serveri: každú noc o ' + n.hour + ':00 (Bratislava) náhľad a potom najviac ' + n.max_runs + ' behov naostro pre pacientov so zapnutým prepínačom.',
              'The nightly run is on: every night at ' + n.hour + ':00 (Bratislava) a preview, then at most ' + n.max_runs + ' real runs for patients with the switch on.'])
-        : ['Nočný beh je na serveri vypnutý (CURATED_NIGHTLY_ENABLED). Prepínače pacientov sa uložia, ale nespustia sa.',
-           'The nightly run is off on the server (CURATED_NIGHTLY_ENABLED). Patient switches are saved but do not start anything.'];
+        : ['Automatické spracovanie je na serveri vypnuté (CURATED_NIGHTLY_ENABLED): nebeží priebežné spracovanie ani nočná kontrola. Prepínače pacientov sa uložia, ale nespustia sa.',
+           'Automatic processing is off on the server (CURATED_NIGHTLY_ENABLED): neither continuous processing nor the nightly check runs. Patient switches are saved but do not start anything.'];
       setI18n(note, noteText[0], noteText[1]);
       var body = document.getElementById('curated-ops-body');
       clearEl(body);
@@ -3336,8 +4488,13 @@
         cb.checked = !!p.nightly_enabled;
         cb.setAttribute('data-change', 'curatedNightly|' + p.patient_id + '|@this');
         lbl.appendChild(cb);
-        lbl.appendChild(coBilingual('span', ' Spracovanie zapnuté (priebežne + nočná kontrola)', ' Processing on (continuous + nightly check)'));
+        // One per-patient switch (#665): it enrols the patient in continuous
+        // processing AND the nightly sweep, so it is not labelled "nightly".
+        lbl.appendChild(coBilingual('span', ' Automatické spracovanie', ' Automatic processing'));
         actions.appendChild(lbl);
+        actions.appendChild(coBilingual('span',
+          'Nové súbory sa spracujú do niekoľkých minút, úplná kontrola beží v noci.',
+          'New files are processed within minutes; a full check runs nightly.', 'curated-ops-meta'));
         card.appendChild(actions);
         body.appendChild(card);
       });
@@ -3893,6 +5050,7 @@
         renderDocs(docs);
         _swrSet('documents', docs);
         anyOk = true;
+        openPendingDeepLink();  // #1051: /dashboard#doc=<id>, once the list is there
       } catch (e) {
         if (!trackBreaker(e)) errors.push('documents: ' + e.message);
       }
@@ -3910,6 +5068,8 @@
       await loadTrialStatus(true);
       // #950 quarantine: attachments from other senders waiting for approval.
       await loadQuarantine();
+      // #1023: the chat's suggested questions (once per patient; no model call).
+      await loadChat();
       // Budget pill (#442) — fire-and-forget, hides itself when tier is admin/paid_*.
       updateBudgetPill();
       // Admin panels load only when an admin has opened them.
@@ -4514,7 +5674,7 @@
           help ? ['– ' + help[0], '– ' + help[1]] : ['', ''], 'final attention');
       } else {
         add(doc.stage === 'ready', STAGE_TEXT.ready,
-          doc.stage === 'ready' ? ['– dokument je spracovaný, pre vás aj pre AI asistenta.', '– the document is processed, for you and for the AI assistant.']
+          doc.stage === 'ready' ? ['– dokument je spracovaný a váš AI asistent v ňom vie hľadať.', '– the document is processed and your AI assistant can search it.']
                                 : ['– bude po dokončení krokov vyššie.', '– once the steps above are done.'], 'final');
       }
       box.appendChild(list);
@@ -4748,6 +5908,11 @@
         data.pages.forEach(function(page) {
           var pageDiv = document.createElement('div');
           pageDiv.className = 'doc-ocr-page';
+          // #1051: the cited page of a deep link or a chat chip is marked and scrolled to
+          if (overlay && quickLook.page && Number(page.page_number) === Number(quickLook.page)) {
+            pageDiv.classList.add('is-cited');
+            setTimeout(function () { if (pageDiv.isConnected) pageDiv.scrollIntoView({ block: 'nearest' }); }, 0);
+          }
 
           var header = document.createElement('div');
           header.className = 'doc-ocr-page-header';
@@ -4922,7 +6087,7 @@
     var THUMB_BATCH = 24;
     var DOC_VIEW_KEY = 'oncofiles_doc_view';
     var SVG_NS = 'http://www.w3.org/2000/svg';
-    var docView = readDocView();       // list | grid, remembered per browser
+    var docView = readDocView();       // grid (default) | list, remembered per browser
     var thumbCache = new Map();        // 'id:s' | 'id:l' -> {src, src_en?} | null (no preview)
     var thumbWanted = [];              // small previews to ask for, in order
     var thumbInFlight = [];            // cache keys ('id:size') of the one request under way
@@ -4932,7 +6097,7 @@
     var thumbsOff = false;             // the route is not there (404): marks only
     var thumbPumpTimer = null;
     var thumbObserver = null;
-    var quickLook = { id: null, opener: null, details: {} };
+    var quickLook = { id: null, opener: null, details: {}, page: null };
     var IMAGE_EXT = { jpg: 1, jpeg: 1, png: 1, gif: 1, webp: 1, heic: 1, heif: 1, tif: 1, tiff: 1, bmp: 1 };
     var TEXT_DOC_EXT = { doc: 1, docx: 1, odt: 1, rtf: 1, txt: 1, md: 1, pages: 1 };
     var SORT_DIR_TEXT = {
@@ -4942,14 +6107,128 @@
     };
 
     function readDocView() {
-      try { return localStorage.getItem(DOC_VIEW_KEY) === 'grid' ? 'grid' : 'list'; }
-      catch (e) { return 'list'; }
+      // grid by default (maintainer 2026-11-27); a remembered "list" stays
+      try { return localStorage.getItem(DOC_VIEW_KEY) === 'list' ? 'list' : 'grid'; }
+      catch (e) { return 'grid'; }
     }
 
     function findDoc(id) {
       for (var i = 0; i < docsData.length; i++) if (String(docsData[i].id) === String(id)) return docsData[i];
+      // #1051: a deep-linked document that is not in the list (not yet indexed)
+      if (deepLinkDoc && String(deepLinkDoc.id) === String(id)) return deepLinkDoc;
       return null;
     }
+
+    // ── Deep link to one document (#1051): /dashboard#doc=<id>[&page=<n>] ──
+    // Every channel (MCP dashboard_url, the chat chips, Signal) links here. The
+    // fragment never reaches a server log; the patient is the session's selected
+    // one, and the document is read only through the ACL'd /api/doc-detail
+    // (#867: a foreign and an unknown id give the same 404, so the page shows
+    // the same neutral message for both). Ids only, never a name or a token.
+    var deepLinkDoc = null;      // a pseudo row for a document not in the list
+    var deepLinkPending = null;  // {id, page} until the patient's documents are loaded
+    var DEEP_LINK_RE = /^#doc=(\d{1,12})(?:&page=(\d{1,5}))?$/;
+
+    function parseDocHash(hash) {
+      var m = DEEP_LINK_RE.exec(String(hash || ''));
+      if (!m) return null;
+      var id = Number(m[1]);
+      var page = m[2] ? Number(m[2]) : null;
+      return id > 0 ? { id: id, page: page && page > 0 ? page : null } : null;
+    }
+
+    var docLinkNoticeTimer = null;
+    function docLinkNotice(sk, en) {
+      var el = document.getElementById('doc-link-toast');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'doc-link-toast';
+        el.className = 'demo-toast';
+        el.setAttribute('role', 'status');
+        document.body.appendChild(el);
+      }
+      setI18n(el, sk, en);
+      el.classList.add('visible');
+      if (docLinkNoticeTimer) clearTimeout(docLinkNoticeTimer);
+      docLinkNoticeTimer = setTimeout(function () { el.classList.remove('visible'); }, 4500);
+    }
+
+    function docNotFound() {
+      // one neutral text for "not yours" and "does not exist" (#867, no oracle)
+      docLinkNotice('Tento dokument sa nenašiel.', 'This document was not found.');
+    }
+
+    /** Detail of a document of ``pid`` through the ACL'd route, or null (any refusal). */
+    async function fetchDocDetail(id, pid) {
+      if (DEMO) {
+        try {
+          var demoDetail = await apiFetch('/api/doc-detail/' + Number(id));
+          return demoDetail && !demoDetail.error ? demoDetail : null;
+        } catch (e) { return null; }
+      }
+      try {
+        var resp = await fetch('/api/doc-detail/' + Number(id) + '?patient_id=' + encodeURIComponent(pid), {
+          headers: { 'Authorization': authHeader() }
+        });
+        if (resp.status === 401) { logout(); return null; }
+        if (!resp.ok) return null;
+        var data = await resp.json();
+        return data && !data.error ? data : null;
+      } catch (e) { return null; }
+    }
+
+    /** Open one document by id: the quick look of a listed row, else its detail
+     *  fetched through the ACL'd route, else another of the caregiver's OWN
+     *  patients (switched only through the patient selector), else the neutral
+     *  not-found notice. */
+    async function openDocById(id, page, opener) {
+      var docId = Number(id);
+      if (!(docId > 0)) { docNotFound(); return; }
+      quickLook.page = page || null;
+      if (findDoc(docId)) { openQuickLook(docId, opener); return; }
+      var forPatient = currentPatientId;
+      var data = await fetchDocDetail(docId, forPatient);
+      if (forPatient !== currentPatientId) return;
+      if (data) {
+        deepLinkDoc = {
+          id: docId, filename: data.filename || '', category: data.category || null,
+          date: data.document_date || null, document_date: data.document_date || null,
+          institution: data.institution || '', stage: null, steps: {}
+        };
+        quickLook.details[docId] = data;
+        openQuickLook(docId, opener);
+        return;
+      }
+      if (!DEMO) {
+        var others = patientsCache.filter(function (p) {
+          return p.patient_id !== forPatient && !adminPatientIds.has(p.patient_id);
+        }).slice(0, 10);
+        for (var i = 0; i < others.length; i++) {
+          if (await fetchDocDetail(docId, others[i].patient_id)) {
+            var select = document.getElementById('patient-select');
+            if (select) select.value = others[i].patient_id;
+            deepLinkPending = { id: docId, page: page || null };
+            switchPatient(others[i].patient_id);  // the existing selector path
+            return;
+          }
+        }
+      }
+      docNotFound();
+    }
+
+    /** After the documents are loaded (or on hashchange): open the deep link. */
+    function openPendingDeepLink() {
+      var link = deepLinkPending || parseDocHash(location.hash);
+      if (!link || !currentPatientId) return;
+      deepLinkPending = null;
+      // consumed: the 60 s refresh never reopens it
+      try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+      openDocById(link.id, link.page, null);
+    }
+
+    window.addEventListener('hashchange', function () {
+      if (parseDocHash(location.hash)) openPendingDeepLink();
+    });
 
     function indexOfDoc(list, id) {
       for (var i = 0; i < list.length; i++) if (String(list[i].id) === String(id)) return i;
@@ -5339,7 +6618,8 @@
       if (!overlay || quickLook.id === null) return;
       var lastId = quickLook.id;
       var opener = quickLook.opener;
-      quickLook = { id: null, opener: null, details: {} };
+      quickLook = { id: null, opener: null, details: {}, page: null };
+      deepLinkDoc = null;  // #1051: a deep-linked row lives only while it is shown
       thumbLargeWanted = null;
       qLook = null;  // #976
       qPreviewLargeWanted = null;
@@ -5815,21 +7095,6 @@
 
         psContainer.appendChild(row);
       });
-    }
-
-    async function downloadManifest() {
-      try {
-        var data = await apiFetch('/api/manifest');
-        var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-        var url = URL.createObjectURL(blob);
-        var a = document.createElement('a');
-        a.href = url;
-        a.download = 'oncofiles-export.json';
-        a.click();
-        URL.revokeObjectURL(url);
-      } catch (e) {
-        showError((dashLang === 'sk' ? 'Export sa nepodaril: ' : 'The export failed: ') + e.message);
-      }
     }
 
     function updateLastRefreshed() {

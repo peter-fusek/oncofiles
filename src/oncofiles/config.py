@@ -38,10 +38,11 @@ GOOGLE_APPLICATION_CREDENTIALS: str = os.environ.get("GOOGLE_APPLICATION_CREDENT
 # project, revoked client) so the app stops hammering APIs that cannot answer.
 #
 # Prefer this over SYNC_ENABLED=false: SYNC_ENABLED kills the entire
-# APScheduler, taking memory_check, the cleanup jobs and the
-# sync watchdog down with it. This flag disables only the Google-touching
-# paths, so the MCP server, dashboard, DB and local housekeeping keep running
-# normally and the watchdog can still report the outage.
+# APScheduler, taking the remaining cleanup jobs and the sync watchdog down
+# with it (memory_check and the other #999 lifespan loops run regardless).
+# This flag disables only the Google-touching paths, so the MCP server,
+# dashboard, DB and local housekeeping keep running normally and the watchdog
+# can still report the outage.
 GOOGLE_INTEGRATION_ENABLED: bool = os.environ.get("GOOGLE_INTEGRATION_ENABLED", "true").lower() in (
     "true",
     "1",
@@ -81,7 +82,7 @@ LOCAL_LLM_TIMEOUT_S: float = float(os.environ.get("LOCAL_LLM_TIMEOUT_S", "900"))
 # Runtime-only env; checked by curated/llm.base_url_refusal before every request.
 LOCAL_LLM_ALLOWED_HOSTS: str = os.environ.get("LOCAL_LLM_ALLOWED_HOSTS", "")
 # Re-OCR self-limit (#667): no new document is started while RSS is above this,
-# well under HARD_RSS_CEILING_MB, which makes /health exit the process.
+# well under the /health hard ceiling (memory_ceiling, #1012).
 REOCR_RSS_LIMIT_MB: float = float(os.environ.get("REOCR_RSS_LIMIT_MB", "450"))
 # Concurrent vision passes per page in a re-read (#593). 1 = sequential (default);
 # 2 needs at least 2 parallel slots in LM Studio (infra setting).
@@ -109,10 +110,21 @@ REOCR_SECOND_PASS_TILES: int = (
 # skips the second pass only where it provably cannot change what is confirmed
 # (see reocr._vision_passes); verification semantics never loosen.
 REOCR_PASSES_MODE: str = os.environ.get("REOCR_PASSES_MODE", "fixed2").strip().lower()
-# Model reasoning for re-OCR / re-read transcription (perf): "on" (default, the
-# model's own behaviour) or "off" (chat_template_kwargs.enable_thinking=false).
-# Transcription only; classification and extraction are not affected.
-REOCR_THINKING: str = os.environ.get("REOCR_THINKING", "on").strip().lower()
+# Model reasoning for re-OCR / re-read transcription. Unset ("auto", default
+# since #1044): follow LOCAL_LLM_OCR_REASONING_MARKER below (thinking off
+# through the reasoning marker). "on" (explicit): rollback for the re-OCR passes
+# only, the model's own thinking and no marker (the pre-#1044 request). "off":
+# thinking off. Transcription only; classification and extraction unaffected.
+REOCR_THINKING: str = os.environ.get("REOCR_THINKING", "auto").strip().lower()
+# OCR reasoning marker (#1044, curated/ocr_mode.py): every OCR call (ingest,
+# orientation question and probes, re-OCR passes and halves; the near-empty
+# retry always did) is sent with thinking off through the #770 reasoning marker,
+# per call. "false" = rollback to the pre-#1044 requests of every OCR caller.
+# Default true; only the exact value "false" turns it off. The LOCAL_LLM_ prefix
+# lets the re-OCR child inherit it. Needs the LM Studio Prompt Template rule.
+OCR_REASONING_MARKER: bool = (
+    os.environ.get("LOCAL_LLM_OCR_REASONING_MARKER", "true").strip().lower() != "false"
+)
 # Page orientation before vision OCR (#609, curated/orientation.py), ingest and
 # re-OCR (#882): "prefilter" (default) honours an explicit EXIF / PDF rotation
 # and takes a portrait page without one as upright, asking the local model only
@@ -228,6 +240,10 @@ LLM_EXTRACT_STRUCTURED_OUTPUT: bool = (
 LLM_CLINICAL_STRUCTURED_OUTPUT: bool = (
     os.environ.get("LLM_CLINICAL_STRUCTURED_OUTPUT", "false").strip().lower() == "true"
 )
+# Dashboard chat (#1023): POST /api/chat and GET /api/chat/suggestions. OFF by
+# default: while false both routes answer the app's unknown-path 404 and the
+# dashboard hides the Chat section. Enabling it is an infra/maintainer decision.
+CHAT_ENABLED: bool = os.environ.get("CHAT_ENABLED", "false").strip().lower() == "true"
 # LLM-first extraction of the non-lab kinds (#726 item 4): diagnoses, biomarkers,
 # treatments, procedures, lesion sizes, planned dates. MCP tools
 # curated_clinical_extract_preview (dry run) and curated_clinical_extract

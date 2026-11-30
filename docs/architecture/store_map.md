@@ -1,0 +1,95 @@
+# Store map (#1052)
+
+Where each kind of data is **authoritative**, what it is rebuilt from, how long
+it is kept and what an export (#856) or an erasure does with it. The rule of
+the curated design: **the patient's Google Drive is the record**; the database
+is a read model of it plus the few things that exist nowhere else.
+
+The table-level half is machine-checked: `src/oncofiles/store_map.py` classifies
+every DB table as `authoritative_db`, `read_model` or `operational`, and
+`tests/test_1052_store_map.py` fails on an unclassified table (a new table is
+classified in the same PR, here and in `data_rights.REGISTRY` /
+`NOT_PATIENT_DATA`). Export and erasure per table: `src/oncofiles/data_rights.py`
+is the one source, not repeated here.
+
+## Drive (authoritative; the patient's own account)
+
+| Data | Notes | Retention | Export / erasure |
+|---|---|---|---|
+| Original files | Curated tree; never deleted, trashed or overwritten by us (originals invariant) | The patient's | Not copied into the export (README says so); erasure never touches Drive |
+| Sidecars (`<name>.md`) | Text + front matter; the source of `document_pages`, facts and metadata | The patient's | As above |
+| README contract + vocabulary | §2 folder set, §3 vocabularies incl. the auto-vocabulary block (#854); parsed from Drive on every run, not stored in the DB | The patient's | As above |
+| Month-precision dates | Day-zero filename token + sidecar `doc_date` / `doc_date_precision` (#919); DB copy: `documents.document_date` NULL + `structured_metadata` `doc_month` | The patient's | As above |
+| Review overrides | Sidecar `review_override` (#900, #919 confirm); DB copy: `curated.review_override` boolean | The patient's | As above |
+| Run journals, logs, re-OCR backups / candidates | `_healthcheck.tmp`, `_actions.jsonl`, `_changelog.md`, logs folder | The patient's; never deleted by us | As above |
+
+## Database (`DATABASE_PATH`, one SQLite file on the volume)
+
+- **`read_model`** (rebuilt): `documents` curated rows (`gdrive:`) and
+  `document_pages` (curated indexer, #603); facts in `clinical_records`, the
+  hard-data tables (`conditions`, `procedures`, `treatment_*`, `medication_events`,
+  …) and `encounters` / `practitioners` / `organizations` (re-derived by the
+  rule parsers or the local extraction jobs from the sidecar text);
+  `email_entries` / `calendar_entries` (Gmail / Calendar); `fact_codes` (migrations);
+  the FTS tables (triggers).
+- **Verification and corrections of facts** (`clinical_records.verification`,
+  `clinical_record_audit`, `fact_rereads`): for curated facts they are
+  **journaled into the Drive sidecar** (front-matter key `fact_review`,
+  #1052 option A, maintainer decision 2026-11-28) through `drive_ops`, queued in
+  `fact_review_outbox` while the patient is busy or Drive is unavailable, and a
+  re-index restores them (a verification only while the value is unchanged).
+  Legacy (non-curated) rows stay DB-only and count as authoritative here.
+- **`authoritative_db`** (nothing else holds it): `patients`, `patient_context`,
+  `patient_consents`, `curated_settings`, `clinical_record_audit`,
+  `clinical_record_notes`, `clinical_analyses`, `treatment_events`,
+  `document_references`, `research_entries`, `agent_state`,
+  `conversation_entries` (diary, local only, never Drive), `chat_messages`
+  (AES-GCM; 90 days → trash → purged 30 days later, loop ships off, #1022),
+  `chat_turn_traces` (AES-GCM debugging trace per chat answer, caregiver
+  only, deleted after 7 days by the same loop, `CHAT_TRACE_MODE` default off,
+  #1049),
+  `signal_bindings` / `signal_link_codes` (#1032; nothing deleted, revoke =
+  inactive), `inbound_addresses`, `inbound_quarantine` (#950, row kept as
+  `purged`), `trial_accounts`, and the credentials `oauth_tokens`,
+  `patient_tokens`, `mcp_oauth_clients`, `mcp_oauth_tokens`, plus
+  `newsletter_subscribers`.
+- **`operational`**: `inbound_jobs` (durable mail queue #952; no row deleted
+  yet, a lifecycle entry is a maintainer TODO), `inbound_claimed_jobs`,
+  `fact_review_outbox` (fact_review journal writes waiting for Drive, #1052),
+  `inbound_quarantine_tokens`, `curated_runs`, `sync_history`,
+  `onboarding_events`, `activity_log`, `prompt_log` (90 days),
+  `dashboard_access_log` (90 days, #868), `patient_selection`,
+  `session_revocations`, `signal_sender_limits`, `schema_migrations`.
+
+Export / erasure: every patient table is in `data_rights.REGISTRY` (erased in
+one transaction; exported where `export` is set, secrets never).
+
+## Local encrypted files (`DATA_DIR`)
+
+| Store | Authoritative for | Retention | Export / erasure |
+|---|---|---|---|
+| Holding store `holding/<uuid>.bin` (#950) | A trial's documents before Drive is connected; after the verified move the Drive copy is read | Nothing deleted yet (removal after the move / end of trial is a maintainer TODO) | Exported (held originals exist nowhere else); erased after the DB commit |
+| Quarantine `quarantine/<item>/<n>.bin` (#950) | Attachments of other senders until approved (approval copies them through the phase-one path) | Rejected / expired: 30-day trash, then files purged; approved copies only with `QUARANTINE_PURGE_APPROVED` | Not exported; erased with the patient |
+| Pre-store copies `pre-store/*.db` | Safety copy of the whole DB before a writing job | Newest 5 in total; erase copies 30 days | Erased data stays until rotated |
+
+## Memory (gone on restart)
+
+Curated probe counters and the inbox snapshot (#665, #921), unmatched-mail
+lists and alert counters (#950), job registries and patient locks, the delivery
+ledger cache. Nothing here is a record; it is rebuilt by the next probe / run.
+
+## Logs and backups
+
+- App log `APP_LOG_DIR` (#706): daily rotation, 7 days, ids / counts / codes only.
+- Backups: infra, private RUNBOOK (daily, encrypted). Erased data can remain in
+  them for up to 6 months, as `/privacy` states.
+
+## Delivery ledger (operator `/readiness.delivery_ledger`)
+
+Per patient id prefix: `received` (inbound jobs pending / processing),
+`stored_locally` (holding not moved, of which awaiting the move; quarantine
+pending), `drive_inbox` (probe `pending_inbox_count`, review-held, oldest age),
+`failed` (inbound failed in 7 days, holding `move_error`), plus `alerts` past
+`LEDGER_ALERT_RECEIVED_S` (2 h), `LEDGER_ALERT_HOLDING_S` (24 h),
+`LEDGER_ALERT_INBOX_S` (24 h). "Filed but not indexed" is not reported (no cheap
+signal). Code: `src/oncofiles/delivery_ledger.py`. Never on `/health`.

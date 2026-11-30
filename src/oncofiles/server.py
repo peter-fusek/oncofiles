@@ -57,7 +57,6 @@ from oncofiles.memory import (
     get_semaphore_status,
     init_rss_tracking,
     is_memory_pressure,
-    periodic_memory_check,
 )
 from oncofiles.network_errors import NETWORK_UNAVAILABLE, is_network_unavailable
 from oncofiles.secrets_keys import dashboard_session_key
@@ -423,6 +422,140 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
         mark_guard_failed()
         logger.exception("curated: guard not loaded — cloud AI refused for documents")
 
+    # #856: erase copies older than 30 days go daily at 04:35 UTC. Independent
+    # of SYNC_ENABLED/APScheduler (prod runs SYNC_ENABLED=false, #784) and of
+    # Google; this loop is the job's only owner, one per process.
+    from oncofiles.erase_retention import JOB_ID as ERASE_RETENTION_JOB
+    from oncofiles.erase_retention import erase_retention_loop
+
+    erase_retention_task, _ = scheduler_singleton.ensure_background_loop(
+        ERASE_RETENTION_JOB,
+        lambda: asyncio.create_task(
+            # literal job name: the #925 lock reads it (== ERASE_RETENTION_JOB, tested)
+            local_only_task("pre_store_erase_retention", erase_retention_loop)(_sync_semaphore)
+        ),
+    )
+
+    # #999 / #950: the holding mover (phase three) and reader (phase two) were
+    # APScheduler jobs, which never start in prod (SYNC_ENABLED=false). These
+    # loops are now their only periodic owner (first run after the startup
+    # grace); the event-driven kicks stay. One per process.
+    from oncofiles.holding_loops import EXTRACT_JOB_ID as HOLDING_EXTRACT_JOB
+    from oncofiles.holding_loops import MOVE_JOB_ID as HOLDING_MOVE_JOB
+    from oncofiles.holding_loops import holding_extract_loop, holding_move_loop
+
+    holding_move_task, _ = scheduler_singleton.ensure_background_loop(
+        HOLDING_MOVE_JOB,
+        lambda: asyncio.create_task(
+            # literal job name: the #925 lock reads it (== HOLDING_MOVE_JOB, tested)
+            local_only_task("holding_move", holding_move_loop)(db, _sync_semaphore)
+        ),
+    )
+    holding_extract_task, _ = scheduler_singleton.ensure_background_loop(
+        HOLDING_EXTRACT_JOB,
+        lambda: asyncio.create_task(
+            # literal job name: the #925 lock reads it (== HOLDING_EXTRACT_JOB, tested)
+            local_only_task("holding_extract", holding_extract_loop)(db)
+        ),
+    )
+
+    # #999 / #952: the inbound queue sweep (claimed-row DKIM verification, the
+    # durable queue, then the quarantine expiry / purge / digests) was an
+    # APScheduler job, which never starts in prod. This loop is its only
+    # periodic owner (first run after the startup grace, under _sync_semaphore);
+    # the Brevo route's kick after an enqueue stays. One per process.
+    from oncofiles.inbound_loop import JOB_ID as INBOUND_QUEUE_JOB
+    from oncofiles.inbound_loop import inbound_queue_loop
+
+    inbound_queue_task, _ = scheduler_singleton.ensure_background_loop(
+        INBOUND_QUEUE_JOB,
+        lambda: asyncio.create_task(
+            # literal job name: the #925 lock reads it (== INBOUND_QUEUE_JOB, tested)
+            local_only_task("inbound_queue", inbound_queue_loop)(db, _sync_semaphore)
+        ),
+    )
+
+    # #999 / #868: the access log retention (daily 04:25 UTC, 90-day access
+    # telemetry) was an APScheduler job, which never starts in prod. This loop
+    # is its only owner (startup grace, catch-up past the slot, once per UTC
+    # day, under _sync_semaphore). One per process.
+    from oncofiles.access_log_loop import JOB_ID as ACCESS_LOG_RETENTION_JOB
+    from oncofiles.access_log_loop import access_log_retention_loop
+
+    access_log_task, _ = scheduler_singleton.ensure_background_loop(
+        ACCESS_LOG_RETENTION_JOB,
+        lambda: asyncio.create_task(
+            # literal job name: the #925 lock reads it (== ACCESS_LOG_RETENTION_JOB, tested)
+            local_only_task("dashboard_access_log_retention", access_log_retention_loop)(
+                db, _sync_semaphore
+            )
+        ),
+    )
+
+    # #1022: the chat history retention (daily 04:45 UTC: 90 days -> trash,
+    # 30 more days -> text purged). A lifespan loop from the start (never an
+    # APScheduler job); it touches nothing unless CHAT_RETENTION_MODE says
+    # report / on (default off, infra condition). One per process.
+    from oncofiles.chat_retention import JOB_ID as CHAT_RETENTION_JOB
+    from oncofiles.chat_retention import chat_retention_loop
+
+    chat_retention_task, _ = scheduler_singleton.ensure_background_loop(
+        CHAT_RETENTION_JOB,
+        lambda: asyncio.create_task(
+            # literal job name: the #925 lock reads it (== CHAT_RETENTION_JOB, tested)
+            local_only_task("chat_history_retention", chat_retention_loop)(db, _sync_semaphore)
+        ),
+    )
+
+    # #999: the MCP OAuth token cleanup (daily 04:00 UTC, expired rows past a
+    # 30-day grace) was an APScheduler job, which never starts in prod. This
+    # loop is its only owner (startup grace, catch-up past the slot, once per
+    # UTC day, under _sync_semaphore). One per process.
+    from oncofiles.oauth_cleanup_loop import JOB_ID as OAUTH_TOKEN_CLEANUP_JOB
+    from oncofiles.oauth_cleanup_loop import oauth_token_cleanup_loop
+
+    oauth_cleanup_task, _ = scheduler_singleton.ensure_background_loop(
+        OAUTH_TOKEN_CLEANUP_JOB,
+        lambda: asyncio.create_task(
+            # literal job name: the #925 lock reads it (== OAUTH_TOKEN_CLEANUP_JOB, tested)
+            local_only_task("oauth_token_cleanup", oauth_token_cleanup_loop)(db, _sync_semaphore)
+        ),
+    )
+
+    # #999: the memory check (every 5 min) was an APScheduler job, which never
+    # starts in prod, leaving only the /health hard ceiling. This loop is its
+    # only owner (first run 7 min after start as before, #366; no DB). Report
+    # only unless MEMORY_CHECK_RESTART=true, and then never while work runs:
+    # _sync_semaphore is passed only as a busy signal, never acquired.
+    from oncofiles.memory_check_loop import JOB_ID as MEMORY_CHECK_JOB
+    from oncofiles.memory_check_loop import memory_check_loop
+
+    memory_check_task, _ = scheduler_singleton.ensure_background_loop(
+        MEMORY_CHECK_JOB,
+        lambda: asyncio.create_task(
+            # literal job name: the #925 lock reads it (== MEMORY_CHECK_JOB, tested)
+            local_only_task("memory_check", memory_check_loop)(_sync_semaphore)
+        ),
+    )
+
+    # #1032: chat over Signal. OFF by default: the loop starts only with
+    # SIGNAL_ENABLED=true, a private SIGNAL_API_URL, SIGNAL_NUMBER and a key;
+    # otherwise one warning naming the missing variables. One per process.
+    from oncofiles.channels import signal as signal_channel
+
+    signal_task = None
+    _signal_off = signal_channel.start_reason()
+    if _signal_off is None:
+        signal_task, _ = scheduler_singleton.ensure_background_loop(
+            signal_channel.JOB_ID,
+            lambda: asyncio.create_task(
+                # literal job name: the #925 lock reads it (== signal_channel.JOB_ID, tested)
+                local_only_task("signal_adapter", signal_channel.signal_loop)(db)
+            ),
+        )
+    else:
+        logger.warning(_signal_off)
+
     curated_nightly_task = None
     if nightly_settings()[0] and GOOGLE_INTEGRATION_ENABLED:
         # #784: one curated loop per process; a second lifespan gets the same task.
@@ -454,6 +587,20 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
     finally:
         # #784: shared singletons stop only when their last holder exits.
         _release_curated_loop(curated_nightly_task)
+        if scheduler_singleton.release_background_loop(ERASE_RETENTION_JOB, erase_retention_task):
+            erase_retention_task.cancel()
+        for _name, _task in (
+            (HOLDING_MOVE_JOB, holding_move_task),
+            (HOLDING_EXTRACT_JOB, holding_extract_task),
+            (INBOUND_QUEUE_JOB, inbound_queue_task),
+            (ACCESS_LOG_RETENTION_JOB, access_log_task),
+            (CHAT_RETENTION_JOB, chat_retention_task),
+            (OAUTH_TOKEN_CLEANUP_JOB, oauth_cleanup_task),
+            (MEMORY_CHECK_JOB, memory_check_task),
+            (signal_channel.JOB_ID, signal_task),
+        ):
+            if scheduler_singleton.release_background_loop(_name, _task):
+                _task.cancel()
         if scheduler and scheduler_singleton.release_scheduler(scheduler):
             scheduler.shutdown(wait=False)
             logger.info("Sync scheduler stopped")
@@ -1229,19 +1376,6 @@ def _start_sync_scheduler(
 
             reclaim_memory("document_groups_backfill")
 
-    async def _run_oauth_token_cleanup():
-        """Remove MCP OAuth tokens that expired more than 30 days ago."""
-        from oncofiles.persistent_oauth import delete_expired_oauth_tokens
-
-        try:
-            deleted = await delete_expired_oauth_tokens(db)
-            if deleted:
-                logger.info("OAuth cleanup: removed %d expired tokens", deleted)
-        except TimeoutError:
-            logger.error("OAuth token cleanup timed out")
-        except Exception:
-            logger.exception("OAuth token cleanup failed")
-
     async def _run_prompt_log_cleanup():
         """Remove prompt log entries older than 90 days to control DB size."""
         try:
@@ -1256,31 +1390,6 @@ def _start_sync_scheduler(
             logger.error("Prompt log cleanup timed out")
         except Exception:
             logger.exception("Prompt log cleanup failed")
-
-    async def _run_dashboard_access_log_retention():
-        """Delete dashboard_access_log rows older than the retention (#868).
-
-        Maintainer decision 2026-11-16: access telemetry is kept 90 days
-        (``DASHBOARD_ACCESS_LOG_RETENTION_DAYS``, min 30). Only that table,
-        in chunks of <= 500 rows, under ``_sync_semaphore``. Logs the count only.
-        """
-        from oncofiles.dashboard_audit import purge_expired_access_log, retention_days
-
-        try:
-            days = retention_days()
-            async with _sync_semaphore:
-                deleted = await purge_expired_access_log(db, days=days)
-            entry = job_tracker.get("dashboard_access_log_retention", {})
-            entry["last_deleted"] = deleted
-            job_tracker["dashboard_access_log_retention"] = entry
-            logger.info(
-                "Dashboard access log retention: removed %d rows older than %d days",
-                deleted,
-                days,
-            )
-        except Exception:
-            logger.exception("Dashboard access log retention failed")
-            raise
 
     # _log_rss removed — restart logic consolidated into periodic_memory_check().
     # The old _log_rss reclaimed before checking, masking the threshold crossing,
@@ -1785,28 +1894,19 @@ def _start_sync_scheduler(
         coalesce=True,
     )
 
-    scheduler.add_job(
-        local_only_task("oauth_token_cleanup", _run_oauth_token_cleanup),
-        CronTrigger(hour=4, minute=0),
-        id="oauth_token_cleanup",
-        max_instances=1,
-    )
+    # #999: the MCP OAuth token cleanup (04:00 UTC) is NOT an APScheduler job
+    # any more: its only owner is the lifespan loop (oncofiles.oauth_cleanup_loop).
     scheduler.add_job(
         local_only_task("prompt_log_cleanup", _run_prompt_log_cleanup),
         CronTrigger(hour=4, minute=15),
         id="prompt_log_cleanup",
         max_instances=1,
     )
-    # #868: 04:25 UTC = 05:25 / 06:25 Europe/Bratislava, outside the 00:30-02:30
-    # local night window (curated nightly runs, AI pipeline).
-    scheduler.add_job(
-        local_only_task("dashboard_access_log_retention", _run_dashboard_access_log_retention),
-        CronTrigger(hour=4, minute=25, timezone="UTC"),
-        id="dashboard_access_log_retention",
-        max_instances=1,
-        misfire_grace_time=1800,
-        coalesce=True,
-    )
+    # #868 / #999: the access log retention (04:25 UTC) is NOT an APScheduler
+    # job any more: its only owner is the lifespan loop (oncofiles.access_log_loop).
+    # #856: the erase copy retention (04:35 UTC) is NOT an APScheduler job: it
+    # must run while SYNC_ENABLED=false, so its only owner is the lifespan loop
+    # (oncofiles.erase_retention).
 
     # Pipeline integrity check: opt-in only (AI-touching; gated by ENABLE_INTEGRITY_CHECK)
     if ENABLE_INTEGRITY_CHECK:
@@ -2299,21 +2399,8 @@ def _start_sync_scheduler(
         )
         job_tracker[event.job_id] = entry
         logger.error("Scheduler job failed: %s — %s", event.job_id, event.exception)
-        # If the memory monitoring job itself fails, check RSS directly as fallback.
-        # A broken safety net is worse than no safety net — force restart if needed.
-        if event.job_id == "memory_check":
-            from oncofiles.memory import MEMORY_RESTART_THRESHOLD_MB
-
-            rss = get_rss_mb()
-            if rss > MEMORY_RESTART_THRESHOLD_MB:
-                logger.critical(
-                    "memory_check job errored AND RSS %.1f MB > %d MB — forcing restart",
-                    rss,
-                    MEMORY_RESTART_THRESHOLD_MB,
-                )
-                import signal
-
-                os.kill(os.getpid(), signal.SIGTERM)
+        # The memory check's failure fallback (RSS read, restart above the
+        # threshold) lives in its lifespan loop now (oncofiles.memory_check_loop, #999).
 
     def _job_missed(event):
         entry = job_tracker.get(event.job_id, {})
@@ -2333,92 +2420,21 @@ def _start_sync_scheduler(
     scheduler.add_listener(_job_error, EVENT_JOB_ERROR)
     scheduler.add_listener(_job_missed, EVENT_JOB_MISSED)
 
-    # #952: durable inbound mail queue. First run at the startup grace end
-    # (_defer_jobs_past_startup_grace moves next_run_time=now there), then
-    # every WORKER_INTERVAL_MIN; the Brevo route also kicks the worker right
-    # after an enqueue. Claims are conditional updates, so the old container
-    # of a rolling deploy and this one never take the same job.
-    async def _run_inbound_queue():
-        from oncofiles import inbound_queue
+    # #952: the durable inbound mail queue (and the #950 quarantine sweep it
+    # runs) is NOT an APScheduler job (#999): it must run while
+    # SYNC_ENABLED=false, so its only periodic owner is the lifespan loop
+    # (oncofiles.inbound_loop); the Brevo route's kick after an enqueue is
+    # unchanged. Claims are conditional updates, so the old container of a
+    # rolling deploy and this one never take the same job.
 
-        try:
-            async with _sync_semaphore:
-                await inbound_queue.run_pending(db)
-        except Exception:
-            logger.exception("inbound queue run failed")
-            raise
+    # #950 phases two and three: holding_extract and holding_move are NOT
+    # APScheduler jobs (#999): they must run while SYNC_ENABLED=false, so their
+    # only periodic owner is the lifespan loops (oncofiles.holding_loops); the
+    # event-driven kicks (holding_*.kick) are unchanged.
 
-    from oncofiles.inbound_queue import WORKER_INTERVAL_MIN
-
-    scheduler.add_job(
-        local_only_task("inbound_queue", _run_inbound_queue),
-        IntervalTrigger(minutes=WORKER_INTERVAL_MIN),
-        id="inbound_queue",
-        max_instances=1,
-        coalesce=True,
-        misfire_grace_time=60,
-        next_run_time=datetime.now(),
-    )
-
-    # #950 phase 2: local reading of welcome@ holding-store documents. The job
-    # only starts the background drain (``holding_extract.kick``), which reads
-    # one document at a time on the local model and never holds
-    # _sync_semaphore while the model works (minutes per scan).
-    async def _run_holding_extract():
-        from oncofiles import holding_extract
-
-        holding_extract.kick(db)
-
-    from oncofiles.holding_extract import WORKER_INTERVAL_MIN as HOLDING_INTERVAL_MIN
-
-    scheduler.add_job(
-        local_only_task("holding_extract", _run_holding_extract),
-        IntervalTrigger(minutes=HOLDING_INTERVAL_MIN),
-        id="holding_extract",
-        max_instances=1,
-        coalesce=True,
-        misfire_grace_time=60,
-        next_run_time=datetime.now(),
-    )
-
-    # #950 phase 3: copy a trial's held files into its curated inbox once it
-    # connected Drive (one file at a time, create-only, read back), flag held
-    # rows whose curated mirror exists, send due "ready" e-mails. Also kicked
-    # by connect_folder right after a trial connects. Never deletes anything.
-    async def _run_holding_move():
-        from oncofiles import holding_move
-
-        try:
-            async with _sync_semaphore:
-                await holding_move.run_pending(db)
-        except Exception:
-            logger.exception("holding move run failed")
-            raise
-
-    from oncofiles.holding_move import WORKER_INTERVAL_MIN as HOLDING_MOVE_INTERVAL_MIN
-
-    scheduler.add_job(
-        local_only_task("holding_move", _run_holding_move),
-        IntervalTrigger(minutes=HOLDING_MOVE_INTERVAL_MIN),
-        id="holding_move",
-        max_instances=1,
-        coalesce=True,
-        misfire_grace_time=60,
-        next_run_time=datetime.now(),
-    )
-
-    # OF-1/OF-2: Periodic memory check — reclaim memory + graceful restart.
-    # Start after 7 min to avoid false positives from startup sync spike (#366).
-    scheduler.add_job(
-        local_only_task("memory_check", periodic_memory_check),
-        IntervalTrigger(
-            minutes=5,
-            start_date=datetime.now() + timedelta(minutes=7),
-        ),
-        id="memory_check",
-        max_instances=1,
-        misfire_grace_time=60,
-    )
+    # OF-1/OF-2: the periodic memory check (reclaim + graceful restart) is NOT
+    # an APScheduler job any more (#999): its only owner is the lifespan loop
+    # (oncofiles.memory_check_loop), so it also runs with SYNC_ENABLED=false.
 
     scheduler.start()
     _defer_jobs_past_startup_grace(scheduler)
@@ -2485,19 +2501,27 @@ link to the user so they can view, verify, or share the original document.
 Always display these when citing research findings.
 3. When making clinical observations, cite the specific source document(s) by filename \
 and `gdrive_url`. Never state medical facts without a traceable source.
-4. `get_related_documents` returns cross-referenced documents when links are available. \
-Links are not created automatically today, so an empty result with a `note` is normal; \
-never present documents as linked unless the tool returns them.
+4. `get_related_documents` returns related documents when links exist; an empty result \
+with a `note` is normal. Never present documents as linked unless the tool returns them.
 5. For lab trend analysis, reference the source `document_id` for each data point.
+6. Values, timeline rows and documents carry a `source_ref` object (document_id, fact_id, \
+page, title, date with date_kind, verification, `drive_url`, `dashboard_url`). \
+`drive_url` / `gdrive_url` opens the original in the user's Google Drive ("View \
+original"); `dashboard_url` opens the document in the Oncofiles dashboard after sign-in \
+("Open in Oncofiles"). Show both as clickable links next to every cited value; a \
+document without a Drive copy has only `dashboard_url`.
 
 CROSS-REFERENCES — links appear when available:
-- `same_visit`: same date + institution (e.g., labs and imaging from one appointment)
-- `related`: nearby dates or shared diagnoses/medications
+- `same_visit` (`source: computed`): the same document date AND the same known institution \
+(e.g., labs and imaging from one appointment). It is a date-and-place rule, not a reading \
+of the content; a document without a date or with an `Unknown` institution has none.
+- Other link types (`related`, `follow_up`) are not created automatically today.
 - When `get_related_documents` returns none, use `timeline` or `encounter_detail` for \
 documents of the same day or visit instead.
 
 RECOMMENDED WORKFLOW for chat clients:
 - Show GDrive links as clickable "View original" buttons alongside document summaries.
+- Show `dashboard_url` as a clickable "Open in Oncofiles" link next to each source.
 - Show PubMed/ClinicalTrials.gov links alongside research citations.
 - Use `get_related_documents` for drill-down into connected records when links exist.
 - In export packages, all entries include `gdrive_url` for offline verification.
@@ -2534,10 +2558,19 @@ class _OncofilesMCP(FastMCP):
     def http_app(self, path=None, *args, **kwargs):
         import fastmcp as _fastmcp
 
+        from oncofiles.hidden_routes import install_hidden_route_guards
+        from oncofiles.mcp_anon import install_anon_catalog
         from oncofiles.tool_surface import install_ops_route
 
         app = super().http_app(path, *args, **kwargs)
-        install_ops_route(app, path if path is not None else _fastmcp.settings.streamable_http_path)
+        mcp_path = path if path is not None else _fastmcp.settings.streamable_http_path
+        install_ops_route(app, mcp_path)
+        # #1004: anonymous initialize / tools/list (user surface); after the
+        # ops route, which keeps the plain auth wrapper
+        install_anon_catalog(app, mcp_path)
+        # pentest 2026-11-27: /ops/mcp and /inbound/* answer like an unknown
+        # path for every method and their slash form (no 405 + Allow, no 307)
+        install_hidden_route_guards(app)
         return app
 
 
@@ -2576,12 +2609,42 @@ async def landing(request: Request) -> HTMLResponse:
 # ── Legal pages (required for Google OAuth verification) ─────────────────────
 
 
-def _legal_page(title: str, body_html: str) -> str:
+# #1008: every legal page exists in English and in Slovak (same sections, same
+# anchors); the two must change together, tests lock both.
+_LEGAL_PAIRS = {"/privacy": "/sk/privacy", "/terms": "/sk/terms"}
+_LEGAL_CONTACT = "peter.fusek@instarea.sk"
+
+
+def _legal_page(title: str, body_html: str, *, lang: str = "en", path: str | None = None) -> str:
+    alternates = switch = ""
+    if path is not None:
+        en_path = path if lang == "en" else next(e for e, s in _LEGAL_PAIRS.items() if s == path)
+        sk_path = _LEGAL_PAIRS[en_path]
+        alternates = (
+            f'\n<link rel="canonical" href="https://oncofiles.com{path}">'
+            f'\n<link rel="alternate" hreflang="en" href="https://oncofiles.com{en_path}">'
+            f'\n<link rel="alternate" hreflang="sk" href="https://oncofiles.com{sk_path}">'
+        )
+        switch = (
+            f'<p class="lang"><a href="{sk_path}" hreflang="sk" lang="sk">Slovensky</a></p>\n'
+            if lang == "en"
+            else f'<p class="lang"><a href="{en_path}" hreflang="en" lang="en">English</a></p>\n'
+        )
+    if lang == "sk":
+        footer = (
+            f'<footer><a href="/">← Oncofiles</a> · <a href="mailto:{_LEGAL_CONTACT}">Kontakt</a>'
+            '\n · Vytvorila <a href="https://www.instarea.com">Instarea</a></footer>'
+        )
+    else:
+        footer = (
+            f'<footer><a href="/">← Oncofiles</a> · <a href="mailto:{_LEGAL_CONTACT}">Contact</a>'
+            '\n · Built by <a href="https://www.instarea.com">Instarea</a></footer>'
+        )
     return f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8">
+<html lang="{lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} — Oncofiles</title>
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">{alternates}
 <style>
 body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   max-width: 720px; margin: 2rem auto; padding: 0 1.5rem; line-height: 1.7; color: #1a1a1a; }}
@@ -2591,11 +2654,11 @@ h2 {{ font-size: 1.3rem; margin-top: 2rem; }}
 a {{ color: #2563eb; }}
 footer {{ margin-top: 3rem; padding-top: 1rem; border-top: 1px solid #e5e5e5;
   font-size: 0.85rem; color: #666; }}
+.lang {{ float: right; margin: 0; font-size: 0.9rem; }}
 </style></head><body>
-<h1>{title}</h1>
+{switch}<h1>{title}</h1>
 {body_html}
-<footer><a href="/">← Oncofiles</a> · <a href="mailto:peter.fusek@instarea.sk">Contact</a>
- · Built by <a href="https://www.instarea.com">Instarea</a></footer>
+{footer}
 </body></html>"""
 
 
@@ -2622,9 +2685,10 @@ async def privacy_policy(request: Request) -> HTMLResponse:
     if _PRIVACY_HTML is None:
         _PRIVACY_HTML = _legal_page(
             "Privacy Policy",
-            """
-<p class="meta">Effective: March 25, 2026 · Last updated: November 26, 2026 ·
-Consent version 2026-11-26</p>
+            path="/privacy",
+            body_html="""
+<p class="meta">Effective: March 25, 2026 · Last updated: November 29, 2026 ·
+Consent version 2026-11-29</p>
 
 <p>Oncofiles is operated by <strong>Instarea s.r.o.</strong> ("we", "us").
 This policy describes how Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>)
@@ -2641,8 +2705,8 @@ phone. Oncofiles reads and changes <strong>only the folder you choose</strong> f
 Inside that folder it may rename files to a standard name, move them into subfolders (for
 example Labs or Reports), add a text transcript (<code>.md</code>) next to each file, and keep a
 <code>README.md</code> with the folder's rules and a few files that record its own work.
-<strong>Oncofiles never permanently deletes anything.</strong> Automatic processing does not
-move your files to the trash.</li>
+<strong>Oncofiles never permanently deletes anything in your Google Drive.</strong>
+Automatic processing does not move your files to the trash.</li>
 <li><strong>Gmail and Google Calendar</strong> — not used at the moment. If we add them later,
 we will ask for your separate consent first.</li>
 </ul>
@@ -2695,27 +2759,21 @@ confirmed by the mail system) are added to the patient's folder, where they are 
 any other document. The text of the caregiver's e-mail is not stored, and no e-mail text is
 read by any AI model.
 Documents sent to a patient's address by anyone other than the caregiver are held encrypted in
-quarantine until the caregiver approves or rejects them; rejected or expired items stay in a
-30-day trash and are then deleted (approved ones are filed normally), and the sender gets no
-reply. So that the caregiver can decide, the plain text of such an e-mail is kept with them,
+quarantine until the caregiver approves or rejects them, for at most 7 days; rejected items
+and items still undecided after 7 days stay in a 30-day trash and are then deleted (approved
+ones are filed normally), and the sender gets no reply. So that the caregiver can decide, the
+plain text of such an e-mail is kept with them,
 encrypted, for the same period and deleted together with the files, and the caregiver's
 dashboard shows a small preview picture of each attachment. Documents removed after an
 unclaimed trial can still be restored from encrypted backups for up to 6 months.</p>
-<p lang="sk"><strong>Dokumenty poslané e-mailom.</strong> Každý pacient môže mať súkromnú
-e-mailovú adresu pre dokumenty. Kto pošle dokumenty na túto adresu, súhlasí s
-<a href="/terms">podmienkami používania</a> a so spracovaním týchto dokumentov podľa týchto
-zásad; odosielateľ dostane e-mail, ktorý to uvádza, s odkazom na podmienky. Do priečinka
-pacienta sa pridajú len prílohy poslané z adresy opatrovateľa pacienta (s odosielateľom
-potvrdeným poštovým systémom) a spracujú sa ako každý iný dokument. Text e-mailu opatrovateľa
-sa neukladá a žiadny text e-mailu nečíta AI model. Dokumenty, ktoré na adresu pacienta pošle
-ktokoľvek iný než
-opatrovateľ, čakajú zašifrované v karanténe, kým ich opatrovateľ neschváli alebo neodmietne;
-odmietnuté alebo vypršané položky zostávajú 30 dní v koši a potom sa vymažú (schválené sa
-zaradia ako zvyčajne) a odosielateľ nedostane žiadnu odpoveď. Aby sa opatrovateľ mohol
-rozhodnúť, čistý text takého e-mailu sa uchováva spolu s nimi, zašifrovaný, rovnako dlho a
-vymaže sa spolu so súbormi; na nástenke opatrovateľa sa zobrazí malý náhľad každej prílohy.
-Dokumenty odstránené po nevyužitej skúšobnej dobe sa ešte najviac 6 mesiacov dajú obnoviť
-zo šifrovaných záloh.</p>
+<h3 id="chat">Chat with your records</h3>
+<p>If you use the chat built into Oncofiles, your questions and its answers are stored on our
+server, encrypted separately for each patient, so that a conversation can be continued. They are
+processed only by the local AI model on our own server, never by a cloud AI model. After 90 days
+a conversation moves to the trash, where it can still be restored, and 30 days later its text is
+permanently deleted. The chat history is included in the patient's data export and is deleted
+together with the patient. To fix errors, we keep an encrypted record of the steps of each chat
+answer for 7 days; only the account owner can see it.</p>
 <p>We do <strong>not</strong> use your data for advertising, profiling, or any purpose
 unrelated to managing your medical documents.</p>
 
@@ -2724,14 +2782,14 @@ unrelated to managing your medical documents.</p>
 <li><strong>On our server in Slovakia (EU), on an encrypted disk</strong> — the patient profile
 (name, date of birth, patient type, an optional diagnosis note and the caregiver's e-mail
 address), the Google access token for Drive, the document index, the recognised text, extracted
-values with their verification state, the consent record (section 2) and the access log
-(section 6).</li>
+values with their verification state, the encrypted chat history (section 3), the consent
+record (section 2) and the access log (section 6).</li>
 <li><strong>Backups</strong> — local and encrypted, kept for a limited time. Before a bulk update
 of extracted values, and before deleting a patient on request, the server also makes a safety
 copy of the database; only the 5 newest safety copies are kept.</li>
 <li><strong>Logs</strong> — the application's technical log masks e-mail addresses and tokens
 and is kept for 7 days. The server sees IP addresses of requests, for security and to limit
-abuse.</li>
+abuse. Server logs rotate automatically and are kept for at most 30 days.</li>
 <li><strong>Your Google Drive</strong> — your original files, plus the transcripts and
 <code>README.md</code> described in section 1.</li>
 </ul>
@@ -2774,9 +2832,11 @@ itself). These rows are deleted automatically after 90 days.</p>
 <h2 id="retention">7. Data Retention</h2>
 <p>Your data is retained as long as your account is active. Oncofiles does not delete your
 documents, their text, extracted values or patient records automatically. Only technical
-records expire on a schedule, for example the application log after 7 days (section 4) and the
-dashboard access log after 90 days (section 6). You can ask us to delete all data stored about a
-patient, including extracted values and the access log; see section 8.
+records expire on a schedule, for example the application log after 7 days, other server logs
+after at most 30 days (section 4) and the dashboard access log after 90 days (section 6). Chat
+history moves to the trash after 90 days and its text is deleted 30 days later (section 3). You
+can ask us to delete all data stored about a patient, including extracted values and the
+access log; see section 8.
 Original files in your Google Drive are never deleted by Oncofiles.</p>
 
 <h2 id="rights">8. Your Rights (GDPR)</h2>
@@ -2825,9 +2885,10 @@ async def terms_of_service(request: Request) -> HTMLResponse:
     if _TERMS_HTML is None:
         _TERMS_HTML = _legal_page(
             "Terms of Service",
-            """
-<p class="meta">Effective: March 25, 2026 · Last updated: November 26, 2026 ·
-Consent version 2026-11-26</p>
+            path="/terms",
+            body_html="""
+<p class="meta">Effective: March 25, 2026 · Last updated: November 27, 2026 ·
+Consent version 2026-11-29</p>
 
 <p>These terms govern your use of Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>),
 operated by <strong>Instarea s.r.o.</strong> ("we", "us").</p>
@@ -2862,13 +2923,6 @@ e-mail saying so, with the link to these terms. Only attachments from the patien
 address are added to the patient's folder. The address lets anyone who knows it send documents
 to the patient, never read them: keep it private, and create a new one on the dashboard if it
 gets into the wrong hands.</p>
-<p lang="sk"><strong>Dokumenty poslané e-mailom.</strong> Kto pošle dokumenty na e-mailovú
-adresu pacienta pre dokumenty, súhlasí s týmito podmienkami a so spracovaním týchto dokumentov
-podľa <a href="/privacy">zásad ochrany súkromia</a>. Dokumenty sa čítajú hneď, bez osobitnej
-obrazovky so súhlasom; odosielateľ dostane e-mail, ktorý to uvádza, s odkazom na tieto
-podmienky. Do priečinka pacienta sa pridajú len prílohy z adresy opatrovateľa pacienta. Adresa
-umožňuje každému, kto ju pozná, dokumenty pacientovi poslať, nikdy nie čítať: nezverejňujte ju,
-a ak sa dostane do nesprávnych rúk, vytvorte si na prehľade novú.</p>
 
 <h2 id="account">4. Account and Access</h2>
 <ul>
@@ -2916,6 +2970,36 @@ When we change what you agree to when creating a patient, the consent version ch
     return HTMLResponse(_TERMS_HTML)
 
 
+@mcp.custom_route("/sk/privacy", methods=["GET"])
+async def privacy_policy_sk(request: Request) -> HTMLResponse:
+    """Slovak version of /privacy (#1008): same sections and anchors."""
+    from oncofiles import legal_sk
+
+    return HTMLResponse(
+        _legal_page(
+            legal_sk.PRIVACY_TITLE,
+            legal_sk.PRIVACY_BODY.replace("__CONTACT__", _LEGAL_CONTACT),
+            lang="sk",
+            path="/sk/privacy",
+        )
+    )
+
+
+@mcp.custom_route("/sk/terms", methods=["GET"])
+async def terms_of_service_sk(request: Request) -> HTMLResponse:
+    """Slovak version of /terms (#1008): same sections and anchors."""
+    from oncofiles import legal_sk
+
+    return HTMLResponse(
+        _legal_page(
+            legal_sk.TERMS_TITLE,
+            legal_sk.TERMS_BODY.replace("__CONTACT__", _LEGAL_CONTACT),
+            lang="sk",
+            path="/sk/terms",
+        )
+    )
+
+
 # ── Static assets ─────────────────────────────────────────────────────────────
 
 _FAVICON_SVG: str | None = None
@@ -2954,6 +3038,23 @@ async def og_image_png(request: Request) -> Response:
     # with a deploy anyway.
     return Response(
         _OG_IMAGE_PNG,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+_ICON_PNG: bytes | None = None
+
+
+@mcp.custom_route("/icon-256.png", methods=["GET"])
+async def icon_png(request: Request) -> Response:
+    """256 px PNG of the favicon. The MCP Registry entry (server.json `icons`)
+    points here: registry clients must support PNG, SVG is optional."""
+    global _ICON_PNG  # noqa: PLW0603
+    if _ICON_PNG is None:
+        _ICON_PNG = (Path(__file__).parent / "icon-256.png").read_bytes()
+    return Response(
+        _ICON_PNG,
         media_type="image/png",
         headers={"Cache-Control": "public, max-age=86400"},
     )
@@ -3152,11 +3253,16 @@ async def sitemap_xml(request: Request) -> HTMLResponse:
         '<xhtml:link rel="alternate" hreflang="sk" href="https://oncofiles.com/demo"/>'
         '<xhtml:link rel="alternate" hreflang="en" href="https://oncofiles.com/demo?lang=en"/>'
         "</url>\n"
-        f"  <url><loc>https://oncofiles.com/privacy</loc><lastmod>{today}</lastmod>"
-        "<priority>0.5</priority><changefreq>monthly</changefreq></url>\n"
-        f"  <url><loc>https://oncofiles.com/terms</loc><lastmod>{today}</lastmod>"
-        "<priority>0.5</priority><changefreq>monthly</changefreq></url>\n"
-        f"  <url><loc>https://oncofiles.com/onkologia</loc><lastmod>{today}</lastmod>"
+        + "".join(
+            f"  <url><loc>https://oncofiles.com{loc}</loc><lastmod>{today}</lastmod>"
+            "<priority>0.5</priority><changefreq>monthly</changefreq>"
+            f'<xhtml:link rel="alternate" hreflang="en" href="https://oncofiles.com{en}"/>'
+            f'<xhtml:link rel="alternate" hreflang="sk" href="https://oncofiles.com{sk}"/>'
+            "</url>\n"
+            for en, sk in _LEGAL_PAIRS.items()
+            for loc in (en, sk)
+        )
+        + f"  <url><loc>https://oncofiles.com/onkologia</loc><lastmod>{today}</lastmod>"
         "<priority>0.7</priority><changefreq>monthly</changefreq>"
         '<xhtml:link rel="alternate" hreflang="sk" href="https://oncofiles.com/onkologia"/>'
         '<xhtml:link rel="alternate" hreflang="en" href="https://oncofiles.com/oncology"/>'
@@ -3203,7 +3309,8 @@ async def llms_txt(request: Request) -> HTMLResponse:
     tools_count = _count_tools()
     return HTMLResponse(
         f"# Oncofiles\n"
-        f"> Medical records where every number has a source\n"
+        f"> Find any result in your medical reports in seconds,"
+        f" with the report and page it is from\n"
         f"\n"
         f"## About\n"
         f"Oncofiles is an open-source MCP (Model Context Protocol) server for cancer\n"
@@ -3280,7 +3387,8 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
     tools_count = _count_tools()
     return HTMLResponse(
         f"# Oncofiles\n"
-        f"> Zdravotné záznamy, v ktorých má každé číslo svoj zdroj\n"
+        f"> Každý výsledok z lekárskych správ nájdete za pár sekúnd,"
+        f" aj so správou a stranou, z ktorej je\n"
         f"\n"
         f"## O projekte\n"
         f"Oncofiles je open-source MCP (Model Context Protocol) server pre onkologických\n"
@@ -3331,8 +3439,8 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
         f"## Ako sa líši od štátnych systémov (eZdravie / OnkoAsist / NCZI)\n"
         f"- Oncofiles je pacientsky nástroj: originály dokumentov zostávajú vo vašom\n"
         f"  Google Drive.\n"
-        f"- Open-source pod licenciou MIT: kód je verejne auditovateľný.\n"
-        f"- Dopĺňa, nenahrádza, oficiálnu zdravotnú dokumentáciu.\n"
+        f"- Open-source pod licenciou MIT: kód si môže ktokoľvek prezrieť.\n"
+        f"- Oficiálnu zdravotnú dokumentáciu dopĺňa, nenahrádza ju.\n"
         f"\n"
         f"## Bezpečnosť a súkromie\n"
         f"- Originály a prepisy sú vo vašom Google Drive. Index dokumentov, prečítaný\n"
@@ -3851,11 +3959,11 @@ records; the code is open under the MIT license.</li>
 <h2>How Oncofiles compares</h2>
 {_EU_COMPARISON_TABLE_EN}
 
-<h2>Built for the European oncology reality</h2>
+<h2>Documents from many places, in one folder</h2>
 <p>Many EU cancer patients move between a public oncology centre, a private
 laboratory, a second-opinion clinic and a GP, each with its own file names and
-formats. Oncofiles is the <em>patient-side</em> layer that keeps those documents
-in one folder without replacing the official records.</p>
+formats. Oncofiles keeps those documents in one folder on the patient&rsquo;s side,
+without replacing the official records.</p>
 
 <h2>Data governance</h2>
 <ul>
@@ -3949,13 +4057,13 @@ záznamov; kód je otvorený pod licenciou MIT.</li>
 <h2>Ako sa Oncofiles porovnáva</h2>
 {_EU_COMPARISON_TABLE_SK}
 
-<h2>Postavené pre slovenskú onkologickú realitu</h2>
+<h2>Dokumenty z rôznych nemocníc v jednom priečinku</h2>
 <p>Mnohí slovenskí onkologickí pacienti chodia medzi Národným onkologickým
 ústavom (NOU), Onkologickým ústavom sv. Alžbety (OÚSA), súkromnými laboratóriami,
 druhým názorom a praktickým lekárom, a každé miesto má vlastné názvy súborov a
 formáty. Tlačené slovenské správy čítame spoľahlivo, staré rukou písané záznamy
-zatiaľ slabšie. Oncofiles je <em>pacientska vrstva</em>, ktorá tieto dokumenty
-drží v jednom priečinku bez toho, aby nahradila oficiálnu zdravotnú kartu.</p>
+zatiaľ slabšie. Oncofiles tieto dokumenty drží na strane pacienta v jednom
+priečinku a oficiálnu zdravotnú kartu nenahrádza.</p>
 
 <h2>Dopĺňa eZdravie, OnkoAsist a NCZI</h2>
 <p>Štátne systémy slúžia na komunikáciu medzi zdravotníckymi zariadeniami.
@@ -4035,21 +4143,24 @@ async def health(request: Request) -> JSONResponse:
 
     Used by the Coolify healthcheck and UptimeRobot.  Must never block on
     external I/O so the process is never killed by a slow dependency.
-    """
-    # Hard RSS ceiling — last-resort failsafe independent of scheduler health.
-    # sys.exit(1) makes Railway see a failed healthcheck → immediate replace.
-    from oncofiles.memory import HARD_RSS_CEILING_MB
 
-    _rss_now = get_rss_mb()
-    if _rss_now > HARD_RSS_CEILING_MB:
-        logger.critical(
-            "Hard RSS ceiling: %.1f MB > %d MB — forcing restart via health probe",
-            _rss_now,
-            HARD_RSS_CEILING_MB,
-        )
-        sys.exit(1)
+    #1027: public and unauthenticated, so no operational numbers that help
+    time load (memory, semaphores, uptime, curated probe age): those are on
+    the operator ``/readiness``. Infra contract: ``"commit":"<sha7>"`` and
+    ``"curated_run_active":<bool>`` stay, in Starlette's compact JSON.
+    """
+    # Hard RSS ceiling (#1012) — failsafe independent of scheduler health. Above
+    # the ceiling: graceful SIGTERM when idle, else keep answering 200 (degraded
+    # on operator /readiness) so Coolify never replaces the container mid-work;
+    # above the last resort: SIGTERM always. In memory only, no DB.
+    from oncofiles import memory_ceiling
+
+    memory_outcome = memory_ceiling.check(get_rss_mb(), _sync_semaphore)
 
     result: dict = {"status": "ok", "version": VERSION}
+    # #1013: still 200 while over the ceiling; a code only, never a number.
+    if memory_outcome != "ok":
+        result["memory_state"] = "degraded"
     # #708: config only (flag + key presence), no DB — the nightly AI phases
     # are skipped while this reads "disabled".
     from oncofiles.cloud_guard import cloud_ai_enabled
@@ -4066,20 +4177,11 @@ async def health(request: Request) -> JSONResponse:
     if commit:
         result["commit"] = commit
     try:
-        lifespan_ctx = request.app.state.fastmcp_server._lifespan_result
-        started_at = lifespan_ctx.get("started_at")
-        if started_at:
-            result["uptime_s"] = int((datetime.now(UTC) - started_at).total_seconds())
-        result["memory_rss_mb"] = round(_rss_now, 1)
-        result["memory"] = get_rss_trend()
-        # CI waits for False before deploying (a deploy kills a run). In-memory,
-        # no patient detail.
-        from oncofiles.tools.curated import heartbeat, run_active
+        # CI, the merge gate and the bench scripts wait for False before a
+        # deploy (a deploy kills a run). In-memory, no patient detail.
+        from oncofiles.tools.curated import run_active
 
         result["curated_run_active"] = run_active()
-        # Public endpoint: an age and a boolean only (detail: admin overview).
-        result.update(heartbeat())
-        result["semaphores"] = get_semaphore_status()
         # Folder sync status — surface COUNTS only, not patient IDs (#488).
         # /health is unauthenticated (Railway liveness probe) so per-patient
         # keys leaked active UUIDs + which caregivers were experiencing sync
@@ -4109,7 +4211,7 @@ async def health(request: Request) -> JSONResponse:
         if not GOOGLE_INTEGRATION_ENABLED:
             result["google_integration"] = "disabled"
     except Exception:
-        logger.debug("Health: lifespan context not yet available", exc_info=True)
+        logger.debug("Health: in-memory telemetry not available", exc_info=True)
     return JSONResponse(result)
 
 
@@ -4178,6 +4280,20 @@ async def readiness(request: Request) -> JSONResponse:
             return JSONResponse(result)
 
         result["memory_rss_mb"] = round(get_rss_mb(), 1)
+        from oncofiles import memory_ceiling
+
+        # #1012: ok | degraded, levels; #1027: plus the RSS trend (current,
+        # startup, peak, growth) that used to be on the public /health.
+        result["memory"] = {**memory_ceiling.status(), **get_rss_trend()}
+        # #1027: moved from /health (in memory, no DB).
+        started_at = lifespan_ctx.get("started_at")
+        result["uptime_s"] = (
+            int((datetime.now(UTC) - started_at).total_seconds()) if started_at else None
+        )
+        result["semaphores"] = get_semaphore_status()
+        from oncofiles.tools.curated import heartbeat
+
+        result.update(heartbeat())  # curated_last_probe_age_s, curated_loop_suspected
         from oncofiles.onboarding_gate import onboarding_mode
 
         result["onboarding"] = onboarding_mode()  # #852, mode only
@@ -4207,10 +4323,15 @@ async def readiness(request: Request) -> JSONResponse:
         # #784: one scheduler per process, verifiable after a rolling deploy:
         # every answer must carry the same instance_id. In-memory, no DB.
         result["scheduler"] = scheduler_singleton.status()
+        # #1021: local-model lanes (interactive first): per-lane active/waiting,
+        # wait p50/p95, interactive turns per hour. In-memory counts, no DB.
+        from oncofiles.curated import llm_lanes
+
+        result["llm_lanes"] = llm_lanes.status()
         # Scheduler job status (lightweight summary)
         tracker = lifespan_ctx.get("job_tracker", {})
+        jobs: dict = {}
         if tracker:
-            jobs: dict = {}
             for job_id, info in tracker.items():
                 entry: dict = {}
                 if info.get("last_ok"):
@@ -4222,13 +4343,63 @@ async def readiness(request: Request) -> JSONResponse:
                 # #441 Layer 6: per-run AI cost (set by _run_*_pipeline tail).
                 if info.get("last_cost_usd") is not None:
                     entry["last_cost_usd"] = info["last_cost_usd"]
-                # #868: rows removed by the last dashboard_access_log_retention run.
-                if info.get("last_deleted") is not None:
-                    entry["last_deleted"] = info["last_deleted"]
                 if entry:
                     jobs[job_id] = entry
-            if jobs:
-                result["jobs"] = jobs
+        # #856: the erase copy retention is a lifespan loop, not an APScheduler
+        # job, so it reports here whatever SYNC_ENABLED says (in-memory).
+        from oncofiles import erase_retention
+
+        erase = erase_retention.status()
+        jobs[erase_retention.JOB_ID] = {
+            "loop_running": scheduler_singleton.background_loop_running(erase_retention.JOB_ID),
+            **{
+                k: erase[k]
+                for k in (
+                    "schedule",
+                    "next_run_at",
+                    "last_run_at",
+                    "last_ok",
+                    "last_error",
+                    "last_error_type",
+                    "last_deleted",
+                    "running",
+                )
+            },
+        }
+        # #999: the interval loops (holding mover and reader, inbound queue
+        # sweep), in-memory, counts only.
+        from oncofiles import scheduled_jobs
+
+        for job_id, job in scheduled_jobs.INTERVAL_LOOPS.items():
+            st = job.status()
+            jobs[job_id] = {
+                "loop_running": scheduler_singleton.background_loop_running(job_id),
+                **{
+                    k: st[k]
+                    for k in (
+                        "schedule",
+                        "next_run_at",
+                        "last_run_at",
+                        "last_ok",
+                        "last_error",
+                        "last_error_type",
+                        "running",
+                        "runs",
+                        "errors",
+                        "last_summary",
+                        "last_counts",
+                    )
+                },
+            }
+            if "last_deleted" in st:  # daily retention loops (#868 access log)
+                jobs[job_id]["last_deleted"] = st["last_deleted"]
+            if "memory" in st:  # the memory check's report (#999 job 5), counts + codes
+                jobs[job_id]["memory"] = st["memory"]
+            if "mode" in st:  # #1022 chat retention: off | report | on
+                jobs[job_id]["mode"] = st["mode"]
+            if "chat_history" in st:  # #1022 storage API counters (codes, counts)
+                jobs[job_id]["chat_history"] = st["chat_history"]
+        result["jobs"] = jobs
         # #441 Layer 6: cluster-wide AI cost in the last 24h. Cheap aggregate
         # query — operator-only, like the rest of the readiness payload.
         try:
@@ -4253,6 +4424,14 @@ async def readiness(request: Request) -> JSONResponse:
             result["inbound_jobs"] = await db.inbound_job_counts(include_done=False)
         except Exception:
             result["inbound_jobs"] = None
+        # #1052: fact reviews on their way into the curated sidecars: counts per
+        # state, oldest pending age, unreadable journal refusals (counts only;
+        # a busy patient or an unreachable Drive keeps rows pending, so they must
+        # stay visible here; never on /health)
+        try:
+            result["fact_review_outbox"] = await db.fact_review_outbox_overview()
+        except Exception:
+            result["fact_review_outbox"] = None
         # #950: inbound alert codes (in memory, counts only; never on /health)
         from oncofiles import inbound_email as _inbound_email
 
@@ -4264,6 +4443,16 @@ async def readiness(request: Request) -> JSONResponse:
         from oncofiles import inbound_quarantine as _inbound_quarantine
 
         result["inbound_quarantine_purge"] = _inbound_quarantine.purge_overview()
+        # #1052: where incoming documents are (received / stored locally /
+        # Drive inbox / failed) per patient id prefix, with age alerts.
+        # Three bounded sequential queries, cached 60 s; operator-only,
+        # never on /health. Codes and counts only.
+        from oncofiles import delivery_ledger
+
+        try:
+            result["delivery_ledger"] = await delivery_ledger.ledger(db)
+        except Exception:
+            result["delivery_ledger"] = None
         return JSONResponse(result)
     except Exception:
         logger.exception("Readiness check failed")
@@ -6154,6 +6343,18 @@ def _schedules_payload(lifespan_tracker: dict | None) -> dict:
         "integrity_check": ENABLE_INTEGRITY_CHECK,
     }
     built = scheduled_jobs.build_jobs(scheduler, tracker, flags)
+    # #856 / #999: lifespan loops (not APScheduler jobs) are shown in the same lists.
+    for job_id in sorted(scheduled_jobs.BACKGROUND_LOOP_JOBS):
+        loop_entry = scheduled_jobs.background_loop_entry(
+            job_id,
+            running=scheduler_singleton.background_loop_running(job_id),
+            state=scheduled_jobs.background_loop_state(job_id),
+        )
+        if loop_entry.get("registered"):
+            built["jobs"].append(loop_entry)
+        else:
+            built["inactive"].append(loop_entry)
+    built["jobs"].sort(key=lambda j: (j["next_run_at"] is None, j["next_run_at"] or "", j["id"]))
     nightly_enabled, nightly_hour, _ = nightly_settings()
     curated = scheduled_jobs.curated_loop_entry(
         running=scheduler_singleton.curated_loop_running(),
@@ -6167,7 +6368,11 @@ def _schedules_payload(lifespan_tracker: dict | None) -> dict:
         "scheduler": {
             "running": scheduler is not None,
             "started_at": scheduler_singleton.status().get("started_at"),
-            "job_count": sum(1 for j in built["jobs"] if j["registered"]),
+            "job_count": sum(
+                1
+                for j in built["jobs"]
+                if j["registered"] and j["id"] not in scheduled_jobs.BACKGROUND_LOOP_JOBS
+            ),
             "off_reason": None
             if scheduler is not None
             else scheduled_jobs.inactive_reason("", flags),
@@ -6732,10 +6937,17 @@ async def api_list_patients(request: Request) -> JSONResponse:
                 "created_at": p.created_at.isoformat() if p.created_at else None,
             }
 
+        from oncofiles import chat_dashboard
+
         if is_bearer:
-            # MCP/system: all patients as own
+            # MCP/system: all patients as own; the operator bearer has no chat (#1023)
             return JSONResponse(
-                {"own": [_to_dict(p) for p in all_patients], "admin": [], "is_admin": False}
+                {
+                    "own": [_to_dict(p) for p in all_patients],
+                    "admin": [],
+                    "is_admin": False,
+                    "chat_enabled": False,
+                }
             )
 
         own = [p for p in all_patients if _email_matches_caregiver(email or "", p.caregiver_email)]
@@ -6749,6 +6961,10 @@ async def api_list_patients(request: Request) -> JSONResponse:
                 "own": [_to_dict(p) for p in own],
                 "admin": [_to_dict(p) for p in admin_patients],
                 "is_admin": is_admin,
+                # #1023: the Chat section shows only for "own" patients (the
+                # server refuses an admin's read-only view of another one).
+                # #1026: and only for a caller the go-live allowlist lists
+                "chat_enabled": chat_dashboard.available_to(email),
             }
         )
     except Exception:
@@ -8044,6 +8260,391 @@ async def api_curated_confirm_review(request: Request) -> JSONResponse:
         return JSONResponse({"error": "internal error"}, status_code=500)
 
 
+# ── #1023: the dashboard chat (caregiver only, local model only) ───────────
+
+
+def _chat_hidden(request: Request) -> bool:
+    """True when the chat does not exist for this caller: ``CHAT_ENABLED`` is
+    off, or the go-live allowlist ``CHAT_ALLOWED_EMAILS`` is set and does not
+    list the caller (#1026: no session, an unlisted session e-mail and the
+    operator bearer alike). The chat routes then raise the app's unknown-path
+    404 before anything else: only the request headers are read (the session
+    token's HMAC and the in-memory revocation set), never the body, no DB."""
+    from oncofiles import chat_dashboard
+
+    if not chat_dashboard.enabled():
+        return True
+    if not chat_dashboard.allowed_emails():
+        return False
+    return not chat_dashboard.caller_allowed(_get_dashboard_email(request))
+
+
+async def _chat_caregiver_refusal(
+    request: Request, db_inst: Database, patient_id: str
+) -> JSONResponse | None:
+    """Caregiver only (maintainer decision 2026-11-27, #1018): runs after the
+    #867 helper. An admin who is not this patient's caregiver and the operator
+    bearer get the same ``_patient_not_found()`` as a foreign patient; a
+    session caller's refusal is recorded as #868 ``acl_refused``."""
+    if _check_bearer(request) is None:
+        return _patient_not_found()  # the operator is not a dashboard session
+    email = _get_dashboard_email(request)
+    patient = await db_inst.get_patient(patient_id) if email else None
+    if email and patient and _email_matches_caregiver(email, patient.caregiver_email):
+        return None
+    logger.warning(
+        "chat ACL: not the caregiver caller=%s patient=%s",
+        _acl_caller_log_id(email),
+        patient_id[:8],
+    )
+    await dashboard_audit.record(
+        db_inst,
+        "acl_refused",
+        email=email,
+        is_admin=_is_admin_email(email),
+        patient_id=patient_id,
+        route=dashboard_audit.route_name(request),
+    )
+    return _patient_not_found()
+
+
+@mcp.custom_route("/api/chat", methods=["POST"])
+async def api_chat(request: Request) -> Response:
+    """Ask the chat about ONE patient's records (#1023); NDJSON event stream.
+
+    Order: (rate-limit class ``api`` with a 32 KiB body cap, in the middleware)
+    → flag + go-live allowlist (``_chat_hidden``, #1026: off, or a caller
+    ``CHAT_ALLOWED_EMAILS`` does not list = the unknown-path 404, headers only)
+    → dashboard auth → body (capped again
+    here) → ``_dashboard_body_patient`` (#867: unknown and foreign are the same
+    404) → caregiver only (admin non-caregiver and operator bearer: the same
+    404, recorded as #868) → Origin check → request validation and the
+    conversation (``chat_dashboard.plan_turn``, #1022: an optional
+    ``conversation_id`` of THIS patient, else the same 404; with a key the
+    recent turns come from the encrypted history, not the client) → one running
+    answer per principal (409 ``busy``) → turn limits per principal and per IP
+    (429 + Retry-After) → ``chat.core.answer`` streamed as NDJSON lines
+    ``{"type": status|delta|citation|done|error|heartbeat, "data": …}`` (the
+    adapter adds ``heartbeat`` every few silent seconds and ETA fields, #1026);
+    the turn is
+    stored before ``done``, which carries ``conversation_id``. The local model
+    only (the core; no cloud fallback). Logs: counts and codes only.
+    """
+    if _chat_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    from starlette.responses import StreamingResponse
+
+    from oncofiles import chat_dashboard
+    from oncofiles.chat import core as chat_core
+
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        declared = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        declared = 0
+    if declared > chat_dashboard.MAX_BODY_BYTES:
+        return JSONResponse({"error": "request body too large"}, status_code=413)
+    raw = await request.body()
+    if len(raw) > chat_dashboard.MAX_BODY_BYTES:
+        return JSONResponse({"error": "request body too large"}, status_code=413)
+    try:
+        body = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(
+        request, db_inst, str(body.get("patient_id") or "")
+    )
+    if acl_err is not None:
+        return acl_err
+    refusal = await _chat_caregiver_refusal(request, db_inst, patient_id)
+    if refusal is not None:
+        return refusal
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    lang = body.get("lang")
+    plan = await chat_dashboard.plan_turn(
+        db_inst,
+        patient_id=patient_id,
+        conversation_id=body.get("conversation_id"),
+        messages=body.get("messages"),
+        lang=lang,
+    )
+    if plan == "not_found":
+        logger.info("chat http: conversation not_found patient=%s", patient_id[:4])
+        return _patient_not_found()
+    if not isinstance(plan, chat_dashboard.TurnPlan):
+        return JSONResponse({"error": "invalid_request"}, status_code=400)
+    email = (_get_dashboard_email(request) or "").strip().lower()
+    if chat_core.is_busy(email):
+        return JSONResponse(
+            {
+                "error": "busy",
+                "message_sk": "Ešte odpovedám na vašu predchádzajúcu otázku.",
+                "message_en": "I am still answering your previous question.",
+            },
+            status_code=409,
+        )
+    wait = chat_dashboard.limiter.take(
+        chat_dashboard.principal_key(email), chat_dashboard.client_ip(request.scope)
+    )
+    if wait > 0:
+        retry_after = max(1, int(wait + 0.999))
+        logger.info("chat http: rate_limited retry_after=%ds", retry_after)
+        return JSONResponse(
+            {"error": "rate_limited", "retry_after": retry_after},
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
+    return StreamingResponse(
+        chat_dashboard.stream(
+            db_inst,
+            patient_id=patient_id,
+            principal=email,
+            messages=plan.messages,
+            lang=lang,
+            plan=plan,
+        ),
+        media_type=chat_dashboard.MEDIA_TYPE,
+        headers=chat_dashboard.STREAM_HEADERS,
+    )
+
+
+@mcp.custom_route("/api/chat/suggestions", methods=["GET"])
+async def api_chat_suggestions(request: Request) -> JSONResponse:
+    """Three to five suggested questions from the patient's data (#1023).
+
+    The same ACL as ``POST /api/chat`` (#867 helper, then caregiver only), no
+    model call, no Drive call: ``chat_dashboard.suggestions`` (SK + EN)."""
+    if _chat_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    from oncofiles import chat_dashboard
+
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    refusal = await _chat_caregiver_refusal(request, db_inst, patient_id)
+    if refusal is not None:
+        return refusal
+    try:
+        items = await chat_dashboard.suggestions(db_inst, patient_id)
+    except Exception as exc:
+        logger.warning("chat suggestions failed (%s)", type(exc).__name__)
+        items = []
+    return JSONResponse({"suggestions": items}, headers={"Cache-Control": "no-store"})
+
+
+async def _chat_get_patient(request: Request) -> tuple[Database, str | None, Response | None]:
+    """The chat GET ACL after the route's auth gate: #867 helper → caregiver only."""
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return db_inst, None, refusal
+    refusal = await _chat_caregiver_refusal(request, db_inst, patient_id)
+    if refusal is not None:
+        return db_inst, None, refusal
+    return db_inst, patient_id, None
+
+
+@mcp.custom_route("/api/chat/conversations", methods=["GET"])
+async def api_chat_conversations(request: Request) -> Response:
+    """The patient's chat conversations, newest first (#1022/#1023).
+
+    ``?patient_id=&trash=0|1``. The same ACL as the chat (flag → auth → #867
+    helper → caregiver only; an admin non-caregiver and the operator bearer
+    get the same 404). Per conversation: id, a short title (the start of its
+    first question), last activity, turn count; in the trash also the days
+    until the purge. No other text. Logs: counts only."""
+    if _chat_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    from oncofiles import chat_dashboard
+
+    db_inst, patient_id, refusal = await _chat_get_patient(request)
+    if refusal is not None:
+        return refusal
+    trashed = str(request.query_params.get("trash") or "0") == "1"
+    try:
+        data = await chat_dashboard.conversations(db_inst, patient_id, trashed=trashed)
+    except Exception as exc:
+        logger.warning("chat conversations failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    logger.info(
+        "chat conversations: trash=%s count=%d patient=%s",
+        int(trashed),
+        len(data["conversations"]),
+        patient_id[:4],
+    )
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+
+@mcp.custom_route("/api/chat/conversation", methods=["GET"])
+async def api_chat_conversation(request: Request) -> Response:
+    """The turns of one live conversation for rendering (#1022/#1023).
+
+    ``?patient_id=&conversation_id=``. The chat ACL; a conversation that is
+    not a live one of THIS patient (foreign, unknown, malformed, trashed) is
+    the same 404 as a foreign patient. Turns: role, text, citations (document
+    ids + pages), time. Logs: counts only."""
+    if _chat_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    from oncofiles import chat_dashboard
+
+    db_inst, patient_id, refusal = await _chat_get_patient(request)
+    if refusal is not None:
+        return refusal
+    try:
+        turns = await chat_dashboard.conversation_turns(
+            db_inst, patient_id, request.query_params.get("conversation_id")
+        )
+    except Exception as exc:
+        logger.warning("chat conversation failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    if turns is None:
+        logger.info("chat conversation: not_found patient=%s", patient_id[:4])
+        return _patient_not_found()
+    logger.info("chat conversation: turns=%d patient=%s", len(turns), patient_id[:4])
+    return JSONResponse({"turns": turns}, headers={"Cache-Control": "no-store"})
+
+
+@mcp.custom_route("/api/chat/trace", methods=["GET"])
+async def api_chat_trace(request: Request) -> Response:
+    """The encrypted debugging trace of one chat answer, decrypted for the
+    patient's caregiver only (#1049).
+
+    ``?patient_id=&trace_id=``. The chat ACL (flag + allowlist → auth → #867
+    helper → caregiver only; an admin non-caregiver and the operator bearer
+    get the same 404). A trace that is not THIS patient's, unknown, malformed,
+    older than 7 days, unreadable, or ``CHAT_TRACE_MODE`` off is the same 404.
+    The trace itself is never logged: the log line carries a code only."""
+    if _chat_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    from oncofiles import chat_trace
+
+    db_inst, patient_id, refusal = await _chat_get_patient(request)
+    if refusal is not None:
+        return refusal
+    try:
+        data = await chat_trace.read(
+            db_inst, patient_id=patient_id, trace_id=request.query_params.get("trace_id")
+        )
+    except Exception as exc:
+        logger.warning("chat trace failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    logger.info("chat trace: %s patient=%s", "found" if data else "not_found", patient_id[:4])
+    if data is None:
+        return _patient_not_found()
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+
+CHAT_WRITE_MAX_BODY_BYTES = 4096
+
+
+async def _chat_conversation_write(request: Request, action: str) -> Response:
+    """Delete (to the trash) or restore one conversation, after the route's flag
+    and auth gate: body → #867 body helper → caregiver only → Origin check.
+    Unknown, foreign, malformed or already-moved = the same 404. Logs: code
+    and count only."""
+    from oncofiles import chat_history
+
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    raw = await request.body()
+    if len(raw) > CHAT_WRITE_MAX_BODY_BYTES:
+        return JSONResponse({"error": "request body too large"}, status_code=413)
+    try:
+        body = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(
+        request, db_inst, str(body.get("patient_id") or "")
+    )
+    if acl_err is not None:
+        return acl_err
+    refusal = await _chat_caregiver_refusal(request, db_inst, patient_id)
+    if refusal is not None:
+        return refusal
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    fn = (
+        chat_history.delete_conversation
+        if action == "delete"
+        else chat_history.restore_conversation
+    )
+    try:
+        result = await fn(
+            db_inst, patient_id=patient_id, conversation_id=body.get("conversation_id")
+        )
+    except Exception as exc:
+        logger.warning("chat conversation %s failed (%s)", action, type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    logger.info(
+        "chat conversation %s: status=%s messages=%d patient=%s",
+        action,
+        result["status"],
+        result["messages"],
+        patient_id[:4],
+    )
+    if result["status"] == "not_found":
+        return _patient_not_found()
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@mcp.custom_route("/api/chat/conversation/delete", methods=["POST"])
+async def api_chat_conversation_delete(request: Request) -> Response:
+    """Move one conversation to the trash (restorable until the purge, #1022)."""
+    if _chat_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    return await _chat_conversation_write(request, "delete")
+
+
+@mcp.custom_route("/api/chat/conversation/restore", methods=["POST"])
+async def api_chat_conversation_restore(request: Request) -> Response:
+    """Bring one conversation back from the trash (#1022)."""
+    if _chat_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    return await _chat_conversation_write(request, "restore")
+
+
 @mcp.custom_route("/api/inbound-unmatched", methods=["GET"])
 async def api_inbound_unmatched(request: Request) -> JSONResponse:
     """Admin zone: mail to patient addresses that was not filed (#950).
@@ -8503,7 +9104,12 @@ async def api_admin_curated_report(request: Request) -> JSONResponse:
 
 @mcp.custom_route("/api/admin/curated/nightly", methods=["POST"])
 async def api_admin_curated_nightly(request: Request) -> JSONResponse:
-    """Turn the nightly run on/off for one patient."""
+    """Turn automatic processing on/off for one patient (#665).
+
+    The flag (``curated_settings.nightly_enabled``; path and field names kept
+    for compatibility) enrols the patient in the startup index, continuous
+    processing and the nightly sweep, not only the nightly run.
+    """
     err = _require_admin(request)
     if err:
         return err
@@ -9803,6 +10409,7 @@ def main() -> None:
         from starlette.middleware.cors import CORSMiddleware
 
         from oncofiles.ratelimit import RateLimitMiddleware
+        from oncofiles.redirect_location import RelativeRedirectMiddleware
         from oncofiles.register_guard import RegisterJSONGuardMiddleware
 
         def _quiet_session_verifier(token: str) -> str | None:
@@ -9814,6 +10421,12 @@ def main() -> None:
             port=MCP_PORT,
             stateless_http=True,  # no server-side sessions — survives Railway deploys (#229)
             middleware=[
+                # pentest 2026-11-27: outermost of ours, so it sees every 3xx
+                # (router slash redirects, routes, OAuth, the middlewares
+                # below) and makes a Location to our own host over http
+                # relative; behind Traefik scope["scheme"] is http, and
+                # FORWARDED_ALLOW_IPS is deliberately NOT widened (#887).
+                Middleware(RelativeRedirectMiddleware),
                 Middleware(SecurityHeadersMiddleware),
                 Middleware(
                     CORSMiddleware,

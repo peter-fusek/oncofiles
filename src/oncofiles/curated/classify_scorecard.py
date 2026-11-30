@@ -51,7 +51,9 @@ INFO_FIELDS = ("prompt_variant", "prompt_version", "sampling")
 # delta is withheld, the per-document delta is still given, labelled
 # ``across_definitions`` (scorecard model override). ``reasoning_effort`` is
 # recorded only when a job overrode it, so earlier baselines stay comparable.
-DEFINITION_FIELDS = ("scorecard_version", "model", "reasoning_effort")
+# ``reasoning_marker`` (#1059) likewise: only when overridden, another
+# definition (classification with or without reasoning).
+DEFINITION_FIELDS = ("scorecard_version", "model", "reasoning_effort", "reasoning_marker")
 AGREEMENT_FIELDS = ("doc_type", "date", "institution")
 _HIGHER_IS_BETTER = tuple(f"agreement.{f}.pct_agree" for f in AGREEMENT_FIELDS) + (
     "repeat.pct_stable",
@@ -104,17 +106,29 @@ def _error_kind(exc: BaseException) -> str:
     return "other"
 
 
-def request_settings(sampling: str | None = None, prompt_variant: str | None = None) -> dict:
+def request_settings(
+    sampling: str | None = None, prompt_variant: str | None = None,
+    reasoning_marker: str | None = None,
+) -> dict:  # fmt: skip
     """How ``propose`` asks the model. ``v1`` (``CURATED_CLASSIFY_PROMPT``
     default): ``legacy`` = temperature 0, the model's default reasoning,
     ``/no_think`` in the system prompt (what step 1 recorded). ``v2`` (#926
     step 2): reasoning explicitly on, the sampling mode of
-    ``classify.sampling_mode`` (``thinking`` | ``greedy``)."""
+    ``classify.sampling_mode`` (``thinking`` | ``greedy``). A per-job
+    ``reasoning_marker`` (#1059, ``classify.marker_kwargs``) adds the
+    effective ``reasoning_marker`` and, for "on", ``thinking: off``; without
+    it the shape is unchanged."""
     variant = classify.prompt_variant(prompt_variant)
     if variant == "v2":
-        return {"prompt_variant": variant, "sampling": classify.sampling_mode(sampling),
-                "thinking": "on"}  # fmt: skip
-    return {"prompt_variant": variant, "sampling": "legacy", "thinking": "default"}
+        out = {"prompt_variant": variant, "sampling": classify.sampling_mode(sampling),
+               "thinking": "on"}  # fmt: skip
+    else:
+        out = {"prompt_variant": variant, "sampling": "legacy", "thinking": "default"}
+    if reasoning_marker is not None:
+        out["reasoning_marker"] = reasoning_marker
+        if reasoning_marker == "on":
+            out["thinking"] = "off"
+    return out
 
 
 def prompt_version(prompt_variant: str | None = None) -> str:
@@ -130,11 +144,12 @@ def prompt_version(prompt_variant: str | None = None) -> str:
 def run_once(
     contract, text: str, filed_name: str, *, prompt_variant: str | None = None,
     sampling: str | None = None, auto_vocab: bool = False, model: str | None = None,
-    reasoning_effort: str | None = None,
+    reasoning_effort: str | None = None, reasoning_marker: str | None = None,
 ) -> dict:  # fmt: skip
     """One production ``propose`` (the request a curated run sends; only
     ``prompt_variant``, under v2 ``sampling``, and ``model`` /
-    ``reasoning_effort`` may override it for a scorecard job, passed
+    ``reasoning_effort`` / ``reasoning_marker`` may override it for a
+    scorecard job, passed
     explicitly) + ``validate`` on a stored text (blocking; one model slot).
     Returns counts and codes only."""
     stats: dict = {}
@@ -143,7 +158,11 @@ def run_once(
     try:
         overrides = {
             k: v
-            for k, v in (("model", model), ("reasoning_effort", reasoning_effort))
+            for k, v in (
+                ("model", model),
+                ("reasoning_effort", reasoning_effort),
+                ("reasoning_marker", reasoning_marker),
+            )  # fmt: skip
             if v is not None
         }
         raw = classify.propose(
@@ -293,10 +312,11 @@ def totals(cards: list[dict], *, requested: int = 0, missing: int = 0) -> dict:
 
 def versions(
     *, sampling: str, prompt_variant: str | None = None, model: str | None = None,
-    reasoning_effort: str | None = None,
+    reasoning_effort: str | None = None, reasoning_marker: str | None = None,
 ) -> dict:  # fmt: skip
     """``model`` is the override when given (full id), else ``LOCAL_LLM_MODEL``
-    as before; ``reasoning_effort`` is present only when overridden."""
+    as before; ``reasoning_effort`` and ``reasoning_marker`` (#1059) are
+    present only when overridden, so earlier baselines stay comparable."""
     out = {
         "scorecard_version": SCORECARD_VERSION,
         "prompt_variant": classify.prompt_variant(prompt_variant),
@@ -306,6 +326,8 @@ def versions(
     }
     if reasoning_effort is not None:
         out["reasoning_effort"] = reasoning_effort
+    if reasoning_marker is not None:
+        out["reasoning_marker"] = reasoning_marker
     return out
 
 

@@ -73,7 +73,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from oncofiles import config
-from oncofiles.curated import llm
+from oncofiles.curated import llm, ocr_mode
 from oncofiles.curated.ocr_markers import ROTATED_REGION
 
 logger = logging.getLogger(__name__)
@@ -90,6 +90,9 @@ SOURCE_EXIF = "exif"  # #882: the JPEG's EXIF Orientation, no model call
 SOURCE_PDF = "pdf"  # #882: the PDF page's /Rotate, no model call
 SOURCE_PREFILTER = "prefilter"  # #882: portrait page without a flag → upright
 SOURCE_PREFILTER_MODEL = "prefilter+model"  # #882: safety net, the model was sure
+# dry re-OCR compare with ``ocr_prompt="plain"`` only (#1059): no question asked,
+# the page is read as rendered (a specialised OCR model may not answer it)
+SOURCE_SKIPPED_PLAIN = "skipped_plain"
 UNSURE_SOURCES = frozenset({SOURCE_MODEL_SCORE, SOURCE_SCORE})
 # Decided without the model; the safety net (``settle``) may still ask once.
 PREFILTER_SOURCES = frozenset({SOURCE_EXIF, SOURCE_PDF, SOURCE_PREFILTER})
@@ -344,7 +347,10 @@ def parse_orientation(answer: str | None) -> Guess:
     return Guess(angle, obj["confident"])
 
 
-def ask_rotation(png: bytes, *, client=None, record: dict | None = None) -> Guess:
+def ask_rotation(
+    png: bytes, *, client=None, record: dict | None = None, model: str | None = None,
+    reasoning_marker: bool | None = None,
+) -> Guess:  # fmt: skip
     """The model's report of how the page is turned (never a transcription).
     A per-call failure is "no answer", which makes the caller read both ways;
     an unreachable model fails again on the transcription call itself.
@@ -353,7 +359,14 @@ def ask_rotation(png: bytes, *, client=None, record: dict | None = None) -> Gues
     ``seconds``, ``prompt_tokens``, ``completion_tokens``, ``reasoning_tokens``,
     ``finish``, ``valid`` (a parseable answer), ``confident``, the sent image's
     ``width`` / ``height``, and ``error`` (exception class) on a failure.
-    Never the answer text."""
+    Never the answer text.
+    ``model`` (``None`` = ``LOCAL_LLM_MODEL``): another loaded LM Studio model
+    for this call only; only the dry re-OCR compare passes it, and only then
+    is it sent, so every production request is unchanged.
+    Sent with thinking off through the reasoning marker (``ocr_mode``,
+    #1044; rollback ``LOCAL_LLM_OCR_REASONING_MARKER=false``).
+    ``reasoning_marker`` (``None`` = production): the dry re-OCR compare's
+    per-job override; ``False`` reproduces the pre-#1044 request."""
     try:
         small = _render(png, 0, ORIENT_MAX_SIDE)
     except Exception as exc:  # not a decodable image: nothing to ask about
@@ -367,9 +380,11 @@ def ask_rotation(png: bytes, *, client=None, record: dict | None = None) -> Gues
             ORIENTATION_PROMPT,
             [{"type": "text", "text": "How is this page turned?"}, llm.image_part(small)],
             max_tokens=ORIENT_BUDGET,
-            thinking=False,
             client=client,
+            caller="orientation",
+            **ocr_mode.orientation_mode(reasoning_marker),  # #1044: thinking off + marker
             **({"info": info} if info is not None else {}),
+            **({"model": model} if model is not None else {}),
         )
         guess = parse_orientation(answer)
     except llm.LocalLLMError as exc:

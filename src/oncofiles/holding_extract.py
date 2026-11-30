@@ -51,8 +51,9 @@ Rules (the #855 capacity rules, and the shared LM Studio, infra review):
   original file name, so its own logs cannot carry it.
 
 Runs: right after a document is stored (:func:`kick`) and every
-``WORKER_INTERVAL_MIN`` minutes (scheduler job ``holding_extract``,
-``local_only_task``). DB calls stay on the event loop, one after the other;
+``WORKER_INTERVAL_MIN`` minutes (the ``holding_extract`` lifespan loop,
+``holding_loops``, ``local_only_task``; independent of APScheduler, #999).
+DB calls stay on the event loop, one after the other;
 only decryption, the page count and the extractor run in a worker thread.
 Nothing is deleted. Logs: document ids, counts, reason codes and
 ``patient_id[:4]`` only.
@@ -180,6 +181,9 @@ def reset_state() -> None:
 def lm_busy(now_mono: float | None = None) -> str | None:
     """Why the reader must leave the shared local model to real patients now.
 
+    An interactive chat (in flight, waiting, or within its hold window; #1021,
+    ``llm_lanes.interactive_active``) comes first: ``interactive_chat``.
+
     A curated patient's runnable inbox work (pending minus parked) counts
     until that signal has stayed the same for ``CURATED_PENDING_STALE_S``: a
     stuck, unparked item then no longer stops trial reading forever. Ignoring
@@ -188,9 +192,12 @@ def lm_busy(now_mono: float | None = None) -> str | None:
     """
     import time
 
+    from oncofiles.curated import llm_lanes
     from oncofiles.tools import curated
 
     now_mono = time.monotonic() if now_mono is None else now_mono
+    if llm_lanes.interactive_active():
+        return "interactive_chat"  # #1021: a person is chatting; the trial reader waits
     if curated.run_active():
         return "curated_run_active"
     if any(j.get("state") == "running" for j in curated._reocr_jobs.values()):

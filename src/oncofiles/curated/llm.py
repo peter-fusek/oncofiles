@@ -18,18 +18,91 @@ that might one day honour the soft switch.
 from __future__ import annotations
 
 import base64
+import contextlib
 import ipaddress
 import json
 import logging
 import re
 import time
+from collections.abc import Iterator
+from contextvars import ContextVar
 from urllib.parse import urlsplit
 
 import httpx
 
-from oncofiles import config
+from oncofiles import cloud_guard, config
+from oncofiles.curated import llm_lanes
 
 logger = logging.getLogger(__name__)
+
+# #1025: the chat scorecard runs the REAL chat core, which calls ``chat`` itself
+# (its own lane, no model argument). Inside ``scorecard_call_overrides`` every
+# call of THAT context (the scorecard job's task, the core's turn task it
+# spawns and their ``to_thread`` workers, which copy the context) goes to the
+# background lane, so a scorecard never takes the slot reserved for a person
+# waiting in a chat, and gets the job's model override when the caller passed
+# none. A ContextVar, never module state or config: production calls outside
+# that context are unchanged (lock tests in tests/test_1025_chat_scorecard.py).
+_JOB_OVERRIDES: ContextVar[dict | None] = ContextVar("oncofiles_llm_job_overrides", default=None)
+
+
+@contextlib.contextmanager
+def scorecard_call_overrides(*, model: str | None = None) -> Iterator[None]:
+    """Chat scorecard only (#1025): background lane (+ optional model) for every
+    ``chat`` call made in this context."""
+    token = _JOB_OVERRIDES.set({"lane": llm_lanes.BACKGROUND, "model": model})
+    try:
+        yield
+    finally:
+        _JOB_OVERRIDES.reset(token)
+
+
+def job_call_overrides() -> dict | None:
+    """The overrides of the current context (``scorecard_call_overrides``), or None."""
+    current = _JOB_OVERRIDES.get()
+    return dict(current) if current is not None else None
+
+
+# #1044: which code path made a call, for the ``local llm call:`` log line
+# only (never sent to the model, never content). A fixed allowlist: an unknown
+# code is logged as ``other``. ``caller=None`` falls back to the context: the
+# chat scorecard's (``chat_scorecard``), else the enclosing
+# ``cloud_guard.local_only`` zone when its name is a code here (the chat
+# core's zone is "chat", holding's "holding_extract") or is mapped in
+# ``ZONE_CALLERS``, else ``other``.
+CALLERS = frozenset(
+    {
+        "ocr_ingest",  # ingest transcription of one page (curated run)
+        "ocr_retry",  # the #806/#931 near-empty retry of an ingest page
+        "orientation",  # the direction question (#609/#882)
+        "orientation_probe",  # a re-OCR reading that only settles an unsure direction
+        "reocr_pass",  # a re-OCR / re-read / compare pass over a whole page
+        "reocr_tile",  # one half of a re-OCR second pass (#883)
+        "reocr_retry",  # the near-empty retry of a re-OCR pass
+        "classify",  # curated classification (#926)
+        "extract_lab",  # LLM lab extractor (#714)
+        "extract_clinical",  # LLM clinical extractor (#726)
+        "chat",  # the dashboard / Signal chat core (#1020)
+        "chat_scorecard",  # the chat scorecard (#1025)
+        "holding_extract",  # ingest transcription of a held trial document (#950)
+        "other",
+    }
+)
+ZONE_CALLERS = {"curated chat scorecard": "chat_scorecard"}
+
+
+def resolve_caller(caller: str | None) -> str:
+    """The logged caller code: an allowlisted ``caller``; an unknown one is
+    ``other``; ``None`` falls back to the context (see ``CALLERS``)."""
+    if caller is not None:
+        return caller if caller in CALLERS else "other"
+    if _JOB_OVERRIDES.get() is not None:
+        return "chat_scorecard"
+    zone = cloud_guard.local_only_job() or ""
+    if zone in CALLERS:
+        return zone
+    return ZONE_CALLERS.get(zone, "other")
+
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.S)
 NO_THINK = "/no_think"
@@ -125,6 +198,12 @@ class LocalLLMAnswerError(LocalLLMError):
     """The model answered, but not usably for this request (a per-document problem)."""
 
     failure = ANSWER
+
+
+class LocalLLMLaneBusyError(LocalLLMTransportError):
+    """No slot of the local-model arbiter within the caller's ``slot_timeout``
+    (#1020 tuning); nothing was sent. A transport error for every caller that
+    does not tell it apart."""
 
 
 class LocalLLMHostRefusedError(LocalLLMError):
@@ -363,8 +442,16 @@ def chat(
     top_k: int | None = None,
     presence_penalty: float | None = None,
     reasoning_marker: bool | None = None,
+    lane: str = "background",
+    slot_timeout: float | None = None,
+    caller: str | None = None,
 ) -> str:
     """One blocking chat completion; returns the answer text.
+
+    ``lane`` (#1021): ``"background"`` (default, every existing caller) or
+    ``"interactive"`` (a person waiting in a chat). The request holds one
+    slot of the process-wide arbiter (:mod:`llm_lanes`) while it is sent;
+    interactive calls are admitted first. The request body never changes.
 
     ``reasoning_effort`` is sent but LM Studio ignores it for the current
     Qwen3.8 MLX model (it logs "cannot be converted to any custom KVs"), so
@@ -387,18 +474,41 @@ def chat(
     ``reasoning_marker`` (``None`` = env ``LLM_REASONING_MARKER``; #770): when
     on, no ``/no_think`` is sent anywhere; with ``thinking=False`` the system
     message ends with ``REASONING_OFF_MARKER``, otherwise it is sent bare.
-    Only the extractor call path passes it, explicitly per call (never global
-    state); every other caller follows the env. Off = byte-identical request.
+    The extractor call path, the chat and every OCR call (``ocr_mode``,
+    #1044) pass it explicitly per call (never global state); every other
+    caller (classification) follows the env, except the classification
+    scorecard's per-job marker (#1059, dry run). Off = byte-identical request.
     ``model`` (``None`` = ``LOCAL_LLM_MODEL``): another LM Studio model id for
     this call only. Only the dry-run scorecards pass it (validated with
     ``model_override_error`` and ``model_refusal`` first); every production
-    caller leaves it unset, so its request body is unchanged."""
+    caller leaves it unset, so its request body is unchanged.
+    ``slot_timeout`` (seconds, ``None`` = wait as long as it takes, every
+    caller but the chat): the longest wait for an arbiter slot; past it
+    :class:`LocalLLMLaneBusyError` is raised and nothing is sent. With a
+    ``slot_timeout`` ``info`` also gets ``lane_wait_s`` (seconds waited for
+    the slot) and, on that error, ``lane_timeout: True``; without one the
+    ``info`` keys are unchanged.
+    ``caller`` (#1044): a code from ``CALLERS`` naming the code path, written
+    to the usage log line only (``resolve_caller``) together with
+    ``marker=on|off``; never sent, so the request body is the same with or
+    without it."""
     if not configured():
         raise LocalLLMTransportError("LOCAL_LLM_BASE_URL / LOCAL_LLM_MODEL not set")
     require_private_base_url()  # #925: before anything is built or sent
+    job = _JOB_OVERRIDES.get()
+    if job is not None:  # the chat scorecard's context (#1025)
+        lane = job["lane"]
+        if model is None and job.get("model"):
+            model = job["model"]
+    if lane not in llm_lanes.LANES:
+        raise ValueError(f"unknown local-model lane: {lane!r}")
     est = estimate_prompt_tokens(system, user_content)
+    requested = max_tokens
     max_tokens = clamp_budget(max_tokens, est)
-    if max_tokens < MIN_ANSWER_TOKENS:
+    # A caller that asks for a short answer on purpose (the chat, #1020
+    # tuning: 400 / 500 tokens, thinking off) is held to its own budget; the
+    # floor only guards a budget the context window cut below it.
+    if max_tokens < min(requested, MIN_ANSWER_TOKENS):
         # A per-document problem (worded "truncated" so the run is not aborted
         # as "model down"): the document goes to review, it never loops.
         raise LocalLLMAnswerError(
@@ -436,12 +546,33 @@ def chat(
     per_call = {"timeout": timeout} if timeout else {}
     t0 = time.monotonic()
     try:
-        resp = http.post(
-            f"{config.LOCAL_LLM_BASE_URL}/chat/completions",
-            json=payload,
-            headers=headers,
-            **per_call,
+        # #1021: one arbiter slot for the request only (never while building
+        # or parsing); an in-flight request is never interrupted.
+        # Only the production model's instance is budgeted: a per-job ``model``
+        # override (scorecards, benches) runs on another LM Studio instance
+        # with its own parallel slots and must not throttle production.
+        guard = (
+            llm_lanes.slot(lane, timeout=slot_timeout)
+            if payload["model"] == config.LOCAL_LLM_MODEL
+            else contextlib.nullcontext()
         )
+        with contextlib.ExitStack() as held:
+            t_slot = time.monotonic()
+            try:
+                held.enter_context(guard)
+            except llm_lanes.LaneBusyError as exc:
+                if info is not None:  # only a bounded wait can time out
+                    info["lane_wait_s"] = round(time.monotonic() - t_slot, 3)
+                    info["lane_timeout"] = True
+                raise LocalLLMLaneBusyError("local LLM lane busy: no slot (Timeout)") from exc
+            if info is not None and slot_timeout is not None:
+                info["lane_wait_s"] = round(time.monotonic() - t_slot, 3)
+            resp = http.post(
+                f"{config.LOCAL_LLM_BASE_URL}/chat/completions",
+                json=payload,
+                headers=headers,
+                **per_call,
+            )
     except httpx.HTTPError as exc:
         raise LocalLLMTransportError(f"local LLM unreachable: {type(exc).__name__}") from exc
     finally:
@@ -473,7 +604,9 @@ def chat(
         )
         info["reasoning_content"] = reasoning if isinstance(reasoning, str) else ""
     effective_timeout = timeout or (config.LOCAL_LLM_TIMEOUT_S if own else "client")
-    usage = _log_usage(resp, choice, payload, est, time.monotonic() - t0, timeout=effective_timeout)
+    usage = _log_usage(resp, choice, payload, est, time.monotonic() - t0,
+                       timeout=effective_timeout, caller=resolve_caller(caller),
+                       marker=marker)  # fmt: skip
     if info is not None:
         info.update(usage)  # counts only
     if not (content or "").strip() and choice.get("finish_reason") == "length":
@@ -496,10 +629,13 @@ def _is_overflow(resp) -> bool:
 
 
 def _log_usage(
-    resp, choice: dict, payload: dict, est: int, seconds: float, *, timeout: float | str | None
-) -> dict:
+    resp, choice: dict, payload: dict, est: int, seconds: float, *, timeout: float | str | None,
+    caller: str = "other", marker: bool = False,
+) -> dict:  # fmt: skip
     """Token counts and the effective request parameters per call — numbers
-    only, never prompt or answer text. Returns the token counts."""
+    and codes only, never prompt or answer text. ``caller`` (an allowlisted
+    code, #1044) and ``marker`` (the #770 reasoning marker, on/off) are
+    logged too. Returns the token counts."""
     try:
         usage = resp.json().get("usage") or {}
     except (ValueError, AttributeError):
@@ -516,7 +652,8 @@ def _log_usage(
     logger.info(
         "local llm call: prompt_tokens=%s completion_tokens=%s reasoning_tokens=%s "
         "max_tokens=%s prompt_estimate=%s finish=%s seconds=%.1f "
-        "temperature=%s top_p=%s top_k=%s presence_penalty=%s thinking=%s timeout=%s",
+        "temperature=%s top_p=%s top_k=%s presence_penalty=%s thinking=%s timeout=%s "
+        "caller=%s marker=%s",
         counts["prompt_tokens"],
         counts["completion_tokens"],
         counts["reasoning_tokens"],
@@ -530,6 +667,8 @@ def _log_usage(
         payload.get("presence_penalty"),
         "default" if thinking is None else ("on" if thinking else "off"),
         timeout,
+        caller if caller in CALLERS else "other",
+        "on" if marker else "off",
     )
     return counts
 

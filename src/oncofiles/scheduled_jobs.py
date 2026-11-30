@@ -30,6 +30,16 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from oncofiles import (
+    access_log_loop,
+    chat_retention,
+    erase_retention,
+    holding_loops,
+    inbound_loop,
+    memory_check_loop,
+    oauth_cleanup_loop,
+)
+
 # Human descriptions by job id: (group, name sk, name en, desc sk, desc en).
 # A lookup only — whether a job is shown depends on the running scheduler.
 CATALOGUE: dict[str, tuple[str, str, str, str, str]] = {
@@ -96,12 +106,15 @@ CATALOGUE: dict[str, tuple[str, str, str, str, str]] = {
         "Po 30 dňoch presunie pacientov z onboarding tarify na bežnú",
         "Move patients from the onboarding tier to free after 30 days",
     ),
-    "oauth_token_cleanup": (
+    # Lifespan loop (oncofiles.oauth_cleanup_loop), not an APScheduler job (#999).
+    oauth_cleanup_loop.JOB_ID: (
         "infra",
         "Čistenie OAuth tokenov",
         "OAuth cleanup",
-        "Odstránenie expirovaných a zrušených OAuth tokenov",
-        "Remove expired or revoked OAuth tokens",
+        "Odstránenie OAuth tokenov expirovaných pred viac ako 30 dňami "
+        "(beží aj pri SYNC_ENABLED=false)",
+        "Remove OAuth tokens that expired more than 30 days ago "
+        "(runs also with SYNC_ENABLED=false)",
     ),
     "prompt_log_cleanup": (
         "infra",
@@ -110,35 +123,66 @@ CATALOGUE: dict[str, tuple[str, str, str, str, str]] = {
         "Zmazanie telemetrie AI volaní staršej ako 90 dní",
         "Delete AI call telemetry older than 90 days",
     ),
-    "dashboard_access_log_retention": (
+    # Lifespan loop (oncofiles.access_log_loop), not an APScheduler job (#999).
+    access_log_loop.JOB_ID: (
         "infra",
         "Retencia logu prístupov",
         "Access log retention",
-        "Zmazanie záznamov prístupov do dashboardu starších ako 90 dní",
-        "Delete dashboard access log rows older than 90 days",
+        "Zmazanie záznamov prístupov do dashboardu starších ako 90 dní "
+        "(beží aj pri SYNC_ENABLED=false)",
+        "Delete dashboard access log rows older than 90 days (runs also with SYNC_ENABLED=false)",
     ),
-    "inbound_queue": (
+    # Lifespan loop (oncofiles.chat_retention), not an APScheduler job (#1022).
+    chat_retention.JOB_ID: (
+        "infra",
+        "Retencia histórie chatu",
+        "Chat history retention",
+        "História chatu staršia ako 90 dní ide do koša a po ďalších 30 dňoch sa jej text "
+        "vymaže; riadi CHAT_RETENTION_MODE (predvolene vypnuté) "
+        "(beží aj pri SYNC_ENABLED=false)",
+        "Chat history older than 90 days moves to the trash and its text is deleted 30 days "
+        "later; controlled by CHAT_RETENTION_MODE (off by default) "
+        "(runs also with SYNC_ENABLED=false)",
+    ),
+    # A lifespan loop (oncofiles.erase_retention), not an APScheduler job (#856).
+    erase_retention.JOB_ID: (
+        "infra",
+        "Retencia kópií pred vymazaním",
+        "Erase copy retention",
+        "Zmazanie bezpečnostných kópií pred vymazaním pacienta starších ako 30 dní "
+        "(beží aj pri SYNC_ENABLED=false)",
+        "Delete pre-erasure safety copies older than 30 days (runs also with SYNC_ENABLED=false)",
+    ),
+    # Lifespan loop (oncofiles.inbound_loop), not an APScheduler job (#999).
+    inbound_loop.JOB_ID: (
         "infra",
         "Fronta prijatej pošty",
         "Inbound mail queue",
-        "Spracuje dokumenty poslané e-mailom, ktoré čakajú vo fronte (aj po reštarte)",
-        "Process documents sent by e-mail that wait in the queue (also after a restart)",
+        "Spracuje dokumenty poslané e-mailom, ktoré čakajú vo fronte (aj po reštarte), "
+        "a karanténu: expirácia, súhrnné e-maily, vymazanie po koši "
+        "(beží aj pri SYNC_ENABLED=false)",
+        "Process documents sent by e-mail that wait in the queue (also after a restart), "
+        "and the quarantine: expiry, digests, purge after the trash "
+        "(runs also with SYNC_ENABLED=false)",
     ),
-    "holding_extract": (
+    # Lifespan loops (oncofiles.holding_loops), not APScheduler jobs (#999).
+    holding_loops.EXTRACT_JOB_ID: (
         "pipeline",
         "Čítanie dokumentov skúšobného účtu",
         "Trial document reading",
-        "Lokálnym modelom prečíta dokumenty poslané na welcome@, ktoré ešte čakajú",
-        "Read documents sent to welcome@ that still wait, with the local model",
+        "Lokálnym modelom prečíta dokumenty poslané na welcome@, ktoré ešte čakajú "
+        "(beží aj pri SYNC_ENABLED=false)",
+        "Read documents sent to welcome@ that still wait, with the local model "
+        "(runs also with SYNC_ENABLED=false)",
     ),
-    "holding_move": (
+    holding_loops.MOVE_JOB_ID: (
         "pipeline",
         "Presun dokumentov skúšobného účtu do Drive",
         "Trial documents to Drive",
         "Po pripojení Drive skopíruje dokumenty skúšobného účtu do priečinka na nové "
-        "súbory a pošle e-mail, keď sú dokumenty pripravené",
+        "súbory a pošle e-mail, keď sú dokumenty pripravené (beží aj pri SYNC_ENABLED=false)",
         "After Drive is connected, copy trial documents into the inbox folder and send "
-        "the e-mail when documents are ready",
+        "the e-mail when documents are ready (runs also with SYNC_ENABLED=false)",
     ),
     "pipeline_integrity": (
         "pipeline",
@@ -196,12 +240,15 @@ CATALOGUE: dict[str, tuple[str, str, str, str, str]] = {
         "Úvodný import kalendára po štarte servera",
         "Initial calendar import after the server starts",
     ),
-    "memory_check": (
+    # Lifespan loop (oncofiles.memory_check_loop), not an APScheduler job (#999).
+    memory_check_loop.JOB_ID: (
         "infra",
         "Kontrola pamäte",
         "Memory monitor",
-        "Kontrola RSS pamäte, uvoľnenie alebo riadený reštart pri prahu",
-        "Check RSS memory, reclaim or restart gracefully at the threshold",
+        "Kontrola RSS pamäte, uvoľnenie alebo riadený reštart pri prahu "
+        "(beží aj pri SYNC_ENABLED=false)",
+        "Check RSS memory, reclaim or restart gracefully at the threshold "
+        "(runs also with SYNC_ENABLED=false)",
     ),
 }
 
@@ -215,6 +262,33 @@ _LEGACY_ONLY = {
     "category_validation",
 }
 _NIGHTLY_ONLY = {"nightly_ai_pipeline", "weekly_discovery_pipeline"}
+# Catalogue ids that are lifespan loops, not APScheduler jobs: they run whatever
+# SYNC_ENABLED says, so the scheduler's off reason never applies to them (#856).
+# The loops on oncofiles.interval_job (IntervalJob, and DailyJob for the
+# access log retention and the OAuth token cleanup; IntervalJob for the
+# memory check) by job id.
+INTERVAL_LOOPS = {
+    **holding_loops.JOBS,
+    **inbound_loop.JOBS,
+    **access_log_loop.JOBS,
+    **chat_retention.JOBS,
+    **oauth_cleanup_loop.JOBS,
+    **memory_check_loop.JOBS,
+}
+BACKGROUND_LOOP_JOBS = {erase_retention.JOB_ID, *INTERVAL_LOOPS}
+
+
+def background_loop_state(job_id: str) -> dict:
+    """In-memory telemetry of one lifespan loop (#856, #999)."""
+    if job_id == erase_retention.JOB_ID:
+        return erase_retention.status()
+    return INTERVAL_LOOPS[job_id].status()
+
+
+def _background_loop_trigger(job_id: str) -> dict:
+    if job_id == erase_retention.JOB_ID:
+        return {"kind": "cron", "cadence": "daily", "text": erase_retention.SCHEDULE_TEXT}
+    return INTERVAL_LOOPS[job_id].trigger()
 
 
 def describe(job_id: str) -> dict:
@@ -368,9 +442,28 @@ def build_jobs(scheduler: Any, tracker: dict | None, flags: dict) -> dict:
     inactive = [
         {"id": job_id, **describe(job_id), **inactive_reason(job_id, flags)}
         for job_id in CATALOGUE
-        if job_id not in seen
+        if job_id not in seen and job_id not in BACKGROUND_LOOP_JOBS
     ]
     return {"jobs": jobs, "inactive": inactive}
+
+
+def background_loop_entry(job_id: str, *, running: bool, state: dict) -> dict:
+    """A lifespan loop shown in the same shape as a registered job (#856).
+
+    Running → an entry for ``jobs`` (``registered: True``, its daily slot or
+    interval as the trigger, telemetry from the loop's own state); not running → an entry
+    for ``inactive`` with reason ``loop_not_running``.
+    """
+    if not running:
+        return {"id": job_id, **describe(job_id), "reason": "loop_not_running", "switch": None}
+    return {
+        "id": job_id,
+        **describe(job_id),
+        "registered": True,
+        "trigger": _background_loop_trigger(job_id),
+        "next_run_at": state.get("next_run_at"),
+        **_telemetry(state),
+    }
 
 
 def _max(values: list[str | None]) -> str | None:

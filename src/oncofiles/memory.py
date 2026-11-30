@@ -42,7 +42,7 @@ _rss_started_at: float = 0.0
 
 # Graceful restart tracking (OF-2)
 MEMORY_RESTART_THRESHOLD_MB = int(os.environ.get("MEMORY_RESTART_THRESHOLD_MB", "420"))
-HARD_RSS_CEILING_MB = int(os.environ.get("HARD_RSS_CEILING_MB", "600"))
+# The /health hard ceiling (HARD_RSS_CEILING_MB) lives in memory_ceiling (#1012).
 
 
 async def acquire_query_slot(label: str) -> None:
@@ -182,7 +182,7 @@ def update_peak_rss() -> float:
 
 
 def get_rss_trend() -> dict:
-    """Return RSS trend data for /health endpoint."""
+    """Return RSS trend data for the operator /readiness memory block (#1027)."""
     current = get_rss_mb()
     elapsed_h = (time.time() - _rss_started_at) / 3600 if _rss_started_at else 0
     growth_rate = (current - _rss_startup) / elapsed_h if elapsed_h > 0.01 else 0.0
@@ -195,7 +195,7 @@ def get_rss_trend() -> dict:
 
 
 def get_semaphore_status() -> dict:
-    """Return current semaphore slot availability for /health endpoint (OF-3)."""
+    """Return current semaphore slot availability for operator /readiness (OF-3, #1027)."""
     return {
         "query": {"total": _QUERY_SLOTS, "available": _query_semaphore._value},
         "express": {"total": _EXPRESS_SLOTS, "available": _db_express._value},

@@ -407,6 +407,11 @@ _SPECS: dict[str, _Spec] = {
     "inbound_quarantine_action": _from(
         "oncofiles.database._inbound_quarantine", "QUARANTINE_ACTIONS"
     ),
+    "chat_channel": _from("oncofiles.database._chat", "CHAT_CHANNELS"),
+    "chat_role": _from("oncofiles.database._chat", "CHAT_ROLES"),
+    "fact_review_outbox_state": _from(
+        "oncofiles.database._fact_review", "FACT_REVIEW_OUTBOX_STATES"
+    ),
 }
 
 # (table, column) → domain. Every enum-like column is here, in
@@ -486,6 +491,9 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("trial_accounts", "source"): "trial_source",
     ("inbound_quarantine", "state"): "inbound_quarantine_state",
     ("inbound_quarantine_tokens", "action"): "inbound_quarantine_action",
+    ("chat_messages", "channel"): "chat_channel",
+    ("chat_messages", "role"): "chat_role",
+    ("fact_review_outbox", "state"): "fact_review_outbox_state",
 }
 
 # Codes used as keys into a reference table or an external code system that this
@@ -926,6 +934,11 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "done": ("Spracované", "Done"),
         "failed": ("Zlyhalo", "Failed"),
     },
+    "fact_review_outbox_state": {
+        "pending": ("Čaká na zápis do Drive", "Waiting for the Drive write"),
+        "written": ("Zapísané v Drive", "Written to Drive"),
+        "failed": ("Zápis zlyhal", "Write failed"),
+    },
     "inbound_claimed_job_state": {
         "pending": ("Čaká na overenie", "Pending verification"),
         "processing": ("Overuje sa", "Verifying"),
@@ -950,6 +963,15 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
     "inbound_quarantine_action": {
         "approve": ("Schváliť", "Approve"),
         "reject": ("Odmietnuť", "Reject"),
+    },
+    "chat_channel": {
+        "dashboard": ("Dashboard", "Dashboard"),
+        "signal": ("Signal", "Signal"),
+        "whatsapp": ("WhatsApp", "WhatsApp"),
+    },
+    "chat_role": {
+        "user": ("Otázka používateľa", "User question"),
+        "assistant": ("Odpoveď asistenta", "Assistant answer"),
     },
 }
 

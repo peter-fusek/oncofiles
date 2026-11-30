@@ -268,6 +268,7 @@ class FactsMixin:
         facts: list[dict],
         extracted_by: str,
         family: str | None = None,
+        journal: list | None = None,
     ) -> dict:
         """Re-extraction of one document: soft-delete its machine facts, insert new ones.
 
@@ -298,6 +299,12 @@ class FactsMixin:
         the inserted row ids under ``inserted`` (for provenance). Each side
         never touches the other's rows, and ``extracted_by`` must belong to
         the family (checked here, not trusted).
+
+        Afterwards the document's fact review journal (#1052) is applied
+        (``apply_fact_review_journal``): ``journal`` is the sidecar's list as
+        the indexer just read it; None reads the one the last index stored.
+        So a re-extraction (also from an empty DB) restores the reviews a
+        person made, and the result carries the counts under ``journal``.
         """
         from oncofiles.curated.facts_rules import range_window
 
@@ -449,6 +456,9 @@ class FactsMixin:
             )
         out = {"added": added, "removed": removed, "kept_verified": len(protected),
                "id_churn": churn, "skipped_by_identity": by_identity}  # fmt: skip
+        out["journal"] = await self.apply_fact_review_journal(
+            patient_id=patient_id, document_id=document_id, journal=journal
+        )
         if family is not None:
             out["inserted"] = inserted
         return out
@@ -629,24 +639,38 @@ class FactsMixin:
         limit: int = 200,
         exclude_entities: tuple[str, ...] = (),
     ) -> list[dict]:
-        sql = "SELECT * FROM timeline_v WHERE patient_id = ? AND at IS NOT NULL"
+        """``timeline_v`` rows, newest first, each with ``flag_source`` (#929:
+        ``printed`` | ``generic`` | None). The view has no metadata column, so a
+        flagged fact row reads its fact's metadata through a same-patient join;
+        the view itself is unchanged."""
+        from oncofiles.fact_labels import flag_source  # fact_labels imports this module
+
+        sql = (
+            "SELECT t.*, cr.metadata_json AS _flag_meta FROM timeline_v t "
+            "LEFT JOIN clinical_records cr ON t.entity = 'fact' AND t.flag IS NOT NULL "
+            "AND cr.id = t.entity_id AND cr.patient_id = t.patient_id "
+            "WHERE t.patient_id = ? AND t.at IS NOT NULL"
+        )
         params: list = [patient_id]
         if exclude_entities:
-            sql += f" AND entity NOT IN ({','.join('?' * len(exclude_entities))})"
+            sql += f" AND t.entity NOT IN ({','.join('?' * len(exclude_entities))})"
             params += list(exclude_entities)
         if date_from:
-            sql += " AND at >= ?"
+            sql += " AND t.at >= ?"
             params.append(date_from)
         if date_to:
-            sql += " AND at <= ?"
+            sql += " AND t.at <= ?"
             params.append(date_to + "~")  # include the whole end day
         if kinds:
-            sql += f" AND kind IN ({','.join('?' * len(kinds))})"
+            sql += f" AND t.kind IN ({','.join('?' * len(kinds))})"
             params += kinds
-        sql += " ORDER BY at DESC LIMIT ?"
+        sql += " ORDER BY t.at DESC LIMIT ?"
         params.append(limit)
         async with self.db.execute(sql, tuple(params)) as cur:
-            return _rows(await cur.fetchall())
+            rows = _rows(await cur.fetchall())
+        for r in rows:
+            r["flag_source"] = flag_source(r.get("flag"), r.pop("_flag_meta", None))
+        return rows
 
     async def has_timeline_facts(
         self, *, patient_id: str, exclude_entities: tuple[str, ...] = ()
@@ -712,8 +736,9 @@ class FactsMixin:
     ) -> list[dict]:
         sql = (
             "SELECT s.*, d.title AS source_title, d.document_date AS source_date, "
-            "d.source_url FROM fact_series_v s "
+            "d.source_url, COALESCE(o.code, d.institution) AS institution FROM fact_series_v s "
             "LEFT JOIN documents d ON d.id = s.source_document_id AND d.patient_id = s.patient_id "
+            "LEFT JOIN organizations o ON o.id = d.organization_id "
             f"WHERE s.patient_id = ? AND s.code IN ({','.join('?' * len(codes))})"
         )
         params: list = [patient_id, *codes]
@@ -841,6 +866,91 @@ class FactsMixin:
             places = _rows(await cur.fetchall())
         return {"practitioners": people, "organizations": places}
 
+    async def document_institution_counts(self, *, patient_id: str) -> dict[str, int]:
+        """``{institution: documents}`` of one patient's active documents (the
+        exact stored values, for the chat router's institution intent, #1020)."""
+        async with self.db.execute(
+            "SELECT institution, COUNT(*) AS n FROM documents "
+            "WHERE patient_id = ? AND deleted_at IS NULL AND institution IS NOT NULL "
+            "AND TRIM(institution) != '' GROUP BY institution ORDER BY n DESC",
+            (patient_id,),
+        ) as cur:
+            return {r["institution"]: r["n"] for r in _rows(await cur.fetchall())}
+
+    async def page_texts_like(
+        self, *, patient_id: str, patterns: tuple[str, ...], limit: int = 50
+    ) -> list[str]:
+        """Page texts of one patient's active documents matching any SQL LIKE
+        pattern (ASCII case-insensitive), at most ``limit``; the chat
+        scorecard's data-driven expectations (#1020). Never logged."""
+        if not patterns:
+            return []
+        likes = " OR ".join("dp.extracted_text LIKE ?" for _ in patterns)
+        async with self.db.execute(
+            "SELECT dp.extracted_text FROM document_pages dp "
+            "JOIN documents d ON d.id = dp.document_id "
+            f"WHERE d.patient_id = ? AND d.deleted_at IS NULL AND ({likes}) LIMIT ?",  # noqa: S608
+            (patient_id, *patterns, limit),
+        ) as cur:
+            return [r["extracted_text"] or "" for r in _rows(await cur.fetchall())]
+
+    async def document_days(self, *, patient_id: str) -> list[tuple[str, int]]:
+        """``(document_date, id)`` of one patient's visible dated documents,
+        oldest first (the chat's year inference and the nearest documents of
+        a date not-found, #1020)."""
+        from oncofiles.database._documents import HOLDING_VISIBLE_SQL
+
+        async with self.db.execute(
+            "SELECT document_date, id FROM documents WHERE patient_id = ? "
+            f"AND deleted_at IS NULL AND document_date IS NOT NULL AND {HOLDING_VISIBLE_SQL} "
+            "ORDER BY document_date, id",
+            (patient_id,),
+        ) as cur:
+            return [(str(r["document_date"])[:10], r["id"]) for r in _rows(await cur.fetchall())]
+
+    async def timeline_days(self, *, patient_id: str) -> list[str]:
+        """The distinct days of one patient's ``timeline_v`` rows (documents,
+        visits incl. planned ones, treatments, facts), oldest first: the
+        chat's year inference for a day asked without a year (#1020)."""
+        async with self.db.execute(
+            "SELECT DISTINCT substr(at, 1, 10) AS day FROM timeline_v "
+            "WHERE patient_id = ? AND at IS NOT NULL ORDER BY day",
+            (patient_id,),
+        ) as cur:
+            return [r["day"] for r in _rows(await cur.fetchall()) if r["day"]]
+
+    async def document_event_dates(
+        self, *, patient_id: str, date_from: str, date_to: str
+    ) -> dict[int, list[str]]:
+        """``{document id: [days]}``: documents of one patient whose facts were
+        sampled (``clinical_records.occurred_at``) or whose non-planned
+        encounters took place on a day in ``date_from`` … ``date_to``
+        (inclusive, ISO days), whatever their document date (#1020: a lab
+        sampled on day D in a report dated D+1). A printed range is dated at
+        its end (``occurred_at``)."""
+        sql = (
+            "SELECT source_document_id AS doc, substr(occurred_at, 1, 10) AS day "
+            "FROM clinical_records WHERE patient_id = ? AND deleted_at IS NULL "
+            "AND source_document_id IS NOT NULL AND substr(occurred_at, 1, 10) BETWEEN ? AND ? "
+            "UNION SELECT e.source_document_id, substr(e.start_at, 1, 10) FROM encounters e "
+            "WHERE e.patient_id = ? AND e.deleted_at IS NULL AND e.source_document_id IS NOT NULL "
+            "AND COALESCE(e.status, '') != 'planned' "
+            "AND substr(e.start_at, 1, 10) BETWEEN ? AND ? "
+            "UNION SELECT d.id, substr(e.start_at, 1, 10) FROM documents d "
+            "JOIN encounters e ON e.id = d.encounter_id AND e.patient_id = d.patient_id "
+            "WHERE d.patient_id = ? AND e.deleted_at IS NULL "
+            "AND COALESCE(e.status, '') != 'planned' "
+            "AND substr(e.start_at, 1, 10) BETWEEN ? AND ?"
+        )
+        window = (date_from, date_to)
+        params = (patient_id, *window, patient_id, *window, patient_id, *window)
+        out: dict[int, list[str]] = {}
+        async with self.db.execute(sql, params) as cur:
+            for r in _rows(await cur.fetchall()):
+                if isinstance(r["doc"], int) and r["day"]:
+                    out.setdefault(r["doc"], []).append(r["day"])
+        return {k: sorted(set(v)) for k, v in out.items()}
+
     async def document_category_counts(self, *, patient_id: str) -> dict:
         async with self.db.execute(
             "SELECT category, COUNT(*) AS n, MIN(document_date) AS first_at, "
@@ -941,13 +1051,60 @@ class FactsMixin:
             return []
         async with self.db.execute(
             "SELECT d.id, COALESCE(d.title, d.filename) AS title, d.document_date, d.category, "
-            "COALESCE(o.code, d.institution) AS institution, d.gdrive_id, d.source_url "
-            "FROM documents d LEFT JOIN organizations o ON o.id = d.organization_id "
+            "COALESCE(o.code, d.institution) AS institution, d.gdrive_id, d.source_url, "
+            "d.file_id FROM documents d LEFT JOIN organizations o ON o.id = d.organization_id "
             f"WHERE d.patient_id = ? AND d.deleted_at IS NULL "
             f"AND d.id IN ({','.join('?' * len(document_ids))}) ORDER BY d.id",
             (patient_id, *document_ids),
         ) as cur:
             return _rows(await cur.fetchall())
+
+    # ── source references (#1051) ─────────────────────────────────────
+
+    async def source_document_rows(self, *, patient_id: str, document_ids: list[int]) -> list[dict]:
+        """The columns ``source_refs.build`` reads, for THIS patient's live
+        documents (a foreign, unknown or soft-deleted id is missing)."""
+        ids = sorted({int(d) for d in document_ids if d is not None})
+        out: list[dict] = []
+        for start in range(0, len(ids), 500):
+            chunk = ids[start : start + 500]
+            async with self.db.execute(
+                "SELECT id, title, filename, category, document_date, gdrive_id, file_id, "
+                "structured_metadata FROM documents WHERE patient_id = ? AND deleted_at IS NULL "
+                f"AND id IN ({','.join('?' * len(chunk))}) ORDER BY id",
+                (patient_id, *chunk),
+            ) as cur:
+                out += _rows(await cur.fetchall())
+        return out
+
+    async def fact_ids_for_rows(self, *, patient_id: str, row_ids: list[int]) -> dict[int, str]:
+        """Row id → stable fact id (stored ``fhir_id``, else computed as the
+        insert path would, ``effective_fact_ids``) of THIS patient's active
+        facts; a foreign or unknown row id is missing."""
+        ids = sorted({int(i) for i in row_ids if isinstance(i, int) and not isinstance(i, bool)})
+        stored: dict[int, str] = {}
+        missing_docs: set[int | None] = set()
+        wanted: set[int] = set()
+        for start in range(0, len(ids), 500):
+            chunk = ids[start : start + 500]
+            async with self.db.execute(
+                "SELECT id, fhir_id, source_document_id FROM clinical_records "
+                "WHERE patient_id = ? AND deleted_at IS NULL "
+                f"AND id IN ({','.join('?' * len(chunk))})",
+                (patient_id, *chunk),
+            ) as cur:
+                for r in _rows(await cur.fetchall()):
+                    if r["fhir_id"]:
+                        stored[r["id"]] = r["fhir_id"]
+                    else:
+                        wanted.add(r["id"])
+                        missing_docs.add(r["source_document_id"])
+        if wanted:
+            computed = await self.effective_fact_ids(
+                patient_id=patient_id, document_ids=list(missing_docs)
+            )
+            stored.update({rid: computed[rid] for rid in wanted if rid in computed})
+        return stored
 
     async def fact_code_local_codes(self) -> dict[str, dict[str, str]]:
         """Our code → {local system: the institution's abbreviation} (shared

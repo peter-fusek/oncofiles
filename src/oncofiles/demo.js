@@ -77,6 +77,7 @@
     document.documentElement.lang = lang;
     document.querySelectorAll('[data-sk][data-en]').forEach(function (n) { n.textContent = n.getAttribute('data-' + lang); });
     document.querySelectorAll('[data-sk-label][data-en-label]').forEach(function (n) { n.setAttribute('aria-label', n.getAttribute('data-' + lang + '-label')); });
+    document.querySelectorAll('[data-sk-href][data-en-href]').forEach(function (n) { n.setAttribute('href', n.getAttribute('data-' + lang + '-href')); });
     var b = document.getElementById('lang-toggle');
     if (b) b.textContent = lang === 'sk' ? 'EN' : 'SK';
   }
@@ -260,8 +261,8 @@
     if (!vals.length) {
       table.hidden = true;
       hint.textContent = lang === 'sk'
-        ? 'Táto správa neobsahuje laboratórne hodnoty. Jej text je uložený ako prepis a dá sa v ňom hľadať v Claude alebo ChatGPT.'
-        : 'This report has no lab values. Its text is stored as a transcript and is searchable in Claude or ChatGPT.';
+        ? 'Táto správa neobsahuje laboratórne hodnoty. Jej text je uložený ako prepis .md a Claude v ňom vie hľadať.'
+        : 'This report has no lab values. Its text is stored as a .md transcript, and Claude can search it.';
     } else {
       table.hidden = false;
       hint.textContent = lang === 'sk' ? 'Kliknite na hodnotu a v dokumente sa zvýrazní jej riadok.' : 'Click a value to highlight its line in the document.';

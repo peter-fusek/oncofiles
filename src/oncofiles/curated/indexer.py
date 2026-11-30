@@ -18,7 +18,6 @@ Rules:
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -26,6 +25,7 @@ from datetime import date
 
 from oncofiles.curated.contract import ContractError, nfc, parse_contract
 from oncofiles.curated.drive_ops import Item
+from oncofiles.curated.fact_review_journal import content_sha, read_journal
 from oncofiles.curated.naming import PRECISION_KEY, PRECISION_MONTH, date_precision
 from oncofiles.curated.review_codes import codes_of
 from oncofiles.curated.runner import _is_sidecar, review_override, walk
@@ -53,7 +53,12 @@ INDEX_ENGINE = "curated-sidecar"
 #      doc_date_precision "month" and doc_month "YYYY-MM" in the metadata
 # v26: a month-only "YYYY-MM-…" filename (a monthly note such as a conversation
 #      log) is dated by month like a YYYYMM00 name; a full "YYYY-MM-DD" is not
-INDEX_VERSION = 26
+# v27: the calculated TSAT / TIBC labels have their own codes TSAT_CALC /
+#      TIBC_CALC (migration 105, #672), so one draw no longer gives two points
+# v28: the sidecar's fact review journal (#1052, front-matter key fact_review)
+#      is applied after the fact extraction: a re-index restores a person's
+#      verifications and corrections; sidecar_sha leaves the journal line out
+INDEX_VERSION = 28
 TEXT_SOURCE_EXTS = {"md", "txt", "csv", "json"}
 MAX_TEXT_SOURCE_BYTES = 512 * 1024
 _PAGE_RE = re.compile(r"^<!-- page (\d+) -->\s*$", re.M)
@@ -252,7 +257,9 @@ class IndexRecord:
     modified: str
     sidecar_id: str = ""
     sidecar_modified: str = ""
-    sidecar_sha: str = ""  # sha256 of the sidecar bytes this index read (#678)
+    # sha256 of the sidecar bytes this index read (#678), without the #1052
+    # journal line (``fact_review_journal.content_sha``)
+    sidecar_sha: str = ""
     source_md5: str = ""  # Drive md5 of the source file (#678)
     unchanged: bool = False  # sidecar not re-read; keep the stored text
     original_filename: str = ""
@@ -271,6 +278,11 @@ class IndexRecord:
     doc_month: str | None = None
     # v26: True while ``doc_month`` comes from the filename only (no front matter)
     month_from_filename: bool = False
+    # #1052: the sidecar's fact review journal (validated entries)
+    fact_review: list[dict] = field(default_factory=list)
+    # #1052: a fact_review line exists but is not readable (a hand edit):
+    # counted in the index stats as journal_unreadable, never ignored silently
+    fact_review_unreadable: bool = False
 
     @property
     def file_id(self) -> str:
@@ -362,6 +374,7 @@ def _apply_sidecar(rec: IndexRecord, front: dict, pages: list[str], text: str = 
     rec.review_reasons = codes_of(front.get("review_reasons"))
     # an ACTIVE #900 override: non-empty and not parked by a failed hard check
     rec.review_override = bool(text) and review_override(text) is not None
+    rec.fact_review, rec.fact_review_unreadable = read_journal(text) if text else ([], False)
 
 
 def scan(
@@ -414,7 +427,7 @@ def scan(
                     rec.unchanged = True
                 else:
                     raw = drive.download(side.id)
-                    rec.sidecar_sha = hashlib.sha256(raw).hexdigest()
+                    rec.sidecar_sha = content_sha(raw)
                     side_text = raw.decode("utf-8", errors="replace")
                     front, pages = parse_sidecar(side_text)
                     _apply_sidecar(rec, front, pages, side_text)

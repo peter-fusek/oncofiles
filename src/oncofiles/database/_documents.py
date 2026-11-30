@@ -605,6 +605,36 @@ class DocumentMixin:
             rows = await cursor.fetchall()
             return {(r["document_id"] if isinstance(r, dict) else r[0]) for r in rows}
 
+    async def matching_pages(
+        self, *, patient_id: str, document_ids: list[int], terms: list[str]
+    ) -> dict[int, list[tuple[int, str]]]:
+        """Pages (number, text) of THIS patient's documents ``document_ids``
+        whose text contains any of ``terms`` (SQL ``LIKE``, as the search),
+        ordered by page number (#1061: the page a search hit matched)."""
+        ids = [i for i in document_ids if isinstance(i, int) and not isinstance(i, bool)]
+        terms = [t for t in terms if t]
+        if not ids or not terms:
+            return {}
+        out: dict[int, list[tuple[int, str]]] = {}
+        for start in range(0, len(ids), 200):
+            chunk = ids[start : start + 200]
+            marks = ",".join("?" * len(chunk))
+            likes = " OR ".join("dp.extracted_text LIKE ?" for _ in terms)
+            sql = (
+                "SELECT dp.document_id, dp.page_number, dp.extracted_text FROM document_pages dp "
+                "JOIN documents d ON d.id = dp.document_id "
+                f"WHERE d.patient_id = ? AND dp.document_id IN ({marks}) AND ({likes}) "
+                "ORDER BY dp.document_id, dp.page_number"
+            )
+            params = (patient_id, *chunk, *(f"%{t}%" for t in terms))
+            async with self.db.execute(sql, params) as cursor:
+                for r in await cursor.fetchall():
+                    row = dict(r)
+                    out.setdefault(row["document_id"], []).append(
+                        (row["page_number"], row["extracted_text"] or "")
+                    )
+        return out
+
     async def get_ocr_pages(self, document_id: int, *, patient_id: str | None = None) -> list[dict]:
         """Get cached OCR text for a document, ordered by page number."""
         if patient_id is not None:
@@ -681,11 +711,9 @@ class DocumentMixin:
         """Indexed curated rows of a patient: gdrive_id → {id, sidecar_modified, deleted}."""
         import json as _json
 
-        async with self.db.execute(
-            "SELECT id, gdrive_id, structured_metadata, deleted_at FROM documents "
-            "WHERE patient_id = ? AND file_id LIKE 'gdrive:%'",
-            (patient_id,),
-        ) as cursor:
+        from oncofiles.holding_sql import CURATED_MIRROR_ROWS_SQL, is_foreign_mirror
+
+        async with self.db.execute(CURATED_MIRROR_ROWS_SQL, (patient_id,)) as cursor:
             rows = await cursor.fetchall()
         out: dict[str, dict] = {}
         for r in rows:
@@ -708,7 +736,7 @@ class DocumentMixin:
                 # legacy row it converted) shares the "gdrive:" prefix but is
                 # not a curated mirror row. An interrupted curated insert has
                 # no metadata yet, so it still counts as the indexer's own.
-                "foreign": bool(meta) and "curated" not in meta and meta.get("source") != "curated",
+                "foreign": is_foreign_mirror(meta),
             }
         return out
 
@@ -965,6 +993,32 @@ class DocumentMixin:
         ) as cursor:
             rows = await cursor.fetchall()
             return [dict(r) for r in rows]
+
+    async def find_same_visit_documents(
+        self,
+        doc_id: int,
+        *,
+        patient_id: str,
+        document_date: str,
+        institution: str,
+        limit: int = 50,
+    ) -> list[Document]:
+        """Other active documents of ``patient_id`` with the same date and institution.
+
+        The deterministic ``same_visit`` rule of ``get_related_documents``
+        (#930): same patient, same ``document_date``, same institution
+        (trimmed, case-insensitive). Read-only, no model call. The caller
+        must not pass an empty or ``Unknown`` institution.
+        """
+        async with self.db.execute(
+            "SELECT * FROM documents WHERE patient_id = ? AND id != ? "
+            "AND deleted_at IS NULL AND document_date = ? "
+            "AND LOWER(TRIM(institution)) = LOWER(TRIM(?)) "
+            "ORDER BY id LIMIT ?",
+            (patient_id, doc_id, document_date, institution, limit),
+        ) as cursor:
+            rows = await cursor.fetchall()
+            return [d for r in rows if (d := _safe_row_to_document(r)) is not None]
 
     async def get_pending_sync_documents(self, *, patient_id: str) -> list[Document]:
         """Get documents that need syncing (no gdrive_id or pending state)."""

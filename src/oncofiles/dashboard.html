@@ -20,13 +20,13 @@
  <div id="auth-gate" class="auth-gate tone-navy" style="display:none">
  <div class="gate-body">
  <div class="logo">oncofiles<span class="logo-dot">.</span><span class="logo-sub">dashboard</span></div>
- <p class="gate-tagline" data-sk="Zdravotné záznamy, v ktorých má každé číslo svoj zdroj" data-en="Medical records where every number has a source">Medical records where every number has a source</p>
+ <p class="gate-tagline" data-sk="Každý výsledok z lekárskych správ nájdete za pár sekúnd" data-en="Find any result in your medical reports in seconds">Find any result in your medical reports in seconds</p>
  <p id="auth-connect-note" class="gate-tagline" style="display:none" data-sk="Prihláste sa, aby sa konektor (Claude.ai, ChatGPT) prepojil s vaším účtom. Potom sa vrátite späť automaticky." data-en="Sign in so the connector (Claude.ai, ChatGPT) is linked to your account. You will be sent back automatically.">Sign in so the connector (Claude.ai, ChatGPT) is linked to your account. You will be sent back automatically.</p>
  <div id="g_id_signin"></div>
  <div id="auth-error" class="auth-error" role="alert"></div>
 
  <!-- Google API Services Limited Use disclosure (CASA compliance) -->
- <p class="gate-legal" data-html data-sk="Oncofiles používa informácie získané z Google API v súlade s <a href='/privacy'>Google API Services User Data Policy</a>, vrátane požiadaviek Limited Use. Prihlásením súhlasíte s <a href='/terms'>podmienkami</a> a <a href='/privacy'>ochranou osobných údajov</a>." data-en="Oncofiles' use of information from Google APIs adheres to the <a href='/privacy'>Google API Services User Data Policy</a>, including the Limited Use requirements. By signing in you accept the <a href='/terms'>Terms</a> and <a href='/privacy'>Privacy Policy</a>.">Oncofiles' use of information from Google APIs adheres to the <a href='/privacy'>Google API Services User Data Policy</a>, including the Limited Use requirements. By signing in you accept the <a href='/terms'>Terms</a> and <a href='/privacy'>Privacy Policy</a>.</p>
+ <p class="gate-legal" data-html data-sk="Oncofiles používa informácie získané z Google API v súlade s <a href='/sk/privacy'>Google API Services User Data Policy</a>, vrátane požiadaviek Limited Use. Prihlásením súhlasíte s <a href='/sk/terms'>podmienkami</a> a <a href='/sk/privacy'>ochranou osobných údajov</a>." data-en="Oncofiles' use of information from Google APIs adheres to the <a href='/privacy'>Google API Services User Data Policy</a>, including the Limited Use requirements. By signing in you accept the <a href='/terms'>Terms</a> and <a href='/privacy'>Privacy Policy</a>.">Oncofiles' use of information from Google APIs adheres to the <a href='/privacy'>Google API Services User Data Policy</a>, including the Limited Use requirements. By signing in you accept the <a href='/terms'>Terms</a> and <a href='/privacy'>Privacy Policy</a>.</p>
 
  <!-- Demo showcase -->
  <div class="gate-or"><span data-sk="alebo" data-en="or">or</span></div>
@@ -133,7 +133,7 @@
  <strong class="notice-title" data-sk="Dedičná genetika:" data-en="Hereditary genetics:">Dedičná genetika:</strong>
  <span id="germline-findings-list" style="flex:1"></span>
  </div>
- <div class="notice-foot" data-sk="Informatívne. Potvrďte s onkológom — nie je to automaticky spôsobilosť na terapiu." data-en="Informational. Confirm with your oncologist — this is not automatic therapy eligibility.">Informatívne. Potvrďte s onkológom — nie je to automaticky spôsobilosť na terapiu.</div>
+ <div class="notice-foot" data-sk="Len na informáciu. Overte s onkológom: samotný nález ešte neznamená, že je pre vás vhodná konkrétna liečba." data-en="For information only. Check with your oncologist: a finding alone does not mean a specific treatment is right for you.">Len na informáciu. Overte s onkológom: samotný nález ešte neznamená, že je pre vás vhodná konkrétna liečba.</div>
  </div>
  <div id="error-banner" class="error-banner">
  <span id="error-text"></span>
@@ -159,6 +159,40 @@
  <p id="pending-note" class="pending-note" hidden></p>
  </section>
 
+ <!-- #1023: chat over this patient's records (caregiver only, local model only; hidden until the server enables it) -->
+ <section class="panel chat-card" id="chat-card" hidden aria-labelledby="chat-title">
+ <div class="section-head">
+ <h2 id="chat-title" data-sk="Chat" data-en="Chat">Chat</h2>
+ <span class="section-meta chat-scope"><span data-sk="Odpovedá len z dokumentov:" data-en="Answers only from the records of:">Odpovedá len z dokumentov:</span> <strong id="chat-patient-name"></strong></span>
+ </div>
+ <!-- #1022/#1023: saved conversations (encrypted on the server), newest first; hidden while the server keeps no history -->
+ <div class="chat-convs" id="chat-convs" hidden>
+ <div class="chat-convs-head">
+ <h3 class="chat-convs-title" id="chat-convs-title" data-sk="Rozhovory" data-en="Conversations">Rozhovory</h3>
+ <button type="button" class="copy-btn chat-new" id="chat-new-btn" data-action="newChatConversation" data-sk="Nový rozhovor" data-en="New conversation">Nový rozhovor</button>
+ </div>
+ <ul id="chat-conv-list" class="chat-conv-list" aria-labelledby="chat-convs-title"></ul>
+ <p id="chat-conv-empty" class="chat-conv-empty" hidden data-sk="Zatiaľ žiadne uložené rozhovory." data-en="No saved conversations yet.">Zatiaľ žiadne uložené rozhovory.</p>
+ <details id="chat-trash" class="chat-trash" hidden>
+ <summary id="chat-trash-summary" data-sk="Kôš" data-en="Trash">Kôš</summary>
+ <p class="section-meta" data-sk="Rozhovory sa po 90 dňoch samy presunú do koša. Zmazaný rozhovor sa dá z koša obnoviť ešte 30 dní, potom sa jeho text natrvalo vymaže." data-en="Conversations move to the trash by themselves after 90 days. A deleted conversation can be restored from the trash for 30 more days; then its text is deleted for good.">Rozhovory sa po 90 dňoch samy presunú do koša. Zmazaný rozhovor sa dá z koša obnoviť ešte 30 dní, potom sa jeho text natrvalo vymaže.</p>
+ <ul id="chat-trash-list" class="chat-conv-list" aria-labelledby="chat-trash-summary"></ul>
+ </details>
+ </div>
+ <div id="chat-log" class="chat-log" role="log" aria-live="polite" aria-labelledby="chat-title">
+ <p class="chat-empty" id="chat-empty" data-sk="Opýtajte sa na niečo z dokumentov tohto pacienta. Odpoveď sa opiera len o ne a pri každom údaji ukáže zdroj." data-en="Ask something about this patient's records. The answer relies on them only and shows the source of each value.">Opýtajte sa na niečo z dokumentov tohto pacienta. Odpoveď sa opiera len o ne a pri každom údaji ukáže zdroj.</p>
+ </div>
+ <div id="chat-suggestions" class="chat-suggestions" role="group" aria-label="Návrhy otázok" data-sk-label="Návrhy otázok" data-en-label="Suggested questions"></div>
+ <p id="chat-state" class="chat-state" role="status" aria-live="polite" hidden></p>
+ <div class="chat-composer">
+ <label for="chat-input" class="sr-only" data-sk="Vaša otázka" data-en="Your question">Vaša otázka</label>
+ <textarea id="chat-input" class="chat-input" rows="2" maxlength="2000" data-sk-placeholder="Napíšte otázku… (Enter odošle, Shift+Enter nový riadok)" data-en-placeholder="Type a question… (Enter sends, Shift+Enter new line)" placeholder="Napíšte otázku… (Enter odošle, Shift+Enter nový riadok)"></textarea>
+ <button type="button" class="btn-primary chat-send" id="chat-send-btn" data-action="sendChat" data-sk="Odoslať" data-en="Send">Odoslať</button>
+ <button type="button" class="copy-btn chat-stop" id="chat-stop-btn" data-action="stopChat" hidden data-sk="Zastaviť" data-en="Stop">Zastaviť</button>
+ </div>
+ <p class="chat-note" data-sk="Odpovedá lokálny model na našom serveri; vaše dokumenty neodchádzajú do cloudovej AI. Nenahrádza lekára." data-en="A local model on our own server answers; your records never go to a cloud AI. It does not replace a doctor.">Odpovedá lokálny model na našom serveri; vaše dokumenty neodchádzajú do cloudovej AI. Nenahrádza lekára.</p>
+ </section>
+
  <!-- #950: the patient's private document e-mail address (caregiver only; hidden until the server enables it) -->
  <section class="panel inbound-card" id="inbound-card" hidden aria-labelledby="inbound-title">
  <div class="section-head">
@@ -173,7 +207,7 @@
  <button type="button" class="copy-btn" id="inbound-rotate-btn" data-action="rotateInboundAddress" data-sk="Vytvoriť novú adresu" data-en="Create a new address">Vytvoriť novú adresu</button>
  </div>
  </div>
- <p class="inbound-terms"><span data-sk="Poslaním dokumentov na túto adresu súhlasíte s" data-en="By sending documents to this address you agree to the">Poslaním dokumentov na túto adresu súhlasíte s</span> <a href="/terms" target="_blank" rel="noopener" data-sk="podmienkami používania" data-en="terms of service">podmienkami používania</a>. <span data-sk="Adresou sa dokumenty dajú len poslať, nikdy nie čítať." data-en="The address can only send documents, never read them.">Adresou sa dokumenty dajú len poslať, nikdy nie čítať.</span></p>
+ <p class="inbound-terms"><span data-sk="Poslaním dokumentov na túto adresu súhlasíte s" data-en="By sending documents to this address you agree to the">Poslaním dokumentov na túto adresu súhlasíte s</span> <a href="/sk/terms" data-sk-href="/sk/terms" data-en-href="/terms" target="_blank" rel="noopener" data-sk="podmienkami používania" data-en="terms of service">podmienkami používania</a>. <span data-sk="Adresou sa dokumenty dajú len poslať, nikdy nie čítať." data-en="The address can only send documents, never read them.">Adresou sa dokumenty dajú len poslať, nikdy nie čítať.</span></p>
  <p class="inbound-terms inbound-bcc-note" data-sk="Adresu dajte do poľa Komu (alebo Kópia). Ako skrytá kópia (Bcc) to nefunguje." data-en="Put the address in To (or Cc). It does not work as a blind copy (Bcc).">Adresu dajte do poľa Komu (alebo Kópia). Ako skrytá kópia (Bcc) to nefunguje.</p>
  <p class="inbound-terms inbound-share-note" data-sk="Adresa obsahuje časť vašej Gmail adresy, zdieľajte ju len v rodine a s ošetrujúcim tímom." data-en="The address contains part of your Gmail address; share it only within the family and the care team.">Adresa obsahuje časť vašej Gmail adresy, zdieľajte ju len v rodine a s ošetrujúcim tímom.</p>
  <p id="inbound-status" class="inbound-status" role="status" hidden></p>
@@ -219,10 +253,11 @@
  <!-- #948: list or grid of previews, like Finder; the choice is remembered per browser -->
  <div class="view-switch" role="group" aria-labelledby="view-switch-label">
  <span id="view-switch-label" class="sr-only" data-sk="Zobrazenie dokumentov" data-en="Document view">Zobrazenie dokumentov</span>
- <button type="button" class="view-btn is-active" id="view-btn-list" data-action="setDocView|list" aria-pressed="true"><svg class="view-icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2" y="3.5" width="3" height="3" rx="0.8"/><rect x="7" y="4" width="11" height="2" rx="1"/><rect x="2" y="8.5" width="3" height="3" rx="0.8"/><rect x="7" y="9" width="11" height="2" rx="1"/><rect x="2" y="13.5" width="3" height="3" rx="0.8"/><rect x="7" y="14" width="11" height="2" rx="1"/></svg><span class="view-btn-label" data-sk="Zoznam" data-en="List">Zoznam</span></button>
- <button type="button" class="view-btn" id="view-btn-grid" data-action="setDocView|grid" aria-pressed="false"><svg class="view-icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="2.5" width="6.5" height="6.5" rx="1.2"/><rect x="11" y="2.5" width="6.5" height="6.5" rx="1.2"/><rect x="2.5" y="11" width="6.5" height="6.5" rx="1.2"/><rect x="11" y="11" width="6.5" height="6.5" rx="1.2"/></svg><span class="view-btn-label" data-sk="Mriežka" data-en="Grid">Mriežka</span></button>
+ <button type="button" class="view-btn" id="view-btn-list" data-action="setDocView|list" aria-pressed="false"><svg class="view-icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2" y="3.5" width="3" height="3" rx="0.8"/><rect x="7" y="4" width="11" height="2" rx="1"/><rect x="2" y="8.5" width="3" height="3" rx="0.8"/><rect x="7" y="9" width="11" height="2" rx="1"/><rect x="2" y="13.5" width="3" height="3" rx="0.8"/><rect x="7" y="14" width="11" height="2" rx="1"/></svg><span class="view-btn-label" data-sk="Zoznam" data-en="List">Zoznam</span></button>
+ <button type="button" class="view-btn is-active" id="view-btn-grid" data-action="setDocView|grid" aria-pressed="true"><svg class="view-icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="2.5" width="6.5" height="6.5" rx="1.2"/><rect x="11" y="2.5" width="6.5" height="6.5" rx="1.2"/><rect x="2.5" y="11" width="6.5" height="6.5" rx="1.2"/><rect x="11" y="11" width="6.5" height="6.5" rx="1.2"/></svg><span class="view-btn-label" data-sk="Mriežka" data-en="Grid">Mriežka</span></button>
  </div>
- <button type="button" class="copy-btn" id="export-btn" data-action="downloadManifest" data-sk="Stiahnuť údaje (JSON)" data-en="Download data (JSON)">Stiahnuť údaje (JSON)</button>
+ <!-- #856: the one export button, the full ZIP (caregiver, or an admin for the selected patient); in /demo it only explains itself -->
+ <button type="button" class="copy-btn" id="patient-export-btn" data-action="downloadPatientExport" data-sk="Stiahnuť všetky údaje (ZIP)" data-en="Download all data (ZIP)">Stiahnuť všetky údaje (ZIP)</button>
  <button type="button" class="btn-primary" id="upload-btn" data-action="toggleUploadPanel" aria-expanded="false" aria-controls="upload-panel" data-sk="Pridať dokumenty" data-en="Add documents">Pridať dokumenty</button>
  </div>
  <!-- #921: add documents (hidden in the admin read-only view; in /demo nothing is sent) -->
@@ -239,13 +274,13 @@
  <p id="upload-note" class="upload-note" role="status" hidden></p>
  <ul id="upload-list" class="upload-list" aria-live="polite"></ul>
  </div>
- <ol class="steps-legend" aria-label="Processing steps">
+ <ol class="steps-legend" aria-label="Processing steps" hidden>
  <li><span class="legend-num">1</span><span><strong data-sk="Vyťažený" data-en="Extracted">Vyťažený</strong> <span data-sk="– text a údaje sú prečítané" data-en="– text and data have been read">– text a údaje sú prečítané</span></span></li>
  <li><span class="legend-num">2</span><span><strong data-sk="Premenovaný" data-en="Renamed">Premenovaný</strong> <span data-sk="– má štandardný názov" data-en="– has the standard name">– má štandardný názov</span></span></li>
  <li><span class="legend-num">3</span><span><strong data-sk="Zaradený" data-en="Filed">Zaradený</strong> <span data-sk="– je v správnom priečinku na Drive" data-en="– sits in the right Drive folder">– je v správnom priečinku na Drive</span></span></li>
  <li class="legend-key"><span class="step-mark done" aria-hidden="true"></span><span data-sk="hotové" data-en="done">hotové</span><span class="step-mark" aria-hidden="true"></span><span data-sk="čaká" data-en="waiting">čaká</span></li>
  </ol>
- <div class="table-wrap" id="doc-table-wrap">
+ <div class="table-wrap" id="doc-table-wrap" hidden>
  <table id="doc-table">
  <thead>
  <tr>
@@ -265,7 +300,7 @@
  </table>
  </div>
  <!-- #948 grid: the same filtered and sorted list as cards with a preview -->
- <div class="doc-grid-wrap" id="doc-grid-wrap" hidden>
+ <div class="doc-grid-wrap" id="doc-grid-wrap">
  <div class="grid-sort">
  <label for="grid-sort-col" data-sk="Zoradené podľa" data-en="Sorted by">Zoradené podľa</label>
  <select id="grid-sort-col" data-change="setGridSort|@value">
@@ -293,18 +328,17 @@
  </section>
 
  <!--app-only-->
- <!-- #856 data rights: export (caregiver, or an admin for the selected patient) and Drive disconnect (caregiver only) -->
+ <!-- #856 data rights: where the export lives (its button is in the docs toolbar) and Drive disconnect (caregiver only) -->
  <section class="panel data-rights" id="data-rights-card" aria-labelledby="data-rights-title">
  <div class="section-head">
  <h2 id="data-rights-title" data-sk="Vaše údaje" data-en="Your data">Vaše údaje</h2>
  </div>
- <p class="section-lead" data-sk="Stiahnite si všetko, čo Oncofiles o pacientovi ukladá (ZIP so súbormi JSON). Pôvodné súbory sú vo vašom Google Drive a zostávajú tam." data-en="Download everything Oncofiles stores about the patient (a ZIP of JSON files). Your original files are in your Google Drive and stay there.">Stiahnite si všetko, čo Oncofiles o pacientovi ukladá (ZIP so súbormi JSON). Pôvodné súbory sú vo vašom Google Drive a zostávajú tam.</p>
+ <p class="section-lead" data-sk="Tlačidlo „Stiahnuť všetky údaje (ZIP)“ pri zozname dokumentov stiahne všetko, čo Oncofiles o pacientovi ukladá (ZIP so súbormi JSON). Pôvodné súbory sú vo vašom Google Drive a zostávajú tam." data-en="The “Download all data (ZIP)” button above the document list downloads everything Oncofiles stores about the patient (a ZIP of JSON files). Your original files are in your Google Drive and stay there.">Tlačidlo „Stiahnuť všetky údaje (ZIP)“ pri zozname dokumentov stiahne všetko, čo Oncofiles o pacientovi ukladá (ZIP so súbormi JSON). Pôvodné súbory sú vo vašom Google Drive a zostávajú tam.</p>
  <div class="inbound-actions">
- <button type="button" class="copy-btn" id="patient-export-btn" data-action="downloadPatientExport" data-sk="Stiahnuť všetky údaje (ZIP)" data-en="Download all data (ZIP)">Stiahnuť všetky údaje (ZIP)</button>
  <button type="button" class="copy-btn" id="drive-disconnect-btn" data-action="disconnectDrive" data-sk="Odpojiť Google Drive" data-en="Disconnect Google Drive">Odpojiť Google Drive</button>
  </div>
  <p class="inbound-terms" data-sk="Odpojenie zruší prístup Oncofiles k vášmu Google Drive a zastaví spracovanie. Súbory na Drive zostanú bez zmeny; dokumenty a údaje v Oncofiles zostanú, kým nepožiadate o vymazanie. Vymazanie všetkých údajov o pacientovi si vyžiadate e-mailom (do 30 dní), pozri zásady ochrany súkromia." data-en="Disconnecting ends Oncofiles' access to your Google Drive and stops processing. Your Drive files stay unchanged; documents and data in Oncofiles stay until you ask for deletion. To have all data about the patient deleted, write to us by e-mail (within 30 days), see the privacy policy.">Odpojenie zruší prístup Oncofiles k vášmu Google Drive a zastaví spracovanie. Súbory na Drive zostanú bez zmeny; dokumenty a údaje v Oncofiles zostanú, kým nepožiadate o vymazanie. Vymazanie všetkých údajov o pacientovi si vyžiadate e-mailom (do 30 dní), pozri zásady ochrany súkromia.</p>
- <p class="inbound-terms"><a href="/privacy#rights" target="_blank" rel="noopener" data-sk="Zásady ochrany súkromia: vaše práva" data-en="Privacy policy: your rights">Zásady ochrany súkromia: vaše práva</a></p>
+ <p class="inbound-terms"><a href="/sk/privacy#rights" data-sk-href="/sk/privacy#rights" data-en-href="/privacy#rights" target="_blank" rel="noopener" data-sk="Zásady ochrany súkromia: vaše práva" data-en="Privacy policy: your rights">Zásady ochrany súkromia: vaše práva</a></p>
  <p id="data-rights-status" class="inbound-status" role="status" hidden></p>
  </section>
  <!--/app-only-->
@@ -447,8 +481,8 @@
  <!--/app-only-->
 
  <footer>
- <p class="foot-disclaimer" data-sk="Všetky údaje sú informatívne. Oncofiles nenahrádza onkológa. Pred akýmkoľvek rozhodnutím o liečbe sa poraďte s ošetrujúcim lekárom." data-en="All information is informational only. Oncofiles does not replace your oncologist. Consult your treating physician before any treatment decision.">Všetky údaje sú informatívne. Oncofiles nenahrádza onkológa. Pred akýmkoľvek rozhodnutím o liečbe sa poraďte s ošetrujúcim lekárom.</p>
- <a href="/">Oncofiles</a> &middot; <a href="/health" data-sk="Stav" data-en="Status">Stav</a> &middot; <a href="/privacy" data-sk="Súkromie" data-en="Privacy">Súkromie</a> &middot; <a href="https://github.com/peter-fusek/oncofiles" rel="noreferrer noopener">GitHub</a> &middot; <span class="version" id="version-label"></span>
+ <p class="foot-disclaimer" data-sk="Údaje slúžia na orientáciu. Oncofiles nenahrádza lekára. Pred akýmkoľvek rozhodnutím o liečbe sa poraďte s ošetrujúcim lekárom." data-en="The information here is for orientation only. Oncofiles does not replace your doctor. Talk to your treating doctor before any treatment decision.">Údaje slúžia na orientáciu. Oncofiles nenahrádza lekára. Pred akýmkoľvek rozhodnutím o liečbe sa poraďte s ošetrujúcim lekárom.</p>
+ <a href="/">Oncofiles</a> &middot; <a href="/health" data-sk="Stav" data-en="Status">Stav</a> &middot; <a href="/sk/privacy" data-sk-href="/sk/privacy" data-en-href="/privacy" data-sk="Súkromie" data-en="Privacy">Súkromie</a> &middot; <a href="https://github.com/peter-fusek/oncofiles" rel="noreferrer noopener">GitHub</a> &middot; <span class="version" id="version-label"></span>
  <br><span style="font-size:0.75rem"><span data-sk="Vytvorené v" data-en="Built by">Vytvorené v</span> <a href="https://www.instarea.com" rel="noreferrer noopener">Instarea</a></span>
  </footer>
  </div>
@@ -531,7 +565,7 @@
  <div id="wiz-step-1">
  <h2 data-sk="Vytvoriť pacienta" data-en="Create Patient">Vytvoriť pacienta</h2>
  <!-- First visit (no patient yet, onboarding open): one sentence on the two ways in -->
- <p id="wiz-first-visit" class="wizard-folder-hint" style="display:none" data-sk="Vitajte. Dokumenty dostanete do Oncofiles dvoma spôsobmi: hneď teraz vyberiete priečinok na Google Drive, v ktorom už dokumentáciu máte, alebo, keď to spustíme, pošlete e-mail s prílohou z Gmailu; najprv vytvorte pacienta." data-en="Welcome. There are two ways to get documents into Oncofiles: pick the Google Drive folder that already holds them right now, or, once it is live, send an e-mail with an attachment from Gmail; first create the patient.">Vitajte. Dokumenty dostanete do Oncofiles dvoma spôsobmi: hneď teraz vyberiete priečinok na Google Drive, v ktorom už dokumentáciu máte, alebo, keď to spustíme, pošlete e-mail s prílohou z Gmailu; najprv vytvorte pacienta.</p>
+ <p id="wiz-first-visit" class="wizard-folder-hint" style="display:none" data-sk="Vitajte. Najprv vytvorte pacienta. Potom vyberiete priečinok na Google Drive, v ktorom už dokumentáciu máte. Keď spustíme príjem pošty, budete môcť dokumenty posielať aj e-mailom s prílohou z Gmailu." data-en="Welcome. First create the patient. Then pick the Google Drive folder that already holds the documents. Once mail intake is live, you will also be able to send documents as an e-mail attachment from Gmail.">Vitajte. Najprv vytvorte pacienta. Potom vyberiete priečinok na Google Drive, v ktorom už dokumentáciu máte. Keď spustíme príjem pošty, budete môcť dokumenty posielať aj e-mailom s prílohou z Gmailu.</p>
  <div class="wizard-field">
  <label for="wiz-name" data-sk="Meno pacienta *" data-en="Patient name *">Meno pacienta *</label>
  <input type="text" id="wiz-name" placeholder="napr. Meno Priezvisko" data-sk-placeholder="napr. Meno Priezvisko" data-en-placeholder="e.g. First Last" required>
@@ -572,7 +606,7 @@
  <input type="checkbox" id="wiz-consent" required aria-describedby="wiz-consent-links">
  <span data-sk="Potvrdzujem, že som táto osoba, alebo mám jej súhlas či iné oprávnenie (napríklad ako rodič alebo zákonný zástupca) spravovať jej zdravotné údaje v Oncofiles. Súhlasím so spracovaním týchto zdravotných údajov podľa Zásad ochrany osobných údajov a s Podmienkami používania." data-en="I confirm that I am this person, or that I have their consent or another right (for example as a parent or legal guardian) to manage their health data in Oncofiles. I agree to the processing of this health data as described in the Privacy Policy, and to the Terms of Service.">Potvrdzujem, že som táto osoba, alebo mám jej súhlas či iné oprávnenie (napríklad ako rodič alebo zákonný zástupca) spravovať jej zdravotné údaje v Oncofiles. Súhlasím so spracovaním týchto zdravotných údajov podľa Zásad ochrany osobných údajov a s Podmienkami používania.</span>
  </label>
- <p id="wiz-consent-links" class="wizard-consent-links"><a href="/privacy" target="_blank" rel="noopener" data-sk="Zásady ochrany osobných údajov" data-en="Privacy Policy">Zásady ochrany osobných údajov</a> &middot; <a href="/terms" target="_blank" rel="noopener" data-sk="Podmienky používania" data-en="Terms of Service">Podmienky používania</a></p>
+ <p id="wiz-consent-links" class="wizard-consent-links"><a href="/sk/privacy" data-sk-href="/sk/privacy" data-en-href="/privacy" target="_blank" rel="noopener" data-sk="Zásady ochrany osobných údajov" data-en="Privacy Policy">Zásady ochrany osobných údajov</a> &middot; <a href="/sk/terms" data-sk-href="/sk/terms" data-en-href="/terms" target="_blank" rel="noopener" data-sk="Podmienky používania" data-en="Terms of Service">Podmienky používania</a></p>
  <div class="wizard-actions">
  <button class="wizard-btn-secondary" data-action="hideOnboarding" data-sk="Zrušiť" data-en="Cancel">Zrušiť</button>
  <button class="wizard-btn-primary" id="wiz-create-btn" data-action="wizardStep1Submit" data-sk="Vytvoriť pacienta" data-en="Create Patient">Vytvoriť pacienta</button>
@@ -586,7 +620,7 @@
  <p id="wiz-context-warning" role="alert" style="color:var(--amber);font-size:0.8125rem;margin-bottom:1rem;display:none" data-sk="Pacient bol vytvorený, ale typ pacienta a dátum narodenia sa nepodarilo uložiť. Nastavte ich prosím neskôr znova." data-en="The patient was created, but the patient type and date of birth could not be saved. Please set them again later.">Pacient bol vytvorený, ale typ pacienta a dátum narodenia sa nepodarilo uložiť. Nastavte ich prosím neskôr znova.</p>
  <!-- Bearer token is opt-in (#824): nothing is minted until the button is clicked -->
  <div id="wiz-token-section" style="margin-bottom:1rem">
- <p style="color:var(--text-muted);font-size:0.75rem;margin-bottom:0.5rem" data-sk="Bearer token (voliteľné): potrebný iba pre Claude Desktop, Cursor alebo vlastné skripty. Claude.ai a ChatGPT sa pripájajú cez OAuth bez tokenu." data-en="Bearer token (optional): only needed for Claude Desktop, Cursor or custom scripts. Claude.ai and ChatGPT connect via OAuth without a token.">Bearer token (voliteľné): potrebný iba pre Claude Desktop, Cursor alebo vlastné skripty. Claude.ai a ChatGPT sa pripájajú cez OAuth bez tokenu.</p>
+ <p style="color:var(--text-muted);font-size:0.75rem;margin-bottom:0.5rem" data-sk="Bearer token (voliteľné): potrebný iba pre Claude Desktop, Cursor alebo vlastné skripty. Claude.ai a ChatGPT sa pripájajú prihlásením cez Google, bez tokenu." data-en="Bearer token (optional): only needed for Claude Desktop, Cursor or your own scripts. Claude.ai and ChatGPT connect by signing in with Google, without a token.">Bearer token (voliteľné): potrebný iba pre Claude Desktop, Cursor alebo vlastné skripty. Claude.ai a ChatGPT sa pripájajú prihlásením cez Google, bez tokenu.</p>
  <button class="wizard-btn-secondary" id="wiz-token-gen" data-action="wizardGenerateToken" data-sk="Vygenerovať token" data-en="Generate token">Vygenerovať token</button>
  <div class="wizard-token-box" id="wiz-token-display" style="display:none"></div>
  <p id="wiz-token-warning" style="color:var(--amber);font-size:0.75rem;display:none" data-sk="Uložte si tento bearer token — znova sa nezobrazí." data-en="Save this bearer token now — it will not be shown again.">Uložte si tento bearer token — znova sa nezobrazí.</p>
@@ -665,7 +699,7 @@
  <div id="wiz-step3-legacy">
  <h2 data-sk="Prvá synchronizácia" data-en="First Sync">Prvá synchronizácia</h2>
  <p style="color:var(--text-muted);font-size:0.875rem;margin-bottom:0.5rem" data-sk="Importujte dokumenty z vášho Google Drive priečinka." data-en="Import documents from your Google Drive folder.">Importujte dokumenty z vášho Google Drive priečinka.</p>
- <p style="color:var(--text-muted);font-size:0.75rem;margin-bottom:1rem;opacity:0.7" data-sk="Prečíta vaše súbory, spustí OCR na skeny, vygeneruje AI súhrny a zorganizuje všetko podľa dátumu a kategórie. Potom sa synchy spúšťajú automaticky každých 5 minút." data-en="This reads your files, runs OCR on scans, generates AI summaries, and organizes everything by date and category. After this, syncs run automatically every 5 minutes.">Prečíta vaše súbory, spustí OCR na skeny, vygeneruje AI súhrny a zorganizuje všetko podľa dátumu a kategórie. Potom sa synchy spúšťajú automaticky každých 5 minút.</p>
+ <p style="color:var(--text-muted);font-size:0.75rem;margin-bottom:1rem;opacity:0.7" data-sk="Načíta súbory z vybraného priečinka do Oncofiles. Súbory pridané neskôr prinesie ďalšia synchronizácia (tlačidlo Synchronizovať)." data-en="This imports the files in the chosen folder into Oncofiles. Files added later come in with the next sync (the Sync now button).">Načíta súbory z vybraného priečinka do Oncofiles. Súbory pridané neskôr prinesie ďalšia synchronizácia (tlačidlo Synchronizovať).</p>
  <div class="wizard-actions">
  <button class="wizard-btn-secondary" data-action="wizardSkipToEnd" data-sk="Preskočiť" data-en="Skip">Preskočiť</button>
  <button class="wizard-btn-primary" id="wiz-sync-btn" data-action="wizardStep3Sync" data-sk="Spustiť prvú synchronizáciu" data-en="Start First Sync">Spustiť prvú synchronizáciu</button>
@@ -675,7 +709,7 @@
  <!-- Curated folder (#835): the legacy first sync skips it, so do not offer it -->
  <div id="wiz-step3-curated" style="display:none">
  <h2 data-sk="Priečinok pripojený" data-en="Folder connected">Priečinok pripojený</h2>
- <p id="wiz-step3-curated-root" style="color:var(--text-muted);font-size:0.875rem;margin-bottom:0.5rem" data-sk="Tento priečinok spracúva kurátorovaná pipeline (lokálne OCR). Nové súbory v jeho priečinku inbox sa spracujú automaticky v priebehu niekoľkých minút." data-en="This folder is processed by the curated pipeline (local OCR). New files in its inbox are picked up automatically within a few minutes.">Tento priečinok spracúva kurátorovaná pipeline (lokálne OCR). Nové súbory v jeho priečinku inbox sa spracujú automaticky v priebehu niekoľkých minút.</p>
+ <p id="wiz-step3-curated-root" style="color:var(--text-muted);font-size:0.875rem;margin-bottom:0.5rem" data-sk="Súbory v tomto priečinku číta lokálny model na našom serveri. Nové súbory v jeho priečinku inbox sa začnú spracúvať automaticky do niekoľkých minút." data-en="The files in this folder are read by the local model on our server. New files in its inbox are picked up automatically within a few minutes.">Súbory v tomto priečinku číta lokálny model na našom serveri. Nové súbory v jeho priečinku inbox sa začnú spracúvať automaticky do niekoľkých minút.</p>
  <p id="wiz-step3-pipeline" class="wizard-folder-note" style="display:none"></p>
  <p id="wiz-step3-curated-overlap" style="color:var(--amber);font-size:0.875rem;margin-bottom:0.5rem;display:none" data-sk="Tento priečinok sa prekrýva s priečinkom, ktorý má vlastný kontrakt README, preto je preň synchronizácia vypnutá a nič sa z neho automaticky nespracuje. Ak ste chceli priečinok pacienta, pripojte priamo ten." data-en="This folder overlaps a folder with its own README contract, so sync is switched off for it and nothing in it is processed automatically. If you meant the patient's folder, connect that one directly.">Tento priečinok sa prekrýva s priečinkom, ktorý má vlastný kontrakt README, preto je preň synchronizácia vypnutá a nič sa z neho automaticky nespracuje. Ak ste chceli priečinok pacienta, pripojte priamo ten.</p>
  <div class="wizard-actions">
@@ -694,7 +728,7 @@
  <div style="margin:1.5rem 0;padding:1rem;border:1px solid var(--border);border-radius:10px">
  <h3 style="font-size:1rem;margin-bottom:0.5rem" data-sk="Pripojiť AI asistenta (voliteľné)" data-en="Connect an AI assistant (optional)">Pripojiť AI asistenta (voliteľné)</h3>
  <p role="note" class="wizard-warn-box" style="font-size:0.8125rem;margin-bottom:0.5rem;font-weight:600" data-sk="Pozor: toto NEVKLADAJTE do chatu — patrí do nastavení (Settings) v Claude.ai alebo ChatGPT." data-en="Heads-up: do NOT paste this into the chat — it goes into Settings in Claude.ai or ChatGPT.">Pozor: toto NEVKLADAJTE do chatu — patrí do nastavení (Settings) v Claude.ai alebo ChatGPT.</p>
- <p style="color:var(--text-muted);font-size:0.75rem;margin-bottom:0.75rem" data-sk="Ak neplánujete používať AI chat, stačí kliknúť „Prejsť na Dashboard" – dashboard funguje aj bez pripojenia." data-en="If you don't plan to use an AI chat, just click „Go to Dashboard" below — the dashboard works without this.">Ak neplánujete používať AI chat, stačí kliknúť „Prejsť na Dashboard" – dashboard funguje aj bez pripojenia.</p>
+ <p style="color:var(--text-muted);font-size:0.75rem;margin-bottom:0.75rem" data-sk="Ak AI chat používať nechcete, kliknite nižšie na „Prejsť na Dashboard“. Dashboard funguje aj bez pripojenia." data-en="If you do not want to use an AI chat, click “Go to Dashboard” below. The dashboard works without this.">Ak AI chat používať nechcete, kliknite nižšie na „Prejsť na Dashboard“. Dashboard funguje aj bez pripojenia.</p>
  <div style="display:flex;gap:0.5rem;align-items:center;margin-bottom:0.5rem">
  <span style="font-size:0.75rem;color:var(--text-muted);min-width:70px">Server URL</span>
  <code id="wiz-mcp-url" style="flex:1;font-size:0.8rem;background:var(--bg-2);padding:4px 8px;border-radius:4px">https://oncofiles.com/mcp</code>
@@ -708,17 +742,17 @@
  <details style="margin-top:0.5rem">
  <summary style="cursor:pointer;font-size:0.8125rem;color:var(--accent);font-weight:600" data-sk="Ako pripojiť – krok za krokom ▾" data-en="How to connect — step by step ▾">Ako pripojiť – krok za krokom ▾</summary>
  <div style="font-size:0.8125rem;color:var(--text-muted);margin-top:0.75rem;line-height:1.7">
- <p style="font-weight:600;margin-bottom:0.25rem" data-sk="Claude.ai (web) – OAuth, bez tokenu:" data-en="Claude.ai (web) – OAuth, no token:">Claude.ai (web) – OAuth, bez tokenu:</p>
+ <p style="font-weight:600;margin-bottom:0.25rem" data-sk="Claude.ai (web) – prihlásenie cez Google, bez tokenu:" data-en="Claude.ai (web) – sign in with Google, no token:">Claude.ai (web) – prihlásenie cez Google, bez tokenu:</p>
  <ol style="padding-left:1.25rem;margin-bottom:0.75rem">
- <li data-sk="claude.ai → Settings → Connectors → „Add custom connector"" data-en="claude.ai → Settings → Connectors → „Add custom connector"">claude.ai → Settings → Connectors → „Add custom connector"</li>
- <li data-sk="Name: Oncofiles, Remote MCP server URL vyššie (Copy)" data-en="Name: Oncofiles, paste the Remote MCP server URL above (Copy)">Name: Oncofiles, Remote MCP server URL vyššie (Copy)</li>
- <li data-sk="OAuth Client ID / Secret nechajte prázdne – server rieši DCR" data-en="Leave OAuth Client ID / Secret blank — server handles DCR">OAuth Client ID / Secret nechajte prázdne – server rieši DCR</li>
+ <li data-sk="claude.ai → Settings → Connectors → „Add custom connector“" data-en="claude.ai → Settings → Connectors → “Add custom connector”">claude.ai → Settings → Connectors → „Add custom connector“</li>
+ <li data-sk="Name: Oncofiles; do poľa Remote MCP server URL vložte adresu vyššie (Kopírovať)" data-en="Name: Oncofiles; paste the Server URL above into Remote MCP server URL (Copy)">Name: Oncofiles; do poľa Remote MCP server URL vložte adresu vyššie (Kopírovať)</li>
+ <li data-sk="OAuth Client ID / Secret nechajte prázdne – Claude.ai sa na serveri zaregistruje sám" data-en="Leave OAuth Client ID / Secret blank — Claude.ai registers itself with the server">OAuth Client ID / Secret nechajte prázdne – Claude.ai sa na serveri zaregistruje sám</li>
  <li data-sk="Add → prihláste sa cez Google účet → povoľte v projekte" data-en="Add → sign in with your Google account → enable in the project">Add → prihláste sa cez Google účet → povoľte v projekte</li>
  </ol>
- <p style="font-weight:600;margin-bottom:0.25rem" data-sk="ChatGPT – tiež OAuth:" data-en="ChatGPT – OAuth too:">ChatGPT – tiež OAuth:</p>
+ <p style="font-weight:600;margin-bottom:0.25rem" data-sk="ChatGPT – tiež prihlásenie cez Google:" data-en="ChatGPT – also sign in with Google:">ChatGPT – tiež prihlásenie cez Google:</p>
  <ol style="padding-left:1.25rem;margin-bottom:0.75rem">
  <li data-sk="Settings → Connectors → Advanced → povoľte MCP (Developer Mode)" data-en="Settings → Connectors → Advanced → enable MCP (Developer Mode)">Settings → Connectors → Advanced → povoľte MCP (Developer Mode)</li>
- <li data-sk="„Add server" → Server URL vyššie → prihláste cez Google" data-en="„Add server" → paste Server URL above → sign in with Google">„Add server" → Server URL vyššie → prihláste cez Google</li>
+ <li data-sk="„Add server“ → vložte adresu vyššie → prihláste sa cez Google" data-en="“Add server” → paste the Server URL above → sign in with Google">„Add server“ → vložte adresu vyššie → prihláste sa cez Google</li>
  </ol>
  <p style="font-weight:600;margin-bottom:0.25rem" data-sk="Bearer token – iba pre Claude Desktop / Cursor / vlastné skripty:" data-en="Bearer token – only for Claude Desktop / Cursor / custom scripts:">Bearer token – iba pre Claude Desktop / Cursor / vlastné skripty:</p>
  <p style="margin-top:0.25rem;opacity:0.85" data-sk="Do claude_desktop_config.json ako Authorization: Bearer onco_... – nikdy nie do chatu/prompt. V claude.ai web sa token nepoužíva." data-en="Into claude_desktop_config.json as Authorization: Bearer onco_... – never into a chat/prompt. claude.ai web does not use a token.">Do claude_desktop_config.json ako Authorization: Bearer onco_... – nikdy nie do chatu/prompt. V claude.ai web sa token nepoužíva.</p>
