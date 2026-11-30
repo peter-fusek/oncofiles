@@ -32,6 +32,9 @@ removing a deletion path also removes its permission.
    lifecycle) is the only job that soft-deletes (90 days -> trash) and purges
    (30 days later: the encrypted text NULLed, the row kept) user data; it
    never hard-deletes a row and ships with ``CHAT_RETENTION_MODE=off``.
+   The same loop hard-deletes the #1049 per-turn chat trace after 7 days
+   (maintainer decision 2026-11-29, /privacy: 7-day debug trace), the one
+   allowlisted delete of ``chat_turn_traces``.
 7. The #856 erasure of a patient on request (``patient_erasure``, operator
    tool ``erase_patient``) is the one user-invoked hard delete of a patient's
    rows, core tables included: its registry-built ``DELETE FROM {table}`` is
@@ -74,6 +77,11 @@ SQL_DELETE_ALLOWLIST: dict[tuple[str, str], str] = {
         "database/_documents.py",
         "document_pages",
     ): "delete_ocr_pages: OCR cache reset right before it is rewritten from the current source",
+    ("database/_chat_trace.py", "chat_turn_traces"): (
+        "delete_expired_chat_traces: the #1049 chat debugging trace, maintainer decision "
+        "2026-11-29, /privacy: 7-day debug trace (encrypted, owner only), reached only from "
+        "the chat_history_retention loop (CHAT_RETENTION_MODE)"
+    ),
     ("database/_operational.py", "oauth_tokens"): (
         "delete_oauth_tokens: the caregiver's Drive disconnect (#856): removes the stored "
         "Google token of one patient (credential cleanup), Drive files untouched"
@@ -392,6 +400,8 @@ FORBIDDEN_IN_JOBS = (
         "soft_delete_chat_conversation",
         "trash_expired_chat_messages",
         "purge_trashed_chat_messages",
+        # #1049: the 7-day trace deletion (allowlisted below for the retention loop only)
+        "delete_expired_chat_traces",
     }
 )
 
@@ -434,6 +444,11 @@ JOB_REACHABLE_ALLOWLIST: dict[tuple[str, str, str], str] = {
         "chat_retention_iteration",
         "purge_trashed_chat_messages",
     ): CHAT_RETENTION_REASON,
+    (
+        "chat_retention.py",
+        "chat_retention_iteration",
+        "delete_expired_chat_traces",
+    ): "maintainer decision 2026-11-29, /privacy: 7-day debug trace (#1049)",
 }
 
 REMOVED_JOB_IDS = {"trash_cleanup", "empty_folder_cleanup"}

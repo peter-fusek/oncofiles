@@ -45,6 +45,9 @@ is the one source, not repeated here.
   `document_references`, `research_entries`, `agent_state`,
   `conversation_entries` (diary, local only, never Drive), `chat_messages`
   (AES-GCM; 90 days → trash → purged 30 days later, loop ships off, #1022),
+  `chat_turn_traces` (AES-GCM debugging trace per chat answer, caregiver
+  only, deleted after 7 days by the same loop, `CHAT_TRACE_MODE` default off,
+  #1049),
   `signal_bindings` / `signal_link_codes` (#1032; nothing deleted, revoke =
   inactive), `inbound_addresses`, `inbound_quarantine` (#950, row kept as
   `purged`), `trial_accounts`, and the credentials `oauth_tokens`,

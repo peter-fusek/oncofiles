@@ -932,6 +932,7 @@
             };
           });
           chatAppendSources(bubble, cites);
+          chatAppendTrace(bubble, t.trace_id);
         }
       });
       renderChatConversations();
@@ -1520,6 +1521,7 @@
       setI18n(answer.body, sk, en);  // both languages, so the language switch follows
       chatTurns.push({ role: 'assistant', content: shown.slice(0, 3500) });
       chatAppendSources(answer, Array.isArray(reply.citations) ? reply.citations : []);
+      chatAppendTrace(answer, DEMO_TRACE_ID);  // #1049: an invented trace (demoRoute)
       setChatState(null);
       if (log) log.scrollTop = log.scrollHeight;
     }
@@ -1548,6 +1550,7 @@
       var answerDocIds = [];  // #1051: tool-result ids the answer may link inline
       var disclaimer = '';
       var errorCode = null;
+      var traceId = null;  // #1049: the owner-only trace of this answer (done / error)
       var done = false;
       var sentConversation = chatConversationId;
       var newConversation = null;
@@ -1596,8 +1599,10 @@
               disclaimer = String(d.disclaimer || '');
               if (Array.isArray(d.doc_ids)) answerDocIds = d.doc_ids;
               if (typeof d.conversation_id === 'string' && d.conversation_id) newConversation = d.conversation_id;
+              if (typeof d.trace_id === 'string') traceId = d.trace_id;
             } else if (ev.type === 'error') {
               errorCode = String(d.code || 'internal_error');
+              if (typeof d.trace_id === 'string') traceId = d.trace_id;
             }
           };
           while (true) {
@@ -1647,6 +1652,7 @@
       if (errorCode) {
         chatTurns.pop();
         chatError(answer, errorCode);
+        chatAppendTrace(answer, traceId);
         if (errorCode === 'conversation_gone') {
           // the next question starts a new conversation; the list shows where it went
           chatConversationId = null;
@@ -1664,6 +1670,7 @@
       renderChatAnswer(answer.body, body, chatKnownIds(citations, answerDocIds));
       chatTurns.push({ role: 'assistant', content: body.slice(0, 3500) });
       chatAppendSources(answer, citations);
+      chatAppendTrace(answer, traceId);
       setChatState(null);
       // #1022: the server stored the turn; the next question continues it
       if (newConversation) {
@@ -1693,6 +1700,52 @@
       answer.msg.appendChild(setI18n(disc,
         'Toto nie je lekárska rada. Pri rozhodnutiach o liečbe sa poraďte so svojím lekárom.',
         'This is not medical advice. Ask your doctor before any decision about treatment.'));
+    }
+
+    // ── #1049: the owner-only trace of an answer ("Show trace") ──
+    // The server keeps an encrypted record of the steps of each answer for 7
+    // days (CHAT_TRACE_MODE=owner); only this patient's caregiver can read it
+    // through GET /api/chat/trace. Shown as plain text (textContent), never HTML.
+    var DEMO_TRACE_ID = '00000000-0000-4000-8000-00000000d1ce';
+    var TRACE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+    function chatAppendTrace(answer, traceId) {
+      if (typeof traceId !== 'string' || !TRACE_ID_RE.test(traceId)) return;
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chat-trace-toggle';
+      btn.setAttribute('aria-expanded', 'false');
+      btn.setAttribute('data-action', 'toggleChatTrace|' + traceId + '|@this');
+      answer.msg.appendChild(setI18n(btn, 'Zobraziť priebeh', 'Show trace'));
+    }
+
+    async function toggleChatTrace(traceId, btn) {
+      if (!btn || !TRACE_ID_RE.test(String(traceId))) return;
+      var box = btn.nextElementSibling;
+      if (box && box.classList.contains('chat-trace')) {
+        box.hidden = !box.hidden;
+        btn.setAttribute('aria-expanded', box.hidden ? 'false' : 'true');
+        return;
+      }
+      box = document.createElement('pre');
+      box.className = 'chat-trace';
+      btn.parentNode.insertBefore(box, btn.nextSibling);
+      btn.setAttribute('aria-expanded', 'true');
+      setI18n(box, 'Načítavam…', 'Loading…');
+      var data = null;
+      try {
+        data = await apiFetch('/api/chat/trace?trace_id=' + encodeURIComponent(String(traceId)));
+      } catch (e) {
+        data = null;
+      }
+      if (!data || !data.trace) {
+        setI18n(box, 'Priebeh nie je k dispozícii (uchováva sa 7 dní).',
+          'The trace is not available (it is kept for 7 days).');
+        return;
+      }
+      box.removeAttribute('data-sk');
+      box.removeAttribute('data-en');
+      box.textContent = JSON.stringify(data.trace, null, 2);
     }
 
     function stopChat() {
@@ -1747,6 +1800,7 @@
         var cid = new URL(url, location.origin).searchParams.get('conversation_id');
         return (d.chat_conversation_turns || {})[cid] || { turns: [] };
       }
+      if (path === '/api/chat/trace') return d.chat_trace;  // #1049: an invented trace
       if (path === '/api/patient-budget') return { show_pill: false };
       if (path.indexOf('/api/doc-detail/') === 0) {
         var detailId = path.split('/').pop();
@@ -3716,7 +3770,7 @@
 
     // #857: version of the privacy + terms text the consent checkbox refers to.
     // Must equal oncofiles.patient_consent.CONSENT_VERSION (a test keeps them equal).
-    var CONSENT_VERSION = '2026-11-28';
+    var CONSENT_VERSION = '2026-11-29';
 
     async function wizardStep1Submit() {
       var btn = document.getElementById('wiz-create-btn');

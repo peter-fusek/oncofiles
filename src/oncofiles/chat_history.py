@@ -255,6 +255,7 @@ async def store_message(
     model: str | None = None,
     grounding: dict | None = None,
     caller_email: str | None = None,
+    trace_id: str | None = None,
 ) -> int | None:
     """Keep one message. Returns its row id, or None when nothing was stored:
     no key (``key_missing``), empty / too long text (``empty_text`` /
@@ -291,6 +292,8 @@ async def store_message(
         model=_clean_model(model) if role == "assistant" else None,
         grounding_json=json.dumps(ground) if ground else None,
         caller_email_hash=_caller_hash(caller_email),
+        # #1049: the answer's trace (a random id, never text), answers only
+        trace_uuid=canonical_conversation_id(trace_id) if role == "assistant" else None,
     )
     _counters["stored"] += 1
     return row_id
@@ -305,6 +308,7 @@ def _message_out(row: dict, patient_id: str) -> dict:
         "citations": json.loads(row["citations_json"]) if row.get("citations_json") else [],
         "model": row.get("model"),
         "grounding": json.loads(row["grounding_json"]) if row.get("grounding_json") else {},
+        "trace_id": row.get("trace_uuid"),
         "created_at": row["created_at"],
     }
 

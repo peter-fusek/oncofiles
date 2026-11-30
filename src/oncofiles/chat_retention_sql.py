@@ -54,6 +54,18 @@ def purge_cutoff(now: datetime) -> str:
     return ts(now - timedelta(days=PURGE_AFTER_TRASH_DAYS))
 
 
+# #1049: the per-turn chat trace is kept 7 days (maintainer decision
+# 2026-11-29, /privacy), then the same loop deletes the row (param: the trace
+# cutoff). The statement itself lives in ``database._chat_trace`` (the one
+# allowlisted hard delete of the table, #734); this is only its predicate.
+TRACE_KEEP_DAYS = 7
+TRACE_WHERE = "created_at < ?"
+
+
+def trace_cutoff(now: datetime) -> str:
+    return ts(now - timedelta(days=TRACE_KEEP_DAYS))
+
+
 def trash_sql() -> str:
     """One chunk of step 1 (params: now, deleted_by, trash cutoff, chunk)."""
     return (

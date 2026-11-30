@@ -10,6 +10,7 @@ from ._analytics import AnalyticsMixin
 from ._base import DatabaseBase
 from ._calendar import CalendarMixin
 from ._chat import ChatHistoryMixin
+from ._chat_trace import ChatTraceMixin
 from ._clinical import ClinicalMixin
 from ._clinical_records import ClinicalRecordsMixin
 from ._conversations import ConversationMixin
@@ -57,6 +58,7 @@ class Database(
     InboundQuarantineMixin,
     TrialsMixin,
     ChatHistoryMixin,
+    ChatTraceMixin,
     DatabaseBase,
 ):
     """Async database for document metadata: a local SQLite file via aiosqlite (#617)."""

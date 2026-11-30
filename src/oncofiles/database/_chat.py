@@ -27,7 +27,7 @@ CHAT_CHANNELS = ("dashboard", "signal", "whatsapp")
 CHAT_ROLES = ("user", "assistant")
 
 _MSG_COLS = """id, conversation_id, channel, role, row_uuid, body_enc, citations_json, model,
-               grounding_json, created_at, deleted_at, purged_at"""
+               grounding_json, trace_uuid, created_at, deleted_at, purged_at"""
 
 
 class ChatHistoryMixin(DatabaseBase):
@@ -55,6 +55,7 @@ class ChatHistoryMixin(DatabaseBase):
         grounding_json: str | None,
         caller_email_hash: str | None,
         created_at: str | None = None,
+        trace_uuid: str | None = None,
     ) -> int:
         """Insert one sealed message; returns its id. ValueError on an unknown
         channel / role, a missing patient, or a conversation of another patient."""
@@ -68,9 +69,10 @@ class ChatHistoryMixin(DatabaseBase):
         cursor = await self.db.execute(
             """INSERT INTO chat_messages
                  (patient_id, conversation_id, channel, role, row_uuid, body_enc,
-                  citations_json, model, grounding_json, caller_email_hash, created_at)
+                  citations_json, model, grounding_json, caller_email_hash, created_at,
+                  trace_uuid)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                       COALESCE(?, strftime('%Y-%m-%dT%H:%M:%SZ','now')))""",
+                       COALESCE(?, strftime('%Y-%m-%dT%H:%M:%SZ','now')), ?)""",
             (
                 pid,
                 conversation_id,
@@ -83,6 +85,7 @@ class ChatHistoryMixin(DatabaseBase):
                 grounding_json,
                 caller_email_hash,
                 created_at,
+                trace_uuid,
             ),
         )
         await self.db.commit()
