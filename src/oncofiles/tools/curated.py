@@ -5153,8 +5153,8 @@ async def _classify_scorecard_job(
             "settings": {**request, "repeat": repeat, "auto_vocab": auto_vocab,
                          "max_age_days": None, "model": model or llm.model_id(),
                          "reasoning_effort": reasoning_effort or llm.DEFAULT_REASONING_EFFORT,
-                         # effective (#1059): the marker is sent only by an "on" override
-                         "reasoning_marker": reasoning_marker or "off",
+                         # effective (#1059): override, else CURATED_CLASSIFY_REASONING_MARKER
+                         "reasoning_marker": request.get("reasoning_marker") or "off",
                          "overrides": {k: v for k, v in (("prompt_variant", prompt_variant),
                                                          ("sampling", sampling),
                                                          ("model", model),

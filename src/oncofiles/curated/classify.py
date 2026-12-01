@@ -284,10 +284,33 @@ def cache_version() -> str:
     """What the #936 proposal cache keys on: v1 = ``PROMPT_VERSION`` exactly (the
     key is byte-identical to before the switch); v2 = its prompt hash plus the
     sampling mode, so neither a variant switch nor a sampling rollback reuses
-    another request's proposals."""
-    if prompt_variant() == "v2":
-        return f"{PROMPT_VERSION_V2}:{sampling_mode()}"
-    return PROMPT_VERSION
+    another request's proposals. A set ``CURATED_CLASSIFY_REASONING_MARKER``
+    appends ``:marker-on`` / ``:marker-off``; unset, the key is unchanged."""
+    base = f"{PROMPT_VERSION_V2}:{sampling_mode()}" if prompt_variant() == "v2" else PROMPT_VERSION
+    marker = reasoning_marker_mode()
+    return f"{base}:marker-{marker}" if marker is not None else base
+
+
+MARKER_MODES = ("on", "off")
+_warned_markers: set[str] = set()
+
+
+def reasoning_marker_mode(override: str | None = None) -> str | None:
+    """The effective classification #770 marker: ``override`` (a scorecard
+    job, validated by the caller) or ``CURATED_CLASSIFY_REASONING_MARKER``
+    normalised to "on" | "off" | None (empty = the request's own default);
+    an unknown env value is None with one warning per value."""
+    if override is not None:
+        return override
+    mode = (config.CURATED_CLASSIFY_REASONING_MARKER or "").strip().lower()
+    if not mode:
+        return None
+    if mode in MARKER_MODES:
+        return mode
+    if mode not in _warned_markers:
+        _warned_markers.add(mode)
+        logger.warning("CURATED_CLASSIFY_REASONING_MARKER=%r unknown: ignored", mode[:20])
+    return None
 
 
 def sampling_mode(override: str | None = None) -> str:
@@ -447,7 +470,9 @@ def propose(
     ``model`` / ``reasoning_effort``: per-job overrides of the classification
     scorecard only (dry run, validated there); sent only when given, so a
     curated run's request is unchanged. ``reasoning_marker`` ("on" | "off",
-    #1059): the same scorecard's per-job marker, see ``marker_kwargs``."""
+    #1059): the same scorecard's per-job marker, see ``marker_kwargs``; without
+    it ``CURATED_CLASSIFY_REASONING_MARKER`` applies (``reasoning_marker_mode``;
+    unset = no keyword, the request unchanged)."""
     chosen = prompt_variant(variant)
     system = system_prompt(contract, chosen)
     user = f"TEXT:\n{text[:MAX_TEXT_CHARS]}"
@@ -456,7 +481,7 @@ def propose(
         kwargs = {"thinking": True, **llm.sampling_profile(SAMPLING_MODES[mode])}
     else:
         mode, kwargs = "legacy", {}
-    kwargs.update(marker_kwargs(reasoning_marker))
+    kwargs.update(marker_kwargs(reasoning_marker_mode(reasoning_marker)))
     if model is not None:
         kwargs["model"] = model
     if reasoning_effort is not None:
