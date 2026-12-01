@@ -1122,13 +1122,21 @@ def _snippet_hit(snippet: str | None, answer_words: set[str]) -> bool:
     """A search hit's page-text snippet supports the answer when it holds at
     least ``SNIPPET_MIN_SHARED_WORDS`` of the answer's label words (the
     ``_label_words`` rule: five or more letters, folded, no stop words),
-    compared by their first five letters so a declined form counts
-    ("skupina" / "skupinu")."""
+    compared by ``_stem`` so a declined form counts ("skupina" / "skupinu",
+    "krvná" / "krvnú")."""
     if not snippet:
         return False
-    stems = {w[:5] for w in _label_words(snippet)}
-    shared = {w[:5] for w in answer_words if w not in _LABEL_STOP} & stems
+    stems = {_stem(w) for w in _label_words(snippet)}
+    shared = {_stem(w) for w in answer_words if w not in _LABEL_STOP} & stems
     return len(shared) >= SNIPPET_MIN_SHARED_WORDS
+
+
+def _stem(word: str) -> str:
+    """Five letters for a word of seven or more, else four: a Slovak case
+    ending reaches into the fifth letter of a short word ("krvna" / "krvnu" /
+    "krvnej" all give "krvn", "skupina" / "skupinu" / "skupiny" give "skupi";
+    #1071, the blood-group answer whose declined label lost its citation)."""
+    return word[:5] if len(word) >= 7 else word[:4]
 
 
 def _fallback_citations(text: str, results: list[chat_tools.ToolResult], route: str) -> list[dict]:
