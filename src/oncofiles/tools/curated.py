@@ -652,6 +652,9 @@ async def run_status(db, pid: str) -> dict:
     """
     live = live_probe(pid)
     extra = {"live": live} if live else {}
+    journal = await fact_review_journal_status(db, pid)
+    if journal is not None:
+        extra["fact_review_journal"] = journal
     running = _runs.get(pid)
     if running:
         return {
@@ -675,6 +678,32 @@ AS_OF_NOTE = (
     "The numbers in `run` describe the folder at `as_of` (the end of that run), "
     "not now. Current state: `live`, when present."
 )
+
+
+FACT_REVIEW_JOURNAL_NOTE = (
+    "Fact reviews (verify / unverify / correct) waiting to be written into the "
+    "Drive sidecars (`pending`), written (`written`) and given up (`failed`)."
+)
+
+
+async def fact_review_journal_status(db, pid: str) -> dict | None:
+    """#1073 G2: this patient's fact review journal queue, counts only. None
+    when the patient never had a review (nothing to show) or the read failed
+    (logged by exception class; the status answer never breaks on it)."""
+    try:
+        counts = await db.fact_review_outbox_counts(patient_id=pid)
+    except Exception as exc:  # noqa: BLE001 - status must still answer
+        logger.warning("curated status: fact review counts unavailable (%s)",
+                       type(exc).__name__)  # fmt: skip
+        return None
+    if not counts:
+        return None
+    return {
+        "pending": counts.get("pending", 0),
+        "written": counts.get("written", 0),
+        "failed": counts.get("failed", 0),
+        "note": FACT_REVIEW_JOURNAL_NOTE,
+    }
 
 
 def live_probe(pid: str) -> dict | None:
@@ -6580,6 +6609,9 @@ async def curated_folder_status(ctx: Context, patient_slug: str | None = None) -
     of inbox files the next automatic run would process (``pending_inbox_count``)
     as seen by the server's last folder probe at ``live.as_of`` (UTC). It is
     absent until the server has probed the folder since its last restart.
+    ``fact_review_journal``, when present, counts this patient's fact reviews
+    (verify / unverify / correct) by their state in the Drive sidecar journal:
+    ``pending`` (not written yet), ``written``, ``failed`` (#1073).
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     return json.dumps(await run_status(_get_db(ctx), pid), ensure_ascii=False, default=str)
