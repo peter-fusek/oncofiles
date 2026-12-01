@@ -373,7 +373,10 @@ def _longest_list(obj: Any, best: list | None = None) -> list | None:
 def fit(obj: Any, budget: int = RESULT_MAX_BYTES) -> str:
     """Compact JSON within ``budget`` bytes: the longest list loses its middle
     (oldest and newest items stay, a marker says how many were left out), and
-    as a last resort the text is cut."""
+    as a last resort the text is cut. Works on its own copy: the caller's
+    object (a ``ToolResult.data``, which citations and grounding read whole)
+    is never changed (#1052)."""
+    obj = copy.deepcopy(obj)
     for _ in range(64):
         text = _dumps(obj)
         if len(text.encode()) <= budget:
