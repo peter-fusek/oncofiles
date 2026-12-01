@@ -556,7 +556,7 @@ async def test_outbox_overview_counts_pending_and_age(db, lab_env, caller):
     assert overview["pending"] == 1 and overview["failed"] == 0
     assert isinstance(overview["oldest_pending_age_s"], int)
     assert set(overview) == {"pending", "written", "failed", "oldest_pending_age_s",
-                             "journal_unreadable"}  # fmt: skip
+                             "journal_unreadable", "not_journalable"}  # fmt: skip
 
 
 # ── the backfill ──────────────────────────────────────────────────────
