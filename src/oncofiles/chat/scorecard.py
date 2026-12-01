@@ -471,6 +471,7 @@ def card(
                 "pruned",
                 "regenerated",
                 "replaced",
+                *(f"ungrounded_{k}" for k in grounding.SHAPES),
             )
         },  # fmt: skip
         "ungrounded_shown": ungrounded,
@@ -635,6 +636,11 @@ def totals(cards: list[dict], *, repeat: int = 1, lane_peak: dict | None = None)
             "replaced": sum(c["grounding"]["replaced"] for c in turns),
             "ungrounded_tokens": sum(c["grounding"]["ungrounded"] for c in turns),
             "computed_allowed": sum(c["grounding"]["computed_allowed"] for c in turns),
+            # #1071: which kind of value was ungrounded (codes and counts only)
+            "ungrounded_shapes": {
+                k: sum(c["grounding"].get(f"ungrounded_{k}", 0) for c in turns)
+                for k in grounding.SHAPES
+            },
             # the independent re-check of every shown answer against the tool
             # results the core saw: an answer here bypassed the guard
             "answers_ungrounded": sum(1 for c in answered if c["ungrounded_shown"]),

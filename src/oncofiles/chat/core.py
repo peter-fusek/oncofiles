@@ -169,6 +169,8 @@ class Stats:
             "pruned": 0,
             "regenerated": 0,
             "replaced": 0,
+            # #1071: ungrounded tokens by shape over every check (codes only)
+            **{f"ungrounded_{k}": 0 for k in grounding.SHAPES},
         }  # fmt: skip
     )
     result: str = "answered"  # answered | not_found | refused | grounding_replaced
@@ -1232,7 +1234,7 @@ async def _guard(
     _trace_check(1, check)
     if check.ok:
         return text
-    stats.grounding["ungrounded"] += len(check.ungrounded)
+    _count_ungrounded(stats, check)
     # the cheap repair first: drop the one line / sentence with the bad token
     pruned = grounding.prune(text, check.ungrounded, sources)
     turn_trace.record("grounding_prune", pruned=pruned is not None)
@@ -1251,10 +1253,17 @@ async def _guard(
     _trace_check(2, check)
     if check.ok:
         return text
-    stats.grounding["ungrounded"] += len(check.ungrounded)
+    _count_ungrounded(stats, check)
     stats.grounding["replaced"] += 1
     stats.result, stats.not_found_reason = "grounding_replaced", "grounding"
     return _not_found_text(results, lang, doc_days)
+
+
+def _count_ungrounded(stats: Stats, check) -> None:
+    """Ungrounded tokens of one failed check: the total and one count per shape."""
+    stats.grounding["ungrounded"] += len(check.ungrounded)
+    for tok in check.ungrounded:
+        stats.grounding[f"ungrounded_{grounding.shape(tok)}"] += 1
 
 
 def _trace_check(attempt: int, check) -> None:
