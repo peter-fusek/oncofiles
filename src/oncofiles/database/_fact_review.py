@@ -169,8 +169,10 @@ class FactReviewMixin(DatabaseBase):
 
     async def fact_review_outbox_overview(self) -> dict:
         """Operator ``/readiness`` (#1052): counts per state over all patients,
-        the age of the oldest pending row and the rows refused because a
-        hand-edited journal line is unreadable. Counts only, never an id."""
+        the age of the oldest pending row, the rows refused because a
+        hand-edited journal line is unreadable, and ``not_journalable``: the
+        verified / corrected facts on curated text notes, whose review cannot
+        be journaled into Drive (#1073 G1). Counts only, never an id."""
         async with self.db.execute(
             "SELECT state, COUNT(*), MIN(created_at) FROM fact_review_outbox GROUP BY state"
         ) as cur:
@@ -191,6 +193,17 @@ class FactReviewMixin(DatabaseBase):
             "AND error = 'journal_unreadable'"
         ) as cur:
             out["journal_unreadable"] = int((await cur.fetchone())[0])
+        # #1073 G1: reviewed facts on curated text notes (no sidecar, so the
+        # review lives in the DB only; an original is never written)
+        async with self.db.execute(
+            "SELECT COUNT(*) FROM clinical_records c JOIN documents d "
+            "ON d.id = c.source_document_id AND d.patient_id = c.patient_id "
+            "WHERE c.deleted_at IS NULL AND c.verification IN ('verified', 'corrected') "
+            "AND d.deleted_at IS NULL AND d.file_id LIKE 'gdrive:%' "
+            "AND json_valid(d.structured_metadata) "
+            "AND json_extract(d.structured_metadata, '$.text_source') = 1"
+        ) as cur:
+            out["not_journalable"] = int((await cur.fetchone())[0])
         return out
 
     async def reviewed_curated_facts(self, *, patient_id: str) -> list[dict]:

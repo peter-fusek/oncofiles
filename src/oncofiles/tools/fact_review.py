@@ -134,6 +134,8 @@ async def _run(ctx, tool: str, fact_id, patient_slug, action) -> str:
     }
     if drive_journal is not None:
         outputs["drive_journal"] = drive_journal
+    if result.get("drive_journal_reason"):
+        outputs["drive_journal_reason"] = result["drive_journal_reason"]
     await _log(ctx, db, pid=pid, tool=tool, inputs=inputs, outputs=outputs,
                status="ok" if status != "not_found" else "not_found", started=started)  # fmt: skip
     if status == "not_found":
@@ -145,6 +147,8 @@ async def _run(ctx, tool: str, fact_id, patient_slug, action) -> str:
         out["provenance_id"] = result["provenance_id"]
     if drive_journal is not None:
         out["drive_journal"] = drive_journal
+    if result.get("drive_journal_reason"):
+        out["drive_journal_reason"] = result["drive_journal_reason"]
     return json.dumps(out, ensure_ascii=False, default=str)
 
 

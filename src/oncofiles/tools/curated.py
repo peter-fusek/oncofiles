@@ -5976,6 +5976,23 @@ def _journal_sidecar(doc) -> str | None:
     return document_stage._curated(meta).get("sidecar_id") or None
 
 
+def _not_journaled_reason(doc) -> str | None:
+    """#1073 G1: why a review on a CURATED row cannot be journaled into Drive.
+
+    ``text_note`` (a curated text note is its own text and has no sidecar; an
+    original is never written) or ``no_sidecar`` (a curated row without a
+    known sidecar id); None for every other row (legacy, Drive-only, deleted),
+    which keeps its old answer. The review itself stands in the DB."""
+    from oncofiles import document_stage
+
+    if doc is None or doc.deleted_at is not None:
+        return None
+    meta = document_stage._metadata(doc.structured_metadata)
+    if not meta or not document_stage.is_curated_row(doc.file_id, meta):
+        return None
+    return "text_note" if meta.get("text_source") else "no_sidecar"
+
+
 async def _fact_review_entry(db, pid: str, action: str, fact: dict, fid: str | None,
                              agent_user: str | None) -> dict | None:  # fmt: skip
     from oncofiles.curated import fact_review_journal as fj
@@ -5993,7 +6010,9 @@ async def journal_fact_review(db, pid: str, result: dict, agent_user: str) -> st
     queue the review for the fact's curated sidecar and try to write it now.
 
     Returns None for a fact that is not on a curated mirror row with a sidecar
-    (legacy rows are unchanged), else ``written`` (in Drive now), ``pending``
+    (legacy rows are unchanged), ``not_journaled`` for a curated row that has
+    no sidecar (#1073 G1; the reason goes into ``result["drive_journal_reason"]``:
+    ``text_note`` | ``no_sidecar``), else ``written`` (in Drive now), ``pending``
     (queued: a run or job of the patient is active, Drive is unreachable; the
     curated loop writes it when idle) or ``skipped`` (an entry that would not
     validate, e.g. an e-mail-like corrected text; the DB change stands).
@@ -6005,7 +6024,11 @@ async def journal_fact_review(db, pid: str, result: dict, agent_user: str) -> st
     doc_id = int(fact["source_document_id"])
     doc = await db.get_document(doc_id, patient_id=pid)
     if _journal_sidecar(doc) is None:
-        return None
+        reason = _not_journaled_reason(doc)
+        if reason is None:
+            return None  # legacy / Drive-only / deleted row: unchanged
+        result["drive_journal_reason"] = reason
+        return "not_journaled"
     fid = fact.get("fhir_id")
     if not fid:
         fid = (await db.effective_fact_ids(patient_id=pid, document_ids=[doc_id])).get(fact["id"])
