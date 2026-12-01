@@ -1411,7 +1411,7 @@ class Runner:
                     "path": f"{folder}/{side_name}",
                     "undo": {"op": "none"},
                 },
-                lambda: self.drive.update_text(sidecar.id, text),
+                lambda: self._rewrite_sidecar(sidecar, text),
             )
             side_id = sidecar.id
 
@@ -1441,6 +1441,23 @@ class Runner:
                 **marks,
             }
         )
+
+    def _rewrite_sidecar(self, sidecar: Item, text: str) -> None:
+        """Replace an existing sidecar with a fresh render, keeping its journal.
+
+        #1073 G5: a document that already has a sidecar (e.g. a filed document
+        moved back into the inbox) gets a full ``render_sidecar`` text. The
+        CURRENT sidecar's ``fact_review:`` journal (#1052, a person's fact
+        verifications and corrections) is merged in through
+        ``fact_review_journal.carry``, as re-OCR and the restore do, so a
+        rebuild from an empty DB still finds those reviews. Only called inside
+        ``_act`` (a dry run reads nothing); a failed read raises like any other
+        Drive error there, so the action is never confirmed.
+        """
+        from oncofiles.curated import fact_review_journal  # imports this module
+
+        old = self._sidecar_text(sidecar)
+        self.drive.update_text(sidecar.id, fact_review_journal.carry(old, text))
 
     def _standard_name(self, tree, target_folder, item, cls, native) -> str | None:
         """The filed name for ``item``, or None when the builder cannot produce one
