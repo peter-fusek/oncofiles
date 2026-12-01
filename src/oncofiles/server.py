@@ -8383,7 +8383,7 @@ async def api_chat(request: Request) -> Response:
     if not isinstance(plan, chat_dashboard.TurnPlan):
         return JSONResponse({"error": "invalid_request"}, status_code=400)
     email = (_get_dashboard_email(request) or "").strip().lower()
-    if chat_core.is_busy(email):
+    if chat_core.is_busy(email, patient_id=patient_id):
         return JSONResponse(
             {
                 "error": "busy",

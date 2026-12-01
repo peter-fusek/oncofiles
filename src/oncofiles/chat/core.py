@@ -117,12 +117,18 @@ BACKGROUND_CALL_TIMEOUT_S = 300.0
 INTERACTIVE_LANE_WAIT_S = 60.0  # longest wait for an arbiter slot, interactive
 BACKGROUND_LANE_WAIT_S = 300.0
 MAX_CITATIONS = 8
-# In memory per process and UTC day. TODO(#1022): persist the per-patient
-# daily turn count with the chat history.
+# Per patient and UTC day (#1052): counted in memory, and the first check of a
+# (patient, day) in this process seeds it from that day's ``chat_turn`` rows in
+# ``activity_log`` (one per turn, written by ``_audit``), so a restart or a
+# deploy never resets the limit. No table of its own.
 DAILY_TURNS_PER_PATIENT = 200
 
 _running: set[str] = set()  # principals with an answer in progress
+# patients with an INTERACTIVE answer in progress, whatever the channel (#1052);
+# a background turn (the chat scorecard) never takes or checks it
+_running_patients: set[str] = set()
 _turns: dict[tuple[str, str], int] = {}  # (patient_id, UTC day) → accepted turns
+_seeded: set[tuple[str, str]] = set()  # day keys already read from the DB
 
 
 @dataclass(frozen=True)
@@ -194,15 +200,36 @@ def _utc_day() -> str:
     return datetime.now(UTC).date().isoformat()
 
 
-def is_busy(principal: str) -> bool:
-    """True while this principal has an answer in progress (adapters pre-check it)."""
-    return principal in _running
+def is_busy(principal: str, *, patient_id: str | None = None) -> bool:
+    """True while this principal has an answer in progress, or (with
+    ``patient_id``) any interactive answer for that patient is in progress on
+    any channel (adapters pre-check it)."""
+    if principal in _running:
+        return True
+    return patient_id is not None and patient_id in _running_patients
 
 
 def reset_state() -> None:
-    """Forget locks and counters (tests)."""
+    """Forget locks and counters (tests; a "restart" re-seeds from the DB)."""
     _running.clear()
+    _running_patients.clear()
     _turns.clear()
+    _seeded.clear()
+
+
+async def _seed_turns(db, day_key: tuple[str, str]) -> None:
+    """Seed the day's count from the persisted ``chat_turn`` rows, once per
+    key and process; a DB error keeps the in-memory count (never breaks chat)."""
+    if day_key in _seeded:
+        return
+    pid, day = day_key
+    try:
+        stored = await db.count_chat_turns_on_day(patient_id=pid, day=day)
+    except Exception as exc:  # noqa: BLE001 - the limit falls back to memory
+        logger.warning("chat: turn count seed failed (%s)", type(exc).__name__)
+        return
+    _seeded.add(day_key)
+    _turns[day_key] = max(_turns.get(day_key, 0), int(stored))
 
 
 # ── request validation ──
@@ -266,15 +293,21 @@ async def answer(
         yield _error("invalid_request", lang_ok)
         return
     answer_lang, detected = answer_language(clean[-1]["content"], lang)
-    if principal in _running:
+    interactive = not _background()
+    day_key = (patient_id, _utc_day())
+    await _seed_turns(db, day_key)
+    # From here to the adds there is no await: check and take are atomic on
+    # the one event loop.
+    if principal in _running or (interactive and patient_id in _running_patients):
         yield _error("busy", answer_lang)
         return
-    day_key = (patient_id, _utc_day())
     if _turns.get(day_key, 0) >= DAILY_TURNS_PER_PATIENT:
         yield _error("daily_limit", answer_lang)
         return
     _turns[day_key] = _turns.get(day_key, 0) + 1
     _running.add(principal)
+    if interactive:
+        _running_patients.add(patient_id)
     queue: asyncio.Queue[ChatEvent | None] = asyncio.Queue()
     task = asyncio.create_task(
         _turn(db, patient_id, principal, clean, answer_lang, detected, queue.put_nowait)
@@ -290,6 +323,8 @@ async def answer(
         if not task.done():
             task.cancel()
         _running.discard(principal)
+        if interactive:
+            _running_patients.discard(patient_id)
 
 
 async def answer_text(
