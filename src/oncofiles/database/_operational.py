@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import date
+from datetime import date, timedelta
 
 from oncofiles.models import (
     ActivityLogEntry,
@@ -123,6 +123,26 @@ class OperationalMixin:
         await _do_insert()
         entry.id = _last_rowid[0] if _last_rowid else None
         return entry
+
+    async def count_chat_turns_on_day(self, *, patient_id: str, day: str) -> int:
+        """Accepted chat turns of one patient on one UTC day (#1052).
+
+        Counts the ``chat_turn`` audit rows (one per turn, errors included)
+        whose ``created_at`` (stored as ``YYYY-MM-DDTHH:MM:SSZ``, UTC) falls on
+        ``day`` (ISO date). Seeds the in-memory daily turn limit after a
+        restart; no table of its own.
+        """
+        start = date.fromisoformat(day)
+        lo = f"{start.isoformat()}T00:00:00Z"
+        hi = f"{(start + timedelta(days=1)).isoformat()}T00:00:00Z"
+        async with self.db.execute(
+            "SELECT COUNT(*) FROM activity_log "
+            "WHERE patient_id = ? AND tool_name = 'chat_turn' "
+            "AND created_at >= ? AND created_at < ?",
+            (patient_id, lo, hi),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return int(row[0]) if row else 0
 
     async def log_soft_delete_activity(
         self,
