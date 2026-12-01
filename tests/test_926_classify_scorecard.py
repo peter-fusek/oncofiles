@@ -422,6 +422,10 @@ async def test_scorecard_refusals(seeded, scorecard_env):
     assert "repeat" in out["error"]
     out = json.loads(await tool.curated_classify_scorecard(ctx, [DOC_A], label="bad label"))
     assert "label" in out["error"]
+    # no started job always carries "error", so an ops chain never takes it for a start
+    out = json.loads(await tool.curated_classify_scorecard(ctx, [999_999]))
+    assert out == {"status": "nothing to do", "error": "no_matching_documents",
+                   "missing_document_ids": [999_999]}  # fmt: skip
     tool._reocr_jobs[PATIENT_A_UUID] = {"state": "running", "kind": "reocr"}
     out = json.loads(await tool.curated_classify_scorecard(ctx, [DOC_A]))
     assert "busy" in out["error"]

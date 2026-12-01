@@ -4982,7 +4982,8 @@ async def curated_extraction_scorecard(
     lab_docs = [known[i] for i in lab_ids if i in known]
     missing = sorted({i for i in clinical_ids + lab_ids if i not in known})
     if not clinical_docs and not lab_docs:
-        return json.dumps({"status": "nothing to do", "missing_document_ids": missing})
+        return json.dumps({"status": "nothing to do", "error": "no_matching_documents",
+                           "missing_document_ids": missing})  # fmt: skip
     if _busy(pid):
         return json.dumps({"error": "busy: a curated run, re-OCR, re-read, extraction or "
                            "preview is in progress for this patient"})  # fmt: skip
@@ -5307,7 +5308,8 @@ async def curated_classify_scorecard(
     docs = [known[i] for i in ids if i in known]
     missing = sorted(i for i in ids if i not in known)
     if not docs:
-        return json.dumps({"status": "nothing to do", "missing_document_ids": missing})
+        return json.dumps({"status": "nothing to do", "error": "no_matching_documents",
+                           "missing_document_ids": missing})  # fmt: skip
     if _busy(pid):
         return json.dumps({"error": "busy: a curated run, re-OCR, re-read, extraction or "
                            "preview is in progress for this patient"})  # fmt: skip
@@ -5606,7 +5608,8 @@ async def curated_chat_scorecard(
     except chs.QuestionFileError as exc:
         return json.dumps({"error": "question_file_invalid", "reason": exc.code})
     if not qset.questions:
-        return json.dumps({"status": "nothing to do", "skipped": len(qset.skipped)})
+        return json.dumps({"status": "nothing to do", "error": "no_matching_questions",
+                           "skipped": len(qset.skipped)})  # fmt: skip
     if run_active() or _busy(pid):  # re-checked after the awaits above
         return json.dumps({"error": "busy: a curated run or job started meanwhile"})
     previous = _reocr_jobs.get(pid)
