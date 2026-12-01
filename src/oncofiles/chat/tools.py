@@ -171,12 +171,12 @@ def normalize_args(name: str, args: Any, today: str | None = None,
     ``clean_args`` refuses it)."""
     from datetime import date, timedelta
 
-    from oncofiles.chat import dates
+    from oncofiles.chat import clock, dates
 
     spec = SPECS.get(name)
     if spec is None or not isinstance(args, dict):
         return args, 0
-    day = date.fromisoformat(today) if today else date.today()
+    day = date.fromisoformat(today or clock.today())
     out, count = dict(args), 0
     for key, param in spec.params.items():
         value = out.get(key)
