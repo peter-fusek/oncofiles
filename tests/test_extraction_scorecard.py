@@ -373,7 +373,8 @@ async def test_argument_validation(seeded, local_model, monkeypatch):
     with pytest.raises(ValueError):
         await tool.curated_extraction_scorecard(ctx, [DOC_A], timeout_s=5)
     nothing = json.loads(await tool.curated_extraction_scorecard(ctx, [999_999]))
-    assert nothing == {"status": "nothing to do", "missing_document_ids": [999_999]}
+    assert nothing == {"status": "nothing to do", "error": "no_matching_documents",
+                       "missing_document_ids": [999_999]}  # fmt: skip
     monkeypatch.setattr(config, "LLM_EXTRACT_SHADOW_DISABLED", True)
     out = json.loads(await tool.curated_extraction_scorecard(ctx, [], lab_document_ids=[DOC_LAB]))
     assert "LLM_EXTRACT_SHADOW_DISABLED" in out["error"]
