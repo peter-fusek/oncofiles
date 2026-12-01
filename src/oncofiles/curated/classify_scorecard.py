@@ -117,16 +117,18 @@ def request_settings(
     ``classify.sampling_mode`` (``thinking`` | ``greedy``). A per-job
     ``reasoning_marker`` (#1059, ``classify.marker_kwargs``) adds the
     effective ``reasoning_marker`` and, for "on", ``thinking: off``; without
-    it the shape is unchanged."""
+    it (and without ``CURATED_CLASSIFY_REASONING_MARKER``, which counts the
+    same: ``classify.reasoning_marker_mode``) the shape is unchanged."""
     variant = classify.prompt_variant(prompt_variant)
     if variant == "v2":
         out = {"prompt_variant": variant, "sampling": classify.sampling_mode(sampling),
                "thinking": "on"}  # fmt: skip
     else:
         out = {"prompt_variant": variant, "sampling": "legacy", "thinking": "default"}
-    if reasoning_marker is not None:
-        out["reasoning_marker"] = reasoning_marker
-        if reasoning_marker == "on":
+    marker = classify.reasoning_marker_mode(reasoning_marker)
+    if marker is not None:
+        out["reasoning_marker"] = marker
+        if marker == "on":
             out["thinking"] = "off"
     return out
 
@@ -316,7 +318,8 @@ def versions(
 ) -> dict:  # fmt: skip
     """``model`` is the override when given (full id), else ``LOCAL_LLM_MODEL``
     as before; ``reasoning_effort`` and ``reasoning_marker`` (#1059) are
-    present only when overridden, so earlier baselines stay comparable."""
+    present only when overridden (the marker also when set by
+    ``CURATED_CLASSIFY_REASONING_MARKER``), so earlier baselines stay comparable."""
     out = {
         "scorecard_version": SCORECARD_VERSION,
         "prompt_variant": classify.prompt_variant(prompt_variant),
@@ -326,8 +329,9 @@ def versions(
     }
     if reasoning_effort is not None:
         out["reasoning_effort"] = reasoning_effort
-    if reasoning_marker is not None:
-        out["reasoning_marker"] = reasoning_marker
+    marker = classify.reasoning_marker_mode(reasoning_marker)
+    if marker is not None:
+        out["reasoning_marker"] = marker
     return out
 
 

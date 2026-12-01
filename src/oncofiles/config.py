@@ -180,6 +180,16 @@ CURATED_CLASSIFY_PROMPT: str = os.environ.get("CURATED_CLASSIFY_PROMPT", "v1").s
 CURATED_CLASSIFY_SAMPLING: str = (
     os.environ.get("CURATED_CLASSIFY_SAMPLING", "thinking").strip().lower()
 )
+# #770 reasoning marker of the curated CLASSIFICATION call only (classify-only;
+# LLM_REASONING_MARKER, re-OCR and the extractors are not affected): "on" =
+# classification without reasoning (thinking off + the #770 marker;
+# requires the LM Studio Prompt Template rule the extractors rely on), "off" =
+# the marker explicitly off, empty (default) = the request's own default,
+# unchanged. Unknown values → empty + a warning. The proposal cache key changes
+# with it. Runtime env only.
+CURATED_CLASSIFY_REASONING_MARKER: str = (
+    os.environ.get("CURATED_CLASSIFY_REASONING_MARKER", "").strip().lower()
+)
 # Answer budget (max_tokens) per page with thinking OFF (#767). A long lab
 # page (~40 items) needs well under 4000 tokens. Re-derive it from measured
 # data: p95 completion_tokens of the preview reports x 1.5. With thinking ON
