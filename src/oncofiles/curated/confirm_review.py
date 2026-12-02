@@ -47,6 +47,11 @@ from oncofiles.curated.runner import (
 CONFIRMABLE_CODES = frozenset(
     {"no_date", "low_confidence", "rotated_region", "orientation_unsure", "chart_page"}
 )
+# A file still in the INBOX may be confirmed only for the vision soft reasons:
+# the #900 override sets those aside, and the run that files it still applies
+# every hard check of ``classify.validate`` (a missing date or a low confidence
+# would fail again there, so they are not offered). Subset of the above.
+INBOX_CONFIRMABLE_CODES = frozenset({"rotated_region", "orientation_unsure", "chart_page"})
 
 
 class ConfirmRefusedError(Exception):
@@ -66,13 +71,15 @@ def override_value(today: date) -> str:
     return f"confirmed in dashboard ({today.isoformat()})"
 
 
-def hard_codes(codes) -> list[str]:
+def hard_codes(codes, allowed: frozenset = CONFIRMABLE_CODES) -> list[str]:
     """The codes of ``codes`` that a caregiver may NOT set aside, in order."""
     codes = list(codes or []) or [OTHER]  # no recognised reason = unknown = hard
-    return [c for c in codes if c not in CONFIRMABLE_CODES]
+    return [c for c in codes if c not in allowed]
 
 
-def plan(sidecar_text: str, today: date) -> tuple[str, list[str]]:
+def plan(
+    sidecar_text: str, today: date, allowed: frozenset = CONFIRMABLE_CODES
+) -> tuple[str, list[str]]:
     """``(new sidecar text, codes set aside)`` for a sidecar that may be confirmed.
 
     Raises ``AlreadyResolvedError`` when the sidecar is no longer in review or
@@ -97,7 +104,7 @@ def plan(sidecar_text: str, today: date) -> tuple[str, list[str]]:
     if not (needed is True or (isinstance(needed, str) and needed.strip().lower() == "true")):
         raise AlreadyResolvedError()
     codes = codes_of(front.get("review_reasons"))
-    if hard_codes(codes):
+    if hard_codes(codes, allowed):
         raise ConfirmRefusedError("hard_check")
     new_front = _set_front(front_raw, OVERRIDE_KEY, override_value(today))
     new_text = f"---\n{new_front}\n---{rest}"
@@ -107,7 +114,7 @@ def plan(sidecar_text: str, today: date) -> tuple[str, list[str]]:
     return new_text, codes
 
 
-def confirm(ops, sidecar_id: str, today: date) -> dict:
+def confirm(ops, sidecar_id: str, today: date, allowed: frozenset = CONFIRMABLE_CODES) -> dict:
     """Read the sidecar, check it, write the override line once (read back by ``ops``).
 
     ``ops`` is a ``drive_ops.DriveOps`` inside ``contract_writes()``. Returns
@@ -119,6 +126,6 @@ def confirm(ops, sidecar_id: str, today: date) -> dict:
     except UnicodeDecodeError:
         # re-encoding a replaced text would change bytes of the sidecar
         raise ConfirmRefusedError("sidecar_unreadable") from None
-    new_text, codes = plan(text, today)
+    new_text, codes = plan(text, today, allowed)
     ops.update_text(sidecar_id, new_text)
     return {"result": "confirmed", "codes": codes}

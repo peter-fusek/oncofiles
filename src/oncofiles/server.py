@@ -8260,6 +8260,60 @@ async def api_curated_confirm_review(request: Request) -> JSONResponse:
         return JSONResponse({"error": "internal error"}, status_code=500)
 
 
+_DRIVE_ID_RE = re.compile(r"[A-Za-z0-9_-]{10,200}")
+
+
+@mcp.custom_route("/api/curated/confirm-inbox-review", methods=["POST"])
+async def api_curated_confirm_inbox_review(request: Request) -> JSONResponse:
+    """The caregiver confirms a file held in the curated INBOX "as is" (maintainer
+    decision 2026-12-02: a blank back side or a small turned stamp needs no one else).
+
+    Body ``{"patient_id": …, "file_id": "<drive id of the inbox file>"}``. The same
+    guards as ``/api/curated/confirm-review`` (auth, Origin, ``_dashboard_body_patient``,
+    the #921 write refusal), then ``tools.curated.confirm_inbox_review_for``: the
+    file must be in THIS patient's inbox snapshot, held only for vision soft
+    reasons; the #900 override line goes into its sidecar, the next run files it.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(
+        request, db_inst, str(body.get("patient_id") or "")
+    )
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    file_id = body.get("file_id")
+    if not isinstance(file_id, str) or not _DRIVE_ID_RE.fullmatch(file_id):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    from oncofiles.secrets_keys import caller_email_hash
+    from oncofiles.tools import curated as curated_tools
+
+    try:
+        status, payload = await curated_tools.confirm_inbox_review_for(
+            db_inst,
+            patient_id,
+            file_id,
+            caller_hash=caller_email_hash(_get_dashboard_email(request) or ""),
+        )
+        return JSONResponse(payload, status_code=status)
+    except Exception:
+        logger.exception("API curated confirm-inbox-review error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+
+
 # ── #1023: the dashboard chat (caregiver only, local model only) ───────────
 
 

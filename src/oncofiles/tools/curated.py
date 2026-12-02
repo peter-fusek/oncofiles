@@ -957,6 +957,9 @@ def _inbox_entry(e) -> dict:
         "mime": e.mime,
         "modified": e.modified,
         "review": bool(e.review),
+        # server-side only: ``dashboard_inbox.row`` never sends the sidecar id
+        "sidecar_id": getattr(e, "sidecar_id", None),
+        "review_codes": list(getattr(e, "review_codes", ()) or ()),
     }
 
 
@@ -5979,6 +5982,127 @@ async def confirm_review_for(
     finally:
         job.update(state="done" if status == 200 else "failed",
                    finished_at=datetime.now(UTC).isoformat())  # fmt: skip
+
+
+async def confirm_inbox_review_for(
+    db, pid: str, drive_id: str, *, caller_hash: str | None = None
+) -> tuple[int, dict]:
+    """Confirm a file still in the curated INBOX "as is": ``(status, body)``.
+
+    The maintainer's #900 override, from the dashboard (decision 2026-12-02:
+    a blank back side or a small turned stamp must not need the maintainer).
+    The caller has passed the dashboard ACL (caregiver of ``pid``). The file
+    is looked up in this patient's own in-memory inbox snapshot (the probe's,
+    never a client-given sidecar id): it must be held for review with only
+    ``confirm_review.INBOX_CONFIRMABLE_CODES`` (the vision soft reasons).
+    Refused while a run, job, index or restore is active; then, holding
+    ``patient_lock``, the override line goes into its sidecar inside
+    ``contract_writes()`` through ``drive_ops`` (the sidecar's current text is
+    checked again). The next continuous run files it with every hard check of
+    ``classify.validate``. Idempotent; a Drive error → 502, nothing changed.
+    """
+    from oncofiles.curated import confirm_review
+    from oncofiles.server import _create_patient_clients
+
+    entry = next((e for e in inbox_snapshot(pid) if e.get("id") == drive_id), None)
+    if entry is None:
+        return 404, {"error": "not_found"}
+    if not entry.get("review"):
+        return 409, {"error": "not_in_review"}
+    codes = list(entry.get("review_codes") or [])
+    hard = confirm_review.hard_codes(codes, confirm_review.INBOX_CONFIRMABLE_CODES)
+    if hard:
+        return 409, {"error": "hard_check", "codes": hard}
+    sidecar_id = entry.get("sidecar_id")
+    if not sidecar_id:
+        return 409, {"error": "no_sidecar"}
+    if _confirm_blocked(pid):
+        return 409, {"error": "busy"}
+    _restoring[pid] = job = {
+        "kind": "confirm_inbox_review", "state": "running",
+        "started_at": datetime.now(UTC).isoformat(),
+    }  # fmt: skip
+    status, out = 500, {"error": "internal"}
+    try:
+        async with patient_lock(pid):
+            try:
+                clients = await _create_patient_clients(db, pid)
+            except Exception as exc:
+                logger.warning("curated confirm-inbox-review: Drive client failed (%s)",
+                               type(exc).__name__)  # fmt: skip
+                status, out = 502, {"error": "drive_failed"}
+                return status, out
+            if not clients or clients[0] is None:
+                status, out = 409, {"error": "drive_not_connected"}
+                return status, out
+            gdrive = clients[0]
+            today = datetime.now(UTC).date()
+
+            def _blocking():
+                from oncofiles.curated.drive_ops import DriveOps
+
+                own = gdrive.dedicated_copy()
+                try:
+                    with own.contract_writes():
+                        return confirm_review.confirm(
+                            DriveOps(own), sidecar_id, today,
+                            confirm_review.INBOX_CONFIRMABLE_CODES,
+                        )  # fmt: skip
+                finally:
+                    own.close()
+
+            try:
+                done = await asyncio.to_thread(_blocking)
+            except confirm_review.AlreadyResolvedError:
+                status, out = 200, {"result": "already_resolved", "already_resolved": True}
+            except confirm_review.ConfirmRefusedError as exc:
+                status, out = 409, {"error": exc.code}
+            except Exception as exc:
+                logger.warning("curated confirm-inbox-review: drive write failed (%s)",
+                               type(exc).__name__)  # fmt: skip
+                status, out = 502, {"error": "drive_failed"}
+                await _audit_confirm_inbox_review(db, pid, codes, "drive_failed", caller_hash)
+            else:
+                # the row shows "waiting to be processed" until the next probe
+                snap = _inbox_snapshots.get(pid)
+                if snap is not None and drive_id in snap.entries:
+                    snap.entries[drive_id]["review"] = False
+                status, out = 200, {"result": "confirmed", "codes": done["codes"]}
+                await _audit_confirm_inbox_review(db, pid, done["codes"], "confirmed",
+                                                  caller_hash)  # fmt: skip
+            logger.info(
+                "curated confirm-inbox-review: patient=%s codes=%s status=%s result=%s",
+                pid[:4], ",".join(codes), status, out.get("result") or out.get("error"),
+            )  # fmt: skip
+            return status, out
+    finally:
+        job.update(state="done" if status == 200 else "failed",
+                   finished_at=datetime.now(UTC).isoformat())  # fmt: skip
+
+
+async def _audit_confirm_inbox_review(
+    db, pid: str, codes: list[str], result: str, caller_hash: str | None
+) -> None:
+    """One activity_log row per inbox confirm that reached Drive: the codes set
+    aside, the keyed caller hash and the result. Never a filename, an id of
+    the file, the sidecar text or an e-mail."""
+    from oncofiles.models import ActivityLogEntry
+
+    try:
+        await db.insert_activity_log(
+            ActivityLogEntry(
+                patient_id=pid,
+                session_id="curated-confirm-inbox-review",
+                agent_id="dashboard",
+                tool_name="curated_confirm_inbox_review",
+                input_summary=json.dumps({"caller_email_hash": caller_hash}),
+                output_summary=json.dumps({"result": result, "codes_set_aside": codes}),
+                status="ok" if result == "confirmed" else "error",
+                tags=json.dumps(["curated", "confirm_review", "inbox", "dashboard"]),
+            )
+        )
+    except Exception:
+        logger.exception("could not write the activity_log row for an inbox confirm")
 
 
 # ── fact reviews journaled into the curated sidecar (#1052) ─────────────

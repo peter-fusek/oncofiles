@@ -24,6 +24,7 @@ Drive move keeps the id) is dropped, so a file never shows twice.
 from __future__ import annotations
 
 from oncofiles import document_stage
+from oncofiles.curated.confirm_review import INBOX_CONFIRMABLE_CODES
 
 ID_PREFIX = "inbox:"
 
@@ -48,7 +49,9 @@ def stage(review: bool) -> dict:
 
 def row(entry: dict) -> dict:
     """One table row for one snapshot entry (the same keys as a document row)."""
-    st = stage(bool(entry.get("review")))
+    review = bool(entry.get("review"))
+    st = stage(review)
+    codes = [str(c) for c in (entry.get("review_codes") or [])] if review else []
     return {
         "id": ID_PREFIX + str(entry.get("id") or ""),
         "inbox": True,
@@ -69,6 +72,14 @@ def row(entry: dict) -> dict:
         "fully_complete": False,
         "uploaded_at": entry.get("modified") or None,
         "curated": True,
+        # codes only (never the reason sentences, never the sidecar id)
+        "review_reasons": codes,
+        "can_confirm": bool(
+            review
+            and codes
+            and entry.get("sidecar_id")
+            and all(c in INBOX_CONFIRMABLE_CODES for c in codes)
+        ),  # fmt: skip
         **st,
     }
 

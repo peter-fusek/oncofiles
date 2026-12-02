@@ -49,6 +49,7 @@
       showOnboarding: 1, showGdriveSetup: 1, showGdriveSetupAndToggle: 1, triggerManualSync: 1,
       generateShareCode: 1, togglePatientArchive: 1, logout: 1, rotateInboundAddress: 1,
       approveQuarantine: 1, rejectQuarantine: 1, restoreQuarantine: 1, confirmReviewAsIs: 1,
+      confirmInboxAsIs: 1,
       disconnectDrive: 1, downloadPatientExport: 1,
       // #1024: sendChat is NOT here: in the demo it answers from the scripted
       // set inside the page (demoSendChat) and never sends anything
@@ -5697,7 +5698,8 @@
       not_curated: ['Tento dokument sa takto potvrdiť nedá.', 'This document cannot be confirmed this way.'],
       drive_not_connected: ['Google Drive nie je pripojený.', 'Google Drive is not connected.'],
       drive_failed: ['Zápis do Google Drive sa nepodaril; nič sa nezmenilo. Skúste to znova neskôr.', 'Writing to Google Drive failed; nothing changed. Try again later.'],
-      read_only: ['Tento pacient je pre vás len na čítanie.', 'This patient is read-only for you.']
+      read_only: ['Tento pacient je pre vás len na čítanie.', 'This patient is read-only for you.'],
+      not_found: ['Súbor už v priečinku pre nové súbory nie je; obnovte stránku.', 'The file is no longer in the inbox folder; reload the page.']
     };
     var confirmReviewArmed = null;
 
@@ -5783,6 +5785,94 @@
       if (btn) { btn.disabled = false; setI18n(btn, 'Potvrdiť tak, ako je', 'Confirm as is'); }
     }
 
+    // A file held in the INBOX only for vision soft reasons (a blank back side,
+    // a turned stamp, a chart): the caregiver confirms it as is; the next run files
+    // it with every other check. The server decides `can_confirm`
+    // (curated/confirm_review.INBOX_CONFIRMABLE_CODES). Hidden in a read-only view.
+    var INBOX_REASON_TEXT = {
+      orientation_unsure: ['Systém si nebol istý otočením niektorej strany (často prázdna zadná strana skenu).', 'The system was not sure how a page was turned (often an empty back side of a scan).'],
+      rotated_region: ['Na strane je otočený úsek, ktorý sa nečítal (často pečiatka alebo podpis).', 'A turned part of a page was not read (often a stamp or a signature).'],
+      chart_page: ['Strana obsahuje graf; hodnoty z grafu sa nikdy nečítajú.', 'A page holds a chart; values are never read off a chart.']
+    };
+    var confirmInboxArmed = null;
+
+    function buildConfirmInbox(doc) {
+      if (!doc || !doc.inbox || !doc.can_confirm || isAdminMode) return null;
+      var box = document.createElement('div');
+      box.className = 'detail-confirm-review';
+      (Array.isArray(doc.review_reasons) ? doc.review_reasons : []).forEach(function (c) {
+        var t = INBOX_REASON_TEXT[c];
+        if (t) box.appendChild(setI18n(document.createElement('p'), t[0], t[1]));
+      });
+      box.appendChild(setI18n(document.createElement('p'),
+        'Pozreli ste originál a nič dôležité nechýba? Potvrďte ho tak, ako je; potvrdenie sa zapíše do prepisu (.md) v Google Drive a súbor sa o pár minút zaradí. Ostatné kontroly (dátum, typ, osoba) platia ďalej.',
+        'Have you looked at the original and nothing important is missing? Confirm it as is; the confirmation is recorded in its transcript (.md) on Google Drive and the file is filed within minutes. The other checks (date, type, person) still apply.'));
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'confirm-review-btn';
+      btn.id = 'confirm-inbox-btn';
+      btn.setAttribute('data-action', 'confirmInboxAsIs|' + String(doc.id).replace(/^inbox:/, '') + '|@this');
+      setI18n(btn, 'Potvrdiť tak, ako je', 'Confirm as is');
+      box.appendChild(btn);
+      var status = document.createElement('p');
+      status.className = 'confirm-review-status';
+      status.id = 'confirm-inbox-status';
+      status.setAttribute('role', 'status');
+      box.appendChild(status);
+      return box;
+    }
+
+    function confirmInboxStatus(sk, en) {
+      var el = document.getElementById('confirm-inbox-status');
+      if (el) setI18n(el, sk, en);
+    }
+
+    async function confirmInboxAsIs(fileId, btn) {
+      var id = String(fileId || '');
+      if (!/^[A-Za-z0-9_-]{10,200}$/.test(id) || !currentPatientId || isAdminMode) return;
+      var key = currentPatientId + ':' + id;
+      if (confirmInboxArmed !== key) {
+        confirmInboxArmed = key;
+        if (btn) {
+          btn.classList.add('armed');
+          setI18n(btn, 'Naozaj potvrdiť? Kliknite znova', 'Really confirm? Click again');
+        }
+        setTimeout(function () {
+          if (confirmInboxArmed !== key) return;
+          confirmInboxArmed = null;
+          if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Potvrdiť tak, ako je', 'Confirm as is'); }
+        }, 6000);
+        return;
+      }
+      confirmInboxArmed = null;
+      if (btn) {
+        btn.classList.remove('armed');
+        btn.disabled = true;
+        setI18n(btn, 'Potvrdzujem…', 'Confirming…');
+      }
+      try {
+        var resp = await fetch('/api/curated/confirm-inbox-review', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': authHeader() },
+          body: JSON.stringify({ patient_id: currentPatientId, file_id: id })
+        });
+        if (resp.status === 401) { logout(); return; }
+        var data = {};
+        try { data = await resp.json(); } catch (e) { data = {}; }
+        if (resp.ok) {
+          confirmInboxStatus('Potvrdené. Súbor sa o pár minút zaradí.', 'Confirmed. The file is filed within minutes.');
+          await refresh();
+          return;
+        }
+        var msg = CONFIRM_REVIEW_ERRORS[data && data.error] ||
+          ['Potvrdenie sa nepodarilo. Skúste to znova neskôr.', 'The confirmation failed. Try again later.'];
+        confirmInboxStatus(msg[0], msg[1]);
+      } catch (e) {
+        confirmInboxStatus('Potvrdenie sa nepodarilo. Skúste to znova neskôr.', 'The confirmation failed. Try again later.');
+      }
+      if (btn) { btn.disabled = false; setI18n(btn, 'Potvrdiť tak, ako je', 'Confirm as is'); }
+    }
+
     /** A file still in the patient's inbox on Drive: a short explanation, no detail fetch. */
     function renderInboxDetail(doc, detailTd, opts) {
       opts = opts || {};
@@ -5809,6 +5899,8 @@
           'The file is in the inbox folder on Google Drive. Within a few minutes the model on our server reads, names and files it; it then shows here as an ordinary document with its text and data.');
       }
       panel.appendChild(p);
+      var confirmBox = buildConfirmInbox(doc);
+      if (confirmBox) panel.appendChild(confirmBox);
       var meta = [];
       if (doc.size) meta.push(fmtSize(doc.size));
       if (doc.uploaded_at) meta.push(fmtDateTime(doc.uploaded_at));

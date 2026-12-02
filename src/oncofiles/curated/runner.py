@@ -2298,6 +2298,10 @@ class InboxEntry:
     mime: str
     modified: str  # Drive modifiedTime (RFC 3339)
     review: bool  # its sidecar holds it for a human (``_awaiting_review``)
+    # for a held file: its sidecar's Drive id and review reason CODES (never the
+    # sentences), for the dashboard's "Confirm as is" of an inbox file
+    sidecar_id: str | None = None
+    review_codes: tuple[str, ...] = ()
 
 
 @dataclass
@@ -2362,15 +2366,30 @@ def probe(
     r._set_auto_vocab(readme_text, contract)
     inbox: list[InboxEntry] = []
     for folder, item in r._candidates(tree, contract):
+        side_id, codes = None, ()
         if _is_text_source(item) and (item.id, item.modified) in reviewed_text:
             review = True
         else:
             side = r._existing_sidecar(tree, folder, item)
-            review = side is not None and r._awaiting_review(side, item)
-            if not review:
+            text = r._sidecar_text(side) if side is not None else None
+            review = side is not None and r._awaiting_review(side, item, text)
+            if review:
+                from oncofiles.curated.review_codes import codes_of
+
+                side_id, codes = side.id, tuple(codes_of(_review_reasons(text[:4000])))
+            else:
                 result.pending[item.id] = f"{folder or '(root)'}/{item.name}"
         inbox.append(
-            InboxEntry(item.id, item.name, int(item.size or 0), item.mime, item.modified, review)
+            InboxEntry(
+                item.id,
+                item.name,
+                int(item.size or 0),
+                item.mime,
+                item.modified,
+                review,
+                side_id,
+                codes,
+            )  # fmt: skip
         )
     result.inbox = inbox
     for folder, doc_type in contract.folders.items():
