@@ -226,7 +226,8 @@ def test_lab_evidence_is_verified_against_the_full_page(local_llm, monkeypatch):
     assert out["pages_not_assessed"] == [] and out["pages_truncated"] == 0
 
 
-CLIN_PAGE, CLIN_ANSWER = llm_extract_clinical.EXAMPLES[1]
+# an oncology page without an imaging block: one request (v14, #1104)
+CLIN_PAGE, CLIN_ANSWER = llm_extract_clinical.ONCOLOGY_EXAMPLES[2]
 
 
 def _clinical_for(text: str, extra: dict | None = None) -> dict:

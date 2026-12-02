@@ -28,7 +28,8 @@ LAB_ANSWER = {
     ]
 }  # fmt: skip
 SECRETS = ("Faktor", "4,20", "3.5.2027")
-CLIN_PAGE, CLIN_ANSWER = llm_extract_clinical.EXAMPLES[1]
+# an oncology page without an imaging block: one request (v14, #1104)
+CLIN_PAGE, CLIN_ANSWER = llm_extract_clinical.ONCOLOGY_EXAMPLES[2]
 
 
 @pytest.fixture

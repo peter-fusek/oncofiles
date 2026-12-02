@@ -25,6 +25,7 @@ import pytest
 
 from oncofiles import cloud_guard, config, pre_store
 from oncofiles.curated import llm, llm_extract_call
+from oncofiles.curated import llm_extract_clinical as lx
 from oncofiles.tools import curated as tool
 from tests.helpers import PRIMARY_TEST_UUID
 from tests.test_extraction_scorecard import DAY, DOB, PAGES_A, PAGES_B
@@ -34,6 +35,9 @@ from tests.test_llm_extract import PAGE as LAB_PAGE
 DOCS = [7781, 7782, 7783, 7784]  # clinical, two pages each
 DOC_LAB = 7785
 DELAY = 0.15  # seconds per mocked model call
+# model calls per page (v14, #1104): a page with an imaging block gets two requests
+PAGE_CALLS = [len(lx.page_profiles(lx.ONCOLOGY, p)) for p in PAGES_A]
+DOC_CALLS = sum(PAGE_CALLS)
 _TIMING = {"seconds", "seconds_p50", "seconds_p95", "seconds_total", "wall_seconds",
            "page_seconds_total", "speedup", "started_at", "finished_at"}  # fmt: skip
 
@@ -345,7 +349,7 @@ async def test_a_write_with_one_slot_keeps_extract_store_next_order(seeded, mode
     assert status["state"] == "done", status
     expected = []
     for doc_id in DOCS:
-        expected += ["chat"] * len(PAGES_A) + [f"store:{doc_id}"]
+        expected += ["chat"] * DOC_CALLS + [f"store:{doc_id}"]
     assert events == expected
 
 
@@ -397,7 +401,7 @@ async def test_default_is_one_document_at_a_time(seeded, model):
     assert started["parallel_docs"] == 1 and "parallel_docs" not in started["overrides"]
     status = await _wait(db)
     assert status["state"] == "done", status
-    assert model.max_in_flight == 1 and model.calls == len(DOCS) * len(PAGES_A)
+    assert model.max_in_flight == 1 and model.calls == len(DOCS) * DOC_CALLS
     assert status["report"]["settings"]["parallel_docs"] == 1
     assert [d["document_id"] for d in status["report"]["documents"]] == DOCS
 
@@ -412,12 +416,12 @@ async def test_stop_mid_job_finishes_in_flight_pages_and_starts_no_more_document
     both_started = threading.Barrier(2, timeout=10)
 
     def chat(system, user, info=None, **kw):
-        if model.calls < 2:  # the first page of the first two documents
+        if model.calls < 2:  # the first request of page 1 of the first two documents
             with model.lock:
                 model.calls += 1
             both_started.wait()
             tool.request_stop()
-        else:  # pragma: no cover - would mean a page started after the stop
+        else:  # the rest of page 1 (its imaging request), never a new page
             with model.lock:
                 model.calls += 1
         time.sleep(DELAY)
@@ -435,7 +439,8 @@ async def test_stop_mid_job_finishes_in_flight_pages_and_starts_no_more_document
     # the other two never started
     for d in docs[2:]:
         assert (d["result"], d["error"]) == ("skipped", "stopping"), d
-    assert model.calls == 2
+    in_flight, (first_page, *_) = DOCS[:-2], PAGE_CALLS
+    assert model.calls == len(in_flight) * first_page  # page 1 of both, all its requests
 
 
 async def test_the_db_guard_itself_catches_an_overlap(seeded):
