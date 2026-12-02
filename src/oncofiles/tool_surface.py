@@ -73,6 +73,7 @@ USER_TOOLS: frozenset[str] = frozenset(
         "correct_fact",
         "dashboard_feed",
         "document_detail",
+        "document_text",
         "encounter_detail",
         "fact_catalog",
         "fact_series",
