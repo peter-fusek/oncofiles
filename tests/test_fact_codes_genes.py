@@ -125,8 +125,10 @@ def _marker(marker: str, result: str | None) -> dict:
     ],
 )  # fmt: skip
 async def test_printed_gene_label_maps_and_can_be_machine(db, marker, result, code, record_type):
+    # a genetics report: an undated result takes its date (#1095)
     item = vc.verify_item(_marker(marker, result), page_text=PAGE, vocab=await _vocab(db),
-                          report_date=DAY, birth_dates=set())  # fmt: skip
+                          report_date=DAY, birth_dates=set(),
+                          document_category="genetics")  # fmt: skip
     assert item["derived"]["code"] == code
     assert item["derived"]["record_type"] == record_type
     assert item["verification"] == "machine", item["reasons"]

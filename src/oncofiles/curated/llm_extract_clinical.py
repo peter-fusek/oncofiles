@@ -72,8 +72,15 @@ from oncofiles.database._facts import LLM_CLINICAL_FAMILY
 # v11: a second request profile "general" (general-health patients and
 # vaccination / preventive / dental documents) adds vaccinations, allergies and
 # screenings plus general genetics (carrier, pharmacogenomic, risk variant) with
-# its own worked examples; the oncology request is byte-identical to v10 (#815).
-EXTRACTOR_VERSION = "llm-clinical-v11"
+# its own worked examples; the oncology request is byte-identical to v10 (#815);
+# v12 (oncology request only, #1095): a lesion label holds organ + side +
+# segment copied from the same sentence, a "13mm/p.8mm" comparison value is the
+# previous size of the SAME lesion (``previous_size_as_printed`` +
+# ``compared_to``, never its own lesion item), size-less imaging findings
+# ("findings") and the radiologist's conclusion ("conclusions") are their own
+# kinds; worked examples adjusted and one added. The general request is
+# unchanged byte for byte.
+EXTRACTOR_VERSION = "llm-clinical-v12"
 EXTRACTOR_FAMILY = LLM_CLINICAL_FAMILY  # prefix of every version: re-extraction scope
 METHOD = "stored_sidecar_text"
 
@@ -102,9 +109,13 @@ KINDS: dict[str, tuple[str, ...]] = {
     "procedures": ("type", "description_as_printed", "date_as_printed", "end_date_as_printed"),
     "lesions": (
         "lesion_as_printed", "size_as_printed", "unit_as_printed", "date_as_printed",
-        "description_as_printed",
+        "description_as_printed", "previous_size_as_printed", "compared_to",
+        "organ_as_printed", "side_as_printed", "segment_as_printed",
     ),
     "planned": ("what", "description_as_printed", "date_as_printed"),
+    # imaging report kinds without a size (#1095), oncology profile
+    "findings": ("site_as_printed", "finding_as_printed", "presence", "date_as_printed"),
+    "conclusions": ("text_as_printed", "response_as_printed", "date_as_printed"),
     # general-health kinds (#815), asked only in the "general" profile
     "vaccinations": ("vaccine_as_printed", "dose_as_printed", "date_as_printed"),
     "allergies": (
@@ -113,16 +124,16 @@ KINDS: dict[str, tuple[str, ...]] = {
     "screenings": ("test_as_printed", "result_as_printed", "date_as_printed"),
 }  # fmt: skip
 
-# Request profiles (#815). The oncology request is the v10 one, byte for byte
-# (locked by a test), so oncology prompt tokens and speed do not change. The
-# general profile drops the chemotherapy-only kinds and asks for the
-# general-health ones instead.
+# Request profiles (#815). The general profile drops the chemotherapy-only
+# kinds and asks for the general-health ones instead. Both requests are locked
+# by SHA-256 tests (oncology: the v12 request since #1095; general: unchanged
+# since v11).
 ONCOLOGY = "oncology"
 GENERAL = "general"
 PROFILE_KINDS: dict[str, tuple[str, ...]] = {
     ONCOLOGY: (
         "diagnoses", "biomarkers", "treatment_courses", "cycles", "medications", "procedures",
-        "lesions", "planned",
+        "lesions", "planned", "findings", "conclusions",
     ),
     GENERAL: (
         "diagnoses", "allergies", "biomarkers", "medications", "procedures", "vaccinations",
@@ -152,6 +163,7 @@ ENUMS: dict[tuple[str, str], tuple[str, ...]] = {
     ("medications", "status"): ("administered", "prescribed", "mentioned"),
     ("procedures", "type"): ("surgery", "biopsy", "imaging", "radiotherapy", "endoscopy", "other"),
     ("planned", "what"): ("cycle", "imaging", "visit", "other"),
+    ("findings", "presence"): ("present", "absent"),
 }
 # an unknown enum value becomes this (None: left empty)
 ENUM_FALLBACK = {("procedures", "type"): "other", ("planned", "what"): "other"}
@@ -173,6 +185,8 @@ def _required(kind: str, item: dict) -> bool:
         "vaccinations": bool(g("vaccine_as_printed")),
         "allergies": bool(g("substance_as_printed")),
         "screenings": bool(g("test_as_printed")),
+        "findings": bool(g("finding_as_printed")),
+        "conclusions": bool(g("text_as_printed")),
     }[kind]
 
 
@@ -223,7 +237,7 @@ def _item(kind: str, **values) -> dict:
 
 
 def _answer(**lists) -> dict:
-    """An oncology-profile answer (the v10 keys, in their order)."""
+    """An oncology-profile answer (its keys, in their order)."""
     return {kind: lists.get(kind, []) for kind in PROFILE_KINDS[ONCOLOGY]}
 
 
@@ -269,13 +283,35 @@ _EX5 = "\n".join([
     "Imunohistochémia zo dňa 4.2.2028:",
     "HER2 negatívny.",
     "CT 14.3.2028: pľúca bez ložísk.",
-    "Pečeň bez zmeny.",
-    "Slezina bez zmeny.",
+    "Pacientka bez ťažkostí.",
+    "Hmotnosť stabilná.",
     "Nadoblička vpravo: uzol 12 mm.",
 ])  # fmt: skip
 _EX5_LINES = _EX5.splitlines()
 _EX6 = "Pacientka bez ťažkostí, kontrola o 3 mesiace."
 _EX7 = "USG 9.5.2028: v S6 pečene uzol 2,4 x 1,9 cm."
+# #1095: organ at the start of the sentence, segment later; "13mm/p.8mm" = the
+# previous size of the same lesion; size-less findings; the conclusion
+_EX8 = "\n".join([
+    "Popis (porovnanie s predchádzajúcim vyšetrením):",
+    "V pľúcach vpravo je v S8 uzlík 13mm/p.8mm, ostatné uzlíky bez zmeny.",
+    "Hepar zväčšený, kraniokaudálne do 19cm, v S4 hypodenzné ložisko 22 x 17 mm "
+    "(pri CT 9.12.2030 26 x 20 mm).",
+    "Slezina bez zmeny. Ascites sa nezobrazuje. Implantačné metastázy sa nezobrazujú.",
+    "Pribudla osteolytická metastáza v tele L2 stavca.",
+    "ZÁVER: Progresia uzlíka v pľúcach vpravo, regresia ložiska v pečeni, nová metastáza "
+    "L2 - progresia ochorenia (PD).",
+])  # fmt: skip
+_EX8_LINES = _EX8.splitlines()
+# #1095 follow-up: organ descriptions are findings (never lesions), a non-tumour
+# description is no metastasis, "np." marks an example, an absence is explicit
+_EX9 = "\n".join([
+    "Pečeň: viacero ložísk, niektoré sú stac. al. menšie, nové drobné lézie sa nedajú vylúčiť.",
+    "Slezina - dve drobné hypodenzity, stac.",
+    "Implant. mts v malej panve nepozorovať.",
+    "Lymfatické uzliny nezväčšené, np. paraaortálne drobné.",
+])  # fmt: skip
+_EX9_LINES = _EX9.splitlines()
 
 EXAMPLES: list[tuple[str, dict]] = [
     (_EX1, _answer(
@@ -316,7 +352,8 @@ EXAMPLES: list[tuple[str, dict]] = [
                   date_as_printed="10.6.2027", evidence=_EX1_LINES[5]),
         ],
         lesions=[
-            _item("lesions", lesion_as_printed="S7", size_as_printed="31", unit_as_printed="mm",
+            _item("lesions", lesion_as_printed="S7", segment_as_printed="S7",
+                  size_as_printed="31", unit_as_printed="mm",
                   date_as_printed="10.6.2027", description_as_printed="ložisko",
                   evidence=_EX1_LINES[5]),
         ],
@@ -333,19 +370,24 @@ EXAMPLES: list[tuple[str, dict]] = [
                   description_as_printed="CT hrudníka, brucha a panvy",
                   date_as_printed="12.7.2027", evidence=_EX2_LINES[0]),
         ],
-        lesions=[
-            _item("lesions", lesion_as_printed="S7", size_as_printed="23 x 18",
+        lesions=[  # the size from the earlier CT is the previous size of the same lesion
+            _item("lesions", lesion_as_printed="Pečeň S7", organ_as_printed="Pečeň",
+                  segment_as_printed="S7", size_as_printed="23 x 18",
                   unit_as_printed="mm", description_as_printed="hypodenzné ložisko",
+                  previous_size_as_printed="27 x 20", compared_to="CT 3.4.2027",
                   evidence=_EX2_LINES[1]),
-            _item("lesions", lesion_as_printed="S7", size_as_printed="27 x 20",
-                  unit_as_printed="mm", date_as_printed="3.4.2027",
-                  description_as_printed="hypodenzné ložisko", evidence=_EX2_LINES[1]),
-            _item("lesions", lesion_as_printed="S8", size_as_printed="9", unit_as_printed="mm",
-                  description_as_printed="ložisko", evidence=_EX2_LINES[1]),
+            _item("lesions", lesion_as_printed="Pečeň S8", organ_as_printed="Pečeň",
+                  segment_as_printed="S8", size_as_printed="9",
+                  unit_as_printed="mm", description_as_printed="ložisko",
+                  evidence=_EX2_LINES[1]),
         ],
         planned=[
             _item("planned", what="visit", description_as_printed="Kontrola na onkológii",
                   date_as_printed="2.8.2027", evidence=_EX2_LINES[3]),
+        ],
+        conclusions=[
+            _item("conclusions", text_as_printed="parciálna regresia metastáz v pečeni",
+                  response_as_printed="parciálna regresia", evidence=_EX2_LINES[2]),
         ],
     )),
     (_EX3, _answer(
@@ -400,8 +442,13 @@ EXAMPLES: list[tuple[str, dict]] = [
                   date_as_printed="14.3.2028", evidence=_EX5_LINES[2]),
         ],
         lesions=[
-            _item("lesions", lesion_as_printed="Nadoblička vpravo", size_as_printed="12",
+            _item("lesions", lesion_as_printed="Nadoblička vpravo", organ_as_printed="Nadoblička",
+                  side_as_printed="vpravo", size_as_printed="12",
                   unit_as_printed="mm", description_as_printed="uzol", evidence=_EX5_LINES[5]),
+        ],
+        findings=[
+            _item("findings", site_as_printed="pľúca", finding_as_printed="bez ložísk",
+                  presence="absent", date_as_printed="14.3.2028", evidence=_EX5_LINES[2]),
         ],
     )),
     (_EX6, _answer()),
@@ -411,9 +458,67 @@ EXAMPLES: list[tuple[str, dict]] = [
                   date_as_printed="9.5.2028", evidence=_EX7),
         ],
         lesions=[
-            _item("lesions", lesion_as_printed="S6 pečene", size_as_printed="2,4 x 1,9",
+            _item("lesions", lesion_as_printed="S6 pečene", organ_as_printed="pečene",
+                  segment_as_printed="S6", size_as_printed="2,4 x 1,9",
                   unit_as_printed="cm", date_as_printed="9.5.2028",
                   description_as_printed="uzol", evidence=_EX7),
+        ],
+    )),
+    (_EX8, _answer(  # organ + side + segment from one sentence; "p." = previous size
+        lesions=[
+            _item("lesions", lesion_as_printed="pľúcach vpravo S8", organ_as_printed="pľúcach",
+                  side_as_printed="vpravo", segment_as_printed="S8", size_as_printed="13",
+                  unit_as_printed="mm", description_as_printed="uzlík",
+                  previous_size_as_printed="8", evidence=_EX8_LINES[1]),
+            _item("lesions", lesion_as_printed="Hepar S4", organ_as_printed="Hepar",
+                  segment_as_printed="S4", size_as_printed="22 x 17",
+                  unit_as_printed="mm", description_as_printed="hypodenzné ložisko",
+                  previous_size_as_printed="26 x 20", compared_to="CT 9.12.2030",
+                  evidence=_EX8_LINES[2]),
+        ],
+        findings=[
+            _item("findings", site_as_printed="pľúcach vpravo",
+                  finding_as_printed="ostatné uzlíky bez zmeny", presence="present",
+                  evidence=_EX8_LINES[1]),
+            _item("findings", site_as_printed="Hepar",
+                  finding_as_printed="zväčšený, kraniokaudálne do 19cm",
+                  presence="present", evidence=_EX8_LINES[2]),
+            _item("findings", site_as_printed="Slezina", finding_as_printed="bez zmeny",
+                  presence="present",
+                  evidence=_EX8_LINES[3]),
+            _item("findings", finding_as_printed="Ascites sa nezobrazuje", presence="absent",
+                  evidence=_EX8_LINES[3]),
+            _item("findings", finding_as_printed="Implantačné metastázy sa nezobrazujú",
+                  presence="absent",
+                  evidence=_EX8_LINES[3]),
+            _item("findings", site_as_printed="tele L2 stavca",
+                  finding_as_printed="Pribudla osteolytická metastáza", presence="present",
+                  evidence=_EX8_LINES[4]),
+        ],
+        conclusions=[
+            _item("conclusions",
+                  text_as_printed="Progresia uzlíka v pľúcach vpravo, regresia ložiska v "
+                  "pečeni, nová metastáza L2 - progresia ochorenia (PD)",
+                  response_as_printed="progresia ochorenia (PD)", evidence=_EX8_LINES[5]),
+        ],
+    )),
+    (_EX9, _answer(  # descriptions of an organ are findings; no metastasis unless printed
+        findings=[
+            _item("findings", site_as_printed="Pečeň",
+                  finding_as_printed="niektoré sú stac. al. menšie", presence="present",
+                  evidence=_EX9_LINES[0]),
+            _item("findings", site_as_printed="Pečeň",
+                  finding_as_printed="nové drobné lézie sa nedajú vylúčiť", presence="present",
+                  evidence=_EX9_LINES[0]),
+            _item("findings", site_as_printed="Slezina",
+                  finding_as_printed="dve drobné hypodenzity, stac.", presence="present",
+                  evidence=_EX9_LINES[1]),
+            _item("findings", site_as_printed="v malej panve",
+                  finding_as_printed="Implant. mts v malej panve nepozorovať",
+                  presence="absent", evidence=_EX9_LINES[2]),
+            _item("findings", site_as_printed="Lymfatické uzliny",
+                  finding_as_printed="nezväčšené, np. paraaortálne drobné", presence="present",
+                  evidence=_EX9_LINES[3]),
         ],
     )),
 ]  # fmt: skip
@@ -562,12 +667,13 @@ medication doses, procedures (surgery, biopsy, imaging, radiotherapy, endoscopy)
 measured on imaging, and planned dates. The page is OCR text, mostly Slovak or Czech, \
 sometimes English.
 
-Answer with ONLY a JSON object with these eight lists, each possibly empty: "diagnoses", \
-"biomarkers", "treatment_courses", "cycles", "medications", "procedures", "lesions", "planned". \
-Every item has "evidence": the shortest passage of the page that holds ALL of the item's \
-values, its dates included (one line, or at most three consecutive lines when a date is printed \
-on a line above or below the value), copied character for character. Every other field, dates \
-too, is copied exactly as printed (never reformatted), or null when it is not printed.
+Answer with ONLY a JSON object with these ten lists, each possibly empty: "diagnoses", \
+"biomarkers", "treatment_courses", "cycles", "medications", "procedures", "lesions", "planned", \
+"findings", "conclusions". Every item has "evidence": the shortest passage of the page that \
+holds ALL of the item's values, its dates included (one line, or at most three consecutive \
+lines when a date is printed on a line above or below the value), copied character for \
+character. Every other field, dates too, is copied exactly as printed (never reformatted), or \
+null when it is not printed.
 
 - diagnoses: "text_as_printed" (the diagnosis words), "code_as_printed" (ICD-10 / MKCH code, \
 only if printed), "date_as_printed" (date of diagnosis, only if printed), "role" ("primary" for \
@@ -588,13 +694,25 @@ wild-type, negatívny, MSS, pMMR, ...), "method_as_printed" (PCR, NGS, IHC, ...)
 "cycle_as_printed".
 - procedures: "type" ("surgery", "biopsy", "imaging", "radiotherapy", "endoscopy" or \
 "other"), "description_as_printed", "date_as_printed", "end_date_as_printed".
-- lesions: "lesion_as_printed" (label or site as printed, never translated), \
+- lesions: "lesion_as_printed" (organ, side and segment as printed, never translated), \
 "size_as_printed" (the number, or "23 x 18", exactly as printed), "unit_as_printed" ("mm" or \
 "cm"; null if not printed), "date_as_printed" (date of the \
 examination the size belongs to; null when it belongs to the examination this page reports \
-and that date is not inside the evidence), "description_as_printed".
+and that date is not inside the evidence), "description_as_printed", \
+"previous_size_as_printed" (the size of the same lesion at an earlier examination, as printed), \
+"compared_to" (that earlier examination as printed, e.g. "CT 3.4.2027"; null if not printed), \
+"organ_as_printed", "side_as_printed", "segment_as_printed" (each word as printed in the \
+lesion's sentence; null when not printed).
 - planned: "what" ("cycle", "imaging", "visit" or "other"), "description_as_printed", \
 "date_as_printed" (the planned date; an item without a printed date is left out).
+- findings (imaging findings without a size): "site_as_printed" (organ, side, segment or \
+vertebra as printed; null if none), "finding_as_printed" (what is seen, e.g. "bez zmeny", \
+"sa nezobrazuje", "pribudol", ascites, an organ size given as text), "presence" ("absent" \
+when the finding says something is not seen, e.g. "sa nezobrazuje", "nepozorovať", "bez \
+ložísk"; else "present"), "date_as_printed".
+- conclusions (the radiologist's conclusion, "Záver" / "ZÁVER"): "text_as_printed" (the \
+conclusion text, copied verbatim), "response_as_printed" (a response category such as \
+"progresia", "regresia", "stabilné ochorenie", "PD", only if printed), "date_as_printed".
 
 Rules:
 1. Copy, never compute or infer. Never add a code, date, dose, line, stage or result that is \
@@ -607,7 +725,19 @@ names, identifiers, addresses and phone numbers.
 4. A postponed cycle with its new date goes to "cycles" only, not to "planned".
 5. A regimen named on the page is listed once in "treatment_courses", also when only one of \
 its cycles is mentioned.
-6. A page without such facts gives eight empty lists.
+6. A page without such facts gives ten empty lists.
+7. "lesion_as_printed" holds the organ, the side and the segment of the lesion, each word \
+copied from the same sentence, also when the organ opens the sentence and the segment comes \
+later (example 8: "pľúcach vpravo S8", "Hepar S4").
+8. A second size of the same lesion from an earlier examination ("13mm/p.8mm", where "p." means \
+previous, or "(pri CT 3.4.2027 27 x 20 mm)") goes to "previous_size_as_printed" (and \
+"compared_to") of that one lesion item, never to a lesion item of its own.
+9. A finding of an imaging report without a size goes to "findings", one item per finding; \
+the radiologist's conclusion goes to "conclusions" once. Imaging findings are not diagnoses.
+10. A sentence that describes an organ without one measured lesion ("nové drobné lézie sa \
+nedajú vylúčiť", "niektoré sú stac. al. menšie") is a finding of that organ, never a lesion. A \
+description that does not call itself a tumour ("dve drobné hypodenzity") is a finding of the \
+organ: never write metastasis, tumour or lesion words that are not printed (example 9).
 """
 
 
@@ -668,7 +798,7 @@ def _build_prompt(instructions: str = _INSTRUCTIONS, examples=None) -> str:
     return "".join(parts)
 
 
-SYSTEM_PROMPT = _build_prompt()  # oncology: the v10 bytes (locked by a test)
+SYSTEM_PROMPT = _build_prompt()  # oncology: the v12 request (locked by a test)
 GENERAL_SYSTEM_PROMPT = _build_prompt(_GENERAL_INSTRUCTIONS, GENERAL_EXAMPLES)
 SYSTEM_PROMPTS = {ONCOLOGY: SYSTEM_PROMPT, GENERAL: GENERAL_SYSTEM_PROMPT}
 EXAMPLES_BY_PROFILE = {ONCOLOGY: EXAMPLES, GENERAL: GENERAL_EXAMPLES}
@@ -826,10 +956,15 @@ def extract_document(
     cfg: xcall.CallSettings | None = None,
     profile: str = ONCOLOGY,
     source_reason_pages=None,
+    document_category: str | None = None,
 ) -> dict:
     """Blocking. Extract + verify every page, one model call at a time.
     Returns verified items and counts; nothing is stored. ``profile`` is
-    ``oncology`` (default) or ``general`` (#815, chosen by ``profile_for``)."""
+    ``oncology`` (default) or ``general`` (#815, chosen by ``profile_for``).
+    ``document_category`` goes to the verifier: only a fitting category lends
+    an undated result the document date (#1095). A lesion item that merely
+    repeats another lesion's previous size on the same evidence is dropped
+    (``lesions:previous_size_as_lesion``), never stored as a lesion."""
     from oncofiles.curated import verifier_clinical
     from oncofiles.curated.verifier import reason_for_page
 
@@ -868,14 +1003,19 @@ def extract_document(
             continue
         if pr.answer_source:
             sources[pr.answer_source] += 1
-        for cand in pr.candidates:
-            items.append(
-                verifier_clinical.verify_item(
-                    cand, page_text=text_of[number], vocab=vocab, report_date=report_date,
-                    birth_dates=birth_dates,
-                    source_reason=reason_for_page(source_reason, source_reason_pages, number),
-                )
-            )  # fmt: skip
+        page_items = [
+            verifier_clinical.verify_item(
+                cand, page_text=text_of[number], vocab=vocab, report_date=report_date,
+                birth_dates=birth_dates,
+                source_reason=reason_for_page(source_reason, source_reason_pages, number),
+                document_category=document_category,
+            )
+            for cand in pr.candidates
+        ]  # fmt: skip
+        page_items, gone = verifier_clinical.drop_previous_size_lesions(page_items)
+        if gone:
+            dropped["lesions:previous_size_as_lesion"] += gone
+        items.extend(page_items)
     counts, reasons = summarize(items, PROFILE_KINDS[profile])
     dob_known = bool(birth_dates)
     return {

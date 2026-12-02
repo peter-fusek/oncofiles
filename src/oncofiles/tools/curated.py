@@ -3748,6 +3748,7 @@ async def _clinical_work(db, pid: str, d: dict, *, vocab, births, cfg) -> _DocWo
                     pages, vocab=vocab, report_date=day, birth_dates=births,
                     source_reason=_source_reason(meta), stop=_stopping.is_set, cfg=cfg,
                     profile=profile, source_reason_pages=_source_reason_pages(meta),
+                    document_category=d.get("category"),
                 )  # fmt: skip
 
         return _blocking

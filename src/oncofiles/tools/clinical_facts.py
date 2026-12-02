@@ -1150,6 +1150,72 @@ def _detail_extras(f: dict) -> dict:
     return out
 
 
+# #1095 (llm-clinical-v12): read-side names the client asked for, mapped from
+# the stored metadata (storage keeps ``previous_size_*`` / ``compared_to``)
+PRIOR_SOURCE_SAME_REPORT = "same_report"
+_LESION_PLACE_KEYS = ("organ", "side", "segment")
+
+
+def _prior(meta: dict) -> dict:
+    """``prior_value`` / ``prior_unit`` (the earlier size of the SAME lesion:
+    longest dimension in mm when its unit was printed, else the longest
+    printed number without a unit), ``prior_date`` (the compared examination's
+    date, day or month precision as printed), ``prior_examination`` (as
+    printed) and ``prior_source = "same_report"``. Empty without one."""
+    printed = meta.get("previous_size_printed")
+    if not printed:
+        return {}
+    out: dict = {"prior_source": PRIOR_SOURCE_SAME_REPORT, "prior_printed": printed}
+    if meta.get("previous_size_mm") is not None:
+        out["prior_value"], out["prior_unit"] = meta["previous_size_mm"], "mm"
+        if meta.get("previous_dims_mm"):
+            out["prior_dims_mm"] = meta["previous_dims_mm"]
+    else:
+        nums = [float(n.replace(",", ".")) for n in re.findall(r"\d+(?:[.,]\d+)?", printed)]
+        if nums:
+            out["prior_value"], out["prior_unit"] = max(nums), None
+    if meta.get("compared_to_date"):
+        out["prior_date"] = meta["compared_to_date"]
+    if meta.get("compared_to"):
+        out["prior_examination"] = meta["compared_to"]
+    return out
+
+
+def _imaging_extras(r: dict, *, feed: bool = False) -> dict:
+    """Optional imaging keys of ``document_detail`` and ``dashboard_feed``
+    (#1095, additive only; no existing key changes). A lesion size: ``mention
+    = "measured"``, ``organ`` / ``side`` / ``segment`` as printed, ``is_example``
+    (true when its sentence holds "np." / "napr."), and the ``prior_*`` keys of
+    ``_prior`` (the earlier measurement of the SAME lesion, never a fact of its
+    own). An imaging finding: ``mention`` = ``explicitly_absent`` (the report
+    says it is not seen) or ``described``, ``is_example``, and in the feed
+    ``site`` (``document_detail`` already shows it as ``label``). A conclusion:
+    ``response`` = the printed response category. ``not_mentioned`` is never
+    stored: it is what a reader concludes from no row. Empty when nothing."""
+    code = r.get("code")
+    if code not in ("LESION_SIZE", "IMAGING_FINDING", "IMAGING_CONCLUSION"):
+        return {}
+    meta = _meta(r)
+    if not isinstance(meta, dict):
+        return {}
+    out: dict = {}
+    if code == "LESION_SIZE":
+        if meta.get("extractor"):  # an extracted row (a manual one says nothing of this)
+            out["mention"] = "measured"
+        out.update({k: meta[k] for k in _LESION_PLACE_KEYS if meta.get(k)})
+        out.update(_prior(meta))
+    elif code == "IMAGING_FINDING":
+        if meta.get("presence"):
+            out["mention"] = "explicitly_absent" if meta["presence"] == "absent" else "described"
+        if feed and r.get("label_original"):
+            out["site"] = r["label_original"]
+    elif code == "IMAGING_CONCLUSION" and meta.get("response_printed"):
+        out["response"] = meta["response_printed"]
+    if meta.get("is_example") and code != "IMAGING_CONCLUSION":
+        out["is_example"] = True
+    return out
+
+
 async def document_detail(ctx: Context, document_id: int, patient_slug: str | None = None) -> str:
     """One document: metadata, doctor/institution, the facts extracted from it, links.
 
@@ -1195,6 +1261,7 @@ async def document_detail(ctx: Context, document_id: int, patient_slug: str | No
                     "evidence": f["evidence"],
                     "source_ref": _source_ref(f, docs, tokens, fact_ids),
                     **_detail_extras(f),
+                    **_imaging_extras(f),
                 }
                 for f in facts
             ],  # fmt: skip
@@ -1390,6 +1457,7 @@ async def dashboard_feed(
             entry = _feed_fact(
                 r, fact_id, at, conversions, refs.get(r["id"]), units[0].get(r["id"])
             )
+            entry.update(_imaging_extras(r, feed=True))  # #1095, optional keys only
             target = out["facts"]
         else:
             entry, target = _feed_duplicate(twin, fact_id, at, fact_ids), out["duplicates"]

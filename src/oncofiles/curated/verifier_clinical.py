@@ -22,9 +22,21 @@ when all of these hold:
   inside the evidence ("23 x 18 mm"), never just somewhere in it.
 
 Anything else stays ``unverified`` with reason codes. Nothing is ever filled
-in: a field the model left empty stays empty, and only a lesion size or a
-biomarker result without a printed date takes the document date (the date the
-report states it), marked ``date_source = document`` — as the lab verifier does.
+in: a field the model left empty stays empty. Only a measured or seen value
+without a printed date may take the document date (the date the report states
+it, ``date_source = document``, as the lab verifier does), and only on a
+document of the kind that reports it (#1095, ``DOCUMENT_DATE_CATEGORIES``): a
+biomarker result on a pathology / genetics / lab document, a lesion size, an
+imaging finding or conclusion on an imaging report. The same value restated
+in the history of another document (a referral, a visit note) gets no date
+and stays ``unverified`` with ``date_missing``.
+
+A lesion label and a finding site (#1095) are checked word by word: every
+word of the label must occur inside the evidence (the organ may open the
+sentence and the segment come later), never only the label as one string.
+A lesion's previous size ("13mm/p.8mm") must occur inside the evidence like
+the size itself; a lesion item that only repeats another lesion's previous
+size on the same evidence is dropped (``drop_previous_size_lesions``).
 """
 
 from __future__ import annotations
@@ -43,8 +55,11 @@ from oncofiles.curated.verifier import _birth_isos, _value_pattern, parse_printe
 # printed after the numbers ("2,3 x 1,8 cm") or once per dimension; a size
 # with no printed unit is ``unit_missing`` (never guessed) (#773); 5: the
 # general-health kinds vaccinations, allergies and screenings, same generic
-# rules (every returned token and date inside the evidence) (#815)
-CLINICAL_VERIFIER_VERSION = 5
+# rules (every returned token and date inside the evidence) (#815); 6: the
+# document date only on a document of the fitting category, a lesion label /
+# finding site checked word by word, the previous size of a lesion inside the
+# evidence, imaging findings and conclusions (#1095)
+CLINICAL_VERIFIER_VERSION = 6
 
 # answer key -> fields whose (non-empty) value must occur inside the evidence
 TOKEN_FIELDS: dict[str, tuple[str, ...]] = {
@@ -56,12 +71,36 @@ TOKEN_FIELDS: dict[str, tuple[str, ...]] = {
     "cycles": ("regimen_as_printed", "cycle_as_printed", "reason_as_printed"),
     "medications": ("drug_as_printed", "unit_as_printed", "route_as_printed", "cycle_as_printed"),
     "procedures": ("description_as_printed",),
-    "lesions": ("lesion_as_printed", "unit_as_printed", "description_as_printed"),
+    "lesions": (
+        "lesion_as_printed", "unit_as_printed", "description_as_printed", "compared_to",
+        "organ_as_printed", "side_as_printed", "segment_as_printed",
+    ),
     "planned": ("description_as_printed",),
     "vaccinations": ("vaccine_as_printed", "dose_as_printed"),
     "allergies": ("text_as_printed", "substance_as_printed", "reaction_as_printed"),
     "screenings": ("test_as_printed", "result_as_printed"),
+    "findings": ("site_as_printed", "finding_as_printed"),
+    "conclusions": ("text_as_printed", "response_as_printed"),
 }  # fmt: skip
+# labels checked word by word (#1095): organ, side and segment are printed in
+# one sentence but not always next to each other ("V pľúcach vpravo ... S8")
+WORD_FIELDS = frozenset({
+    ("lesions", "lesion_as_printed"), ("lesions", "organ_as_printed"),
+    ("lesions", "side_as_printed"), ("lesions", "segment_as_printed"),
+    ("findings", "site_as_printed"),
+})  # fmt: skip
+# "np." / "napr." ("for example") in the evidence: the size or finding is an
+# example the report gives, recorded as ``is_example`` (#1095 follow-up)
+_EXAMPLE_MARK = re.compile(r"(?<![^\W_])(?:np|napr)\.", re.I)
+# The kinds that may take the document date when no date of their own is
+# printed, and the document categories that report them (#1095). A value of
+# such a kind restated on any other document gets no date (``date_missing``).
+DOCUMENT_DATE_CATEGORIES: dict[str, frozenset[str]] = {
+    "biomarkers": frozenset({"pathology", "genetics", "hereditary_genetics", "labs"}),
+    "lesions": frozenset({"imaging"}),
+    "findings": frozenset({"imaging"}),
+    "conclusions": frozenset({"imaging"}),
+}
 DATE_FIELDS: dict[str, tuple[str, ...]] = {
     "diagnoses": ("date_as_printed",),
     "biomarkers": ("date_as_printed",),
@@ -74,16 +113,20 @@ DATE_FIELDS: dict[str, tuple[str, ...]] = {
     "vaccinations": ("date_as_printed",),
     "allergies": ("date_as_printed",),
     "screenings": ("date_as_printed",),
+    "findings": ("date_as_printed",),
+    "conclusions": ("date_as_printed",),
 }
 REASONS = (
     "evidence_not_found",
     "<field>_not_in_evidence",  # e.g. drug_not_in_evidence, variant_not_in_evidence
     "dose_not_in_evidence",  # dose digits not in the evidence (outside drug, unit, dates)
     "size_not_in_evidence",  # lesion size digits not in the evidence (outside label, dates)
+    "previous_size_not_in_evidence",  # a lesion's previous size not in the evidence (#1095)
     "date_unparsed",
     "date_not_printed",  # not on the page at all
     "date_not_in_evidence",  # on the page, but not inside the item's evidence
-    "date_missing",  # lesion / biomarker without a printed date and no document date
+    "date_missing",  # lesion / biomarker / finding / conclusion without a printed date, and
+    # no document date or a document of another category (a restated value, #1095)
     "birth_date",
     "label_unmapped",  # biomarker label without a fact_codes alias (review → add data)
     "label_fuzzy",
@@ -331,6 +374,79 @@ def _size_with_unit_printed(size: str, unit: str, evidence: str) -> bool:
     return bool(re.search(pattern, evidence, re.I))
 
 
+_WORD = re.compile(r"[^\W_]+")
+
+
+def label_words(label: str | None) -> list[str]:
+    """The words of a printed label ("pľúcach vpravo S8" → three words)."""
+    return _WORD.findall(ws(label))
+
+
+def _words_in(value: str, evidence: str) -> bool:
+    """Every word of ``value`` occurs as a whole word inside ``evidence``
+    (case-insensitive), wherever it stands in it (#1095)."""
+    words = label_words(value)
+    return bool(words) and all(
+        re.search(rf"(?<![^\W_]){re.escape(w)}(?![^\W_])", evidence, re.I) for w in words
+    )
+
+
+def _label_blanks(label: str | None) -> tuple[str, ...]:
+    """What to blank before looking for a size: the whole label and each of
+    its words holding a digit ("S8"), so a segment never yields a size."""
+    words = [w for w in label_words(label) if any(c.isdigit() for c in w)]
+    return (label or "", *words)
+
+
+# A dot between a letter and a digit is an abbreviation ("p.8mm" = previous
+# 8 mm), never a decimal point: it is read as a space for the previous size.
+_ABBR_DOT = re.compile(r"(?<=[^\W\d_])\.(?=\d)")
+
+
+def _abbr_dots(text: str) -> str:
+    return _ABBR_DOT.sub(" ", text)
+
+
+def _size_numbers(size) -> tuple[str, ...]:
+    return tuple(n.replace(",", ".") for n in _NUMERIC.findall(size or ""))
+
+
+def drop_previous_size_lesions(items: list[dict]) -> tuple[list[dict], int]:
+    """(items, dropped): a lesion item without a previous size whose numbers
+    equal another lesion's previous size on overlapping evidence, with label
+    words that are a subset of the other label's (or vice versa), is the
+    comparison value of that lesion, never a lesion of its own (#1095)."""
+    with_prev = [
+        it for it in items
+        if it["kind"] == "lesions" and it["fields"].get("previous_size_as_printed")
+    ]  # fmt: skip
+    if not with_prev:
+        return items, 0
+
+    def words(it) -> set[str]:
+        return {w.lower() for w in label_words(it["fields"].get("lesion_as_printed"))}
+
+    def repeats(it, other) -> bool:
+        a, b = it["evidence"], other["evidence"]
+        wa, wb = words(it), words(other)
+        return (
+            it.get("page_number") == other.get("page_number")
+            and _size_numbers(it["fields"].get("size_as_printed"))
+            == _size_numbers(other["fields"].get("previous_size_as_printed"))
+            and bool(a) and bool(b) and (a in b or b in a)
+            and bool(wa) and bool(wb) and (wa <= wb or wb <= wa)
+        )  # fmt: skip
+
+    kept = [
+        it for it in items
+        if not (
+            it["kind"] == "lesions" and not it["fields"].get("previous_size_as_printed")
+            and any(repeats(it, o) for o in with_prev)
+        )
+    ]  # fmt: skip
+    return kept, len(items) - len(kept)
+
+
 def _vocab_row(vocab, label: str):
     """Biomarker side first (gene symbols, markers); then the lab side, only so
     a lab label printed as a marker ("CEA") is reported ``label_not_biomarker``
@@ -346,6 +462,37 @@ def _vocab_row(vocab, label: str):
     return None, False
 
 
+def _previous_size(
+    fields: dict, evidence: str, unit: str | None, blanks, derived: dict, reasons: list, births
+) -> None:
+    """A lesion's previous size (#1095): its numbers must be inside the
+    evidence (outside the label and any date; a dot right after a letter, as
+    in "p.8mm", is an abbreviation). Its dimensions in mm are derived only
+    when a unit is printed right after them ("26 x 20 mm"), else from the
+    lesion's own unit field when that one names it; never guessed."""
+    prev = ws(fields.get("previous_size_as_printed"))
+    if not prev:
+        return
+    readable = _abbr_dots(evidence)
+    if not _numbers_in(prev, readable, blank=blanks):
+        reasons.append("previous_size_not_in_evidence")
+        return
+    dims, prev_unit, why = lesion_size(prev, None)
+    if why == "unit_missing":
+        prev_unit = unit
+    if prev_unit and dims and _size_with_unit_printed(prev, prev_unit, readable):
+        mm = [round(d * SIZE_UNITS_MM[prev_unit], 3) for d in dims]
+        derived["previous_dims_mm"] = mm
+        derived["previous_size_mm"] = max(mm)
+    compared = ws(fields.get("compared_to"))
+    if compared and (m := _DATE_LIKE.search(compared)):
+        iso, _ = parse_any_date(m.group(0))
+        if iso:
+            derived["compared_to_date"] = iso
+            if any(b.startswith(iso[:10]) for b in births):
+                reasons.append("birth_date")
+
+
 def verify_item(  # noqa: PLR0912, PLR0915
     cand: dict,
     *,
@@ -354,12 +501,15 @@ def verify_item(  # noqa: PLR0912, PLR0915
     report_date: str | None = None,
     birth_dates=(),
     source_reason: str | None = None,
+    document_category: str | None = None,
 ) -> dict:
     """One candidate of any non-lab kind → one verified item:
     ``{"kind", "page_number", "evidence", "verification", "reasons", "fields",
     "dates", "derived"}``. ``fields`` are the printed values as returned (only
     whitespace-normalised); ``derived`` holds what is computed from them
-    deterministically (codes, numbers, units, parsed stage parts)."""
+    deterministically (codes, numbers, units, parsed stage parts).
+    ``document_category`` decides whether an undated value may take
+    ``report_date`` (``DOCUMENT_DATE_CATEGORIES``, #1095)."""
     kind = cand["kind"]
     fields = {
         k: v
@@ -376,7 +526,14 @@ def verify_item(  # noqa: PLR0912, PLR0915
         reasons.append("evidence_not_found")
     for field in TOKEN_FIELDS[kind]:
         value = ws(fields.get(field))
-        if value and value.lower() not in ev_low:
+        if not value:
+            continue
+        found = (
+            _words_in(value, evidence)
+            if (kind, field) in WORD_FIELDS
+            else (value.lower() in ev_low)
+        )
+        if not found:
             reasons.append(f"{_short(field)}_not_in_evidence")
     if "[?]" in evidence:
         reasons.append("ocr_uncertain")
@@ -437,7 +594,9 @@ def verify_item(  # noqa: PLR0912, PLR0915
         derived["unit_ucum"], derived["basis"] = dose_unit(fields.get("unit_as_printed"))
     elif kind == "lesions":
         size = ws(fields.get("size_as_printed"))
-        if not _numbers_in(size, evidence, blank=(fields.get("lesion_as_printed"),)):
+        blanks = (*_label_blanks(fields.get("lesion_as_printed")),
+                  *_label_blanks(fields.get("segment_as_printed")))  # fmt: skip
+        if not _numbers_in(size, evidence, blank=blanks):
             reasons.append("size_not_in_evidence")
         dims, unit, why = lesion_size(size, fields.get("unit_as_printed"))
         if why:
@@ -451,11 +610,14 @@ def verify_item(  # noqa: PLR0912, PLR0915
             derived["size_mm"] = max(mm)
             if not 0 < derived["size_mm"] <= LESION_MM_MAX:
                 reasons.append("implausible")
+        _previous_size(fields, evidence, unit, blanks, derived, reasons, births)
 
-    if kind in ("lesions", "biomarkers"):  # a measured value needs a time, as labs do
+    if kind in ("lesions", "findings"):
+        derived["is_example"] = bool(_EXAMPLE_MARK.search(evidence))
+    if kind in DOCUMENT_DATE_CATEGORIES:  # a measured or seen value needs a time, as labs do
         if "date" in dates:
             derived["date_source"] = "printed"
-        elif report_date:
+        elif report_date and (document_category or "") in DOCUMENT_DATE_CATEGORIES[kind]:
             dates["date"] = {"iso": report_date[:10], "precision": "day", "printed": None}
             derived["date_source"] = "document"
             if any(b.startswith(report_date[:10]) for b in births):

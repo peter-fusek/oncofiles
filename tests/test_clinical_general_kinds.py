@@ -3,8 +3,9 @@
 The ``general`` request profile (general-health patients, vaccination /
 preventive / dental documents) asks the local model for vaccinations,
 allergies, screenings and general genetic results next to diagnoses,
-medications, procedures and planned dates. The oncology request stays the v10
-request byte for byte.
+medications, procedures and planned dates. Both requests are locked by
+SHA-256: the general one is unchanged since v11, the oncology one changed on
+purpose in v12 (#1095: lesion organ + previous size, findings, conclusions).
 
 Synthetic data only: every page, value and date is invented (2027+).
 """
@@ -42,12 +43,16 @@ ANSWERS = {
 NEW_KINDS = ("vaccinations", "allergies", "screenings")
 SRC = Path(__file__).parent.parent / "src" / "oncofiles"
 
-# The v10 oncology request (#773), locked: v11 must not change a byte of it.
-# SHA-256 hex digests with the digits spelled as letters (0-9 -> g-p), so the
-# lock carries no digit runs (the local fixture guard compares number runs).
+# The requests, locked. SHA-256 hex digests with the digits spelled as letters
+# (0-9 -> g-p), so the lock carries no digit runs (the local fixture guard
+# compares number runs). v12 (#1095) changed the oncology request on purpose
+# (v10 digests were "oodchhbj..." / "pjncjhbl..."); the general request is the
+# v11 one, byte for byte.
 _HEX = str.maketrans("0123456789", "ghijklmnop")
-V10_PROMPT_SHA256 = "oodchhbjacfamkjjlgjlmdfjkcgbbioifgcjpmoeenmgmajndplkobjgnocopopp"
-V10_RESPONSE_FORMAT_SHA256 = "pjncjhbldmkmannmhojnlfbcdmbmdcffoolhbibjbhdfbfmgnficeabogeajadpe"
+V12_PROMPT_SHA256 = "nhjkdbhpjcncoacfdnboilcnfnblmkjbdooahgfjkcgljdjfihkepfbpllbddpdk"
+V12_RESPONSE_FORMAT_SHA256 = "jgfekaiaenkchcpbjldeajekdngckaiganeidcjjlokccbpolcgkklmiholeppjf"
+V11_GENERAL_PROMPT_SHA256 = "gickebmdmekilacceoabdgaijlighhapppchkcjgndgglillgodjchkeidndpdhm"
+V11_GENERAL_FORMAT_SHA256 = "gapfpnbconebknpglahnnbelbaihgmelebgpdejgmjklgfjfmegdjoaebhmgfkff"
 
 
 def _digest(data: bytes) -> str:
@@ -73,12 +78,12 @@ async def _vocab(db):
     return Vocabulary.from_rows(await db.fact_code_vocabulary())
 
 
-async def _extract(db, pages, *, profile=lx.GENERAL, chat=model_chat):
+async def _extract(db, pages, *, profile=lx.GENERAL, chat=model_chat, category="genetics"):
     vocab = await _vocab(db)
     with local_only("test"):
         return lx.extract_document(
             list(enumerate(pages, 1)), vocab=vocab, report_date=DAY, birth_dates={DOB},
-            chat=chat, profile=profile,
+            chat=chat, profile=profile, document_category=category,
         )  # fmt: skip
 
 
@@ -150,11 +155,14 @@ def local_model(monkeypatch):
 # ── profiles: the oncology request is unchanged ─────────────────────────
 
 
-def test_oncology_request_is_byte_identical_to_v10():
-    assert lx.EXTRACTOR_VERSION == "llm-clinical-v11"
-    assert _digest(lx.SYSTEM_PROMPT.encode()) == V10_PROMPT_SHA256
+def test_requests_are_locked_oncology_v12_general_v11():
+    assert lx.EXTRACTOR_VERSION == "llm-clinical-v12"
+    assert _digest(lx.SYSTEM_PROMPT.encode()) == V12_PROMPT_SHA256
     fmt = json.dumps(lx.RESPONSE_FORMAT, sort_keys=True).encode()
-    assert _digest(fmt) == V10_RESPONSE_FORMAT_SHA256
+    assert _digest(fmt) == V12_RESPONSE_FORMAT_SHA256
+    assert _digest(lx.GENERAL_SYSTEM_PROMPT.encode()) == V11_GENERAL_PROMPT_SHA256
+    general_fmt = json.dumps(lx.RESPONSE_FORMATS[lx.GENERAL], sort_keys=True).encode()
+    assert _digest(general_fmt) == V11_GENERAL_FORMAT_SHA256
     assert lx.SYSTEM_PROMPTS[lx.ONCOLOGY] is lx.SYSTEM_PROMPT
     assert not set(NEW_KINDS) & set(lx.PROFILE_KINDS[lx.ONCOLOGY])
     assert set(NEW_KINDS) <= set(lx.PROFILE_KINDS[lx.GENERAL])
@@ -186,15 +194,31 @@ def test_oncology_answer_never_yields_a_general_kind():
     assert lx.parse_answer(body, lx.PROFILE_KINDS[lx.GENERAL])["vaccinations"]
 
 
+# the category of the document each oncology worked example stands for (#1095)
+ONCOLOGY_CATEGORY = {
+    lx._EX1: "genetics",
+    lx._EX2: "imaging",
+    lx._EX3: "pathology",
+    lx._EX4: "report",
+    lx._EX5: "imaging",
+    lx._EX6: "report",
+    lx._EX7: "imaging",
+    lx._EX8: "imaging",
+    lx._EX9: "imaging",
+}
+
+
 async def test_oncology_documents_give_the_same_items_as_before(db):
-    """Regression: the oncology examples still extract to exactly their
-    taught items, all machine, through the unchanged v10 request."""
-    out = await _extract(db, [p for p, _ in lx.EXAMPLES], profile=lx.ONCOLOGY)
-    assert out["profile"] == "oncology" and set(out["counts"]) == set(lx.PROFILE_KINDS["oncology"])
-    taught = {k: sum(len(a[k]) for _, a in lx.EXAMPLES) for k in lx.PROFILE_KINDS["oncology"]}
-    assert {k: c["machine"] for k, c in out["counts"].items()} == taught
-    assert all(c["unverified"] == 0 for c in out["counts"].values())
-    assert not out["pages_not_assessed"]
+    """Regression: each oncology example, as a document of its category,
+    extracts to exactly its taught items, all machine."""
+    for page, answer in lx.EXAMPLES:
+        out = await _extract(db, [page], profile=lx.ONCOLOGY, category=ONCOLOGY_CATEGORY[page])
+        assert out["profile"] == "oncology"
+        assert set(out["counts"]) == set(lx.PROFILE_KINDS["oncology"])
+        taught = {k: len(answer[k]) for k in lx.PROFILE_KINDS["oncology"]}
+        assert {k: c["machine"] for k, c in out["counts"].items()} == taught
+        assert all(c["unverified"] == 0 for c in out["counts"].values())
+        assert not out["pages_not_assessed"] and not out["dropped"]
 
 
 # ── extract, verify, store each new kind ────────────────────────────────
@@ -250,7 +274,7 @@ async def test_general_kinds_are_stored_with_provenance(seeded):
     assert all(r["occurred_at"].startswith(DAY) for r in genetic)  # no printed date: document
     every = [*vacc, *screen, *allergies, *chronic, *genetic]
     assert all(r["verification"] == "machine" for r in every)
-    assert all(r["extracted_by"] == "llm-clinical-v11/mock-model" for r in every)
+    assert all(r["extracted_by"] == f"{lx.EXTRACTOR_VERSION}/mock-model" for r in every)
     assert all(r["source_document_id"] == DOC_G and r["page_number"] for r in every)
     async with db.db.execute(
         "SELECT target_type, COUNT(*) FROM provenance WHERE patient_id = ? "

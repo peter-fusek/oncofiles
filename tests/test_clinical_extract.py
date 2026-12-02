@@ -38,6 +38,10 @@ PAGES_B = [page for page, _ in lx.EXAMPLES if page not in PAGES_A and page != lx
 _, EX1_ANSWER = next(iter(lx.EXAMPLES))
 EX1_DIAGNOSIS = next(iter(EX1_ANSWER["diagnoses"]))
 ANSWERS = {page: answer for page, answer in lx.EXAMPLES}
+# #1095: only a fitting category lends an undated result the document date
+# (biomarkers: pathology / genetics / lab; lesions, findings: imaging). The
+# store helpers use a genetics category unless a test names another one.
+CATEGORY = "genetics"
 HARD_TABLES = (
     "conditions", "cancer_stages", "treatment_courses", "treatment_cycles", "medication_events",
     "procedures", "provenance", "codings", "devices", "encounters", "clinical_records",
@@ -57,12 +61,12 @@ async def _vocab(db):
     return Vocabulary.from_rows(await db.fact_code_vocabulary())
 
 
-async def _extract(db, pages, *, births=(DOB,), chat=model_chat):
+async def _extract(db, pages, *, births=(DOB,), chat=model_chat, category=CATEGORY):
     vocab = await _vocab(db)
     with local_only("test"):
         return lx.extract_document(
             list(enumerate(pages, 1)), vocab=vocab, report_date=DAY, birth_dates=set(births),
-            chat=chat,
+            chat=chat, document_category=category,
         )  # fmt: skip
 
 
@@ -92,8 +96,8 @@ async def seeded(db):
     return db
 
 
-async def _store(db, doc_id, pages, pid=PRIMARY_TEST_UUID):
-    out = await _extract(db, pages)
+async def _store(db, doc_id, pages, pid=PRIMARY_TEST_UUID, category=CATEGORY):
+    out = await _extract(db, pages, category=category)
     return await clinical_store.store_document(
         db, patient_id=pid, document_id=doc_id, items=out["items"], document_date=DAY,
         birth_dates={DOB}, model="mock-model",
@@ -167,17 +171,34 @@ def test_prompt_is_versioned_with_two_or_more_worked_examples_per_kind():
     assert lx.RESPONSE_FORMATS[lx.ONCOLOGY] == lx.RESPONSE_FORMAT
 
 
+# the category of the document each worked example stands for (#1095: an
+# undated biomarker needs a pathology / genetics document, an undated lesion,
+# finding or conclusion an imaging report)
+EXAMPLE_CATEGORY = {
+    lx._EX1: "genetics",
+    lx._EX2: "imaging",
+    lx._EX3: "pathology",
+    lx._EX4: "report",
+    lx._EX5: "imaging",
+    lx._EX6: "report",
+    lx._EX7: "imaging",
+    lx._EX8: "imaging",
+    lx._EX9: "imaging",
+}
+
+
 async def test_every_worked_example_verifies_as_machine(db):
     """The examples teach the model exactly what the verifier accepts (both profiles)."""
     vocab = await _vocab(db)
     for page, answer in lx.EXAMPLES + lx.GENERAL_EXAMPLES:
+        category = EXAMPLE_CATEGORY.get(page, "genetics")  # the general pages: GEX3 genetics
         for kind, raws in answer.items():
             for raw in raws:
                 cand, why = lx.normalize_item(kind, raw)
                 assert why is None
                 item = vc.verify_item(
                     {**cand, "page_number": 1}, page_text=page, vocab=vocab,
-                    report_date=DAY, birth_dates={DOB},
+                    report_date=DAY, birth_dates={DOB}, document_category=category,
                 )  # fmt: skip
                 assert item["verification"] == "machine", (kind, item["reasons"])
 
@@ -281,7 +302,7 @@ async def test_correct_items_pass_and_a_birth_date_never_does(db):
 
     def check(c):
         return vc.verify_item(c, page_text=NEG_PAGE, vocab=vocab, report_date=DAY,
-                              birth_dates={DOB})  # fmt: skip
+                              birth_dates={DOB}, document_category="imaging")  # fmt: skip
 
     assert check(_med())["verification"] == "machine"
     assert check(_med())["derived"]["basis"] == "flat"
@@ -341,7 +362,7 @@ def _size(line: int, size: str, unit: str | None) -> dict:
 )
 async def test_printed_lesion_size_forms_convert_to_mm(db, cand, dims_mm):
     item = vc.verify_item(cand, page_text=SIZE_PAGE, vocab=await _vocab(db), report_date=DAY,
-                          birth_dates={DOB})  # fmt: skip
+                          birth_dates={DOB}, document_category="imaging")  # fmt: skip
     assert item["verification"] == "machine", item["reasons"]
     assert item["derived"]["dims_mm"] == dims_mm
     assert item["derived"]["size_mm"] == max(dims_mm)
@@ -411,7 +432,8 @@ async def test_round_trip_stores_every_kind_with_provenance(seeded):
     stored = {k: v.get("added", 0) for k, v in {**res_a["stored"]}.items()}
     assert stored["conditions"] == len(["primary", "metastasis"])
     assert stored["biomarkers"] == len(["KRAS", "NRAS", "MSI"])
-    assert stored["lesions"] == 4
+    assert stored["lesions"] == 3  # #1095: the earlier CT size is no lesion of its own
+    assert stored["conclusions"] == 1
     assert stored["planned_encounters"] == len(["CT", "visit"])
     assert res_b["stored"]["cancer_stages"]["added"] == 1
 
@@ -478,9 +500,16 @@ async def test_round_trip_stores_every_kind_with_provenance(seeded):
     assert june["value_canonical"] == 31 and june["unit_canonical"] == "mm"
     assert json.loads(june["metadata_json"])["imaging_procedure_id"] == procs["CT"]["id"]
     two_d = next(r for r in lesions if r["value_text"] == "23 x 18")
-    assert two_d["value_canonical"] == 23 and two_d["occurred_at"] == DAY
-    ct_july = procs["CT hrudníka, brucha a panvy"]["id"]
-    assert json.loads(two_d["metadata_json"])["imaging_procedure_id"] == ct_july
+    assert two_d["value_canonical"] == 23 and two_d["param"] == "Pečeň S7"
+    # #1095: undated on a genetics document → no document date, never machine
+    assert two_d["occurred_at"] is None and two_d["verification"] == "unverified"
+    two_meta = json.loads(two_d["metadata_json"])
+    assert two_meta["unverified_reasons"] == ["date_missing"]
+    assert (two_meta["previous_size_printed"], two_meta["previous_dims_mm"]) == (
+        "27 x 20", [27, 20],
+    )  # fmt: skip
+    assert (two_meta["compared_to"], two_meta["compared_to_date"]) == ("CT 3.4.2027", "2027-04-03")
+    assert not [r for r in lesions if r["value_text"] == "27 x 20"]
 
     encounters = await _rows(db, "encounters", where="status = 'planned'")
     assert {(e["kind"], e["start_at"]) for e in encounters} == {
@@ -500,7 +529,8 @@ async def test_round_trip_stores_every_kind_with_provenance(seeded):
 
 async def test_unverified_items_are_stored_with_their_reasons(seeded):
     db = seeded
-    out = await _extract(db, PAGES_A, births=(DAY,))  # the document date is the "DOB" here
+    # the document date is the "DOB" here (imaging: undated lesions take it)
+    out = await _extract(db, PAGES_A, births=(DAY,), category="imaging")
     lesion = next(
         i for i in out["items"] if i["kind"] == "lesions" and not i["fields"]["date_as_printed"]
     )
@@ -513,7 +543,8 @@ async def test_unverified_items_are_stored_with_their_reasons(seeded):
     await clinical_store.store_document(db, patient_id=PRIMARY_TEST_UUID, document_id=DOC_A,
                                         items=out["items"], document_date=DAY,
                                         birth_dates={DAY})  # fmt: skip
-    rows = [r for r in await _active(db, "clinical_records") if r["verification"] == "unverified"]
+    rows = [r for r in await _active(db, "clinical_records") if r["verification"] == "unverified"
+            and r["code"] == "LESION_SIZE" and r["occurred_at"] == DAY]  # fmt: skip
     assert rows and all("birth_date" in json.loads(r["metadata_json"])["unverified_reasons"]
                         for r in rows)  # fmt: skip
     prov = await _rows(db, "provenance", where="target_type = 'fact'")
@@ -620,7 +651,7 @@ async def test_timeline_overview_and_treatment_list_return_the_new_kinds(seeded)
     undated = next(r for r in cond if r["title"].startswith("Metastázy"))
     assert undated["date_source"] == "document" and undated["at"] == DAY
     imaging = json.loads(await cf.timeline(ctx, kinds=["imaging"]))["rows"]
-    assert any(r["title"] == "Lesion size" and r["detail"] == "S8" for r in imaging)
+    assert any(r["title"] == "Lesion size" and r["detail"] == "S7" for r in imaging)
 
     overview = json.loads(await cf.patient_overview(ctx))
     dm = overview["diagnoses_and_markers"]
@@ -666,8 +697,10 @@ async def test_preview_writes_nothing_and_reports_counts_only(seeded, local_mode
     assert job["state"] == "done", job
     assert await _snapshot(db) == before
     totals = job["report"]["totals"]
-    lesions_taught = sum(len(ANSWERS[p]["lesions"]) for p in PAGES_A + PAGES_B)
-    assert totals["counts"]["lesions"] == {"machine": lesions_taught, "unverified": 0}
+    taught = [it for p in PAGES_A + PAGES_B for it in ANSWERS[p]["lesions"]]
+    dated = sum(1 for it in taught if it["date_as_printed"])
+    # #1095: on a report / discharge document an undated lesion gets no date
+    assert totals["counts"]["lesions"] == {"machine": dated, "unverified": len(taught) - dated}
     assert totals["counts"]["diagnoses"]["machine"] == len(["C18.7", "meta", "C20"])
     assert all(d["result"] == "previewed" for d in job["report"]["documents"])
     assert set(seen) == {"curated clinical extraction"}
