@@ -3677,7 +3677,8 @@ async def _all_birth_dates(db, pid: str) -> set[str]:
 _CLINICAL_DOC_KEYS = (
     "method", "profile", "pages", "pages_used", "pages_not_assessed", "pages_truncated",
     "page_errors", "error_kinds", "answer_sources", "page_diagnostics", "warnings", "dob_known",
-    "birth_date_guard", "counts", "unverified_reasons", "dropped", "imaging", "seconds",
+    "birth_date_guard", "counts", "unverified_reasons", "dropped", "imaging", "calls_by_profile",
+    "seconds",
     *DATE_NULL_KEYS,
 )  # fmt: skip
 

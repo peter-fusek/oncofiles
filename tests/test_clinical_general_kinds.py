@@ -45,13 +45,16 @@ SRC = Path(__file__).parent.parent / "src" / "oncofiles"
 
 # The requests, locked. SHA-256 hex digests with the digits spelled as letters
 # (0-9 -> g-p), so the lock carries no digit runs (the local fixture guard
-# compares number runs). v12 (#1095) and v13 (#1104) changed the oncology
+# compares number runs). v12 (#1095), v13 and v14 (#1104) changed the oncology
 # request on purpose (v10 digests "oodchhbj..." / "pjncjhbl...", v12
-# "nhjkdbhp..." / "jgfekaia..."); the general request is the v11 one, byte for
-# byte.
+# "nhjkdbhp..." / "jgfekaia...", v13 "clkelahb..." / "aanplimn..."); v14 moved
+# the imaging kinds into their own request; the general request is the v11
+# one, byte for byte.
 _HEX = str.maketrans("0123456789", "ghijklmnop")
-V13_PROMPT_SHA256 = "clkelahbakjmioccpnopkiemgpfpocbhnageepjfhhpjcffeikbjgoglpapcpbao"
-V13_RESPONSE_FORMAT_SHA256 = "aanplimnfdjhhmcceceaielhoaacaakjaekanlffkhbgdfkonnkkhkfneecbfmpb"
+V14_PROMPT_SHA256 = "dpkknnhjinckeeihfifgkikjbnpnkmcelmbhmfflicfaceoeebepcgddfhjjfidg"
+V14_RESPONSE_FORMAT_SHA256 = "hjjchlchamfmglheoblfbkobmmecekmphlnlkhlljhfkhoaifiodcnodjchhjnkd"
+V14_IMAGING_PROMPT_SHA256 = "jlinmppeebmhdaekiihlbdpakgjlhldiappjaajabeakfknbnhgjjpjggigmblcf"
+V14_IMAGING_FORMAT_SHA256 = "bhjnlidpepephmbjnafidccmgbcnjjhjaolebhilnphfglhoidclneaeaajbpkol"
 V11_GENERAL_PROMPT_SHA256 = "gickebmdmekilacceoabdgaijlighhapppchkcjgndgglillgodjchkeidndpdhm"
 V11_GENERAL_FORMAT_SHA256 = "gapfpnbconebknpglahnnbelbaihgmelebgpdejgmjklgfjfmegdjoaebhmgfkff"
 
@@ -66,10 +69,13 @@ def model_chat(system, user, info=None, **kw):
     one profile, so a wrong prompt fails here)."""
     page = user.split("\n", 1)[1]
     profile, answer = ANSWERS[page]
-    if page == lx._EX6:  # the empty page is an example in both profiles
-        profile = lx.GENERAL if system == lx.GENERAL_SYSTEM_PROMPT else lx.ONCOLOGY
+    if page == lx._EX6:  # the empty page is an example in every profile
+        profile = next(p for p, s in lx.SYSTEM_PROMPTS.items() if s == system)
         answer = {k: [] for k in lx.PROFILE_KINDS[profile]}
+    if profile == lx.ONCOLOGY and system == lx.IMAGING_SYSTEM_PROMPT:
+        profile = lx.IMAGING  # v14: an oncology-patient page may get the imaging request
     assert system == lx.SYSTEM_PROMPTS[profile], "page sent with the other profile's prompt"
+    answer = {k: v for k, v in answer.items() if k in lx.PROFILE_KINDS[profile]}
     if info is not None:
         info["finish_reason"] = "stop"
     return json.dumps(answer, ensure_ascii=False)
@@ -156,11 +162,14 @@ def local_model(monkeypatch):
 # ── profiles: the oncology request is unchanged ─────────────────────────
 
 
-def test_requests_are_locked_oncology_v13_general_v11():
-    assert lx.EXTRACTOR_VERSION == "llm-clinical-v13"
-    assert _digest(lx.SYSTEM_PROMPT.encode()) == V13_PROMPT_SHA256
+def test_requests_are_locked_oncology_imaging_v14_general_v11():
+    assert lx.EXTRACTOR_VERSION == "llm-clinical-v14"
+    assert _digest(lx.SYSTEM_PROMPT.encode()) == V14_PROMPT_SHA256
     fmt = json.dumps(lx.RESPONSE_FORMAT, sort_keys=True).encode()
-    assert _digest(fmt) == V13_RESPONSE_FORMAT_SHA256
+    assert _digest(fmt) == V14_RESPONSE_FORMAT_SHA256
+    assert _digest(lx.IMAGING_SYSTEM_PROMPT.encode()) == V14_IMAGING_PROMPT_SHA256
+    imaging_fmt = json.dumps(lx.RESPONSE_FORMATS[lx.IMAGING], sort_keys=True).encode()
+    assert _digest(imaging_fmt) == V14_IMAGING_FORMAT_SHA256
     assert _digest(lx.GENERAL_SYSTEM_PROMPT.encode()) == V11_GENERAL_PROMPT_SHA256
     general_fmt = json.dumps(lx.RESPONSE_FORMATS[lx.GENERAL], sort_keys=True).encode()
     assert _digest(general_fmt) == V11_GENERAL_FORMAT_SHA256
@@ -175,7 +184,8 @@ def test_requests_are_locked_oncology_v13_general_v11():
     ("patient_type", "category", "profile"),
     [
         ("oncology", "report", "oncology"), ("oncology", "genetics", "oncology"),
-        (None, None, "oncology"), ("oncology", "vaccination", "general"),
+        (None, None, "oncology"), ("oncology", "imaging", "imaging"),
+        ("general", "imaging", "general"), ("oncology", "vaccination", "general"),
         ("oncology", "preventive", "general"), ("oncology", "dental", "general"),
         ("general", "report", "general"), ("general", "genetics", "general"),
     ],
@@ -214,10 +224,15 @@ async def test_oncology_documents_give_the_same_items_as_before(db):
     """Regression: each oncology example, as a document of its category,
     extracts to exactly its taught items, all machine."""
     for page, answer in lx.EXAMPLES:
-        out = await _extract(db, [page], profile=lx.ONCOLOGY, category=ONCOLOGY_CATEGORY[page])
-        assert out["profile"] == "oncology"
-        assert set(out["counts"]) == set(lx.PROFILE_KINDS["oncology"])
-        taught = {k: len(answer[k]) for k in lx.PROFILE_KINDS["oncology"]}
+        category = ONCOLOGY_CATEGORY[page]
+        profile = lx.profile_for("oncology", category)
+        out = await _extract(db, [page], profile=lx.ONCOLOGY, category=category)
+        assert out["profile"] == profile  # v14: an imaging report is the imaging profile
+        assert set(out["counts"]) == set(lx.document_kinds(profile))
+        # only the kinds of the requests this page gets (v14: an imaging report
+        # gets the imaging request only, an oncology page with a CT block both)
+        asked = {k for p in lx.page_profiles(profile, page) for k in lx.PROFILE_KINDS[p]}
+        taught = {k: len(answer[k]) if k in asked else 0 for k in out["counts"]}
         assert {k: c["machine"] for k, c in out["counts"].items()} == taught
         assert all(c["unverified"] == 0 for c in out["counts"].values())
         assert not out["pages_not_assessed"] and not out["dropped"]
@@ -420,7 +435,7 @@ async def test_an_oncology_patient_keeps_the_oncology_request(seeded, local_mode
     await asyncio.wait_for(tool._reocr_jobs[PRIMARY_TEST_UUID]["task"], 10)
     job = json.loads(await tool.curated_reocr_status(_ctx(db)))
     (doc,) = job["report"]["documents"]
-    assert doc["profile"] == "oncology" and set(doc["counts"]) == set(lx.PROFILE_KINDS["oncology"])
+    assert doc["profile"] == "oncology" and set(doc["counts"]) == set(lx.document_kinds("oncology"))
 
 
 # ── infra condition: the v11 bump never re-extracts anything by itself ──

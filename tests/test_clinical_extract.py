@@ -51,7 +51,7 @@ HARD_TABLES = (
 
 def model_chat(system, user, info=None, **kw):
     """The mocked local model: the worked-example answer of the page it is shown."""
-    assert system == lx.SYSTEM_PROMPT
+    assert system in lx.SYSTEM_PROMPTS.values()
     if info is not None:
         info["finish_reason"] = "stop"
     return json.dumps(ANSWERS[user.split("\n", 1)[1]], ensure_ascii=False)
@@ -219,8 +219,8 @@ def test_normalisation_drops_items_without_evidence_or_required_values():
 
 
 def test_parse_answer_is_robust():
-    body = json.dumps({"diagnoses": [], "lesions": [{"x": 1}]})
-    assert lx.parse_answer(f"<think>hm</think>```json\n{body}\n```")["lesions"] == [{"x": 1}]
+    body = json.dumps({"diagnoses": [], "medications": [{"x": 1}]})
+    assert lx.parse_answer(f"<think>hm</think>```json\n{body}\n```")["medications"] == [{"x": 1}]
     assert lx.parse_answer(f"Here: {body} done")["cycles"] == []
     with pytest.raises(llm.LocalLLMError):
         lx.parse_answer("no json at all")
@@ -398,7 +398,7 @@ def test_the_cm_worked_example_copies_the_label_as_printed():
     assert lesion["unit_as_printed"] == "cm" and "2031" in lesion["exam_date_as_printed"]
     assert lesion["date_evidence"] in page and lesion["date_as_printed"] is None
     assert all(w in page for w in lesion["lesion_as_printed"].split())  # never "liver S6"
-    assert "null if not printed" in lx.SYSTEM_PROMPT
+    assert "null if not printed" in lx.IMAGING_SYSTEM_PROMPT
 
 
 def test_dates_keep_their_printed_precision():
@@ -886,14 +886,23 @@ def _reasoning_chat(body_for):
         if info is not None:
             info["finish_reason"] = "stop"
             info["raw_content"] = ""
-            info["reasoning_content"] = body_for(user.split("\n", 1)[1])
+            info["reasoning_content"] = body_for(user.split("\n", 1)[1], system)
         return ""
 
     return chat
 
 
+def _profile_answer(page: str, system: str) -> dict:
+    """The taught answer of a page cut to the kinds of the request it got
+    (v14: the oncology and the imaging request ask for disjoint kinds)."""
+    profile = next(p for p, s in lx.SYSTEM_PROMPTS.items() if s == system)
+    return {k: ANSWERS[page][k] for k in lx.PROFILE_KINDS[profile]}
+
+
 async def test_answer_only_in_reasoning_channel_is_read(db):
-    one_json = _reasoning_chat(lambda page: json.dumps(ANSWERS[page], ensure_ascii=False))
+    one_json = _reasoning_chat(
+        lambda page, system: json.dumps(_profile_answer(page, system), ensure_ascii=False)
+    )
     via_reasoning = await _extract(db, PAGES_A, chat=one_json)
     via_content = await _extract(db, PAGES_A)
     assert via_reasoning["page_errors"] == 0
@@ -907,13 +916,16 @@ async def test_answer_only_in_reasoning_channel_is_read(db):
     assert all(c["machine"] == 0 for c in via_reasoning["counts"].values())
     assert via_reasoning["unverified_reasons"].get("llm_reasoning_channel") == total
     assert all(it["verification"] == "unverified" for it in via_reasoning["items"])
-    assert via_reasoning["answer_sources"] == {"reasoning": len(PAGES_A)}
-    assert via_content["answer_sources"] == {"content": len(PAGES_A)}
+    # one source per model call (v14: an oncology page with an imaging block gets two)
+    calls = sum(via_content["calls_by_profile"].values())
+    assert calls == 2 * len(PAGES_A)
+    assert via_reasoning["answer_sources"] == {"reasoning": calls}
+    assert via_content["answer_sources"] == {"content": calls}
 
 
 async def test_ambiguous_reasoning_channel_leaves_page_not_assessed(db):
-    def draft_plus_final(page):
-        answer = json.dumps(ANSWERS[page], ensure_ascii=False)
+    def draft_plus_final(page, system):
+        answer = json.dumps(_profile_answer(page, system), ensure_ascii=False)
         return f"draft {answer} final {answer}"
 
     out = await _extract(db, PAGES_A[:1], chat=_reasoning_chat(draft_plus_final))
@@ -1002,7 +1014,11 @@ async def test_preview_overrides_are_used_and_echoed(seeded, local_model, monkey
                 "presence_penalty": 1.5, "max_tokens": 4000, "timeout": 300.0}  # fmt: skip
     assert seen and all(s == expected for s in seen)
     doc = report["documents"][0]
-    assert set(doc["page_diagnostics"]) == {"1", "2"} and doc["warnings"] == []
+    # v14: both pages carry a CT block, so each also gets the imaging request
+    assert set(doc["page_diagnostics"]) == {
+        key for n in range(1, len(PAGES_A) + 1) for key in (str(n), f"{n}:imaging")
+    }
+    assert doc["warnings"] == []
     assert all(p["sampling"] == "qwen" for p in doc["page_diagnostics"].values())
     # a later preview without overrides is back on the env settings
     tool._reocr_jobs.clear()

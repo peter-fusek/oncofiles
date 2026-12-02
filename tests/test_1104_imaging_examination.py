@@ -89,7 +89,7 @@ def _lesion(exam, line, context, evidence, **extra):
 
 
 def _answer(**lists):
-    return {k: lists.get(k, []) for k in lx.PROFILE_KINDS[lx.ONCOLOGY]}
+    return {k: lists.get(k, []) for k in lx.ONCOLOGY_DOCUMENT_KINDS}
 
 
 def _quote_answer(page):
@@ -160,7 +160,7 @@ ANSWERS = {
 
 
 def chat(system, user, info=None, **kw):
-    assert system == lx.SYSTEM_PROMPT
+    assert system in lx.SYSTEM_PROMPTS.values()
     if info is not None:
         info["finish_reason"] = "stop"
     return json.dumps(ANSWERS[user.split("\n", 1)[1]], ensure_ascii=False)
@@ -621,3 +621,108 @@ def test_a_month_date_is_the_reports_own_examination_only_in_the_same_month():
     assert vc._own_examination(month, DOC_DATE[DOC_LATER]) is False
     day = {"iso": EXAM_DAY, "precision": "day"}
     assert vc._own_examination(day, DOC_DATE[DOC_LATER]) is False
+
+
+# ── v14: the imaging request is its own profile (context overflow, prod dry run) ──
+
+
+@pytest.mark.parametrize("profile", sorted(lx.PROFILE_KINDS))
+def test_every_request_fits_the_context_with_room_for_answer_and_page(profile):
+    from oncofiles import config
+
+    prompt = lx.SYSTEM_PROMPTS[profile]
+    assert len(prompt) < lx.MAX_SYSTEM_PROMPT_CHARS, (profile, len(prompt))
+    prompt_tokens = len(prompt) / lx.CHARS_PER_TOKEN
+    budget = prompt_tokens + config.LLM_EXTRACT_ANSWER_BUDGET + lx.PAGE_TOKEN_ALLOWANCE
+    assert budget < lx.CONTEXT_TOKENS, (profile, budget)
+    # the cap itself leaves that room too, so a future prompt under it still fits
+    cap = lx.MAX_SYSTEM_PROMPT_CHARS / lx.CHARS_PER_TOKEN
+    assert cap + config.LLM_EXTRACT_ANSWER_BUDGET + lx.PAGE_TOKEN_ALLOWANCE < lx.CONTEXT_TOKENS
+
+
+def test_the_requests_ask_for_disjoint_kinds():
+    onc, img = set(lx.PROFILE_KINDS[lx.ONCOLOGY]), set(lx.PROFILE_KINDS[lx.IMAGING])
+    assert not onc & img  # two requests on one page never return one kind twice
+    assert set(lx.EXAM_KINDS) == img
+    assert set(lx.ONCOLOGY_DOCUMENT_KINDS) == onc | img
+    for page, _ in lx.IMAGING_EXAMPLES:
+        assert page in lx.IMAGING_SYSTEM_PROMPT and (
+            page == lx._EX6 or page not in lx.SYSTEM_PROMPT or page in dict(lx.ONCOLOGY_EXAMPLES)
+        )
+    assert lx._EX8 not in lx.SYSTEM_PROMPT and lx._EX7 not in lx.SYSTEM_PROMPT
+
+
+def test_page_profiles_follow_the_category_and_the_imaging_block():
+    assert lx.profile_for("oncology", "imaging") == lx.IMAGING
+    assert lx.page_profiles(lx.ONCOLOGY, QUOTE_A) == (lx.ONCOLOGY, lx.IMAGING)
+    assert lx.page_profiles(lx.ONCOLOGY, REQUEST) == (lx.ONCOLOGY, lx.IMAGING)
+    plain = "Ambulantná kontrola, pacientka bez ťažkostí. CT bude doplnené."
+    assert lx.page_profiles(lx.ONCOLOGY, plain) == (lx.ONCOLOGY,)  # a mention, no block
+    assert lx.page_profiles(lx.IMAGING, plain) == (lx.IMAGING,)
+    assert lx.page_profiles(lx.GENERAL, QUOTE_A) == (lx.GENERAL,)  # general stays itself
+    assert lx.has_imaging_block(f"{QUOTE_EXAM}:") and not lx.has_imaging_block("Záver:")
+
+
+async def test_an_imaging_report_gets_only_the_imaging_request(db):
+    seen = []
+
+    def spy(system, user, **kw):
+        seen.append(next(p for p, s in lx.SYSTEM_PROMPTS.items() if s == system))
+        return chat(system, user, **kw)
+
+    with local_only("test"):
+        out = lx.extract_document(
+            [(1, REPORT)],
+            vocab=await _vocab(db),
+            report_date=EXAM_DAY,
+            birth_dates={DOB},
+            chat=spy,
+            document_category="imaging",
+        )
+        quote = lx.extract_document([(1, QUOTE_A)], vocab=await _vocab(db),
+                                    report_date=DOC_DATE[DOC_QA], birth_dates={DOB}, chat=spy,
+                                    document_category="report")  # fmt: skip
+    assert seen == [lx.IMAGING, lx.ONCOLOGY, lx.IMAGING]
+    assert out["profile"] == lx.IMAGING and out["calls_by_profile"] == {lx.IMAGING: 1}
+    assert set(out["counts"]) == set(lx.PROFILE_KINDS[lx.IMAGING])
+    assert quote["calls_by_profile"] == {lx.IMAGING: 1, lx.ONCOLOGY: 1}
+    assert set(quote["page_diagnostics"]) == {"1", "1:imaging"}
+    assert quote["page_diagnostics"]["1:imaging"]["profile"] == lx.IMAGING
+    assert quote["counts"]["lesions"]["machine"] == 1  # read by the imaging request
+
+
+async def test_a_page_whose_imaging_request_fails_is_not_assessed(db):
+    def broken_imaging(system, user, info=None, **kw):
+        if system == lx.IMAGING_SYSTEM_PROMPT:
+            if info is not None:
+                info["finish_reason"] = "length"
+            return "{"
+        return chat(system, user, info=info, **kw)
+
+    with local_only("test"):
+        out = lx.extract_document([(1, QUOTE_A)], vocab=await _vocab(db),
+                                  report_date=DOC_DATE[DOC_QA], birth_dates={DOB},
+                                  chat=broken_imaging, document_category="report")  # fmt: skip
+    assert out["pages_not_assessed"] == [1] and out["items"] == []
+
+
+async def test_findings_beyond_the_page_cap_are_counted_never_silent(db):
+    lines = QUOTE_A.splitlines()
+    one = ANSWERS[QUOTE_A]["findings"][0]
+    extra = lx.MAX_FINDINGS_PER_PAGE + len(lines)
+    flood = {**ANSWERS[QUOTE_A], "findings": [one] * extra}
+
+    def flooding(system, user, info=None, **kw):
+        if info is not None:
+            info["finish_reason"] = "stop"
+        kinds = lx.PROFILE_KINDS[next(p for p, s in lx.SYSTEM_PROMPTS.items() if s == system)]
+        return json.dumps({k: flood[k] for k in kinds}, ensure_ascii=False)
+
+    with local_only("test"):
+        out = lx.extract_document([(1, QUOTE_A)], vocab=await _vocab(db),
+                                  report_date=DOC_DATE[DOC_QA], birth_dates={DOB},
+                                  chat=flooding, document_category="report")  # fmt: skip
+    found = out["counts"]["findings"]
+    assert found["machine"] + found["unverified"] == lx.MAX_FINDINGS_PER_PAGE
+    assert out["dropped"]["findings:over_page_cap"] == extra - lx.MAX_FINDINGS_PER_PAGE
+    assert "one finding item per site" in lx.IMAGING_SYSTEM_PROMPT.lower()

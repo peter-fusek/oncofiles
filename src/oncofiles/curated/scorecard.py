@@ -71,7 +71,9 @@ LAB_KIND = "lab"
 _CODE = re.compile(r"[A-Za-z0-9_:.\-]{1,64}")
 _PAGE_NUMBERS = ("seconds", "prompt_tokens", "completion_tokens", "reasoning_tokens", "items",
                  "date_null_items")  # fmt: skip
-_PAGE_CODES = ("finish_reason", "error_kind", "answer_source")
+_PAGE_CODES = ("finish_reason", "error_kind", "answer_source", "profile")
+# a page key: "<page>", or "<page>:<profile>" for its second request (#1104 v14)
+_PAGE_KEY = re.compile(r"\d+(?::[a-z]+)?")
 _LAB_COUNTS = (
     "rule_facts", "llm_facts", "agree", "agree_machine", "value_mismatch", "date_mismatch",
     "rule_only", "llm_only", "llm_no_value", "llm_uncoded", "parser_crosscheck",
@@ -124,7 +126,7 @@ def page_card(diag: dict) -> dict:
 
 def _pages(entry: dict) -> dict[str, dict]:
     diags = entry.get("page_diagnostics") or {}
-    return {str(n): page_card(d) for n, d in diags.items() if str(n).isdigit()}
+    return {str(n): page_card(d) for n, d in diags.items() if _PAGE_KEY.fullmatch(str(n))}
 
 
 def _base(entry: dict, kind: str) -> dict:
@@ -295,6 +297,26 @@ def _dates(pages: list[dict]) -> dict:
     return out
 
 
+def _profile_totals(pages: list[dict]) -> dict[str, dict]:
+    """Per request profile (#1104 v14: oncology, imaging, general): model
+    calls, prompt-token headroom and speed. A page card without a profile
+    (a lab card, an older report) is left out."""
+    out: dict[str, dict] = {}
+    for profile in sorted({p["profile"] for p in pages if p.get("profile")}):
+        mine = [p for p in pages if p.get("profile") == profile]
+        prompts = [p["prompt_tokens"] for p in mine if p.get("prompt_tokens") is not None]
+        seconds = [p["seconds"] for p in mine if p.get("seconds") is not None]
+        out[profile] = {
+            "calls": len(mine),
+            "prompt_tokens_max": max(prompts) if prompts else None,
+            "seconds_p95": percentile(seconds, 0.95),
+            "truncations": sum(
+                1 for p in mine if p["finish_reason"] == "length" or p["error_kind"] == "truncated"
+            ),
+        }
+    return out
+
+
 def totals(cards: list[dict], *, requested: int = 0, missing: int = 0) -> dict:
     """Sums over the document cards — counts, percentages and codes only."""
     pages = [p for c in cards for p in (c.get("page") or {}).values()]
@@ -361,6 +383,7 @@ def totals(cards: list[dict], *, requested: int = 0, missing: int = 0) -> dict:
             "prompt_tokens_p95": percentile(prompts, 0.95),
             "prompt_tokens_max": max(prompts) if prompts else None,
         },
+        "profiles": _profile_totals(pages),
         "trust": {
             "items": machine + unverified,
             "machine": machine,
