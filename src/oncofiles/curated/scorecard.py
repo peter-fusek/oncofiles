@@ -252,6 +252,7 @@ def totals(cards: list[dict], *, requested: int = 0, missing: int = 0) -> dict:
     over = sum(1 for p in pages if (p["reasoning_tokens"] or 0) > REASONING_TOKENS_MAX)
     seconds = [p["seconds"] for p in pages if p["seconds"] is not None]
     tokens = [p["completion_tokens"] for p in pages if p["completion_tokens"] is not None]
+    prompts = [p["prompt_tokens"] for p in pages if p.get("prompt_tokens") is not None]
     by_kind: dict[str, dict[str, int]] = {}
     reasons: dict[str, int] = {}
     drops: dict[str, int] = {}
@@ -305,6 +306,9 @@ def totals(cards: list[dict], *, requested: int = 0, missing: int = 0) -> dict:
             "seconds_total": round(sum(seconds), 1),
             "completion_tokens_p50": percentile(tokens, 0.5),
             "completion_tokens_p95": percentile(tokens, 0.95),
+            # headroom against the context window (a longer prompt, a dense page)
+            "prompt_tokens_p95": percentile(prompts, 0.95),
+            "prompt_tokens_max": max(prompts) if prompts else None,
         },
         "trust": {
             "items": machine + unverified,
