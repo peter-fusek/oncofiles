@@ -316,15 +316,23 @@ async def confirm_lesion_link(
             "detail": "the track would hold two lesions of one examination",
         })  # fmt: skip
     else:
-        await db.record_lesion_link_review(
-            patient_id=pid, link_uuid=link.link_id, earlier_fact_uuid=link.earlier.fact_id,
-            later_fact_uuid=link.later.fact_id, earlier_document_id=link.earlier.document_id,
-            later_document_id=link.later.document_id, decision=decision, proposed_as=link.rule,
-            match_reason=link.match_reason, decided_by=_agent_user(),
-        )  # fmt: skip
+        try:
+            await db.record_lesion_link_review(
+                patient_id=pid, link_uuid=link.link_id, earlier_key=link.earlier.key,
+                later_key=link.later.key, earlier_fact_uuid=link.earlier.fact_id,
+                later_fact_uuid=link.later.fact_id, earlier_document_id=link.earlier.document_id,
+                later_document_id=link.later.document_id, decision=decision,
+                proposed_as=link.rule, match_reason=link.match_reason, decided_by=_agent_user(),
+                supersede_ids=[i for i in link.review_ids if i is not None],
+            )  # fmt: skip
+        except ValueError as exc:
+            logger.warning("confirm_lesion_link: refused (%s)", type(exc).__name__)
+            await _log(ctx, db, pid=pid, tool=tool, inputs=inputs, outputs={"error": "invalid"},
+                       status="error", started=started)  # fmt: skip
+            return json.dumps({"error": "invalid_input", "link_id": link_id})
         status = decision
         resolved = await resolved_now()
-        link = resolved.by_id[link.link_id]
+        link = resolved.by_id.get(link.link_id, link)
     track = resolved.track_of.get(link.later.row_id)
     await _log(ctx, db, pid=pid, tool=tool, inputs=inputs,
                outputs={"status": status, "rule": link.rule, "tracked": bool(track)},

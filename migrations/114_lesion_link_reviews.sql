@@ -7,6 +7,12 @@
 --
 --   link_uuid:            the link id (UUIDv5 over the patient and the two
 --                         lesions' printed identity), stable across re-extraction.
+--   earlier_key /
+--   later_key:            the two lesions' printed identity (examination key,
+--                         label, organ, segment, side; oncofiles.lesion_links.
+--                         lesion_key). A confirmed link is rebuilt from them
+--                         while both lesions exist, also when the rule no longer
+--                         proposes the pair; no match = an orphaned review.
 --   earlier_fact_uuid /
 --   later_fact_uuid:      the stable fact ids of the two lesion rows at the time
 --                         of the decision (audit; llm-clinical rows get new ids
@@ -21,6 +27,8 @@ CREATE TABLE IF NOT EXISTS lesion_link_reviews (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
     patient_id          TEXT    NOT NULL REFERENCES patients(patient_id),
     link_uuid           TEXT    NOT NULL,
+    earlier_key         TEXT    NOT NULL,
+    later_key           TEXT    NOT NULL,
     earlier_fact_uuid   TEXT,
     later_fact_uuid     TEXT,
     earlier_document_id INTEGER NOT NULL REFERENCES documents(id),

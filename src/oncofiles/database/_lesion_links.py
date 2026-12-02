@@ -1,9 +1,10 @@
 """A person's decisions on lesion links across imaging examinations (#1102).
 
 The links are computed at read time (``oncofiles.lesion_links``); this table
-(migration 114) keeps only the confirm / reject decision per link id. One
-active row per (patient, link); a new decision soft-deletes the previous one,
-nothing is ever deleted (#734). Every helper takes a keyword-only
+(migration 114) keeps the confirm / reject decision per link with the two
+lesions' printed identity keys, so a confirmed link can be rebuilt while both
+lesions exist. A new decision soft-deletes the earlier decisions on the same
+link; nothing is ever deleted (#734). Every helper takes a keyword-only
 ``patient_id`` and filters on it in SQL; a decision is recorded only when
 both source documents belong to that patient.
 """
@@ -19,22 +20,24 @@ _NOW = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
 
 
 class LesionLinksMixin(DatabaseBase):
-    async def lesion_link_reviews(self, *, patient_id: str) -> dict[str, dict]:
-        """Active decisions of one patient, by link id."""
+    async def lesion_link_reviews(self, *, patient_id: str) -> list[dict]:
+        """Active decisions of one patient, oldest first."""
         async with self.db.execute(
-            "SELECT id, link_uuid, earlier_fact_uuid, later_fact_uuid, earlier_document_id, "
-            "later_document_id, decision, proposed_as, match_reason, created_at "
-            "FROM lesion_link_reviews WHERE patient_id = ? AND deleted_at IS NULL ORDER BY id",
+            "SELECT id, link_uuid, earlier_key, later_key, earlier_fact_uuid, later_fact_uuid, "
+            "earlier_document_id, later_document_id, decision, proposed_as, match_reason, "
+            "created_at FROM lesion_link_reviews WHERE patient_id = ? AND deleted_at IS NULL "
+            "ORDER BY id",
             (patient_id,),
         ) as cur:
-            rows = [dict(r) for r in await cur.fetchall()]
-        return {r["link_uuid"]: r for r in rows}
+            return [dict(r) for r in await cur.fetchall()]
 
     async def record_lesion_link_review(
         self,
         *,
         patient_id: str,
         link_uuid: str,
+        earlier_key: str,
+        later_key: str,
         earlier_fact_uuid: str | None,
         later_fact_uuid: str | None,
         earlier_document_id: int,
@@ -43,14 +46,17 @@ class LesionLinksMixin(DatabaseBase):
         proposed_as: str,
         match_reason: str | None,
         decided_by: str,
+        supersede_ids: list[int] | tuple = (),
     ) -> int:
-        """Store one decision; the previous active one of the link is
-        soft-deleted in the same transaction. Raises ``ValueError`` for an
-        unknown code or a document that is not this patient's."""
+        """Store one decision. The earlier active decisions of this link (same
+        ``link_uuid``, plus ``supersede_ids``: decisions the read side applied
+        to it under another id) are soft-deleted in the same transaction.
+        Raises ``ValueError`` for an unknown code, a missing key or a document
+        that is not this patient's."""
         if decision not in LESION_LINK_DECISIONS or proposed_as not in LESION_LINK_RULES:
             raise ValueError("unknown lesion link decision or rule")
-        if not patient_id or not link_uuid:
-            raise ValueError("patient_id and link_uuid are required")
+        if not patient_id or not link_uuid or not earlier_key or not later_key:
+            raise ValueError("patient_id, link_uuid and both lesion keys are required")
         async with self.db.execute(
             "SELECT COUNT(*) FROM documents WHERE patient_id = ? AND id IN (?, ?)",
             (patient_id, earlier_document_id, later_document_id),
@@ -58,18 +64,22 @@ class LesionLinksMixin(DatabaseBase):
             (owned,) = await cur.fetchone()
         if owned != len({earlier_document_id, later_document_id}):
             raise ValueError("link ends must both belong to the same patient")
+        ids = [int(i) for i in supersede_ids if isinstance(i, int)]
         try:
             await self.db.execute(
                 f"UPDATE lesion_link_reviews SET deleted_at = {_NOW}, deleted_by = ? "
-                "WHERE patient_id = ? AND link_uuid = ? AND deleted_at IS NULL",
-                (decided_by, patient_id, link_uuid),
+                "WHERE patient_id = ? AND deleted_at IS NULL AND (link_uuid = ? "
+                f"OR id IN ({','.join('?' * len(ids)) or 'NULL'}))",
+                (decided_by, patient_id, link_uuid, *ids),
             )
             cur = await self.db.execute(
-                "INSERT INTO lesion_link_reviews (patient_id, link_uuid, earlier_fact_uuid, "
-                "later_fact_uuid, earlier_document_id, later_document_id, decision, "
-                "proposed_as, match_reason, decided_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (patient_id, link_uuid, earlier_fact_uuid, later_fact_uuid, earlier_document_id,
-                 later_document_id, decision, proposed_as, match_reason, decided_by),
+                "INSERT INTO lesion_link_reviews (patient_id, link_uuid, earlier_key, later_key, "
+                "earlier_fact_uuid, later_fact_uuid, earlier_document_id, later_document_id, "
+                "decision, proposed_as, match_reason, decided_by) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (patient_id, link_uuid, earlier_key, later_key, earlier_fact_uuid,
+                 later_fact_uuid, earlier_document_id, later_document_id, decision,
+                 proposed_as, match_reason, decided_by),
             )  # fmt: skip
             await self.db.commit()
         except Exception:

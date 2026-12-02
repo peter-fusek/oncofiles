@@ -521,11 +521,9 @@ async def _imaging_ranking(db, pid: str) -> tuple[imaging_exams.Ranking, dict, d
 async def _lesion_resolved(db, pid: str, ranking, ids: dict):
     """Lesion links across examinations (#1102, read time): machine and
     candidate links of the shown lesions, with people's decisions applied."""
-    links = lesion_links.propose(pid, ranking, ids)
-    if not links:
-        return lesion_links.resolve(pid, [], {})
+    lesions, links = lesion_links.propose(pid, ranking, ids)
     reviews = await db.lesion_link_reviews(patient_id=pid)
-    return lesion_links.resolve(pid, links, {k: v["decision"] for k, v in reviews.items()})
+    return lesion_links.resolve(pid, lesions, links, reviews)
 
 
 def _imaging_hidden_entry(entity: str, hidden: dict, rows: dict, gone_id: int) -> dict:
@@ -1529,7 +1527,10 @@ async def imaging_overview(ctx: Context, patient_slug: str | None = None) -> str
     person), ``candidate_same_as`` + ``match_reason`` + ``match_confidence``
     (possibly the same lesion, identity not printed: never state it as the
     same) and ``lesion_links`` (each with ``link_id`` for
-    ``confirm_lesion_link``). Every row has its document, page, stable
+    ``confirm_lesion_link``). ``lesion_track_id`` changes when an earlier lesion
+    joins the track: never store it as a permanent id. ``orphaned_reviews``
+    counts lesion-link decisions whose lesions are no longer in the record.
+    Every row has its document, page, stable
     ``fact_id`` and verification. Rows read before examinations were recorded
     are counted in ``rows_without_examination``. Read-only.
     """
@@ -1614,6 +1615,8 @@ async def imaging_overview(ctx: Context, patient_slug: str | None = None) -> str
     return _dump({
         "examinations": out,
         "rows_without_examination": unanchored,
+        # #1102: a person's lesion-link decisions whose two lesions are gone
+        "orphaned_reviews": resolved.orphaned_reviews,
         "note": IMAGING_NOTE,
         "llm_note": LLM_NOTE,
     })  # fmt: skip
@@ -1718,7 +1721,8 @@ async def dashboard_feed(
       printed (machine link) or a person confirmed it; ``candidate_same_as``
       (fact ids), ``match_reason`` and ``match_confidence`` mark a lesion that
       is only possibly the same (``identity_not_printed``); ``lesion_links``
-      lists each link with its ``link_id`` for ``confirm_lesion_link``.
+      lists each link with its ``link_id`` for ``confirm_lesion_link``. A
+      ``lesion_track_id`` changes when an earlier lesion joins the track.
     * Pages of at most ``limit`` facts (default 1000, max 2000) and about 140 kB,
       ordered by (at, id). Pass ``next_cursor`` back as ``cursor`` until it is null.
 

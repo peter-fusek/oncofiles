@@ -12,9 +12,12 @@ quote is a copy of a shown row). Nothing is merged, stored or deleted here.
   - the same segment label as printed (whitespace / case folded only);
   - the later lesion's printed previous size (``previous_size_mm``, #1105)
     equals the earlier lesion's size (both in mm);
+  - the same side as printed (both printed and equal after folding, or both
+    empty; a candidate is lenient here);
   - the later lesion's compared examination (``compared_to_date``) matches the
     earlier examination's date at the printed precision, and it is the only
-    examination of that modality on that date holding a lesion of the organ;
+    examination of that modality on that date holding a lesion of the organ
+    (counted over every examination, whatever the rows' verification);
   - one-to-one: no other lesion on either side matches the same way.
 * **Candidate link** (``rule = candidate``, verification ``unverified``,
   reason ``identity_not_printed``): possibly the same lesion. Only for the
@@ -27,17 +30,29 @@ quote is a copy of a shown row). Nothing is merged, stored or deleted here.
   ``MAX_CANDIDATES`` candidates towards one examination gets none (when in
   doubt, no candidate), and an unverified row never takes part.
 * A person **confirms** or **rejects** a link (``confirm_lesion_link``); the
-  decision is stored by ``link_id`` (``lesion_link_reviews``) and wins over
-  the rule: a rejected machine link is no link, a confirmed candidate is one.
+  decision is stored with ``link_id`` AND both lesion keys
+  (``lesion_link_reviews``) and wins over the rule: a rejected machine link is
+  no link, a confirmed candidate is one. A confirmed link is rebuilt from the
+  two stored keys whenever both lesions still exist, also when the rule no
+  longer proposes the pair; a review whose lesions are gone is counted as
+  orphaned, never applied elsewhere.
 * ``lesion_track_id``: the connected lesions of machine and confirmed links,
-  a UUIDv5 over the patient and the track's earliest member. A track that
-  would hold two lesions of one examination gets no id.
+  a UUIDv5 over the patient and the track's earliest member (its lesion key).
+  A track that would hold two lesions of one examination gets no id. The id
+  is stable only while its earliest member is: when an EARLIER lesion joins
+  the track (a new machine link or confirmation towards an older
+  examination), the track id changes. Clients must not store it as a
+  permanent id; the link ids and the stored decisions stay.
 
-Ids are built from a lesion's printed identity (document, its own
-examination key, label, organ, segment, side), not from its fact id:
-llm-clinical fact ids are minted anew by every re-extraction, while the
-printed identity stays, so a person's decision survives a re-extraction. Two
-lesions of one document with the same printed identity are left unlinked.
+**Lesion key** = the row's examination key (``imaging_exams._identity``) +
+label + organ + segment + side, as printed (folded): never the document or
+the fact id. llm-clinical fact ids are minted anew by every re-extraction,
+and which copy of an examination is shown changes when its report arrives;
+the printed identity stays. A shown lesion answers to the keys of every row
+behind it (its hidden copies), so a decision stored under a quote's key
+still applies once the report is shown instead. Two DIFFERENT lesions of one
+examination with the same key (counted over all rows, hidden copies grouped
+with the row they stand behind) are a collision: both stay unlinked.
 Pure; no I/O.
 """
 
@@ -48,6 +63,7 @@ import unicodedata
 import uuid
 from dataclasses import dataclass, field
 
+from oncofiles import imaging_exams
 from oncofiles.curated import imaging_exam
 
 LESION_CODE = "LESION_SIZE"
@@ -181,7 +197,8 @@ class Lesion:
     row_id: int
     fact_id: str | None
     exam: object  # imaging_exams.Examination
-    key: str  # printed identity, the base of link and track ids
+    key: str  # the shown row's own lesion key: the base of link and track ids
+    aliases: frozenset  # the keys of every row behind this lesion (itself included)
     organ: str
     segment: str
     side: str
@@ -209,6 +226,7 @@ class Link:
     match_reason: str
     match_confidence: str
     status: str = ""
+    review_ids: list = field(default_factory=list)  # decisions applied to this link
 
     def __post_init__(self):
         self.status = self.status or self.rule
@@ -254,41 +272,79 @@ def _num(value) -> float | None:
         return None
 
 
-def lesion_key(row: dict, meta: dict) -> str:
+def lesion_key(meta: dict, label) -> str | None:
+    """The printed identity of one lesion row (module docstring), or None
+    without an examination."""
+    ident = imaging_exams._identity(meta)
+    if not ident:
+        return None
     return "|".join((
-        str(row.get("source_document_id") or ""), str(meta.get("examination_key") or ""),
-        norm(row.get("label_original")), norm(meta.get("organ")), norm(meta.get("segment")),
+        ident["key"], norm(label), norm(meta.get("organ")), norm(meta.get("segment")),
         norm(meta.get("side")),
     ))  # fmt: skip
 
 
-def lesions_of(ranking, fact_ids: dict[int, str]) -> list[Lesion]:
-    """The linkable lesions: shown ``LESION_SIZE`` rows of an examination with a
-    printed organ, trusted verification and a printed identity unique within
-    their document."""
-    found: list[Lesion] = []
+def _root(ranking, row_id: int) -> int:
+    """The shown row a hidden row stands behind (itself when shown)."""
+    seen = set()
+    while row_id in ranking.hidden_facts and row_id not in seen:
+        seen.add(row_id)
+        row_id = ranking.hidden_facts[row_id]["keep"]
+    return row_id
+
+
+def _lesion_members(ranking):
     for exam in ranking.examinations.values():
         for m in exam.members:
-            r = m.row
-            if m.entity != "fact" or r.get("code") != LESION_CODE:
-                continue
-            if m.id in ranking.hidden_facts or r.get("verification") not in _TRUSTED:
-                continue
-            if not norm(m.meta.get("organ")):
-                continue
-            found.append(Lesion(
-                row_id=m.id, fact_id=fact_ids.get(m.id), exam=exam, key=lesion_key(r, m.meta),
-                organ=norm(m.meta.get("organ")), segment=norm(m.meta.get("segment")),
-                side=norm(m.meta.get("side")), size=_num(r.get("value_canonical")),
-                prior=_num(m.meta.get("previous_size_mm")),
-                compared_date=str(m.meta.get("compared_to_date") or ""),
-                compared_modality=imaging_exam.modality_of(m.meta.get("compared_to")),
-                document_id=r.get("source_document_id"),
-            ))  # fmt: skip
-    counts: dict[str, int] = {}
-    for les in found:
-        counts[les.key] = counts.get(les.key, 0) + 1
-    return [les for les in found if counts[les.key] == 1]
+            if m.entity == "fact" and m.row.get("code") == LESION_CODE:
+                yield exam, m
+
+
+def lesions_of(ranking, fact_ids: dict[int, str]) -> list[Lesion]:
+    """The linkable lesions: shown ``LESION_SIZE`` rows of an examination with a
+    printed organ, trusted verification and no key collision."""
+    keys_of_root: dict[int, set[str]] = {}
+    roots_of_key: dict[str, set[int]] = {}
+    for _exam, m in _lesion_members(ranking):  # every row, hidden and untrusted too
+        key = lesion_key(m.meta, m.row.get("label_original"))
+        if key is None:
+            continue
+        root = _root(ranking, m.id)
+        keys_of_root.setdefault(root, set()).add(key)
+        roots_of_key.setdefault(key, set()).add(root)
+    collided = {k for k, roots in roots_of_key.items() if len(roots) > 1}
+    found: list[Lesion] = []
+    for exam, m in _lesion_members(ranking):
+        r = m.row
+        if m.id in ranking.hidden_facts or r.get("verification") not in _TRUSTED:
+            continue
+        own = lesion_key(m.meta, r.get("label_original"))
+        aliases = frozenset(keys_of_root.get(m.id, ()))
+        if own is None or not norm(m.meta.get("organ")) or aliases & collided:
+            continue
+        found.append(Lesion(
+            row_id=m.id, fact_id=fact_ids.get(m.id), exam=exam, key=own, aliases=aliases,
+            organ=norm(m.meta.get("organ")), segment=norm(m.meta.get("segment")),
+            side=norm(m.meta.get("side")), size=_num(r.get("value_canonical")),
+            prior=_num(m.meta.get("previous_size_mm")),
+            compared_date=str(m.meta.get("compared_to_date") or ""),
+            compared_modality=imaging_exam.modality_of(m.meta.get("compared_to")),
+            document_id=r.get("source_document_id"),
+        ))  # fmt: skip
+    return found
+
+
+def exam_organs(ranking) -> list[tuple[object, frozenset]]:
+    """Every examination with the organs its lesion rows print, whatever their
+    verification or whether they are shown: the pool machine uniqueness and
+    the candidates' target are counted over."""
+    organs: dict[str, set[str]] = {}
+    exams: dict[str, object] = {}
+    for exam, m in _lesion_members(ranking):
+        if organ := norm(m.meta.get("organ")):
+            organs.setdefault(exam.key, set()).add(organ)
+            exams[exam.key] = exam
+    return [(exams[k], frozenset(v)) for k, v in organs.items()]
 
 
 def link_id(patient_id: str, earlier_key: str, later_key: str) -> str:
@@ -308,45 +364,45 @@ def _sides_differ(a: Lesion, b: Lesion) -> bool:
     return bool(a.side and b.side and side_kind(a.side) != side_kind(b.side))
 
 
-def _compared_exams(later: Lesion, lesions: list[Lesion], *, exact: bool) -> list:
+def _compared_exams(later: Lesion, pool, *, exact: bool) -> list:
     """The earlier examinations the later lesion's printed comparison can
     mean: same modality, date at the printed precision, holding a lesion of
-    its organ. ``exact``: the examination's date must be at least as precise
-    as the printed one (a day inside a printed month); else either way."""
+    its organ (any row). ``exact``: the examination's date must be at least
+    as precise as the printed one (a day inside a printed month); else
+    either way."""
     when, modality = later.compared_date, later.compared_modality or later.modality
-    exams = {}
-    for les in lesions:
-        e = les.exam
-        if e is later.exam or les.organ != later.organ or e.identity["modality"] != modality:
+    out = []
+    for e, organs in pool:
+        if e is later.exam or later.organ not in organs or e.identity["modality"] != modality:
             continue
         d = e.identity["date"]
         if not _before(d, later.date):
             continue
         if d.startswith(when) or (not exact and when.startswith(d)):
-            exams[e.key] = e
-    return list(exams.values())
+            out.append(e)
+    return out
 
 
-def _previous_exam(later: Lesion, lesions: list[Lesion]):
+def _previous_exam(later: Lesion, pool):
     """Without a printed comparison: the latest earlier examination of the
     same modality holding a lesion of the organ (one only, else None)."""
-    earlier = {
-        les.exam.key: les.exam for les in lesions
-        if les.exam is not later.exam and les.organ == later.organ
-        and les.modality == later.modality and _before(les.date, later.date)
-    }  # fmt: skip
+    earlier = [
+        e for e, organs in pool
+        if e is not later.exam and later.organ in organs
+        and e.identity["modality"] == later.modality and _before(e.identity["date"], later.date)
+    ]  # fmt: skip
     if not earlier:
         return None
-    latest = max(e.identity["date"] for e in earlier.values())
-    top = [e for e in earlier.values() if e.identity["date"] == latest]
+    latest = max(e.identity["date"] for e in earlier)
+    top = [e for e in earlier if e.identity["date"] == latest]
     return top[0] if len(top) == 1 else None
 
 
 def _machine_match(a: Lesion, b: Lesion) -> bool:
     return (
         a.organ == b.organ and bool(a.segment) and a.segment == b.segment
+        and a.side == b.side  # both printed and equal, or both empty
         and a.size is not None and b.prior is not None and abs(a.size - b.prior) < _EPS
-        and not _sides_differ(a, b)
     )  # fmt: skip
 
 
@@ -364,9 +420,11 @@ def _candidate(a: Lesion, b: Lesion) -> tuple[str, str] | None:
     return relation, LOW if relation == ADJACENT_SEGMENT else MEDIUM
 
 
-def propose(patient_id: str, ranking, fact_ids: dict[int, str]) -> list[Link]:
-    """Machine and candidate links of one patient (module docstring)."""
+def propose(patient_id: str, ranking, fact_ids: dict[int, str]) -> tuple[list[Lesion], list[Link]]:
+    """The linkable lesions and their machine and candidate links (module
+    docstring)."""
     lesions = lesions_of(ranking, fact_ids)
+    pool = exam_organs(ranking)
     by_exam: dict[str, list[Lesion]] = {}
     for les in lesions:
         by_exam.setdefault(les.exam.key, []).append(les)
@@ -376,10 +434,10 @@ def propose(patient_id: str, ranking, fact_ids: dict[int, str]) -> list[Link]:
     for b in lesions:
         if b.prior is None or not b.compared_date or not b.segment:
             continue
-        exams = _compared_exams(b, lesions, exact=True)
+        exams = _compared_exams(b, pool, exact=True)
         if len(exams) != 1:
             continue
-        hits = [a for a in by_exam[exams[0].key] if _machine_match(a, b)]
+        hits = [a for a in by_exam.get(exams[0].key, ()) if _machine_match(a, b)]
         if len(hits) == 1:
             machine_pairs.append((hits[0], b))
     # one-to-one: an earlier lesion claimed by two later lesions of one exam is ambiguous
@@ -399,14 +457,14 @@ def propose(patient_id: str, ranking, fact_ids: dict[int, str]) -> list[Link]:
         if b.prior is None:
             continue
         if b.compared_date:
-            exams = _compared_exams(b, lesions, exact=False)
+            exams = _compared_exams(b, pool, exact=False)
             target = exams[0] if len(exams) == 1 else None
         else:
-            target = _previous_exam(b, lesions)
+            target = _previous_exam(b, pool)
         if target is None or f"{b.key}>{target.key}" in paired:
             continue
         found = []
-        for a in by_exam[target.key]:
+        for a in by_exam.get(target.key, ()):
             if f"{a.key}<{b.exam.key}" in paired:
                 continue
             if hit := _candidate(a, b):
@@ -420,7 +478,7 @@ def propose(patient_id: str, ranking, fact_ids: dict[int, str]) -> list[Link]:
         if per_earlier[(a.key, b.exam.key)] <= MAX_CANDIDATES:
             links.append(Link(link_id(patient_id, a.key, b.key), a, b, CANDIDATE, reason,
                               confidence))  # fmt: skip
-    return links
+    return lesions, links
 
 
 @dataclass
@@ -430,6 +488,7 @@ class Resolved:
     by_row: dict[int, list[Link]] = field(default_factory=dict)
     track_of: dict[int, str] = field(default_factory=dict)
     by_id: dict[str, Link] = field(default_factory=dict)
+    orphaned_reviews: int = 0
 
     def row_keys(self, row_id: int) -> dict:
         """Optional read keys of one lesion row (empty without a link):
@@ -474,19 +533,55 @@ def two_in_one_examination(members: list[Lesion]) -> bool:
     return len(exams) != len(set(exams))
 
 
-def resolve(patient_id: str, links: list[Link], reviews: dict[str, str]) -> Resolved:
-    """Apply people's decisions (``link_id`` → confirmed | rejected) and build
-    the tracks of machine and confirmed links."""
-    out = Resolved(patient_id, links)
+def _by_alias(lesions: list[Lesion], key: str | None) -> Lesion | None:
+    hits = [les for les in lesions if key and key in les.aliases]
+    return hits[0] if len(hits) == 1 else None
+
+
+def resolve(
+    patient_id: str, lesions: list[Lesion], links: list[Link], reviews: list[dict]
+) -> Resolved:
+    """Apply people's decisions (rows with ``id``, ``link_uuid``,
+    ``earlier_key``, ``later_key``, ``decision``, ``proposed_as``,
+    ``match_reason``; oldest first, the newest decision on a pair wins) and
+    build the tracks of machine and confirmed links. A decision finds its
+    link by id, else by its two lesion keys; a confirmation whose pair the
+    rule no longer proposes is rebuilt from the keys; a decision whose
+    lesions are gone is counted in ``orphaned_reviews``."""
+    out = Resolved(patient_id, list(links))
+    pair_of = {(lk.earlier.row_id, lk.later.row_id): lk for lk in out.links}
+    by_id = {lk.link_id: lk for lk in out.links}
+    for rv in sorted(reviews, key=lambda r: r.get("id") or 0):
+        decision = rv.get("decision")
+        if decision not in DECISIONS:
+            continue
+        lk = by_id.get(rv.get("link_uuid"))
+        if lk is None:
+            a = _by_alias(lesions, rv.get("earlier_key"))
+            b = _by_alias(lesions, rv.get("later_key"))
+            if a is None or b is None or a.exam is b.exam or not _before(a.date, b.date):
+                out.orphaned_reviews += 1
+                continue
+            lk = pair_of.get((a.row_id, b.row_id))
+            if lk is None:
+                rule = rv.get("proposed_as") if rv.get("proposed_as") in RULES else CANDIDATE
+                reason = rv.get("match_reason") or SAME_SEGMENT_LABEL
+                lk = Link(rv["link_uuid"], a, b, rule, reason, LOW)
+                out.links.append(lk)
+                pair_of[(a.row_id, b.row_id)] = lk
+        by_id[rv["link_uuid"]] = lk
+        lk.status = decision
+        lk.review_ids.append(rv.get("id"))
+    out.by_id = by_id
+    # a rejected pair rebuilt from keys (the rule no longer proposes it) shows nothing
+    proposed = {id(lk) for lk in links}
+    out.links = [lk for lk in out.links if id(lk) in proposed or lk.status != REJECTED]
     lesion_of: dict[int, Lesion] = {}
-    for lk in links:
-        if reviews.get(lk.link_id) in DECISIONS:
-            lk.status = reviews[lk.link_id]
-        out.by_id[lk.link_id] = lk
+    for lk in out.links:
         for end in (lk.earlier, lk.later):
             out.by_row.setdefault(end.row_id, []).append(lk)
             lesion_of[end.row_id] = end
-    for group in _components([lk for lk in links if lk.tracked]):
+    for group in _components([lk for lk in out.links if lk.tracked]):
         members = [lesion_of[r] for r in group]
         if two_in_one_examination(members):
             continue  # contradictory: no track

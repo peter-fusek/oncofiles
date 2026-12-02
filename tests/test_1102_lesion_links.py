@@ -51,12 +51,13 @@ NEAR_PRIOR, FAR_PRIOR = 21.0, 30.0
 DOC_EARLY, DOC_LATE, DOC_THIRD = 21021, 21022, 21023
 
 
-def _row(rid, doc, key, label, size, verification="machine", **meta):
-    meta = {"examination_key": key, "context": "this_examination", **meta}
+def _row(rid, doc, key, label, size, verification="machine", category="imaging", **meta):
+    context = "this_examination" if category == "imaging" else "quoted_examination"
+    meta = {"examination_key": key, "context": context, **meta}
     return {
         "id": rid, "code": "LESION_SIZE", "label_original": label, "value_canonical": size,
         "value_num": size, "value_text": None, "verification": verification,
-        "source_document_id": doc, "document_category": "imaging",
+        "source_document_id": doc, "document_category": category,
         "document_date": key.split("|")[1], "metadata_json": json.dumps(meta, ensure_ascii=False),
     }  # fmt: skip
 
@@ -74,10 +75,14 @@ def _late(rid=2, segment=SEG, prior=EARLY_SIZE, compared=EARLY_DAY, organ=LIVER,
 
 
 def _links(rows, reviews=None):
+    """``reviews``: {link_id: decision} (matched by id) or a list of stored rows."""
     ranking = imaging_exams.rank(PRIMARY_TEST_UUID, rows)
     ids = {r["id"]: f"fact-{r['id']}" for r in rows}
-    found = lesion_links.propose(PRIMARY_TEST_UUID, ranking, ids)
-    return lesion_links.resolve(PRIMARY_TEST_UUID, found, reviews or {})
+    lesions, found = lesion_links.propose(PRIMARY_TEST_UUID, ranking, ids)
+    if isinstance(reviews, dict):
+        reviews = [{"id": n, "link_uuid": k, "decision": v}
+                   for n, (k, v) in enumerate(reviews.items(), start=1)]  # fmt: skip
+    return lesion_links.resolve(PRIMARY_TEST_UUID, lesions, found, reviews or [])
 
 
 # ── the rule ────────────────────────────────────────────────────────────
@@ -350,11 +355,12 @@ async def test_a_decision_needs_both_documents_of_the_patient(db):
     await _doc(db, DOC_LATE, LATE_DAY, patient=TEST_PATIENT_UUID)
     with pytest.raises(ValueError, match="same patient"):
         await db.record_lesion_link_review(
-            patient_id=PRIMARY_TEST_UUID, link_uuid=str(uuid.uuid4()), earlier_fact_uuid=None,
-            later_fact_uuid=None, earlier_document_id=DOC_EARLY, later_document_id=DOC_LATE,
-            decision="confirmed", proposed_as="candidate", match_reason=None, decided_by="local",
+            patient_id=PRIMARY_TEST_UUID, link_uuid=str(uuid.uuid4()), earlier_key=KEY_EARLY,
+            later_key=KEY_LATE, earlier_fact_uuid=None, later_fact_uuid=None,
+            earlier_document_id=DOC_EARLY, later_document_id=DOC_LATE, decision="confirmed",
+            proposed_as="candidate", match_reason=None, decided_by="local",
         )  # fmt: skip
-    assert await db.lesion_link_reviews(patient_id=PRIMARY_TEST_UUID) == {}
+    assert await db.lesion_link_reviews(patient_id=PRIMARY_TEST_UUID) == []
 
 
 def test_confirm_lesion_link_is_a_user_write_tool():
@@ -365,3 +371,131 @@ def test_confirm_lesion_link_is_a_user_write_tool():
     fr.register(mcp)
     assert mcp.tool.call_count == 4
     assert fr.confirm_lesion_link in [c.args[0] for c in mcp.tool.return_value.call_args_list]
+
+
+# ── review of PR #1109 ──────────────────────────────────────────────────
+
+KEY_EARLY_NO_REGION = f"CT|{EARLY_DAY}|"
+KEY_EARLY_OTHER_REGION = f"CT|{EARLY_DAY}|panvy"
+DOC_QUOTE, DOC_REPORT_LATE_ARRIVAL = 21031, 21032
+OTHER_SIZE = 33.0
+ROW_REPORT = 3
+
+
+def _review(rid, link, decision="confirmed"):
+    return {"id": rid, "link_uuid": link.link_id, "earlier_key": link.earlier.key,
+            "later_key": link.later.key, "decision": decision, "proposed_as": link.rule,
+            "match_reason": link.match_reason}  # fmt: skip
+
+
+def _quote(rid=1, key=KEY_EARLY_NO_REGION):
+    return _row(rid, DOC_QUOTE, key, f"{LIVER} {SEG}", EARLY_SIZE, category="report",
+                organ=LIVER, segment=SEG)  # fmt: skip
+
+
+def test_the_key_has_no_document_a_report_arriving_later_keeps_the_link_id():
+    late = _late(segment=SEG_NEAR, prior=NEAR_PRIOR)
+    before = _links([_quote(key=KEY_EARLY), late])
+    (lk,) = before.links
+    assert str(DOC_QUOTE) not in lk.earlier.key
+    report = _row(ROW_REPORT, DOC_REPORT_LATE_ARRIVAL, KEY_EARLY, f"{LIVER} {SEG}", EARLY_SIZE,
+                  organ=LIVER, segment=SEG)  # fmt: skip
+    after = _links([_quote(key=KEY_EARLY), report, late], {lk.link_id: "confirmed"})
+    (shown,) = after.links
+    assert shown.earlier.row_id == ROW_REPORT  # the report is shown now
+    assert shown.link_id == lk.link_id
+    assert shown.status == "confirmed" and after.orphaned_reviews == 0
+
+
+def test_a_decision_under_a_quotes_key_follows_the_report_by_alias():
+    late = _late(segment=SEG_NEAR, prior=NEAR_PRIOR)
+    (lk,) = _links([_quote(), late]).links  # region-less quote
+    report = _row(ROW_REPORT, DOC_REPORT_LATE_ARRIVAL, KEY_EARLY, f"{LIVER} {SEG}", EARLY_SIZE,
+                  organ=LIVER, segment=SEG)  # fmt: skip
+    after = _links([_quote(), report, late], [_review(ROW_EARLY, lk)])
+    (shown,) = after.links
+    assert shown.link_id != lk.link_id
+    assert shown.earlier.row_id == ROW_REPORT and shown.status == "confirmed"
+    assert after.track_of[ROW_REPORT] == after.track_of[ROW_LATE]
+    assert after.by_id[lk.link_id] is shown  # the old id still finds it
+
+
+def test_collisions_count_every_row_also_unverified_ones():
+    twin = _row(3, DOC_EARLY, KEY_EARLY, f"{LIVER} {SEG}", OTHER_SIZE, verification="unverified",
+                organ=LIVER, segment=SEG)  # fmt: skip
+    assert _links([_early(), twin, _late()]).links == []
+
+
+def test_a_confirmed_link_is_rebuilt_when_the_rule_stops_proposing_it():
+    late = _late(segment=SEG_NEAR, prior=NEAR_PRIOR)
+    (lk,) = _links([_early(), late]).links
+    crowd = [_row(rid, DOC_EARLY, KEY_EARLY, f"{LIVER} {SEG_NEAR} ({rid})", NEAR_PRIOR,
+                  organ=LIVER, segment=SEG_NEAR) for rid in (5, 6)]  # fmt: skip
+    assert _links([_early(), *crowd, late]).links == []  # too many candidates now
+    res = _links([_early(), *crowd, late], [_review(1, lk)])
+    (rebuilt,) = res.links
+    assert (rebuilt.link_id, rebuilt.status) == (lk.link_id, "confirmed")
+    assert res.track_of[ROW_EARLY] == res.track_of[ROW_LATE]
+    assert res.orphaned_reviews == 0
+
+
+def test_a_review_whose_lesions_are_gone_is_orphaned():
+    late = _late(segment=SEG_NEAR, prior=NEAR_PRIOR)
+    (lk,) = _links([_early(), late]).links
+    res = _links([late], [_review(1, lk)])
+    assert res.links == [] and res.orphaned_reviews == 1
+
+
+def test_a_machine_link_needs_the_same_printed_side_a_candidate_does_not():
+    (lk,) = _links([_early(side=SIDE_R), _late()]).links
+    assert lk.rule == CANDIDATE
+    (lk,) = _links([_early(side=SIDE_R), _late(side=f" {SIDE_R.upper()} ")]).links
+    assert lk.rule == MACHINE
+
+
+def test_machine_uniqueness_counts_unverified_examinations_too():
+    other = _row(7, DOC_EARLY + 7, KEY_EARLY_OTHER_REGION, f"{LIVER} {SEG_FAR}", OTHER_SIZE,
+                 verification="unverified", organ=LIVER, segment=SEG_FAR)  # fmt: skip
+    assert all(lk.rule != MACHINE for lk in _links([_early(), other, _late()]).links)
+
+
+def test_the_key_uses_the_examination_identity():
+    meta = {"examination": {"key": KEY_EARLY}, "organ": LIVER, "segment": SEG}
+    assert lesion_links.lesion_key(meta, LIVER).startswith(KEY_EARLY + "|")
+    assert lesion_links.lesion_key({"examination_key": "broken"}, LIVER) is None
+
+
+def test_the_track_id_changes_when_an_earlier_lesion_joins():
+    third = _row(ROW_THIRD, DOC_THIRD, KEY_THIRD, f"{LIVER} {SEG}", THIRD_SIZE, organ=LIVER,
+                 segment=SEG, previous_size_mm=LATE_SIZE, compared_to_date=LATE_DAY,
+                 compared_to=f"CT {LATE_DAY}")  # fmt: skip
+    short = _links([_late(), third])
+    longer = _links([_early(), _late(), third])
+    assert short.track_of[ROW_LATE] == short.track_of[ROW_THIRD]
+    assert longer.track_of[ROW_LATE] != short.track_of[ROW_LATE]  # documented, not stable
+
+
+async def test_a_refused_store_answers_invalid_input(db, monkeypatch):
+    await _two_exams(db, _late(segment=SEG_NEAR, prior=NEAR_PRIOR))
+    overview = json.loads(await cf.imaging_overview(_ctx(db)))
+    (late,) = _lesions(overview)[LATE_DAY]
+
+    async def refuse(**_kw):
+        raise ValueError("synthetic refusal")
+
+    monkeypatch.setattr(db, "record_lesion_link_review", refuse)
+    out = json.loads(await fr.confirm_lesion_link(_ctx(db), late["lesion_links"][0]["link_id"],
+                                                  True))  # fmt: skip
+    assert out["error"] == "invalid_input" and "synthetic" not in json.dumps(out)
+
+
+async def test_imaging_overview_counts_orphaned_reviews(db):
+    early_id, _late_id = await _two_exams(db, _late(segment=SEG_NEAR, prior=NEAR_PRIOR))
+    overview = json.loads(await cf.imaging_overview(_ctx(db)))
+    assert overview["orphaned_reviews"] == 0
+    (late,) = _lesions(overview)[LATE_DAY]
+    await fr.confirm_lesion_link(_ctx(db), late["lesion_links"][0]["link_id"], True)
+    await db.soft_delete_extracted_record(patient_id=PRIMARY_TEST_UUID, record_id=early_id,
+                                          reason="test")  # fmt: skip
+    overview = json.loads(await cf.imaging_overview(_ctx(db)))
+    assert overview["orphaned_reviews"] == 1
