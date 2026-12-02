@@ -148,6 +148,26 @@ def pool(texts: Iterable[str]) -> set[str]:
     return found
 
 
+# #1071: the kind of an ungrounded token, for the scorecard (a code, never the
+# token): which kind of value a model keeps inventing after the regeneration.
+SHAPES = ("date", "month", "year", "integer", "decimal", "other")
+
+
+def shape(tok: str) -> str:
+    """The shape code of one normalised token (see ``SHAPES``)."""
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", tok):
+        return "date"
+    if re.fullmatch(r"\d{4}-\d{2}", tok):
+        return "month"
+    if re.fullmatch(r"(?:19|20)\d{2}", tok):
+        return "year"
+    if re.fullmatch(r"\d+", tok):
+        return "integer"
+    if re.fullmatch(r"\d+\.\d+", tok):
+        return "decimal"
+    return "other"
+
+
 def _is_number(tok: str) -> bool:
     return bool(re.fullmatch(r"\d+(?:\.\d+)?", tok))
 
