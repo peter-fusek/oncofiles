@@ -346,11 +346,11 @@ async def connect_folder(
 
     payload = {"status": "ok", "folder_id": folder_id, "owner_email": owner_email}
     if create_subfolders:
-        from oncofiles.gdrive_folders import ALL_FOLDERS, bilingual_name
+        from oncofiles.gdrive_folders import LEGACY_FOLDERS, bilingual_name
 
         created = []
         skipped = []
-        for en_key in ALL_FOLDERS:
+        for en_key in LEGACY_FOLDERS:
             display = bilingual_name(en_key)
             existing = await asyncio.to_thread(gdrive.find_folder, display, folder_id)
             if existing:

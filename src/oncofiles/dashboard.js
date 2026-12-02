@@ -5210,7 +5210,9 @@
       classification_failed: ['Zaradenie zlyhalo technicky. Systém to skúsi znova.', 'Filing failed for a technical reason. The system will try again.'],
       no_text: ['V súbore sa nenašiel žiadny text.', 'No text was found in the file.'],
       raw_genotype_excluded: ['Surové genetické dáta sa modelu neposielajú; súbor zaraďte ručne.', 'Raw genetic data is never sent to the model; file it by hand.'],
-      target_folder_missing: ['Cieľový priečinok pre tento typ chýba.', 'The target folder for this type is missing.']
+      target_folder_missing: ['Cieľový priečinok pre tento typ chýba.', 'The target folder for this type is missing.'],
+      transcript_no_folder: ['Súbor je prepis návštevy, ale README nemá priečinok Transcript. Doplňte ho do README (časť 2) a súbor premenujte alebo nahrajte znova.', 'The file is a visit transcript, but the README has no Transcript folder. Add it to the README (section 2), then rename or re-upload the file.'],
+      transcript_no_date: ['Prepis návštevy nemá jednoznačný dátum. Dajte dátum do názvu súboru (RRRRMMDD) alebo na jeho prvý riadok.', 'The visit transcript has no clear date. Put the date in the file name (YYYYMMDD) or on its first line.']
     };
     function attentionHelp(doc) {
       if (doc.attention_reason === 'review_needed' && Array.isArray(doc.review_reasons)) {
@@ -5237,7 +5239,8 @@
       discharge_summary: ['Prepúšťacia správa', 'Discharge summary'], chemo_sheet: ['Chemoterapia', 'Chemotherapy'],
       reference: ['Referenčný materiál', 'Reference'], advocate: ['Poznámky', 'Notes'],
       vaccination: ['Očkovanie', 'Vaccination'], dental: ['Zubné', 'Dental'],
-      preventive: ['Prevencia', 'Preventive care'], other: ['Iné', 'Other']
+      preventive: ['Prevencia', 'Preventive care'], transcript: ['Prepis návštevy', 'Visit transcript'],
+      other: ['Iné', 'Other']
     };
 
     /** Demo rows carry an English twin of a few text fields (`*_en`); real rows never do. */

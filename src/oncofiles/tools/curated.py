@@ -1869,7 +1869,7 @@ _CATEGORY_TITLE = {
     "pathology": "Patológia", "genetics": "Genetika", "surgery": "Operácia / zákrok",
     "discharge": "Prepúšťacia správa", "referral": "Odporúčanie", "prescription": "Lieky",
     "chemo_sheet": "Liečba", "reference": "Referenčný materiál", "advocate": "Poznámka advokáta",
-    "other": "Dokument",
+    "transcript": "Prepis návštevy", "other": "Dokument",
 }  # fmt: skip
 _ENCOUNTER_KIND = {
     "labs": "lab_draw", "imaging": "imaging", "surgery": "procedure",
@@ -1982,8 +1982,13 @@ async def _extract_facts(db, pid: str, doc_id: int, rec, entities: dict, vocab) 
     engine = str(rec.metadata.get("ocr_engine") or "")
     local = any(k in engine.lower() for k in _LOCAL_ENGINES)
     hand_pages = _source_reason_pages(rec.metadata)
-    # a sidecar listing its handwritten pages: only those pages are unreliable
-    unreliable = (rec.metadata.get("handwritten") is True and hand_pages is None) or not local
+    # a visit transcript, a handwritten source or a non-local transcription:
+    # the facts stay unverified with that reason (one rule, ``_source_reason``);
+    # a sidecar listing its handwritten pages is unreliable on those pages only
+    source_reason = _source_reason(rec.metadata, rec.category.value)
+    unreliable = source_reason is not None and not (
+        source_reason == "handwritten" and hand_pages is not None
+    )
     day = rec.document_date.isoformat() if rec.document_date else None
     facts, extractor = extract_lab_facts(
         rec.pages,
@@ -1993,7 +1998,6 @@ async def _extract_facts(db, pid: str, doc_id: int, rec, entities: dict, vocab) 
         inline=rec.category.value in INLINE_CATEGORIES,
         sex=_patient_sex(pid),
     )
-    source_reason = "handwritten" if rec.metadata.get("handwritten") is True else "cowork_ocr"
     # Always replace, even with nothing: a document whose new extraction finds
     # no facts must lose the machine rows an older parser version made (#633).
     extractor = extractor or "rule:none"
@@ -3257,10 +3261,15 @@ def _source_reason_pages(meta: dict) -> list[int] | None:
     return sorted(set(pages))
 
 
-def _source_reason(meta: dict) -> str | None:
-    """Same source rule as ``_extract_facts``: a handwritten page or a
-    non-local (Cowork-era) transcription is never trusted as machine
-    (``_source_reason_pages``: on which pages)."""
+def _source_reason(meta: dict, category=None) -> str | None:
+    """Same source rule as ``_extract_facts``: a visit transcript (speech to
+    text, ``category`` transcript), a handwritten page or a non-local
+    (Cowork-era) transcription is never trusted as machine
+    (``_source_reason_pages``: on which pages a handwritten one is)."""
+    from oncofiles.curated import transcript
+
+    if str(category or "") == transcript.CATEGORY:
+        return transcript.SOURCE_REASON
     engine = str(meta.get("ocr_engine") or "")
     if meta.get("handwritten") is True:
         return "handwritten"
@@ -3435,8 +3444,8 @@ async def _lab_shadow_work(
             with local_only(job_name):
                 return llm_extract.extract_document(
                     pages, vocab=vocab, report_date=day, birth_dates=births,
-                    source_reason=_source_reason(meta), stop=_stopping.is_set, cfg=cfg,
-                    document_category=d.get("category"),
+                    source_reason=_source_reason(meta, d.get("category")),
+                    stop=_stopping.is_set, cfg=cfg, document_category=d.get("category"),
                     source_reason_pages=_source_reason_pages(meta),
                 )  # fmt: skip
 
@@ -3463,8 +3472,10 @@ def _lab_shadow_entry(w: _DocWork, stored) -> dict:
     rows = [r for r in stored if r["source_document_id"] == d["id"]]
     # text-only extraction never upgrades a transcription (#714 rule)
     verifier.inherit_transcription_reasons(out["facts"], rows)
-    cross = verifier.transcription_pages(rows, _source_reason(meta), [n for n, _ in w.pages],
-                                         _source_reason_pages(meta))  # fmt: skip
+    cross = verifier.transcription_pages(
+        rows, _source_reason(meta, d.get("category")), [n for n, _ in w.pages],
+        _source_reason_pages(meta),
+    )  # fmt: skip
     return {
         **w.entry, "result": "compared", **{k: out[k] for k in _SHADOW_DOC_KEYS},
         **llm_extract.shadow_compare(
@@ -3747,8 +3758,9 @@ async def _clinical_work(db, pid: str, d: dict, *, vocab, births, cfg) -> _DocWo
             with local_only("curated clinical extraction"):
                 return lx.extract_document(
                     pages, vocab=vocab, report_date=day, birth_dates=births,
-                    source_reason=_source_reason(meta), stop=_stopping.is_set, cfg=cfg,
-                    profile=profile, source_reason_pages=_source_reason_pages(meta),
+                    source_reason=_source_reason(meta, d.get("category")),
+                    stop=_stopping.is_set, cfg=cfg, profile=profile,
+                    source_reason_pages=_source_reason_pages(meta),
                     document_category=d.get("category"),
                 )  # fmt: skip
 
@@ -4501,7 +4513,7 @@ async def _lab_job(
                     rows = [r for r in stored if r["source_document_id"] == d["id"]]
                     smeta = d.get("structured_metadata") or {}
                     cross = verifier.transcription_pages(
-                        rows, _source_reason(smeta), [n for n, _ in w.pages],
+                        rows, _source_reason(smeta, d.get("category")), [n for n, _ in w.pages],
                         _source_reason_pages(smeta),
                     )  # fmt: skip
                     entry["agreement_by_code"] = llm_extract.agreement_by_code(

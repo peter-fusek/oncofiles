@@ -21,6 +21,9 @@ YYYYMMDD-PatientName-Institution-DocumentType-DoctorName-HospitalName[-Subject][
 - `YYYYMMDD` is the clinical date printed in the document (examination, sampling, report).
   Never the birth date, the print date or the scan date. No printed date: the document stays in
   the inbox for review.
+- A visit transcript (`Transcript`: the text of a recorded visit, exported by a recording app)
+  prints no date: its date comes only from the file name (`YYYYMMDD` or `YYYY-MM-DD`) or from
+  the first line of the text, never from the file's time. No date: it stays in the inbox.
 - Every field is CamelCase ASCII without diacritics, spaces or underscores. A missing value is
   `Unknown`.
 - `PatientName` is always the patient token from the line above.
@@ -41,6 +44,7 @@ YYYYMMDD-PatientName-Institution-DocumentType-DoctorName-HospitalName[-Subject][
 | `discharge — prepúšťacie správy` | `Discharge` | Hospital discharge summaries |
 | `referral — odporúčania` | `Referral` | Referrals and request forms |
 | `reference — odborné materiály` | `Reference` | Guidelines, leaflets, articles (not about one visit of the patient) |
+| `transcript — prepisy návštev` | `Transcript` | Transcripts of recorded doctor's visits (speech to text: values read from them stay unverified) |
 | `advocate — poznámky opatrovateľa` | `Advocate` | The caregiver's own notes, questions and summaries |
 | `admin — administratíva` | `Admin` | Insurance, invoices, appointments, certificates, other paperwork |
 | `other — ostatné` | `Other` | Fallback when nothing else fits |

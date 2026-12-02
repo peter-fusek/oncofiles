@@ -58,7 +58,11 @@ INDEX_ENGINE = "curated-sidecar"
 # v28: the sidecar's fact review journal (#1052, front-matter key fact_review)
 #      is applied after the fact extraction: a re-index restores a person's
 #      verifications and corrections; sidecar_sha leaves the journal line out
-INDEX_VERSION = 29
+# v29: per-page handwriting (#1094, front-matter key handwritten_pages)
+# v30: the DocumentType Transcript (a recorded visit, curated/transcript.py) is
+#      category transcript, and every fact read from it is unverified with the
+#      source reason spoken_transcript
+INDEX_VERSION = 30
 TEXT_SOURCE_EXTS = {"md", "txt", "csv", "json"}
 MAX_TEXT_SOURCE_BYTES = 512 * 1024
 _PAGE_RE = re.compile(r"^<!-- page (\d+) -->\s*$", re.M)

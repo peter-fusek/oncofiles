@@ -426,7 +426,7 @@ async def search_documents(
         category: Filter by category (labs, report, imaging,
                   pathology, genetics, surgery, surgical_report, prescription,
                   referral, discharge, discharge_summary, chemo_sheet,
-                  vaccination, dental, preventive, other).
+                  vaccination, dental, preventive, transcript, other).
         date_from: Filter from this date (YYYY-MM-DD).
         date_to: Filter to this date (YYYY-MM-DD).
         limit: Maximum results to return (max 200).
@@ -981,7 +981,7 @@ async def update_document_category(
         category: New category (labs, report, imaging,
                   pathology, genetics, surgery, surgical_report, prescription,
                   referral, discharge, discharge_summary, chemo_sheet,
-                  vaccination, dental, preventive,
+                  vaccination, dental, preventive, transcript,
                   reference, advocate, other).
         patient_slug: Optional — explicit patient slug (#429).
     """

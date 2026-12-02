@@ -500,7 +500,10 @@ def run(db_path: str | Path, migrations_dir: Path = MIGRATIONS_DIR) -> dict:
             meta = doc["meta"]
             engine = str(meta.get("ocr_engine") or "").lower()
             kwargs = {
-                "unreliable": meta.get("handwritten") is True
+                # tools.curated._source_reason: a transcript, a handwritten page
+                # or a non-local transcription is never machine
+                "unreliable": doc["category"] == "transcript"
+                or meta.get("handwritten") is True
                 or not any(k in engine for k in LOCAL_ENGINES),
                 "report_date": doc["day"],
                 "inline": doc["category"] in INLINE_CATEGORIES,

@@ -125,7 +125,7 @@ def _category_labels() -> dict[str, tuple[str, str]]:
     merges = _obj("oncofiles.gdrive_folders", "CATEGORY_MERGES")
     out = {}
     for code, en in _CATEGORY_EN.items():
-        sk = folder_sk.get(merges.get(code, code), "")
+        sk = _CATEGORY_SK.get(code) or folder_sk.get(merges.get(code, code), "")
         sk = sk[:1].upper() + sk[1:]
         out[code] = (f"{sk} (starý alias)" if code in merges else sk, en)
     return out
@@ -564,9 +564,14 @@ _CATEGORY_EN = {
     "vaccination": "Vaccination",
     "dental": "Dental records",
     "preventive": "Preventive check-ups",
+    "transcript": "Visit transcript",
     "surgical_report": "Surgery (legacy alias)",
     "discharge_summary": "Discharge reports (legacy alias)",
 }
+# SK labels that differ from the Drive folder name (``gdrive_folders.FOLDER_SK``):
+# a visit transcript is labelled per document ("Prepis návštevy"), its folder
+# in the plural ("prepisy návštev").
+_CATEGORY_SK = {"transcript": "Prepis návštevy"}
 _INTERPRETATION_SK = {
     "H": "Vysoká hodnota",
     "L": "Nízka hodnota",

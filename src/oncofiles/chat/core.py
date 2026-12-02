@@ -1312,6 +1312,11 @@ async def _label_citations(db, pid: str, citations: list[dict], frame: Frame) ->
         )
         c["source"] = ref
         c["drive_url"], c["dashboard_url"] = ref["drive_url"], ref["dashboard_url"]
+        if ref["verification"] == "unverified" and not c.get("unverified"):
+            # a visit transcript (speech to text) is never a printed record
+            # (``source_refs.spoken_verification``): the chip says unverified
+            c["verification"], c["verification_label"] = "unverified", ref["verification_label"]
+            c["unverified"] = True
         if isinstance(did, int):
             c["doc_label"], c["doc_label_en"] = doc_label(row, frame.patient_tokens)
             c["doc_category"] = (row or {}).get("category")
