@@ -35,6 +35,7 @@ PAGES_B = [page for page, _ in lx.EXAMPLES[2:]]
 ANSWERS = {page: answer for page, answer in lx.EXAMPLES}
 N_PAGES = len(PAGES_A) + len(PAGES_B) + 1
 TOKENS = 120  # invented completion tokens per mocked answer
+PROMPT_TOKENS = 900
 # Strings that would be patient content if they ever reached a report.
 PRINTED = ["Oxaliplatina", "2400", "C18.7", "mFOLFOX6", "neutropéniu", "0,45", "0.45",
            "S-ALT", "S-GLU", "5,61", "Laboratórny"]  # fmt: skip
@@ -51,7 +52,7 @@ FACT_TABLES = ("clinical_records", "clinical_record_audit", "conditions", "treat
 def chat(system, user, info=None, **kw):
     """The mocked local model: clinical worked-example answers, the lab page answer."""
     if info is not None:
-        info.update(finish_reason="stop", prompt_tokens=900, completion_tokens=TOKENS)
+        info.update(finish_reason="stop", prompt_tokens=PROMPT_TOKENS, completion_tokens=TOKENS)
         info["reasoning_tokens"] = 0
     if system == llm_extract.SYSTEM_PROMPT:
         return lab_answer()
@@ -230,6 +231,9 @@ async def test_scorecard_report_shape_counts_only_and_writes_no_facts(seeded, lo
     assert t["speed"]["completion_tokens_p50"] == TOKENS
     assert t["speed"]["completion_tokens_p95"] == TOKENS
     assert t["speed"]["seconds_p50"] is not None
+    # headroom against the context window: the largest prompt of any page
+    assert t["speed"]["prompt_tokens_max"] == PROMPT_TOKENS
+    assert t["speed"]["prompt_tokens_p95"] == PROMPT_TOKENS
     assert t["trust"]["machine"] > 0 and 0 < t["trust"]["pct_machine"] <= 100
     assert t["trust"]["by_kind"]["lab"]["machine"] == lab["items"]["lab"]["machine"]
     assert t["lab"]["comparable"] == 1 and t["lab"]["pct_agree"] == 100.0
