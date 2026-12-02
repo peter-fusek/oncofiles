@@ -155,8 +155,59 @@ def clinical_card(entry: dict) -> dict:
         kind = key.split(":", 1)[0]
         items.setdefault(kind, {"machine": 0, "unverified": 0, "dropped": 0})["dropped"] += n
     card.update(items=items, unverified_reasons=_code_counts(entry.get("unverified_reasons")),
-                dropped_reasons=drops)  # fmt: skip
+                dropped_reasons=drops, imaging=imaging_card(entry.get("imaging")))  # fmt: skip
     return card
+
+
+_DIGEST = re.compile(r"[0-9a-f]{12}")
+
+
+def imaging_card(summary) -> dict:
+    """The imaging counts of one clinical document (#1104,
+    ``llm_extract_clinical.imaging_summary``): integers, code counts and
+    examination digests only."""
+    s = summary if isinstance(summary, dict) else {}
+    return {
+        "lesions": int(_num(s.get("lesions")) or 0),
+        "lesions_with_prior": int(_num(s.get("lesions_with_prior")) or 0),
+        "lesions_dated_by": _code_counts(s.get("lesions_dated_by")),
+        "contexts": _code_counts(s.get("contexts")),
+        "examinations": sorted(
+            {d for d in s.get("examinations") or [] if isinstance(d, str) and _DIGEST.fullmatch(d)}
+        ),
+    }
+
+
+def _imaging_totals(cards: list[dict], drops: dict[str, int]) -> dict:
+    """Lesion metrics of the clinical cards (#1104): lesions dated by their
+    examination, previous sizes kept on the lesion (and how many items a
+    model still listed as a lesion of their own, dropped), items per context,
+    and the examinations the page set names: ``examination_mentions`` counts
+    one per document, ``quotes_collapsible`` how many of them are repeats of
+    an examination another document already names (they collapse to one)."""
+    imgs = [c.get("imaging") or {} for c in cards if c.get("extractor") == "clinical"]
+    dated: dict[str, int] = {}
+    contexts: dict[str, int] = {}
+    for i in imgs:
+        for k, v in (i.get("lesions_dated_by") or {}).items():
+            dated[k] = dated.get(k, 0) + v
+        for k, v in (i.get("contexts") or {}).items():
+            contexts[k] = contexts.get(k, 0) + v
+    lesions = sum(i.get("lesions") or 0 for i in imgs)
+    mentions = sum(len(i.get("examinations") or []) for i in imgs)
+    distinct = len({d for i in imgs for d in i.get("examinations") or []})
+    return {
+        "lesions": lesions,
+        "lesions_with_prior": sum(i.get("lesions_with_prior") or 0 for i in imgs),
+        "previous_size_as_lesion_dropped": drops.get("lesions:previous_size_as_lesion", 0),
+        "lesions_dated_by": dict(sorted(dated.items())),
+        "pct_lesions_dated_by_examination": _pct(dated.get("examination", 0), lesions),
+        "pct_lesions_dated_by_document": _pct(dated.get("document", 0), lesions),
+        "contexts": dict(sorted(contexts.items())),
+        "examinations": distinct,
+        "examination_mentions": mentions,
+        "quotes_collapsible": mentions - distinct,
+    }
 
 
 def lab_card(entry: dict) -> dict:
@@ -322,6 +373,7 @@ def totals(cards: list[dict], *, requested: int = 0, missing: int = 0) -> dict:
         },
         "lab": lab,
         "dates": _dates(pages),
+        "imaging": _imaging_totals(cards, drops),
     }
 
 

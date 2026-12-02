@@ -1059,6 +1059,54 @@ class FactsMixin:
         ) as cur:
             return _rows(await cur.fetchall())
 
+    # ── imaging examinations (#1104) ──────────────────────────────────
+
+    async def imaging_exam_rows(self, *, patient_id: str) -> dict[str, list[dict]]:
+        """Every active imaging fact and imaging procedure of one patient that
+        names an examination (``metadata.examination_key``, llm-clinical-v13),
+        with its document's category and date: the input of the read-time
+        ranking (``imaging_exams.rank``). A row of a soft-deleted document is
+        left out. The metadata filter is a plain LIKE (a malformed metadata
+        text never fails the query); the caller parses it."""
+        doc_ok = "(x.source_document_id IS NULL OR (d.id IS NOT NULL AND d.deleted_at IS NULL))"
+        async with self.db.execute(
+            "SELECT x.id, x.code, x.param AS label_original, x.occurred_at AS effective_at, "
+            "x.value_num, x.value_text, COALESCE(x.value_canonical, x.value_num) AS "
+            "value_canonical, x.unit, x.verification, x.source_document_id, x.page_number, "
+            "x.metadata_json, x.extracted_by, x.fhir_id, d.category AS document_category, "
+            "d.document_date FROM clinical_records x "
+            "LEFT JOIN documents d ON d.id = x.source_document_id AND d.patient_id = x.patient_id "
+            "WHERE x.patient_id = ? AND x.deleted_at IS NULL AND x.record_type = 'imaging' "
+            f"AND x.metadata_json LIKE '%\"examination_key\"%' AND {doc_ok} ORDER BY x.id",
+            (patient_id,),
+        ) as cur:
+            facts = _rows(await cur.fetchall())
+        async with self.db.execute(
+            "SELECT x.id, x.printed_text, x.performed_at AS effective_at, x.verification, "
+            "x.source_document_id, x.page_number, x.metadata_json, x.extracted_by, "
+            "d.category AS document_category, d.document_date FROM procedures x "
+            "LEFT JOIN documents d ON d.id = x.source_document_id AND d.patient_id = x.patient_id "
+            "WHERE x.patient_id = ? AND x.deleted_at IS NULL AND x.kind = 'imaging' "
+            f"AND x.metadata_json LIKE '%\"examination_key\"%' AND {doc_ok} ORDER BY x.id",
+            (patient_id,),
+        ) as cur:
+            procedures = _rows(await cur.fetchall())
+        return {"facts": facts, "procedures": procedures}
+
+    async def imaging_rows_without_examination(self, *, patient_id: str) -> int:
+        """How many active imaging facts of one patient name no examination
+        (read before llm-clinical-v13, or without a printed examination)."""
+        async with self.db.execute(
+            "SELECT COUNT(*) FROM clinical_records x "
+            "LEFT JOIN documents d ON d.id = x.source_document_id AND d.patient_id = x.patient_id "
+            "WHERE x.patient_id = ? AND x.deleted_at IS NULL AND x.record_type = 'imaging' "
+            "AND (x.metadata_json IS NULL OR x.metadata_json NOT LIKE '%\"examination_key\"%') "
+            "AND (x.source_document_id IS NULL OR (d.id IS NOT NULL AND d.deleted_at IS NULL))",
+            (patient_id,),
+        ) as cur:
+            row = await cur.fetchone()
+        return int(row[0] or 0)
+
     # ── source references (#1051) ─────────────────────────────────────
 
     async def source_document_rows(self, *, patient_id: str, document_ids: list[int]) -> list[dict]:

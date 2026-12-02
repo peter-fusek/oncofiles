@@ -60,7 +60,7 @@ import re
 import unicodedata
 from collections import Counter
 
-from oncofiles.curated import verifier
+from oncofiles.curated import imaging_exam, verifier
 from oncofiles.curated.llm_extract_clinical import EXTRACTOR_FAMILY, EXTRACTOR_VERSION
 from oncofiles.curated.verifier_clinical import CLINICAL_VERIFIER_VERSION, parse_stage
 from oncofiles.database._facts import PROTECTED_VERIFICATION
@@ -239,6 +239,15 @@ def _cycle_hint(it: dict) -> tuple | None:
     return None
 
 
+def _exam_keys(it: dict) -> list[tuple]:
+    """The union key of the examination procedure an imaging item may create
+    (#1104), so a re-run replaces it instead of keeping it as missing."""
+    ident = (it.get("derived") or {}).get("examination")
+    if not ident:
+        return []
+    return [("procedure", "imaging", ident["date"], _fold(it["fields"].get("exam_as_printed")))]
+
+
 def _item_keys(it: dict) -> list[tuple]:
     """The union keys a new item covers, cycles aside (``_cycle_hint`` before
     the inserts, ``_cycle_key`` of the linked course after)."""
@@ -261,12 +270,12 @@ def _item_keys(it: dict) -> list[tuple]:
     if kind == "screenings":
         return [("procedure", "screening", _day(_iso(it)), _fold(f.get("test_as_printed")))]
     if kind == "lesions":
-        return [_record_key(LESION_CODE, f.get("lesion_as_printed"), _iso(it))]
+        return [_record_key(LESION_CODE, f.get("lesion_as_printed"), _iso(it)), *_exam_keys(it)]
     if kind == "findings":
         return [_record_key(FINDING_CODE, f.get("site_as_printed"), _iso(it),
-                            f.get("finding_as_printed"))]  # fmt: skip
+                            f.get("finding_as_printed")), *_exam_keys(it)]  # fmt: skip
     if kind == "conclusions":
-        return [_record_key(CONCLUSION_CODE, None, _iso(it))]
+        return [_record_key(CONCLUSION_CODE, None, _iso(it)), *_exam_keys(it)]
     if kind == "biomarkers":
         return [_record_key(d.get("code"), f.get("marker_as_printed"), _iso(it))]
     if kind == "planned":
@@ -275,6 +284,20 @@ def _item_keys(it: dict) -> list[tuple]:
             return []
         return [("encounter", _PLANNED_KIND.get(f.get("what") or "", "other"), _day(day))]
     return []
+
+
+def _exam_meta(derived: dict, ident: dict | None) -> dict:
+    """Metadata of an imaging row's examination (#1104): its context, the
+    examination identity and key (the read side groups and ranks by it) and
+    the examination date as printed in its block."""
+    out: dict = {"context": derived.get("context")}
+    if ident:
+        out["examination_key"] = ident["key"]
+        out["examination"] = ident
+    if exam_date := derived.get("exam_date"):
+        out["exam_date"] = exam_date["iso"]
+        out["exam_date_precision"] = exam_date["precision"]
+    return out
 
 
 def extracted_by_for(model: str | None) -> str:
@@ -844,15 +867,68 @@ async def store_document(  # noqa: PLR0912, PLR0915
         for r in kept["procedure"].values()
         if r["kind"] == "imaging"
     ]
+    # #1104: examination key -> imaging procedure of this document, and back
+    exams: dict[str, int] = {}
+    exam_of: dict[int, dict] = {}
+    for r in kept["procedure"].values():
+        ident = _metadata(r).get("examination") if r["kind"] == "imaging" else None
+        if isinstance(ident, dict) and ident.get("key"):
+            exams.setdefault(ident["key"], r["id"])
+            exam_of[r["id"]] = ident
     for it in by_kind.get("procedures", []):
-        f = it["fields"]
+        f, d = it["fields"], it["derived"]
+        ident = d.get("examination") if f.get("type") == "imaging" else None
+        extra = _exam_meta(d, ident) if f.get("type") == "imaging" else {}
         proc = Procedure(
             kind=f.get("type") or "other", printed_text=f["description_as_printed"],
-            performed_at=_iso(it), performed_end=_iso(it, "end_date"), **common(it),
+            performed_at=_iso(it), performed_end=_iso(it, "end_date"), **common(it, **extra),
         )  # fmt: skip
         proc_id, _ = await put("procedure", proc, it)
         if proc.kind == "imaging" and all(p != proc_id for p, _ in imaging):
             imaging.append((proc_id, _day(proc.performed_at)))
+        if ident:
+            exams.setdefault(ident["key"], proc_id)
+            exam_of.setdefault(proc_id, ident)
+
+    async def examination_of(it: dict) -> tuple[int | None, dict | None]:
+        """(imaging procedure id, examination identity) of a lesion / finding /
+        conclusion (#1104): the procedure of its examination in this document
+        (the same key, or the one key a less specific mention can only mean);
+        none yet → one procedure row for the examination, made from the block
+        heading. Without an examination of its own: the document's imaging
+        procedure of the same day, or its only one for a document-dated item
+        (the pre-#1104 rule), with that procedure's examination."""
+        f, d = it["fields"], it["derived"]
+        ident = d.get("examination")
+        if ident:
+            canon = imaging_exam.canonical_keys(
+                [i for k in exams if (i := imaging_exam.parse_key(k))] + [ident]
+            )
+            hits = {exams[k] for k in exams if canon.get(k) == canon[ident["key"]]}
+            if len(hits) == 1:
+                return hits.pop(), ident
+            if hits:  # two procedures of this document could be it: never a pick
+                return None, ident
+            proc = Procedure(
+                kind="imaging", printed_text=f["exam_as_printed"], performed_at=ident["date"],
+                source_document_id=document_id, page_number=it.get("page_number"),
+                evidence=f.get("date_evidence") or it["evidence"], extracted_by=extracted_by,
+                verification=it["verification"],
+                metadata_json=_meta(it, derived_from="examination_block",
+                                    **_exam_meta(d, ident)),
+            )  # fmt: skip
+            proc_id, _ = await put("procedure", proc, it)
+            exams[ident["key"]] = proc_id
+            exam_of[proc_id] = ident
+            imaging.append((proc_id, _day(ident["date"])))
+            return proc_id, ident
+        day = _iso(it)
+        same_day = [p for p, pday in imaging if day and pday == _day(day)]
+        if len(same_day) != 1 and d.get("date_source") == "document" and len(imaging) == 1:
+            same_day = [imaging[0][0]]
+        if len(same_day) != 1:
+            return None, None
+        return same_day[0], exam_of.get(same_day[0])
 
     # ── vaccinations / screenings → procedures (kind vaccination / screening, #815)
     for it in by_kind.get("vaccinations", []):
@@ -875,9 +951,7 @@ async def store_document(  # noqa: PLR0912, PLR0915
     for it in by_kind.get("lesions", []):
         f, d = it["fields"], it["derived"]
         day = _iso(it)
-        same_day = [p for p, pday in imaging if day and pday == _day(day)]
-        if len(same_day) != 1 and d.get("date_source") == "document" and len(imaging) == 1:
-            same_day = [imaging[0][0]]
+        proc_id, ident = await examination_of(it)
         dims = d.get("dims_mm") or []
         printed_nums = re.findall(r"\d+(?:[.,]\d+)?", f.get("size_as_printed") or "")
         record = {
@@ -895,7 +969,7 @@ async def store_document(  # noqa: PLR0912, PLR0915
         record["metadata"] = json.loads(_meta(
             it, date_source=d.get("date_source"), dims_mm=dims,
             size_basis="longest_printed_dimension" if len(dims) > 1 else "single",
-            imaging_procedure_id=same_day[0] if len(same_day) == 1 else None,
+            imaging_procedure_id=proc_id, **_exam_meta(d, ident),
             # #1095: the comparison value of THIS lesion, never a row of its own
             previous_size_printed=f.get("previous_size_as_printed"),
             previous_dims_mm=d.get("previous_dims_mm"),
@@ -919,10 +993,12 @@ async def store_document(  # noqa: PLR0912, PLR0915
                 "effective_precision": (it["dates"].get("date") or {}).get("precision"),
                 "verification": it["verification"],
             }  # fmt: skip
+            proc_id, ident = await examination_of(it)
             record["metadata"] = json.loads(_meta(
                 it, date_source=d.get("date_source"),
                 response_printed=f.get("response_as_printed"),
                 presence=f.get("presence"), is_example=d.get("is_example") or None,
+                imaging_procedure_id=proc_id, **_exam_meta(d, ident),
             ))  # fmt: skip
             await put_record(kind, record, it)
 

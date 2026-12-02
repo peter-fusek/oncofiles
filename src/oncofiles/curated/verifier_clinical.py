@@ -37,6 +37,17 @@ sentence and the segment come later), never only the label as one string.
 A lesion's previous size ("13mm/p.8mm") must occur inside the evidence like
 the size itself; a lesion item that only repeats another lesion's previous
 size on the same evidence is dropped (``drop_previous_size_lesions``).
+
+A lesion, finding or conclusion names its examination (#1104): the
+examination's date must be printed on the page and inside ``date_evidence``
+(the block heading line, "CT staging: <date>") or the item's own evidence, and
+the examination words inside either. Such an item is dated by its examination
+(``date_source = examination``) and gets an examination identity
+(``curated.imaging_exam``). Its ``context`` follows the document category
+(``context_of``): only an examination's own report (imaging) may hold
+``this_examination``, a request is ``history``. The document date is lent only
+to ``this_examination`` items: a quoted examination without a printed date
+stays ``date_missing``, never dated by the visit.
 """
 
 from __future__ import annotations
@@ -58,8 +69,12 @@ from oncofiles.curated.verifier import _birth_isos, _value_pattern, parse_printe
 # rules (every returned token and date inside the evidence) (#815); 6: the
 # document date only on a document of the fitting category, a lesion label /
 # finding site checked word by word, the previous size of a lesion inside the
-# evidence, imaging findings and conclusions (#1095)
-CLINICAL_VERIFIER_VERSION = 6
+# evidence, imaging findings and conclusions (#1095); 7: the examination of a
+# lesion / finding / conclusion (name + date printed in ``date_evidence``, the
+# block heading line counts) dates it and gives it an examination identity, its
+# context follows the document category (a request is history), and the
+# document date is only ever lent to this examination's own report (#1104)
+CLINICAL_VERIFIER_VERSION = 7
 
 # answer key -> fields whose (non-empty) value must occur inside the evidence
 TOKEN_FIELDS: dict[str, tuple[str, ...]] = {
@@ -101,6 +116,13 @@ DOCUMENT_DATE_CATEGORIES: dict[str, frozenset[str]] = {
     "findings": frozenset({"imaging"}),
     "conclusions": frozenset({"imaging"}),
 }
+# #1104: the kinds that name their examination, the document categories that
+# ARE an examination's report (its items may be this_examination and take the
+# document date) and the categories whose restated examinations are history
+EXAM_KINDS = frozenset({"lesions", "findings", "conclusions"})
+REPORT_CATEGORIES = frozenset({"imaging"})
+REQUEST_CATEGORIES = frozenset({"referral"})
+THIS, QUOTED, HISTORY = "this_examination", "quoted_examination", "history"
 DATE_FIELDS: dict[str, tuple[str, ...]] = {
     "diagnoses": ("date_as_printed",),
     "biomarkers": ("date_as_printed",),
@@ -128,6 +150,14 @@ REASONS = (
     "date_missing",  # lesion / biomarker / finding / conclusion without a printed date, and
     # no document date or a document of another category (a restated value, #1095)
     "birth_date",
+    # #1104: the examination of a lesion / finding / conclusion
+    "date_evidence_not_found",  # the date evidence line is not on the page
+    "exam_not_in_evidence",  # examination words not in the evidence nor the date evidence
+    "exam_date_unparsed",
+    "exam_date_not_printed",
+    "exam_date_not_in_evidence",
+    "exam_date_imprecise",  # only a year: no examination date
+    "exam_date_conflict",  # the item's own date and its examination's date differ
     "label_unmapped",  # biomarker label without a fact_codes alias (review → add data)
     "label_fuzzy",
     "label_not_biomarker",  # the label maps to a lab / tumour-marker code
@@ -493,6 +523,103 @@ def _previous_size(
                 reasons.append("birth_date")
 
 
+def context_of(returned: str | None, category: str | None) -> str:
+    """The context of an imaging item (#1104) by the document category: a
+    request (žiadanka) restates history; only an examination's own report
+    holds ``this_examination`` (the model's value there, default this); any
+    other document quotes, unless the model said history. A category rule,
+    no layout knowledge."""
+    cat = category or ""
+    if cat in REQUEST_CATEGORIES:
+        return HISTORY
+    if cat in REPORT_CATEGORIES:
+        return returned if returned in (THIS, QUOTED, HISTORY) else THIS
+    return HISTORY if returned == HISTORY else QUOTED
+
+
+def _examination(fields, evidence, page, births, reasons, derived, dates) -> None:
+    """The examination of a lesion / finding / conclusion (#1104): the date
+    must be printed on the page AND inside ``date_evidence`` (or the item's
+    own evidence), the evidence line on the page, the examination words in
+    either. Sets ``derived["exam_date"]`` (day or month) and
+    ``derived["examination"]`` (``imaging_exam.identity``) only when all hold."""
+    from oncofiles.curated import imaging_exam
+
+    line = ws(fields.get("date_evidence"))
+    exam = ws(fields.get("exam_as_printed"))
+    scope = f"{evidence}\n{line}" if line else evidence
+    own: list[str] = []
+    if line and line not in page:
+        own.append("date_evidence_not_found")
+    if exam and not _words_in(exam, scope):
+        own.append("exam_not_in_evidence")
+    exam_date = None
+    if printed := fields.get("exam_date_as_printed"):
+        found: list[str] = []
+        d = _check_date(printed, evidence=scope, page=page, births=births, reasons=found)
+        own += [r if r == "birth_date" else f"exam_{r}" for r in found]
+        precision = "day" if d and d["precision"] == "datetime" else (d or {}).get("precision")
+        if d and precision not in imaging_exam.PRECISIONS:
+            own.append("exam_date_imprecise")
+        elif d and not found:
+            exam_date = {**d, "precision": precision}
+    reasons += own
+    if own:
+        return
+    item_date = dates.get("date")
+    if exam_date and item_date:
+        n = min(len(exam_date["iso"]), len(item_date["iso"]), 10)
+        if exam_date["iso"][:n] != item_date["iso"][:n]:
+            reasons.append("exam_date_conflict")
+            return
+    if exam_date:
+        derived["exam_date"] = {"iso": exam_date["iso"][:10], "precision": exam_date["precision"]}
+    basis = exam_date or item_date
+    if exam and basis:
+        ident = imaging_exam.identity(exam, basis["iso"], basis["precision"])
+        if ident:
+            derived["examination"] = ident
+
+
+REPORT_LAG_DAYS = 14  # a radiology report is written on or shortly after its examination
+
+
+def _own_examination(d: dict | None, report_date: str | None) -> bool:
+    """An imaging procedure of a radiology report is the report's own
+    examination unless it prints a date outside the report's window (an
+    earlier examination it compares with)."""
+    if not d or not report_date:
+        return True
+    try:
+        lag = (date.fromisoformat(str(report_date)[:10]) - date.fromisoformat(d["iso"][:10])).days
+    except ValueError:
+        return True  # a month-precision date: no window to check
+    return 0 <= lag <= REPORT_LAG_DAYS
+
+
+def _procedure_examination(fields, dates, derived, report_date, category) -> None:
+    """Context and examination identity of an imaging procedure item (#1104;
+    the procedure schema has no context field, so the request stays the same
+    for every profile): on an examination's own report it is this examination
+    unless it prints another date (a compared earlier one); on a request it is
+    history; anywhere else a quote."""
+    from oncofiles.curated import imaging_exam
+
+    d = dates.get("date")
+    cat = category or ""
+    if cat in REQUEST_CATEGORIES:
+        derived["context"] = HISTORY
+    elif cat in REPORT_CATEGORIES:
+        derived["context"] = THIS if _own_examination(d, report_date) else QUOTED
+    else:
+        derived["context"] = QUOTED
+    if d:
+        precision = "day" if d["precision"] == "datetime" else d["precision"]
+        ident = imaging_exam.identity(fields.get("description_as_printed"), d["iso"], precision)
+        if ident:
+            derived["examination"] = ident
+
+
 def verify_item(  # noqa: PLR0912, PLR0915
     cand: dict,
     *,
@@ -614,10 +741,24 @@ def verify_item(  # noqa: PLR0912, PLR0915
 
     if kind in ("lesions", "findings"):
         derived["is_example"] = bool(_EXAMPLE_MARK.search(evidence))
+    if kind in EXAM_KINDS:  # #1104: the examination the item belongs to
+        derived["context"] = context_of(fields.get("context"), document_category)
+        _examination(fields, evidence, page, births, reasons, derived, dates)
+    elif kind == "procedures" and fields.get("type") == "imaging":
+        _procedure_examination(fields, dates, derived, report_date, document_category)
     if kind in DOCUMENT_DATE_CATEGORIES:  # a measured or seen value needs a time, as labs do
+        exam_date = derived.get("exam_date")
+        lend = kind not in EXAM_KINDS or derived.get("context") == THIS
         if "date" in dates:
             derived["date_source"] = "printed"
-        elif report_date and (document_category or "") in DOCUMENT_DATE_CATEGORIES[kind]:
+        elif exam_date:  # the examination's date, printed in its block heading (#1104)
+            dates["date"] = {"iso": exam_date["iso"], "precision": exam_date["precision"],
+                             "printed": ws(fields.get("exam_date_as_printed"))}  # fmt: skip
+            derived["date_source"] = "examination"
+        elif (
+            lend and report_date
+            and (document_category or "") in DOCUMENT_DATE_CATEGORIES[kind]
+        ):  # fmt: skip
             dates["date"] = {"iso": report_date[:10], "precision": "day", "printed": None}
             derived["date_source"] = "document"
             if any(b.startswith(report_date[:10]) for b in births):

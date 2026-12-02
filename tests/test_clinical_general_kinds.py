@@ -45,12 +45,13 @@ SRC = Path(__file__).parent.parent / "src" / "oncofiles"
 
 # The requests, locked. SHA-256 hex digests with the digits spelled as letters
 # (0-9 -> g-p), so the lock carries no digit runs (the local fixture guard
-# compares number runs). v12 (#1095) changed the oncology request on purpose
-# (v10 digests were "oodchhbj..." / "pjncjhbl..."); the general request is the
-# v11 one, byte for byte.
+# compares number runs). v12 (#1095) and v13 (#1104) changed the oncology
+# request on purpose (v10 digests "oodchhbj..." / "pjncjhbl...", v12
+# "nhjkdbhp..." / "jgfekaia..."); the general request is the v11 one, byte for
+# byte.
 _HEX = str.maketrans("0123456789", "ghijklmnop")
-V12_PROMPT_SHA256 = "nhjkdbhpjcncoacfdnboilcnfnblmkjbdooahgfjkcgljdjfihkepfbpllbddpdk"
-V12_RESPONSE_FORMAT_SHA256 = "jgfekaiaenkchcpbjldeajekdngckaiganeidcjjlokccbpolcgkklmiholeppjf"
+V13_PROMPT_SHA256 = "clkelahbakjmioccpnopkiemgpfpocbhnageepjfhhpjcffeikbjgoglpapcpbao"
+V13_RESPONSE_FORMAT_SHA256 = "aanplimnfdjhhmcceceaielhoaacaakjaekanlffkhbgdfkonnkkhkfneecbfmpb"
 V11_GENERAL_PROMPT_SHA256 = "gickebmdmekilacceoabdgaijlighhapppchkcjgndgglillgodjchkeidndpdhm"
 V11_GENERAL_FORMAT_SHA256 = "gapfpnbconebknpglahnnbelbaihgmelebgpdejgmjklgfjfmegdjoaebhmgfkff"
 
@@ -155,11 +156,11 @@ def local_model(monkeypatch):
 # ── profiles: the oncology request is unchanged ─────────────────────────
 
 
-def test_requests_are_locked_oncology_v12_general_v11():
-    assert lx.EXTRACTOR_VERSION == "llm-clinical-v12"
-    assert _digest(lx.SYSTEM_PROMPT.encode()) == V12_PROMPT_SHA256
+def test_requests_are_locked_oncology_v13_general_v11():
+    assert lx.EXTRACTOR_VERSION == "llm-clinical-v13"
+    assert _digest(lx.SYSTEM_PROMPT.encode()) == V13_PROMPT_SHA256
     fmt = json.dumps(lx.RESPONSE_FORMAT, sort_keys=True).encode()
-    assert _digest(fmt) == V12_RESPONSE_FORMAT_SHA256
+    assert _digest(fmt) == V13_RESPONSE_FORMAT_SHA256
     assert _digest(lx.GENERAL_SYSTEM_PROMPT.encode()) == V11_GENERAL_PROMPT_SHA256
     general_fmt = json.dumps(lx.RESPONSE_FORMATS[lx.GENERAL], sort_keys=True).encode()
     assert _digest(general_fmt) == V11_GENERAL_FORMAT_SHA256
@@ -202,9 +203,10 @@ ONCOLOGY_CATEGORY = {
     lx._EX4: "report",
     lx._EX5: "imaging",
     lx._EX6: "report",
-    lx._EX7: "imaging",
+    lx._EX7: "report",  # #1104: a visit report quoting a CT block
     lx._EX8: "imaging",
     lx._EX9: "imaging",
+    lx._EX10: "referral",  # #1104: a request restating history
 }
 
 

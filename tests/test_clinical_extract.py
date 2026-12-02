@@ -181,9 +181,10 @@ EXAMPLE_CATEGORY = {
     lx._EX4: "report",
     lx._EX5: "imaging",
     lx._EX6: "report",
-    lx._EX7: "imaging",
+    lx._EX7: "report",  # #1104: a visit report quoting a CT block
     lx._EX8: "imaging",
     lx._EX9: "imaging",
+    lx._EX10: "referral",  # #1104: a request restating history
 }
 
 
@@ -393,8 +394,10 @@ async def test_lesion_size_without_a_clear_printed_unit_stays_unverified(db, can
 def test_the_cm_worked_example_copies_the_label_as_printed():
     page, answer = next((p, a) for p, a in lx.EXAMPLES if "cm" in p)
     (lesion,) = answer["lesions"]
-    assert lesion["unit_as_printed"] == "cm" and "2028" in lesion["date_as_printed"]
-    assert lesion["lesion_as_printed"] in page  # copied, never "liver S6"
+    # #1104: the quoted CT block dates the lesion through its heading line
+    assert lesion["unit_as_printed"] == "cm" and "2031" in lesion["exam_date_as_printed"]
+    assert lesion["date_evidence"] in page and lesion["date_as_printed"] is None
+    assert all(w in page for w in lesion["lesion_as_printed"].split())  # never "liver S6"
     assert "null if not printed" in lx.SYSTEM_PROMPT
 
 
@@ -501,10 +504,13 @@ async def test_round_trip_stores_every_kind_with_provenance(seeded):
     assert json.loads(june["metadata_json"])["imaging_procedure_id"] == procs["CT"]["id"]
     two_d = next(r for r in lesions if r["value_text"] == "23 x 18")
     assert two_d["value_canonical"] == 23 and two_d["param"] == "Pečeň S7"
-    # #1095: undated on a genetics document → no document date, never machine
-    assert two_d["occurred_at"] is None and two_d["verification"] == "unverified"
+    # #1095: never the document date of a genetics document; #1104: dated by its
+    # examination, the date printed in the block heading (its date evidence)
     two_meta = json.loads(two_d["metadata_json"])
-    assert two_meta["unverified_reasons"] == ["date_missing"]
+    assert two_d["occurred_at"] == "2027-07-12" and two_d["verification"] == "machine"
+    assert two_meta["date_source"] == "examination" and "unverified_reasons" not in two_meta
+    assert two_meta["context"] == "quoted_examination"  # not an imaging report
+    assert two_meta["examination_key"].startswith("CT|2027-07-12|")
     assert (two_meta["previous_size_printed"], two_meta["previous_dims_mm"]) == (
         "27 x 20", [27, 20],
     )  # fmt: skip
@@ -698,8 +704,9 @@ async def test_preview_writes_nothing_and_reports_counts_only(seeded, local_mode
     assert await _snapshot(db) == before
     totals = job["report"]["totals"]
     taught = [it for p in PAGES_A + PAGES_B for it in ANSWERS[p]["lesions"]]
-    dated = sum(1 for it in taught if it["date_as_printed"])
-    # #1095: on a report / discharge document an undated lesion gets no date
+    dated = sum(1 for it in taught if it["date_as_printed"] or it["exam_date_as_printed"])
+    # #1095: on a report / discharge document an undated lesion gets no date;
+    # #1104: a lesion under a dated examination heading is dated by it
     assert totals["counts"]["lesions"] == {"machine": dated, "unverified": len(taught) - dated}
     assert totals["counts"]["diagnoses"]["machine"] == len(["C18.7", "meta", "C20"])
     assert all(d["result"] == "previewed" for d in job["report"]["documents"])
