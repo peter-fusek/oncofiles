@@ -160,12 +160,12 @@ async def test_a_person_never_blocks_a_scorecard_turn(db, monkeypatch):
 # ── daily count seeded from activity_log ──
 
 
-async def _turn_rows(db, pid, created_at, count, tool="chat_turn"):
+async def _turn_rows(db, pid, created_at, count, tool="chat_turn", agent="chat"):
     for _ in range(count):
         await db.db.execute(
             "INSERT INTO activity_log (session_id, agent_id, tool_name, patient_id, created_at) "
-            "VALUES ('chat', 'chat', ?, ?, ?)",
-            (tool, pid, created_at),
+            "VALUES ('chat', ?, ?, ?, ?)",
+            (agent, tool, pid, created_at),
         )
     await db.db.commit()
 
@@ -210,7 +210,7 @@ async def test_seed_failure_falls_back_to_memory(db, monkeypatch, caplog):
     monkeypatch.setattr(core, "DAILY_TURNS_PER_PATIENT", ONE)
     monkeypatch.setattr(llm, "chat", lambda system, user, **kw: "Nenašiel som to.")
 
-    async def broken(*, patient_id, day):
+    async def broken(*, patient_id, day, agent_id="chat"):
         raise RuntimeError("db gone")
 
     monkeypatch.setattr(db, "count_chat_turns_on_day", broken)
@@ -226,14 +226,59 @@ async def test_seed_failure_falls_back_to_memory(db, monkeypatch, caplog):
 async def test_memory_wins_when_it_is_higher(db, monkeypatch):
     monkeypatch.setattr(core, "DAILY_TURNS_PER_PATIENT", TWO)
     monkeypatch.setattr(llm, "chat", lambda system, user, **kw: "Nenašiel som to.")
-    core._turns[(A, TODAY)] = TWO  # counted before the key was seeded
+    core._turns[(A, TODAY, core.AUDIT_AGENT)] = TWO  # counted before the key was seeded
     assert (await _ask(db))["error"]["code"] == "daily_limit"
 
 
 def test_reset_state_clears_everything():
     core._running.add(FIRST)
     core._running_patients.add(A)
-    core._turns[(A, TODAY)] = ONE
-    core._seeded.add((A, TODAY))
+    core._turns[(A, TODAY, core.AUDIT_AGENT)] = ONE
+    core._seeded.add((A, TODAY, core.AUDIT_AGENT))
     core.reset_state()
     assert not (core._running or core._running_patients or core._turns or core._seeded)
+
+
+# ── background turns (the chat scorecard) have their own budget ──
+
+
+async def test_count_helper_counts_each_kind_apart(db):
+    await _turn_rows(db, A, TODAY + MORNING, TWO)
+    await _turn_rows(db, A, TODAY + MORNING, FOUR, agent=core.AUDIT_AGENT_BACKGROUND)
+    assert await db.count_chat_turns_on_day(patient_id=A, day=TODAY) == TWO
+    assert (
+        await db.count_chat_turns_on_day(
+            patient_id=A, day=TODAY, agent_id=core.AUDIT_AGENT_BACKGROUND
+        )
+        == FOUR
+    )
+
+
+@pytest.mark.usefixtures("patients")
+async def test_scorecard_turns_never_use_the_persons_budget(db, monkeypatch):
+    monkeypatch.setattr(core, "DAILY_TURNS_PER_PATIENT", ONE)
+    monkeypatch.setattr(core, "DAILY_BACKGROUND_TURNS_PER_PATIENT", TWO)
+    monkeypatch.setattr(llm, "chat", lambda system, user, **kw: "Nenašiel som to.")
+    # stored scorecard rows from earlier today never count for the person
+    await _turn_rows(db, A, TODAY + MORNING, FIVE, agent=core.AUDIT_AGENT_BACKGROUND)
+    core.reset_state()
+    with llm.scorecard_call_overrides():
+        # the background budget is seeded from its own rows: already spent
+        assert (await _ask(db, principal="chat-scorecard"))["error"]["code"] == "daily_limit"
+    # the person still has their whole budget
+    assert (await _ask(db))["error"] is None
+    assert (await _ask(db))["error"]["code"] == "daily_limit"
+
+
+@pytest.mark.usefixtures("patients")
+async def test_audit_row_names_the_kind(db, monkeypatch):
+    monkeypatch.setattr(llm, "chat", lambda system, user, **kw: "Nenašiel som to.")
+    assert (await _ask(db))["error"] is None
+    with llm.scorecard_call_overrides():
+        assert (await _ask(db, principal="chat-scorecard"))["error"] is None
+    async with db.db.execute(
+        "SELECT agent_id, COUNT(*) FROM activity_log WHERE tool_name = 'chat_turn' "
+        "GROUP BY agent_id ORDER BY agent_id"
+    ) as cur:
+        rows = [tuple(r) for r in await cur.fetchall()]
+    assert rows == [(core.AUDIT_AGENT, ONE), (core.AUDIT_AGENT_BACKGROUND, ONE)]
