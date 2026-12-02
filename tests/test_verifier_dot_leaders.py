@@ -236,5 +236,8 @@ def test_clinical_size_with_unit_does_not_take_the_leader_rule(evidence, expecte
 
 
 def test_clinical_verifier_version_is_unchanged():
-    assert verifier_clinical.CLINICAL_VERIFIER_VERSION == 5
+    # 6 (#1095: document date by category, word-by-word labels, previous size)
+    # changes nothing about dot leaders: the clinical verifier still has no
+    # leader rule (its abbreviation dot applies only to a previous size, "p.8")
+    assert verifier_clinical.CLINICAL_VERIFIER_VERSION == 6
     assert "blank_dot_leaders" not in vars(verifier_clinical)

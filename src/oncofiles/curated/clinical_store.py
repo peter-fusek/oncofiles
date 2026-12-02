@@ -11,7 +11,15 @@ Mapping (design ``docs/architecture/hard_data_model.md`` §3):
 * procedures, imaging, radiotherapy → ``procedures``;
 * CT lesion sizes → ``clinical_records`` record_type ``imaging``, code
   ``LESION_SIZE`` (mm), ``param`` = lesion label, linked to the imaging
-  procedure of the same document in ``metadata.imaging_procedure_id``;
+  procedure of the same document in ``metadata.imaging_procedure_id``; a
+  printed previous size of the same lesion ("13mm/p.8mm", #1095) stays in that
+  row's metadata (``previous_size_printed``, ``previous_dims_mm``,
+  ``compared_to``), never a LESION_SIZE row of its own;
+* size-less imaging findings (#1095) → ``clinical_records`` record_type
+  ``imaging``, code ``IMAGING_FINDING``, ``param`` = the site as printed (or
+  empty), ``value_text`` = the finding as printed; the radiologist's
+  conclusion → code ``IMAGING_CONCLUSION``, ``value_text`` = the verbatim
+  conclusion, a printed response category in ``metadata.response_printed``;
 * planned dates → a ``treatment_cycles`` row with ``status = planned`` when
   the document names exactly one course, else a planned ``encounters`` row;
 * general-health kinds (#815, profile ``general``): allergies → ``conditions``
@@ -71,6 +79,10 @@ from oncofiles.models import (
 MKCH10_SYSTEM = "urn:oid:1.3.158.00165387.100.10.25"  # MKCH-10 (SK ICD-10), as printed
 HGVS_SYSTEM = "http://varnomen.hgvs.org"
 LESION_CODE = "LESION_SIZE"
+FINDING_CODE = "IMAGING_FINDING"  # #1095, migration 113
+CONCLUSION_CODE = "IMAGING_CONCLUSION"  # #1095, migration 113
+SITE_CODES = frozenset({LESION_CODE, FINDING_CODE})  # rows told apart by their site
+TEXT_CODES = frozenset({FINDING_CODE, CONCLUSION_CODE})  # text facts, never "coded" rows
 CYCLE_STATUSES = ("planned", "administered", "postponed", "cancelled")
 ENTITIES = (
     "condition", "cancer_stage", "treatment_course", "treatment_cycle", "medication_event",
@@ -81,6 +93,7 @@ STAT_OF = {
     "treatment_course": "treatment_courses", "treatment_cycle": "treatment_cycles",
     "medication_event": "medication_events", "procedure": "procedures",
     "biomarker": "biomarkers", "lesion": "lesions", "encounter": "planned_encounters",
+    "finding": "findings", "conclusion": "conclusions",
 }  # fmt: skip
 _PLANNED_KIND = {"cycle": "chemo_cycle", "imaging": "imaging", "visit": "visit"}
 _HGVS = re.compile(r"\b[cgmnpr]\.[A-Za-z0-9_*+>:-]+")
@@ -148,6 +161,7 @@ KEYS = {
     "record": lambda r: (
         r["record_type"], r.get("code") or _k(r.get("param")), _k(r.get("value_text")),
         _day(r.get("occurred_at")), r.get("value_canonical"),
+        _k(r.get("param")) if r.get("code") in SITE_CODES else "",
     ),
     "encounter": lambda r: (r["kind"], r["start_at"]),
 }  # fmt: skip
@@ -164,9 +178,14 @@ def _cond_key(code, text) -> tuple:
     return ("condition", c or _fold(text))
 
 
-def _record_key(code, param, day) -> tuple:
-    """(code, day); a lesion also by its site, an uncoded marker by its label."""
-    site = _fold(param) if not code or code == LESION_CODE else ""
+def _record_key(code, param, day, text=None) -> tuple:
+    """(code, day); a lesion or finding also by its site (a finding without a
+    site by its text), an uncoded marker by its label; a conclusion is one per
+    document and day (#1095)."""
+    if code == FINDING_CODE:
+        site = _fold(param) or _fold(text)
+    else:
+        site = _fold(param) if not code or code == LESION_CODE else ""
     return ("record", code or "", site, _day(day))
 
 
@@ -196,7 +215,9 @@ UNION_KEYS = {
     "procedure": lambda r: (
         "procedure", r["kind"], _day(r.get("performed_at")), _fold(r["printed_text"]),
     ),
-    "record": lambda r: _record_key(r.get("code"), r.get("param"), r.get("occurred_at")),
+    "record": lambda r: _record_key(
+        r.get("code"), r.get("param"), r.get("occurred_at"), r.get("value_text")
+    ),
     "encounter": lambda r: ("encounter", r["kind"], _day(r.get("start_at"))),
 }  # fmt: skip
 
@@ -241,6 +262,11 @@ def _item_keys(it: dict) -> list[tuple]:
         return [("procedure", "screening", _day(_iso(it)), _fold(f.get("test_as_printed")))]
     if kind == "lesions":
         return [_record_key(LESION_CODE, f.get("lesion_as_printed"), _iso(it))]
+    if kind == "findings":
+        return [_record_key(FINDING_CODE, f.get("site_as_printed"), _iso(it),
+                            f.get("finding_as_printed"))]  # fmt: skip
+    if kind == "conclusions":
+        return [_record_key(CONCLUSION_CODE, None, _iso(it))]
     if kind == "biomarkers":
         return [_record_key(d.get("code"), f.get("marker_as_printed"), _iso(it))]
     if kind == "planned":
@@ -460,13 +486,14 @@ def _missing_counts(plan: dict) -> tuple[dict[str, int], int]:
     coded += len(plan["carried"]["procedure"])
     for r in plan["carried_records"]:
         counts[_record_stat(r)] += 1
-        coded += bool(r.get("code"))
+        coded += bool(r.get("code")) and r.get("code") not in TEXT_CODES
     counts["planned_encounters"] += len(plan["carried_encounters"])
     return {k: n for k, n in counts.items() if n}, coded
 
 
 def _record_stat(r: dict) -> str:
-    return "lesions" if r.get("code") == LESION_CODE else "biomarkers"
+    return {LESION_CODE: "lesions", FINDING_CODE: "findings",
+            CONCLUSION_CODE: "conclusions"}.get(r.get("code"), "biomarkers")  # fmt: skip
 
 
 def _planned_counts(plan: dict) -> dict[str, Counter]:
@@ -869,8 +896,35 @@ async def store_document(  # noqa: PLR0912, PLR0915
             it, date_source=d.get("date_source"), dims_mm=dims,
             size_basis="longest_printed_dimension" if len(dims) > 1 else "single",
             imaging_procedure_id=same_day[0] if len(same_day) == 1 else None,
+            # #1095: the comparison value of THIS lesion, never a row of its own
+            previous_size_printed=f.get("previous_size_as_printed"),
+            previous_dims_mm=d.get("previous_dims_mm"),
+            previous_size_mm=d.get("previous_size_mm"),
+            compared_to=f.get("compared_to"), compared_to_date=d.get("compared_to_date"),
+            organ=f.get("organ_as_printed"), side=f.get("side_as_printed"),
+            segment=f.get("segment_as_printed"), is_example=d.get("is_example") or None,
         ))  # fmt: skip
         await put_record("lesions", record, it)
+
+    # ── size-less imaging findings and the radiologist's conclusion (#1095)
+    for kind, code in (("findings", FINDING_CODE), ("conclusions", CONCLUSION_CODE)):
+        for it in by_kind.get(kind, []):
+            f, d = it["fields"], it["derived"]
+            text_field = "finding_as_printed" if kind == "findings" else "text_as_printed"
+            record = {
+                "record_type": "imaging", "code": code,
+                "param": f.get("site_as_printed") if kind == "findings" else None,
+                "value_text": f[text_field], "occurred_at": _iso(it),
+                "page_number": it.get("page_number"), "evidence": it["evidence"],
+                "effective_precision": (it["dates"].get("date") or {}).get("precision"),
+                "verification": it["verification"],
+            }  # fmt: skip
+            record["metadata"] = json.loads(_meta(
+                it, date_source=d.get("date_source"),
+                response_printed=f.get("response_as_printed"),
+                presence=f.get("presence"), is_example=d.get("is_example") or None,
+            ))  # fmt: skip
+            await put_record(kind, record, it)
 
     # ── biomarkers / genomic results → clinical_records
     for it in by_kind.get("biomarkers", []):
