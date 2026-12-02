@@ -499,3 +499,125 @@ def test_every_exam_kind_asks_for_the_examination(kind):
         assert field in lx.KINDS[kind]
     assert lx.ENUMS[(kind, "context")] == lx.CONTEXTS
     assert all(f not in lx.KINDS["procedures"] for f in lx.EXAM_FIELDS)  # general request same
+
+
+# ── review of PR #1106: real counterparts, verification, per-document copies ──
+
+KEY = f"CT|{EXAM_DAY}|"
+OTHER_ORGAN, OTHER_SEGMENT, SIDE = "Pľúca", "S8", "vpravo"
+_CONTEXT = {"imaging": "this_examination", "report": "quoted_examination"}
+LESION, FINDING = "LESION_SIZE", "IMAGING_FINDING"
+SAME_LABEL = f"{ORGAN} {SEGMENT}"
+
+
+def _row(rid, doc, code, label=None, value=None, text=None, verification="machine", **place):
+    category = CATEGORY.get(doc, "report")
+    meta = {"examination_key": KEY, "context": _CONTEXT.get(category, "history"), **place}
+    return {
+        "id": rid, "code": code, "label_original": label, "value_canonical": value,
+        "value_num": value, "value_text": text, "verification": verification,
+        "source_document_id": doc, "document_category": category,
+        "document_date": DOC_DATE.get(doc), "metadata_json": json.dumps(meta),
+    }  # fmt: skip
+
+
+def _liver(rid, doc, verification="machine", **extra):
+    return _row(rid, doc, LESION, SAME_LABEL, float(SIZE), verification=verification,
+                organ=ORGAN, segment=SEGMENT, **extra)  # fmt: skip
+
+
+def _rank(rows):
+    from oncofiles import imaging_exams
+
+    return imaging_exams.rank(PRIMARY_TEST_UUID, rows)
+
+
+def test_a_quote_is_hidden_only_behind_its_own_counterpart():
+    rows = [
+        _liver("report_liver", DOC_REPORT),
+        _liver("quote_liver", DOC_QA),
+        # another lesion, only in the quote: never hidden behind the liver lesion
+        _row("quote_lung", DOC_QA, LESION, f"{OTHER_ORGAN} {OTHER_SEGMENT}", float(LATER_SIZE),
+             organ=OTHER_ORGAN, segment=OTHER_SEGMENT),
+        # the same lesion printed with another label: matched by organ + segment
+        _row("quote_relabel", DOC_QB, LESION, f"v {SEGMENT} {ORGAN.lower()}", float(SIZE),
+             organ=ORGAN, segment=SEGMENT),
+        # findings: another site stays, a site-less finding matches by its text only
+        _row("report_spleen", DOC_REPORT, FINDING, "Slezina", text="bez zmeny"),
+        _row("quote_lungs", DOC_QA, FINDING, OTHER_ORGAN, text="bez ložísk"),
+        _row("report_ascites", DOC_REPORT, FINDING, None, text="Ascites sa nezobrazuje"),
+        _row("quote_implants", DOC_QA, FINDING, None, text="Implantačné metastázy sa nezobrazujú"),
+        _row("quote_ascites", DOC_QA, FINDING, None, text="Ascites sa nezobrazuje"),
+        # a conclusion is one per examination
+        _row("report_concl", DOC_REPORT, "IMAGING_CONCLUSION", text=CONCLUSION),
+        _row("quote_concl", DOC_QA, "IMAGING_CONCLUSION", text="iný text"),
+    ]  # fmt: skip
+    ranking = _rank(rows)
+    assert {i: h["keep"] for i, h in ranking.hidden_facts.items()} == {
+        "quote_liver": "report_liver", "quote_relabel": "report_liver",
+        "quote_ascites": "report_ascites", "quote_concl": "report_concl",
+    }  # fmt: skip
+    assert {h["reason"] for h in ranking.hidden_facts.values()} == {"quoted_examination"}
+
+
+def test_verification_outranks_the_source_role():
+    rows = [
+        _liver("report", DOC_REPORT, "unverified"),
+        _liver("quote_machine", DOC_QA),
+        _liver("quote_verified", DOC_QB, "verified"),
+        _liver("request", DOC_REQ, "unverified"),
+    ]
+    ranking = _rank(rows)
+    # a machine quote is never hidden behind an unverified report, a verified one never;
+    # identical quotes still collapse, behind the better verified copy
+    assert "quote_verified" not in ranking.hidden_facts
+    copy = ranking.hidden_facts["quote_machine"]
+    assert (copy["reason"], copy["keep"]) == ("quote_copy", "quote_verified")
+    assert ranking.hidden_facts["request"]["keep"] == "report"  # equal verification
+    reviewed = [_liver("report", DOC_REPORT), _liver("qa", DOC_QA, "corrected"),
+                _liver("qb", DOC_QB, "corrected")]  # fmt: skip
+    assert _rank(reviewed).hidden_facts == {}  # a person's review is never hidden
+
+
+def test_copies_collapse_only_across_documents_and_by_place():
+    rows = [  # no report: quotes only
+        _liver("qa_first", DOC_QA),
+        # the same document printing equal lesions: separate items, never collapsed
+        _liver("qa_side", DOC_QA, side=SIDE),
+        _liver("qa_same", DOC_QA),
+        _liver("qb_first", DOC_QB),
+        _liver("qb_side", DOC_QB, side=SIDE),
+    ]
+    ranking = _rank(rows)
+    assert {i: h["keep"] for i, h in ranking.hidden_facts.items()} == {
+        "qb_first": "qa_first", "qb_side": "qa_side",
+    }  # fmt: skip
+    assert {h["reason"] for h in ranking.hidden_facts.values()} == {"quote_copy"}
+    # qa_same (the same document as qa_first) stays shown
+    assert ranking.sources == {"qa_first": ["qb_first"], "qa_side": ["qb_side"]}
+
+
+async def test_an_examination_date_needs_a_named_examination(db):
+    vocab = await _vocab(db)
+    lines = QUOTE_A.splitlines()
+    base = _cand("lesions", **ANSWERS[QUOTE_A]["lesions"][0])
+    visit_day = lines[0].split()[-1]
+    # the visit heading's date with no examination named
+    nameless = {**base, "exam_as_printed": None, "exam_date_as_printed": visit_day,
+                "date_evidence": lines[0], "evidence": lines[3]}  # fmt: skip
+    out = _verify(vocab, nameless, QUOTE_A, "report")
+    assert "exam_date_without_exam" in out["reasons"]
+    assert "exam_date" not in out["derived"] and "date" not in out["dates"]
+    assert out["derived"].get("date_source") != "examination"
+    # a printed name without a modality word counts as no examination either
+    wordy = {**nameless, "exam_as_printed": "Ambulantná kontrola"}
+    out = _verify(vocab, wordy, QUOTE_A, "report")
+    assert "exam_date_without_exam" in out["reasons"] and "examination" not in out["derived"]
+
+
+def test_a_month_date_is_the_reports_own_examination_only_in_the_same_month():
+    month = {"iso": EXAM_DAY[:7], "precision": "month"}
+    assert vc._own_examination(month, DOC_DATE[DOC_REPORT]) is True
+    assert vc._own_examination(month, DOC_DATE[DOC_LATER]) is False
+    day = {"iso": EXAM_DAY, "precision": "day"}
+    assert vc._own_examination(day, DOC_DATE[DOC_LATER]) is False

@@ -157,6 +157,8 @@ REASONS = (
     "exam_date_not_printed",
     "exam_date_not_in_evidence",
     "exam_date_imprecise",  # only a year: no examination date
+    "exam_date_without_exam",  # an examination date without a printed examination name
+    # that names a modality (e.g. a visit heading's date): no examination date
     "exam_date_conflict",  # the item's own date and its examination's date differ
     "label_unmapped",  # biomarker label without a fact_codes alias (review → add data)
     "label_fuzzy",
@@ -554,7 +556,12 @@ def _examination(fields, evidence, page, births, reasons, derived, dates) -> Non
     if exam and not _words_in(exam, scope):
         own.append("exam_not_in_evidence")
     exam_date = None
-    if printed := fields.get("exam_date_as_printed"):
+    printed = fields.get("exam_date_as_printed")
+    if printed and (not exam or not imaging_exam.modality_of(exam)):
+        # a date without a named examination (a visit heading) is no examination date
+        own.append("exam_date_without_exam")
+        printed = None
+    if printed:
         found: list[str] = []
         d = _check_date(printed, evidence=scope, page=page, births=births, reasons=found)
         own += [r if r == "birth_date" else f"exam_{r}" for r in found]
@@ -590,10 +597,12 @@ def _own_examination(d: dict | None, report_date: str | None) -> bool:
     earlier examination it compares with)."""
     if not d or not report_date:
         return True
+    if len(d["iso"]) == 7:  # a month-precision date: the report's own month only
+        return str(report_date)[:7] == d["iso"]
     try:
         lag = (date.fromisoformat(str(report_date)[:10]) - date.fromisoformat(d["iso"][:10])).days
     except ValueError:
-        return True  # a month-precision date: no window to check
+        return False
     return 0 <= lag <= REPORT_LAG_DAYS
 
 

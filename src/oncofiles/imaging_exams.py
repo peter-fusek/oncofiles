@@ -17,16 +17,26 @@ document's category:
 
 Ranking per examination: result > quote > request / history.
 
-* A row of a lower role is hidden when a row of the best role present has the
-  same code (``quoted_examination`` behind the report, ``history`` behind a
-  report or a quote); the shown row is the best-role row with the same label,
-  else the first with that code. A lower row with no such counterpart stays.
-* Identical rows of one examination that stay (same code, label, value and
-  text) collapse into ONE: the first is shown and lists the others in
-  ``sources``; the others are hidden as ``quote_copy`` (``report_copy`` for
-  two copies of a report), like ``fact_labels.group_llm``.
+* A row of a lower role is hidden only behind its real counterpart in the
+  best role present (``quoted_examination`` behind the report, ``history``
+  behind a quote): the same code and the same lesion / site (folded label, or
+  the same organ + segment + side printed), a site-less finding by its text, a
+  conclusion once per examination. A lower row with no counterpart stays.
+* Identical rows of DIFFERENT documents of one examination (same code, label,
+  organ / segment / side, value and text) collapse into ONE: the first is
+  shown and lists the others in ``sources``; the others are hidden as
+  ``quote_copy`` (``report_copy`` for two copies of a report), like
+  ``fact_labels.group_llm``. Two rows of one document are two printed items.
+* Verification wins over role: a ``verified`` / ``corrected`` row is never
+  hidden, nor a row better verified than the row shown instead.
 * Imaging procedures follow the same roles: a lower-role procedure of an
   examination is hidden behind the best one, copies of one role collapse.
+
+``examination_id`` is derived from the canonical key, so it is stable only
+while the set of mentions is: when a more specific mention of the same
+examination arrives (a region, or a day for a month-only mention), the
+canonical key and with it the ``examination_id`` change. Clients must not
+store it as a permanent id; the facts' own ids stay stable.
 
 Pure; the DB rows come from ``db.imaging_exam_rows``.
 """
@@ -146,15 +156,53 @@ def _order(m: Member) -> tuple:
     )  # fmt: skip
 
 
+PLACE_KEYS = ("organ", "segment", "side")
+CONCLUSION_CODE = "IMAGING_CONCLUSION"
+PROTECTED = frozenset({"verified", "corrected"})
+
+
+def _place(m: Member) -> tuple:
+    """Organ, segment and side as printed (folded), from the row's metadata."""
+    return tuple(imaging_exam.fold(m.meta.get(k)) for k in PLACE_KEYS)
+
+
 def _fact_identity(m: Member) -> tuple:
     r = m.row
     value = r.get("value_canonical")
     if value is None:
         value = r.get("value_num")
     return (
-        r.get("code"), imaging_exam.fold(r.get("label_original")), value,
+        r.get("code"), imaging_exam.fold(r.get("label_original")), _place(m), value,
         imaging_exam.fold(r.get("value_text")),
     )  # fmt: skip
+
+
+def _vrank(m: Member) -> int:
+    return _VERIFICATION_RANK.get(m.row.get("verification"), 3)
+
+
+def _may_hide(m: Member, keep: Member) -> bool:
+    """A person's review is never hidden, nor a row better verified than the
+    row shown instead (verified / corrected > machine > unverified)."""
+    return m.row.get("verification") not in PROTECTED and _vrank(m) >= _vrank(keep)
+
+
+def _counterpart(m: Member, b: Member) -> bool:
+    """``b`` reports the same thing as ``m``: the same code and the same
+    lesion / site (folded label, or the same organ + segment + side printed);
+    a site-less finding by its text; a conclusion is one per examination."""
+    if m.row.get("code") != b.row.get("code"):
+        return False
+    if m.row.get("code") == CONCLUSION_CODE:
+        return True
+    la = imaging_exam.fold(m.row.get("label_original"))
+    lb = imaging_exam.fold(b.row.get("label_original"))
+    if la or lb:
+        if la and la == lb:
+            return True
+        pa, pb = _place(m), _place(b)
+        return any(pa) and pa == pb
+    return imaging_exam.fold(m.row.get("value_text")) == imaging_exam.fold(b.row.get("value_text"))
 
 
 def _identity(meta: dict) -> dict | None:
@@ -198,37 +246,37 @@ def rank(patient_id: str, facts: list[dict], procedures: list[dict] = ()) -> Ran
         shown: list[Member] = []
         for m in facts_:
             if m.rank > best:
-                same = [b for b in best_facts if b.row.get("code") == m.row.get("code")]
-                if same:
-                    label = imaging_exam.fold(m.row.get("label_original"))
-                    keep = next(
-                        (
-                            b
-                            for b in same
-                            if imaging_exam.fold(b.row.get("label_original")) == label
-                        ),
-                        same[0],
-                    )
+                # best_facts is in _order: the first counterpart is the best verified
+                keep = next((b for b in best_facts if _counterpart(m, b)), None)
+                if keep is not None and _may_hide(m, keep):
                     out.hidden_facts[m.id] = {"reason": reason_lower, "keep": keep.id,
                                               "examination_id": exam.id}  # fmt: skip
                     continue
             shown.append(m)
         first: dict[tuple, Member] = {}
-        for m in shown:  # identical rows of one examination: one, with sources
+        docs_of: dict[int, set] = {}
+        for m in shown:  # identical rows of other documents: one, with sources
             k = (m.rank, _fact_identity(m))
             kept = first.get(k)
+            doc = m.row.get("source_document_id")
             if kept is None:
                 first[k] = m
+                docs_of[m.id] = {doc}
                 continue
+            if doc is None or doc in docs_of[kept.id] or not _may_hide(m, kept):
+                continue  # within one document two rows are two printed items
             reason = REASON_REPORT_COPY if m.role == RESULT else REASON_QUOTE_COPY
             out.hidden_facts[m.id] = {"reason": reason, "keep": kept.id,
                                       "examination_id": exam.id}  # fmt: skip
             out.sources.setdefault(kept.id, []).append(m.id)
+            docs_of[kept.id].add(doc)
 
         procs = sorted((m for m in exam.members if m.entity == "procedure"), key=_order)
         if procs:
             keep_proc = procs[0]
             for m in procs[1:]:
+                if not _may_hide(m, keep_proc):
+                    continue
                 if m.rank > keep_proc.rank:
                     reason = REASON_QUOTED if keep_proc.role == RESULT else REASON_HISTORY
                 elif m.role == RESULT:

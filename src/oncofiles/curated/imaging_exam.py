@@ -23,7 +23,10 @@ examination of that modality and day with a region, a month-precision mention
 to the single examination of that modality in that month. Two or more
 candidates: the mention stays an examination of its own (never a pick).
 
-``examination_id`` is a stable, patient-scoped id of a canonical key.
+``examination_id`` is a patient-scoped id of a canonical key. It changes when
+a more specific mention of the same examination arrives (a region, a day for
+a month-only mention), because the canonical key changes: never store it as
+a permanent id.
 Pure functions, no I/O.
 """
 
