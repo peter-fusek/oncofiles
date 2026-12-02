@@ -1092,7 +1092,13 @@ async def document_text(
         "gdrive_url": ref["drive_url"],
         "dashboard_url": ref["dashboard_url"],
     }
-    if excluded := llm_input.extraction_exclusion(doc, pages):
+    meta = doc.get("structured_metadata")
+    if isinstance(meta, str) and meta:  # the row keeps it as JSON text
+        try:
+            meta = json.loads(meta)
+        except ValueError:
+            meta = "unreadable"  # not a mapping: the rule treats it as unsure
+    if excluded := llm_input.extraction_exclusion({**doc, "structured_metadata": meta}, pages):
         return _dump({"document": head, "excluded": excluded, "page_count": len(pages),
                       "pages": []})  # fmt: skip
     if page is not None:

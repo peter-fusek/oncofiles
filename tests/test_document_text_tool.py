@@ -87,6 +87,16 @@ async def test_raw_genotype_export_is_never_returned(db, lab_env, monkeypatch): 
     assert out["excluded"] == "raw_genotype_excluded" and out["pages"] == []
 
 
+async def test_exclude_extract_in_stored_metadata_is_honoured(db, lab_env):  # noqa: F811
+    did = await _doc_id(db, lab_env)
+    row = await db.document_row(patient_id=PRIMARY_TEST_UUID, document_id=did)
+    meta = row.get("structured_metadata")
+    meta = json.loads(meta) if isinstance(meta, str) and meta else dict(meta or {})
+    await db.update_structured_metadata(did, json.dumps({**meta, "exclude_extract": True}))
+    out = json.loads(await cf.document_text(_Ctx(db), document_id=did))
+    assert out["excluded"] == "raw_genotype_excluded" and out["pages"] == []
+
+
 def test_registered_as_a_read_only_user_tool():
     assert "document_text" in USER_TOOLS
     assert cf.document_text in _registered()
