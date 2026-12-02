@@ -6,7 +6,9 @@ model). Tokens are normalised before they are compared:
 
 * dates: ISO, ``d.m.yyyy``, ``d/m/yyyy``, ``10. júna 2027``, ``June 10, 2027``,
   ``10 June 2027`` → ``YYYY-MM-DD``; month + year → ``YYYY-MM``; a date in the
-  pool also grounds its year, year-month, month and day numbers;
+  pool also grounds its year, year-month, month and day numbers, and its
+  day and month without the year written ``4.3.`` (which tokenises as the
+  decimal ``4.3``; #1071 q12);
 * numbers: decimal comma = point (``7,9`` = ``7.9``), trailing zeros dropped
   (``4.80`` = ``4.8``); single-digit integers are skipped (ordinals and counts:
   "6. cyklus", "3 dokumenty");
@@ -145,6 +147,9 @@ def pool(texts: Iterable[str]) -> set[str]:
                 found.update({parts[0], f"{parts[0]}-{parts[1]}", str(int(parts[1]))})
                 if len(parts) == 3:
                     found.add(str(int(parts[2])))
+                    # #1071 q12: a day without its year written "4.3." reads
+                    # as the decimal 4.3; a date in the pool grounds that form
+                    found.add(_norm_number(f"{int(parts[2])}.{int(parts[1])}"))
     return found
 
 
