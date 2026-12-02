@@ -100,6 +100,11 @@ TABLES: dict[str, tuple[str, str]] = {
         "queue of fact_review journal writes to the Drive sidecar (#1052); "
         "drained when the patient is idle, kept as written/failed",
     ),
+    "lesion_link_reviews": (
+        _A,
+        "a person's confirm / reject of a lesion link across imaging examinations "
+        "(#1102); DB only, not yet journaled into a sidecar",
+    ),
     "clinical_analyses": (_A, "stored analyses written through MCP"),
     "treatment_events": (_A, "legacy user-entered treatment events"),
     "document_references": (_A, "legacy event references to documents"),

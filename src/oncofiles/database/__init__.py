@@ -25,6 +25,7 @@ from ._inbound import InboundAddressMixin
 from ._inbound_claimed import InboundClaimedJobsMixin
 from ._inbound_jobs import InboundJobsMixin
 from ._inbound_quarantine import InboundQuarantineMixin
+from ._lesion_links import LesionLinksMixin
 from ._onboarding import OnboardingEventsMixin
 from ._operational import OperationalMixin
 from ._patients import PatientsMixin
@@ -41,6 +42,7 @@ class Database(
     FactsMixin,
     FactVerificationMixin,
     FactReviewMixin,
+    LesionLinksMixin,
     HardFactsMixin,
     HardExtractMixin,
     GmailMixin,

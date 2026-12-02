@@ -256,7 +256,87 @@ async def correct_fact(
     return await _run(ctx, "correct_fact", fact_id, patient_slug, action)
 
 
+async def confirm_lesion_link(
+    ctx: Context,
+    link_id: str,
+    confirm: bool,
+    patient_slug: str | None = None,
+) -> str:
+    """Confirm or reject that two lesions of different imaging examinations are the same.
+
+    ``link_id`` comes from a lesion's ``lesion_links`` in ``imaging_overview``
+    or ``dashboard_feed``. Use it only after a person compared the two reports
+    (or the images): a candidate (``identity_not_printed``) is never the same
+    lesion until confirmed. ``confirm=true`` joins the two lesions into one
+    ``lesion_track_id``; ``confirm=false`` rejects the link (also a machine
+    link, whose identity the reports print). The latest decision wins; the
+    earlier one is kept in the history. Nothing is merged or deleted, and a
+    confirmation that would put two lesions of one examination into one track
+    is refused (``conflict``). Stored in the database only (not yet in the
+    Drive sidecar).
+
+    Args:
+        link_id: The link's id (``lesion_links[].link_id``).
+        confirm: True = the same lesion, False = a different lesion.
+        patient_slug: Explicit patient; defaults to the caller's bound patient.
+    """
+    from oncofiles import lesion_links
+    from oncofiles.tools.clinical_facts import _imaging_ranking, _lesion_resolved
+
+    started = time.monotonic()
+    db = _get_db(ctx)
+    tool = "confirm_lesion_link"
+    decision = lesion_links.CONFIRMED if confirm else lesion_links.REJECTED
+    inputs = {"link_id": str(link_id)[:64], "decision": decision}
+    try:
+        pid = await _resolve_patient_id(patient_slug, ctx)
+    except ValueError:
+        await _log(ctx, db, pid="", tool=tool, inputs=inputs, outputs={}, status="denied",
+                   started=started)  # fmt: skip
+        raise
+
+    async def resolved_now():
+        ranking, _rows, _ = await _imaging_ranking(db, pid)
+        ids = await db.fact_ids_for_rows(patient_id=pid, row_ids=sorted(_rows))
+        return await _lesion_resolved(db, pid, ranking, ids)
+
+    resolved = await resolved_now()
+    link = resolved.by_id.get(str(link_id))
+    if link is None:
+        await _log(ctx, db, pid=pid, tool=tool, inputs=inputs, outputs={"status": "not_found"},
+                   status="not_found", started=started)  # fmt: skip
+        return json.dumps({"error": "not_found", "link_id": link_id})
+    if link.status == decision:
+        status = f"already_{decision}"
+    elif confirm and lesion_links.would_conflict(resolved, link):
+        await _log(ctx, db, pid=pid, tool=tool, inputs=inputs, outputs={"status": "conflict"},
+                   status="error", started=started)  # fmt: skip
+        return json.dumps({
+            "error": "conflict", "link_id": link_id,
+            "detail": "the track would hold two lesions of one examination",
+        })  # fmt: skip
+    else:
+        await db.record_lesion_link_review(
+            patient_id=pid, link_uuid=link.link_id, earlier_fact_uuid=link.earlier.fact_id,
+            later_fact_uuid=link.later.fact_id, earlier_document_id=link.earlier.document_id,
+            later_document_id=link.later.document_id, decision=decision, proposed_as=link.rule,
+            match_reason=link.match_reason, decided_by=_agent_user(),
+        )  # fmt: skip
+        status = decision
+        resolved = await resolved_now()
+        link = resolved.by_id[link.link_id]
+    track = resolved.track_of.get(link.later.row_id)
+    await _log(ctx, db, pid=pid, tool=tool, inputs=inputs,
+               outputs={"status": status, "rule": link.rule, "tracked": bool(track)},
+               status="ok", started=started)  # fmt: skip
+    out = {"status": status, "link": link.view(), "stored": "db_only"}
+    if track:
+        out["lesion_track_id"] = track
+    return json.dumps(out, ensure_ascii=False)
+
+
 def register(mcp):
     mcp.tool(annotations={**WRITE, "idempotentHint": True})(verify_fact)
     mcp.tool(annotations={**WRITE, "idempotentHint": True})(unverify_fact)
     mcp.tool(annotations={**WRITE, "idempotentHint": False})(correct_fact)
+    mcp.tool(annotations={**WRITE, "idempotentHint": True})(confirm_lesion_link)

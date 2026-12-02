@@ -412,6 +412,9 @@ _SPECS: dict[str, _Spec] = {
     "fact_review_outbox_state": _from(
         "oncofiles.database._fact_review", "FACT_REVIEW_OUTBOX_STATES"
     ),
+    "lesion_link_decision": _from("oncofiles.lesion_links", "DECISIONS"),
+    "lesion_link_rule": _from("oncofiles.lesion_links", "RULES"),
+    "lesion_link_match_reason": _from("oncofiles.lesion_links", "MATCH_REASONS"),
 }
 
 # (table, column) → domain. Every enum-like column is here, in
@@ -494,6 +497,9 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("chat_messages", "channel"): "chat_channel",
     ("chat_messages", "role"): "chat_role",
     ("fact_review_outbox", "state"): "fact_review_outbox_state",
+    ("lesion_link_reviews", "decision"): "lesion_link_decision",
+    ("lesion_link_reviews", "proposed_as"): "lesion_link_rule",
+    ("lesion_link_reviews", "match_reason"): "lesion_link_match_reason",
 }
 
 # Codes used as keys into a reference table or an external code system that this
@@ -938,6 +944,23 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "pending": ("Čaká na zápis do Drive", "Waiting for the Drive write"),
         "written": ("Zapísané v Drive", "Written to Drive"),
         "failed": ("Zápis zlyhal", "Write failed"),
+    },
+    "lesion_link_decision": {
+        "confirmed": ("Potvrdené: tá istá lézia", "Confirmed: the same lesion"),
+        "rejected": ("Odmietnuté: iná lézia", "Rejected: a different lesion"),
+    },
+    "lesion_link_rule": {
+        "machine": ("Totožnosť vytlačená v správe", "Identity printed in the report"),
+        "candidate": ("Možno tá istá lézia", "Possibly the same lesion"),
+    },
+    "lesion_link_match_reason": {
+        "printed_prior_equals_size": (
+            "Predchádzajúca veľkosť sa rovná skoršej veľkosti",
+            "Previous size equals the earlier size",
+        ),
+        "same_segment_label": ("Rovnaký segment", "Same segment label"),
+        "overlapping_segment": ("Prekrývajúce sa segmenty", "Overlapping segments"),
+        "adjacent_segment": ("Susedný segment", "Adjacent segment"),
     },
     "inbound_claimed_job_state": {
         "pending": ("Čaká na overenie", "Pending verification"),
