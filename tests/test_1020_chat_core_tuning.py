@@ -420,7 +420,9 @@ def test_lane_snapshot_and_peaks():
 
 
 def test_prompt_revision_is_part_of_the_prompt_version():
-    assert prompts.PROMPT_REVISION == "chat-prompts-v7"  # v7: bounded list answers (#1063)
+    assert (
+        prompts.PROMPT_REVISION == "chat-prompts-v8"
+    )  # v8: page-text search of an uncited answer (#1071)
     assert len(chs.prompt_version()) == 16
 
 
