@@ -264,7 +264,7 @@ def test_fact_tools_are_annotated_read_only():
     mcp = MagicMock()
     cf.register(mcp)
     assert all(c.kwargs["annotations"]["readOnlyHint"] for c in mcp.tool.call_args_list)
-    assert mcp.tool.call_count == 8
+    assert mcp.tool.call_count == 9  # + document_text
 
 
 # ── local only: the index and extraction never get a cloud client ──

@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import re
 from datetime import UTC, date, datetime
 
 from fastmcp import Context
@@ -1047,6 +1048,68 @@ async def fact_series(
     )
 
 
+# document_text: bounds of one answer (a page of a long report is a few KB)
+TEXT_PAGE_MAX_CHARS = 20_000
+TEXT_TOTAL_MAX_CHARS = 60_000
+# a Slovak / Czech birth number ("rodné číslo"), with or without the slash,
+# is never returned: masked like an identifier (#711 data minimisation)
+_BIRTH_NUMBER = re.compile(r"(?<!\d)\d{6}\s?/?\s?\d{3,4}(?!\d)")
+
+
+def _mask_identifiers(text: str) -> str:
+    return _BIRTH_NUMBER.sub("[ID]", text or "")
+
+
+async def document_text(
+    ctx: Context, document_id: int, page: int | None = None, patient_slug: str | None = None
+) -> str:
+    """The text read from one document, page by page (the transcript every fact
+    of the document was read from), so an assistant can check a value against
+    what the page prints. ``page`` (1-based) returns that page only.
+
+    Returns ``document`` (id, filename, date, category, ``gdrive_url``,
+    ``dashboard_url``), ``page_count`` and ``pages`` = [{page, text, chars,
+    truncated}]. Long pages are cut (``truncated``). Birth-number-like
+    identifiers are masked as ``[ID]``. Raw genetic data exports are never
+    returned (``excluded``). Read-only; the original opens via ``gdrive_url``.
+    """
+    from oncofiles.curated import llm_input
+
+    pid = await _resolve_patient_id(patient_slug, ctx)
+    db = _get_db(ctx)
+    doc = await db.document_row(patient_id=pid, document_id=document_id)
+    if doc is None:
+        return _dump({"error": "not_found"})
+    rows = await db.get_ocr_pages(document_id, patient_id=pid)
+    pages = [(int(r["page_number"]), r.get("extracted_text") or "") for r in rows]
+    docs, tokens = await _ref_context(db, pid, [document_id])
+    ref = source_refs.build(docs.get(document_id), document_id=document_id, patient_tokens=tokens)
+    head = {
+        "id": document_id,
+        "filename": doc.get("filename"),
+        "document_date": doc.get("document_date"),
+        "category": doc.get("category"),
+        "gdrive_url": ref["drive_url"],
+        "dashboard_url": ref["dashboard_url"],
+    }
+    if excluded := llm_input.extraction_exclusion(doc, pages):
+        return _dump({"document": head, "excluded": excluded, "page_count": len(pages),
+                      "pages": []})  # fmt: skip
+    if page is not None:
+        if not isinstance(page, int) or isinstance(page, bool) or page < 1:
+            return _dump({"error": "page must be a positive integer"})
+        pages = [(n, t) for n, t in pages if n == page]
+    out, total = [], 0
+    for n, text in pages:
+        text = _mask_identifiers(text)
+        room = max(0, min(TEXT_PAGE_MAX_CHARS, TEXT_TOTAL_MAX_CHARS - total))
+        shown = text[:room]
+        total += len(shown)
+        cut = len(shown) < len(text)
+        out.append({"page": n, "text": shown, "chars": len(text), "truncated": cut})
+    return _dump({"document": head, "page_count": len(rows), "pages": out})
+
+
 async def document_detail(ctx: Context, document_id: int, patient_slug: str | None = None) -> str:
     """One document: metadata, doctor/institution, the facts extracted from it, links.
 
@@ -1313,6 +1376,7 @@ def register(mcp):
         fact_catalog,
         fact_series,
         document_detail,
+        document_text,
         encounter_detail,
         people_and_places,
         dashboard_feed,
