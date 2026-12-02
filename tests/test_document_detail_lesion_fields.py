@@ -48,3 +48,31 @@ def test_text_only_fact_keeps_value_as_before():
 def test_unreadable_metadata_is_ignored():
     out = cf._detail_extras(_lesion(metadata_json="{not json"))
     assert "size" not in out and out["value_text"] == "23 x 18"
+
+
+# ── dashboard_feed: a lesion row carries its site and size (2026-12-02) ──
+
+
+def _feed_row(**kw):
+    row = {
+        "id": 1, "code": "LESION_SIZE", "category": "imaging", "label_original": "pecen S7",
+        "value_num": WIDE, "value_text": "23 x 18", "unit": "mm", "ref_low": None,
+        "ref_high": None, "flag": None, "verification": "machine",
+        "extracted_by": "llm-clinical-v11/test-model", "source_document_id": 3,
+        "page_number": 2, "metadata_json": _lesion()["metadata_json"],
+    }  # fmt: skip
+    row.update(kw)
+    return row
+
+
+def test_feed_lesion_row_has_site_size_and_printed_form():
+    out = cf._feed_fact(_feed_row(), "fid", "2031-05-04", {})
+    assert out["label"] == "pecen S7"
+    assert out["value_text"] == "23 x 18"
+    assert out["size"]["dims_mm"] == [WIDE, NARROW]
+    assert "evidence_extra" not in out["size"]
+
+
+def test_feed_coded_lab_row_gets_no_label_or_size():
+    out = cf._feed_fact(_feed_row(code="HGB", label_original="Hemoglobin"), "fid", "2031-05-04", {})
+    assert "label" not in out and "size" not in out

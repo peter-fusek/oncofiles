@@ -162,6 +162,14 @@ def _feed_fact(
     if r["code"] is None:
         row["label"] = r["label_original"]  # uncoded: the printed label
     meta = _meta(r)
+    if r["code"] == "LESION_SIZE":
+        # a lesion is nothing without its site: the printed label, plus the
+        # stored size block, as document_detail shows them (2026-12-02)
+        if r.get("label_original"):
+            row["label"] = r["label_original"]
+        size = {k: meta[k] for k in _LESION_META_KEYS if isinstance(meta, dict) and k in meta}
+        if size:
+            row["size"] = size
     if meta.get("date_range_start"):
         row["at_from"] = meta["date_range_start"]
     if meta.get("date_range_end"):
@@ -1267,7 +1275,10 @@ async def dashboard_feed(
       ``dashboard_url`` in Oncofiles.
     * ``kinds`` defaults to ["lab"] (lab values, tumour markers, vital signs).
       Also accepted: biomarker, genetic_variant, imaging / lesion (CT lesion
-      sizes, code LESION_SIZE in mm), condition, treatment, medication,
+      sizes, code LESION_SIZE in mm; each row has ``label`` = the site as
+      printed, ``value`` = the longest dimension, ``value_text`` = all printed
+      dimensions when more than one, ``size`` = stored dims / basis / date
+      source), condition, treatment, medication,
       procedure (the last four still empty here: use timeline); anything else
       is listed in ``unknown_kinds`` and returns nothing.
     * A fact read by the local model carries ``method`` ("llm-clinical", or
