@@ -126,15 +126,22 @@ MAX_CITATIONS = 8
 # Per patient and UTC day (#1052): counted in memory, and the first check of a
 # (patient, day) in this process seeds it from that day's ``chat_turn`` rows in
 # ``activity_log`` (one per turn, written by ``_audit``), so a restart or a
-# deploy never resets the limit. No table of its own.
+# deploy never resets the limit. No table of its own. A background turn (the
+# chat scorecard) has its own budget and never uses the patient's: its audit
+# row carries ``agent_id`` ``AUDIT_AGENT_BACKGROUND`` and the seed counts each
+# kind apart, so an evening of scorecards never locks a person out of chat.
 DAILY_TURNS_PER_PATIENT = 200
+DAILY_BACKGROUND_TURNS_PER_PATIENT = 2000
+AUDIT_AGENT = "chat"
+AUDIT_AGENT_BACKGROUND = "chat-scorecard"
 
 _running: set[str] = set()  # principals with an answer in progress
 # patients with an INTERACTIVE answer in progress, whatever the channel (#1052);
 # a background turn (the chat scorecard) never takes or checks it
 _running_patients: set[str] = set()
-_turns: dict[tuple[str, str], int] = {}  # (patient_id, UTC day) → accepted turns
-_seeded: set[tuple[str, str]] = set()  # day keys already read from the DB
+# (patient_id, UTC day, audit agent) → accepted turns of that kind
+_turns: dict[tuple[str, str, str], int] = {}
+_seeded: set[tuple[str, str, str]] = set()  # day keys already read from the DB
 
 
 @dataclass(frozen=True)
@@ -226,14 +233,15 @@ def reset_state() -> None:
     _seeded.clear()
 
 
-async def _seed_turns(db, day_key: tuple[str, str]) -> None:
-    """Seed the day's count from the persisted ``chat_turn`` rows, once per
-    key and process; a DB error keeps the in-memory count (never breaks chat)."""
+async def _seed_turns(db, day_key: tuple[str, str, str]) -> None:
+    """Seed the day's count from the persisted ``chat_turn`` rows of that kind
+    (interactive or background), once per key and process; a DB error keeps
+    the in-memory count (never breaks chat)."""
     if day_key in _seeded:
         return
-    pid, day = day_key
+    pid, day, agent = day_key
     try:
-        stored = await db.count_chat_turns_on_day(patient_id=pid, day=day)
+        stored = await db.count_chat_turns_on_day(patient_id=pid, day=day, agent_id=agent)
     except Exception as exc:  # noqa: BLE001 - the limit falls back to memory
         logger.warning("chat: turn count seed failed (%s)", type(exc).__name__)
         return
@@ -303,14 +311,16 @@ async def answer(
         return
     answer_lang, detected = answer_language(clean[-1]["content"], lang)
     interactive = not _background()
-    day_key = (patient_id, _utc_day())
+    agent = AUDIT_AGENT if interactive else AUDIT_AGENT_BACKGROUND
+    limit = DAILY_TURNS_PER_PATIENT if interactive else DAILY_BACKGROUND_TURNS_PER_PATIENT
+    day_key = (patient_id, _utc_day(), agent)
     await _seed_turns(db, day_key)
     # From here to the adds there is no await: check and take are atomic on
     # the one event loop.
     if principal in _running or (interactive and patient_id in _running_patients):
         yield _error("busy", answer_lang)
         return
-    if _turns.get(day_key, 0) >= DAILY_TURNS_PER_PATIENT:
+    if _turns.get(day_key, 0) >= limit:
         yield _error("daily_limit", answer_lang)
         return
     _turns[day_key] = _turns.get(day_key, 0) + 1
@@ -1705,7 +1715,7 @@ async def _audit(db, pid, principal, stats: Stats, seconds: float, error_code, l
             ActivityLogEntry(
                 patient_id=pid,
                 session_id="chat",
-                agent_id="chat",
+                agent_id=AUDIT_AGENT_BACKGROUND if _background() else AUDIT_AGENT,
                 tool_name="chat_turn",
                 input_summary=json.dumps({"caller_email_hash": caller}),
                 output_summary=json.dumps(summary, sort_keys=True),
