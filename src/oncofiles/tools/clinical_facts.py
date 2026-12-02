@@ -1116,6 +1116,32 @@ async def document_text(
     return _dump({"document": head, "page_count": len(rows), "pages": out})
 
 
+# metadata keys of a model-read imaging size a client may show (#1095 follow-up)
+_LESION_META_KEYS = ("dims_mm", "size_basis", "date_source", "imaging_procedure_id")
+
+
+def _detail_extras(f: dict) -> dict:
+    """Optional keys of a ``document_detail`` fact (2026-12-02, additive only):
+    ``value_text`` when a numeric fact also carries its printed form (both
+    dimensions "23 x 18", a range "9-10"), ``category`` (the record type), and
+    for a lesion size ``size`` = the stored ``dims_mm`` / ``size_basis`` /
+    ``date_source`` / ``imaging_procedure_id``. Absent when there is nothing."""
+    out: dict = {}
+    if f.get("value_num") is not None and f.get("value_text"):
+        out["value_text"] = f["value_text"]
+    if f.get("category"):
+        out["category"] = f["category"]
+    if f.get("code") == "LESION_SIZE":
+        try:
+            meta = json.loads(f.get("metadata_json") or "{}")
+        except ValueError:
+            meta = {}
+        size = {k: meta[k] for k in _LESION_META_KEYS if isinstance(meta, dict) and k in meta}
+        if size:
+            out["size"] = size
+    return out
+
+
 async def document_detail(ctx: Context, document_id: int, patient_slug: str | None = None) -> str:
     """One document: metadata, doctor/institution, the facts extracted from it, links.
 
@@ -1160,6 +1186,7 @@ async def document_detail(ctx: Context, document_id: int, patient_slug: str | No
                     **_llm_marks(f),
                     "evidence": f["evidence"],
                     "source_ref": _source_ref(f, docs, tokens, fact_ids),
+                    **_detail_extras(f),
                 }
                 for f in facts
             ],  # fmt: skip
