@@ -58,7 +58,7 @@ INDEX_ENGINE = "curated-sidecar"
 # v28: the sidecar's fact review journal (#1052, front-matter key fact_review)
 #      is applied after the fact extraction: a re-index restores a person's
 #      verifications and corrections; sidecar_sha leaves the journal line out
-INDEX_VERSION = 28
+INDEX_VERSION = 29
 TEXT_SOURCE_EXTS = {"md", "txt", "csv", "json"}
 MAX_TEXT_SOURCE_BYTES = 512 * 1024
 _PAGE_RE = re.compile(r"^<!-- page (\d+) -->\s*$", re.M)
@@ -367,6 +367,8 @@ def _apply_sidecar(rec: IndexRecord, front: dict, pages: list[str], text: str = 
         "flags", "near_duplicate_of",
         # #609 (optional; absent on sidecars read before it)
         "ocr_version", "rotation", "rotation_source", "has_chart", "rotated_region",
+        # per-page handwriting (optional; a sidecar without it is handwritten as a whole)
+        "handwritten_pages",
         # #926 (optional): verified date evidence, dropped classifier fields, summary origin
         "date_evidence", "metadata_unverified", "summary_source",
     )  # fmt: skip

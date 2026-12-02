@@ -105,6 +105,10 @@ class Extraction:
     engine: str
     handwritten: bool = False
     error: str | None = None
+    # 1-based pages the model reported as handwritten (vision only): the
+    # unreliable-transcription rule applies to these pages, not the whole
+    # document (a printed report with a handwritten signature page)
+    handwritten_pages: list[int] = field(default_factory=list)
     # #609, vision only (empty / False otherwise): per page, the clockwise
     # rotation applied before reading and how it was decided
     # (``orientation.SOURCE_*``); 1-based pages with a chart block or a
@@ -155,13 +159,16 @@ class Extraction:
         """Optional sidecar keys of a vision reading (readers tolerate their absence)."""
         if self.method != "vision":
             return {}
-        return {
+        keys = {
             "ocr_version": self.ocr_version,
             "rotation": list(self.rotation),
             "rotation_source": list(self.rotation_source),
             "has_chart": bool(self.chart_pages),
             "rotated_region": bool(self.rotated_region_pages),
         }
+        if self.handwritten_pages:  # only then: other sidecars stay byte-identical
+            keys["handwritten_pages"] = list(self.handwritten_pages)
+        return keys
 
 
 def _pages(numbers: list[int]) -> str:
@@ -217,6 +224,7 @@ class VisionRead:
     rotated_region_pages: list[int]
     orientation_calls: int = 0
     retried_pages: list[int] = field(default_factory=list)
+    handwritten_pages: list[int] = field(default_factory=list)
 
 
 def _vision_pages(png_pages: list[bytes], hints: list | None = None) -> VisionRead:
@@ -242,6 +250,7 @@ def _vision_pages(png_pages: list[bytes], hints: list | None = None) -> VisionRe
         return orientation.ask_rotation(image, client=client)
 
     texts: list[str] = []
+    hand_pages: list[int] = []
     handwritten = False
     rotation: list[int] = []
     sources: list[str] = []
@@ -282,6 +291,7 @@ def _vision_pages(png_pages: list[bytes], hints: list | None = None) -> VisionRe
         sources.append(page.source)
         if answer.lower().startswith("[handwritten]"):
             handwritten = True
+            hand_pages.append(i)
             answer = answer.split("\n", 1)[1] if "\n" in answer else ""
         if ocr_markers.has_chart(answer):
             charts.append(i)
@@ -289,7 +299,8 @@ def _vision_pages(png_pages: list[bytes], hints: list | None = None) -> VisionRe
             regions.append(i)
         texts.append(f"<!-- page {i} -->\n{answer.strip()}")
     return VisionRead("\n\n".join(texts), handwritten, rotation, sources, charts, regions,
-                      orientation_calls=calls, retried_pages=sorted(retried))  # fmt: skip
+                      orientation_calls=calls, retried_pages=sorted(retried),
+                      handwritten_pages=hand_pages)  # fmt: skip
 
 
 def _vision_extraction(
@@ -298,6 +309,7 @@ def _vision_extraction(
     v = _vision_pages(png_pages, hints)
     return Extraction(
         v.text, "vision", pages, llm.model_id(), handwritten=v.handwritten,
+        handwritten_pages=v.handwritten_pages,
         rotation=v.rotation, rotation_source=v.rotation_source, chart_pages=v.chart_pages,
         rotated_region_pages=v.rotated_region_pages, ocr_version=OCR_VERSION,
         orientation=orientation.tally(v.rotation_source, v.orientation_calls),

@@ -825,11 +825,13 @@ def extract_document(
     stop: Callable[[], bool] | None = None,
     cfg: xcall.CallSettings | None = None,
     profile: str = ONCOLOGY,
+    source_reason_pages=None,
 ) -> dict:
     """Blocking. Extract + verify every page, one model call at a time.
     Returns verified items and counts; nothing is stored. ``profile`` is
     ``oncology`` (default) or ``general`` (#815, chosen by ``profile_for``)."""
     from oncofiles.curated import verifier_clinical
+    from oncofiles.curated.verifier import reason_for_page
 
     if profile not in PROFILE_KINDS:
         raise ValueError(f"unknown clinical extraction profile: {profile!r}")
@@ -870,7 +872,8 @@ def extract_document(
             items.append(
                 verifier_clinical.verify_item(
                     cand, page_text=text_of[number], vocab=vocab, report_date=report_date,
-                    birth_dates=birth_dates, source_reason=source_reason,
+                    birth_dates=birth_dates,
+                    source_reason=reason_for_page(source_reason, source_reason_pages, number),
                 )
             )  # fmt: skip
     counts, reasons = summarize(items, PROFILE_KINDS[profile])
