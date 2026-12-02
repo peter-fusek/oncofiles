@@ -141,9 +141,10 @@ RETRY_REASONING_RATIO = extract_mod.RETRY_REASONING_RATIO
 # cut at one half's edge is whole in the other (A4 at 220 dpi: ~200 px, 6+ lines)
 TILE_OVERLAP = 0.08
 TILE_NAMES = {2: ("top half", "bottom half")}
-INK_DPI = 36  # render dpi of the ink-density measure (cheap, never sent to the model)
-INK_NEAR_WHITE = 230  # grey level (0-255) at or above which a pixel counts as paper
-BLANK_INK_MAX = 0.005  # a page with less ink (share of pixels) and no text layer is blank
+# the ink-density measure lives in ``extract`` (shared with ingest, #1071 follow-up)
+INK_DPI = extract_mod.INK_DPI
+INK_NEAR_WHITE = extract_mod.INK_NEAR_WHITE
+BLANK_INK_MAX = extract_mod.BLANK_INK_MAX
 # #831: guard profile for a Tesseract-era OLD sidecar (its text is not a baseline)
 TESSERACT_PROFILE = "tesseract_baseline"
 # computed and reported under the profile, but they do not stop a rewrite
@@ -344,25 +345,8 @@ def is_orientation(rec: dict) -> bool:
     return rec.get("kind") == "orientation"
 
 
-def page_ink(page, *, dpi: int = INK_DPI) -> float:
-    """Share of non-near-white pixels of a page rendered in grey at ``dpi``
-    (#806). A number only: nothing of the page leaves this function."""
-    import pymupdf
-
-    pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY, alpha=False)
-    samples = pix.samples
-    total = pix.width * pix.height
-    del pix
-    if not total:
-        return 0.0
-    paper = bytes(range(INK_NEAR_WHITE, 256))
-    return len(samples.translate(None, paper)) / total
-
-
-def is_blank(ink: float | None, text_layer: bool | None) -> bool:
-    """A likely blank back side: measured ink below ``BLANK_INK_MAX`` and no
-    text layer. Unknown ink (not measured) is never blank."""
-    return isinstance(ink, int | float) and ink < BLANK_INK_MAX and not text_layer
+page_ink = extract_mod.page_ink  # #806 measure, shared with ingest
+is_blank = extract_mod.is_blank
 
 
 def is_truncated(rec: dict) -> bool:
