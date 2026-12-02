@@ -31,7 +31,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from oncofiles import cloud_guard
+from oncofiles import cloud_guard, config
 from oncofiles.curated import llm, llm_input, ocr_markers, ocr_mode, orientation
 
 logger = logging.getLogger(__name__)
@@ -105,6 +105,44 @@ OCR_SYSTEM_PROMPT = (
 )
 
 
+# The stamp variant of the OCR prompt (``config.OCR_STAMP_MARKER``, maintainer
+# 2026-12-02): a turned stamp is not content. The default prompt above stays
+# byte-identical; ``ocr_system_prompt`` picks one per call.
+_REGION_RULE = (
+    "Text turned sideways or upside down relative to the rest of the page: do not read "
+    "it; write the line [rotated region] in its place.\n"
+)
+_STAMP_RULE = (
+    "A stamp, signature, logo, barcode or QR code printed turned or slanted: do not read "
+    "it; write the line [rotated stamp] in its place (never [rotated region]).\n"
+)
+_STAMP_EXAMPLE_OLD = "A stamp printed upside down in a corner:\n[rotated region]"
+_STAMP_EXAMPLE_NEW = (
+    "A stamp printed upside down in a corner:\n[rotated stamp]\n"
+    "A paragraph printed sideways along the margin:\n[rotated region]"
+)
+assert OCR_SYSTEM_PROMPT.count(_REGION_RULE) == 1
+assert OCR_SYSTEM_PROMPT.count(_STAMP_EXAMPLE_OLD) == 1
+OCR_SYSTEM_PROMPT_STAMP = OCR_SYSTEM_PROMPT.replace(
+    _REGION_RULE, _REGION_RULE + _STAMP_RULE
+).replace(_STAMP_EXAMPLE_OLD, _STAMP_EXAMPLE_NEW)
+
+
+def stamp_marker_on(stamp: bool | None = None) -> bool:
+    return config.OCR_STAMP_MARKER if stamp is None else bool(stamp)
+
+
+def ocr_system_prompt(stamp: bool | None = None) -> str:
+    """The OCR system prompt: the stamp variant when ``stamp`` (None = the
+    runtime env ``LOCAL_LLM_OCR_STAMP_MARKER``), else the default, unchanged."""
+    return OCR_SYSTEM_PROMPT_STAMP if stamp_marker_on(stamp) else OCR_SYSTEM_PROMPT
+
+
+def ocr_version(stamp: bool | None = None) -> str:
+    """``OCR_VERSION``, with ``+stamp`` when the stamp variant read the page."""
+    return OCR_VERSION + ("+stamp" if stamp_marker_on(stamp) else "")
+
+
 @dataclass
 class Extraction:
     text: str
@@ -126,6 +164,8 @@ class Extraction:
     chart_pages: list[int] = field(default_factory=list)
     rotated_region_pages: list[int] = field(default_factory=list)
     ocr_version: str | None = None
+    # pages with a ``[rotated stamp]`` (stamp variant only): recorded, never a review
+    rotated_stamp_pages: list[int] = field(default_factory=list)
     # #882: ``orientation.tally`` of this extraction (model direction questions
     # vs pages decided without one); counts only, never written to a sidecar.
     orientation: dict = field(default_factory=dict)
@@ -176,6 +216,8 @@ class Extraction:
         }
         if self.handwritten_pages:  # only then: other sidecars stay byte-identical
             keys["handwritten_pages"] = list(self.handwritten_pages)
+        if self.rotated_stamp_pages:  # only then: every other sidecar stays byte-identical
+            keys["rotated_stamp"] = True
         return keys
 
 
@@ -254,6 +296,7 @@ class VisionRead:
     orientation_calls: int = 0
     retried_pages: list[int] = field(default_factory=list)
     handwritten_pages: list[int] = field(default_factory=list)
+    rotated_stamp_pages: list[int] = field(default_factory=list)
 
 
 def _vision_pages(
@@ -286,8 +329,10 @@ def _vision_pages(
         calls += 1
         return orientation.ask_rotation(image, client=client)
 
+    system_prompt = ocr_system_prompt()  # one variant for the whole document
     texts: list[str] = []
     hand_pages: list[int] = []
+    stamps: list[int] = []
     handwritten = False
     rotation: list[int] = []
     sources: list[str] = []
@@ -304,7 +349,7 @@ def _vision_pages(
                 mode = dict(RETRY_MODE) if retry else ocr_mode.ingest_mode()
                 info: dict = {}
                 try:
-                    text = llm.chat(OCR_SYSTEM_PROMPT, content, info=info,
+                    text = llm.chat(system_prompt, content, info=info,
                                     caller="ocr_retry" if retry else ingest, **mode)  # fmt: skip
                     return text, (info.get("reasoning_tokens"), info.get("completion_tokens"))
                 finally:
@@ -342,10 +387,13 @@ def _vision_pages(
             charts.append(i)
         if ocr_markers.has_rotated_region(answer):
             regions.append(i)
+        if ocr_markers.has_rotated_stamp(answer):
+            stamps.append(i)
         texts.append(f"<!-- page {i} -->\n{answer.strip()}")
     return VisionRead("\n\n".join(texts), handwritten, rotation, sources, charts, regions,
                       orientation_calls=calls, retried_pages=sorted(retried),
-                      handwritten_pages=hand_pages)  # fmt: skip
+                      handwritten_pages=hand_pages,
+                      rotated_stamp_pages=stamps)  # fmt: skip
 
 
 def _vision_extraction(
@@ -361,7 +409,8 @@ def _vision_extraction(
         v.text, "vision", pages, llm.model_id(), handwritten=v.handwritten,
         handwritten_pages=v.handwritten_pages,
         rotation=v.rotation, rotation_source=v.rotation_source, chart_pages=v.chart_pages,
-        rotated_region_pages=v.rotated_region_pages, ocr_version=OCR_VERSION,
+        rotated_region_pages=v.rotated_region_pages, ocr_version=ocr_version(),
+        rotated_stamp_pages=v.rotated_stamp_pages,
         orientation=orientation.tally(v.rotation_source, v.orientation_calls),
         retried_pages=v.retried_pages, text_layer_ignored=layer_ignored,
     )  # fmt: skip

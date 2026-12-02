@@ -3077,8 +3077,12 @@ async def curated_reocr_compare(
             through ``model``; the orientation question is skipped and the
             page is read as rendered (``rotation_source`` / orientation
             ``by_source``: ``skipped_plain``). The comparison counters are
-            the same code. null = the production structured OCR request.
-            Echoed in ``settings.ocr_prompt``.
+            the same code. "stamp" = the production request with the
+            turned-stamp rule (``LOCAL_LLM_OCR_STAMP_MARKER``): a stamp,
+            signature, logo or code at an angle is ``[rotated stamp]``, never
+            a review; the report's ``vision`` counts show the effect before
+            the env is switched on. null = the production structured OCR
+            request. Echoed in ``settings.ocr_prompt``.
     """
     from oncofiles.tools._helpers import _require_admin_or_raise
 

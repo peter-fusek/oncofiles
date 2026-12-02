@@ -24,6 +24,10 @@ import re
 CHART_OPEN = re.compile(r"\[\s*chart\s*:", re.I)
 CHART_PLACEHOLDER = "[chart]"
 ROTATED_REGION = "[rotated region]"
+# a stamp / signature / logo / code printed at an angle (``LOCAL_LLM_OCR_STAMP_MARKER``):
+# not content, never a review reason
+ROTATED_STAMP = "[rotated stamp]"
+_ROTATED_STAMP_RE = re.compile(r"\[\s*rotated stamp\s*\]", re.I)
 _ROTATED_REGION_RE = re.compile(r"\[\s*rotated region\s*\]", re.I)
 
 
@@ -75,3 +79,7 @@ def has_chart(text: str | None) -> bool:
 
 def has_rotated_region(text: str | None) -> bool:
     return bool(_ROTATED_REGION_RE.search(text or ""))
+
+
+def has_rotated_stamp(text: str | None) -> bool:
+    return bool(_ROTATED_STAMP_RE.search(text or ""))

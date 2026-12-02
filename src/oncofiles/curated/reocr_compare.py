@@ -171,5 +171,12 @@ def compare_one(
         pages_today=len(today_pages), pages_new=len(rr.pages),
         flagged_lines=rr.flagged_lines, handwritten=bool(rr.handwritten),
         totals=_totals(pages), pages=pages, facts=compare_facts(today, new_text, vocab),
+        # the turned-stamp bench (counts only): pages the new reading marked
+        vision={
+            "chart_pages": len(getattr(rr, "chart_pages", None) or []),
+            "rotated_region_pages": len(getattr(rr, "rotated_region_pages", None) or []),
+            "rotated_stamp_pages": len(getattr(rr, "rotated_stamp_pages", None) or []),
+            "review_codes": reocr.vision_review_codes(rr),
+        },
     )  # fmt: skip
     return res
