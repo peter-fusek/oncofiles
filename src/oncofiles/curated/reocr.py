@@ -1072,6 +1072,9 @@ def rewrite_sidecar(
         })  # fmt: skip
     else:  # a text-layer re-read: no stale vision keys of an earlier reading
         drop = set(VISION_FRONT_KEYS)
+    # re-OCR decides handwriting for the whole document only: an ingest
+    # reading's per-page list would no longer match the new text
+    drop = set(drop) | {"handwritten_pages"}
     out, seen = [], set()
     for line in lines:
         key = line.split(":", 1)[0].strip() if ":" in line and not line.startswith(" ") else None

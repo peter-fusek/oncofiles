@@ -582,6 +582,7 @@ def extract_document(
     stop: Callable[[], bool] | None = None,
     cfg: xcall.CallSettings | None = None,
     document_category: str | None = None,
+    source_reason_pages=None,
 ) -> dict:
     """Blocking. Extract + verify every page; one model call at a time (one
     LM Studio slot). Returns verified fact dicts (``facts_rules`` shape) and
@@ -620,7 +621,8 @@ def extract_document(
         for cand in pr.candidates:
             fact = verifier.verify(
                 cand, page_text=text_of[number], vocab=vocab, report_date=report_date,
-                birth_dates=birth_dates, source_reason=source_reason,
+                birth_dates=birth_dates,
+                source_reason=verifier.reason_for_page(source_reason, source_reason_pages, number),
                 document_category=document_category,
             )  # fmt: skip
             facts.append(fact)

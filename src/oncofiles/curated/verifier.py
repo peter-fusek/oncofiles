@@ -156,12 +156,31 @@ def inherit_transcription_reasons(facts: list[dict], stored_rows: list[dict]) ->
     return facts
 
 
+def reason_for_page(source_reason: str | None, reason_pages, page) -> str | None:
+    """The document's source reason for one page: every page when
+    ``reason_pages`` is None (the reason covers the whole sidecar), else only
+    the listed pages (``handwritten_pages`` of a sidecar)."""
+    if source_reason is None or reason_pages is None:
+        return source_reason
+    try:
+        return source_reason if int(page) in {int(p) for p in reason_pages} else None
+    except (TypeError, ValueError):
+        return source_reason  # an unreadable page number keeps the reason (fail closed)
+
+
 def transcription_pages(stored_rows: list[dict], source_reason: str | None,
-                        pages) -> set[int]:  # fmt: skip
+                        pages, reason_pages=None) -> set[int]:  # fmt: skip
     """Pages whose text is a transcription: every page when the sidecar
-    itself is (``source_reason``), else pages holding a stored fact with a
-    transcription reason."""
+    itself is (``source_reason``; only ``reason_pages`` when given), else
+    pages holding a stored fact with a transcription reason."""
     if source_reason in TRANSCRIPTION_REASONS:
+        if reason_pages is not None:
+            listed = {int(p) for p in pages if reason_for_page(source_reason, reason_pages, p)}
+            return listed | {
+                int(r.get("page_number") or 1)
+                for r in stored_rows
+                if TRANSCRIPTION_REASONS.intersection(stored_reasons(r))
+            }
         return {int(p) for p in pages}
     return {
         int(r.get("page_number") or 1)
