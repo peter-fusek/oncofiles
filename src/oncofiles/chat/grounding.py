@@ -6,9 +6,10 @@ model). Tokens are normalised before they are compared:
 
 * dates: ISO, ``d.m.yyyy``, ``d/m/yyyy``, ``10. júna 2027``, ``June 10, 2027``,
   ``10 June 2027`` → ``YYYY-MM-DD``; month + year → ``YYYY-MM``; a date in the
-  pool also grounds its year, year-month, month and day numbers, and its
-  day and month without the year written ``4.3.`` (which tokenises as the
-  decimal ``4.3``; #1071 q12);
+  pool also grounds its year, year-month, month and day numbers; a day
+  written without its year as ``4.3.`` (trailing dot, it tokenises as the
+  decimal ``4.3``) is grounded only by a date with that day and month in the
+  pool, never as a bare decimal (``short_dates``; #1071 q12);
 * numbers: decimal comma = point (``7,9`` = ``7.9``), trailing zeros dropped
   (``4.80`` = ``4.8``); single-digit integers are skipped (ordinals and counts:
   "6. cyklus", "3 dokumenty");
@@ -147,9 +148,6 @@ def pool(texts: Iterable[str]) -> set[str]:
                 found.update({parts[0], f"{parts[0]}-{parts[1]}", str(int(parts[1]))})
                 if len(parts) == 3:
                     found.add(str(int(parts[2])))
-                    # #1071 q12: a day without its year written "4.3." reads
-                    # as the decimal 4.3; a date in the pool grounds that form
-                    found.add(_norm_number(f"{int(parts[2])}.{int(parts[1])}"))
     return found
 
 
@@ -213,14 +211,35 @@ class Check:
         return not self.ungrounded
 
 
+# a day and month without the year, written with a trailing dot ("4.3.",
+# "12.10."), not part of a longer number or a full date (those are masked first)
+_SHORT_DATE_RE = re.compile(r"(?<![\d.,])(\d{1,2})\.(\d{1,2})\.(?!\d)")
+
+
+def short_dates(answer: str, found: set[str]) -> set[str]:
+    """#1071 q12: the decimal tokens of ``answer`` that are really a day
+    written without its year ("4.3." reads as 4.3) AND whose day and month
+    is a full date in the pool ``found``. Only the short-date spelling with
+    its trailing dot counts: a bare "4.3" (e.g. a lab value) never does."""
+    days = {(int(t[8:10]), int(t[5:7])) for t in found if re.fullmatch(r"\d{4}-\d{2}-\d{2}", t)}
+    folded, _dates = _dates_masked(answer)
+    out: set[str] = set()
+    for m in _SHORT_DATE_RE.finditer(folded):
+        d, mo = int(m[1]), int(m[2])
+        if (d, mo) in days:
+            out.add(_norm_number(f"{m[1]}.{m[2]}"))
+    return out
+
+
 def check(answer: str, sources: Iterable[str]) -> Check:
     """Which numbers and dates of ``answer`` appear in none of ``sources``."""
     found = pool(sources)
     toks = tokens(answer)
+    allowed_short = short_dates(answer, found)
     grounded_numbers = [t for t in toks if t in found and _is_number(t)]
     result = Check(checked=len(toks))
     for tok in toks:
-        if tok in found:
+        if tok in found or tok in allowed_short:
             continue
         if computed_ok(tok, grounded_numbers):
             result.computed_allowed += 1

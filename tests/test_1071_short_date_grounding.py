@@ -33,4 +33,10 @@ def test_a_value_unrelated_to_any_date_stays_ungrounded():
 
 def test_full_dates_and_day_numbers_still_work():
     assert g.check("Správa 21. 7. 2033 a panel 14. novembra 2033.", [ROWS]).ok
-    assert "21.7" in g.pool([ROWS]) and "14.11" in g.pool([ROWS])
+
+
+def test_a_bare_decimal_with_the_digits_of_a_date_stays_ungrounded():
+    # macmini review of #1089: "21.7" as a value (no trailing dot) is never a date
+    assert g.check("Hodnota bola 21.7 jednotky.", [ROWS]).ungrounded == ["21.7"]
+    assert g.check("Hodnota bola 21,7.", [ROWS]).ungrounded == ["21.7"]
+    assert "21.7" not in g.pool([ROWS])
