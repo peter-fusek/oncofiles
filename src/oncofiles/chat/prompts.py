@@ -23,8 +23,9 @@ from oncofiles.chat import language
 # v3: question language, short retry note; v4: full series (list every point, OMITTED lines);
 # v5: date questions (asked days, transparent not-found);
 # v6: the grounding regeneration changes only the offending sentence, same length;
-# v7: a long document list shows the newest rows only (LIST_PREVIEW_NOTE, #1063)
-PROMPT_REVISION = "chat-prompts-v7"
+# v7: a long document list shows the newest rows only (LIST_PREVIEW_NOTE, #1063);
+# v8: an uncited JSON answer is asked again on a page-text search (TEXT_SEARCH_NOTE, #1071)
+PROMPT_REVISION = "chat-prompts-v8"
 ANSWER_MAX_WORDS = 120
 
 DATA_OPEN = "<<<DATA"
@@ -343,6 +344,14 @@ LAST_STEP_NOTE = (
     "[note] This is your last reply: answer now with "
     '{"action": "answer", "text": "..."} from the data above; if the data does not contain '
     "the answer, say so in one sentence."
+)
+
+
+TEXT_SEARCH_NOTE = (
+    "[note] Your earlier answer named nothing from the data. Above is a search of the "
+    "patient's document pages for the words of the question. Answer now with "
+    '{"action": "answer", "text": "..."} from it, saying what the page prints; if it does '
+    "not contain the answer, say so in one sentence."
 )
 
 

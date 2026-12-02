@@ -482,6 +482,7 @@ def card(
         "truncated": _int((done or {}).get("truncated")),
         "early_stop": bool((done or {}).get("early_stop")),
         "uncited_replaced": bool((done or {}).get("uncited_replaced")),
+        "text_search_retry": bool((done or {}).get("text_search_retry")),  # #1071
         # #1043: why a router answer ended not found (codes and counts only)
         "finish_reason": _code((done or {}).get("finish_reason")),
         "reasoning_tokens": _int((done or {}).get("reasoning_tokens")),
@@ -669,6 +670,7 @@ def totals(cards: list[dict], *, repeat: int = 1, lane_peak: dict | None = None)
             "truncated": sum(c.get("truncated", 0) for c in turns),
             "early_stops": sum(1 for c in turns if c.get("early_stop")),
             "uncited_replaced": sum(1 for c in turns if c.get("uncited_replaced")),
+            "text_search_retries": sum(1 for c in turns if c.get("text_search_retry")),
             "retried_short": sum(1 for c in turns if c.get("retried_short")),
             "reasoning_tokens": sum(c.get("reasoning_tokens", 0) for c in turns),
             "not_found_reasons": _hist(

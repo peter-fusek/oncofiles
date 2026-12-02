@@ -52,7 +52,10 @@ slug can widen it) and ``cloud_guard.local_only("chat")`` covers every step.
    disclaimer line (in the answer's language) on every answer. An ``answered`` result always
    carries at least one citation (a ``timeline`` citation without a document
    id when a planned row names none); an answer no tool result supports is
-   replaced by the not-found text (``uncited_replaced``).
+   replaced by the not-found text (``uncited_replaced``). Before that, a
+   JSON-loop answer that never searched page text gets ONE page-text search
+   for the question's own words (``text_search_terms``, never model-chosen)
+   and one more answer call on that result (``text_search_retry``, #1071).
 
 The model is only ``oncofiles.curated.llm.chat`` (the #925 host check
 applies). There is NO cloud fallback: a busy or unavailable model is an
@@ -110,6 +113,9 @@ SEARCHED_DAYS_MAX = 62  # a longer searched range is not spelled out day by day
 TOOL_RESULT_MODEL_BYTES = 2_500  # one tool result as the JSON loop shows it (series: own budget)
 TOOL_CONTEXT_BYTES = 8_000  # all tool results of one JSON-loop prompt (a full series + one more)
 EMPTY_RESULTS_STOP = 2  # tool calls in a row without new data end the JSON loop
+# #1071: the page-text search of an uncited JSON-loop answer
+TEXT_SEARCH_MAX_TERMS = 3
+TEXT_SEARCH_LIMIT = 5
 # A person waits for an interactive turn; a background caller (the scorecard,
 # ``llm.job_call_overrides()``) may wait longer for a slot before model_busy.
 CALL_TIMEOUT_S = 90.0  # per model call, interactive
@@ -175,6 +181,7 @@ class Stats:
     )
     result: str = "answered"  # answered | not_found | refused | grounding_replaced
     uncited_replaced: bool = False  # an answer without any citation became not-found
+    text_search_retry: bool = False  # #1071: an uncited JSON answer re-asked on a page search
     finish_reason: str | None = None  # of the last model call (stop | length | …)
     reasoning_tokens: int = 0  # summed over the turn's model calls
     retried_short: bool = False  # a cut reply was asked again once, shorter
@@ -929,6 +936,93 @@ async def _json_path(db, frame, question, history, today, stats, emit, answer_la
     return text, results, regenerate, []
 
 
+# ── #1071: one page-text search for an uncited JSON-loop answer ──
+
+# folded question and filler words of five or more letters (shorter words are
+# never search terms): asking words, "records" / "documents", politeness
+_QUESTION_STOP = frozenset({
+    "ktory", "ktora", "ktore", "ktoru", "ktoreho", "kolko", "akeho", "akych",
+    "prosim", "viete", "mozete", "povedat", "povedz", "povedzte", "napis", "napiste",
+    "zaznamoch", "zaznamy", "zaznamov", "dokumentoch", "dokumenty", "dokument",
+    "dokumentov", "sprave", "spravy", "mojich", "mojej", "mojom", "nieco", "nejaky",
+    "nejaka", "nejake", "vlastne", "ktery", "ktera", "ktere", "kolik",
+    "which", "where", "there", "about", "please", "records", "record", "document",
+    "documents", "would", "could", "should", "their", "files", "anything",
+})  # fmt: skip
+
+
+def text_search_terms(question: str) -> str | None:
+    """The page-text search of an uncited answer, from the QUESTION alone:
+    its content words (folded, five or more letters, no asking / filler
+    words), one per stem, the ``TEXT_SEARCH_MAX_TERMS`` longest, each cut to
+    its ``_stem`` so a declined form still matches the printed one ("krvnú
+    skupinu" finds "Krvná skupina"; the search is a substring AND). None when
+    the question holds no such word."""
+    words: dict[str, str] = {}
+    for w in re.findall(r"[a-z]{5,}", grounding.fold(question)):
+        if w not in _QUESTION_STOP:
+            words.setdefault(_stem(w), w)
+    if not words:
+        return None
+    longest = sorted(words.items(), key=lambda kv: -len(kv[1]))[:TEXT_SEARCH_MAX_TERMS]
+    keep = {stem for stem, _w in longest}
+    return " ".join(stem for stem in words if stem in keep)
+
+
+async def _no_regenerate(_bad: list[str]) -> str:
+    return ""  # the retry gets no second regeneration: prune, else not found
+
+
+async def _text_search_retry(db, frame, question, history, today, stats, emit, lang, results):
+    """#1071: the JSON loop answered without any citable row (the blood
+    group: ``fact_catalog`` holds no such fact, the page prints it). When no
+    tool call of the turn searched page text, ONE ``search_documents`` for
+    the question's own words (``text_search_terms``; never a model-chosen
+    argument) and, if it returns citable rows, ONE more answer call on that
+    result alone. Returns (text, results with the search) or None."""
+    if any(r.name == "search_documents" and r.args.get("text") for r in results):
+        return None
+    terms = text_search_terms(question)
+    if terms is None:
+        return None
+    result = await _tool(
+        db, "search_documents", {"text": terms, "limit": TEXT_SEARCH_LIMIT}, stats, emit, frame
+    )
+    turn_trace.record("text_search_retry", ok=result.ok)
+    if not (result.ok and chat_tools.citation_candidates([result])):
+        return None
+    stats.text_search_retry = True
+    system = prompts.json_system(
+        frame.patient_name,
+        today,
+        chat_tools.tools_text(),
+        max_steps=MAX_STEPS,
+        answer_lang=lang,
+    )
+    head = prompts.history_block(history) + f"Question: {question}\n"
+    action_shown = {"action": "tool", "name": result.name, "args": result.args}
+    step = _Step(
+        json.dumps(action_shown, ensure_ascii=False),
+        result,
+        "",
+        full=_model_view(result),
+        short=prompts.summarised_block(result.name, result.args, _sources_of(result)),
+    )
+    emit(ChatEvent("status", {"status": "writing"}))
+    raw = await _model_retry_short(
+        system,
+        _render(head, [step], "\n" + prompts.TEXT_SEARCH_NOTE + "\n", stats),
+        stats,
+        answer_budget(question, JSON_STEP_BUDGET),
+        prompts.SHORT_RETRY_JSON_NOTE,
+        "text_search",
+    )
+    action = _parse_action(raw)
+    if not action or action["action"] != "answer" or not action["text"].strip():
+        return None
+    return action["text"].strip(), [*results, result]
+
+
 # ── #1020 date questions: which result belongs to which asked day ──
 
 
@@ -1378,7 +1472,13 @@ async def _store_trace(
         },
         flags={
             k: getattr(stats, k)
-            for k in ("max_steps_hit", "early_stop", "retried_short", "date_intent")
+            for k in (
+                "max_steps_hit",
+                "early_stop",
+                "retried_short",
+                "date_intent",
+                "text_search_retry",
+            )
         },
         grounding=dict(stats.grounding),
         lane_wait_seconds=stats.lane_wait_seconds,
@@ -1441,7 +1541,23 @@ async def _turn(
                     citations = _citations(shown, results) or _fallback_citations(
                         shown, results, stats.route
                     )
-                    if not citations:  # invariant: an answer always names its source
+                    if not citations and plan is None:
+                        retried = await _text_search_retry(
+                            db, frame, question, history, today, stats, routed, lang, results
+                        )
+                        if retried is not None:
+                            text, results = retried
+                            shown = await _guard(
+                                text, results, question, today, _no_regenerate, stats, lang,
+                                doc_days, extra,
+                            )  # fmt: skip
+                            if stats.result == "answered":
+                                citations = _citations(shown, results) or _fallback_citations(
+                                    shown, results, stats.route
+                                )
+                    if citations:
+                        await _label_citations(db, pid, citations, frame)
+                    elif stats.result == "answered":  # invariant: an answer names its source
                         stats.result, stats.uncited_replaced = "not_found", True
                         # #1026: ``uncited`` only when the tools returned rows
                         # that could have been cited; no row at all (an empty
@@ -1450,8 +1566,6 @@ async def _turn(
                             "uncited" if chat_tools.citation_candidates(results) else "no_data"
                         )
                         shown = _not_found_text(results, lang, doc_days)
-                    else:
-                        await _label_citations(db, pid, citations, frame)
                 doc_ids = linkable_ids(shown, results, citations, doc_days)
             emit(ChatEvent("delta", {"text": shown}))
             if stats.result == "answered" and stats.rows_hidden:
