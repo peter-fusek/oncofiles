@@ -574,13 +574,14 @@ def test_chat_states_have_shapes_not_only_colour():
 
 
 def test_dashboard_csp_is_unchanged():
-    assert server._STRICT_DASHBOARD_CSP == (
+    assert (
         "default-src 'self'; "
         "script-src 'self' 'unsafe-inline' https://accounts.google.com; "
         "script-src-elem 'self' https://accounts.google.com; "
         "script-src-attr 'none'; "
         "style-src 'self' 'unsafe-inline' https://accounts.google.com; "
-        "style-src-elem 'self' https://accounts.google.com; "
+        f"style-src-elem 'self' {server._GSI_INLINE_STYLE_HASH} "
+        "https://accounts.google.com; "
         "style-src-attr 'unsafe-inline'; "
         "font-src 'self' data:; "
         "img-src 'self' data:; "
@@ -593,4 +594,4 @@ def test_dashboard_csp_is_unchanged():
         "base-uri 'self'; "
         "form-action 'self' https://accounts.google.com; "
         "upgrade-insecure-requests"
-    )
+    ) == server._STRICT_DASHBOARD_CSP

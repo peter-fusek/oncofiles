@@ -10401,13 +10401,24 @@ class SecurityHeadersMiddleware:
 # #700: no analytics on the logged-in dashboard (it renders medical records),
 # so neither Google tag host is allowed here. Locked by
 # tests/test_landing_content.py::test_dashboard_has_no_google_analytics.
+# The Google Identity Services script (https://accounts.google.com/gsi/client)
+# injects one inline <style> for the sign-in button. Google's CSP guidance for
+# GIS documents only `https://accounts.google.com/gsi/style` for style-src
+# (already covered by the accounts.google.com host); it says nothing about the
+# inline block, so it is allowed by its exact hash, on this route only (never
+# 'unsafe-inline'). A GIS update may change that style and so the hash: the
+# browser console then names the new 'sha256-…' as a style-src-elem violation.
+# That only affects the button's styling, never sign-in; refresh the hash here
+# and in the tests that pin this policy.
+_GSI_INLINE_STYLE_HASH = "'sha256-88QphsXJQwxKP9xXR175ZSMzpaq6Swzj9u3QQ+G2Wig='"
+
 _STRICT_DASHBOARD_CSP = (
     "default-src 'self'; "
     "script-src 'self' 'unsafe-inline' https://accounts.google.com; "
     "script-src-elem 'self' https://accounts.google.com; "
     "script-src-attr 'none'; "
     "style-src 'self' 'unsafe-inline' https://accounts.google.com; "
-    "style-src-elem 'self' https://accounts.google.com; "
+    f"style-src-elem 'self' {_GSI_INLINE_STYLE_HASH} https://accounts.google.com; "
     "style-src-attr 'unsafe-inline'; "
     "font-src 'self' data:; "
     # Images are same-origin or data: only: document previews come as data:

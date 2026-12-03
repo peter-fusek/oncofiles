@@ -405,6 +405,46 @@ def test_dashboard_sets_no_external_image(asset: str) -> None:
         assert not pat.search(text), f"{asset}: {pat.pattern}. {APPROVAL_MESSAGE}"
 
 
+# ── inline styles on the dashboard ───────────────────────────────────────────
+
+# The one inline <style> the Google Identity Services script injects for the
+# sign-in button (read from Chrome's CSP console message, 2026-12-03). The
+# value lives in server._GSI_INLINE_STYLE_HASH. A GIS update may change it:
+# the console then names the new hash as a style-src-elem violation (button
+# styling only, sign-in still works).
+_SHA256_SOURCE = re.compile(r"'sha256-[A-Za-z0-9+/]{43}='")
+
+
+def _gsi_hash() -> str:
+    from oncofiles import server
+
+    return server._GSI_INLINE_STYLE_HASH
+
+
+def test_gsi_hash_is_one_well_formed_sha256_source() -> None:
+    assert _SHA256_SOURCE.fullmatch(_gsi_hash())
+    assert _gsi_hash().startswith("'sha256-88QphsXJ")  # the hash Chrome named
+
+
+def test_dashboard_style_src_elem_is_pinned() -> None:
+    """style-src-elem: same origin, the GIS host, and exactly one hash."""
+    values = parse_csp(_policies()["dashboard"])["style-src-elem"]
+    assert values == ["'self'", _gsi_hash(), "https://accounts.google.com"]
+
+
+def test_no_policy_allows_unsafe_inline_in_elem_directives() -> None:
+    for name, policy in _policies().items():
+        for directive, values in parse_csp(policy).items():
+            if directive.endswith("-elem"):
+                assert "'unsafe-inline'" not in values, (name, directive)
+
+
+def test_hash_sources_only_on_the_dashboard() -> None:
+    for name, policy in _policies().items():
+        hashes = [v for vs in parse_csp(policy).values() for v in vs if v.startswith("'sha")]
+        assert hashes == ([_gsi_hash()] if name == "dashboard" else []), name
+
+
 def test_dashboard_previews_accept_only_data_uris() -> None:
     js = (SRC / "dashboard.js").read_text(encoding="utf-8")
     assert js.count("src.indexOf('data:image/") >= 3
