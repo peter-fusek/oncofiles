@@ -25,7 +25,7 @@ from datetime import date
 
 from oncofiles.curated.contract import ContractError, nfc, parse_contract
 from oncofiles.curated.drive_ops import Item
-from oncofiles.curated.fact_review_journal import content_sha, read_journal
+from oncofiles.curated.fact_review_journal import content_sha, read_journal, read_lesion_journal
 from oncofiles.curated.naming import PRECISION_KEY, PRECISION_MONTH, date_precision
 from oncofiles.curated.review_codes import codes_of
 from oncofiles.curated.runner import _is_sidecar, review_override, walk
@@ -64,7 +64,10 @@ INDEX_ENGINE = "curated-sidecar"
 #      source reason spoken_transcript
 # v31: the lab rule parsers read a date printed with a Roman-numeral month
 #      ("Odber: 21.XI.2031", "labs 3. IV. 2032: …") as its numeric month (#1168)
-INDEX_VERSION = 31
+# v32: the sidecar's lesion link decisions (#1108, front-matter key
+#      lesion_link_review) are kept in structured_metadata.curated and
+#      restored into lesion_link_reviews; sidecar_sha leaves that line out too
+INDEX_VERSION = 32
 TEXT_SOURCE_EXTS = {"md", "txt", "csv", "json"}
 MAX_TEXT_SOURCE_BYTES = 512 * 1024
 _PAGE_RE = re.compile(r"^<!-- page (\d+) -->\s*$", re.M)
@@ -289,6 +292,10 @@ class IndexRecord:
     # #1052: a fact_review line exists but is not readable (a hand edit):
     # counted in the index stats as journal_unreadable, never ignored silently
     fact_review_unreadable: bool = False
+    # #1108: the sidecar's lesion link decisions (validated entries) and
+    # whether a lesion_link_review line exists but is unreadable
+    lesion_link_review: list[dict] = field(default_factory=list)
+    lesion_link_review_unreadable: bool = False
 
     @property
     def file_id(self) -> str:
@@ -383,6 +390,9 @@ def _apply_sidecar(rec: IndexRecord, front: dict, pages: list[str], text: str = 
     # an ACTIVE #900 override: non-empty and not parked by a failed hard check
     rec.review_override = bool(text) and review_override(text) is not None
     rec.fact_review, rec.fact_review_unreadable = read_journal(text) if text else ([], False)
+    rec.lesion_link_review, rec.lesion_link_review_unreadable = (
+        read_lesion_journal(text) if text else ([], False)
+    )
 
 
 def scan(

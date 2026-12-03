@@ -42,8 +42,10 @@ is the one source, not repeated here.
 - **`authoritative_db`** (nothing else holds it): `patients`, `patient_context`,
   `patient_consents`, `curated_settings`, `clinical_record_audit`,
   `clinical_record_notes`, `lesion_link_reviews` (a person's confirm /
-  reject of a lesion link across imaging examinations, #1102; DB only, the
-  sidecar journal is a follow-up), `clinical_analyses`, `treatment_events`,
+  reject of a lesion link across imaging examinations, #1102; when the later
+  lesion's document is curated the decision is also journaled into its sidecar,
+  front-matter key `lesion_link_review`, through `fact_review_outbox`, and a
+  re-index / clinical extraction restores it, #1108), `clinical_analyses`, `treatment_events`,
   `document_references`, `research_entries`, `agent_state`,
   `conversation_entries` (diary, local only, never Drive), `chat_messages`
   (AES-GCM; 90 days → trash → purged 30 days later, loop ships off, #1022),

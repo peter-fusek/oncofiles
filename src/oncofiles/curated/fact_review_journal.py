@@ -28,6 +28,22 @@ entry per fact::
 * ``by``: a keyed caller hash prefix (``secrets_keys.caller_email_hash``) or
   the credential kind (``operator``, ``patient``, ``local``), never an e-mail.
 
+**Lesion link decisions (#1108).** A second front-matter line, key
+``lesion_link_review``, holds a person's confirm / reject decisions on lesion
+links across imaging examinations (``confirm_lesion_link``, #1102), journaled
+into the sidecar of the LATER lesion's document; one entry per link::
+
+    lesion_link_review: [{"link_id":"<uuid>","earlier_key":"...","later_key":"...",
+                          "decision":"confirmed","proposed_as":"candidate",
+                          "match_reason":"same_segment_label",
+                          "at":"2027-03-07T10:00:00Z","by":"3f9a0c1d2e4b"}]
+
+The two keys are the lesions' printed identity (``lesion_links.lesion_key``:
+examination key, label, organ, segment, side), never a document or fact id.
+Same rules as ``fact_review`` (compact ASCII JSON, newer ``at`` wins, written
+through the same outbox and edit check, carried through rewrites); outbox
+entries are told apart by ``link_id`` (:func:`is_lesion_entry`).
+
 Never a patient name, an evidence quote, a note or a reason. Every other byte
 of the sidecar stays as it is (the body and every other front-matter line):
 only that one line is added or replaced, checked before the write.
@@ -55,6 +71,17 @@ FAMILIES = ("rule", "llm-lab", "llm-clinical")
 MAX_ENTRIES = 400  # per sidecar; beyond it the write is refused (journal_full)
 
 _LINE_RE = re.compile(rf"^{JOURNAL_KEY}:[ \t]*(.*?)[ \t]*$", re.M)
+LESION_KEY = "lesion_link_review"  # #1108
+_LESION_LINE_RE = re.compile(rf"^{LESION_KEY}:[ \t]*(.*?)[ \t]*$", re.M)
+_ANY_LINE_RE = re.compile(rf"^(?:{JOURNAL_KEY}|{LESION_KEY}):", re.M)
+_LINK_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_LESION_KEY_MAX = 400
+# = lesion_links.DECISIONS / RULES / MATCH_REASONS (locked by a test; not
+# imported, so this module keeps no read-side imports)
+LESION_DECISIONS = ("confirmed", "rejected")
+LESION_RULES = ("machine", "candidate")
+LESION_MATCH_REASONS = ("printed_prior_equals_size", "same_segment_label",
+                        "overlapping_segment", "adjacent_segment")  # fmt: skip
 _FACT_ID_RE = re.compile(r"^[0-9A-Za-z-]{8,64}$")
 _CODE_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,40}$")
 _BY_RE = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
@@ -279,6 +306,78 @@ def latest_by_fact(entries) -> dict[str, dict]:
     return {e["fact_id"]: e for e in merge_all([], entries)}
 
 
+# ── lesion link decisions (#1108) ────────────────────────────────────────
+
+
+def is_lesion_entry(raw) -> bool:
+    """An outbox / journal entry of a lesion link decision (not a fact review)."""
+    return isinstance(raw, dict) and "link_id" in raw and "fact_id" not in raw
+
+
+def _lesion_key(value) -> str | None:
+    if not isinstance(value, str) or not value or len(value) > _LESION_KEY_MAX:
+        return None
+    if "@" in value or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        return None
+    return value
+
+
+def clean_lesion_entry(raw) -> dict | None:
+    """A validated lesion link decision (only known keys, safe values), or None."""
+    if not is_lesion_entry(raw):
+        return None
+    link_id = raw.get("link_id")
+    earlier, later = _lesion_key(raw.get("earlier_key")), _lesion_key(raw.get("later_key"))
+    at, by = normalise_at(raw.get("at")), raw.get("by")
+    if not (isinstance(link_id, str) and _LINK_ID_RE.match(link_id)) or not earlier or not later:
+        return None
+    if raw.get("decision") not in LESION_DECISIONS or raw.get("proposed_as") not in LESION_RULES:
+        return None
+    if at is None or not (isinstance(by, str) and _BY_RE.match(by)):
+        return None
+    reason = raw.get("match_reason")
+    return {
+        "link_id": link_id, "earlier_key": earlier, "later_key": later,
+        "decision": raw["decision"], "proposed_as": raw["proposed_as"],
+        "match_reason": reason if reason in LESION_MATCH_REASONS else None,
+        "at": at, "by": by,
+    }  # fmt: skip
+
+
+def make_lesion_entry(*, link_id: str, earlier_key: str, later_key: str, decision: str,
+                      proposed_as: str, match_reason: str | None, at: str,
+                      by: str) -> dict | None:  # fmt: skip
+    """The journal entry of a decision just stored (None when it would not validate)."""
+    return clean_lesion_entry({
+        "link_id": link_id, "earlier_key": earlier_key, "later_key": later_key,
+        "decision": decision, "proposed_as": proposed_as, "match_reason": match_reason,
+        "at": at, "by": by,
+    })  # fmt: skip
+
+
+def merge_lesion_all(entries: list[dict], news) -> list[dict]:
+    """``entries`` with ``news`` applied: one entry per link, the newer ``at``
+    wins (a tie goes to the new one)."""
+    out = list(entries)
+    for raw in news:
+        new = clean_lesion_entry(raw)
+        if new is None:
+            continue
+        for i, e in enumerate(out):
+            if e["link_id"] == new["link_id"]:
+                if new["at"] >= e["at"]:
+                    out[i] = new
+                break
+        else:
+            out.append(new)
+    return out
+
+
+def latest_by_link(entries) -> dict[str, dict]:
+    """link_id → the newest valid decision of ``entries`` (any order)."""
+    return {e["link_id"]: e for e in merge_lesion_all([], entries)}
+
+
 # ── the sidecar line ─────────────────────────────────────────────────────
 
 
@@ -288,17 +387,27 @@ def serialize(entries: list[dict]) -> str:
     return text.replace("#", "\\u0023")
 
 
-def _entries_of_front(front: str) -> list[dict]:
-    m = _LINE_RE.search(front)
+def _raw_list(front: str, line_re: re.Pattern) -> list | None:
+    m = line_re.search(front)
     if not m:
-        return []
+        return None
     try:
         raw = json.loads(m.group(1))
     except ValueError:
         raise JournalRefusedError("journal_unreadable") from None
     if not isinstance(raw, list):
         raise JournalRefusedError("journal_unreadable")
-    return merge_all([], raw)
+    return raw
+
+
+def _entries_of_front(front: str) -> list[dict]:
+    raw = _raw_list(front, _LINE_RE)
+    return [] if raw is None else merge_all([], raw)
+
+
+def _lesion_entries_of_front(front: str) -> list[dict]:
+    raw = _raw_list(front, _LESION_LINE_RE)
+    return [] if raw is None else merge_lesion_all([], raw)
 
 
 def read_journal(sidecar_text: str) -> tuple[list[dict], bool]:
@@ -314,16 +423,29 @@ def read_journal(sidecar_text: str) -> tuple[list[dict], bool]:
         return [], True
 
 
+def read_lesion_journal(sidecar_text: str) -> tuple[list[dict], bool]:
+    """``(valid lesion link decisions, unreadable)`` of a sidecar (#1108), as
+    :func:`read_journal` for the ``lesion_link_review`` line."""
+    parts = _split_sidecar(sidecar_text or "")
+    if parts is None:
+        return [], False
+    try:
+        return _lesion_entries_of_front(parts[0]), False
+    except JournalRefusedError:
+        return [], True
+
+
 def entries_of(sidecar_text: str) -> list[dict]:
     """The valid journal entries of a sidecar ([] without front matter or key,
     and for an unreadable line: use :func:`read_journal` to tell them apart)."""
     return read_journal(sidecar_text)[0]
 
 
-def _set_line(front: str, value: str) -> str:
-    line = f"{JOURNAL_KEY}: {value}"
-    if _LINE_RE.search(front):
-        return _LINE_RE.sub(lambda _m: line, front, count=1)
+def _set_line(front: str, value: str, key: str = JOURNAL_KEY,
+              line_re: re.Pattern = _LINE_RE) -> str:  # fmt: skip
+    line = f"{key}: {value}"
+    if line_re.search(front):
+        return line_re.sub(lambda _m: line, front, count=1)
     return f"{front}\n{line}"
 
 
@@ -335,26 +457,39 @@ def with_entries(sidecar_text: str, news) -> str | None:
     if parts is None:
         raise JournalRefusedError("no_front_matter")
     front, rest = parts
+    news = list(news)
+    fact_news = [n for n in news if not is_lesion_entry(n)]
+    lesion_news = [n for n in news if is_lesion_entry(n)]
     current = _entries_of_front(front)
-    merged = merge_all(current, news)
-    if merged == current:
+    lesion_current = _lesion_entries_of_front(front)
+    merged = merge_all(current, fact_news)
+    lesion_merged = merge_lesion_all(lesion_current, lesion_news)
+    if merged == current and lesion_merged == lesion_current:
         return None
-    if len(merged) > MAX_ENTRIES:
+    if len(merged) > MAX_ENTRIES or len(lesion_merged) > MAX_ENTRIES:
         raise JournalRefusedError("journal_full")
-    new_front = _set_line(front, serialize(merged))
+    new_front = front
+    if merged != current:
+        new_front = _set_line(new_front, serialize(merged))
+    if lesion_merged != lesion_current:
+        new_front = _set_line(new_front, serialize(lesion_merged), LESION_KEY, _LESION_LINE_RE)
     new_text = f"---\n{new_front}\n---{rest}"
     # the edit check: the body byte for byte, every other front line unchanged,
-    # and the journal reads back as exactly the merged list
+    # and both journals read back as exactly the merged lists
     check = _split_sidecar(new_text)
     if check is None or check[1] != rest or _strip_line(check[0]) != _strip_line(front):
         raise JournalRefusedError("edit_check_failed")
     if _entries_of_front(check[0]) != merged:
         raise JournalRefusedError("edit_check_failed")
+    if _lesion_entries_of_front(check[0]) != lesion_merged:
+        raise JournalRefusedError("edit_check_failed")
     return new_text
 
 
 def _strip_line(front: str) -> str:
-    return "\n".join(ln for ln in front.split("\n") if not _LINE_RE.match(ln))
+    """The front matter without the journal lines (``fact_review`` and, #1108,
+    ``lesion_link_review``)."""
+    return "\n".join(ln for ln in front.split("\n") if not _ANY_LINE_RE.match(ln))
 
 
 def carry(old_text: str, new_text: str) -> str:
@@ -363,7 +498,7 @@ def carry(old_text: str, new_text: str) -> str:
     person's reviews. Unchanged when the old text has no journal, or when the
     new text has no front matter or cannot take it (the DB keeps the reviews;
     the backfill can journal them again)."""
-    old = entries_of(old_text)
+    old = entries_of(old_text) + read_lesion_journal(old_text)[0]
     if not old:
         return new_text
     try:
@@ -374,7 +509,8 @@ def carry(old_text: str, new_text: str) -> str:
 
 
 def content_sha(raw: bytes) -> str:
-    """sha256 of a sidecar WITHOUT its journal line (#678 re-read keys).
+    """sha256 of a sidecar WITHOUT its journal lines (#678 re-read keys; the
+    ``lesion_link_review`` line of #1108 is left out too).
 
     A journal write must not void a verify-only re-read of the same text: the
     re-read is keyed to the sidecar sha. For a sidecar without a journal line
@@ -384,7 +520,7 @@ def content_sha(raw: bytes) -> str:
     except UnicodeDecodeError:
         return hashlib.sha256(raw).hexdigest()
     parts = _split_sidecar(text)
-    if parts is None or not _LINE_RE.search(parts[0]):
+    if parts is None or not _ANY_LINE_RE.search(parts[0]):
         return hashlib.sha256(raw).hexdigest()
     front = _strip_line(parts[0])
     return hashlib.sha256(f"---\n{front}\n---{parts[1]}".encode()).hexdigest()
