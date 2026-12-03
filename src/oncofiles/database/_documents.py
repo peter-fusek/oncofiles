@@ -11,6 +11,10 @@ from ._tenant import require_patient_id
 
 logger = logging.getLogger(__name__)
 
+# #1071: relevance bonus of a multi-term text search when one page holds every
+# term (above a filename/description hit, weight 3).
+SAME_PAGE_WEIGHT = 4
+
 # #950 phase 3: a holding-store row whose file was copied into the patient's
 # Drive is hidden from the document lists once the curated mirror row of that
 # copy exists (``holding.superseded_by`` set by the mover, or, before the next
@@ -269,6 +273,19 @@ class DocumentMixin:
             for field, weight in search_fields:
                 term_cases = " OR ".join(_like(field) for _ in terms)
                 score_parts.append(f"(CASE WHEN ({term_cases}) THEN {weight} ELSE 0 END)")
+                score_params.extend(f"%{t}%" for t in terms)
+            # #1071: a multi-term query ranks a document whose ONE page holds
+            # every term above one whose terms are scattered over pages and
+            # fields ("krvn skupi": the page printing the blood group, not a
+            # newer lab sheet with "krvný obraz" on page one and "skupina" on
+            # page three). The AND filter above is unchanged.
+            if len(terms) >= 2:
+                same_page = " AND ".join("dp.extracted_text LIKE ?" for _ in terms)
+                score_parts.append(
+                    "(CASE WHEN EXISTS (SELECT 1 FROM document_pages dp "
+                    f"WHERE dp.document_id = documents.id AND {same_page}) "
+                    f"THEN {SAME_PAGE_WEIGHT} ELSE 0 END)"
+                )
                 score_params.extend(f"%{t}%" for t in terms)
 
         if query.institution:

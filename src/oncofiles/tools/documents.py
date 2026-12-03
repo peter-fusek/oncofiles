@@ -478,18 +478,33 @@ async def search_documents(
 # around the match (never the page), so a chat answer can cite that page.
 SNIPPET_MAX_CHARS = 240
 SNIPPET_BEFORE_CHARS = 60
+SNIPPET_MAX_HITS_PER_TERM = 50  # occurrences of one term tried as a window start
 _SNIPPET_RSID = re.compile(r"\brs\d{3,}\b", re.I)
 
 
 def page_snippet(text: str, terms: list[str]) -> tuple[int, str] | None:
     """(number of ``terms`` on the page, at most ``SNIPPET_MAX_CHARS`` of the
-    page text around the first one found), or None when no term is on it."""
+    page text around the match), or None when no term is on it. The window
+    is the one holding the most distinct terms, the earliest on a tie (#1071:
+    "krvn skupi" on a page that says "Krvný obraz" at the top and "Krvná
+    skupina" further down shows the blood-group line, not the blood count)."""
     flat = " ".join((text or "").split())
     low = flat.casefold()
-    found = [(low.find(t.casefold()), t) for t in terms if t and t.casefold() in low]
-    if not found:
+    needles = {t.casefold() for t in terms if t and t.casefold() in low}
+    if not needles:
         return None
-    pos = min(p for p, _t in found)
+    hits = sorted(
+        (m.start(), m.start() + len(n), n)
+        for n in needles
+        for m in list(re.finditer(re.escape(n), low))[:SNIPPET_MAX_HITS_PER_TERM]
+    )
+    span = SNIPPET_MAX_CHARS - SNIPPET_BEFORE_CHARS - 1  # the last char may become "…"
+    best_pos, best_n = hits[0][0], 0
+    for pos, _end, _n in hits:
+        inside = {n for p, e, n in hits if p >= pos and e <= pos + span}
+        if len(inside) > best_n:
+            best_pos, best_n = pos, len(inside)
+    pos = best_pos
     start = max(0, pos - SNIPPET_BEFORE_CHARS)
     end = min(len(flat), start + SNIPPET_MAX_CHARS)
     snippet = flat[start:end]
@@ -497,7 +512,12 @@ def page_snippet(text: str, terms: list[str]) -> tuple[int, str] | None:
         snippet = "…" + snippet[1:]
     if end < len(flat):
         snippet = snippet[:-1] + "…"
-    return len({t.casefold() for _p, t in found}), snippet
+    return len(needles), snippet
+
+
+def _terms_in(snippet: str, terms: list[str]) -> int:
+    low = snippet.casefold()
+    return len({t.casefold() for t in terms if t and t.casefold() in low})
 
 
 def _snippet_excluded(doc: Document, snippet: str) -> bool:
@@ -522,17 +542,22 @@ async def _add_page_matches(
     db, pid: str, docs: list[Document], rows: list[dict], terms: list[str]
 ) -> None:
     """``matched_page`` + ``match_snippet`` (new keys, #1061) on every row
-    whose page text holds a query term: the page with the most terms (the
-    first such page on a tie). Patient-scoped read; rows without a page match
-    stay exactly as before."""
+    whose page text holds a query term: the page whose snippet holds the most
+    terms, then the page with the most terms (the first such page on a tie;
+    #1071: a page printing them together beats one where they are far
+    apart). Patient-scoped read; rows without a page match stay exactly as
+    before."""
     by_id = {d.id: d for d in docs}
     pages = await db.matching_pages(patient_id=pid, document_ids=list(by_id), terms=terms)
     for row in rows:
-        best: tuple[int, int, str] | None = None
+        best: tuple[tuple[int, int], int, str] | None = None
         for number, text in pages.get(row.get("id"), []):
             hit = page_snippet(text, terms)
-            if hit and (best is None or hit[0] > best[0]):
-                best = (hit[0], number, hit[1])
+            if not hit:
+                continue
+            rank = (_terms_in(hit[1], terms), hit[0])
+            if best is None or rank > best[0]:
+                best = (rank, number, hit[1])
         doc = by_id.get(row.get("id"))
         if best is None or doc is None or _snippet_excluded(doc, best[2]):
             continue
