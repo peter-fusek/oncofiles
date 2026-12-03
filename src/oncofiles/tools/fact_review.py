@@ -171,6 +171,20 @@ async def _journal(db, pid: str, result: dict, agent: str) -> str | None:
         return "failed"
 
 
+async def _journal_lesion(db, pid: str, review_id: int, agent: str) -> str | None:
+    """#1108: journal a committed lesion link decision into the later lesion's
+    curated sidecar. None when that document has no curated sidecar (DB only);
+    ``written`` / ``pending`` / ``skipped`` otherwise; ``failed`` when even the
+    outbox row could not be written. Never raises: the decision is committed."""
+    try:
+        from oncofiles.tools.curated import journal_lesion_link_review
+
+        return await journal_lesion_link_review(db, pid, review_id, agent)
+    except Exception as exc:
+        logger.warning("confirm_lesion_link: Drive journal not queued (%s)", type(exc).__name__)
+        return "failed"
+
+
 async def verify_fact(
     ctx: Context,
     fact_id: int | str,
@@ -272,8 +286,10 @@ async def confirm_lesion_link(
     link, whose identity the reports print). The latest decision wins; the
     earlier one is kept in the history. Nothing is merged or deleted, and a
     confirmation that would put two lesions of one examination into one track
-    is refused (``conflict``). Stored in the database only (not yet in the
-    Drive sidecar).
+    is refused (``conflict``). Stored in the database and, when the later
+    lesion's document is in a curated folder, journaled into its Drive sidecar
+    (``drive_journal``: written, or pending until the patient's curated work is
+    idle), so a rebuild of the records keeps the decision.
 
     Args:
         link_id: The link's id (``lesion_links[].link_id``).
@@ -306,6 +322,7 @@ async def confirm_lesion_link(
         await _log(ctx, db, pid=pid, tool=tool, inputs=inputs, outputs={"status": "not_found"},
                    status="not_found", started=started)  # fmt: skip
         return json.dumps({"error": "not_found", "link_id": link_id})
+    drive_journal = None
     if link.status == decision:
         status = f"already_{decision}"
     elif confirm and lesion_links.would_conflict(resolved, link):
@@ -317,7 +334,7 @@ async def confirm_lesion_link(
         })  # fmt: skip
     else:
         try:
-            await db.record_lesion_link_review(
+            review_id = await db.record_lesion_link_review(
                 patient_id=pid, link_uuid=link.link_id, earlier_key=link.earlier.key,
                 later_key=link.later.key, earlier_fact_uuid=link.earlier.fact_id,
                 later_fact_uuid=link.later.fact_id, earlier_document_id=link.earlier.document_id,
@@ -331,13 +348,17 @@ async def confirm_lesion_link(
                        status="error", started=started)  # fmt: skip
             return json.dumps({"error": "invalid_input", "link_id": link_id})
         status = decision
+        drive_journal = await _journal_lesion(db, pid, review_id, _agent_user())
         resolved = await resolved_now()
         link = resolved.by_id.get(link.link_id, link)
     track = resolved.track_of.get(link.later.row_id)
     await _log(ctx, db, pid=pid, tool=tool, inputs=inputs,
                outputs={"status": status, "rule": link.rule, "tracked": bool(track)},
                status="ok", started=started)  # fmt: skip
-    out = {"status": status, "link": link.view(), "stored": "db_only"}
+    out = {"status": status, "link": link.view(),
+           "stored": "db_only" if drive_journal is None else "db_and_drive_journal"}  # fmt: skip
+    if drive_journal is not None:
+        out["drive_journal"] = drive_journal
     if track:
         out["lesion_track_id"] = track
     return json.dumps(out, ensure_ascii=False)

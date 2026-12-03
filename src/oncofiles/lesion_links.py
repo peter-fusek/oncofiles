@@ -334,6 +334,19 @@ def lesions_of(ranking, fact_ids: dict[int, str]) -> list[Lesion]:
     return found
 
 
+def documents_by_key(ranking) -> dict[str, set[int]]:
+    """Lesion key → the source documents of every ``LESION_SIZE`` row holding
+    it (hidden and untrusted rows too): where a journaled decision's lesion is
+    found again after a rebuild (#1108)."""
+    out: dict[str, set[int]] = {}
+    for _exam, m in _lesion_members(ranking):
+        key = lesion_key(m.meta, m.row.get("label_original"))
+        doc = m.row.get("source_document_id")
+        if key is not None and doc is not None:
+            out.setdefault(key, set()).add(int(doc))
+    return out
+
+
 def exam_organs(ranking) -> list[tuple[object, frozenset]]:
     """Every examination with the organs its lesion rows print, whatever their
     verification or whether they are shown: the pool machine uniqueness and
