@@ -6,13 +6,9 @@ network guard in conftest would fail the test if one were).
 
 from __future__ import annotations
 
-import asyncio
-import json
 import logging
-import re
 import smtplib
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -167,54 +163,6 @@ def test_mailer_is_stdlib_smtp_and_resend_is_gone():
 # ── Call sites ───────────────────────────────────────────────────────────
 
 
-async def test_welcome_mail_is_bilingual_and_link_clean(monkeypatch, caplog):
-    from oncofiles.server import _send_subscriber_welcome
-
-    caplog.set_level(logging.DEBUG)
-    instances = fake_smtp.install(monkeypatch)
-
-    assert await _send_subscriber_welcome(SUBSCRIBER, "landing") is True
-    msg, rcpt = instances[0].sent[0]
-    assert rcpt == [SUBSCRIBER]
-    assert msg["Reply-To"] == "hello@oncofiles.com"  # unsubscribe = reply
-    text = msg.get_body(("plain",)).get_content()
-    html = msg.get_body(("html",)).get_content()
-    for body in (text, html):
-        assert "Ďakujeme" in body and "Thank you" in body
-        assert "odpovedzte na tento e-mail" in body and "reply to this e-mail" in body
-    # No signed links, no tracking parameters of ours.
-    assert "?" not in " ".join(re.findall(r"https?://\S+", text + html))
-    assert "utm_" not in text + html and "<img" not in html
-    _assert_no_secrets_in_logs(caplog)
-
-
-async def test_lead_mail_carries_address_in_body_only(monkeypatch, caplog):
-    from oncofiles.server import _notify_new_subscriber
-
-    caplog.set_level(logging.DEBUG)
-    instances = fake_smtp.install(monkeypatch)
-
-    await _notify_new_subscriber(SUBSCRIBER, "landing")
-    msg, rcpt = instances[0].sent[0]
-    assert rcpt == ["admin@oncofiles.com"]
-    assert msg["Subject"].startswith("[Lead]") and SUBSCRIBER not in msg["Subject"]
-    assert SUBSCRIBER in msg.get_content()
-    _assert_no_secrets_in_logs(caplog)
-
-
-async def test_lead_mail_without_notify_to_is_skipped(monkeypatch, caplog):
-    from oncofiles.server import _notify_new_subscriber
-
-    caplog.set_level(logging.WARNING)
-    instances = fake_smtp.install(monkeypatch)
-    monkeypatch.delenv("NOTIFY_TO_EMAIL")
-
-    await _notify_new_subscriber(SUBSCRIBER, "landing")
-    assert instances == []
-    assert "NOTIFY_TO_EMAIL" in _log_text(caplog)
-    _assert_no_secrets_in_logs(caplog)
-
-
 async def test_pipeline_alert_sends_once_per_day(monkeypatch):
     from oncofiles import server
 
@@ -241,78 +189,13 @@ async def test_pipeline_alert_unconfigured_is_skipped_and_not_marked(monkeypatch
     assert instances == [] and sent == {}
 
 
-# ── Waitlist endpoint flags ──────────────────────────────────────────────
-
-
-@pytest.fixture
-def _clear_rate_limits():
-    from oncofiles.server import _newsletter_rate
-
-    _newsletter_rate.clear()
-    yield
-    _newsletter_rate.clear()
-
-
-def _subscribe_request(db, email: str) -> MagicMock:
-    request = MagicMock()
-    request.client = MagicMock()
-    request.client.host = "127.0.0.1"
-
-    async def _json():
-        return {"email": email, "source": "landing"}
-
-    request.json = _json
-    request.app = MagicMock()
-    request.app.state.fastmcp_server._lifespan_result = {"db": db}
-    return request
-
-
-async def _drain() -> None:
-    for _ in range(5):
-        await asyncio.sleep(0.01)
-
-
-@pytest.mark.usefixtures("_clear_rate_limits")
-async def test_subscribe_reports_email_queued_and_sends_both_mails(db, monkeypatch):
-    from oncofiles import server
-
-    instances = fake_smtp.install(monkeypatch)
-
-    resp = await server.api_newsletter_subscribe(_subscribe_request(db, SUBSCRIBER))
-    assert json.loads(resp.body) == {"ok": True, "email_queued": True}
-    await _drain()
-    recipients = sorted(r for i in instances for _m, rs in i.sent for r in rs)
-    assert recipients == ["admin@oncofiles.com", SUBSCRIBER]
-
-    # Already on the list: same answer (no membership oracle), nothing sent.
-    resp2 = await server.api_newsletter_subscribe(_subscribe_request(db, SUBSCRIBER))
-    assert json.loads(resp2.body) == {"ok": True, "email_queued": True}
-    await _drain()
-    assert len(instances) == 2
-
-
-@pytest.mark.usefixtures("_clear_rate_limits")
-async def test_subscribe_without_mail_config_says_not_queued(db, monkeypatch, caplog):
-    from oncofiles import server
-
-    caplog.set_level(logging.INFO)  # aiosqlite DEBUG echoes SQL parameters
-    instances = fake_smtp.install(monkeypatch, env=False)
-
-    resp = await server.api_newsletter_subscribe(_subscribe_request(db, SUBSCRIBER))
-    assert resp.status_code == 200
-    assert json.loads(resp.body) == {"ok": True, "email_queued": False}
-    await _drain()
-    assert instances == []
-    assert SUBSCRIBER not in _log_text(caplog)
-
-
 # ── Landing text ─────────────────────────────────────────────────────────
 
 
 def test_landing_no_longer_has_the_waitlist_form():
-    """Live operation (2026-11-21): the waitlist form left the landing. The
-    route stays (old cached pages, see the subscribe tests above), but the
-    landing never posts to it and never promises a confirmation e-mail."""
+    """Live operation (2026-11-21): the waitlist form left the landing, and
+    the route went with it (#1110 follow-up); the landing never promises a
+    confirmation e-mail."""
     assert "/api/newsletter/subscribe" not in LANDING
     assert "<form" not in LANDING
     assert "check your e-mail" not in LANDING.lower()

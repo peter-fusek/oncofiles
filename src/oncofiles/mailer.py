@@ -1,7 +1,7 @@
 """Outgoing e-mail over SMTP (#834).
 
-The single path for every e-mail Oncofiles sends: the waitlist welcome, the
-admin ``[Lead]`` note, onboarding notes and pipeline alerts. Standard library
+The single path for every e-mail Oncofiles sends: onboarding notes,
+pipeline alerts and the inbound-mail receipts and notices. Standard library
 only (``smtplib`` + ``email.message``); the relay is Brevo in production, but
 nothing here is provider-specific beyond the optional ``X-Mailin-Tag`` header,
 which other relays ignore.
