@@ -3735,6 +3735,11 @@ _CLINICAL_DOC_KEYS = (
 )  # fmt: skip
 
 
+# = clinical_store.RERUN_FIELDS (#819, #1100; locked by a test, not imported
+# here so this read path never imports the clinical store)
+_RERUN_TOTAL_FIELDS = ("inserted", "removed", "kept_missing", "removed_stale_transcription")
+
+
 def _clinical_totals(report: list[dict]) -> dict:
     """Sums over the documents: counts per kind, reasons, stored rows — no values."""
     counts: dict[str, dict[str, int]] = {}
@@ -3743,7 +3748,7 @@ def _clinical_totals(report: list[dict]) -> dict:
     rerun: dict[str, dict[str, int]] = {}
     for r in report:
         for target, c in (r.get("rerun") or {}).items():
-            tot = rerun.setdefault(target, {"inserted": 0, "removed": 0, "kept_missing": 0})
+            tot = rerun.setdefault(target, dict.fromkeys(_RERUN_TOTAL_FIELDS, 0))
             for k, n in c.items():
                 tot[k] = tot.get(k, 0) + n
         for kind, c in (r.get("counts") or {}).items():
@@ -3905,9 +3910,16 @@ async def _clinical_job(
                     elif write:
                         verifier.require_dob_for_write(births)
                         try:
+                            meta = d.get("structured_metadata") or {}
                             res = await clinical_store.store_document(
                                 db, patient_id=pid, document_id=d["id"], items=out["items"],
                                 document_date=day, birth_dates=births, model=model,
+                                # #1100: rows unverified for a reason the source
+                                # no longer reports are not kept as missing
+                                source=clinical_store.source_state(
+                                    _source_reason(meta, d.get("category")),
+                                    _source_reason_pages(meta), w.pages,
+                                ),
                             )  # fmt: skip
                         except Exception as exc:  # re-running the document replaces it again
                             logger.exception("storing clinical items of doc %s failed", d["id"])
