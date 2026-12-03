@@ -139,7 +139,7 @@ from email import policy
 from email.parser import BytesParser
 from email.utils import getaddresses, parseaddr
 
-from oncofiles import inbound_body
+from oncofiles import inbound_body, site_lang
 
 logger = logging.getLogger(__name__)
 
@@ -147,7 +147,9 @@ logger = logging.getLogger(__name__)
 INBOUND_DOMAIN = "docs.oncofiles.com"
 OWN_DOMAINS = frozenset({"oncofiles.com", INBOUND_DOMAIN})
 TERMS_URL = "https://oncofiles.com/terms"
-TERMS_URL_SK = "https://oncofiles.com/sk/terms"  # #1008: the Slovak lines link the Slovak page
+# #1008: the Slovak lines link the Slovak page; zdravomat.sk/podmienky while
+# SK_SITE_URL is set (site_lang), else https://oncofiles.com/sk/terms as before
+TERMS_URL_SK = site_lang.sk_terms_url(os.environ.get("SK_SITE_URL", ""))
 
 TOKEN_LEN = 6  # maintainer decision 2026-11-22 (was 10), ~30 bits
 LEGACY_TOKEN_LEN = 10  # rows written before migration 100 (token_length NULL)

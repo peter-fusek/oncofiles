@@ -1,0 +1,27 @@
+/* Zdravomat / Oncofiles sites (site_lang.py): loaded only by pages rendered for
+   one site. Keeps the look of the bilingual templates unchanged. */
+
+/* The brand word sits in its own span (data-sk / data-en twins); only the dot
+   stays coral, as before. */
+.logo .site-brand { color: inherit; }
+
+/* The SK/EN toggle is a link to the other site, drawn like the button it
+   replaces (landing, /demo/assistant: class "lang" keeps size, font, colour). */
+a.lang.site-switch {
+  display: inline-flex; align-items: center; justify-content: center;
+  text-decoration: none; box-sizing: border-box;
+}
+
+/* /demo: the other language's button of .lang-switcher (dashboard.css). */
+.lang-switcher a.site-switch {
+  display: inline-flex; align-items: center; justify-content: center;
+  background: none; border: none; color: var(--ink-2); padding: 0 0.625rem;
+  min-height: 2rem; min-width: 2.25rem; font-size: 0.75rem; font-weight: 700;
+  line-height: 1; text-decoration: none; transition: background-color 0.15s, color 0.15s;
+}
+.lang-switcher a.site-switch:hover { color: var(--ink); }
+.lang-switcher a.site-switch:first-child { border-right: 1.5px solid var(--rule-2); }
+.lang-switcher a.site-switch:focus-visible { outline-offset: -3px; }
+@media (max-width: 768px) {
+  .lang-switcher a.site-switch { min-height: 2.75rem; min-width: 2.75rem; }
+}
