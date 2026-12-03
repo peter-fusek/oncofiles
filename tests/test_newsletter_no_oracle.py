@@ -1,16 +1,15 @@
 """The waitlist is not a membership oracle (#879).
 
 Nobody may learn from a public route whether an address is on the waitlist,
-and no e-mail address may travel in a URL the landing builds. The only public
-waitlist route is ``POST /api/newsletter/subscribe``; it answers identically
-for a new and an already-subscribed address.
+and no e-mail address may travel in a URL the landing builds. Since onboarding
+opened (#1110) there is no public waitlist route at all: the former
+``POST /api/newsletter/subscribe`` was removed with its e-mails.
 """
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -22,33 +21,10 @@ CLIENT_FILES = sorted(
 )
 
 
-@pytest.fixture
-def _clear_rate_limits():
-    from oncofiles.server import _newsletter_rate
-
-    _newsletter_rate.clear()
-    yield
-    _newsletter_rate.clear()
-
-
-def _subscribe_request(db, email: str, client_ip: str = "127.0.0.1") -> MagicMock:
-    request = MagicMock()
-    request.client = MagicMock()
-    request.client.host = client_ip
-
-    async def _json():
-        return {"email": email, "source": "landing"}
-
-    request.json = _json
-    request.app = MagicMock()
-    request.app.state.fastmcp_server._lifespan_result = {"db": db}
-    return request
-
-
 # ── routes ───────────────────────────────────────────────────────────────
 
 
-def test_only_public_waitlist_route_is_post_subscribe():
+def test_no_public_waitlist_route():
     from oncofiles import server
 
     waitlist = {
@@ -56,7 +32,9 @@ def test_only_public_waitlist_route_is_post_subscribe():
         for r in server.mcp._additional_http_routes
         if "newsletter" in getattr(r, "path", "") or "waitlist" in getattr(r, "path", "")
     }
-    assert waitlist == {("/api/newsletter/subscribe", frozenset({"POST"}))}
+    assert waitlist == set()
+    assert not hasattr(server, "api_newsletter_subscribe")
+    assert not hasattr(server, "_newsletter_rate")
 
 
 def test_check_route_is_gone():
@@ -80,32 +58,6 @@ def test_no_code_reads_the_subscriber_list():
         for m in re.finditer(r"SELECT[^;\"']*?FROM\s+newsletter_subscribers", text, re.I | re.S):
             offenders.append(f"{path.relative_to(SRC)}: {m.group(0)[:60]!r}")
     assert not offenders, offenders
-
-
-# ── subscribe answers the same for new and existing ─────────────────────
-
-
-@pytest.mark.usefixtures("_clear_rate_limits")
-async def test_subscribe_response_identical_for_new_and_existing(db, monkeypatch):
-    from oncofiles import server
-
-    async def _noop(*_a, **_k):
-        return None
-
-    # No outgoing mail in tests (names differ before/after #878).
-    for name in ("_notify_new_subscriber", "_send_subscriber_welcome"):
-        monkeypatch.setattr(server, name, _noop, raising=False)
-
-    new = await server.api_newsletter_subscribe(_subscribe_request(db, "first@example.com"))
-    again = await server.api_newsletter_subscribe(_subscribe_request(db, "first@example.com"))
-    other = await server.api_newsletter_subscribe(_subscribe_request(db, "second@example.com"))
-
-    for resp in (again, other):
-        assert resp.status_code == new.status_code == 200
-        assert resp.body == new.body
-        assert dict(resp.headers) == dict(new.headers)
-    # The body never carries membership words.
-    assert not re.search(rb"subscribed|already|exist|new", new.body, re.I)
 
 
 # ── landing / client JS ──────────────────────────────────────────────────

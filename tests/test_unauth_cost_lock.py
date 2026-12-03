@@ -182,7 +182,6 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     ("/dashboard/config", "dashboard_config"): "returns the public OAuth client id",
     ("/dashboard/verify", "dashboard_verify"): "auth flow: Google tokeninfo, rate limited",
     ("/api/logout", "api_logout"): "auth flow: revokes only a token that verifies (#591)",
-    ("/api/newsletter/subscribe", "api_newsletter_subscribe"): "signup, rate limited per IP",
     ("/api/share-link/{code}", "api_redeem_share_link"): "one-time code, in memory, rate limited",
     (
         "/oauth/authorize/{service}",
@@ -220,14 +219,6 @@ OAUTH_ROUTES: dict[str, str] = {
 
 # Unauthenticated (route, reached reference) pairs that are allowed: reason.
 REACHABLE_ALLOWLIST: dict[tuple[str, str], str] = {
-    (
-        "/api/newsletter/subscribe",
-        "create_task",
-    ): "two SMTP emails per NEW subscriber (admin lead + welcome), rate limited per IP",
-    (
-        "/api/newsletter/subscribe",
-        "to_thread",
-    ): "mailer.send_mail runs the blocking SMTP exchange in a worker (#834), same two mails",
     (
         "/inbound/email",
         "_create_patient_clients",
@@ -467,7 +458,6 @@ DB_ALLOWLIST: dict[tuple[str, str], str] = {
         "/dashboard/verify",
         "dashboard_verify",
     ): "one dashboard_access_log sign_in row (#868), only after Google verified the token",
-    ("/api/newsletter/subscribe", "api_newsletter_subscribe"): "INSERT OR IGNORE one row",
     ("/oauth/authorize/{service}", "oauth_authorize"): "slug + patient lookup after the session",
     (
         "/inbound/brevo",

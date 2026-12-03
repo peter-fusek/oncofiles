@@ -6637,91 +6637,6 @@ _No screenshot or page data is attached: the dashboard shows patient documents._
         return JSONResponse({"error": "internal error"}, status_code=500)
 
 
-# ── Newsletter subscribe ─────────────────────────────────────────────
-
-# Per-IP rate limiter: {ip: [timestamp, ...]}
-_newsletter_rate: dict[str, list[float]] = {}
-_NEWSLETTER_RATE_LIMIT = 5  # max signups per IP per hour
-_NEWSLETTER_RATE_WINDOW = 3600  # 1 hour
-
-
-async def _notify_new_subscriber(email: str, source: str) -> None:
-    """Send the '[Lead]' note to the admin when someone joins the waitlist.
-
-    Fire-and-forget over SMTP (`mailer.send_mail`, #834): failures are logged
-    by the mailer without addresses and never propagate, so the subscribe
-    response does not depend on delivery. The subscriber's address goes only
-    into the body for the admin, never into a log line or the subject.
-    """
-    to = mailer.admin_recipients()
-    if not to:
-        logger.warning("Newsletter [Lead] note not sent: NOTIFY_TO_EMAIL is not set")
-        return
-    subject = f"[Lead] Oncofiles waitlist ({source})"
-    text = (
-        f"New waitlist subscriber:\n\n"
-        f"  email:  {email}\n"
-        f"  source: {source}\n"
-        f"  time:   {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())}\n\n"
-        f"Stored in the oncofiles newsletter_subscribers table.\n"
-    )
-    await mailer.send_mail(to, subject, text, tags=["lead", "newsletter"])
-
-
-_WELCOME_SUBJECT = "Oncofiles — ste na zozname / you're on the list"
-
-_WELCOME_TEXT = (
-    "Ďakujeme, že ste sa prihlásili na zoznam čakateľov Oncofiles.\n"
-    "Napíšeme Vám, keď bude pre Vás pripravený prístup, a inak len vtedy, keď "
-    "máme niečo podstatné.\n\n"
-    "Odhlásiť sa môžete kedykoľvek: odpovedzte na tento e-mail a Vašu adresu "
-    "odstránime.\n\n"
-    "Peter Fusek, Oncofiles\n"
-    "https://oncofiles.com\n\n"
-    "— English —\n\n"
-    "Thank you for joining the Oncofiles waitlist.\n"
-    "We will write when access is ready for you, and otherwise only when we "
-    "have something substantial to share.\n\n"
-    "You can unsubscribe at any time: reply to this e-mail and we will remove "
-    "your address.\n\n"
-    "Peter Fusek, Oncofiles\n"
-    "https://oncofiles.com\n"
-)
-
-_WELCOME_HTML = """<!doctype html>
-<html><body style="font-family:Arial,sans-serif;font-size:15px;line-height:1.5;color:#1f2933">
-<p>Ďakujeme, že ste sa prihlásili na zoznam čakateľov Oncofiles.
-Napíšeme Vám, keď bude pre Vás pripravený prístup, a inak len vtedy, keď máme niečo
-podstatné.</p>
-<p>Odhlásiť sa môžete kedykoľvek: odpovedzte na tento e-mail a Vašu adresu odstránime.</p>
-<p>Peter Fusek, Oncofiles<br>oncofiles.com</p>
-<hr style="border:0;border-top:1px solid #d9e2ec">
-<p lang="en">Thank you for joining the Oncofiles waitlist.
-We will write when access is ready for you, and otherwise only when we have something
-substantial to share.</p>
-<p lang="en">You can unsubscribe at any time: reply to this e-mail and we will remove your
-address.</p>
-<p lang="en">Peter Fusek, Oncofiles<br>oncofiles.com</p>
-</body></html>
-"""
-
-
-async def _send_subscriber_welcome(email: str, source: str) -> bool:
-    """Send the bilingual SK/EN welcome TO the subscriber (fire-and-forget).
-
-    Plain text + simple HTML, no patient data, no signed links and no
-    tracking parameters of ours; unsubscribe is a reply (Reply-To comes from
-    `MAIL_REPLY_TO`). Returns whether the relay accepted it.
-    """
-    return await mailer.send_mail(
-        [email],
-        _WELCOME_SUBJECT,
-        _WELCOME_TEXT,
-        html=_WELCOME_HTML,
-        tags=["subscriber_welcome", f"source-{source}"[:40]],
-    )
-
-
 async def _notify_admin_pipeline_alert(*, condition: str, subject: str, body: str) -> None:
     """Email the admin when the processing pipeline is broken (#552).
 
@@ -6767,11 +6682,10 @@ async def _notify_admin_onboarding_event(
 ) -> None:
     """Send an admin-facing onboarding note over SMTP (#468, #834).
 
-    Fire-and-forget: same shape as `_notify_new_subscriber`; the caller's
-    request never fails because the note could not be sent. The patient's
-    display name is deliberately left out (no patient data in e-mails, #834);
-    the slug and the dashboard link identify the patient for the admin.
-    `display_name` stays in the signature for the callers.
+    Fire-and-forget: the caller's request never fails because the note
+    could not be sent. The patient's display name is deliberately left out
+    (no patient data in e-mails, #834); the slug and the dashboard link
+    identify the patient for the admin. `display_name` stays in the signature for the callers.
     """
     del display_name  # not sent: no patient data in e-mails (#834)
     to = mailer.admin_recipients()
@@ -6801,83 +6715,6 @@ async def _notify_admin_onboarding_event(
         f"  dashboard:       https://oncofiles.com/dashboard?patient={patient_slug}\n"
     )
     await mailer.send_mail(to, subject, text, tags=["onboarding", event_type])
-
-
-@mcp.custom_route("/api/newsletter/subscribe", methods=["POST"])
-async def api_newsletter_subscribe(request: Request) -> JSONResponse:
-    """Public newsletter signup — no auth required."""
-    import re
-    import uuid
-
-    # Per-IP rate limiting
-    client_ip = request.client.host if request.client else "unknown"
-    now = time.time()
-    hits = _newsletter_rate.get(client_ip, [])
-    hits = [t for t in hits if now - t < _NEWSLETTER_RATE_WINDOW]
-    if len(hits) >= _NEWSLETTER_RATE_LIMIT:
-        return JSONResponse(
-            {"error": "Too many signups. Try again later."},
-            status_code=429,
-            headers={"Access-Control-Allow-Origin": "*"},
-        )
-
-    try:
-        body = await request.json()
-    except Exception:
-        return JSONResponse(
-            {"error": "Invalid JSON body"},
-            status_code=400,
-            headers={"Access-Control-Allow-Origin": "*"},
-        )
-
-    email = (body.get("email") or "").strip().lower()
-    if not email or not re.match(r"^[^@]+@[^@]+\.[^@]+$", email):
-        return JSONResponse(
-            {"error": "Invalid email address"},
-            status_code=400,
-            headers={"Access-Control-Allow-Origin": "*"},
-        )
-
-    source = (body.get("source") or "landing").strip()[:50]
-
-    is_new_row = False
-    try:
-        db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
-        subscriber_id = str(uuid.uuid4())
-        cursor = await db_inst.db.execute(
-            "INSERT OR IGNORE INTO newsletter_subscribers (id, email, source) VALUES (?, ?, ?)",
-            (subscriber_id, email, source),
-        )
-        is_new_row = bool(cursor.rowcount)
-        await db_inst.db.commit()
-    except Exception:
-        logger.exception("Newsletter subscribe DB error")
-        return JSONResponse(
-            {"error": "internal error"},
-            status_code=500,
-            headers={"Access-Control-Allow-Origin": "*"},
-        )
-
-    # Record rate-limit hit after successful processing
-    hits.append(now)
-    _newsletter_rate[client_ip] = hits
-
-    # Fire-and-forget notifications — only on genuinely new subscribers.
-    # Admin gets the [Lead] alert; subscriber gets a welcome/confirmation
-    # email so "I signed up but heard nothing" is no longer the default UX
-    # (#461). Both are independent: one failing doesn't drop the other.
-    if is_new_row:
-        asyncio.create_task(_notify_new_subscriber(email, source))
-        asyncio.create_task(_send_subscriber_welcome(email, source))
-
-    # `email_queued` (#834) tells the landing whether to say "check your
-    # e-mail": true when outgoing mail is configured. The welcome is queued
-    # once per address; an address already on the list gets the same answer,
-    # so this response is not a membership oracle.
-    return JSONResponse(
-        {"ok": True, "email_queued": mailer.is_configured()},
-        headers={"Access-Control-Allow-Origin": "*"},
-    )
 
 
 @mcp.custom_route("/api/onboarding-status", methods=["GET"])
