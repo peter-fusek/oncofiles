@@ -58,6 +58,16 @@ examination of its own to the report's ONE own examination (two or more:
 never a pick) and dates it by that examination's printed date. An item that
 names an examination keeps it only when the name and date match the report's
 own; anything else stays as it was.
+
+An item of a long page read in parts (#1104 v16) may stand under a block
+heading that its part saw only as "Context". When its own reference fails
+only because the heading is not in its evidence or date line (or it names the
+examination without a date), the verifier looks for the ONE line of the page
+that holds the examination's words and a printed date (the given date, when
+it gave one): that line becomes its ``date_evidence``
+(``derived.date_evidence_from = page_heading``) and the same checks run again.
+Two such lines with different dates: never a pick. The date is always one
+printed on the line naming the examination, never computed.
 """
 
 from __future__ import annotations
@@ -86,8 +96,10 @@ from oncofiles.curated.verifier import _birth_isos, _value_pattern, parse_printe
 # document date is only ever lent to this examination's own report (#1104);
 # 8: a radiology report's own examination (``examinations`` item) is verified
 # like an item's examination and anchors the report's this_examination items
-# that name none or name the same one (``adopt_report_examination``, #1104)
-CLINICAL_VERIFIER_VERSION = 8
+# that name none or name the same one (``adopt_report_examination``, #1104);
+# 9: an item whose examination reference fails only on its heading line takes
+# the ONE page line holding the examination's words and date (#1104 v16)
+CLINICAL_VERIFIER_VERSION = 9
 
 # answer key -> fields whose (non-empty) value must occur inside the evidence
 TOKEN_FIELDS: dict[str, tuple[str, ...]] = {
@@ -555,7 +567,74 @@ def context_of(returned: str | None, category: str | None) -> str:
     return HISTORY if returned == HISTORY else QUOTED
 
 
-def _examination(fields, evidence, page, births, reasons, derived, dates) -> None:
+# what an item's examination reference may fail on when its heading stands
+# elsewhere on the page (a part's Context, #1104 v16): the page heading is tried
+HEADING_RETRY_REASONS = frozenset({
+    "exam_not_in_evidence", "exam_date_not_in_evidence", "date_evidence_not_found",
+})  # fmt: skip
+_HEADING_MAX_CHARS = 200
+
+
+def _heading_fields(fields: dict, page_text: str) -> dict | None:
+    """``{"date_evidence", "exam_date_as_printed"}`` from the ONE page line
+    holding every word of the item's examination name and a printed date (the
+    item's own date, when it gave one); None without a modality, without such
+    a line, or with lines of different dates (never a pick)."""
+    from oncofiles.curated import imaging_exam
+
+    exam = ws(fields.get("exam_as_printed"))
+    if not exam or not imaging_exam.modality_of(exam):
+        return None
+    printed = fields.get("exam_date_as_printed")
+    want = parse_any_date(printed)[0] if printed else None
+    if printed and not want:
+        return None
+    hits: dict[str, tuple[str, str]] = {}
+    for raw in (page_text or "").split("\n"):
+        line = ws(raw)
+        if not line or len(line) > _HEADING_MAX_CHARS or not _words_in(exam, line):
+            continue
+        texts = [m.group(0) for m in _DATE_LIKE.finditer(line)]
+        texts += [m.group(0) for m in _NAMED_LIKE.finditer(line) if _month_number(m.group(1))]
+        for text in texts:
+            iso, precision = parse_any_date(text)
+            if not iso or precision not in ("day", "datetime", "month"):
+                continue
+            if want and iso[:10] != want[:10]:
+                continue
+            hits.setdefault(iso[:10], (line, text))
+    if len(hits) != 1:
+        return None
+    line, text = next(iter(hits.values()))
+    return {"date_evidence": line, "exam_date_as_printed": printed or text}
+
+
+def _examination(fields, evidence, page, births, reasons, derived, dates, page_text=None):
+    """``_examination_once``; for a lesion / finding / conclusion whose
+    reference fails only on its heading line (``HEADING_RETRY_REASONS``), or
+    that names its examination without a date, once more with the page
+    heading of ``_heading_fields`` (#1104 v16). The retry is kept only when it
+    passes every check."""
+    own: list[str] = []
+    found: dict = {}
+    _examination_once(fields, evidence, page, births, own, found, dates)
+    undated = (
+        not own and not found.get("exam_date") and not fields.get("exam_date_as_printed")
+        and not dates.get("date")
+    )  # fmt: skip
+    retry = page_text is not None and ((own and set(own) <= HEADING_RETRY_REASONS) or undated)
+    if retry and (alt := _heading_fields(fields, page_text)):
+        alt_own: list[str] = []
+        alt_found: dict = {}
+        _examination_once({**fields, **alt}, evidence, page, births, alt_own, alt_found, dates)
+        if not alt_own and alt_found.get("exam_date"):
+            derived.update(alt_found, date_evidence_from="page_heading")
+            return
+    reasons += own
+    derived.update(found)
+
+
+def _examination_once(fields, evidence, page, births, reasons, derived, dates) -> None:
     """The examination of a lesion / finding / conclusion (#1104): the date
     must be printed on the page AND inside ``date_evidence`` (or the item's
     own evidence), the evidence line on the page, the examination words in
@@ -894,7 +973,7 @@ def verify_item(  # noqa: PLR0912, PLR0915
         derived["is_example"] = bool(_EXAMPLE_MARK.search(evidence))
     if kind in EXAM_KINDS:  # #1104: the examination the item belongs to
         derived["context"] = context_of(fields.get("context"), document_category)
-        _examination(fields, evidence, page, births, reasons, derived, dates)
+        _examination(fields, evidence, page, births, reasons, derived, dates, page_text)
     elif kind == "procedures" and fields.get("type") == "imaging":
         _procedure_examination(fields, dates, derived, report_date, document_category)
     elif kind == "examinations":  # a radiology report's own examination (#1104 v15)

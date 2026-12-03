@@ -163,7 +163,10 @@ def chat(system, user, info=None, **kw):
     assert system in lx.SYSTEM_PROMPTS.values()
     if info is not None:
         info["finish_reason"] = "stop"
-    return json.dumps(ANSWERS[user.split("\n", 1)[1]], ensure_ascii=False)
+    # v16: an imaging document's examination request reads the head of the
+    # first page; these pages print the examination only in a block heading
+    answer = {"examinations": [], **ANSWERS[user.split("\n", 1)[1]]}
+    return json.dumps(answer, ensure_ascii=False)
 
 
 async def _vocab(db):
@@ -269,15 +272,32 @@ async def test_a_quoted_block_is_dated_by_its_heading_never_by_the_visit(db):
     assert item["derived"]["date_source"] == "examination"
     assert item["derived"]["context"] == "quoted_examination"
     assert item["derived"]["examination"]["key"] == f"CT|{EXAM_DAY}|"
-    # the date is printed, but not in the date evidence → not the examination's
+    # the date evidence is the visit line: the page's ONE heading naming the
+    # examination with that date stands for it (v16, a heading only in Context)
     wrong = {**good, "date_evidence": lines[0]}
-    reasons = _verify(vocab, wrong, QUOTE_A, "report")["reasons"]
-    assert "exam_date_not_in_evidence" in reasons and "exam_not_in_evidence" in reasons
-    # a date evidence line that is not on the page
+    fixed = _verify(vocab, wrong, QUOTE_A, "report")
+    assert fixed["verification"] == "machine", fixed["reasons"]
+    assert fixed["derived"]["date_evidence_from"] == "page_heading"
+    assert fixed["dates"]["date"]["iso"] == EXAM_DAY  # the examination's, never the visit's
+    # a date evidence line that is not on the page: the same
     gone = {**good, "date_evidence": f"{QUOTE_EXAM} {EXAM_PRINTED}: extra"}
-    assert "date_evidence_not_found" in _verify(vocab, gone, QUOTE_A, "report")["reasons"]
-    # no examination date: never the visit date, whatever the category
-    undated = {**good, "exam_date_as_printed": None, "date_evidence": None}
+    assert _verify(vocab, gone, QUOTE_A, "report")["reasons"] == []
+    # a date that no heading of that name prints: never rescued
+    other_day = {**wrong, "exam_date_as_printed": "2.2.2031"}
+    assert "exam_date_not_printed" in _verify(vocab, other_day, QUOTE_A, "report")["reasons"]
+    # the examination named without a date: the date of its heading line
+    named = {**good, "exam_date_as_printed": None, "date_evidence": None}
+    # ... unless two headings of that name print different dates: never a pick
+    two = QUOTE_A + f"\n{QUOTE_EXAM} 2.2.2031:"
+    out = _verify(vocab, named, two, "report")
+    assert "date" not in out["dates"] and "date_missing" in out["reasons"]
+    # with its own date given, the one heading of that date stands for it
+    assert _verify(vocab, wrong, two, "report")["dates"]["date"]["iso"] == EXAM_DAY
+    for category in ("report", "imaging", "referral"):
+        out = _verify(vocab, {**named, "context": "quoted_examination"}, QUOTE_A, category)
+        assert out["dates"]["date"]["iso"] == EXAM_DAY, category
+    # no examination named at all: never the visit date, whatever the category
+    undated = {**named, "exam_as_printed": None}
     for category in ("report", "imaging", "referral"):
         cand = {**undated, "context": "quoted_examination"}
         out = _verify(vocab, cand, QUOTE_A, category)
@@ -682,10 +702,12 @@ async def test_an_imaging_report_gets_only_the_imaging_report_request(db):
         quote = lx.extract_document([(1, QUOTE_A)], vocab=await _vocab(db),
                                     report_date=DOC_DATE[DOC_QA], birth_dates={DOB}, chat=spy,
                                     document_category="report")  # fmt: skip
-    assert seen == [lx.IMAGING_REPORT, lx.ONCOLOGY, lx.IMAGING]
+    # v16: the examination request (head of page one), then the page request
+    assert seen == [lx.EXAMINATION, lx.IMAGING_REPORT, lx.ONCOLOGY, lx.IMAGING]
     assert out["profile"] == lx.IMAGING_REPORT
-    assert out["calls_by_profile"] == {lx.IMAGING_REPORT: 1}
-    assert set(out["counts"]) == set(lx.PROFILE_KINDS[lx.IMAGING_REPORT])
+    assert out["calls_by_profile"] == {lx.EXAMINATION: 1, lx.IMAGING_REPORT: 1}
+    assert set(out["page_diagnostics"]) == {"1", "1:examination"}
+    assert set(out["counts"]) == set(lx.document_kinds(lx.IMAGING_REPORT))
     assert quote["calls_by_profile"] == {lx.IMAGING: 1, lx.ONCOLOGY: 1}
     assert set(quote["page_diagnostics"]) == {"1", "1:imaging"}
     assert quote["page_diagnostics"]["1:imaging"]["profile"] == lx.IMAGING
