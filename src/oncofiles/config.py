@@ -133,6 +133,12 @@ OCR_REASONING_MARKER: bool = (
 # "off" reads every page as it is. Unknown values → "prefilter" with a warning
 # (orientation.mode). The LOCAL_LLM_ prefix lets the re-OCR child inherit it.
 OCR_ORIENTATION: str = os.environ.get("LOCAL_LLM_OCR_ORIENTATION", "prefilter").strip().lower()
+# Turned stamps get their own OCR marker (maintainer 2026-12-02): a stamp,
+# signature, logo or code printed at an angle is written ``[rotated stamp]``,
+# never a review; sideways TEXT stays ``[rotated region]`` (review). Runtime
+# env, default off (the OCR request is byte-identical); only the exact value
+# ``true`` turns it on. The ``LOCAL_LLM_`` prefix reaches the re-OCR child.
+OCR_STAMP_MARKER: bool = os.environ.get("LOCAL_LLM_OCR_STAMP_MARKER", "").strip().lower() == "true"
 # Guard profile for re-OCR of Tesseract-era sidecars (#831): the old Tesseract
 # text is not a trustworthy baseline, so its lost numbers / lab values / words
 # are reported but do not stop a rewrite (reocr.guard_profile). "false" restores

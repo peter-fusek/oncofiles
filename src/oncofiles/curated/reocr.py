@@ -163,7 +163,7 @@ _DATE_TOKEN = re.compile(r"\b\d{1,2}\.\s?\d{1,2}\.\s?(?:\d{4}|\d{2})\b|\b\d{4}-\
 _NUM_TOKEN = re.compile(r"(?<![\w.,])\d+(?:[.,]\d+)?(?![\w])")
 _PAGE_MARKER = re.compile(r"<!--\s*page\s+\d+\s*-->")
 
-REOCR_SYSTEM_PROMPT = extract_mod.OCR_SYSTEM_PROMPT + (
+REOCR_TAIL = (
     "\n\nThis is a careful second reading. Take your time on every digit, decimal "
     "comma and unit. Keep each laboratory result on ONE line: test name, value, "
     "unit, reference range, flag. Examples:\n"
@@ -172,6 +172,14 @@ REOCR_SYSTEM_PROMPT = extract_mod.OCR_SYSTEM_PROMPT + (
     "Odber: 14.03.2027 07:40\n"
     "If a digit is not clearly legible, write the value followed by [?]."
 )
+REOCR_SYSTEM_PROMPT = extract_mod.OCR_SYSTEM_PROMPT + REOCR_TAIL
+
+
+def reocr_system_prompt(stamp: bool | None = None) -> str:
+    """The re-OCR system prompt: ``extract.ocr_system_prompt`` (stamp variant
+    when ``stamp``, None = the runtime env) plus the careful-reading tail."""
+    return extract_mod.ocr_system_prompt(stamp) + REOCR_TAIL
+
 
 # Dry re-OCR compare only (#1059): ``ocr_prompt="plain"`` sends this minimal
 # request (as the system message and as the text before the image) to every
@@ -179,7 +187,9 @@ REOCR_SYSTEM_PROMPT = extract_mod.OCR_SYSTEM_PROMPT + (
 # dots.ocr, DeepSeek-OCR, olmOCR) benched through the per-job ``model``.
 # No write path or production caller ever passes it (lock tests).
 PLAIN_OCR_PROMPT = "Transcribe this page as plain text / markdown. Output only the text."
-OCR_PROMPTS = ("plain",)
+# "stamp": the turned-stamp variant of the production prompt for this job only
+# (bench before ``LOCAL_LLM_OCR_STAMP_MARKER`` is switched on)
+OCR_PROMPTS = ("plain", "stamp")
 
 
 def pass_marker(reasoning_marker: bool | None = None) -> str:
@@ -521,9 +531,10 @@ def _vision_passes(
     rec_over = {**over, **({"reasoning_marker": "on" if reasoning_marker else "off"}
                            if reasoning_marker is not None else {})}  # fmt: skip
     plain = ocr_prompt == "plain"
-    if plain:
-        rec_over["ocr_prompt"] = "plain"
-    system_prompt = PLAIN_OCR_PROMPT if plain else REOCR_SYSTEM_PROMPT
+    stamp = True if ocr_prompt == "stamp" else None  # None = the runtime env
+    if ocr_prompt in OCR_PROMPTS:
+        rec_over["ocr_prompt"] = ocr_prompt
+    system_prompt = PLAIN_OCR_PROMPT if plain else reocr_system_prompt(stamp)
 
     def call(part: dict, i: int, total: int, k: int = 0, retry: bool = False,
              probe: bool = False, tile: tuple[int, int] | None = None,
@@ -845,9 +856,13 @@ class Reread:
     # #882: ``orientation.tally`` (direction questions vs pages decided
     # without one); counts only
     orientation: dict = field(default_factory=dict)
+    # 1-based pages with a ``[rotated stamp]`` (stamp variant): never a review
+    rotated_stamp_pages: list[int] = field(default_factory=list)
 
 
-VISION_FRONT_KEYS = ("ocr_version", "rotation", "rotation_source", "has_chart", "rotated_region")
+VISION_FRONT_KEYS = (
+    "ocr_version", "rotation", "rotation_source", "has_chart", "rotated_region", "rotated_stamp",
+)  # fmt: skip
 
 
 def vision_review_codes(rr) -> list[str]:
@@ -927,6 +942,7 @@ def reread(
         first, hand = _strip_handwritten(answers[0])
         charts = [i for i, p in enumerate(first, start=1) if ocr_markers.has_chart(p)]
         regions = [i for i, p in enumerate(first, start=1) if ocr_markers.has_rotated_region(p)]
+        stamps = [i for i, p in enumerate(first, start=1) if ocr_markers.has_rotated_stamp(p)]
         flagged, per_page, skipped = 0, [1] * len(first), []
         if passes >= 2:
             stripped, _ = _strip_handwritten([a or "" for a in answers[1]])
@@ -944,7 +960,9 @@ def reread(
                       rotation_source=diag.get("rotation_source", []),
                       orientation=diag.get("orientation", {}),
                       chart_pages=charts, rotated_region_pages=regions,
-                      ocr_version=extract_mod.OCR_VERSION)  # fmt: skip
+                      rotated_stamp_pages=stamps,
+                      ocr_version=extract_mod.ocr_version(
+                          True if ocr_prompt == "stamp" else None))  # fmt: skip
     except llm.LocalLLMError as exc:
         return Reread([], "none", engine, error=str(exc),
                       llm_passes=_by_page_and_pass(usage))  # fmt: skip
@@ -1054,6 +1072,10 @@ def rewrite_sidecar(
             "has_chart": "true" if rr.chart_pages else "false",
             "rotated_region": "true" if rr.rotated_region_pages else "false",
         })  # fmt: skip
+        if getattr(rr, "rotated_stamp_pages", None):
+            updates["rotated_stamp"] = "true"
+        else:
+            drop = {"rotated_stamp"}  # a stale key of an earlier reading
     else:  # a text-layer re-read: no stale vision keys of an earlier reading
         drop = set(VISION_FRONT_KEYS)
     # re-OCR decides handwriting for the whole document only: an ingest
