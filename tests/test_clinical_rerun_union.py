@@ -264,6 +264,7 @@ async def test_same_cycle_number_and_day_of_another_regimen_is_kept(seeded):
     assert cycles["kept_missing_in_rerun"] == 1
     assert cycles["removed"] == cycles["added"] == 1
     summary = res["rerun"]["treatment_cycles"]
+    assert summary.pop("removed_stale_transcription") == 0  # #1100, no source given
     assert set(summary.values()) == {cycles["added"]}  # inserted, removed, kept_missing
     assert set(summary) == {"inserted", "removed", "kept_missing"}
     # the kept cycle still points to an active course
@@ -289,7 +290,7 @@ async def test_job_report_shows_rerun_counts_per_document_and_in_totals(seeded, 
     for d in second["documents"]:
         assert d["result"] == "stored"
         for counts in d["rerun"].values():
-            assert set(counts) == {"inserted", "removed", "kept_missing"}
+            assert set(counts) == set(clinical_store.RERUN_FIELDS)
             assert all(isinstance(n, int) for n in counts.values())  # counts only
     per_doc = sum(d["rerun"]["conditions"]["removed"] for d in second["documents"])
     assert second["totals"]["rerun"]["conditions"]["removed"] == per_doc > 0

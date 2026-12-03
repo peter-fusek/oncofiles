@@ -51,6 +51,17 @@ non-deterministically and a shorter answer is not evidence that a fact is
 gone. A ``verified`` / ``corrected`` row (and every row such a row, or a kept
 row, points to) is never touched; a new item equal to a kept row reuses it.
 The user-invoked retract still removes every unprotected row.
+
+A row the re-run did not return is NOT kept when the reason it was
+unverified no longer holds (#1100): an unprotected row whose
+``unverified_reasons`` hold transcription reasons (``handwritten``,
+``cowork_ocr``, ``spoken_transcript``, ``ocr_uncertain``) of which none is
+reported any more by the current source for that page (the sidecar's
+``handwritten`` / ``handwritten_pages`` / engine, as ``_source_reason`` and
+``_source_reason_pages`` read them; ``ocr_uncertain`` only when its uncertain
+evidence is no longer on the current page text) is stale and removed, counted
+``removed_stale_transcription`` (a part of ``removed``). Only when the caller
+passes the current ``source``; without it the #819 rule applies unchanged.
 """
 
 from __future__ import annotations
@@ -355,6 +366,52 @@ def _protected(r: dict) -> bool:
     return r.get("verification") in PROTECTED_VERIFICATION
 
 
+def source_state(reason: str | None, reason_pages=None, page_texts=None) -> dict:
+    """The current source of a document as ``store_document(source=…)`` reads
+    it (#1100): the document's source reason (``_source_reason``), the pages it
+    covers (``_source_reason_pages``, None = every page) and the current page
+    text per page number (for ``ocr_uncertain``; None = unknown)."""
+    texts = None
+    if page_texts is not None:
+        texts = {}
+        for n, text in page_texts:
+            try:
+                texts[int(n)] = str(text or "")
+            except (TypeError, ValueError):
+                continue
+    return {"reason": reason, "pages": reason_pages, "page_texts": texts}
+
+
+def stale_transcription(r: dict, source: dict | None) -> bool:
+    """An unprotected row written under transcription reasons the current
+    source no longer reports for its page (#1100). False without a known
+    ``source``, for a row with no transcription reason, or when ANY of its
+    transcription reasons still holds (fail closed: an unknown page keeps a
+    source reason, ``verifier.reason_for_page``; ``ocr_uncertain`` holds while
+    its evidence is still on the page or the page text is unknown)."""
+    if source is None or _protected(r):
+        return False
+    held = [x for x in _metadata(r).get("unverified_reasons") or []
+            if x in verifier.TRANSCRIPTION_REASONS]  # fmt: skip
+    if not held:
+        return False
+    page = r.get("page_number")
+    now = verifier.reason_for_page(source.get("reason"), source.get("pages"), page)
+    texts = source.get("page_texts")
+    for reason in held:
+        if reason == "ocr_uncertain":
+            try:
+                text = None if texts is None or page is None else texts.get(int(page))
+            except (TypeError, ValueError):
+                text = None
+            evidence = str(r.get("evidence") or "")
+            if text is None or not evidence or evidence in text:
+                return False
+        elif reason == now:
+            return False
+    return True
+
+
 async def _plan_removal(
     db,
     *,
@@ -362,10 +419,12 @@ async def _plan_removal(
     document_id: int,
     new_keys: set | None = None,
     cycle_hints: list | None = None,
+    source: dict | None = None,
 ) -> dict:
     """The active rows of one document and what of it stays: protected
     (verified / corrected) rows, with ``new_keys`` (a re-extraction, #819)
-    also every unprotected row whose union key is not among them, and every
+    also every unprotected row whose union key is not among them unless it is
+    stale (``stale_transcription`` against ``source``, #1100), and every
     row a staying row points to. Shared by re-extraction (``store_document``)
     and the user-invoked retract (``retract_document``, ``new_keys=None``:
     every unprotected row goes) so both use the same keep / parent logic."""
@@ -382,15 +441,16 @@ async def _plan_removal(
             patient_id=pid, document_id=document_id, family=EXTRACTOR_FAMILY
         ),
     }
-    return _plan_from(rows, new_keys, cycle_hints=cycle_hints)
+    return _plan_from(rows, new_keys, cycle_hints=cycle_hints, source=source)
 
 
-def _plan_from(
+def _plan_from(  # noqa: PLR0912
     rows: dict,
     new_keys: set | None,
     *,
     cycle_hints: list | None = None,
     carry_also: dict | None = None,
+    source: dict | None = None,
 ) -> dict:
     """``_plan_removal`` on rows already read. A re-extraction plans twice on
     the same pre-insert snapshot: before inserting with the keys of every new
@@ -416,14 +476,23 @@ def _plan_from(
             for hint, n, d in cycle_hints or ()
         )
 
+    def stale(r: dict) -> bool:
+        return new_keys is not None and stale_transcription(r, source)
+
     keep = {e: {r["id"] for r in rows_ if _protected(r)} for e, rows_ in existing.items()}
     carried: dict[str, set] = {e: set() for e in ENTITIES}
+    stale_ids: dict[str, set] = {e: set() for e in (*ENTITIES, "record", "encounter")}
     for e, rows_ in existing.items():
         for r in rows_:
             if not _mine(r) or r["id"] in keep[e]:
                 continue
+            if r["id"] in also.get(e, ()):
+                carried[e].add(r["id"])
+                continue
             gone = cycle_missing(r) if e == "treatment_cycle" else missing(UNION_KEYS[e](r))
-            if gone or r["id"] in also.get(e, ()):
+            if gone and stale(r):
+                stale_ids[e].add(r["id"])
+            elif gone:
                 carried[e].add(r["id"])
     for r in existing["cancer_stage"]:  # a stage stays with its kept condition
         if (
@@ -432,14 +501,21 @@ def _plan_from(
             and r.get("condition_id") in carried["condition"]
         ):
             carried["cancer_stage"].add(r["id"])
-    carried_records = {
-        r["id"] for r in records if not _protected(r)
-        and (missing(UNION_KEYS["record"](r)) or r["id"] in also.get("record", ()))
-    }  # fmt: skip
-    carried_encounters = {
-        r["id"] for r in encounters if not _protected(r)
-        and (missing(UNION_KEYS["encounter"](r)) or r["id"] in also.get("encounter", ()))
-    }  # fmt: skip
+
+    def carry(r: dict, kind: str) -> bool:
+        if _protected(r):
+            return False
+        if r["id"] in also.get(kind, ()):
+            return True
+        if not missing(UNION_KEYS[kind](r)):
+            return False
+        if stale(r):
+            stale_ids[kind].add(r["id"])
+            return False
+        return True
+
+    carried_records = {r["id"] for r in records if carry(r, "record")}
+    carried_encounters = {r["id"] for r in encounters if carry(r, "encounter")}
     for e in ENTITIES:
         keep[e] |= carried[e]
     for r in records:
@@ -469,6 +545,7 @@ def _plan_from(
         "carried": carried,
         "carried_records": [r for r in records if r["id"] in carried_records],
         "carried_encounters": carried_encounters,
+        "stale": stale_ids,
         "remove_hard": hard,
         "remove_records": [
             r for r in records if not _protected(r) and r["id"] not in carried_records
@@ -481,12 +558,15 @@ def _plan_from(
 
 _RERUN_FIELDS = (
     ("inserted", "added"), ("removed", "removed"), ("kept_missing", "kept_missing_in_rerun"),
+    ("removed_stale_transcription", "removed_stale_transcription"),
 )  # fmt: skip
+RERUN_FIELDS = tuple(name for name, _ in _RERUN_FIELDS)
 
 
 def rerun_summary(stored: dict) -> dict:
     """Per kind: rows inserted / removed / kept as missing in the re-run
-    (#819 report; counts only, every field present, kinds with any count)."""
+    (#819 report) and how many of the removed ones were stale transcription
+    rows (#1100); counts only, every field present, kinds with any count."""
     out = {}
     for kind, c in stored.items():
         row = {name: int(c.get(src, 0)) for name, src in _RERUN_FIELDS}
@@ -542,19 +622,26 @@ async def _soft_delete_planned(
     """Soft-delete the rows ``_plan_removal`` marked (never a hard delete; the
     DB helpers refuse verified / corrected rows on their own as well)."""
     pid = patient_id
+    stale = plan.get("stale") or {}
+
+    def count(stat: str, kind: str, row_id: int) -> None:
+        stats[stat]["removed"] += 1
+        if row_id in stale.get(kind, ()):  # #1100: a part of "removed"
+            stats[stat]["removed_stale_transcription"] += 1
+
     for e, r in plan["remove_hard"]:
         if await db.soft_delete_hard_fact(e, r["id"], patient_id=pid, deleted_by=reason):
             await db.soft_delete_codings_of(e, r["id"], patient_id=pid, deleted_by=reason)
-            stats[STAT_OF[e]]["removed"] += 1
+            count(STAT_OF[e], e, r["id"])
     for r in plan["remove_records"]:
         if await db.soft_delete_extracted_record(patient_id=pid, record_id=r["id"], reason=reason):
             await db.soft_delete_codings_of("fact", r["id"], patient_id=pid, deleted_by=reason)
-            stats[_record_stat(r)]["removed"] += 1
+            count(_record_stat(r), "record", r["id"])
     for r in plan["remove_encounters"]:
         if await db.soft_delete_planned_encounter(
             patient_id=pid, encounter_id=r["id"], deleted_by=reason
         ):
-            stats["planned_encounters"]["removed"] += 1
+            count("planned_encounters", "encounter", r["id"])
 
 
 async def retract_document(
@@ -590,6 +677,7 @@ async def store_document(  # noqa: PLR0912, PLR0915
     document_date: str | None,
     birth_dates,
     model: str | None = None,
+    source: dict | None = None,
 ) -> dict:
     """Merge ``items`` (verified items from ``llm_extract_clinical.
     extract_document``) into this extractor's rows of one document: a row
@@ -600,7 +688,12 @@ async def store_document(  # noqa: PLR0912, PLR0915
 
     ``birth_dates`` are the ones the items were verified against: without
     any, the birth-date guard was inactive and nothing is written
-    (``verifier.NoBirthDateError``)."""
+    (``verifier.NoBirthDateError``).
+
+    ``source`` (``source_state``: the document's current source reason, its
+    pages and page text) lets a row the re-run did not return go when its
+    transcription reasons no longer hold (#1100, ``removed_stale_transcription``);
+    None keeps every such row as before."""
     verifier.require_dob_for_write(birth_dates)
     pid = patient_id
     extracted_by = extracted_by_for(model)
@@ -615,7 +708,7 @@ async def store_document(  # noqa: PLR0912, PLR0915
     plan = await _plan_removal(
         db, patient_id=pid, document_id=document_id,
         new_keys={k for it in items for k in _item_keys(it)},
-        cycle_hints=[h for it in items if (h := _cycle_hint(it))],
+        cycle_hints=[h for it in items if (h := _cycle_hint(it))], source=source,
     )  # fmt: skip
     dropped_items: list[dict] = []
     cycle_keys: set[tuple] = set()  # _cycle_key of every cycle stored / reused
@@ -1058,7 +1151,7 @@ async def store_document(  # noqa: PLR0912, PLR0915
     stored_keys = cycle_keys | {
         k for it in items if not any(it is x for x in dropped_items) for k in _item_keys(it)
     }
-    final = _plan_from(plan, stored_keys, carry_also={
+    final = _plan_from(plan, stored_keys, source=source, carry_also={
         **plan["carried"],
         "record": {r["id"] for r in plan["carried_records"]},
         "encounter": plan["carried_encounters"],
