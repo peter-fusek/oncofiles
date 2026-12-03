@@ -8,7 +8,10 @@ Mapping (design ``docs/architecture/hard_data_model.md`` §3):
   ``biomarker`` / ``genetic_variant`` (+ HGVS ``codings`` for printed variants);
 * treatment courses / cycles / medication doses → ``treatment_courses`` /
   ``treatment_cycles`` / ``medication_events``;
-* procedures, imaging, radiotherapy → ``procedures``;
+* procedures, imaging, radiotherapy → ``procedures``; the examination a
+  radiology report reports (``examinations`` item, #1104 v15) → one imaging
+  ``procedures`` row per examination and document (``metadata.derived_from =
+  report_examination``), the anchor of the report's own findings;
 * CT lesion sizes → ``clinical_records`` record_type ``imaging``, code
   ``LESION_SIZE`` (mm), ``param`` = lesion label, linked to the imaging
   procedure of the same document in ``metadata.imaging_procedure_id``; a
@@ -254,8 +257,8 @@ def _exam_keys(it: dict) -> list[tuple]:
     """The union key of the examination procedure an imaging item may create
     (#1104), so a re-run replaces it instead of keeping it as missing."""
     ident = (it.get("derived") or {}).get("examination")
-    if not ident:
-        return []
+    if not ident or (it.get("derived") or {}).get("examination_source") == "report":
+        return []  # the report's own examination: its ``examinations`` item covers it
     return [("procedure", "imaging", ident["date"], _fold(it["fields"].get("exam_as_printed")))]
 
 
@@ -272,6 +275,8 @@ def _item_keys(it: dict) -> list[tuple]:
     if kind == "procedures":
         return [("procedure", f.get("type") or "other", _day(_iso(it)),
                  _fold(f.get("description_as_printed")))]  # fmt: skip
+    if kind == "examinations":  # stored as an imaging procedure (#1104 v15)
+        return [("procedure", "imaging", _day(_iso(it)), _fold(f.get("exam_as_printed")))]
     # general-health kinds (#815) use the keys of the rows they are stored as,
     # so a re-run replaces them instead of keeping them as missing (#819)
     if kind == "allergies":
@@ -982,6 +987,25 @@ async def store_document(  # noqa: PLR0912, PLR0915
         if ident:
             exams.setdefault(ident["key"], proc_id)
             exam_of.setdefault(proc_id, ident)
+    # #1104 v15: the examination a radiology report reports, once per examination
+    seen_exams: set[tuple] = set()
+    for it in by_kind.get("examinations", []):
+        f, d = it["fields"], it["derived"]
+        ident = d.get("examination")
+        same = (_day(_iso(it)), _fold(f["exam_as_printed"]))
+        if (ident and ident["key"] in exams) or same in seen_exams:
+            continue  # printed again (a header on every page)
+        seen_exams.add(same)
+        proc = Procedure(
+            kind="imaging", printed_text=f["exam_as_printed"], performed_at=_iso(it),
+            **common(it, derived_from="report_examination", **_exam_meta(d, ident)),
+        )  # fmt: skip
+        proc_id, _ = await put("procedure", proc, it)
+        if all(p != proc_id for p, _ in imaging):
+            imaging.append((proc_id, _day(proc.performed_at)))
+        if ident:
+            exams[ident["key"]] = proc_id
+            exam_of[proc_id] = ident
 
     async def examination_of(it: dict) -> tuple[int | None, dict | None]:
         """(imaging procedure id, examination identity) of a lesion / finding /
