@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import re
+from collections import Counter
 
 from fastmcp import Context
 
@@ -479,7 +480,35 @@ async def search_documents(
 SNIPPET_MAX_CHARS = 240
 SNIPPET_BEFORE_CHARS = 60
 SNIPPET_MAX_HITS_PER_TERM = 50  # occurrences of one term tried as a window start
+SNIPPET_MAX_TERMS = 10  # distinct search terms a snippet looks for (in query order)
+SNIPPET_MAX_HITS = 500  # occurrences of all terms on one page, the earliest kept
 _SNIPPET_RSID = re.compile(r"\brs\d{3,}\b", re.I)
+
+
+def snippet_terms(terms: list[str]) -> list[str]:
+    """The first ``SNIPPET_MAX_TERMS`` distinct non-empty terms, case-folded,
+    in query order: the bound on every page scan of a search."""
+    out: list[str] = []
+    for t in terms:
+        n = (t or "").casefold()
+        if n and n not in out:
+            out.append(n)
+            if len(out) >= SNIPPET_MAX_TERMS:
+                break
+    return out
+
+
+def snippet_hits(low: str, needles: list[str]) -> list[tuple[int, str]]:
+    """(start, term) of every occurrence, sorted, at most
+    ``SNIPPET_MAX_HITS_PER_TERM`` per term and ``SNIPPET_MAX_HITS`` in all."""
+    hits: list[tuple[int, str]] = []
+    for n in needles:
+        for i, m in enumerate(re.finditer(re.escape(n), low)):
+            if i >= SNIPPET_MAX_HITS_PER_TERM:
+                break
+            hits.append((m.start(), n))
+    hits.sort()
+    return hits[:SNIPPET_MAX_HITS]
 
 
 def page_snippet(text: str, terms: list[str]) -> tuple[int, str] | None:
@@ -487,25 +516,31 @@ def page_snippet(text: str, terms: list[str]) -> tuple[int, str] | None:
     page text around the match), or None when no term is on it. The window
     is the one holding the most distinct terms, the earliest on a tie (#1071:
     "krvn skupi" on a page that says "Krvný obraz" at the top and "Krvná
-    skupina" further down shows the blood-group line, not the blood count)."""
+    skupina" further down shows the blood-group line, not the blood count).
+    Bounded: ``snippet_terms`` / ``snippet_hits`` caps, then one two-pointer
+    pass over the sorted hits (linear in the hits)."""
     flat = " ".join((text or "").split())
     low = flat.casefold()
-    needles = {t.casefold() for t in terms if t and t.casefold() in low}
+    needles = [n for n in snippet_terms(terms) if n in low]
     if not needles:
         return None
-    hits = sorted(
-        (m.start(), m.start() + len(n), n)
-        for n in needles
-        for m in list(re.finditer(re.escape(n), low))[:SNIPPET_MAX_HITS_PER_TERM]
-    )
-    span = SNIPPET_MAX_CHARS - SNIPPET_BEFORE_CHARS - 1  # the last char may become "…"
-    best_pos, best_n = hits[0][0], 0
-    for pos, _end, _n in hits:
-        inside = {n for p, e, n in hits if p >= pos and e <= pos + span}
-        if len(inside) > best_n:
-            best_pos, best_n = pos, len(inside)
-    pos = best_pos
-    start = max(0, pos - SNIPPET_BEFORE_CHARS)
+    hits = snippet_hits(low, needles)
+    # a hit counts when it starts at most ``reach`` after the window start, so
+    # the whole term lies inside the snippet (the last char may become "…")
+    reach = SNIPPET_MAX_CHARS - SNIPPET_BEFORE_CHARS - 1 - max(len(n) for n in needles)
+    counts: Counter[str] = Counter()
+    best_pos, best_n, right = hits[0][0], 0, 0
+    for left, (pos, _n) in enumerate(hits):
+        while right < len(hits) and hits[right][0] <= pos + reach:
+            counts[hits[right][1]] += 1
+            right += 1
+        if len(counts) > best_n:
+            best_pos, best_n = pos, len(counts)
+        gone = hits[left][1]
+        counts[gone] -= 1
+        if not counts[gone]:
+            del counts[gone]
+    start = max(0, best_pos - SNIPPET_BEFORE_CHARS)
     end = min(len(flat), start + SNIPPET_MAX_CHARS)
     snippet = flat[start:end]
     if start > 0:
@@ -517,7 +552,7 @@ def page_snippet(text: str, terms: list[str]) -> tuple[int, str] | None:
 
 def _terms_in(snippet: str, terms: list[str]) -> int:
     low = snippet.casefold()
-    return len({t.casefold() for t in terms if t and t.casefold() in low})
+    return sum(1 for n in snippet_terms(terms) if n in low)
 
 
 def _snippet_excluded(doc: Document, snippet: str) -> bool:
@@ -548,6 +583,7 @@ async def _add_page_matches(
     apart). Patient-scoped read; rows without a page match stay exactly as
     before."""
     by_id = {d.id: d for d in docs}
+    terms = list(dict.fromkeys(t for t in terms if t))[:SNIPPET_MAX_TERMS]  # scan bound
     pages = await db.matching_pages(patient_id=pid, document_ids=list(by_id), terms=terms)
     for row in rows:
         best: tuple[tuple[int, int], int, str] | None = None

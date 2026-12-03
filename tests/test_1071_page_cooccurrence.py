@@ -161,3 +161,21 @@ def test_already_hit_needs_the_same_text_or_a_snippet_with_every_term():
 def test_terms_keep_the_question_letters():
     assert core.text_search_terms("Aké mám očkovanie?") == "očkov"
     assert core.text_search_terms("Aká je moja krvná skupina?") == "krvn skupi"
+
+
+def test_snippet_scan_is_bounded_for_many_terms_and_a_long_page():
+    terms = [f"term{i:02d}" for i in range(50)]
+    page = " ".join(terms * 80) + " " + "Výplň. " * 2000 + " Krvná skupina: A Rh+."
+    assert documents.snippet_terms(terms + ["TERM00", ""]) == terms[: documents.SNIPPET_MAX_TERMS]
+    needles = documents.snippet_terms(terms)
+    hits = documents.snippet_hits(page.casefold(), needles)
+    assert len(hits) == documents.SNIPPET_MAX_HITS  # 10 terms x 80 hits, capped
+    assert hits == sorted(hits)
+    count, snippet = documents.page_snippet(page, terms)
+    assert count == documents.SNIPPET_MAX_TERMS  # only the first ten terms count
+    assert len(snippet) <= documents.SNIPPET_MAX_CHARS
+    assert "term00" in snippet  # the earliest densest window is still found
+    # the cap keeps the right answer: the two terms together beat scattered ones
+    page2 = "krvn " + "x " * 400 + ("skupi " + "y " * 200) * 30 + "Krvná skupina: A Rh+."
+    _c, snip2 = documents.page_snippet(page2, ["krvn", "skupi", *terms])
+    assert "Krvná skupina: A Rh+" in snip2
