@@ -139,6 +139,25 @@ OCR_ORIENTATION: str = os.environ.get("LOCAL_LLM_OCR_ORIENTATION", "prefilter").
 # env, default off (the OCR request is byte-identical); only the exact value
 # ``true`` turns it on. The ``LOCAL_LLM_`` prefix reaches the re-OCR child.
 OCR_STAMP_MARKER: bool = os.environ.get("LOCAL_LLM_OCR_STAMP_MARKER", "").strip().lower() == "true"
+# Stricter handwriting rule (#1096): the OCR prompt says that only a page whose
+# MAIN text is handwritten is '[handwritten]' (a signature, initials, a short
+# note or a stamp never count; typewriter / monospace is print), and a long,
+# readable page the model still flagged is recorded as
+# ``handwritten_doubtful_pages`` instead of trusted (``extract.handwriting_doubtful``).
+# Runtime env, default off (the OCR request and every sidecar are byte-identical);
+# only the exact value ``true`` turns it on. The ``LOCAL_LLM_`` prefix reaches
+# the re-OCR child. Bench first: ``curated_reocr_compare(ocr_prompt="handwriting")``.
+OCR_STRICT_HANDWRITING: bool = (
+    os.environ.get("LOCAL_LLM_OCR_STRICT_HANDWRITING", "").strip().lower() == "true"
+)
+# Word-level agreement in the two-pass re-OCR guard (#1096): with ``true`` a
+# first-pass line is also marked ``[?]`` when one of its words (letters only,
+# at least ``reocr.WORD_AGREE_MIN_LEN``) is missing from the second pass's
+# reading of the same page, not only when a number is. Runtime env, default
+# off; only the exact value ``true`` turns it on (the ``REOCR_`` prefix reaches
+# the child). Every re-read reports the counts either way (``word_flag_lines``),
+# so ``curated_reocr_compare`` measures it before the switch.
+REOCR_WORD_AGREEMENT: bool = os.environ.get("REOCR_WORD_AGREEMENT", "").strip().lower() == "true"
 # Guard profile for re-OCR of Tesseract-era sidecars (#831): the old Tesseract
 # text is not a trustworthy baseline, so its lost numbers / lab values / words
 # are reported but do not stop a rewrite (reocr.guard_profile). "false" restores

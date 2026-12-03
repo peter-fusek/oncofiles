@@ -135,6 +135,9 @@ NEAR_EMPTY_CHARS_RATIO = 0.8  # near-empty page + body below this share of the o
 TEXT_SHRUNK_RATIO = 0.6  # new body below this share of the old body → review (text_shrunk)
 MIN_WORD_OVERLAP = 0.40  # share of old distinct words found in the new text below this → review
 WORD_MIN_LEN = 3  # words for the overlap: lower-case, letters only, diacritics kept, ≥ this
+# #1096 word-level agreement of the two passes: words at least this long
+# (shorter ones are often a cut syllable or an abbreviation read either way)
+WORD_AGREE_MIN_LEN = 4
 # near-empty pass with reasoning/completion above this → 1 retry (shared with ingest, #931)
 RETRY_REASONING_RATIO = extract_mod.RETRY_REASONING_RATIO
 # #883: the two halves of pass 2 share this share of the page height, so a line
@@ -175,10 +178,11 @@ REOCR_TAIL = (
 REOCR_SYSTEM_PROMPT = extract_mod.OCR_SYSTEM_PROMPT + REOCR_TAIL
 
 
-def reocr_system_prompt(stamp: bool | None = None) -> str:
+def reocr_system_prompt(stamp: bool | None = None, hand: bool | None = None) -> str:
     """The re-OCR system prompt: ``extract.ocr_system_prompt`` (stamp variant
-    when ``stamp``, None = the runtime env) plus the careful-reading tail."""
-    return extract_mod.ocr_system_prompt(stamp) + REOCR_TAIL
+    when ``stamp``, strict handwriting rule when ``hand``, #1096; None = the
+    runtime env) plus the careful-reading tail."""
+    return extract_mod.ocr_system_prompt(stamp, hand) + REOCR_TAIL
 
 
 # Dry re-OCR compare only (#1059): ``ocr_prompt="plain"`` sends this minimal
@@ -188,8 +192,18 @@ def reocr_system_prompt(stamp: bool | None = None) -> str:
 # No write path or production caller ever passes it (lock tests).
 PLAIN_OCR_PROMPT = "Transcribe this page as plain text / markdown. Output only the text."
 # "stamp": the turned-stamp variant of the production prompt for this job only
-# (bench before ``LOCAL_LLM_OCR_STAMP_MARKER`` is switched on)
-OCR_PROMPTS = ("plain", "stamp")
+# (bench before ``LOCAL_LLM_OCR_STAMP_MARKER`` is switched on); "handwriting":
+# the strict handwriting rule (#1096, bench before
+# ``LOCAL_LLM_OCR_STRICT_HANDWRITING``); "stamp+handwriting": both.
+OCR_PROMPTS = ("plain", "stamp", "handwriting", "stamp+handwriting")
+
+
+def prompt_variant(ocr_prompt: str | None) -> tuple[bool | None, bool | None]:
+    """(stamp, hand) for ``reocr_system_prompt`` / ``extract.ocr_version``:
+    True when the per-job ``ocr_prompt`` names the variant, else None (the
+    runtime env decides, as in production)."""
+    parts = set((ocr_prompt or "").split("+"))
+    return (True if "stamp" in parts else None, True if "handwriting" in parts else None)
 
 
 def pass_marker(reasoning_marker: bool | None = None) -> str:
@@ -210,6 +224,15 @@ def is_local_engine(engine: str | None) -> bool:
     return any(k in (engine or "").lower() for k in LOCAL_ENGINE_KEYS)
 
 
+# #1096: the selection reason of an explicitly listed local-engine sidecar
+# without ``[?]`` (``curated_reocr(local_reread=True)``), and the review reason
+# that keeps its new text a candidate: the guards check numbers, dates and the
+# word overlap, so they cannot tell a word misread today from one misread now;
+# a person compares and promotes (``curated_restore_sidecar``).
+LOCAL_REREAD = "local_reread"
+LOCAL_REREAD_REVIEW = "local_reread_candidate"
+
+
 def needs_reocr(meta: dict, pages: list[str]) -> list[str]:
     """Why a document should be read again (empty list: it should not)."""
     reasons = []
@@ -221,29 +244,73 @@ def needs_reocr(meta: dict, pages: list[str]) -> list[str]:
     return reasons
 
 
-def reconcile(first: list[str], second: list[str | None]) -> tuple[list[str], int]:
+def agreement_words(text: str) -> set[str]:
+    """Words of a reading for the #1096 word-level agreement: NFC, lower-case,
+    letters only (diacritics kept), at least ``WORD_AGREE_MIN_LEN`` long."""
+    import unicodedata
+
+    body = unicodedata.normalize("NFC", text or "").lower()
+    return {w for w in _WORD.findall(body) if len(w) >= WORD_AGREE_MIN_LEN}
+
+
+def word_agreement_on(words: bool | None = None) -> bool:
+    return bool(getattr(config, "REOCR_WORD_AGREEMENT", False)) if words is None else bool(words)
+
+
+def reconcile(
+    first: list[str], second: list[str | None], *, words: bool | None = None
+) -> tuple[list[str], int]:
     """Mark first-pass lines whose numbers the second pass does not confirm.
 
     Comparison is per page and by number tokens (order-independent), so a
     re-wrapped line still matches; a digit read differently does not.
     ``None`` for a page = its second pass was skipped on purpose (#593
-    adaptive); its lines are not compared and gain no marker."""
+    adaptive); its lines are not compared and gain no marker.
+
+    ``words`` (#1096; None = ``REOCR_WORD_AGREEMENT``, default off): a line
+    is also marked when one of its words (``agreement_words``) is missing
+    from the second pass's words of the same page, so a misread word (e.g.
+    one adjective read as a similar-looking other one) is no longer
+    machine-verified. It only ever adds markers (stricter, never looser)."""
     out, flagged = [], 0
+    by_words = word_agreement_on(words)
     for i, page in enumerate(first):
         other = second[i] if i < len(second) else ""
         if other is None:
             out.append("\n".join(page.splitlines()))
             continue
         pool = _NUM.findall(other)
+        word_pool = agreement_words(other) if by_words else set()
         lines = []
         for line in page.splitlines():
             nums = _NUM.findall(line)
             missing = [n for n in nums if n not in pool]
+            if by_words and not missing:
+                missing = [w for w in agreement_words(line) if w not in word_pool]
             if missing and "[?]" not in line:
                 line, flagged = f"{line} [?]", flagged + 1
             lines.append(line)
         out.append("\n".join(lines))
     return out, flagged
+
+
+def word_disagreement(first: list[str], second: list[str | None]) -> int:
+    """How many first-pass lines the word rule alone would mark (#1096): no
+    number missing, no ``[?]`` yet, but a word missing from the second pass
+    of the same page. A count only, reported by every two-pass re-read
+    whatever ``REOCR_WORD_AGREEMENT`` says, so the rule is measured first."""
+    count = 0
+    for i, page in enumerate(first):
+        other = second[i] if i < len(second) else ""
+        if other is None:
+            continue
+        pool, word_pool = _NUM.findall(other), agreement_words(other)
+        for line in page.splitlines():
+            if "[?]" in line or any(n not in pool for n in _NUM.findall(line)):
+                continue
+            if any(w not in word_pool for w in agreement_words(line)):
+                count += 1
+    return count
 
 
 def _page_count(content: bytes, ext: str) -> int:
@@ -531,10 +598,10 @@ def _vision_passes(
     rec_over = {**over, **({"reasoning_marker": "on" if reasoning_marker else "off"}
                            if reasoning_marker is not None else {})}  # fmt: skip
     plain = ocr_prompt == "plain"
-    stamp = True if ocr_prompt == "stamp" else None  # None = the runtime env
+    stamp, hand = prompt_variant(ocr_prompt)  # None = the runtime env
     if ocr_prompt in OCR_PROMPTS:
         rec_over["ocr_prompt"] = ocr_prompt
-    system_prompt = PLAIN_OCR_PROMPT if plain else reocr_system_prompt(stamp)
+    system_prompt = PLAIN_OCR_PROMPT if plain else reocr_system_prompt(stamp, hand)
 
     def call(part: dict, i: int, total: int, k: int = 0, retry: bool = False,
              probe: bool = False, tile: tuple[int, int] | None = None,
@@ -815,14 +882,21 @@ def _shares_numbers(once: str, twice: list[str]) -> bool:
     return bool(_numbers(once) & seen)
 
 
-def _strip_handwritten(answers: list[str]) -> tuple[list[str], bool]:
-    pages, handwritten = [], False
-    for answer in answers:
+def _strip_handwritten_pages(answers: list[str]) -> tuple[list[str], list[int]]:
+    """The answers without a leading ``[handwritten]`` line, and the 1-based
+    pages that had it."""
+    pages, flagged = [], []
+    for i, answer in enumerate(answers, start=1):
         if answer.lower().startswith("[handwritten]"):
-            handwritten = True
+            flagged.append(i)
             answer = answer.split("\n", 1)[1] if "\n" in answer else ""
         pages.append(answer.strip())
-    return pages, handwritten
+    return pages, flagged
+
+
+def _strip_handwritten(answers: list[str]) -> tuple[list[str], bool]:
+    pages, flagged = _strip_handwritten_pages(answers)
+    return pages, bool(flagged)
 
 
 @dataclass
@@ -858,6 +932,13 @@ class Reread:
     orientation: dict = field(default_factory=dict)
     # 1-based pages with a ``[rotated stamp]`` (stamp variant): never a review
     rotated_stamp_pages: list[int] = field(default_factory=list)
+    # #1096: 1-based pages the model flagged handwritten (before the sanity
+    # check), those the strict rule set apart as doubtful (recorded, not
+    # trusted; empty while the rule is off), and the lines the word-level
+    # agreement alone marks (or, while ``REOCR_WORD_AGREEMENT`` is off, would mark)
+    handwritten_flagged_pages: list[int] = field(default_factory=list)
+    handwritten_doubtful_pages: list[int] = field(default_factory=list)
+    word_flag_lines: int = 0
 
 
 VISION_FRONT_KEYS = (
@@ -939,18 +1020,23 @@ def reread(
                 **({"ocr_prompt": ocr_prompt} if ocr_prompt is not None else {}),
             )  # fmt: skip
         seconds = round(time.monotonic() - t0, 1)
-        first, hand = _strip_handwritten(answers[0])
+        first, hand_flagged = _strip_handwritten_pages(answers[0])
+        stamp_v, hand_v = prompt_variant(ocr_prompt)
+        # #1096: the model's own reading decides the sanity check (before reconcile)
+        hand_pages, hand_doubtful = extract_mod.split_handwriting(hand_flagged, first, hand_v)
         charts = [i for i, p in enumerate(first, start=1) if ocr_markers.has_chart(p)]
         regions = [i for i, p in enumerate(first, start=1) if ocr_markers.has_rotated_region(p)]
         stamps = [i for i, p in enumerate(first, start=1) if ocr_markers.has_rotated_stamp(p)]
-        flagged, per_page, skipped = 0, [1] * len(first), []
+        flagged, per_page, skipped, word_lines = 0, [1] * len(first), [], 0
         if passes >= 2:
             stripped, _ = _strip_handwritten([a or "" for a in answers[1]])
             second = [None if a is None else s for a, s in zip(answers[1], stripped, strict=True)]
+            word_lines = word_disagreement(first, second)  # #1096: counted either way
             first, flagged = reconcile(first, second)
             per_page = [1 if s is None else 2 for s in second]
             skipped = [i for i, s in enumerate(second, start=1) if s is None]
-        return Reread(first, "vision2" if passes >= 2 else "vision", engine, hand, flagged,
+        return Reread(first, "vision2" if passes >= 2 else "vision", engine, bool(hand_pages),
+                      flagged,
                       seconds=seconds, parallel=parallel, dpi=dpis, passes_per_page=per_page,
                       skipped_second_pass_pages=skipped, llm_passes=usage,
                       page_ink=diag.get("page_ink", []),
@@ -961,8 +1047,9 @@ def reread(
                       orientation=diag.get("orientation", {}),
                       chart_pages=charts, rotated_region_pages=regions,
                       rotated_stamp_pages=stamps,
-                      ocr_version=extract_mod.ocr_version(
-                          True if ocr_prompt == "stamp" else None))  # fmt: skip
+                      handwritten_flagged_pages=hand_flagged,
+                      handwritten_doubtful_pages=hand_doubtful, word_flag_lines=word_lines,
+                      ocr_version=extract_mod.ocr_version(stamp_v, hand_v))  # fmt: skip
     except llm.LocalLLMError as exc:
         return Reread([], "none", engine, error=str(exc),
                       llm_passes=_by_page_and_pass(usage))  # fmt: skip
@@ -1080,7 +1167,12 @@ def rewrite_sidecar(
         drop = set(VISION_FRONT_KEYS)
     # re-OCR decides handwriting for the whole document only: an ingest
     # reading's per-page list would no longer match the new text
-    drop = set(drop) | {"handwritten_pages"}
+    drop = set(drop) | {"handwritten_pages", "handwritten_doubtful_pages"}
+    if getattr(rr, "handwritten_doubtful_pages", None):  # #1096: recorded, not trusted
+        import json as _json
+
+        drop.discard("handwritten_doubtful_pages")
+        updates["handwritten_doubtful_pages"] = _json.dumps(list(rr.handwritten_doubtful_pages))
     out, seen = [], set()
     for line in lines:
         key = line.split(":", 1)[0].strip() if ":" in line and not line.startswith(" ") else None
@@ -1706,6 +1798,8 @@ def run_reocr(
             if res.profile:  # #831: blank by the page's own ink, no old page markers needed
                 res.blank_pages = near_empty_by_ink(res.near_empty_pages, res.page_ink,
                                                     res.page_text_layer)[0]  # fmt: skip
+            if LOCAL_REREAD in (d.get("reasons") or ()):  # #1096: candidate only, never a rewrite
+                res.review_reasons.append(LOCAL_REREAD_REVIEW)
             res.decision = "review" if res.review_reasons else "rewrite"
             logger.info(
                 "re-OCR loss check doc=%s missing_numbers=%d missing_dates=%d "
