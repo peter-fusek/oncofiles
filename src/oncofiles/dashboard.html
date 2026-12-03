@@ -23,8 +23,6 @@
  <p class="gate-tagline" data-sk="Každý výsledok z lekárskych správ nájdete za pár sekúnd" data-en="Find any result in your medical reports in seconds">Find any result in your medical reports in seconds</p>
  <p id="auth-connect-note" class="gate-tagline" style="display:none" data-sk="Prihláste sa, aby sa konektor (Claude.ai, ChatGPT) prepojil s vaším účtom. Potom sa vrátite späť automaticky." data-en="Sign in so the connector (Claude.ai, ChatGPT) is linked to your account. You will be sent back automatically.">Sign in so the connector (Claude.ai, ChatGPT) is linked to your account. You will be sent back automatically.</p>
  <div id="g_id_signin"></div>
- <!-- #1110: said BEFORE sign-in while onboarding is not open (dashboard.js loadGateInviteNote, from /api/public-config) -->
- <p id="auth-invite-note" class="gate-invite" style="display:none"><span data-sk="S vlastnými dokumentmi je to zatiaľ na pozvanie." data-en="Using your own documents is by invitation for now.">Using your own documents is by invitation for now.</span> <a href="mailto:peter.fusek@instarea.sk" data-sk="Napíšte nám" data-en="Write to us">Write to us</a><span data-sk=" alebo si zatiaľ pozrite" data-en=" or meanwhile see the"> or meanwhile see the</span> <a href="/demo" data-sk="ukážku" data-en="demo">demo</a><span data-sk="." data-en=".">.</span></p>
  <div id="auth-error" class="auth-error" role="alert"></div>
 
  <!-- Google API Services Limited Use disclosure (CASA compliance) -->
@@ -538,13 +536,13 @@
  </div>
  </div>
 
- <!-- Onboarding not open yet (#852, by invitation): shown instead of the wizard for a caller the server gate does not admit -->
+ <!-- Shown only when the onboarding gate refuses (#852), instead of the wizard. The text lives in the data-sk/data-en attributes only (#1110: no rollback-mode wording in the static page); dashboard.js fills it before the overlay opens. -->
  <div id="onboarding-closed-overlay" class="wizard-overlay" role="dialog" aria-modal="true" aria-labelledby="onboarding-closed-title">
  <div class="wizard-panel">
- <h2 id="onboarding-closed-title" data-sk="Pripojenie Drive je zatiaľ na pozvanie" data-en="Drive connection is by invitation for now">Pripojenie Drive je zatiaľ na pozvanie</h2>
- <p id="onboarding-closed-text" data-sk="Pripojenie vlastného Google Drive je zatiaľ len na pozvanie. Pozrite si ukážku alebo nám napíšte o prístup." data-en="Connecting your own Google Drive is by invitation for now. See the demo, or write to us for access.">Pripojenie vlastného Google Drive je zatiaľ len na pozvanie. Pozrite si ukážku alebo nám napíšte o prístup.</p>
+ <h2 id="onboarding-closed-title" data-sk="Pripojenie Drive je zatiaľ na pozvanie" data-en="Drive connection is by invitation for now"></h2>
+ <p id="onboarding-closed-text" data-sk="Pripojenie vlastného Google Drive je zatiaľ len na pozvanie. Pozrite si ukážku alebo nám napíšte o prístup." data-en="Connecting your own Google Drive is by invitation for now. See the demo, or write to us for access."></p>
  <div class="wizard-actions">
- <a class="wizard-btn-primary onboarding-closed-link" id="onboarding-closed-waitlist" href="/#join" data-sk="Ukážka a ako získať prístup" data-en="Demo and how to get access">Ukážka a ako získať prístup</a>
+ <a class="wizard-btn-primary onboarding-closed-link" id="onboarding-closed-waitlist" href="/#join" data-sk="Ukážka a ako získať prístup" data-en="Demo and how to get access"></a>
  <button class="wizard-btn-secondary" data-action="hideOnboardingClosed" data-sk="Zavrieť" data-en="Close">Zavrieť</button>
  </div>
  </div>

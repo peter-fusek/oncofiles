@@ -2689,8 +2689,8 @@ async def privacy_policy(request: Request) -> HTMLResponse:
             "Privacy Policy",
             path="/privacy",
             body_html="""
-<p class="meta">Effective: March 25, 2026 · Last updated: November 29, 2026 ·
-Consent version 2026-11-29</p>
+<p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
+Consent version 2026-12-03</p>
 
 <p>Oncofiles is operated by <strong>Instarea s.r.o.</strong> ("we", "us").
 This policy describes how Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>)
@@ -2721,8 +2721,8 @@ You can revoke access at any time via
 
 <h2 id="consent">2. Who Can Use Oncofiles, and Consent</h2>
 <ul>
-<li>New users cannot connect their own Google Drive yet. When this opens, it will open
-by invitation first.</li>
+<li>Anyone with a Google account can sign in, create a patient and connect their own Google
+Drive folder.</li>
 <li>A patient can be someone with cancer or someone who keeps general health records.</li>
 <li>You can create a patient for yourself, or, as a caregiver, for another person. When you
 create a patient you confirm that you are this person, or that you have their consent or
@@ -2803,13 +2803,14 @@ involved:</p>
 <li><strong>Google</strong> — stores your files in your own Google Drive account.</li>
 <li><strong>Your AI assistant</strong> (for example Anthropic's Claude or OpenAI's ChatGPT) —
 only what it requests when you ask (section 3).</li>
-<li><strong>Our e-mail provider</strong> (e-mail delivery, EU) — if you join the waitlist, your
-e-mail address is used to notify us and to write to you about access. When a patient is
+<li><strong>Our e-mail provider</strong> (e-mail delivery, EU) — delivers the e-mails Oncofiles
+sends you, for example a receipt for documents you sent by e-mail, and our replies when you write
+to us; your e-mail address is used only for that. When a patient is
 created, we receive a notification with the patient's short identifier and the caregiver's
 e-mail address, never the patient's name. No medical documents or values are sent. The provider
 may add a tracking pixel to our e-mails and rewrite their links through its own servers to count
-opens and clicks; we do not add tracking of our own. To leave the list, reply to any of our
-e-mails.</li>
+opens and clicks; we do not add tracking of our own. If you do not want our e-mails, reply to any
+of them.</li>
 <li><strong>Google Analytics</strong> — only on our public web pages (home page and demo), and
 only after you accept analytics cookies in the cookie banner. It measures visits (pages viewed,
 approximate location, device, where you came from). The logged-in app does not load Google
@@ -2889,8 +2890,8 @@ async def terms_of_service(request: Request) -> HTMLResponse:
             "Terms of Service",
             path="/terms",
             body_html="""
-<p class="meta">Effective: March 25, 2026 · Last updated: November 27, 2026 ·
-Consent version 2026-11-29</p>
+<p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
+Consent version 2026-12-03</p>
 
 <p>These terms govern your use of Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>),
 operated by <strong>Instarea s.r.o.</strong> ("we", "us").</p>
@@ -2929,8 +2930,8 @@ gets into the wrong hands.</p>
 <h2 id="account">4. Account and Access</h2>
 <ul>
 <li>You must have a Google account to use Oncofiles</li>
-<li>New users cannot connect their own Google Drive yet. When this opens, it will open
-by invitation first</li>
+<li>Anyone with a Google account can sign in, create a patient and connect their own Google
+Drive folder</li>
 <li>Oncofiles has not completed Google's app verification yet, so Google shows an "unverified
 app" warning and allows at most 100 users</li>
 <li>You are responsible for maintaining the security of your bearer tokens and credentials</li>

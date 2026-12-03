@@ -252,24 +252,8 @@
       return value;
     }
 
-    // #1110: the sign-in screen says "by invitation" BEFORE the Google button
-    // is pressed while onboarding is not open (same public, no-auth config the
-    // landing reads). Hidden while it loads, so an open deployment never
-    // flashes it; shown when the mode is not open or the config cannot be read.
-    function loadGateInviteNote() {
-      var note = document.getElementById('auth-invite-note');
-      if (!note) return;
-      fetch('/api/public-config', { credentials: 'omit' })
-        .then(function(r) { return r.ok ? r.json() : null; })
-        .then(function(cfg) {
-          note.style.display = (cfg && cfg.onboarding_mode === 'open') ? 'none' : 'block';
-        })
-        .catch(function() { note.style.display = 'block'; });
-    }
-
     function initGoogleSignIn() {
       document.getElementById('auth-gate').style.display = 'flex';
-      loadGateInviteNote();
       // Fetch client_id from server config
       fetch('/dashboard/config')
         .then(function(r) { return r.json(); })
@@ -3729,6 +3713,13 @@
     }
 
     function showOnboardingClosed(data) {
+      // #1110: the block has no inner text in the HTML (only data-sk/data-en),
+      // so fill all three from their attributes in the current language before
+      // the overlay opens (applyDashLang on load does too; this does not rely on it).
+      ['onboarding-closed-title', 'onboarding-closed-text', 'onboarding-closed-waitlist'].forEach(function(id) {
+        var el = document.getElementById(id);
+        if (el) setI18n(el, el.getAttribute('data-sk'), el.getAttribute('data-en'));
+      });
       var text = document.getElementById('onboarding-closed-text');
       if (data && data.message_sk && data.message_en) {
         setI18n(text, data.message_sk, data.message_en);
@@ -3787,7 +3778,7 @@
 
     // #857: version of the privacy + terms text the consent checkbox refers to.
     // Must equal oncofiles.patient_consent.CONSENT_VERSION (a test keeps them equal).
-    var CONSENT_VERSION = '2026-11-29';
+    var CONSENT_VERSION = '2026-12-03';  // #1110: onboarding open
 
     async function wizardStep1Submit() {
       var btn = document.getElementById('wiz-create-btn');

@@ -105,7 +105,7 @@ async def _consent_rows(db: Database) -> list[dict]:
 
 
 def test_consent_version_is_the_approved_one():
-    assert CONSENT_VERSION == "2026-11-29"
+    assert CONSENT_VERSION == "2026-12-03"  # #1110: onboarding open
 
 
 @pytest.mark.usefixtures("api")
@@ -290,12 +290,14 @@ async def test_privacy_matches_the_pipeline():
     assert "whole Google" in html and "only the folder you choose" in html
     assert "hasn't verified this app" in html and "at most 100" in html
     # consent record, access log, rights
-    assert "Consent version 2026-11-29" in html
+    assert "Consent version 2026-12-03" in html
     assert "keyed hash of your\ne-mail address" in html or "keyed hash of your e-mail" in html
     assert "GDPR Art. 9(2)(a)" in html
     assert "within 30 days" in html
-    assert "cannot connect their own Google Drive yet" in html  # ONBOARDING_MODE=closed
-    assert "by invitation first" in html
+    # #1110 (maintainer decision 2026-12-03): onboarding is open
+    assert "Anyone with a Google account can sign in, create a patient and connect" in _flat(html)
+    assert "cannot connect their own Google Drive" not in html
+    assert "invitation" not in html.lower()
     assert "general health records" in html
     assert "verification state" in html
     # backups without retention numbers the repo does not document
@@ -322,11 +324,13 @@ async def test_privacy_numbers_match_the_code():
 
 async def test_terms_record_consent_and_manual_rights():
     html = await _text(server.terms_of_service)
-    assert "Consent version 2026-11-29" in html
+    assert "Consent version 2026-12-03" in html
     assert "legal guardian" in html
     assert "within 30 days" in html
-    assert "cannot connect their own Google Drive yet" in html  # ONBOARDING_MODE=closed
-    assert "by invitation first" in html
+    # #1110 (maintainer decision 2026-12-03): onboarding is open
+    assert "Anyone with a Google account can sign in, create a patient and connect" in _flat(html)
+    assert "cannot connect their own Google Drive" not in html
+    assert "invitation" not in html.lower()
     assert "500 documents per patient" in html
 
 
@@ -370,8 +374,8 @@ async def test_terms_and_privacy_state_consent_by_sending():
     assert "odosielateľ nedostane žiadnu odpoveď" in privacy_sk
     # #950 (maintainer decision 2026-11-27): seven days to decide
     assert "for at most 7 days" in flat and "najviac 7 dní" in privacy_sk
-    assert "Consent version 2026-11-29" in terms and "Consent version 2026-11-29" in privacy
-    assert "Verzia súhlasu 2026-11-29" in terms_sk and "Verzia súhlasu 2026-11-29" in privacy_sk
+    assert "Consent version 2026-12-03" in terms and "Consent version 2026-12-03" in privacy
+    assert "Verzia súhlasu 2026-12-03" in terms_sk and "Verzia súhlasu 2026-12-03" in privacy_sk
 
 
 async def test_privacy_states_backup_restore_after_an_unclaimed_trial():
@@ -406,7 +410,8 @@ async def test_slovak_privacy_matches_the_pipeline():
     assert "kľúčovaný odtlačok (hash) vašej e-mailovej adresy" in html
     assert "čl. 9 ods. 2 písm. a) GDPR" in html
     assert "do 30 dní" in html
-    assert "nemôžu pripojiť vlastný Google Drive" in html and "na pozvánku" in html
+    assert "Ktokoľvek s účtom Google sa môže prihlásiť, vytvoriť pacienta" in html  # #1110
+    assert "nemôžu pripojiť" not in html and "pozván" not in html and "pozvan" not in html
     assert "bežné zdravotné záznamy" in html and "stav overenia" in html
     assert "uchovávané obmedzený čas" in html
     assert pre_store.KEEP == 5 and "len 5 najnovších" in html
@@ -421,10 +426,11 @@ async def test_slovak_privacy_matches_the_pipeline():
 
 async def test_slovak_terms_record_consent_and_manual_rights():
     html = _flat(await _text(server.terms_of_service_sk))
-    assert "Verzia súhlasu 2026-11-29" in html
+    assert "Verzia súhlasu 2026-12-03" in html
     assert "zákonný zástupca" in html
     assert "do 30 dní" in html
-    assert "nemôžu pripojiť vlastný Google Drive" in html and "na pozvánku" in html
+    assert "Ktokoľvek s účtom Google sa môže prihlásiť, vytvoriť pacienta" in html  # #1110
+    assert "nemôžu pripojiť" not in html and "pozván" not in html and "pozvan" not in html
     assert "500 dokumentov na pacienta" in html
     assert "nikdy natrvalo nemaže súbory" in html
 
