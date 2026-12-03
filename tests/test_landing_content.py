@@ -67,7 +67,8 @@ def test_landing_has_one_h1_and_the_trial_cta():
     # demo, the dashboard, the use-case pages and refusal bodies link to them),
     # now the "try it" section.
     hero = LANDING[LANDING.index('id="top"') : LANDING.index('id="photos"')]
-    assert 'href="/dashboard" data-when="open" hidden' in hero
+    # #1110: the static page is the open state (no `hidden` on the sign-in)
+    assert 'href="/dashboard" data-when="open" data-sk=' in hero
     assert 'data-en="Sign in with Google and pick your Drive folder"' in hero
     assert 'href="/demo" data-demo-cta' in hero and "<form" not in hero
     join = LANDING[LANDING.index('<section class="block" id="join">') :]

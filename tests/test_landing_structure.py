@@ -519,29 +519,32 @@ def test_no_waitlist_form_and_no_subscribe_call():
 def test_hero_offers_sign_in_and_demo_in_both_languages():
     hero = LANDING[_at("top") : _at("photos")]
     sign_in = re.search(r'<a class="btn" href="/dashboard"[^>]*>', hero).group(0)
-    assert 'data-when="open" hidden' in sign_in
+    # #1110: onboarding is open, the static page shows the sign-in path
+    assert 'data-when="open"' in sign_in and " hidden" not in sign_in
     assert 'data-sk="Prihlásiť sa cez Google a vybrať priečinok na Drive"' in sign_in
     assert 'data-en="Sign in with Google and pick your Drive folder"' in sign_in
-    demo = re.search(r'<a class="btn" href="/demo" data-demo-cta[^>]*>', hero).group(0)
+    demo = re.search(r'<a class="btn btn-ghost" href="/demo" data-demo-cta[^>]*>', hero).group(0)
     assert 'data-en="See the demo with an invented patient"' in demo
-    # the demo is the primary action until the config says "open"
-    assert "btn-ghost" not in demo
+    # the demo is the second action in the open state; the script drops
+    # btn-ghost only when the config says the mode is not open
 
 
 def _when(value: str) -> list[str]:
     return re.findall(rf'<[a-z0-9]+\b[^>]*\sdata-when="{value}"[^>]*>', LANDING)
 
 
-def test_self_service_is_hidden_until_onboarding_is_open():
+def test_open_state_is_the_static_page_and_closed_lines_are_empty():
+    # #1110 (maintainer decision 2026-12-03): onboarding is open; the static
+    # HTML is the open state, the closed state is the rollback switch only
     opens = _when("open")
-    assert len(opens) >= 3  # hero button + note, closing steps + button
-    assert all(" hidden" in tag for tag in opens), opens
-    # the closed state (demo + "by invitation, write to us") is the default
-    closed = _when("closed")
-    assert len(closed) == 2 and not any(" hidden" in t for t in closed)
+    assert len(opens) == 4  # hero button + note, closing steps + button
+    assert not any(" hidden" in tag for tag in opens), opens
+    closed = re.findall(r'<p\b[^>]*\sdata-when="closed"[^>]*>(.*?)</p>', LANDING, re.S)
+    assert closed == ["", ""]  # hero + #join placeholders, filled by the script
+    tags = _when("closed")
+    assert all(" hidden" in t and "data-closed-note" in t for t in tags), tags
     hero = LANDING[_at("top") : _at("photos")]
-    assert 'data-en="Using your own documents is by invitation for now."' in hero
-    assert 'href="mailto:' in hero and 'data-en="Write to us"' in hero
+    assert len(re.findall(r'data-when="closed"', hero)) == 1
 
 
 def test_email_cta_is_gated_and_the_address_is_not_in_the_markup():
@@ -557,9 +560,17 @@ def test_email_cta_is_gated_and_the_address_is_not_in_the_markup():
 def test_trial_script_reads_public_config_and_gates_mail_on_open_and_inbound():
     script = _script()
     assert script.count("fetch('/api/public-config'") == 1
-    assert "var open = !!cfg && cfg.onboarding_mode === 'open';" in script
-    gate = "var mail = open && cfg.inbound_welcome_enabled === true && WELCOME_RE.test(addr);"
+    # #1110: only a config that ANSWERS with another mode closes the page
+    closed = (
+        "var closed = !!cfg && typeof cfg.onboarding_mode === 'string'"
+        " && cfg.onboarding_mode !== 'open';"
+    )
+    assert closed in script and "var open = !closed;" in script
+    gate = (
+        "var mail = !!cfg && open && cfg.inbound_welcome_enabled === true && WELCOME_RE.test(addr);"
+    )
     assert gate in script
+    assert ".catch(function () { /* keep the open state (the static page) */ });" in script
     assert "el.hidden = !open;" in script and "el.hidden = open;" in script
     assert "el.hidden = !mail;" in script
     # the address goes in as text, never as markup
@@ -570,8 +581,9 @@ def test_trial_script_reads_public_config_and_gates_mail_on_open_and_inbound():
 
 # ── static copy does not depend on the onboarding mode ───────────────────
 # Production runs ONBOARDING_MODE=open, so a static sentence that says access
-# is by invitation is wrong. Only the data-when="closed" lines (shown while the
-# mode is not open) may keep the invitation wording.
+# is by invitation is wrong. The closed-state wording exists only in the page
+# script, which writes it into the empty data-when="closed" lines when the
+# config answers with another mode (#1110; lock in test_1110_invitation_and_demo).
 
 _OLD_INVITE = ("while access is by invitation", "kým je prístup len na pozvanie")
 _CONTACT_EN = "if signing in does not work or you have questions, write to us"

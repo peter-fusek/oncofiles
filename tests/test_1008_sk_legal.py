@@ -120,3 +120,20 @@ def test_slovak_mail_lines_link_the_slovak_terms():
     assert inbound_email.TERMS_SENTENCE_EN.endswith(inbound_email.TERMS_URL)
     welcome = (SRC / "inbound_welcome.py").read_text()
     assert "inbound_email.TERMS_URL_SK" in welcome
+
+
+@pytest.mark.parametrize("en,sk,en_path,sk_path", PAIRS)
+async def test_both_languages_say_onboarding_is_open_and_no_waitlist(en, sk, en_path, sk_path):
+    """#1110 (maintainer decision 2026-12-03): onboarding is open in both
+    languages (privacy §2, terms §4), and no page mentions a waitlist or an
+    invitation any more (no page posts to /api/newsletter/subscribe)."""
+    en_html = " ".join((await _html(en)).split())
+    sk_html = " ".join((await _html(sk)).split())
+    assert "Anyone with a Google account can sign in, create a patient and connect" in en_html
+    assert "Ktokoľvek s účtom Google sa môže prihlásiť, vytvoriť pacienta" in sk_html
+    for word in ("waitlist", "invitation", "cannot connect their own"):
+        assert word not in en_html.lower(), (en_path, word)
+    for word in ("poradovník", "pozván", "pozvan", "nemôžu pripojiť"):
+        assert word not in sk_html.lower(), (sk_path, word)
+    # the Google unverified-app sentence with its user cap stays
+    assert "at most 100" in en_html and "najviac 100" in sk_html

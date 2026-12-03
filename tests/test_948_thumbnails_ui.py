@@ -168,7 +168,8 @@ def test_narrow_screens_hide_the_right_columns_after_the_new_first_one():
 
 
 def test_quick_look_is_a_plain_dialog_with_close_previous_and_next():
-    block = HTML[HTML.index('<div id="quicklook"') : HTML.index("<!-- Onboarding not open yet")]
+    end = HTML.index("<!-- Shown only when the onboarding gate refuses")
+    block = HTML[HTML.index('<div id="quicklook"') : end]
     assert '<div id="quicklook" class="quicklook" hidden>' in block
     assert 'role="dialog" aria-modal="true" aria-labelledby="ql-title"' in block
     assert "<dialog" not in HTML

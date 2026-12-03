@@ -3713,6 +3713,13 @@
     }
 
     function showOnboardingClosed(data) {
+      // #1110: the block has no inner text in the HTML (only data-sk/data-en),
+      // so fill all three from their attributes in the current language before
+      // the overlay opens (applyDashLang on load does too; this does not rely on it).
+      ['onboarding-closed-title', 'onboarding-closed-text', 'onboarding-closed-waitlist'].forEach(function(id) {
+        var el = document.getElementById(id);
+        if (el) setI18n(el, el.getAttribute('data-sk'), el.getAttribute('data-en'));
+      });
       var text = document.getElementById('onboarding-closed-text');
       if (data && data.message_sk && data.message_en) {
         setI18n(text, data.message_sk, data.message_en);
@@ -3771,7 +3778,7 @@
 
     // #857: version of the privacy + terms text the consent checkbox refers to.
     // Must equal oncofiles.patient_consent.CONSENT_VERSION (a test keeps them equal).
-    var CONSENT_VERSION = '2026-11-29';
+    var CONSENT_VERSION = '2026-12-03';  // #1110: onboarding open
 
     async function wizardStep1Submit() {
       var btn = document.getElementById('wiz-create-btn');

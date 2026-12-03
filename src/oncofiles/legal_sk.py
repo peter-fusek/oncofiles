@@ -13,8 +13,8 @@ PRIVACY_TITLE = "Zásady ochrany osobných údajov"
 TERMS_TITLE = "Podmienky používania"
 
 PRIVACY_BODY = """
-<p class="meta">Účinné od: 25. marca 2026 · Naposledy aktualizované: 29. novembra 2026 ·
-Verzia súhlasu 2026-11-29</p>
+<p class="meta">Účinné od: 25. marca 2026 · Naposledy aktualizované: 3. decembra 2026 ·
+Verzia súhlasu 2026-12-03</p>
 
 <p>Oncofiles prevádzkuje spoločnosť <strong>Instarea s.r.o.</strong> („my“). Tieto zásady
 opisujú, ako Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>) zaobchádza s vašimi
@@ -45,8 +45,8 @@ Upozornenie znamená, že Google aplikáciu zatiaľ neposúdil.</p>
 
 <h2 id="consent">2. Kto môže Oncofiles používať a súhlas</h2>
 <ul>
-<li>Noví používatelia si zatiaľ nemôžu pripojiť vlastný Google Drive. Keď sa to otvorí, najprv
-len na pozvánku.</li>
+<li>Ktokoľvek s účtom Google sa môže prihlásiť, vytvoriť pacienta a pripojiť vlastný priečinok
+na Google Drive.</li>
 <li>Pacientom môže byť človek s rakovinou alebo človek, ktorý vedie bežné zdravotné
 záznamy.</li>
 <li>Pacienta si môžete vytvoriť pre seba alebo ako opatrovateľ pre inú osobu. Pri vytvorení
@@ -125,14 +125,14 @@ služby:</p>
 <li><strong>Google</strong> — ukladá vaše súbory vo vašom vlastnom účte Google Drive.</li>
 <li><strong>Váš AI asistent</strong> (napríklad Claude od Anthropic alebo ChatGPT od OpenAI) —
 len to, čo si vyžiada, keď sa pýtate (časť 3).</li>
-<li><strong>Náš poskytovateľ e-mailu</strong> (doručovanie e-mailov, EÚ) — ak sa zapíšete do
-poradovníka, vaša e-mailová adresa sa použije na upozornenie pre nás a na to, aby sme vám
-napísali o prístupe. Pri vytvorení pacienta dostaneme upozornenie so skráteným identifikátorom
+<li><strong>Náš poskytovateľ e-mailu</strong> (doručovanie e-mailov, EÚ) — doručuje e-maily, ktoré
+vám Oncofiles posiela, napríklad potvrdenie o dokumentoch poslaných e-mailom, a naše odpovede,
+keď nám napíšete; vaša e-mailová adresa sa použije len na to. Pri vytvorení pacienta
+dostaneme upozornenie so skráteným identifikátorom
 pacienta a e-mailovou adresou opatrovateľa, nikdy nie s menom pacienta. Neposielajú sa žiadne
 zdravotné dokumenty ani hodnoty. Poskytovateľ môže do našich e-mailov pridať sledovací pixel
 a presmerovať ich odkazy cez vlastné servery, aby počítal otvorenia a kliknutia; vlastné
-sledovanie nepridávame. Ak sa chcete zo zoznamu odhlásiť, odpovedzte na ktorýkoľvek náš
-e-mail.</li>
+sledovanie nepridávame. Ak naše e-maily nechcete, odpovedzte na ktorýkoľvek z nich.</li>
 <li><strong>Google Analytics</strong> — len na našich verejných stránkach (úvodná stránka
 a demo) a len potom, čo v lište cookies prijmete analytické cookies. Meria návštevy (zobrazené
 stránky, približnú polohu, zariadenie, odkiaľ ste prišli). Aplikácia po prihlásení Google
@@ -198,8 +198,8 @@ Services User Data Policy</a> vrátane požiadaviek Limited Use.</p>
 """
 
 TERMS_BODY = """
-<p class="meta">Účinné od: 25. marca 2026 · Naposledy aktualizované: 27. novembra 2026 ·
-Verzia súhlasu 2026-11-29</p>
+<p class="meta">Účinné od: 25. marca 2026 · Naposledy aktualizované: 3. decembra 2026 ·
+Verzia súhlasu 2026-12-03</p>
 
 <p>Tieto podmienky upravujú používanie služby Oncofiles
 (<a href="https://oncofiles.com">oncofiles.com</a>), ktorú prevádzkuje spoločnosť
@@ -239,8 +239,8 @@ vytvorte si v dashboarde novú.</p>
 <h2 id="account">4. Účet a prístup</h2>
 <ul>
 <li>Na používanie Oncofiles potrebujete účet Google</li>
-<li>Noví používatelia si zatiaľ nemôžu pripojiť vlastný Google Drive. Keď sa to otvorí, najprv
-len na pozvánku</li>
+<li>Ktokoľvek s účtom Google sa môže prihlásiť, vytvoriť pacienta a pripojiť vlastný priečinok
+na Google Drive</li>
 <li>Oncofiles ešte nedokončil overenie aplikácie v Google, preto Google zobrazuje upozornenie na
 neoverenú aplikáciu a povolí najviac 100 používateľov</li>
 <li>Zodpovedáte za bezpečnosť svojich prístupových tokenov (bearer) a prihlasovacích
