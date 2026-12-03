@@ -95,6 +95,9 @@ def test_snapshot_keeps_what_the_probe_saw():
         "mime": "application/pdf",
         "modified": "2031-09-21T06:47:13Z",
         "review": False,
+        # server-side only, never in a row (#1071 follow-up: inbox confirm)
+        "sidecar_id": None,
+        "review_codes": [],
     }
     assert curated_tool.inbox_snapshot(B_UUID) == []
     assert curated_tool.inbox_snapshot(None) == []
