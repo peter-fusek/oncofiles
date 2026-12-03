@@ -177,6 +177,20 @@ def compare_one(
             "rotated_region_pages": len(getattr(rr, "rotated_region_pages", None) or []),
             "rotated_stamp_pages": len(getattr(rr, "rotated_stamp_pages", None) or []),
             "review_codes": reocr.vision_review_codes(rr),
+            # #1096 handwriting bench (counts only): pages the model flagged,
+            # and those the strict rule's sanity check set apart as print
+            "handwritten_flagged_pages": len(getattr(rr, "handwritten_flagged_pages", None) or []),
+            "handwritten_doubtful_pages": len(
+                getattr(rr, "handwritten_doubtful_pages", None) or []
+            ),
+        },
+        # #1096 word bench (counts only): lines the two-pass word agreement
+        # marks or would mark (``REOCR_WORD_AGREEMENT``), and the share of
+        # today's distinct words the new reading still has
+        words={
+            "word_flag_lines": int(getattr(rr, "word_flag_lines", 0) or 0),
+            "word_agreement_on": reocr.word_agreement_on(),
+            "word_overlap": reocr.word_overlap(today, new_text),
         },
     )  # fmt: skip
     return res

@@ -2135,6 +2135,7 @@ async def _reocr_targets(
     log_names: list[str] | None = None,
     excluded_counts: dict[str, int] | None = None,
     exclude_ids: set[int] | frozenset[int] = frozenset(),
+    local_reread: bool = False,
 ) -> list[dict]:
     """Documents worth reading again: lab sheets first, then most unverified
     facts first (#674). By default only those with unverified facts (the
@@ -2156,10 +2157,16 @@ async def _reocr_targets(
     ``exclude_ids`` (default selection only): the caller's own list of
     documents to leave out, dropped before the limit and counted as
     ``excluded_by_caller``. Only this patient's candidates are compared, so
-    an id of another patient simply never matches (no existence oracle)."""
+    an id of another patient simply never matches (no existence oracle).
+
+    ``local_reread`` (#1096, explicit ``document_ids`` only): a listed
+    document whose sidecar is already a local-engine reading without ``[?]``
+    (which ``needs_reocr`` never selects) is a candidate too, with reason
+    ``reocr.LOCAL_REREAD``; ``run_reocr`` only ever keeps its new text as a
+    candidate in logs, never rewrites it."""
     from oncofiles.curated import extract as extract_mod
     from oncofiles.curated import llm_input
-    from oncofiles.curated.reocr import auto_selection_skip, needs_reocr
+    from oncofiles.curated.reocr import LOCAL_REREAD, auto_selection_skip, needs_reocr
 
     def drop(reason: str) -> None:
         if excluded_counts is not None:
@@ -2192,6 +2199,8 @@ async def _reocr_targets(
             drop("text_source")
             continue  # a text source is its own text, not a scan
         reasons = needs_reocr(meta, ["[?]"] if r["uncertain"] else [])
+        if not reasons and local_reread and document_ids:
+            reasons = [LOCAL_REREAD]  # #1096: an explicit word-level second look
         if not reasons or not cur.get("sidecar_id") or not r.get("gdrive_id"):
             continue
         if log_names is not None and (
@@ -2438,6 +2447,7 @@ async def start_reocr(
     only_with_facts: bool = True,
     actor: str = "mcp",
     exclude_ids: list[int] | None = None,
+    local_reread: bool = False,
 ) -> dict:
     """Start a re-OCR job in the background (#660). Shared by the MCP tool and
     the admin dashboard API (#573); the caller has already resolved ``pid``.
@@ -2451,7 +2461,13 @@ async def start_reocr(
     ``exclude_ids`` (at most ``REOCR_MAX_EXCLUDE``) applies only to the
     default selection: those documents are dropped before the limit and
     counted as ``excluded_by_caller``; combined with ``document_ids`` it is
-    refused. Ids that are not this patient's candidates are ignored."""
+    refused. Ids that are not this patient's candidates are ignored.
+
+    ``local_reread`` (#1096): also read listed local-engine sidecars without
+    ``[?]``; needs ``document_ids`` (refused without), candidate only."""
+    if local_reread and not document_ids:
+        return {"error": "local_reread needs document_ids: it never applies to the "
+                         "default selection"}  # fmt: skip
     if exclude_ids:
         if document_ids:
             return {"error": "exclude_ids only applies to the default selection; "
@@ -2482,6 +2498,7 @@ async def start_reocr(
     targets = await _reocr_targets(
         db, pid, document_ids, only_with_facts=only_with_facts, excluded=excluded,
         log_names=log_names, excluded_counts=counts, exclude_ids=set(exclude_ids or ()),
+        local_reread=local_reread,
     )  # fmt: skip
     plan: dict = {"excluded_before_limit": dict(sorted(counts.items()))}
     if not document_ids and log_names is None:
@@ -2519,6 +2536,7 @@ async def curated_reocr(
     passes: int = 2,
     only_with_facts: bool = True,
     exclude_ids: list[int] | None = None,
+    local_reread: bool = False,
 ) -> str:
     """Read uncertain documents again with the LOCAL model (#660): Cowork-era
     transcriptions and pages with [?]. Two vision passes with high reasoning at
@@ -2550,11 +2568,18 @@ async def curated_reocr(
     before ``limit`` is applied, so the limit is filled with other documents;
     the plan counts them in ``excluded_before_limit.excluded_by_caller``.
     Ids that are not this patient's candidates are ignored.
+    ``local_reread`` (#1096, only with ``document_ids``): also read listed
+    documents whose sidecar is already a local-model reading without [?]
+    (word-level misreads the number guards cannot see). Such a document is
+    never rewritten: its new text is always kept as a candidate in logs
+    (review reason ``local_reread_candidate``), for a person to compare and
+    promote with curated_restore_sidecar.
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     out = await start_reocr(
         _get_db(ctx), pid, dry_run=dry_run, limit=limit, document_ids=document_ids,
         passes=passes, only_with_facts=only_with_facts, exclude_ids=exclude_ids,
+        local_reread=local_reread,
     )  # fmt: skip
     return json.dumps(out, ensure_ascii=False)
 
@@ -3081,8 +3106,17 @@ async def curated_reocr_compare(
             turned-stamp rule (``LOCAL_LLM_OCR_STAMP_MARKER``): a stamp,
             signature, logo or code at an angle is ``[rotated stamp]``, never
             a review; the report's ``vision`` counts show the effect before
-            the env is switched on. null = the production structured OCR
-            request. Echoed in ``settings.ocr_prompt``.
+            the env is switched on. "handwriting" (#1096) = the production
+            request with the strict handwriting rule
+            (``LOCAL_LLM_OCR_STRICT_HANDWRITING``): only a page whose main
+            text is handwritten is flagged, and a long readable flagged page
+            is set apart as doubtful; the report's ``vision`` has
+            ``handwritten_flagged_pages`` / ``handwritten_doubtful_pages``.
+            "stamp+handwriting" = both rules. null = the production
+            structured OCR request. Echoed in ``settings.ocr_prompt``. Every
+            report also carries ``words`` (#1096): ``word_flag_lines`` = lines
+            the two-pass word-level agreement (``REOCR_WORD_AGREEMENT``)
+            marks or would mark, and ``word_overlap`` with today's sidecar.
     """
     from oncofiles.tools._helpers import _require_admin_or_raise
 

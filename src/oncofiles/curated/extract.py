@@ -58,6 +58,8 @@ RENDER_DPI = 150
 # reasoning marker (ocr_mode); the request changed, so transcripts may.
 # ocr-v6: a measured blank PDF page (``is_blank``) whose upright reading is
 # near-empty is a blank back side: no direction question, never a review.
+# A prompt variant behind a switch (default off, default request unchanged) is
+# recorded as a suffix instead of a bump: ``+stamp`` (#1092), ``+hand`` (#1096).
 OCR_VERSION = "ocr-v6"
 
 # #806, shared by ingest and re-OCR (#931); thresholds may only become stricter
@@ -128,19 +130,80 @@ OCR_SYSTEM_PROMPT_STAMP = OCR_SYSTEM_PROMPT.replace(
 ).replace(_STAMP_EXAMPLE_OLD, _STAMP_EXAMPLE_NEW)
 
 
+# The strict handwriting variant (``config.OCR_STRICT_HANDWRITING``, #1096): a
+# printed report in a typewriter-style font was flagged ``[handwritten]`` as a
+# whole. Only the MAIN text counts; the default prompt stays byte-identical.
+_HAND_RULE = "If the page is handwritten, start your answer with the line '[handwritten]'. "
+_HAND_RULE_STRICT = (
+    "If the MAIN text of the page is handwritten, start your answer with the line "
+    "'[handwritten]'. A handwritten signature, initials, a date or a short note beside "
+    "printed or typed text, and a stamp, do not count. Typewriter and other monospace "
+    "fonts are printed text, not handwriting. "
+)
+assert OCR_SYSTEM_PROMPT.count(_HAND_RULE) == 1
+
+
 def stamp_marker_on(stamp: bool | None = None) -> bool:
     return config.OCR_STAMP_MARKER if stamp is None else bool(stamp)
 
 
-def ocr_system_prompt(stamp: bool | None = None) -> str:
+def strict_handwriting_on(hand: bool | None = None) -> bool:
+    return config.OCR_STRICT_HANDWRITING if hand is None else bool(hand)
+
+
+def ocr_system_prompt(stamp: bool | None = None, hand: bool | None = None) -> str:
     """The OCR system prompt: the stamp variant when ``stamp`` (None = the
-    runtime env ``LOCAL_LLM_OCR_STAMP_MARKER``), else the default, unchanged."""
-    return OCR_SYSTEM_PROMPT_STAMP if stamp_marker_on(stamp) else OCR_SYSTEM_PROMPT
+    runtime env ``LOCAL_LLM_OCR_STAMP_MARKER``), with the strict handwriting
+    rule when ``hand`` (None = ``LOCAL_LLM_OCR_STRICT_HANDWRITING``); with
+    both off the default, unchanged."""
+    prompt = OCR_SYSTEM_PROMPT_STAMP if stamp_marker_on(stamp) else OCR_SYSTEM_PROMPT
+    if strict_handwriting_on(hand):
+        prompt = prompt.replace(_HAND_RULE, _HAND_RULE_STRICT)
+    return prompt
 
 
-def ocr_version(stamp: bool | None = None) -> str:
-    """``OCR_VERSION``, with ``+stamp`` when the stamp variant read the page."""
-    return OCR_VERSION + ("+stamp" if stamp_marker_on(stamp) else "")
+def ocr_version(stamp: bool | None = None, hand: bool | None = None) -> str:
+    """``OCR_VERSION``, with ``+stamp`` when the stamp variant read the page and
+    ``+hand`` when the strict handwriting rule did."""
+    return (
+        OCR_VERSION
+        + ("+stamp" if stamp_marker_on(stamp) else "")
+        + ("+hand" if strict_handwriting_on(hand) else "")
+    )
+
+
+# #1096 sanity check of a page the model flagged ``[handwritten]``: a long page
+# that reads as ordinary words with (almost) no uncertain line is far more
+# likely print (a typewriter font) than handwriting, which the local model
+# reads with gaps. Thresholds are a first guess, to be benched with
+# ``curated_reocr_compare`` (they only ever decide whether a flag is trusted).
+HAND_DOUBT_MIN_CHARS = 1200  # stripped characters of the page's reading
+HAND_DOUBT_MIN_SCORE = 120  # ``orientation.score_reading`` of that reading
+HAND_DOUBT_MAX_UNCERTAIN = 2  # ``[?]`` marks at most
+
+
+def handwriting_doubtful(text: str | None) -> bool:
+    """Is a page the model flagged as handwritten more likely print (#1096)?
+    ``text``: the page's reading without the ``[handwritten]`` line. Pure."""
+    body = ocr_markers.strip_charts(text or "").strip()
+    return (
+        len(body) >= HAND_DOUBT_MIN_CHARS
+        and body.count("[?]") <= HAND_DOUBT_MAX_UNCERTAIN
+        and orientation.score_reading(body) >= HAND_DOUBT_MIN_SCORE
+    )
+
+
+def split_handwriting(
+    flagged: list[int], texts: list[str], hand: bool | None = None
+) -> tuple[list[int], list[int]]:
+    """(trusted, doubtful) 1-based handwritten pages. Doubtful pages
+    (``handwriting_doubtful``) are only set apart while the strict rule is on
+    (``hand``, None = the runtime env); with it off every flag is trusted, as
+    before. ``texts``: 0-based page readings."""
+    if not strict_handwriting_on(hand):
+        return list(flagged), []
+    doubtful = [i for i in flagged if 0 < i <= len(texts) and handwriting_doubtful(texts[i - 1])]
+    return [i for i in flagged if i not in doubtful], doubtful
 
 
 @dataclass
@@ -166,6 +229,9 @@ class Extraction:
     ocr_version: str | None = None
     # pages with a ``[rotated stamp]`` (stamp variant only): recorded, never a review
     rotated_stamp_pages: list[int] = field(default_factory=list)
+    # #1096 (strict handwriting rule only): pages the model flagged handwritten
+    # that read like print (``handwriting_doubtful``); recorded, not trusted
+    handwritten_doubtful_pages: list[int] = field(default_factory=list)
     # #882: ``orientation.tally`` of this extraction (model direction questions
     # vs pages decided without one); counts only, never written to a sidecar.
     orientation: dict = field(default_factory=dict)
@@ -218,6 +284,8 @@ class Extraction:
             keys["handwritten_pages"] = list(self.handwritten_pages)
         if self.rotated_stamp_pages:  # only then: every other sidecar stays byte-identical
             keys["rotated_stamp"] = True
+        if self.handwritten_doubtful_pages:  # only then (strict handwriting rule, #1096)
+            keys["handwritten_doubtful_pages"] = list(self.handwritten_doubtful_pages)
         return keys
 
 
@@ -297,6 +365,7 @@ class VisionRead:
     retried_pages: list[int] = field(default_factory=list)
     handwritten_pages: list[int] = field(default_factory=list)
     rotated_stamp_pages: list[int] = field(default_factory=list)
+    handwritten_doubtful_pages: list[int] = field(default_factory=list)
 
 
 def _vision_pages(
@@ -331,9 +400,9 @@ def _vision_pages(
 
     system_prompt = ocr_system_prompt()  # one variant for the whole document
     texts: list[str] = []
+    readings: list[str] = []  # 0-based page answers without the handwriting line
     hand_pages: list[int] = []
     stamps: list[int] = []
-    handwritten = False
     rotation: list[int] = []
     sources: list[str] = []
     charts: list[int] = []
@@ -380,7 +449,6 @@ def _vision_pages(
         rotation.append(page.rotation)
         sources.append(page.source)
         if answer.lower().startswith("[handwritten]"):
-            handwritten = True
             hand_pages.append(i)
             answer = answer.split("\n", 1)[1] if "\n" in answer else ""
         if ocr_markers.has_chart(answer):
@@ -389,11 +457,14 @@ def _vision_pages(
             regions.append(i)
         if ocr_markers.has_rotated_stamp(answer):
             stamps.append(i)
+        readings.append(answer)
         texts.append(f"<!-- page {i} -->\n{answer.strip()}")
-    return VisionRead("\n\n".join(texts), handwritten, rotation, sources, charts, regions,
-                      orientation_calls=calls, retried_pages=sorted(retried),
-                      handwritten_pages=hand_pages,
-                      rotated_stamp_pages=stamps)  # fmt: skip
+    # #1096: with the strict rule a long, readable flagged page is recorded only
+    hand_pages, doubtful = split_handwriting(hand_pages, readings)
+    return VisionRead("\n\n".join(texts), bool(hand_pages), rotation, sources, charts,
+                      regions, orientation_calls=calls, retried_pages=sorted(retried),
+                      handwritten_pages=hand_pages, rotated_stamp_pages=stamps,
+                      handwritten_doubtful_pages=doubtful)  # fmt: skip
 
 
 def _vision_extraction(
@@ -411,6 +482,7 @@ def _vision_extraction(
         rotation=v.rotation, rotation_source=v.rotation_source, chart_pages=v.chart_pages,
         rotated_region_pages=v.rotated_region_pages, ocr_version=ocr_version(),
         rotated_stamp_pages=v.rotated_stamp_pages,
+        handwritten_doubtful_pages=v.handwritten_doubtful_pages,
         orientation=orientation.tally(v.rotation_source, v.orientation_calls),
         retried_pages=v.retried_pages, text_layer_ignored=layer_ignored,
     )  # fmt: skip
