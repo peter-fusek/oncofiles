@@ -884,3 +884,27 @@ async def test_use_case_and_eu_json_ld_follow_the_language(monkeypatch, on):
     assert '"name": "Oncofiles"' not in text and "Zdravomat" in text
     eu = json.dumps(_ld((await get(app, "zdravomat.sk", "/slovensko")).text), ensure_ascii=False)
     assert '"name": "Oncofiles"' not in eu and '"alternateName": "Oncofiles"' in eu
+
+
+def test_slovak_dashboard_gets_the_slovak_icon(monkeypatch, on):
+    from oncofiles.server import _load_dashboard_html
+
+    monkeypatch.setattr(site_lang, "favicon_sk_exists", lambda: True)
+    sk = render_page(_load_dashboard_html(), Action("serve", EN, mode="app", lang=SK))
+    en = render_page(_load_dashboard_html(), Action("serve", EN, mode="app", lang=EN))
+    assert 'rel="icon" type="image/svg+xml" href="/favicon-sk.svg"' in sk
+    assert 'href="/favicon-sk.svg"' not in en
+    assert 'data-en="oncofiles">zdravomat</span><span class="logo-dot">.</span>' in sk
+
+
+@pytest.mark.parametrize("site", [SK, EN])
+async def test_every_page_mark_follows_the_language(monkeypatch, on, site):
+    """The brand mark on every rendered page of the site (logo text twin)."""
+    app = production_http_app(monkeypatch)
+    host = "zdravomat.sk" if site == SK else "oncofiles.com"
+    mark = site_lang.BRAND_MARK[site]
+    for key in ("landing", "demo", "demo_assistant", "oncology", "eu", "movement_atlas_use_case"):
+        html = (await get(app, host, PAGE_BY_KEY[key].path(site))).text
+        assert f'data-sk="zdravomat" data-en="oncofiles">{mark}</span>' in html, key
+        other = site_lang.BRAND_MARK[EN if site == SK else SK]
+        assert f">{other}</span>" not in html, key

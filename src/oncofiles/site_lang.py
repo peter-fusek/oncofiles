@@ -959,7 +959,8 @@ def _transform(src: str, ctx: _Ctx) -> str:
                     # a language switch of a page (hreflang) to the other site
                     if a.get("hreflang") and mapped.startswith(base_url(other_site(site))):
                         changes["class"] = (classes + " site-switch").strip()
-        if site == SK and el.tag == "link" and favicon_sk_exists():
+        # the "z." icon on the Slovak site and in the Slovak dashboard (?lang=sk)
+        if lang == SK and el.tag == "link" and favicon_sk_exists():
             rel = (a.get("rel") or "").lower()
             if rel in ("icon", "apple-touch-icon") and a.get("href") == "/favicon.svg":
                 changes["href"] = FAVICON_SK
