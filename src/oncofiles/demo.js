@@ -43,8 +43,21 @@
       'A second independent reading of the document found the same number and the same sample date.'],
     human: ['Hodnotu skontroloval človek podľa tohto riadku.', 'A person checked the value against this line.'],
     date_mismatch: ['Pri tejto hodnote je uvedený iný odber ako pri ostatných a druhé čítanie dátum nepotvrdilo. Do trendov sa nepočíta, kým ju niekto neoverí.',
-      'This value refers to a different sample than the rest, and the second reading did not confirm the date. It stays out of trends until someone checks it.']
+      'This value refers to a different sample than the rest, and the second reading did not confirm the date. It stays out of trends until someone checks it.'],
+    unverified: ['Hodnotu zatiaľ nikto neoveril, preto sa do trendov nepočíta.',
+      'Nobody has checked this value yet, so it stays out of trends.']
   };
+  // #1110: an unverified value always shows its OWN reason (in its row and in
+  // the note), never the machine-verified text of another row. A short form
+  // goes under the state in the row; the full one into the note.
+  var STATE_REASON = {
+    date_mismatch: ['iný dátum odberu', 'different sample date'],
+    unverified: ['zatiaľ nikto neoveril', 'not checked yet']
+  };
+  function noteKey(p) {
+    if (p.state !== 'unverified') return STATE_NOTE[p.state] ? p.state : 'unverified';
+    return p.note && STATE_NOTE[p.note] && STATE_REASON[p.note] ? p.note : 'unverified';
+  }
   var CATEGORY = { labs: ['Laboratórium', 'Lab report'], imaging: ['Zobrazovanie', 'Imaging'], report: ['Lekárska správa', 'Doctor’s report'] };
   var MONTHS_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -85,10 +98,14 @@
   /* ── Overview ──────────────────────────────────────────────────── */
   function renderOverview() {
     var docs = data.documents, labs = docs.filter(function (d) { return d.category === 'labs'; }).length;
+    // #1110: the patient's document count is the one /demo shows (its summary
+    // total, same payload); this page opens only some of them in detail.
+    var dash = data.dashboard && data.dashboard.documents && data.dashboard.documents.summary;
+    var docTotal = dash && typeof dash.total === 'number' && dash.total >= docs.length ? dash.total : docs.length;
     document.getElementById('patient-name').textContent = loc(data.patient, 'name');
     document.getElementById('patient-sub').textContent = lang === 'sk'
-      ? 'Vymyslená pacientka. ' + docs.length + ' dokumentov, z toho ' + labs + ' laboratórne výsledky.'
-      : 'An invented patient. ' + docs.length + ' documents, ' + labs + ' of them lab reports.';
+      ? 'Vymyslená pacientka. ' + docTotal + ' dokumentov, z nich ' + docs.length + ' tu otvoríte podrobne, z toho ' + labs + ' laboratórne výsledky.'
+      : 'An invented patient. ' + docTotal + ' documents; ' + docs.length + ' of them open here in detail, ' + labs + ' of those lab reports.';
     var counts = { machine: 0, human: 0, unverified: 0 }, total = 0;
     data.series.forEach(function (s) { s.points.forEach(function (p) { counts[p.state] += 1; total += 1; }); });
     var v = document.getElementById('verify-summary');
@@ -277,7 +294,9 @@
         tr.appendChild(num);
         tr.appendChild(el('td', 'c-date', fmtDate(v.p.date)));
         tr.appendChild(el('td', 'num', String(v.p.line)));
-        var st = el('td'); st.appendChild(stateNode(v.p.state)); tr.appendChild(st);
+        var st = el('td'); st.appendChild(stateNode(v.p.state));
+        if (v.p.state === 'unverified') st.appendChild(el('span', 'st-why', t(STATE_REASON[noteKey(v.p)])));
+        tr.appendChild(st);
         tb.appendChild(tr);
       });
     }
@@ -294,8 +313,9 @@
     var note = document.getElementById('state-note');
     var hit = valuesOf(currentDoc).filter(function (v) { return v.p.line === currentLine; })[0];
     if (!hit) { note.textContent = ''; return; }
-    var key = hit.p.state === 'unverified' ? (hit.p.note || 'date_mismatch') : hit.p.state;
-    note.textContent = t(STATE_NOTE[key] || STATE_NOTE.machine);
+    // The note names the value it explains, so it never reads as the caption
+    // of the whole table (the CEA row of the same table may be unverified).
+    note.textContent = seriesName(hit.s) + ': ' + t(STATE_NOTE[noteKey(hit.p)]);
   }
 
 

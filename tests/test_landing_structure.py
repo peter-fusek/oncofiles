@@ -289,9 +289,21 @@ class _Faq(HTMLParser):
         super().__init__()
         self.items: list[list] = []
         self.where = ""
+        self.skip = False
+
+    def handle_endtag(self, tag):
+        if tag == "p":
+            self.skip = False
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
+        # #1110: a data-when="closed" line is the onboarding-state hint next to
+        # the sign-in action, shown only while onboarding is not open; it is
+        # not part of the answer the structured data states.
+        if tag == "p" and "data-when" in a:
+            self.skip = True
+        if self.skip:
+            return
         if tag == "details":
             self.items.append(["", []])
         elif tag == "summary":
@@ -455,7 +467,7 @@ def test_menu_is_a_disclosure_without_inline_handlers():
     assert 'data-action="toggleMenu"' in button and 'type="button"' in button
     assert '<div class="nav-links" id="nav-links">' in nav
     panel = nav[nav.index('id="nav-links"') : nav.index("</div>")]
-    assert panel.count("<a ") == 7  # five chapters, Demo, Sign in
+    assert panel.count("<a ") == 8  # five chapters, Demo, Sign in, its "by invitation" hint
     script = LANDING[LANDING.rindex("<script>") :]
     assert "toggleMenu: toggleMenu" in script
     assert "btn.setAttribute('aria-expanded', open ? 'true' : 'false');" in script
@@ -538,7 +550,8 @@ def test_self_service_is_hidden_until_onboarding_is_open():
     assert all(" hidden" in tag for tag in opens), opens
     # the closed state (demo + "by invitation, write to us") is the default
     closed = _when("closed")
-    assert len(closed) == 2 and not any(" hidden" in t for t in closed)
+    # hero, #join (#852) + nav, #connect, FAQ, footer (#1110)
+    assert len(closed) == 6 and not any(" hidden" in t for t in closed)
     hero = LANDING[_at("top") : _at("photos")]
     assert 'data-en="Using your own documents is by invitation for now."' in hero
     assert 'href="mailto:' in hero and 'data-en="Write to us"' in hero

@@ -252,8 +252,24 @@
       return value;
     }
 
+    // #1110: the sign-in screen says "by invitation" BEFORE the Google button
+    // is pressed while onboarding is not open (same public, no-auth config the
+    // landing reads). Hidden while it loads, so an open deployment never
+    // flashes it; shown when the mode is not open or the config cannot be read.
+    function loadGateInviteNote() {
+      var note = document.getElementById('auth-invite-note');
+      if (!note) return;
+      fetch('/api/public-config', { credentials: 'omit' })
+        .then(function(r) { return r.ok ? r.json() : null; })
+        .then(function(cfg) {
+          note.style.display = (cfg && cfg.onboarding_mode === 'open') ? 'none' : 'block';
+        })
+        .catch(function() { note.style.display = 'block'; });
+    }
+
     function initGoogleSignIn() {
       document.getElementById('auth-gate').style.display = 'flex';
+      loadGateInviteNote();
       // Fetch client_id from server config
       fetch('/dashboard/config')
         .then(function(r) { return r.json(); })
