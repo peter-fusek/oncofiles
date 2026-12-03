@@ -48,13 +48,17 @@ SRC = Path(__file__).parent.parent / "src" / "oncofiles"
 # compares number runs). v12 (#1095), v13 and v14 (#1104) changed the oncology
 # request on purpose (v10 digests "oodchhbj..." / "pjncjhbl...", v12
 # "nhjkdbhp..." / "jgfekaia...", v13 "clkelahb..." / "aanplimn..."); v14 moved
-# the imaging kinds into their own request; the general request is the v11
-# one, byte for byte.
+# the imaging kinds into their own request; v15 (#1104) added the
+# imaging_report request of an imaging document and the "Context:" rule of the
+# line parts to the imaging request (v14 imaging digest "jlinmppe..."); the
+# oncology request is the v14 one and the general request the v11 one.
 _HEX = str.maketrans("0123456789", "ghijklmnop")
 V14_PROMPT_SHA256 = "dpkknnhjinckeeihfifgkikjbnpnkmcelmbhmfflicfaceoeebepcgddfhjjfidg"
 V14_RESPONSE_FORMAT_SHA256 = "hjjchlchamfmglheoblfbkobmmecekmphlnlkhlljhfkhoaifiodcnodjchhjnkd"
-V14_IMAGING_PROMPT_SHA256 = "jlinmppeebmhdaekiihlbdpakgjlhldiappjaajabeakfknbnhgjjpjggigmblcf"
+V15_IMAGING_PROMPT_SHA256 = "olmeihheadekkfmijfnjgdbjbcbdlhmmekbcemfleehpcjpbhlhfjocpknlicafa"
 V14_IMAGING_FORMAT_SHA256 = "bhjnlidpepephmbjnafidccmgbcnjjhjaolebhilnphfglhoidclneaeaajbpkol"
+V15_REPORT_PROMPT_SHA256 = "bnmbjlnbbmgiaiodnoebmbgikpfcpehnajpgpabcgecinpddmiofbdjmjimcooii"
+V15_REPORT_FORMAT_SHA256 = "mfpolhfgdndiljpfncjplcefioclngmeffkgaenifghbfnlobpiihfjbdchmkgla"
 V11_GENERAL_PROMPT_SHA256 = "gickebmdmekilacceoabdgaijlighhapppchkcjgndgglillgodjchkeidndpdhm"
 V11_GENERAL_FORMAT_SHA256 = "gapfpnbconebknpglahnnbelbaihgmelebgpdejgmjklgfjfmegdjoaebhmgfkff"
 
@@ -74,6 +78,8 @@ def model_chat(system, user, info=None, **kw):
         answer = {k: [] for k in lx.PROFILE_KINDS[profile]}
     if profile == lx.ONCOLOGY and system == lx.IMAGING_SYSTEM_PROMPT:
         profile = lx.IMAGING  # v14: an oncology-patient page may get the imaging request
+    if profile == lx.ONCOLOGY and system == lx.IMAGING_REPORT_SYSTEM_PROMPT:
+        profile = lx.IMAGING_REPORT  # v15: an imaging document gets the report request
     assert system == lx.SYSTEM_PROMPTS[profile], "page sent with the other profile's prompt"
     answer = {k: v for k, v in answer.items() if k in lx.PROFILE_KINDS[profile]}
     if info is not None:
@@ -163,11 +169,15 @@ def local_model(monkeypatch):
 
 
 def test_requests_are_locked_oncology_imaging_v14_general_v11():
-    assert lx.EXTRACTOR_VERSION == "llm-clinical-v14"
+    assert lx.EXTRACTOR_VERSION == "llm-clinical-v15"
+    report = lx.IMAGING_REPORT_SYSTEM_PROMPT
+    assert _digest(report.encode()) == V15_REPORT_PROMPT_SHA256
+    report_fmt = json.dumps(lx.RESPONSE_FORMATS[lx.IMAGING_REPORT], sort_keys=True).encode()
+    assert _digest(report_fmt) == V15_REPORT_FORMAT_SHA256
     assert _digest(lx.SYSTEM_PROMPT.encode()) == V14_PROMPT_SHA256
     fmt = json.dumps(lx.RESPONSE_FORMAT, sort_keys=True).encode()
     assert _digest(fmt) == V14_RESPONSE_FORMAT_SHA256
-    assert _digest(lx.IMAGING_SYSTEM_PROMPT.encode()) == V14_IMAGING_PROMPT_SHA256
+    assert _digest(lx.IMAGING_SYSTEM_PROMPT.encode()) == V15_IMAGING_PROMPT_SHA256
     imaging_fmt = json.dumps(lx.RESPONSE_FORMATS[lx.IMAGING], sort_keys=True).encode()
     assert _digest(imaging_fmt) == V14_IMAGING_FORMAT_SHA256
     assert _digest(lx.GENERAL_SYSTEM_PROMPT.encode()) == V11_GENERAL_PROMPT_SHA256
@@ -184,7 +194,7 @@ def test_requests_are_locked_oncology_imaging_v14_general_v11():
     ("patient_type", "category", "profile"),
     [
         ("oncology", "report", "oncology"), ("oncology", "genetics", "oncology"),
-        (None, None, "oncology"), ("oncology", "imaging", "imaging"),
+        (None, None, "oncology"), ("oncology", "imaging", "imaging_report"),
         ("general", "imaging", "general"), ("oncology", "vaccination", "general"),
         ("oncology", "preventive", "general"), ("oncology", "dental", "general"),
         ("general", "report", "general"), ("general", "genetics", "general"),
@@ -217,6 +227,7 @@ ONCOLOGY_CATEGORY = {
     lx._EX8: "imaging",
     lx._EX9: "imaging",
     lx._EX10: "referral",  # #1104: a request restating history
+    lx._EX11: "imaging",  # #1104 v15: a radiology report naming its examination in the header
 }
 
 
@@ -227,7 +238,7 @@ async def test_oncology_documents_give_the_same_items_as_before(db):
         category = ONCOLOGY_CATEGORY[page]
         profile = lx.profile_for("oncology", category)
         out = await _extract(db, [page], profile=lx.ONCOLOGY, category=category)
-        assert out["profile"] == profile  # v14: an imaging report is the imaging profile
+        assert out["profile"] == profile  # v15: an imaging report is the imaging_report profile
         assert set(out["counts"]) == set(lx.document_kinds(profile))
         # only the kinds of the requests this page gets (v14: an imaging report
         # gets the imaging request only, an oncology page with a CT block both)

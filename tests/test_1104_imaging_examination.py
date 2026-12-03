@@ -653,7 +653,7 @@ def test_the_requests_ask_for_disjoint_kinds():
 
 
 def test_page_profiles_follow_the_category_and_the_imaging_block():
-    assert lx.profile_for("oncology", "imaging") == lx.IMAGING
+    assert lx.profile_for("oncology", "imaging") == lx.IMAGING_REPORT  # v15
     assert lx.page_profiles(lx.ONCOLOGY, QUOTE_A) == (lx.ONCOLOGY, lx.IMAGING)
     assert lx.page_profiles(lx.ONCOLOGY, REQUEST) == (lx.ONCOLOGY, lx.IMAGING)
     plain = "Ambulantná kontrola, pacientka bez ťažkostí. CT bude doplnené."
@@ -663,7 +663,7 @@ def test_page_profiles_follow_the_category_and_the_imaging_block():
     assert lx.has_imaging_block(f"{QUOTE_EXAM}:") and not lx.has_imaging_block("Záver:")
 
 
-async def test_an_imaging_report_gets_only_the_imaging_request(db):
+async def test_an_imaging_report_gets_only_the_imaging_report_request(db):
     seen = []
 
     def spy(system, user, **kw):
@@ -682,9 +682,10 @@ async def test_an_imaging_report_gets_only_the_imaging_request(db):
         quote = lx.extract_document([(1, QUOTE_A)], vocab=await _vocab(db),
                                     report_date=DOC_DATE[DOC_QA], birth_dates={DOB}, chat=spy,
                                     document_category="report")  # fmt: skip
-    assert seen == [lx.IMAGING, lx.ONCOLOGY, lx.IMAGING]
-    assert out["profile"] == lx.IMAGING and out["calls_by_profile"] == {lx.IMAGING: 1}
-    assert set(out["counts"]) == set(lx.PROFILE_KINDS[lx.IMAGING])
+    assert seen == [lx.IMAGING_REPORT, lx.ONCOLOGY, lx.IMAGING]
+    assert out["profile"] == lx.IMAGING_REPORT
+    assert out["calls_by_profile"] == {lx.IMAGING_REPORT: 1}
+    assert set(out["counts"]) == set(lx.PROFILE_KINDS[lx.IMAGING_REPORT])
     assert quote["calls_by_profile"] == {lx.IMAGING: 1, lx.ONCOLOGY: 1}
     assert set(quote["page_diagnostics"]) == {"1", "1:imaging"}
     assert quote["page_diagnostics"]["1:imaging"]["profile"] == lx.IMAGING

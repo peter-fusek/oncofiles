@@ -48,6 +48,16 @@ the examination words inside either. Such an item is dated by its examination
 ``this_examination``, a request is ``history``. The document date is lent only
 to ``this_examination`` items: a quoted examination without a printed date
 stays ``date_missing``, never dated by the visit.
+
+A radiology report names the examination it reports once, in its header
+(#1104 v15, an ``examinations`` item: name in the evidence, date printed on the
+page and inside ``date_evidence``, the same check as above). Its findings
+rarely repeat that name next to themselves, so ``adopt_report_examination``
+links, per document, every ``this_examination`` item without a verified
+examination of its own to the report's ONE own examination (two or more:
+never a pick) and dates it by that examination's printed date. An item that
+names an examination keeps it only when the name and date match the report's
+own; anything else stays as it was.
 """
 
 from __future__ import annotations
@@ -73,8 +83,11 @@ from oncofiles.curated.verifier import _birth_isos, _value_pattern, parse_printe
 # lesion / finding / conclusion (name + date printed in ``date_evidence``, the
 # block heading line counts) dates it and gives it an examination identity, its
 # context follows the document category (a request is history), and the
-# document date is only ever lent to this examination's own report (#1104)
-CLINICAL_VERIFIER_VERSION = 7
+# document date is only ever lent to this examination's own report (#1104);
+# 8: a radiology report's own examination (``examinations`` item) is verified
+# like an item's examination and anchors the report's this_examination items
+# that name none or name the same one (``adopt_report_examination``, #1104)
+CLINICAL_VERIFIER_VERSION = 8
 
 # answer key -> fields whose (non-empty) value must occur inside the evidence
 TOKEN_FIELDS: dict[str, tuple[str, ...]] = {
@@ -96,6 +109,7 @@ TOKEN_FIELDS: dict[str, tuple[str, ...]] = {
     "screenings": ("test_as_printed", "result_as_printed"),
     "findings": ("site_as_printed", "finding_as_printed"),
     "conclusions": ("text_as_printed", "response_as_printed"),
+    "examinations": (),  # its name and date are checked by ``_examination``
 }  # fmt: skip
 # labels checked word by word (#1095): organ, side and segment are printed in
 # one sentence but not always next to each other ("V pľúcach vpravo ... S8")
@@ -137,6 +151,7 @@ DATE_FIELDS: dict[str, tuple[str, ...]] = {
     "screenings": ("date_as_printed",),
     "findings": ("date_as_printed",),
     "conclusions": ("date_as_printed",),
+    "examinations": (),  # ``exam_date_as_printed``, checked by ``_examination``
 }
 REASONS = (
     "evidence_not_found",
@@ -630,6 +645,132 @@ def _procedure_examination(fields, dates, derived, report_date, category) -> Non
             derived["examination"] = ident
 
 
+def _report_examination(fields, evidence, page, births, reasons, derived, dates,
+                        report_date, category) -> None:  # fmt: skip
+    """The examination a radiology report reports (#1104 v15, an
+    ``examinations`` item): name inside the evidence, date printed on the page
+    and inside ``date_evidence`` (``_examination``). It is dated by that
+    printed date only; no printed date → no date, ``date_missing``. Its
+    context follows the category like an imaging procedure's."""
+    _examination(fields, evidence, page, births, reasons, derived, dates)
+    exam_date = derived.get("exam_date")
+    if exam_date:
+        dates["date"] = {"iso": exam_date["iso"], "precision": exam_date["precision"],
+                         "printed": ws(fields.get("exam_date_as_printed"))}  # fmt: skip
+        derived["date_source"] = "examination"
+    elif not fields.get("exam_date_as_printed"):
+        reasons.append("date_missing")
+    cat = category or ""
+    if cat in REQUEST_CATEGORIES:
+        derived["context"] = HISTORY
+    elif cat in REPORT_CATEGORIES:
+        derived["context"] = THIS if _own_examination(dates.get("date"), report_date) else QUOTED
+    else:
+        derived["context"] = QUOTED
+
+
+# What an item's own examination reference may fail on when the report's own,
+# verified examination stands for it (same name words, same date, #1104 v15)
+EXAM_REFERENCE_REASONS = frozenset({
+    "exam_not_in_evidence", "exam_date_not_in_evidence", "exam_date_not_printed",
+    "date_evidence_not_found", "exam_date_without_exam",
+})  # fmt: skip
+
+
+def _same_date(a: str, b: str) -> bool:
+    n = min(len(a), len(b), 10)
+    return n >= 7 and a[:n] == b[:n]
+
+
+def _refers_to(fields: dict, names: str, exam_iso: str) -> bool:
+    """An item's own examination reference (if any) names the report's own
+    examination: every word of its name inside ``names`` (the own
+    examination's printed name and evidence) and its date the same day or
+    month. No reference at all also refers to it."""
+    exam = ws(fields.get("exam_as_printed"))
+    if exam and not _words_in(exam, names):
+        return False
+    printed = fields.get("exam_date_as_printed")
+    if printed:
+        iso, precision = parse_any_date(printed)
+        if not iso or precision not in ("day", "datetime", "month"):
+            return False
+        return _same_date(iso, exam_iso)
+    return True
+
+
+def adopt_report_examination(items: list[dict], document_category: str | None) -> int:
+    """Link the ``this_examination`` items of a radiology report to its own
+    examination (#1104 v15); returns how many items were linked.
+
+    Only on an examination's own report (``REPORT_CATEGORIES``) and only when
+    its verified own examinations (``examinations`` items, imaging procedures
+    of context this) resolve to exactly ONE examination (two or more: never a
+    pick). An item is linked when it has no verified examination of its own,
+    its own reference (if any) names the same examination and date
+    (``_refers_to``) and a date printed for the item itself is the
+    examination's. It is then dated by the examination's printed date
+    (``date_source = examination``; a date printed for the item stays), and the
+    reasons of its own failed reference (``EXAM_REFERENCE_REASONS``) and a
+    ``date_missing`` it no longer has are dropped. Copy, never compute: the
+    date and the name are the ones verified on the report's page."""
+    from oncofiles.curated import imaging_exam
+
+    if (document_category or "") not in REPORT_CATEGORIES:
+        return 0
+    own = [
+        it for it in items
+        if (it["kind"] == "examinations"
+            or (it["kind"] == "procedures" and it["fields"].get("type") == "imaging"))
+        and (it.get("derived") or {}).get("context") == THIS
+        and (it.get("derived") or {}).get("examination")
+    ]  # fmt: skip
+    if not own:
+        return 0
+    idents = [it["derived"]["examination"] for it in own]
+    canon = imaging_exam.canonical_keys(idents)
+    targets = {canon[i["key"]] for i in idents}
+    if len(targets) != 1:
+        return 0
+    target = targets.pop()
+    source = next((it for it in own if it["derived"]["examination"]["key"] == target), own[0])
+    exam = source["derived"]["examination"]
+    printed = (source["dates"].get("date") or {}).get("printed")
+    names = "\n".join(
+        f"{ws(it['fields'].get('exam_as_printed') or it['fields'].get('description_as_printed'))}"
+        f"\n{it['evidence']}"
+        for it in own
+    )
+    linked = 0
+    for it in items:
+        d = it.get("derived") or {}
+        if it["kind"] not in EXAM_KINDS or d.get("context") != THIS or d.get("examination"):
+            continue
+        if not _refers_to(it["fields"], names, exam["date"]):
+            continue
+        own_date = it["dates"].get("date")
+        if (
+            d.get("date_source") == "printed"
+            and own_date
+            and not _same_date(own_date["iso"], exam["date"])
+        ):
+            continue
+        d["examination"] = exam
+        d["exam_date"] = {"iso": exam["date"], "precision": exam["precision"]}
+        d["examination_source"] = "report"
+        drop = set(EXAM_REFERENCE_REASONS)
+        if d.get("date_source") != "printed":
+            it["dates"]["date"] = {"iso": exam["date"], "precision": exam["precision"],
+                                   "printed": printed}  # fmt: skip
+            d["date_source"] = "examination"
+            drop.add("date_missing")
+        it["derived"] = d
+        it["reasons"] = [r for r in it["reasons"] if r not in drop]
+        it["verification"] = "unverified" if it["reasons"] else "machine"
+        linked += 1
+    return linked
+
+
 def verify_item(  # noqa: PLR0912, PLR0915
     cand: dict,
     *,
@@ -756,6 +897,9 @@ def verify_item(  # noqa: PLR0912, PLR0915
         _examination(fields, evidence, page, births, reasons, derived, dates)
     elif kind == "procedures" and fields.get("type") == "imaging":
         _procedure_examination(fields, dates, derived, report_date, document_category)
+    elif kind == "examinations":  # a radiology report's own examination (#1104 v15)
+        _report_examination(fields, evidence, page, births, reasons, derived, dates,
+                            report_date, document_category)  # fmt: skip
     if kind in DOCUMENT_DATE_CATEGORIES:  # a measured or seen value needs a time, as labs do
         exam_date = derived.get("exam_date")
         lend = kind not in EXAM_KINDS or derived.get("context") == THIS

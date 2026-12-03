@@ -17,10 +17,12 @@ is called and how its answer channels are read lives here, once:
   is retried ONCE as 2 line-boundary chunks (optionally split before the
   first call, ``LLM_EXTRACT_SPLIT_LINES``). Worst case per page: 3 calls,
   each bounded by the answer budget and the timeout;
-* the opt-in density split (#826, lab extractor only): a page with many
+* the opt-in density split (#826, lab extractor): a page with many
   result-like segments is cut at its separators into chunks of at most
   ``DENSE_SEGMENTS_PER_CHUNK`` segments, each with the page's date / heading
-  lines as context. Still one level, at most ``DENSE_MAX_CHUNKS`` chunks.
+  lines as context. Still one level, at most ``DENSE_MAX_CHUNKS`` chunks. The
+  clinical imaging requests use it by LINES (``DensitySplit.by_lines``,
+  #1104): findings hold no digit, and two halves of a long page did not fit.
 
 Each extractor keeps its own prompt, schema and kind-specific parsing.
 """
@@ -476,11 +478,27 @@ _COMMA_BEFORE_LABEL = re.compile(r",\s+(?=[^\W\d_])")
 
 @dataclass(frozen=True)
 class DensitySplit:
-    """Opt-in settings of the density split for one extractor."""
+    """Opt-in settings of the density split for one extractor. ``by_lines``
+    (#1104, the clinical imaging requests) counts text lines instead of
+    result-like segments: an imaging finding ("Slezina bez zmeny.") holds no
+    digit, so the segment count never sees how long its answer will be."""
 
     per_chunk: int = DENSE_SEGMENTS_PER_CHUNK
     proactive_over: int = DENSE_PROACTIVE_SEGMENTS
     max_chunks: int = DENSE_MAX_CHUNKS
+    by_lines: bool = False
+
+
+def text_line(line: str) -> bool:
+    """A line that may hold an imaging item (``DensitySplit.by_lines``): it
+    has letters and is not a heading (a heading, e.g. "CT staging <date>:",
+    goes into the Context of the parts after it)."""
+    s = line.strip()
+    return bool(_LETTER.search(s)) and not _is_heading(s)
+
+
+def count_text_lines(text: str) -> int:
+    return sum(text_line(line) for line in (text or "").split("\n"))
 
 
 @dataclass(frozen=True)
@@ -547,7 +565,11 @@ def _label_prefix(line: str, first_end: int) -> str | None:
 
 
 def split_by_density(
-    text: str, per_chunk: int = DENSE_SEGMENTS_PER_CHUNK, max_chunks: int = DENSE_MAX_CHUNKS
+    text: str,
+    per_chunk: int = DENSE_SEGMENTS_PER_CHUNK,
+    max_chunks: int = DENSE_MAX_CHUNKS,
+    *,
+    by_lines: bool = False,
 ) -> list[DenseChunk] | None:
     """Cut a page into chunks of at most ``per_chunk`` result-like segments,
     only at line boundaries and at separators inside a line. ``None`` when the
@@ -559,10 +581,20 @@ def split_by_density(
     after it. Every chunk carries ``context``: the earlier lines of the page
     that hold a date or are a heading and no result, the label prefix of an
     earlier result line when that prefix prints a date, and, for a chunk that
-    starts inside a line, that line's own label prefix."""
+    starts inside a line, that line's own label prefix.
+
+    ``by_lines`` (#1104): whole lines are the units and ``text_line`` decides
+    which count (a line is never cut); every earlier line that prints a date
+    or is a heading (also one that is itself a unit, e.g. "CT staging:
+    <date>") goes into the Context of the parts after it."""
     lines = (text or "").split("\n")
-    spans = [segment_spans(line) for line in lines]
-    units = [(li, a, b, result_like(lines[li][a:b])) for li, ss in enumerate(spans) for a, b in ss]
+    if by_lines:
+        spans = [[(0, len(line))] for line in lines]
+        is_unit = text_line
+    else:
+        spans = [segment_spans(line) for line in lines]
+        is_unit = result_like
+    units = [(li, a, b, is_unit(lines[li][a:b])) for li, ss in enumerate(spans) for a, b in ss]
     total = sum(u[3] for u in units)
     if per_chunk < 1 or total <= per_chunk:
         return None
@@ -596,7 +628,7 @@ def split_by_density(
             line = lines[j].strip()
             if not line:
                 continue
-            if not has_result[j]:
+            if not has_result[j] or by_lines:  # by lines: a dated block heading is a unit
                 if len(line) <= _CONTEXT_MAX_CHARS and (
                     _PRINTED_DATE.search(line) or _is_heading(line)
                 ):
@@ -703,7 +735,9 @@ def call_page(
     user = f"Page {res.page_number}:\n"
 
     def dense_requests() -> list[_ChunkRequest] | None:
-        chunks = split_by_density(text, density.per_chunk, density.max_chunks)
+        chunks = split_by_density(
+            text, density.per_chunk, density.max_chunks, by_lines=density.by_lines
+        )
         if chunks is None:
             return None
         return [
@@ -717,7 +751,12 @@ def call_page(
             return None
         return [_ChunkRequest(user + c, len(c.split("\n"))) for c in chunks]
 
-    if density is not None and count_result_segments(text, commas=False) > density.proactive_over:
+    def dense_count() -> int:
+        if density.by_lines:
+            return count_text_lines(text)
+        return count_result_segments(text, commas=False)
+
+    if density is not None and dense_count() > density.proactive_over:
         requests = dense_requests()
         if requests is not None:
             return _call_chunks(res, requests, "proactive", "density", None, label, common)

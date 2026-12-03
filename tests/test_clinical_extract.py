@@ -185,6 +185,7 @@ EXAMPLE_CATEGORY = {
     lx._EX8: "imaging",
     lx._EX9: "imaging",
     lx._EX10: "referral",  # #1104: a request restating history
+    lx._EX11: "imaging",  # #1104 v15: a radiology report naming its examination in the header
 }
 
 

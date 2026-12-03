@@ -94,7 +94,21 @@ from oncofiles.database._facts import LLM_CLINICAL_FAMILY
 # block gets both requests, an imaging document only the imaging one; one
 # finding per site, findings beyond MAX_FINDINGS_PER_PAGE counted as dropped.
 # The general request is unchanged byte for byte.
-EXTRACTOR_VERSION = "llm-clinical-v14"
+# v15 (#1104 production finding: a radiology report's own examination got no
+# procedure row, so its findings were never anchored and imaging_overview
+# showed the examination as quoted only): an imaging document is read with its
+# own request ("imaging_report" profile) that also asks for the examination the
+# report reports ("examinations": name and date as printed in its header or
+# exam-date line, with ``date_evidence``); its items may leave their exam
+# fields out. The oncology, general and imaging (quote) requests are unchanged
+# byte for byte. Also v15: the two imaging requests (imaging and imaging_report)
+# are cut into parts BY LINES when a page is long or its answer truncates
+# (``IMAGING_DENSITY``, the #826 density split with line units: a visit page's
+# imaging pass truncated even as two halves, so the page and its document were
+# not assessed); each part carries the earlier dated / heading lines as
+# "Context:" (rule added to both imaging prompts, so the imaging request
+# changed too).
+EXTRACTOR_VERSION = "llm-clinical-v15"
 EXTRACTOR_FAMILY = LLM_CLINICAL_FAMILY  # prefix of every version: re-extraction scope
 METHOD = "stored_sidecar_text"
 
@@ -104,6 +118,8 @@ METHOD = "stored_sidecar_text"
 EXAM_FIELDS = ("exam_as_printed", "exam_date_as_printed", "date_evidence", "context")
 EXAM_KINDS = ("lesions", "findings", "conclusions")
 CONTEXTS = ("this_examination", "quoted_examination", "history")
+# the examination a radiology report reports (#1104 v15, imaging_report profile)
+EXAMINATION_FIELDS = ("exam_as_printed", "exam_date_as_printed", "date_evidence")
 
 # answer key -> printed fields (each item also has "evidence")
 KINDS: dict[str, tuple[str, ...]] = {
@@ -145,6 +161,8 @@ KINDS: dict[str, tuple[str, ...]] = {
         "text_as_printed", "substance_as_printed", "reaction_as_printed", "date_as_printed",
     ),
     "screenings": ("test_as_printed", "result_as_printed", "date_as_printed"),
+    # the examination a radiology report reports (#1104 v15), imaging_report profile
+    "examinations": EXAMINATION_FIELDS,
 }  # fmt: skip
 
 # Request profiles (#815, #1104 v14). The general profile drops the
@@ -156,6 +174,7 @@ KINDS: dict[str, tuple[str, ...]] = {
 ONCOLOGY = "oncology"
 GENERAL = "general"
 IMAGING = "imaging"
+IMAGING_REPORT = "imaging_report"
 PROFILE_KINDS: dict[str, tuple[str, ...]] = {
     ONCOLOGY: (
         "diagnoses", "biomarkers", "treatment_courses", "cycles", "medications", "procedures",
@@ -166,17 +185,28 @@ PROFILE_KINDS: dict[str, tuple[str, ...]] = {
         "screenings", "planned",
     ),
     IMAGING: ("lesions", "findings", "conclusions"),
+    # an imaging document (#1104 v15): the imaging kinds plus the report's own
+    # examination, which no other request of that document asks for
+    IMAGING_REPORT: ("examinations", "lesions", "findings", "conclusions"),
 }  # fmt: skip
 # every kind an oncology-patient document can yield (oncology + imaging pages)
 ONCOLOGY_DOCUMENT_KINDS = PROFILE_KINDS[ONCOLOGY] + PROFILE_KINDS[IMAGING]
 # document categories that use the general profile also for an oncology patient
 GENERAL_CATEGORIES = frozenset({"vaccination", "preventive", "dental"})
-# documents that ARE imaging reports: every page is read with the imaging profile
+# documents that ARE imaging reports: every page is read with the imaging_report profile
 IMAGING_CATEGORIES = frozenset({"imaging"})
 # Findings of one page beyond this are not stored: counted as dropped
 # ("findings:over_page_cap"), never silently. A dense CT page lists about a
 # dozen organs; more items mean the model restates normal organs.
 MAX_FINDINGS_PER_PAGE = 20
+# The imaging requests (#1104 v15) split a long page BY LINES (an imaging
+# finding holds no digit, so the lab's segment count cannot see it): a page
+# with more than ``proactive_over`` item lines goes as parts right away, and a
+# truncated answer is retried as parts of at most ``per_chunk`` item lines
+# (one level, at most ``max_chunks`` parts; worst case 1 + max_chunks calls of
+# one timeout each). About a dozen items per part fit the answer budget.
+IMAGING_DENSITY = xcall.DensitySplit(per_chunk=10, proactive_over=30, max_chunks=6, by_lines=True)
+IMAGING_PROFILES = frozenset({"imaging", "imaging_report"})
 
 
 # ── raw genotype data: never sent to the model (#815 infra review, P0) ──
@@ -186,13 +216,14 @@ MAX_FINDINGS_PER_PAGE = 20
 
 def profile_for(patient_type: str | None, category: str | None) -> str:
     """The request profile of one document: ``general`` for a general-health
-    patient or a vaccination / preventive / dental document, ``imaging`` for
-    an imaging report (#1104), else oncology (``page_profiles`` adds the
-    imaging request to an oncology page that carries an imaging block)."""
+    patient or a vaccination / preventive / dental document,
+    ``imaging_report`` for an imaging report (#1104 v15), else oncology
+    (``page_profiles`` adds the imaging request to an oncology page that
+    carries an imaging block)."""
     if (patient_type or ONCOLOGY) == GENERAL or (category or "") in GENERAL_CATEGORIES:
         return GENERAL
     if (category or "") in IMAGING_CATEGORIES:
-        return IMAGING
+        return IMAGING_REPORT
     return ONCOLOGY
 
 
@@ -257,6 +288,7 @@ def _required(kind: str, item: dict) -> bool:
         "cycles": bool(g("cycle_as_printed") or g("date_as_printed")),
         "medications": bool(g("drug_as_printed")),
         "procedures": bool(g("description_as_printed")),
+        "examinations": bool(g("exam_as_printed")),
         "lesions": bool(g("lesion_as_printed")) and bool(g("size_as_printed")),
         "planned": bool(g("description_as_printed")) and bool(g("date_as_printed")),
         "vaccinations": bool(g("vaccine_as_printed")),
@@ -313,10 +345,14 @@ def _item(kind: str, **values) -> dict:
     return {**dict.fromkeys(KINDS[kind]), **values}
 
 
+_EXAMPLE_KINDS = (*ONCOLOGY_DOCUMENT_KINDS, "examinations")
+
+
 def _answer(**lists) -> dict:
     """Every item an oncology-patient example page teaches, oncology and
-    imaging kinds (each profile's prompt shows only its own, ``_for``)."""
-    return {kind: lists.get(kind, []) for kind in ONCOLOGY_DOCUMENT_KINDS}
+    imaging kinds and a report's own examination (each profile's prompt
+    shows only its own, ``_for``)."""
+    return {kind: lists.get(kind, []) for kind in _EXAMPLE_KINDS}
 
 
 def _general_answer(**lists) -> dict:
@@ -409,6 +445,17 @@ _EX10 = "\n".join([
     "Otázka: progresia?",
 ])  # fmt: skip
 _EX10_LINES = _EX10.splitlines()
+# #1104 v15: a radiology report names its examination in the header and prints
+# the examination date on a line of its own; the findings below carry no heading
+_EX11 = "\n".join([
+    "MR pečene s k.l.",
+    "Dátum vyšetrenia: 6.5.2032",
+    "Popis (porovnanie s MR 2.2.2032):",
+    "Pečeň: v S5 hypodenzné ložisko 18 x 14 mm (predtým 21 x 16 mm).",
+    "Slezina bez zmeny. Ascites sa nezobrazuje.",
+    "Záver: regresia ložiska v pečeni.",
+])  # fmt: skip
+_EX11_LINES = _EX11.splitlines()
 
 
 def _exam(exam=None, day=None, line=None, context="this_examination") -> dict:
@@ -423,6 +470,13 @@ _EX5_CT = _exam("CT", "14.3.2028", _EX5_LINES[2])
 _EX7_CT = _exam("CT reštaging", "9.1.2031", _EX7_LINES[1], "quoted_examination")
 _EX10_CT = _exam("CT staging", "2.12.2031", _EX10_LINES[1], "history")
 _HERE = _exam()  # this page reports the examination; no dated heading printed
+
+
+def _examination(exam, day, line, evidence) -> dict:
+    """The examination a radiology report reports (#1104 v15)."""
+    return _item("examinations", exam_as_printed=exam, exam_date_as_printed=day,
+                 date_evidence=line, evidence=evidence)  # fmt: skip
+
 
 EXAMPLES: list[tuple[str, dict]] = [
     (_EX1, _answer(
@@ -476,6 +530,9 @@ EXAMPLES: list[tuple[str, dict]] = [
         ],
     )),
     (_EX2, _answer(
+        examinations=[
+            _examination("CT hrudníka, brucha a panvy", "12.7.2027", _EX2_LINES[0], _EX2_LINES[0]),
+        ],
         procedures=[
             _item("procedures", type="imaging",
                   description_as_printed="CT hrudníka, brucha a panvy",
@@ -651,6 +708,27 @@ EXAMPLES: list[tuple[str, dict]] = [
                   presence="absent", **_EX10_CT, evidence=_EX10_LINES[1]),
             _item("findings", site_as_printed="uzliny", finding_as_printed="nezväčšené",
                   presence="present", **_EX10_CT, evidence=_EX10_LINES[1]),
+        ],
+    )),
+    (_EX11, _answer(  # a radiology report: its examination once, its items without exam fields
+        examinations=[
+            _examination("MR pečene s k.l.", "6.5.2032", _EX11_LINES[1], _EX11_LINES[0]),
+        ],
+        lesions=[
+            _item("lesions", lesion_as_printed="Pečeň S5", organ_as_printed="Pečeň",
+                  segment_as_printed="S5", size_as_printed="18 x 14", unit_as_printed="mm",
+                  description_as_printed="hypodenzné ložisko", previous_size_as_printed="21 x 16",
+                  **_HERE, evidence=_EX11_LINES[3]),
+        ],
+        findings=[
+            _item("findings", site_as_printed="Slezina", finding_as_printed="bez zmeny",
+                  presence="present", **_HERE, evidence=_EX11_LINES[4]),
+            _item("findings", finding_as_printed="Ascites sa nezobrazuje", presence="absent",
+                  **_HERE, evidence=_EX11_LINES[4]),
+        ],
+        conclusions=[
+            _item("conclusions", text_as_printed="regresia ložiska v pečeni",
+                  response_as_printed="regresia", **_HERE, evidence=_EX11_LINES[5]),
         ],
     )),
 ]  # fmt: skip
@@ -891,8 +969,62 @@ examination, its date and the heading line, also several lines below it (example
 the visit's or the document's date as an examination date.
 7. A request (žiadanka) or an anamnesis restating an examination: context "history", never a \
 new result (example 5).
-8. A page without such results gives three empty lists.
+8. A long page arrives in parts. A part may begin with "Context:" lines (earlier \
+lines of the page): copy an examination, its date and "date_evidence" from them, never an item \
+or its evidence.
+9. A page without such results gives three empty lists.
 """
+
+# The radiology-report request (#1104 v15): the imaging kinds of the request
+# above (their field lines are shared, so both stay in step) plus the
+# examination the report itself reports, which no other request of an imaging
+# document asks for. Its items may leave their exam fields out: the store links
+# them to that examination.
+_IMAGING_KIND_LINES = _IMAGING_INSTRUCTIONS[
+    _IMAGING_INSTRUCTIONS.index("- lesions:") : _IMAGING_INSTRUCTIONS.index("- Every item also")
+]
+_IMAGING_REPORT_INSTRUCTIONS = (
+    """You copy imaging results from ONE page of a radiology report (the result of an imaging \
+examination): the examination it reports, measured lesions, findings without a size and the \
+radiologist's conclusion. The page is OCR text, mostly Slovak or Czech.
+
+Answer with ONLY a JSON object with four lists, each possibly empty: "examinations", "lesions", \
+"findings", "conclusions". Every item has "evidence": the shortest passage of the page holding \
+ALL of its values (one line, or at most three consecutive lines when its date is on a line next \
+to it), copied character for character. Every other field is copied exactly as printed; a field \
+that is not printed is null or left out.
+
+- examinations (the examination this report reports, once, usually named in the header): \
+"exam_as_printed" (its name as printed, e.g. "CT hrudníka a brucha"), "exam_date_as_printed" \
+(its date as printed, a day or a month, from the examination-date line or the header; null if \
+not printed), "date_evidence" (the one line printing that date); "evidence" is the line \
+printing the name.
+"""
+    + _IMAGING_KIND_LINES
+    + """- An item of the examination this report reports has "context" "this_examination" and \
+may leave "exam_as_printed", "exam_date_as_printed" and "date_evidence" out. An item of another \
+examination the report quotes (an earlier one) names it in those fields, "context" \
+"quoted_examination".
+
+Rules:
+1. Copy, never compute or infer; never convert units or translate.
+2. "lesion_as_printed" holds organ, side and segment, each word from the lesion's sentence \
+(example 3: "pľúcach vpravo S8").
+3. A second size of the same lesion from an earlier examination ("13mm/p.8mm", "(pri CT ... 27 \
+x 20 mm)") is that lesion's "previous_size_as_printed", never a lesion of its own.
+4. One finding item per site, as printed. Never list an organ the page does not describe, and \
+never restate a normal organ unless the page prints it as a finding. An organ description \
+without one measured lesion is a finding, never a lesion; never write metastasis or tumour \
+words that are not printed.
+5. The conclusion ("Záver") goes to "conclusions" once.
+6. The examination date is the date printed for the examination itself, never the date the \
+report was written or signed, a comparison date or a birth date; not printed → null.
+7. A long page arrives in parts. A part may begin with "Context:" lines (earlier \
+lines of the page): copy an examination, its date and "date_evidence" from them, never an item \
+or its evidence.
+8. A page without such results gives four empty lists.
+"""
+)
 
 
 _GENERAL_INSTRUCTIONS = """You copy clinical facts from ONE page of a medical document of a \
@@ -962,6 +1094,7 @@ def _for(profile: str, pages: tuple[str, ...], *, omit_null: bool = False):
 # reach the oncology prompt and the other way round, so both stay small.
 ONCOLOGY_EXAMPLES = _for(ONCOLOGY, (_EX1, _EX2, _EX3, _EX4, _EX5, _EX6))
 IMAGING_EXAMPLES = _for(IMAGING, (_EX2, _EX5, _EX7, _EX8, _EX10, _EX6), omit_null=True)
+IMAGING_REPORT_EXAMPLES = _for(IMAGING_REPORT, (_EX11, _EX2, _EX8, _EX6), omit_null=True)
 
 
 def _build_prompt(instructions: str = _INSTRUCTIONS, examples=None) -> str:
@@ -976,11 +1109,14 @@ def _build_prompt(instructions: str = _INSTRUCTIONS, examples=None) -> str:
 SYSTEM_PROMPT = _build_prompt()  # oncology: the v14 request (locked by a test)
 GENERAL_SYSTEM_PROMPT = _build_prompt(_GENERAL_INSTRUCTIONS, GENERAL_EXAMPLES)
 IMAGING_SYSTEM_PROMPT = _build_prompt(_IMAGING_INSTRUCTIONS, IMAGING_EXAMPLES)
+IMAGING_REPORT_SYSTEM_PROMPT = _build_prompt(_IMAGING_REPORT_INSTRUCTIONS, IMAGING_REPORT_EXAMPLES)
 SYSTEM_PROMPTS = {
     ONCOLOGY: SYSTEM_PROMPT, GENERAL: GENERAL_SYSTEM_PROMPT, IMAGING: IMAGING_SYSTEM_PROMPT,
+    IMAGING_REPORT: IMAGING_REPORT_SYSTEM_PROMPT,
 }  # fmt: skip
 EXAMPLES_BY_PROFILE = {
     ONCOLOGY: ONCOLOGY_EXAMPLES, GENERAL: GENERAL_EXAMPLES, IMAGING: IMAGING_EXAMPLES,
+    IMAGING_REPORT: IMAGING_REPORT_EXAMPLES,
 }  # fmt: skip
 # Prompt-size guard (#1104 v14, tested): a system prompt stays under this many
 # characters. At about 3.2 characters per token that is ~3.8k tokens, which with
@@ -1099,6 +1235,7 @@ def extract_page(
         parse_content=partial(parse_answer, kinds=kinds),
         parse_reasoning=partial(parse_reasoning_channel, kinds=kinds),
         cfg=cfg or xcall.settings(), chat=chat, label="clinical extract",
+        density=IMAGING_DENSITY if profile in IMAGING_PROFILES else None,
     )  # fmt: skip
     if parts is None:
         return res
@@ -1157,6 +1294,11 @@ def imaging_summary(items: list[dict]) -> dict:
         ),
         "lesions_dated_by": dict(sorted(dated.items())),
         "contexts": dict(sorted(contexts.items())),
+        "linked_to_report_examination": sum(
+            1
+            for it in exam_items
+            if (it.get("derived") or {}).get("examination_source") == "report"
+        ),
         "examinations": sorted(hashlib.sha256(k.encode()).hexdigest()[:12] for k in keys if k),
     }
 
@@ -1191,8 +1333,8 @@ def extract_document(
 
     if profile not in PROFILE_KINDS:
         raise ValueError(f"unknown clinical extraction profile: {profile!r}")
-    if profile == ONCOLOGY and (document_category or "") in IMAGING_CATEGORIES:
-        profile = IMAGING  # an imaging report, also when the caller did not pick the profile
+    if profile in (ONCOLOGY, IMAGING) and (document_category or "") in IMAGING_CATEGORIES:
+        profile = IMAGING_REPORT  # an imaging report, also when the caller did not pick it
     cfg = cfg or xcall.settings()
     results: list[PageResult] = []
     page_diag: dict[str, dict] = {}
@@ -1253,6 +1395,9 @@ def extract_document(
         if gone:
             dropped["lesions:previous_size_as_lesion"] += gone
         items.extend(page_items)
+    # #1104 v15: a radiology report's items without an examination of their own
+    # belong to the ONE examination the report reports (its header)
+    verifier_clinical.adopt_report_examination(items, document_category)
     counts, reasons = summarize(items, document_kinds(profile))
     dob_known = bool(birth_dates)
     return {
