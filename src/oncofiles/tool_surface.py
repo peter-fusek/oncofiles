@@ -83,6 +83,8 @@ USER_TOOLS: frozenset[str] = frozenset(
         "timeline",
         "unverify_fact",
         "verify_fact",
+        # lesion identity across imaging examinations: a person's decision (#1102)
+        "confirm_lesion_link",
         # clinical records
         "add_clinical_record",
         "add_clinical_record_note",

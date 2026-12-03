@@ -168,6 +168,8 @@ REGISTRY: tuple[TableRule, ...] = (
     _direct("fact_rereads", True, "verify-only re-read results"),
     # #1052: fact reviews on their way to (or written into) the curated sidecars
     _direct("fact_review_outbox", True, "fact review journal queue (ids, codes, values)"),
+    # #1102: a person's confirm / reject of a lesion link across examinations
+    _direct("lesion_link_reviews", True, "lesion link decisions (ids and codes)"),
     _direct("treatment_events", True, "treatment events"),
     _direct("document_references", True, "event references to documents"),
     _direct("calendar_entries", True, "calendar entries"),

@@ -16,7 +16,7 @@ from datetime import UTC, date, datetime
 
 from fastmcp import Context
 
-from oncofiles import imaging_exams, source_refs
+from oncofiles import imaging_exams, lesion_links, source_refs
 from oncofiles.curated.facts_rules import _unit_key
 from oncofiles.database._facts import LLM_LAB_FAMILY
 from oncofiles.fact_labels import (
@@ -516,6 +516,14 @@ async def _imaging_ranking(db, pid: str) -> tuple[imaging_exams.Ranking, dict, d
         {r["id"]: r for r in rows["facts"]},
         {r["id"]: r for r in rows["procedures"]},
     )
+
+
+async def _lesion_resolved(db, pid: str, ranking, ids: dict):
+    """Lesion links across examinations (#1102, read time): machine and
+    candidate links of the shown lesions, with people's decisions applied."""
+    lesions, links = lesion_links.propose(pid, ranking, ids)
+    reviews = await db.lesion_link_reviews(patient_id=pid)
+    return lesion_links.resolve(pid, lesions, links, reviews)
 
 
 def _imaging_hidden_entry(entity: str, hidden: dict, rows: dict, gone_id: int) -> dict:
@@ -1425,7 +1433,13 @@ IMAGING_NOTE = (
     "the radiology report itself is not in the record (suggest uploading it). "
     "remeasured_prior: a report's previous size of a lesion differs from the size the earlier "
     "report printed for the same organ and segment; reported, not an error. Lesions of two "
-    "examinations are never linked here (#1102)."
+    "examinations are never merged. lesion_track_id joins lesions only where the identity is "
+    "printed (same organ and segment, the later report's previous size equals the earlier "
+    "size, its compared examination is the earlier one) or a person confirmed it. "
+    "candidate_same_as lists lesions that are only POSSIBLY the same (identity_not_printed, "
+    "match_reason, match_confidence): never present them as the same lesion; a person "
+    "confirms or rejects one with confirm_lesion_link(link_id). A lesion missing from a later "
+    "report is not mentioned, never disappeared."
 )
 
 
@@ -1508,7 +1522,15 @@ async def imaging_overview(ctx: Context, patient_slug: str | None = None) -> str
     the same-report previous size ``prior_*``); ``flags``:
     ``result_only_quoted`` (no radiology report in the record) and
     ``remeasured_prior`` (a previous size differs from the earlier report's
-    value: reported, not an error). Every row has its document, page, stable
+    value: reported, not an error). A lesion may carry ``lesion_track_id`` (the
+    same lesion on other examinations: identity printed, or confirmed by a
+    person), ``candidate_same_as`` + ``match_reason`` + ``match_confidence``
+    (possibly the same lesion, identity not printed: never state it as the
+    same) and ``lesion_links`` (each with ``link_id`` for
+    ``confirm_lesion_link``). ``lesion_track_id`` changes when an earlier lesion
+    joins the track: never store it as a permanent id. ``orphaned_reviews``
+    counts lesion-link decisions whose lesions are no longer in the record.
+    Every row has its document, page, stable
     ``fact_id`` and verification. Rows read before examinations were recorded
     are counted in ``rows_without_examination``. Read-only.
     """
@@ -1516,6 +1538,7 @@ async def imaging_overview(ctx: Context, patient_slug: str | None = None) -> str
     db = _get_db(ctx)
     ranking, rows, _ = await _imaging_ranking(db, pid)
     ids = await db.fact_ids_for_rows(patient_id=pid, row_ids=sorted(rows))
+    resolved = await _lesion_resolved(db, pid, ranking, ids)
     exams = sorted(
         ranking.examinations.values(), key=lambda e: (e.identity["date"], e.key), reverse=True
     )
@@ -1545,6 +1568,7 @@ async def imaging_overview(ctx: Context, patient_slug: str | None = None) -> str
             r, code = m.row, m.row.get("code")
             if code == "LESION_SIZE":
                 lesion = _exam_lesion(r, m.meta, ids)
+                lesion.update(resolved.row_keys(m.id))  # #1102
                 lesions.append(lesion)
                 if flag := _remeasured(lesion, m.meta, exam, ranking, ids):
                     remeasured.append(flag)
@@ -1591,6 +1615,8 @@ async def imaging_overview(ctx: Context, patient_slug: str | None = None) -> str
     return _dump({
         "examinations": out,
         "rows_without_examination": unanchored,
+        # #1102: a person's lesion-link decisions whose two lesions are gone
+        "orphaned_reviews": resolved.orphaned_reviews,
         "note": IMAGING_NOTE,
         "llm_note": LLM_NOTE,
     })  # fmt: skip
@@ -1690,6 +1716,13 @@ async def dashboard_feed(
       or ``history`` behind a quote) with ``examination_id``; identical rows of
       one examination are returned once with ``sources`` ({id, document_id,
       page}), the others listed as ``quote_copy`` / ``report_copy``.
+    * A lesion size of one examination is never merged with a lesion of
+      another. ``lesion_track_id`` joins lesions only where the identity is
+      printed (machine link) or a person confirmed it; ``candidate_same_as``
+      (fact ids), ``match_reason`` and ``match_confidence`` mark a lesion that
+      is only possibly the same (``identity_not_printed``); ``lesion_links``
+      lists each link with its ``link_id`` for ``confirm_lesion_link``. A
+      ``lesion_track_id`` changes when an earlier lesion joins the track.
     * Pages of at most ``limit`` facts (default 1000, max 2000) and about 140 kB,
       ordered by (at, id). Pass ``next_cursor`` back as ``cursor`` until it is null.
 
@@ -1737,10 +1770,11 @@ async def dashboard_feed(
     refs = _ref_sources(every, twins, conversions, units, canon) if dedupe else {}
     # #1104: imaging rows ranked per examination over every row of the patient
     # (a separate full read, so the since / cursor window never changes it)
-    img_rank, img_rows, img_ids = None, {}, {}
+    img_rank, img_rows, img_ids, img_links = None, {}, {}, None
     if "imaging" in categories:
         img_rank, img_rows, _ = await _imaging_ranking(db, pid)
         img_ids = await db.fact_ids_for_rows(patient_id=pid, row_ids=list(img_rows))
+        img_links = await _lesion_resolved(db, pid, img_rank, img_ids)
 
     # One stream ordered by (at, id): kept facts and hidden duplicates alike.
     # The hidden set does not depend on the cursor, so every position is
@@ -1804,6 +1838,7 @@ async def dashboard_feed(
             entry.update(_imaging_extras(r, feed=True))  # #1095, optional keys only
             if img_rank:  # #1104, optional keys only
                 entry.update(_feed_exam_keys(img_rank, img_rows, img_ids, r["id"]))
+                entry.update(img_links.row_keys(r["id"]))  # #1102, optional keys only
             target = out["facts"]
         elif isinstance(twin, dict):
             entry = _feed_imaging_duplicate(twin, r, fact_id, at, img_rows, img_ids)
