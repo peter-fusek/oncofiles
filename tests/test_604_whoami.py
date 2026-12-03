@@ -126,6 +126,36 @@ async def test_whoami_oauth_admin_lists_only_own_caregiver_patients(pdb, monkeyp
         assert needle not in raw
 
 
+async def test_whoami_oauth_admin_empty_list_guidance_names_patient_slug(pdb, monkeypatch):
+    """#1112: the list stays empty (#590), but the guidance tells the admin
+    to pass patient_slug and points to the dashboard for the full list."""
+    from oncofiles.tools.patient import ADMIN_EMPTY_LIST_GUIDANCE
+
+    monkeypatch.setattr("oncofiles.config.DASHBOARD_ADMIN_EMAILS", [ADMIN_EMAIL])
+    provider = PersistentOAuthProvider(db=pdb)
+    tok = await _mint_oauth_token_with_email(provider, email=ADMIN_EMAIL, challenge="w2g")
+    await _verify(provider, tok.access_token)
+
+    data, raw = await _whoami(pdb)
+    assert data["patients"] == []
+    assert data["guidance"] == ADMIN_EMPTY_LIST_GUIDANCE
+    assert "patient_slug" in data["guidance"]
+    assert "https://oncofiles.com/dashboard" in data["guidance"]
+    assert "No patients are linked" not in raw
+
+
+async def test_whoami_oauth_non_admin_empty_list_keeps_caregiver_guidance(pdb):
+    provider = PersistentOAuthProvider(db=pdb)
+    tok = await _mint_oauth_token_with_email(provider, email="nobody@example.com", challenge="w2n")
+    await _verify(provider, tok.access_token)
+
+    data, raw = await _whoami(pdb)
+    assert data["is_admin"] is False
+    assert data["patients"] == []
+    assert data["guidance"].startswith("No patients are linked to this identity.")
+    assert "As an admin" not in raw
+
+
 async def test_whoami_oauth_unknown_email_sees_nothing(pdb):
     provider = PersistentOAuthProvider(db=pdb)
     tok = await _mint_oauth_token_with_email(provider, email="stranger@example.com", challenge="w3")
