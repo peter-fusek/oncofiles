@@ -101,7 +101,13 @@ from oncofiles.database._facts import LLM_CLINICAL_FAMILY
 # report reports ("examinations": name and date as printed in its header or
 # exam-date line, with ``date_evidence``); its items may leave their exam
 # fields out. The oncology, general and imaging (quote) requests are unchanged
-# byte for byte.
+# byte for byte. Also v15: the two imaging requests (imaging and imaging_report)
+# are cut into parts BY LINES when a page is long or its answer truncates
+# (``IMAGING_DENSITY``, the #826 density split with line units: a visit page's
+# imaging pass truncated even as two halves, so the page and its document were
+# not assessed); each part carries the earlier dated / heading lines as
+# "Context:" (rule added to both imaging prompts, so the imaging request
+# changed too).
 EXTRACTOR_VERSION = "llm-clinical-v15"
 EXTRACTOR_FAMILY = LLM_CLINICAL_FAMILY  # prefix of every version: re-extraction scope
 METHOD = "stored_sidecar_text"
@@ -193,6 +199,14 @@ IMAGING_CATEGORIES = frozenset({"imaging"})
 # ("findings:over_page_cap"), never silently. A dense CT page lists about a
 # dozen organs; more items mean the model restates normal organs.
 MAX_FINDINGS_PER_PAGE = 20
+# The imaging requests (#1104 v15) split a long page BY LINES (an imaging
+# finding holds no digit, so the lab's segment count cannot see it): a page
+# with more than ``proactive_over`` item lines goes as parts right away, and a
+# truncated answer is retried as parts of at most ``per_chunk`` item lines
+# (one level, at most ``max_chunks`` parts; worst case 1 + max_chunks calls of
+# one timeout each). About a dozen items per part fit the answer budget.
+IMAGING_DENSITY = xcall.DensitySplit(per_chunk=10, proactive_over=30, max_chunks=6, by_lines=True)
+IMAGING_PROFILES = frozenset({"imaging", "imaging_report"})
 
 
 # ── raw genotype data: never sent to the model (#815 infra review, P0) ──
@@ -955,7 +969,10 @@ examination, its date and the heading line, also several lines below it (example
 the visit's or the document's date as an examination date.
 7. A request (žiadanka) or an anamnesis restating an examination: context "history", never a \
 new result (example 5).
-8. A page without such results gives three empty lists.
+8. A long page arrives in parts. A part may begin with "Context:" lines (earlier \
+lines of the page): copy an examination, its date and "date_evidence" from them, never an item \
+or its evidence.
+9. A page without such results gives three empty lists.
 """
 
 # The radiology-report request (#1104 v15): the imaging kinds of the request
@@ -1002,7 +1019,10 @@ words that are not printed.
 5. The conclusion ("Záver") goes to "conclusions" once.
 6. The examination date is the date printed for the examination itself, never the date the \
 report was written or signed, a comparison date or a birth date; not printed → null.
-7. A page without such results gives four empty lists.
+7. A long page arrives in parts. A part may begin with "Context:" lines (earlier \
+lines of the page): copy an examination, its date and "date_evidence" from them, never an item \
+or its evidence.
+8. A page without such results gives four empty lists.
 """
 )
 
@@ -1215,6 +1235,7 @@ def extract_page(
         parse_content=partial(parse_answer, kinds=kinds),
         parse_reasoning=partial(parse_reasoning_channel, kinds=kinds),
         cfg=cfg or xcall.settings(), chat=chat, label="clinical extract",
+        density=IMAGING_DENSITY if profile in IMAGING_PROFILES else None,
     )  # fmt: skip
     if parts is None:
         return res

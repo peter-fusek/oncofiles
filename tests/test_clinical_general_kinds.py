@@ -49,14 +49,15 @@ SRC = Path(__file__).parent.parent / "src" / "oncofiles"
 # request on purpose (v10 digests "oodchhbj..." / "pjncjhbl...", v12
 # "nhjkdbhp..." / "jgfekaia...", v13 "clkelahb..." / "aanplimn..."); v14 moved
 # the imaging kinds into their own request; v15 (#1104) added the
-# imaging_report request of an imaging document and left the oncology, imaging
-# and general requests byte for byte; the general request is the v11 one.
+# imaging_report request of an imaging document and the "Context:" rule of the
+# line parts to the imaging request (v14 imaging digest "jlinmppe..."); the
+# oncology request is the v14 one and the general request the v11 one.
 _HEX = str.maketrans("0123456789", "ghijklmnop")
 V14_PROMPT_SHA256 = "dpkknnhjinckeeihfifgkikjbnpnkmcelmbhmfflicfaceoeebepcgddfhjjfidg"
 V14_RESPONSE_FORMAT_SHA256 = "hjjchlchamfmglheoblfbkobmmecekmphlnlkhlljhfkhoaifiodcnodjchhjnkd"
-V14_IMAGING_PROMPT_SHA256 = "jlinmppeebmhdaekiihlbdpakgjlhldiappjaajabeakfknbnhgjjpjggigmblcf"
+V15_IMAGING_PROMPT_SHA256 = "olmeihheadekkfmijfnjgdbjbcbdlhmmekbcemfleehpcjpbhlhfjocpknlicafa"
 V14_IMAGING_FORMAT_SHA256 = "bhjnlidpepephmbjnafidccmgbcnjjhjaolebhilnphfglhoidclneaeaajbpkol"
-V15_REPORT_PROMPT_SHA256 = "bkgpdcfmannicphapgfpkiigjedodhfllblfnkfcbhlldlilofamkiafeacipond"
+V15_REPORT_PROMPT_SHA256 = "bnmbjlnbbmgiaiodnoebmbgikpfcpehnajpgpabcgecinpddmiofbdjmjimcooii"
 V15_REPORT_FORMAT_SHA256 = "mfpolhfgdndiljpfncjplcefioclngmeffkgaenifghbfnlobpiihfjbdchmkgla"
 V11_GENERAL_PROMPT_SHA256 = "gickebmdmekilacceoabdgaijlighhapppchkcjgndgglillgodjchkeidndpdhm"
 V11_GENERAL_FORMAT_SHA256 = "gapfpnbconebknpglahnnbelbaihgmelebgpdejgmjklgfjfmegdjoaebhmgfkff"
@@ -176,7 +177,7 @@ def test_requests_are_locked_oncology_imaging_v14_general_v11():
     assert _digest(lx.SYSTEM_PROMPT.encode()) == V14_PROMPT_SHA256
     fmt = json.dumps(lx.RESPONSE_FORMAT, sort_keys=True).encode()
     assert _digest(fmt) == V14_RESPONSE_FORMAT_SHA256
-    assert _digest(lx.IMAGING_SYSTEM_PROMPT.encode()) == V14_IMAGING_PROMPT_SHA256
+    assert _digest(lx.IMAGING_SYSTEM_PROMPT.encode()) == V15_IMAGING_PROMPT_SHA256
     imaging_fmt = json.dumps(lx.RESPONSE_FORMATS[lx.IMAGING], sort_keys=True).encode()
     assert _digest(imaging_fmt) == V14_IMAGING_FORMAT_SHA256
     assert _digest(lx.GENERAL_SYSTEM_PROMPT.encode()) == V11_GENERAL_PROMPT_SHA256
