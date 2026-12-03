@@ -19,8 +19,9 @@ Per page:
    the page is read at the guess (0° without one) AND at the guess + 180°;
    the reading with the higher ``score_reading`` is kept (``model+score``,
    or ``score`` without a guess). Ties keep the guess.
-4. A blank back side in a re-OCR (``reocr.is_blank``) is not asked about
-   (``blank``).
+4. A blank back side (``extract.is_blank``: measured ink, no text layer) is
+   not asked about (``blank``): in a re-OCR always, at ingest when its upright
+   reading is near-empty too (a duplex scan's empty reverse is never a review).
 5. ``LOCAL_LLM_OCR_ORIENTATION=off`` (runtime env; the ``LOCAL_LLM_`` prefix
    also reaches the re-OCR child) skips all of it: rotation 0, ``off``.
 
@@ -85,7 +86,7 @@ SOURCE_MODEL = "model"
 SOURCE_MODEL_SCORE = "model+score"
 SOURCE_SCORE = "score"
 SOURCE_OFF = "off"
-SOURCE_BLANK = "blank"  # re-OCR only: a measured blank back side is not asked about
+SOURCE_BLANK = "blank"  # a measured blank back side is not asked about (re-OCR, ingest)
 SOURCE_EXIF = "exif"  # #882: the JPEG's EXIF Orientation, no model call
 SOURCE_PDF = "pdf"  # #882: the PDF page's /Rotate, no model call
 SOURCE_PREFILTER = "prefilter"  # #882: portrait page without a flag → upright

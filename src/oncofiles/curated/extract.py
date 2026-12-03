@@ -56,10 +56,18 @@ RENDER_DPI = 150
 # near-empty reasoning-heavy page answer is retried once with thinking off.
 # ocr-v5 (#1044): every OCR call is sent with thinking off through the
 # reasoning marker (ocr_mode); the request changed, so transcripts may.
-OCR_VERSION = "ocr-v5"
+# ocr-v6: a measured blank PDF page (``is_blank``) whose upright reading is
+# near-empty is a blank back side: no direction question, never a review.
+OCR_VERSION = "ocr-v6"
 
 # #806, shared by ingest and re-OCR (#931); thresholds may only become stricter
 NEAR_EMPTY_CHARS = 50  # a page answer with fewer stripped characters is near-empty
+# #806 ink density (shared by ingest and re-OCR): a page rendered in grey at
+# ``INK_DPI``; a pixel at or above ``INK_NEAR_WHITE`` is paper. A page with less
+# ink than ``BLANK_INK_MAX`` and no text layer is a likely blank back side.
+INK_DPI = 36  # render dpi of the ink-density measure (cheap, never sent to the model)
+INK_NEAR_WHITE = 230  # grey level (0-255) at or above which a pixel counts as paper
+BLANK_INK_MAX = 0.005  # a page with less ink (share of pixels) and no text layer is blank
 RETRY_REASONING_RATIO = 0.8  # near-empty answer with reasoning/completion above this → 1 retry
 # the retry's per-call mode: thinking off through the reasoning marker, nothing global
 RETRY_MODE = dict(ocr_mode.MARKER_MODE)
@@ -171,6 +179,27 @@ class Extraction:
         return keys
 
 
+def page_ink(page, *, dpi: int = INK_DPI) -> float:
+    """Share of non-near-white pixels of a page rendered in grey at ``dpi``
+    (#806). A number only: nothing of the page leaves this function."""
+    import pymupdf
+
+    pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY, alpha=False)
+    samples = pix.samples
+    total = pix.width * pix.height
+    del pix
+    if not total:
+        return 0.0
+    paper = bytes(range(INK_NEAR_WHITE, 256))
+    return len(samples.translate(None, paper)) / total
+
+
+def is_blank(ink: float | None, text_layer: bool | None) -> bool:
+    """A likely blank back side: measured ink below ``BLANK_INK_MAX`` and no
+    text layer. Unknown ink (not measured) is never blank."""
+    return isinstance(ink, int | float) and ink < BLANK_INK_MAX and not text_layer
+
+
 def _pages(numbers: list[int]) -> str:
     return ", ".join(str(n) for n in numbers)
 
@@ -227,7 +256,9 @@ class VisionRead:
     handwritten_pages: list[int] = field(default_factory=list)
 
 
-def _vision_pages(png_pages: list[bytes], hints: list | None = None) -> VisionRead:
+def _vision_pages(
+    png_pages: list[bytes], hints: list | None = None, blanks: list | None = None
+) -> VisionRead:
     """Each page: orientation decided first (``orientation.decide``: an
     explicit EXIF / PDF rotation or a portrait page needs no model call,
     #882; otherwise the model only reports the direction and the image is
@@ -236,7 +267,13 @@ def _vision_pages(png_pages: list[bytes], hints: list | None = None) -> VisionRe
     (``orientation.settle``) and is read again when the model reports a turn.
     Every transcription call gets the #806 near-empty retry
     (``retry_near_empty``, #931); the retried pages are reported.
-    ``hints``: per page an ``orientation.Hint`` or None."""
+    ``hints``: per page an ``orientation.Hint`` or None. ``blanks``: per page
+    True when the PDF page measured blank (``is_blank``: ink below
+    ``BLANK_INK_MAX``, no text layer). Such a page is read upright once; a
+    near-empty reading makes it a blank back side (``SOURCE_BLANK``: no
+    direction question, never an unsure orientation, so never a review; the
+    duplex scan's empty reverse, maintainer 2026-12-02); a reading with text
+    takes the normal path. Images are never measured (unknown = not blank)."""
     calls = 0
     retried: set[int] = set()
     # #1044 log code: the holding reader shares this ingest path
@@ -282,11 +319,19 @@ def _vision_pages(png_pages: list[bytes], hints: list | None = None) -> VisionRe
             return answer or ""
 
         hint = hints[i - 1] if hints and i - 1 < len(hints) else None
-        page = orientation.decide(png, read, hint=hint, ask=ask)
-        answer = page.text if page.text is not None else read(page.png)
-        if (again := orientation.settle(page, answer, read, ask=ask)) is not None:
-            page = again
-            answer = again.text if again.text is not None else read(again.png)
+        blank = bool(blanks and i - 1 < len(blanks) and blanks[i - 1])
+        page = None
+        if blank and orientation.enabled():
+            upright = read(png)
+            if len(ocr_markers.strip_charts(upright).strip()) < NEAR_EMPTY_CHARS:
+                page = orientation.Oriented(0, orientation.SOURCE_BLANK, png, upright)
+                answer = upright
+        if page is None:
+            page = orientation.decide(png, read, hint=hint, ask=ask)
+            answer = page.text if page.text is not None else read(page.png)
+            if (again := orientation.settle(page, answer, read, ask=ask)) is not None:
+                page = again
+                answer = again.text if again.text is not None else read(again.png)
         rotation.append(page.rotation)
         sources.append(page.source)
         if answer.lower().startswith("[handwritten]"):
@@ -304,9 +349,14 @@ def _vision_pages(png_pages: list[bytes], hints: list | None = None) -> VisionRe
 
 
 def _vision_extraction(
-    png_pages: list[bytes], pages: int, hints: list | None = None, *, layer_ignored: bool = False
+    png_pages: list[bytes],
+    pages: int,
+    hints: list | None = None,
+    *,
+    layer_ignored: bool = False,
+    blanks: list | None = None,
 ) -> Extraction:
-    v = _vision_pages(png_pages, hints)
+    v = _vision_pages(png_pages, hints, blanks)
     return Extraction(
         v.text, "vision", pages, llm.model_id(), handwritten=v.handwritten,
         handwritten_pages=v.handwritten_pages,
@@ -409,6 +459,22 @@ def _pdf_hints(content: bytes) -> list:
         return [orientation.pdf_hint(page) for page in doc]
 
 
+def _pdf_blanks(content: bytes) -> list[bool]:
+    """Per page: a likely blank back side (``is_blank``: measured ink below
+    ``BLANK_INK_MAX`` and no text layer). Local, no model; a page that cannot
+    be measured is not blank."""
+    import pymupdf
+
+    out: list[bool] = []
+    with pymupdf.open(stream=content, filetype="pdf") as doc:
+        for page in doc:
+            try:
+                out.append(is_blank(page_ink(page), bool(page.get_text().strip())))
+            except Exception:  # noqa: BLE001 - unknown ink is never blank
+                out.append(False)
+    return out
+
+
 def _image_hint(content: bytes, ext: str, png: bytes):
     """A JPEG's EXIF rotation (``orientation.image_hint``, #882)."""
     return orientation.image_hint(content, png) if ext in ("jpg", "jpeg") else None
@@ -465,7 +531,9 @@ def extract(
                     "pymupdf",
                     error=f"{n} pages exceed vision limit {MAX_VISION_PAGES}",
                 )
-            return _vision_extraction(pages, n, _pdf_hints(content), layer_ignored=ignored)
+            return _vision_extraction(
+                pages, n, _pdf_hints(content), layer_ignored=ignored, blanks=_pdf_blanks(content)
+            )
         if ext in IMAGE_EXTS:
             if reason := llm_input.pre_extraction_exclusion(name, mime_type):
                 return _excluded(reason, 1)
