@@ -114,8 +114,8 @@ async def test_a_truncated_imaging_pass_recovers_in_line_parts(db):
     assert diag["split"] and diag["split_trigger"] == "truncated"
     assert diag["split_mode"] == "density" and diag["chunks_called"] == 3
     findings = [i for i in out["items"] if i["kind"] == "findings"]
-    assert len(findings) == lx.MAX_FINDINGS_PER_PAGE  # the page cap still counts the rest
-    assert out["dropped"] == {"findings:over_page_cap": len(FINDING_LINES) - 20}
+    # v16: the findings cap is per part of a split page, so nothing is dropped
+    assert len(findings) == len(FINDING_LINES) and out["dropped"] == {}
     # an item of a later part names its examination from the Context heading
     assert all(i["verification"] == "machine" for i in findings), {
         r for i in findings for r in i["reasons"]

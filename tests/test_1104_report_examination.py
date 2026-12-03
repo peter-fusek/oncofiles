@@ -127,8 +127,8 @@ ANSWERS = {
 
 def chat(system, user, info=None, **kw):
     page = user.split("\n", 1)[1]
-    if page in (RAD, UNDATED):  # an imaging document: only the report request
-        assert system == lx.IMAGING_REPORT_SYSTEM_PROMPT
+    if page in (RAD, UNDATED):  # an imaging document: the examination + the page request
+        assert system in (lx.EXAMINATION_SYSTEM_PROMPT, lx.IMAGING_REPORT_SYSTEM_PROMPT)
     if info is not None:
         info["finish_reason"] = "stop"
     return json.dumps(ANSWERS[page], ensure_ascii=False)
@@ -193,17 +193,23 @@ def _verify(vocab, cand, page=RAD, category="imaging", report_date=REPORT_DAY, b
 
 
 def test_an_imaging_document_asks_for_its_examination():
-    assert lx.EXTRACTOR_VERSION == "llm-clinical-v15" and vc.CLINICAL_VERIFIER_VERSION == 8
+    assert lx.EXTRACTOR_VERSION == "llm-clinical-v16" and vc.CLINICAL_VERIFIER_VERSION == 9
     assert lx.profile_for("oncology", "imaging") == lx.IMAGING_REPORT
-    kinds = lx.PROFILE_KINDS[lx.IMAGING_REPORT]
-    assert kinds == ("examinations", "lesions", "findings", "conclusions")
-    # the quote request of an oncology page is unchanged: no second examination row
-    assert "examinations" not in lx.PROFILE_KINDS[lx.IMAGING]
-    assert "examinations" not in lx.PROFILE_KINDS[lx.ONCOLOGY]
-    prompt = lx.IMAGING_REPORT_SYSTEM_PROMPT
-    assert '"examinations"' in prompt and lx._EX11 in prompt and lx._EX11 not in lx.SYSTEM_PROMPT
-    assert "never the date the report was written or signed" in prompt
-    assert len(prompt) < lx.MAX_SYSTEM_PROMPT_CHARS
+    # v16: the page request asks for the imaging kinds, the examination is its
+    # own request on the head of page one (never split with a long page)
+    assert lx.PROFILE_KINDS[lx.IMAGING_REPORT] == ("lesions", "findings", "conclusions")
+    assert lx.PROFILE_KINDS[lx.EXAMINATION] == ("examinations",)
+    assert lx.document_kinds(lx.IMAGING_REPORT) == (
+        "examinations", "lesions", "findings", "conclusions",
+    )  # fmt: skip
+    for profile in (lx.IMAGING, lx.ONCOLOGY, lx.IMAGING_REPORT):
+        assert "examinations" not in lx.PROFILE_KINDS[profile]
+    exam = lx.EXAMINATION_SYSTEM_PROMPT
+    assert '"examinations"' in exam and lx._EX11 in exam and lx._EX11 not in lx.SYSTEM_PROMPT
+    assert "never the date the report was written or signed" in exam
+    for prompt in (exam, lx.IMAGING_REPORT_SYSTEM_PROMPT):
+        assert len(prompt) < lx.MAX_SYSTEM_PROMPT_CHARS
+    assert lx.EXAMINATION not in lx.IMAGING_PROFILES  # one small call, never split
 
 
 # ── verifier 8: the report's own examination ────────────────────────────
