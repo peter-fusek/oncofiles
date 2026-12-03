@@ -105,8 +105,8 @@ def ready_text(done: int) -> tuple[str, str]:
         "",
         "Sign in with Google with the address you sent them from: " + DASHBOARD_URL,
     ]
-    body = "\n".join(sk) + "\n\n---\n\n" + "\n".join(en) + "\n\nOncofiles\n"
-    return "Oncofiles: dokumenty sú pripravené / documents are ready", body
+    body = "\n".join(sk) + "\n\n---\n\n" + "\n".join(en) + "\n\nZdravomat / Oncofiles\n"
+    return "Zdravomat: dokumenty sú pripravené / Oncofiles: documents are ready", body
 
 
 def _recipient(patient) -> str:
@@ -167,7 +167,7 @@ def end_text() -> tuple[str, str]:
     sk = [
         "Dobrý deň,",
         "",
-        "30-dňová skúšobná doba Oncofiles sa skončila. Nové dokumenty už neprijímame "
+        "30-dňová skúšobná doba Zdravomatu sa skončila. Nové dokumenty už neprijímame "
         "ani nespracúvame. Dokumenty, ktoré ste poslali, si môžete naďalej prezerať a "
         "stiahnuť. Nič sa nemaže automaticky.",
         "",
@@ -192,8 +192,8 @@ def end_text() -> tuple[str, str]:
         '2. Download your data: after signing in, the "Download all data (ZIP)" button.',
         "3. Ask for deletion: reply to this e-mail. We handle the request within 30 days.",
     ]
-    body = "\n".join(sk) + "\n\n---\n\n" + "\n".join(en) + "\n\nOncofiles\n"
-    return "Oncofiles: skúšobná doba sa skončila / your trial has ended", body
+    body = "\n".join(sk) + "\n\n---\n\n" + "\n".join(en) + "\n\nZdravomat / Oncofiles\n"
+    return "Zdravomat: skúšobná doba sa skončila / Oncofiles: your trial has ended", body
 
 
 def _end_rate_ok(now: float) -> bool:

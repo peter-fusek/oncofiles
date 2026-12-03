@@ -1,0 +1,247 @@
+[
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Zdravomat",
+    "alternateName": "Oncofiles",
+    "description": "Zdravomat, slovenská verzia služby Oncofiles, usporiada lekárske správy a výsledky krvi vo vlastnom priečinku pacienta na Google Drive (podľa pravidiel v súbore README), z laboratórnych výsledkov vytiahne hodnoty s pôvodom (dátum odberu, zdrojový dokument, strana, presný riadok, stav overenia) pomocou lokálneho modelu na vlastnom serveri v EÚ (Slovensko) a sprístupní záznamy AI asistentovi v Claude a ChatGPT cez MCP.",
+    "applicationCategory": "MedicalApplication",
+    "operatingSystem": "Web",
+    "url": "https://zdravomat.sk/",
+    "image": "https://zdravomat.sk/og-image-sk.png",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "EUR",
+      "description": "Zadarmo do 500 dokumentov na pacienta"
+    },
+    "license": "https://opensource.org/licenses/MIT",
+    "softwareVersion": "{{VERSION}}",
+    "codeRepository": "https://github.com/peter-fusek/oncofiles",
+    "inLanguage": "sk",
+    "featureList": [
+      "Laboratórne hodnoty s dátumom odberu, zdrojovým dokumentom, stranou a presným riadkom",
+      "Stav overenia pri každej hodnote: overené strojom, neoverené, overené človekom",
+      "Druhé, nezávislé čítanie na našom serveri potvrdí hodnotu len vtedy, keď sedí číslo aj dátum",
+      "Priečinok na Google Drive čitateľný aj bez Zdravomatu: jednotné názvy súborov, pravidlá v README, textový prepis (.md) vedľa každého súboru",
+      "Nikdy nič nemaže, nanajvýš presunie súbor do koša",
+      "Lokálny model na prečítanie skenov a zatriedenie na vlastnom serveri v EÚ (Slovensko)",
+      "Viac pacientov pod jedným účtom a prístup pre blízkych, ktorí sa o pacienta starajú",
+      "Funguje s Claude a ChatGPT cez MCP"
+    ]
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "MedicalWebPage",
+    "name": "Zdravomat – lekárske správy pre onkologických pacientov aj zdravých",
+    "url": "https://zdravomat.sk/",
+    "description": "Pri každej laboratórnej hodnote je dátum odberu, zdrojová správa, strana a riadok. Skeny číta lokálny model na našom serveri v EÚ (Slovensko). Funguje s Claude a ChatGPT.",
+    "inLanguage": "sk",
+    "about": {
+      "@type": "MedicalCondition",
+      "name": "Onkologické ochorenie",
+      "code": {
+        "@type": "MedicalCode",
+        "codingSystem": "ICD-10",
+        "codeValue": "C00-C97"
+      }
+    },
+    "audience": [
+      {
+        "@type": "PeopleAudience",
+        "audienceType": "Patient"
+      },
+      {
+        "@type": "PeopleAudience",
+        "audienceType": "Caregiver"
+      }
+    ],
+    "lastReviewed": "2026-12-03",
+    "isFamilyFriendly": true
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "Organization",
+    "name": "Zdravomat",
+    "alternateName": "Oncofiles",
+    "url": "https://zdravomat.sk/",
+    "logo": "https://zdravomat.sk/og-image-sk.png",
+    "sameAs": [
+      "https://oncofiles.com/",
+      "https://github.com/peter-fusek/oncofiles"
+    ],
+    "founder": {
+      "@type": "Person",
+      "name": "Peter Fusek",
+      "url": "https://github.com/peter-fusek"
+    },
+    "contactPoint": {
+      "@type": "ContactPoint",
+      "contactType": "customer support",
+      "email": "peter.fusek@instarea.sk",
+      "availableLanguage": [
+        "Slovak",
+        "English"
+      ]
+    }
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "WebSite",
+    "name": "Zdravomat",
+    "alternateName": "Oncofiles",
+    "url": "https://zdravomat.sk/",
+    "inLanguage": "sk"
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "inLanguage": "sk",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "Uvidí moje správy nejaká AI v cloude?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Pri spracovaní na pozadí nie. Skeny číta (odborne OCR) a dokumenty triedi lokálny model na našom vlastnom serveri v EÚ (Slovensko). Do Claude alebo ChatGPT ide len to, na čo sa tam sami spýtate, ako odpoveď nástroja na vašu otázku."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Kde budú moje správy a údaje uložené?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Originály a ich textové prepisy (.md) sú vo vašom Google Drive. Zoznam dokumentov, prečítaný text a vytiahnuté hodnoty s údajom, odkiaľ pochádzajú, sú navyše v databáze na našom serveri v EÚ (Slovensko), na šifrovanom disku. Server je z internetu dostupný len cez zabezpečené spojenie HTTPS."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Ako si overím, že číslo z mojich výsledkov je v Zdravomate správne?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Pri každej laboratórnej hodnote je dátum odberu (nie dátum správy), odkaz na zdrojový dokument, strana a presný riadok, z ktorého bola prečítaná, a stav overenia: overené strojom, neoverené alebo overené človekom. Druhé, nezávislé čítanie na našom serveri hodnotu potvrdí len vtedy, keď sedí číslo aj dátum. Neoverené hodnoty sa do štatistík nepočítajú."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Čo znamená „overené strojom“, „neoverené“ a „overené človekom“?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Overené strojom: hodnotu prečítal model a druhé, nezávislé čítanie našlo rovnaké číslo aj dátum. Neoverené: potvrdenie chýba alebo nesedí, preto sa taká hodnota do štatistík nepočíta. Overené človekom: hodnotu skontroloval alebo opravil človek podľa zdrojového dokumentu."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Čo sa bude diať s mojím priečinkom na Google Drive?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Zdravomat sa do priečinka pozrie zhruba každé 2 minúty a nové dokumenty zaradí podľa pravidiel v súbore README v tom priečinku: dá im jednotné názvy a ku každému pridá textový prepis (.md). Priečinok sa dá čítať aj bez Zdravomatu. Nič sa nemaže; súbor sa nanajvýš presunie do koša."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Nezmaže mi Zdravomat niečo z Drive?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Nie. Súbory len premenúva a presúva podľa pravidiel v README. Ak treba niečo odstrániť, ide to iba do koša Google Drive, odkiaľ sa to dá obnoviť."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Ako začnem so svojimi správami?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Prihláste sa na zdravomat.sk cez Google, vytvorte pacienta a vyberte priečinok na Google Drive, v ktorom už správy máte. Ak sa vám nedarí prihlásiť alebo máte otázky, napíšte nám na peter.fusek@instarea.sk. Ukážku s vymyslenou pacientkou si môžete pozrieť hneď, bez prihlásenia."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Môžem správy poslať e-mailom, napríklad ako fotku z mobilu?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Áno. Každý pacient má súkromnú adresu na dokumenty, nájdete ju v prehľade po prihlásení. Výsledky z laboratória prepošlite alebo fotku pošlite zo svojej adresy, ktorou sa prihlasujete, s touto adresou v poli Komu alebo Kópia (nie v Skrytej kópii): prílohy prídu nezmenené do priečinka Inbox vo vašom Drive a prečítajú sa ako každý iný súbor. Priamo sa uloží len pošta z vašej vlastnej adresy. Prílohy od kohokoľvek iného čakajú na vaše schválenie v prehľade alebo cez odkaz v upozornení e-mailom; odosielateľ nedostane žiadnu odpoveď a kým neschválite, súbory nečíta žiadny model. Odmietnuté zostanú 30 dní v koši, potom sa zmažú."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Ako prepojím Zdravomat s Claude alebo ChatGPT?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "V Claude.ai otvorte Settings, Connectors, Add custom connector, vložte https://oncofiles.com/mcp a prihláste sa cez Google. V ChatGPT zapnite Developer Mode v Settings, Connectors, Advanced a pridajte tú istú adresu. Claude Desktop a Claude Code používajú tú istú adresu s prístupovým tokenom. Aplikácie, ktorých pripojenie sme na novom serveri ešte znova neoverili, sú v postupe nastavenia označené „pripravujeme“."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Sú moje údaje v bezpečí, keď používam bezplatný ChatGPT alebo ChatGPT Plus?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Pozor: ChatGPT Free, Plus a Pro štandardne používajú konverzácie na trénovanie modelov OpenAI. Je to vlastnosť vášho plánu, nie Zdravomatu, no to, čo Zdravomat vráti na vašu otázku, je súčasťou konverzácie. Možnosti: vypnúť to v ChatGPT Settings › Data Controls, použiť ChatGPT Team/Enterprise, alebo Claude."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Prečíta aj slovenské lekárske správy?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Áno, tlačené slovenské správy číta spoľahlivo. Staré záznamy písané rukou zatiaľ číta slabšie, preto má každá hodnota svoj stav overenia a odkaz na riadok, z ktorého je."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Je to zadarmo? Kto to platí?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Áno, Zdravomat je zadarmo do 500 dokumentov na pacienta, bez kreditnej karty. Server a doménu dnes osobne platí Peter Fusek; lokálny model beží na našom vlastnom hardvéri."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Môžem si to prevádzkovať na vlastnom serveri?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Áno. Zdravomat je slovenská verzia služby Oncofiles, ktorej kód je otvorený pod licenciou MIT. Potrebujete Python 3.12+, vlastné prístupové údaje ku Google API a lokálny model s rozhraním kompatibilným s OpenAI (napríklad LM Studio). Zdrojový kód na GitHube: https://github.com/peter-fusek/oncofiles"
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Funguje to aj bez onkologickej diagnózy?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Áno. Zdravomat má aj všeobecný profil pre človeka, ktorý si chce držať poriadok v bežných nálezoch. Autor Zdravomatu si z vlastných ortopedických správ nechal v Claude postaviť interaktívny 3D atlas chrbta, kolena a ramena s návrhmi cvikov pre fyzioterapeuta. Model je schematický a nenahrádza lekára ani fyzioterapeuta. Pozrieť, ako to vzniklo: https://zdravomat.sk/pouzitie/pohybovy-atlas"
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Poradí mi Zdravomat, ako sa liečiť?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Nie. Zdravomat je informačný nástroj pre pacienta a jeho blízkych, nie zdravotnícka pomôcka. Nestanovuje diagnózy a nenavrhuje liečbu. Vždy sa riaďte pokynmi svojho lekára."
+        }
+      }
+    ]
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    "itemListElement": [
+      {
+        "@type": "ListItem",
+        "position": 1,
+        "name": "Domov",
+        "item": "https://zdravomat.sk/"
+      },
+      {
+        "@type": "ListItem",
+        "position": 2,
+        "name": "Ukážka",
+        "item": "https://zdravomat.sk/demo"
+      },
+      {
+        "@type": "ListItem",
+        "position": 3,
+        "name": "Ochrana súkromia",
+        "item": "https://zdravomat.sk/ochrana-sukromia"
+      }
+    ]
+  }
+]

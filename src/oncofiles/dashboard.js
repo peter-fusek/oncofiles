@@ -2190,7 +2190,7 @@
 
     function downloadInboundVcard() {
       if (!inboundData) return;
-      var name = dashLang === 'sk' ? 'Oncofiles dokumenty' : 'Oncofiles documents';
+      var name = dashLang === 'sk' ? 'Zdravomat dokumenty' : 'Oncofiles documents';
       var card = ['BEGIN:VCARD', 'VERSION:3.0', 'FN:' + name, 'N:;' + name + ';;;',
         'EMAIL;TYPE=INTERNET:' + inboundData.address, 'END:VCARD', ''].join('\r\n');
       var url = URL.createObjectURL(new Blob([card], { type: 'text/vcard' }));
@@ -2301,7 +2301,7 @@
         disconnectArmed = currentPatientId;
         if (btn) {
           btn.classList.add('armed');
-          setI18n(btn, 'Oncofiles stratí prístup k Drive. Kliknite znova', 'Oncofiles loses access to Drive. Click again');
+          setI18n(btn, 'Zdravomat stratí prístup k Drive. Kliknite znova', 'Oncofiles loses access to Drive. Click again');
         }
         setTimeout(function () {
           if (disconnectArmed === null) return;
@@ -3778,7 +3778,7 @@
 
     // #857: version of the privacy + terms text the consent checkbox refers to.
     // Must equal oncofiles.patient_consent.CONSENT_VERSION (a test keeps them equal).
-    var CONSENT_VERSION = '2026-12-03';  // #1110: onboarding open
+    var CONSENT_VERSION = '2026-12-04';  // the Slovak pages name the service Zdravomat
 
     async function wizardStep1Submit() {
       var btn = document.getElementById('wiz-create-btn');
@@ -3800,7 +3800,7 @@
       // #853: the curated folder contract needs the birth date (birth-date guard).
       if (!document.getElementById('wiz-dob').value) {
         wizSetBi(errEl,
-          'Dátum narodenia je povinný: Oncofiles podľa neho rozpozná, že dátum narodenia nie je dátum dokumentu.',
+          'Dátum narodenia je povinný: Zdravomat podľa neho rozpozná, že dátum narodenia nie je dátum dokumentu.',
           'Date of birth is required: Oncofiles uses it so that a birth date is never filed as a document date.');
         errEl.style.display = 'block';
         btn.disabled = false;
@@ -4012,7 +4012,7 @@
         wizShow('wiz-folder-empty', folders.length === 0);
 
         var patientName = wizardPatientName || document.getElementById('wiz-name').value.trim();
-        document.getElementById('wiz-folder-name').value = 'Oncofiles - ' + patientName;
+        document.getElementById('wiz-folder-name').value = (dashLang === 'sk' ? 'Zdravomat - ' : 'Oncofiles - ') + patientName;
         statusEl.style.display = 'none';
         wizardFolderNewMode = false;
         wizardFolderConfirmBack();
@@ -4057,7 +4057,7 @@
         target.textContent = '';
       } else if (wizardFolderNewMode) {
         wizSetBi(label, 'Vytvorí a pripojí sa nový priečinok:', 'A new folder will be created and connected:');
-        target.textContent = path + ' / ' + (document.getElementById('wiz-folder-name').value.trim() || 'Oncofiles');
+        target.textContent = path + ' / ' + (document.getElementById('wiz-folder-name').value.trim() || (dashLang === 'sk' ? 'Zdravomat' : 'Oncofiles'));
       } else if (atRoot) {
         wizSetBi(label, 'Najprv otvorte priečinok. Samotný My Drive sa pripojiť nedá.', 'Open a folder first. My Drive itself cannot be connected.');
         target.textContent = '';
@@ -4141,7 +4141,7 @@
     function wizardFolderConfirmText(text, body, info) {
       var go = document.getElementById('wiz-folder-confirm-go');
       var t = wizardPatientType;
-      var setSk = 'Oncofiles do neho zapíše kontrakt README.md' +
+      var setSk = 'Zdravomat do neho zapíše kontrakt README.md' +
         (t === 'general' ? ' (typ všeobecné zdravie)' : t === 'oncology' ? ' (typ onkologický)' : '') + ', súbory _index.json, _changelog.md, _actions.jsonl a pevnú sadu priečinkov (00-inbox, labs, report, …). Nič sa nezmaže ani nepresunie. Súbory v ňom potom číta lokálny model na našom serveri.';
       var setEn = 'Oncofiles writes a README.md contract' +
         (t === 'general' ? ' (general health type)' : t === 'oncology' ? ' (oncology type)' : '') + ', _index.json, _changelog.md, _actions.jsonl and a fixed set of folders (00-inbox, labs, report, …) into it. Nothing is deleted or moved. The local model on our server then reads the files in it.';
@@ -4155,12 +4155,12 @@
         wizSetBi(go, 'Vytvoriť a pripojiť', 'Create and connect');
       } else if (body.folder_id && body.folder_id !== wizardFolderParent) {
         wizSetBi(text,
-          'Ak priečinok z odkazu ešte nemá kontrakt README: ' + setSk + ' Musí byť bez podpriečinkov; súbory v ňom ostanú na mieste a Oncofiles ich zatriedi pri prvom spracovaní.',
+          'Ak priečinok z odkazu ešte nemá kontrakt README: ' + setSk + ' Musí byť bez podpriečinkov; súbory v ňom ostanú na mieste a Zdravomat ich zatriedi pri prvom spracovaní.',
           'If the linked folder has no README contract yet: ' + setEn + ' It must have no subfolders; files in it stay where they are and Oncofiles files them on its first run.');
         wizSetBi(go, 'Nastaviť a pripojiť', 'Set up and connect');
       } else {
         wizSetBi(text,
-          setSk + ' Súbory, ktoré už v priečinku sú, ostanú na mieste a Oncofiles ich zatriedi pri prvom spracovaní.',
+          setSk + ' Súbory, ktoré už v priečinku sú, ostanú na mieste a Zdravomat ich zatriedi pri prvom spracovaní.',
           setEn + ' Files already in the folder stay where they are; Oncofiles files them on its first run.');
         wizSetBi(go, 'Nastaviť a pripojiť', 'Set up and connect');
       }
@@ -4219,7 +4219,7 @@
       if (linkVal) {
         body.folder_id = linkVal;  // server parses links and bare ids (#563)
       } else if (wizardFolderNewMode) {
-        body.folder_name = document.getElementById('wiz-folder-name').value.trim() || 'Oncofiles';
+        body.folder_name = document.getElementById('wiz-folder-name').value.trim() || (dashLang === 'sk' ? 'Zdravomat' : 'Oncofiles');
         body.parent_id = wizardFolderParent;
       } else {
         if (wizardFolderParent === 'root') return;
@@ -4233,7 +4233,7 @@
             reason: 'has_subfolders',
             subfolder_count: info.subfolder_count,
             error: 'This folder has subfolders. Oncofiles sets up its folders only in a folder without subfolders: create a new folder here (files can be moved into it later), or open one of the subfolders.',
-            error_sk: 'Tento priečinok má podpriečinky. Oncofiles si svoje priečinky vytvorí iba v priečinku bez podpriečinkov: vytvorte tu nový priečinok (súbory doň môžete presunúť neskôr) alebo otvorte niektorý z podpriečinkov.'
+            error_sk: 'Tento priečinok má podpriečinky. Zdravomat si svoje priečinky vytvorí iba v priečinku bez podpriečinkov: vytvorte tu nový priečinok (súbory doň môžete presunúť neskôr) alebo otvorte niektorý z podpriečinkov.'
           };
         }
       }
@@ -4337,7 +4337,7 @@
           ' min. The first run is a preview (changes nothing), then up to ' + (p.docs_per_run || 5) + ' documents per run. ';
         // #865: what happens to a new institution/doctor follows CURATED_AUTO_VOCAB.
         if (p.auto_vocab) {
-          sk += 'Nového lekára alebo inštitúciu vytlačenú v dokumente Oncofiles sám doplní do README; nejasné prípady počkajú v 00-inbox na kontrolu.';
+          sk += 'Nového lekára alebo inštitúciu vytlačenú v dokumente Zdravomat sám doplní do README; nejasné prípady počkajú v 00-inbox na kontrolu.';
           en += 'A new doctor or institution printed in a document is added to the README automatically; unclear cases wait in 00-inbox for review.';
         } else {
           sk += 'Dokument s novým lekárom alebo inštitúciou, ktoré ešte nie sú v README, počká v 00-inbox na kontrolu; po doplnení do README ho zatriedi ďalší beh.';
@@ -5421,7 +5421,7 @@
       }
 
       if (docsData.length === 0) {
-        tableMessage('Zatiaľ tu nie sú žiadne dokumenty. Pridajte ich tlačidlom „Pridať dokumenty“ alebo ich nahrajte do priečinka pacienta na Google Drive a Oncofiles ich spracuje.',
+        tableMessage('Zatiaľ tu nie sú žiadne dokumenty. Pridajte ich tlačidlom „Pridať dokumenty“ alebo ich nahrajte do priečinka pacienta na Google Drive a Zdravomat ich spracuje.',
           'No documents yet. Add them with “Add documents” or put files into the patient folder on Google Drive and Oncofiles will process them.');
         return;
       }
@@ -5667,8 +5667,8 @@
 
       var up = doc.uploaded_at ? fmtDate(doc.uploaded_at) : '';
       add(true, ['Nahratý', 'Uploaded'],
-        up ? ['– Oncofiles o dokumente vie od ' + up + '.', '– Oncofiles has known the document since ' + up + '.']
-           : ['– Oncofiles o dokumente vie.', '– Oncofiles knows the document.']);
+        up ? ['– Zdravomat o dokumente vie od ' + up + '.', '– Oncofiles has known the document since ' + up + '.']
+           : ['– Zdravomat o dokumente vie.', '– Oncofiles knows the document.']);
       add(!!steps.extracted, STEP_TEXT.extracted,
         steps.extracted
           ? (pages ? ['– text je prečítaný (strán: ' + pages + ').', '– the text has been read (pages: ' + pages + ').'] : ['– pri tomto type súboru sa text nečíta.', '– no text is read for this file type.'])

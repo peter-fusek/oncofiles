@@ -105,7 +105,7 @@ async def _consent_rows(db: Database) -> list[dict]:
 
 
 def test_consent_version_is_the_approved_one():
-    assert CONSENT_VERSION == "2026-12-03"  # #1110: onboarding open
+    assert CONSENT_VERSION == "2026-12-04"  # Slovak pages name the service Zdravomat
 
 
 @pytest.mark.usefixtures("api")
@@ -290,7 +290,7 @@ async def test_privacy_matches_the_pipeline():
     assert "whole Google" in html and "only the folder you choose" in html
     assert "hasn't verified this app" in html and "at most 100" in html
     # consent record, access log, rights
-    assert "Consent version 2026-12-03" in html
+    assert "Consent version 2026-12-04" in html
     assert "keyed hash of your\ne-mail address" in html or "keyed hash of your e-mail" in html
     assert "GDPR Art. 9(2)(a)" in html
     assert "within 30 days" in html
@@ -324,7 +324,7 @@ async def test_privacy_numbers_match_the_code():
 
 async def test_terms_record_consent_and_manual_rights():
     html = await _text(server.terms_of_service)
-    assert "Consent version 2026-12-03" in html
+    assert "Consent version 2026-12-04" in html
     assert "legal guardian" in html
     assert "within 30 days" in html
     # #1110 (maintainer decision 2026-12-03): onboarding is open
@@ -374,8 +374,8 @@ async def test_terms_and_privacy_state_consent_by_sending():
     assert "odosielateľ nedostane žiadnu odpoveď" in privacy_sk
     # #950 (maintainer decision 2026-11-27): seven days to decide
     assert "for at most 7 days" in flat and "najviac 7 dní" in privacy_sk
-    assert "Consent version 2026-12-03" in terms and "Consent version 2026-12-03" in privacy
-    assert "Verzia súhlasu 2026-12-03" in terms_sk and "Verzia súhlasu 2026-12-03" in privacy_sk
+    assert "Consent version 2026-12-04" in terms and "Consent version 2026-12-04" in privacy
+    assert "Verzia súhlasu 2026-12-04" in terms_sk and "Verzia súhlasu 2026-12-04" in privacy_sk
 
 
 async def test_privacy_states_backup_restore_after_an_unclaimed_trial():
@@ -420,13 +420,13 @@ async def test_slovak_privacy_matches_the_pipeline():
     assert dashboard_audit.DEFAULT_RETENTION_DAYS == 90
     assert "automaticky vymažú po 90 dňoch" in html
     assert "záznam prístupov do dashboardu po 90 dňoch" in html
-    assert "Oncofiles nikdy nič natrvalo nemaže" in html
+    assert "Zdravomat nikdy nič natrvalo nemaže" in html
     assert "nikdy nie s menom pacienta" in html and "sledovací pixel" in html
 
 
 async def test_slovak_terms_record_consent_and_manual_rights():
     html = _flat(await _text(server.terms_of_service_sk))
-    assert "Verzia súhlasu 2026-12-03" in html
+    assert "Verzia súhlasu 2026-12-04" in html
     assert "zákonný zástupca" in html
     assert "do 30 dní" in html
     assert "Ktokoľvek s účtom Google sa môže prihlásiť, vytvoriť pacienta" in html  # #1110

@@ -1,0 +1,223 @@
+"""The Slovak version is Zdravomat (maintainer decision 2026-12-03).
+
+The Slovak copy and its assets name the product Zdravomat; the English copy
+stays Oncofiles, unchanged. The domain mechanism (zdravomat.sk host routing,
+Slovak URLs, logo, hreflang, per-language JSON-LD) is built separately; this
+file locks what the Slovak COPY promises:
+
+- every Slovak landing string says Zdravomat, Oncofiles only in the one
+  sentence that names the origin;
+- ``landing_sk.jsonld`` (the Slovak structured data the zdravomat.sk page
+  serves instead of the English block) carries the visible Slovak FAQ word for
+  word, names Zdravomat with alternateName Oncofiles and points at zdravomat.sk;
+- the social meta tags have Slovak twins; /llms-sk.txt describes Zdravomat;
+- the Slovak legal pages name the service and its origin;
+- the Slovak link card and favicon twin exist.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import struct
+from html.parser import HTMLParser
+from pathlib import Path
+
+from oncofiles import server
+
+SRC = Path(server.__file__).parent
+LANDING = (SRC / "landing.html").read_text(encoding="utf-8")
+JSONLD_SK = json.loads((SRC / "landing_sk.jsonld").read_text(encoding="utf-8"))
+SK_SITE = "https://zdravomat.sk"
+ORIGIN = "Zdravomat je slovenská verzia služby Oncofiles"
+
+
+def _sk_values(text: str) -> list[str]:
+    return re.findall(r'\sdata-sk(?:-[a-z]+)?="([^"]*)"', text)
+
+
+class _SkFaq(HTMLParser):
+    """Slovak question/answer pairs of the visible FAQ (data-sk); a link
+    contributes "label: absolute URL" on the Slovak site."""
+
+    def __init__(self):
+        super().__init__()
+        self.items: list[list] = []
+        self.where = ""
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "details":
+            self.items.append(["", []])
+        elif tag == "summary":
+            self.where = "q"
+        elif tag == "div" and a.get("class") == "a":
+            self.where = "a"
+        if "data-sk" not in a or not self.items:
+            return
+        if self.where == "q" and tag == "h4":
+            self.items[-1][0] = a["data-sk"]
+        elif self.where == "a":
+            text = a["data-sk"]
+            if tag == "a":
+                url = a.get("data-sk-href") or a["href"]
+                text += ": " + (SK_SITE + url if url.startswith("/") else url)
+            self.items[-1][1].append(text)
+
+
+def _visible_sk_faq() -> list[tuple[str, str]]:
+    start = LANDING.index('<div class="faq">')
+    parser = _SkFaq()
+    parser.feed(LANDING[start : LANDING.index("<!-- /faq -->", start)])
+    return [(q, " ".join(parts)) for q, parts in parser.items]
+
+
+def _item(kind: str) -> dict:
+    return next(i for i in JSONLD_SK if i["@type"] == kind)
+
+
+# ── landing copy ─────────────────────────────────────────────────────────
+
+
+def test_slovak_landing_strings_say_zdravomat():
+    values = _sk_values(LANDING)
+    assert sum("Zdravomat" in v for v in values) >= 30
+    with_origin = [v for v in values if "Oncofiles" in v]
+    assert len(with_origin) == 1 and with_origin[0].startswith("Áno. " + ORIGIN)
+    # the visible Slovak default text repeats it once (the FAQ answer)
+    assert LANDING.count(ORIGIN) == 2
+
+
+def test_english_landing_strings_still_say_oncofiles():
+    english = re.findall(r'\sdata-en(?:-[a-z]+)?="([^"]*)"', LANDING)
+    assert not any("Zdravomat" in v for v in english)
+    assert 'data-en="Find any result in your medical reports in seconds."' in LANDING
+
+
+def test_social_meta_tags_have_slovak_twins():
+    for prop in ("og:title", "og:description", "og:image:alt"):
+        tag = re.search(rf'<meta property="{prop}"[^>]*>', LANDING).group(0)
+        content = re.search(r'content="([^"]*)"', tag).group(1)
+        sk = re.search(r'data-sk="([^"]*)"', tag).group(1)
+        assert f'data-en="{content}"' in tag, prop  # static card stays English
+        assert "Oncofiles" not in sk, prop
+        if prop != "og:description":
+            assert "Zdravomat" in sk, prop
+    description = re.search(r'<meta name="description"[^>]*>', LANDING).group(0)
+    for phrase in ("Lekárske správy", "výsledky krvi", "onkologických pacientov", "AI asistenta"):
+        assert phrase in description, phrase
+
+
+# ── Slovak structured data ───────────────────────────────────────────────
+
+
+def test_slovak_json_ld_faq_equals_the_visible_slovak_faq():
+    visible = _visible_sk_faq()
+    structured = [(q["name"], q["acceptedAnswer"]["text"]) for q in _item("FAQPage")["mainEntity"]]
+    assert len(visible) == 15
+    assert visible == structured
+
+
+def test_slovak_json_ld_names_zdravomat_on_its_own_domain():
+    for kind in ("SoftwareApplication", "Organization", "WebSite"):
+        item = _item(kind)
+        assert item["name"] == "Zdravomat" and item["alternateName"] == "Oncofiles", kind
+        assert item["url"] == f"{SK_SITE}/", kind
+    for kind in ("SoftwareApplication", "WebSite", "MedicalWebPage", "FAQPage"):
+        assert _item(kind)["inLanguage"] == "sk", kind
+    assert "https://oncofiles.com/" in _item("Organization")["sameAs"]
+    # every URL is the Slovak site, the code repository or the English site
+    for url in re.findall(r"https?://[^\s\"']+", json.dumps(JSONLD_SK, ensure_ascii=False)):
+        assert url.startswith(
+            (SK_SITE, "https://github.com/peter-fusek", "https://oncofiles.com", "https://schema")
+        ) or url.startswith("https://opensource.org/"), url
+    assert _item("SoftwareApplication")["offers"]["price"] == "0"
+    assert "500 dokumentov na pacienta" in _item("SoftwareApplication")["offers"]["description"]
+
+
+# ── llms-sk.txt ──────────────────────────────────────────────────────────
+
+
+async def test_llms_sk_describes_zdravomat_and_its_origin():
+    text = (await server.llms_sk_txt(None)).body.decode()
+    assert text.startswith("# Zdravomat\n")
+    assert "Zdravomat je slovenská verzia služby Oncofiles (https://oncofiles.com)." in text
+    for path in ("/", "/demo", "/ochrana-sukromia", "/podmienky"):
+        assert f"{SK_SITE}{path}\n" in text, path
+    for claim in (
+        "lokálny model na našom serveri",
+        "Zadarmo do 500 dokumentov na pacienta",
+        "Nenahrádza lekára",
+        "overené strojom, neoverené alebo overené človekom",
+        "vymyslenou pacientkou",
+    ):
+        assert claim in text, claim
+    # every product mention is Zdravomat; Oncofiles only as the origin
+    for line in text.splitlines():
+        if "Oncofiles" in line:
+            assert "oncofiles.com" in line, line
+
+
+# ── legal pages ──────────────────────────────────────────────────────────
+
+
+async def test_slovak_legal_pages_name_the_service_and_its_origin():
+    for route in (server.privacy_policy_sk, server.terms_of_service_sk):
+        html = " ".join((await route(None)).body.decode().split())
+        assert "Zdravomat (slovenská verzia služby Oncofiles)" in html or (
+            "služby Zdravomat" in html and "slovenskej verzie služby Oncofiles" in html
+        )
+        assert "— Zdravomat</title>" in html and "← Zdravomat</a>" in html
+        assert "Instarea s.r.o." in html  # the operator is unchanged
+        body = html.split("<body>", 1)[1]
+        mentions = re.findall(r"[^.]*Oncofiles[^.]*", body)
+        assert mentions and all("verzi" in m or "po anglicky" in m for m in mentions), mentions
+
+
+async def test_english_legal_pages_keep_oncofiles():
+    for route in (server.privacy_policy, server.terms_of_service):
+        html = (await route(None)).body.decode()
+        assert "Zdravomat" not in html and "— Oncofiles</title>" in html
+
+
+# ── e-mails ──────────────────────────────────────────────────────────────
+
+
+def test_slovak_mail_halves_say_zdravomat_english_halves_oncofiles():
+    from collections import Counter
+
+    from oncofiles import inbound_email, inbound_welcome, trial_funnel
+
+    texts = [
+        inbound_email.receipt_text(1, Counter()),
+        inbound_welcome.welcome_text(1, Counter(), "jana-abc123@docs.example"),
+        inbound_welcome.not_open_text(),
+        inbound_welcome.trial_ended_text(),
+        trial_funnel.ready_text(2),
+        trial_funnel.end_text(),
+    ]
+    for subject, body in texts:
+        sk_subject, en_subject = subject.split(" / ")
+        assert sk_subject.startswith("Zdravomat: ") and en_subject.startswith("Oncofiles: ")
+        sk_half, en_half = body.split("\n\n---\n\n")
+        assert "Oncofiles" not in sk_half
+        assert "Zdravomat" not in en_half.replace("Zdravomat / Oncofiles", "")
+
+
+# ── assets ───────────────────────────────────────────────────────────────
+
+
+def test_slovak_link_card_and_favicon_exist():
+    png = (SRC / "og-image-sk.png").read_bytes()
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+    width, height = struct.unpack(">II", png[16:24])
+    assert (width, height) == (1200, 630)
+    assert len(png) < 60_000  # small, like og-image.png
+    svg = (SRC / "og-image-sk.svg").read_text(encoding="utf-8")
+    assert 'width="1200" height="630"' in svg and "zdravomat<tspan" in svg
+    assert "font/woff2;base64," in svg and "url(/" not in svg  # fonts embedded
+    assert "Oncofiles" not in svg.replace("the Slovak version of Oncofiles", "")
+    favicon = (SRC / "favicon-sk.svg").read_text(encoding="utf-8")
+    original = (SRC / "favicon.svg").read_text(encoding="utf-8")
+    for shared in ('fill="#000059"', 'fill="#ff4646"', 'viewBox="0 0 32 32"'):
+        assert shared in favicon and shared in original

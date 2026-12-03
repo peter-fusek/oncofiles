@@ -208,23 +208,23 @@ _COPY: dict[str, dict] = {
         "og_locale": "sk_SK",
         "alt": "en",
         "alt_label": "EN",
-        "title": "Pohybový atlas: z lekárskych správ interaktívne 3D vysvetlenie | Oncofiles",
+        "title": "Pohybový atlas: z lekárskych správ interaktívne 3D vysvetlenie | Zdravomat",
         "description": (
-            "Oncofiles nie je len pre onkologických pacientov. Skutočný prípad: Claude si cez "
-            "Oncofiles prečítal štyri ortopedické dokumenty a jeden popis MR a postavil z nich 3D "
+            "Zdravomat nie je len pre onkologických pacientov. Skutočný prípad: Claude si cez "
+            "Zdravomat prečítal štyri ortopedické dokumenty a jeden popis MR a postavil z nich 3D "
             "atlas chrbta, kolena a ramena s návrhmi cvikov pre fyzioterapeuta."
         ),
         "video_name": "Pohybový atlas: z lekárskych správ interaktívne 3D vysvetlenie",
         "video_label": "Video: ukážka pohybového atlasu",
         "h1": "Z lekárskych správ interaktívne 3D vysvetlenie",
         "lede": (
-            "Oncofiles nie je len pre onkologických pacientov. Tu si človek s ťažkosťami s "
+            "Zdravomat nie je len pre onkologických pacientov. Tu si človek s ťažkosťami s "
             "chrbtom, kolenom a ramenom nechal v Claude zo svojich ortopedických správ postaviť "
             "3D model nálezu a cviky, ktoré si vezme k fyzioterapeutovi."
         ),
         "real": (
             "<p><b>Skutočný prípad, nie ukážkové dáta.</b> Ide o vlastný nález Petra Fuseka, "
-            "autora Oncofiles, zverejnený z jeho vlastného rozhodnutia. "
+            "autora Zdravomatu, zverejnený z jeho vlastného rozhodnutia. "
             'Vymyslená pacientka z <a href="/demo">ukážky</a> s tým nemá nič spoločné.</p>'
         ),
         "video_alt": (
@@ -242,10 +242,11 @@ _COPY: dict[str, dict] = {
                 "nález znamená pri pohybe a na čo sa opýtať fyzioterapeuta.</p>",
             ),
             (
-                "Čo dodal Oncofiles",
-                "<p>Profil v Oncofiles je typu „všeobecný“ (nie onkologický) a obsahuje 232 "
-                "dokumentov. Claude si cez konektor Oncofiles (MCP) prečítal štyri ortopedické "
-                "dokumenty a jeden popis MR a vybral z nich fakty: diagnózy, nálezy a odporúčania, "
+                "Čo dodal Zdravomat",
+                "<p>Profil v Zdravomate je typu „všeobecný“ (nie onkologický) a obsahuje 232 "
+                "dokumentov. Claude si cez pripojenie k Zdravomatu (MCP) prečítal štyri "
+                "ortopedické dokumenty a jeden popis MR a vybral z nich fakty: diagnózy, nálezy "
+                "a odporúčania, "
                 "každý s odkazom na dokument, "
                 "z ktorého pochádza.</p>"
                 '<ul class="docs">'
@@ -294,26 +295,27 @@ _COPY: dict[str, dict] = {
         "how_h": "Ako si spraviť to isté",
         "how": (
             "<ol>"
-            "<li><b>Majte správy v Oncofiles.</b> Prihláste sa cez Google a vyberte priečinok "
+            "<li><b>Dajte správy do Zdravomatu.</b> Prihláste sa cez Google a vyberte priečinok "
             'na Drive so správami (<a href="/#waitlist">ako začať</a>).</li>'
-            '<li><b>Pripojte Oncofiles ku Claude</b> ako konektor (<a href="/#connect">'
+            '<li><b>Pripojte Zdravomat ku Claude</b> ako konektor (<a href="/#connect">'
             "postup</a>).</li>"
             "<li><b>Požiadajte vlastnými slovami:</b> „Prečítaj si moje ortopedické správy a "
             "postav z nich interaktívne vysvetlenie nálezu. Pri každom fakte uveď dokument a "
             "upozorni ma, ak si správy protirečia.“</li>"
             "<li><b>Výsledok vezmite k lekárovi alebo fyzioterapeutovi.</b> Rozhodujú oni.</li>"
             "</ol>"
-            "<p>Server Oncofiles beží v EÚ (Slovensko) na našom vlastnom serveri. AI asistent je "
+            "<p>Zdravomat beží v EÚ (Slovensko) na našom vlastnom serveri. AI asistent je "
             "samostatná služba, ktorú si pripájate vy: to, na čo sa v nej pýtate, ide tomuto "
             "asistentovi.</p>"
         ),
-        "back": "Späť na oncofiles.com",
+        "back": "Späť na zdravomat.sk",
         "disc": (
-            "Oncofiles je informačný nástroj pre pacienta a opatrovateľa. Nenahrádza lekára, "
-            "nediagnostikuje a nenavrhuje liečbu. Každý klinický záver si overte u svojho lekára."
+            "Zdravomat je informačný nástroj pre pacienta a jeho blízkych. Nenahrádza lekára, "
+            "nestanovuje diagnózy a nenavrhuje liečbu. Každý medicínsky záver si overte u svojho "
+            "lekára."
         ),
         "legal": (
-            "Claude je ochranná známka Anthropic. Oncofiles s touto spoločnosťou nie je spojený; "
+            "Claude je ochranná známka Anthropic. Zdravomat s touto spoločnosťou nie je spojený; "
             "funguje s jej aplikáciami cez otvorený protokol MCP."
         ),
     },

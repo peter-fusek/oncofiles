@@ -571,7 +571,7 @@ _NEUTRAL = re.compile(
     r"^(\d+|[\d ]+(kB|g/L)|[\d–→ ]+(g/L|×10⁹/L)?( ↑)?|\d+ g/L ↑|\d+ ×10⁹/L ↑"
     r"|WBC|RBC|HGB|HCT|PLT|CEA|g/L|L/L|µg/L|×10⁹/L|×10¹²/L"
     r"|IMG_20270118_lab\.jpg|OCR \+ AI|J|PDF|README\.md|9:41"
-    r"|ChatGPT|Claude|Gemini CLI|Oncofiles|Oncofiles · \w+|\w+|\(oncofiles\)"
+    r"|ChatGPT|Claude|Gemini CLI|Oncofiles|Oncofiles · \w+|· \w+|\w+|\(oncofiles\)"
     r"|limit: 5|document_id: \d+|codes: [A-Z, ]+|oncofiles: fact_series\(code=\"HGB\"\)"
     r"|[+>›↑☰✎✓,])$"
 )
@@ -676,7 +676,7 @@ def test_landing_language_switch_updates_labels_titles_and_restarts_hero():
 def test_no_lock_in_callout_and_eu_first_hosting():
     block = LANDING[LANDING.index('id="no-lock-in"') :]
     block = block[: block.index("</div>")]
-    assert "No lock-in" in block and "Žiadne viazanie" in block
+    assert "No lock-in" in block and "Nie ste nikde viazaní" in block
     assert ".md" in block
     # honest about what is not in Drive
     assert "our database" in block and "našej databáze" in block
@@ -814,7 +814,7 @@ async def test_dashboard_section_is_a_mock_with_the_invented_patient():
     block = _section("dashboard")
     assert "dashboard_feed" in block and "dashboard_feed" in registered
     assert "It loads the data from Oncofiles through the dashboard_feed tool" in block
-    assert "Údaje si načíta z Oncofiles cez nástroj dashboard_feed" in block
+    assert "Údaje si načíta zo Zdravomatu cez nástroj dashboard_feed" in block
     shot = block[block.index('id="artifact-shot"') :]
     # public page: a mock with the invented demo patient, never a real screenshot
     assert "<img" not in shot
