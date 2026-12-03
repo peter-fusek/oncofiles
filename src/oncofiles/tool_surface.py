@@ -77,6 +77,7 @@ USER_TOOLS: frozenset[str] = frozenset(
         "encounter_detail",
         "fact_catalog",
         "fact_series",
+        "imaging_overview",
         "patient_overview",
         "people_and_places",
         "timeline",

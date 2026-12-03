@@ -33,7 +33,9 @@ DOC_LAB = DOC_A + 2
 PAGES_A = [page for page, _ in lx.EXAMPLES[:2]]
 PAGES_B = [page for page, _ in lx.EXAMPLES[2:]]
 ANSWERS = {page: answer for page, answer in lx.EXAMPLES}
-N_PAGES = len(PAGES_A) + len(PAGES_B) + 1
+# model calls = page cards: v14 gives an oncology page with an imaging block two
+# requests (oncology + imaging); + 1 for the lab page
+N_PAGES = sum(len(lx.page_profiles(lx.ONCOLOGY, p)) for p in PAGES_A + PAGES_B) + 1
 TOKENS = 120  # invented completion tokens per mocked answer
 PROMPT_TOKENS = 900
 # Strings that would be patient content if they ever reached a report.
@@ -56,7 +58,7 @@ def chat(system, user, info=None, **kw):
         info["reasoning_tokens"] = 0
     if system == llm_extract.SYSTEM_PROMPT:
         return lab_answer()
-    assert system == lx.SYSTEM_PROMPT
+    assert system in lx.SYSTEM_PROMPTS.values()
     return json.dumps(ANSWERS[user.split("\n", 1)[1]], ensure_ascii=False)
 
 
@@ -207,7 +209,12 @@ async def test_scorecard_report_shape_counts_only_and_writes_no_facts(seeded, lo
     assert set(docs) == {DOC_A, DOC_B, DOC_LAB}
     a = docs[DOC_A]
     assert a["extractor"] == "clinical" and a["pages"] == len(PAGES_A)
-    assert set(a["page"]) == {"1", "2"}
+    # v14: both pages carry a CT block, so each also has its imaging request
+    assert set(a["page"]) == {
+        key for n in range(1, len(PAGES_A) + 1) for key in (str(n), f"{n}:imaging")
+    }
+    assert a["page"]["1"]["profile"] == "oncology"
+    assert a["page"]["1:imaging"]["profile"] == "imaging"
     assert a["page"]["1"]["finish_reason"] == "stop"
     first_page = a["page"]["1"]
     assert first_page["completion_tokens"] == TOKENS
@@ -226,6 +233,10 @@ async def test_scorecard_report_shape_counts_only_and_writes_no_facts(seeded, lo
     # totals
     t = report["totals"]
     assert t["stability"]["pages"] == N_PAGES and t["stability"]["pct_stop"] == 100.0
+    profiles = t["profiles"]
+    assert set(profiles) == {"oncology", "imaging"}  # the lab card has no profile
+    assert sum(p["calls"] for p in profiles.values()) == N_PAGES - 1
+    assert profiles["imaging"]["prompt_tokens_max"] == PROMPT_TOKENS
     assert t["stability"]["timeouts"] == 0 and t["stability"]["truncations"] == 0
     assert t["stability"]["pct_reasoning_over_max"] == 0.0
     assert t["speed"]["completion_tokens_p50"] == TOKENS

@@ -56,7 +56,7 @@ VISIT_LINES = VISIT.splitlines()
 
 def chat_for(answers: dict):
     def chat(system, user, info=None, **kw):
-        assert system == lx.SYSTEM_PROMPT
+        assert system in lx.SYSTEM_PROMPTS.values()
         if info is not None:
             info["finish_reason"] = "stop"
         return json.dumps(answers[user.split("\n", 1)[1]], ensure_ascii=False)
@@ -126,16 +126,17 @@ def _verify(db_vocab, cand, page, category="imaging"):
 
 
 def test_the_prompt_teaches_organ_previous_size_findings_and_conclusion():
-    assert lx.EXTRACTOR_VERSION == "llm-clinical-v12"
-    assert vc.CLINICAL_VERIFIER_VERSION == 6
-    prompt = lx.SYSTEM_PROMPT
+    assert lx.EXTRACTOR_VERSION == "llm-clinical-v14"
+    assert vc.CLINICAL_VERIFIER_VERSION == 7
+    prompt = lx.IMAGING_SYSTEM_PROMPT  # v14: the imaging kinds are their own request
     for needle in ('"previous_size_as_printed"', '"compared_to"', '"findings"',
-                   '"conclusions"', "organ, the side and the segment",
-                   "never to a lesion item of its own"):  # fmt: skip
+                   '"conclusions"', "organ, side and segment",
+                   "never a lesion of its own"):  # fmt: skip
         assert needle in prompt, needle
-    assert CT_PAGE in prompt
-    for kind in ("findings", "conclusions"):
-        assert kind in lx.PROFILE_KINDS[lx.ONCOLOGY]
+    assert CT_PAGE in prompt and CT_PAGE not in lx.SYSTEM_PROMPT
+    for kind in ("lesions", "findings", "conclusions"):
+        assert kind in lx.PROFILE_KINDS[lx.IMAGING]
+        assert kind not in lx.PROFILE_KINDS[lx.ONCOLOGY]
         assert kind not in lx.PROFILE_KINDS[lx.GENERAL]  # the general request is unchanged
     # the organ word opens the sentence, the segment comes later
     assert LUNG["lesion_as_printed"].split()[-1] in LUNG["evidence"]
@@ -252,7 +253,7 @@ async def test_findings_and_conclusion_are_stored_and_re_extraction_replaces_the
 
 def test_union_keys_cover_every_oncology_kind():
     """Every kind a re-run may return has a union key (cycles use their hint)."""
-    for kind in lx.PROFILE_KINDS[lx.ONCOLOGY]:
+    for kind in lx.ONCOLOGY_DOCUMENT_KINDS:
         if kind == "cycles":
             continue
         example = next((it for _, a in lx.EXAMPLES for it in a[kind]), None)
@@ -312,7 +313,7 @@ async def test_a_printed_date_counts_on_any_category(db):
 
 async def test_restated_values_on_a_visit_note_are_stored_undated(db):
     await _doc(db, DOC_VISIT, [VISIT], "consultation")
-    answer = {k: [] for k in lx.PROFILE_KINDS[lx.ONCOLOGY]}
+    answer = {k: [] for k in lx.ONCOLOGY_DOCUMENT_KINDS}
     answer["biomarkers"] = [
         lx._item(
             "biomarkers",

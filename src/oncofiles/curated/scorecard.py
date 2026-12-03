@@ -71,7 +71,9 @@ LAB_KIND = "lab"
 _CODE = re.compile(r"[A-Za-z0-9_:.\-]{1,64}")
 _PAGE_NUMBERS = ("seconds", "prompt_tokens", "completion_tokens", "reasoning_tokens", "items",
                  "date_null_items")  # fmt: skip
-_PAGE_CODES = ("finish_reason", "error_kind", "answer_source")
+_PAGE_CODES = ("finish_reason", "error_kind", "answer_source", "profile")
+# a page key: "<page>", or "<page>:<profile>" for its second request (#1104 v14)
+_PAGE_KEY = re.compile(r"\d+(?::[a-z]+)?")
 _LAB_COUNTS = (
     "rule_facts", "llm_facts", "agree", "agree_machine", "value_mismatch", "date_mismatch",
     "rule_only", "llm_only", "llm_no_value", "llm_uncoded", "parser_crosscheck",
@@ -124,7 +126,7 @@ def page_card(diag: dict) -> dict:
 
 def _pages(entry: dict) -> dict[str, dict]:
     diags = entry.get("page_diagnostics") or {}
-    return {str(n): page_card(d) for n, d in diags.items() if str(n).isdigit()}
+    return {str(n): page_card(d) for n, d in diags.items() if _PAGE_KEY.fullmatch(str(n))}
 
 
 def _base(entry: dict, kind: str) -> dict:
@@ -155,8 +157,59 @@ def clinical_card(entry: dict) -> dict:
         kind = key.split(":", 1)[0]
         items.setdefault(kind, {"machine": 0, "unverified": 0, "dropped": 0})["dropped"] += n
     card.update(items=items, unverified_reasons=_code_counts(entry.get("unverified_reasons")),
-                dropped_reasons=drops)  # fmt: skip
+                dropped_reasons=drops, imaging=imaging_card(entry.get("imaging")))  # fmt: skip
     return card
+
+
+_DIGEST = re.compile(r"[0-9a-f]{12}")
+
+
+def imaging_card(summary) -> dict:
+    """The imaging counts of one clinical document (#1104,
+    ``llm_extract_clinical.imaging_summary``): integers, code counts and
+    examination digests only."""
+    s = summary if isinstance(summary, dict) else {}
+    return {
+        "lesions": int(_num(s.get("lesions")) or 0),
+        "lesions_with_prior": int(_num(s.get("lesions_with_prior")) or 0),
+        "lesions_dated_by": _code_counts(s.get("lesions_dated_by")),
+        "contexts": _code_counts(s.get("contexts")),
+        "examinations": sorted(
+            {d for d in s.get("examinations") or [] if isinstance(d, str) and _DIGEST.fullmatch(d)}
+        ),
+    }
+
+
+def _imaging_totals(cards: list[dict], drops: dict[str, int]) -> dict:
+    """Lesion metrics of the clinical cards (#1104): lesions dated by their
+    examination, previous sizes kept on the lesion (and how many items a
+    model still listed as a lesion of their own, dropped), items per context,
+    and the examinations the page set names: ``examination_mentions`` counts
+    one per document, ``quotes_collapsible`` how many of them are repeats of
+    an examination another document already names (they collapse to one)."""
+    imgs = [c.get("imaging") or {} for c in cards if c.get("extractor") == "clinical"]
+    dated: dict[str, int] = {}
+    contexts: dict[str, int] = {}
+    for i in imgs:
+        for k, v in (i.get("lesions_dated_by") or {}).items():
+            dated[k] = dated.get(k, 0) + v
+        for k, v in (i.get("contexts") or {}).items():
+            contexts[k] = contexts.get(k, 0) + v
+    lesions = sum(i.get("lesions") or 0 for i in imgs)
+    mentions = sum(len(i.get("examinations") or []) for i in imgs)
+    distinct = len({d for i in imgs for d in i.get("examinations") or []})
+    return {
+        "lesions": lesions,
+        "lesions_with_prior": sum(i.get("lesions_with_prior") or 0 for i in imgs),
+        "previous_size_as_lesion_dropped": drops.get("lesions:previous_size_as_lesion", 0),
+        "lesions_dated_by": dict(sorted(dated.items())),
+        "pct_lesions_dated_by_examination": _pct(dated.get("examination", 0), lesions),
+        "pct_lesions_dated_by_document": _pct(dated.get("document", 0), lesions),
+        "contexts": dict(sorted(contexts.items())),
+        "examinations": distinct,
+        "examination_mentions": mentions,
+        "quotes_collapsible": mentions - distinct,
+    }
 
 
 def lab_card(entry: dict) -> dict:
@@ -244,6 +297,26 @@ def _dates(pages: list[dict]) -> dict:
     return out
 
 
+def _profile_totals(pages: list[dict]) -> dict[str, dict]:
+    """Per request profile (#1104 v14: oncology, imaging, general): model
+    calls, prompt-token headroom and speed. A page card without a profile
+    (a lab card, an older report) is left out."""
+    out: dict[str, dict] = {}
+    for profile in sorted({p["profile"] for p in pages if p.get("profile")}):
+        mine = [p for p in pages if p.get("profile") == profile]
+        prompts = [p["prompt_tokens"] for p in mine if p.get("prompt_tokens") is not None]
+        seconds = [p["seconds"] for p in mine if p.get("seconds") is not None]
+        out[profile] = {
+            "calls": len(mine),
+            "prompt_tokens_max": max(prompts) if prompts else None,
+            "seconds_p95": percentile(seconds, 0.95),
+            "truncations": sum(
+                1 for p in mine if p["finish_reason"] == "length" or p["error_kind"] == "truncated"
+            ),
+        }
+    return out
+
+
 def totals(cards: list[dict], *, requested: int = 0, missing: int = 0) -> dict:
     """Sums over the document cards — counts, percentages and codes only."""
     pages = [p for c in cards for p in (c.get("page") or {}).values()]
@@ -310,6 +383,7 @@ def totals(cards: list[dict], *, requested: int = 0, missing: int = 0) -> dict:
             "prompt_tokens_p95": percentile(prompts, 0.95),
             "prompt_tokens_max": max(prompts) if prompts else None,
         },
+        "profiles": _profile_totals(pages),
         "trust": {
             "items": machine + unverified,
             "machine": machine,
@@ -322,6 +396,7 @@ def totals(cards: list[dict], *, requested: int = 0, missing: int = 0) -> dict:
         },
         "lab": lab,
         "dates": _dates(pages),
+        "imaging": _imaging_totals(cards, drops),
     }
 
 

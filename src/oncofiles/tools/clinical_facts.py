@@ -16,7 +16,7 @@ from datetime import UTC, date, datetime
 
 from fastmcp import Context
 
-from oncofiles import source_refs
+from oncofiles import imaging_exams, source_refs
 from oncofiles.curated.facts_rules import _unit_key
 from oncofiles.database._facts import LLM_LAB_FAMILY
 from oncofiles.fact_labels import (
@@ -504,6 +504,86 @@ def _hidden_twins(rows: list[dict]) -> dict[int, tuple[dict, dict, dict]]:
     }
 
 
+async def _imaging_ranking(db, pid: str) -> tuple[imaging_exams.Ranking, dict, dict]:
+    """The read-time examination ranking of one patient (#1104) over EVERY
+    imaging row naming an examination (never a date or cursor window: the
+    shown row of an examination must not depend on the window), with the
+    fact rows and procedure rows by id."""
+    rows = await db.imaging_exam_rows(patient_id=pid)
+    ranking = imaging_exams.rank(pid, rows["facts"], rows["procedures"])
+    return (
+        ranking,
+        {r["id"]: r for r in rows["facts"]},
+        {r["id"]: r for r in rows["procedures"]},
+    )
+
+
+def _imaging_hidden_entry(entity: str, hidden: dict, rows: dict, gone_id: int) -> dict:
+    """A timeline ``duplicates`` entry of an imaging row hidden behind another
+    row of its examination (#1104), with both provenances (row ids)."""
+    gone, keep = rows[gone_id], rows[hidden["keep"]]
+    id_key = "fact_id" if entity == "fact" else "procedure_id"
+    entry: dict = {
+        "at": gone.get("effective_at"), "reason": hidden["reason"],
+        "examination_id": hidden["examination_id"],
+        "removed": {id_key: gone_id, "document_id": gone.get("source_document_id"),
+                    "page": gone.get("page_number")},
+        "kept": {id_key: keep["id"], "document_id": keep.get("source_document_id"),
+                 "at": keep.get("effective_at"), "page": keep.get("page_number")},
+    }  # fmt: skip
+    if entity == "fact":
+        entry["code"] = gone.get("code")
+        entry["value"] = gone.get("value_canonical")
+    else:
+        entry["entity"] = "procedure"
+    return entry
+
+
+def _exam_sources(ranking, rows: dict, ids: dict, row_id: int) -> list[dict]:
+    """``sources`` of a shown imaging fact standing for identical copies of
+    its examination (#1104): itself first, then each copy (stable fact id,
+    document, page). Empty when it stands for no copy."""
+    copies = ranking.sources.get(row_id)
+    if not copies:
+        return []
+    out = []
+    for rid in (row_id, *copies):
+        r = rows[rid]
+        src: dict = {"id": ids.get(rid), "document_id": r.get("source_document_id")}
+        if r.get("page_number") is not None:
+            src["page"] = r["page_number"]
+        out.append(src)
+    return out
+
+
+def _feed_exam_keys(ranking, rows: dict, ids: dict, row_id: int) -> dict:
+    """Optional feed keys of an imaging fact (#1104): ``examination_id``,
+    ``source_role``, ``context`` and ``sources`` (collapsed copies)."""
+    out = ranking.fact_info(row_id)
+    if sources := _exam_sources(ranking, rows, ids, row_id):
+        out["sources"] = sources
+    return out
+
+
+def _feed_imaging_duplicate(
+    hidden: dict, gone: dict, fact_id: str, at: str, rows: dict, ids: dict
+) -> dict:
+    """A feed fact hidden behind another row of its examination (#1104), in
+    the shape of the #802 ``duplicates`` entries plus ``examination_id``."""
+    keep = rows[hidden["keep"]]
+    row: dict = {"id": fact_id, "code": gone["code"], "at": at, "reason": hidden["reason"],
+                 "document_id": gone["source_document_id"],
+                 "examination_id": hidden["examination_id"]}  # fmt: skip
+    if gone.get("page_number") is not None:
+        row["page"] = gone["page_number"]
+    kept: dict = {"id": ids.get(keep["id"]), "at": _iso_at(keep.get("effective_at")),
+                  "document_id": keep.get("source_document_id")}  # fmt: skip
+    if keep.get("page_number") is not None:
+        kept["page"] = keep["page_number"]
+    row["kept"] = kept
+    return row
+
+
 def _twin_entry(twin: tuple[dict, dict, dict]) -> dict:
     """The ``_dedupe`` entry with the page of both rows (provenance)."""
     d, gone, keep = twin
@@ -860,6 +940,12 @@ async def timeline(
     documents (same code, day and value, a report quote, or the same value
     inside a printed date range) is shown once, as in fact_series; every
     hidden row is listed in ``duplicates`` with both documents and pages.
+    An imaging row that names its examination carries ``examination_id`` and
+    ``source_role`` (result = radiology report, quote = a visit report
+    repeating it, request / history = restated); a quote or history row of an
+    examination whose report (or a quote) is in the record is hidden behind it
+    (``duplicates`` reason ``quoted_examination`` / ``history``), imaging
+    procedures too; identical rows of one role are grouped (see imaging_overview).
     Every row has ``source_ref`` (document id, fact_id for a fact, page,
     title, date with date_kind, verification, ``drive_url`` = "View original",
     ``dashboard_url`` = "Open in Oncofiles"). Read-only.
@@ -875,9 +961,23 @@ async def timeline(
         # the kept row must be on the timeline itself (an abnormal value): an
         # abnormal value is never hidden behind a twin printed without a flag
         hidden = {rid: t for rid, t in twins.items() if t[2]["flag"] is not None}
+    # #1104: an examination's quotes and history mentions behind its best source
+    # (imaging facts and procedures of a lower role than its best source).
+    # Identical rows of one role stay and are grouped below (``sources``).
+    img_rank, img_facts, img_procs = None, {}, {}
+    if not kinds or any(k in ("imaging", "procedure") for k in kinds):
+        img_rank, img_facts, img_procs = await _imaging_ranking(db, pid)
+    lower = (imaging_exams.REASON_QUOTED, imaging_exams.REASON_HISTORY)
+    img_hidden = {
+        "fact": {i: h for i, h in (img_rank.hidden_facts if img_rank else {}).items()
+                 if h["reason"] in lower},
+        "procedure": {i: h for i, h in (img_rank.hidden_procedures if img_rank else {}).items()
+                      if h["reason"] in lower},
+    }  # fmt: skip
     fetched = await db.timeline_rows(
-        patient_id=pid, date_from=date_from, date_to=date_to, kinds=kinds, limit=lim + len(hidden)
-    )
+        patient_id=pid, date_from=date_from, date_to=date_to, kinds=kinds,
+        limit=lim + len(hidden) + sum(len(v) for v in img_hidden.values()),
+    )  # fmt: skip
     rows: list[dict] = []
     duplicates: list[dict] = []
     for r in fetched:
@@ -889,9 +989,17 @@ async def timeline(
             if r["entity"] == "fact" and r["kind"] in DEDUPE_CATEGORIES
             else None
         )
+        img = img_hidden.get(r["entity"], {}).get(r["entity_id"])
         if twin:  # hidden rows are listed up to the last shown day
             duplicates.append(_twin_entry(twin))
+        elif img:
+            source = img_facts if r["entity"] == "fact" else img_procs
+            duplicates.append(_imaging_hidden_entry(r["entity"], img, source, r["entity_id"]))
         elif not full:
+            if img_rank and r["entity"] == "fact":
+                r.update(img_rank.fact_info(r["entity_id"]))  # optional keys only
+            elif img_rank and r["entity"] == "procedure":
+                r.update(img_rank.procedure_info(r["entity_id"]))
             rows.append(r)
     rows = group_llm(rows, _timeline_key, page_key="page_number", id_key="entity_id")
     doc_ids = {r.get("source_document_id") for r in rows}
@@ -1216,6 +1324,39 @@ def _imaging_extras(r: dict, *, feed: bool = False) -> dict:
     return out
 
 
+async def _detail_exam_keys(db, pid: str, facts: list[dict]) -> dict[int, dict]:
+    """Optional ``document_detail`` keys of the imaging facts of one document
+    (#1104): ``examination_id``, ``source_role``, ``context``; ``hidden_by``
+    ({reason, kept: {fact_id, document_id, page}}) when the timeline and the
+    feed show another row of its examination instead; ``sources`` when it
+    stands for identical copies. The document keeps every fact."""
+    if not any(f.get("category") == "imaging" for f in facts):
+        return {}
+    ranking, rows, _ = await _imaging_ranking(db, pid)
+    mine = [f["id"] for f in facts if f["id"] in ranking.fact_member]
+    if not mine:
+        return {}
+    related = set(mine)
+    for rid in mine:
+        if hidden := ranking.hidden_facts.get(rid):
+            related.add(hidden["keep"])
+        related.update(ranking.sources.get(rid, ()))
+    ids = await db.fact_ids_for_rows(patient_id=pid, row_ids=sorted(related))
+    out: dict[int, dict] = {}
+    for rid in mine:
+        keys = ranking.fact_info(rid)
+        if hidden := ranking.hidden_facts.get(rid):
+            keep = rows[hidden["keep"]]
+            kept = {"fact_id": ids.get(keep["id"]), "document_id": keep.get("source_document_id")}
+            if keep.get("page_number") is not None:
+                kept["page"] = keep["page_number"]
+            keys["hidden_by"] = {"reason": hidden["reason"], "kept": kept}
+        if sources := _exam_sources(ranking, rows, ids, rid):
+            keys["sources"] = sources
+        out[rid] = keys
+    return out
+
+
 async def document_detail(ctx: Context, document_id: int, patient_slug: str | None = None) -> str:
     """One document: metadata, doctor/institution, the facts extracted from it, links.
 
@@ -1224,7 +1365,10 @@ async def document_detail(ctx: Context, document_id: int, patient_slug: str | No
     ``source_ref`` (each fact with its stable ``fact_id``). A fact printed
     under a date range carries ``date_precision="range"`` with
     ``at_from``/``at_to``: for a range, ``at`` is the latest possible day, not
-    a sample date. Read-only.
+    a sample date. An imaging fact naming its examination also has
+    ``examination_id``, ``source_role``, ``context``, ``hidden_by`` when the
+    timeline and the feed show its examination's report instead, and
+    ``sources`` when it stands for identical quotes. Read-only.
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
@@ -1240,6 +1384,7 @@ async def document_detail(ctx: Context, document_id: int, patient_slug: str | No
     doc["gdrive_url"] = doc_ref["drive_url"]
     doc["dashboard_url"] = doc_ref["dashboard_url"]
     doc["source_ref"] = doc_ref
+    exam_keys = await _detail_exam_keys(db, pid, facts)
     return _dump(
         {
             "document": doc,
@@ -1262,6 +1407,7 @@ async def document_detail(ctx: Context, document_id: int, patient_slug: str | No
                     "source_ref": _source_ref(f, docs, tokens, fact_ids),
                     **_detail_extras(f),
                     **_imaging_extras(f),
+                    **exam_keys.get(f["id"], {}),
                 }
                 for f in facts
             ],  # fmt: skip
@@ -1269,6 +1415,185 @@ async def document_detail(ctx: Context, document_id: int, patient_slug: str | No
             "note": UNVERIFIED_NOTE + " " + RANGE_AT_NOTE,
         }
     )
+
+
+IMAGING_NOTE = (
+    "One entry per imaging examination (modality, body region and date as printed). The "
+    "radiology report is the result; a visit report repeating its findings is a quote; a "
+    "request's epicrisis is history, never a new result. Data are shown from the best source: "
+    "quotes are hidden behind the report, identical quotes count once. result_only_quoted: "
+    "the radiology report itself is not in the record (suggest uploading it). "
+    "remeasured_prior: a report's previous size of a lesion differs from the size the earlier "
+    "report printed for the same organ and segment; reported, not an error. Lesions of two "
+    "examinations are never linked here (#1102)."
+)
+
+
+def _exam_fact(r: dict, ids: dict) -> dict:
+    """The provenance keys of one fact in ``imaging_overview``."""
+    out: dict = {"fact_id": ids.get(r["id"]), "document_id": r.get("source_document_id")}
+    if r.get("page_number") is not None:
+        out["page"] = r["page_number"]
+    out["verification"] = r.get("verification")
+    out.update(_llm_marks(r))
+    return out
+
+
+def _exam_lesion(r: dict, meta: dict, ids: dict) -> dict:
+    out: dict = {"label": r.get("label_original")}
+    out.update({k: meta[k] for k in _LESION_PLACE_KEYS if meta.get(k)})
+    if r.get("value_canonical") is not None:
+        out["value"], out["unit"] = r["value_canonical"], "mm"
+    if r.get("value_text"):
+        out["value_text"] = r["value_text"]
+    if meta.get("dims_mm"):
+        out["dims_mm"] = meta["dims_mm"]
+    out.update(_prior(meta))
+    if meta.get("is_example"):
+        out["is_example"] = True
+    return {**out, **_exam_fact(r, ids)}
+
+
+def _remeasured(lesion: dict, meta: dict, exam, ranking, ids: dict) -> dict | None:
+    """A lesion whose same-report previous size (in mm) differs from the size
+    the compared earlier examination's report printed for the same organ and
+    segment (exactly one such examination and lesion; else nothing)."""
+    from oncofiles.curated import imaging_exam
+
+    prior, when = meta.get("previous_size_mm"), meta.get("compared_to_date")
+    organ, segment = imaging_exam.fold(meta.get("organ")), imaging_exam.fold(meta.get("segment"))
+    if prior is None or not when or not organ or not segment:
+        return None
+    modality = imaging_exam.modality_of(meta.get("compared_to"))
+    earlier = [
+        e for e in ranking.examinations.values()
+        if e is not exam and (not modality or e.identity["modality"] == modality)
+        and (when.startswith(e.identity["date"]) or e.identity["date"].startswith(when))
+    ]  # fmt: skip
+    if len(earlier) != 1:
+        return None
+    hits = []
+    for m in earlier[0].members:
+        if m.entity != "fact" or m.id in ranking.hidden_facts or m.row.get("code") != "LESION_SIZE":
+            continue
+        if (imaging_exam.fold(m.meta.get("organ")), imaging_exam.fold(m.meta.get("segment"))) == (
+            organ, segment,
+        ):  # fmt: skip
+            hits.append(m)
+    if len(hits) != 1 or hits[0].row.get("value_canonical") is None:
+        return None
+    then = hits[0].row["value_canonical"]
+    if abs(float(then) - float(prior)) < 1e-6:
+        return None
+    return {
+        "fact_id": lesion.get("fact_id"), "label": lesion.get("label"), "prior_value": prior,
+        "earlier_value": then, "unit": "mm", "earlier_examination_id": earlier[0].id,
+        "earlier_fact_id": ids.get(hits[0].id),
+    }  # fmt: skip
+
+
+async def imaging_overview(ctx: Context, patient_slug: str | None = None) -> str:
+    """Imaging examinations (CT, MR, PET, USG, ...), newest first: one entry per
+    examination, however many documents repeat it.
+
+    Per examination: ``examination_id``, ``modality``, ``region`` (body region
+    words as printed, folded), ``names_as_printed``, ``date`` with
+    ``date_precision`` (day or month, as printed); ``documents`` by role:
+    ``result`` (the radiology report), ``quote`` (a visit report repeating its
+    findings), ``request`` (a request's epicrisis) and ``history`` (an
+    anamnesis), with ``counts``; ``shown_from`` (the best role present, whose
+    rows are shown); ``organ_status`` (findings: site, finding, mention
+    ``described`` / ``explicitly_absent``); ``conclusion`` (the radiologist's
+    conclusion and printed response); ``lesions`` (measured lesions in mm, with
+    the same-report previous size ``prior_*``); ``flags``:
+    ``result_only_quoted`` (no radiology report in the record) and
+    ``remeasured_prior`` (a previous size differs from the earlier report's
+    value: reported, not an error). Every row has its document, page, stable
+    ``fact_id`` and verification. Rows read before examinations were recorded
+    are counted in ``rows_without_examination``. Read-only.
+    """
+    pid = await _resolve_patient_id(patient_slug, ctx)
+    db = _get_db(ctx)
+    ranking, rows, _ = await _imaging_ranking(db, pid)
+    ids = await db.fact_ids_for_rows(patient_id=pid, row_ids=sorted(rows))
+    exams = sorted(
+        ranking.examinations.values(), key=lambda e: (e.identity["date"], e.key), reverse=True
+    )
+    out = []
+    for exam in exams:
+        by_role = exam.roles()
+        documents: dict[str, list[dict]] = {}
+        for role, members in by_role.items():
+            seen: dict[int, dict] = {}
+            for m in members:
+                did = m.row.get("source_document_id")
+                if did is not None and did not in seen:
+                    seen[did] = {"document_id": did, "category": m.row.get("document_category"),
+                                 "date": m.row.get("document_date")}  # fmt: skip
+            if seen:
+                documents[role] = list(seen.values())
+        names = sorted({
+            n for m in exam.members
+            for n in ((m.row.get("printed_text") if m.entity == "procedure"
+                       else (m.meta.get("printed") or {}).get("exam_as_printed")),)
+            if n
+        })  # fmt: skip
+        shown = [m for m in exam.members if m.entity == "fact" and m.id not in ranking.hidden_facts]
+        shown.sort(key=lambda m: (m.row.get("page_number") or 0, m.id))
+        lesions, status, conclusions, remeasured = [], [], [], []
+        for m in shown:
+            r, code = m.row, m.row.get("code")
+            if code == "LESION_SIZE":
+                lesion = _exam_lesion(r, m.meta, ids)
+                lesions.append(lesion)
+                if flag := _remeasured(lesion, m.meta, exam, ranking, ids):
+                    remeasured.append(flag)
+            elif code == "IMAGING_FINDING":
+                item: dict = {"site": r.get("label_original"), "finding": r.get("value_text")}
+                item.update(_imaging_extras(r))
+                status.append({**item, **_exam_fact(r, ids)})
+            elif code == "IMAGING_CONCLUSION":
+                item = {"text": r.get("value_text")}
+                if m.meta.get("response_printed"):
+                    item["response"] = m.meta["response_printed"]
+                conclusions.append({**item, **_exam_fact(r, ids)})
+        hidden = [ranking.hidden_facts[m.id] for m in exam.members if m.id in ranking.hidden_facts
+                  and m.entity == "fact"]  # fmt: skip
+        best_role = min(exam.members, key=lambda m: m.rank).role
+        counts = {role: len(documents.get(role, [])) for role in imaging_exams.ROLES}
+        counts["quote_copies_collapsed"] = sum(
+            1 for h in hidden if h["reason"] in (imaging_exams.REASON_QUOTE_COPY,
+                                                 imaging_exams.REASON_REPORT_COPY)
+        )  # fmt: skip
+        counts["hidden_behind_best_source"] = sum(
+            1 for h in hidden if h["reason"] in (imaging_exams.REASON_QUOTED,
+                                                 imaging_exams.REASON_HISTORY)
+        )  # fmt: skip
+        out.append({
+            "examination_id": exam.id,
+            "modality": exam.identity["modality"],
+            "region": exam.identity["region"] or None,
+            "names_as_printed": names,
+            "date": exam.identity["date"],
+            "date_precision": exam.identity["precision"],
+            "documents": documents,
+            "counts": counts,
+            "shown_from": best_role,
+            "organ_status": status,
+            "conclusion": conclusions,
+            "lesions": lesions,
+            "flags": {
+                "result_only_quoted": not by_role[imaging_exams.RESULT],
+                "remeasured_prior": remeasured,
+            },
+        })  # fmt: skip
+    unanchored = await db.imaging_rows_without_examination(patient_id=pid)
+    return _dump({
+        "examinations": out,
+        "rows_without_examination": unanchored,
+        "note": IMAGING_NOTE,
+        "llm_note": LLM_NOTE,
+    })  # fmt: skip
 
 
 async def encounter_detail(ctx: Context, encounter_id: int, patient_slug: str | None = None) -> str:
@@ -1358,6 +1683,13 @@ async def dashboard_feed(
       one is listed in ``duplicates`` as {id, code, at, reason, document_id,
       page, kept: {id, at, document_id, page}} on the page where its own
       (at, id) falls. Stored rows are never merged or deleted.
+    * An imaging fact that names its examination carries ``examination_id``,
+      ``source_role`` (result | quote | request | history) and ``context``.
+      Per examination the radiology report wins: a quote or history row with
+      the same code is listed in ``duplicates`` (reason ``quoted_examination``,
+      or ``history`` behind a quote) with ``examination_id``; identical rows of
+      one examination are returned once with ``sources`` ({id, document_id,
+      page}), the others listed as ``quote_copy`` / ``report_copy``.
     * Pages of at most ``limit`` facts (default 1000, max 2000) and about 140 kB,
       ordered by (at, id). Pass ``next_cursor`` back as ``cursor`` until it is null.
 
@@ -1403,6 +1735,12 @@ async def dashboard_feed(
     every = [r for _, _, r in dated]
     units = _unit_sources(every, conversions, canon) if dedupe else ({}, set())
     refs = _ref_sources(every, twins, conversions, units, canon) if dedupe else {}
+    # #1104: imaging rows ranked per examination over every row of the patient
+    # (a separate full read, so the since / cursor window never changes it)
+    img_rank, img_rows, img_ids = None, {}, {}
+    if "imaging" in categories:
+        img_rank, img_rows, _ = await _imaging_ranking(db, pid)
+        img_ids = await db.fact_ids_for_rows(patient_id=pid, row_ids=list(img_rows))
 
     # One stream ordered by (at, id): kept facts and hidden duplicates alike.
     # The hidden set does not depend on the cursor, so every position is
@@ -1412,6 +1750,8 @@ async def dashboard_feed(
         if (since_at and at < since_at) or (after and (at, fact_id) <= after):
             continue
         twin = twins.get(r["id"])
+        if twin is None and img_rank and r["id"] in img_rank.hidden_facts:
+            twin = img_rank.hidden_facts[r["id"]]  # a dict: hidden behind its examination
         stream.append((at, fact_id, r, twin))
     stream.sort(key=lambda c: (c[0], c[1]))
     window, n_facts = [], 0
@@ -1425,9 +1765,13 @@ async def dashboard_feed(
     def cited(item) -> list[int]:
         r, twin = item[2], item[3]
         docs_ = [r["source_document_id"]]
-        if twin:
+        if isinstance(twin, dict):  # #1104
+            docs_.append(img_rows[twin["keep"]]["source_document_id"])
+        elif twin:
             docs_.append(twin[2]["source_document_id"])
         else:
+            for copy in img_rank.sources.get(r["id"], ()) if img_rank else ():
+                docs_.append(img_rows[copy]["source_document_id"])
             if r["id"] in refs:
                 docs_.append(refs[r["id"]]["ref_document_id"])
             if r["id"] in units[0]:
@@ -1458,7 +1802,12 @@ async def dashboard_feed(
                 r, fact_id, at, conversions, refs.get(r["id"]), units[0].get(r["id"])
             )
             entry.update(_imaging_extras(r, feed=True))  # #1095, optional keys only
+            if img_rank:  # #1104, optional keys only
+                entry.update(_feed_exam_keys(img_rank, img_rows, img_ids, r["id"]))
             target = out["facts"]
+        elif isinstance(twin, dict):
+            entry = _feed_imaging_duplicate(twin, r, fact_id, at, img_rows, img_ids)
+            target = out["duplicates"]
         else:
             entry, target = _feed_duplicate(twin, fact_id, at, fact_ids), out["duplicates"]
         cost = len(_compact(entry).encode()) + 1
@@ -1489,6 +1838,7 @@ def register(mcp):
         fact_series,
         document_detail,
         document_text,
+        imaging_overview,
         encounter_detail,
         people_and_places,
         dashboard_feed,

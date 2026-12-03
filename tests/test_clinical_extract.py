@@ -51,7 +51,7 @@ HARD_TABLES = (
 
 def model_chat(system, user, info=None, **kw):
     """The mocked local model: the worked-example answer of the page it is shown."""
-    assert system == lx.SYSTEM_PROMPT
+    assert system in lx.SYSTEM_PROMPTS.values()
     if info is not None:
         info["finish_reason"] = "stop"
     return json.dumps(ANSWERS[user.split("\n", 1)[1]], ensure_ascii=False)
@@ -181,9 +181,10 @@ EXAMPLE_CATEGORY = {
     lx._EX4: "report",
     lx._EX5: "imaging",
     lx._EX6: "report",
-    lx._EX7: "imaging",
+    lx._EX7: "report",  # #1104: a visit report quoting a CT block
     lx._EX8: "imaging",
     lx._EX9: "imaging",
+    lx._EX10: "referral",  # #1104: a request restating history
 }
 
 
@@ -218,8 +219,8 @@ def test_normalisation_drops_items_without_evidence_or_required_values():
 
 
 def test_parse_answer_is_robust():
-    body = json.dumps({"diagnoses": [], "lesions": [{"x": 1}]})
-    assert lx.parse_answer(f"<think>hm</think>```json\n{body}\n```")["lesions"] == [{"x": 1}]
+    body = json.dumps({"diagnoses": [], "medications": [{"x": 1}]})
+    assert lx.parse_answer(f"<think>hm</think>```json\n{body}\n```")["medications"] == [{"x": 1}]
     assert lx.parse_answer(f"Here: {body} done")["cycles"] == []
     with pytest.raises(llm.LocalLLMError):
         lx.parse_answer("no json at all")
@@ -393,9 +394,11 @@ async def test_lesion_size_without_a_clear_printed_unit_stays_unverified(db, can
 def test_the_cm_worked_example_copies_the_label_as_printed():
     page, answer = next((p, a) for p, a in lx.EXAMPLES if "cm" in p)
     (lesion,) = answer["lesions"]
-    assert lesion["unit_as_printed"] == "cm" and "2028" in lesion["date_as_printed"]
-    assert lesion["lesion_as_printed"] in page  # copied, never "liver S6"
-    assert "null if not printed" in lx.SYSTEM_PROMPT
+    # #1104: the quoted CT block dates the lesion through its heading line
+    assert lesion["unit_as_printed"] == "cm" and "2031" in lesion["exam_date_as_printed"]
+    assert lesion["date_evidence"] in page and lesion["date_as_printed"] is None
+    assert all(w in page for w in lesion["lesion_as_printed"].split())  # never "liver S6"
+    assert "null if not printed" in lx.IMAGING_SYSTEM_PROMPT
 
 
 def test_dates_keep_their_printed_precision():
@@ -501,10 +504,13 @@ async def test_round_trip_stores_every_kind_with_provenance(seeded):
     assert json.loads(june["metadata_json"])["imaging_procedure_id"] == procs["CT"]["id"]
     two_d = next(r for r in lesions if r["value_text"] == "23 x 18")
     assert two_d["value_canonical"] == 23 and two_d["param"] == "Pečeň S7"
-    # #1095: undated on a genetics document → no document date, never machine
-    assert two_d["occurred_at"] is None and two_d["verification"] == "unverified"
+    # #1095: never the document date of a genetics document; #1104: dated by its
+    # examination, the date printed in the block heading (its date evidence)
     two_meta = json.loads(two_d["metadata_json"])
-    assert two_meta["unverified_reasons"] == ["date_missing"]
+    assert two_d["occurred_at"] == "2027-07-12" and two_d["verification"] == "machine"
+    assert two_meta["date_source"] == "examination" and "unverified_reasons" not in two_meta
+    assert two_meta["context"] == "quoted_examination"  # not an imaging report
+    assert two_meta["examination_key"].startswith("CT|2027-07-12|")
     assert (two_meta["previous_size_printed"], two_meta["previous_dims_mm"]) == (
         "27 x 20", [27, 20],
     )  # fmt: skip
@@ -698,8 +704,9 @@ async def test_preview_writes_nothing_and_reports_counts_only(seeded, local_mode
     assert await _snapshot(db) == before
     totals = job["report"]["totals"]
     taught = [it for p in PAGES_A + PAGES_B for it in ANSWERS[p]["lesions"]]
-    dated = sum(1 for it in taught if it["date_as_printed"])
-    # #1095: on a report / discharge document an undated lesion gets no date
+    dated = sum(1 for it in taught if it["date_as_printed"] or it["exam_date_as_printed"])
+    # #1095: on a report / discharge document an undated lesion gets no date;
+    # #1104: a lesion under a dated examination heading is dated by it
     assert totals["counts"]["lesions"] == {"machine": dated, "unverified": len(taught) - dated}
     assert totals["counts"]["diagnoses"]["machine"] == len(["C18.7", "meta", "C20"])
     assert all(d["result"] == "previewed" for d in job["report"]["documents"])
@@ -879,14 +886,23 @@ def _reasoning_chat(body_for):
         if info is not None:
             info["finish_reason"] = "stop"
             info["raw_content"] = ""
-            info["reasoning_content"] = body_for(user.split("\n", 1)[1])
+            info["reasoning_content"] = body_for(user.split("\n", 1)[1], system)
         return ""
 
     return chat
 
 
+def _profile_answer(page: str, system: str) -> dict:
+    """The taught answer of a page cut to the kinds of the request it got
+    (v14: the oncology and the imaging request ask for disjoint kinds)."""
+    profile = next(p for p, s in lx.SYSTEM_PROMPTS.items() if s == system)
+    return {k: ANSWERS[page][k] for k in lx.PROFILE_KINDS[profile]}
+
+
 async def test_answer_only_in_reasoning_channel_is_read(db):
-    one_json = _reasoning_chat(lambda page: json.dumps(ANSWERS[page], ensure_ascii=False))
+    one_json = _reasoning_chat(
+        lambda page, system: json.dumps(_profile_answer(page, system), ensure_ascii=False)
+    )
     via_reasoning = await _extract(db, PAGES_A, chat=one_json)
     via_content = await _extract(db, PAGES_A)
     assert via_reasoning["page_errors"] == 0
@@ -900,13 +916,16 @@ async def test_answer_only_in_reasoning_channel_is_read(db):
     assert all(c["machine"] == 0 for c in via_reasoning["counts"].values())
     assert via_reasoning["unverified_reasons"].get("llm_reasoning_channel") == total
     assert all(it["verification"] == "unverified" for it in via_reasoning["items"])
-    assert via_reasoning["answer_sources"] == {"reasoning": len(PAGES_A)}
-    assert via_content["answer_sources"] == {"content": len(PAGES_A)}
+    # one source per model call (v14: an oncology page with an imaging block gets two)
+    calls = sum(via_content["calls_by_profile"].values())
+    assert calls == 2 * len(PAGES_A)
+    assert via_reasoning["answer_sources"] == {"reasoning": calls}
+    assert via_content["answer_sources"] == {"content": calls}
 
 
 async def test_ambiguous_reasoning_channel_leaves_page_not_assessed(db):
-    def draft_plus_final(page):
-        answer = json.dumps(ANSWERS[page], ensure_ascii=False)
+    def draft_plus_final(page, system):
+        answer = json.dumps(_profile_answer(page, system), ensure_ascii=False)
         return f"draft {answer} final {answer}"
 
     out = await _extract(db, PAGES_A[:1], chat=_reasoning_chat(draft_plus_final))
@@ -995,7 +1014,11 @@ async def test_preview_overrides_are_used_and_echoed(seeded, local_model, monkey
                 "presence_penalty": 1.5, "max_tokens": 4000, "timeout": 300.0}  # fmt: skip
     assert seen and all(s == expected for s in seen)
     doc = report["documents"][0]
-    assert set(doc["page_diagnostics"]) == {"1", "2"} and doc["warnings"] == []
+    # v14: both pages carry a CT block, so each also gets the imaging request
+    assert set(doc["page_diagnostics"]) == {
+        key for n in range(1, len(PAGES_A) + 1) for key in (str(n), f"{n}:imaging")
+    }
+    assert doc["warnings"] == []
     assert all(p["sampling"] == "qwen" for p in doc["page_diagnostics"].values())
     # a later preview without overrides is back on the env settings
     tool._reocr_jobs.clear()
