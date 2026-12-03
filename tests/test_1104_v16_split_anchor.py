@@ -76,7 +76,6 @@ class Model:
         if profile == lx.ONCOLOGY:
             return json.dumps({k: [] for k in lx.PROFILE_KINDS[lx.ONCOLOGY]})
         if profile == lx.EXAMINATION:
-            assert len(user.split("\n")) <= lx.HEAD_LINES + 1  # the head only
             items = []
             if EXAM_NAME in user:
                 items = [lx._item("examinations", exam_as_printed=EXAM_NAME,

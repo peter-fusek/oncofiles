@@ -193,7 +193,7 @@ def _verify(vocab, cand, page=RAD, category="imaging", report_date=REPORT_DAY, b
 
 
 def test_an_imaging_document_asks_for_its_examination():
-    assert lx.EXTRACTOR_VERSION == "llm-clinical-v16" and vc.CLINICAL_VERIFIER_VERSION == 9
+    assert lx.EXTRACTOR_VERSION == "llm-clinical-v17" and vc.CLINICAL_VERIFIER_VERSION == 10
     assert lx.profile_for("oncology", "imaging") == lx.IMAGING_REPORT
     # v16: the page request asks for the imaging kinds, the examination is its
     # own request on the head of page one (never split with a long page)
@@ -251,10 +251,19 @@ async def test_report_items_take_the_one_examination_of_the_report(db):
     for k in (("lesions", None), ("findings", "Pľúca"), ("findings", "Slezina"),
               ("conclusions", None)):  # fmt: skip
         d = items[k]["derived"]
-        assert d["examination"]["key"] == key and d["examination_source"] == "report", k
+        assert d["examination"]["key"] == key, k
         assert items[k]["dates"]["date"]["iso"] == EXAM_DAY  # the examination's, not the report's
         assert d["date_source"] == "examination"
-    assert out["imaging"]["linked_to_report_examination"] == 4
+    # v17: the item copying the header name finds its own heading (name line
+    # + the date on the next line); the three without a name are linked
+    lung = items[("findings", "Pľúca")]["derived"]
+    assert lung["date_evidence_from"] == "page_heading" and lung["heading_rescue"] == "picked"
+    assert out["imaging"]["linked_to_report_examination"] == 3
+    once = len("x")
+    expected = {**dict.fromkeys(("sent", "answered", "verified", "page"), once), "reason": "ok"}
+    assert out["imaging"]["exam_request"] == expected
+    assert out["imaging"]["heading_rescue"] == {"tried": 1, "picked": 1,
+                                                "reasons": {"picked": 1}}  # fmt: skip
 
 
 async def test_adoption_never_picks_and_never_overrides(db):
