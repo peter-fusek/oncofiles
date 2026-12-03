@@ -56,6 +56,11 @@ MAIN_PATHS = (
 @pytest.fixture(autouse=True)
 def _no_rate_limit(monkeypatch):
     monkeypatch.setenv("RATE_LIMIT_ENABLED", "false")
+    # /health is requested here: its #1012 memory failsafe must never send
+    # SIGTERM to the test process (a long pytest run passes the ceiling)
+    from oncofiles import memory_ceiling
+
+    monkeypatch.setattr(memory_ceiling, "check", lambda *_a, **_k: "ok")
 
 
 @pytest.fixture
