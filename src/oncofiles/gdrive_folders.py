@@ -29,6 +29,11 @@ ALL_FOLDERS = CATEGORY_FOLDERS + METADATA_FOLDERS
 # Patient-type-aware folder filtering
 ONCOLOGY_ONLY_CATEGORIES = {"chemo_sheet", "pathology", "genetics", "hereditary_genetics"}
 GENERAL_ONLY_CATEGORIES = {"vaccination", "dental", "preventive"}
+# Document types of the curated pipeline only (a curated README lists them in
+# §2): recognised by folder name, never created in a legacy folder layout.
+CURATED_ONLY_CATEGORIES = {"transcript"}
+# The folders a legacy layout creates (``ensure_folder_structure``, set-folder).
+LEGACY_FOLDERS = [f for f in ALL_FOLDERS if f not in CURATED_ONLY_CATEGORIES]
 
 # Bilingual display names: EN key → SK translation (for GDrive folder display)
 FOLDER_SK: dict[str, str] = {
@@ -50,6 +55,7 @@ FOLDER_SK: dict[str, str] = {
     "vaccination": "očkovanie",
     "dental": "zubné záznamy",
     "preventive": "preventívne prehliadky",
+    "transcript": "prepisy návštev",
     "conversations": "záznamy rozhovorov",
     "treatment": "priebeh liečby",
     "research": "výskum",
@@ -84,9 +90,9 @@ def en_key_from_folder_name(folder_name: str) -> str | None:
 def _folders_for_patient_type(patient_type: str = "oncology") -> list[str]:
     """Return the list of folders appropriate for a patient type."""
     if patient_type == "general":
-        return [f for f in ALL_FOLDERS if f not in ONCOLOGY_ONLY_CATEGORIES]
+        return [f for f in LEGACY_FOLDERS if f not in ONCOLOGY_ONLY_CATEGORIES]
     # oncology: skip general-only categories
-    return [f for f in ALL_FOLDERS if f not in GENERAL_ONLY_CATEGORIES]
+    return [f for f in LEGACY_FOLDERS if f not in GENERAL_ONLY_CATEGORIES]
 
 
 def ensure_folder_structure(

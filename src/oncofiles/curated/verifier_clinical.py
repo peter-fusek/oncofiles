@@ -171,6 +171,7 @@ REASONS = (
     "ocr_uncertain",  # "[?]" in the evidence
     "handwritten",  # source reasons, carried from the document
     "cowork_ocr",
+    "spoken_transcript",  # a visit transcript (speech to text), never machine
 )
 BIOMARKER_CATEGORIES = ("genetic_variant", "biomarker")
 LESION_MM_MAX = 1000.0  # a lesion size above 1 m is a misread, never a measurement

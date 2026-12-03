@@ -2536,7 +2536,9 @@ intervals; the intervals are a general reference, not advice for the patient.
 
 Available categories: labs, report, imaging, pathology, genetics, \
 surgery, surgical_report, prescription, referral, discharge, discharge_summary, chemo_sheet, \
-reference, advocate, other, vaccination, dental, preventive.
+reference, advocate, other, vaccination, dental, preventive, transcript.
+A `transcript` is the text of a recorded doctor's visit (speech to text, not a printed record): \
+every value read from it is unverified, so say so when you quote it.
 
 CURATED PATIENT FOLDERS — a Drive folder holding README.md + _index.json is curated:
 - It is processed automatically by the curated pipeline on the server and mirrored into \

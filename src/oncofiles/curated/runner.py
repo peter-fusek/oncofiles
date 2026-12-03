@@ -44,6 +44,7 @@ from oncofiles.curated import llm, llm_input, llm_lanes, review_codes
 from oncofiles.curated import naming as naming_mod
 from oncofiles.curated import normalise as normalise_mod
 from oncofiles.curated import orientation as orientation_mod
+from oncofiles.curated import transcript as transcript_mod
 from oncofiles.curated import vocabulary as vocab_mod
 from oncofiles.curated.contract import (
     DUPLICATES_PREFIX,
@@ -1295,6 +1296,7 @@ class Runner:
         cls = None
         raw = None
         note = ""
+        transcript = None  # a visit transcript: type and date by rule (curated/transcript.py)
         if not ex.ok:
             note = f"extraction failed: {ex.error}"
             if _llm_down(getattr(ex, "llm_failure", None)):
@@ -1305,13 +1307,27 @@ class Runner:
             # raw genotype data (#815): never sent to the model; stays for review
             note = f"{reason}: not sent to the model"
         else:
-            try:
-                raw = self.propose_fn(contract, ex.text)
-            except llm.LocalLLMError as exc:
-                if _llm_down(exc.failure):
-                    raise RunAbortError(f"local model unavailable — {exc}") from exc
-                note = f"classification failed: {exc}"  # this document stays for review
-        if cls is None and raw is not None:
+            if transcript_mod.is_transcript(item.name, ex.text):
+                transcript = transcript_mod.assess(
+                    contract,
+                    item.name,
+                    ex.text,
+                    today=self.now.date(),
+                    max_age_days=self.opts.max_doc_age_days,
+                )
+            if transcript is not None and transcript.reasons:
+                # no Transcript folder or no usable date: decided without the model
+                cls = transcript_mod.review(transcript)
+            else:
+                try:
+                    raw = self.propose_fn(contract, ex.text)
+                except llm.LocalLLMError as exc:
+                    if _llm_down(exc.failure):
+                        raise RunAbortError(f"local model unavailable — {exc}") from exc
+                    note = f"classification failed: {exc}"  # this document stays for review
+        if cls is None and raw is not None and transcript is not None:
+            cls = transcript_mod.classify(contract, raw, ex.text, doc_date=transcript.doc_date)
+        elif cls is None and raw is not None:
             cls = classify_mod.validate(
                 contract,
                 raw,
@@ -1326,7 +1342,8 @@ class Runner:
             cls.review_needed = True
             cls.reasons = [*cls.reasons, *why]
         planned_vocab = self._plan_vocabulary(cls) if cls is not None else None
-        if cls is not None and self.opts.dry_run and self._readme_vocab_ok:
+        # a transcript adds no vocabulary (a heard name is not printed text)
+        if cls is not None and transcript is None and self.opts.dry_run and self._readme_vocab_ok:
             self._preview_vocabulary(cls, raw, ex.text, item.name)
         self.report.flags.extend(f"{item.name}: {f}" for f in (cls.flags if cls else []))
 

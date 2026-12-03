@@ -40,6 +40,9 @@ class DocumentCategory(StrEnum):
     VACCINATION = "vaccination"
     DENTAL = "dental"
     PREVENTIVE = "preventive"
+    # Transcript of a recorded doctor's visit (speech to text, never a printed
+    # record; curated DocumentType ``Transcript``, ``curated/transcript.py``)
+    TRANSCRIPT = "transcript"
     # Legacy aliases — kept for backward compat (DB may have these values)
     SURGICAL_REPORT = "surgical_report"
     DISCHARGE_SUMMARY = "discharge_summary"

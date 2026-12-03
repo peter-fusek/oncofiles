@@ -21,7 +21,10 @@ source lines.
 * ``category``;
 * ``date``, ``date_kind`` (document | sample | planned | event),
   ``date_precision`` (day | month | range);
-* ``verification``, ``verification_label`` (``fact_labels``);
+* ``verification``, ``verification_label`` (``fact_labels``); a visit
+  transcript (category ``transcript``, speech to text) is never a printed
+  record, so whatever is cited from it is ``unverified`` unless a person
+  verified or corrected it (``spoken_verification``);
 * ``drive_url``: the user's own Drive copy, only for a Drive-backed row
   (``gdrive_id`` or a ``gdrive:`` file id); None for a ``holding:`` row and
   for anything else;
@@ -57,6 +60,17 @@ _FILE_EXT = re.compile(r"\.[A-Za-z0-9]{2,4}$")
 _MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 _GENERIC_CATEGORIES = frozenset({"", "other", "unknown"})
 _FALLBACK_LABEL = {"sk": "Dokument", "en": "Document"}
+# Speech to text (curated ``Transcript``, ``curated/transcript.py``)
+SPOKEN_CATEGORIES = frozenset({"transcript"})
+_HUMAN_VERIFICATIONS = frozenset({"verified", "corrected"})
+
+
+def spoken_verification(category, verification: str | None) -> str | None:
+    """``unverified`` for anything cited from a visit transcript unless a
+    person verified or corrected it; any other category keeps ``verification``."""
+    if str(category or "") in SPOKEN_CATEGORIES and verification not in _HUMAN_VERIFICATIONS:
+        return "unverified"
+    return verification
 
 
 # ── links ──
@@ -217,6 +231,9 @@ def build(
         when, precision = document_date(doc) if doc else (None, None)
         kind = "document" if when else None
     sk, en = doc_label(doc, patient_tokens) if doc else (None, None)
+    spoken = spoken_verification(doc.get("category"), verification) if doc else verification
+    if spoken != verification:  # a visit transcript: never a printed record
+        verification, verification_label = spoken, None
     vlabel = verification_label if isinstance(verification_label, dict) else None
     if vlabel is None and verification:
         vlabel = _vlabel(verification, extracted_by)

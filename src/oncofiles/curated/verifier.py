@@ -113,8 +113,11 @@ def from_reasoning_channel(fact_or_candidate: dict) -> bool:
 # and stay unverified; the LLM text path never upgrades them to machine and
 # never removes those reasons. Agreement there is a parser cross-check only.
 # Independent confirmation needs a new read of the source (#678 re-read).
+# ``spoken_transcript``: the text of a recorded visit (speech to text, a
+# curated ``Transcript``), never a printed record; no re-read confirms it.
 TEXT_PATH_NEVER_UPGRADES_TRANSCRIPTION_REASONS = True
-TRANSCRIPTION_REASONS = frozenset({"cowork_ocr", "ocr_uncertain", "handwritten"})
+TRANSCRIPTION_REASONS = frozenset({"cowork_ocr", "ocr_uncertain", "handwritten",
+                                   "spoken_transcript"})  # fmt: skip
 
 
 def stored_reasons(row: dict) -> list[str]:

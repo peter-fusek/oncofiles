@@ -46,6 +46,9 @@ _RULES: tuple[tuple[str, re.Pattern], ...] = tuple(
         ("no_text", r"^no text to classify"),
         ("raw_genotype_excluded", r"^raw_genotype_excluded\b"),
         ("target_folder_missing", r"^target folder .* does not exist"),
+        # visit transcripts (curated/transcript.py)
+        ("transcript_no_folder", r"^transcript, but README §2 has no Transcript folder"),
+        ("transcript_no_date", r"^transcript without a (clear )?date"),
     )
 )
 KNOWN_CODES = frozenset(code for code, _ in _RULES) | {OTHER}
