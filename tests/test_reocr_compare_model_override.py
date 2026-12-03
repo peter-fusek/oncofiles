@@ -3,9 +3,10 @@
 Infra benches a second loaded LM Studio vision model through the EXACT
 production OCR path (orientation question, pass 1, pass-2 halves, the
 near-empty retry, reconcile) against today's sidecars. The override is
-validated and checked ``loaded`` like the scorecards' (``llm.model_override_error``
-+ ``llm.model_refusal``) before any job starts, threaded explicitly per call,
-and never reaches a write path. Without it every request body is unchanged.
+validated and checked like the scorecards' (``llm.model_override_error`` +
+``llm.model_refusal``, the LiteLLM model list since #1088) before any job
+starts, threaded explicitly per call, and never reaches a write path.
+Without it every request body is unchanged.
 
 The fake LM Studio is an ``httpx.MockTransport`` (no socket). Synthetic data
 only (invented values, ids and model names, dates 2027+).
@@ -49,8 +50,9 @@ _THIN = "ok"  # a near-empty first answer: the #806 retry asks again
 
 
 class FakeLMStudio:
-    """Native ``GET /api/v0/models`` (``BENCH_MODEL`` and the production model
-    loaded, ``UNLOADED`` not); ``POST /chat/completions`` records the body.
+    """LiteLLM's ``GET /v1/models`` (#1088: the aliases this key may use,
+    ``BENCH_MODEL`` and the production model, not ``UNLOADED``); ``POST
+    /chat/completions`` records the body.
     The orientation question gets an upright answer; a transcription call
     gets a near-empty answer that spent its tokens on reasoning, unless it is
     the thinking-off retry, which gets the page."""
@@ -60,10 +62,9 @@ class FakeLMStudio:
         self.model_requests = 0
 
     def handler(self, request: httpx.Request) -> httpx.Response:
-        if request.method == "GET" and request.url.path == "/api/v0/models":
+        if request.method == "GET" and request.url.path == "/v1/models":
             self.model_requests += 1
-            data = [{"id": m, "type": "vlm", "state": "loaded"} for m in (PROD_MODEL, BENCH_MODEL)]
-            data.append({"id": UNLOADED, "type": "vlm", "state": "not-loaded"})
+            data = [{"id": m, "object": "model"} for m in (PROD_MODEL, BENCH_MODEL)]
             return httpx.Response(200, json={"object": "list", "data": data})
         body = json.loads(request.content)
         self.bodies.append(body)
@@ -295,7 +296,7 @@ async def test_a_model_that_is_not_loaded_is_refused_before_any_job(
 
     monkeypatch.setattr(tool, "_compare_targets", no_targets)
     out = await _start(db, model=model)
-    assert out["error"] == "model_not_loaded" and out["model"] == model
+    assert out["error"] == "model_not_allowed" and out["model"] == model
     assert tool._reocr_jobs == {} and bench == []
     assert lmstudio.bodies == []  # no chat call either
 
@@ -306,7 +307,7 @@ async def test_an_unreadable_model_list_refuses_fail_closed(db, bench, monkeypat
     def unavailable(**kw):
         raise llm.LocalLLMTransportError("local LLM HTTP 404")
 
-    monkeypatch.setattr(llm, "model_states", unavailable)
+    monkeypatch.setattr(llm, "allowed_models", unavailable)
     out = await _start(db, model=BENCH_MODEL)
     assert out["error"] == "model_state_unknown"
     assert tool._reocr_jobs == {} and bench == []
@@ -347,7 +348,7 @@ async def test_the_mcp_tool_takes_and_threads_the_model(db, bench):
     with _as_caller(admin=True, pid=""):
         refused = json.loads(await tool.curated_reocr_compare(
             _Ctx(db), [501], patient_slug=slug, model=UNLOADED))  # fmt: skip
-        assert refused["error"] == "model_not_loaded"
+        assert refused["error"] == "model_not_allowed"
         out = json.loads(await tool.curated_reocr_compare(
             _Ctx(db), [501], patient_slug=slug, model=BENCH_MODEL))  # fmt: skip
     assert out["kind"] == "reocr_compare"

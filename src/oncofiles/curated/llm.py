@@ -307,7 +307,7 @@ def model_override_error(model, reasoning_effort) -> str | None:
     ):
         return (
             f"model must be 1-{MODEL_ID_MAX} characters of letters, digits or . _ : / @ - "
-            "(an LM Studio model id), or null"
+            "(a model id of the LiteLLM model list), or null"
         )
     if reasoning_effort is not None and reasoning_effort not in REASONING_EFFORTS:
         return f"reasoning_effort must be one of {list(REASONING_EFFORTS)} or null"
@@ -321,30 +321,23 @@ def _headers() -> dict:
     return headers
 
 
-def native_models_url(base_url: str | None = None) -> str:
-    """LM Studio's native model list (``/api/v0/models``), derived from
-    ``LOCAL_LLM_BASE_URL`` with a trailing ``/v1`` stripped."""
-    base = (config.LOCAL_LLM_BASE_URL if base_url is None else base_url).rstrip("/")
-    if base.endswith("/v1"):
-        base = base[: -len("/v1")]
-    return f"{base}/api/v0/models"
-
-
-def model_states(*, client: httpx.Client | None = None) -> dict[str, str]:
-    """``{model id: state}`` from LM Studio's native ``GET /api/v0/models``
-    (same host, key and #925 check as ``chat``; blocking, read-only: it never
-    loads or downloads a model). ``state`` is LM Studio's (``loaded`` /
-    ``not-loaded``). Raises ``LocalLLMTransportError`` when the endpoint is
-    unavailable (unreachable, 404 on an older LM Studio, any non-200, an
-    unexpected body). The OpenAI ``/v1/models`` is never used instead: with
-    just-in-time loading it lists models that are not loaded."""
+def allowed_models(*, client: httpx.Client | None = None) -> set[str]:
+    """The model ids ``LOCAL_LLM_API_KEY`` may use, from the LiteLLM proxy's
+    OpenAI-compatible ``GET {LOCAL_LLM_BASE_URL}/models`` (#1088): LiteLLM
+    returns exactly the aliases this key is allowed (the infra-owned
+    allowlist). Same host, key and #925 check as ``chat``; blocking,
+    read-only (never a completion, never LiteLLM's ``/health``, which calls
+    every model). Raises ``LocalLLMTransportError`` when the list is
+    unavailable (unreachable, any non-200, a body that is not
+    ``{"data": [{"id": ...}, ...]}``); the message holds an exception class
+    or HTTP status only, never the URL or the key."""
     if not config.LOCAL_LLM_BASE_URL:
         raise LocalLLMTransportError("LOCAL_LLM_BASE_URL not set")
     require_private_base_url()  # #925
     own = client is None
     http = client or httpx.Client(timeout=MODELS_TIMEOUT_S)
     try:
-        resp = http.get(native_models_url(), headers=_headers())
+        resp = http.get(f"{config.LOCAL_LLM_BASE_URL.rstrip('/')}/models", headers=_headers())
     except httpx.HTTPError as exc:
         raise LocalLLMTransportError(f"local LLM unreachable: {type(exc).__name__}") from exc
     finally:
@@ -354,26 +347,32 @@ def model_states(*, client: httpx.Client | None = None) -> dict[str, str]:
         raise LocalLLMTransportError(f"local LLM HTTP {resp.status_code}")
     try:
         data = resp.json().get("data")
-        if not isinstance(data, list):
-            raise TypeError("data is not a list")
-        return {m["id"]: m.get("state") if isinstance(m.get("state"), str) else ""
-                for m in data if isinstance(m, dict) and isinstance(m.get("id"), str)}  # fmt: skip
-    except (AttributeError, TypeError, ValueError, KeyError) as exc:
+        if not isinstance(data, list) or not all(
+            isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"] for m in data
+        ):
+            raise TypeError("unexpected model list")
+        return {m["id"] for m in data}
+    except (AttributeError, TypeError, ValueError) as exc:
         raise LocalLLMTransportError("local LLM returned an unexpected model list") from exc
 
 
 def model_refusal(model: str, *, client: httpx.Client | None = None) -> str | None:
-    """None only when the configured LM Studio reports ``model`` with
-    ``state == "loaded"`` at its native ``/api/v0/models``, so a scorecard
-    override can never make LM Studio load (JIT) another large model next to
-    the production one. Else ``model_not_loaded`` (unlisted or not loaded) or
-    ``model_state_unknown`` when the native list cannot be read (fail closed,
-    no fallback to ``/v1/models``)."""
+    """None only when ``model`` is in the LiteLLM model list of
+    ``LOCAL_LLM_API_KEY`` (``allowed_models``, #1088). Since 2026-12-02
+    ``LOCAL_LLM_BASE_URL`` is the LiteLLM proxy and the app cannot reach LM
+    Studio itself, so infra's LiteLLM allowlist is the guard against a
+    scorecard override JIT-loading a second large model next to the
+    production one; adding a model to it stays an infra decision (RAM
+    budget). Else ``model_not_allowed``, or ``model_state_unknown`` when the
+    list cannot be read (fail closed). This is the only rule: a base URL
+    pointing straight at LM Studio is not supported for overrides (its
+    ``/v1/models`` lists unloaded just-in-time models)."""
     try:
-        states = model_states(client=client)
-    except LocalLLMError:
+        allowed = allowed_models(client=client)
+    except LocalLLMError as exc:
+        logger.info("model override check: model_state_unknown (%s)", exc)
         return "model_state_unknown"
-    return None if states.get(model) == "loaded" else "model_not_loaded"
+    return None if model in allowed else "model_not_allowed"
 
 
 def image_part(png_bytes: bytes, mime: str = "image/png") -> dict:
@@ -478,8 +477,8 @@ def chat(
     #1044) pass it explicitly per call (never global state); every other
     caller (classification) follows the env, except the classification
     scorecard's per-job marker (#1059, dry run). Off = byte-identical request.
-    ``model`` (``None`` = ``LOCAL_LLM_MODEL``): another LM Studio model id for
-    this call only. Only the dry-run scorecards pass it (validated with
+    ``model`` (``None`` = ``LOCAL_LLM_MODEL``): another model id (a LiteLLM
+    alias, #1088) for this call only. Only the dry-run scorecards pass it (validated with
     ``model_override_error`` and ``model_refusal`` first); every production
     caller leaves it unset, so its request body is unchanged.
     ``slot_timeout`` (seconds, ``None`` = wait as long as it takes, every

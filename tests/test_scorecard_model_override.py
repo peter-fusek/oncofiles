@@ -1,9 +1,9 @@
 """Scorecards: per-job ``model`` and ``reasoning_effort`` overrides, dry run only.
 
 Infra evaluates a new local model without touching the production env: the
-classification and the extraction scorecard take a model id (it must be
-``loaded`` in LM Studio's native ``/api/v0/models``; nothing is loaded or
-downloaded, never a JIT load next to the production model)
+classification and the extraction scorecard take a model id (it must be in
+the LiteLLM model list of the key, ``/v1/models``, #1088: infra's allowlist,
+so never a JIT load of an unlisted model next to the production one)
 and a reasoning effort, threaded explicitly to ``llm.chat`` for that job only.
 Production calls keep their request body byte for byte; write paths refuse
 the overrides. A different model is a different definition: no aggregate
@@ -42,10 +42,9 @@ _RealClient = httpx.Client
 
 
 class FakeLMStudio:
-    """Native ``GET /api/v0/models``: ``LISTED`` loaded, ``UNLOADED`` not loaded.
-    OpenAI ``GET /v1/models`` lists all of them (as with JIT loading on), so a
-    check against it would wrongly pass ``UNLOADED``. ``POST
-    /v1/chat/completions`` records the body."""
+    """LiteLLM's ``GET /v1/models``: the aliases this key may use (``LISTED``,
+    not ``UNLOADED``). An LM Studio native ``/api/v0/models`` would answer,
+    but must never be asked. ``POST /chat/completions`` records the body."""
 
     def __init__(self, listed=LISTED, models_status=200):
         self.listed, self.models_status = listed, models_status
@@ -55,19 +54,15 @@ class FakeLMStudio:
     def handler(self, request: httpx.Request) -> httpx.Response:
         if request.method == "GET" and request.url.path == "/api/v0/models":
             self.model_requests.append(request)
-            if self.models_status != 200:
-                return httpx.Response(self.models_status, json={"error": "x"})
-            data = [
-                {"id": m, "object": "model", "type": "llm", "state": "loaded"} for m in self.listed
-            ]
-            data.append({"id": UNLOADED, "object": "model", "type": "vlm",
-                         "state": "not-loaded"})  # fmt: skip
-            return httpx.Response(200, json={"object": "list", "data": data})
+            return httpx.Response(200, json={"object": "list", "data": [
+                {"id": UNLOADED, "state": "loaded"}]})  # fmt: skip
         if request.method == "GET" and request.url.path == "/v1/models":
             self.model_requests.append(request)
-            ids = [*self.listed, UNLOADED]
+            if self.models_status != 200:
+                return httpx.Response(self.models_status, json={"error": "x"})
             return httpx.Response(200, json={"object": "list", "data": [
-                {"id": m, "object": "model"} for m in ids]})  # fmt: skip
+                {"id": m, "object": "model", "owned_by": "openai"}
+                for m in self.listed]})  # fmt: skip
         self.bodies.append(json.loads(request.content))
         return httpx.Response(200, json={
             "choices": [{"message": {"content": "{\"ok\": true}"}, "finish_reason": "stop"}],
@@ -123,45 +118,34 @@ def test_model_and_reasoning_effort_override_reach_the_body(lmstudio):
 # ── model list and validation ──────────────────────────────────────────
 
 
-def test_a_loaded_model_passes(lmstudio):
+def test_a_listed_model_passes(lmstudio):
     assert llm.model_refusal(NEW_MODEL) is None
     (req,) = lmstudio.model_requests
-    assert str(req.url) == "http://llm.test/api/v0/models"  # native, /v1 stripped
+    assert str(req.url) == "http://llm.test/v1/models"  # LiteLLM's list of this key
     assert req.headers["Authorization"] == "Bearer k-invented"
     assert lmstudio.bodies == []  # checking never sends a completion (no load)
 
 
-def test_a_model_that_is_not_loaded_is_refused(lmstudio):
-    """Listed natively but ``not-loaded`` (and listed by /v1/models): refused,
-    so the override can never trigger a JIT load."""
-    assert llm.model_refusal(UNLOADED) == "model_not_loaded"
-    assert llm.model_refusal("qwen/other-model") == "model_not_loaded"
-    assert all(r.url.path == "/api/v0/models" for r in lmstudio.model_requests)
+def test_a_model_outside_the_allowlist_is_refused(lmstudio):
+    """Not in LiteLLM's list of this key: refused, whatever LM Studio holds."""
+    assert llm.model_refusal(UNLOADED) == "model_not_allowed"
+    assert llm.model_refusal("qwen/other-model") == "model_not_allowed"
+    assert all(r.url.path == "/v1/models" for r in lmstudio.model_requests)
 
 
-@pytest.mark.parametrize("status", [404, 500])
-def test_native_endpoint_missing_fails_closed_without_fallback(lmstudio, status):
-    lmstudio.models_status = status  # 404 = an older LM Studio without /api/v0
+@pytest.mark.parametrize("status", [401, 404, 500])
+def test_model_list_unavailable_fails_closed(lmstudio, status):
+    lmstudio.models_status = status
     assert llm.model_refusal(NEW_MODEL) == "model_state_unknown"
-    assert [r.url.path for r in lmstudio.model_requests] == ["/api/v0/models"]
+    assert [r.url.path for r in lmstudio.model_requests] == ["/v1/models"]
 
 
-def test_unexpected_native_body_fails_closed(monkeypatch, lmstudio):
+def test_unexpected_list_body_fails_closed(monkeypatch, lmstudio):
     def handler(request):
         return httpx.Response(200, json={"data": "nope"})
 
     monkeypatch.setattr(lmstudio, "handler", handler)
     assert llm.model_refusal(NEW_MODEL) == "model_state_unknown"
-
-
-@pytest.mark.parametrize(
-    "base,url",
-    [("http://h.lan:1234/v1", "http://h.lan:1234/api/v0/models"),
-     ("http://h.lan:1234/v1/", "http://h.lan:1234/api/v0/models"),
-     ("http://h.lan:1234", "http://h.lan:1234/api/v0/models")],
-)  # fmt: skip
-def test_native_url_is_derived_from_the_base_url(base, url):
-    assert llm.native_models_url(base) == url
 
 
 def test_model_check_refuses_a_public_host(monkeypatch, lmstudio):
@@ -352,9 +336,9 @@ async def test_classify_scorecard_refuses_bad_or_unlisted_models_before_anything
         out = await _classify(db, **kw)
         assert "error" in out, kw
     out = await _classify(db, model="qwen/not-there")
-    assert out["error"] == "model_not_loaded" and out["model"] == "qwen/not-there"
-    out = await _classify(db, model=UNLOADED)  # downloaded, not loaded: no JIT load
-    assert out["error"] == "model_not_loaded"
+    assert out["error"] == "model_not_allowed" and out["model"] == "qwen/not-there"
+    out = await _classify(db, model=UNLOADED)  # not on the infra allowlist: no JIT load
+    assert out["error"] == "model_not_allowed"
     classify_env.models_status = 404
     out = await _classify(db, model=NEW_MODEL)
     assert out["error"] == "model_state_unknown"
@@ -426,7 +410,7 @@ async def test_extraction_scorecard_refuses_an_unlisted_model_before_anything(se
     seeded = seeded_ex
     out = json.loads(await tool.curated_extraction_scorecard(
         tex._ctx(seeded), [tex.DOC_A], model=UNLOADED))  # fmt: skip
-    assert out["error"] == "model_not_loaded"
+    assert out["error"] == "model_not_allowed"
     # invalid overrides raise, like thinking / sampling (the tool error of FastMCP)
     for kw in ({"reasoning_effort": "extreme"}, {"model": "a b"}):
         with pytest.raises(ValueError):
