@@ -52,7 +52,11 @@ def _system(body: dict) -> str:
 
 
 def _lead(body: dict) -> str:
-    return body["messages"][1]["content"][0]["text"]
+    return body["messages"][-1]["content"][0]["text"]
+
+
+def _roles(body: dict) -> list[str]:
+    return [m["role"] for m in body["messages"]]
 
 
 # ── 1. the read ─────────────────────────────────────────────────────────
@@ -73,9 +77,10 @@ def test_plain_reaches_every_vision_call_and_skips_orientation(lmstudio):  # noq
     # pass 1 + the two pass-2 halves; no orientation question at all
     assert len(lmstudio.bodies) == 3
     for body in lmstudio.bodies:
-        assert _system(body).startswith(reocr.PLAIN_OCR_PROMPT)
-        assert reocr.REOCR_SYSTEM_PROMPT[:40] not in _system(body)
-        assert not _system(body).startswith(orientation.ORIENTATION_PROMPT[:40])
+        # no system message at all: some OCR models' templates reject the role
+        assert _roles(body) == ["user"]
+        assert reocr.REOCR_SYSTEM_PROMPT[:40] not in json.dumps(body)
+        assert orientation.ORIENTATION_PROMPT[:40] not in json.dumps(body)
         assert _lead(body) == reocr.PLAIN_OCR_PROMPT
         assert body["model"] == PROD_MODEL
     assert rr.rotation_source == [orientation.SOURCE_SKIPPED_PLAIN]
@@ -97,7 +102,7 @@ def test_plain_reaches_the_near_empty_retry(lmstudio):  # noqa: F811
     assert retries and all(r["ocr_prompt"] == "plain" for r in retries)
     assert len(lmstudio.bodies) == len(rr.llm_passes)
     assert all(_lead(b) == reocr.PLAIN_OCR_PROMPT for b in lmstudio.bodies)
-    assert all(_system(b).startswith(reocr.PLAIN_OCR_PROMPT) for b in lmstudio.bodies)
+    assert all(_roles(b) == ["user"] for b in lmstudio.bodies)
 
 
 def test_the_child_header_carries_ocr_prompt_only_when_given(monkeypatch):
