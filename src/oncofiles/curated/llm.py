@@ -104,6 +104,16 @@ def resolve_caller(caller: str | None) -> str:
     return ZONE_CALLERS.get(zone, "other")
 
 
+def caller_tags_metadata(caller_code: str, lane: str) -> dict:
+    """#1137: the LiteLLM ``metadata`` of one request (SpendLogs tags), sent only
+    with ``LOCAL_LLM_SEND_CALLER_TAGS``. Codes only: a caller outside
+    ``CALLERS`` becomes ``other``, a lane outside ``llm_lanes.LANES`` raises."""
+    code = caller_code if caller_code in CALLERS else "other"
+    if lane not in llm_lanes.LANES:
+        raise ValueError(f"unknown local-model lane: {lane!r}")
+    return {"tags": [f"caller:{code}", f"lane:{lane}"]}
+
+
 _THINK_RE = re.compile(r"<think>.*?</think>", re.S)
 NO_THINK = "/no_think"
 # A "/no_think" the model echoes back must never reach a transcript or sidecar.
@@ -451,7 +461,8 @@ def chat(
     ``lane`` (#1021): ``"background"`` (default, every existing caller) or
     ``"interactive"`` (a person waiting in a chat). The request holds one
     slot of the process-wide arbiter (:mod:`llm_lanes`) while it is sent;
-    interactive calls are admitted first. The request body never changes.
+    interactive calls are admitted first. The request body never changes,
+    except the #1137 LiteLLM tags below.
 
     ``reasoning_effort`` is sent but LM Studio ignores it for the current
     Qwen3.8 MLX model (it logs "cannot be converted to any custom KVs"), so
@@ -490,8 +501,10 @@ def chat(
     ``info`` keys are unchanged.
     ``caller`` (#1044): a code from ``CALLERS`` naming the code path, written
     to the usage log line only (``resolve_caller``) together with
-    ``marker=on|off``; never sent, so the request body is the same with or
-    without it."""
+    ``marker=on|off``. With ``LOCAL_LLM_SEND_CALLER_TAGS`` (#1137, default
+    off) the body also gets ``metadata.tags`` = ``caller:<resolved code>`` and
+    ``lane:<lane>`` for LiteLLM's SpendLogs (``caller_tags_metadata``); off,
+    the request body is the same with or without ``caller``."""
     if not configured():
         raise LocalLLMTransportError("LOCAL_LLM_BASE_URL / LOCAL_LLM_MODEL not set")
     require_private_base_url()  # #925: before anything is built or sent
@@ -539,6 +552,9 @@ def chat(
         # The kwarg alone is ignored by LM Studio for Qwen3.x MLX (#689).
         # With the #770 marker the template rule switches thinking off instead.
         payload["messages"][-1]["content"] = _with_no_think(user_content)
+    resolved_caller = resolve_caller(caller)
+    if config.LOCAL_LLM_SEND_CALLER_TAGS:
+        payload["metadata"] = caller_tags_metadata(resolved_caller, lane)
     headers = _headers()
     own = client is None
     http = client or httpx.Client(timeout=timeout or config.LOCAL_LLM_TIMEOUT_S)
@@ -605,7 +621,7 @@ def chat(
         info["reasoning_content"] = reasoning if isinstance(reasoning, str) else ""
     effective_timeout = timeout or (config.LOCAL_LLM_TIMEOUT_S if own else "client")
     usage = _log_usage(resp, choice, payload, est, time.monotonic() - t0,
-                       timeout=effective_timeout, caller=resolve_caller(caller),
+                       timeout=effective_timeout, caller=resolved_caller,
                        marker=marker)  # fmt: skip
     if info is not None:
         info.update(usage)  # counts only

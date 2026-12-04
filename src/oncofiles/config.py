@@ -245,6 +245,17 @@ LLM_EXTRACT_SPLIT_LINES: int = int(os.environ.get("LLM_EXTRACT_SPLIT_LINES", "0"
 LLM_REASONING_MARKER: bool = (
     os.environ.get("LLM_REASONING_MARKER", "false").strip().lower() == "true"
 )
+# #1137: per-caller telemetry through the LiteLLM proxy. When "true", every
+# llm.chat request body gets ``"metadata": {"tags": ["caller:<code>",
+# "lane:<lane>"]}`` (codes from llm.CALLERS and llm_lanes.LANES only; never a
+# patient id, text or count). LiteLLM consumes ``metadata`` into its SpendLogs
+# and does not forward it to the backend. The app cannot tell reliably whether
+# LOCAL_LLM_BASE_URL is LiteLLM or LM Studio, so the default is OFF
+# (byte-identical request); infra sets it to "true" once LOCAL_LLM_BASE_URL
+# points at LiteLLM. Only the exact value "true" turns it on.
+LOCAL_LLM_SEND_CALLER_TAGS: bool = (
+    os.environ.get("LOCAL_LLM_SEND_CALLER_TAGS", "false").strip().lower() == "true"
+)
 # Extractor-path default for the #770 marker (#773). Read ONLY by
 # curated/llm_extract_call.py (both LLM extractors, previews AND writes), which
 # passes it explicitly to every llm.chat call. Default ON: LM Studio ignores
