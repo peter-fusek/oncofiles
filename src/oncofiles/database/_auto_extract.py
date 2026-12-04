@@ -1,4 +1,4 @@
-"""State of the automatic post-filing extraction (#1137, migration 115).
+"""State of the automatic post-filing extraction (#1137, migration 117).
 
 ``auto_extract_state`` holds one row per curated document and stage
 (``lab`` | ``clinical``) that the automatic stage handled: ``done``,

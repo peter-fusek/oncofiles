@@ -112,6 +112,30 @@ def test_retention_keeps_exactly_five_and_touches_nothing_else(tmp_path, monkeyp
     assert all((directory / n).exists() for n in bystanders)
 
 
+def test_ten_auto_passes_leave_the_manual_copies_untouched(tmp_path, monkeypatch):
+    """#1137: automatic copies keep their own newest KEEP_AUTO, counted apart
+    from the shared KEEP of the manual kinds (the same _prune, no new delete)."""
+    path = tmp_path / "oncofiles.db"
+    sqlite3.connect(path).close()
+    monkeypatch.setattr(config, "DATABASE_PATH", path)
+    directory = tmp_path / "pre-store"
+    db = MagicMock(path=str(path), _use_turso=False)
+    start = datetime(2031, 3, 1, tzinfo=UTC)
+    kinds = ("clinical", "lab", "reocr", "restore", "erase")
+    manual = [pre_store.make_copy(db, k, now=start + timedelta(minutes=i))
+              for i, k in enumerate(kinds)]  # fmt: skip
+    auto = [pre_store.make_copy(db, "auto", now=start + timedelta(hours=1, minutes=i))
+            for i in range(10)]  # fmt: skip
+    left = _copies(directory)
+    assert [n for n in left if not n.endswith("-auto.db")] == sorted(manual)
+    assert [n for n in left if n.endswith("-auto.db")] == sorted(auto)[-pre_store.KEEP_AUTO :]
+    # a further manual copy still rotates only the manual kinds
+    newest = pre_store.make_copy(db, "reread", now=start + timedelta(hours=2))
+    left = _copies(directory)
+    assert newest in left and sorted(manual)[0] not in left
+    assert len([n for n in left if n.endswith("-auto.db")]) == pre_store.KEEP_AUTO
+
+
 def _erase_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATABASE_PATH", tmp_path / "oncofiles.db")
     directory = tmp_path / "pre-store"

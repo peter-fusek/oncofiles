@@ -42,7 +42,7 @@ waiting chat (``llm_lanes.yield_to_interactive``); model calls use the
 background lane.
 
 State per document and stage is persisted in ``auto_extract_state``
-(migration 115): ``done`` / ``skipped`` (raw genotype excluded, no text) /
+(migration 117): ``done`` / ``skipped`` (raw genotype excluded, no text) /
 ``failed`` with a code, retried from ``next_attempt_at`` (``BACKOFF_BASE_S``
 doubling to ``BACKOFF_MAX_S``) until ``MAX_ATTEMPTS``. The extractor version
 is recorded; nothing compares it, so a version bump never re-extracts by
