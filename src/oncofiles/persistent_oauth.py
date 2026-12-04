@@ -146,6 +146,47 @@ _verified_auth_method: contextvars.ContextVar[str] = contextvars.ContextVar(
 )
 
 
+# #709: which MCP client the verified token belongs to (a code of
+# ``usage.CLIENT_KINDS``), set by verify_token: ``bearer`` for the static and
+# the onco_ patient tokens, for an OAuth token derived from the client's
+# REGISTERED redirect URIs (``client_kind_for_redirects``), never from its
+# free-text client_name. Empty when no token was verified.
+_verified_client_kind: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "verified_client_kind", default=""
+)
+
+
+def client_kind_for_redirects(redirect_uris) -> str:
+    """claude | chatgpt | loopback | other for a registered client's redirect URIs.
+
+    Each URI is loopback, or EXACTLY one of the vendor callbacks of
+    ``config.MCP_OAUTH_RESERVED_CLIENT_NAMES`` ("claude" / "chatgpt"), else
+    other; a client whose URIs fall into more than one kind (or none) is other.
+    """
+    from oncofiles import config
+
+    keys = {
+        kind: {_exact_redirect_key(u) for u in config.MCP_OAUTH_RESERVED_CLIENT_NAMES.get(kind, ())}
+        for kind in ("claude", "chatgpt")
+    }
+    kinds: set[str] = set()
+    for uri in redirect_uris or ():
+        if is_loopback_redirect(uri):
+            kinds.add("loopback")
+            continue
+        key = _exact_redirect_key(uri)
+        kinds.add(next((k for k, v in keys.items() if key is not None and key in v), "other"))
+    return kinds.pop() if len(kinds) == 1 else "other"
+
+
+def caller_client_kind(transport: str = "") -> str:
+    """The current call's MCP client kind; ``stdio`` without a token on stdio, else ''."""
+    kind = _verified_client_kind.get()
+    if kind:
+        return kind
+    return "stdio" if transport == "stdio" else ""
+
+
 def caller_auth_method(transport: str = "") -> str:
     """The current caller's auth method, with the no-token cases filled in.
 
@@ -455,11 +496,13 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         _verified_caller_is_admin.set(False)
         _verified_caller_email.set("")
         _verified_auth_method.set("")
+        _verified_client_kind.set("")
 
         # 1. Static bearer token (Claude Desktop, dev) — implicit admin scope
         if self._bearer_token and hmac.compare_digest(token.encode(), self._bearer_token.encode()):
             _verified_caller_is_admin.set(True)
             _verified_auth_method.set("static_bearer")
+            _verified_client_kind.set("bearer")
             if self._db:
                 # Try patient_tokens first (if static token is also a patient token)
                 pid = await self._db.resolve_patient_from_token(token)
@@ -480,6 +523,10 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         result = await self.load_access_token(token)
         if result:
             _verified_auth_method.set("oauth")
+            client = self.clients.get(result.client_id)
+            _verified_client_kind.set(
+                client_kind_for_redirects(getattr(client, "redirect_uris", None))
+            )
             # #478: resolve patient via the Google email bound to this token
             # at /authorize time. If no email was captured (unsigned-in user
             # or a legacy token from before migration 064), fall back to the
@@ -508,6 +555,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                 if patient_id:
                     _verified_patient_id.set(patient_id)
                     _verified_auth_method.set("patient_bearer")
+                    _verified_client_kind.set("bearer")
                     return AccessToken(token=token, client_id=f"patient:{patient_id}", scopes=[])
             except Exception:
                 logger.warning("Patient token lookup failed", exc_info=True)

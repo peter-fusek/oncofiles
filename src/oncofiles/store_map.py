@@ -145,6 +145,10 @@ TABLES: dict[str, tuple[str, str]] = {
     "sync_history": (_O, "legacy sync runs"),
     "onboarding_events": (_O, "onboarding milestones"),
     "activity_log": (_O, "audit of tool calls and user actions"),
+    "usage_daily": (
+        _O,
+        "daily usage counters per patient and signal (#709): codes and counts, kept 13 months",
+    ),
     "prompt_log": (_O, "cloud-AI call telemetry, 90-day retention"),
     "dashboard_access_log": (_O, "dashboard access audit, 90-day retention (#868)"),
     "patient_selection": (_O, "UI state: last selected patient"),
