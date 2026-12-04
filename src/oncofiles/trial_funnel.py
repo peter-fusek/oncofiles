@@ -122,8 +122,10 @@ def _rate_ok(now: float) -> bool:
 
 
 async def send_due_ready_mails(db) -> int:
-    """Send the ready e-mail to every trial that is due; returns how many sent."""
-    from oncofiles import mailer
+    """Send the ready e-mail to every trial that is due; returns how many sent.
+    Never after the #1136 lifecycle "first documents ready" mail of the same
+    patient (and that mail never follows this one)."""
+    from oncofiles import lifecycle_mail, mailer
 
     sent_count = 0
     for due in await db.trials_awaiting_ready_mail():
@@ -139,6 +141,8 @@ async def send_due_ready_mails(db) -> int:
         to = _recipient(patient) if patient is not None else ""
         if not to:
             continue
+        if await lifecycle_mail.first_ready_sent(db, pid):
+            continue  # #1136: the lifecycle "first documents ready" mail went already
         at = _now_iso()
         if not await db.note_trial_event("ready_mail_sent_at", patient_id=pid, at=at):
             continue  # claimed by another run

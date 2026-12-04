@@ -1144,6 +1144,15 @@ def _note_import_progress(pid: str, reports: list[dict]) -> None:
         _release_onboarding(pid)
 
 
+async def _lifecycle_after_sequence(db, pid: str, reports: list[dict]) -> None:
+    """#1136: at most one lifecycle e-mail at the end of a sequence (first
+    documents ready, needs your attention or the digest). A no-op while
+    LIFECYCLE_MAILS_ENABLED is off; never raises into the loop."""
+    from oncofiles import lifecycle_mail
+
+    await lifecycle_mail.after_sequence(db, pid, reports)
+
+
 async def _scheduling_reason(db, pid: str) -> str | None:
     """Why the fair scheduler gives this patient no run now, or None."""
     st = _stats(pid)
@@ -1242,6 +1251,7 @@ async def _run_turn(
         _log_blocked(pid, blocked, len(work))  # lost a race with a manual job
     _note_held(pid, reports)
     _note_import_progress(pid, reports)
+    await _lifecycle_after_sequence(db, pid, reports)
     if st.page_budget:
         st.pages_today = await pages_used_today(db, pid)
     failed, progressed = _sequence_outcome(reports)
@@ -1531,6 +1541,7 @@ async def _nightly_sweep(db, pids: list[str], *, max_runs: int, reuse_preview: b
             continue
         _note_held(pid, reports)
         _note_import_progress(pid, reports)
+        await _lifecycle_after_sequence(db, pid, reports)
         if not any(r.get("blocked") for r in reports):
             _watch.pop(pid, None)  # the sweep retried everything
         logger.info(

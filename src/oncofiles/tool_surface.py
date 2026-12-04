@@ -210,6 +210,8 @@ OPERATOR_TOOLS: frozenset[str] = frozenset(
         "revoke_patient_tokens",
         # erasure on request (#856)
         "erase_patient",
+        # one-off lifecycle e-mail to one named patient (#1136)
+        "lifecycle_send",
         # deprecated: Oncoteam sunset (#721)
         "add_activity_log",
         "add_research_entry",

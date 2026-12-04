@@ -349,7 +349,7 @@ async def _create_trial(db, sender: str, key: str) -> str:
             slug=slug,
             display_name=TRIAL_DISPLAY_NAME,
             caregiver_email=sender,
-            preferred_lang="sk",
+            preferred_lang="sk",  # #1136: lifecycle e-mails of trials in Slovak
         ),
         consent_version=patient_consent.CONSENT_VERSION,
         consent_caller_hash=key,
@@ -370,6 +370,11 @@ async def _create_trial(db, sender: str, key: str) -> str:
         logger.warning("inbound: trial context not saved (%s)", type(exc).__name__)
     _count("welcome_trial_created")
     logger.info("inbound: welcome trial created patient %s", pid[:4])
+    # #1136: admit() runs only after the DKIM verification of this mail, so its
+    # canonical From is a verified lifecycle recipient.
+    from oncofiles import lifecycle_mail
+
+    await lifecycle_mail.record_verified_recipient(db, pid, sender)
     return pid
 
 

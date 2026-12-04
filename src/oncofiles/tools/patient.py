@@ -414,6 +414,62 @@ async def revoke_patient_tokens(
     return json.dumps(out, ensure_ascii=False, default=str)
 
 
+async def lifecycle_send(
+    ctx: Context,
+    patient_slug: str,
+    kind: str = "welcome",
+    dry_run: bool = True,
+) -> str:
+    """Send ONE lifecycle e-mail to one named patient (admin only, operator, #1136).
+
+    For a retroactive welcome with the maintainer's OK: it ignores
+    LIFECYCLE_MAILS_SINCE, nothing else. The switch, mail configuration, an
+    active non-trial patient, the VERIFIED recipient and once-per-patient all
+    still hold. A dry run (default) says what would happen; a real run leaves
+    one activity_log row (patient, kind, result code; caller as keyed hash).
+
+    Args:
+        patient_slug: Required. The patient's slug.
+        kind: Only "welcome".
+        dry_run: True (default) reports only; False sends.
+    """
+    from oncofiles import lifecycle_mail
+    from oncofiles.models import ActivityLogEntry
+    from oncofiles.secrets_keys import caller_email_hash
+    from oncofiles.tools._helpers import _caller_email, _require_admin_or_raise
+
+    try:
+        _require_admin_or_raise("lifecycle_send")
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)})
+    if not (patient_slug or "").strip():
+        return json.dumps({"error": "patient_slug is required"})
+    slug = patient_slug.strip()
+    pid = await _resolve_patient_id(slug, ctx)
+    db = _get_db(ctx)
+    out = await lifecycle_mail.operator_send(db, pid, kind, dry_run=bool(dry_run))
+    out.update({"patient_slug": slug, "dry_run": bool(dry_run)})
+    if not dry_run:
+        await db.insert_activity_log(
+            ActivityLogEntry(
+                patient_id=pid,
+                session_id="lifecycle-send",
+                agent_id="mcp",
+                tool_name="lifecycle_send",
+                input_summary=json.dumps(
+                    {
+                        "caller_email_hash": caller_email_hash(_caller_email()),
+                        "patient_slug": slug,
+                        "kind": kind,
+                        "dry_run": False,
+                    }
+                ),
+                output_summary=json.dumps({"result": out.get("result"), "code": out.get("code")}),
+            )
+        )
+    return json.dumps(out, ensure_ascii=False)
+
+
 async def erase_patient(
     ctx: Context,
     patient_slug: str,
@@ -476,4 +532,5 @@ def register(mcp):
     mcp.tool(annotations=READ_ONLY)(whoami)
     mcp.tool(annotations=READ_ONLY)(list_patient_tokens)
     mcp.tool()(revoke_patient_tokens)
+    mcp.tool()(lifecycle_send)
     mcp.tool()(erase_patient)

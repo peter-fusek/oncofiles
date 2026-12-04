@@ -147,6 +147,8 @@ REGISTRY: tuple[TableRule, ...] = (
     _direct("inbound_jobs", False, "encrypted mail queue"),
     _direct("inbound_addresses", False, "document e-mail address token hashes (credential)"),
     _direct("trial_accounts", False, "welcome@ trial bookkeeping, keyed sender hash"),
+    # #1136: which lifecycle e-mail went when (kind, instants, counts; no address)
+    _direct("lifecycle_mail_log", True, "lifecycle e-mails sent: kind, times and counts"),
     # chat over Signal (#1032): the number only as keyed hash + AES-GCM, never exported
     _direct("signal_link_codes", False, "one-time Signal link code hashes (credential)"),
     _direct("signal_bindings", True, "connected Signal senders: times and state only"),

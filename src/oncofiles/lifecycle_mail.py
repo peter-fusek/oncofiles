@@ -1,0 +1,1482 @@
+"""Lifecycle e-mails (#1136 phase 1): welcome, first documents ready, processing
+digest, needs your attention, reconnect Google Drive.
+
+Language and brand come from ``patients.preferred_lang``: ``sk`` = Zdravomat
+(Slovak pages on ``SK_SITE_URL`` while it is set), anything else = Oncofiles in
+English. Every mail is multipart: a full plain-text part plus an HTML part in
+the landing page's look (navy header with the text logo and the coral dot, one
+coral button with navy text, slate body text). Inline CSS and table layout
+only, no remote images, no web fonts needed (Outfit / DM Sans first, then
+Arial), colours that stay legible when a mail client darkens the page.
+
+**No patient data (#834):** no patient name, no document or file name, no
+value, no diagnosis. Counts only, plus the recipient's own sign-in address and
+the patient's private document address (welcome). No signed links, no tracking
+parameters of ours (``?lang=sk`` is a language switch).
+
+Gates (all must hold, else nothing is read, claimed or sent):
+
+* ``LIFECYCLE_MAILS_ENABLED=true`` (runtime env, default off);
+* ``LIFECYCLE_MAILS_SINCE`` (ISO instant): only patients created at or after it,
+  so existing users are never mailed retroactively. Unset or unreadable while
+  enabled = nothing is sent (fail closed, one warning);
+* outgoing mail configured (``mailer.is_configured``); the patient exists
+  (not erased) and is active (not archived); a first caregiver address.
+
+Kinds and windows (state in ``lifecycle_mail_log``, so it survives a deploy):
+
+* ``welcome``: once; after a curated Drive root is connected
+  (``drive_folder_link.connect_folder``). Never for a welcome@ trial (it got
+  the welcome reply; maintainer decision);
+* ``first_ready``: once; at the end of a curated sequence that left the inbox
+  drained while the patient has filed documents. Never for a trial that already
+  got the trial "ready" mail (``trial_funnel``), and that mail is never sent
+  after this one;
+* ``digest``: a drained sequence end with documents filed since the last
+  digest / first-ready mail, never within ``LIFECYCLE_DIGEST_HOURS`` (12) of
+  either;
+* ``attention``: at most once per 24 h, only when the count of documents
+  waiting for review rose above the last observed count;
+* ``reauth`` (functional): at most once per 72 h, when the Google grant is dead
+  (``invalid_grant``) or the connected folder is not found.
+
+At most one mail per sequence end (first_ready, then attention, then digest).
+A send is claimed in the DB before it happens; a refused send releases the
+claim and waits ``RETRY_S``. Every entry point is fail-safe: it never raises
+into its caller. Logs carry kinds, codes and ``patient_id[:4]`` only.
+
+``python -m oncofiles.lifecycle_mail --preview <dir>`` writes every kind in
+both languages as ``.html`` and ``.txt`` with invented sample data.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hmac
+import html as _html
+import logging
+import os
+import re
+import sys
+import time
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from email.utils import parseaddr
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+KINDS = ("welcome", "first_ready", "digest", "attention", "reauth")
+LANGS = ("sk", "en")
+DEFAULT_LANG = "en"
+ENABLED_ENV = "LIFECYCLE_MAILS_ENABLED"
+SINCE_ENV = "LIFECYCLE_MAILS_SINCE"
+DIGEST_HOURS_ENV = "LIFECYCLE_DIGEST_HOURS"
+DEFAULT_DIGEST_HOURS = 12
+ATTENTION_WINDOW_S = 24 * 3600
+REAUTH_WINDOW_S = 72 * 3600
+RETRY_S = 3600  # after a refused send, per patient and kind
+MAILS_PER_HOUR = 60  # all lifecycle mails of this process
+KICK_DEDUPE_S = 3600  # one reauth attempt per patient and reason per hour (in memory)
+REAUTH_REASONS = ("needs_reauth", "folder_not_found")
+REVIEW_RESULTS = ("review_needed", "review")  # curated run report results held for a person
+TRIAL_DAYS = 30
+# Migration 115's date: a patient without a consent row created before it is
+# a legacy patient the sign-in backfill may verify (security review).
+SIGN_IN_BACKFILL_CUTOFF = "2026-12-05T00:00:00Z"
+
+# The landing's tokens (landing.html :root), as plain hex for mail clients.
+NAVY = "#000059"
+CORAL = "#ff4646"
+SLATE = "#475569"
+MUTED = "#5b6b82"
+RULE = "#e2e8f0"
+PAGE = "#f8fafc"
+WHITE = "#ffffff"
+FONT_DISPLAY = "Outfit,'DM Sans',Arial,Helvetica,sans-serif"
+FONT_TEXT = "'DM Sans',Arial,Helvetica,sans-serif"
+FONT_NUM = "'IBM Plex Sans','DM Sans',Arial,Helvetica,sans-serif"
+FONT_MONO = "Menlo,Consolas,'Courier New',monospace"
+
+BRAND = {"sk": "Zdravomat", "en": "Oncofiles"}
+LOGO = {"sk": "zdravomat", "en": "oncofiles"}
+
+_sent_times: list[float] = []  # monotonic instants of sends in the last hour
+_kicked: dict[tuple[str, str], float] = {}
+_warned: set[str] = set()
+_counters: dict[str, int] = {}
+_BACKGROUND: set = set()
+
+
+def reset_state() -> None:
+    """Tests only."""
+    _sent_times.clear()
+    _kicked.clear()
+    _warned.clear()
+    _counters.clear()
+
+
+def counters() -> dict[str, int]:
+    """In-memory outcome counters (codes only)."""
+    return dict(_counters)
+
+
+def _count(code: str) -> None:
+    _counters[code] = _counters.get(code, 0) + 1
+
+
+def _warn_once(code: str, message: str) -> None:
+    if code not in _warned:
+        _warned.add(code)
+        logger.warning(message)
+
+
+# ── configuration ────────────────────────────────────────────────────────────
+
+
+def enabled() -> bool:
+    """``LIFECYCLE_MAILS_ENABLED=true``; anything else is off."""
+    return (os.environ.get(ENABLED_ENV) or "").strip().lower() == "true"
+
+
+def _parse_instant(value) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    text = str(value).strip().replace(" ", "T")
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def since() -> datetime | None:
+    """``LIFECYCLE_MAILS_SINCE`` as an aware instant, None when unset or unreadable."""
+    return _parse_instant(os.environ.get(SINCE_ENV))
+
+
+def digest_hours() -> int:
+    raw = (os.environ.get(DIGEST_HOURS_ENV) or "").strip()
+    if not raw:
+        return DEFAULT_DIGEST_HOURS
+    try:
+        value = int(raw)
+    except ValueError:
+        _warn_once("digest_hours", f"lifecycle mail: ignoring non-integer {DIGEST_HOURS_ENV}")
+        return DEFAULT_DIGEST_HOURS
+    return value if value >= 1 else DEFAULT_DIGEST_HOURS
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# ── language ─────────────────────────────────────────────────────────────────
+
+
+def normalise_lang(value) -> str | None:
+    """``sk`` / ``en`` for a valid value (case and spaces ignored), else None."""
+    if not isinstance(value, str):
+        return None
+    v = value.strip().lower()
+    return v if v in LANGS else None
+
+
+def creation_lang(body: dict, *, host: str = "") -> tuple[str, str | None]:
+    """(language, error) for a new patient (POST /api/patients).
+
+    The wizard's explicit ``preferred_lang`` wins, then the dashboard UI
+    language ``lang``, then the request host (a Slovak site host = ``sk``),
+    else ``en``. A given value that is not ``sk`` / ``en`` is an error (400).
+    """
+    for key in ("preferred_lang", "lang"):
+        raw = body.get(key)
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            continue
+        lang = normalise_lang(raw)
+        if lang is None:
+            return DEFAULT_LANG, f"{key} must be 'sk' or 'en'"
+        return lang, None
+    try:
+        from oncofiles import site_lang
+
+        if host and site_lang.site_for_host(host) == site_lang.SK:
+            return "sk", None
+    except Exception:  # noqa: BLE001 - a host check never blocks a creation
+        pass
+    return DEFAULT_LANG, None
+
+
+def patient_lang(patient) -> str:
+    return normalise_lang(getattr(patient, "preferred_lang", None)) or DEFAULT_LANG
+
+
+# ── links ────────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Links:
+    dashboard: str
+    setup: str
+    demo: str
+    privacy: str
+    terms: str
+    mcp: str
+
+
+def links(lang: str) -> Links:
+    """Plain links of one language: Slovak pages on ``SK_SITE_URL`` when set
+    (else the Slovak pages on oncofiles.com); the dashboard is always on the
+    English host (Google sign-in is registered there), in Slovak via ``?lang=sk``."""
+    from oncofiles import site_lang
+
+    en = site_lang.en_base()
+    mcp = en + "/mcp"
+    if lang != "sk":
+        return Links(
+            dashboard=en + "/dashboard",
+            setup=en + "/#setup",
+            demo=en + "/demo",
+            privacy=en + "/privacy",
+            terms=en + "/terms",
+            mcp=mcp,
+        )
+    if site_lang.enabled():
+        sk = site_lang.sk_base()
+        page = site_lang.PAGE_BY_KEY
+        return Links(
+            dashboard=en + "/dashboard?lang=sk",
+            setup=sk + "/#setup",
+            demo=sk + page["demo"].sk,
+            privacy=sk + page["privacy"].sk,
+            terms=sk + page["terms"].sk,
+            mcp=mcp,
+        )
+    return Links(
+        dashboard=en + "/dashboard?lang=sk",
+        setup=en + "/?lang=sk#setup",
+        demo=en + "/demo?lang=sk",
+        privacy=en + "/sk/privacy",
+        terms=en + "/sk/terms",
+        mcp=mcp,
+    )
+
+
+# ── content model ────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class A:
+    """An inline link."""
+
+    label: str
+    url: str
+
+
+@dataclass(frozen=True)
+class Code:
+    """An inline address (bold, never broken by the client)."""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class MailContext:
+    """Everything a mail may show: the recipient's own addresses and counts.
+    Never a name, a file name or a value (#834)."""
+
+    recipient: str = ""
+    document_address: str | None = None
+    chat: bool = False
+    trial: bool = False
+    filed: int = 0
+    review: int = 0
+    values: int = 0
+    reason: str = "needs_reauth"
+
+
+@dataclass(frozen=True)
+class Mail:
+    kind: str
+    lang: str
+    subject: str
+    text: str
+    html: str
+
+
+def _p(*segs):
+    return ("p", list(segs))
+
+
+def _h(text: str):
+    return ("h", text)
+
+
+def _ul(*items):
+    return ("ul", [list(i) if isinstance(i, (list, tuple)) else [i] for i in items])
+
+
+def _button(label: str, url: str):
+    return ("button", label, url)
+
+
+def _counts(*rows):
+    return ("counts", list(rows))
+
+
+def _box(text: str):
+    return ("box", text)
+
+
+# ── copy (SK: Zdravomat landing tone, formal "vy"; EN: Oncofiles landing tone) ──
+
+
+def _welcome(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
+    if lang == "sk":
+        blocks = [
+            _p("Dobrý deň,"),
+            _p(
+                "prijali sme vaše prvé dokumenty a váš účet v Zdravomate je pripravený."
+                if c.trial
+                else "váš účet v Zdravomate je pripravený."
+            ),
+            _p(
+                "Zdravomat prečíta, pomenuje a roztriedi lekárske správy vo vašom vlastnom "
+                "priečinku na Google Drive. Skeny číta lokálny model na našom serveri v EÚ "
+                "(na Slovensku). Pri každej hodnote vidíte, odkiaľ je: správu, stranu a riadok. "
+                "Zdravomat nenahrádza lekára. Pomôže vám a vašim blízkym pripraviť sa na "
+                "rozhovor s ním."
+            ),
+            _h("Ako sa prihlásiť"),
+            _p("Prihláste sa cez Google účtom ", Code(c.recipient), ". Heslo nepotrebujete."),
+            _button("Otvoriť Zdravomat", ln.dashboard),
+            _h("Ako dať dokumenty do Zdravomatu"),
+        ]
+        if c.document_address:
+            blocks += [
+                _p("Pošlite ich e-mailom ako prílohu na svoju súkromnú adresu pre dokumenty:"),
+                _box(c.document_address),
+                _ul(
+                    [
+                        "Posielajte ich z adresy ",
+                        Code(c.recipient),
+                        ". Prílohy z iných adries počkajú v prehľade, kým ich schválite.",
+                    ],
+                    "Adresu dajte do poľa Komu alebo Kópia, nie do Skrytej kópie: pri skrytej "
+                    "kópii nevieme overiť, že e-mail je od vás.",
+                ),
+            ]
+        if c.trial:
+            blocks.append(
+                _p(
+                    "Keď si v prehľade pripojíte vlastný Google Drive, môžete súbory vkladať aj "
+                    "do jeho priečinka 00-inbox alebo ich nahrať v prehľade. Dovtedy u nás "
+                    f"dokumenty počkajú šifrované najviac {TRIAL_DAYS} dní."
+                )
+            )
+        else:
+            blocks.append(
+                _p(
+                    "Súbory môžete aj vložiť do priečinka 00-inbox vo vašom priečinku na Google "
+                    "Drive alebo ich nahrať v prehľade."
+                    if c.document_address
+                    else "Súbory vložte do priečinka 00-inbox vo vašom priečinku na Google Drive "
+                    "alebo ich nahrajte v prehľade."
+                )
+            )
+        uses = [
+            [
+                A("Prehľad", ln.dashboard),
+                ": vaše dokumenty s náhľadmi a pri každej hodnote stav overenia.",
+            ],
+        ]
+        if c.chat:
+            uses.append(
+                [
+                    "Chat v prehľade: pýtajte sa vlastnými slovami, odpovede sú len z vašich "
+                    "dokumentov."
+                ]
+            )
+        uses += [
+            [
+                "Claude: pridajte Zdravomat ako vlastný konektor s adresou ",
+                Code(ln.mcp),
+                ". Polia OAuth nechajte prázdne a prihláste sa cez Google. ",
+                A("Návod krok za krokom", ln.setup),
+                ".",
+            ],
+            [A("Ukážka", ln.demo), " s vymyslenou pacientkou, aj bez prihlásenia."],
+            [
+                "Vaše údaje: v prehľade si stiahnete všetky údaje (ZIP). O vymazanie môžete "
+                "kedykoľvek požiadať odpoveďou na tento e-mail. ",
+                A("Ochrana súkromia", ln.privacy),
+                ", ",
+                A("podmienky", ln.terms),
+                ".",
+            ],
+        ]
+        blocks += [
+            _h("Čo môžete čakať"),
+            _p(
+                "Dokumenty čítame na našom serveri lokálnym modelom. Jedna strana trvá niekoľko "
+                "minút, takže väčší priečinok chvíľu potrvá. Keď budú prvé dokumenty pripravené, "
+                "pošleme vám jeden e-mail. Potom vám po spracovaní nových dokumentov pošleme "
+                "krátky prehľad."
+            ),
+            _h("Čo môžete používať"),
+            _ul(*uses),
+            _p("Máte otázku? Odpovedzte na tento e-mail."),
+        ]
+        return (
+            "Vitajte v Zdravomate",
+            "Ako sa prihlásiť, ako posielať dokumenty a čo môžete čakať.",
+            blocks,
+        )
+    blocks = [
+        _p("Hello,"),
+        _p(
+            "we have received your first documents, and your Oncofiles account is ready."
+            if c.trial
+            else "your Oncofiles account is ready."
+        ),
+        _p(
+            "Oncofiles reads, names and sorts the medical reports in your own Google Drive "
+            "folder. Scans are read by a local model on our own server in the EU (Slovakia). "
+            "Every value comes with its source: the report, the page and the line. Oncofiles "
+            "does not replace your doctor. It helps you and your family prepare for the "
+            "conversation."
+        ),
+        _h("How you sign in"),
+        _p("Sign in with Google with your account ", Code(c.recipient), ". There is no password."),
+        _button("Open Oncofiles", ln.dashboard),
+        _h("How documents get in"),
+    ]
+    if c.document_address:
+        blocks += [
+            _p("Send them as e-mail attachments to your private document address:"),
+            _box(c.document_address),
+            _ul(
+                [
+                    "Send them from ",
+                    Code(c.recipient),
+                    ". Attachments from other addresses wait in the dashboard until you "
+                    "approve them.",
+                ],
+                "Put the address in To or Cc, not in Bcc: with a Bcc copy we cannot check "
+                "that the e-mail is from you.",
+            ),
+        ]
+    if c.trial:
+        blocks.append(
+            _p(
+                "Once you connect your own Google Drive in the dashboard, you can also put files "
+                "into its 00-inbox folder or upload them in the dashboard. Until then your "
+                f"documents wait with us, encrypted, for at most {TRIAL_DAYS} days."
+            )
+        )
+    else:
+        blocks.append(
+            _p(
+                ("You can also put files" if c.document_address else "Put files")
+                + " into the 00-inbox folder in your Google Drive folder, or upload them in "
+                "the dashboard."
+            )
+        )
+    uses = [
+        [
+            A("The dashboard", ln.dashboard),
+            ": your documents with previews, and the verification state of every value.",
+        ],
+    ]
+    if c.chat:
+        uses.append(
+            [
+                "Chat in the dashboard: ask in your own words. The answers come only from "
+                "your documents."
+            ]
+        )
+    uses += [
+        [
+            "Claude: add Oncofiles as a custom connector with the address ",
+            Code(ln.mcp),
+            ", leave the OAuth fields blank and sign in with Google. ",
+            A("Step by step", ln.setup),
+            ".",
+        ],
+        [A("The demo", ln.demo), " with an invented patient, no sign-in needed."],
+        [
+            "Your data: download all of it as a ZIP in the dashboard, and ask for deletion at "
+            "any time by replying to this e-mail. ",
+            A("Privacy", ln.privacy),
+            ", ",
+            A("terms", ln.terms),
+            ".",
+        ],
+    ]
+    blocks += [
+        _h("What to expect"),
+        _p(
+            "We read your documents on our own server with a local model. That takes a few "
+            "minutes per page, so a larger folder takes a while. You will get one e-mail when "
+            "your first documents are ready, and after that a short summary when new documents "
+            "have been processed."
+        ),
+        _h("What you can use"),
+        _ul(*uses),
+        _p("Questions? Just reply to this e-mail."),
+    ]
+    return (
+        "Welcome to Oncofiles",
+        "How to sign in, how to send documents and what to expect.",
+        blocks,
+    )
+
+
+def _first_ready(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
+    if lang == "sk":
+        blocks = [
+            _p("Dobrý deň,"),
+            _p("prečítali sme vaše prvé dokumenty."),
+            _counts(("Pripravené dokumenty", c.filed), ("Čakajú na vašu kontrolu", c.review)),
+            _button("Otvoriť Zdravomat", ln.dashboard),
+            _p(
+                "Skúste sa spýtať, napríklad: „Aké boli moje posledné odbery krvi?“ Pri každej "
+                "odpovedi uvidíte správu a stranu, z ktorej je."
+            ),
+            _p("Pýtať sa môžete v chate v prehľade alebo v Claude.")
+            if c.chat
+            else _p(
+                "Pýtať sa môžete v Claude, keď si Zdravomat pripojíte ako konektor: ",
+                A("ako ho pripojiť", ln.setup),
+                ".",
+            ),
+        ]
+        if c.review:
+            blocks.append(_p("Dokumenty na kontrolu nájdete v prehľade pod „Vyžadujú pozornosť“."))
+        blocks.append(_p("Máte otázku? Odpovedzte na tento e-mail."))
+        return (
+            "Zdravomat: prvé dokumenty sú pripravené",
+            f"Pripravené dokumenty: {c.filed}. Čakajú na vašu kontrolu: {c.review}.",
+            blocks,
+        )
+    blocks = [
+        _p("Hello,"),
+        _p("we have read your first documents."),
+        _counts(("Documents ready", c.filed), ("Waiting for your review", c.review)),
+        _button("Open Oncofiles", ln.dashboard),
+        _p(
+            "Try asking, for example: “What were my latest blood results?” Every answer shows "
+            "the report and the page it comes from."
+        ),
+        _p("Ask in the chat in the dashboard or in Claude.")
+        if c.chat
+        else _p(
+            "Ask in Claude once Oncofiles is connected as a connector: ",
+            A("how to connect it", ln.setup),
+            ".",
+        ),
+    ]
+    if c.review:
+        blocks.append(
+            _p("Documents waiting for your review are under “Need attention” in the dashboard.")
+        )
+    blocks.append(_p("Questions? Just reply to this e-mail."))
+    return (
+        "Oncofiles: your first documents are ready",
+        f"Documents ready: {c.filed}. Waiting for your review: {c.review}.",
+        blocks,
+    )
+
+
+def _digest(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
+    if lang == "sk":
+        return (
+            "Zdravomat: spracovali sme nové dokumenty",
+            f"Nové zaradené dokumenty: {c.filed}. Čakajú na vašu kontrolu: {c.review}.",
+            [
+                _p("Dobrý deň,"),
+                _p("od posledného e-mailu sme spracovali nové dokumenty."),
+                _counts(
+                    ("Nové zaradené dokumenty", c.filed),
+                    ("Nové prečítané hodnoty", c.values),
+                    ("Čakajú na vašu kontrolu", c.review),
+                ),
+                _button("Otvoriť Zdravomat", ln.dashboard),
+                _p("Pri každej hodnote v prehľade vidíte správu, stranu a riadok, z ktorého je."),
+            ],
+        )
+    return (
+        "Oncofiles: new documents processed",
+        f"New documents filed: {c.filed}. Waiting for your review: {c.review}.",
+        [
+            _p("Hello,"),
+            _p("since our last e-mail we have processed new documents."),
+            _counts(
+                ("New documents filed", c.filed),
+                ("New values read", c.values),
+                ("Waiting for your review", c.review),
+            ),
+            _button("Open Oncofiles", ln.dashboard),
+            _p("Every value in the dashboard shows the report, the page and the line it is from."),
+        ],
+    )
+
+
+def _attention(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
+    if lang == "sk":
+        return (
+            "Zdravomat: dokumenty čakajú na vašu kontrolu",
+            f"Čakajú na vašu kontrolu: {c.review}.",
+            [
+                _p("Dobrý deň,"),
+                _p("niektoré dokumenty čakajú na vašu kontrolu."),
+                _counts(("Čakajú na vašu kontrolu", c.review)),
+                _p(
+                    "Dokument necháme na vašu kontrolu, keď si niečím nie sme istí, napríklad "
+                    "dátumom alebo druhom dokumentu."
+                ),
+                _p(
+                    "V prehľade otvorte dokument pod „Vyžadujú pozornosť“ a skontrolujte ho. Ak "
+                    "sme ho prečítali správne, kliknite na „Potvrdiť tak, ako je“: dokument potom "
+                    "platí ako pripravený a nič sa nepremenuje ani nepresunie. Ak tlačidlo "
+                    "nevidíte, prehľad napíše, čo treba opraviť vo vašom priečinku na Google Drive."
+                ),
+                _button("Otvoriť Zdravomat", ln.dashboard),
+            ],
+        )
+    return (
+        "Oncofiles: documents waiting for your review",
+        f"Waiting for your review: {c.review}.",
+        [
+            _p("Hello,"),
+            _p("some documents are waiting for your review."),
+            _counts(("Waiting for your review", c.review)),
+            _p(
+                "We hold a document for your review when we are not sure about something, for "
+                "example its date or what kind of document it is."
+            ),
+            _p(
+                "In the dashboard, open the document under “Need attention” and check it. If we "
+                "read it right, click “Confirm as is”: the document then counts as ready, and "
+                "nothing is renamed or moved. If the button is not there, the dashboard says "
+                "what needs fixing in your Google Drive folder."
+            ),
+            _button("Open Oncofiles", ln.dashboard),
+        ],
+    )
+
+
+def _reauth(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
+    folder = c.reason == "folder_not_found"
+    if lang == "sk":
+        return (
+            "Zdravomat: znova pripojte Google Drive",
+            "Nové dokumenty nespracúvame, kým znova nepripojíte Google Drive.",
+            [
+                _p("Dobrý deň,"),
+                _p(
+                    "Zdravomat sa momentálne nedostane k vášmu priečinku na Google Drive, preto "
+                    "nové dokumenty nespracúvame."
+                ),
+                _p(
+                    "Pripojený priečinok sme nenašli: možno bol presunutý, vymazaný alebo už nie "
+                    "je zdieľaný s vaším účtom."
+                    if folder
+                    else "Google už neprijíma náš prístup, napríklad po zmene hesla alebo keď bol "
+                    "prístup odobratý vo vašom účte Google."
+                ),
+                _p(
+                    "Prihláste sa cez Google účtom ",
+                    Code(c.recipient),
+                    " a znova pripojte Google Drive.",
+                ),
+                _button("Znova pripojiť Google Drive", ln.dashboard),
+                _p("Vaše dokumenty na Google Drive sa nemenia a nič sa nemaže."),
+            ],
+        )
+    return (
+        "Oncofiles: please reconnect Google Drive",
+        "New documents are not processed until you reconnect Google Drive.",
+        [
+            _p("Hello,"),
+            _p(
+                "Oncofiles cannot reach your Google Drive folder at the moment, so new documents "
+                "are not being processed."
+            ),
+            _p(
+                "The connected folder was not found: it may have been moved or deleted, or it is "
+                "no longer shared with your account."
+                if folder
+                else "Google no longer accepts our access, for example after a password change or "
+                "when the access was removed in your Google account."
+            ),
+            _p(
+                "Sign in with Google with your account ",
+                Code(c.recipient),
+                " and connect Google Drive again.",
+            ),
+            _button("Reconnect Google Drive", ln.dashboard),
+            _p("Your documents in Google Drive are not changed, and nothing is deleted."),
+        ],
+    )
+
+
+_BUILDERS = {
+    "welcome": _welcome,
+    "first_ready": _first_ready,
+    "digest": _digest,
+    "attention": _attention,
+    "reauth": _reauth,
+}
+
+
+def _footer(lang: str, kind: str, ln: Links) -> list:
+    if lang == "sk":
+        ask = (
+            "Máte otázku? Odpovedzte na tento e-mail. Tento e-mail posielame vždy, lebo sa týka "
+            "prístupu k vášmu účtu."
+            if kind == "reauth"
+            else "Máte otázku alebo nechcete takéto e-maily? Odpovedzte na tento e-mail."
+        )
+        return [
+            _p("Zdravomat beží na našom vlastnom serveri v EÚ (na Slovensku)."),
+            _p(A("Ochrana súkromia", ln.privacy), " · ", A("Podmienky", ln.terms)),
+            _p(ask),
+        ]
+    ask = (
+        "Questions? Reply to this e-mail. We always send this e-mail, because it is about "
+        "access to your account."
+        if kind == "reauth"
+        else "Questions, or would you rather not get these e-mails? Reply to this e-mail."
+    )
+    return [
+        _p("Oncofiles runs on our own server in the EU (Slovakia)."),
+        _p(A("Privacy", ln.privacy), " · ", A("Terms", ln.terms)),
+        _p(ask),
+    ]
+
+
+# ── rendering ────────────────────────────────────────────────────────────────
+
+
+def _esc(text) -> str:
+    return _html.escape(str(text), quote=True)
+
+
+def _seg_text(seg) -> str:
+    if isinstance(seg, A):
+        return seg.url if seg.label == seg.url else f"{seg.label} ({seg.url})"
+    if isinstance(seg, Code):
+        return seg.text
+    return str(seg)
+
+
+def _seg_html(seg, *, color: str = NAVY) -> str:
+    if isinstance(seg, A):
+        return (
+            f'<a href="{_esc(seg.url)}" style="color:{color};text-decoration:underline;">'
+            f"{_esc(seg.label)}</a>"
+        )
+    if isinstance(seg, Code):
+        style = f"font-weight:700;color:{NAVY};overflow-wrap:anywhere;"
+        return f'<span style="{style}">{_esc(seg.text)}</span>'
+    return _esc(seg)
+
+
+def _text_block(block) -> str:
+    kind = block[0]
+    if kind == "p":
+        return "".join(_seg_text(s) for s in block[1])
+    if kind == "h":
+        return block[1].upper()
+    if kind == "ul":
+        return "\n".join("- " + "".join(_seg_text(s) for s in item) for item in block[1])
+    if kind == "button":
+        return f"{block[1]}: {block[2]}"
+    if kind == "counts":
+        return "\n".join(f"{label}: {n}" for label, n in block[1])
+    if kind == "box":
+        return "    " + block[1]
+    raise ValueError(kind)
+
+
+def _html_block(block, *, gap: str = "16px") -> str:
+    kind = block[0]
+    if kind == "p":
+        body = "".join(_seg_html(s) for s in block[1])
+        return f'<p style="margin:0 0 {gap};">{body}</p>'
+    if kind == "h":
+        return (
+            f'<h2 style="margin:28px 0 8px;font-family:{FONT_DISPLAY};font-size:19px;'
+            f'line-height:1.3;font-weight:700;color:{NAVY};">{_esc(block[1])}</h2>'
+        )
+    if kind == "ul":
+        items = "".join(
+            '<li style="margin:0 0 8px;">' + "".join(_seg_html(s) for s in item) + "</li>"
+            for item in block[1]
+        )
+        return f'<ul style="margin:0 0 16px;padding:0 0 0 20px;">{items}</ul>'
+    if kind == "button":
+        return (
+            '<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+            'style="margin:4px 0 20px;"><tr>'
+            f'<td bgcolor="{CORAL}" style="background-color:{CORAL};border-radius:8px;">'
+            f'<a href="{_esc(block[2])}" style="display:inline-block;padding:13px 24px;'
+            f"font-family:{FONT_TEXT};font-size:16px;font-weight:700;line-height:1.2;"
+            f'color:{NAVY};text-decoration:none;border-radius:8px;">{_esc(block[1])}</a>'
+            "</td></tr></table>"
+        )
+    if kind == "counts":
+        rows = "".join(
+            "<tr>"
+            f'<td style="padding:10px 0;border-bottom:1px solid {RULE};color:{SLATE};">'
+            f"{_esc(label)}</td>"
+            f'<td align="right" style="padding:10px 0 10px 16px;border-bottom:1px solid {RULE};'
+            f"font-family:{FONT_NUM};font-size:20px;font-weight:700;color:{NAVY};"
+            f'white-space:nowrap;">{int(n)}</td>'
+            "</tr>"
+            for label, n in block[1]
+        )
+        return (
+            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+            f'style="margin:4px 0 20px;border-collapse:collapse;">{rows}</table>'
+        )
+    if kind == "box":
+        return (
+            f'<p style="margin:0 0 16px;padding:12px 16px;background-color:{PAGE};'
+            f"border:1px solid {RULE};border-radius:8px;font-family:{FONT_MONO};font-size:16px;"
+            f'font-weight:700;color:{NAVY};overflow-wrap:anywhere;">{_esc(block[1])}</p>'
+        )
+    raise ValueError(kind)
+
+
+def _tag(name: str, style: str, **attrs: str) -> str:
+    """An opening tag with presentation attributes and an inline style."""
+    extra = "".join(f' {k}="{v}"' for k, v in attrs.items())
+    return f'<{name}{extra} style="{style}">'
+
+
+_TABLE = {"role": "presentation", "cellpadding": "0", "cellspacing": "0", "border": "0"}
+
+
+def _html_page(lang: str, subject: str, preheader: str, blocks: list, footer: list) -> str:
+    """The HTML part: table layout, inline styles only, nothing loaded remotely."""
+    body = "\n".join(_html_block(b) for b in blocks)
+    foot = "\n".join(_html_block(b, gap="8px") for b in footer)
+    logo_style = (
+        f"font-family:{FONT_DISPLAY};font-size:28px;font-weight:700;line-height:1;"
+        f"letter-spacing:-0.5px;color:{WHITE};"
+    )
+    card_style = (
+        f"width:100%;max-width:600px;background-color:{WHITE};"
+        f"border:1px solid {RULE};border-radius:12px;"
+    )
+    head_style = f"background-color:{NAVY};padding:22px 28px;border-radius:12px 12px 0 0;"
+    body_style = (
+        f"padding:28px 28px 12px;font-family:{FONT_TEXT};font-size:16px;"
+        f"line-height:1.6;color:{SLATE};"
+    )
+    foot_style = (
+        f"padding:18px 28px 22px;border-top:1px solid {RULE};font-family:{FONT_TEXT};"
+        f"font-size:13px;line-height:1.5;color:{MUTED};"
+    )
+    hidden = f"display:none;max-height:0;overflow:hidden;opacity:0;color:{PAGE};"
+    parts = [
+        "<!DOCTYPE html>",
+        f'<html lang="{lang}">',
+        "<head>",
+        '<meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        '<meta name="color-scheme" content="light dark">',
+        '<meta name="supported-color-schemes" content="light dark">',
+        f"<title>{_esc(subject)}</title>",
+        "</head>",
+        _tag("body", f"margin:0;padding:0;background-color:{PAGE};"),
+        _tag("div", hidden) + _esc(preheader) + "</div>",
+        _tag("table", f"background-color:{PAGE};", width="100%", bgcolor=PAGE, **_TABLE),
+        "<tr>" + _tag("td", "padding:24px 12px;", align="center"),
+        _tag("table", card_style, width="600", bgcolor=WHITE, **_TABLE),
+        "<tr>" + _tag("td", head_style, bgcolor=NAVY),
+        _tag("span", logo_style) + LOGO[lang] + _tag("span", f"color:{CORAL};") + ".</span></span>",
+        "</td></tr>",
+        "<tr>" + _tag("td", body_style),
+        body,
+        "</td></tr>",
+        "<tr>" + _tag("td", foot_style),
+        foot,
+        "</td></tr>",
+        "</table>",
+        "</td></tr>",
+        "</table>",
+        "</body>",
+        "</html>",
+    ]
+    return "\n".join(parts) + "\n"
+
+
+def render(kind: str, lang: str, ctx: MailContext) -> Mail:
+    """The mail of one kind in one language (``sk`` = Zdravomat, else Oncofiles)."""
+    if kind not in _BUILDERS:
+        raise ValueError(f"unknown lifecycle mail kind: {kind!r}")
+    lang = "sk" if lang == "sk" else "en"
+    ln = links(lang)
+    subject, preheader, blocks = _BUILDERS[kind](lang, ctx, ln)
+    footer = _footer(lang, kind, ln)
+    text = "\n\n".join(_text_block(b) for b in blocks)
+    text += "\n\n-- \n" + "\n".join(_text_block(b) for b in footer) + "\n"
+    return Mail(kind, lang, subject, text, _html_page(lang, subject, preheader, blocks, footer))
+
+
+# ── state, gates and sending ─────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class _Target:
+    patient_id: str
+    to: str
+    lang: str
+
+
+async def _eligible(db, patient_id: str) -> _Target | None:
+    """The patient and recipient when every gate holds, else None. Reads
+    nothing while the feature is off."""
+    if not enabled() or not patient_id:
+        return None
+    cutoff = since()
+    if cutoff is None:
+        _warn_once(
+            "since",
+            f"lifecycle mail: {ENABLED_ENV} is on but {SINCE_ENV} is unset or not an ISO "
+            "instant; nothing is sent",
+        )
+        _count("since_missing")
+        return None
+    from oncofiles import mailer
+
+    if not mailer.is_configured():
+        _count("mail_not_configured")
+        return None
+    patient = await db.get_patient(patient_id)
+    if patient is None:  # erased
+        _count("no_patient")
+        return None
+    if not getattr(patient, "is_active", True):  # archived
+        _count("inactive")
+        return None
+    created = _parse_instant(getattr(patient, "created_at", None))
+    if created is None or created < cutoff:
+        _count("before_since")
+        return None
+    from oncofiles.holding_sql import first_recipient
+
+    to = first_recipient(getattr(patient, "caregiver_email", "") or "")
+    if not to:
+        _count("no_recipient")
+        return None
+    if strict_address(to) is None:  # never send to what the relay could parse otherwise
+        _count("recipient_invalid")
+        logger.info("lifecycle mail: recipient_invalid patient %s", patient_id[:4])
+        return None
+    # Security review: the caregiver address is typed freely at creation, so a
+    # mail goes only to an address proven by a Google sign-in (or a
+    # DKIM-verified welcome@ mail) as this patient's caregiver.
+    stored = await db.get_lifecycle_recipient_hash(patient_id=patient_id)
+    wanted = recipient_hash(to)
+    if not stored or not wanted or not hmac.compare_digest(stored, wanted):
+        _count("recipient_unverified")
+        logger.info("lifecycle mail: recipient_unverified patient %s", patient_id[:4])
+        return None
+    return _Target(patient_id, to, patient_lang(patient))
+
+
+_ADDR_FORBIDDEN = frozenset("<>%!,;\"'()[]\\:")
+_DOMAIN_RE = re.compile(
+    r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$", re.IGNORECASE
+)
+
+
+def strict_address(value) -> str | None:
+    """``value`` when it is a plain addr-spec we can send to as it is, else
+    None (security review: no parser differential between the hash check and
+    the relay). Exactly one ``@``, no whitespace or control character, none of
+    ``<>%!,;"'()[]\\:``, ``parseaddr`` returns it unchanged, a dotted domain."""
+    if not isinstance(value, str) or not value or len(value) > 254:
+        return None
+    if any(c.isspace() or not c.isprintable() or c in _ADDR_FORBIDDEN for c in value):
+        return None
+    if value.count("@") != 1 or parseaddr(value)[1] != value:
+        return None
+    local, _, domain = value.partition("@")
+    if not local or len(local) > 64 or local.startswith(".") or local.endswith("."):
+        return None
+    if ".." in local or not _DOMAIN_RE.match(domain):
+        return None
+    return value
+
+
+def caregiver_email_error(raw) -> str | None:
+    """None when ``raw`` (one address or a comma-separated list) holds only
+    strict addresses, else an error text for a 400 (patient creation/update)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw.strip():
+        return "caregiver_email must be an e-mail address"
+    for entry in raw.split(","):
+        if strict_address(entry.strip()) is None:
+            return "caregiver_email holds an invalid e-mail address"
+    return None
+
+
+def recipient_hash(email: str | None) -> str | None:
+    """Keyed hash of an address in its canonical form (Gmail dots / +tag /
+    googlemail ignored, as ``persistent_oauth._email_matches_caregiver``)."""
+    from oncofiles.email_identity import canonical_email
+    from oncofiles.secrets_keys import caller_email_hash
+
+    if strict_address(email) is None:
+        return None
+    canon = canonical_email(email)
+    return caller_email_hash(canon) if strict_address(canon) else None
+
+
+async def record_verified_recipient(db, patient_id: str, email: str | None) -> bool:
+    """Record ``email`` as the patient's verified lifecycle recipient when it
+    is one of the patient's caregiver addresses. Call only with an address
+    whose owner proved it: a Google-signed-in dashboard session, or the
+    DKIM-verified From of a welcome@ trial. Never raises; True when stored."""
+    try:
+        if not patient_id or not email:
+            return False
+        from oncofiles.persistent_oauth import _email_matches_caregiver
+
+        patient = await db.get_patient(patient_id)
+        if patient is None or not _email_matches_caregiver(
+            email, getattr(patient, "caregiver_email", None)
+        ):
+            return False
+        value = recipient_hash(email)
+        if not value:
+            return False
+        await db.set_lifecycle_recipient_hash(patient_id=patient_id, value=value)
+        return True
+    except Exception as exc:  # noqa: BLE001 - never blocks the caller
+        logger.warning("lifecycle mail: recipient not recorded (%s)", type(exc).__name__)
+        return False
+
+
+async def _created_by_signer(db, patient, email: str) -> bool:
+    """Security review: the sign-in backfill trusts a patient only when the
+    signed-in person created it (its consent row carries the keyed hash of
+    this e-mail), or it is a legacy patient (no consent row, created before
+    ``SIGN_IN_BACKFILL_CUTOFF``). An attacker-created patient that merely
+    lists the victim as caregiver never qualifies."""
+    from oncofiles.secrets_keys import caller_email_hash
+
+    consents = await db.get_patient_consents(patient_id=patient.patient_id)
+    if consents:
+        mine = caller_email_hash(email)
+        return bool(mine) and any(
+            c.get("caller_email_hash") and hmac.compare_digest(c["caller_email_hash"], mine)
+            for c in consents
+        )
+    created = _parse_instant(getattr(patient, "created_at", None))
+    cutoff = _parse_instant(SIGN_IN_BACKFILL_CUTOFF)
+    return created is not None and created < cutoff
+
+
+async def note_sign_in(db, email: str | None) -> int:
+    """A Google-verified dashboard sign-in: for every patient whose FIRST
+    caregiver address canonically equals ``email``, that has no verified
+    recipient yet and that this person created (``_created_by_signer``),
+    record it. Runs whatever the switch says (it sends nothing). Never
+    raises; returns how many patients were updated."""
+    try:
+        wanted = recipient_hash(email)
+        if not wanted:
+            return 0
+        from oncofiles.holding_sql import first_recipient
+
+        updated = 0
+        for patient in await db.list_patients(active_only=False):
+            first = first_recipient(getattr(patient, "caregiver_email", "") or "")
+            if recipient_hash(first) != wanted:
+                continue
+            if await db.get_lifecycle_recipient_hash(patient_id=patient.patient_id):
+                continue
+            if not await _created_by_signer(db, patient, email):
+                _count("sign_in_not_creator")
+                continue
+            await db.set_lifecycle_recipient_hash(patient_id=patient.patient_id, value=wanted)
+            updated += 1
+        if updated:
+            logger.info("lifecycle mail: recipient verified at sign-in patients=%d", updated)
+        return updated
+    except Exception as exc:  # noqa: BLE001 - never blocks a sign-in
+        logger.warning("lifecycle mail: sign-in not noted (%s)", type(exc).__name__)
+        return 0
+
+
+async def operator_send(db, patient_id: str, kind: str, *, dry_run: bool = True) -> dict:
+    """Operator one-off send (``lifecycle_send``): the ``welcome`` of ONE named
+    patient, ignoring ``LIFECYCLE_MAILS_SINCE`` (a retroactive welcome with the
+    maintainer's OK). Every other gate holds: the switch, mail configured,
+    an active patient, the verified recipient, once per patient (the same DB
+    claim). Codes only in the answer, never the address."""
+    if kind != "welcome":
+        return {"result": "refused", "code": "unsupported_kind", "kinds": ["welcome"]}
+    if not enabled():
+        return {"result": "refused", "code": "disabled"}
+    from oncofiles import mailer
+
+    if not mailer.is_configured():
+        return {"result": "refused", "code": "mail_not_configured"}
+    patient = await db.get_patient(patient_id)
+    if patient is None or not getattr(patient, "is_active", True):
+        return {"result": "refused", "code": "inactive"}
+    if await db.get_trial(patient_id=patient_id) is not None:
+        return {"result": "refused", "code": "trial"}  # trials got the welcome reply
+    from oncofiles.holding_sql import first_recipient
+
+    to = first_recipient(getattr(patient, "caregiver_email", "") or "")
+    if strict_address(to) is None:
+        return {"result": "refused", "code": "recipient_invalid"}
+    stored = await db.get_lifecycle_recipient_hash(patient_id=patient_id)
+    wanted = recipient_hash(to)
+    if not stored or not wanted or not hmac.compare_digest(stored, wanted):
+        return {"result": "refused", "code": "recipient_unverified"}
+    state = await db.lifecycle_mail_state(patient_id=patient_id, kind="welcome")
+    if state and state.get("sent_at"):
+        return {"result": "refused", "code": "already_sent"}
+    if dry_run:
+        return {"result": "would_send", "kind": kind, "lang": patient_lang(patient)}
+    target = _Target(patient_id, to, patient_lang(patient))
+    ctx = MailContext(
+        recipient=to,
+        document_address=await _document_address(db, patient_id),
+        chat=_chat_for(to),
+    )
+    return {"result": await _send(db, target, "welcome", ctx, window_s=None), "kind": kind}
+
+
+def _rate_ok(now: float) -> bool:
+    while _sent_times and now - _sent_times[0] > 3600:
+        _sent_times.pop(0)
+    return len(_sent_times) < MAILS_PER_HOUR
+
+
+async def _send(db, target: _Target, kind: str, ctx: MailContext, *, window_s: int | None) -> str:
+    """Claim, send, confirm or release. Returns an outcome code."""
+    from oncofiles import mailer
+
+    mono = time.monotonic()
+    if not _rate_ok(mono):
+        _count("rate_limited")
+        logger.info("lifecycle mail: rate-limited kind=%s patient %s", kind, target.patient_id[:4])
+        return "rate_limited"
+    now = _now()
+    at = _iso(now)
+    claimed = await db.claim_lifecycle_mail(
+        patient_id=target.patient_id,
+        kind=kind,
+        at=at,
+        sent_before=None if window_s is None else _iso(now - timedelta(seconds=window_s)),
+        failed_before=_iso(now - timedelta(seconds=RETRY_S)),
+    )
+    if not claimed:
+        _count(f"{kind}_throttled")
+        return "throttled"
+    mail = render(kind, target.lang, replace(ctx, recipient=target.to))
+    headers = None if kind == "welcome" else {"Auto-Submitted": "auto-generated"}
+    ok = await mailer.send_mail(
+        [target.to],
+        mail.subject,
+        mail.text,
+        html=mail.html,
+        tags=[f"lifecycle_{kind}"],
+        headers=headers,
+    )
+    if not ok:
+        await db.release_lifecycle_mail(
+            patient_id=target.patient_id, kind=kind, at=at, failed_at=at
+        )
+        _count(f"{kind}_failed")
+        logger.info(
+            "lifecycle mail: kind=%s patient %s not sent, retried later",
+            kind,
+            target.patient_id[:4],
+        )
+        return "failed"
+    await db.confirm_lifecycle_mail(patient_id=target.patient_id, kind=kind, at=at)
+    _sent_times.append(mono)
+    _count(f"{kind}_sent")
+    logger.info(
+        "lifecycle mail: sent kind=%s lang=%s patient %s", kind, target.lang, target.patient_id[:4]
+    )
+    return "sent"
+
+
+async def _document_address(db, patient_id: str) -> str | None:
+    """The patient's private document address (created v1 when missing, never
+    rotated), or None while inbound mail is off."""
+    from oncofiles import inbound_email
+
+    if not inbound_email.is_enabled():
+        return None
+    try:
+        payload = await inbound_email.ensure_address(db, patient_id)
+    except Exception as exc:  # noqa: BLE001 - the welcome goes without the address
+        logger.warning("lifecycle mail: document address unavailable (%s)", type(exc).__name__)
+        return None
+    address = payload.get("address") if isinstance(payload, dict) else None
+    return address or None
+
+
+def _chat_for(email: str) -> bool:
+    try:
+        from oncofiles import chat_dashboard
+
+        return bool(chat_dashboard.available_to(email))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def send_welcome(db, patient_id: str) -> str:
+    """The welcome e-mail, once per patient. Never raises; returns a code."""
+    try:
+        target = await _eligible(db, patient_id)
+        if target is None:
+            return "not_eligible"
+        state = await db.lifecycle_mail_state(patient_id=patient_id, kind="welcome")
+        if state and state.get("sent_at"):
+            return "throttled"
+        if await db.get_trial(patient_id=patient_id) is not None:
+            # maintainer decision: a welcome@ trial already got the welcome reply
+            _count("welcome_trial_skipped")
+            return "trial_skipped"
+        ctx = MailContext(
+            recipient=target.to,
+            document_address=await _document_address(db, patient_id),
+            chat=_chat_for(target.to),
+        )
+        return await _send(db, target, "welcome", ctx, window_s=None)
+    except Exception as exc:  # noqa: BLE001 - never into the caller
+        _count("error")
+        logger.warning("lifecycle mail: welcome failed (%s)", type(exc).__name__)
+        return "error"
+
+
+async def send_reauth(db, patient_id: str, reason: str) -> str:
+    """The reconnect-Google-Drive e-mail, at most once per 72 h. Never raises."""
+    try:
+        if reason not in REAUTH_REASONS:
+            reason = "needs_reauth"
+        target = await _eligible(db, patient_id)
+        if target is None:
+            return "not_eligible"
+        ctx = MailContext(recipient=target.to, reason=reason)
+        return await _send(db, target, "reauth", ctx, window_s=REAUTH_WINDOW_S)
+    except Exception as exc:  # noqa: BLE001
+        _count("error")
+        logger.warning("lifecycle mail: reauth failed (%s)", type(exc).__name__)
+        return "error"
+
+
+def sequence_counts(reports) -> dict:
+    """Counts of one curated sequence from its run reports (codes and counts):
+    ``real`` (a real run happened), ``filed`` (documents filed by its real
+    runs), ``drained`` (its last real run ended ok with nothing left) and
+    ``inbox_review`` (inbox documents its last real run left for a person)."""
+    real = [
+        r
+        for r in reports or []
+        if isinstance(r, dict)
+        and not r.get("dry_run")
+        and not r.get("blocked")
+        and not r.get("error")
+    ]
+    filed = sum(
+        1
+        for r in real
+        for d in r.get("documents") or []
+        if isinstance(d, dict) and d.get("result") == "filed"
+    )
+    last = real[-1] if real else None
+    drained = bool(last and last.get("status") == "ok" and last.get("inbox_drained"))
+    inbox_review = 0
+    if last is not None:
+        labels = {str(x) for x in last.get("awaiting_review") or []}
+        labels |= {
+            str(d.get("source"))
+            for d in last.get("documents") or []
+            if isinstance(d, dict) and d.get("result") in REVIEW_RESULTS
+        }
+        inbox_review = len(labels)
+    return {"real": bool(real), "filed": filed, "drained": drained, "inbox_review": inbox_review}
+
+
+async def after_sequence(db, patient_id: str, reports) -> str:
+    """A curated sequence of this patient ended: at most ONE of first_ready,
+    attention, digest. Only at a sequence end that left the inbox drained.
+    Never raises; returns a code."""
+    try:
+        if not enabled():
+            return "disabled"
+        counts = sequence_counts(reports)
+        if not counts["real"] or not counts["drained"]:
+            return "not_settled"
+        target = await _eligible(db, patient_id)
+        if target is None:
+            return "not_eligible"
+        review = await db.count_curated_review_rows(patient_id=patient_id)
+        review += counts["inbox_review"]
+        chat = _chat_for(target.to)
+        attention = await db.lifecycle_mail_state(patient_id=patient_id, kind="attention")
+        base = int((attention or {}).get("review_count") or 0)
+        first = await db.lifecycle_mail_state(patient_id=patient_id, kind="first_ready")
+
+        async def _baseline() -> None:
+            await db.set_lifecycle_review_count(patient_id=patient_id, review_count=review)
+
+        if not (first and first.get("sent_at")):
+            trial = await db.get_trial(patient_id=patient_id)
+            if not (trial and trial.get("ready_mail_sent_at")):
+                filed_total = await db.count_filed_since(patient_id=patient_id)
+                if filed_total > 0:
+                    ctx = MailContext(filed=filed_total, review=review, chat=chat)
+                    out = await _send(db, target, "first_ready", ctx, window_s=None)
+                    if out == "sent":
+                        await _baseline()
+                    return f"first_ready_{out}"
+        if review > base:
+            ctx = MailContext(review=review, chat=chat)
+            out = await _send(db, target, "attention", ctx, window_s=ATTENTION_WINDOW_S)
+            if out == "sent":
+                await _baseline()
+                return "attention_sent"
+            # throttled / failed: the baseline stays, so the rise is not lost
+        # The digest counts from the last digest or first-ready mail, and its
+        # window runs from either of them (no digest right after first_ready).
+        digest = await db.lifecycle_mail_state(patient_id=patient_id, kind="digest")
+        marks = [s.get("sent_at") for s in (digest, first) if s and s.get("sent_at")]
+        since_at = max(marks) if marks else ""
+        window_s = digest_hours() * 3600
+        window_open = not since_at or since_at <= _iso(_now() - timedelta(seconds=window_s))
+        filed = await db.count_filed_since(patient_id=patient_id, since=since_at)
+        if filed > 0 and window_open:
+            values = await db.count_new_values_since(patient_id=patient_id, since=since_at)
+            ctx = MailContext(filed=filed, values=values, review=review, chat=chat)
+            out = await _send(db, target, "digest", ctx, window_s=window_s)
+            if out == "sent":
+                await _baseline()
+                return "digest_sent"
+        if review < base:
+            await _baseline()  # a fall lowers the bar (a rise waits for its mail)
+        return "nothing_due"
+    except Exception as exc:  # noqa: BLE001 - never into the curated loop
+        _count("error")
+        logger.warning("lifecycle mail: after_sequence failed (%s)", type(exc).__name__)
+        return "error"
+
+
+async def first_ready_sent(db, patient_id: str) -> bool:
+    """True when this patient's first-ready lifecycle mail is out (or claimed):
+    the trial "ready" mail must then not follow (never raises; False on error)."""
+    try:
+        state = await db.lifecycle_mail_state(patient_id=patient_id, kind="first_ready")
+        return bool(state and state.get("sent_at"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+# ── background kicks (from request handlers and hot paths) ──────────────────
+
+
+def _spawn(make_coro) -> None:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    task = loop.create_task(make_coro())
+    _BACKGROUND.add(task)
+    task.add_done_callback(_BACKGROUND.discard)
+
+
+def kick_welcome(db, patient_id: str) -> None:
+    """Send the welcome in the background (no-op while the feature is off)."""
+    try:
+        if enabled() and patient_id:
+            _spawn(lambda: send_welcome(db, patient_id))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("lifecycle mail: welcome kick failed (%s)", type(exc).__name__)
+
+
+def kick_reauth(db, patient_id: str, reason: str) -> None:
+    """Send the reconnect mail in the background, at most one attempt per
+    patient and reason per ``KICK_DEDUPE_S`` (the DB window is 72 h)."""
+    try:
+        if not enabled() or not patient_id:
+            return
+        key = (patient_id, reason)
+        now = time.monotonic()
+        last = _kicked.get(key)
+        if last is not None and now - last < KICK_DEDUPE_S:
+            return
+        _kicked[key] = now
+        _spawn(lambda: send_reauth(db, patient_id, reason))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("lifecycle mail: reauth kick failed (%s)", type(exc).__name__)
+
+
+# ── preview ──────────────────────────────────────────────────────────────────
+
+PREVIEW_CONTEXT = MailContext(
+    recipient="jana.priklad@example.com",
+    document_address="jana.priklad-k7m2qd@docs.oncofiles.com",
+    chat=True,
+    trial=False,
+    filed=7,
+    review=2,
+    values=41,
+    reason="needs_reauth",
+)
+
+
+def write_preview(outdir: str | Path) -> list[Path]:
+    """Every kind in both languages as ``<kind>_<lang>.html`` / ``.txt``,
+    with invented sample data. Returns the written paths."""
+    out = Path(outdir)
+    out.mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+    for kind in KINDS:
+        for lang in LANGS:
+            mail = render(kind, lang, PREVIEW_CONTEXT)
+            html_path = out / f"{kind}_{lang}.html"
+            text_path = out / f"{kind}_{lang}.txt"
+            html_path.write_text(mail.html, encoding="utf-8")
+            text_path.write_text(f"Subject: {mail.subject}\n\n{mail.text}", encoding="utf-8")
+            written += [html_path, text_path]
+    return written
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m oncofiles.lifecycle_mail")
+    parser.add_argument("--preview", metavar="DIR", required=True, help="write previews here")
+    args = parser.parse_args(argv)
+    for path in write_preview(args.preview):
+        print(path)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

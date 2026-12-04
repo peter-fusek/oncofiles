@@ -58,7 +58,8 @@ is the one source, not repeated here.
 - **`operational`**: `inbound_jobs` (durable mail queue #952; no row deleted
   yet, a lifecycle entry is a maintainer TODO), `inbound_claimed_jobs`,
   `fact_review_outbox` (fact_review journal writes waiting for Drive, #1052),
-  `inbound_quarantine_tokens`, `curated_runs`, `sync_history`,
+  `inbound_quarantine_tokens`, `lifecycle_mail_log` (lifecycle e-mail throttle
+  state per patient and kind, #1136), `curated_runs`, `sync_history`,
   `onboarding_events`, `activity_log`, `prompt_log` (90 days),
   `dashboard_access_log` (90 days, #868), `patient_selection`,
   `session_revocations`, `signal_sender_limits`, `schema_migrations`.

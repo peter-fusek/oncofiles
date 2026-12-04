@@ -127,6 +127,10 @@ TABLES: dict[str, tuple[str, str]] = {
     "inbound_jobs": (_O, "durable inbound mail queue (#952); done rows kept"),
     "inbound_claimed_jobs": (_O, "unverified mail awaiting DKIM verification"),
     "inbound_quarantine_tokens": (_O, "single-use quarantine action links"),
+    "lifecycle_mail_log": (
+        _O,
+        "lifecycle e-mail throttle state per patient and kind (#1136): instants and counts",
+    ),
     "curated_runs": (_O, "curated run / job / scorecard history"),
     "sync_history": (_O, "legacy sync runs"),
     "onboarding_events": (_O, "onboarding milestones"),
