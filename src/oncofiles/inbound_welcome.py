@@ -349,7 +349,10 @@ async def _create_trial(db, sender: str, key: str) -> str:
             slug=slug,
             display_name=TRIAL_DISPLAY_NAME,
             caregiver_email=sender,
-            preferred_lang="sk",
+            # #1136: the language of the lifecycle e-mails. One welcome@ address
+            # serves both sites, so the Slovak site context is not detectable
+            # from the mail: English (the bilingual welcome reply is unchanged).
+            preferred_lang="en",
         ),
         consent_version=patient_consent.CONSENT_VERSION,
         consent_caller_hash=key,
@@ -370,6 +373,9 @@ async def _create_trial(db, sender: str, key: str) -> str:
         logger.warning("inbound: trial context not saved (%s)", type(exc).__name__)
     _count("welcome_trial_created")
     logger.info("inbound: welcome trial created patient %s", pid[:4])
+    from oncofiles import lifecycle_mail
+
+    lifecycle_mail.kick_welcome(db, pid)  # #1136: background, once; no-op while off
     return pid
 
 

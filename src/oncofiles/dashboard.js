@@ -3640,7 +3640,8 @@
       document.getElementById('wiz-dob').value = '';
       document.getElementById('wiz-diagnosis').value = '';
       document.getElementById('wiz-email').value = '';
-      document.getElementById('wiz-lang').value = 'sk';
+      // #1136: the language of the patient's e-mails starts as the UI language.
+      document.getElementById('wiz-lang').value = dashLang === 'en' ? 'en' : 'sk';
       document.getElementById('wiz-consent').checked = false;  // #857: consent is per patient
       document.getElementById('wiz-folder-link').value = '';  // a pasted link wins, so never keep a stale one
       document.getElementById('wiz-step1-error').style.display = 'none';
@@ -3828,7 +3829,8 @@
         date_of_birth: document.getElementById('wiz-dob').value || null,
         diagnosis_summary: document.getElementById('wiz-diagnosis').value.trim() || null,
         caregiver_email: document.getElementById('wiz-email').value.trim() || null,
-        preferred_lang: document.getElementById('wiz-lang').value
+        preferred_lang: document.getElementById('wiz-lang').value,
+        lang: dashLang === 'en' ? 'en' : 'sk'  // #1136: the UI language (fallback)
       });
       async function doCreate() {
         return await fetch('/api/patients', {

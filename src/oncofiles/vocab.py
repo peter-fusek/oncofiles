@@ -415,6 +415,7 @@ _SPECS: dict[str, _Spec] = {
     "lesion_link_decision": _from("oncofiles.lesion_links", "DECISIONS"),
     "lesion_link_rule": _from("oncofiles.lesion_links", "RULES"),
     "lesion_link_match_reason": _from("oncofiles.lesion_links", "MATCH_REASONS"),
+    "lifecycle_mail_kind": _from("oncofiles.database._lifecycle_mail", "LIFECYCLE_MAIL_KINDS"),
 }
 
 # (table, column) → domain. Every enum-like column is here, in
@@ -500,6 +501,7 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("lesion_link_reviews", "decision"): "lesion_link_decision",
     ("lesion_link_reviews", "proposed_as"): "lesion_link_rule",
     ("lesion_link_reviews", "match_reason"): "lesion_link_match_reason",
+    ("lifecycle_mail_log", "kind"): "lifecycle_mail_kind",
 }
 
 # Codes used as keys into a reference table or an external code system that this
@@ -1000,6 +1002,13 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
     "chat_role": {
         "user": ("Otázka používateľa", "User question"),
         "assistant": ("Odpoveď asistenta", "Assistant answer"),
+    },
+    "lifecycle_mail_kind": {
+        "welcome": ("Uvítací e-mail", "Welcome e-mail"),
+        "first_ready": ("Prvé dokumenty pripravené", "First documents ready"),
+        "digest": ("Prehľad spracovania", "Processing digest"),
+        "attention": ("Dokumenty na kontrolu", "Documents to review"),
+        "reauth": ("Znova pripojiť Google Drive", "Reconnect Google Drive"),
     },
 }
 

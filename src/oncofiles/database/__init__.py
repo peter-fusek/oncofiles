@@ -26,6 +26,7 @@ from ._inbound_claimed import InboundClaimedJobsMixin
 from ._inbound_jobs import InboundJobsMixin
 from ._inbound_quarantine import InboundQuarantineMixin
 from ._lesion_links import LesionLinksMixin
+from ._lifecycle_mail import LifecycleMailMixin
 from ._onboarding import OnboardingEventsMixin
 from ._operational import OperationalMixin
 from ._patients import PatientsMixin
@@ -59,6 +60,7 @@ class Database(
     InboundClaimedJobsMixin,
     InboundQuarantineMixin,
     TrialsMixin,
+    LifecycleMailMixin,
     ChatHistoryMixin,
     ChatTraceMixin,
     DatabaseBase,

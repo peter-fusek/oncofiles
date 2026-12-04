@@ -401,37 +401,56 @@ async def _activate_next(db, patient_id: str, keep_previous_until: str | None = 
     raise RuntimeError("inbound: no free address token after retries")
 
 
+_address_locks: dict[str, tuple[object, asyncio.Lock]] = {}
+
+
+def _address_lock(patient_id: str) -> asyncio.Lock:
+    """One lock per patient (and event loop) around address creation: two
+    callers that both find no row (the dashboard card and the #1136 welcome
+    e-mail, or a trial's admission and its welcome) would otherwise both
+    activate version 1, and the collision retry would ROTATE to version 2."""
+    loop = asyncio.get_running_loop()
+    held = _address_locks.get(patient_id)
+    if held is None or held[0] is not loop:
+        held = (loop, asyncio.Lock())
+        _address_locks[patient_id] = held
+    return held[1]
+
+
 async def ensure_address(db, patient_id: str) -> dict:
     """The patient's active address, created (version 1, or next) when missing.
 
     An active 10-character row is superseded lazily here by a 6-character row
     of the next version; the old row keeps routing until ``legacy_grace_end``.
+    Serialised per patient (``_address_lock``).
     """
-    row = await db.get_active_inbound_address(patient_id=patient_id)
-    if row is None:
-        version = await _activate_next(db, patient_id)
+    async with _address_lock(patient_id):
         row = await db.get_active_inbound_address(patient_id=patient_id)
-        logger.info("inbound: address created patient %s version=%d", patient_id[:4], version)
-    elif is_legacy(row):
-        grace = legacy_grace_end(row)
-        keep = _iso(grace) if _utcnow() < grace else None
-        version = await _activate_next(db, patient_id, keep_previous_until=keep)
-        row = await db.get_active_inbound_address(patient_id=patient_id)
-        logger.info(
-            "inbound: short address patient %s version=%d old_kept=%s",
-            patient_id[:4],
-            version,
-            "yes" if keep else "no",
-        )
-    return await _address_payload(db, patient_id, row)
+        if row is None:
+            version = await _activate_next(db, patient_id)
+            row = await db.get_active_inbound_address(patient_id=patient_id)
+            logger.info("inbound: address created patient %s version=%d", patient_id[:4], version)
+        elif is_legacy(row):
+            grace = legacy_grace_end(row)
+            keep = _iso(grace) if _utcnow() < grace else None
+            version = await _activate_next(db, patient_id, keep_previous_until=keep)
+            row = await db.get_active_inbound_address(patient_id=patient_id)
+            logger.info(
+                "inbound: short address patient %s version=%d old_kept=%s",
+                patient_id[:4],
+                version,
+                "yes" if keep else "no",
+            )
+        return await _address_payload(db, patient_id, row)
 
 
 async def rotate_address(db, patient_id: str) -> dict:
     """A new address (next version); every earlier one stops routing at once."""
-    version = await _activate_next(db, patient_id)
-    logger.info("inbound: address rotated patient %s version=%d", patient_id[:4], version)
-    row = await db.get_active_inbound_address(patient_id=patient_id)
-    return await _address_payload(db, patient_id, row)
+    async with _address_lock(patient_id):
+        version = await _activate_next(db, patient_id)
+        logger.info("inbound: address rotated patient %s version=%d", patient_id[:4], version)
+        row = await db.get_active_inbound_address(patient_id=patient_id)
+        return await _address_payload(db, patient_id, row)
 
 
 async def _address_payload(db, patient_id: str, row: dict) -> dict:
@@ -1466,6 +1485,7 @@ _state = _State()
 def reset_state() -> None:
     """Tests only."""
     _state.reset()
+    _address_locks.clear()
 
 
 def _remember(od: OrderedDict, key: str, limit: int) -> None:

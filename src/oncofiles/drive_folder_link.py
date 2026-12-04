@@ -337,6 +337,11 @@ async def connect_folder(
             )
         if payload["curated_root"]:
             await _after_trial_connect(db, patient_id)
+            # #1136: the welcome e-mail (background, once; no-op while off).
+            # Only for a root the pipeline processes, so its promises hold.
+            from oncofiles import lifecycle_mail
+
+            lifecycle_mail.kick_welcome(db, patient_id)
         return FolderLinkOutcome("ok", 200, payload)
     if bootstrap:
         # Unreachable: a curated-layout folder was bootstrapped (or refused)

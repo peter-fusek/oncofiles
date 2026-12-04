@@ -760,8 +760,37 @@ def _hard_auth_reason(exc: BaseException, _depth: int = 0) -> str | None:
     return None
 
 
-def _handle_sync_exception(pid: str, service: str, exc: BaseException) -> None:
-    """Log sync exceptions once per stale-token; full trace for unknown errors."""
+def _note_folder_suspended(db, pid: str, count: int) -> None:
+    """#1136: the folder-404 suspension was just reached: ask for the reconnect
+    e-mail (background, no-op while LIFECYCLE_MAILS_ENABLED is off)."""
+    if count == _FOLDER_404_THRESHOLD:
+        from oncofiles import lifecycle_mail
+
+        lifecycle_mail.kick_reauth(db, pid, "folder_not_found")
+
+
+def _is_refresh_invalid_grant(exc: BaseException) -> bool:
+    """A token refresh Google refused with ``invalid_grant`` (the grant is
+    dead: revoked, password change, expired): ``google.auth``'s RefreshError,
+    or the HTTP 400 answer ``oauth.refresh_access_token`` raises. Reads only
+    the error code of Google's JSON answer, never logs it."""
+    if _is_invalid_grant(exc):
+        return True
+    response = getattr(exc, "response", None)
+    if getattr(response, "status_code", None) not in (400, 401):
+        return False
+    try:
+        body = response.json()
+    except Exception:  # noqa: BLE001 - not JSON: not this case
+        return False
+    return isinstance(body, dict) and body.get("error") == "invalid_grant"
+
+
+def _handle_sync_exception(pid: str, service: str, exc: BaseException, *, db=None) -> None:
+    """Log sync exceptions once per stale-token; full trace for unknown errors.
+
+    ``db`` given: a newly dead grant also asks for the #1136 reconnect e-mail
+    (background, no-op while LIFECYCLE_MAILS_ENABLED is off)."""
     if _is_invalid_grant(exc):
         key = (pid, service)
         if key not in _invalid_grant_tokens:
@@ -771,6 +800,10 @@ def _handle_sync_exception(pid: str, service: str, exc: BaseException) -> None:
                 service.capitalize(),
                 pid,
             )
+            if db is not None:
+                from oncofiles import lifecycle_mail
+
+                lifecycle_mail.kick_reauth(db, pid, "needs_reauth")
         return
     reason = _hard_auth_reason(exc)
     if reason:
@@ -972,6 +1005,14 @@ async def _create_patient_clients(
                 return None
             _note_client_unavailable(patient_id, "refresh_failed")
             logger.warning("Token refresh failed for patient %s", patient_id, exc_info=True)
+            if _is_refresh_invalid_grant(exc):
+                # #1136: a dead grant (not a network error) also asks for the
+                # reconnect e-mail; the curated path is the only one that
+                # refreshes in production. Background, at most one attempt per
+                # patient per hour, 72 h window in the DB; off by default.
+                from oncofiles import lifecycle_mail
+
+                lifecycle_mail.kick_reauth(db, patient_id, "needs_reauth")
             return None
 
     p_gdrive = GDriveClient.from_oauth(
@@ -1134,8 +1175,9 @@ def _start_sync_scheduler(
                             if count >= _FOLDER_404_THRESHOLD
                             else "Will retry next cycle.",
                         )
+                        _note_folder_suspended(db, pid, count)
                     else:
-                        _handle_sync_exception(pid, "gdrive", exc)
+                        _handle_sync_exception(pid, "gdrive", exc, db=db)
                 finally:
                     from oncofiles.memory import reclaim_memory
 
@@ -1541,8 +1583,9 @@ def _start_sync_scheduler(
                         if _is_folder_not_found(exc):
                             count = _folder_404_counts.get(pid, 0) + 1
                             _folder_404_counts[pid] = count
+                            _note_folder_suspended(db, pid, count)
                         else:
-                            _handle_sync_exception(pid, "gdrive", exc)
+                            _handle_sync_exception(pid, "gdrive", exc, db=db)
                         continue
 
                     if enhance_skipped:
@@ -2238,7 +2281,7 @@ def _start_sync_scheduler(
                 except TimeoutError:
                     logger.error("Gmail sync [%s] timed out after %ds", pid, gmail_sync_timeout)
                 except Exception as exc:
-                    _handle_sync_exception(pid, "gmail", exc)
+                    _handle_sync_exception(pid, "gmail", exc, db=db)
                 finally:
                     from oncofiles.memory import reclaim_memory
 
@@ -2322,7 +2365,7 @@ def _start_sync_scheduler(
                         "Calendar sync [%s] timed out after %ds", pid, calendar_sync_timeout
                     )
                 except Exception as exc:
-                    _handle_sync_exception(pid, "calendar", exc)
+                    _handle_sync_exception(pid, "calendar", exc, db=db)
                 finally:
                     from oncofiles.memory import reclaim_memory
 
@@ -6970,8 +7013,13 @@ async def api_create_patient(request: Request) -> JSONResponse:
     """Create a new patient. Requires bearer or dashboard session auth.
 
     Body: {patient_id, display_name, consent, consent_version,
-    caregiver_email?, diagnosis_summary?, preferred_lang?, patient_type?,
+    caregiver_email?, diagnosis_summary?, preferred_lang?, lang?, patient_type?,
     date_of_birth?}
+
+    ``preferred_lang`` (the wizard's choice) or ``lang`` (the dashboard UI
+    language), ``sk`` | ``en``, sets the language of the #1136 lifecycle
+    e-mails; neither = a Slovak site host gives ``sk``, else ``en``. Any other
+    value is a 400.
 
     ``consent`` (JSON ``true``) and ``consent_version`` (equal to
     ``patient_consent.CONSENT_VERSION``) are required from every caller,
@@ -7022,6 +7070,15 @@ async def api_create_patient(request: Request) -> JSONResponse:
         context_fields, field_error = _parse_new_patient_context_fields(body)
         if field_error:
             return JSONResponse({"error": field_error}, status_code=400)
+        # #1136: the language of the lifecycle e-mails (sk = Zdravomat, en =
+        # Oncofiles): the wizard's choice, then the UI language, then the host.
+        from oncofiles import lifecycle_mail
+
+        preferred_lang, lang_error = lifecycle_mail.creation_lang(
+            body, host=request.headers.get("host", "")
+        )
+        if lang_error:
+            return JSONResponse({"error": lang_error}, status_code=400)
         existing = await db_inst.get_patient_by_slug(patient_id)
         if existing:
             return JSONResponse(
@@ -7036,7 +7093,7 @@ async def api_create_patient(request: Request) -> JSONResponse:
             display_name=body.get("display_name", patient_id),
             caregiver_email=caregiver_email,
             diagnosis_summary=body.get("diagnosis_summary"),
-            preferred_lang=body.get("preferred_lang", "sk"),
+            preferred_lang=preferred_lang,
         )
         # The consent is the signed-in caller's: hash the session e-mail (None
         # for the operator's static bearer, which has no e-mail).
@@ -7139,11 +7196,18 @@ async def api_update_patient(request: Request) -> JSONResponse:
             return JSONResponse({"error": "Not authorized to modify this patient"}, status_code=403)
 
         body = await request.json()
+        new_lang = body.get("preferred_lang")
+        if new_lang is not None:
+            from oncofiles.lifecycle_mail import normalise_lang
+
+            new_lang = normalise_lang(new_lang)  # #1136: sk | en only
+            if new_lang is None:
+                return JSONResponse({"error": "preferred_lang must be 'sk' or 'en'"}, 400)
         updated = await db_inst.update_patient(
             pid,
             display_name=body.get("display_name"),
             is_active=body.get("is_active"),
-            preferred_lang=body.get("preferred_lang"),
+            preferred_lang=new_lang,
         )
         if updated and not body.get("is_active", True):
             # Clear sync caches for deactivated patient
