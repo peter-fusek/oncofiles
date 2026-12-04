@@ -394,6 +394,7 @@ async def run_pending(db, *, limit: int = MAX_DOCS_PER_RUN) -> Counter:
             interrupted = False
             ended = False
             lost = False
+            n_batches = len(batches)
             for index, batch in enumerate(batches):
                 if index:
                     # the trial ended mid-document: read-only from now on
@@ -460,6 +461,20 @@ async def run_pending(db, *, limit: int = MAX_DOCS_PER_RUN) -> Counter:
             elif error is None and ext is not None:
                 for number, text in enumerate(texts, start=1):
                     await db.save_ocr_page(doc_id, number, text, HOLDING_MODEL)
+                # #1137: the OCR key and page metadata of a single-batch vision
+                # reading, so the curated run reuses these pages after the Drive
+                # move instead of reading the same bytes again (never the text)
+                record = None
+                if n_batches == 1:
+                    from oncofiles.curated import ocr_cache
+
+                    record = ocr_cache.holding_record(
+                        ext, name=neutral_name(mime), mime_type=mime or ""
+                    )
+                if record is not None:
+                    state["ocr"] = record
+                else:
+                    state.pop("ocr", None)
                 state.update(
                     extract="done",
                     pages=len(texts),

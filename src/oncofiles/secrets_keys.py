@@ -236,6 +236,17 @@ _QUARANTINE_CSRF_PURPOSE = b"oncofiles.inbound_quarantine.csrf.v1"
 _QUARANTINE_SENDER_PURPOSE = b"oncofiles.inbound_quarantine.sender.v1"
 
 
+# #1137 OCR cache: the curated ingest's transcription kept between the preview
+# and the real run. Derived from the holding store key with its own purpose
+# string: unset ``HOLDING_STORE_SECRET`` = nothing is cached persistently.
+_OCR_CACHE_PURPOSE = b"oncofiles.ocr_cache.v1"
+
+
+def ocr_cache_key() -> bytes:
+    """32-byte AES-GCM key of ``ocr_cache_entries.entry_enc`` (#1137)."""
+    return hmac.new(holding_store_key(), _OCR_CACHE_PURPOSE, hashlib.sha256).digest()
+
+
 def quarantine_key() -> bytes:
     """32-byte AES-GCM key of quarantined files and their encrypted metadata."""
     return hmac.new(holding_store_key(), _QUARANTINE_PURPOSE, hashlib.sha256).digest()

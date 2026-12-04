@@ -172,6 +172,21 @@ def ocr_version(stamp: bool | None = None, hand: bool | None = None) -> str:
     )
 
 
+def ingest_config() -> dict:
+    """What an ingest reading made NOW depends on besides the file (#1137 OCR
+    cache key): the OCR version with its variant suffixes, the per-call
+    request mode (with the #1044 rollback env folded in), the retry mode, the
+    orientation mode, the model and the render dpi. JSON-serialisable."""
+    return {
+        "ocr_version": ocr_version(),
+        "ingest_mode": ocr_mode.ingest_mode(),
+        "retry_mode": dict(RETRY_MODE),
+        "orientation": orientation.mode(),
+        "model": llm.model_id(),
+        "dpi": RENDER_DPI,
+    }
+
+
 # #1096 sanity check of a page the model flagged ``[handwritten]``: a long page
 # that reads as ordinary words with (almost) no uncertain line is far more
 # likely print (a typewriter font) than handwriting, which the local model

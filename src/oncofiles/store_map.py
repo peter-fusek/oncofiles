@@ -131,6 +131,11 @@ TABLES: dict[str, tuple[str, str]] = {
         _O,
         "lifecycle e-mail throttle state per patient and kind (#1136): instants and counts",
     ),
+    "ocr_cache_entries": (
+        _O,
+        "encrypted OCR readings kept from the curated preview to the real run (#1137); "
+        "deleted once consumed by a successful real run or after a few days",
+    ),
     "curated_runs": (_O, "curated run / job / scorecard history"),
     "sync_history": (_O, "legacy sync runs"),
     "onboarding_events": (_O, "onboarding milestones"),
