@@ -66,6 +66,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import struct
 import time
@@ -511,22 +512,116 @@ def settle(
     )  # fmt: skip
 
 
-def tally(sources: list[str], model_calls: int) -> dict:
+USAGE_TOKENS = ("prompt_tokens", "completion_tokens", "reasoning_tokens")
+TIMING_SAMPLES_MAX = 5000  # per-call seconds kept in a run total for p50 / p95
+
+
+def _num(value) -> int | float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return value
+
+
+def usage_entry(page: int, record: dict, *, recheck: bool = False) -> dict:
+    """One direction question's counts for the per-page list (#882): page,
+    ``seconds``, tokens, ``valid`` / ``confident``, ``recheck`` (the safety
+    net's question) and ``error`` (exception class). Never the answer text:
+    only these keys of an ``ask_rotation`` record are copied."""
+    entry: dict = {"page": int(page), "seconds": _num(record.get("seconds"))}
+    for key in USAGE_TOKENS:
+        entry[key] = _num(record.get(key))
+    entry["valid"] = bool(record.get("valid"))
+    entry["confident"] = bool(record.get("confident"))
+    if recheck:
+        entry["recheck"] = True
+    if isinstance(record.get("error"), str):
+        entry["error"] = record["error"]
+    return entry
+
+
+def percentile(values: list[float], q: float) -> float | None:
+    """Nearest-rank percentile (q in (0, 1]); None for no values (the same
+    rule as the scorecards' ``scorecard.percentile``)."""
+    vals = sorted(v for v in values if v is not None)
+    if not vals:
+        return None
+    return vals[max(0, math.ceil(q * len(vals)) - 1)]
+
+
+def _finish_timing(timing: dict) -> dict:
+    samples = timing.get("call_seconds") or []
+    timing["seconds"] = round(float(timing.get("seconds") or 0.0), 1)
+    timing["seconds_p50"] = percentile(samples, 0.50)
+    timing["seconds_p95"] = percentile(samples, 0.95)
+    return timing
+
+
+def _empty_timing() -> dict:
+    return {"calls_timed": 0, "seconds": 0.0, **{k: 0 for k in USAGE_TOKENS}, "call_seconds": []}
+
+
+def timing_of(usage: list[dict]) -> dict:
+    """Totals of the direction questions' usage records (#882), counts only:
+    ``calls_timed``, summed ``seconds`` and tokens, ``call_seconds`` (one
+    number per question, for a run's p50 / p95) and ``seconds_p50`` /
+    ``seconds_p95`` (nearest rank)."""
+    timing = _empty_timing()
+    for rec in usage:
+        timing["calls_timed"] += 1
+        seconds = _num(rec.get("seconds"))
+        if seconds is not None:
+            timing["seconds"] += seconds
+            timing["call_seconds"].append(seconds)
+        for key in USAGE_TOKENS:
+            timing[key] += int(_num(rec.get(key)) or 0)
+    return _finish_timing(timing)
+
+
+def tally(
+    sources: list[str], model_calls: int, usage: list[dict] | None = None,
+    *, per_call: bool = True,
+) -> dict:  # fmt: skip
     """Per-document orientation counts (#882), counts only: direction
-    questions asked (safety net included) vs pages decided without one."""
+    questions asked (safety net included) vs pages decided without one.
+
+    ``usage`` (``usage_entry`` dicts, one per question): adds ``timing``
+    (``timing_of``) and, with ``per_call``, the per-page list ``calls``.
+    Without ``usage`` (a cached reading) neither key is present."""
     by_source: dict[str, int] = {}
     for s in sources:
         by_source[s] = by_source.get(s, 0) + 1
-    return {
+    out = {
         "model_calls": int(model_calls),
         "prefilter_decisions": sum(by_source.get(s, 0) for s in PREFILTER_SOURCES),
         "pages": len(sources),
         "by_source": by_source,
     }
+    if usage is not None:
+        out["timing"] = timing_of(usage)
+        if per_call:
+            out["calls"] = [dict(u) for u in usage]
+    return out
+
+
+def _add_timing(total: dict, part: dict) -> None:
+    t = total.setdefault("timing", _empty_timing())
+    t["calls_timed"] += int(part.get("calls_timed") or 0)
+    t["seconds"] = float(t.get("seconds") or 0.0) + float(_num(part.get("seconds")) or 0.0)
+    for key in USAGE_TOKENS:
+        t[key] = int(t.get(key) or 0) + int(_num(part.get(key)) or 0)
+    room = TIMING_SAMPLES_MAX - len(t["call_seconds"])
+    if room > 0:
+        t["call_seconds"].extend(
+            s for s in (part.get("call_seconds") or [])[:room] if _num(s) is not None
+        )
+    _finish_timing(t)
 
 
 def add_tally(total: dict, part: dict | None) -> dict:
-    """``total`` += ``part`` (two ``tally`` dicts, run totals), in place."""
+    """``total`` += ``part`` (two ``tally`` dicts, run totals), in place.
+    ``timing`` is summed only when ``part`` asked the model in this run
+    (``model_calls`` > 0): a cache hit (``model_calls`` set to 0) spent no
+    time on a question; the per-page ``calls`` stay per document."""
     if not part:
         return total
     for key in ("model_calls", "prefilter_decisions", "pages"):
@@ -534,6 +629,8 @@ def add_tally(total: dict, part: dict | None) -> dict:
     by = total.setdefault("by_source", {})
     for s, n in (part.get("by_source") or {}).items():
         by[s] = by.get(s, 0) + int(n)
+    if isinstance(part.get("timing"), dict) and int(part.get("model_calls") or 0) > 0:
+        _add_timing(total, part["timing"])
     return total
 
 
