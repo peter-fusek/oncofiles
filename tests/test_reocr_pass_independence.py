@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 
 import pymupdf
 import pytest
@@ -70,14 +71,17 @@ class SizeModel:
     def __init__(self, *, server_box: int | None = None):
         self.server_box = server_box
         self.calls: list[dict] = []
-        self.whole: tuple[int, int] | None = None  # first image seen = pass 1
+        self.whole: tuple[int, int] | None = None  # page 1, pass 1
 
     def __call__(self, system, content, **kw):
         png = _image(content)
         sent = _size(png)
         seen = _fitted(sent, self.server_box) if self.server_box else sent
         self.calls.append({"sent": sent, "seen": seen, "text": content[0]["text"]})
-        if self.whole is None:
+        # the reference image is the first page's first-pass image, keyed on
+        # that call's own prompt, not on arrival order, so pages read in
+        # parallel cannot race for it
+        if self.whole is None and re.fullmatch(r"Page 1 of \d+\.", content[0]["text"]):
             self.whole = seen
         info = kw.get("info")
         if info is not None:
