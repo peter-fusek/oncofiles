@@ -1,4 +1,4 @@
-"""Encrypted OCR cache of the curated ingest (#1137, migration 115).
+"""Encrypted OCR cache of the curated ingest (#1137, migration 116).
 
 Raw rows only: the entry arrives sealed (``entry_enc``) and leaves sealed.
 Sealing, the cache key and every reuse rule live in
