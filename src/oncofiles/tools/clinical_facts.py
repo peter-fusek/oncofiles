@@ -1532,7 +1532,8 @@ async def imaging_overview(ctx: Context, patient_slug: str | None = None) -> str
     counts lesion-link decisions whose lesions are no longer in the record.
     Every row has its document, page, stable
     ``fact_id`` and verification. Rows read before examinations were recorded
-    are counted in ``rows_without_examination``. Read-only.
+    are counted in ``rows_without_examination`` (by code and extractor
+    version in ``rows_without_examination_breakdown``). Read-only.
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
@@ -1612,9 +1613,12 @@ async def imaging_overview(ctx: Context, patient_slug: str | None = None) -> str
             },
         })  # fmt: skip
     unanchored = await db.imaging_rows_without_examination(patient_id=pid)
+    breakdown = await db.imaging_rows_without_examination_breakdown(patient_id=pid)
     return _dump({
         "examinations": out,
         "rows_without_examination": unanchored,
+        # #1147: counts only, by code and extractor version
+        "rows_without_examination_breakdown": breakdown,
         # #1102: a person's lesion-link decisions whose two lesions are gone
         "orphaned_reviews": resolved.orphaned_reviews,
         "note": IMAGING_NOTE,

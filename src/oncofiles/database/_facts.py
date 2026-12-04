@@ -1107,6 +1107,32 @@ class FactsMixin:
             row = await cur.fetchone()
         return int(row[0] or 0)
 
+    async def imaging_rows_without_examination_breakdown(self, *, patient_id: str) -> dict:
+        """Counts only (#1147): the imaging facts without an examination by
+        ``code`` and by extractor version (``extracted_by`` before the "/"; the
+        model name is left out), so a reader sees whether they are pre-#1104
+        rows or rows the extractor could not tie to an examination."""
+        by_code: dict[str, int] = {}
+        by_extractor: dict[str, int] = {}
+        async with self.db.execute(
+            "SELECT x.code, x.extracted_by, COUNT(*) FROM clinical_records x "
+            "LEFT JOIN documents d ON d.id = x.source_document_id AND d.patient_id = x.patient_id "
+            "WHERE x.patient_id = ? AND x.deleted_at IS NULL AND x.record_type = 'imaging' "
+            "AND (x.metadata_json IS NULL OR x.metadata_json NOT LIKE '%\"examination_key\"%') "
+            "AND (x.source_document_id IS NULL OR (d.id IS NOT NULL AND d.deleted_at IS NULL)) "
+            "GROUP BY x.code, x.extracted_by",
+            (patient_id,),
+        ) as cur:
+            for code, extracted_by, n in await cur.fetchall():
+                code_key = code or "uncoded"
+                version = str(extracted_by or "").split("/", 1)[0] or "unknown"
+                by_code[code_key] = by_code.get(code_key, 0) + int(n or 0)
+                by_extractor[version] = by_extractor.get(version, 0) + int(n or 0)
+        return {
+            "by_code": dict(sorted(by_code.items())),
+            "by_extractor": dict(sorted(by_extractor.items())),
+        }
+
     # ── source references (#1051) ─────────────────────────────────────
 
     async def source_document_rows(self, *, patient_id: str, document_ids: list[int]) -> list[dict]:
