@@ -967,16 +967,41 @@ def text_search_terms(question: str) -> str | None:
     words), one per stem, the ``TEXT_SEARCH_MAX_TERMS`` longest, each cut to
     its ``_stem`` so a declined form still matches the printed one ("krvnú
     skupinu" finds "Krvná skupina"; the search is a substring AND). None when
-    the question holds no such word."""
-    words: dict[str, str] = {}
-    for w in re.findall(r"[a-z]{5,}", grounding.fold(question)):
-        if w not in _QUESTION_STOP:
-            words.setdefault(_stem(w), w)
+    the question holds no such word. A stem keeps the question's own letters
+    (lower case, diacritics kept: page text is printed with them and the
+    search is a plain ``LIKE``), so "očkovanie" searches "očkov", never the
+    folded "ockov" that no Slovak page holds."""
+    words: dict[str, tuple[str, str]] = {}
+    for raw in re.findall(r"[^\W\d_]{5,}", (question or "").casefold()):
+        w = grounding.fold(raw)
+        if not re.fullmatch(r"[a-z]{5,}", w) or w in _QUESTION_STOP:
+            continue
+        stem = _stem(w)
+        term = raw[: len(stem)] if grounding.fold(raw[: len(stem)]) == stem else stem
+        words.setdefault(stem, (w, term))
     if not words:
         return None
-    longest = sorted(words.items(), key=lambda kv: -len(kv[1]))[:TEXT_SEARCH_MAX_TERMS]
+    longest = sorted(words.items(), key=lambda kv: -len(kv[1][0]))[:TEXT_SEARCH_MAX_TERMS]
     keep = {stem for stem, _w in longest}
-    return " ".join(stem for stem in words if stem in keep)
+    return " ".join(term for stem, (_w, term) in words.items() if stem in keep)
+
+
+def _search_already_hit(results: list[chat_tools.ToolResult], terms: str) -> bool:
+    """True when a page-text search of this turn already returned what the
+    retry would: the same search text, or a hit whose page snippet holds
+    every one of ``terms`` (the model saw that page and still answered
+    without it, so a second search adds nothing)."""
+    needles = [t.casefold() for t in terms.split()]
+    for r in results:
+        if r.name != "search_documents" or not r.args.get("text"):
+            continue
+        if sorted(str(r.args["text"]).casefold().split()) == sorted(needles):
+            return True
+        for c in chat_tools.citation_candidates([r]):
+            low = (c.match_text or "").casefold()
+            if low and all(n in low for n in needles):
+                return True
+    return False
 
 
 async def _no_regenerate(_bad: list[str]) -> str:
@@ -985,15 +1010,18 @@ async def _no_regenerate(_bad: list[str]) -> str:
 
 async def _text_search_retry(db, frame, question, history, today, stats, emit, lang, results):
     """#1071: the JSON loop answered without any citable row (the blood
-    group: ``fact_catalog`` holds no such fact, the page prints it). When no
-    tool call of the turn searched page text, ONE ``search_documents`` for
+    group: ``fact_catalog`` holds no such fact, the page prints it). ONE ``search_documents`` for
     the question's own words (``text_search_terms``; never a model-chosen
     argument) and, if it returns citable rows, ONE more answer call on that
-    result alone. Returns (text, results with the search) or None."""
-    if any(r.name == "search_documents" and r.args.get("text") for r in results):
-        return None
+    result alone. Returns (text, results with the search) or None.
+
+    It also runs after a page-text search of the model's own whose words
+    missed the page (a declined form such as "krvnú skupinu" is a substring
+    of no page, an English "blood group" of no Slovak one): it is skipped
+    only when a search of the turn already returned that page
+    (``_search_already_hit``)."""
     terms = text_search_terms(question)
-    if terms is None:
+    if terms is None or _search_already_hit(results, terms):
         return None
     result = await _tool(
         db, "search_documents", {"text": terms, "limit": TEXT_SEARCH_LIMIT}, stats, emit, frame
