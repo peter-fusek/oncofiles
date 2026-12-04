@@ -228,6 +228,9 @@ ASSET_POLICIES = {
     "consent.js": ("public_html",),
     "dashboard.css": ("dashboard", "public_html"),
     "demo.css": ("public_html",),
+    # Zdravomat/SK language switch, injected into public pages (site_lang.py)
+    "site_lang.js": ("public_html",),
+    "site_lang.css": ("public_html",),
     "atlas/index.html": ("atlas",),
     "atlas/app.js": ("atlas",),
     "atlas/atlas.css": ("atlas",),
