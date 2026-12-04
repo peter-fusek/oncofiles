@@ -61,7 +61,7 @@ V16_IMAGING_PROMPT_SHA256 = "ohjkojiijkeechjpaadcgggaidbdehofajgbcojhakbeeicnekg
 V14_IMAGING_FORMAT_SHA256 = "bhjnlidpepephmbjnafidccmgbcnjjhjaolebhilnphfglhoidclneaeaajbpkol"
 V16_REPORT_PROMPT_SHA256 = "bgoefpccpefikfolleocnlakbekdpjelfgnpcdenhdaajbogiecpapkabnhfdeko"
 V16_REPORT_FORMAT_SHA256 = "bhjnlidpepephmbjnafidccmgbcnjjhjaolebhilnphfglhoidclneaeaajbpkol"
-V16_EXAM_PROMPT_SHA256 = "adcggoljelhnbaadighfkndkpnbbkaenlamejlkeahegbbhnligdlmjplnocgine"
+V17_EXAM_PROMPT_SHA256 = "maheeonoogmeoniaeiemhcmcpcjlpfchenkaldjfiaofcdelkbpgelnjifcbbnol"
 V16_EXAM_FORMAT_SHA256 = "njjiehbifijmfpejinancahpoboaihgfcifjmkaomeebnjmabecejnamamkpjjmf"
 V11_GENERAL_PROMPT_SHA256 = "gickebmdmekilacceoabdgaijlighhapppchkcjgndgglillgodjchkeidndpdhm"
 V11_GENERAL_FORMAT_SHA256 = "gapfpnbconebknpglahnnbelbaihgmelebgpdejgmjklgfjfmegdjoaebhmgfkff"
@@ -175,9 +175,9 @@ def local_model(monkeypatch):
 
 
 def test_requests_are_locked_oncology_imaging_v14_general_v11():
-    assert lx.EXTRACTOR_VERSION == "llm-clinical-v16"
+    assert lx.EXTRACTOR_VERSION == "llm-clinical-v17"
     exam = lx.EXAMINATION_SYSTEM_PROMPT
-    assert _digest(exam.encode()) == V16_EXAM_PROMPT_SHA256
+    assert _digest(exam.encode()) == V17_EXAM_PROMPT_SHA256
     exam_fmt = json.dumps(lx.RESPONSE_FORMATS[lx.EXAMINATION], sort_keys=True).encode()
     assert _digest(exam_fmt) == V16_EXAM_FORMAT_SHA256
     report = lx.IMAGING_REPORT_SYSTEM_PROMPT

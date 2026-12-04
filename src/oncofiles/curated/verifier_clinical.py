@@ -98,8 +98,11 @@ from oncofiles.curated.verifier import _birth_isos, _value_pattern, parse_printe
 # like an item's examination and anchors the report's this_examination items
 # that name none or name the same one (``adopt_report_examination``, #1104);
 # 9: an item whose examination reference fails only on its heading line takes
-# the ONE page line holding the examination's words and date (#1104 v16)
-CLINICAL_VERIFIER_VERSION = 9
+# the ONE page line holding the examination's words and date (#1104 v16);
+# 10: examination names are matched with diacritics folded and only by their
+# significant words; the page heading may be long (its date stands right next
+# to the name) or print the date on the next short line (#1104 v17)
+CLINICAL_VERIFIER_VERSION = 10
 
 # answer key -> fields whose (non-empty) value must occur inside the evidence
 TOKEN_FIELDS: dict[str, tuple[str, ...]] = {
@@ -572,64 +575,129 @@ def context_of(returned: str | None, category: str | None) -> str:
 HEADING_RETRY_REASONS = frozenset({
     "exam_not_in_evidence", "exam_date_not_in_evidence", "date_evidence_not_found",
 })  # fmt: skip
-_HEADING_MAX_CHARS = 200
+# a heading's date stands right after (or before) the examination name: within
+# this many characters of it on the same line, or on the next short line
+HEADING_DATE_WINDOW = 40
+HEADING_NEXT_LINE_MAX = 40
+RESCUE_CODES = ("picked", "no_modality", "no_line", "ambiguous_dates", "checks_failed")
 
 
-def _heading_fields(fields: dict, page_text: str) -> dict | None:
-    """``{"date_evidence", "exam_date_as_printed"}`` from the ONE page line
-    holding every word of the item's examination name and a printed date (the
-    item's own date, when it gave one); None without a modality, without such
-    a line, or with lines of different dates (never a pick)."""
+def _sig_words(text: str | None) -> list[str]:
+    """The folded words of a printed examination name that must be found:
+    two or more characters (so "s k.l." never decides), diacritics folded."""
+    from oncofiles.curated import imaging_exam
+
+    return [w for w in _WORD.findall(imaging_exam.fold(text)) if len(w) > 1]
+
+
+def exam_words_in(exam: str | None, text: str | None) -> bool:
+    """Every significant word of an examination name occurs as a whole word
+    in ``text``, case and diacritics folded (#1104 v17: OCR and the model do
+    not always agree on "hrudníka" / "hrudnika"; the identity folds anyway)."""
+    from oncofiles.curated import imaging_exam
+
+    words = _sig_words(exam)
+    hay = imaging_exam.fold(text)
+    return bool(words) and all(
+        re.search(rf"(?<![^\W_]){re.escape(w)}(?![^\W_])", hay) for w in words
+    )
+
+
+def _name_span(exam: str, folded_line: str) -> tuple[int, int] | None:
+    spans = []
+    for w in _sig_words(exam):
+        m = re.search(rf"(?<![^\W_]){re.escape(w)}(?![^\W_])", folded_line)
+        if not m:
+            return None
+        spans.append((m.start(), m.end()))
+    return min(a for a, _ in spans), max(b for _, b in spans)
+
+
+def _date_tokens(text: str):
+    for m in _DATE_LIKE.finditer(text):
+        yield m.group(0), m.start(), m.end()
+    for m in _NAMED_LIKE.finditer(text):
+        if _month_number(m.group(1)):
+            yield m.group(0), m.start(), m.end()
+
+
+def heading_fields(fields: dict, page_text: str) -> tuple[dict | None, str]:
+    """(``{"date_evidence", "exam_date_as_printed"}``, code) from the ONE page
+    heading of the item's examination (#1104 v16, v17): a line holding every
+    significant word of the examination name (folded) and a printed day or
+    month date within ``HEADING_DATE_WINDOW`` characters of the name, or on
+    the next short line; when the item gave its own date, that date anywhere
+    on such a line. Codes: picked | no_modality | no_line | ambiguous_dates
+    (two different dates: never a pick)."""
     from oncofiles.curated import imaging_exam
 
     exam = ws(fields.get("exam_as_printed"))
     if not exam or not imaging_exam.modality_of(exam):
-        return None
+        return None, "no_modality"
     printed = fields.get("exam_date_as_printed")
     want = parse_any_date(printed)[0] if printed else None
     if printed and not want:
-        return None
+        return None, "no_line"
+    lines = [ws(x) for x in (page_text or "").split("\n")]
     hits: dict[str, tuple[str, str]] = {}
-    for raw in (page_text or "").split("\n"):
-        line = ws(raw)
-        if not line or len(line) > _HEADING_MAX_CHARS or not _words_in(exam, line):
+    for i, line in enumerate(lines):
+        folded = imaging_exam.fold(line)
+        span = _name_span(exam, folded) if line else None
+        if span is None:
             continue
-        texts = [m.group(0) for m in _DATE_LIKE.finditer(line)]
-        texts += [m.group(0) for m in _NAMED_LIKE.finditer(line) if _month_number(m.group(1))]
-        for text in texts:
+        nxt = next((x for x in lines[i + 1 : i + 2] if x), "")
+        joined = f"{line} {nxt}" if nxt and len(nxt) <= HEADING_NEXT_LINE_MAX else line
+        for text, a, b in _date_tokens(joined):
             iso, precision = parse_any_date(text)
             if not iso or precision not in ("day", "datetime", "month"):
                 continue
-            if want and iso[:10] != want[:10]:
+            if want:
+                if iso[:10] != want[:10]:
+                    continue
+            elif not (0 <= a - span[1] <= HEADING_DATE_WINDOW
+                      or 0 <= span[0] - b <= HEADING_DATE_WINDOW):  # fmt: skip
                 continue
-            hits.setdefault(iso[:10], (line, text))
-    if len(hits) != 1:
-        return None
+            hits.setdefault(iso[:10], (joined, text))
+    if not hits:
+        return None, "no_line"
+    if len(hits) > 1:
+        return None, "ambiguous_dates"
     line, text = next(iter(hits.values()))
-    return {"date_evidence": line, "exam_date_as_printed": printed or text}
+    return {"date_evidence": line, "exam_date_as_printed": printed or text}, "picked"
 
 
 def _examination(fields, evidence, page, births, reasons, derived, dates, page_text=None):
     """``_examination_once``; for a lesion / finding / conclusion whose
     reference fails only on its heading line (``HEADING_RETRY_REASONS``), or
     that names its examination without a date, once more with the page
-    heading of ``_heading_fields`` (#1104 v16). The retry is kept only when it
-    passes every check."""
+    heading of ``heading_fields`` (#1104 v16). The retry is kept only when it
+    passes every check. ``derived["heading_rescue"]`` records the outcome
+    (a ``RESCUE_CODES`` code, or ``blocked:<reason>`` when a failing
+    reference could not be retried) for the preview diagnostics."""
     own: list[str] = []
     found: dict = {}
     _examination_once(fields, evidence, page, births, own, found, dates)
     undated = (
         not own and not found.get("exam_date") and not fields.get("exam_date_as_printed")
-        and not dates.get("date")
+        and not dates.get("date") and bool(fields.get("exam_as_printed"))
     )  # fmt: skip
     retry = page_text is not None and ((own and set(own) <= HEADING_RETRY_REASONS) or undated)
-    if retry and (alt := _heading_fields(fields, page_text)):
-        alt_own: list[str] = []
-        alt_found: dict = {}
-        _examination_once({**fields, **alt}, evidence, page, births, alt_own, alt_found, dates)
-        if not alt_own and alt_found.get("exam_date"):
-            derived.update(alt_found, date_evidence_from="page_heading")
-            return
+    if retry:
+        alt, code = heading_fields(fields, page_text)
+        if alt:
+            alt_own: list[str] = []
+            alt_found: dict = {}
+            _examination_once({**fields, **alt}, evidence, page, births, alt_own, alt_found,
+                              dates)  # fmt: skip
+            if not alt_own and alt_found.get("exam_date"):
+                derived.update(alt_found, date_evidence_from="page_heading",
+                               heading_rescue="picked")  # fmt: skip
+                return
+            code = "checks_failed"
+        derived["heading_rescue"] = code
+    elif own:
+        blocking = sorted(set(own) - HEADING_RETRY_REASONS)
+        derived["heading_rescue"] = f"blocked:{blocking[0]}" if blocking else "blocked"
     reasons += own
     derived.update(found)
 
@@ -648,7 +716,7 @@ def _examination_once(fields, evidence, page, births, reasons, derived, dates) -
     own: list[str] = []
     if line and line not in page:
         own.append("date_evidence_not_found")
-    if exam and not _words_in(exam, scope):
+    if exam and not exam_words_in(exam, scope):
         own.append("exam_not_in_evidence")
     exam_date = None
     printed = fields.get("exam_date_as_printed")
@@ -767,7 +835,7 @@ def _refers_to(fields: dict, names: str, exam_iso: str) -> bool:
     examination's printed name and evidence) and its date the same day or
     month. No reference at all also refers to it."""
     exam = ws(fields.get("exam_as_printed"))
-    if exam and not _words_in(exam, names):
+    if exam and not exam_words_in(exam, names):
         return False
     printed = fields.get("exam_date_as_printed")
     if printed:

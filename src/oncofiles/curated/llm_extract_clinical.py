@@ -117,7 +117,16 @@ from oncofiles.database._facts import LLM_CLINICAL_FAMILY
 # split); the per-page imaging_report request asks only for lesions, findings
 # and conclusions; both imaging prompts say how an item under a Context
 # heading names it; the findings cap scales with the number of parts.
-EXTRACTOR_VERSION = "llm-clinical-v16"
+# v17 (#1104 production dry run of v16: no imaging document got its
+# examination, the 1-page report regressed from v15): the examination request
+# read only the first 25 lines with content, and a real report's header block
+# (institution, patient table, requesting doctor) fills them before the
+# examination name and date. It now reads the whole first page with content
+# (front matter dropped, capped at ``HEAD_MAX_CHARS``) and, when that page
+# yields no verified examination of the report, the next page once. The
+# preview reports ``imaging.exam_request`` and ``imaging.heading_rescue``
+# (counts and codes only).
+EXTRACTOR_VERSION = "llm-clinical-v17"
 EXTRACTOR_FAMILY = LLM_CLINICAL_FAMILY  # prefix of every version: re-extraction scope
 METHOD = "stored_sidecar_text"
 
@@ -202,9 +211,11 @@ PROFILE_KINDS: dict[str, tuple[str, ...]] = {
     IMAGING_REPORT: ("lesions", "findings", "conclusions"),
     EXAMINATION: ("examinations",),
 }  # fmt: skip
-# the lines of the first page the examination request reads (#1104 v16): a
-# report names its examination and date in the header
-HEAD_LINES = 25
+# what the examination request reads (#1104 v17): a whole page (front matter
+# dropped), cut at a line boundary after this many characters; at most this
+# many pages are tried until one yields the report's verified examination
+HEAD_MAX_CHARS = 8000
+EXAM_PAGES_TRIED = 2
 # every kind an oncology-patient document can yield (oncology + imaging pages)
 ONCOLOGY_DOCUMENT_KINDS = PROFILE_KINDS[ONCOLOGY] + PROFILE_KINDS[IMAGING]
 # document categories that use the general profile also for an oncology patient
@@ -286,16 +297,32 @@ def document_kinds(profile: str) -> tuple[str, ...]:
     return ONCOLOGY_DOCUMENT_KINDS if profile == ONCOLOGY else PROFILE_KINDS[profile]
 
 
+_FRONT_MATTER = re.compile(r"\A\s*---[ \t]*\n.*?\n---[ \t]*(?:\n|\Z)", re.S)
+
+
 def head_of(text: str) -> str:
-    """The head of a page the examination request reads (#1104 v16): its
-    first ``HEAD_LINES`` lines with content, verbatim."""
-    out, kept = [], 0
-    for line in (text or "").split("\n"):
-        if kept >= HEAD_LINES:
-            break
-        out.append(line)
-        kept += bool(line.strip())
-    return "\n".join(out).strip("\n")
+    """What the examination request reads of a page (#1104 v17): the page
+    verbatim without a leading front-matter block, cut at the last line
+    boundary within ``HEAD_MAX_CHARS`` (a header block of institution and
+    patient lines may fill the first dozens of lines)."""
+    body = _FRONT_MATTER.sub("", text or "", count=1).strip("\n")
+    if len(body) <= HEAD_MAX_CHARS:
+        return body
+    cut = body.rfind("\n", 0, HEAD_MAX_CHARS)
+    return body[: cut if cut > 0 else HEAD_MAX_CHARS]
+
+
+def exam_request_code(items: list[dict]) -> str:
+    """Why an examination request's verified items hold no examination of
+    the report (#1104 v17 preview diagnostics; codes only)."""
+    if not items:
+        return "none_returned"
+    first = items[0]
+    if first["reasons"]:
+        return f"unverified:{first['reasons'][0]}"
+    if not (first.get("derived") or {}).get("examination"):
+        return "no_identity"
+    return f"context:{(first.get('derived') or {}).get('context')}"
 
 
 ENUMS: dict[tuple[str, str], tuple[str, ...]] = {
@@ -1054,11 +1081,12 @@ Context line nor copy one into an item's evidence.
 """
 )
 
-# The examination request (#1104 v16): the examination a radiology report
-# reports, read once per document from the head of its first page, so it never
-# depends on how a long page is split.
-_EXAMINATION_INSTRUCTIONS = """You copy, from the beginning of a radiology report, the \
-examination the report reports. The text is OCR text, mostly Slovak or Czech.
+# The examination request (#1104 v16, v17): the examination a radiology report
+# reports, read once per document from its first page (whole, never split), so
+# it never depends on how a long page is split.
+_EXAMINATION_INSTRUCTIONS = """You copy, from ONE page of a radiology report, the examination \
+the report reports; it is usually named below the header (institution, patient and doctor \
+lines). The text is OCR text, mostly Slovak or Czech.
 
 Answer with ONLY a JSON object with one list, "examinations", possibly empty. An item: \
 "exam_as_printed" (the examination's name as printed, e.g. "CT hrudníka a brucha"), \
@@ -1356,6 +1384,24 @@ def imaging_summary(items: list[dict]) -> dict:
     }
 
 
+def heading_rescue_summary(items: list[dict]) -> dict:
+    """How the page-heading rescue of the verifier went for the imaging items
+    of one document (#1104 v17 preview diagnostics; counts and codes only):
+    ``tried`` / ``picked`` and a histogram of the codes, including the
+    ``blocked:<reason>`` of a failing reference that was not retried."""
+    codes = Counter(
+        (it.get("derived") or {}).get("heading_rescue")
+        for it in items
+        if it["kind"] in EXAM_KINDS and (it.get("derived") or {}).get("heading_rescue")
+    )
+    tried = sum(n for c, n in codes.items() if not c.startswith("blocked"))
+    return {
+        "tried": tried,
+        "picked": codes.get("picked", 0),
+        "reasons": dict(sorted(codes.items())),
+    }
+
+
 def extract_document(
     pages: list[tuple[int, str]],
     *,
@@ -1403,31 +1449,82 @@ def extract_document(
     error_kinds: Counter = Counter()
     sources: Counter = Counter()
     calls: Counter = Counter()
-    # v16: an imaging report's examination is read once, from the head of its
-    # first page with content, in its own small request (never split)
-    head_page = next((n for n, t in pages if (t or "").strip()), None)
-    for number, text in pages:
-        if stop and stop():
-            not_assessed.append(number)
-            continue
-        candidates: list[dict] = []
-        assessed = True
-        requests = [(p, text) for p in page_profiles(profile, text)]
-        if profile == IMAGING_REPORT and number == head_page:
-            requests.insert(0, (EXAMINATION, head_of(text)))
-        for n, (page_profile, request_text) in enumerate(requests):
-            if n and not assessed:
-                break  # the page is not assessed already: no second call
+
+    def verify(cand, number):
+        return verifier_clinical.verify_item(
+            cand, page_text=text_of[number], vocab=vocab, report_date=report_date,
+            birth_dates=birth_dates,
+            source_reason=reason_for_page(source_reason, source_reason_pages, number),
+            document_category=document_category,
+        )  # fmt: skip
+
+    # v16/v17: an imaging report's examination is its own request on a whole
+    # page (never split): the first page with content, then the next one when
+    # the first yields no verified examination of the report
+    exam_request: dict = {"sent": 0, "answered": 0, "verified": 0,
+                          "reason": "not_an_imaging_document"}  # fmt: skip
+    if profile == IMAGING_REPORT:
+        exam_request["reason"] = "no_page"
+        first_items: list[dict] | None = None
+        for number, text in [(n, t) for n, t in pages if (t or "").strip()][:EXAM_PAGES_TRIED]:
+            if stop and stop():
+                break
             pr = extract_page(
-                request_text, page_number=number, chat=chat, cfg=cfg, profile=page_profile
+                head_of(text), page_number=number, chat=chat, cfg=cfg, profile=EXAMINATION
             )
             results.append(pr)
+            calls[EXAMINATION] += 1
+            exam_request["sent"] += 1
+            key = f"{number}:{EXAMINATION}"
+            page_diag[key] = {**pr.diagnostics(), "profile": EXAMINATION}
+            seconds += pr.seconds
+            dropped.update(pr.dropped)
+            finish[key] = pr.finish_reason
+            truncated += pr.truncated
+            if not pr.assessed:  # a request of the page not assessed: the page is not
+                if pr.error is not None:
+                    errors += 1
+                    error_kinds[pr.error_kind or "other"] += 1
+                not_assessed.append(number)
+                exam_request["reason"] = f"not_assessed:{pr.error_kind or 'other'}"
+                break
+            if pr.answer_source:
+                sources[pr.answer_source] += 1
+            found = [verify(c, number) for c in pr.candidates]
+            exam_request["answered"] += len(found)
+            good = [
+                it for it in found
+                if not it["reasons"] and it["derived"].get("examination")
+                and it["derived"].get("context") == verifier_clinical.THIS
+            ]  # fmt: skip
+            if good:
+                items.extend(found)
+                exam_request.update(verified=len(good), reason="ok", page=number)
+                first_items = None
+                break
+            exam_request["reason"] = exam_request_code(found)
+            if first_items is None:
+                first_items = found
+        if first_items:  # no page gave a verified one: keep what the first page gave
+            items.extend(first_items)
+    for number, text in pages:
+        if stop and stop():
+            if number not in not_assessed:
+                not_assessed.append(number)
+            continue
+        if number in not_assessed:
+            continue  # its examination request was not assessed
+        candidates: list[dict] = []
+        assessed = True
+        for n, page_profile in enumerate(page_profiles(profile, text)):
+            if n and not assessed:
+                break  # the page is not assessed already: no second call
+            pr = extract_page(text, page_number=number, chat=chat, cfg=cfg, profile=page_profile)
+            results.append(pr)
             calls[page_profile] += 1
-            # the page request keeps the page's key; any other one (the imaging
-            # request of an oncology page, the examination request) is
-            # "<page>:<profile>"
-            main = page_profile == requests[-1][0] if profile == IMAGING_REPORT else n == 0
-            key = str(number) if main else f"{number}:{page_profile}"
+            # the first request of a page keeps the page's key; a second one
+            # (the imaging request of an oncology page) is "<page>:imaging"
+            key = str(number) if n == 0 else f"{number}:{page_profile}"
             page_diag[key] = {**pr.diagnostics(), "profile": page_profile}
             seconds += pr.seconds
             dropped.update(pr.dropped)
@@ -1445,15 +1542,7 @@ def extract_document(
         if not assessed:  # one request not assessed: the whole page is not assessed
             not_assessed.append(number)
             continue
-        page_items = [
-            verifier_clinical.verify_item(
-                cand, page_text=text_of[number], vocab=vocab, report_date=report_date,
-                birth_dates=birth_dates,
-                source_reason=reason_for_page(source_reason, source_reason_pages, number),
-                document_category=document_category,
-            )
-            for cand in candidates
-        ]  # fmt: skip
+        page_items = [verify(cand, number) for cand in candidates]
         page_items, gone = verifier_clinical.drop_previous_size_lesions(page_items)
         if gone:
             dropped["lesions:previous_size_as_lesion"] += gone
@@ -1463,6 +1552,8 @@ def extract_document(
     verifier_clinical.adopt_report_examination(items, document_category)
     counts, reasons = summarize(items, document_kinds(profile))
     dob_known = bool(birth_dates)
+    imaging = {**imaging_summary(items), "exam_request": exam_request,
+               "heading_rescue": heading_rescue_summary(items)}  # fmt: skip
     return {
         "items": items, "method": METHOD, "profile": profile, "pages": len(pages),
         "pages_used": len(pages) - len(not_assessed), "pages_not_assessed": not_assessed,
@@ -1473,6 +1564,6 @@ def extract_document(
         **xcall.date_null_totals(results),
         "dob_known": dob_known, "birth_date_guard": "active" if dob_known else "inactive_no_dob",
         "counts": counts, "unverified_reasons": reasons, "dropped": dict(sorted(dropped.items())),
-        "imaging": imaging_summary(items), "calls_by_profile": dict(sorted(calls.items())),
+        "imaging": imaging, "calls_by_profile": dict(sorted(calls.items())),
         "seconds": round(seconds, 1),
     }  # fmt: skip
