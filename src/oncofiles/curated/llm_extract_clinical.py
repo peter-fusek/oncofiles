@@ -126,7 +126,15 @@ from oncofiles.database._facts import LLM_CLINICAL_FAMILY
 # yields no verified examination of the report, the next page once. The
 # preview reports ``imaging.exam_request`` and ``imaging.heading_rescue``
 # (counts and codes only).
-EXTRACTOR_VERSION = "llm-clinical-v17"
+# v18 (#1104 production dry run of v17, read through its diagnostics): the
+# documents are result printouts in which every block opens with a short date
+# line ABOVE its examination heading (a stray separator and a modality label
+# may stand between); the heading itself prints no date. The verifier now
+# takes that line (``verifier_clinical.date_above``, verifier 11); the
+# examination request returns the imaging block of such a printout (also when
+# the page holds other blocks or visit text, and without a date), and both
+# imaging prompts know a spaced-out conclusion heading ("Z á v e r").
+EXTRACTOR_VERSION = "llm-clinical-v18"
 EXTRACTOR_FAMILY = LLM_CLINICAL_FAMILY  # prefix of every version: re-extraction scope
 METHOD = "stored_sidecar_text"
 
@@ -1005,7 +1013,8 @@ vertebra as printed; null if none), "finding_as_printed" (what is seen, e.g. "be
 "sa nezobrazuje", "pribudol", ascites, an organ size given as text), "presence" ("absent" \
 when the finding says something is not seen, e.g. "sa nezobrazuje", "nepozorovať", "bez \
 ložísk"; else "present"), "date_as_printed".
-- conclusions (the radiologist's conclusion, "Záver" / "ZÁVER"): "text_as_printed" (the \
+- conclusions (the radiologist's conclusion, "Záver" / "ZÁVER" / "Z á v e r"): \
+"text_as_printed" (the \
 conclusion text, copied verbatim), "response_as_printed" (a response category such as \
 "progresia", "regresia", "stabilné ochorenie", "PD", only if printed), "date_as_printed".
 - Every item also names its examination: "exam_as_printed" (as printed in its block heading or \
@@ -1084,14 +1093,16 @@ Context line nor copy one into an item's evidence.
 # The examination request (#1104 v16, v17): the examination a radiology report
 # reports, read once per document from its first page (whole, never split), so
 # it never depends on how a long page is split.
-_EXAMINATION_INSTRUCTIONS = """You copy, from ONE page of a radiology report, the examination \
-the report reports; it is usually named below the header (institution, patient and doctor \
-lines). The text is OCR text, mostly Slovak or Czech.
+_EXAMINATION_INSTRUCTIONS = """You copy, from ONE page of a radiology report or a result \
+printout, the imaging examination it reports: its heading names the examination (often below a \
+modality label line such as "RDG: CT"), maybe after a header, visit text or other result \
+blocks. The text is OCR text, mostly Slovak or Czech.
 
 Answer with ONLY a JSON object with one list, "examinations", possibly empty. An item: \
 "exam_as_printed" (the examination's name as printed, e.g. "CT hrudníka a brucha"), \
 "exam_date_as_printed" (its date as printed, a day or a month, from the examination-date line \
-or the title; null if not printed), "date_evidence" (the one line printing that date) and \
+or the title; null when no date stands on or right below the heading: return the item anyway), \
+"date_evidence" (the one line printing that date) and \
 "evidence" (the line printing the name), each copied character for character.
 
 Rules:
@@ -1397,7 +1408,7 @@ def heading_rescue_summary(items: list[dict]) -> dict:
     tried = sum(n for c, n in codes.items() if not c.startswith("blocked"))
     return {
         "tried": tried,
-        "picked": codes.get("picked", 0),
+        "picked": codes.get("picked", 0) + codes.get("date_from_line_above", 0),
         "reasons": dict(sorted(codes.items())),
     }
 
@@ -1499,7 +1510,11 @@ def extract_document(
             ]  # fmt: skip
             if good:
                 items.extend(found)
-                exam_request.update(verified=len(good), reason="ok", page=number)
+                above = any(
+                    it["derived"].get("heading_rescue") == "date_from_line_above" for it in good
+                )
+                exam_request.update(verified=len(good), page=number,
+                                    reason="date_from_line_above" if above else "ok")  # fmt: skip
                 first_items = None
                 break
             exam_request["reason"] = exam_request_code(found)

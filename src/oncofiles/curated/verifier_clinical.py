@@ -101,8 +101,11 @@ from oncofiles.curated.verifier import _birth_isos, _value_pattern, parse_printe
 # the ONE page line holding the examination's words and date (#1104 v16);
 # 10: examination names are matched with diacritics folded and only by their
 # significant words; the page heading may be long (its date stands right next
-# to the name) or print the date on the next short line (#1104 v17)
-CLINICAL_VERIFIER_VERSION = 10
+# to the name) or print the date on the next short line (#1104 v17);
+# 11: an examination without a date of its own takes the block's date line
+# ABOVE its heading (``date_above``; separator-like lines only in between),
+# also the report's own examination (#1104 v18)
+CLINICAL_VERIFIER_VERSION = 11
 
 # answer key -> fields whose (non-empty) value must occur inside the evidence
 TOKEN_FIELDS: dict[str, tuple[str, ...]] = {
@@ -579,7 +582,17 @@ HEADING_RETRY_REASONS = frozenset({
 # this many characters of it on the same line, or on the next short line
 HEADING_DATE_WINDOW = 40
 HEADING_NEXT_LINE_MAX = 40
-RESCUE_CODES = ("picked", "no_modality", "no_line", "ambiguous_dates", "checks_failed")
+RESCUE_CODES = (
+    "picked", "date_from_line_above", "no_modality", "no_line", "ambiguous_dates",
+    "checks_failed", "document_date",
+)  # fmt: skip
+# the date line ABOVE an examination heading (#1104 v18): a result printout
+# opens each block with a short line holding the block's date (and time), then
+# maybe a stray separator and a modality label, then the examination heading
+ABOVE_MAX_LINES = 3  # non-empty lines looked at above the heading, the date line included
+ABOVE_DATE_LINE_MAX = 60  # a longer line is text, not a block's date line
+SEPARATOR_MAX_CHARS = 15  # a short line between them ("," or a label)
+SEPARATOR_LABEL_WORDS = 2  # or a modality label of at most this many words
 
 
 def _sig_words(text: str | None) -> list[str]:
@@ -666,14 +679,93 @@ def heading_fields(fields: dict, page_text: str) -> tuple[dict | None, str]:
     return {"date_evidence": line, "exam_date_as_printed": printed or text}, "picked"
 
 
-def _examination(fields, evidence, page, births, reasons, derived, dates, page_text=None):
+def _day_dates(text: str) -> list[tuple[str, str]]:
+    """(iso, printed) of every full printed day in ``text`` (times ignored)."""
+    out = []
+    for printed, _a, _b in _date_tokens(text):
+        iso, precision = parse_any_date(printed)
+        if iso and precision in ("day", "datetime"):
+            out.append((iso[:10], printed))
+    return out
+
+
+def _separator_like(line: str) -> bool:
+    """A line that may stand between a block's date line and its heading:
+    very short (a stray "," or a label), or a modality label of at most
+    ``SEPARATOR_LABEL_WORDS`` words. Generic shapes, no label words."""
+    from oncofiles.curated import imaging_exam
+
+    if len(line) <= SEPARATOR_MAX_CHARS:
+        return True
+    return len(_WORD.findall(line)) <= SEPARATOR_LABEL_WORDS and bool(
+        imaging_exam.modality_of(line)
+    )
+
+
+def date_above(fields: dict, page_text: str) -> tuple[dict | None, str]:
+    """(``{"date_evidence", "exam_date_as_printed"}``, code) from the date line
+    ABOVE the item's examination heading (#1104 v18): for every page line
+    holding the examination name (``exam_words_in``), the nearest line above
+    it, within ``ABOVE_MAX_LINES`` non-empty lines, that is short
+    (``ABOVE_DATE_LINE_MAX``) and holds exactly one full printed day (a time
+    may follow); only separator-like lines may lie between, so the search
+    never crosses a text line into another block. ``date_evidence`` is the
+    printed passage from that date line down to the heading, so it holds both
+    the date and the name. Headings giving different dates: never a pick; a
+    date the item gave must be that one. Codes: date_from_line_above |
+    no_modality | no_line | ambiguous_dates."""
+    from oncofiles.curated import imaging_exam
+
+    exam = ws(fields.get("exam_as_printed"))
+    if not exam or not imaging_exam.modality_of(exam):
+        return None, "no_modality"
+    printed = fields.get("exam_date_as_printed")
+    want = parse_any_date(printed)[0] if printed else None
+    raw = (page_text or "").split("\n")
+    lines = [ws(x) for x in raw]
+    hits: dict[str, tuple[str, str]] = {}
+    for i, line in enumerate(lines):
+        if not line or not exam_words_in(exam, line) or _day_dates(line):
+            continue  # a heading that prints its own date is heading_fields' case
+        seen = 0
+        for j in range(i - 1, -1, -1):
+            above = lines[j]
+            if not above:
+                continue
+            seen += 1
+            if seen > ABOVE_MAX_LINES:
+                break
+            days = _day_dates(above)
+            if len(above) <= ABOVE_DATE_LINE_MAX and len(days) == 1:
+                iso, text = days[0]
+                if not want or iso == want[:10]:
+                    passage = ws(" ".join(x for x in lines[j : i + 1] if x))
+                    hits.setdefault(iso, (passage, text))
+                break
+            if days or not _separator_like(above):
+                break  # a text line or another dated line: another block
+    if not hits:
+        return None, "no_line"
+    if len(hits) > 1:
+        return None, "ambiguous_dates"
+    passage, text = next(iter(hits.values()))
+    return {"date_evidence": passage, "exam_date_as_printed": printed or text}, (
+        "date_from_line_above"
+    )
+
+
+def _examination(fields, evidence, page, births, reasons, derived, dates, page_text=None,
+                 report_date=None):  # fmt: skip
     """``_examination_once``; for a lesion / finding / conclusion whose
     reference fails only on its heading line (``HEADING_RETRY_REASONS``), or
     that names its examination without a date, once more with the page
-    heading of ``heading_fields`` (#1104 v16). The retry is kept only when it
-    passes every check. ``derived["heading_rescue"]`` records the outcome
-    (a ``RESCUE_CODES`` code, or ``blocked:<reason>`` when a failing
-    reference could not be retried) for the preview diagnostics."""
+    heading of ``heading_fields`` (#1104 v16), then the date line above the
+    heading (``date_above``, v18). The retry is kept only when it passes every
+    check. A date line above giving the document's own date is never taken
+    for a quote or history (``document_date``: a visit header line above a
+    quoted heading). ``derived["heading_rescue"]`` records the outcome (a
+    ``RESCUE_CODES`` code, or ``blocked:<reason>`` when a failing reference
+    could not be retried) for the preview diagnostics."""
     own: list[str] = []
     found: dict = {}
     _examination_once(fields, evidence, page, births, own, found, dates)
@@ -683,18 +775,30 @@ def _examination(fields, evidence, page, births, reasons, derived, dates, page_t
     )  # fmt: skip
     retry = page_text is not None and ((own and set(own) <= HEADING_RETRY_REASONS) or undated)
     if retry:
-        alt, code = heading_fields(fields, page_text)
-        if alt:
+        # v16/v17: the date on or next to the heading; v18: the date line above
+        # it. The code reported when neither works is the most telling one.
+        codes: list[str] = []
+        for finder, source in ((heading_fields, "page_heading"), (date_above, "line_above")):
+            alt, found_code = finder(fields, page_text)
+            if not alt:
+                codes.append(found_code)
+                continue
+            quote = derived.get("context") in (QUOTED, HISTORY)
+            day = parse_any_date(alt["exam_date_as_printed"])[0] or ""
+            if source == "line_above" and quote and report_date and day[:10] == report_date[:10]:
+                codes.append("document_date")
+                continue
             alt_own: list[str] = []
             alt_found: dict = {}
             _examination_once({**fields, **alt}, evidence, page, births, alt_own, alt_found,
                               dates)  # fmt: skip
             if not alt_own and alt_found.get("exam_date"):
-                derived.update(alt_found, date_evidence_from="page_heading",
-                               heading_rescue="picked")  # fmt: skip
+                derived.update(alt_found, date_evidence_from=source,
+                               heading_rescue=found_code)  # fmt: skip
                 return
-            code = "checks_failed"
-        derived["heading_rescue"] = code
+            codes.append("checks_failed")
+        rank = ("checks_failed", "document_date", "ambiguous_dates", "no_line", "no_modality")
+        derived["heading_rescue"] = min(codes, key=rank.index)
     elif own:
         blocking = sorted(set(own) - HEADING_RETRY_REASONS)
         derived["heading_rescue"] = f"blocked:{blocking[0]}" if blocking else "blocked"
@@ -793,13 +897,13 @@ def _procedure_examination(fields, dates, derived, report_date, category) -> Non
 
 
 def _report_examination(fields, evidence, page, births, reasons, derived, dates,
-                        report_date, category) -> None:  # fmt: skip
+                        report_date, category, page_text=None) -> None:  # fmt: skip
     """The examination a radiology report reports (#1104 v15, an
     ``examinations`` item): name inside the evidence, date printed on the page
     and inside ``date_evidence`` (``_examination``). It is dated by that
     printed date only; no printed date → no date, ``date_missing``. Its
     context follows the category like an imaging procedure's."""
-    _examination(fields, evidence, page, births, reasons, derived, dates)
+    _examination(fields, evidence, page, births, reasons, derived, dates, page_text)
     exam_date = derived.get("exam_date")
     if exam_date:
         dates["date"] = {"iso": exam_date["iso"], "precision": exam_date["precision"],
@@ -1041,12 +1145,14 @@ def verify_item(  # noqa: PLR0912, PLR0915
         derived["is_example"] = bool(_EXAMPLE_MARK.search(evidence))
     if kind in EXAM_KINDS:  # #1104: the examination the item belongs to
         derived["context"] = context_of(fields.get("context"), document_category)
-        _examination(fields, evidence, page, births, reasons, derived, dates, page_text)
+        _examination(
+            fields, evidence, page, births, reasons, derived, dates, page_text, report_date
+        )
     elif kind == "procedures" and fields.get("type") == "imaging":
         _procedure_examination(fields, dates, derived, report_date, document_category)
     elif kind == "examinations":  # a radiology report's own examination (#1104 v15)
         _report_examination(fields, evidence, page, births, reasons, derived, dates,
-                            report_date, document_category)  # fmt: skip
+                            report_date, document_category, page_text)  # fmt: skip
     if kind in DOCUMENT_DATE_CATEGORIES:  # a measured or seen value needs a time, as labs do
         exam_date = derived.get("exam_date")
         lend = kind not in EXAM_KINDS or derived.get("context") == THIS
