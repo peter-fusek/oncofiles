@@ -32,6 +32,7 @@ from typing import Any
 
 from oncofiles import (
     access_log_loop,
+    auto_extract_loop,
     chat_retention,
     erase_retention,
     holding_loops,
@@ -165,6 +166,18 @@ CATALOGUE: dict[str, tuple[str, str, str, str, str]] = {
         "and the quarantine: expiry, digests, purge after the trash "
         "(runs also with SYNC_ENABLED=false)",
     ),
+    # Lifespan loop (oncofiles.auto_extract_loop), not an APScheduler job (#1137).
+    auto_extract_loop.JOB_ID: (
+        "pipeline",
+        "Automatické vyťaženie údajov",
+        "Automatic extraction",
+        "Po zaradení dokumentu lokálnym modelom vyťaží laboratórne "
+        "a klinické údaje (označené overovačom); riadi AUTO_EXTRACT_ENABLED "
+        "(predvolene vypnuté) (beží aj pri SYNC_ENABLED=false)",
+        "After a document is filed, extract lab and clinical facts with the local model "
+        "(labelled by the verifier); controlled by AUTO_EXTRACT_ENABLED (off by default) "
+        "(runs also with SYNC_ENABLED=false)",
+    ),
     # Lifespan loops (oncofiles.holding_loops), not APScheduler jobs (#999).
     holding_loops.EXTRACT_JOB_ID: (
         "pipeline",
@@ -274,6 +287,7 @@ INTERVAL_LOOPS = {
     **chat_retention.JOBS,
     **oauth_cleanup_loop.JOBS,
     **memory_check_loop.JOBS,
+    **auto_extract_loop.JOBS,
 }
 BACKGROUND_LOOP_JOBS = {erase_retention.JOB_ID, *INTERVAL_LOOPS}
 

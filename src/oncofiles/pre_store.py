@@ -10,12 +10,14 @@ across job kinds.
 * Location: ``<DATABASE_PATH parent>/pre-store/oncofiles-<UTC ts>-<job>.db``
   (derived from ``config.DATABASE_PATH`` at call time, never hardcoded).
 * Mode 0600, directory 0700.
-* Retention: the newest ``KEEP`` copies stay; older ones are removed one by
-  one, and only files whose name fully matches ``NAME_RE`` — never a glob,
-  never anything else in the directory. Erase copies (#856) are also removed
-  once older than ``ERASE_MAX_AGE_DAYS`` (30), on every copy and by the daily
-  ``pre_store_erase_retention`` loop (``erase_retention``, runs whatever
-  ``SYNC_ENABLED`` says; maintainer decision 2026-11-26, RUNBOOK).
+* Retention: the newest ``KEEP`` copies of the manual kinds stay (automatic
+  copies, kind ``auto`` #1137, are counted apart: the newest ``KEEP_AUTO``);
+  older ones are removed one by one, and only files whose name fully matches
+  ``NAME_RE`` — never a glob, never anything else in the directory. Erase
+  copies (#856) are also removed once older than ``ERASE_MAX_AGE_DAYS`` (30),
+  on every copy and by the daily ``pre_store_erase_retention`` loop
+  (``erase_retention``, runs whatever ``SYNC_ENABLED`` says; maintainer
+  decision 2026-11-26, RUNBOOK).
 
 Blocking (file I/O): call through ``asyncio.to_thread``.
 """
@@ -33,10 +35,19 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 KEEP = 5
+# #1137: the automatic post-filing stage makes one copy per pass; its copies
+# have their OWN retention (the newest KEEP_AUTO), counted apart from the
+# shared KEEP of the manual kinds, so automatic copies never push a manual
+# (or erase) copy out.
+KEEP_AUTO = 3
+AUTO_SUFFIX = "-auto.db"
 # clinical: #726; restore: #806 sidecar restore; lab: #714 LLM lab facts;
-# erase: #856 erasure of a patient on request (the copy is made before any row goes)
-JOBS = ("reread", "reocr", "clinical", "restore", "lab", "erase")
-NAME_RE = re.compile(r"oncofiles-\d{8}T\d{12}Z-(?:reread|reocr|clinical|restore|lab|erase)\.db")
+# erase: #856 erasure of a patient on request (the copy is made before any row goes);
+# auto: #1137 automatic post-filing extraction (one copy per pass, before its first write)
+JOBS = ("reread", "reocr", "clinical", "restore", "lab", "erase", "auto")
+NAME_RE = re.compile(
+    r"oncofiles-\d{8}T\d{12}Z-(?:reread|reocr|clinical|restore|lab|erase|auto)\.db"
+)
 # #856: an erase copy holds the erased patient's rows; it is removed once older
 # than this (maintainer decision 2026-11-26), so /privacy's "within 30 days" holds.
 ERASE_SUFFIX = "-erase.db"
@@ -98,7 +109,10 @@ def _expired_erase(directory: Path, name: str, now: datetime) -> bool:
 def _prune(directory: Path, keep: int, now: datetime | None = None) -> list[str]:
     now = now or datetime.now(UTC)
     names = sorted(n for n in os.listdir(directory) if NAME_RE.fullmatch(n))
-    over_count = set(names[: max(0, len(names) - keep)])
+    manual = [n for n in names if not n.endswith(AUTO_SUFFIX)]
+    auto = [n for n in names if n.endswith(AUTO_SUFFIX)]
+    over_count = set(manual[: max(0, len(manual) - keep)])
+    over_count |= set(auto[: max(0, len(auto) - KEEP_AUTO)])
     removed = []
     for name in names:
         if name not in over_count and not _expired_erase(directory, name, now):

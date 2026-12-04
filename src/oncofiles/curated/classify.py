@@ -8,6 +8,8 @@ can never rename a real medical record into a wrong place:
 * ``doc_type`` must be one of the contract's DocumentTypes;
 * the date must be a real calendar date, not in the future, not before 1900,
   never a birth date from the README, and must literally appear in the text;
+  its age alone is never a reason (the former 730-day oncology rule was
+  dropped, maintainer decision 2026-12-04, #1137: history imports are normal);
   a month-precision date (``YYYY-MM``, #919) must have that month and year
   printed on its own (not as part of a full date), outside a birth context,
   and must not be the README birth month; it is filed as ``YYYYMM00``;
@@ -775,7 +777,6 @@ def validate(
     text: str,
     *,
     today: date | None = None,
-    max_age_days: int | None = None,
     auto_vocab: bool = False,
 ) -> Classification:
     """Apply the hard rules. ``auto_vocab`` (#854): see the module docstring."""
@@ -877,9 +878,6 @@ def validate(
         elif not month_in_text(month, text or ""):
             reasons.append(f"month {month} is not printed on its own in the document text")
             month = None
-        elif max_age_days is not None and (today - date(y, mo, 1)).days > max_age_days:
-            reasons.append(f"date {month} is more than {max_age_days // 365} years old — suspect")
-            month = None
     elif iso is None:
         reasons.append("no valid clinical date")
     else:
@@ -895,11 +893,6 @@ def validate(
             iso = None
         elif not date_in_text(iso, text):
             reasons.append(f"date {iso} does not appear in the document text")
-            iso = None
-        elif max_age_days is not None and (today - date.fromisoformat(iso)).days > max_age_days:
-            # Oncology contract rule: an old date on a *new* scan is suspect
-            # (the classic failure is a historical date read off the page).
-            reasons.append(f"date {iso} is more than {max_age_days // 365} years old — suspect")
             iso = None
 
     institution = snap(

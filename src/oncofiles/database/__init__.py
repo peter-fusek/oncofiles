@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from ._access_log import DashboardAccessLogMixin
 from ._analytics import AnalyticsMixin
+from ._auto_extract import AutoExtractMixin
 from ._base import DatabaseBase
 from ._calendar import CalendarMixin
 from ._chat import ChatHistoryMixin
@@ -44,6 +45,7 @@ class Database(
     FactsMixin,
     FactVerificationMixin,
     FactReviewMixin,
+    AutoExtractMixin,
     LesionLinksMixin,
     HardFactsMixin,
     HardExtractMixin,

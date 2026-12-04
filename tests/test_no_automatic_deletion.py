@@ -363,9 +363,10 @@ def test_document_trash_allowlist_no_stale_entries():
 # decorator, and each ``create_task`` / ``ensure_future`` inside a ``lifespan``
 # function (background loops started at boot). From each job function the
 # walker follows every function it references by name — in the same module, or imported with
-# ``from oncofiles.<mod> import <fn>`` — and flags any deletion reference.
-# Calls on objects (``db.foo()``) are not followed; locks 1-3 cover those
-# call sites globally.
+# ``from oncofiles.<mod> import <fn>`` — and, since #1137, every ``<module>.<fn>``
+# call on a module imported with ``from oncofiles.<pkg> import <module>`` — and
+# flags any deletion reference. Calls on other objects (``db.foo()``) are not
+# followed; locks 1-3 cover those call sites globally.
 
 # Tables a scheduled job may hard-delete from: credentials and telemetry only.
 JOB_SQL_ALLOWLIST = {
@@ -454,6 +455,14 @@ JOB_REACHABLE_ALLOWLIST: dict[tuple[str, str, str], str] = {
         "chat_retention_iteration",
         "delete_expired_chat_traces",
     ): "maintainer decision 2026-11-29, /privacy: 7-day debug trace (#1049)",
+    (
+        "curated/clinical_store.py",
+        "_soft_delete_planned",
+        "soft_delete_hard_fact",
+    ): "maintainer decision 2026-12-04, #1137: the automatic post-filing extraction "
+    "re-extracts a document; it soft-deletes only that document's own unprotected "
+    "llm-clinical rows (never verified or corrected ones, nor their parents), with the "
+    "reason in deleted_by; AUTO_EXTRACT_ENABLED default off",
 }
 
 REMOVED_JOB_IDS = {"trash_cleanup", "empty_folder_cleanup"}
@@ -552,6 +561,11 @@ def _job_offenders(modules: dict[str, _Module]) -> list[tuple[str, str, str]]:
                 ref = None
                 if isinstance(node, ast.Attribute):
                     ref = node.attr
+                    # #1137: ``<module>.<fn>()`` on an imported oncofiles module
+                    if isinstance(node.value, ast.Name) and node.value.id in mod.imports:
+                        src_mod, src_name = mod.imports[node.value.id]
+                        if f"{src_mod}.{src_name}" in modules:
+                            todo.append((f"{src_mod}.{src_name}", node.attr))
                 elif isinstance(node, ast.Name):
                     ref = node.id
                     if ref in mod.funcs:
@@ -645,6 +659,20 @@ async def nightly_dedup(db, doc):
     await db.delete_document(doc.id)
 """
     assert ("synth_jobs.py", "nightly_dedup", "delete_document") in _job_offenders(_synthetic(job))
+
+
+def test_synthetic_job_calling_a_helper_through_its_module_fails_the_lock():
+    """#1137: ``from oncofiles import synth_helpers`` + ``synth_helpers.tidy_drive()``."""
+    job = """
+from oncofiles import synth_helpers
+
+def start(scheduler, gdrive):
+    async def _run_new_cleanup():
+        synth_helpers.tidy_drive(gdrive, "x")
+
+    scheduler.add_job(_run_new_cleanup, "cron", id="new_cleanup")
+"""
+    assert ("synth_helpers.py", "tidy_drive", "trash_file") in _job_offenders(_synthetic(job))
 
 
 def test_synthetic_harmless_job_passes():

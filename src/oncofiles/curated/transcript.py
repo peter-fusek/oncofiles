@@ -18,8 +18,8 @@ visit: plain UTF-8 text exported by a recording app, lines like
   or created time, never guessed. No date, several dates, or a name and a
   first line that disagree: the file waits in the inbox (``NO_DATE_NOTE``).
   The date then passes the usual checks (a real calendar day, not in the
-  future, not before 1900, not the README birth date, not older than the
-  contract's age limit), with the sentences ``classify.validate`` uses.
+  future, not before 1900, not the README birth date; age alone is no
+  reason since #1137), with the sentences ``classify.validate`` uses.
 * **Classification**: the model's answer only fills the Institution /
   Doctor / HospitalName fields, and only with README §3 tokens: a name
   heard in a recording is not printed text, so it is never snapped to a
@@ -184,9 +184,7 @@ def transcript_date(name: str, text: str) -> tuple[str | None, str | None]:
     return next(iter(found)), None
 
 
-def date_problem(
-    iso: str, contract: Contract, today: date, max_age_days: int | None = None
-) -> str | None:
+def date_problem(iso: str, contract: Contract, today: date) -> str | None:
     """The ``classify.validate`` date checks (same sentences, same review
     codes), without "printed in the text": a transcript prints no date."""
     when = date.fromisoformat(iso)
@@ -196,8 +194,6 @@ def date_problem(
         return f"date {iso} is in the future"
     if when.year < 1900:
         return f"date {iso} is implausible"
-    if max_age_days is not None and (today - when).days > max_age_days:
-        return f"date {iso} is more than {max_age_days // 365} years old — suspect"
     return None
 
 
@@ -216,7 +212,6 @@ def assess(
     text: str,
     *,
     today: date,
-    max_age_days: int | None = None,
 ) -> Assessment:
     reasons: list[str] = []
     has_folder = DOC_TYPE in contract.doc_types
@@ -225,7 +220,7 @@ def assess(
     iso, why = transcript_date(name, text)
     if iso is None:
         reasons.append(why)
-    elif bad := date_problem(iso, contract, today, max_age_days):
+    elif bad := date_problem(iso, contract, today):
         reasons.append(bad)
         iso = None
     return Assessment(DOC_TYPE if has_folder else "Other", iso, tuple(reasons))

@@ -102,12 +102,12 @@ async def _round(db, pids):
 
 async def test_round_robin_big_and_small_each_get_one_bounded_turn(db, sched):
     """A 60-file first import never holds a patient with one new file: every
-    round gives each a single run of CHUNK documents, the steady patient first."""
+    round gives each a single run of CHUNK documents, the new user first (#1137)."""
     pending, turns, _ = sched
     pending[BIG], pending[SMALL] = _pending(60), _pending(1, "s")
     for _ in range(3):
         assert await _round(db, [BIG, SMALL]) is True
-    assert [pid for pid, _ in turns] == [SMALL, BIG] * 3
+    assert [pid for pid, _ in turns] == [BIG, SMALL] * 3
     assert all(kw["max_real_runs"] == 1 and kw["max_docs"] == 5 for _, kw in turns)
     assert tool._probe_stats[BIG].onboarding == "active"
     assert tool._probe_stats[BIG].onboarding_queue_position == 0
@@ -181,7 +181,7 @@ async def test_second_onboarding_waits_in_fifo_until_the_first_finishes(db, sche
     pending[SMALL] = _pending(1, "s")
 
     await _round(db, [LATE, BIG, SMALL])
-    assert [pid for pid, _ in turns] == [SMALL, BIG]
+    assert [pid for pid, _ in turns] == [BIG, SMALL]  # the active new user first (#1137)
     assert tool._probe_stats[LATE].runs_blocked == {"onboarding_queue": 1}
     assert tool._probe_stats[LATE].onboarding == "queued"
     assert tool._probe_stats[LATE].onboarding_queue_position == 1
@@ -196,7 +196,7 @@ async def test_second_onboarding_waits_in_fifo_until_the_first_finishes(db, sche
     assert tool._probe_stats[BIG].onboarding == "done"
     turns.clear()
     await _round(db, [LATE, BIG, SMALL])
-    assert [pid for pid, _ in turns] == [BIG, LATE]  # BIG is now an ordinary patient
+    assert [pid for pid, _ in turns] == [LATE, BIG]  # LATE onboards first; BIG is ordinary
     assert tool._onboarding_active == LATE and tool.onboarding_queue() == []
 
 

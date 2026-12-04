@@ -652,7 +652,7 @@ def test_only_the_tool_calls_the_lab_store_write():
         and isinstance(node.func.value, ast.Name)
         and node.func.value.id == "lab_store"
     }
-    assert fns == {"_lab_job"}
+    assert fns == {"_lab_job"}  # the automatic stage (#1137) writes through _lab_job too
 
 
 def test_the_llm_lab_insert_path_is_reached_only_with_the_llm_lab_family():
