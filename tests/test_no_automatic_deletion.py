@@ -82,6 +82,11 @@ SQL_DELETE_ALLOWLIST: dict[tuple[str, str], str] = {
         "2026-11-29, /privacy: 7-day debug trace (encrypted, owner only), reached only from "
         "the chat_history_retention loop (CHAT_RETENTION_MODE)"
     ),
+    ("database/_ocr_cache.py", "ocr_cache_entries"): (
+        "#1137 OCR cache retention, RUNBOOK lifecycle: a reproducible technical cache of "
+        "readings already in the Drive sidecar / held pages, deleted once a successful real "
+        "run consumed it or after ocr_cache.TTL_DAYS; never a patient document or fact"
+    ),
     ("database/_operational.py", "oauth_tokens"): (
         "delete_oauth_tokens: the caregiver's Drive disconnect (#856): removes the stored "
         "Google token of one patient (credential cleanup), Drive files untouched"

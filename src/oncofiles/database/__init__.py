@@ -27,6 +27,7 @@ from ._inbound_jobs import InboundJobsMixin
 from ._inbound_quarantine import InboundQuarantineMixin
 from ._lesion_links import LesionLinksMixin
 from ._lifecycle_mail import LifecycleMailMixin
+from ._ocr_cache import OcrCacheMixin
 from ._onboarding import OnboardingEventsMixin
 from ._operational import OperationalMixin
 from ._patients import PatientsMixin
@@ -63,6 +64,7 @@ class Database(
     LifecycleMailMixin,
     ChatHistoryMixin,
     ChatTraceMixin,
+    OcrCacheMixin,
     DatabaseBase,
 ):
     """Async database for document metadata: a local SQLite file via aiosqlite (#617)."""

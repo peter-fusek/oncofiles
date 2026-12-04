@@ -78,25 +78,55 @@ def _remember(cache: OrderedDict, key: str, value) -> None:
         cache.popitem(last=False)
 
 
-def cached_extract(name, content, mime_type="", *, min_text_chars=100, on_model_pages=None):
+def cached_extract(
+    name,
+    content,
+    mime_type="",
+    *,
+    min_text_chars=100,
+    on_model_pages=None,
+    patient_id=None,
+    store=None,
+):
     """``on_model_pages(n)`` is called after a fresh (not cached) vision
-    extraction with the number of pages the local model read (#855 budget)."""
-    from oncofiles.curated import extract as extract_mod
+    extraction with the number of pages the local model read (#855 budget).
 
-    ext = name.rsplit(".", 1)[-1]
-    key = f"{hashlib.sha256(content).hexdigest()}:{mime_type}:{min_text_chars}:{ext}"
+    #1137: a reading is reused only for the same patient, the same bytes
+    (sha256) and the same OCR configuration (``ocr_cache.ocr_key``): from this
+    process's memory, else from ``store`` (``ocr_cache.RunCache``: the
+    persisted preview reading or the trial's holding reading)."""
+    from oncofiles.curated import extract as extract_mod
+    from oncofiles.curated import ocr_cache
+
+    sha = hashlib.sha256(content).hexdigest()
+    okey = ocr_cache.ocr_key(name, mime_type, min_text_chars)
+    key = f"{patient_id or ''}:{sha}:{okey}"
     if content and key in _extract_cache:
         hit = _extract_cache[key]
         if getattr(hit, "orientation", None):  # #882: a cache hit asked the model nothing
             hit = dataclasses.replace(hit, orientation={**hit.orientation, "model_calls": 0})
         if getattr(hit, "retried_pages", None):  # #931: nor did it retry a page
             hit = dataclasses.replace(hit, retried_pages=[])
+        ocr_cache.note("hits", store)
+        if store is not None:
+            store.touch(sha, okey)  # a persisted copy of it has served its purpose too
         return hit
+    if content and store is not None:
+        found = store.lookup(name, mime_type, sha, okey)
+        if found is not None:
+            ex, origin = found
+            ocr_cache.note("reused_holding" if origin == "holding" else "hits", store)
+            _remember(_extract_cache, key, ex)
+            return ex
     ex = extract_mod.extract(name, content, mime_type, min_text_chars=min_text_chars)
+    if ex.method == "vision" and ex.ok:
+        ocr_cache.note("misses", store)
     if on_model_pages is not None and ex.method == "vision" and ex.pages:
         on_model_pages(ex.pages)
     if content and ex.ok:  # never cache failures (the model may be back next time)
         _remember(_extract_cache, key, ex)
+        if store is not None:
+            store.record(sha, okey, ex)
     return ex
 
 
@@ -507,8 +537,14 @@ async def _execute_locked_zone(db, pid: str, gdrive, folder_id: str, opts, *, tr
         with _pages_lock:
             _inflight_pages[pid] = _inflight_pages.get(pid, 0) + n
 
+    from oncofiles.curated import ocr_cache
+
+    store = await ocr_cache.load(db, pid)  # #1137: survives a restart
+
     def _blocking():
-        extract = functools.partial(cached_extract, on_model_pages=_count)
+        extract = functools.partial(
+            cached_extract, on_model_pages=_count, patient_id=pid, store=store
+        )
         kwargs = {"extract_fn": extract, "propose_fn": cached_propose}
         # Own HTTP connection: the shared patient client is used concurrently by
         # dashboard/API threads, and httplib2 is not thread-safe (2026-11-08 abort).
@@ -533,6 +569,8 @@ async def _execute_locked_zone(db, pid: str, gdrive, folder_id: str, opts, *, tr
         report = {"status": "aborted", "message": f"crashed ({type(exc).__name__})"}
     with _pages_lock:
         report["model_pages"] = _inflight_pages.get(pid, 0)
+    report["ocr_cache"] = dict(store.counts)  # #1137, counts only
+    await ocr_cache.save(db, store, real_run=not opts.dry_run, ok=report.get("status") == "ok")
     if not opts.dry_run:
         _remember_text_reviews(pid, report)
         _remember_backfill_failures(pid, report)

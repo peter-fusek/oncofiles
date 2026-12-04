@@ -185,6 +185,9 @@ REGISTRY: tuple[TableRule, ...] = (
     _direct("chat_messages", True, "chat history (text decrypted)", decoder="chat"),
     # #1049: the 7-day debugging trace of each chat answer, exported decrypted
     _direct("chat_turn_traces", True, "chat answer traces (decrypted)", decoder="chat_trace"),
+    # #1137: the curated ingest's encrypted OCR cache (a reproducible copy of
+    # readings that are in the Drive sidecars or held pages); erased, not exported
+    _direct("ocr_cache_entries", False, "OCR cache of the curated ingest (encrypted)"),
     _direct("research_entries", True, "research notes"),
     _direct("agent_state", True, "assistant state"),
     _direct("patient_context", True, "patient context (profile, treatment)"),

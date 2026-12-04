@@ -4393,6 +4393,10 @@ async def readiness(request: Request) -> JSONResponse:
         from oncofiles.curated import llm_lanes
 
         result["llm_lanes"] = llm_lanes.status()
+        # #1137: OCR readings reused vs read fresh since start (counts only).
+        from oncofiles.curated import ocr_cache
+
+        result["ocr_cache"] = ocr_cache.counters()
         # Scheduler job status (lightweight summary)
         tracker = lifespan_ctx.get("job_tracker", {})
         jobs: dict = {}

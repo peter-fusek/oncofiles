@@ -323,8 +323,11 @@ def test_ocr_version_is_written_never_compared():
                 assert not re.search(r"==|!=|\bin\b|startswith|<|>", code), (
                     f"{path.name}:{n} compares the OCR version: {line.strip()}"
                 )
+    # curated/ocr_cache.py (#1137) puts the version into the OCR cache key: a
+    # bump only makes a cached reading a miss (read again when it is read anyway),
+    # it never selects or queues anything
     assert users == {"curated/extract.py", "curated/reocr.py", "curated/runner.py",
-                     "curated/indexer.py"}  # fmt: skip
+                     "curated/indexer.py", "curated/ocr_cache.py"}  # fmt: skip
 
 
 def test_probe_stays_idle_over_an_ocr_v3_sidecar():

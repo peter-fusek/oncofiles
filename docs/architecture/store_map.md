@@ -62,7 +62,11 @@ is the one source, not repeated here.
   state per patient and kind, #1136), `curated_runs`, `sync_history`,
   `onboarding_events`, `activity_log`, `prompt_log` (90 days),
   `dashboard_access_log` (90 days, #868), `patient_selection`,
-  `session_revocations`, `signal_sender_limits`, `schema_migrations`.
+  `session_revocations`, `signal_sender_limits`, `schema_migrations`,
+  `ocr_cache_entries` (#1137: encrypted OCR readings kept from the curated
+  preview to the real run, keyed by patient + source sha256 + OCR key; deleted
+  once a successful real run consumed them, else after three days; erased with
+  the patient, never exported).
 
 Export / erasure: every patient table is in `data_rights.REGISTRY` (erased in
 one transaction; exported where `export` is set, secrets never).
