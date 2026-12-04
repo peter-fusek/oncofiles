@@ -5928,6 +5928,11 @@ async def dashboard_verify(request: Request) -> JSONResponse:
         from oncofiles import trial_funnel
 
         await trial_funnel.note_sign_in(audit_db, email)
+        # #1136: a Google sign-in verifies the lifecycle recipient of the
+        # patients whose first caregiver this is (only where none is set).
+        from oncofiles import lifecycle_mail
+
+        await lifecycle_mail.note_sign_in(audit_db, email)
     resp = JSONResponse(
         {
             "session_token": session_token,
@@ -7079,6 +7084,12 @@ async def api_create_patient(request: Request) -> JSONResponse:
         )
         if lang_error:
             return JSONResponse({"error": lang_error}, status_code=400)
+        # #1136 security review: every caregiver address must be a plain
+        # addr-spec (a comma list stays allowed, each entry checked).
+        if body.get("caregiver_email") not in (None, ""):
+            cg_error = lifecycle_mail.caregiver_email_error(body.get("caregiver_email"))
+            if cg_error:
+                return JSONResponse({"error": cg_error}, status_code=400)
         existing = await db_inst.get_patient_by_slug(patient_id)
         if existing:
             return JSONResponse(

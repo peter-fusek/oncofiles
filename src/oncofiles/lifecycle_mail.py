@@ -57,10 +57,12 @@ import hmac
 import html as _html
 import logging
 import os
+import re
 import sys
 import time
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from email.utils import parseaddr
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -976,8 +978,12 @@ async def _eligible(db, patient_id: str) -> _Target | None:
     from oncofiles.holding_sql import first_recipient
 
     to = first_recipient(getattr(patient, "caregiver_email", "") or "")
-    if "@" not in to:
+    if not to:
         _count("no_recipient")
+        return None
+    if strict_address(to) is None:  # never send to what the relay could parse otherwise
+        _count("recipient_invalid")
+        logger.info("lifecycle mail: recipient_invalid patient %s", patient_id[:4])
         return None
     # Security review: the caregiver address is typed freely at creation, so a
     # mail goes only to an address proven by a Google sign-in (or a
@@ -991,14 +997,54 @@ async def _eligible(db, patient_id: str) -> _Target | None:
     return _Target(patient_id, to, patient_lang(patient))
 
 
+_ADDR_FORBIDDEN = frozenset("<>%!,;\"'()[]\\:")
+_DOMAIN_RE = re.compile(
+    r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$", re.IGNORECASE
+)
+
+
+def strict_address(value) -> str | None:
+    """``value`` when it is a plain addr-spec we can send to as it is, else
+    None (security review: no parser differential between the hash check and
+    the relay). Exactly one ``@``, no whitespace or control character, none of
+    ``<>%!,;"'()[]\\:``, ``parseaddr`` returns it unchanged, a dotted domain."""
+    if not isinstance(value, str) or not value or len(value) > 254:
+        return None
+    if any(c.isspace() or not c.isprintable() or c in _ADDR_FORBIDDEN for c in value):
+        return None
+    if value.count("@") != 1 or parseaddr(value)[1] != value:
+        return None
+    local, _, domain = value.partition("@")
+    if not local or len(local) > 64 or local.startswith(".") or local.endswith("."):
+        return None
+    if ".." in local or not _DOMAIN_RE.match(domain):
+        return None
+    return value
+
+
+def caregiver_email_error(raw) -> str | None:
+    """None when ``raw`` (one address or a comma-separated list) holds only
+    strict addresses, else an error text for a 400 (patient creation/update)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw.strip():
+        return "caregiver_email must be an e-mail address"
+    for entry in raw.split(","):
+        if strict_address(entry.strip()) is None:
+            return "caregiver_email holds an invalid e-mail address"
+    return None
+
+
 def recipient_hash(email: str | None) -> str | None:
     """Keyed hash of an address in its canonical form (Gmail dots / +tag /
     googlemail ignored, as ``persistent_oauth._email_matches_caregiver``)."""
     from oncofiles.email_identity import canonical_email
     from oncofiles.secrets_keys import caller_email_hash
 
-    canon = canonical_email((email or "").strip())
-    return caller_email_hash(canon) if canon and "@" in canon else None
+    if strict_address(email) is None:
+        return None
+    canon = canonical_email(email)
+    return caller_email_hash(canon) if strict_address(canon) else None
 
 
 async def record_verified_recipient(db, patient_id: str, email: str | None) -> bool:
@@ -1024,6 +1070,77 @@ async def record_verified_recipient(db, patient_id: str, email: str | None) -> b
     except Exception as exc:  # noqa: BLE001 - never blocks the caller
         logger.warning("lifecycle mail: recipient not recorded (%s)", type(exc).__name__)
         return False
+
+
+async def note_sign_in(db, email: str | None) -> int:
+    """A Google-verified dashboard sign-in: for every patient whose FIRST
+    caregiver address canonically equals ``email`` and that has no verified
+    recipient yet (e.g. created before migration 115), record it. Runs
+    whatever the switch says (it sends nothing). Never raises; returns how
+    many patients were updated."""
+    try:
+        wanted = recipient_hash(email)
+        if not wanted:
+            return 0
+        from oncofiles.holding_sql import first_recipient
+
+        updated = 0
+        for patient in await db.list_patients(active_only=False):
+            first = first_recipient(getattr(patient, "caregiver_email", "") or "")
+            if recipient_hash(first) != wanted:
+                continue
+            if await db.get_lifecycle_recipient_hash(patient_id=patient.patient_id):
+                continue
+            await db.set_lifecycle_recipient_hash(patient_id=patient.patient_id, value=wanted)
+            updated += 1
+        if updated:
+            logger.info("lifecycle mail: recipient verified at sign-in patients=%d", updated)
+        return updated
+    except Exception as exc:  # noqa: BLE001 - never blocks a sign-in
+        logger.warning("lifecycle mail: sign-in not noted (%s)", type(exc).__name__)
+        return 0
+
+
+async def operator_send(db, patient_id: str, kind: str, *, dry_run: bool = True) -> dict:
+    """Operator one-off send (``lifecycle_send``): the ``welcome`` of ONE named
+    patient, ignoring ``LIFECYCLE_MAILS_SINCE`` (a retroactive welcome with the
+    maintainer's OK). Every other gate holds: the switch, mail configured,
+    an active patient, the verified recipient, once per patient (the same DB
+    claim). Codes only in the answer, never the address."""
+    if kind != "welcome":
+        return {"result": "refused", "code": "unsupported_kind", "kinds": ["welcome"]}
+    if not enabled():
+        return {"result": "refused", "code": "disabled"}
+    from oncofiles import mailer
+
+    if not mailer.is_configured():
+        return {"result": "refused", "code": "mail_not_configured"}
+    patient = await db.get_patient(patient_id)
+    if patient is None or not getattr(patient, "is_active", True):
+        return {"result": "refused", "code": "inactive"}
+    if await db.get_trial(patient_id=patient_id) is not None:
+        return {"result": "refused", "code": "trial"}  # trials got the welcome reply
+    from oncofiles.holding_sql import first_recipient
+
+    to = first_recipient(getattr(patient, "caregiver_email", "") or "")
+    if strict_address(to) is None:
+        return {"result": "refused", "code": "recipient_invalid"}
+    stored = await db.get_lifecycle_recipient_hash(patient_id=patient_id)
+    wanted = recipient_hash(to)
+    if not stored or not wanted or not hmac.compare_digest(stored, wanted):
+        return {"result": "refused", "code": "recipient_unverified"}
+    state = await db.lifecycle_mail_state(patient_id=patient_id, kind="welcome")
+    if state and state.get("sent_at"):
+        return {"result": "refused", "code": "already_sent"}
+    if dry_run:
+        return {"result": "would_send", "kind": kind, "lang": patient_lang(patient)}
+    target = _Target(patient_id, to, patient_lang(patient))
+    ctx = MailContext(
+        recipient=to,
+        document_address=await _document_address(db, patient_id),
+        chat=_chat_for(to),
+    )
+    return {"result": await _send(db, target, "welcome", ctx, window_s=None), "kind": kind}
 
 
 def _rate_ok(now: float) -> bool:
