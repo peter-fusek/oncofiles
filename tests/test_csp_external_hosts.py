@@ -35,7 +35,6 @@ APPROVAL_MESSAGE = (
 _GOOGLE_SIGN_IN_FRAMES = frozenset(
     {
         "https://accounts.google.com",
-        "https://content.googleapis.com",
         "https://drive.google.com",
         "https://docs.google.com",
     }
@@ -48,6 +47,14 @@ _GOOGLE_OAUTH_CONNECT = frozenset(
     }
 )
 
+_GA_BEACON_HOSTS = frozenset(
+    {
+        "https://*.google-analytics.com",
+        "https://*.analytics.google.com",
+        "https://www.googletagmanager.com",
+    }
+)
+
 ALLOWED_EXTERNAL: dict[str, dict[str, frozenset[str]]] = {
     # landing, /demo, topic, legal and every other public HTML route
     "public_html": {
@@ -56,31 +63,22 @@ ALLOWED_EXTERNAL: dict[str, dict[str, frozenset[str]]] = {
                 "https://www.googletagmanager.com",
                 "https://www.google-analytics.com",
                 "https://accounts.google.com",
-                "https://apis.google.com",
             }
         ),
         "style-src": frozenset({"https://accounts.google.com"}),
-        # NOTE: a bare scheme, i.e. images from ANY https host
-        "img-src": frozenset({"https:"}),
-        "connect-src": frozenset(
-            {
-                "https://*.google-analytics.com",
-                "https://*.analytics.google.com",
-                "https://www.googletagmanager.com",
-            }
-        )
-        | _GOOGLE_OAUTH_CONNECT,
+        # only the hosts the gtag beacon may fall back to an image for
+        "img-src": _GA_BEACON_HOSTS,
+        "connect-src": _GA_BEACON_HOSTS | _GOOGLE_OAUTH_CONNECT,
         "frame-src": _GOOGLE_SIGN_IN_FRAMES,
         "form-action": frozenset({"https://accounts.google.com"}),
     },
     # /dashboard* (#501/#525; no analytics host, #700)
     "dashboard": {
-        "script-src": frozenset({"https://accounts.google.com", "https://apis.google.com"}),
-        "script-src-elem": frozenset({"https://accounts.google.com", "https://apis.google.com"}),
+        "script-src": frozenset({"https://accounts.google.com"}),
+        "script-src-elem": frozenset({"https://accounts.google.com"}),
         "style-src": frozenset({"https://accounts.google.com"}),
         "style-src-elem": frozenset({"https://accounts.google.com"}),
-        # NOTE: a bare scheme, i.e. images from ANY https host
-        "img-src": frozenset({"https:"}),
+        # img-src: no external source at all ('self' data: only)
         "connect-src": _GOOGLE_OAUTH_CONNECT,
         "frame-src": _GOOGLE_SIGN_IN_FRAMES,
         "form-action": frozenset({"https://accounts.google.com"}),
@@ -368,3 +366,45 @@ def test_scanner_on_synthetic_assets() -> None:
     ]
     assert not source_allows(["'self'", "https://*.other.test"], "https://cdn.example.test/x")
     assert source_allows(["https://*.example.test"], "https://cdn.example.test/x")
+
+
+# ── images on the dashboard (logged in and out) ──────────────────────────────
+
+
+def test_no_policy_allows_a_bare_https_scheme() -> None:
+    for name, policy in _policies().items():
+        for directive, values in parse_csp(policy).items():
+            assert "https:" not in [v.lower() for v in values], (name, directive)
+
+
+def test_dashboard_img_src_is_self_and_data_only() -> None:
+    assert parse_csp(_policies()["dashboard"])["img-src"] == ["'self'", "data:"]
+
+
+_IMG_ASSIGN = [
+    re.compile(r"\.src\s*=\s*['\"]https?://", re.I),
+    re.compile(r"setAttribute\(\s*['\"]src['\"]\s*,\s*['\"]https?://", re.I),
+    re.compile(r"new\s+Image\b"),
+    re.compile(r"background(?:-image)?\s*[:=][^;\n]*url\(\s*['\"]?https?://", re.I),
+    re.compile(r"backgroundImage\s*=", re.I),
+    re.compile(r"<img\b[^>]*\bsrc=['\"]https?://", re.I),
+    re.compile(r"googleusercontent", re.I),
+]
+
+
+@pytest.mark.parametrize("asset", ["dashboard.js", "dashboard.html", "dashboard.css"])
+def test_dashboard_sets_no_external_image(asset: str) -> None:
+    """The logged-in dashboard draws only same-origin or data: images.
+
+    Previews are data: URIs from /api/doc-thumbnails, the bug screenshot is a
+    FileReader data: URL, the Drive preview is a frame (frame-src), and no
+    Google profile picture is shown. A new external image needs a CSP change.
+    """
+    text = (SRC / asset).read_text(encoding="utf-8")
+    for pat in _IMG_ASSIGN:
+        assert not pat.search(text), f"{asset}: {pat.pattern}. {APPROVAL_MESSAGE}"
+
+
+def test_dashboard_previews_accept_only_data_uris() -> None:
+    js = (SRC / "dashboard.js").read_text(encoding="utf-8")
+    assert js.count("src.indexOf('data:image/") >= 3
