@@ -106,10 +106,6 @@ class RunOptions:
     min_text_chars: int = 100
     run_id: str = ""
     now: datetime | None = None
-    # Oncology contract (the first patient's Cowork daily clean-up job): a date
-    # more than two years old on a new scan is suspect → review. None = no age
-    # rule (general patients).
-    max_doc_age_days: int | None = None
     # Already-filed documents without a sidecar get one (sidecar only) per run.
     max_missing_sidecars: int = 20
     # Checked before each document: True stops the run cleanly (shutdown drain).
@@ -976,7 +972,7 @@ class Runner:
         validation against a shadow README that grows like the real one would;
         its additions are reported as ``planned``. Nothing is written.
         """
-        kw = {"today": self.now.date(), "max_age_days": self.opts.max_doc_age_days}
+        kw = {"today": self.now.date()}
         if self._auto_vocab:
             with_cls = cls  # planned tokens were recorded by _write_vocabulary
             without_cls = classify_mod.validate(self._contract, raw, text, auto_vocab=False, **kw)
@@ -1313,7 +1309,6 @@ class Runner:
                     item.name,
                     ex.text,
                     today=self.now.date(),
-                    max_age_days=self.opts.max_doc_age_days,
                 )
             if transcript is not None and transcript.reasons:
                 # no Transcript folder or no usable date: decided without the model
@@ -1333,7 +1328,6 @@ class Runner:
                 raw,
                 ex.text,
                 today=self.now.date(),
-                max_age_days=self.opts.max_doc_age_days,
                 auto_vocab=self._auto_vocab,
             )
         if cls is not None and override is None and (why := _vision_review_notes(ex)):

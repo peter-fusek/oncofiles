@@ -100,6 +100,11 @@ TABLES: dict[str, tuple[str, str]] = {
         "queue of fact_review journal writes to the Drive sidecar (#1052); "
         "drained when the patient is idle, kept as written/failed",
     ),
+    "auto_extract_state": (
+        _O,
+        "which curated documents the automatic post-filing extraction handled (#1137): "
+        "done / skipped / failed per stage with a code; never deleted",
+    ),
     "lesion_link_reviews": (
         _A,
         "a person's confirm / reject of a lesion link across imaging examinations "

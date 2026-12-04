@@ -538,6 +538,20 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
         ),
     )
 
+    # #1137: automatic post-filing extraction (LLM lab + clinical facts of newly
+    # indexed curated documents, local model only). The loop always runs, but a
+    # pass does nothing while AUTO_EXTRACT_ENABLED is off (default). One per process.
+    from oncofiles.auto_extract_loop import JOB_ID as AUTO_EXTRACT_JOB
+    from oncofiles.auto_extract_loop import auto_extract_loop
+
+    auto_extract_task, _ = scheduler_singleton.ensure_background_loop(
+        AUTO_EXTRACT_JOB,
+        lambda: asyncio.create_task(
+            # literal job name: the #925 lock reads it (== AUTO_EXTRACT_JOB, tested)
+            local_only_task("auto_extract", auto_extract_loop)(db)
+        ),
+    )
+
     # #1032: chat over Signal. OFF by default: the loop starts only with
     # SIGNAL_ENABLED=true, a private SIGNAL_API_URL, SIGNAL_NUMBER and a key;
     # otherwise one warning naming the missing variables. One per process.
@@ -597,6 +611,7 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
             (CHAT_RETENTION_JOB, chat_retention_task),
             (OAUTH_TOKEN_CLEANUP_JOB, oauth_cleanup_task),
             (MEMORY_CHECK_JOB, memory_check_task),
+            (AUTO_EXTRACT_JOB, auto_extract_task),
             (signal_channel.JOB_ID, signal_task),
         ):
             if scheduler_singleton.release_background_loop(_name, _task):

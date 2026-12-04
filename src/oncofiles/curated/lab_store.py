@@ -3,8 +3,10 @@
 Labs whose layout has no rule parser get no lab facts from the index: no new
 layout parsers are allowed, and the LLM lab extractor (``llm_extract``) ran in
 shadow mode only. This module is the write path for its verified output,
-**off by default** (``LLM_LAB_WRITE_ENABLED``); the only caller is the MCP tool
-``curated_lab_extract`` (lock test ``tests/test_llm_lab_write.py``).
+**off by default** (``LLM_LAB_WRITE_ENABLED``); the only caller is the tool layer's write
+job ``_lab_job``, run by the MCP tool ``curated_lab_extract`` and, since #1137, by the
+automatic post-filing stage while ``AUTO_EXTRACT_ENABLED`` is on (lock test
+``tests/test_llm_lab_write.py``).
 
 Rules (infra conditions on #714):
 

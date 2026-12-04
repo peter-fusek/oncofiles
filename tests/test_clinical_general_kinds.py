@@ -469,11 +469,16 @@ _CLINICAL_ENTRY = {
 }  # fmt: skip
 # every function of tools/curated.py that can reach the clinical extractor;
 # the roots are MCP tools a user invokes (preview, extract, retract, scorecard)
+# and, since #1137 (maintainer decision 2026-12-04), the automatic post-filing
+# stage (auto_extract_pass, started only by oncofiles.auto_extract_loop and
+# writing only while AUTO_EXTRACT_ENABLED is on, default off)
+_AUTO_STAGE = {"auto_extract_pass", "_auto_patient", "_auto_job"}
 _USER_INVOKED_ONLY = {
     "_clinical_work", "_clinical_job", "_start_clinical", "_scorecard_job",
     "curated_clinical_extract_preview", "curated_clinical_extract", "curated_clinical_retract",
     "_start_scorecard", "curated_extraction_scorecard",
     "register",  # registers those MCP tools with the server; calls none of them
+    *_AUTO_STAGE,
 }  # fmt: skip
 
 
@@ -548,6 +553,13 @@ def test_no_background_path_reaches_the_clinical_extractor():
         if path.exists():
             names = refs(ast.parse(path.read_text()))
             assert not names & (_CLINICAL_ENTRY | {"_clinical_job", "_scorecard_job"}), rel
+            assert not names & _AUTO_STAGE, rel  # only through oncofiles.auto_extract_loop
+    # #1137: the one background path is the automatic stage, through its loop module
+    callers = {
+        rel for rel, tree in _modules()
+        if rel != "tools/curated.py" and "auto_extract_pass" in refs(tree)
+    }  # fmt: skip
+    assert callers == {"auto_extract_loop.py"}, callers
 
 
 # ── P0: raw genotype data never reaches the model ───────────────────────

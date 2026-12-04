@@ -152,8 +152,8 @@ def test_the_date_passes_the_usual_checks():
         reason = transcript.date_problem(iso, c, TODAY)
         assert review_codes.code_of(reason) == code, iso
     old = date(YEAR - 20, 1, 1).isoformat()
-    assert review_codes.code_of(transcript.date_problem(old, c, TODAY, 3650)) == "date_too_old"
-    assert transcript.date_problem(VISIT_ISO, c, TODAY, 3650) is None
+    assert transcript.date_problem(old, c, TODAY) is None  # age alone is no reason (#1137)
+    assert transcript.date_problem(VISIT_ISO, c, TODAY) is None
 
 
 # ── assess / classify ───────────────────────────────────────────────────

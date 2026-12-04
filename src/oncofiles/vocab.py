@@ -412,6 +412,8 @@ _SPECS: dict[str, _Spec] = {
     "fact_review_outbox_state": _from(
         "oncofiles.database._fact_review", "FACT_REVIEW_OUTBOX_STATES"
     ),
+    "auto_extract_stage": _from("oncofiles.database._auto_extract", "AUTO_EXTRACT_STAGES"),
+    "auto_extract_state": _from("oncofiles.database._auto_extract", "AUTO_EXTRACT_STATES"),
     "lesion_link_decision": _from("oncofiles.lesion_links", "DECISIONS"),
     "lesion_link_rule": _from("oncofiles.lesion_links", "RULES"),
     "lesion_link_match_reason": _from("oncofiles.lesion_links", "MATCH_REASONS"),
@@ -498,6 +500,8 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("chat_messages", "channel"): "chat_channel",
     ("chat_messages", "role"): "chat_role",
     ("fact_review_outbox", "state"): "fact_review_outbox_state",
+    ("auto_extract_state", "stage"): "auto_extract_stage",
+    ("auto_extract_state", "state"): "auto_extract_state",
     ("lesion_link_reviews", "decision"): "lesion_link_decision",
     ("lesion_link_reviews", "proposed_as"): "lesion_link_rule",
     ("lesion_link_reviews", "match_reason"): "lesion_link_match_reason",
@@ -548,6 +552,8 @@ FREE_TEXT_BY_DESIGN: dict[tuple[str, str], str] = {
     ("links", "relation"): "no production writer yet (#603); register a domain with the first one",
     ("dashboard_access_log", "route"): "name of the dashboard endpoint that made the ACL "
     "decision (open set, grows with the routes)",
+    ("auto_extract_state", "result_code"): "outcome code of the last attempt (#1137): a job "
+    "result or skip code, or an exception class name (open set)",
 }
 
 
@@ -951,6 +957,15 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "pending": ("Čaká na zápis do Drive", "Waiting for the Drive write"),
         "written": ("Zapísané v Drive", "Written to Drive"),
         "failed": ("Zápis zlyhal", "Write failed"),
+    },
+    "auto_extract_stage": {
+        "lab": ("Laboratórne hodnoty", "Lab values"),
+        "clinical": ("Klinické údaje", "Clinical facts"),
+    },
+    "auto_extract_state": {
+        "done": ("Hotovo", "Done"),
+        "skipped": ("Vynechané", "Skipped"),
+        "failed": ("Zlyhalo, skúsi sa znova", "Failed, will be retried"),
     },
     "lesion_link_decision": {
         "confirmed": ("Potvrdené: tá istá lézia", "Confirmed: the same lesion"),

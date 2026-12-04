@@ -387,21 +387,35 @@ def test_sidecar_of_extensionless_source_is_not_a_candidate():
 # ── parity with the Cowork jana-daily-cleanup instructions ─────────
 
 
-def test_old_date_goes_to_review_when_age_rule_is_on():
+def test_an_old_date_alone_is_never_a_review_reason():
+    """#1137 (maintainer decision 2026-12-04): the 730-day oncology age rule is
+    gone; a document years older than the run is filed like any other."""
     d = FakeDrive()
     d.add("old.pdf", d.folder[INBOX], b"VYSLEDKY 05.08.2026")
-    o = RunOptions(now=datetime(2029, 1, 1, tzinfo=UTC), max_doc_age_days=730)
-    r = run_curated(d, d.root, o, extract_fn=fake_extract, propose_fn=fake_propose)
-    doc = r.documents[0]
-    assert doc["result"] == "review_needed" and "years old" in doc["reasons"][0]
-
-
-def test_age_rule_off_by_default_for_general_patients():
-    d = FakeDrive()
-    d.add("old.pdf", d.folder[INBOX], b"VYSLEDKY 05.08.2026")
-    o = RunOptions(now=datetime(2029, 1, 1, tzinfo=UTC))
+    o = RunOptions(now=datetime(2039, 1, 1, tzinfo=UTC))
     r = run_curated(d, d.root, o, extract_fn=fake_extract, propose_fn=fake_propose)
     assert r.documents[0]["result"] == "filed"
+    assert not hasattr(RunOptions(), "max_doc_age_days")
+
+
+def test_the_hard_date_checks_stay_without_the_age_rule():
+    """The date floor (1900), the future and the birth date still send to review."""
+    from oncofiles.curated import classify
+    from oncofiles.curated.contract import parse_contract
+
+    contract = parse_contract(README)
+    today = datetime(2031, 6, 1, tzinfo=UTC).date()
+    base = {**GOOD}
+    old = classify.validate(contract, {**base, "doc_date": "1899-03-04"}, "x 04.03.1899",
+                            today=today)  # fmt: skip
+    assert old.review_needed and any("implausible" in r for r in old.reasons)
+    future = classify.validate(contract, {**base, "doc_date": "2032-03-04"}, "x 04.03.2032",
+                               today=today)  # fmt: skip
+    assert future.review_needed and any("future" in r for r in future.reasons)
+    ancient = classify.validate(contract, {**base, "doc_date": "1931-03-04"}, "x 04.03.1931",
+                                today=today)  # fmt: skip
+    assert not any("years old" in r for r in ancient.reasons)
+    assert "max_age_days" not in classify.validate.__code__.co_varnames
 
 
 def test_text_source_moves_without_a_sidecar():

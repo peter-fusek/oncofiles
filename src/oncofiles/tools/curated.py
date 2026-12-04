@@ -32,7 +32,7 @@ import os
 import re
 import threading
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 
@@ -54,13 +54,13 @@ _restoring: dict[str, dict] = {}
 _readme_births: dict[str, set[str]] = {}
 _lock = asyncio.Lock()
 
-DEFAULTS = {  # patient_type -> (max_docs, min_text_chars, max_doc_age_days)
-    # Oncology (the first patient's Cowork clean-up job): a date more than two
-    # years old on a new scan is suspect.
-    "oncology": (20, 100, 730),
-    # General (the second patient's Cowork clean-up job): historical records
-    # back to birth are normal.
-    "general": (8, 200, None),
+DEFAULTS = {  # patient_type -> (max_docs, min_text_chars)
+    # No age rule for any patient type (#1137, maintainer decision 2026-12-04):
+    # the former oncology rule (a date more than 730 days old → review) sent
+    # every history import to review. The date checks of classify.validate
+    # (printed, not a birth date, not in the future, not before 1900) stay.
+    "oncology": (20, 100),
+    "general": (8, 200),
 }
 PREVIEW_MAX_AGE = timedelta(hours=24)
 
@@ -469,7 +469,7 @@ async def _prepare(db, pid: str, *, dry_run: bool, max_docs: int | None, max_act
         }, None
 
     patient_type = (get_context(pid) or {}).get("patient_type", "oncology")
-    default_docs, min_chars, max_age = DEFAULTS.get(patient_type, DEFAULTS["oncology"])
+    default_docs, min_chars = DEFAULTS.get(patient_type, DEFAULTS["oncology"])
     from oncofiles import config
 
     # #855: the cap and the page budget are checked before every OCR, for every
@@ -480,7 +480,6 @@ async def _prepare(db, pid: str, *, dry_run: bool, max_docs: int | None, max_act
         max_docs=max_docs or default_docs,
         max_actions=max(1, max_actions),
         min_text_chars=min_chars,
-        max_doc_age_days=max_age,
         should_stop=_stopping.is_set,
         reviewed_text=await reviewed_text_sources(db, pid),
         backfill_attempts=await backfill_failures(db, pid),
@@ -1103,9 +1102,11 @@ def _log_blocked(pid: str, reason: str, n_work: int) -> None:
 #
 # A ROUND probes every enabled patient (read-only), then gives each patient
 # with settled work at most ONE bounded turn: a preview when needed plus one
-# real run of CURATED_CHUNK_DOCS documents. Patients already past their first
-# import go first (rotating start), the one active onboarding patient last, so
-# an existing patient's new file waits at most one round plus one chunk.
+# real run of CURATED_CHUNK_DOCS documents. The one active onboarding patient
+# goes FIRST (new users first, maintainer decision 2026-12-04, #1137), then
+# the patients already past their first import (rotating start), so a new
+# user's first values arrive in minutes while an existing patient's new file
+# still waits at most one round plus one chunk.
 #
 # ONBOARDING = the first import is unfinished: no real run of this patient has
 # ever ended ok with nothing left for a later run (``inbox_drained``; older
@@ -1358,7 +1359,11 @@ async def continuous_round(
         k = _round_no % len(steady)
         steady = steady[k:] + steady[:k]
     _round_no += 1
-    order = steady + [p for p in pids if p in found and p in _onboarding]
+    # #1137: new users first: the active onboarding patient's turn comes before
+    # the steady patients; queued onboarding patients only log "onboarding_queue"
+    first = [active] if active in found else []
+    queued = [p for p in pids if p in found and p in _onboarding and p != active]
+    order = first + steady + queued
     progressed_any = False
     for pid in order:  # phase 2: turns (queued onboarding patients log "onboarding_queue")
         if _stopping.is_set():
@@ -3893,6 +3898,7 @@ async def _clinical_job(
     timeout_s: int | None = None,
     reasoning_marker: str | None = None,
     parallel_docs: int | None = None,
+    auto_parallel: int | None = None,
 ) -> None:
     """Extract the non-lab kinds of each document with the LOCAL model and
     verify them (#726 item 4). Preview (``write=False``) writes NOTHING; a
@@ -3903,7 +3909,10 @@ async def _clinical_job(
     slot); all DB reads before the model phase, every store on the event loop
     in input order as soon as that document is done (never in a worker
     thread); local only. ``thinking`` / ``sampling`` (#767), ``timeout_s``
-    (#770) and ``parallel_docs`` override the env for a PREVIEW only."""
+    (#770) and ``parallel_docs`` override the env for a PREVIEW only.
+    ``auto_parallel`` is set only by the automatic post-filing stage (#1137,
+    ``AUTO_EXTRACT_PARALLEL_DOCS``, within [1, 3]); every other rule of a
+    write (lock, DOB, pre-store copy by the caller, audit) is the same."""
     from oncofiles import config
     from oncofiles.curated import clinical_store, llm_extract_call, verifier, verifier_clinical
     from oncofiles.curated import llm_extract_clinical as lx
@@ -3920,7 +3929,7 @@ async def _clinical_job(
     )
     started = time.monotonic()
     cfg = llm_extract_call.settings(thinking, sampling, timeout_s, reasoning_marker)
-    parallel = llm_extract_call.parallel_docs(parallel_docs)
+    parallel = _job_parallel(parallel_docs, auto_parallel)
     job = _reocr_jobs[pid]
     row_id = (
         await db.insert_curated_run(patient_id=pid, dry_run=False, trigger="clinical")
@@ -4070,7 +4079,10 @@ async def _audit_clinical_write(db, pid: str, job: dict) -> None:
                 ),  # fmt: skip
                 status="ok" if job.get("state") == "done" else "error",
                 error_message=job.get("error"),
-                tags=json.dumps(["curated", "clinical", "real", "pre-store"]),
+                tags=json.dumps(
+                    ["curated", "clinical", "real", "pre-store"]
+                    + (["auto"] if job.get("auto") else [])
+                ),  # fmt: skip
             )
         )
     except Exception:
@@ -4550,6 +4562,27 @@ def _lab_totals(report: list[dict]) -> dict:
     }  # fmt: skip
 
 
+def _lab_write_allowed(*, auto: bool) -> bool:
+    """May a lab job write? The manual tool needs ``LLM_LAB_WRITE_ENABLED``;
+    the automatic post-filing stage (#1137) needs ``AUTO_EXTRACT_ENABLED``."""
+    from oncofiles import auto_extract_loop, config
+
+    if auto:
+        return auto_extract_loop.settings().enabled
+    return config.LLM_LAB_WRITE_ENABLED
+
+
+def _job_parallel(parallel_docs: int | None, auto_parallel: int | None) -> int:
+    """Documents extracted at once: the automatic stage's own setting (#1137),
+    else the preview override / ``LLM_EXTRACT_PARALLEL_DOCS`` (#773); [1, 3]."""
+    from oncofiles.curated import llm_extract_call
+
+    if auto_parallel is not None:
+        lo, hi = llm_extract_call.PARALLEL_DOCS_MIN, llm_extract_call.PARALLEL_DOCS_MAX
+        return max(lo, min(hi, int(auto_parallel)))
+    return llm_extract_call.parallel_docs(parallel_docs)
+
+
 async def _lab_job(
     db,
     pid: str,
@@ -4561,6 +4594,8 @@ async def _lab_job(
     timeout_s: int | None = None,
     reasoning_marker: str | None = None,
     parallel_docs: int | None = None,
+    auto: bool = False,
+    auto_parallel: int | None = None,
 ) -> None:
     """LLM lab extraction of each document + the generic verifier, compared with
     the stored rule facts (the shadow metrics), and on a write stored through
@@ -4568,7 +4603,12 @@ async def _lab_job(
     refuses without a known birth date or with ``LLM_LAB_WRITE_ENABLED`` off,
     and stores nothing for a document with a page that was not assessed. All
     DB reads before the model phase; every store on the event loop in input
-    order (never in a worker thread); local only."""
+    order (never in a worker thread); local only.
+
+    ``auto`` (#1137, maintainer decision 2026-12-04): the automatic post-filing
+    stage writes while ``AUTO_EXTRACT_ENABLED`` is on, whatever
+    ``LLM_LAB_WRITE_ENABLED`` says (that switch keeps gating the manual tool);
+    ``auto_parallel`` is its ``AUTO_EXTRACT_PARALLEL_DOCS``."""
     from oncofiles import config
     from oncofiles.curated import lab_store, llm_extract, llm_extract_call, verifier
     from oncofiles.curated.facts_rules import Vocabulary
@@ -4579,9 +4619,9 @@ async def _lab_job(
     )  # fmt: skip
     started = time.monotonic()
     cfg = llm_extract_call.settings(thinking, sampling, timeout_s, reasoning_marker)
-    parallel = llm_extract_call.parallel_docs(parallel_docs)
+    parallel = _job_parallel(parallel_docs, auto_parallel if auto else None)
     job = _reocr_jobs[pid]
-    if write and not config.LLM_LAB_WRITE_ENABLED:  # refused at the tool already
+    if write and not _lab_write_allowed(auto=auto):  # refused at the tool already
         job.update(state="failed", error="write_disabled",
                    finished_at=datetime.now(UTC).isoformat())  # fmt: skip
         return
@@ -4655,6 +4695,7 @@ async def _lab_job(
             "dry_run": not write, "extractor": llm_extract.EXTRACTOR_VERSION,
             "writer": lab_store.WRITER_VERSION, "verifier": verifier.VERIFIER_VERSION,
             "dob_known": bool(births), "write_enabled": config.LLM_LAB_WRITE_ENABLED,
+            "automatic": auto,
             "settings": {**cfg.report(), "parallel_docs": parallel,
                          "overrides": _overrides(thinking, sampling, timeout_s, reasoning_marker,
                                                  parallel_docs)},
@@ -4731,11 +4772,238 @@ async def _audit_lab_write(db, pid: str, job: dict) -> None:
                 ),  # fmt: skip
                 status="ok" if job.get("state") == "done" else "error",
                 error_message=job.get("error"),
-                tags=json.dumps(["curated", "lab", "real", "pre-store"]),
+                tags=json.dumps(
+                    ["curated", "lab", "real", "pre-store"] + (["auto"] if job.get("auto") else [])
+                ),  # fmt: skip
             )
         )
     except Exception:
         logger.exception("could not write the activity_log row for an LLM lab write")
+
+
+# ── automatic post-filing extraction (#1137) ────────────────────────────
+#
+# Maintainer decision 2026-12-04: LLM lab facts and clinical facts are written
+# automatically after filing, labelled by the verifiers, on the LOCAL model.
+# The loop and its flags live in ``oncofiles.auto_extract_loop`` (off by
+# default); the document work goes through the very write jobs of the manual
+# tools (``_lab_job`` / ``_clinical_job``), so every write rule holds: the
+# pre-store copy (one per pass, before the first write), the patient lock,
+# ``require_dob_for_write``, a ``curated_runs`` row and one ``activity_log``
+# row per job (actor ``auto``, tag ``auto``).
+
+_AUTO_ACTOR = "auto (#1137)"
+_AUTO_NO_DOB_RECHECK_S = 3600
+_auto_no_dob: dict[str, float] = {}  # pid -> monotonic time of the last "no DOB"
+
+
+def _auto_code(text: str | None) -> str:
+    """A job-report error → a short code (never text from a document)."""
+    raw = str(text or "").strip()
+    if raw.startswith("a page was not assessed"):
+        return "page_not_assessed"
+    code = re.sub(r"[^a-z0-9_]+", "_", raw.lower()).strip("_")[:40]
+    return code or "unknown"
+
+
+def _auto_outcome(entry: dict | None, job: dict) -> tuple[str, str] | None:
+    """(state, code) of one document after a job; None = not attempted (stopping)."""
+    if entry is None:
+        return "failed", _auto_code(job.get("error") or "no_result")
+    result, error = entry.get("result"), entry.get("error")
+    if result == "stored":
+        return "done", "stored"
+    if result == "skipped" and error == "stopping":
+        return None
+    if result == "skipped" and _auto_code(error) == "page_not_assessed":
+        return "failed", "page_not_assessed"
+    if result == "skipped":
+        return "skipped", _auto_code(entry.get("reason") or error)
+    return "failed", _auto_code(error or result)
+
+
+def _auto_patient_reason(pid: str) -> str | None:
+    """Why the automatic stage leaves this patient alone right now, or None:
+    any curated work of the patient (run, job, restore, lock), or settled inbox
+    work that the curated run has not filed yet (filing goes first)."""
+    if patient_work_reason(pid):
+        return "patient_busy"
+    st = _probe_stats.get(pid)
+    if st is not None and (st.pending_inbox_count or 0) - (st.parked_count or 0) > 0:
+        return "curated_pending"
+    return None
+
+
+def _auto_due(row: dict | None, now: datetime) -> bool:
+    """Does this stage still need a run (no row, or a failed row that is due)?"""
+    from oncofiles import auto_extract_loop as ax
+
+    if row is None:
+        return True
+    if row.get("state") != "failed" or int(row.get("attempts") or 0) >= ax.MAX_ATTEMPTS:
+        return False
+    return str(row.get("next_attempt_at") or "") <= now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+async def _auto_job(db, pid: str, docs: list[dict], stage: str, *, pre_store: str,
+                    parallel: int) -> dict:  # fmt: skip
+    """Run ONE write job of ``stage`` for ``docs`` of one patient through the
+    manual tools' job function; returns the finished job record."""
+    from oncofiles.cloud_guard import local_only
+    from oncofiles.curated import lab_store
+    from oncofiles.curated import llm_extract_clinical as lx
+
+    version = lab_store.WRITER_VERSION if stage == "lab" else lx.EXTRACTOR_VERSION
+    _reocr_jobs[pid] = job = {
+        "state": "running", "kind": f"auto_{stage}", "dry_run": False, "auto": True,
+        "extractor": version, "writer": version if stage == "lab" else None,
+        "started_at": datetime.now(UTC).isoformat(), "actor": _AUTO_ACTOR,
+        "caller_email_hash": None, "pre_store": pre_store, "parallel_docs": parallel,
+        "documents": [{"document_id": d["id"], "category": d.get("category")} for d in docs],
+    }  # fmt: skip
+    with local_only("curated auto extraction"):
+        if stage == "lab":
+            await _lab_job(db, pid, docs, write=True, auto=True, auto_parallel=parallel)
+        else:
+            await _clinical_job(db, pid, docs, write=True, auto_parallel=parallel)
+    job["version"] = version
+    return job
+
+
+async def _auto_record(db, pid: str, docs: list[dict], stage: str, job: dict, counts) -> None:
+    """Persist each document's outcome of one job (codes only)."""
+    from oncofiles import auto_extract_loop as ax
+
+    entries = {e.get("document_id"): e for e in (job.get("report") or {}).get("documents") or []
+               if isinstance(e, dict)}  # fmt: skip
+    now = datetime.now(UTC)
+    for d in docs:
+        outcome = _auto_outcome(entries.get(d["id"]), job)
+        if outcome is None:
+            counts["stopped"] += 1
+            continue
+        state, code = outcome
+        before = (await db.auto_extract_states(patient_id=pid, document_id=d["id"])).get(stage)
+        tries = int((before or {}).get("attempts") or 0)
+        await db.record_auto_extract(
+            patient_id=pid, document_id=d["id"], stage=stage, state=state, result_code=code,
+            extractor_version=job.get("version"),
+            next_attempt_at=ax.next_attempt_at(tries, now) if state == "failed" else None,
+        )  # fmt: skip
+        counts[f"{stage}_{state}"] += 1
+        logger.info("auto_extract %s doc %s %s: %s/%s", pid[:8], d["id"], stage, state, code)
+
+
+async def _auto_ready_patients(db, plan: list, counts) -> list[tuple[str, list[dict]]]:
+    """The planned patients that may run now (not busy, a birth date known)."""
+    ready: list[tuple[str, list[dict]]] = []
+    for pid, picked in plan:
+        if reason := _auto_patient_reason(pid):
+            counts[f"deferred_{reason}"] += 1
+            continue
+        seen = _auto_no_dob.get(pid)
+        if seen is not None and time.monotonic() - seen < _AUTO_NO_DOB_RECHECK_S:
+            counts["deferred_no_birth_date"] += 1
+            continue
+        if not await _all_birth_dates(db, pid):
+            _auto_no_dob[pid] = time.monotonic()
+            counts["deferred_no_birth_date"] += 1
+            continue
+        _auto_no_dob.pop(pid, None)
+        ready.append((pid, picked))
+    return ready
+
+
+async def _auto_patient(db, pid: str, picked: list[dict], *, pre_store: str, parallel: int,
+                        now: datetime, counts) -> bool:  # fmt: skip
+    """One patient of a pass: a lab job, then a clinical job, for the picked
+    documents still due. False when the pass must stop (shutdown)."""
+    from oncofiles import auto_extract_loop as ax
+    from oncofiles import config
+    from oncofiles.curated import llm_lanes
+
+    ids = {r["document_id"] for r in picked}
+    docs = [d for d in await db.curated_reocr_candidates(patient_id=pid) if d["id"] in ids]
+    counts["documents"] += len(docs)
+    for stage in ax.STAGES:
+        if _stopping.is_set():
+            counts["stopped"] += 1
+            return False
+        if stage == "clinical" and config.LLM_CLINICAL_EXTRACT_DISABLED:
+            counts["clinical_disabled"] += 1
+            continue
+        todo = []
+        for d in docs:
+            if stage in ax.stages_for(d.get("category")):
+                row = (await db.auto_extract_states(patient_id=pid, document_id=d["id"])).get(stage)
+                if _auto_due(row, now):
+                    todo.append(d)
+        if not todo:
+            continue
+        await asyncio.to_thread(llm_lanes.yield_to_interactive)  # a waiting chat goes first
+        if reason := _auto_patient_reason(pid):
+            counts[f"deferred_{reason}"] += 1
+            return True
+        job = await _auto_job(db, pid, todo, stage, pre_store=pre_store, parallel=parallel)
+        await _auto_record(db, pid, todo, stage, job, counts)
+    return True
+
+
+async def auto_extract_pass(db) -> Counter:
+    """One pass of the automatic post-filing extraction (#1137); see
+    ``oncofiles.auto_extract_loop``. Patients one after another, new users
+    first. Returns counts and codes only."""
+    from oncofiles import auto_extract_loop as ax
+    from oncofiles.curated import llm
+
+    counts: Counter = Counter()
+    cfg = ax.settings()
+    if not cfg.enabled:
+        counts["disabled"] += 1
+        return counts
+    if cfg.since is None:
+        counts["since_missing"] += 1
+        return counts
+    if not llm.configured():
+        counts["no_model"] += 1
+        return counts
+    if _stopping.is_set():
+        counts["stopped"] += 1
+        return counts
+    patient_ids = None
+    if cfg.patients:
+        patient_ids = []
+        for slug in cfg.patients:
+            p = await db.get_patient_by_slug(slug)
+            if p is not None:
+                patient_ids.append(p.patient_id)
+    now = datetime.now(UTC)
+    rows = await db.auto_extract_candidates(
+        since=cfg.since, now=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        lab_categories=ax.LAB_CATEGORIES, clinical_skip_categories=ax.CLINICAL_SKIP_CATEGORIES,
+        max_attempts=ax.MAX_ATTEMPTS, patient_ids=patient_ids,
+    )  # fmt: skip
+    counts["candidates"] = len(rows)
+    if not rows:
+        return counts
+    plan = ax.plan(rows, now=now, active_onboarding=_onboarding_active, onboarding=set(_onboarding))
+    ready = await _auto_ready_patients(db, plan, counts)
+    if not ready:
+        return counts
+    from oncofiles.pre_store import PreStoreError, make_copy
+
+    try:  # one verified copy before the pass writes anything, or no write at all
+        pre_store = await asyncio.to_thread(make_copy, db, "auto")
+    except Exception as exc:
+        reason = str(exc) if isinstance(exc, PreStoreError) else type(exc).__name__
+        logger.error("auto_extract: pre-store copy failed (%s): nothing written", reason)
+        counts["pre_store_failed"] += 1
+        return counts
+    for pid, picked in ready:
+        if not await _auto_patient(db, pid, picked, pre_store=pre_store,
+                                   parallel=cfg.parallel_docs, now=now, counts=counts):  # fmt: skip
+            break
+    return counts
 
 
 async def curated_lab_extract(
