@@ -673,6 +673,14 @@ async def retract_document(
     return {"stored": {k: {n: v for n, v in c.items() if v} for k, c in stats.items() if +c}}
 
 
+async def replace_preview(db, *, patient_id: str, document_id: int) -> dict[str, int]:
+    """What a ``store_document(replace=True)`` of ONE document would remove,
+    per target: the same rows ``retract_document`` would remove (same
+    ``_plan_removal``, read only). Counts only."""
+    plan = await _plan_removal(db, patient_id=patient_id, document_id=document_id)
+    return {s: c["removed"] for s, c in _planned_counts(plan).items() if c["removed"]}
+
+
 async def store_document(  # noqa: PLR0912, PLR0915
     db,
     *,
@@ -683,6 +691,7 @@ async def store_document(  # noqa: PLR0912, PLR0915
     birth_dates,
     model: str | None = None,
     source: dict | None = None,
+    replace: bool = False,
 ) -> dict:
     """Merge ``items`` (verified items from ``llm_extract_clinical.
     extract_document``) into this extractor's rows of one document: a row
@@ -698,7 +707,18 @@ async def store_document(  # noqa: PLR0912, PLR0915
     ``source`` (``source_state``: the document's current source reason, its
     pages and page text) lets a row the re-run did not return go when its
     transcription reasons no longer hold (#1100, ``removed_stale_transcription``);
-    None keeps every such row as before."""
+    None keeps every such row as before.
+
+    ``replace`` (the atomic replace of ``curated_clinical_extract(replace=
+    true)``): no union. After the items are stored, EVERY unprotected row of
+    this extractor that the document had before the run goes, exactly the set
+    ``retract_document`` would remove (same ``_plan_removal`` on the same
+    pre-insert snapshot); verified / corrected rows and the rows they point to
+    stay, and a new item matching one of them reuses it. Inserts first,
+    removals last (every DB helper commits on its own): a failure while storing
+    leaves the old rows in place. The caller calls this only for a fully
+    assessed document, so a failed re-run never empties a document. Counted
+    as ``replaced_removed`` per target (= ``removed``)."""
     verifier.require_dob_for_write(birth_dates)
     pid = patient_id
     extracted_by = extracted_by_for(model)
@@ -710,11 +730,16 @@ async def store_document(  # noqa: PLR0912, PLR0915
     # protected rows and rows the new run did not return stay. Nothing is
     # soft-deleted before the items are stored: the final plan uses the keys
     # of the items actually stored, so a dropped item never replaces a row.
-    plan = await _plan_removal(
-        db, patient_id=pid, document_id=document_id,
-        new_keys={k for it in items for k in _item_keys(it)},
-        cycle_hints=[h for it in items if (h := _cycle_hint(it))], source=source,
-    )  # fmt: skip
+    # With ``replace`` the plan is the retract plan: only protected rows (and
+    # their parents) stay, and only they can be reused by a new item.
+    if replace:
+        plan = await _plan_removal(db, patient_id=pid, document_id=document_id)
+    else:
+        plan = await _plan_removal(
+            db, patient_id=pid, document_id=document_id,
+            new_keys={k for it in items for k in _item_keys(it)},
+            cycle_hints=[h for it in items if (h := _cycle_hint(it))], source=source,
+        )  # fmt: skip
     dropped_items: list[dict] = []
     cycle_keys: set[tuple] = set()  # _cycle_key of every cycle stored / reused
     regimen_by_id = {c["id"]: c["regimen_printed"] for c in plan["existing"]["treatment_course"]}
@@ -1171,18 +1196,29 @@ async def store_document(  # noqa: PLR0912, PLR0915
         await provenance("encounter", enc_id, it)
         stats["planned_encounters"]["added"] += 1
 
-    # ── replace only what a stored item covers; report what the re-run did not return
-    stored_keys = cycle_keys | {
-        k for it in items if not any(it is x for x in dropped_items) for k in _item_keys(it)
-    }
-    final = _plan_from(plan, stored_keys, source=source, carry_also={
-        **plan["carried"],
-        "record": {r["id"] for r in plan["carried_records"]},
-        "encounter": plan["carried_encounters"],
-    })  # fmt: skip
-    await _soft_delete_planned(
-        db, final, patient_id=pid, reason=f"re-extraction by {extracted_by}", stats=stats
-    )
+    if replace:
+        # ── atomic replace: every unprotected row from before the run goes (the
+        # retract set on the pre-insert snapshot); nothing is carried
+        final = _plan_from(plan, None)
+        await _soft_delete_planned(
+            db, final, patient_id=pid, reason=f"replace by {extracted_by}", stats=stats
+        )
+        for c in stats.values():
+            if c["removed"]:
+                c["replaced_removed"] = c["removed"]
+    else:
+        # ── replace only what a stored item covers; report what the re-run did not return
+        stored_keys = cycle_keys | {
+            k for it in items if not any(it is x for x in dropped_items) for k in _item_keys(it)
+        }
+        final = _plan_from(plan, stored_keys, source=source, carry_also={
+            **plan["carried"],
+            "record": {r["id"] for r in plan["carried_records"]},
+            "encounter": plan["carried_encounters"],
+        })  # fmt: skip
+        await _soft_delete_planned(
+            db, final, patient_id=pid, reason=f"re-extraction by {extracted_by}", stats=stats
+        )
     missing, coded_missing = _missing_counts(final)
     for stat, n in missing.items():
         stats[stat]["kept_missing_in_rerun"] += n
