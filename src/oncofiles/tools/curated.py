@@ -3815,7 +3815,7 @@ def _clinical_totals(report: list[dict]) -> dict:
             tot = stored.setdefault(target, {})
             for k, n in c.items():
                 tot[k] = tot.get(k, 0) + n
-    return {
+    out = {
         "documents": len(report),
         "stored_documents": sum(1 for r in report if r.get("result") == "stored"),
         "pages_not_assessed": sum(len(r.get("pages_not_assessed") or []) for r in report),
@@ -3824,6 +3824,37 @@ def _clinical_totals(report: list[dict]) -> dict:
         "stored": stored,
         "rerun": rerun,
     }
+    # the atomic replace mode only: absent otherwise, so a default run reports
+    # exactly what it reported before
+    if any("replace" in r for r in report):
+        out["replace"] = _replace_totals(report)
+    return out
+
+
+def _replace_totals(report: list[dict]) -> dict:
+    """Atomic replace (``curated_clinical_extract(replace=true)``): documents
+    per replace outcome and code, rows removed (or that would be removed) per
+    target — counts only."""
+    results: dict[str, int] = {}
+    codes: dict[str, int] = {}
+    sums: dict[str, dict[str, int]] = {"replaced_removed": {}, "would_remove": {}}
+    for r in report:
+        if "replace" not in r:
+            continue
+        results[r["replace"]] = results.get(r["replace"], 0) + 1
+        if r.get("replace_code"):
+            codes[r["replace_code"]] = codes.get(r["replace_code"], 0) + 1
+        for key, src in (("replaced_removed", "replaced_removed"),
+                           ("would_remove", "replace_would_remove")):  # fmt: skip
+            for target, n in (r.get(src) or {}).items():
+                sums[key][target] = sums[key].get(target, 0) + n
+    return {"results": results, "codes": dict(sorted(codes.items())), **sums}
+
+
+def _replace_kept(entry: dict, code: str, *, write: bool) -> None:
+    """A document the atomic replace leaves alone: its old rows stay."""
+    entry["replace"] = "kept_old_rows" if write else "would_keep_old_rows"
+    entry["replace_code"] = code
 
 
 async def _patient_type(db, pid: str) -> str:
@@ -3899,6 +3930,7 @@ async def _clinical_job(
     reasoning_marker: str | None = None,
     parallel_docs: int | None = None,
     auto_parallel: int | None = None,
+    replace: bool = False,
 ) -> None:
     """Extract the non-lab kinds of each document with the LOCAL model and
     verify them (#726 item 4). Preview (``write=False``) writes NOTHING; a
@@ -3912,7 +3944,13 @@ async def _clinical_job(
     (#770) and ``parallel_docs`` override the env for a PREVIEW only.
     ``auto_parallel`` is set only by the automatic post-filing stage (#1137,
     ``AUTO_EXTRACT_PARALLEL_DOCS``, within [1, 3]); every other rule of a
-    write (lock, DOB, pre-store copy by the caller, audit) is the same."""
+    write (lock, DOB, pre-store copy by the caller, audit) is the same.
+
+    ``replace`` (atomic replace): a fully assessed and stored document loses
+    every unprotected row it had before (``store_document(replace=True)``);
+    a skipped, failed or partly assessed one keeps its old rows
+    (``replace: kept_old_rows`` + ``replace_code``). A preview with
+    ``replace`` only reports what would be removed (read only)."""
     from oncofiles import config
     from oncofiles.curated import clinical_store, llm_extract_call, verifier, verifier_clinical
     from oncofiles.curated import llm_extract_clinical as lx
@@ -3957,10 +3995,19 @@ async def _clinical_job(
                     d = w.d
                     entry, out = _clinical_entry(w)
                     if out is None:
+                        if replace:
+                            _replace_kept(entry, "not_extracted", write=write)
                         report.append(entry)
                         w.consumed.set()
                         continue
                     day = str(d.get("document_date") or "")[:10] or None
+                    if replace and out["pages_not_assessed"]:
+                        _replace_kept(entry, "page_not_assessed", write=write)
+                    elif replace and not write:  # read only: what a replace would remove
+                        entry["replace"] = "would_replace"
+                        entry["replace_would_remove"] = await clinical_store.replace_preview(
+                            db, patient_id=pid, document_id=d["id"]
+                        )
                     if write and out["pages_not_assessed"]:
                         entry.update(
                             result="skipped", error="a page was not assessed: nothing stored"
@@ -3978,10 +4025,13 @@ async def _clinical_job(
                                     _source_reason(meta, d.get("category")),
                                     _source_reason_pages(meta), w.pages,
                                 ),
+                                **({"replace": True} if replace else {}),
                             )  # fmt: skip
                         except Exception as exc:  # re-running the document replaces it again
                             logger.exception("storing clinical items of doc %s failed", d["id"])
                             entry.update(result="failed", error=type(exc).__name__)
+                            if replace:  # removals come last: nothing old was removed
+                                _replace_kept(entry, "store_failed", write=True)
                         else:
                             entry.update(
                                 result="stored",
@@ -3992,6 +4042,12 @@ async def _clinical_job(
                             if res.get("warnings"):  # #819 rerun_lost_many (counts + doc id)
                                 entry["warnings"] = [*(entry.get("warnings") or []),
                                                      *res["warnings"]]  # fmt: skip
+                            if replace:
+                                entry["replace"] = "replaced"
+                                entry["replaced_removed"] = {
+                                    k: c["replaced_removed"] for k, c in res["stored"].items()
+                                    if c.get("replaced_removed")
+                                }  # fmt: skip
                     report.append(entry)
                     w.consumed.set()
             finally:
@@ -4011,6 +4067,7 @@ async def _clinical_job(
                 if w.get("warning") == "rerun_lost_many"
             ],
             "totals": _clinical_totals(report), "documents": report,
+            **({"replace": True} if replace else {}),
         })  # fmt: skip
     except verifier.NoBirthDateError:
         job.update(state="failed", error="no_birth_date", report={
@@ -4045,6 +4102,7 @@ async def _audit_clinical_write(db, pid: str, job: dict) -> None:
 
     report = job.get("report") or {}
     totals = report.get("totals") or {}
+    replaced = (totals.get("replace") or {}).get("replaced_removed") or {}
     docs = [d for d in report.get("documents") or [] if isinstance(d, dict)]
     actor = str(job.get("actor") or "unknown")[:120]
     try:
@@ -4064,6 +4122,7 @@ async def _audit_clinical_write(db, pid: str, job: dict) -> None:
                         "document_ids": [d.get("document_id") for d in job.get("documents") or []],
                         "started_at": job.get("started_at"),
                         "extractor": job.get("extractor"),
+                        **({"replace": True} if job.get("replace") else {}),
                     }
                 ),  # fmt: skip
                 output_summary=json.dumps(
@@ -4075,6 +4134,7 @@ async def _audit_clinical_write(db, pid: str, job: dict) -> None:
                         },
                         "counts": totals.get("counts") or {},
                         "stored": totals.get("stored") or {},
+                        **({"replaced_removed": replaced} if job.get("replace") else {}),
                     }
                 ),  # fmt: skip
                 status="ok" if job.get("state") == "done" else "error",
@@ -4100,6 +4160,7 @@ async def _start_clinical(
     timeout_s: int | None = None,
     reasoning_marker: str | None = None,
     parallel_docs: int | None = None,
+    replace: bool = False,
 ) -> str:
     from oncofiles import config
     from oncofiles.curated import llm, llm_extract_call
@@ -4114,6 +4175,8 @@ async def _start_clinical(
         reasoning_marker=reasoning_marker,
         parallel_docs=parallel_docs,
     )
+    if not isinstance(replace, bool):  # checked on the dry run as well
+        return json.dumps({"error": "replace must be true or false"})
     if config.LLM_CLINICAL_EXTRACT_DISABLED:
         return json.dumps({"error": "disabled by LLM_CLINICAL_EXTRACT_DISABLED=true"})
     if not llm.configured():
@@ -4146,6 +4209,7 @@ async def _start_clinical(
     previous = _reocr_jobs.get(pid)
     _reocr_jobs[pid] = job = {
         "state": "running", "kind": "clinical_extract" if write else "clinical_preview",
+        **({"replace": True} if replace else {}),
         "dry_run": not write, "extractor": EXTRACTOR_VERSION,
         "started_at": datetime.now(UTC).isoformat(), "actor": "mcp",
         "caller_email_hash": caller_email_hash(_caller_email()),
@@ -4191,6 +4255,7 @@ async def _start_clinical(
                 timeout_s=timeout_s,
                 reasoning_marker=reasoning_marker,
                 parallel_docs=parallel_docs,
+                **({"replace": True} if replace else {}),
             )
         )
     return json.dumps(
@@ -4256,6 +4321,7 @@ async def curated_clinical_extract(
     timeout_s: int | None = None,
     reasoning_marker: str | None = None,
     parallel_docs: int | None = None,
+    replace: bool = False,
 ) -> str:
     """Extract diagnoses, biomarkers, treatments, procedures, lesion sizes and
     planned dates from curated documents with the LOCAL model and store them (#726).
@@ -4282,10 +4348,21 @@ async def curated_clinical_extract(
     ``parallel_docs`` overrides (see curated_clinical_extract_preview) are
     accepted with dry_run=true only; with dry_run=false they are refused
     (error): a write always uses the configured env settings.
+
+    ``replace=true`` (atomic replace, for re-running documents with a newer
+    extractor instead of retract + extract): a document whose every page was
+    assessed and whose items were stored loses EVERY unprotected row this
+    extractor wrote for it before (the set curated_clinical_retract would
+    remove; verified / corrected rows and the rows they point to stay). A
+    document with a page not assessed, a store error or a skip keeps its old
+    rows untouched (``replace: kept_old_rows`` + ``replace_code``). With
+    dry_run=true it only reports per document what would be removed
+    (``replace_would_remove``). Counts only.
     """
     return await _start_clinical(
         ctx, document_ids, patient_slug, write=not dry_run, thinking=thinking, sampling=sampling,
         timeout_s=timeout_s, reasoning_marker=reasoning_marker, parallel_docs=parallel_docs,
+        replace=replace,
     )  # fmt: skip
 
 
