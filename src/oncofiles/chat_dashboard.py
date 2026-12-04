@@ -278,12 +278,13 @@ eta = EtaWindow()
 
 
 def _queue_position() -> int:
-    """Interactive requests waiting for a local-model slot (``llm_lanes``;
+    """Interactive requests waiting for a slot of the chat's local model
+    (``llm_lanes``; #1162: the arbiter of the model the chat is routed to;
     counts only). Zero when the arbiter cannot tell."""
     try:
-        from oncofiles.curated import llm_lanes
+        from oncofiles.curated import llm, llm_lanes
 
-        waiting = llm_lanes.status().get("waiting") or {}
+        waiting = llm.lane_status_for("chat").get("waiting") or {}
         value = waiting.get(llm_lanes.INTERACTIVE, 0)
         return int(value) if isinstance(value, int) and value > 0 else 0
     except Exception:  # noqa: BLE001 - telemetry never breaks the stream

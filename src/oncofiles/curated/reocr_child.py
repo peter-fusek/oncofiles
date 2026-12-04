@@ -7,8 +7,9 @@ by mistake. Drive I/O stays in the parent; the child only gets the file bytes.
 
 Protocol: stdin = one JSON header line (``name``, ``mime``, ``passes``) followed
 by the raw file bytes (header may carry ``parallel``,
-``second_pass_pages``, ``purpose`` and, for the dry compare only, ``model``,
-``reasoning_marker``, ``ocr_prompt`` and ``second_pass_model``);
+``second_pass_pages``, ``purpose``, ``routes`` (#1162: the parent's validated
+per-task model routes, only when a task is routed) and, for the dry compare
+only, ``model``, ``reasoning_marker``, ``ocr_prompt`` and ``second_pass_model``);
 stdout = one JSON object (the ``Reread`` fields plus ``peak_rss_mb``).
 ``--probe`` instead reports what the child can see, for tests.
 """
@@ -23,7 +24,11 @@ from dataclasses import asdict
 
 # Exact names and prefixes the child may inherit. An allowlist, so a new
 # secret added to the server env can never leak into the child by default.
-ENV_ALLOW = {"PATH", "HOME", "LANG", "TMPDIR", "TZ", "VIRTUAL_ENV", "SSL_CERT_FILE"}
+# LLM_MODEL_SLOTS (#1162): the per-model budgets, so a child's passes on a
+# routed model run as concurrently as the parent allows (not a secret).
+ENV_ALLOW = {
+    "PATH", "HOME", "LANG", "TMPDIR", "TZ", "VIRTUAL_ENV", "SSL_CERT_FILE", "LLM_MODEL_SLOTS",
+}  # fmt: skip
 ENV_ALLOW_PREFIXES = ("LOCAL_LLM_", "REOCR_", "REREAD_", "LC_", "PYTHON")
 SECRET_PROBES = (
     "ANTHROPIC_API_KEY",
@@ -78,10 +83,13 @@ def main() -> int:
             out = {"cloud_forbidden": forbidden,
                    "secrets": [k for k in SECRET_PROBES if k in os.environ]}  # fmt: skip
         else:
+            from oncofiles.curated.llm import install_routes
             from oncofiles.curated.reocr import reread
 
             header = json.loads(sys.stdin.buffer.readline())
             content = sys.stdin.buffer.read()
+            # #1162: resolve like the parent (only known tasks / valid ids kept)
+            install_routes(header.get("routes"))
             extra = {}
             if (prompt := _ocr_prompt(header.get("ocr_prompt"))) is not None:
                 extra["ocr_prompt"] = prompt

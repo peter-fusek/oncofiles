@@ -76,6 +76,19 @@ def gmail_calendar_enabled() -> bool:
 LOCAL_LLM_BASE_URL: str = os.environ.get("LOCAL_LLM_BASE_URL", "").rstrip("/")
 LOCAL_LLM_API_KEY: str = os.environ.get("LOCAL_LLM_API_KEY", "")
 LOCAL_LLM_MODEL: str = os.environ.get("LOCAL_LLM_MODEL", "")
+# #1162: per-task model routing. Each is a LiteLLM model alias; empty (default)
+# = LOCAL_LLM_MODEL, so every request is unchanged until infra sets one after
+# that task's scorecard. Checked against the LiteLLM model list once at startup
+# (curated/llm.validate_routes); an unknown alias logs one ERROR and the task
+# keeps LOCAL_LLM_MODEL. Runtime-only env; the LOCAL_LLM_ prefix lets the
+# re-OCR child inherit them. Per-model slots: LLM_MODEL_SLOTS (llm_lanes).
+LOCAL_LLM_MODEL_OCR: str = os.environ.get("LOCAL_LLM_MODEL_OCR", "")
+LOCAL_LLM_MODEL_OCR_CHECK: str = os.environ.get("LOCAL_LLM_MODEL_OCR_CHECK", "")
+LOCAL_LLM_MODEL_ORIENTATION: str = os.environ.get("LOCAL_LLM_MODEL_ORIENTATION", "")
+LOCAL_LLM_MODEL_CLASSIFY: str = os.environ.get("LOCAL_LLM_MODEL_CLASSIFY", "")
+LOCAL_LLM_MODEL_EXTRACT_LAB: str = os.environ.get("LOCAL_LLM_MODEL_EXTRACT_LAB", "")
+LOCAL_LLM_MODEL_EXTRACT_CLINICAL: str = os.environ.get("LOCAL_LLM_MODEL_EXTRACT_CLINICAL", "")
+LOCAL_LLM_MODEL_CHAT: str = os.environ.get("LOCAL_LLM_MODEL_CHAT", "")
 LOCAL_LLM_TIMEOUT_S: float = float(os.environ.get("LOCAL_LLM_TIMEOUT_S", "900"))
 # #925: extra hosts LOCAL_LLM_BASE_URL may point at (comma list, case-insensitive),
 # beyond loopback / RFC1918 / ULA / host.lima.internal / .local .internal .lan.

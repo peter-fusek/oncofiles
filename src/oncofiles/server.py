@@ -552,6 +552,19 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
         ),
     )
 
+    # #1162: per-task model routing. Each configured LOCAL_LLM_MODEL_<TASK> alias
+    # is checked once against the LiteLLM model list (a GET of /models, never a
+    # completion, so nothing is warmed up or loaded); until it is confirmed the
+    # task uses LOCAL_LLM_MODEL. Background only: startup never waits for it, and
+    # with no routing env set nothing is started or sent.
+    from oncofiles.curated import llm_route_check
+
+    route_check_task = None
+    if llm_route_check.configured():
+        route_check_task = asyncio.create_task(
+            local_only_task("llm_route_validation", llm_route_check.run)()
+        )
+
     # #1032: chat over Signal. OFF by default: the loop starts only with
     # SIGNAL_ENABLED=true, a private SIGNAL_API_URL, SIGNAL_NUMBER and a key;
     # otherwise one warning naming the missing variables. One per process.
@@ -599,6 +612,8 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
             "transport": MCP_TRANSPORT,
         }
     finally:
+        if route_check_task is not None and not route_check_task.done():
+            route_check_task.cancel()  # #1162: a pending model-list retry
         # #784: shared singletons stop only when their last holder exits.
         _release_curated_loop(curated_nightly_task)
         if scheduler_singleton.release_background_loop(ERASE_RETENTION_JOB, erase_retention_task):
@@ -4405,6 +4420,8 @@ async def readiness(request: Request) -> JSONResponse:
         result["scheduler"] = scheduler_singleton.status()
         # #1021: local-model lanes (interactive first): per-lane active/waiting,
         # wait p50/p95, interactive turns per hour. In-memory counts, no DB.
+        # #1162: ``models`` per routed model (its lanes + routed_fallbacks) and
+        # ``routing`` (validation state, task -> alias); config ids only.
         from oncofiles.curated import llm_lanes
 
         result["llm_lanes"] = llm_lanes.status()

@@ -420,6 +420,11 @@ def _record_usage(record: dict, info: dict, image: bytes, seconds: float, guess,
         )
         if error is not None:
             record["error"] = type(error).__name__
+        used = info.get("model_used")  # #1162: set by llm.chat for a routed call only
+        if isinstance(used, str) and llm.model_override_error(used, None) is None:
+            record["model"] = used
+            if info.get("routed_fallback"):
+                record["routed_fallback"] = True
     except Exception as exc:
         logger.warning("orientation usage not recorded: %s", type(exc).__name__)
     finally:

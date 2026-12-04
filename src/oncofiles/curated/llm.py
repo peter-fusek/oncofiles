@@ -17,12 +17,14 @@ that might one day honour the soft switch.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import ipaddress
 import json
 import logging
 import re
+import threading
 import time
 from collections.abc import Iterator
 from contextvars import ContextVar
@@ -78,6 +80,7 @@ CALLERS = frozenset(
         "orientation_probe",  # a re-OCR reading that only settles an unsure direction
         "reocr_pass",  # a re-OCR / re-read / compare pass over a whole page
         "reocr_tile",  # one half of a re-OCR second pass (#883)
+        "reocr_check",  # a re-OCR pass-2 reading by LOCAL_LLM_MODEL_OCR_CHECK (#1162)
         "reocr_retry",  # the near-empty retry of a re-OCR pass
         "classify",  # curated classification (#926)
         "extract_lab",  # LLM lab extractor (#714)
@@ -89,6 +92,38 @@ CALLERS = frozenset(
     }
 )
 ZONE_CALLERS = {"curated chat scorecard": "chat_scorecard"}
+
+# #1162: per-task model routing. Each task has one runtime env (a LiteLLM
+# alias; empty = LOCAL_LLM_MODEL), and every caller code belongs to one task
+# (``other`` to none: always the production model). ``model_for`` is the ONE
+# resolver; ``chat`` asks it when the call passes no ``model``.
+TASKS = (
+    "ocr",  # ingest transcription, re-OCR pass 1 (+ its retries and probe readings)
+    "ocr_check",  # re-OCR / re-read pass 2 (plain user-only prompt, ``reocr_check``)
+    "orientation",  # the direction question
+    "classify",
+    "extract_lab",
+    "extract_clinical",
+    "chat",
+)
+TASK_ENV = {task: f"LOCAL_LLM_MODEL_{task.upper()}" for task in TASKS}
+CALLER_TASKS: dict[str, str | None] = {
+    "ocr_ingest": "ocr",
+    "ocr_retry": "ocr",
+    "holding_extract": "ocr",  # the ingest path for a held trial document
+    "reocr_pass": "ocr",
+    "reocr_tile": "ocr",  # a pass-2 half WITHOUT a check model: the pass-1 model, as before
+    "reocr_retry": "ocr",
+    "orientation_probe": "ocr",  # a transcription that only settles a direction
+    "reocr_check": "ocr_check",
+    "orientation": "orientation",
+    "classify": "classify",
+    "extract_lab": "extract_lab",
+    "extract_clinical": "extract_clinical",
+    "chat": "chat",
+    "chat_scorecard": "chat",  # the scorecard measures what the chat would use
+    "other": None,
+}
 
 
 def resolve_caller(caller: str | None) -> str:
@@ -375,6 +410,236 @@ def model_refusal(model: str, *, client: httpx.Client | None = None) -> str | No
     return None if model in allowed else "model_not_allowed"
 
 
+# ── per-task model routing (#1162) ──────────────────────────────────────────
+# A task is routed only after its alias was found in the LiteLLM model list
+# (``validate_routes``, once at startup, a GET of ``/models``: never a
+# completion, so nothing is loaded on purpose). Until then, and for an alias
+# that is not in the list, the task uses LOCAL_LLM_MODEL (fail closed). The
+# re-OCR child gets the parent's validated routes in its header
+# (``install_routes``), so both processes resolve alike.
+_ROUTES: dict[str, str] = {}  # validated task -> alias, never the production model
+_ROUTES_LOCK = threading.Lock()
+_route_errors_logged: set[tuple[str, str]] = set()
+ROUTE_CHECK_DELAYS_S = (0.0, 30.0, 120.0, 600.0, 1800.0)  # list unavailable: try again
+FALLBACK_LOG_INTERVAL_S = 60.0
+_fallback_logged_at: dict[str, float] = {}
+NO_LANE = object()  # a model with no arbiter (a dry-run bench model)
+# #1162 fallback: a routed model the server does not know or has not loaded.
+# HTTP 404 always; HTTP 400 only with one of these phrasings (LiteLLM's
+# "Invalid model name", LM Studio's "model ... not found / not loaded").
+_MODEL_MISSING_RE = re.compile(
+    r"model[^.\n]{0,80}?(?:not found|not loaded|does not exist|doesn't exist|"
+    r"is not available|isn't loaded)"
+    r"|(?:invalid|unknown|no such|unsupported) model"
+    r"|model_not_found|no models? (?:are )?loaded",
+    re.I,
+)
+
+
+def _route_error_once(task: str, code: str, message: str, *args) -> None:
+    if (task, code) not in _route_errors_logged:
+        _route_errors_logged.add((task, code))
+        logger.error(message, *args)
+
+
+def configured_routes() -> dict[str, str]:
+    """task → alias as the runtime env asks (``TASK_ENV``), before any check
+    against the model list. Empty, unset or equal to LOCAL_LLM_MODEL = not a
+    route. An alias that is not a valid model id is left out with one ERROR.
+    Nothing is routed while LOCAL_LLM_MODEL is unset (it is every fallback)."""
+    if not config.LOCAL_LLM_MODEL:
+        return {}
+    out: dict[str, str] = {}
+    for task in TASKS:
+        alias = str(getattr(config, TASK_ENV[task], "") or "").strip()
+        if not alias or alias == config.LOCAL_LLM_MODEL:
+            continue
+        if model_override_error(alias, None):
+            _route_error_once(
+                task, "invalid_alias",
+                "local llm routing (#1162): %s is not a valid model id; task=%s uses "
+                "LOCAL_LLM_MODEL", TASK_ENV[task], task,
+            )  # fmt: skip
+            continue
+        out[task] = alias
+    return out
+
+
+def install_routes(routes: object) -> dict[str, str]:
+    """Replace the validated routes (the re-OCR child with its parent's
+    header; tests). Only known tasks and valid model ids are kept; the
+    production model is never a route. Returns what was installed."""
+    clean: dict[str, str] = {}
+    if isinstance(routes, dict):
+        for task, alias in routes.items():
+            if (
+                task in TASKS
+                and isinstance(alias, str)
+                and alias != config.LOCAL_LLM_MODEL
+                and model_override_error(alias, None) is None
+            ):
+                clean[task] = alias
+    with _ROUTES_LOCK:
+        _ROUTES.clear()
+        _ROUTES.update(clean)
+    llm_lanes.note_routing(routes=clean)  # telemetry for operator /readiness
+    return dict(clean)
+
+
+def validate_routes(*, client: httpx.Client | None = None) -> dict[str, str]:
+    """Check every configured route against the LiteLLM model list
+    (``allowed_models``: one GET, same host, key and #925 check; never a
+    completion, never a warm-up) and install the ones it lists. An alias it
+    does not list logs one ERROR (task and alias only) and that task keeps
+    LOCAL_LLM_MODEL. No configured route: nothing is sent. Raises
+    ``LocalLLMTransportError`` when the list cannot be read (the caller tries
+    again later; meanwhile every task keeps LOCAL_LLM_MODEL)."""
+    configured = configured_routes()
+    if not configured:
+        install_routes({})
+        llm_lanes.note_routing(state="unconfigured", refused={})
+        return {}
+    allowed = allowed_models(client=client)
+    routes, refused = {}, {}
+    for task, alias in configured.items():
+        if alias in allowed:
+            routes[task] = alias
+        else:
+            refused[task] = "not_in_model_list"
+            _route_error_once(
+                task, "not_in_model_list",
+                "local llm routing (#1162): task=%s alias=%s is not in the LiteLLM model "
+                "list; the task uses LOCAL_LLM_MODEL", task, alias,
+            )  # fmt: skip
+    install_routes(routes)
+    llm_lanes.note_routing(state="validated", refused=refused)
+    logger.info(
+        "local llm routing (#1162): %s",
+        ", ".join(f"{t}={a}" for t, a in routes.items()) or "every task uses LOCAL_LLM_MODEL",
+    )
+    return routes
+
+
+async def validate_routes_at_startup(delays: tuple[float, ...] = ROUTE_CHECK_DELAYS_S) -> None:
+    """The lifespan's one background check (#1162): never blocks startup and
+    sends nothing when no route is configured. The model list is read once;
+    while it cannot be read, it is tried again after each of ``delays``, then
+    every task keeps LOCAL_LLM_MODEL until the next start (one ERROR)."""
+    if not configured_routes():
+        return
+    llm_lanes.note_routing(state="pending")
+    for delay in delays:
+        if delay:
+            await asyncio.sleep(delay)
+        try:
+            await asyncio.to_thread(validate_routes)
+            return
+        except LocalLLMError as exc:
+            llm_lanes.note_routing(state="unavailable")
+            logger.warning("local llm routing (#1162): model list unavailable (%s)", exc)
+    logger.error(
+        "local llm routing (#1162): model list never readable; every task uses "
+        "LOCAL_LLM_MODEL until the next start"
+    )
+
+
+def routes() -> dict[str, str]:
+    """The validated routes, task → alias (``{}`` = everything on LOCAL_LLM_MODEL)."""
+    with _ROUTES_LOCK:
+        return dict(_ROUTES)
+
+
+def routed_model(task: str | None) -> str | None:
+    """The validated alias of ``task``, or None (the task uses LOCAL_LLM_MODEL)."""
+    if task is None:
+        return None
+    with _ROUTES_LOCK:
+        return _ROUTES.get(task)
+
+
+def task_for(caller: str | None) -> str | None:
+    """The routing task of a caller code (``None`` resolves from the context,
+    as on the log line); ``other`` and unknown codes have none."""
+    return CALLER_TASKS.get(resolve_caller(caller))
+
+
+def model_for(caller: str | None = None) -> str:
+    """THE resolver (#1162): the model a call of this caller code goes to when
+    it names no model itself: its task's validated alias, else LOCAL_LLM_MODEL
+    (``model_id()``). With every routing env unset it is always LOCAL_LLM_MODEL."""
+    return routed_model(task_for(caller)) or model_id()
+
+
+def lane_model_for(caller: str | None = None) -> str | None:
+    """The ``llm_lanes`` arbiter key of this caller's model: None for the
+    production model, else its routed alias (status / queue position)."""
+    return routed_model(task_for(caller))  # a route is never the production model
+
+
+def lane_status_for(caller: str | None = None) -> dict:
+    """``llm_lanes.status`` of this caller's model: the production arbiter's
+    (exactly ``llm_lanes.status()``, as before) unless the caller's task is
+    routed, then that model's arbiter."""
+    key = lane_model_for(caller)
+    return llm_lanes.status() if key is None else llm_lanes.status(model=key)
+
+
+def arbiter_key(model: str):
+    """Arbiter key for a model about to be sent: None = production; a routed
+    alias (also when named by a per-job override) = its own arbiter; any other
+    model (a dry-run bench model) = ``NO_LANE``, as before #1162."""
+    if model == config.LOCAL_LLM_MODEL:
+        return None
+    with _ROUTES_LOCK:
+        routed = model in _ROUTES.values()
+    return model if routed else NO_LANE
+
+
+def engine_name(model: str) -> str:
+    """The ``ocr_engine`` a sidecar records for a transcription by ``model``:
+    LOCAL_LLM_MODEL unchanged (today's sidecars byte for byte); a routed alias
+    as ``local:<alias>``, so ``reocr.is_local_engine`` keeps treating the read
+    as local whatever infra named the alias."""
+    if model == model_id() or model.startswith("local:"):
+        return model
+    return f"local:{model}"
+
+
+def routing_status() -> dict:
+    """State of the check, the validated and the refused routes (task → alias
+    / reason code; config ids only). Kept in ``llm_lanes.routing`` so operator
+    ``/readiness`` serves it inside ``llm_lanes`` without this module."""
+    return llm_lanes.routing()
+
+
+def _model_missing(resp) -> bool:
+    """The routed model is unknown to or not loaded by the server: HTTP 404,
+    or HTTP 400 naming that (never a context overflow)."""
+    if resp.status_code == 404:
+        return True
+    if resp.status_code != 400 or _is_overflow(resp):
+        return False
+    return bool(_MODEL_MISSING_RE.search((resp.text or "")[:4000]))
+
+
+def _note_fallback(task: str | None, alias: str, status: int) -> None:
+    """One WARNING per task and minute (codes only) + the per-model counter."""
+    llm_lanes.note_routed_fallback(alias)
+    key = task or "other"
+    now = time.monotonic()
+    with _ROUTES_LOCK:
+        last = _fallback_logged_at.get(key)
+        due = last is None or now - last >= FALLBACK_LOG_INTERVAL_S
+        if due:
+            _fallback_logged_at[key] = now
+    if due:
+        logger.warning(
+            "local llm routed fallback (#1162): task=%s alias=%s status=%s; retried on "
+            "LOCAL_LLM_MODEL",
+            key, alias, status,
+        )  # fmt: skip
+
+
 def image_part(png_bytes: bytes, mime: str = "image/png") -> dict:
     b64 = base64.b64encode(png_bytes).decode("ascii")
     return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}}
@@ -478,10 +743,22 @@ def chat(
     #1044) pass it explicitly per call (never global state); every other
     caller (classification) follows the env, except the classification
     scorecard's per-job marker (#1059, dry run). Off = byte-identical request.
-    ``model`` (``None`` = ``LOCAL_LLM_MODEL``): another model id (a LiteLLM
-    alias, #1088) for this call only. Only the dry-run scorecards pass it (validated with
-    ``model_override_error`` and ``model_refusal`` first); every production
-    caller leaves it unset, so its request body is unchanged.
+    ``model`` (``None`` = ``model_for(caller)``, #1162: the caller's task
+    route, else ``LOCAL_LLM_MODEL``): another model id (a LiteLLM alias,
+    #1088) for this call only. Only the dry-run scorecards and benches pass
+    it (validated with ``model_override_error`` and ``model_refusal`` first),
+    and it always wins over the route; every production caller leaves it
+    unset. With no routing env set the request body is unchanged.
+    Lanes (#1162): the production model and every routed alias hold a slot of
+    their own model's arbiter; any other model (a dry-run bench override)
+    holds none, as before. A ROUTED call (the resolver picked a
+    non-production alias) that gets HTTP 404, or HTTP 400 saying the model is
+    not found / not loaded, is sent once more on ``LOCAL_LLM_MODEL`` (a slot
+    of the production lane; one WARNING per task and minute; counted per
+    model in ``llm_lanes.status``); never on a timeout or a 5xx, never for an
+    explicit ``model``. ``info`` then also gets ``model_used`` (the model that
+    answered) and, after a fallback, ``routed_fallback: True``; an unrouted
+    call leaves the ``info`` keys unchanged.
     ``slot_timeout`` (seconds, ``None`` = wait as long as it takes, every
     caller but the chat): the longest wait for an arbiter slot; past it
     :class:`LocalLLMLaneBusyError` is raised and nothing is sent. With a
@@ -511,6 +788,12 @@ def chat(
             model = job["model"]
     if lane not in llm_lanes.LANES:
         raise ValueError(f"unknown local-model lane: {lane!r}")
+    code = resolve_caller(caller)
+    task = CALLER_TASKS.get(code)
+    routed = None  # #1162: the alias the resolver picked (never an explicit model)
+    if model is None:
+        routed = routed_model(task)
+        model = routed  # None = LOCAL_LLM_MODEL below, exactly as before
     est = estimate_prompt_tokens(system, user_content)
     requested = max_tokens
     max_tokens = clamp_budget(max_tokens, est)
@@ -557,17 +840,20 @@ def chat(
     http = client or httpx.Client(timeout=timeout or config.LOCAL_LLM_TIMEOUT_S)
     # A caller's client keeps its own timeout unless this call sets one (#767).
     per_call = {"timeout": timeout} if timeout else {}
-    t0 = time.monotonic()
-    try:
+    waited = [0.0]  # seconds waited for arbiter slots in this call (both sends)
+
+    def send():
         # #1021: one arbiter slot for the request only (never while building
         # or parsing); an in-flight request is never interrupted.
-        # Only the production model's instance is budgeted: a per-job ``model``
-        # override (scorecards, benches) runs on another LM Studio instance
-        # with its own parallel slots and must not throttle production.
+        # #1162: the production model and every routed alias are budgeted,
+        # each by its own arbiter. A per-job bench ``model`` that no task is
+        # routed to runs on an instance with its own parallel slots and must
+        # not throttle production: no arbiter, as before.
+        key = arbiter_key(payload["model"])
         guard = (
-            llm_lanes.slot(lane, timeout=slot_timeout)
-            if payload["model"] == config.LOCAL_LLM_MODEL
-            else contextlib.nullcontext()
+            contextlib.nullcontext()
+            if key is NO_LANE
+            else llm_lanes.slot(lane, timeout=slot_timeout, model=key)
         )
         with contextlib.ExitStack() as held:
             t_slot = time.monotonic()
@@ -575,22 +861,37 @@ def chat(
                 held.enter_context(guard)
             except llm_lanes.LaneBusyError as exc:
                 if info is not None:  # only a bounded wait can time out
-                    info["lane_wait_s"] = round(time.monotonic() - t_slot, 3)
+                    info["lane_wait_s"] = round(waited[0] + time.monotonic() - t_slot, 3)
                     info["lane_timeout"] = True
                 raise LocalLLMLaneBusyError("local LLM lane busy: no slot (Timeout)") from exc
+            waited[0] += time.monotonic() - t_slot
             if info is not None and slot_timeout is not None:
-                info["lane_wait_s"] = round(time.monotonic() - t_slot, 3)
-            resp = http.post(
+                info["lane_wait_s"] = round(waited[0], 3)
+            return http.post(
                 f"{config.LOCAL_LLM_BASE_URL}/chat/completions",
                 json=payload,
                 headers=headers,
                 **per_call,
             )
+
+    t0 = time.monotonic()
+    try:
+        resp = send()
+        if routed is not None and _model_missing(resp):
+            # #1162 (infra): the routed model is unknown or not loaded: once more
+            # on the production model, in its own lane; the routed slot is free.
+            _note_fallback(task, routed, resp.status_code)
+            payload["model"] = config.LOCAL_LLM_MODEL
+            if info is not None:
+                info["routed_fallback"] = True
+            resp = send()
     except httpx.HTTPError as exc:
         raise LocalLLMTransportError(f"local LLM unreachable: {type(exc).__name__}") from exc
     finally:
         if own:
             http.close()
+    if routed is not None and info is not None:
+        info["model_used"] = payload["model"]
     if resp.status_code == 400 and _is_overflow(resp):
         # Our estimate was low: same per-document path as a truncation
         # (review after limited retries), never a run abort.
@@ -618,8 +919,7 @@ def chat(
         info["reasoning_content"] = reasoning if isinstance(reasoning, str) else ""
     effective_timeout = timeout or (config.LOCAL_LLM_TIMEOUT_S if own else "client")
     usage = _log_usage(resp, choice, payload, est, time.monotonic() - t0,
-                       timeout=effective_timeout, caller=resolve_caller(caller),
-                       marker=marker)  # fmt: skip
+                       timeout=effective_timeout, caller=code, marker=marker)  # fmt: skip
     if info is not None:
         info.update(usage)  # counts only
     if not (content or "").strip() and choice.get("finish_reason") == "length":
@@ -647,8 +947,9 @@ def _log_usage(
 ) -> dict:  # fmt: skip
     """Token counts and the effective request parameters per call — numbers
     and codes only, never prompt or answer text. ``caller`` (an allowlisted
-    code, #1044) and ``marker`` (the #770 reasoning marker, on/off) are
-    logged too. Returns the token counts."""
+    code, #1044), ``marker`` (the #770 reasoning marker, on/off) and the
+    model id that was sent (``model=``, #1162: a LiteLLM alias, config only)
+    are logged too. Returns the token counts."""
     try:
         usage = resp.json().get("usage") or {}
     except (ValueError, AttributeError):
@@ -666,7 +967,7 @@ def _log_usage(
         "local llm call: prompt_tokens=%s completion_tokens=%s reasoning_tokens=%s "
         "max_tokens=%s prompt_estimate=%s finish=%s seconds=%.1f "
         "temperature=%s top_p=%s top_k=%s presence_penalty=%s thinking=%s timeout=%s "
-        "caller=%s marker=%s",
+        "model=%s caller=%s marker=%s",
         counts["prompt_tokens"],
         counts["completion_tokens"],
         counts["reasoning_tokens"],
@@ -680,10 +981,19 @@ def _log_usage(
         payload.get("presence_penalty"),
         "default" if thinking is None else ("on" if thinking else "off"),
         timeout,
+        _log_model(payload.get("model")),
         caller if caller in CALLERS else "other",
         "on" if marker else "off",
     )
     return counts
+
+
+def _log_model(model) -> str:
+    """The sent model id for the log line: a valid id (``model_override_error``
+    rules), else ``-``; never anything that is not a config id."""
+    if isinstance(model, str) and model_override_error(model, None) is None:
+        return model
+    return "-"
 
 
 def parse_json_object(text: str) -> dict:

@@ -42,17 +42,35 @@ The arbiter uses threading primitives only (``llm.chat`` runs in
 ``asyncio.to_thread`` workers) and never touches the DB. Telemetry
 (:func:`status`) is counts and seconds only and is served on operator
 ``/readiness``, never ``/health``.
+
+Per-model lanes (#1162): one arbiter per model id. The production model
+(``LOCAL_LLM_MODEL``) is the module arbiter above with the env budget. A
+model a task is routed to (``llm.model_for``) gets its own arbiter with its
+own budget from ``LLM_MODEL_SLOTS`` (runtime env, JSON ``{"alias": slots}``;
+an alias not listed gets ``DEFAULT_MODEL_SLOTS`` = 1; invalid JSON logs one
+warning and uses the defaults). The budget is enforced per model only, never
+summed across models: infra keeps the sum within what LM Studio serves.
+Interactive-first, the background cap and fairness apply within each model;
+a model with two or more slots keeps one slot free for a chat while one is
+present (``background_max_while_interactive`` = slots minus one, at most the
+env cap), a one-slot model serves a waiting chat first but is never reserved.
+The checkpoint helpers (:func:`interactive_waiting`,
+:func:`interactive_active`, :func:`yield_to_interactive`) look at every
+model, so a background checkpoint never pauses less than before.
 """
 
 from __future__ import annotations
 
 import contextlib
+import functools
 import itertools
+import json
 import logging
 import os
 import threading
 import time
 from collections import deque
+from collections.abc import Iterable
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +110,70 @@ def _settings() -> dict:
     return {
         "slots_total": total,
         "background_max_while_interactive": min(cap, total),
+        "background_max_wait_s": _env_float("LLM_BACKGROUND_MAX_WAIT_S", 120.0, 0.0),
+        "interactive_hold_s": _env_float("LLM_INTERACTIVE_HOLD_S", 120.0, 0.0),
+    }
+
+
+DEFAULT_MODEL_SLOTS = 1  # a routed model's budget unless LLM_MODEL_SLOTS names it
+MODEL_SLOTS_ENV = "LLM_MODEL_SLOTS"
+_slots_cache: dict[str, dict[str, int]] = {}  # raw env value -> parsed map
+_slots_warned: set[str] = set()
+
+
+def _warn_slots_once(key: str, message: str, *args) -> None:
+    if key not in _slots_warned:
+        _slots_warned.add(key)
+        logger.warning(message, *args)
+
+
+def model_slots() -> dict[str, int]:
+    """``LLM_MODEL_SLOTS`` parsed: ``{alias: slots}`` (runtime env, read at
+    call time). Invalid JSON or a non-object logs one warning and gives ``{}``
+    (every routed model then gets ``DEFAULT_MODEL_SLOTS``); an entry whose
+    value is not a whole number of at least one is skipped with one warning.
+    Logs name the env and an alias only, never anything else."""
+    raw = os.environ.get(MODEL_SLOTS_ENV, "")
+    cached = _slots_cache.get(raw)
+    if cached is not None:
+        return dict(cached)
+    parsed: dict[str, int] = {}
+    if raw.strip():
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            _warn_slots_once(
+                raw, "llm lanes: %s is not a JSON object; every routed model gets %d slot(s)",
+                MODEL_SLOTS_ENV, DEFAULT_MODEL_SLOTS,
+            )  # fmt: skip
+            data = {}
+        for alias, value in data.items():
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+                parsed[str(alias)] = value
+            else:
+                _warn_slots_once(
+                    f"{raw}\0{alias}", "llm lanes: %s entry %r is not a whole number >= 1; "
+                    "using %d", MODEL_SLOTS_ENV, str(alias)[:64], DEFAULT_MODEL_SLOTS,
+                )  # fmt: skip
+    if len(_slots_cache) > 16:  # the env rarely changes; never grow without bound
+        _slots_cache.clear()
+    _slots_cache[raw] = parsed
+    return dict(parsed)
+
+
+def model_settings(model: str) -> dict:
+    """The knobs of one routed (non-production) model's arbiter (#1162):
+    ``slots_total`` from ``LLM_MODEL_SLOTS`` (default ``DEFAULT_MODEL_SLOTS``);
+    with two or more slots one stays free for a chat while one is present
+    (at most the ``LLM_BACKGROUND_MAX_WHILE_INTERACTIVE`` cap); the wait and
+    hold knobs are the production ones."""
+    total = model_slots().get(model, DEFAULT_MODEL_SLOTS)
+    cap = _env_int("LLM_BACKGROUND_MAX_WHILE_INTERACTIVE", 3, 0)
+    return {
+        "slots_total": total,
+        "background_max_while_interactive": min(cap, total - 1 if total > 1 else total),
         "background_max_wait_s": _env_float("LLM_BACKGROUND_MAX_WAIT_S", 120.0, 0.0),
         "interactive_hold_s": _env_float("LLM_INTERACTIVE_HOLD_S", 120.0, 0.0),
     }
@@ -294,29 +376,140 @@ def _percentiles(samples) -> dict:
     return {"n": len(values), "p50": pick(0.50), "p95": pick(0.95)}
 
 
-_ARBITER = Arbiter()
+_ARBITER = Arbiter()  # the production model (LOCAL_LLM_MODEL)
+# #1162: one arbiter per routed (non-production) model id, made on first use.
+# Only ``llm.chat`` asks for one, and only for a model a task is routed to, so
+# the registry holds at most one entry per routing env.
+_MODEL_ARBITERS: dict[str, Arbiter] = {}
+_FALLBACKS: dict[str, int] = {}  # routed model -> calls retried on the production model
+_REGISTRY_LOCK = threading.Lock()
+_POLL_S = 0.02  # checkpoint poll across several arbiters
 
 
-def arbiter() -> Arbiter:
-    return _ARBITER
+def arbiter(model: str | None = None) -> Arbiter:
+    """The arbiter of ``model``; ``None`` = the production model."""
+    if model is None:
+        return _ARBITER
+    with _REGISTRY_LOCK:
+        arb = _MODEL_ARBITERS.get(model)
+        if arb is None:
+            arb = _MODEL_ARBITERS[model] = Arbiter(
+                settings=functools.partial(model_settings, model)
+            )
+        return arb
 
 
-def slot(lane: str = BACKGROUND, *, slots: int = 1, timeout: float | None = None):
-    """Context manager holding ``slots`` slots of the process arbiter."""
-    return _ARBITER.slot(lane, slots=slots, timeout=timeout)
+def _arbiters() -> list[Arbiter]:
+    with _REGISTRY_LOCK:
+        return [_ARBITER, *_MODEL_ARBITERS.values()]
+
+
+def slot(
+    lane: str = BACKGROUND, *, slots: int = 1, timeout: float | None = None,
+    model: str | None = None,
+):  # fmt: skip
+    """Context manager holding ``slots`` slots of ``model``'s arbiter
+    (``None`` = the production model, as before #1162)."""
+    return arbiter(model).slot(lane, slots=slots, timeout=timeout)
+
+
+@contextlib.contextmanager
+def slots_on(models: Iterable[str | None], lane: str = BACKGROUND, *, slots: int = 1):
+    """Hold ``slots`` slots on EACH of ``models`` (``None`` = production) for
+    the body, e.g. for a child process that calls several models (#1162).
+    Taken in one fixed order (production first, then by name), so two holders
+    never wait on each other in a cycle; released in reverse."""
+    ordered = sorted(set(models), key=lambda m: (m is not None, m or ""))
+    with contextlib.ExitStack() as stack:
+        for model in ordered:
+            stack.enter_context(slot(lane, slots=slots, model=model))
+        yield
 
 
 def interactive_waiting() -> bool:
-    return _ARBITER.interactive_waiting()
+    """An interactive call waits for a slot of any model."""
+    return any(a.interactive_waiting() for a in _arbiters())
 
 
 def interactive_active() -> bool:
-    return _ARBITER.interactive_active()
+    """An interactive call is present on any model (in flight, waiting, or
+    ended within the hold)."""
+    return any(a.interactive_active() for a in _arbiters())
 
 
 def yield_to_interactive(max_wait_s: float = CHECKPOINT_MAX_WAIT_S) -> float:
-    return _ARBITER.yield_to_interactive(max_wait_s)
+    """Background checkpoint (see ``Arbiter.yield_to_interactive``) over every
+    model: pause while an interactive call waits for a slot of any of them."""
+    arbs = _arbiters()
+    if len(arbs) == 1:  # only the production model: exactly the #1021 behaviour
+        return arbs[0].yield_to_interactive(max_wait_s)
+    t0 = time.monotonic()
+    end = t0 + max(0.0, max_wait_s)
+    while any(a.interactive_waiting() for a in arbs):
+        now = time.monotonic()
+        if now >= end:
+            break
+        time.sleep(min(end - now, _POLL_S))
+    return time.monotonic() - t0
 
 
-def status() -> dict:
-    return _ARBITER.status()
+def note_routed_fallback(model: str) -> None:
+    """Count one call of a routed ``model`` retried on the production model
+    (#1162: the routed model answered 404 / "not loaded")."""
+    with _REGISTRY_LOCK:
+        _FALLBACKS[model] = _FALLBACKS.get(model, 0) + 1
+
+
+# #1162: the routing telemetry ``llm`` reports here (``note_routing``), so the
+# operator ``/readiness`` serves it with the lanes without importing the model
+# client. State codes and config ids only.
+_ROUTING: dict = {"state": "unconfigured", "routes": {}, "refused": {}}
+
+
+def note_routing(
+    *, state: str | None = None, routes: dict | None = None, refused: dict | None = None
+) -> None:
+    """Record the routing check's state / validated routes / refused routes."""
+    with _REGISTRY_LOCK:
+        if state is not None:
+            _ROUTING["state"] = state
+        if routes is not None:
+            _ROUTING["routes"] = dict(routes)
+        if refused is not None:
+            _ROUTING["refused"] = dict(refused)
+
+
+def routing() -> dict:
+    """``state`` (unconfigured | pending | validated | unavailable), ``routes``
+    (task -> alias) and ``refused`` (task -> reason code)."""
+    with _REGISTRY_LOCK:
+        return {"state": _ROUTING["state"], "routes": dict(_ROUTING["routes"]),
+                "refused": dict(_ROUTING["refused"])}  # fmt: skip
+
+
+def status(model: str | None = None) -> dict:
+    """Counts and seconds only (operator ``/readiness``).
+
+    ``model`` given: that model's arbiter (``None`` = production; a model
+    without an arbiter yet reads as idle, nothing is created). Without it:
+    the production arbiter's keys as before, plus ``models`` with one entry
+    per routed model (its arbiter's keys and ``routed_fallbacks``),
+    ``routed_fallbacks`` in all and ``routing`` (``routing()``) (#1162)."""
+    if model is not None:
+        with _REGISTRY_LOCK:
+            arb = _MODEL_ARBITERS.get(model)
+        if arb is None:
+            arb = Arbiter(settings=functools.partial(model_settings, model))
+        return arb.status()
+    out = _ARBITER.status()
+    with _REGISTRY_LOCK:
+        arbs = dict(_MODEL_ARBITERS)
+        fallbacks = dict(_FALLBACKS)
+    models = {}
+    for name in sorted({*arbs, *fallbacks}):
+        arb = arbs.get(name) or Arbiter(settings=functools.partial(model_settings, name))
+        models[name] = {**arb.status(), "routed_fallbacks": fallbacks.get(name, 0)}
+    out["models"] = models
+    out["routed_fallbacks"] = sum(fallbacks.values())
+    out["routing"] = routing()
+    return out
