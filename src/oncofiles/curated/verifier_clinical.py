@@ -104,8 +104,11 @@ from oncofiles.curated.verifier import _birth_isos, _value_pattern, parse_printe
 # to the name) or print the date on the next short line (#1104 v17);
 # 11: an examination without a date of its own takes the block's date line
 # ABOVE its heading (``date_above``; separator-like lines only in between),
-# also the report's own examination (#1104 v18)
-CLINICAL_VERIFIER_VERSION = 11
+# also the report's own examination (#1104 v18);
+# 12: evidence quoted from a markdown table row is found with table syntax as
+# whitespace, inside one row only, never across two rows, and only on word /
+# number boundaries (the lab verifier's ``evidence_match``, #812)
+CLINICAL_VERIFIER_VERSION = 12
 
 # answer key -> fields whose (non-empty) value must occur inside the evidence
 TOKEN_FIELDS: dict[str, tuple[str, ...]] = {
@@ -1046,12 +1049,16 @@ def verify_item(  # noqa: PLR0912, PLR0915
         if k not in ("kind", "page_number", "evidence", "answer_source")
     }
     reasons: list[str] = []
-    evidence = ws(cand.get("evidence"))
+    printed_evidence = ws(cand.get("evidence"))
+    # every token rule reads the evidence with table syntax as whitespace
+    # (#812): "| 18 | mm |" holds "18 mm" as printed in that row
+    evidence = _lab_verifier.table_ws(cand.get("evidence"))
     ev_low = evidence.lower()
     page = ws(page_text)
     births = _birth_isos(birth_dates)
 
-    if not evidence or evidence not in page:
+    matched = _lab_verifier.evidence_match(cand.get("evidence"), page_text)
+    if not matched:
         reasons.append("evidence_not_found")
     for field in TOKEN_FIELDS[kind]:
         value = ws(fields.get(field))
@@ -1082,6 +1089,8 @@ def verify_item(  # noqa: PLR0912, PLR0915
                 dates[_short(field)] = d
 
     derived: dict = {}
+    if matched == "table_row":  # counted: found only once table syntax was whitespace (#812)
+        derived["evidence_match"] = matched
     if kind == "diagnoses":
         code = ws(fields.get("code_as_printed")).upper().replace(" ", "")
         derived["icd10"] = code if _ICD.match(code) else None
@@ -1177,7 +1186,7 @@ def verify_item(  # noqa: PLR0912, PLR0915
     return {
         "kind": kind,
         "page_number": cand.get("page_number"),
-        "evidence": evidence[:500],
+        "evidence": printed_evidence[:500],
         "verification": "unverified" if reasons else "machine",
         "reasons": reasons,
         "fields": {k: (ws(v) if isinstance(v, str) else v) for k, v in fields.items()},
