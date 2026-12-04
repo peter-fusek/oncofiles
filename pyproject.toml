@@ -16,6 +16,11 @@ dependencies = [
     "google-api-python-client>=2.100.0",
     "google-auth-httplib2>=0.1.1",
     "google-auth-oauthlib>=1.1.0",
+    # #530: local Google ID token verification (google.oauth2.id_token over
+    # the requests transport). Both already in the lock through
+    # google-auth-oauthlib; declared because we import them directly.
+    "google-auth>=2.40.0",
+    "requests>=2.32.0",
     "sqlglot>=25.0.0",
     "python-multipart>=0.0.18",
     # #952: AES-GCM of the queued inbound mail payload. Already in the lock

@@ -223,22 +223,23 @@ async def test_sign_in_written(audit_db):
     request.json = AsyncMock(return_value={"credential": "synthetic-id-token"})
     request.scope = {"endpoint": server.dashboard_verify}
     request.app.state.fastmcp_server._lifespan_result = {"db": audit_db}
-    resp = MagicMock(status_code=200)
-    resp.json.return_value = {
+    from oncofiles import google_id_token
+
+    claims = {
+        "iss": "accounts.google.com",
         "aud": "client-868",
         "email": ADMIN_EMAIL,
-        "email_verified": "true",
+        "email_verified": True,
         "name": "Synthetic Operator",
     }
-    client = MagicMock()
-    client.__aenter__ = AsyncMock(return_value=client)
-    client.__aexit__ = AsyncMock(return_value=False)
-    client.get = AsyncMock(return_value=resp)
     with (
         patch.object(server, "_check_rate_limit", return_value=None),
         patch.object(server, "MCP_BEARER_TOKEN", SECRET),
         patch.object(server, "GOOGLE_OAUTH_CLIENT_ID", "client-868"),
-        patch("httpx.AsyncClient", return_value=client),
+        # #530: the ID token is verified locally; the verifier is mocked.
+        patch.object(
+            google_id_token, "verify", return_value=google_id_token.Verified(claims=claims)
+        ),
         patch.object(server, "_is_admin_email", return_value=True),
     ):
         out = await server.dashboard_verify(request)

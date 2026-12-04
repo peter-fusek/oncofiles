@@ -97,8 +97,11 @@
       if (typeof toggleIntegrationPanel === 'function') toggleIntegrationPanel();
     };
 
-    let authMode = '';  // 'bearer' or 'session'
-    let TOKEN = '';     // bearer token or session token
+    // #529: the session is the HttpOnly `oncofiles_session` cookie, which
+    // every same-origin fetch/XHR carries (fetch's default credentials are
+    // 'same-origin'). No script ever holds the session token; `authMode`
+    // is only a non-secret "signed in" marker for this tab.
+    let authMode = '';  // 'session' when signed in
     let sortCol = 'uploaded_at';  // newest upload first on load
     let sortAsc = false;
     let docsData = [];
@@ -180,12 +183,6 @@
       while (el.firstChild) el.removeChild(el.firstChild);
     }
 
-    /** Get the Authorization header value based on auth mode. */
-    function authHeader() {
-      if (authMode === 'session') return 'Bearer session:' + TOKEN;
-      return 'Bearer ' + TOKEN;
-    }
-
     // ── Patient state ─────────────────────────────────────────────────
     var currentPatientId = localStorage.getItem('oncofiles_patient_id') || '';
     var patientsCache = [];
@@ -220,12 +217,14 @@
         });
         return;
       }
-      TOKEN = sessionStorage.getItem('oncofiles_token') || '';
-      authMode = sessionStorage.getItem('oncofiles_auth_mode') || '';
+      // #529 migration: a token kept by an older dashboard is never used
+      // again (the cookie set at that same sign-in carries the session).
+      try { sessionStorage.removeItem('oncofiles_token'); } catch (e) { /* storage off */ }
+      authMode = sessionStorage.getItem('oncofiles_auth_mode') === 'session' ? 'session' : '';
 
       // #898: /authorize without a session cookie sends the browser here with
       // ?next=<that /authorize URL>. Always sign in (the cookie is what was
-      // missing, a token in sessionStorage does not set it), then go back.
+      // missing), then go back.
       authorizeNext = safeAuthorizeNext(params.get('next'));
       if (authorizeNext) {
         var note = document.getElementById('auth-connect-note');
@@ -234,12 +233,26 @@
         return;
       }
 
-      if (TOKEN && authMode) {
+      if (authMode) {
         showDashboard();
       } else {
         initGoogleSignIn();
+        probeCookieSession();
       }
     })();
+
+    /** #529: a new tab of a signed-in browser already has the cookie; a quiet
+        same-origin request finds out and skips the sign-in gate. */
+    function probeCookieSession() {
+      fetch('/api/patients', { credentials: 'same-origin' })
+        .then(function (r) {
+          if (!r.ok || authMode) return;
+          authMode = 'session';
+          try { sessionStorage.setItem('oncofiles_auth_mode', 'session'); } catch (e) { /* storage off */ }
+          showDashboard();
+        })
+        .catch(function () { /* stay on the sign-in gate */ });
+    }
 
     /** Mirrors server._safe_authorize_next: only /authorize or /authorize?..., printable ASCII, no \ or #. */
     function safeAuthorizeNext(value) {
@@ -294,6 +307,7 @@
       fetch('/dashboard/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
         body: JSON.stringify({ credential: response.credential })
       })
         .then(function(r) {
@@ -303,9 +317,8 @@
           return r.json();
         })
         .then(function(data) {
-          TOKEN = data.session_token;
+          // #529: the server set the HttpOnly session cookie; the body has no token.
           authMode = 'session';
-          sessionStorage.setItem('oncofiles_token', TOKEN);
           sessionStorage.setItem('oncofiles_auth_mode', 'session');
           sessionStorage.setItem('oncofiles_email', data.email || '');
           sessionStorage.setItem('oncofiles_name', data.name || '');
@@ -344,29 +357,16 @@
     }
 
     function logout() {
-      // #510: revoke server-side BEFORE wiping the local token, so the POST
-      // can still authenticate. Fire-and-forget — we always proceed with
-      // the local cleanup even if the network call fails (offline logout
-      // is still better than no logout).
+      // #510/#529: the server revokes the cookie's session and clears the
+      // cookie. Fire-and-forget — we always proceed with the local cleanup
+      // even if the network call fails (offline logout is still better than
+      // no logout).
       try {
-        var prevToken = TOKEN;
-        var prevMode = authMode;
-        if (prevToken && prevMode === 'session') {
-          fetch('/api/logout', {
-            method: 'POST',
-            headers: { 'Authorization': 'Bearer session:' + prevToken },
-            credentials: 'include',
-            keepalive: true,
-          }).catch(function(){ /* offline / network failure — local cleanup still runs */ });
-        } else if (prevToken) {
-          // Bearer-mode: the cookie may still hold a session token from
-          // an earlier dashboard sign-in; clear it via cookie auth.
-          fetch('/api/logout', {
-            method: 'POST',
-            credentials: 'include',
-            keepalive: true,
-          }).catch(function(){});
-        }
+        fetch('/api/logout', {
+          method: 'POST',
+          credentials: 'same-origin',
+          keepalive: true,
+        }).catch(function(){ /* offline / network failure — local cleanup still runs */ });
       } catch (e) { /* never block logout on a script error */ }
       sessionStorage.removeItem('oncofiles_token');
       sessionStorage.removeItem('oncofiles_auth_mode');
@@ -375,7 +375,6 @@
       _swrCacheClearAll();
       closeQuickLook();
       resetThumbs();  // previews belong to this sign-in
-      TOKEN = '';
       authMode = '';
       if (autoRefreshTimer) clearInterval(autoRefreshTimer);
       document.getElementById('dashboard').style.display = 'none';
@@ -592,7 +591,7 @@
         var tid = ac ? setTimeout(function(){ ac.abort(); }, perRequestTimeoutMs) : null;
         try {
           var resp = await fetch(url, {
-            headers: { 'Authorization': authHeader() },
+            credentials: 'same-origin',
             signal: ac ? ac.signal : undefined
           });
           if (tid) clearTimeout(tid);
@@ -946,7 +945,7 @@
     async function chatConversationWrite(action, id) {
       var resp = await fetch('/api/chat/conversation/' + action, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': authHeader() },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ patient_id: currentPatientId, conversation_id: String(id) })
       });
       if (resp.status === 401) { logout(); return false; }
@@ -1564,7 +1563,7 @@
       try {
         var resp = await fetch('/api/chat', {
           method: 'POST',
-          headers: { 'Authorization': authHeader(), 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
           signal: ac.signal
         });
@@ -1988,7 +1987,6 @@
       return new Promise(function (resolve) {
         var xhr = new XMLHttpRequest();
         xhr.open('POST', '/api/upload?patient_id=' + encodeURIComponent(currentPatientId));
-        xhr.setRequestHeader('Authorization', authHeader());
         xhr.upload.onprogress = function (e) {
           if (e.lengthComputable) row.progress(Math.min(99, Math.round(e.loaded * 100 / e.total)));
         };
@@ -2224,7 +2222,7 @@
       try {
         var resp = await fetch('/api/inbound-address/rotate', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Authorization': authHeader() },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ patient_id: currentPatientId })
         });
         if (resp.status === 401) { logout(); return; }
@@ -2268,7 +2266,7 @@
       if (btn) { btn.disabled = true; setI18n(btn, 'Pripravujem export…', 'Preparing the export…'); }
       try {
         var resp = await fetch('/api/patient-export?patient_id=' + encodeURIComponent(currentPatientId), {
-          headers: { 'Authorization': authHeader() }
+          credentials: 'same-origin'
         });
         if (resp.status === 401) { logout(); return; }
         if (resp.status === 429) {
@@ -2315,7 +2313,7 @@
       try {
         var resp = await fetch('/api/drive-disconnect', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Authorization': authHeader() },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ patient_id: currentPatientId })
         });
         if (resp.status === 401) { logout(); return; }
@@ -2500,7 +2498,7 @@
       }
       if (!currentPatientId) return null;
       var resp = await fetch(url + '&patient_id=' + encodeURIComponent(currentPatientId), {
-        headers: { 'Authorization': authHeader() }
+        credentials: 'same-origin'
       });
       if (resp.status === 401) { logout(); return null; }
       if (resp.status === 429) {
@@ -2936,7 +2934,7 @@
       try {
         var resp = await fetch('/api/inbound-quarantine/decide', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Authorization': authHeader() },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ patient_id: currentPatientId, item_id: Number(itemId), action: action })
         });
         if (resp.status === 401) { logout(); return; }
@@ -3255,7 +3253,7 @@
           data = await apiFetch('/api/patients');
         } else {
           var resp = await fetch('/api/patients', {
-            headers: { 'Authorization': authHeader() }
+            credentials: 'same-origin'
           });
           if (!resp.ok) return;
           data = await resp.json();
@@ -3372,7 +3370,7 @@
       if (DEMO || !banner || !list || !currentPatientId) { if (banner) banner.style.display = 'none'; return; }
       try {
         var resp = await fetch('/api/patient-context?patient_id=' + encodeURIComponent(currentPatientId), {
-          headers: { 'Authorization': authHeader() }
+          credentials: 'same-origin'
         });
         if (!resp.ok) { banner.style.display = 'none'; return; }
         var ctx = await resp.json();
@@ -3451,7 +3449,7 @@
       try {
         var resp = await fetch('/api/patients/' + currentPatientId, {
           method: 'PATCH',
-          headers: { 'Content-Type': 'application/json', 'Authorization': authHeader() },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ is_active: newActive })
         });
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
@@ -3543,7 +3541,7 @@
       try {
         var resp = await fetch('/api/patient-tokens', {
           method: 'POST',
-          headers: { 'Authorization': authHeader(), 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ patient_id: wizardPatientUuid, label: 'wizard' })
         });
         var data = await resp.json();
@@ -3673,7 +3671,7 @@
     async function loadOnboardingStatus() {
       if (DEMO) return;
       try {
-        var resp = await fetch('/api/onboarding-status', { headers: { 'Authorization': authHeader() } });
+        var resp = await fetch('/api/onboarding-status', { credentials: 'same-origin' });
         if (resp.ok) onboardingStatus = await resp.json();
       } catch (e) { /* keep null: the server still enforces the gate */ }
     }
@@ -3833,7 +3831,7 @@
       async function doCreate() {
         return await fetch('/api/patients', {
           method: 'POST',
-          headers: { 'Authorization': authHeader(), 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json' },
           body: body
         });
       }
@@ -3968,7 +3966,7 @@
         var resp = await fetch(
           '/api/gdrive-folders?patient_id=' + encodeURIComponent(wizardPatientId) +
             '&parent=' + encodeURIComponent(parent),
-          { headers: { 'Authorization': authHeader() } }
+          { credentials: 'same-origin' }
         );
         if (!resp.ok) {
           var err = await resp.json();
@@ -4260,7 +4258,7 @@
       try {
         var resp = await fetch('/api/gdrive-set-folder', {
           method: 'POST',
-          headers: { 'Authorization': authHeader(), 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body)
         });
         var data = await resp.json();
@@ -4363,7 +4361,6 @@
         var resp = await fetch('/api/sync-trigger', {
           method: 'POST',
           headers: {
-            'Authorization': authHeader(),
             'Content-Type': 'application/json'
           },
           body: JSON.stringify({ patient_id: wizardPatientId })
@@ -4408,7 +4405,7 @@
 
     async function coFetch(url, opts) {
       opts = opts || {};
-      var headers = { 'Authorization': authHeader() };
+      var headers = {};
       if (opts.body) headers['Content-Type'] = 'application/json';
       var resp = await fetch(url, { method: opts.method || 'GET', headers: headers, body: opts.body ? JSON.stringify(opts.body) : undefined });
       var data = null;
@@ -4826,7 +4823,7 @@
         var pid = currentPatientId || '';
         var resp = await fetch('/api/sync-trigger', {
           method: 'POST',
-          headers: { 'Authorization': authHeader(), 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ patient_id: pid })
         });
         if (resp.ok) {
@@ -4932,7 +4929,7 @@
       try {
         var fetchOpts = {
           method: 'POST',
-          headers: { 'Authorization': authHeader(), 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ patient_id: currentPatientId })
         };
         var resp = await fetch('/api/share-link', fetchOpts);
@@ -5774,7 +5771,7 @@
       try {
         var resp = await fetch('/api/curated/confirm-review', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Authorization': authHeader() },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ patient_id: currentPatientId, document_id: id })
         });
         if (resp.status === 401) { logout(); return; }
@@ -5863,7 +5860,7 @@
       try {
         var resp = await fetch('/api/curated/confirm-inbox-review', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Authorization': authHeader() },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ patient_id: currentPatientId, file_id: id })
         });
         if (resp.status === 401) { logout(); return; }
@@ -6270,7 +6267,7 @@
       }
       try {
         var resp = await fetch('/api/doc-detail/' + Number(id) + '?patient_id=' + encodeURIComponent(pid), {
-          headers: { 'Authorization': authHeader() }
+          credentials: 'same-origin'
         });
         if (resp.status === 401) { logout(); return null; }
         if (!resp.ok) return null;
@@ -7744,10 +7741,8 @@
         };
 
         var headers = { 'Content-Type': 'application/json' };
-        if (authMode === 'bearer') headers['Authorization'] = 'Bearer ' + TOKEN;
-        else if (TOKEN) headers['X-Dashboard-Token'] = TOKEN;
 
-        fetch('/api/bug-report', { method: 'POST', headers: headers, body: JSON.stringify(payload) })
+        fetch('/api/bug-report', { method: 'POST', headers: headers, credentials: 'same-origin', body: JSON.stringify(payload) })
           .then(function(r) { return r.json(); })
           .then(function(data) {
             if (data.ok && data.issue_url) {

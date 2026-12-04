@@ -334,8 +334,12 @@ def test_dashboard_verify_route_exists():
 
     assert callable(dashboard_verify)
     source = inspect.getsource(dashboard_verify)
-    assert "tokeninfo" in source
-    assert "session_token" in source
+    # #530: verified locally with google-auth, no tokeninfo round trip;
+    # #529: the token goes only into the HttpOnly cookie, never the body.
+    assert "oauth2.googleapis.com/tokeninfo" not in source
+    assert "google_id_token.verify" in source
+    assert '"session_token"' not in source
+    assert "httponly=True" in source
 
 
 def test_dashboard_html_exists():
@@ -725,14 +729,11 @@ def test_dashboard_logout_calls_api_endpoint():
     logout_start = html.index("function logout()")
     logout_end = html.index("\n    }\n", logout_start)
     logout_slice = html[logout_start:logout_end]
-    # The fetch call must be present BEFORE the local sessionStorage wipe,
-    # so the POST can still authenticate with the live token.
+    # #529: the session is the HttpOnly cookie, so the POST authenticates
+    # with it (same-origin credentials); no script-held token is sent.
     fetch_idx = logout_slice.index("fetch('/api/logout'")
-    wipe_idx = logout_slice.index("removeItem('oncofiles_token')")
-    assert fetch_idx < wipe_idx, (
-        "/api/logout fetch must run before sessionStorage.removeItem so the "
-        "POST has a live bearer to authenticate revocation"
-    )
+    assert "credentials: 'same-origin'" in logout_slice[fetch_idx:]
+    assert "Bearer session:" not in logout_slice
 
 
 # ── #512: /readiness redacts ops detail for unauthenticated callers ──
