@@ -307,6 +307,14 @@ MCP_HOST: str = os.environ.get("MCP_HOST", "0.0.0.0")
 MCP_PORT: int = int(os.environ.get("MCP_PORT", os.environ.get("PORT", "8000")))
 MCP_BEARER_TOKEN: str = os.environ.get("MCP_BEARER_TOKEN", "")
 
+# Zdravomat (maintainer decision 2026-12-03, site_lang.py): the Slovak product
+# on its own domain, served by this same app. SK_SITE_URL empty (default) = off,
+# one bilingual site exactly as before; production sets https://zdravomat.sk
+# once DNS and TLS exist. EN_SITE_URL is the English site (Oncofiles). Runtime
+# env, read at call time by site_lang (tests patch these attributes).
+SK_SITE_URL: str = os.environ.get("SK_SITE_URL", "").strip().rstrip("/")
+EN_SITE_URL: str = os.environ.get("EN_SITE_URL", "").strip().rstrip("/") or "https://oncofiles.com"
+
 # Fair Use Policy (FUP) — free tier document limit per patient. 0 disables it.
 MAX_DOCUMENTS_PER_PATIENT: int = int(os.environ.get("MAX_DOCUMENTS_PER_PATIENT", "500"))
 

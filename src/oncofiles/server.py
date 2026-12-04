@@ -2573,6 +2573,14 @@ class _OncofilesMCP(FastMCP):
         # pentest 2026-11-27: /ops/mcp and /inbound/* answer like an unknown
         # path for every method and their slash form (no 405 + Allow, no 307)
         install_hidden_route_guards(app)
+        # Zdravomat (site_lang.py): innermost, inside main()'s rate limiter and
+        # security headers; hands every request on untouched while SK_SITE_URL
+        # is empty (the stack is built on the first request, not yet here)
+        from starlette.middleware import Middleware
+
+        from oncofiles.site_lang import SiteLangMiddleware
+
+        app.user_middleware.append(Middleware(SiteLangMiddleware))
         return app
 
 
