@@ -4405,6 +4405,12 @@ async def readiness(request: Request) -> JSONResponse:
         from oncofiles.tools.curated import nightly_retry_stats, probe_stats, startup_index_stats
 
         result["curated_probes"] = probe_stats()
+        # #1134: running background jobs (re-OCR, previews, scorecards, restores
+        # …) for infra's merge guard: kind, start time, writes, docs count only;
+        # in memory. /health and CI keep reading curated_run_active alone.
+        from oncofiles.tools.curated import jobs_active
+
+        result["jobs_active"] = jobs_active()
         # #979: transient network/DNS failures building Google clients and the
         # curated nightly's same-night retries (codes, counts, times; no DB).
         result["network_unavailable"] = network_unavailable_stats()
