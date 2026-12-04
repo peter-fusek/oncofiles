@@ -173,6 +173,13 @@ class RunReport:
     flags: list[str] = field(default_factory=list)
     awaiting_review: list[str] = field(default_factory=list)
     not_processed: list[str] = field(default_factory=list)
+    # #600: a run that did not start because the folder has not settled
+    # (status "deferred"): the reason code, also as ``blocked`` so continuous
+    # mode treats it like a busy patient (no failure, no backoff, retry next
+    # poll), and the count of orphan sidecars still waiting for their source.
+    code: str | None = None
+    blocked: str | None = None
+    waiting_for_source: int = 0
     # #855: files left in place unread, {"source": label, "reason": code}
     # (document_cap | daily_page_budget). Never moved, never deleted.
     held: list[dict] = field(default_factory=list)
@@ -335,10 +342,67 @@ def _is_sidecar(name: str, siblings: set[str]) -> bool:
     return any(src in siblings for src in sidecar_sources(name))
 
 
+# ── orphan sidecars still settling (#600) ────────────────────────────
+
+# A manual move of a pair (source + sidecar) through the Drive mount or the
+# phone app reaches Drive as two separate operations, so for a moment one
+# folder holds a sidecar without its source. That is a folder that has not
+# settled yet, like an inbox still receiving uploads: no run, no abort, no
+# backoff, try again at the next poll. Past the window the orphan is real and
+# blocks the run for a human, as before.
+SIDECAR_WAITING_FOR_SOURCE = "sidecar_waiting_for_source"
+
+
+def orphan_settle_s() -> int:
+    """Seconds an orphan sidecar counts as "still syncing": runtime env
+    ``CURATED_SETTLE_S`` (default 120), the same window continuous mode gives
+    a new inbox upload."""
+    import os
+
+    try:
+        return max(0, int(os.environ.get("CURATED_SETTLE_S", "120")))
+    except ValueError:
+        return 120
+
+
+def waiting_sidecars(tree: Tree, now: datetime, settle_s: int | None = None) -> list[tuple]:
+    """``(folder, item)`` of every orphan sidecar (no source next to it) that
+    is younger than the settle window: its own ``modifiedTime``, or the newest
+    change in its folder, is within ``settle_s``. The logs folder and the
+    duplicates quarantine are never "waiting" (they never block anyway)."""
+    window = orphan_settle_s() if settle_s is None else settle_s
+    if window <= 0:
+        return []
+    out: list[tuple] = []
+    for folder, items in tree.files.items():
+        if folder.startswith("98-logs") or folder.startswith(DUPLICATES_PREFIX):
+            continue
+        siblings = {nfc(i.name) for i in items}
+        ages = [a for i in items if (a := _age_seconds(i.modified, now)) is not None]
+        newest = min(ages) if ages else None
+        for item in items:
+            n = nfc(item.name)
+            if not (n.endswith(".md") and SOURCE_EXT_RE.search(n[:-3])):
+                continue
+            if _is_sidecar(n, siblings):
+                continue
+            age = _age_seconds(item.modified, now)
+            young = [a for a in (age, newest) if a is not None and a < window]
+            if young:
+                out.append((folder, item))
+    return out
+
+
 # ── preflight ────────────────────────────────────────────────────────
 
 
-def preflight(drive, tree: Tree, contract: Contract) -> list[Gate]:
+def preflight(
+    drive, tree: Tree, contract: Contract, *, now: datetime | None = None, settle_s=None
+) -> list[Gate]:
+    """The blocking gates of a run. With ``now``, an orphan sidecar still inside
+    the settle window (#600, ``waiting_sidecars``) does not fail "every sidecar
+    has its source"; it is reported as the non-blocking
+    ``sidecar_waiting_for_source`` (a count). Without ``now`` every orphan blocks."""
     gates: list[Gate] = []
 
     names = list(tree.folders)
@@ -354,17 +418,28 @@ def preflight(drive, tree: Tree, contract: Contract) -> list[Gate]:
 
     orphans: list[str] = []
     quarantined: list[str] = []
+    waiting = (
+        {(f, nfc(i.name)) for f, i in waiting_sidecars(tree, now, settle_s)}
+        if now is not None
+        else set()
+    )
     for folder, items in tree.files.items():
         siblings = {nfc(i.name) for i in items}
         for n in siblings:
             if n.endswith(".md") and SOURCE_EXT_RE.search(n[:-3]) and not _is_sidecar(n, siblings):
                 if folder.startswith("98-logs"):
                     continue
+                if (folder, n) in waiting:
+                    continue  # #600: a manual move still syncing, reported below
                 # The duplicates folder is the quarantine: a sidecar parked there
                 # without its source was put there on purpose — report, never block.
                 bucket = quarantined if folder.startswith(DUPLICATES_PREFIX) else orphans
                 bucket.append(f"{folder}/{n}")
     gates.append(Gate("every sidecar has its source", not orphans, ", ".join(orphans[:10])))
+    if waiting:
+        gates.append(
+            Gate(SIDECAR_WAITING_FOR_SOURCE, False, f"{len(waiting)} sidecar(s)", blocking=False)
+        )
     if quarantined:
         gates.append(
             Gate(
@@ -884,6 +959,28 @@ class Runner:
         self._preview_requeue = self.opts.dry_run and self._readme_vocab_ok
         self.report.contract_version = contract.version
 
+        # #600: a pair still syncing (a sidecar here, its source not yet) is a
+        # folder that has not settled: stop before anything is written (no
+        # canary, no state files) and let the next poll try again.
+        waiting = waiting_sidecars(tree, self.now)
+        if waiting:
+            self.report.status = "deferred"
+            self.report.code = self.report.blocked = SIDECAR_WAITING_FOR_SOURCE
+            self.report.waiting_for_source = len(waiting)
+            self.report.gates.append(
+                Gate(
+                    SIDECAR_WAITING_FOR_SOURCE,
+                    False,
+                    f"{len(waiting)} sidecar(s)",
+                    blocking=False,
+                )
+            )
+            self.report.message = (
+                f"{SIDECAR_WAITING_FOR_SOURCE}: {len(waiting)} sidecar(s) without their"
+                " source yet (a move still syncing) — retry at the next poll"
+            )
+            return
+
         if not self.opts.dry_run:
             self._clear_stale_canary(tree)
             try:
@@ -902,7 +999,7 @@ class Runner:
         # From here on the canary exists: always log the outcome and clean up,
         # including a preflight abort (a run that stops and explains is a success).
         try:
-            self.report.gates.extend(preflight(self.drive, tree, contract))
+            self.report.gates.extend(preflight(self.drive, tree, contract, now=self.now))
             for g in self.report.gates:
                 if not g.ok and not g.blocking:
                     self.report.flags.append(f"{g.name}: {g.detail} (not processed)")
@@ -2070,7 +2167,10 @@ class Runner:
     def _recheck(self, contract: Contract) -> None:
         """RECONCILE: re-run the gates after a writing run; Drive failing mid-run is loud."""
         fresh = walk(self.drive, self.root_id)
-        failed = [g for g in preflight(self.drive, fresh, contract) if not g.ok and g.blocking]
+        # a person's move that started mid-run is still syncing: not a failure
+        # of this run (#600); the next run's preflight waits for it
+        gates = preflight(self.drive, fresh, contract, now=datetime.now(UTC))
+        failed = [g for g in gates if not g.ok and g.blocking]
         if failed:
             msg = "DRIVE CHANGED DURING RUN: " + "; ".join(f"{g.name} ({g.detail})" for g in failed)
             self.report.flags.insert(0, msg)
@@ -2329,6 +2429,9 @@ class Probe:
     pending: dict[str, str] = field(default_factory=dict)  # file id -> label
     newest_age_s: float | None = None  # youngest file in the inbox / root
     canary: bool = False  # a leftover canary: a run must recover or report it
+    # #600: orphan sidecars inside the settle window (a move still syncing);
+    # their age also lowers ``newest_age_s`` so continuous mode waits
+    waiting_for_source: int = 0
     # Every inbox/root document with its review flag; None when this probe read
     # no sidecars (an idle repeat of an unchanged tree, or no README).
     inbox: list[InboxEntry] | None = None
@@ -2376,6 +2479,12 @@ def probe(
         if nfc(i.name) not in ROOT_STATE_FILES and i.name != CANARY
     ]
     ages = [a for i in inbox_items if (a := _age_seconds(i.modified, now)) is not None]
+    # #600: a sidecar waiting for its source makes the tree "not settled" the
+    # same way a fresh upload does: the caller waits for the settle window.
+    waiting = waiting_sidecars(tree, now)
+    result.waiting_for_source = len(waiting)
+    if waiting:
+        ages.append(0.0)
     result.newest_age_s = min(ages) if ages else None
     if result.signature == idle_signature:
         return result
