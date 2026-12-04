@@ -232,6 +232,11 @@ class PatientsMixin:
             updates.append("display_name = ?")
             params.append(display_name)
         if caregiver_email is not None:
+            # #1136 security review: a crafted address is never stored
+            from oncofiles.lifecycle_mail import caregiver_email_error
+
+            if caregiver_email.strip() and caregiver_email_error(caregiver_email):
+                raise ValueError("caregiver_email holds an invalid e-mail address")
             updates.append("caregiver_email = ?")
             params.append(caregiver_email)
         if diagnosis_summary is not None:

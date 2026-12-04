@@ -82,6 +82,9 @@ KICK_DEDUPE_S = 3600  # one reauth attempt per patient and reason per hour (in m
 REAUTH_REASONS = ("needs_reauth", "folder_not_found")
 REVIEW_RESULTS = ("review_needed", "review")  # curated run report results held for a person
 TRIAL_DAYS = 30
+# Migration 115's date: a patient without a consent row created before it is
+# a legacy patient the sign-in backfill may verify (security review).
+SIGN_IN_BACKFILL_CUTOFF = "2026-12-05T00:00:00Z"
 
 # The landing's tokens (landing.html :root), as plain hex for mail clients.
 NAVY = "#000059"
@@ -1072,12 +1075,32 @@ async def record_verified_recipient(db, patient_id: str, email: str | None) -> b
         return False
 
 
+async def _created_by_signer(db, patient, email: str) -> bool:
+    """Security review: the sign-in backfill trusts a patient only when the
+    signed-in person created it (its consent row carries the keyed hash of
+    this e-mail), or it is a legacy patient (no consent row, created before
+    ``SIGN_IN_BACKFILL_CUTOFF``). An attacker-created patient that merely
+    lists the victim as caregiver never qualifies."""
+    from oncofiles.secrets_keys import caller_email_hash
+
+    consents = await db.get_patient_consents(patient_id=patient.patient_id)
+    if consents:
+        mine = caller_email_hash(email)
+        return bool(mine) and any(
+            c.get("caller_email_hash") and hmac.compare_digest(c["caller_email_hash"], mine)
+            for c in consents
+        )
+    created = _parse_instant(getattr(patient, "created_at", None))
+    cutoff = _parse_instant(SIGN_IN_BACKFILL_CUTOFF)
+    return created is not None and created < cutoff
+
+
 async def note_sign_in(db, email: str | None) -> int:
     """A Google-verified dashboard sign-in: for every patient whose FIRST
-    caregiver address canonically equals ``email`` and that has no verified
-    recipient yet (e.g. created before migration 115), record it. Runs
-    whatever the switch says (it sends nothing). Never raises; returns how
-    many patients were updated."""
+    caregiver address canonically equals ``email``, that has no verified
+    recipient yet and that this person created (``_created_by_signer``),
+    record it. Runs whatever the switch says (it sends nothing). Never
+    raises; returns how many patients were updated."""
     try:
         wanted = recipient_hash(email)
         if not wanted:
@@ -1090,6 +1113,9 @@ async def note_sign_in(db, email: str | None) -> int:
             if recipient_hash(first) != wanted:
                 continue
             if await db.get_lifecycle_recipient_hash(patient_id=patient.patient_id):
+                continue
+            if not await _created_by_signer(db, patient, email):
+                _count("sign_in_not_creator")
                 continue
             await db.set_lifecycle_recipient_hash(patient_id=patient.patient_id, value=wanted)
             updated += 1

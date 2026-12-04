@@ -117,14 +117,27 @@ async def test_create_patient_keeps_multi_caregiver_lists(db):
 # ── verified recipient at sign-in ────────────────────────────────────────
 
 
-async def test_sign_in_verifies_a_patient_created_before_the_column(db, smtp):
-    await _setup(db, verified=False)  # e.g. created before migration 115
+async def _consent(db: Database, pid: str, email: str) -> None:
+    from oncofiles.secrets_keys import caller_email_hash
+
+    await db.db.execute(
+        "INSERT INTO patient_consents (patient_id, consent_version, caller_email_hash, "
+        "is_admin, kind) VALUES (?, 'synthetic-1136', ?, 0, 'wizard')",
+        (pid, caller_email_hash(email)),
+    )
+    await db.db.commit()
+
+
+async def test_sign_in_verifies_your_own_patient(db, smtp):
+    await _setup(db, verified=False)
+    await _consent(db, PID, CARER)  # this caregiver created the patient
     other = "00000000-0000-4000-8000-00000000d136"
     await db.db.execute(
         "INSERT INTO patients (patient_id, slug, display_name, caregiver_email) VALUES (?,?,?,?)",
         (other, "synth-1136-d", "Invented Second", "first1136@example.com, " + CARER),
     )
     await db.db.commit()
+    await _consent(db, other, CARER)
     assert await lifecycle_mail.note_sign_in(db, CARER) == 1
     assert await db.get_lifecycle_recipient_hash(patient_id=PID) == (
         lifecycle_mail.recipient_hash(CARER)
@@ -132,6 +145,30 @@ async def test_sign_in_verifies_a_patient_created_before_the_column(db, smtp):
     # only where the signed-in address is the FIRST caregiver
     assert await db.get_lifecycle_recipient_hash(patient_id=other) is None
     assert await lifecycle_mail.send_welcome(db, PID) == "sent"
+
+
+async def test_sign_in_never_verifies_an_attacker_created_patient(db, smtp):
+    """An attacker creates a patient listing the victim as caregiver: the
+    victim signing in does not make the victim's address a mail target."""
+    await _setup(db, verified=False)
+    await _consent(db, PID, "attacker1136@example.net")
+    assert await lifecycle_mail.note_sign_in(db, CARER) == 0
+    assert await db.get_lifecycle_recipient_hash(patient_id=PID) is None
+    assert lifecycle_mail.counters().get("sign_in_not_creator") == 1
+
+
+async def test_sign_in_needs_a_consent_row_after_the_cutoff(db):
+    await _setup(db, verified=False)  # created in 2031, no consent row
+    assert await lifecycle_mail.note_sign_in(db, CARER) == 0
+    assert await db.get_lifecycle_recipient_hash(patient_id=PID) is None
+
+
+async def test_sign_in_verifies_a_legacy_patient_before_the_cutoff(db):
+    await _setup(db, verified=False, created="2026-11-01 08:15:00")  # no consent row
+    assert await lifecycle_mail.note_sign_in(db, CARER) == 1
+    assert await db.get_lifecycle_recipient_hash(patient_id=PID) == (
+        lifecycle_mail.recipient_hash(CARER)
+    )
 
 
 async def test_sign_in_never_overwrites_a_verified_recipient(db):
@@ -220,3 +257,13 @@ def test_lifecycle_send_is_an_operator_tool():
 
 def test_fake_smtp_is_the_transport():
     assert fake_smtp.SMTP_ENV["SMTP_HOST"].endswith(".invalid")
+
+
+@pytest.mark.parametrize("crafted", CRAFTED[:6])
+async def test_update_patient_never_stores_a_crafted_caregiver(db, crafted):
+    await _setup(db)
+    with pytest.raises(ValueError):
+        await db.update_patient(PID, caregiver_email=crafted)
+    assert (await db.get_patient(PID)).caregiver_email == CARER
+    await db.update_patient(PID, caregiver_email=f"{CARER}, second1136@example.com")
+    assert (await db.get_patient(PID)).caregiver_email.startswith(CARER)
