@@ -68,6 +68,15 @@ it gave one): that line becomes its ``date_evidence``
 (``derived.date_evidence_from = page_heading``) and the same checks run again.
 Two such lines with different dates: never a pick. The date is always one
 printed on the line naming the examination, never computed.
+
+An imaging item needs an imaging examination (#1158): after the report's
+examination adopted its items, a lesion / finding / conclusion whose printed
+examination name holds no imaging modality (a physical examination line, an
+endoscopy), or that names none on a document that is not an imaging report,
+is dropped (``drop_not_imaging``, counted as ``not_imaging_examination``).
+A "- " bullet naming no examination takes the dated modality header line
+directly above its bullet block (``bullet_header``). Day/month/year dates
+with slashes read like dotted ones; a two-digit year only when anchored.
 """
 
 from __future__ import annotations
@@ -78,7 +87,13 @@ from datetime import date
 
 from oncofiles.curated import verifier as _lab_verifier
 from oncofiles.curated.reread_verify import date_printed
-from oncofiles.curated.verifier import _birth_isos, _value_pattern, parse_printed_date, ws
+from oncofiles.curated.verifier import (
+    _birth_isos,
+    _value_pattern,
+    anchor_two_digit_year,
+    parse_printed_date,
+    ws,
+)
 
 # 2: reasoning-channel items never machine; 3: printed date forms "5.3.27"
 # and month names ("5. marca 2027", "marec 2027", Slovak and Czech) parse;
@@ -107,8 +122,16 @@ from oncofiles.curated.verifier import _birth_isos, _value_pattern, parse_printe
 # also the report's own examination (#1104 v18);
 # 12: evidence quoted from a markdown table row is found with table syntax as
 # whitespace, inside one row only, never across two rows, and only on word /
-# number boundaries (the lab verifier's ``evidence_match``, #812)
-CLINICAL_VERIFIER_VERSION = 12
+# number boundaries (the lab verifier's ``evidence_match``, #812);
+# 13: day/month/year dates with "/" ("21/11/2031") read like the dotted form,
+# a two-digit year ("7/11/31") only when anchored (``anchor_two_digit_year``,
+# never a guessed century); an imaging item (lesion / finding / conclusion)
+# whose examination names no imaging modality (a physical examination, an
+# endoscopy) is dropped as ``not_imaging_examination`` (``drop_not_imaging``);
+# a "- " bullet item without an examination of its own takes the dated
+# modality header line right above its bullet block (``bullet_header``)
+# (#1158)
+CLINICAL_VERIFIER_VERSION = 13
 
 # answer key -> fields whose (non-empty) value must occur inside the evidence
 TOKEN_FIELDS: dict[str, tuple[str, ...]] = {
@@ -219,6 +242,10 @@ _NUMERIC = re.compile(r"\d+(?:[.,]\d+)?")
 _MONTH_YEAR = re.compile(r"^\s*(\d{1,2})\s*[./]\s*((?:19|20)\d{2})\s*$")
 _YEAR = re.compile(r"^\s*((?:19|20)\d{2})\s*$")
 _DMY2 = re.compile(r"^\s*(\d{1,2})\.\s?(\d{1,2})\.\s?(\d{2})\s*$")  # "5.3.27"
+# day/month/year with slashes (#1158): "21/11/2031"; "7/11/31" only anchored
+_DMY_SLASH = re.compile(r"^\s*(\d{1,2})/(\d{1,2})/(\d{4})\s*$")
+_DMY2_SLASH = re.compile(r"^\s*(\d{1,2})/(\d{1,2})/(\d{2})\s*$")
+_SLASH_DATE = re.compile(r"(?<![\d/])(\d{1,2})/(\d{1,2})/(\d{4}|\d{2})(?![\d/])")
 _NAMED = re.compile(r"^\s*(?:(\d{1,2})\.\s*)?([^\W\d_]+)\s+((?:19|20)\d{2})\s*$")
 # Slovak and Czech month names (nominative, genitive, locative), without
 # diacritics: a printed form, so data, not layout.
@@ -241,7 +268,8 @@ _MONTHS = {
     for w in words.split()
 }  # fmt: skip
 _DATE_LIKE = re.compile(
-    r"\d{1,2}\.\s?\d{1,2}\.\s?\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}\s?[./]\s?(?:19|20)\d{2}"
+    r"(?<![\d/])\d{1,2}/\d{1,2}/(?:\d{4}|\d{2})(?![\d/])"
+    r"|\d{1,2}\.\s?\d{1,2}\.\s?\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}\s?[./]\s?(?:19|20)\d{2}"
     r"|\b\d{1,2}:\d{2}\b"
 )
 _NAMED_LIKE = re.compile(r"(?<!\w)(?:\d{1,2}\.\s*)?([^\W\d_]+)\s+(?:19|20)\d{2}(?!\d)")
@@ -277,15 +305,45 @@ def _month_number(word: str) -> int | None:
     return _MONTHS.get("".join(c for c in plain if not unicodedata.combining(c)))
 
 
-def parse_any_date(printed: str | None) -> tuple[str | None, str | None]:
-    """(iso, precision): '5.3.2027' / '5.3.27' / '5. marca 2027' →
-    ('2027-03-05', 'day'), '03/2027' / 'marec 2027' → ('2027-03', 'month'),
-    '2027' → ('2027', 'year'). Never guesses a day or a year."""
+def slash_as_dots(text: str | None) -> str:
+    """``text`` with every day/month/year slash date written with dots
+    ("21/11/2031" → "21.11.2031"), for the printed-date lookups (#1158)."""
+    return _SLASH_DATE.sub(lambda m: f"{m.group(1)}.{m.group(2)}.{m.group(3)}", text or "")
+
+
+def day_printed(iso: str, text: str) -> bool:
+    """``reread_verify.date_printed``, also for a day printed with slashes."""
+    return date_printed(iso, text) or (
+        "/" in (text or "") and date_printed(iso, slash_as_dots(text))
+    )
+
+
+def parse_any_date(
+    printed: str | None, *, page: str | None = None, document_date: str | None = None
+) -> tuple[str | None, str | None]:
+    """(iso, precision): '5.3.2027' / '5.3.27' / '21/11/2031' / '5. marca 2027'
+    → ('2027-03-05', 'day'), '03/2027' / 'marec 2027' → ('2027-03', 'month'),
+    '2027' → ('2027', 'year'). Never guesses a day or a year. A slash date with
+    a two-digit year ('7/11/31', #1158) is read only when ``page`` prints that
+    day with a four-digit year or it is the ``document_date``
+    (``verifier.anchor_two_digit_year``); otherwise unparsed."""
     if not printed:
         return None, None
     full = parse_printed_date(printed)
     if full:
         return full, "datetime" if "T" in full else "day"
+    if m := _DMY_SLASH.match(printed):
+        d, mo, y = (int(g) for g in m.groups())
+        try:
+            return date(y, mo, d).isoformat(), "day"
+        except ValueError:
+            return None, None
+    if m := _DMY2_SLASH.match(printed):
+        if page is None and document_date is None:
+            return None, None
+        d, mo, yy = m.groups()
+        anchored = anchor_two_digit_year(f"{d}.{mo}.{yy}", slash_as_dots(page), document_date)
+        return (anchored[0][:10], "day") if anchored else (None, None)
     if m := _DMY2.match(printed):  # two-digit year: 00-68 → 20xx (strptime's %y)
         d, mo, yy = (int(g) for g in m.groups())
         try:
@@ -338,13 +396,14 @@ def _num(s: str | None) -> float | None:
     return float(s.strip().replace(",", "."))
 
 
-def _check_date(printed: str, *, evidence: str, page: str, births: set[str], reasons: list):
-    iso, precision = parse_any_date(printed)
+def _check_date(printed: str, *, evidence: str, page: str, births: set[str], reasons: list,
+                document_date: str | None = None):  # fmt: skip
+    iso, precision = parse_any_date(printed, page=page, document_date=document_date)
     if iso is None:
         reasons.append("date_unparsed")
         return None
     if precision in ("day", "datetime") and not re.search(r"[^\W\d_]", printed):
-        on_page, in_evidence = date_printed(iso[:10], page), date_printed(iso[:10], evidence)
+        on_page, in_evidence = day_printed(iso[:10], page), day_printed(iso[:10], evidence)
     else:  # month / year, or a day with a month name: the printed form itself
         needle = re.compile(rf"(?<!\w){re.escape(ws(printed))}(?!\w)", re.I)
         on_page, in_evidence = bool(needle.search(page)), bool(needle.search(evidence))
@@ -587,8 +646,12 @@ HEADING_DATE_WINDOW = 40
 HEADING_NEXT_LINE_MAX = 40
 RESCUE_CODES = (
     "picked", "date_from_line_above", "no_modality", "no_line", "ambiguous_dates",
-    "checks_failed", "document_date",
+    "checks_failed", "document_date", "bullet_header",
 )  # fmt: skip
+# a "- " bullet block under a dated modality header line (#1158): the header
+# is short, prints exactly one day and names a modality once its date is out
+BULLET_HEADER_MAX = 80
+_BULLET_LINE = re.compile(r"^-\s+")
 # the date line ABOVE an examination heading (#1104 v18): a result printout
 # opens each block with a short line holding the block's date (and time), then
 # maybe a stray separator and a modality label, then the examination heading
@@ -637,7 +700,9 @@ def _date_tokens(text: str):
             yield m.group(0), m.start(), m.end()
 
 
-def heading_fields(fields: dict, page_text: str) -> tuple[dict | None, str]:
+def heading_fields(
+    fields: dict, page_text: str, *, document_date: str | None = None
+) -> tuple[dict | None, str]:
     """(``{"date_evidence", "exam_date_as_printed"}``, code) from the ONE page
     heading of the item's examination (#1104 v16, v17): a line holding every
     significant word of the examination name (folded) and a printed day or
@@ -651,10 +716,11 @@ def heading_fields(fields: dict, page_text: str) -> tuple[dict | None, str]:
     if not exam or not imaging_exam.modality_of(exam):
         return None, "no_modality"
     printed = fields.get("exam_date_as_printed")
-    want = parse_any_date(printed)[0] if printed else None
+    page = page_text or ""
+    want = parse_any_date(printed, page=page, document_date=document_date)[0] if printed else None
     if printed and not want:
         return None, "no_line"
-    lines = [ws(x) for x in (page_text or "").split("\n")]
+    lines = [ws(x) for x in page.split("\n")]
     hits: dict[str, tuple[str, str]] = {}
     for i, line in enumerate(lines):
         folded = imaging_exam.fold(line)
@@ -664,7 +730,7 @@ def heading_fields(fields: dict, page_text: str) -> tuple[dict | None, str]:
         nxt = next((x for x in lines[i + 1 : i + 2] if x), "")
         joined = f"{line} {nxt}" if nxt and len(nxt) <= HEADING_NEXT_LINE_MAX else line
         for text, a, b in _date_tokens(joined):
-            iso, precision = parse_any_date(text)
+            iso, precision = parse_any_date(text, page=page, document_date=document_date)
             if not iso or precision not in ("day", "datetime", "month"):
                 continue
             if want:
@@ -682,11 +748,14 @@ def heading_fields(fields: dict, page_text: str) -> tuple[dict | None, str]:
     return {"date_evidence": line, "exam_date_as_printed": printed or text}, "picked"
 
 
-def _day_dates(text: str) -> list[tuple[str, str]]:
-    """(iso, printed) of every full printed day in ``text`` (times ignored)."""
+def _day_dates(
+    text: str, page: str | None = None, document_date: str | None = None
+) -> list[tuple[str, str]]:
+    """(iso, printed) of every full printed day in ``text`` (times ignored);
+    ``page`` / ``document_date`` anchor a two-digit year (#1158)."""
     out = []
     for printed, _a, _b in _date_tokens(text):
-        iso, precision = parse_any_date(printed)
+        iso, precision = parse_any_date(printed, page=page, document_date=document_date)
         if iso and precision in ("day", "datetime"):
             out.append((iso[:10], printed))
     return out
@@ -705,7 +774,9 @@ def _separator_like(line: str) -> bool:
     )
 
 
-def date_above(fields: dict, page_text: str) -> tuple[dict | None, str]:
+def date_above(
+    fields: dict, page_text: str, *, document_date: str | None = None
+) -> tuple[dict | None, str]:
     """(``{"date_evidence", "exam_date_as_printed"}``, code) from the date line
     ABOVE the item's examination heading (#1104 v18): for every page line
     holding the examination name (``exam_words_in``), the nearest line above
@@ -723,12 +794,12 @@ def date_above(fields: dict, page_text: str) -> tuple[dict | None, str]:
     if not exam or not imaging_exam.modality_of(exam):
         return None, "no_modality"
     printed = fields.get("exam_date_as_printed")
-    want = parse_any_date(printed)[0] if printed else None
-    raw = (page_text or "").split("\n")
-    lines = [ws(x) for x in raw]
+    page = page_text or ""
+    want = parse_any_date(printed, page=page, document_date=document_date)[0] if printed else None
+    lines = [ws(x) for x in page.split("\n")]
     hits: dict[str, tuple[str, str]] = {}
     for i, line in enumerate(lines):
-        if not line or not exam_words_in(exam, line) or _day_dates(line):
+        if not line or not exam_words_in(exam, line) or _day_dates(line, page, document_date):
             continue  # a heading that prints its own date is heading_fields' case
         seen = 0
         for j in range(i - 1, -1, -1):
@@ -738,7 +809,7 @@ def date_above(fields: dict, page_text: str) -> tuple[dict | None, str]:
             seen += 1
             if seen > ABOVE_MAX_LINES:
                 break
-            days = _day_dates(above)
+            days = _day_dates(above, page, document_date)
             if len(above) <= ABOVE_DATE_LINE_MAX and len(days) == 1:
                 iso, text = days[0]
                 if not want or iso == want[:10]:
@@ -757,6 +828,48 @@ def date_above(fields: dict, page_text: str) -> tuple[dict | None, str]:
     )
 
 
+def bullet_header(
+    evidence: str | None, page_text: str | None, *, document_date: str | None = None
+) -> dict | None:
+    """The examination fields of a "- " bullet item that names none (#1158):
+    the page line holding the item's evidence starts with "- ", the lines
+    above it up to the first other line are "- " bullets too, and that first
+    line (directly above the block, no blank line between) is short
+    (``BULLET_HEADER_MAX``), prints exactly one full day and, without that
+    date, names an imaging modality ("21/11/2031 CT brucha"). Returns
+    ``{"exam_as_printed", "exam_date_as_printed", "date_evidence"}`` copied
+    from that header line, or None (no such line, or two different headers
+    for the same evidence: never a pick). Generic shapes only."""
+    from oncofiles.curated import imaging_exam
+
+    core = _BULLET_LINE.sub("", ws(evidence))
+    if not core:
+        return None
+    page = page_text or ""
+    lines = [ws(x) for x in page.split("\n")]
+    hits: dict[tuple[str, str], dict] = {}
+    for i, line in enumerate(lines):
+        if not _BULLET_LINE.match(line) or core not in line:
+            continue
+        j = i - 1
+        while j >= 0 and _BULLET_LINE.match(lines[j]):
+            j -= 1
+        header = lines[j] if j >= 0 else ""
+        if not header or len(header) > BULLET_HEADER_MAX:
+            continue
+        days = _day_dates(header, page, document_date)
+        if len(days) != 1:
+            continue
+        iso, printed = days[0]
+        name = ws(header.replace(printed, " ", 1)).strip(" :-–,")
+        if not imaging_exam.modality_of(name):
+            continue
+        hits.setdefault((iso, imaging_exam.fold(name)), {
+            "exam_as_printed": name, "exam_date_as_printed": printed, "date_evidence": header,
+        })  # fmt: skip
+    return next(iter(hits.values())) if len(hits) == 1 else None
+
+
 def _examination(fields, evidence, page, births, reasons, derived, dates, page_text=None,
                  report_date=None):  # fmt: skip
     """``_examination_once``; for a lesion / finding / conclusion whose
@@ -768,10 +881,29 @@ def _examination(fields, evidence, page, births, reasons, derived, dates, page_t
     for a quote or history (``document_date``: a visit header line above a
     quoted heading). ``derived["heading_rescue"]`` records the outcome (a
     ``RESCUE_CODES`` code, or ``blocked:<reason>`` when a failing reference
-    could not be retried) for the preview diagnostics."""
+    could not be retried) for the preview diagnostics. An item naming no
+    examination at all first tries ``bullet_header`` (#1158); when its header
+    passes every check the header's name, date and line become the item's
+    examination fields (copied from the page)."""
+    if (
+        page_text is not None
+        and not ws(fields.get("exam_as_printed"))
+        and not fields.get("exam_date_as_printed")
+    ):
+        alt = bullet_header(evidence, page_text, document_date=report_date)
+        if alt:
+            alt_own: list[str] = []
+            alt_found: dict = {}
+            _examination_once({**fields, **alt}, evidence, page, births, alt_own, alt_found,
+                              dates, report_date)  # fmt: skip
+            if not alt_own and alt_found.get("exam_date"):
+                fields.update(alt)
+                derived.update(alt_found, date_evidence_from="bullet_header",
+                               heading_rescue="bullet_header")  # fmt: skip
+                return
     own: list[str] = []
     found: dict = {}
-    _examination_once(fields, evidence, page, births, own, found, dates)
+    _examination_once(fields, evidence, page, births, own, found, dates, report_date)
     undated = (
         not own and not found.get("exam_date") and not fields.get("exam_date_as_printed")
         and not dates.get("date") and bool(fields.get("exam_as_printed"))
@@ -782,7 +914,7 @@ def _examination(fields, evidence, page, births, reasons, derived, dates, page_t
         # it. The code reported when neither works is the most telling one.
         codes: list[str] = []
         for finder, source in ((heading_fields, "page_heading"), (date_above, "line_above")):
-            alt, found_code = finder(fields, page_text)
+            alt, found_code = finder(fields, page_text, document_date=report_date)
             if not alt:
                 codes.append(found_code)
                 continue
@@ -794,7 +926,7 @@ def _examination(fields, evidence, page, births, reasons, derived, dates, page_t
             alt_own: list[str] = []
             alt_found: dict = {}
             _examination_once({**fields, **alt}, evidence, page, births, alt_own, alt_found,
-                              dates)  # fmt: skip
+                              dates, report_date)  # fmt: skip
             if not alt_own and alt_found.get("exam_date"):
                 derived.update(alt_found, date_evidence_from=source,
                                heading_rescue=found_code)  # fmt: skip
@@ -809,7 +941,8 @@ def _examination(fields, evidence, page, births, reasons, derived, dates, page_t
     derived.update(found)
 
 
-def _examination_once(fields, evidence, page, births, reasons, derived, dates) -> None:
+def _examination_once(fields, evidence, page, births, reasons, derived, dates,
+                      report_date=None) -> None:  # fmt: skip
     """The examination of a lesion / finding / conclusion (#1104): the date
     must be printed on the page AND inside ``date_evidence`` (or the item's
     own evidence), the evidence line on the page, the examination words in
@@ -833,7 +966,8 @@ def _examination_once(fields, evidence, page, births, reasons, derived, dates) -
         printed = None
     if printed:
         found: list[str] = []
-        d = _check_date(printed, evidence=scope, page=page, births=births, reasons=found)
+        d = _check_date(printed, evidence=scope, page=page, births=births, reasons=found,
+                        document_date=report_date)  # fmt: skip
         own += [r if r == "birth_date" else f"exam_{r}" for r in found]
         precision = "day" if d and d["precision"] == "datetime" else (d or {}).get("precision")
         if d and precision not in imaging_exam.PRECISIONS:
@@ -906,7 +1040,7 @@ def _report_examination(fields, evidence, page, births, reasons, derived, dates,
     and inside ``date_evidence`` (``_examination``). It is dated by that
     printed date only; no printed date → no date, ``date_missing``. Its
     context follows the category like an imaging procedure's."""
-    _examination(fields, evidence, page, births, reasons, derived, dates, page_text)
+    _examination(fields, evidence, page, births, reasons, derived, dates, page_text, report_date)
     exam_date = derived.get("exam_date")
     if exam_date:
         dates["date"] = {"iso": exam_date["iso"], "precision": exam_date["precision"],
@@ -1025,6 +1159,45 @@ def adopt_report_examination(items: list[dict], document_category: str | None) -
     return linked
 
 
+NOT_IMAGING_REASON = "not_imaging_examination"
+
+
+def is_imaging_item(item: dict, document_category: str | None) -> bool:
+    """A lesion / finding / conclusion is imaging only when its examination
+    is one (#1158): it has an examination identity (which needs a modality),
+    or its printed examination name holds an imaging modality
+    (``imaging_exam.modality_of``), or it names none and the document IS an
+    imaging report (its own examination). A physical examination line, an
+    endoscopy or a finding naming no examination on any other document is
+    not imaging. Every other kind is not concerned (True)."""
+    from oncofiles.curated import imaging_exam
+
+    if item["kind"] not in EXAM_KINDS:
+        return True
+    if (item.get("derived") or {}).get("examination"):
+        return True
+    exam = ws((item.get("fields") or {}).get("exam_as_printed"))
+    if exam:
+        return imaging_exam.modality_of(exam) is not None
+    return (document_category or "") in REPORT_CATEGORIES
+
+
+def drop_not_imaging(
+    items: list[dict], document_category: str | None
+) -> tuple[list[dict], dict[str, int]]:
+    """(kept items, {kind: dropped count}): imaging items whose examination is
+    not imaging (``is_imaging_item``) are dropped, never stored and never
+    guessed; the caller counts them as ``<kind>:not_imaging_examination``.
+    Run after ``adopt_report_examination`` (a linked item is imaging)."""
+    kept, gone = [], {}
+    for it in items:
+        if is_imaging_item(it, document_category):
+            kept.append(it)
+        else:
+            gone[it["kind"]] = gone.get(it["kind"], 0) + 1
+    return kept, gone
+
+
 def verify_item(  # noqa: PLR0912, PLR0915
     cand: dict,
     *,
@@ -1084,7 +1257,7 @@ def verify_item(  # noqa: PLR0912, PLR0915
     for field in DATE_FIELDS[kind]:
         if fields.get(field):
             d = _check_date(fields[field], evidence=evidence, page=page, births=births,
-                            reasons=reasons)  # fmt: skip
+                            reasons=reasons, document_date=report_date)  # fmt: skip
             if d:
                 dates[_short(field)] = d
 

@@ -3874,6 +3874,10 @@ def _clinical_totals(report: list[dict]) -> dict:
         "unverified_reasons": dict(sorted(reasons.items())),
         "stored": stored,
         "rerun": rerun,
+        # #1158: imaging items of no imaging examination, dropped (counts only)
+        "not_imaging_examination": sum(
+            int(((r.get("imaging") or {}).get("not_imaging_examination")) or 0) for r in report
+        ),
     }
     # the atomic replace mode only: absent otherwise, so a default run reports
     # exactly what it reported before
