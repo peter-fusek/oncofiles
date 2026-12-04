@@ -193,7 +193,7 @@ def _verify(vocab, cand, page=RAD, category="imaging", report_date=REPORT_DAY, b
 
 
 def test_an_imaging_document_asks_for_its_examination():
-    assert lx.EXTRACTOR_VERSION == "llm-clinical-v17" and vc.CLINICAL_VERIFIER_VERSION == 10
+    assert lx.EXTRACTOR_VERSION == "llm-clinical-v18" and vc.CLINICAL_VERIFIER_VERSION == 11
     assert lx.profile_for("oncology", "imaging") == lx.IMAGING_REPORT
     # v16: the page request asks for the imaging kinds, the examination is its
     # own request on the head of page one (never split with a long page)
@@ -222,14 +222,19 @@ async def test_the_examination_is_verified_from_header_and_date_line(db):
     assert item["dates"]["date"] == {"iso": EXAM_DAY, "precision": "day", "printed": EXAM_PRINTED}
     assert item["derived"]["context"] == "this_examination"
     assert item["derived"]["examination"]["key"] == f"CT|{EXAM_DAY}|hrudnika brucha panvy"
-    # the date line does not print the date → no examination date
+    # the date line does not print the date: v18 rescues it from the page (the
+    # date printed on the line right below the name)
     wrong = _verify(vocab, _cand("examinations", **_examination(line=RAD_LINES[3])))
-    assert "exam_date_not_in_evidence" in wrong["reasons"] and "date" not in wrong["dates"]
+    assert wrong["reasons"] == [] and wrong["dates"]["date"]["iso"] == EXAM_DAY
     # a name the page does not print
     other = _verify(vocab, _cand("examinations", **_examination(exam="MR mozgu")))
     assert "exam_not_in_evidence" in other["reasons"]
-    # no printed date: no date, never the report's
-    undated = _verify(vocab, _cand("examinations", **_examination(day=None, line=None)))
+    # the date given nowhere: taken from the page next to the name, never the report's
+    named = _verify(vocab, _cand("examinations", **_examination(day=None, line=None)))
+    assert named["dates"]["date"]["iso"] == EXAM_DAY and named["reasons"] == []
+    # no printed date anywhere near the name: no date, never the report's
+    bare = RAD.replace(RAD_LINES[2], "Popis nálezu:")
+    undated = _verify(vocab, _cand("examinations", **_examination(day=None, line=None)), bare)
     assert undated["reasons"] == ["date_missing"] and "date" not in undated["dates"]
     assert "examination" not in undated["derived"]
     # the examination date is a birth date
