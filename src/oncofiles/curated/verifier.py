@@ -76,7 +76,13 @@ from oncofiles.curated.reread_verify import date_printed
 # own (document date) gets ``date_unknown`` instead of passing as machine, and
 # so does a ``date_role == "report"`` date on a non-lab-sheet document
 # (``is_report_category``), as the rule path treats report-quoted values.
-VERIFIER_VERSION = 5
+# v6 (#812): evidence quoted from a markdown table row is found with table
+# syntax ("|", rule lines, "<br>") as whitespace on page and evidence alike,
+# inside ONE row only (``evidence_match``, metadata ``evidence_match:
+# table_row``); no quote crosses two table rows, and a quote must start and
+# end on a word / number boundary ("HGB 135" is not in "HGB 1350"). Every
+# other rule (tokens inside the evidence, dates, birth date) is unchanged.
+VERIFIER_VERSION = 6
 
 # Document categories that ARE lab sheets: their printed report / issue date
 # is the result's date as the lab states it. On every other known category
@@ -237,6 +243,94 @@ _LOW = {"L", "LL", "↓", "▼"}
 def ws(s: str | None) -> str:
     """Whitespace normalisation (and Unicode NFC) — the only normalisation."""
     return re.sub(r"\s+", " ", unicodedata.normalize("NFC", s or "")).strip()
+
+
+# Evidence quoted from a markdown table (#812). The OCR text of a table row
+# is "| HGB | 135 | g/l |" with any padding; a model quotes it as "HGB 135
+# g/l", "|HGB|135|" or with other padding. Table syntax carries no meaning, so
+# ``table_ws`` treats a cell separator "|", a rule line ("|---|:--|") and a
+# "<br>" inside a cell as whitespace, on the page and on the evidence alike.
+# Generic: no layout, label or value knowledge. The relaxed match runs only
+# inside ONE table row (``table_rows``), so it can never join a label of one
+# row with a value of another; a row whose cell wraps onto the next text lines
+# (a line that does not end with "|") is one row up to its closing "|".
+_RULE_LINE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$")
+_BR = re.compile(r"<br\s*/?>", re.I)
+_ROW_WRAP_MAX = 4  # continuation lines of one wrapped row, at most
+# the line break between two table rows: a quote never crosses it (#812)
+_ROW_BREAK = re.compile(r"(?<=\|)[ \t]*\n(?=[ \t]*\|)")
+
+
+def table_ws(s: str | None) -> str:
+    """``ws`` with table syntax as whitespace: "|" separators, "<br>" and
+    rule lines (``|---|``) carry no text."""
+    lines = [x for x in (s or "").split("\n") if not _RULE_LINE.match(x)]
+    return ws(_BR.sub(" ", "\n".join(lines)).replace("|", " "))
+
+
+def table_rows(page_text: str | None) -> list[str]:
+    """Every markdown table row of the page as one ``table_ws`` string. A row
+    starts on a line beginning with "|"; when it does not end with "|" its
+    cell wrapped, and the next lines (not starting a row of their own) belong
+    to it until one ends with "|"."""
+    lines = (page_text or "").split("\n")
+    rows: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i].strip()
+        i += 1
+        if not line.startswith("|") or _RULE_LINE.match(line):
+            continue
+        parts = [line]
+        extra = 0
+        while not parts[-1].endswith("|") and i < len(lines) and extra < _ROW_WRAP_MAX:
+            nxt = lines[i].strip()
+            if not nxt or nxt.startswith("|"):
+                break
+            parts.append(nxt)
+            i += 1
+            extra += 1
+        rows.append(table_ws("\n".join(parts)))
+    return rows
+
+
+def _bounded_in(needle: str, hay: str) -> bool:
+    """``needle`` occurs in ``hay`` and neither end cuts a word or a number:
+    "HGB 135" is not in "HGB 1350" nor in "HGB 135,5" (#812)."""
+    if not needle:
+        return False
+    start = 0
+    while (i := hay.find(needle, start)) != -1:
+        j = i + len(needle)
+        start = i + 1
+        if needle[0].isalnum() and i > 0 and hay[i - 1].isalnum():
+            continue
+        if needle[0].isdigit() and i > 1 and hay[i - 1] in ".," and hay[i - 2].isdigit():
+            continue
+        if needle[-1].isalnum() and j < len(hay) and hay[j].isalnum():
+            continue
+        if (needle[-1].isdigit() and j + 1 < len(hay) and hay[j] in ".,"
+                and hay[j + 1].isdigit()):  # fmt: skip
+            continue
+        return True
+    return False
+
+
+def evidence_match(evidence: str | None, page_text: str | None) -> str | None:
+    """Where the evidence is printed on the page: ``"exact"`` (whitespace
+    normalised, as before #812, but never across two table rows),
+    ``"table_row"`` (inside one markdown table
+    row once table syntax is whitespace on both sides) or None. Both paths
+    require the quote to start and end on a word / number boundary."""
+    needle = ws(evidence)
+    if not needle:
+        return None
+    if _bounded_in(needle, ws(_ROW_BREAK.sub(" \x00 ", page_text or ""))):
+        return "exact"
+    flat = table_ws(evidence)
+    if flat and any(_bounded_in(flat, row) for row in table_rows(page_text)):
+        return "table_row"
+    return None
 
 
 # Decoration of a model's date answer that carries no meaning (#826): the
@@ -583,18 +677,22 @@ def verify(  # noqa: PLR0912, PLR0915
     unit = ws(cand.get("unit_as_printed")) or None
     ref = ws(cand.get("ref_range_as_printed")) or None
     comparator = cand.get("comparator")
-    ev_low = evidence.lower()
+    # the tokens are looked for in the evidence with table syntax as
+    # whitespace (#812): "| 135 | g/l |" holds "135 g/l" as printed
+    checked = table_ws(cand.get("evidence"))
+    ev_low = checked.lower()
 
-    if not evidence or evidence not in ws(page_text):
+    matched = evidence_match(cand.get("evidence"), page_text)
+    if not matched:
         reasons.append("evidence_not_found")
     if not label or label.lower() not in ev_low:
         reasons.append("label_not_in_evidence")
     if unit and unit.lower() not in ev_low:
         reasons.append("unit_not_in_evidence")
-    rest = _blank(evidence, label)
+    rest = _blank(checked, label)
     if ref and ref.lower() in rest.lower():
         rest = _blank(rest, ref)
-    rest = blank_dot_leaders(rest, evidence)  # filler dots are whitespace (#833)
+    rest = blank_dot_leaders(rest, checked)  # filler dots are whitespace (#833)
     m = _value_pattern(value, ellipsis_blocks=True).search(rest) if value else None
     if not m:
         reasons.append("value_not_in_evidence")
@@ -691,6 +789,8 @@ def verify(  # noqa: PLR0912, PLR0915
     meta: dict = {"verifier": VERIFIER_VERSION, "date_source": date_source,
                   "answer_source": cand.get("answer_source") or "content"}  # fmt: skip
     meta.update(date_meta)
+    if matched == "table_row":  # counted: found only once table syntax was whitespace
+        meta["evidence_match"] = matched
     if cand.get("date_role"):
         meta["date_role"] = cand["date_role"]
     if comparator:
