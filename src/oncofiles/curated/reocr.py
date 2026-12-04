@@ -507,7 +507,7 @@ def _vision_passes(
     second_pass_pages: Collection[int] | None = None, adaptive: bool = False,
     usage: list[dict] | None = None, retry_thin: bool = False, diag: dict | None = None,
     model: str | None = None, reasoning_marker: bool | None = None,
-    ocr_prompt: str | None = None,
+    ocr_prompt: str | None = None, second_pass_model: str | None = None,
 ) -> list[list[str | None]]:  # fmt: skip
     """One answer list per DPI. Memory-bounded (#667): one page is rendered,
     sent and freed at a time. With ``parallel`` ≥ 2 (#593) the passes of that
@@ -583,6 +583,18 @@ def _vision_passes(
     model is never asked a question it may not answer. The usage records then
     carry ``ocr_prompt: "plain"``. Reconcile and everything after it are the
     same code.
+
+    ``second_pass_model`` (``None`` = production: pass 2 uses the pass-1
+    model; #1076 / #1137): the dry re-OCR compare's per-job second reader, so
+    the two-pass guard compares two DIFFERENT models. Every pass-2 call (the
+    halves, or the whole page with ``REOCR_SECOND_PASS_TILES=1``) goes to that
+    model with ``PLAIN_OCR_PROMPT`` as the only text before the image and no
+    system message (``llm.chat(system_role=False)``: specialised OCR models
+    reject the system role). Pass 1, the orientation question, its probe
+    readings and the near-empty retry stay with the pass-1 model and prompt.
+    Its usage records carry ``model`` = the second model and ``second_pass:
+    true``. Only the compare passes it (validated by the tool first); every
+    production request body is unchanged.
     """
     import threading
     from concurrent.futures import ThreadPoolExecutor
@@ -606,6 +618,9 @@ def _vision_passes(
     # plain: no system message at all, the prompt is the user text only
     system_prompt = "" if plain else reocr_system_prompt(stamp, hand)
     plain_kw = {"system_role": False} if plain else {}
+    # #1076: pass 2 to another model, plain prompt, no system message
+    second_over = {"model": second_pass_model, "system_role": False}
+    second_rec = {"model": second_pass_model, "ocr_prompt": "plain", "second_pass": True}
 
     def call(part: dict, i: int, total: int, k: int = 0, retry: bool = False,
              probe: bool = False, tile: tuple[int, int] | None = None,
@@ -624,10 +639,17 @@ def _vision_passes(
             mode = ocr_mode.reocr_pass_mode(reasoning_marker)
             caller = ("orientation_probe" if probe
                       else "reocr_tile" if tile is not None else "reocr_pass")  # fmt: skip
-        lead = PLAIN_OCR_PROMPT if plain else tile_prompt(i, total, tile)
+        # #1076: a pass-2 reading by the job's second model (never the retry,
+        # which stays with the pass-1 model, nor a probe, which is pass 1)
+        second = second_pass_model is not None and k >= 1 and not retry and not probe
+        if second:
+            lead, system, kw = PLAIN_OCR_PROMPT, "", second_over
+        else:
+            lead = PLAIN_OCR_PROMPT if plain else tile_prompt(i, total, tile)
+            system, kw = system_prompt, {**over, **plain_kw}
         try:
             text = llm.chat(
-                system_prompt,
+                system,
                 [{"type": "text", "text": lead}, part],
                 max_tokens=REOCR_BUDGET,
                 reasoning_effort="high",
@@ -635,8 +657,7 @@ def _vision_passes(
                 info=info,
                 caller=caller,
                 **mode,
-                **over,
-                **plain_kw,
+                **kw,
             )
             return text, (info.get("reasoning_tokens"), info.get("completion_tokens"))
         except Exception as exc:
@@ -658,6 +679,8 @@ def _vision_passes(
                     if meta:
                         rec.update(meta)
                     rec.update(rec_over)
+                    if second:
+                        rec.update(second_rec)
                     if retry and marked:  # the retry always sends RETRY_MODE's marker
                         rec["reasoning_marker"] = "on"
                     with lock:
@@ -982,7 +1005,7 @@ def reread(
     name: str, content: bytes, mime: str = "", *, passes: int = 2, doc_ref: object = None,
     parallel: int = 1, second_pass_pages: Collection[int] | None = None,
     purpose: str = "reocr", model: str | None = None, reasoning_marker: bool | None = None,
-    ocr_prompt: str | None = None,
+    ocr_prompt: str | None = None, second_pass_model: str | None = None,
 ) -> Reread:  # fmt: skip
     """Read a source again, locally. Never raises. ``doc_ref`` (a document id)
     is what logs show: filenames can carry names or diagnoses.
@@ -992,8 +1015,8 @@ def reread(
     it picks the dpi settings (``reocr_dpis``).
     ``model``: see ``_vision_passes`` (dry re-OCR compare only); the
     ``engine`` then names that model. ``reasoning_marker``: see
-    ``_vision_passes`` (dry re-OCR compare only, #1044); so is ``ocr_prompt``
-    (#1059)."""
+    ``_vision_passes`` (dry re-OCR compare only, #1044); so are ``ocr_prompt``
+    (#1059) and ``second_pass_model`` (#1076)."""
     ext = extract_mod._ext(name)
     engine = model or llm.model_id()
     usage: list[dict] = []  # per-pass LLM usage (#800), kept also when a pass fails
@@ -1023,6 +1046,8 @@ def reread(
                 retry_thin=purpose == "reocr", diag=diag, model=model,
                 reasoning_marker=reasoning_marker,
                 **({"ocr_prompt": ocr_prompt} if ocr_prompt is not None else {}),
+                **({"second_pass_model": second_pass_model}
+                   if second_pass_model is not None else {}),
             )  # fmt: skip
         seconds = round(time.monotonic() - t0, 1)
         first, hand_flagged = _strip_handwritten_pages(answers[0])
@@ -1068,7 +1093,7 @@ def reread_isolated(
     name: str, content: bytes, mime: str = "", *, passes: int = 2, doc_ref: object = None,
     parallel: int = 1, second_pass_pages: Collection[int] | None = None,
     purpose: str = "reocr", model: str | None = None, reasoning_marker: bool | None = None,
-    ocr_prompt: str | None = None,
+    ocr_prompt: str | None = None, second_pass_model: str | None = None,
 ) -> Reread:  # fmt: skip
     """``reread`` in a short-lived child process (#667).
 
@@ -1078,7 +1103,8 @@ def reread_isolated(
     reads inside ``local_only``. Never raises: a failed child is a failed
     document, not a failed job. ``model`` (dry re-OCR compare only) rides in
     the header only when given, so every production header is unchanged;
-    so do ``reasoning_marker`` (#1044) and ``ocr_prompt`` (#1059)."""
+    so do ``reasoning_marker`` (#1044), ``ocr_prompt`` (#1059) and
+    ``second_pass_model`` (#1076)."""
     import json as _json
     import subprocess
     import sys
@@ -1104,6 +1130,11 @@ def reread_isolated(
                     else {}
                 ),
                 **({"ocr_prompt": ocr_prompt} if ocr_prompt is not None else {}),
+                **(
+                    {"second_pass_model": second_pass_model}
+                    if second_pass_model is not None
+                    else {}
+                ),
             },
             default=str,  # fmt: skip
         ).encode()

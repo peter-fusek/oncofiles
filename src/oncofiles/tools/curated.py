@@ -2936,14 +2936,14 @@ async def _compare_targets(db, pid: str, ids: list[int]) -> tuple[list[dict], li
 async def _reocr_compare_job(
     db, pid: str, docs: list[dict], counts: dict[int, dict[str, int]], skipped: list[dict],
     *, model: str | None = None, reasoning_marker: str | None = None,
-    ocr_prompt: str | None = None,
+    ocr_prompt: str | None = None, second_pass_model: str | None = None,
 ) -> None:  # fmt: skip
     """Background part of ``curated_reocr_compare``. Writes NOTHING: no Drive
     (two downloads per document), no DB row (not even a run row), no index.
     One document and one vision call at a time: one LM Studio slot.
     ``model`` / ``reasoning_marker`` ("on" | "off", #1044) / ``ocr_prompt``
-    ("plain", #1059): the validated per-job overrides, passed explicitly per
-    call."""
+    ("plain", #1059) / ``second_pass_model`` (#1076): the validated per-job
+    overrides, passed explicitly per call."""
     from oncofiles import config
     from oncofiles.cloud_guard import local_only
     from oncofiles.curated import reocr_compare
@@ -2982,6 +2982,8 @@ async def _reocr_compare_job(
                             **({"reasoning_marker": reasoning_marker == "on"}
                                if reasoning_marker is not None else {}),
                             **({"ocr_prompt": ocr_prompt} if ocr_prompt is not None else {}),
+                            **({"second_pass_model": second_pass_model}
+                               if second_pass_model is not None else {}),
                         )  # fmt: skip
                 finally:
                     own.close()
@@ -2999,7 +3001,8 @@ async def _reocr_compare_job(
         for k in ("agree", "value_differs", "missing_in_new", "missing_in_today"):
             totals[f"facts_{k}"] = sum(r["facts"][k] for r in done)
         job.update(state="done", report={
-            "dry_run": True, "settings": _compare_settings(model, reasoning_marker, ocr_prompt),
+            "dry_run": True,
+            "settings": _compare_settings(model, reasoning_marker, ocr_prompt, second_pass_model),
             "compared": len(done),
             "totals": totals, "warnings": warnings, "documents": [*report, *skipped],
         })  # fmt: skip
@@ -3008,20 +3011,24 @@ async def _reocr_compare_job(
         job.update(state="failed", error=type(exc).__name__,
                    report={"dry_run": True,
                            "settings": _compare_settings(model, reasoning_marker,
-                                                         ocr_prompt),
+                                                         ocr_prompt, second_pass_model),
                            "documents": [*report, *skipped]})  # fmt: skip
     finally:
         job["finished_at"] = datetime.now(UTC).isoformat()
 
 
 def _compare_settings(
-    model: str | None, reasoning_marker: str | None = None, ocr_prompt: str | None = None
+    model: str | None,
+    reasoning_marker: str | None = None,
+    ocr_prompt: str | None = None,
+    second_pass_model: str | None = None,
 ) -> dict:
     """The compare's EFFECTIVE settings and its per-job overrides (ids and
     codes only, #1059): ``model``; ``reasoning_marker`` "on" | "off" (never
     None: without an override it is what the passes send under the configured
-    ``ocr_mode``); ``ocr_prompt`` "plain" | "production". ``overrides`` holds
-    only what the job set."""
+    ``ocr_mode``); ``ocr_prompt`` "plain" | "production"; ``second_pass_model``
+    (#1076) only when the job set it, so a report without it is unchanged.
+    ``overrides`` holds only what the job set."""
     from oncofiles.curated import llm, reocr
 
     overrides: dict = {"model": model} if model is not None else {}
@@ -3031,13 +3038,17 @@ def _compare_settings(
         overrides["reasoning_marker"] = marker = reasoning_marker
     if ocr_prompt is not None:
         overrides["ocr_prompt"] = ocr_prompt
-    return {"model": model or llm.model_id(), "reasoning_marker": marker,
-            "ocr_prompt": ocr_prompt or "production", "overrides": overrides}  # fmt: skip
+    out = {"model": model or llm.model_id(), "reasoning_marker": marker,
+           "ocr_prompt": ocr_prompt or "production"}  # fmt: skip
+    if second_pass_model is not None:
+        out["second_pass_model"] = overrides["second_pass_model"] = second_pass_model
+    return {**out, "overrides": overrides}
 
 
 async def start_reocr_compare(
     db, pid: str, document_ids: list[int], *, actor: str = "mcp", model: str | None = None,
     reasoning_marker: str | None = None, ocr_prompt: str | None = None,
+    second_pass_model: str | None = None,
 ) -> dict:  # fmt: skip
     """Start a dry re-OCR compare (#883) in the background; ``pid`` is resolved.
     Explicit ids only, at most ``COMPARE_MAX_DOCS``; more is refused, not cut.
@@ -3051,12 +3062,17 @@ async def start_reocr_compare(
     (``LOCAL_LLM_OCR_REASONING_MARKER``).
     ``ocr_prompt`` ("plain" | None, #1059): the minimal transcription prompt
     for specialised OCR models (orientation skipped), validated here before
-    anything starts; None = the production OCR request."""
+    anything starts; None = the production OCR request.
+    ``second_pass_model`` (#1076): another model for pass 2 only, validated
+    and checked exactly like ``model`` before any job, slot or document
+    lookup; None = pass 2 uses the pass-1 model."""
     from oncofiles.curated import llm, llm_extract_call, reocr
     from oncofiles.curated.reocr_compare import COMPARE_MAX_DOCS
 
     if err := llm.model_override_error(model, None):
         return {"error": err}
+    if err := llm.model_override_error(second_pass_model, None):
+        return {"error": f"second_pass_model: {err}"}
     if err := reocr.ocr_prompt_error(ocr_prompt):
         return {"error": err}
     try:
@@ -3072,6 +3088,8 @@ async def start_reocr_compare(
         return {"error": "local model not configured (LOCAL_LLM_BASE_URL/MODEL)"}
     if refused := await _model_override_refusal(model):
         return refused
+    if refused := await _model_override_refusal(second_pass_model):
+        return {**refused, "field": "second_pass_model"}
     busy = "busy: a run, re-OCR, re-read or other job is in progress for this patient"
     if _busy(pid) or run_block_reason(pid):
         return {"error": busy}
@@ -3084,7 +3102,7 @@ async def start_reocr_compare(
     job = {
         "state": "running", "kind": COMPARE_KIND, "dry_run": True, "passes": 2,
         "started_at": datetime.now(UTC).isoformat(), "actor": actor, "skipped": skipped,
-        **_compare_settings(model, reasoning_marker, ocr_prompt),
+        **_compare_settings(model, reasoning_marker, ocr_prompt, second_pass_model),
         "documents": [{"document_id": d["id"], "category": d.get("category"),
                        "machine_facts": (counts.get(d["id"]) or {}).get("machine", 0)}
                       for d in docs],
@@ -3092,7 +3110,8 @@ async def start_reocr_compare(
     return await _launch(
         db, pid, job,
         lambda: _reocr_compare_job(db, pid, docs, counts, skipped, model=model,
-                                   reasoning_marker=reasoning_marker, ocr_prompt=ocr_prompt),
+                                   reasoning_marker=reasoning_marker, ocr_prompt=ocr_prompt,
+                                   second_pass_model=second_pass_model),
         dry_run=True, busy=busy,
     )  # fmt: skip
 
@@ -3104,6 +3123,7 @@ async def curated_reocr_compare(
     model: str | None = None,
     reasoning_marker: str | None = None,
     ocr_prompt: str | None = None,
+    second_pass_model: str | None = None,
 ) -> str:
     """Dry audit of re-OCR'd sidecars (#883): read again, compare, write nothing.
 
@@ -3171,6 +3191,15 @@ async def curated_reocr_compare(
             report also carries ``words`` (#1096): ``word_flag_lines`` = lines
             the two-pass word-level agreement (``REOCR_WORD_AGREEMENT``)
             marks or would mark, and ``word_overlap`` with today's sidecar.
+        second_pass_model: model id (LiteLLM alias) for pass 2 only, this job
+            only (#1076): the second-pass halves (or the whole page with
+            REOCR_SECOND_PASS_TILES=1) are read by this other model with the
+            plain transcription prompt and no system message, so the two-pass
+            guard compares two different readers. Pass 1, the orientation
+            question and the near-empty retry keep the pass-1 model. Checked
+            like ``model``; echoed in ``settings.second_pass_model``; pass-2
+            usage records carry it as ``model``. null = pass 2 uses the
+            pass-1 model (production).
     """
     from oncofiles.tools._helpers import _require_admin_or_raise
 
@@ -3183,7 +3212,8 @@ async def curated_reocr_compare(
     pid = await _resolve_patient_id(patient_slug, ctx)
     out = await start_reocr_compare(_get_db(ctx), pid, document_ids, model=model,
                                     reasoning_marker=reasoning_marker,
-                                    ocr_prompt=ocr_prompt)  # fmt: skip
+                                    ocr_prompt=ocr_prompt,
+                                    second_pass_model=second_pass_model)  # fmt: skip
     return json.dumps(out, ensure_ascii=False)
 
 

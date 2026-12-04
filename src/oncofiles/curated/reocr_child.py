@@ -8,7 +8,7 @@ by mistake. Drive I/O stays in the parent; the child only gets the file bytes.
 Protocol: stdin = one JSON header line (``name``, ``mime``, ``passes``) followed
 by the raw file bytes (header may carry ``parallel``,
 ``second_pass_pages``, ``purpose`` and, for the dry compare only, ``model``,
-``reasoning_marker`` and ``ocr_prompt``);
+``reasoning_marker``, ``ocr_prompt`` and ``second_pass_model``);
 stdout = one JSON object (the ``Reread`` fields plus ``peak_rss_mb``).
 ``--probe`` instead reports what the child can see, for tests.
 """
@@ -56,6 +56,15 @@ def _ocr_prompt(value) -> str | None:
     return value if isinstance(value, str) and value in OCR_PROMPTS else None
 
 
+def _second_pass_model(value) -> str | None:
+    """The compare's per-job second reader (#1076): a valid model id, else None."""
+    from oncofiles.curated.llm import model_override_error
+
+    if value is None or model_override_error(value, None) is not None:
+        return None
+    return value
+
+
 def main() -> int:
     from oncofiles.cloud_guard import CloudForbiddenError, check_cloud_allowed, local_only
 
@@ -76,6 +85,8 @@ def main() -> int:
             extra = {}
             if (prompt := _ocr_prompt(header.get("ocr_prompt"))) is not None:
                 extra["ocr_prompt"] = prompt
+            if (second := _second_pass_model(header.get("second_pass_model"))) is not None:
+                extra["second_pass_model"] = second
             rr = reread(header["name"], content, header.get("mime") or "",
                         passes=int(header.get("passes", 2)),
                         parallel=int(header.get("parallel", 1)),
