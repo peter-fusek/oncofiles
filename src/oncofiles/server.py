@@ -507,6 +507,34 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
         ),
     )
 
+    # #709: the adoption retention (daily 04:55 UTC: raw activity_log rows after
+    # 180 days, usage_daily rollups after 13 months). It touches nothing unless
+    # ADOPTION_RETENTION_MODE says report / on (default off). One per process.
+    from oncofiles.adoption_retention import JOB_ID as ADOPTION_RETENTION_JOB
+    from oncofiles.adoption_retention import adoption_retention_loop
+
+    adoption_retention_task, _ = scheduler_singleton.ensure_background_loop(
+        ADOPTION_RETENTION_JOB,
+        lambda: asyncio.create_task(
+            # literal job name: the #925 lock reads it (== ADOPTION_RETENTION_JOB, tested)
+            local_only_task("adoption_retention", adoption_retention_loop)(db, _sync_semaphore)
+        ),
+    )
+
+    # #709: the weekly adoption digest to the operator (Monday from 07:00
+    # Bratislava, once per ISO week). Sends nothing unless
+    # ADOPTION_DIGEST_ENABLED=true. One per process.
+    from oncofiles.adoption_digest import JOB_ID as ADOPTION_DIGEST_JOB
+    from oncofiles.adoption_digest import adoption_digest_loop
+
+    adoption_digest_task, _ = scheduler_singleton.ensure_background_loop(
+        ADOPTION_DIGEST_JOB,
+        lambda: asyncio.create_task(
+            # literal job name: the #925 lock reads it (== ADOPTION_DIGEST_JOB, tested)
+            local_only_task("adoption_digest", adoption_digest_loop)(db, _sync_semaphore)
+        ),
+    )
+
     # #999: the MCP OAuth token cleanup (daily 04:00 UTC, expired rows past a
     # 30-day grace) was an APScheduler job, which never starts in prod. This
     # loop is its only owner (startup grace, catch-up past the slot, once per
@@ -624,6 +652,8 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
             (INBOUND_QUEUE_JOB, inbound_queue_task),
             (ACCESS_LOG_RETENTION_JOB, access_log_task),
             (CHAT_RETENTION_JOB, chat_retention_task),
+            (ADOPTION_RETENTION_JOB, adoption_retention_task),
+            (ADOPTION_DIGEST_JOB, adoption_digest_task),
             (OAUTH_TOKEN_CLEANUP_JOB, oauth_cleanup_task),
             (MEMORY_CHECK_JOB, memory_check_task),
             (AUTO_EXTRACT_JOB, auto_extract_task),
@@ -2912,6 +2942,11 @@ support.</p>
 patient, and each time an administrator opens a patient they are not the caregiver of. A row
 holds the time, the event and a keyed hash of the caller's e-mail address (never the address
 itself). These rows are deleted automatically after 90 days.</p>
+<p id="usage-statistics">Usage statistics are computed on our own server, with no third-party
+trackers in the app: counts only (for example how many days a patient's account was used, how
+many chat questions were answered, which kind of AI assistant connected), never a document, a
+value or a text; the raw call records behind them are deleted after 180 days and the daily
+counts after 13 months.</p>
 
 <h2 id="retention">7. Data Retention</h2>
 <p>Your data is retained as long as your account is active. Oncofiles does not delete your
@@ -8906,6 +8941,32 @@ async def api_admin_oauth_users(request: Request) -> JSONResponse:
             "unaudited_links": counts["unaudited_links"],
         }
     )
+
+
+@mcp.custom_route("/api/admin/adoption", methods=["GET"])
+async def api_admin_adoption(request: Request) -> JSONResponse:
+    """#709 adoption view (admin only): per patient and in total, counts only.
+
+    ``?weeks=`` (default 8, 1 to 26). Patients are named by display name and
+    slug, as elsewhere in the admin zone (maintainer decision 2026-12-04).
+    Built by ``adoption.overview``: sequential, window-bounded queries; operator
+    traffic and the poll tools are excluded. Never a document, a value, a
+    filename or an address. ``Cache-Control: no-store``.
+    """
+    err = _require_admin(request)
+    if err:
+        return err
+    from oncofiles import adoption
+
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        data = await adoption.overview(
+            db_inst, weeks=adoption.clamp_weeks(request.query_params.get("weeks"))
+        )
+    except Exception as exc:
+        logger.warning("API admin adoption failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
 
 async def _read_capped_body(request: Request, limit: int) -> bytearray | None:

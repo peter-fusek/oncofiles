@@ -680,6 +680,49 @@ def _quarantine_previews() -> dict[str, dict]:
     return out
 
 
+def _adoption_demo() -> dict:
+    """An invented #709 adoption view (same shape as ``adoption.overview``)."""
+    return {
+        "generated_at": "2031-03-10T09:00:00Z",
+        "weeks": ["2031-W10", "2031-W11"],
+        "since": "2031-03-03",
+        "poll_tools_excluded": ["curated_reocr_status", "curated_folder_status"],
+        "people_auth_methods": ["oauth", "patient_bearer"],
+        "patients": [
+            {
+                "patient_id": PATIENT_ID,
+                "slug": "jana-testova",
+                "display_name": "Jana Testová",
+                "created_at": "2031-02-20T08:00:00Z",
+                "patient_type": "oncology",
+                "trial": False,
+                "weekly_active_days": [4, 1],
+                "mcp_by_client": {"chatgpt": 3, "claude": 12},
+                "chat_by_result": {"answered": 5, "not_found": 1},
+                "usage": {"doc_detail_open": 7, "session": 4, "upload_file": 2},
+                "funnel": {
+                    "created_at": "2031-02-20T08:00:00Z",
+                    "drive_connected_at": "2031-02-20T08:10:00Z",
+                    "first_document_at": "2031-02-20T09:00:00Z",
+                    "first_oauth_mcp_at": "2031-02-21T18:00:00Z",
+                    "first_chat_at": "2031-02-23T19:00:00Z",
+                    "active_week2": True,
+                },
+            }
+        ],
+        "totals": {
+            "wau": 1,
+            "mau": 1,
+            "mcp_calls": 15,
+            "mcp_errors": 0,
+            "error_rate": 0.0,
+            "top_tools": [{"tool": "search_documents", "calls": 9}],
+            "chat_turns": 6,
+            "active_patients_this_week": 1,
+        },
+    }
+
+
 def build(showcase_documents: list[dict], version: str) -> dict:
     """The ``dashboard`` section of ``/api/demo-data``."""
     rows: list[dict] = []
@@ -808,6 +851,8 @@ def build(showcase_documents: list[dict], version: str) -> dict:
         "chat_suggestions": {"suggestions": CHAT_SUGGESTIONS},
         # #1022: the demo twins of the saved conversations (invented)
         **_chat_demo(),
+        # #709: the demo twin of GET /api/admin/adoption (invented counts)
+        "adoption": _adoption_demo(),
         "status": {
             "status": "ok",
             "version": version,

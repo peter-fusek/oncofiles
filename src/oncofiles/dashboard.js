@@ -1801,6 +1801,7 @@
         return (d.chat_conversation_turns || {})[cid] || { turns: [] };
       }
       if (path === '/api/chat/trace') return d.chat_trace;  // #1049: an invented trace
+      if (path === '/api/admin/adoption') return d.adoption;  // #709: invented counts
       if (path === '/api/patient-budget') return { show_pill: false };
       if (path.indexOf('/api/doc-detail/') === 0) {
         var detailId = path.split('/').pop();
@@ -3052,6 +3053,161 @@
       line.appendChild(text);
     }
 
+    // #709 adoption (admin only): per patient and in total, counts only.
+    var ADOPTION_CLIENTS = {
+      claude: ['Claude', 'Claude'], chatgpt: ['ChatGPT', 'ChatGPT'],
+      loopback: ['počítač', 'desktop'], bearer: ['token', 'token'],
+      stdio: ['stdio', 'stdio'], other: ['iný', 'other']
+    };
+    var ADOPTION_RESULTS = {
+      answered: ['odpovedané', 'answered'], not_found: ['nenájdené', 'not found'],
+      refused: ['odmietnuté', 'refused'], error: ['chyba', 'error']
+    };
+    var ADOPTION_FUNNEL = [
+      ['drive_connected_at', 'Drive', 'Drive'],
+      ['first_document_at', 'dokument', 'document'],
+      ['first_oauth_mcp_at', 'MCP', 'MCP'],
+      ['first_chat_at', 'chat', 'chat']
+    ];
+
+    function adoptionPairs(obj, labels) {
+      var sk = [], en = [];
+      Object.keys(obj || {}).forEach(function (k) {
+        var l = labels[k] || [k, k];
+        sk.push(l[0] + ' ' + obj[k]);
+        en.push(l[1] + ' ' + obj[k]);
+      });
+      return [sk.join(', ') || '–', en.join(', ') || '–'];
+    }
+
+    function adoptionCell(row, sk, en) {
+      var td = document.createElement('td');
+      setI18n(td, sk, en);
+      row.appendChild(td);
+      return td;
+    }
+
+    function renderAdoption(data) {
+      var totalsEl = document.getElementById('adoption-totals');
+      var body = document.getElementById('adoption-body');
+      if (!totalsEl || !body || !data) return;
+      var t = data.totals || {};
+      var rate = t.error_rate == null ? '–' : (Math.round(t.error_rate * 1000) / 10) + ' %';
+      var top = (t.top_tools || []).map(function (x) { return x.tool + ' ' + x.calls; }).join(', ') || '–';
+      setI18n(totalsEl,
+        'Aktívni používatelia: 7 dní ' + (t.wau || 0) + ', 30 dní ' + (t.mau || 0) +
+          '. MCP volania ľudí: ' + (t.mcp_calls || 0) + ' (chybovosť ' + rate + '). Otázky v chate: ' +
+          (t.chat_turns || 0) + '. Najčastejšie nástroje: ' + top + '.',
+        'Active users: 7 days ' + (t.wau || 0) + ', 30 days ' + (t.mau || 0) +
+          '. People’s MCP calls: ' + (t.mcp_calls || 0) + ' (error rate ' + rate + '). Chat questions: ' +
+          (t.chat_turns || 0) + '. Top tools: ' + top + '.');
+      clearEl(body);
+      var patients = data.patients || [];
+      if (!patients.length) {
+        var none = document.createElement('p');
+        none.className = 'curated-ops-meta';
+        setI18n(none, 'Žiadni aktívni pacienti.', 'No active patients.');
+        body.appendChild(none);
+        return;
+      }
+      var weeks = data.weeks || [];
+      var wrap = document.createElement('div');
+      wrap.className = 'adoption-wrap';
+      wrap.setAttribute('tabindex', '0');
+      wrap.setAttribute('role', 'region');
+      wrap.setAttribute('aria-label', dashLang === 'en' ? 'Adoption by patient' : 'Adopcia podľa pacienta');
+      var table = document.createElement('table');
+      table.className = 'adoption-table';
+      var head = document.createElement('tr');
+      [['Pacient', 'Patient'], ['Aktívne dni po týždňoch', 'Active days per week'],
+       ['MCP podľa klienta', 'MCP by client'], ['Chat', 'Chat'],
+       ['Dashboard', 'Dashboard'], ['Lievik', 'Funnel']].forEach(function (h) {
+        var th = document.createElement('th');
+        th.scope = 'col';
+        setI18n(th, h[0], h[1]);
+        head.appendChild(th);
+      });
+      var thead = document.createElement('thead');
+      thead.appendChild(head);
+      table.appendChild(thead);
+      var tbody = document.createElement('tbody');
+      patients.forEach(function (p) {
+        var row = document.createElement('tr');
+        var who = document.createElement('td');
+        var name = document.createElement('div');
+        name.className = 'adoption-name';
+        name.textContent = p.display_name || p.slug || '–';
+        who.appendChild(name);
+        var meta = document.createElement('div');
+        meta.className = 'curated-ops-meta';
+        setI18n(meta,
+          (p.slug || '') + ' · ' + (p.patient_type || '') + (p.trial ? ' · skúšobný' : '') +
+            ' · od ' + String(p.created_at || '').slice(0, 10),
+          (p.slug || '') + ' · ' + (p.patient_type || '') + (p.trial ? ' · trial' : '') +
+            ' · since ' + String(p.created_at || '').slice(0, 10));
+        who.appendChild(meta);
+        row.appendChild(who);
+        // inline bars: one per ISO week, height = active days of 7
+        var barsTd = document.createElement('td');
+        var bars = document.createElement('div');
+        bars.className = 'adoption-bars';
+        var days = p.weekly_active_days || [];
+        days.forEach(function (n, i) {
+          var bar = document.createElement('span');
+          bar.className = 'adoption-bar' + (n ? '' : ' is-empty');
+          bar.style.height = Math.max(8, Math.round(Math.min(7, n) / 7 * 100)) + '%';
+          bar.title = (weeks[i] || '') + ': ' + n;
+          bars.appendChild(bar);
+        });
+        bars.setAttribute('aria-hidden', 'true');
+        barsTd.appendChild(bars);
+        var barsText = document.createElement('span');
+        barsText.className = 'curated-ops-meta';
+        barsText.textContent = days.join(' · ');
+        barsTd.appendChild(barsText);
+        row.appendChild(barsTd);
+        var mcp = adoptionPairs(p.mcp_by_client, ADOPTION_CLIENTS);
+        adoptionCell(row, mcp[0], mcp[1]);
+        var chat = adoptionPairs(p.chat_by_result, ADOPTION_RESULTS);
+        adoptionCell(row, chat[0], chat[1]);
+        var u = p.usage || {};
+        adoptionCell(row,
+          'návštevy ' + (u.session || 0) + ', detail ' + (u.doc_detail_open || 0) +
+            ', náhľad ' + (u.quicklook_open || 0) + ', nahrané ' + (u.upload_file || 0) +
+            ', export ' + (u.export || 0) + ', e-mail ' + (u.inbound_mail_filed || 0),
+          'sessions ' + (u.session || 0) + ', detail ' + (u.doc_detail_open || 0) +
+            ', quick look ' + (u.quicklook_open || 0) + ', uploads ' + (u.upload_file || 0) +
+            ', export ' + (u.export || 0) + ', e-mail ' + (u.inbound_mail_filed || 0));
+        var f = p.funnel || {};
+        var funnelTd = document.createElement('td');
+        ADOPTION_FUNNEL.forEach(function (step) {
+          var item = document.createElement('span');
+          item.className = 'adoption-step';
+          var mark = document.createElement('span');
+          mark.className = 'step-mark' + (f[step[0]] ? ' done' : '');
+          mark.setAttribute('aria-hidden', 'true');
+          item.appendChild(mark);
+          var label = document.createElement('span');
+          var when = f[step[0]] ? ' ' + String(f[step[0]]).slice(0, 10) : ' –';
+          setI18n(label, step[1] + when, step[2] + when);
+          item.appendChild(label);
+          funnelTd.appendChild(item);
+        });
+        var w2 = document.createElement('span');
+        w2.className = 'adoption-step';
+        var w2v = f.active_week2;
+        setI18n(w2,
+          '2. týždeň: ' + (w2v === true ? 'aktívny' : w2v === false ? 'nie' : 'ešte nie je'),
+          'week 2: ' + (w2v === true ? 'active' : w2v === false ? 'no' : 'not yet'));
+        funnelTd.appendChild(w2);
+        row.appendChild(funnelTd);
+        tbody.appendChild(row);
+      });
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      body.appendChild(wrap);
+    }
+
     // #950 phase 3: time-to-value funnel of welcome@ trials (counts and
     // median durations only; no ids, addresses, names or files).
     var TRIAL_FUNNEL_STEPS = {
@@ -3777,7 +3933,7 @@
 
     // #857: version of the privacy + terms text the consent checkbox refers to.
     // Must equal oncofiles.patient_consent.CONSENT_VERSION (a test keeps them equal).
-    var CONSENT_VERSION = '2026-12-04';  // the Slovak pages name the service Zdravomat
+    var CONSENT_VERSION = '2026-12-04.2';  // #709: usage statistics sentence (section 6)
 
     async function wizardStep1Submit() {
       var btn = document.getElementById('wiz-create-btn');
@@ -6912,6 +7068,11 @@
         if (key === 'inbound') {
           var unmatched = await apiFetch('/api/inbound-unmatched');
           if (unmatched) renderInboundUnmatched(unmatched);
+          return;
+        }
+        if (key === 'adoption') {
+          var adoption = await apiFetch('/api/admin/adoption?weeks=8');
+          if (adoption) renderAdoption(adoption);
           return;
         }
         if (key === 'oauth') {

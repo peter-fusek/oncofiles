@@ -156,6 +156,11 @@ a podpore.</p>
 otvoriť pacienta a každé otvorenie pacienta správcom, ktorý nie je jeho opatrovateľom. Riadok
 obsahuje čas, udalosť a kľúčovaný odtlačok (hash) e-mailovej adresy volajúceho (nikdy nie
 samotnú adresu). Tieto riadky sa automaticky vymažú po 90 dňoch.</p>
+<p id="usage-statistics">Štatistiky používania počítame na vlastnom serveri, bez sledovacích
+nástrojov tretích strán v aplikácii: len počty (napríklad koľko dní sa účet pacienta používal,
+koľko otázok v chate dostalo odpoveď, aký druh AI asistenta sa pripojil), nikdy dokument,
+hodnota ani text; surové záznamy volaní, z ktorých vychádzajú, sa vymažú po 180 dňoch a denné
+počty po 13 mesiacoch.</p>
 
 <h2 id="retention">7. Uchovávanie údajov</h2>
 <p>Vaše údaje uchovávame, kým je váš účet aktívny. Zdravomat automaticky nemaže vaše dokumenty,

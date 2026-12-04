@@ -87,6 +87,16 @@ SQL_DELETE_ALLOWLIST: dict[tuple[str, str], str] = {
         "readings already in the Drive sidecar / held pages, deleted once a successful real "
         "run consumed it or after ocr_cache.TTL_DAYS; never a patient document or fact"
     ),
+    ("adoption_sql.py", "activity_log"): (
+        "adoption_retention: maintainer decision 2026-12-04, #709: raw activity_log rows "
+        "deleted after 180 days (tool-call audit telemetry, no documents or facts), reached "
+        "only from adoption_retention_iteration (ADOPTION_RETENTION_MODE, default off)"
+    ),
+    ("adoption_sql.py", "usage_daily"): (
+        "adoption_retention: maintainer decision 2026-12-04, #709: daily usage counters "
+        "deleted after 13 months (counts only), reached only from "
+        "adoption_retention_iteration (ADOPTION_RETENTION_MODE, default off)"
+    ),
     ("database/_operational.py", "oauth_tokens"): (
         "delete_oauth_tokens: the caregiver's Drive disconnect (#856): removes the stored "
         "Google token of one patient (credential cleanup), Drive files untouched"
@@ -408,6 +418,9 @@ FORBIDDEN_IN_JOBS = (
         "purge_trashed_chat_messages",
         # #1049: the 7-day trace deletion (allowlisted below for the retention loop only)
         "delete_expired_chat_traces",
+        # #709: the adoption retention (allowlisted below for its loop only)
+        "delete_expired_activity_log",
+        "delete_expired_usage_daily",
     }
 )
 
@@ -416,6 +429,13 @@ CHAT_RETENTION_REASON = (
     "chat history retention, maintainer decision 2026-11-28, RUNBOOK lifecycle: 90 days "
     "-> trash (soft delete), 30 more days -> encrypted text purged (row kept); "
     "CHAT_RETENTION_MODE default off"
+)
+
+# #709 adoption retention (ships off: ADOPTION_RETENTION_MODE default off).
+ADOPTION_RETENTION_REASON = (
+    "maintainer decision 2026-12-04, #709: raw activity_log rows after 180 days and "
+    "usage_daily rollups after 13 months (counts / audit telemetry, no documents or facts); "
+    "ADOPTION_RETENTION_MODE default off"
 )
 
 # (module file, function, reference) reachable from a job -> reason. May only shrink.
@@ -455,6 +475,16 @@ JOB_REACHABLE_ALLOWLIST: dict[tuple[str, str, str], str] = {
         "chat_retention_iteration",
         "delete_expired_chat_traces",
     ): "maintainer decision 2026-11-29, /privacy: 7-day debug trace (#1049)",
+    (
+        "adoption_retention.py",
+        "adoption_retention_iteration",
+        "delete_expired_activity_log",
+    ): ADOPTION_RETENTION_REASON,
+    (
+        "adoption_retention.py",
+        "adoption_retention_iteration",
+        "delete_expired_usage_daily",
+    ): ADOPTION_RETENTION_REASON,
     (
         "curated/clinical_store.py",
         "_soft_delete_planned",
@@ -589,6 +619,7 @@ def test_scheduler_roots_are_found():
     # #999: lifespan loops are roots too (create_task inside lifespan)
     assert {"oauth_token_cleanup_loop", "access_log_retention_loop"} <= roots
     assert "chat_retention_loop" in roots  # #1022
+    assert "adoption_retention_loop" in roots  # #709
 
 
 def test_removed_jobs_are_not_registered():

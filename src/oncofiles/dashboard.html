@@ -425,6 +425,15 @@
  </div>
 
  <div class="admin-panel">
+ <button type="button" class="admin-head" data-action="toggleAdminPanel|adoption|@this" aria-expanded="false" aria-controls="admin-body-adoption"><span class="chevron" aria-hidden="true"></span><span data-sk="Adopcia" data-en="Adoption">Adopcia</span></button>
+ <div class="admin-body" id="admin-body-adoption" hidden>
+ <p class="section-lead" data-sk="Kto Oncofiles používa a cez aký kanál (posledných 8 týždňov). Len počty z nášho servera: volania MCP od ľudí (bez prevádzkového tokenu a bez dopytov na stav), otázky v chate, návštevy dashboardu. Nikdy dokument, hodnota ani adresa." data-en="Who uses Oncofiles and through which channel (last 8 weeks). Counts from our own server only: people's MCP calls (no operator token, no status polls), chat questions, dashboard visits. Never a document, a value or an address.">Kto Oncofiles používa a cez aký kanál (posledných 8 týždňov). Len počty z nášho servera: volania MCP od ľudí (bez prevádzkového tokenu a bez dopytov na stav), otázky v chate, návštevy dashboardu. Nikdy dokument, hodnota ani adresa.</p>
+ <p class="curated-ops-note" id="adoption-totals"></p>
+ <div id="adoption-body" class="curated-ops-report"></div>
+ </div>
+ </div>
+
+ <div class="admin-panel">
  <button type="button" class="admin-head" data-action="toggleAdminPanel|oauth|@this" aria-expanded="false" aria-controls="admin-body-oauth"><span class="chevron" aria-hidden="true"></span><span data-sk="Používatelia Google OAuth (limit neovereného klienta)" data-en="Google OAuth users (unverified client cap)">Používatelia Google OAuth (limit neovereného klienta)</span></button>
  <div class="admin-body" id="admin-body-oauth" hidden>
  <p class="section-lead" data-sk="Google pustí neoverený OAuth klient s prístupom k Drive najviac 100 účtom. Počítajú sa rôzne Google účty, ktoré kedy dokončili prepojenie (aj neskôr odpojené), plus staršie prepojenia bez záznamu účtu (každé ako jeden). Prihlásenie do dashboardu sa nepočíta. Len počty, nikdy adresa." data-en="Google allows an unverified OAuth client with Drive access at most 100 accounts. Counted: distinct Google accounts that ever completed a link (also ones unlinked later), plus older links without an account record (one each). Dashboard sign-in does not count. Counts only, never an address.">Google pustí neoverený OAuth klient s prístupom k Drive najviac 100 účtom. Počítajú sa rôzne Google účty, ktoré kedy dokončili prepojenie (aj neskôr odpojené), plus staršie prepojenia bez záznamu účtu (každé ako jeden). Prihlásenie do dashboardu sa nepočíta. Len počty, nikdy adresa.</p>
