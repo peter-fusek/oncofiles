@@ -2642,7 +2642,7 @@ def _legal_page(title: str, body_html: str, *, lang: str = "en", path: str | Non
         )
     if lang == "sk":
         footer = (
-            f'<footer><a href="/">← Oncofiles</a> · <a href="mailto:{_LEGAL_CONTACT}">Kontakt</a>'
+            f'<footer><a href="/">← Zdravomat</a> · <a href="mailto:{_LEGAL_CONTACT}">Kontakt</a>'
             '\n · Vytvorila <a href="https://www.instarea.com">Instarea</a></footer>'
         )
     else:
@@ -2653,7 +2653,7 @@ def _legal_page(title: str, body_html: str, *, lang: str = "en", path: str | Non
     return f"""<!DOCTYPE html>
 <html lang="{lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title} — Oncofiles</title>
+<title>{title} — {"Zdravomat" if lang == "sk" else "Oncofiles"}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">{alternates}
 <style>
 body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
@@ -2698,7 +2698,7 @@ async def privacy_policy(request: Request) -> HTMLResponse:
             path="/privacy",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
-Consent version 2026-12-03</p>
+Consent version 2026-12-04</p>
 
 <p>Oncofiles is operated by <strong>Instarea s.r.o.</strong> ("we", "us").
 This policy describes how Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>)
@@ -2899,7 +2899,7 @@ async def terms_of_service(request: Request) -> HTMLResponse:
             path="/terms",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
-Consent version 2026-12-03</p>
+Consent version 2026-12-04</p>
 
 <p>These terms govern your use of Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>),
 operated by <strong>Instarea s.r.o.</strong> ("we", "us").</p>
@@ -3394,71 +3394,86 @@ async def llms_txt(request: Request) -> HTMLResponse:
 
 @mcp.custom_route("/llms-sk.txt", methods=["GET"])
 async def llms_sk_txt(request: Request) -> HTMLResponse:
-    """Slovak LLM-readable site description (llms.txt standard)."""
+    """Slovak LLM-readable description of Zdravomat (llms.txt standard).
+
+    Zdravomat is the Slovak version of Oncofiles (maintainer decision
+    2026-12-03); this file says only what the Slovak landing says.
+    """
     tools_count = _count_tools()
     return HTMLResponse(
-        f"# Oncofiles\n"
-        f"> Každý výsledok z lekárskych správ nájdete za pár sekúnd,"
+        f"# Zdravomat\n"
+        f"> Každý výsledok zo svojich lekárskych správ nájdete za pár sekúnd,"
         f" aj so správou a stranou, z ktorej je\n"
         f"\n"
-        f"## O projekte\n"
-        f"Oncofiles je open-source MCP (Model Context Protocol) server pre onkologických\n"
-        f"pacientov, opatrovateľov a ľudí, ktorí chcú mať poriadok v bežných nálezoch.\n"
-        f"Prečíta dokumenty v pacientovom vlastnom priečinku na Google Drive, zaradí ich\n"
-        f"a pri každej hodnote si pamätá, odkiaľ pochádza. AI asistentovi poskytuje\n"
-        f"{tools_count} nástrojov. Nenahrádza lekára, nediagnostikuje a nenavrhuje liečbu.\n"
+        f"Zdravomat je slovenská verzia služby Oncofiles (https://oncofiles.com).\n"
+        f"\n"
+        f"## Čo to je\n"
+        f"Zdravomat usporiada lekárske správy, výsledky krvi a fotky z mobilu vo vašom\n"
+        f"vlastnom priečinku na Google Drive. Prečíta ich, pomenuje a roztriedi a pri každej\n"
+        f"hodnote si pamätá správu, stranu a riadok, z ktorého je. Potom sa na svoje výsledky\n"
+        f"pýtate AI asistenta v Claude alebo ChatGPT a pri každom čísle vidíte zdroj.\n"
+        f"Technicky je to open-source MCP server (Model Context Protocol, otvorený spôsob\n"
+        f"pripájania nástrojov k AI asistentom), ktorý asistentovi poskytuje {tools_count}\n"
+        f"nástrojov. Nenahrádza lekára, nestanovuje diagnózy a nenavrhuje liečbu.\n"
         f"\n"
         f"## Pre koho\n"
         f"- Onkologickí pacienti a ich rodiny\n"
-        f"- Opatrovatelia, ktorí vedú dokumentáciu za blízkeho\n"
-        f"- Ľudia, ktorí chcú rozumieť vlastným bežným nálezom\n"
+        f"- Ľudia, ktorí vedú záznamy za niekoho z rodiny, napríklad za rodiča\n"
+        f"- Ľudia, ktorí chcú mať poriadok aj v bežných nálezoch\n"
         f"\n"
-        f"## Nielen onkológia\n"
-        f"Oncofiles má aj všeobecný (neonkologický) profil pacienta. Príklad použitia: zo\n"
-        f"štyroch ortopedických dokumentov a jedného popisu MR, prečítaných cez konektor\n"
-        f"Oncofiles,\n"
-        f"postavil Claude\n"
-        f"interaktívny 3D pohybový atlas (chrbát, koleno, rameno) s návrhmi cvikov na\n"
-        f"posúdenie fyzioterapeutom. Model je schematický, zostavený z textu správ, nie zo\n"
-        f"snímok; nie je to lekárska rada.\n"
-        f"- Príklad použitia: https://oncofiles.com/pouzitie/pohybovy-atlas\n"
-        f"- Interaktívny atlas: https://oncofiles.com/movement-atlas\n"
+        f"## Ako to vyskúšať\n"
+        f"- Ukážka s vymyslenou pacientkou, bez prihlásenia: https://zdravomat.sk/demo\n"
+        f"- Vlastné správy: prihláste sa cez Google na https://zdravomat.sk a vyberte\n"
+        f"  priečinok na Google Drive, v ktorom už správy máte; ak sa vám nedarí prihlásiť\n"
+        f"  alebo máte otázky, napíšte nám (kontakt je na úvodnej stránke).\n"
+        f"- Zadarmo do 500 dokumentov na pacienta, bez kreditnej karty.\n"
+        f"- V prevádzke od novembra 2026.\n"
         f"\n"
-        f"## Kľúčové funkcie\n"
-        f"- Dokumenty zostávajú vo vlastnom Google Drive pacienta: originály so\n"
-        f"  štandardnými názvami a vedľa každého súboru prepis .md. Priečinok sa dá čítať\n"
-        f"  aj bez Oncofiles (žiadne viazanie). Nič sa nemaže, nanajvýš sa presunie do koša.\n"
+        f"## Čo robí\n"
+        f"- Dokumenty zostávajú vo vlastnom Google Drive pacienta: originály s jednotnými\n"
+        f"  názvami a vedľa každého súboru textový prepis (.md). Priečinok sa dá čítať aj\n"
+        f"  bez Zdravomatu (žiadne viazanie). Nič sa nemaže, nanajvýš sa presunie do koša.\n"
         f"- Dokumenty e-mailom: každý pacient má súkromnú adresu. Pošta z vlastnej adresy\n"
-        f"  opatrovateľa príde nezmenená do priečinka Inbox v Drive; prílohy od kohokoľvek\n"
-        f"  iného čakajú na jeho schválenie, odosielateľ nedostane odpoveď a pred\n"
-        f"  schválením ich nečíta žiadny model.\n"
-        f"- OCR a zatriedenie bežia na lokálnom modeli na našom serveri v EÚ (Slovensko).\n"
-        f"  Obsah dokumentov sa pri spracovaní na pozadí neposiela do cloudového modelu.\n"
+        f"  človeka, ktorý sa o pacienta stará, príde nezmenená do priečinka Inbox v Drive;\n"
+        f"  prílohy od kohokoľvek iného čakajú na jeho schválenie, odosielateľ nedostane\n"
+        f"  odpoveď a pred schválením ich nečíta žiadny model.\n"
+        f"- Skeny číta (odborne OCR) a dokumenty triedi lokálny model na našom serveri\n"
+        f"  v EÚ (Slovensko). Obsah dokumentov sa pri spracovaní na pozadí neposiela do\n"
+        f"  cloudového modelu.\n"
         f"- Každá laboratórna hodnota má dátum odberu, zdrojový dokument, stranu a riadok\n"
         f"  a stav overenia: overené strojom, neoverené alebo overené človekom.\n"
-        f"- FHIR R4: čítanie, vyhľadávanie a export záznamov pacienta.\n"
-        f"- Viac pacientov pod jedným účtom; opatrovateľ vidí len pacientov, ku ktorým\n"
-        f"  má prístup.\n"
-        f"- Zadarmo do 500 dokumentov na pacienta.\n"
-        f"- V prevádzke od novembra 2026. Na vyskúšanie sa prihláste cez Google na\n"
-        f"  https://oncofiles.com/dashboard a vyberte priečinok na Google Drive, v ktorom\n"
-        f"  už dokumentáciu máte; ak sa vám nedarí prihlásiť alebo máte otázky,\n"
-        f"  napíšte nám.\n"
-        f"  Ukážka s vymyslenou pacientkou je bez prihlásenia:\n"
-        f"  https://oncofiles.com/demo (ako začať: https://oncofiles.com/#join).\n"
+        f"- FHIR R4 (medzinárodný formát zdravotných záznamov): čítanie, vyhľadávanie\n"
+        f"  a export záznamov pacienta.\n"
+        f"- Viac pacientov pod jedným účtom; kto sa o pacienta stará, vidí len pacientov,\n"
+        f"  ku ktorým má prístup.\n"
+        f"\n"
+        f"## Nielen onkológia\n"
+        f"Zdravomat má aj všeobecný (neonkologický) profil pacienta. Príklad použitia: zo\n"
+        f"štyroch ortopedických dokumentov a jedného popisu MR, prečítaných cez Zdravomat,\n"
+        f"postavil Claude interaktívny 3D pohybový atlas (chrbát, koleno, rameno) s návrhmi\n"
+        f"cvikov na posúdenie fyzioterapeutom. Model je schematický, zostavený z textu\n"
+        f"správ, nie zo snímok; nie je to lekárska rada.\n"
+        f"- Príklad použitia: https://zdravomat.sk/pouzitie/pohybovy-atlas\n"
+        f"- Interaktívny atlas: https://zdravomat.sk/movement-atlas\n"
         f"\n"
         f"## Ako sa líši od štátnych systémov (eZdravie / OnkoAsist / NCZI)\n"
-        f"- Oncofiles je pacientsky nástroj: originály dokumentov zostávajú vo vašom\n"
+        f"- Zdravomat je pacientsky nástroj: originály dokumentov zostávajú vo vašom\n"
         f"  Google Drive.\n"
         f"- Open-source pod licenciou MIT: kód si môže ktokoľvek prezrieť.\n"
         f"- Oficiálnu zdravotnú dokumentáciu dopĺňa, nenahrádza ju.\n"
         f"\n"
-        f"## Bezpečnosť a súkromie\n"
-        f"- Originály a prepisy sú vo vašom Google Drive. Index dokumentov, prečítaný\n"
+        f"## Súkromie a bezpečnosť\n"
+        f"- Originály a prepisy sú vo vašom Google Drive. Zoznam dokumentov, prečítaný\n"
         f"  text a hodnoty s ich pôvodom sú v databáze na našom serveri v EÚ (Slovensko),\n"
         f"  na šifrovanom disku.\n"
         f"- Pacienti sú v databáze od seba oddelení a každý prístup sa overuje.\n"
         f"- Do AI asistenta ide len to, na čo sa v ňom používateľ sám spýta.\n"
+        f"\n"
+        f"## Pripojenie k Claude alebo ChatGPT\n"
+        f"Claude funguje už dnes cez MCP. ChatGPT a Gemini CLI označujeme „pripravujeme“:\n"
+        f"ich spojenie sme na novom serveri ešte znova neoverili.\n"
+        f"Adresa konektora (streamable-http): https://oncofiles.com/mcp.\n"
+        f"Claude.ai sa prihlasuje cez Google; ostatné MCP klienty používajú prístupový token.\n"
         f"\n"
         f"## Technické detaily\n"
         f"- Verzia: {VERSION}\n"
@@ -3468,19 +3483,13 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
         f"- Licencia: MIT\n"
         f"- Repozitár: https://github.com/peter-fusek/oncofiles\n"
         f"\n"
-        f"## Integrácia\n"
-        f"Claude funguje už dnes cez MCP. ChatGPT a Gemini CLI označujeme „pripravujeme“:\n"
-        f"ich spojenie sme na novom serveri ešte znova neoverili.\n"
-        f"Pripojenie cez streamable-http transport na https://oncofiles.com/mcp.\n"
-        f"Claude.ai sa prihlasuje cez Google; ostatné MCP klienty používajú prístupový token.\n"
-        f"\n"
         f"## Odkazy\n"
-        f"- Domovská stránka: https://oncofiles.com\n"
-        f"- Ukážka s vymyslenou pacientkou: https://oncofiles.com/demo\n"
-        f"- Téma (SK): https://oncofiles.com/onkologia\n"
-        f"- Téma (EN): https://oncofiles.com/oncology\n"
-        f"- Prihlásenie: https://oncofiles.com/dashboard\n"
-        f"- Anglická verzia: https://oncofiles.com/llms.txt\n"
+        f"- Domovská stránka: https://zdravomat.sk/\n"
+        f"- Ukážka s vymyslenou pacientkou: https://zdravomat.sk/demo\n"
+        f"- Ochrana osobných údajov: https://zdravomat.sk/ochrana-sukromia\n"
+        f"- Podmienky používania: https://zdravomat.sk/podmienky\n"
+        f"- Oncofiles (tá istá služba po anglicky): https://oncofiles.com\n"
+        f"- Anglická verzia tohto súboru: https://oncofiles.com/llms.txt\n"
         f"- GitHub: https://github.com/peter-fusek/oncofiles\n",
         media_type="text/plain; charset=utf-8",
     )
@@ -3584,24 +3593,24 @@ def _topic_page_html(
 async def onkologia_page(request: Request) -> HTMLResponse:
     """SK topic page — AI pre onkologických pacientov."""
     body = """
-<h1>AI pre onkologických pacientov: správa zdravotných dokumentov</h1>
-<p class="intro">Onkologická dokumentácia sa hromadí rýchlo: laboratórne výsledky,
-popisy CT a MR, lekárske správy, prílohy z mailov a fotky z mobilu. Oncofiles ich
-prečíta, pomenuje a zaradí vo vašom Google Drive a pri každej hodnote si pamätá
-stranu a riadok, odkiaľ pochádza. Potom sa pýtate v Claude a každá odpoveď ukáže
-svoj zdroj.</p>
+<h1>Lekárske správy onkologického pacienta prehľadne na jednom mieste</h1>
+<p class="intro">Pri onkologickej liečbe sa papiere hromadia rýchlo: výsledky krvi,
+popisy CT a MR, lekárske správy, prílohy z mailov a fotky z mobilu. Zdravomat, slovenská
+verzia služby Oncofiles, ich prečíta, pomenuje a zaradí vo vašom Google Drive a pri
+každej hodnote si pamätá stranu a riadok, z ktorého je. Potom sa pýtate v Claude
+a každá odpoveď ukáže svoj zdroj.</p>
 
-<h2>Čo Oncofiles rieši</h2>
+<h2>S čím Zdravomat pomôže</h2>
 <p>Keď v rodine niekto ochorie, stanete sa archivárom. Lekár má desať minút a vy
-neviete nájsť posledný výsledok. Oncofiles drží priečinok usporiadaný podľa jeho
+v taške hľadáte posledný výsledok. Zdravomat drží priečinok v poriadku podľa jeho
 vlastných pravidiel v súbore README a z laboratórnych výsledkov vytiahne hodnoty,
 ktoré si viete overiť v zdrojovom dokumente.</p>
 
 <h2>Ako to funguje</h2>
 <ul>
-<li><strong>Dokumenty zostávajú vo vašom Google Drive.</strong> Originály so
-štandardnými názvami a vedľa každého súboru prepis .md. Priečinok sa dá čítať aj
-bez Oncofiles, takže môžete kedykoľvek odísť.</li>
+<li><strong>Správy zostávajú vo vašom Google Drive.</strong> Originály s jednotnými
+názvami a vedľa každého súboru textový prepis (.md). Priečinok prečítate aj bez
+Zdravomatu, takže môžete kedykoľvek odísť.</li>
 <li><strong>Alebo ich pošlite e-mailom.</strong> Každý pacient má súkromnú adresu
 na dokumenty. Pošta z vašej adresy príde nezmenená do priečinka Inbox vo vašom
 Drive; prílohy od kohokoľvek iného čakajú na vaše schválenie a odosielateľ
@@ -3612,30 +3621,31 @@ Obsah dokumentov sa pri spracovaní na pozadí neposiela do cloudového modelu.<
 a riadok, z ktorého bola prečítaná, a stav overenia: overené strojom, neoverené
 alebo overené človekom.</li>
 <li><strong>Pýtate sa vo vlastnom AI asistentovi.</strong> Claude funguje už dnes
-cez MCP; ChatGPT a Gemini CLI pripravujeme. Každá odpoveď ukáže svoj zdroj.</li>
-<li><strong>Otvorené formáty.</strong> FHIR R4 na čítanie, vyhľadávanie a export
-záznamov; kód je otvorený pod licenciou MIT.</li>
+cez MCP (pripojenie AI asistenta k vašim správam); ChatGPT a Gemini CLI
+pripravujeme. Každá odpoveď ukáže svoj zdroj.</li>
+<li><strong>Otvorené formáty.</strong> FHIR R4, medzinárodný formát zdravotných
+záznamov, na čítanie, vyhľadávanie a export; kód je otvorený pod licenciou MIT.</li>
 </ul>
 
 <h2>Ako to dopĺňa eZdravie, OnkoAsist a NCZI</h2>
 <p>Štátne systémy (eZdravie, OnkoAsist, NCZI) slúžia na oficiálnu komunikáciu
-medzi zdravotníckymi zariadeniami. Oncofiles je pacientsky nástroj: neprepisuje
+medzi zdravotníckymi zariadeniami. Zdravomat je pacientsky nástroj: neprepisuje
 oficiálnu zdravotnú kartu, ale pomáha pacientovi rozumieť vlastným dokumentom a
-pripraviť sa na ďalšiu konzultáciu.</p>
+pripraviť sa na ďalšiu kontrolu.</p>
 
 <h2>Pre koho je to určené</h2>
 <ul>
 <li>Onkologickí pacienti, ktorí chcú rozumieť vlastným výsledkom.</li>
-<li>Opatrovatelia, ktorí vedú dokumentáciu za blízkeho: pod jedným účtom môže byť
-viac pacientov a údaje sa medzi nimi nemiešajú.</li>
+<li>Rodina, ktorá vedie záznamy za blízkeho, napríklad za rodiča: pod jedným účtom
+môže byť viac pacientov a údaje sa medzi nimi nemiešajú.</li>
 <li>Ľudia, ktorí chcú mať poriadok aj v bežných nálezoch.</li>
 </ul>
 
-<p>Oncofiles je zadarmo do 500 dokumentov na pacienta. Vyskúšať ho môžete hneď:
+<p>Zdravomat je zadarmo do 500 dokumentov na pacienta. Vyskúšať ho môžete hneď:
 pozrite si ukážku s vymyslenou pacientkou, alebo sa prihláste cez Google a vyberte
-priečinok na Google Drive, v ktorom už dokumentáciu máte (ak sa vám nedarí
-prihlásiť alebo máte otázky, napíšte nám). Oncofiles nenahrádza lekára, nediagnostikuje a nenavrhuje
-liečbu.</p>
+priečinok na Google Drive, v ktorom už správy máte (ak sa vám nedarí
+prihlásiť alebo máte otázky, napíšte nám). Zdravomat nenahrádza lekára, nestanovuje
+diagnózy a nenavrhuje liečbu.</p>
 
 <a class="cta" href="/#join">Vyskúšať &rarr;</a>
 <p style="margin-top:1rem; font-size:0.875rem;"><a href="/demo">Pozrieť ukážku s
@@ -3644,10 +3654,10 @@ onkológia: pohybový atlas z vlastných správ</a></p>
 """
     html = _topic_page_html(
         lang="sk",
-        title="AI pre onkologických pacientov — Oncofiles",
+        title="Lekárske správy a výsledky krvi onkologického pacienta — Zdravomat",
         description=(
-            "Správa zdravotných dokumentov pre onkologických pacientov. "
-            "Dokumenty zostávajú vo vašom Google Drive, číta ich lokálny model "
+            "Lekárske správy a výsledky krvi onkologického pacienta prehľadne na jednom "
+            "mieste. Správy zostávajú vo vašom Google Drive, číta ich lokálny model "
             "na našom serveri v EÚ a každá hodnota má svoj zdroj. Pýtate sa v Claude."
         ),
         canonical="https://oncofiles.com/onkologia",
@@ -3873,11 +3883,11 @@ _EU_COMPARISON_TABLE_EN = """
 """
 
 _EU_COMPARISON_TABLE_SK = """
-<table class="compare" aria-label="Oncofiles vs ChatGPT Health vs HealthEx">
+<table class="compare" aria-label="Zdravomat vs ChatGPT Health vs HealthEx">
   <thead>
     <tr>
       <th>Funkcia</th>
-      <th>Oncofiles</th>
+      <th>Zdravomat</th>
       <th>ChatGPT Health</th>
       <th>HealthEx (Anthropic US)</th>
       <th>Štátne systémy<br><small>(eZdravie / OnkoAsist)</small></th>
@@ -4021,35 +4031,35 @@ oncology: a movement atlas from your own reports</a></p>
 async def sk_page(request: Request) -> HTMLResponse:
     """SK mirror of /eu with Slovak-specific press angles — #447 Phase A."""
     canonical = "https://oncofiles.com/sk"
-    title = "AI pre onkologických pacientov na Slovensku — Oncofiles"
+    title = "Lekárske správy onkologického pacienta s AI asistentom — Zdravomat"
     description = (
-        "Oncofiles je open-source nástroj pre onkologických pacientov na "
-        "Slovensku a v EÚ. Dokumenty zostávajú vo vašom Google Drive, číta ich "
+        "Zdravomat je slovenská verzia služby Oncofiles pre onkologických pacientov "
+        "na Slovensku a v EÚ. Správy zostávajú vo vašom Google Drive, číta ich "
         "lokálny model na našom serveri v EÚ a pýtate sa v Claude."
     )
     body = f"""
 <section class="hero">
-  <span class="eyebrow">Pre slovenských onkologických pacientov a opatrovateľov</span>
-  <h1>AI pre onkologických pacientov &mdash;
-    <span class="accent">číta sa na našom serveri v EÚ</span></h1>
-  <p class="intro">Oncofiles je open-source nástroj na spravovanie zdravotnej
-  dokumentácie pre pacientov na Slovensku a v ostatných krajinách EÚ. Dokumenty
-  zostávajú vo vašom vlastnom Google Drive, číta ich lokálny model na našom
-  serveri v EÚ (Slovensko) a pýtate sa v Claude, kde každá odpoveď ukáže svoj
-  zdroj.</p>
+  <span class="eyebrow">Pre slovenských onkologických pacientov a ich rodiny</span>
+  <h1>Lekárske správy s AI asistentom &mdash;
+    <span class="accent">čítajú sa na našom serveri v EÚ</span></h1>
+  <p class="intro">Zdravomat je slovenská verzia služby Oncofiles: open-source nástroj,
+  ktorý drží v poriadku lekárske správy a výsledky pacientov na Slovensku a v ostatných
+  krajinách EÚ. Správy zostávajú vo vašom vlastnom Google Drive, číta ich lokálny
+  model na našom serveri v EÚ (Slovensko) a pýtate sa v Claude, kde každá odpoveď
+  ukáže svoj zdroj.</p>
 </section>
 
 <div class="callout">
 <p><strong>Prečo teraz:</strong> ChatGPT Health bol spustený <em>bez</em> EHP,
 Švajčiarska a UK a HealthEx ohlásil partnerstvo s Anthropic pre americký trh.
-Oncofiles vzniká a beží v EÚ.</p>
+Zdravomat vzniká a beží v EÚ.</p>
 </div>
 
-<h2>Čo robí Oncofiles iným</h2>
+<h2>Čím je Zdravomat iný</h2>
 <ul>
-<li><strong>Dokumenty zostávajú vo vašom Google Drive.</strong> Originály so
-štandardnými názvami a vedľa každého súboru prepis .md. Priečinok sa dá čítať aj
-bez Oncofiles, takže môžete kedykoľvek odísť.</li>
+<li><strong>Správy zostávajú vo vašom Google Drive.</strong> Originály s jednotnými
+názvami a vedľa každého súboru textový prepis (.md). Priečinok prečítate aj bez
+Zdravomatu, takže môžete kedykoľvek odísť.</li>
 <li><strong>Alebo ich pošlite e-mailom.</strong> Každý pacient má súkromnú adresu
 na dokumenty. Pošta z vašej adresy príde nezmenená do priečinka Inbox vo vašom
 Drive; prílohy od kohokoľvek iného čakajú na vaše schválenie a odosielateľ
@@ -4060,35 +4070,36 @@ Obsah dokumentov sa pri spracovaní na pozadí neposiela do cloudového modelu.<
 a riadok, z ktorého bola prečítaná, a stav overenia: overené strojom, neoverené
 alebo overené človekom.</li>
 <li><strong>Pýtate sa vo vlastnom AI asistentovi.</strong> Claude funguje už dnes
-cez MCP; ChatGPT a Gemini CLI pripravujeme. Každá odpoveď ukáže svoj zdroj.</li>
-<li><strong>Otvorené formáty.</strong> FHIR R4 na čítanie, vyhľadávanie a export
-záznamov; kód je otvorený pod licenciou MIT.</li>
+cez MCP (pripojenie AI asistenta k vašim správam); ChatGPT a Gemini CLI
+pripravujeme. Každá odpoveď ukáže svoj zdroj.</li>
+<li><strong>Otvorené formáty.</strong> FHIR R4, medzinárodný formát zdravotných
+záznamov, na čítanie, vyhľadávanie a export; kód je otvorený pod licenciou MIT.</li>
 </ul>
 
-<h2>Ako sa Oncofiles porovnáva</h2>
+<h2>Ako sa Zdravomat porovnáva</h2>
 {_EU_COMPARISON_TABLE_SK}
 
-<h2>Dokumenty z rôznych nemocníc v jednom priečinku</h2>
+<h2>Správy z rôznych nemocníc v jednom priečinku</h2>
 <p>Mnohí slovenskí onkologickí pacienti chodia medzi Národným onkologickým
 ústavom (NOU), Onkologickým ústavom sv. Alžbety (OÚSA), súkromnými laboratóriami,
 druhým názorom a praktickým lekárom, a každé miesto má vlastné názvy súborov a
-formáty. Tlačené slovenské správy čítame spoľahlivo, staré rukou písané záznamy
-zatiaľ slabšie. Oncofiles tieto dokumenty drží na strane pacienta v jednom
+formáty. Tlačené slovenské správy číta spoľahlivo, staré záznamy písané rukou
+zatiaľ slabšie. Zdravomat tieto dokumenty drží na strane pacienta v jednom
 priečinku a oficiálnu zdravotnú kartu nenahrádza.</p>
 
 <h2>Dopĺňa eZdravie, OnkoAsist a NCZI</h2>
 <p>Štátne systémy slúžia na komunikáciu medzi zdravotníckymi zariadeniami.
-Oncofiles je pacientsky nástroj: nekopíruje eZdravie, ale pomáha pacientovi
-rozumieť vlastným dokumentom a prísť na ďalšiu konzultáciu pripravený.</p>
+Zdravomat je pacientsky nástroj: nekopíruje eZdravie, ale pomáha pacientovi
+rozumieť vlastným dokumentom a prísť na ďalšiu kontrolu pripravený.</p>
 
-<h2>Ochrana dát</h2>
+<h2>Ochrana údajov</h2>
 <ul>
-<li>Originálne súbory a prepisy .md zostávajú vo <strong>vašom</strong> Google
-Drive.</li>
-<li>Index dokumentov, prečítaný text a hodnoty s ich pôvodom sú uložené v databáze
+<li>Originálne súbory a textové prepisy (.md) zostávajú vo <strong>vašom</strong>
+Google Drive.</li>
+<li>Zoznam dokumentov, prečítaný text a hodnoty s ich pôvodom sú uložené v databáze
 na našom serveri v EÚ (Slovensko), na šifrovanom disku.</li>
 <li>Do AI asistenta ide len to, na čo sa v ňom sami spýtate.</li>
-<li>Open-source: kedykoľvek si overíte, čo kód s vašimi dátami robí.</li>
+<li>Open-source: kedykoľvek si overíte, čo kód s vašimi údajmi robí.</li>
 </ul>
 
 <div class="press-angles">
@@ -4100,11 +4111,11 @@ peter.fusek@instarea.sk.</p>
 <p><strong>K dispozícii:</strong> rozhovor s autorom a technická ukážka.</p>
 </div>
 
-<p>Oncofiles je zadarmo do 500 dokumentov na pacienta. Vyskúšať ho môžete hneď:
+<p>Zdravomat je zadarmo do 500 dokumentov na pacienta. Vyskúšať ho môžete hneď:
 pozrite si ukážku s vymyslenou pacientkou, alebo sa prihláste cez Google a vyberte
-priečinok na Google Drive, v ktorom už dokumentáciu máte (ak sa vám nedarí
-prihlásiť alebo máte otázky, napíšte nám). Oncofiles nenahrádza lekára, nediagnostikuje a nenavrhuje
-liečbu.</p>
+priečinok na Google Drive, v ktorom už správy máte (ak sa vám nedarí
+prihlásiť alebo máte otázky, napíšte nám). Zdravomat nenahrádza lekára, nestanovuje
+diagnózy a nenavrhuje liečbu.</p>
 
 <a class="cta" href="/#join">Vyskúšať &rarr;</a>
 <p style="margin-top:1rem; font-size:0.875rem;"><a href="/demo">Pozrieť ukážku s
@@ -7936,7 +7947,8 @@ def _quarantine_neutral() -> HTMLResponse:
     """The ONE answer for a bad, used or expired link (and a wrong CSRF value)."""
     return _quarantine_page(
         "<h1>Odkaz už neplatí / This link is no longer valid</h1>"
-        "<p>Prílohy, ktoré čakajú na schválenie, nájdete po prihlásení v Oncofiles.</p>"
+        "<p>Prílohy, ktoré čakajú na schválenie, nájdete po prihlásení v Zdravomate "
+        "(Oncofiles).</p>"
         "<p>Attachments waiting for approval are in Oncofiles after you sign in.</p>"
         '<p><a href="/dashboard">oncofiles.com/dashboard</a></p>'
     )
@@ -8042,7 +8054,8 @@ async def quarantine_link_action(request: Request) -> HTMLResponse:
     if outcome == "retry_later":
         return _quarantine_page(
             "<h1>Teraz sa to nepodarilo / This did not work right now</h1>"
-            "<p>Skúste to o chvíľu znova, alebo rozhodnite po prihlásení v Oncofiles.</p>"
+            "<p>Skúste to o chvíľu znova, alebo rozhodnite po prihlásení v Zdravomate "
+            "(Oncofiles).</p>"
             "<p>Try again in a while, or decide after signing in to Oncofiles.</p>"
         )
     return _quarantine_neutral()
@@ -9990,8 +10003,8 @@ p.sk{{color:#475569}}
 <h1>Connect Oncofiles?</h1>
 <p>An application asks to read and write your Oncofiles records as this account.
 Allow it only if you started this connection yourself.</p>
-<p class="sk" lang="sk">Aplikácia žiada prístup k vašim záznamom v Oncofiles pod týmto účtom.
-Povoľte to, len ak ste pripojenie spustili vy.</p>
+<p class="sk" lang="sk">Aplikácia žiada prístup k vašim záznamom v Zdravomate (Oncofiles)
+pod týmto účtom. Povoľte to, len ak ste pripojenie spustili vy.</p>
 <p><strong>Ak vám tento odkaz niekto poslal, kliknite Zrušiť. /
 If someone sent you this link, click Cancel.</strong></p>
 <dl>

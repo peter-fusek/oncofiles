@@ -399,8 +399,8 @@ of the time in `manifest.json`.
 
 ## Slovensky
 
-Tento archív obsahuje to, čo Oncofiles ukladá o JEDNOM pacientovi vo svojej
-databáze, k času uvedenému v `manifest.json`.
+Tento archív obsahuje to, čo Zdravomat (slovenská verzia služby Oncofiles) ukladá
+o JEDNOM pacientovi vo svojej databáze, k času uvedenému v `manifest.json`.
 
 - `tables/<tabuľka>.jsonl`: jeden JSON objekt na riadok, jeden súbor na
   tabuľku: profil, kontext, záznam o súhlase, zoznam dokumentov, rozpoznaný

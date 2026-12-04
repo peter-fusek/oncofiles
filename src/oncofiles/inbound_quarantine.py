@@ -550,11 +550,14 @@ def notice_text(entries: list[dict], more: int) -> tuple[str, str]:
     """(subject, body) of the notification: sender address as plain text,
     counts, types and sizes, the two links per item. Never a patient name, a
     file name, the mail's subject or any text of the mail."""
-    subject = "Oncofiles: príloha čaká na vaše schválenie / attachment waiting for your approval"
+    subject = (
+        "Zdravomat: príloha čaká na vaše schválenie / "
+        "Oncofiles: attachment waiting for your approval"
+    )
     sk = [
         "Dobrý deň,",
         "",
-        "niekto poslal prílohy na adresu pre dokumenty vo vašom Oncofiles.",
+        "niekto poslal prílohy na adresu pre dokumenty vo vašom Zdravomate.",
         "Kým ich neschválite, nič sa s nimi nedeje.",
     ]
     en = [
@@ -588,7 +591,7 @@ def notice_text(entries: list[dict], more: int) -> tuple[str, str]:
         sk += [f"Schváliť: {e['approve']}", f"Odmietnuť: {e['reject']}"]
         en += [f"Approve: {e['approve']}", f"Reject: {e['reject']}"]
     if more:
-        sk += ["", f"Ďalšie čakajúce prílohy na schválenie: {more} (v Oncofiles)."]
+        sk += ["", f"Ďalšie čakajúce prílohy na schválenie: {more} (v Zdravomate)."]
         en += ["", f"More attachments waiting for approval: {more} (in Oncofiles)."]
     sk += [
         "",
@@ -602,7 +605,7 @@ def notice_text(entries: list[dict], more: int) -> tuple[str, str]:
         f"{EXPIRE_AFTER_DAYS} days, through the links or after signing in: " + DASHBOARD_URL,
         f"After that, undecided attachments move to the trash for {TRASH_DAYS} days.",
     ]
-    body = "\n".join(sk) + "\n\n---\n\n" + "\n".join(en) + "\n\nOncofiles\n"
+    body = "\n".join(sk) + "\n\n---\n\n" + "\n".join(en) + "\n\nZdravomat / Oncofiles\n"
     return subject, body
 
 

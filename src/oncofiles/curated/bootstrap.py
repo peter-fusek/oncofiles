@@ -132,13 +132,13 @@ REFUSAL_MESSAGES: dict[str, tuple[str, str]] = {
     "has_subfolders": (
         "This folder has subfolders. Oncofiles sets up its folders only in a folder without "
         "subfolders: create a new folder (files can be moved into it later).",
-        "Tento priečinok má podpriečinky. Oncofiles si svoje priečinky vytvorí iba v priečinku "
+        "Tento priečinok má podpriečinky. Zdravomat si svoje priečinky vytvorí iba v priečinku "
         "bez podpriečinkov: vytvorte nový priečinok (súbory doň môžete presunúť neskôr).",
     ),
     "state_files_present": (
         "This folder already holds Oncofiles state files (README.md, _index.json, "
         "_changelog.md, _actions.jsonl or a leftover _healthcheck.tmp). Use a new folder.",
-        "Tento priečinok už obsahuje stavové súbory Oncofiles (README.md, _index.json, "
+        "Tento priečinok už obsahuje stavové súbory Zdravomatu (README.md, _index.json, "
         "_changelog.md, _actions.jsonl alebo zvyšný _healthcheck.tmp). Použite nový priečinok.",
     ),
     "too_many_files": (

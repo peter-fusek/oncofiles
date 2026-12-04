@@ -117,13 +117,13 @@ def counters() -> dict[str, int]:
 
 TEXTS: dict[str, dict[str, str]] = {
     "neutral": {
-        "sk": "Tento kontakt nie je pripojený. Pripojte Signal najprv v nástenke Oncofiles "
+        "sk": "Tento kontakt nie je pripojený. Pripojte Signal najprv v nástenke Zdravomatu "
         "(Pripojiť Signal) a pošlite sem kód, ktorý dostanete.",
         "en": "This contact is not connected. Connect Signal in the Oncofiles dashboard "
         "first (Connect Signal) and send the code you get there.",
     },
     "code_invalid": {
-        "sk": "Kód nie je platný alebo už vypršal. Vytvorte nový v nástenke Oncofiles.",
+        "sk": "Kód nie je platný alebo už vypršal. Vytvorte nový v nástenke Zdravomatu.",
         "en": "The code is not valid or has expired. Create a new one in the Oncofiles dashboard.",
     },
     "bound": {
@@ -144,7 +144,7 @@ TEXTS: dict[str, dict[str, str]] = {
     },
     "reconnect": {
         "sk": "Spojenie s týmto kontaktom bolo pozastavené (zmenil sa bezpečnostný kód). "
-        "Pripojte Signal prosím znova v nástenke Oncofiles. / This connection was paused "
+        "Pripojte Signal prosím znova v nástenke Zdravomatu. / This connection was paused "
         "(the safety number changed). Please reconnect Signal in the Oncofiles dashboard.",
         "en": "This connection was paused (the safety number changed). Please reconnect "
         "Signal in the Oncofiles dashboard.",

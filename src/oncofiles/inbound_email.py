@@ -1750,7 +1750,7 @@ TERMS_SENTENCE_EN = (
 
 def receipt_text(accepted: int, skipped: Counter) -> tuple[str, str]:
     """(subject, body): counts and reason codes only, never a name or file name."""
-    subject = "Oncofiles: dokumenty prijaté / documents received"
+    subject = "Zdravomat: dokumenty prijaté / Oncofiles: documents received"
     lines_sk = [
         "Dobrý deň,",
         "",
@@ -1774,7 +1774,7 @@ def receipt_text(accepted: int, skipped: Counter) -> tuple[str, str]:
         "Accepted files go unchanged into the patient folder and are processed automatically.",
         TERMS_SENTENCE_EN,
     ]
-    body = "\n".join(lines_sk) + "\n\n---\n\n" + "\n".join(lines_en) + "\n\nOncofiles\n"
+    body = "\n".join(lines_sk) + "\n\n---\n\n" + "\n".join(lines_en) + "\n\nZdravomat / Oncofiles\n"
     return subject, body
 
 

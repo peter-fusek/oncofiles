@@ -190,14 +190,14 @@ async def trial_files_today(db, patient_id: str) -> int:
 
 
 def _bilingual(subject: str, sk: list[str], en: list[str]) -> tuple[str, str]:
-    return subject, "\n".join(sk) + "\n\n---\n\n" + "\n".join(en) + "\n\nOncofiles\n"
+    return subject, ("\n".join(sk) + "\n\n---\n\n" + "\n".join(en) + "\n\nZdravomat / Oncofiles\n")
 
 
 def not_open_text() -> tuple[str, str]:
     """(subject, body) of the closed-gate reply: no name, no file name, no
     waitlist wording (the landing's: try the demo, sign in with Google)."""
     return _bilingual(
-        "Oncofiles: účty otvárame postupne / opening step by step",
+        "Zdravomat: účty otvárame postupne / Oncofiles: opening step by step",
         [
             "Dobrý deň,",
             "",
@@ -220,7 +220,7 @@ def not_open_text() -> tuple[str, str]:
 def trial_ended_text() -> tuple[str, str]:
     """(subject, body) for mail to an ended trial: sign in, connect Drive."""
     return _bilingual(
-        "Oncofiles: skúšobná doba skončila / trial ended",
+        "Zdravomat: skúšobná doba skončila / Oncofiles: trial ended",
         [
             "Dobrý deň,",
             "",
@@ -275,7 +275,7 @@ def welcome_text(accepted: int, skipped, address: str) -> tuple[str, str]:
         f"The documents wait with us for at most {TRIAL_DAYS} days, until you connect "
         "your own Google Drive.",
     ]
-    return _bilingual("Oncofiles: dokumenty prijaté / documents received", sk, en)
+    return _bilingual("Zdravomat: dokumenty prijaté / Oncofiles: documents received", sk, en)
 
 
 async def _send(to: str, text: tuple[str, str], tag: str) -> None:

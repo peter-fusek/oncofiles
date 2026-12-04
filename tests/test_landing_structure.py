@@ -106,12 +106,13 @@ def test_exactly_one_h1_and_it_states_the_problem():
     assert len(h1) == 1
     # maintainer 2026-11-27: the headline is the outcome a visitor recognises,
     # practical, not a slogan; the tagline above it says who it is for
-    assert 'data-sk="Každý výsledok z lekárskych správ nájdete za pár sekúnd."' in h1[0]
+    # (2026-12-03: the Slovak copy is Zdravomat, the Slovak version)
+    assert 'data-sk="Každý výsledok zo svojich lekárskych správ nájdete za pár sekúnd."' in h1[0]
     assert 'data-en="Find any result in your medical reports in seconds."' in h1[0]
     hero = LANDING[_at("top") : _at("photos")]
     assert LANDING.index("<h1") > hero.index('class="tagline"') + _at("top") - 1
     assert 'data-en="For patients and families who look after the medical paperwork"' in hero
-    assert 'data-sk="Pre pacientov a ich blízkych, ktorí sa starajú o lekárske správy"' in hero
+    assert 'data-sk="Pre pacientov a rodiny, ktoré majú na starosti lekárske papiere"' in hero
 
 
 def test_heading_levels_chapters_h2_sections_h3():
@@ -144,7 +145,7 @@ def test_every_bilingual_attribute_has_its_twin():
         ("#problem", "Problém", "Problem"),
         ("#use-cases", "Príklady", "Use cases"),
         ("#how-it-works", "Ako to funguje", "How it works"),
-        ("#setup", "Nastavenie", "Setup"),
+        ("#setup", "Ako začať", "Setup"),
         ("#trust", "Dôvera", "Trust"),
     ],
 )
@@ -383,7 +384,7 @@ def test_each_use_case_says_what_kind_of_proof_it_is(anchor, sk, en):
     "text",
     [
         "Oncofiles does not replace your doctor.",
-        "Oncofiles nenahrádza lekára.",
+        "Zdravomat nenahrádza lekára.",
         'data-en="coming soon"',
         "The design is done; no hospital is connected yet.",
         "free up to 500 documents per patient",

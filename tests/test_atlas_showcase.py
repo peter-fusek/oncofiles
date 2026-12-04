@@ -517,10 +517,13 @@ def test_landing_section_sits_right_after_the_dashboard_section():
 def test_landing_section_is_bilingual_with_limits_and_real_data_note():
     block = _section("atlas")
     for sk, en in (
-        ("Nielen onkológia: rozumieť vlastnému nálezu", "Not only oncology: understand your own"),
+        (
+            "Nielen onkológia: lepšie rozumieť vlastnému nálezu",
+            "Not only oncology: understand your own",
+        ),
         ("Pozrieť, ako to vzniklo", "See how it was made"),
         ("Vyskúšať interaktívny atlas", "Try the interactive atlas"),
-        ("Skutočný prípad autora Oncofiles", "A real case from the author of Oncofiles"),
+        ("Skutočný prípad autora Zdravomatu", "A real case from the author of Oncofiles"),
         ("Nie je to vymyslená pacientka z ukážky.", "This is not the invented patient from"),
         ("Model je schematický, zostavený z textu správ, nie zo snímok.", "The model is schematic"),
         ("nie predpis ani lekárska rada", "not a prescription or medical advice"),
@@ -634,7 +637,7 @@ def test_start_posters_are_square_jpegs_and_the_intro_posters_are_still_used():
 
 def test_landing_faq_and_json_ld_answer_the_oncology_only_question():
     faq = _section("faq")
-    assert 'data-sk="Je Oncofiles len pre onkologických pacientov?"' in faq
+    assert 'data-sk="Funguje to aj bez onkologickej diagnózy?"' in faq
     assert 'data-en="Is Oncofiles only for oncology patients?"' in faq
     assert f'data-en-href="{EN_PATH}"' in faq
     blocks = re.findall(
@@ -681,11 +684,12 @@ async def test_llms_txt_mentions_the_use_case_in_both_languages():
     en = (await llms_txt(_req("/llms.txt"))).body.decode()
     sk = (await llms_sk_txt(_req("/llms-sk.txt"))).body.decode()
     assert f"https://oncofiles.com{EN_PATH}" in en and "not medical advice" in en
-    for text in (en, sk):
-        assert "https://oncofiles.com/movement-atlas\n" in text
+    assert "https://oncofiles.com/movement-atlas\n" in en
+    # the Slovak file describes Zdravomat and links its own domain (2026-12-03)
+    assert "https://zdravomat.sk/movement-atlas\n" in sk
     assert "four\northopaedic documents and one MRI description" in en
     assert "štyroch ortopedických dokumentov a jedného popisu MR" in sk
-    assert f"https://oncofiles.com{SK_PATH}" in sk and "nie je to lekárska rada" in sk
+    assert f"https://zdravomat.sk{SK_PATH}" in sk and "nie je to lekárska rada" in sk
 
 
 # ── Privacy and claims: everything published by this feature ────────────
@@ -828,12 +832,14 @@ def test_lead_count_equals_the_entries_in_the_source_list(lang):
 
 def test_landing_titles_put_cancer_patients_first_and_add_healthy_people():
     title = re.search(r"<title[^>]*>([^<]+)</title>", LANDING).group(1)
-    assert title == "Oncofiles – zdravotné záznamy pre onkologických pacientov aj zdravých"
+    # 2026-12-03: the Slovak page is Zdravomat (the Slovak version of Oncofiles)
+    assert title == "Zdravomat – lekárske správy pre onkologických pacientov aj zdravých"
     en = "Oncofiles – medical records for cancer patients and healthy people"
     assert f'data-en="{en}"' in LANDING
-    assert f'<meta property="og:title" content="{en}">' in LANDING
+    # the static card stays English; the Slovak twin is swapped in like any META
+    assert f'<meta property="og:title" content="{en}" data-sk="{title}" data-en="{en}">' in LANDING
     assert f'<meta name="twitter:title" content="{en}">' in LANDING
-    assert len(en) <= 70 and len(title) <= 70  # 66 and 68 characters
+    assert len(en) <= 70 and len(title) <= 70  # 66 and 67 characters
     assert en.index("cancer patients") < en.index("healthy people")
     assert title.index("onkologických pacientov") < title.index("zdravých")
 

@@ -351,7 +351,7 @@
   function toolLine(name, tail) {
     var p = el('p', 'm-tool');
     p.appendChild(el('span', 'tdot'));
-    p.appendChild(document.createTextNode('Oncofiles · ' + name + ' '));
+    p.appendChild(document.createTextNode((lang === 'sk' ? 'Zdravomat' : 'Oncofiles') + ' · ' + name + ' '));
     if (tail) p.appendChild(el('span', 'tool-ok', tail));
     return p;
   }
