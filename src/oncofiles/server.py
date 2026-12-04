@@ -5012,15 +5012,68 @@ def _extract_session_tid_and_expiry(token: str) -> tuple[str, int] | None:
     return tid, expiry
 
 
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _cookie_request_cross_site(request: Request) -> bool:
+    """True when a state-changing request must not ride on the session cookie (#529).
+
+    The cookie is ``SameSite=Lax``, so a cross-site POST never carries it; this
+    also refuses a same-SITE but foreign-ORIGIN write (a sibling subdomain):
+    ``Sec-Fetch-Site`` other than ``same-origin`` / ``none``, else an ``Origin``
+    naming another host. A request with neither header is not from a browser,
+    and only a browser holds the cookie.
+    """
+    method = getattr(request, "method", None)
+    if not isinstance(method, str) or method.upper() in _SAFE_METHODS:
+        return False
+    headers = request.headers
+    fetch_site = headers.get("sec-fetch-site")
+    if isinstance(fetch_site, str) and fetch_site.strip():
+        return fetch_site.strip().lower() not in ("same-origin", "none")
+    origin = headers.get("origin")
+    if not isinstance(origin, str) or not origin:
+        return False
+    from urllib.parse import urlsplit
+
+    host = headers.get("host")
+    host = host.lower() if isinstance(host, str) else ""
+    return urlsplit(origin).netloc.lower() != host
+
+
+def _dashboard_session_token(request: Request) -> str:
+    """The dashboard session token of a request, or ``""`` (#529).
+
+    The browser dashboard authenticates with the HttpOnly ``oncofiles_session``
+    cookie only (the token is never handed to JavaScript). An explicit
+    ``Authorization: Bearer session:…`` header (tests, scripts) still works and
+    wins; any OTHER Authorization header (the operator bearer, a wrong token)
+    means the cookie is not consulted. A state-changing request whose cookie
+    would arrive cross-origin gets no session (``_cookie_request_cross_site``).
+    """
+    auth_header = request.headers.get("authorization")
+    auth_header = auth_header.strip() if isinstance(auth_header, str) else ""
+    if auth_header.startswith("Bearer session:"):
+        return auth_header.removeprefix("Bearer session:").strip()
+    if auth_header:
+        return ""
+    cookies = getattr(request, "cookies", None)
+    raw = cookies.get("oncofiles_session", "") if isinstance(cookies, dict) else ""
+    token = unquote(raw) if isinstance(raw, str) else ""
+    if not token or _cookie_request_cross_site(request):
+        return ""
+    return token
+
+
 def _get_dashboard_email(request: Request) -> str | None:
     """Extract the authenticated user's email from the session token.
 
-    Returns the email for session-authenticated users, None for bearer-token
-    (admin) auth or unauthenticated requests.
+    Returns the email for session-authenticated users (the cookie, or a
+    ``Bearer session:`` header), None for bearer-token (admin) auth or
+    unauthenticated requests.
     """
-    auth_header = request.headers.get("authorization", "")
-    if auth_header.startswith("Bearer session:"):
-        session_token = auth_header.removeprefix("Bearer session:").strip()
+    session_token = _dashboard_session_token(request)
+    if session_token:
         return _verify_session_token(session_token)
     return None
 
@@ -5211,7 +5264,7 @@ def _check_dashboard_auth(request: Request) -> JSONResponse | None:
     # Try standard bearer token first
     if _check_bearer(request) is None:
         return None
-    # Try dashboard session token (Bearer session:xxx)
+    # Try dashboard session (the HttpOnly cookie, or a Bearer session: header)
     if _get_dashboard_email(request) is not None:
         return None
     return JSONResponse({"error": "unauthorized"}, status_code=401)
@@ -5289,9 +5342,9 @@ def _acl_caller_log_id(email: str | None) -> str:
 def _dashboard_session_key(request: Request, email: str | None) -> str:
     """Dedupe key for one dashboard session (#868): the token's tid, else the caller hash."""
     try:
-        header = request.headers.get("authorization", "")
-        if isinstance(header, str) and header.startswith("Bearer session:"):
-            parsed = _parse_session_token(header.removeprefix("Bearer session:").strip())
+        token = _dashboard_session_token(request)
+        if token:
+            parsed = _parse_session_token(token)
             if parsed is not None and parsed[2]:
                 return f"tid:{parsed[2]}"
     except Exception:
@@ -5860,13 +5913,13 @@ async def dashboard_config(request: Request) -> JSONResponse:
 
 @mcp.custom_route("/dashboard/verify", methods=["POST"])
 async def dashboard_verify(request: Request) -> JSONResponse:
-    """Verify a Google ID token and return a dashboard session token.
+    """Verify a Google ID token and start a dashboard session.
 
     Expects JSON body: {"credential": "google_id_token_jwt"}
-    Returns: {"session_token": "...", "email": "..."} or 401/403.
+    Returns: {"ok": true, "email": "...", "name": "..."} plus the HttpOnly
+    ``oncofiles_session`` cookie (#529: the token is never in the body), or
+    400/401/500.
     """
-    import httpx
-
     rate_err = _check_rate_limit("dashboard-verify")
     if rate_err:
         return rate_err
@@ -5886,25 +5939,20 @@ async def dashboard_verify(request: Request) -> JSONResponse:
     if not GOOGLE_OAUTH_CLIENT_ID:
         return JSONResponse({"error": "Google OAuth not configured"}, status_code=500)
 
-    # Verify the ID token with Google
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(
-                f"https://oauth2.googleapis.com/tokeninfo?id_token={quote(credential, safe='')}"
-            )
-        if resp.status_code != 200:
-            logger.warning("Google tokeninfo returned %d", resp.status_code)
-            return JSONResponse({"error": "invalid Google token"}, status_code=401)
-        token_info = resp.json()
-    except Exception:
-        logger.exception("Google token verification failed")
-        return JSONResponse({"error": "token verification failed"}, status_code=500)
+    # #530: verify the ID token locally (signature against Google's certs,
+    # issuer, audience = our client id, expiry), no tokeninfo round trip.
+    from oncofiles import google_id_token
 
-    # Check audience matches our client ID (mandatory — prevents token from other apps)
-    aud = token_info.get("aud", "")
-    if aud != GOOGLE_OAUTH_CLIENT_ID:
-        logger.warning("Token audience mismatch: %s != %s", aud, GOOGLE_OAUTH_CLIENT_ID)
+    verified = await asyncio.to_thread(
+        google_id_token.verify, str(credential), GOOGLE_OAUTH_CLIENT_ID
+    )
+    if verified.code == "unavailable":
+        return JSONResponse({"error": "token verification failed"}, status_code=500)
+    if verified.code == "audience":
         return JSONResponse({"error": "invalid token audience"}, status_code=401)
+    if verified.claims is None:
+        return JSONResponse({"error": "invalid Google token"}, status_code=401)
+    token_info = verified.claims
 
     # Check email is in allowed list
     email = token_info.get("email", "").lower()
@@ -5939,17 +5987,16 @@ async def dashboard_verify(request: Request) -> JSONResponse:
         await lifecycle_mail.note_sign_in(audit_db, email)
     resp = JSONResponse(
         {
-            "session_token": session_token,
+            "ok": True,
             "email": email,
             "name": token_info.get("name", ""),
-        }
+        },
+        headers={"Cache-Control": "no-store"},
     )
-    # Also set as HttpOnly cookie so the MCP /authorize flow (browser redirect
-    # from claude.ai custom-connector) can identify the signed-in user without
-    # an Authorization header. The dashboard JS still reads `session_token`
-    # from the JSON body for its own XHR traffic; this cookie is purely so the
-    # email-capture middleware at /authorize can bind the user to the MCP
-    # token it's about to issue (#478 proper fix).
+    # #529: the HttpOnly cookie is the ONLY place the session token goes; it
+    # is never in the body, so no script (and no XSS) can read it. The
+    # dashboard's same-origin fetch/XHR traffic carries it automatically, and
+    # the MCP /authorize consent flow (#478, #898) reads the same cookie.
     #
     # URL-encode the token so SimpleCookie never wraps it in double quotes.
     # Email addresses contain '@' which is outside SimpleCookie's legal-value
@@ -5996,12 +6043,7 @@ async def api_logout(request: Request) -> JSONResponse:
     if rate_err:
         return rate_err
 
-    token = ""
-    auth_header = request.headers.get("authorization", "")
-    if auth_header.startswith("Bearer session:"):
-        token = auth_header.removeprefix("Bearer session:").strip()
-    if not token:
-        token = _session_cookie(request)
+    token = _dashboard_session_token(request)
 
     # #591: only a token that still verifies goes on the denylist. A forged or
     # expired one authenticates nothing, and revoking it would let a caller with
@@ -9139,9 +9181,10 @@ _ADMIN_MAX_DOCS = 10
 
 
 def _cross_origin(request: Request) -> JSONResponse | None:
-    """Defence in depth for admin POSTs: auth is an Authorization header (never
-    a cookie), so a cross-site form cannot carry it; still refuse a request
-    whose Origin names another host."""
+    """Defence in depth for POSTs: the session cookie is SameSite=Lax and
+    ``_dashboard_session_token`` already drops it on a cross-origin write
+    (#529); still refuse a request whose Origin names another host, whatever
+    the credential."""
     origin = request.headers.get("origin") or ""
     if not origin:
         return None

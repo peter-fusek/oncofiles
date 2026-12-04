@@ -883,7 +883,8 @@ def test_uploads_go_one_at_a_time_to_the_upload_route():
     assert (
         "xhr.open('POST', '/api/upload?patient_id=' + encodeURIComponent(currentPatientId));" in one
     )
-    assert "xhr.setRequestHeader('Authorization', authHeader());" in one
+    # #529: the same-origin XHR carries the HttpOnly session cookie itself.
+    assert "setRequestHeader('Authorization'" not in one
     assert "form.append('files', file, file.name);" in one
 
 

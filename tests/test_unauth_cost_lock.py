@@ -180,7 +180,10 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     ("/api/demo-data", "api_demo_data"): "constant JSON, no DB",
     ("/api/public-config", "api_public_config"): "landing flags from the runtime env, no DB",
     ("/dashboard/config", "dashboard_config"): "returns the public OAuth client id",
-    ("/dashboard/verify", "dashboard_verify"): "auth flow: Google tokeninfo, rate limited",
+    (
+        "/dashboard/verify",
+        "dashboard_verify",
+    ): "auth flow: local Google ID token check (#530), rate limited",
     ("/api/logout", "api_logout"): "auth flow: revokes only a token that verifies (#591)",
     ("/api/share-link/{code}", "api_redeem_share_link"): "one-time code, in memory, rate limited",
     (
@@ -219,6 +222,12 @@ OAUTH_ROUTES: dict[str, str] = {
 
 # Unauthenticated (route, reached reference) pairs that are allowed: reason.
 REACHABLE_ALLOWLIST: dict[tuple[str, str], str] = {
+    (
+        "/dashboard/verify",
+        "to_thread",
+    ): "#530: the local Google ID token check (google-auth fetches Google's signing "
+    "certificates) runs in a worker thread so the event loop never waits on it; "
+    "the route is rate limited and needs no model, Drive or DB work for it",
     (
         "/inbound/email",
         "_create_patient_clients",
