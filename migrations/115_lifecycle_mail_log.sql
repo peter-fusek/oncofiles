@@ -30,3 +30,11 @@ CREATE TABLE IF NOT EXISTS lifecycle_mail_log (
     updated_at       TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     UNIQUE (patient_id, kind)
 );
+
+-- The VERIFIED recipient of a patient's lifecycle e-mails (security review):
+-- the keyed hash (secrets_keys.caller_email_hash of the canonical address) of
+-- an address that signed in with Google (dashboard session at patient
+-- creation or Drive connect) or sent a DKIM-verified welcome@ mail (trial)
+-- while being that patient's caregiver. A mail goes only when the first
+-- caregiver address canonically hashes to it. Never the address itself.
+ALTER TABLE patients ADD COLUMN lifecycle_recipient_hash TEXT;

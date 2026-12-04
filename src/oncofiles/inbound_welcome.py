@@ -349,10 +349,7 @@ async def _create_trial(db, sender: str, key: str) -> str:
             slug=slug,
             display_name=TRIAL_DISPLAY_NAME,
             caregiver_email=sender,
-            # #1136: the language of the lifecycle e-mails. One welcome@ address
-            # serves both sites, so the Slovak site context is not detectable
-            # from the mail: English (the bilingual welcome reply is unchanged).
-            preferred_lang="en",
+            preferred_lang="sk",  # #1136: lifecycle e-mails of trials in Slovak
         ),
         consent_version=patient_consent.CONSENT_VERSION,
         consent_caller_hash=key,
@@ -373,9 +370,11 @@ async def _create_trial(db, sender: str, key: str) -> str:
         logger.warning("inbound: trial context not saved (%s)", type(exc).__name__)
     _count("welcome_trial_created")
     logger.info("inbound: welcome trial created patient %s", pid[:4])
+    # #1136: admit() runs only after the DKIM verification of this mail, so its
+    # canonical From is a verified lifecycle recipient.
     from oncofiles import lifecycle_mail
 
-    lifecycle_mail.kick_welcome(db, pid)  # #1136: background, once; no-op while off
+    await lifecycle_mail.record_verified_recipient(db, pid, sender)
     return pid
 
 

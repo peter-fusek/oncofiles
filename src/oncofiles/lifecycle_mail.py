@@ -25,8 +25,9 @@ Gates (all must hold, else nothing is read, claimed or sent):
 
 Kinds and windows (state in ``lifecycle_mail_log``, so it survives a deploy):
 
-* ``welcome``: once; after a Drive folder is connected
-  (``drive_folder_link.connect_folder``) or a welcome@ trial is created;
+* ``welcome``: once; after a curated Drive root is connected
+  (``drive_folder_link.connect_folder``). Never for a welcome@ trial (it got
+  the welcome reply; maintainer decision);
 * ``first_ready``: once; at the end of a curated sequence that left the inbox
   drained while the patient has filed documents. Never for a trial that already
   got the trial "ready" mail (``trial_funnel``), and that mail is never sent
@@ -52,6 +53,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hmac
 import html as _html
 import logging
 import os
@@ -977,7 +979,51 @@ async def _eligible(db, patient_id: str) -> _Target | None:
     if "@" not in to:
         _count("no_recipient")
         return None
+    # Security review: the caregiver address is typed freely at creation, so a
+    # mail goes only to an address proven by a Google sign-in (or a
+    # DKIM-verified welcome@ mail) as this patient's caregiver.
+    stored = await db.get_lifecycle_recipient_hash(patient_id=patient_id)
+    wanted = recipient_hash(to)
+    if not stored or not wanted or not hmac.compare_digest(stored, wanted):
+        _count("recipient_unverified")
+        logger.info("lifecycle mail: recipient_unverified patient %s", patient_id[:4])
+        return None
     return _Target(patient_id, to, patient_lang(patient))
+
+
+def recipient_hash(email: str | None) -> str | None:
+    """Keyed hash of an address in its canonical form (Gmail dots / +tag /
+    googlemail ignored, as ``persistent_oauth._email_matches_caregiver``)."""
+    from oncofiles.email_identity import canonical_email
+    from oncofiles.secrets_keys import caller_email_hash
+
+    canon = canonical_email((email or "").strip())
+    return caller_email_hash(canon) if canon and "@" in canon else None
+
+
+async def record_verified_recipient(db, patient_id: str, email: str | None) -> bool:
+    """Record ``email`` as the patient's verified lifecycle recipient when it
+    is one of the patient's caregiver addresses. Call only with an address
+    whose owner proved it: a Google-signed-in dashboard session, or the
+    DKIM-verified From of a welcome@ trial. Never raises; True when stored."""
+    try:
+        if not patient_id or not email:
+            return False
+        from oncofiles.persistent_oauth import _email_matches_caregiver
+
+        patient = await db.get_patient(patient_id)
+        if patient is None or not _email_matches_caregiver(
+            email, getattr(patient, "caregiver_email", None)
+        ):
+            return False
+        value = recipient_hash(email)
+        if not value:
+            return False
+        await db.set_lifecycle_recipient_hash(patient_id=patient_id, value=value)
+        return True
+    except Exception as exc:  # noqa: BLE001 - never blocks the caller
+        logger.warning("lifecycle mail: recipient not recorded (%s)", type(exc).__name__)
+        return False
 
 
 def _rate_ok(now: float) -> bool:
@@ -1071,12 +1117,14 @@ async def send_welcome(db, patient_id: str) -> str:
         state = await db.lifecycle_mail_state(patient_id=patient_id, kind="welcome")
         if state and state.get("sent_at"):
             return "throttled"
-        trial = await db.get_trial(patient_id=patient_id)
+        if await db.get_trial(patient_id=patient_id) is not None:
+            # maintainer decision: a welcome@ trial already got the welcome reply
+            _count("welcome_trial_skipped")
+            return "trial_skipped"
         ctx = MailContext(
             recipient=target.to,
             document_address=await _document_address(db, patient_id),
             chat=_chat_for(target.to),
-            trial=bool(trial and not trial.get("converted_at")),
         )
         return await _send(db, target, "welcome", ctx, window_s=None)
     except Exception as exc:  # noqa: BLE001 - never into the caller

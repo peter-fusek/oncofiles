@@ -71,13 +71,22 @@ def smtp(monkeypatch):
     return fake_smtp.install(monkeypatch)
 
 
-async def _setup(db: Database, *, lang: str = "en", created: str = CREATED, active: int = 1):
+async def _setup(
+    db: Database,
+    *,
+    lang: str = "en",
+    created: str = CREATED,
+    active: int = 1,
+    verified: bool = True,
+):
     await db.db.execute(
         "UPDATE patients SET slug = ?, caregiver_email = ?, display_name = ?, "
         "preferred_lang = ?, created_at = ?, is_active = ? WHERE patient_id = ?",
         ("synth-1136", CARER, SECRET_NAME, lang, created, active, PID),
     )
     await db.db.commit()
+    if verified:  # the caregiver signed in with Google (dashboard session)
+        assert await lifecycle_mail.record_verified_recipient(db, PID, CARER)
 
 
 def _messages(instances) -> list:
@@ -305,15 +314,47 @@ async def test_create_patient_sets_the_mail_language(db, monkeypatch):
     assert await db.get_patient_by_slug("synth1136-bad") is None
 
 
-async def test_trial_creation_asks_for_the_welcome(db, monkeypatch):
+async def test_trial_creation_sends_no_welcome_and_keeps_slovak(db, smtp, monkeypatch):
+    """Maintainer decision: a welcome@ trial got the welcome reply, so no
+    lifecycle welcome (also not after it connects Drive); its language is sk."""
     from oncofiles import inbound_welcome
 
     kicked: list[str] = []
     monkeypatch.setattr(lifecycle_mail, "kick_welcome", lambda db_, pid: kicked.append(pid))
+    monkeypatch.setenv(lifecycle_mail.SINCE_ENV, "2020-01-01")  # the trial is created now
     pid = await inbound_welcome._create_trial(db, "trial.lifecycle1136@gmail.com", "synth-k-1136")
-    assert kicked == [pid]
+    assert kicked == []
     patient = await db.get_patient(pid)
-    assert patient.preferred_lang == "en"
+    assert patient.preferred_lang == "sk"
+    assert await lifecycle_mail.send_welcome(db, pid) == "trial_skipped"
+    assert _messages(smtp) == [] and await _rows(db) == []
+
+
+async def test_trial_still_gets_first_ready_digest_attention_and_reauth(db, smtp):
+    await _setup(db)
+    await db.db.execute(
+        "INSERT INTO trial_accounts (patient_id, sender_hash, source, trial_ends_at) "
+        "VALUES (?, 'synthetic-hash-1136c', 'welcome_email', '2031-09-01')",
+        (PID,),
+    )
+    await db.db.commit()
+    assert await lifecycle_mail.send_welcome(db, PID) == "trial_skipped"
+    await _run(db, filed=1)
+    out = await lifecycle_mail.after_sequence(db, PID, _reports(filed=1))
+    assert out == "first_ready_sent"  # the trial ready mail did not fire
+    out = await lifecycle_mail.after_sequence(db, PID, _reports(review_labels=["a"]))
+    assert out == "attention_sent"
+    _clock["now"] += timedelta(hours=13)
+    await _run(db, filed=1)
+    assert await lifecycle_mail.after_sequence(db, PID, _reports(filed=1)) == "digest_sent"
+    assert await lifecycle_mail.send_reauth(db, PID, "needs_reauth") == "sent"
+    tags = [m["X-Mailin-Tag"] for m in _messages(smtp)]
+    assert tags == [
+        "lifecycle_first_ready",
+        "lifecycle_attention",
+        "lifecycle_digest",
+        "lifecycle_reauth",
+    ]
 
 
 def test_connect_folder_asks_for_the_welcome_only_for_a_curated_root():
@@ -326,10 +367,9 @@ def test_connect_folder_asks_for_the_welcome_only_for_a_curated_root():
     assert src.count("kick_welcome") == 1
 
 
-def test_welcome_trial_language_is_english():
-    """One welcome@ address serves both sites: a trial's mails are English."""
+def test_welcome_trial_language_stays_slovak():
     src = Path(lifecycle_mail.__file__).with_name("inbound_welcome.py").read_text(encoding="utf-8")
-    assert 'preferred_lang="en"' in src and 'preferred_lang="sk"' not in src
+    assert 'preferred_lang="sk"' in src and "kick_welcome" not in src
 
 
 # ── gates ────────────────────────────────────────────────────────────────
@@ -378,6 +418,73 @@ async def test_unconfigured_mail_claims_nothing(db, monkeypatch):
     await _setup(db)
     assert await lifecycle_mail.send_welcome(db, PID) == "not_eligible"
     assert await _rows(db) == []
+
+
+# ── verified recipient (security review) ─────────────────────────────
+
+
+async def test_unverified_caregiver_address_gets_no_mail(db, smtp):
+    """A caregiver address typed at creation but never signed in with Google
+    (e.g. a stranger's address) gets nothing, not even the reconnect mail."""
+    await _setup(db, verified=False)
+    await _run(db, filed=2)
+    assert await lifecycle_mail.send_welcome(db, PID) == "not_eligible"
+    assert await lifecycle_mail.send_reauth(db, PID, "needs_reauth") == "not_eligible"
+    assert await lifecycle_mail.after_sequence(db, PID, _reports(filed=2)) == "not_eligible"
+    assert lifecycle_mail.counters().get("recipient_unverified") == 3
+    assert _messages(smtp) == [] and await _rows(db) == []
+
+
+async def test_a_signed_in_non_caregiver_never_verifies(db, smtp):
+    await _setup(db, verified=False)
+    assert not await lifecycle_mail.record_verified_recipient(db, PID, "someone1136@example.com")
+    assert await db.get_lifecycle_recipient_hash(patient_id=PID) is None
+    assert await lifecycle_mail.send_welcome(db, PID) == "not_eligible"
+
+
+async def test_verified_recipient_gets_mail_and_a_changed_caregiver_does_not(db, smtp):
+    await _setup(db)
+    stored = await db.get_lifecycle_recipient_hash(patient_id=PID)
+    assert stored and CARER not in stored  # a keyed hash, never the address
+    assert await lifecycle_mail.send_welcome(db, PID) == "sent"
+    await db.update_patient(PID, caregiver_email="stranger1136@example.com")
+    assert await lifecycle_mail.send_reauth(db, PID, "needs_reauth") == "not_eligible"
+    assert len(_messages(smtp)) == 1
+
+
+async def test_gmail_variants_match_canonically(db, smtp):
+    await _setup(db, verified=False)
+    await db.update_patient(PID, caregiver_email="jana.lifecycle1136@gmail.com")
+    assert await lifecycle_mail.record_verified_recipient(db, PID, "JanaLifecycle1136+x@gmail.com")
+    assert await lifecycle_mail.send_welcome(db, PID) == "sent"
+
+
+async def test_trial_dkim_verified_sender_is_a_verified_recipient(db, smtp, monkeypatch):
+    from oncofiles import inbound_welcome
+
+    monkeypatch.setenv(lifecycle_mail.SINCE_ENV, "2020-01-01")
+    sender = "trial.verified1136@gmail.com"
+    pid = await inbound_welcome._create_trial(db, sender, "synth-k-1136-v")
+    assert await db.get_lifecycle_recipient_hash(patient_id=pid) == (
+        lifecycle_mail.recipient_hash(sender)
+    )
+    assert await lifecycle_mail.send_reauth(db, pid, "needs_reauth") == "sent"
+    (msg,) = _messages(smtp)
+    assert msg["To"] == sender
+
+
+@pytest.mark.usefixtures("api")
+async def test_create_patient_verifies_only_the_signed_in_caregiver(db):
+    status, body = await _create(db, "synth1136-self")
+    assert status == 201  # caregiver defaults to the signed-in session address
+    pid = body["patient"]["patient_id"]
+    assert await db.get_lifecycle_recipient_hash(patient_id=pid) == (
+        lifecycle_mail.recipient_hash(CARER)
+    )
+    status, body = await _create(db, "synth1136-other", caregiver_email="victim1136@example.com")
+    assert status == 201
+    pid = body["patient"]["patient_id"]
+    assert await db.get_lifecycle_recipient_hash(patient_id=pid) is None
 
 
 # ── welcome ──────────────────────────────────────────────────────────────

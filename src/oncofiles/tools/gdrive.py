@@ -206,6 +206,13 @@ async def gdrive_set_folder(
 
     db = _get_db(ctx)
     try:
+        if not dry_run:
+            # #1136: an OAuth caller signed in with Google; it counts as the
+            # verified lifecycle recipient only when it is the caregiver.
+            from oncofiles import lifecycle_mail
+            from oncofiles.tools._helpers import _caller_email
+
+            await lifecycle_mail.record_verified_recipient(db, pid, _caller_email())
         outcome = await connect_folder(
             db, pid, folder_id=parsed, create_subfolders=False, dry_run=dry_run
         )

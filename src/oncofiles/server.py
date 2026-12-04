@@ -7126,6 +7126,11 @@ async def api_create_patient(request: Request) -> JSONResponse:
             context_saved = False
             logger.exception("Patient context save failed for new patient %s", created.patient_id)
         logger.info("New patient created: %s", patient_id)
+        # #1136: only an address that signed in with Google (this session) and
+        # is the caregiver may receive lifecycle e-mails.
+        await lifecycle_mail.record_verified_recipient(
+            db_inst, created.patient_id, _get_dashboard_email(request)
+        )
 
         # Onboarding signal T0 (#468): record event row + fire-and-forget admin email.
         # Both calls are best-effort and must NEVER fail patient creation.
@@ -7546,8 +7551,14 @@ async def api_gdrive_set_folder(request: Request) -> JSONResponse:
         # #839: one decision path shared with the MCP tool `gdrive_set_folder`
         # (token, optional new folder, "is it a folder", the #835 container
         # guard, persist, owner, curated detection, category subfolders).
+        # #1136: the signed-in caregiver is the verified lifecycle recipient
+        # (before the connect, whose welcome kick reads it).
+        from oncofiles import lifecycle_mail
         from oncofiles.drive_folder_link import connect_folder
 
+        await lifecycle_mail.record_verified_recipient(
+            db_inst, patient_id, _get_dashboard_email(request)
+        )
         outcome = await connect_folder(
             db_inst,
             patient_id,

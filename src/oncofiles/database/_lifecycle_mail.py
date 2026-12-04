@@ -160,3 +160,18 @@ class LifecycleMailMixin(DatabaseBase):
         ) as cursor:
             row = await cursor.fetchone()
         return int(row[0] or 0)
+
+    async def set_lifecycle_recipient_hash(self, *, patient_id: str, value: str) -> None:
+        """The verified lifecycle recipient (a keyed hash, never an address)."""
+        await self.db.execute(
+            "UPDATE patients SET lifecycle_recipient_hash = ? WHERE patient_id = ?",
+            (value, require_patient_id(patient_id)),
+        )
+        await self.db.commit()
+
+    async def get_lifecycle_recipient_hash(self, *, patient_id: str) -> str | None:
+        async with self.db.execute(
+            "SELECT lifecycle_recipient_hash FROM patients WHERE patient_id = ?", (patient_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+        return row[0] if row else None
