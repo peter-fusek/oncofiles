@@ -3074,14 +3074,14 @@ async def curated_reocr_compare(
     Args:
         document_ids: curated documents (explicit ids, at most 10).
         patient_slug: the patient (required).
-        model: LM Studio model id for this job only, to bench a separate OCR
+        model: model id (LiteLLM alias) for this job only, to bench a separate OCR
             model through the same path (1-200 of ``A-Za-z0-9._:/@-``); null
             = LOCAL_LLM_MODEL. Every call of the read uses it (orientation
             question, both passes, the second-pass halves, the near-empty
-            retry). Refused (``model_not_loaded``) unless the configured LM
-            Studio reports it ``loaded`` at its native ``/api/v0/models``
-            (``model_state_unknown`` when that list is unavailable); nothing
-            is loaded or downloaded. Echoed in the report's ``settings``.
+            retry). Refused (``model_not_allowed``) unless it is in the
+            LiteLLM model list of this key (``/models``, the infra allowlist;
+            ``model_state_unknown`` when that list is unavailable). Echoed
+            in the report's ``settings``.
         reasoning_marker: "on" | "off" | null, for this job only (#1044):
             the #770 reasoning-marker A/B. "on" sends the marker and
             thinking off on every call of the read (both passes, the
@@ -4861,11 +4861,12 @@ async def curated_lab_retract(
 
 
 async def _model_override_refusal(model: str | None) -> dict | None:
-    """A scorecard's per-job ``model`` must already be LOADED in the
-    configured LM Studio (native ``GET /api/v0/models``, ``state ==
-    "loaded"``; same host and key as every call) before anything starts: no
-    slot, no run row. An override never triggers a JIT load next to the
-    production model; an unreadable native list refuses (fail closed)."""
+    """A scorecard's per-job ``model`` must be in the LiteLLM model list of
+    ``LOCAL_LLM_API_KEY`` (``GET {LOCAL_LLM_BASE_URL}/models``, #1088; same
+    host and key as every call) before anything starts: no slot, no run row.
+    Infra's LiteLLM allowlist keeps an override from JIT-loading a large
+    model next to the production one; an unreadable list refuses (fail
+    closed)."""
     if model is None:
         return None
     from oncofiles.curated import llm
@@ -4874,9 +4875,9 @@ async def _model_override_refusal(model: str | None) -> dict | None:
     if code is None:
         return None
     message = (
-        "the model is not loaded in the local LM Studio (/api/v0/models state != loaded)"
-        if code == "model_not_loaded"
-        else "the local LM Studio model states (/api/v0/models) are unavailable"
+        "the model is not in the LiteLLM model list of this key (adding one is an infra decision)"
+        if code == "model_not_allowed"
+        else "the LiteLLM model list (/models) is unavailable"
     )
     return {"error": code, "model": model, "message": message}
 
@@ -5068,11 +5069,11 @@ async def curated_extraction_scorecard(
         parallel_docs: documents scored at once (int, 1-3, #773); null keeps
             LLM_EXTRACT_PARALLEL_DOCS (default 1). Each running document holds
             one LM Studio slot; echoed in ``settings.parallel_docs``.
-        model: LM Studio model id for this job only (dry run; 1-200 of
+        model: model id (LiteLLM alias) for this job only (dry run; 1-200 of
             ``A-Za-z0-9._:/@-``); null = LOCAL_LLM_MODEL. Refused
-            (``model_not_loaded``) unless the configured LM Studio reports it
-            ``loaded`` at its native ``/api/v0/models`` (``model_state_unknown``
-            when that list is unavailable); nothing is loaded or downloaded.
+            (``model_not_allowed``) unless it is in the LiteLLM model list of
+            this key (``/models``, the infra allowlist; ``model_state_unknown``
+            when that list is unavailable).
         reasoning_effort: "none" | "low" | "medium" | "high", sent for this
             job only; null = the default request. Both are echoed in
             ``settings`` and, when given, recorded in ``versions``: a baseline
@@ -5374,11 +5375,11 @@ async def curated_classify_scorecard(
             reasoning + sampling + worked examples. Echoed in ``settings``
             and ``versions`` (with its ``prompt_version``), so a before (v1)
             and an after (v2) run on the same deployed code.
-        model: LM Studio model id for this job only (dry run; 1-200 of
+        model: model id (LiteLLM alias) for this job only (dry run; 1-200 of
             ``A-Za-z0-9._:/@-``); null = LOCAL_LLM_MODEL. Refused
-            (``model_not_loaded``) unless the configured LM Studio reports it
-            ``loaded`` at its native ``/api/v0/models`` (``model_state_unknown``
-            when that list is unavailable); nothing is loaded or downloaded. In ``settings``
+            (``model_not_allowed``) unless it is in the LiteLLM model list of
+            this key (``/models``, the infra allowlist; ``model_state_unknown``
+            when that list is unavailable). In ``settings``
             and ``versions``: a baseline of another model is not comparable
             (no aggregate ``delta``), ``per_document_delta`` is still given
             with ``across_definitions: true``.
@@ -5698,8 +5699,8 @@ async def curated_chat_scorecard(
             max 60); null = "chat".
         compare_to_label: compare with the newest chat scorecard whose label
             starts with this; null = the previous one.
-        model: LM Studio model id for this job only (dry run); null =
-            LOCAL_LLM_MODEL. Refused unless LM Studio reports it loaded.
+        model: model id (LiteLLM alias) for this job only (dry run); null =
+            LOCAL_LLM_MODEL. Refused unless in the LiteLLM model list.
             Another model is another definition (no delta).
         repeat: runs of the whole set (1-3); 2 measures stability.
     """

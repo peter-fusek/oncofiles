@@ -312,9 +312,9 @@ async def test_refusals_before_anything_starts(db, admin, monkeypatch, tmp_path)
     out = json.loads(await tool.curated_chat_scorecard(ctx, "alma-vzorova", question_set="q.json"))
     assert out["reason"] == "path_not_absolute_json"
     # a model override that LM Studio does not report loaded
-    monkeypatch.setattr(llm, "model_refusal", lambda model: "model_not_loaded")
+    monkeypatch.setattr(llm, "model_refusal", lambda model: "model_not_allowed")
     out = json.loads(await tool.curated_chat_scorecard(ctx, "alma-vzorova", model="other-model"))
-    assert out["error"] == "model_not_loaded"
+    assert out["error"] == "model_not_allowed"
     assert await _rows(db) == [] and A not in tool._reocr_jobs
 
 
