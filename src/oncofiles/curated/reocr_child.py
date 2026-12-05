@@ -28,6 +28,7 @@ from dataclasses import asdict
 # routed model run as concurrently as the parent allows (not a secret).
 ENV_ALLOW = {
     "PATH", "HOME", "LANG", "TMPDIR", "TZ", "VIRTUAL_ENV", "SSL_CERT_FILE", "LLM_MODEL_SLOTS",
+    "OCR_CHECK_MIN_NUMBERS", "OCR_CHECK_MIN_CONFIRM",  # the check-reader fallback (not secrets)
 }  # fmt: skip
 ENV_ALLOW_PREFIXES = ("LOCAL_LLM_", "REOCR_", "REREAD_", "LC_", "PYTHON")
 SECRET_PROBES = (

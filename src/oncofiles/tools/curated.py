@@ -3000,6 +3000,11 @@ async def _reocr_compare_job(
         totals = {k: sum(r["totals"][k] for r in done) for k in reocr_compare.PAGE_KEYS}
         for k in ("agree", "value_differs", "missing_in_new", "missing_in_today"):
             totals[f"facts_{k}"] = sum(r["facts"][k] for r in done)
+        # the check-reader fallback (counts only): pages read, pages that fell back
+        totals["check_pages"] = sum((r.get("check") or {}).get("pages", 0) for r in done)
+        totals["check_fallback_pages"] = sum(
+            (r.get("check") or {}).get("fallback_pages", 0) for r in done
+        )
         job.update(state="done", report={
             "dry_run": True,
             "settings": _compare_settings(model, reasoning_marker, ocr_prompt, second_pass_model),

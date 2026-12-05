@@ -198,5 +198,11 @@ def compare_one(
             "word_agreement_on": reocr.word_agreement_on(),
             "word_overlap": reocr.word_overlap(today, new_text),
         },
+        # check-reader fallback (counts only): pages read, and pages whose pass 2
+        # by a different check reader was read again by the pass-1 model
+        check={
+            "pages": len(rr.pages),
+            "fallback_pages": len(getattr(rr, "check_fallback_pages", None) or []),
+        },
     )  # fmt: skip
     return res

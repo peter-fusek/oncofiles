@@ -294,6 +294,27 @@ def reconcile(
     return out, flagged
 
 
+def confirm_share(first: str, second: str) -> tuple[int, float]:
+    """(number tokens of pass 1's page, share of them found in pass 2's page):
+    the token logic of ``reconcile`` (``_NUM``, order-independent, per page).
+    A page without numbers is (0, 1.0)."""
+    nums = _NUM.findall(first or "")
+    if not nums:
+        return 0, 1.0
+    pool = set(_NUM.findall(second or ""))
+    return len(nums), sum(1 for n in nums if n in pool) / len(nums)
+
+
+def check_fallback_due(first: str, second: str) -> bool:
+    """A different check reader disagrees heavily on this page: at least
+    ``OCR_CHECK_MIN_NUMBERS`` pass-1 number tokens and a confirmed share below
+    ``OCR_CHECK_MIN_CONFIRM`` (runtime env). No layout, age or institution rule."""
+    n, share = confirm_share(first, second)
+    min_n = int(getattr(config, "OCR_CHECK_MIN_NUMBERS", 4))
+    min_share = float(getattr(config, "OCR_CHECK_MIN_CONFIRM", 0.6))
+    return n >= max(1, min_n) and share < min(1.0, max(0.0, min_share))
+
+
 def word_disagreement(first: list[str], second: list[str | None]) -> int:
     """How many first-pass lines the word rule alone would mark (#1096): no
     number missing, no ``[?]`` yet, but a word missing from the second pass
@@ -632,6 +653,17 @@ def _vision_passes(
     not know falls back to ``LOCAL_LLM_MODEL``, still with the plain prompt).
     Without that env nothing changes. Every routed call's record carries the
     model that answered (``model``, and ``routed_fallback`` after a fallback).
+
+    Check-reader fallback (only while pass 2 goes to a DIFFERENT reader, one of
+    the two above): after all passes, a page where ``check_fallback_due`` (few
+    of pass 1's numbers confirmed, ``OCR_CHECK_MIN_NUMBERS`` /
+    ``OCR_CHECK_MIN_CONFIRM``) has its pass 2 read ONCE more with the pass-1
+    model's production second-pass request (its halves, ``tile_prompt``, the
+    pass-1 system prompt), and that reading replaces the check reading for
+    ``reconcile``. No near-empty retry, no further fallback; a failed call keeps
+    the check reading. Its records carry ``check_fallback: true``; the 1-based
+    pages go to ``diag["check_fallback_pages"]``. With pass 2 on the pass-1
+    model nothing of this runs.
     """
     import threading
     from concurrent.futures import ThreadPoolExecutor
@@ -659,6 +691,8 @@ def _vision_passes(
     # production second reader (LOCAL_LLM_MODEL_OCR_CHECK) takes the same branch;
     # its model comes from the resolver (caller ``reocr_check``), not from here.
     checked = second_pass_model is None and llm.routed_model("ocr_check") is not None
+    check_reader = second_pass_model is not None or checked
+    fallback_pages: set[int] = set()  # 1-based, pass 2 re-read by the pass-1 model
     if second_pass_model is not None:
         second_over = {"model": second_pass_model, "system_role": False}
         second_rec = {"model": second_pass_model, "ocr_prompt": "plain", "second_pass": True}
@@ -668,11 +702,12 @@ def _vision_passes(
 
     def call(part: dict, i: int, total: int, k: int = 0, retry: bool = False,
              probe: bool = False, tile: tuple[int, int] | None = None,
-             meta: dict | None = None):  # fmt: skip
+             meta: dict | None = None, fallback: bool = False):  # fmt: skip
         """One model call: (answer text, (reasoning_tokens, completion_tokens)).
         ``probe``: a reading that only decides an unsure orientation (#609).
         ``tile``: (part, parts) of a pass-2 page split (#883); ``meta``: the
-        sent image's ``image_meta``, copied into the usage record."""
+        sent image's ``image_meta``, copied into the usage record.
+        ``fallback``: the check-reader fallback, the pass-1 model's pass-2 request."""
         info: dict = {}
         t0 = time.monotonic()
         error = None
@@ -686,7 +721,7 @@ def _vision_passes(
         # #1076: a pass-2 reading by the job's second model (never the retry,
         # which stays with the pass-1 model, nor a probe, which is pass 1);
         # #1162: or by the production second reader
-        second = (second_pass_model is not None or checked) and k >= 1 and not retry and not probe
+        second = check_reader and k >= 1 and not retry and not probe and not fallback
         if second:
             lead, system, kw = PLAIN_OCR_PROMPT, "", second_over
             if checked:
@@ -729,6 +764,8 @@ def _vision_passes(
                     _routed_record(rec, info)  # #1162: only when the resolver routed it
                     if second:
                         rec.update(second_rec)
+                    if fallback:
+                        rec["check_fallback"] = True
                     if retry and marked:  # the retry always sends RETRY_MODE's marker
                         rec["reasoning_marker"] = "on"
                     with lock:
@@ -923,10 +960,33 @@ def _vision_passes(
                 for k in range(1, len(dpis)):
                     passes[k][i] = read(render(page, k), i, total, k)
                 del page
+        if check_reader:
+            for i in range(total):
+                for k in range(1, len(dpis)):
+                    if passes[k][i] is None or not check_fallback_due(
+                        passes[0][i] or "", passes[k][i] or ""
+                    ):
+                        continue
+                    page = doc[i]
+                    try:
+                        images = render(page, k)
+                        n = len(images)
+                        passes[k][i] = "\n".join(
+                            call(part, i, total, k, tile=None if n == 1 else (t, n),
+                                 meta=meta, fallback=True)[0]
+                            for t, (part, meta) in enumerate(images, start=1)
+                        )  # fmt: skip
+                        fallback_pages.add(i + 1)
+                    except Exception as exc:  # the check reading stands
+                        logger.warning("re-OCR check fallback failed: page=%s %s",
+                                       i + 1, type(exc).__name__)  # fmt: skip
+                    finally:
+                        del page
     if usage is not None:
         usage[:] = _by_page_and_pass(usage)
     if diag is not None:
         diag.update(page_ink=inks, page_text_layer=layers, retried_pages=sorted(retried),
+                    check_fallback_pages=sorted(fallback_pages),
                     rotation=recorded, rotation_source=sources,
                     orientation=orientation.tally(sources, asked[0]))  # fmt: skip
     return passes
@@ -1015,6 +1075,9 @@ class Reread:
     handwritten_flagged_pages: list[int] = field(default_factory=list)
     handwritten_doubtful_pages: list[int] = field(default_factory=list)
     word_flag_lines: int = 0
+    # 1-based pages whose pass 2 by a DIFFERENT check reader was read again by
+    # the pass-1 model (``check_fallback_due``); empty with one model
+    check_fallback_pages: list[int] = field(default_factory=list)
 
 
 VISION_FRONT_KEYS = (
@@ -1125,6 +1188,7 @@ def reread(
                       page_ink=diag.get("page_ink", []),
                       page_text_layer=diag.get("page_text_layer", []),
                       retried_pages=diag.get("retried_pages", []),
+                      check_fallback_pages=diag.get("check_fallback_pages", []),
                       rotation=diag.get("rotation", []),
                       rotation_source=diag.get("rotation_source", []),
                       orientation=diag.get("orientation", {}),
