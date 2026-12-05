@@ -171,6 +171,32 @@ OCR_STRICT_HANDWRITING: bool = (
 # the child). Every re-read reports the counts either way (``word_flag_lines``),
 # so ``curated_reocr_compare`` measures it before the switch.
 REOCR_WORD_AGREEMENT: bool = os.environ.get("REOCR_WORD_AGREEMENT", "").strip().lower() == "true"
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return max(0, int(os.environ.get(name, "").strip() or default))
+    except ValueError:
+        return default
+
+
+def _env_share(name: str, default: float) -> float:
+    try:
+        value = float(os.environ.get(name, "").strip() or default)
+    except ValueError:
+        return default
+    return default if value != value else min(1.0, max(0.0, value))  # NaN → default
+
+
+# Per-page fallback of a DIFFERENT check reader (the compare's second reader
+# or ``LOCAL_LLM_MODEL_OCR_CHECK``): a page whose pass 1 has at least
+# OCR_CHECK_MIN_NUMBERS number tokens of which the check reading confirms a
+# share below OCR_CHECK_MIN_CONFIRM (clamped to [0, 1]) has its pass 2 read once
+# more by the pass-1 model's halves (``reocr._vision_passes``). Runtime env; both
+# exact names are on the re-OCR child's allowlist. No effect while pass 2 uses
+# the pass-1 model (production default).
+OCR_CHECK_MIN_NUMBERS: int = _env_int("OCR_CHECK_MIN_NUMBERS", 4)
+OCR_CHECK_MIN_CONFIRM: float = _env_share("OCR_CHECK_MIN_CONFIRM", 0.6)
 # Guard profile for re-OCR of Tesseract-era sidecars (#831): the old Tesseract
 # text is not a trustworthy baseline, so its lost numbers / lab values / words
 # are reported but do not stop a rewrite (reocr.guard_profile). "false" restores
