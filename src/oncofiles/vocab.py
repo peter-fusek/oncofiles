@@ -431,6 +431,7 @@ _SPECS: dict[str, _Spec] = {
     "lesion_link_rule": _from("oncofiles.lesion_links", "RULES"),
     "lesion_link_match_reason": _from("oncofiles.lesion_links", "MATCH_REASONS"),
     "lifecycle_mail_kind": _from("oncofiles.database._lifecycle_mail", "LIFECYCLE_MAIL_KINDS"),
+    "lang_source": _from("oncofiles.database._account_prefs", "LANG_SOURCES"),
 }
 
 # (table, column) → domain. Every enum-like column is here, in
@@ -501,6 +502,8 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     # Legacy, unused column (#824): the type lives in patient_context.patient_type.
     ("patients", "profile"): "patient_type",
     ("patients", "preferred_lang"): "language",
+    ("account_preferences", "lang"): "language",
+    ("account_preferences", "lang_source"): "lang_source",
     ("newsletter_subscribers", "status"): "newsletter_status",
     ("oauth_tokens", "provider"): "oauth_provider",
     ("mcp_oauth_tokens", "token_type"): "mcp_token_type",
@@ -1065,6 +1068,11 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
     "chat_role": {
         "user": ("Otázka používateľa", "User question"),
         "assistant": ("Odpoveď asistenta", "Assistant answer"),
+    },
+    "lang_source": {
+        "domain": ("Podľa stránky, z ktorej prišiel", "From the site the person came from"),
+        "accept_language": ("Podľa jazyka prehliadača", "From the browser language"),
+        "explicit": ("Zvolený používateľom", "Chosen by the person"),
     },
     "lifecycle_mail_kind": {
         "welcome": ("Uvítací e-mail", "Welcome e-mail"),

@@ -682,6 +682,8 @@ async def notify_due(db, patient_id: str) -> int:
     if not due:
         _counters()["quarantine_notice_throttled"] += 1
         return 0
+    from oncofiles import account_prefs
+
     patient = await db.get_patient(patient_id)
     to = _recipient(patient) if patient is not None else ""
     recipient = recipient_hash(to)
@@ -725,6 +727,7 @@ async def notify_due(db, patient_id: str) -> int:
         body,
         tags=[QUARANTINE_MAIL_TAG],
         headers={"Auto-Submitted": "auto-generated"},
+        sender=mailer.sender_for(await account_prefs.mail_lang(db, to, patient=patient)),
     )
     if not ok:
         await db.clear_quarantine_notice(patient_id=patient_id, notice_key=notice_key)

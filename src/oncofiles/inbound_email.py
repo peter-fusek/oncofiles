@@ -1806,6 +1806,7 @@ async def _send_receipt(
     now: float,
     *,
     welcome_address: str | None = None,
+    sender=None,
 ) -> bool:
     """The receipt, or with ``welcome_address`` the welcome@ reply (#950 phase
     2, ``inbound_welcome.welcome_text``); one per address per 10 min."""
@@ -1828,6 +1829,7 @@ async def _send_receipt(
         body,
         tags=["inbound_welcome" if welcome_address is not None else "inbound_receipt"],
         headers={"Auto-Submitted": "auto-replied"},  # RFC 3834: never answered by robots
+        sender=sender if sender is not None else mailer.sender_for("en"),
     )
     _state.counters["reply_sent" if sent else "reply_failed"] += 1
     return sent
@@ -2239,8 +2241,19 @@ async def _process_message(db, msg: InboundMessage, progress: JobProgress | None
             welcome_address = None
             if msg.welcome:
                 welcome_address = (await ensure_address(db, patient_id))["address"]
+            from oncofiles import account_prefs, mailer
+
+            receipt_lang = await account_prefs.mail_lang(
+                db, msg.sender, patient=await db.get_patient(patient_id)
+            )
             replied = await _send_receipt(
-                th, msg.sender, accepted, skipped, now, welcome_address=welcome_address
+                th,
+                msg.sender,
+                accepted,
+                skipped,
+                now,
+                welcome_address=welcome_address,
+                sender=mailer.sender_for(receipt_lang),
             )
             if replied and msg.welcome:
                 # #950 phase 3: time-to-value funnel (first welcome reply)

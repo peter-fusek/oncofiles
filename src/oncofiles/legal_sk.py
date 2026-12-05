@@ -150,6 +150,9 @@ adresy volajúceho (nikdy nie samotná adresa). Argumenty sa zaznamenávajú len
 obsahovať zdravotné údaje (napríklad číslo dokumentu alebo voľba); všetko ostatné sa ukladá len
 ako dĺžka. Tento záznam používame na to, aby sme vedeli odpovedať, kto pristupoval ku ktorým
 záznamom.</p>
+<p>Jazyk, ktorý si zvolíte (slovenčina alebo angličtina), si pre váš účet uložíme pod kľúčovaným
+odtlačkom (hashom) vašej e-mailovej adresy, nikdy nie pod samotnou adresou, aby ho používal
+dashboard aj naše e-maily; rovnakú voľbu na našej stránke drží vlastné (first-party) cookie.</p>
 <p>Správcovia služby môžu otvoriť záznamy ktoréhokoľvek pacienta, kvôli prevádzke
 a podpore.</p>
 <p>Webový dashboard vedie vlastný záznam prístupov: každé prihlásenie, každý odmietnutý pokus

@@ -278,17 +278,32 @@ def welcome_text(accepted: int, skipped, address: str) -> tuple[str, str]:
     return _bilingual("Zdravomat: dokumenty prijaté / Oncofiles: documents received", sk, en)
 
 
-async def _send(to: str, text: tuple[str, str], tag: str) -> None:
+async def _send(to: str, text: tuple[str, str], tag: str, sender=None) -> None:
     from oncofiles import mailer
 
     subject, body = text
     sent = await mailer.send_mail(
-        [to], subject, body, tags=[tag], headers={"Auto-Submitted": "auto-replied"}
+        [to],
+        subject,
+        body,
+        tags=[tag],
+        headers={"Auto-Submitted": "auto-replied"},
+        sender=sender if sender is not None else mailer.sender_for("sk"),
     )
     _count(f"{tag}_sent" if sent else f"{tag}_failed")
 
 
-def _reply_once(book: dict, key: str, interval: float, to: str, text, tag: str) -> None:
+async def reply_sender(db, to: str):
+    """Sender of a welcome@ reply: the account's language, else Slovak
+    (welcome@ onboards Zdravomat trials, maintainer decision)."""
+    from oncofiles import account_prefs, mailer
+
+    return mailer.sender_for(await account_prefs.mail_lang(db, to, default="sk"))
+
+
+def _reply_once(
+    book: dict, key: str, interval: float, to: str, text, tag: str, sender=None
+) -> None:
     """At most one such reply per sender per ``interval``, sent in the background."""
     now = time.time()
     last = book.get(key)
@@ -296,7 +311,7 @@ def _reply_once(book: dict, key: str, interval: float, to: str, text, tag: str) 
         _count(f"{tag}_throttled")
         return
     book[key] = now
-    task = asyncio.create_task(_send(to, text, tag))
+    task = asyncio.create_task(_send(to, text, tag, sender))
     inbound_email._BACKGROUND.add(task)
     task.add_done_callback(inbound_email._BACKGROUND.discard)
 
@@ -446,6 +461,7 @@ async def admit(db, msg: inbound_email.InboundMessage) -> tuple[str, str, bool] 
             as_sent,
             not_open_text(),
             "welcome_not_open",
+            await reply_sender(db, as_sent),
         )
         return None
     async with _ADMIT_LOCK:
@@ -462,6 +478,7 @@ async def admit(db, msg: inbound_email.InboundMessage) -> tuple[str, str, bool] 
                     as_sent,
                     trial_ended_text(),
                     "welcome_trial_ended",
+                    await reply_sender(db, as_sent),
                 )
                 return None
             if await trial_mails_over_cap(db, pid, including_this=False) or (

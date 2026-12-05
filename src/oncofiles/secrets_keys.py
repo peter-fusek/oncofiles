@@ -378,3 +378,25 @@ def signal_identity_hash_key() -> bytes:
     """HMAC key of ``signal_bindings.identity_hash`` (the sender's identity-key
     fingerprint pinned at bind time; never stored raw)."""
     return hmac.new(_signal_base(), _SIGNAL_IDENTITY_PURPOSE, hashlib.sha256).digest()
+
+
+_ACCOUNT_PREF_PURPOSE = b"oncofiles.account_pref.v1"
+
+
+def account_pref_hash(canonical: str, bearer: str | None = None) -> str | None:
+    """Keyed hash of a CANONICAL e-mail address for ``account_preferences``.
+
+    Derived from the audit e-mail hash key (so ``AUDIT_EMAIL_HASH_SECRET``
+    keeps it stable across a bearer rotation) with its own purpose string, so
+    the value never equals an ``activity_log`` caller hash. None when there is
+    no address or no key.
+    """
+    canonical = (canonical or "").strip()
+    if not canonical:
+        return None
+    try:
+        base = audit_email_hash_key(bearer)
+    except RuntimeError:
+        return None
+    key = hmac.new(base, _ACCOUNT_PREF_PURPOSE, hashlib.sha256).digest()
+    return hmac.new(key, canonical.encode(), hashlib.sha256).hexdigest()

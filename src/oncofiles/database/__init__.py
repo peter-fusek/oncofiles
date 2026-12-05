@@ -6,6 +6,7 @@ Usage unchanged: ``from oncofiles.database import Database``
 from __future__ import annotations
 
 from ._access_log import DashboardAccessLogMixin
+from ._account_prefs import AccountPrefsMixin
 from ._adoption import AdoptionMixin
 from ._analytics import AnalyticsMixin
 from ._auto_extract import AutoExtractMixin
@@ -71,6 +72,7 @@ class Database(
     OcrCacheMixin,
     UsageDailyMixin,
     AdoptionMixin,
+    AccountPrefsMixin,
     DatabaseBase,
 ):
     """Async database for document metadata: a local SQLite file via aiosqlite (#617)."""
