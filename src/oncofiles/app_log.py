@@ -81,6 +81,10 @@ _REDACTIONS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"(?<![A-Za-z0-9])1//[A-Za-z0-9_-]{20,1024}"), "[token]"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{16,512}"), "[token]"),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,255}"), "[token]"),
+    # capability links in a path: the #950 quarantine e-mail button /q/<token>
+    # and the #1173 public read-only link /s/<token> (the token IS the
+    # credential), wherever a logger prints a path
+    (re.compile(r"/([qs])/[A-Za-z0-9_-]{8,512}"), r"/\1/[redacted]"),
 ]
 
 # At a cut, a value must never appear without its line context (a cut between

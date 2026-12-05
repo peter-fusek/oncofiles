@@ -343,6 +343,15 @@ def safe_for_log(value, limit: int = 120) -> str:
     return "".join(ch if ch.isprintable() else "?" for ch in text[:limit])
 
 
+def log_path(path) -> str:
+    """A request path for a log line: the capability tokens of ``/q/<token>``
+    (#950) and ``/s/<token>`` (#1173) and any query string masked FIRST
+    (``app_log.mask_request_path``, the access-log rule), then made safe."""
+    from oncofiles.app_log import mask_request_path
+
+    return safe_for_log(mask_request_path(str(path or "")))
+
+
 def _h(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8", "replace")).hexdigest()[:24]
 
@@ -643,7 +652,7 @@ class RateLimitMiddleware:
                         (413, route_class),
                         "ratelimit: 413 %s %s content-length=%d > %d",
                         route_class,
-                        safe_for_log(path),
+                        log_path(path),
                         declared,
                         max_body,
                     )
@@ -662,7 +671,7 @@ class RateLimitMiddleware:
                 (429, route_class, kind, trusted),
                 "ratelimit: 429 %s %s principal=%s trusted=%s retry_after=%ds",
                 route_class,
-                safe_for_log(path),
+                log_path(path),
                 kind,
                 trusted,
                 retry_after,
@@ -745,7 +754,7 @@ class RateLimitMiddleware:
                 (413, route_class),
                 "ratelimit: 413 %s %s streamed body > %d",
                 route_class,
-                safe_for_log(scope.get("path")),
+                log_path(scope.get("path")),
                 max_body,
             )
             await self._reject(send, 413, "request body too large", route_class)
