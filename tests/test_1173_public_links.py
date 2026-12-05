@@ -13,7 +13,6 @@ from datetime import date
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 
 from oncofiles import public_links, server, sharing
@@ -73,11 +72,12 @@ async def _create(db, **kw) -> tuple[dict, str]:
     return res, token
 
 
-def _page_request(db, token: str, lang: str = "en"):
+def _page_request(db, token: str, lang: str = "en", method: str = "GET"):
     request = MagicMock()
     request.path_params = {"token": token}
     request.query_params = {}
     request.headers = {"accept-language": lang}
+    request.method = method
     request.app.state.fastmcp_server._lifespan_result = {"db": db, "files": None}
     return request
 
@@ -205,7 +205,7 @@ async def test_revoke_takes_effect_at_once(ldb):
     )
     assert out == {"ok": True, "link_id": res["link_id"]}
     gone = await server.public_link_page(_page_request(ldb, token))
-    assert gone.status_code == 404
+    assert gone.status_code == 200  # never a 4xx (the proxy logs those paths)
     assert "Linda" not in gone.body.decode()
     assert (await public_links.list_links(ldb, A))[0]["status"] == "revoked"
 
@@ -226,7 +226,7 @@ async def test_bad_expired_revoked_unknown_answer_identically(ldb):
         resp = await server.public_link_page(_page_request(ldb, token))
         answers.append((resp.status_code, resp.body, dict(resp.headers)))
     assert len({(s, b) for s, b, _ in answers}) == 1
-    assert answers[0][0] == 404
+    assert answers[0][0] == 200
     assert answers[0][2]["cache-control"] == "no-store"
     assert (await public_links.list_links(ldb, A))[1]["view_count"] == 0
 
@@ -235,15 +235,39 @@ async def test_archived_patient_link_is_gone(ldb):
     _, token = await _create(ldb)
     await ldb.db.execute("UPDATE patients SET is_active = 0 WHERE patient_id = ?", (A,))
     await ldb.db.commit()
-    assert (await server.public_link_page(_page_request(ldb, token))).status_code == 404
+    resp = await server.public_link_page(_page_request(ldb, token))
+    assert resp.status_code == 200 and "Linda" not in resp.body.decode()
 
 
-async def test_page_is_hidden_while_off(ldb, monkeypatch):
+async def _neutral(ldb):
+    resp = await server.public_link_page(_page_request(ldb, "A" * 43))
+    return resp.status_code, resp.body, dict(resp.headers)
+
+
+async def test_feature_off_is_the_same_neutral_page(ldb, monkeypatch):
+    """Off, the page is the neutral one (200, same bytes): nothing tells a
+    switched-off feature from an unknown token."""
     _, token = await _create(ldb)
+    neutral = await _neutral(ldb)
     monkeypatch.setenv("PUBLIC_LINKS_ENABLED", "false")
-    with pytest.raises(HTTPException) as exc:
-        await server.public_link_page(_page_request(ldb, token))
-    assert exc.value.status_code == 404
+    resp = await server.public_link_page(_page_request(ldb, token))
+    assert (resp.status_code, resp.body, dict(resp.headers)) == neutral
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
+async def test_other_methods_get_the_neutral_page(ldb, method):
+    _, token = await _create(ldb)
+    neutral = await _neutral(ldb)
+    resp = await server.public_link_page(_page_request(ldb, token, method=method))
+    assert (resp.status_code, resp.body, dict(resp.headers)) == neutral
+    assert (await public_links.list_links(ldb, A))[0]["view_count"] == 0
+
+
+def test_route_matches_every_method_and_any_tail():
+    """No 405 with Allow, no router 404 for a deeper path: the proxy never
+    logs a /s/... path."""
+    route = next(r for r in server.mcp._additional_http_routes if r.path == "/s/{token:path}")
+    assert {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"} <= set(route.methods)
 
 
 async def test_token_never_reaches_a_log(ldb, caplog):
@@ -278,7 +302,8 @@ def test_access_log_masks_the_token():
 def test_rate_limit_class_of_the_page():
     from oncofiles import ratelimit
 
-    assert ratelimit.classify("/s/" + "a" * 43) == ratelimit.QLINK
+    assert ratelimit.classify("/s/" + "a" * 43) == ratelimit.SLINK
+    assert ratelimit.classify("/q/" + "a" * 43) == ratelimit.QLINK
 
 
 # ── dashboard routes: owner only ─────────────────────────────────────────
@@ -338,7 +363,7 @@ async def test_viewer_and_stranger_cannot_create_list_or_revoke(ldb):
         ldb, patient=await ldb.get_patient(A), owner_email=OWNER, invitee_email=VIEWER
     )
     assert inv["ok"]
-    await sharing.accept_for_sign_in(ldb, VIEWER)
+    assert (await sharing.decide(ldb, VIEWER, inv["member_id"], accept=True))["ok"]
     for who in (VIEWER, STRANGER):
         with _caller(who):
             assert (await server.api_public_links(_request(ldb, "links-a"))).status_code == 404
@@ -360,3 +385,123 @@ async def test_link_ids_of_another_patient_are_not_found(ldb):
         ldb, patient=await ldb.get_patient(B), owner_email=STRANGER, link_id=res["link_id"]
     )
     assert out == {"ok": False, "code": "not_found"}
+
+
+# ── Traefik logs the path of every 4xx/5xx: /s/ and /q/ never produce one ──
+
+
+async def test_no_4xx_or_5xx_for_any_link_get_outcome(ldb, monkeypatch):
+    """Through the real app and the rate limiter: a live link, an unknown,
+    malformed, revoked or deeper token, the feature off, other methods, the
+    quarantine button with a bad token, and a rate-limited request of both
+    classes all answer 200 (the refusals with Retry-After)."""
+    import httpx
+
+    from oncofiles import ratelimit
+
+    res, token = await _create(ldb)
+    rev, rev_token = await _create(ldb)
+    await public_links.revoke(
+        ldb, patient=await ldb.get_patient(A), owner_email=OWNER, link_id=rev["link_id"]
+    )
+    monkeypatch.setattr(server.mcp, "_lifespan_result", {"db": ldb}, raising=False)
+    tight = ratelimit.ClassLimits(
+        ratelimit.Limit(60, 4), ratelimit.Limit(6000, 1000), ratelimit.Limit(6000, 1000), 4096
+    )
+    classes = dict(ratelimit.DEFAULTS)
+    classes[ratelimit.SLINK] = tight
+    classes[ratelimit.QLINK] = tight
+    app = ratelimit.RateLimitMiddleware(
+        server.mcp.http_app(),
+        config=ratelimit.RateLimitConfig(classes=classes, static_bearer="x"),
+    )
+    transport = httpx.ASGITransport(app=app, client=("198.51.100.23", 4321))
+    statuses = []
+    async with httpx.AsyncClient(transport=transport, base_url="https://oncofiles.test") as c:
+        for path in (
+            f"/s/{token}",
+            "/s/" + "B" * 43,
+            f"/s/{rev_token}",
+            "/s/short",
+            f"/s/{token}/deeper",
+        ):
+            statuses.append((path, (await c.get(path)).status_code))
+        statuses.append(("post", (await c.post(f"/s/{token}")).status_code))
+        # the per-IP bucket of the slink class is spent by now: refusals are 200
+        for _ in range(3):
+            r = await c.get(f"/s/{token}")
+            statuses.append(("limited-s", r.status_code))
+        assert r.headers.get("retry-after")
+        assert "Linda" not in r.text
+        for _ in range(6):
+            q = await c.get("/q/" + "C" * 43)
+            statuses.append(("q", q.status_code))
+        assert q.headers.get("retry-after")
+        monkeypatch.setenv("PUBLIC_LINKS_ENABLED", "false")
+        statuses.append(("off", (await c.get("/s/" + "D" * 43)).status_code))
+    bad = [s for s in statuses if s[1] >= 400]
+    assert not bad, bad
+
+
+async def test_long_document_list_says_how_many_more(ldb, monkeypatch):
+    monkeypatch.setattr(public_links, "DOCS_MAX", 1)
+    await ldb.insert_document(
+        make_doc(file_id="links-a-2", filename="20310606_A_SynthClinic_Labs_Second.pdf"),
+        patient_id=A,
+    )
+    await ldb.insert_document(
+        make_doc(file_id="links-a-3", filename="20310707_A_SynthClinic_Labs_Third.pdf"),
+        patient_id=A,
+    )
+    _, token = await _create(ldb)
+    body = (await server.public_link_page(_page_request(ldb, token))).body.decode()
+    assert "and 2 more documents" in body
+    sk = (await server.public_link_page(_page_request(ldb, token, "sk"))).body.decode()
+    assert "a ďalších 2 dokumentov" in sk
+
+
+async def test_no_more_line_when_nothing_is_cut(ldb):
+    _, token = await _create(ldb)
+    body = (await server.public_link_page(_page_request(ldb, token))).body.decode()
+    assert "more documents" not in body
+
+
+def test_public_links_have_their_own_rate_class():
+    from oncofiles import ratelimit
+
+    assert ratelimit.SLINK in ratelimit.CLASSES and ratelimit.SLINK != ratelimit.QLINK
+    assert ratelimit.DEFAULTS[ratelimit.SLINK] is not ratelimit.DEFAULTS[ratelimit.QLINK]
+    assert ratelimit.well_formed_link("/s/" + "a" * 43)
+    for bad in ("/s/" + "a" * 42, "/s/" + "a" * 44, "/s/" + "a" * 42 + "!", "/s/x/y"):
+        assert not ratelimit.well_formed_link(bad)
+
+
+async def test_malformed_tokens_never_spend_the_global_bucket():
+    """A flood of malformed /s/ tokens (from many IPs) never blocks a real
+    link or the quarantine buttons: it touches no global bucket."""
+    import httpx
+
+    from oncofiles import ratelimit
+
+    async def ok_app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    big = ratelimit.Limit(6000, 1000)
+    classes = {c: ratelimit.ClassLimits(big, big, big, 4096) for c in ratelimit.CLASSES}
+    small = ratelimit.Limit(60, len(["one", "two"]))
+    classes[ratelimit.SLINK] = ratelimit.ClassLimits(big, small, small, 4096)
+    mw = ratelimit.RateLimitMiddleware(
+        ok_app, config=ratelimit.RateLimitConfig(classes=classes, static_bearer="x")
+    )
+    for i in range(20):
+        transport = httpx.ASGITransport(app=mw, client=(f"203.0.113.{i + 1}", 1))
+        async with httpx.AsyncClient(transport=transport, base_url="https://o.test") as c:
+            r = await c.get("/s/short")
+            assert r.status_code == 200 and "retry-after" not in r.headers
+    transport = httpx.ASGITransport(app=mw, client=("198.51.100.77", 1))
+    async with httpx.AsyncClient(transport=transport, base_url="https://o.test") as c:
+        good = await c.get("/s/" + "a" * 43)
+        assert good.text == "ok"  # the global budget was untouched
+        quarantine = await c.get("/q/" + "a" * 43)
+        assert quarantine.text == "ok"

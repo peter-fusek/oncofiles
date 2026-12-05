@@ -8521,37 +8521,38 @@ async def api_public_links_revoke(request: Request) -> JSONResponse:
     return _public_links_response(result)
 
 
-@mcp.custom_route("/s/{token}", methods=["GET"])
+@mcp.custom_route(
+    "/s/{token:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE"],  # HEAD comes with GET
+)
 async def public_link_page(request: Request) -> HTMLResponse:
     """A public read-only link (#1173 slice B): ONE patient's records.
 
     Public on purpose: the 256-bit token IS the credential (only its keyed
-    hash is stored). While ``PUBLIC_LINKS_ENABLED`` is off the app's
-    unknown-path 404. A bad, revoked or expired token: one neutral page.
-    ``no-store``, ``noindex``, ``no-referrer`` and a CSP of its own; the token
-    never reaches a log (``app_log.mask_request_path``). Class ``qlink``.
+    hash is stored). Always **200** (Traefik logs the path of every 4xx/5xx
+    response, and the path carries the token): the page for a live link on a
+    GET, else ONE identical neutral page: unknown, malformed, revoked or
+    expired token, archived patient, any other method, a failed render and
+    the feature switched off (``PUBLIC_LINKS_ENABLED``) alike, so none of them
+    can be told apart. ``no-store``, ``noindex``, ``no-referrer`` and a CSP of
+    its own; the token never reaches our logs (``app_log``). Class ``slink``.
     """
     from oncofiles import public_links
 
-    if not public_links.available():
-        from oncofiles.hidden_routes import unknown_path
-
-        raise unknown_path()
     lang = public_links.page_lang(request.headers.get("accept-language"))
+    neutral = HTMLResponse(public_links.gone_page(lang), headers=public_links.PAGE_HEADERS)
+    if request.method not in ("GET", "HEAD") or not public_links.available():
+        return neutral
     token = str(request.path_params.get("token") or "")
-    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
     try:
+        db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
         link = await public_links.resolve(db_inst, token)
         if link is None:
-            return HTMLResponse(
-                public_links.gone_page(lang), status_code=404, headers=public_links.PAGE_HEADERS
-            )
+            return neutral
         page = await public_links.render_page(db_inst, link, lang)
     except Exception as exc:
         logger.warning("public link page failed (%s)", type(exc).__name__)
-        return HTMLResponse(
-            public_links.gone_page(lang), status_code=404, headers=public_links.PAGE_HEADERS
-        )
+        return neutral
     return HTMLResponse(page, headers=public_links.PAGE_HEADERS)
 
 
@@ -8895,9 +8896,11 @@ async def quarantine_link_page(request: Request) -> HTMLResponse:
 
     from oncofiles import inbound_quarantine
 
-    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
     token = request.path_params.get("token", "")
     try:
+        # inside the try: any failure is the neutral page, never a 5xx (the
+        # proxy logs the path, which carries the token, of every 4xx/5xx)
+        db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
         view = await inbound_quarantine.link_view(db_inst, token)
     except Exception as exc:
         logger.warning("quarantine link page failed (%s)", type(exc).__name__)
