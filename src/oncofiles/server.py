@@ -2833,7 +2833,7 @@ async def privacy_policy(request: Request) -> HTMLResponse:
             path="/privacy",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
-Consent version 2026-12-06</p>
+Consent version 2026-12-08</p>
 
 <p>Oncofiles is operated by <strong>Instarea s.r.o.</strong> ("we", "us").
 This policy describes how Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>)
@@ -2979,6 +2979,13 @@ of the documents they then ask about goes to <strong>that person's own AI accoun
 under that provider's terms, not to the caregiver's account. Without that permission the
 invited person sees the records only in Oncofiles. The caregiver can switch it off at any
 time.</p>
+<p>The caregiver can also create a <strong>read-only link</strong> for one patient (for example
+for a doctor without an account): anyone who has the link sees the documents list, the timeline
+and the latest values with their sources, nothing else, and cannot change anything. A link is
+valid for 7 days unless the caregiver chooses 30 or 90 days, or explicitly no expiry; it can be
+revoked at any time and stops at once. We store only a keyed fingerprint of the link (never the
+link itself), its label, when it expires and how many times it was opened. Share such a link
+only with people you trust: whoever has it can read the records.</p>
 
 <h2 id="audit">6. Access Log</h2>
 <p>Every request an AI assistant makes to Oncofiles is logged: the tool used, the time, the
@@ -3060,7 +3067,7 @@ async def terms_of_service(request: Request) -> HTMLResponse:
             path="/terms",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
-Consent version 2026-12-06</p>
+Consent version 2026-12-08</p>
 
 <p>These terms govern your use of Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>),
 operated by <strong>Instarea s.r.o.</strong> ("we", "us").</p>
@@ -8403,6 +8410,149 @@ async def api_invitations_decline(request: Request) -> JSONResponse:
     if err:
         return err
     return await _decide_invitation(request, accept=False)
+
+
+# ── Public read-only links (#1173 slice B): owner only; the page is public ──
+
+
+def _public_links_response(result: dict) -> JSONResponse:
+    from oncofiles import public_links
+
+    if result.get("ok"):
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    code = str(result.get("code") or "bad_request")
+    return JSONResponse(
+        {"error": code},
+        status_code=public_links.STATUS_BY_CODE.get(code, 400),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@mcp.custom_route("/api/public-links", methods=["GET"])
+async def api_public_links(request: Request) -> JSONResponse:
+    """The patient's public read-only links (#1173 slice B), never a token.
+
+    Owner only (the #867 ACL without a viewer grant, then the #921 write
+    refusal). ``{"enabled": false}`` while ``PUBLIC_LINKS_ENABLED`` is off.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    from oncofiles import public_links
+
+    if not public_links.available():
+        return JSONResponse({"enabled": False}, headers={"Cache-Control": "no-store"})
+    try:
+        links = await public_links.list_links(db_inst, patient_id)
+    except Exception:
+        logger.exception("API public-links error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse(
+        {
+            "enabled": True,
+            "links": links,
+            "expiry_days": list(public_links.EXPIRY_DAYS),
+            "default_expiry_days": public_links.DEFAULT_EXPIRY_DAYS,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@mcp.custom_route("/api/public-links/create", methods=["POST"])
+async def api_public_links_create(request: Request) -> JSONResponse:
+    """Create a public read-only link (#1173 slice B). Owner only.
+
+    Body ``{patient_id, expiry_days: 7|30|90|null, confirm_no_expiry, label}``.
+    The answer is the only place the link exists in clear (``no-store``)."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _members_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient, body = target
+    from oncofiles import public_links
+
+    expiry = body.get("expiry_days", public_links.DEFAULT_EXPIRY_DAYS)
+    try:
+        result = await public_links.create(
+            db_inst,
+            patient=patient,
+            owner_email=_get_dashboard_email(request),
+            expiry_days=expiry,
+            confirm_no_expiry=body.get("confirm_no_expiry"),
+            label=body.get("label"),
+        )
+    except Exception:
+        logger.exception("API public-links create error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _public_links_response(result)
+
+
+@mcp.custom_route("/api/public-links/revoke", methods=["POST"])
+async def api_public_links_revoke(request: Request) -> JSONResponse:
+    """Revoke a public link at once (#1173 slice B). Owner only."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _members_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient, body = target
+    from oncofiles import public_links
+
+    try:
+        result = await public_links.revoke(
+            db_inst,
+            patient=patient,
+            owner_email=_get_dashboard_email(request),
+            link_id=body.get("link_id"),
+        )
+    except Exception:
+        logger.exception("API public-links revoke error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _public_links_response(result)
+
+
+@mcp.custom_route("/s/{token}", methods=["GET"])
+async def public_link_page(request: Request) -> HTMLResponse:
+    """A public read-only link (#1173 slice B): ONE patient's records.
+
+    Public on purpose: the 256-bit token IS the credential (only its keyed
+    hash is stored). While ``PUBLIC_LINKS_ENABLED`` is off the app's
+    unknown-path 404. A bad, revoked or expired token: one neutral page.
+    ``no-store``, ``noindex``, ``no-referrer`` and a CSP of its own; the token
+    never reaches a log (``app_log.mask_request_path``). Class ``qlink``.
+    """
+    from oncofiles import public_links
+
+    if not public_links.available():
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    lang = public_links.page_lang(request.headers.get("accept-language"))
+    token = str(request.path_params.get("token") or "")
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        link = await public_links.resolve(db_inst, token)
+        if link is None:
+            return HTMLResponse(
+                public_links.gone_page(lang), status_code=404, headers=public_links.PAGE_HEADERS
+            )
+        page = await public_links.render_page(db_inst, link, lang)
+    except Exception as exc:
+        logger.warning("public link page failed (%s)", type(exc).__name__)
+        return HTMLResponse(
+            public_links.gone_page(lang), status_code=404, headers=public_links.PAGE_HEADERS
+        )
+    return HTMLResponse(page, headers=public_links.PAGE_HEADERS)
 
 
 # ── Data rights (#856): Drive disconnect and export ──────────────────────────

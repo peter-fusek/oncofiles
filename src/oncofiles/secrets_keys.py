@@ -570,3 +570,14 @@ _MEMBER_GOOGLE_SUB_PURPOSE = b"oncofiles.sharing.member_google_sub.v1"
 def member_google_sub_key() -> bytes:
     """HMAC key of ``patient_members.google_sub_hash`` (Google ID token sub)."""
     return hmac.new(holding_store_key(), _MEMBER_GOOGLE_SUB_PURPOSE, hashlib.sha256).digest()
+
+
+# #1173 slice B: public read-only links /s/<token>. Only a keyed HMAC of the
+# 256-bit token is stored; the key derives from the MANDATORY
+# ``HOLDING_STORE_SECRET`` with its own purpose string (unset = no link).
+_PUBLIC_LINK_TOKEN_PURPOSE = b"oncofiles.sharing.public_link_token.v1"
+
+
+def public_link_token_key() -> bytes:
+    """HMAC key of ``public_links.token_hash``."""
+    return hmac.new(holding_store_key(), _PUBLIC_LINK_TOKEN_PURPOSE, hashlib.sha256).digest()

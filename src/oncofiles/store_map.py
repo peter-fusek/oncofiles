@@ -127,6 +127,7 @@ TABLES: dict[str, tuple[str, str]] = {
         _A,
         "read-only invitations; address hashed + sealed, Google sub hashed (#1173, #1219)",
     ),
+    "public_links": (_A, "public read-only links; token only as keyed hash (#1173)"),
     "oauth_tokens": (_A, "Google grant + folder link (credential)"),
     "patient_tokens": (_A, "patient bearer token hashes (credential)"),
     "mcp_oauth_clients": (_A, "registered MCP OAuth apps"),

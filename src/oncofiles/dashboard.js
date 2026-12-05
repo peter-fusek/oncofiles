@@ -55,6 +55,7 @@
       inviteMember: 1, resendMember: 1, revokeMember: 1, decideOffer: 1,
       // #1217 / #1219: the AI-connector switch and the renewal write too
       toggleMemberAi: 1, renewMember: 1,
+      createPublicLink: 1, revokePublicLink: 1, copyPublicLink: 1,
       // #1024: sendChat is NOT here: in the demo it answers from the scripted
       // set inside the page (demoSendChat) and never sends anything
       // #1022: deleting and restoring a saved conversation write on the server
@@ -1818,6 +1819,7 @@
       if (path === '/api/inbound-quarantine') return d.inbound_quarantine;
       if (path === '/api/members') return d.members;  // #1173: invented people with access
       if (path === '/api/invitations') return { invitations: [] };  // #1173: none in the demo
+      if (path === '/api/public-links') return d.public_links;  // #1173 slice B: invented links
       if (path === '/api/inbound-quarantine/preview') {
         // #976: an invented drawing per item and file (never a network call)
         var qp = new URL(url, location.origin).searchParams;
@@ -2405,6 +2407,7 @@
       } catch (e) {
         hideMembersCard();
       }
+      await loadPublicLinks();  // #1173 slice B: inside the same card
     }
 
     function memberError(data) {
@@ -2650,6 +2653,159 @@
         await loadOffers();
       } catch (e) {
         offersStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    // ── #1173 slice B: public read-only links (owner only, inside the card) ──
+    var linksArmed = null;
+    var newLinkUrl = '';
+    var LINK_STATUS_TEXT = {
+      active: ['Platný', 'Active'],
+      expired: ['Vypršal', 'Expired'],
+      revoked: ['Zrušený', 'Revoked']
+    };
+    var LINK_ERROR_TEXT = {
+      no_expiry_needs_confirmation: ['Potvrďte, že rozumiete odkazu bez obmedzenia.', 'Confirm that you understand a link without expiry.'],
+      invalid_label: ['Označenie môže mať najviac 40 znakov.', 'The label can have at most 40 characters.'],
+      too_many_links: ['Priveľa platných odkazov; najprv niektorý zrušte.', 'Too many active links; revoke one first.'],
+      daily_limit: ['Dnes ste vytvorili priveľa odkazov. Skúste to zajtra.', 'You created too many links today. Try again tomorrow.']
+    };
+
+    function hideLinksBlock() {
+      var block = document.getElementById('links-block');
+      if (block) block.hidden = true;
+    }
+
+    function renderPublicLinks(data) {
+      var block = document.getElementById('links-block');
+      var list = document.getElementById('links-list');
+      if (!block || !list) return;
+      if (!data || !data.enabled || isAdminMode) { hideLinksBlock(); return; }
+      clearEl(list);
+      (data.links || []).forEach(function (l) {
+        var row = document.createElement('div');
+        row.className = 'members-row';
+        var name = document.createElement('span');
+        name.className = 'members-email-cell';
+        name.textContent = l.label || '–';
+        row.appendChild(name);
+        var st = document.createElement('span');
+        st.className = 'members-state';
+        var label = LINK_STATUS_TEXT[l.status] || [String(l.status || ''), String(l.status || '')];
+        var until = l.expires_at ? memberDay(l.expires_at) : (dashLang === 'sk' ? 'bez obmedzenia' : 'no expiry');
+        setI18n(st, label[0] + ' · do ' + until, label[1] + ' · until ' + until);
+        row.appendChild(st);
+        var times = document.createElement('span');
+        times.className = 'members-times';
+        setI18n(times,
+          'Otvorený: ' + String(l.view_count || 0) + '× · Naposledy: ' + memberDay(l.last_used_at),
+          'Opened: ' + String(l.view_count || 0) + '× · Last: ' + memberDay(l.last_used_at));
+        row.appendChild(times);
+        var actions = document.createElement('span');
+        actions.className = 'members-actions';
+        if (l.status === 'active') {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'copy-btn';
+          btn.setAttribute('data-action', 'revokePublicLink|' + String(l.id) + '|@this');
+          setI18n(btn, 'Zrušiť odkaz', 'Revoke link');
+          actions.appendChild(btn);
+        }
+        row.appendChild(actions);
+        list.appendChild(row);
+      });
+      block.hidden = false;
+    }
+
+    async function loadPublicLinks() {
+      if (!document.getElementById('links-block')) return;
+      if (isAdminMode || (!DEMO && !currentPatientId)) { hideLinksBlock(); return; }
+      try {
+        renderPublicLinks(await apiFetch('/api/public-links'));
+      } catch (e) {
+        hideLinksBlock();
+      }
+    }
+
+    function linkExpiryChanged() {
+      var sel = document.getElementById('link-expiry');
+      var warn = document.getElementById('link-no-expiry-warn');
+      var ok = document.getElementById('link-no-expiry-ok');
+      if (warn) warn.hidden = !(sel && sel.value === 'none');
+      if (ok) ok.checked = false;
+    }
+
+    async function createPublicLink() {
+      if (isAdminMode || !currentPatientId) return;
+      var sel = document.getElementById('link-expiry');
+      var labelEl = document.getElementById('link-label');
+      var ok = document.getElementById('link-no-expiry-ok');
+      var noExpiry = sel && sel.value === 'none';
+      if (noExpiry && !(ok && ok.checked)) {
+        var t = LINK_ERROR_TEXT.no_expiry_needs_confirmation;
+        membersStatus(t[0], t[1]);
+        return;
+      }
+      membersStatus('', '');
+      try {
+        var res = await postMembers('/api/public-links/create', {
+          expiry_days: noExpiry ? null : parseInt(sel ? sel.value : '7', 10),
+          confirm_no_expiry: noExpiry ? true : false,
+          label: labelEl ? String(labelEl.value || '').trim() : ''
+        });
+        if (!res) return;
+        if (!res.ok) {
+          var e = LINK_ERROR_TEXT[(res.data && res.data.error) || ''];
+          if (e) membersStatus(e[0], e[1]);
+          else membersStatus('Odkaz sa nepodarilo vytvoriť.', 'The link could not be created.');
+          return;
+        }
+        newLinkUrl = (res.data && res.data.url) || '';
+        var box = document.getElementById('link-new');
+        var urlEl = document.getElementById('link-new-url');
+        var note = document.getElementById('link-new-note');
+        if (urlEl) urlEl.textContent = newLinkUrl;
+        if (box) box.hidden = !newLinkUrl;
+        if (note) note.hidden = !newLinkUrl;
+        if (labelEl) labelEl.value = '';
+        await loadPublicLinks();
+      } catch (e) {
+        membersStatus('Odkaz sa nepodarilo vytvoriť.', 'The link could not be created.');
+      }
+    }
+
+    function copyPublicLink() {
+      if (!newLinkUrl || !navigator.clipboard) return;
+      navigator.clipboard.writeText(newLinkUrl).then(function () {
+        membersStatus('Odkaz je skopírovaný.', 'The link is copied.');
+      }, function () {});
+    }
+
+    async function revokePublicLink(id, btn) {
+      if (isAdminMode || !currentPatientId) return;
+      var key = currentPatientId + ':' + id;
+      if (linksArmed !== key) {
+        linksArmed = key;
+        if (btn) { btn.classList.add('armed'); setI18n(btn, 'Odkaz prestane platiť hneď. Kliknite znova', 'The link stops at once. Click again'); }
+        setTimeout(function () {
+          if (linksArmed !== key) return;
+          linksArmed = null;
+          if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Zrušiť odkaz', 'Revoke link'); }
+        }, 6000);
+        return;
+      }
+      linksArmed = null;
+      if (btn) { btn.classList.remove('armed'); btn.disabled = true; }
+      try {
+        var res = await postMembers('/api/public-links/revoke', { link_id: parseInt(id, 10) });
+        if (!res) return;
+        if (!res.ok) { membersStatus('Odkaz sa nepodarilo zrušiť.', 'The link could not be revoked.'); return; }
+        membersStatus('Odkaz je zrušený.', 'The link is revoked.');
+        await loadPublicLinks();
+      } catch (e) {
+        membersStatus('Odkaz sa nepodarilo zrušiť.', 'The link could not be revoked.');
       } finally {
         if (btn) btn.disabled = false;
       }
@@ -4203,7 +4359,7 @@
       if (exportBtn) exportBtn.hidden = isSharedMode;
       var dataRights = document.getElementById('data-rights-card');
       if (dataRights) dataRights.hidden = isSharedMode;
-      if (isAdminMode) hideMembersCard();
+      if (isAdminMode) { hideMembersCard(); hideLinksBlock(); }
       // Disable modify controls in admin mode
       var archiveBtn = document.getElementById('archive-patient-btn');
       if (archiveBtn) archiveBtn.style.display = isAdminMode ? 'none' : '';
@@ -4657,7 +4813,7 @@
 
     // #857: version of the privacy + terms text the consent checkbox refers to.
     // Must equal oncofiles.patient_consent.CONSENT_VERSION (a test keeps them equal).
-    var CONSENT_VERSION = '2026-12-06';  // #1217: /privacy invited person's own AI assistant
+    var CONSENT_VERSION = '2026-12-08';  // #1173: /privacy read-only links
 
     async function wizardStep1Submit() {
       var btn = document.getElementById('wiz-create-btn');
