@@ -153,6 +153,7 @@ TABLES: dict[str, tuple[str, str]] = {
     "dashboard_access_log": (_O, "dashboard access audit, 90-day retention (#868)"),
     "patient_selection": (_O, "UI state: last selected patient"),
     "session_revocations": (_O, "dashboard logout denylist"),
+    "account_preferences": (_O, "account language preference (UI + mail language and sender)"),
     "signal_sender_limits": (_O, "per-sender Signal throttle counters"),
     "schema_migrations": (_O, "migration bookkeeping"),
     "sqlite_sequence": (_O, "SQLite internal"),

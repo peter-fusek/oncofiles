@@ -419,6 +419,7 @@ async def lifecycle_send(
     patient_slug: str,
     kind: str = "welcome",
     dry_run: bool = True,
+    resend: bool = False,
 ) -> str:
     """Send ONE lifecycle e-mail to one named patient (admin only, operator, #1136).
 
@@ -432,6 +433,10 @@ async def lifecycle_send(
         patient_slug: Required. The patient's slug.
         kind: Only "welcome".
         dry_run: True (default) reports only; False sends.
+        resend: True re-sends a welcome the patient already got (e.g. the new
+            visual version): skips only "already_sent", every other gate holds;
+            one send per call, counted as resend_count (the first sent_at
+            stays). A dry run answers "would_resend".
     """
     from oncofiles import lifecycle_mail
     from oncofiles.models import ActivityLogEntry
@@ -447,7 +452,9 @@ async def lifecycle_send(
     slug = patient_slug.strip()
     pid = await _resolve_patient_id(slug, ctx)
     db = _get_db(ctx)
-    out = await lifecycle_mail.operator_send(db, pid, kind, dry_run=bool(dry_run))
+    out = await lifecycle_mail.operator_send(
+        db, pid, kind, dry_run=bool(dry_run), resend=bool(resend)
+    )
     out.update({"patient_slug": slug, "dry_run": bool(dry_run)})
     if not dry_run:
         await db.insert_activity_log(
@@ -462,6 +469,7 @@ async def lifecycle_send(
                         "patient_slug": slug,
                         "kind": kind,
                         "dry_run": False,
+                        "resend": bool(resend),
                     }
                 ),
                 output_summary=json.dumps({"result": out.get("result"), "code": out.get("code")}),

@@ -113,7 +113,14 @@ async def test_verify_sets_only_the_cookie_and_no_token_in_the_body(cdb, monkeyp
         resp = await client.post("/dashboard/verify", json={"credential": "synthetic-jwt"})
         assert resp.status_code == 200
         body = resp.json()
-        assert body == {"ok": True, "email": CAREGIVER, "name": "Synthetic Carer"}
+        # plus the account's stored language (2026-12-05), never a token
+        assert body == {
+            "ok": True,
+            "email": CAREGIVER,
+            "name": "Synthetic Carer",
+            "ui_lang": "en",
+            "ui_lang_source": "accept_language",
+        }
         assert "session_token" not in body
         set_cookie = resp.headers["set-cookie"].lower()
         assert "oncofiles_session=" in set_cookie
