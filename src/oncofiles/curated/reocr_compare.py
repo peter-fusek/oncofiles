@@ -155,6 +155,8 @@ def compare_one(
     res["sidecar_matches_index"] = bool(cur.get("sidecar_sha")) and sha == cur.get("sidecar_sha")
     res["source_matches_index"] = (md5 == cur["source_md5"]) if cur.get("source_md5") else None
     today = raw_side.decode("utf-8", errors="replace")
+    # #1168: a Cowork-era summary is no transcription baseline; flagged, codes only
+    res["baseline"], res["baseline_reasons"] = reocr.baseline_kind(today)
     rr = reader(d["filename"], source, d.get("mime_type") or "", passes=2, doc_ref=d["id"],
                 parallel=parallel, purpose="reocr",
                 **({"model": model} if model is not None else {}),

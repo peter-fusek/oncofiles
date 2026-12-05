@@ -51,7 +51,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from oncofiles import config
-from oncofiles.curated import llm
+from oncofiles.curated import llm, roman_month
 from oncofiles.curated.contract import Contract
 from oncofiles.curated.naming import (
     UNKNOWN,
@@ -360,12 +360,14 @@ _DATE_PATTERNS = (
 
 
 def date_in_text(iso: str, text: str) -> bool:
-    """True when the ISO date is literally printed in ``text`` in a common SK form."""
+    """True when the ISO date is literally printed in ``text`` in a common SK form.
+    A Roman-numeral month reads as its number (#1168: "5.III.2027" is
+    "5.3.2027", so it matches exactly where that numeric spelling would)."""
     y, m, d = iso.split("-")
     variants = {
         p.format(d=d, m=m, y=y, di=str(int(d)), mi=str(int(m)), yy=y[2:]) for p in _DATE_PATTERNS
     }
-    compact = re.sub(r"[ \t]+", " ", text)
+    compact = re.sub(r"[ \t]+", " ", roman_month.normalise(text))
     return any(re.search(r"(?<!\d)" + re.escape(v) + r"(?!\d)", compact) for v in variants)
 
 
@@ -384,12 +386,14 @@ def month_in_text(year_month: str, text: str) -> bool:
     """A month and year (``2027-03``) printed ON ITS OWN in ``text`` (#919):
     ``03/2027``, ``3.2027``, ``2027-03``, ``marec 2027`` / ``brezen 2027``;
     not as part of a full date (``15.03.2027``, ``2027-03-15``, ``5. marca 2027``)
-    and at least once outside a birth context ("narodená 03/2027")."""
+    and at least once outside a birth context ("narodená 03/2027"). A Roman
+    month reads as its number (#1168: "III.2027" is "3.2027", "5.III.2027" a
+    full date)."""
     m = re.fullmatch(r"(\d{4})-(\d{2})", year_month or "")
     if not m or not 1 <= int(m.group(2)) <= 12:
         return False
     y, mm = m.group(1), m.group(2)
-    hay = _norm(text)
+    hay = _norm(roman_month.normalise(text, month_only=True))
     found = []
     numeric = rf"(?<![\d.,/-])0?{int(mm)}\s?[./]\s?{y}(?!\d|[./-]\d)"
     found += [x.span() for x in re.finditer(numeric, hay)]
@@ -658,7 +662,7 @@ def printed_in_text(value: str, text: str, birth_dates=frozenset()) -> bool:
     needle = _norm(value)
     if len(re.sub(r"[^a-z0-9]", "", needle)) < 2:
         return False
-    hay = _norm(text)
+    hay = _norm(roman_month.normalise(text))  # #1168: a DOB with a Roman month
     births = _birth_variants(birth_dates)
     for m in re.finditer(r"(?<![a-z0-9])" + re.escape(needle) + r"(?![a-z0-9])", hay):
         window = hay[max(0, m.start() - BIRTH_WINDOW) : m.end() + BIRTH_WINDOW]
