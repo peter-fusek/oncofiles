@@ -9858,6 +9858,7 @@ from oncofiles.tools import (  # noqa: E402
     integrations,
     lab_trends,
     naming,
+    outreach,
     patient,
     prompt_log,
     research,
@@ -9887,6 +9888,7 @@ hygiene.register(mcp)
 db_query.register(mcp)
 prompt_log.register(mcp)
 integrations.register(mcp)
+outreach.register(mcp)
 
 # #608: readOnlyHint / destructiveHint from the declarative classification.
 from oncofiles.tool_annotations import ToolAnnotationTransform  # noqa: E402
