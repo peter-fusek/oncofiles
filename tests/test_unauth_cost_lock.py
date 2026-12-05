@@ -160,6 +160,7 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
         "/movement-atlas/{name}",
         "movement_atlas_asset",
     ): "static asset from a fixed file allowlist (#830)",
+    ("/mail-assets/{name}", "mail_asset"): "lifecycle-mail pictures, fixed file allowlist",
     ("/pouzitie/pohybovy-atlas", "movement_atlas_use_case_sk"): "static HTML (#830)",
     ("/use-cases/movement-atlas", "movement_atlas_use_case_en"): "static HTML (#830)",
     ("/robots.txt", "robots_txt"): "static text",
