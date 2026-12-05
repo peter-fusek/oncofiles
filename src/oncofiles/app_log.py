@@ -169,13 +169,16 @@ def attach_redaction(handler: logging.Handler) -> None:
 
 
 _QLINK_PATH = re.compile(r"(^|/)q/[^?#\s\"]*")
+_SLINK_PATH = re.compile(r"(^|/)s/[^?#\s\"]*")
 _QUERY = re.compile(r"\?[^\s\"]*")
 
 
 def mask_request_path(path: str) -> str:
-    """A request target with the #950 quarantine link token (``/q/<token>``)
-    and the WHOLE query string masked; the path itself is kept."""
+    """A request target with the #950 quarantine link token (``/q/<token>``),
+    the #1173 public link token (``/s/<token>``) and the WHOLE query string
+    masked; the path itself is kept."""
     path = _QUERY.sub("?[redacted]", path)
+    path = _SLINK_PATH.sub(lambda m: m.group(1) + "s/[redacted]", path)
     return _QLINK_PATH.sub(lambda m: m.group(1) + "q/[redacted]", path)
 
 

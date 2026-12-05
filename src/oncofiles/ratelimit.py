@@ -16,7 +16,8 @@ Every HTTP request is put into one *route class*:
 ``inbound`` the inbound mail webhooks ``/inbound/*`` (#950): their own buckets,
             keyed by the client IP, so a flood of them never drains the
             anonymous ``/api/*`` budget and vice versa
-``qlink``   the quarantine e-mail buttons ``/q/<token>`` and ``/q`` (#950):
+``qlink``   the quarantine e-mail buttons ``/q/<token>`` and ``/q`` (#950) and
+            the public read-only links ``/s/<token>`` (#1173):
             unauthenticated by design, so small per-IP and global buckets of
             their own and a 4 KiB body cap
 ``public``  everything else (landing pages, static assets, ``/readiness``,
@@ -126,6 +127,8 @@ _API_PREFIXES = ("/api/", "/ops/")
 _INBOUND_PREFIX = "/inbound/"
 _QLINK_PATH = "/q"
 _QLINK_PREFIX = "/q/"
+# #1173 public read-only links /s/<token>: the same small unauthenticated buckets
+_SLINK_PREFIX = "/s/"
 _JSON_CLASSES = frozenset({MCP, API, AUTH, INBOUND})
 # Paths with their own body limit (bytes); the class buckets still apply.
 UPLOAD_PATHS = frozenset({"/api/upload"})
@@ -154,7 +157,7 @@ def classify(path: str) -> str:
         return API
     if path.startswith(_INBOUND_PREFIX):
         return INBOUND
-    if path == _QLINK_PATH or path.startswith(_QLINK_PREFIX):
+    if path == _QLINK_PATH or path.startswith((_QLINK_PREFIX, _SLINK_PREFIX)):
         return QLINK
     return PUBLIC
 

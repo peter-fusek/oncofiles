@@ -153,6 +153,9 @@ REGISTRY: tuple[TableRule, ...] = (
     # the address only as keyed hash + AES-GCM, both left out of the export)
     _direct("patient_members", True, "people with read-only access: role, status and times"),
     _direct("patient_member_mails", False, "invitation e-mail throttle: keyed hashes and times"),
+    # #1173 slice B: public read-only links (label, times, views; the token only
+    # as a keyed hash, left out of the export)
+    _direct("public_links", True, "public read-only links: label, expiry, views"),
     # chat over Signal (#1032): the number only as keyed hash + AES-GCM, never exported
     _direct("signal_link_codes", False, "one-time Signal link code hashes (credential)"),
     _direct("signal_bindings", True, "connected Signal senders: times and state only"),
