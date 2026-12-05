@@ -2933,7 +2933,8 @@ stores or processes your data.</p>
 <p>The caregiver can invite a person (for example a doctor or a family member) by e-mail to
 view a patient's records <strong>read-only</strong>. We send that person one e-mail without the
 patient's name and without health data; the access starts only when they sign in with Google
-using that address. A person with read-only access sees the documents, the timeline and the
+using that address and accept it.
+A person with read-only access sees the documents, the timeline and the
 facts with their sources; they cannot add, change or delete anything, cannot use the chat,
 export the data or see the document e-mail address. Their address is stored only encrypted and
 as a keyed hash; we record when the e-mail was sent, when the access started and when it was
@@ -5556,15 +5557,8 @@ async def _get_dashboard_patient_id(
                 ]
             if patients:
                 return patients[0].patient_id
-            if allow_viewer and not is_bearer:
-                # #1173: no own patient → the first patient shared with the caller
-                from oncofiles import sharing
-
-                grants = await sharing.viewer_grants(db, email)
-                if grants:
-                    pid, member_id = next(iter(grants.items()))
-                    await sharing.note_used(db, member_id)
-                    return pid
+            # #1173: a patient shared read-only is never an implicit default;
+            # the dashboard names it (patient_id) once the user picks it
         except Exception as exc:
             logger.warning(
                 "dashboard patient ACL: default-patient lookup raised %s caller=%s — sentinel",
@@ -6163,8 +6157,8 @@ async def dashboard_verify(request: Request) -> JSONResponse:
         from oncofiles import lifecycle_mail
 
         await lifecycle_mail.note_sign_in(audit_db, email)
-        # #1173: the invited address's own Google sign-in accepts its pending
-        # invitations (canonical address hash; never raises).
+        # #1173: the invited address's own Google sign-in marks its pending
+        # invitations as seen (never accepts; the card asks; never raises).
         from oncofiles import sharing
 
         await sharing.accept_for_sign_in(audit_db, email)
@@ -8171,6 +8165,85 @@ async def api_members_revoke(request: Request) -> JSONResponse:
         logger.exception("API members revoke error")
         return JSONResponse({"error": "internal error"}, status_code=500)
     return _sharing_response(result)
+
+
+# ── Sharing invitations of the signed-in person (#1173): explicit accept ──
+
+
+async def _invitee_email(request: Request) -> tuple[str | None, JSONResponse | None]:
+    """The signed-in session's own address, or a refusal: the operator bearer
+    is no invitee (403), no session is 401."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return None, err
+    email = _get_dashboard_email(request)
+    if not email:
+        return None, JSONResponse({"error": "session_required"}, status_code=403)
+    return email, None
+
+
+@mcp.custom_route("/api/invitations", methods=["GET"])
+async def api_invitations(request: Request) -> JSONResponse:
+    """Pending sharing invitations for the signed-in account (exact canonical
+    address match): patient display name, times; never the inviter."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    email, refusal = await _invitee_email(request)
+    if refusal is not None:
+        return refusal
+    from oncofiles import sharing
+
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        invitations = await sharing.my_invitations(db_inst, email)
+    except Exception:
+        logger.exception("API invitations error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse({"invitations": invitations}, headers={"Cache-Control": "no-store"})
+
+
+async def _decide_invitation(request: Request, *, accept: bool) -> JSONResponse:
+    email, refusal = await _invitee_email(request)
+    if refusal is not None:
+        return refusal
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    from oncofiles import sharing
+
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        result = await sharing.decide(db_inst, email, body.get("member_id"), accept=accept)
+    except Exception:
+        logger.exception("API invitation decision error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _sharing_response(result)
+
+
+@mcp.custom_route("/api/invitations/accept", methods=["POST"])
+async def api_invitations_accept(request: Request) -> JSONResponse:
+    """The invited account accepts one invitation (idempotent)."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    return await _decide_invitation(request, accept=True)
+
+
+@mcp.custom_route("/api/invitations/decline", methods=["POST"])
+async def api_invitations_decline(request: Request) -> JSONResponse:
+    """The invited account declines one invitation (idempotent); the owner
+    sees it as declined."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    return await _decide_invitation(request, accept=False)
 
 
 # ── Data rights (#856): Drive disconnect and export ──────────────────────────

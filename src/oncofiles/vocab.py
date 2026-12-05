@@ -1095,6 +1095,7 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
     "patient_member_status": {
         "pending": ("Pozvánka odoslaná", "Invitation sent"),
         "accepted": ("Prijatá", "Accepted"),
+        "declined": ("Odmietnutá", "Declined"),
         "revoked": ("Zrušená", "Revoked"),
     },
     "patient_member_mail_kind": {

@@ -128,6 +128,15 @@
  <div id="admin-readonly-banner" class="notice notice-warn" role="status" style="display:none">
  <span data-sk="Admin prístup (len na čítanie) — nemôžete upravovať údaje tohto pacienta" data-en="Admin access (read-only) — you cannot modify this patient's data">Admin prístup (len na čítanie) — nemôžete upravovať údaje tohto pacienta</span>
  </div>
+ <!-- #1173: sharing offers for the signed-in account (accept / decline; hidden while none) -->
+ <section class="panel members-card" id="offers-card" hidden aria-labelledby="offers-title">
+ <div class="section-head">
+ <h2 id="offers-title" data-sk="Niekto s vami zdieľa záznamy" data-en="Someone shares records with you">Niekto s vami zdieľa záznamy</h2>
+ </div>
+ <p class="section-lead" data-sk="Opatrovateľ vám ponúka prístup len na čítanie. Nič sa nezmení, kým ho neprijmete." data-en="A caregiver offers you read-only access. Nothing changes until you accept.">Opatrovateľ vám ponúka prístup len na čítanie. Nič sa nezmení, kým ho neprijmete.</p>
+ <div id="offers-list" class="members-list"></div>
+ <p id="offers-status" class="inbound-status" role="status" hidden></p>
+ </section>
  <!-- #1173: a patient shared with the signed-in person read-only -->
  <div id="shared-readonly-banner" class="notice notice-info" role="status" style="display:none">
  <span data-sk="Zdieľané s vami len na čítanie: dokumenty a údaje môžete prezerať, nie meniť." data-en="Shared with you read-only: you can view the documents and data, not change them.">Zdieľané s vami len na čítanie: dokumenty a údaje môžete prezerať, nie meniť.</span>

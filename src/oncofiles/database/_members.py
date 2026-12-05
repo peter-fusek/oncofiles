@@ -21,12 +21,13 @@ from ._tenant import require_patient_id
 # vocab domains ``patient_member_role`` / ``patient_member_status``
 # (oncofiles.vocab); the table's CHECK constraints hold the same values.
 MEMBER_ROLES = ("viewer", "caregiver")
-MEMBER_STATUSES = ("pending", "accepted", "revoked")
+MEMBER_STATUSES = ("pending", "accepted", "declined", "revoked")
 # vocab domain ``patient_member_mail_kind`` (table patient_member_mails)
 MEMBER_MAIL_KINDS = ("invite", "resend", "retry")
 
 _COLS = """id, patient_id, row_uuid, role, status, email_hash, email_enc, invited_by_hash,
-           invited_at, expires_at, accepted_at, last_used_at, resent_at, resend_count,
+           invited_at, expires_at, accepted_at, seen_at, declined_at, last_used_at,
+           resent_at, resend_count,
            mail_deferred_at, mail_lang, mail_attempts, mail_failed_at, revoked_at,
            created_at, updated_at"""
 
@@ -299,17 +300,55 @@ class PatientMembersMixin(DatabaseBase):
         await self.db.commit()
         return bool(cursor.rowcount)
 
-    async def accept_patient_members(self, *, email_hash: str, now: str) -> int:
-        """Accept every pending, unexpired invitation of this address hash (the
-        caller's own address, proven by a Google sign-in). Returns the count."""
+    async def mark_patient_members_seen(self, *, email_hash: str, now: str) -> int:
+        """At a sign-in of this address hash: mark its pending, unexpired
+        invitations as seen (visible to this account). Never accepts."""
         cursor = await self.db.execute(
-            f"""UPDATE patient_members
-                   SET status = 'accepted', accepted_at = ?, updated_at = {_NOW}
-                 WHERE email_hash = ? AND status = 'pending' AND expires_at > ?""",
+            f"""UPDATE patient_members SET seen_at = ?, updated_at = {_NOW}
+                 WHERE email_hash = ? AND status = 'pending' AND expires_at > ?
+                   AND seen_at IS NULL""",
             (now, email_hash, now),
         )
         await self.db.commit()
         return int(cursor.rowcount or 0)
+
+    async def invitations_for_email_hash(self, *, email_hash: str, now: str) -> list[dict]:
+        """Pending, unexpired invitations of this address hash on ACTIVE
+        patients, with the patient's display name (the invitee's card)."""
+        async with self.db.execute(
+            """SELECT m.id, m.invited_at, m.expires_at, p.display_name
+                 FROM patient_members m JOIN patients p ON p.patient_id = m.patient_id
+                WHERE m.email_hash = ? AND m.status = 'pending' AND m.expires_at > ?
+                  AND p.is_active = 1
+                ORDER BY m.id""",
+            (email_hash, now),
+        ) as cursor:
+            return [dict(r) for r in await cursor.fetchall()]
+
+    async def decide_invitation(
+        self, member_id: int, *, email_hash: str, accept: bool, now: str
+    ) -> str:
+        """The invitee's own decision on one invitation (exact address hash).
+        ``done`` | ``already`` (the same decision was made before) |
+        ``not_found`` (another address, expired, revoked, the other decision,
+        an archived patient: one answer)."""
+        target = "accepted" if accept else "declined"
+        col = "accepted_at" if accept else "declined_at"
+        cursor = await self.db.execute(
+            f"""UPDATE patient_members SET status = ?, {col} = ?, updated_at = {_NOW}
+                 WHERE id = ? AND email_hash = ? AND status = 'pending' AND expires_at > ?
+                   AND patient_id IN (SELECT patient_id FROM patients WHERE is_active = 1)""",
+            (target, now, member_id, email_hash, now),
+        )
+        await self.db.commit()
+        if cursor.rowcount == 1:
+            return "done"
+        async with self.db.execute(
+            "SELECT status FROM patient_members WHERE id = ? AND email_hash = ?",
+            (member_id, email_hash),
+        ) as cur:
+            row = await cur.fetchone()
+        return "already" if row and row[0] == target else "not_found"
 
     async def member_rows_for_email_hash(self, *, email_hash: str) -> list[dict]:
         """Accepted rows of this address hash on ACTIVE patients (the viewer's

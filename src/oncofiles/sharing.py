@@ -307,29 +307,70 @@ async def note_used(db, member_id: int) -> None:
 
 
 async def accept_for_sign_in(db, email: str | None) -> int:
-    """Accept every pending, unexpired invitation of the signed-in address.
-    Called after a verified Google sign-in; never raises."""
+    """At a verified Google sign-in: mark the address's pending invitations as
+    SEEN (visible to this account). Never accepts: the invitee accepts or
+    declines explicitly on the dashboard card. Never raises."""
     if not email or not available():
         return 0
     digest = email_hash(email)
     if not digest:
         return 0
     try:
-        n = await db.accept_patient_members(email_hash=digest, now=_iso(_now()))
+        return await db.mark_patient_members_seen(email_hash=digest, now=_iso(_now()))
     except Exception as exc:  # noqa: BLE001 - never block a sign-in
-        logger.warning("sharing: acceptance failed (%s)", type(exc).__name__)
+        logger.warning("sharing: seen marking failed (%s)", type(exc).__name__)
         return 0
-    if n:
-        _count("accepted", n)
-        logger.info("sharing: %d invitation(s) accepted at sign-in", n)
-    return n
+
+
+async def my_invitations(db, email: str | None) -> list[dict]:
+    """The invitee's card: pending invitations of the signed-in address, with
+    the patient's display name (the invitee must know what they accept; the
+    card is shown only to that exact account, never in the e-mail) and no
+    inviter (shown as "a caregiver")."""
+    if not email or not available():
+        return []
+    digest = email_hash(email)
+    if not digest:
+        return []
+    rows = await db.invitations_for_email_hash(email_hash=digest, now=_iso(_now()))
+    return [
+        {
+            "id": int(r["id"]),
+            "patient_name": r["display_name"],
+            "invited_at": r["invited_at"],
+            "expires_at": r["expires_at"],
+        }
+        for r in rows
+    ]
+
+
+async def decide(db, email: str | None, member_id, *, accept: bool) -> dict:
+    """Accept or decline one invitation as the invited account itself
+    (canonical address hash must match). Idempotent; anything else is the
+    one ``not_found``."""
+    if not available():
+        return _refusal("sharing_unavailable")
+    if not isinstance(member_id, int) or isinstance(member_id, bool):
+        return _refusal("not_found")
+    digest = email_hash(email)
+    if not digest:
+        return _refusal("not_found")
+    result = await db.decide_invitation(
+        member_id, email_hash=digest, accept=accept, now=_iso(_now())
+    )
+    if result == "not_found":
+        return _refusal("not_found")
+    if result == "done":
+        _count("accepted" if accept else "declined")
+        logger.info("sharing: invitation %s", "accepted" if accept else "declined")
+    return {"ok": True, "member_id": member_id, "already": result == "already"}
 
 
 # ── owner side ───────────────────────────────────────────────────────────
 
 
 def display_status(row: dict, now: datetime | None = None) -> str:
-    """sent | accepted | revoked | expired (the settings panel). "sent" is
+    """sent | accepted | declined | revoked | expired (the settings panel). "sent" is
     the INVITATION (it exists and waits for acceptance), never the mail
     delivery: whether its mail went out now or is still owed is never shown
     (no oracle about other tenants' activity on the address)."""
@@ -338,6 +379,8 @@ def display_status(row: dict, now: datetime | None = None) -> str:
         return "accepted"
     if status == "revoked":
         return "revoked"
+    if status == "declined":
+        return "declined"
     now_iso = _iso(now or _now())
     if str(row.get("expires_at") or "") <= now_iso:
         return "expired"

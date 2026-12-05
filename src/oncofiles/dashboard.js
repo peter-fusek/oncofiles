@@ -52,7 +52,7 @@
       confirmInboxAsIs: 1,
       disconnectDrive: 1, downloadPatientExport: 1,
       // #1173: invitations write on the server and send mail
-      inviteMember: 1, resendMember: 1, revokeMember: 1,
+      inviteMember: 1, resendMember: 1, revokeMember: 1, decideOffer: 1,
       // #1024: sendChat is NOT here: in the demo it answers from the scripted
       // set inside the page (demoSendChat) and never sends anything
       // #1022: deleting and restoring a saved conversation write on the server
@@ -1814,6 +1814,7 @@
       if (path === '/api/onboarding') return d.onboarding;  // #1172: invented progress
       if (path === '/api/inbound-quarantine') return d.inbound_quarantine;
       if (path === '/api/members') return d.members;  // #1173: invented people with access
+      if (path === '/api/invitations') return { invitations: [] };  // #1173: none in the demo
       if (path === '/api/inbound-quarantine/preview') {
         // #976: an invented drawing per item and file (never a network call)
         var qp = new URL(url, location.origin).searchParams;
@@ -2279,6 +2280,7 @@
     var MEMBER_STATUS_TEXT = {
       sent: ['Pozvánka odoslaná', 'Invitation sent'],
       accepted: ['Prijatá', 'Accepted'],
+      declined: ['Odmietnutá', 'Declined'],
       revoked: ['Zrušená', 'Revoked'],
       expired: ['Vypršala', 'Expired']
     };
@@ -2461,6 +2463,109 @@
         await loadMembers();
       } catch (e) {
         memberError(null);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    // ── #1173: sharing offers for the signed-in account (explicit decision) ──
+    // A sign-in never accepts by itself: the invited account accepts or
+    // declines here (armed second click). The patient's name is shown so the
+    // person knows what they accept; the inviter only as "a caregiver".
+    var offersArmed = null;
+
+    function offersStatus(sk, en) {
+      var el = document.getElementById('offers-status');
+      if (!el) return;
+      if (!sk) { el.hidden = true; el.textContent = ''; return; }
+      setI18n(el, sk, en);
+      el.hidden = false;
+    }
+
+    function renderOffers(data) {
+      var card = document.getElementById('offers-card');
+      var list = document.getElementById('offers-list');
+      if (!card || !list) return;
+      var items = (data && data.invitations) || [];
+      clearEl(list);
+      if (!items.length) { card.hidden = true; return; }
+      items.forEach(function (inv) {
+        var row = document.createElement('div');
+        row.className = 'members-row';
+        var who = document.createElement('span');
+        who.className = 'members-email-cell';
+        who.textContent = inv.patient_name || '–';
+        row.appendChild(who);
+        var st = document.createElement('span');
+        st.className = 'members-state';
+        setI18n(st, 'Opatrovateľ ponúka prístup len na čítanie · do ' + memberDay(inv.expires_at),
+          'A caregiver offers read-only access · until ' + memberDay(inv.expires_at));
+        row.appendChild(st);
+        var actions = document.createElement('span');
+        actions.className = 'members-actions';
+        [['accept', 'Prijať', 'Accept'], ['decline', 'Odmietnuť', 'Decline']].forEach(function (a) {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'copy-btn';
+          btn.setAttribute('data-action', 'decideOffer|' + String(inv.id) + '|' + a[0] + '|@this');
+          setI18n(btn, a[1], a[2]);
+          actions.appendChild(btn);
+        });
+        row.appendChild(actions);
+        list.appendChild(row);
+      });
+      card.hidden = false;
+    }
+
+    async function loadOffers() {
+      if (!document.getElementById('offers-card')) return;
+      try {
+        renderOffers(await apiFetch('/api/invitations'));
+      } catch (e) {
+        renderOffers(null);
+      }
+    }
+
+    async function decideOffer(id, action, btn) {
+      var key = id + ':' + action;
+      if (offersArmed !== key) {
+        offersArmed = key;
+        if (btn) {
+          btn.classList.add('armed');
+          setI18n(btn, action === 'accept' ? 'Kliknite znova na prijatie' : 'Kliknite znova na odmietnutie',
+            action === 'accept' ? 'Click again to accept' : 'Click again to decline');
+        }
+        setTimeout(function () {
+          if (offersArmed !== key) return;
+          offersArmed = null;
+          if (btn) {
+            btn.classList.remove('armed');
+            setI18n(btn, action === 'accept' ? 'Prijať' : 'Odmietnuť', action === 'accept' ? 'Accept' : 'Decline');
+          }
+        }, 6000);
+        return;
+      }
+      offersArmed = null;
+      if (btn) btn.disabled = true;
+      offersStatus('', '');
+      try {
+        var resp = await fetch('/api/invitations/' + (action === 'accept' ? 'accept' : 'decline'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ member_id: parseInt(id, 10) })
+        });
+        if (resp.status === 401) { logout(); return; }
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        if (action === 'accept') {
+          offersStatus('Prístup je prijatý. Pacienta nájdete v zozname pacientov.',
+            'Access accepted. You will find the patient in the patient list.');
+          await loadPatients();
+        } else {
+          offersStatus('Odmietnuté.', 'Declined.');
+        }
+        await loadOffers();
+      } catch (e) {
+        offersStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
       } finally {
         if (btn) btn.disabled = false;
       }
@@ -3936,6 +4041,7 @@
           emptyOpt.value = '';
           emptyOpt.textContent = dashLang === 'sk' ? 'Žiadny pacient' : 'No patients';
           select.appendChild(emptyOpt);
+          await loadOffers();  // #1173: an invitee without patients sees the offer card
           return;
         }
 
@@ -3985,6 +4091,7 @@
           select.value = currentPatientId;
           localStorage.setItem('oncofiles_patient_id', currentPatientId);
         }
+        await loadOffers();  // #1173: sharing offers of this account (hidden while none)
         updateAdminMode();
         updatePatientDiagnosis();
         updateArchiveButton();
