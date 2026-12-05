@@ -423,9 +423,14 @@ _route_errors_logged: set[tuple[str, str]] = set()
 ROUTE_CHECK_DELAYS_S = (0.0, 30.0, 120.0, 600.0, 1800.0)  # list unavailable: try again
 FALLBACK_LOG_INTERVAL_S = 60.0
 _fallback_logged_at: dict[str, float] = {}
+# Short negative cache: after a routed fallback the task goes straight to
+# LOCAL_LLM_MODEL for this long, so an unloaded routed model does not cost
+# one failed request per call (task -> monotonic end of the cooldown).
+ROUTED_FALLBACK_COOLDOWN_S = 60.0
+_fallback_cooldown_until: dict[str, float] = {}
 NO_LANE = object()  # a model with no arbiter (a dry-run bench model)
 # #1162 fallback: a routed model the server does not know or has not loaded.
-# HTTP 404 always; HTTP 400 only with one of these phrasings (LiteLLM's
+# HTTP 404 or 400, only with one of these phrasings in the body (LiteLLM's
 # "Invalid model name", LM Studio's "model ... not found / not loaded").
 _MODEL_MISSING_RE = re.compile(
     r"model[^.\n]{0,80}?(?:not found|not loaded|does not exist|doesn't exist|"
@@ -613,21 +618,38 @@ def routing_status() -> dict:
 
 
 def _model_missing(resp) -> bool:
-    """The routed model is unknown to or not loaded by the server: HTTP 404,
-    or HTTP 400 naming that (never a context overflow)."""
-    if resp.status_code == 404:
-        return True
-    if resp.status_code != 400 or _is_overflow(resp):
+    """The routed model is unknown to or not loaded by the server: HTTP 404 or
+    HTTP 400 whose body names that (never a context overflow). A bare 404 (a
+    wrong base URL or path) is not about the model: no fallback, the call
+    fails like any other HTTP error."""
+    if resp.status_code not in (400, 404) or _is_overflow(resp):
         return False
     return bool(_MODEL_MISSING_RE.search((resp.text or "")[:4000]))
 
 
+def _in_fallback_cooldown(task: str | None) -> bool:
+    """True while ``task`` had a routed fallback less than
+    ``ROUTED_FALLBACK_COOLDOWN_S`` ago (it then goes straight to production)."""
+    key = task or "other"
+    with _ROUTES_LOCK:
+        until = _fallback_cooldown_until.get(key)
+        if until is None:
+            return False
+        if time.monotonic() < until:
+            return True
+        _fallback_cooldown_until.pop(key, None)
+        return False
+
+
 def _note_fallback(task: str | None, alias: str, status: int) -> None:
-    """One WARNING per task and minute (codes only) + the per-model counter."""
+    """One WARNING per task and minute (codes only) + the per-model counter;
+    the task's cooldown starts (``ROUTED_FALLBACK_COOLDOWN_S``)."""
     llm_lanes.note_routed_fallback(alias)
     key = task or "other"
     now = time.monotonic()
     with _ROUTES_LOCK:
+        if ROUTED_FALLBACK_COOLDOWN_S > 0:
+            _fallback_cooldown_until[key] = now + ROUTED_FALLBACK_COOLDOWN_S
         last = _fallback_logged_at.get(key)
         due = last is None or now - last >= FALLBACK_LOG_INTERVAL_S
         if due:
@@ -756,9 +778,14 @@ def chat(
     not found / not loaded, is sent once more on ``LOCAL_LLM_MODEL`` (a slot
     of the production lane; one WARNING per task and minute; counted per
     model in ``llm_lanes.status``); never on a timeout or a 5xx, never for an
-    explicit ``model``. ``info`` then also gets ``model_used`` (the model that
-    answered) and, after a fallback, ``routed_fallback: True``; an unrouted
-    call leaves the ``info`` keys unchanged.
+    explicit ``model``, never on a bare 404 whose body does not name the model
+    (a wrong base URL). The retry waits at most what is left of
+    ``slot_timeout``. After a fallback the task goes straight to
+    ``LOCAL_LLM_MODEL`` for ``ROUTED_FALLBACK_COOLDOWN_S`` (counted per model
+    as ``routed_cooldowns``). ``info`` then also gets ``model_used`` (the
+    model that answered) and, after a fallback or during the cooldown,
+    ``routed_fallback: True`` (+ ``routed_cooldown: True``); an unrouted call
+    leaves the ``info`` keys unchanged.
     ``slot_timeout`` (seconds, ``None`` = wait as long as it takes, every
     caller but the chat): the longest wait for an arbiter slot; past it
     :class:`LocalLLMLaneBusyError` is raised and nothing is sent. With a
@@ -791,8 +818,11 @@ def chat(
     code = resolve_caller(caller)
     task = CALLER_TASKS.get(code)
     routed = None  # #1162: the alias the resolver picked (never an explicit model)
+    cooled = None  # a routed alias skipped: its task is in the fallback cooldown
     if model is None:
         routed = routed_model(task)
+        if routed is not None and _in_fallback_cooldown(task):
+            cooled, routed = routed, None
         model = routed  # None = LOCAL_LLM_MODEL below, exactly as before
     est = estimate_prompt_tokens(system, user_content)
     requested = max_tokens
@@ -842,7 +872,7 @@ def chat(
     per_call = {"timeout": timeout} if timeout else {}
     waited = [0.0]  # seconds waited for arbiter slots in this call (both sends)
 
-    def send():
+    def send(bound=slot_timeout):
         # #1021: one arbiter slot for the request only (never while building
         # or parsing); an in-flight request is never interrupted.
         # #1162: the production model and every routed alias are budgeted,
@@ -853,7 +883,7 @@ def chat(
         guard = (
             contextlib.nullcontext()
             if key is NO_LANE
-            else llm_lanes.slot(lane, timeout=slot_timeout, model=key)
+            else llm_lanes.slot(lane, timeout=bound, model=key)
         )
         with contextlib.ExitStack() as held:
             t_slot = time.monotonic()
@@ -884,13 +914,21 @@ def chat(
             payload["model"] = config.LOCAL_LLM_MODEL
             if info is not None:
                 info["routed_fallback"] = True
-            resp = send()
+            # The retry gets what is left of the caller's slot bound, never a
+            # fresh one: a call never waits longer than ``slot_timeout``.
+            remaining = None if slot_timeout is None else max(0.0, slot_timeout - waited[0])
+            resp = send(remaining)
     except httpx.HTTPError as exc:
         raise LocalLLMTransportError(f"local LLM unreachable: {type(exc).__name__}") from exc
     finally:
         if own:
             http.close()
-    if routed is not None and info is not None:
+    if cooled is not None:
+        llm_lanes.note_routed_cooldown(cooled)
+        if info is not None:
+            info["routed_fallback"] = True
+            info["routed_cooldown"] = True
+    if (routed is not None or cooled is not None) and info is not None:
         info["model_used"] = payload["model"]
     if resp.status_code == 400 and _is_overflow(resp):
         # Our estimate was low: same per-document path as a truncation
