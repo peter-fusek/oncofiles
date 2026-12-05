@@ -63,8 +63,9 @@ _LEGACY_EXTRACTORS = {
 # the default reasoning effort), so earlier baselines stay comparable; a
 # differing value (also absent vs set) is another definition.
 # per-job overrides recorded in ``versions`` only when set (another definition);
-# ``reasoning_marker`` since #1059
-OVERRIDE_FIELDS = ("model", "reasoning_effort", "reasoning_marker")
+# ``reasoning_marker`` since #1059; ``code_proposals`` (#814) while the lab
+# model-proposed code step is on (env or override)
+OVERRIDE_FIELDS = ("model", "reasoning_effort", "reasoning_marker", "code_proposals")
 REASONING_TOKENS_MAX = 50
 LAB_KIND = "lab"
 
@@ -229,7 +230,49 @@ def lab_card(entry: dict) -> dict:
     if "unmapped_labels" in entry:  # in memory only: ``persisted`` drops the cards
         card["unmapped_labels"] = review_labels(entry.get("unmapped_labels"))
         card["unmapped_labels_omitted"] = int(_num(entry.get("unmapped_labels_omitted")) or 0)
+    if isinstance(entry.get("code_proposals"), dict):  # #814: counts and codes only
+        card["code_proposals"] = proposal_counts(entry["code_proposals"])
+    if "code_proposal_list" in entry:  # in memory only, like unmapped_labels
+        card["code_proposal_list"] = proposal_list(entry.get("code_proposal_list"))
+        card["code_proposal_list_omitted"] = int(_num(entry.get("code_proposal_list_omitted")) or 0)
     return card
+
+
+def proposal_counts(block: dict) -> dict:
+    """The ``code_proposals`` counts of a lab entry (#814) re-checked: whole
+    numbers, reason codes and the call's finish / error codes only."""
+    out = {k: int(_num(block.get(k)) or 0) for k in ("facts", "labels", "labels_asked",
+                                                     "accepted")}  # fmt: skip
+    out["rejected"] = _code_counts(block.get("rejected"))
+    call = block.get("call") if isinstance(block.get("call"), dict) else {}
+    if call:
+        out["call"] = {k: _code(call.get(k)) for k in ("finish_reason", "error_kind")}
+        out["call"].update({k: _num(call.get(k)) for k in _PAGE_NUMBERS[:4]})
+    if _code(block.get("skipped")):
+        out["skipped"] = block["skipped"]
+    return out
+
+
+def proposal_list(items) -> list[dict]:
+    """The #814 promotion list re-checked: a label of at most 60 characters
+    whose digits are all masked, a code (or null), ``accepted`` or a reason
+    code, a count and a short masked unit. Anything else is dropped."""
+    out: list[dict] = []
+    for it in items if isinstance(items, list) else ():
+        if not isinstance(it, dict):
+            continue
+        masked = it.get("label_masked") is True
+        code, result = it.get("proposed_code"), _code(it.get("result"))
+        if not _review_text(it.get("label"), 60, masked=masked) or result is None:
+            continue
+        if code is not None and _code(code) is None:
+            continue
+        item = {"label": it["label"], "label_masked": masked, "proposed_code": code,
+                "result": result, "count": int(_num(it.get("count")) or 0)}  # fmt: skip
+        if _review_text(it.get("unit"), 20, masked=True):
+            item["unit"] = it["unit"]
+        out.append(item)
+    return out
 
 
 _REVIEW_REASONS = ("label_unmapped", "label_fuzzy")
@@ -445,13 +488,13 @@ def _version(value) -> str | int | None:
 
 def versions(
     *, extractor, verifier, clinical_extractor, clinical_verifier, model=None,
-    reasoning_effort=None, reasoning_marker=None,
+    reasoning_effort=None, reasoning_marker=None, code_proposals=None,
 ) -> dict[str, str | int | None]:  # fmt: skip
     """The versions a scorecard's numbers were produced under: this module's,
     the lab extractor + generic verifier (``extractor_version``,
     ``verifier_version``) and the clinical pair; plus ``model`` /
     ``reasoning_effort`` / ``reasoning_marker`` (#1059) only when the job
-    overrode them."""
+    overrode them, and ``code_proposals`` (#814) only while that step is on."""
     out = {
         "scorecard_version": SCORECARD_VERSION,
         "extractor_version": _version(extractor),
@@ -460,7 +503,8 @@ def versions(
         "clinical_verifier_version": _version(clinical_verifier),
     }
     for key, value in (("model", model), ("reasoning_effort", reasoning_effort),
-                       ("reasoning_marker", reasoning_marker)):  # fmt: skip
+                       ("reasoning_marker", reasoning_marker),
+                       ("code_proposals", code_proposals)):  # fmt: skip
         if value is not None:
             out[key] = str(value)[:200]
     return out

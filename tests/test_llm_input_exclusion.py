@@ -440,11 +440,28 @@ def test_local_model_is_called_only_from_known_places():
 
 
 def test_text_extractors_get_text_only_from_load_for_llm():
-    # the shared call path is used only by the two extractors
+    # the shared call path is used only by the two extractors and the lab
+    # extractor's code proposal step (#814), which sees only the labels of
+    # facts that extract_document read from load_for_llm text
     for attr in ("call_page", "call_and_parse"):
         mods = {m for m, _ in _refs(attr)}
         assert mods <= {"curated/llm_extract_call.py", "curated/llm_extract.py",
-                        "curated/llm_extract_clinical.py"}, (attr, mods)  # fmt: skip
+                        "curated/llm_extract_clinical.py",
+                        "curated/llm_code_proposals.py"}, (attr, mods)  # fmt: skip
+    assert {m for m, _ in _refs("call_page")} <= {
+        "curated/llm_extract_call.py",
+        "curated/llm_extract.py",
+        "curated/llm_extract_clinical.py",
+    }
+    propose = set()
+    for mod, tree in _modules():
+        for name, fn in _top_level(tree):
+            for n in ast.walk(fn):
+                if (isinstance(n, ast.Attribute) and n.attr == "propose"
+                        and isinstance(n.value, ast.Name)
+                        and n.value.id == "llm_code_proposals"):  # fmt: skip
+                    propose.add((mod, name))
+    assert propose == {("curated/llm_extract.py", "extract_document")}, propose
     # the extractors' entry point is reached only from the two _doc_work builders
     callers = _refs("extract_document")
     callers = {c for c in callers if not c[0].startswith("curated/llm_extract")}
