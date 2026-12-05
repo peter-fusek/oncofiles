@@ -241,5 +241,5 @@ def test_clinical_verifier_version_is_unchanged():
     # rows) change nothing about dot
     # leaders: the clinical verifier still has no leader rule (its abbreviation
     # dot applies only to a previous size, "p.8")
-    assert verifier_clinical.CLINICAL_VERIFIER_VERSION == 12
+    assert verifier_clinical.CLINICAL_VERIFIER_VERSION == 13
     assert "blank_dot_leaders" not in vars(verifier_clinical)

@@ -54,12 +54,15 @@ SRC = Path(__file__).parent.parent / "src" / "oncofiles"
 # oncology request is the v14 one and the general request the v11 one. v16
 # split the examination into its own request (head of page one) and changed
 # the Context rule (v15 imaging "olmeihhe...", imaging_report "bnmbjlnb...").
+# v19 (#1158) added the not-imaging line to both imaging requests and worked
+# example 12 to the imaging one (v18 imaging "ipamjohd...", imaging_report
+# "adangceh..."); the oncology, general and examination requests are unchanged.
 _HEX = str.maketrans("0123456789", "ghijklmnop")
 V14_PROMPT_SHA256 = "dpkknnhjinckeeihfifgkikjbnpnkmcelmbhmfflicfaceoeebepcgddfhjjfidg"
 V14_RESPONSE_FORMAT_SHA256 = "hjjchlchamfmglheoblfbkobmmecekmphlnlkhlljhfkhoaifiodcnodjchhjnkd"
-V18_IMAGING_PROMPT_SHA256 = "ipamjohdafmcmfchmlhfoledkalankignhgpiijeabfhpgiljejiepcohnpdgaad"
+V19_IMAGING_PROMPT_SHA256 = "hkbgchpfimhkiohhjpoibodlmboapekgdhlnadbldbbebeephmcppejdjdgneioi"
 V14_IMAGING_FORMAT_SHA256 = "bhjnlidpepephmbjnafidccmgbcnjjhjaolebhilnphfglhoidclneaeaajbpkol"
-V18_REPORT_PROMPT_SHA256 = "adangcehidceifalkncmdgdafocdkipgdllifmfpgimcejgaggfhgcfibjahfked"
+V19_REPORT_PROMPT_SHA256 = "homkomflaobipbjlipjcmecdpkbkkonkbghancdblophoimollcnaclbnbjejpcf"
 V16_REPORT_FORMAT_SHA256 = "bhjnlidpepephmbjnafidccmgbcnjjhjaolebhilnphfglhoidclneaeaajbpkol"
 V18_EXAM_PROMPT_SHA256 = "gfncobdjeahkdphbmjadcgnohochkmkmmddnfpghcaphlhhakjblojbeldbdamjf"
 V16_EXAM_FORMAT_SHA256 = "njjiehbifijmfpejinancahpoboaihgfcifjmkaomeebnjmabecejnamamkpjjmf"
@@ -175,19 +178,19 @@ def local_model(monkeypatch):
 
 
 def test_requests_are_locked_oncology_imaging_v14_general_v11():
-    assert lx.EXTRACTOR_VERSION == "llm-clinical-v18"
+    assert lx.EXTRACTOR_VERSION == "llm-clinical-v19"
     exam = lx.EXAMINATION_SYSTEM_PROMPT
     assert _digest(exam.encode()) == V18_EXAM_PROMPT_SHA256
     exam_fmt = json.dumps(lx.RESPONSE_FORMATS[lx.EXAMINATION], sort_keys=True).encode()
     assert _digest(exam_fmt) == V16_EXAM_FORMAT_SHA256
     report = lx.IMAGING_REPORT_SYSTEM_PROMPT
-    assert _digest(report.encode()) == V18_REPORT_PROMPT_SHA256
+    assert _digest(report.encode()) == V19_REPORT_PROMPT_SHA256
     report_fmt = json.dumps(lx.RESPONSE_FORMATS[lx.IMAGING_REPORT], sort_keys=True).encode()
     assert _digest(report_fmt) == V16_REPORT_FORMAT_SHA256
     assert _digest(lx.SYSTEM_PROMPT.encode()) == V14_PROMPT_SHA256
     fmt = json.dumps(lx.RESPONSE_FORMAT, sort_keys=True).encode()
     assert _digest(fmt) == V14_RESPONSE_FORMAT_SHA256
-    assert _digest(lx.IMAGING_SYSTEM_PROMPT.encode()) == V18_IMAGING_PROMPT_SHA256
+    assert _digest(lx.IMAGING_SYSTEM_PROMPT.encode()) == V19_IMAGING_PROMPT_SHA256
     imaging_fmt = json.dumps(lx.RESPONSE_FORMATS[lx.IMAGING], sort_keys=True).encode()
     assert _digest(imaging_fmt) == V14_IMAGING_FORMAT_SHA256
     assert _digest(lx.GENERAL_SYSTEM_PROMPT.encode()) == V11_GENERAL_PROMPT_SHA256
@@ -238,6 +241,7 @@ ONCOLOGY_CATEGORY = {
     lx._EX9: "imaging",
     lx._EX10: "referral",  # #1104: a request restating history
     lx._EX11: "imaging",  # #1104 v15: a radiology report naming its examination in the header
+    lx._EX12: "discharge",  # #1158: physical examination, endoscopy, a slash-dated CT block
 }
 
 

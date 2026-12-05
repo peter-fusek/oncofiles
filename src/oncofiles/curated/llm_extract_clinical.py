@@ -134,7 +134,16 @@ from oncofiles.database._facts import LLM_CLINICAL_FAMILY
 # examination request returns the imaging block of such a printout (also when
 # the page holds other blocks or visit text, and without a date), and both
 # imaging prompts know a spaced-out conclusion heading ("Z á v e r").
-EXTRACTOR_VERSION = "llm-clinical-v18"
+# v19 (#1158, 128 production imaging rows named no examination): both imaging
+# prompts say a physical (clinical) examination and an endoscopy are not
+# imaging, with a worked example (12: palpation lines and a colonoscopy line
+# give no item, a slash-dated CT header gives its "- " bullets); a slash date
+# ("21/11/2031") marks an imaging block (``has_imaging_block``) and a dated
+# Context line of an imaging part. The verifier (13) reads slash dates, drops
+# an imaging item of no imaging examination (``not_imaging_examination``) and
+# anchors a bullet under a dated modality header. The oncology and general
+# requests are unchanged byte for byte.
+EXTRACTOR_VERSION = "llm-clinical-v19"
 EXTRACTOR_FAMILY = LLM_CLINICAL_FAMILY  # prefix of every version: re-extraction scope
 METHOD = "stored_sidecar_text"
 
@@ -266,7 +275,10 @@ def profile_for(patient_type: str | None, category: str | None) -> str:
     return ONCOLOGY
 
 
-_DATE_TOKEN = re.compile(r"\d{1,2}\.\s?\d{1,2}\.\s?\d{2,4}|\d{1,2}\s?/\s?(?:19|20)\d{2}")
+_DATE_TOKEN = re.compile(
+    r"\d{1,2}\.\s?\d{1,2}\.\s?\d{2,4}|(?<![\d/])\d{1,2}/\d{1,2}/(?:\d{4}|\d{2})(?![\d/])"
+    r"|\d{1,2}\s?/\s?(?:19|20)\d{2}"
+)
 
 
 def has_imaging_block(text: str) -> bool:
@@ -525,6 +537,18 @@ _EX11 = "\n".join([
     "Záver: regresia ložiska v pečeni.",
 ])  # fmt: skip
 _EX11_LINES = _EX11.splitlines()
+# #1158: a discharge report's physical examination (palpation lines) and an
+# endoscopy are not imaging; a slash-dated CT header anchors its "- " bullets
+_EX12 = "\n".join([
+    "OBJEKTÍVNE VYŠETRENIE:",
+    "Hrudník: dýchanie čisté.",
+    "Abdomen: mäkké, prehmatné, slezina nehmatná.",
+    "9/12/2032 kolonoskopia: sliznica hladká, bez polypov.",
+    "14/10/2032 CT brucha a panvy",
+    "- pečeň bez ložísk",
+    "- obličky bez dilatácie",
+])  # fmt: skip
+_EX12_LINES = _EX12.splitlines()
 
 
 def _exam(exam=None, day=None, line=None, context="this_examination") -> dict:
@@ -538,6 +562,7 @@ _EX2_CT = _exam("CT hrudníka, brucha a panvy", "12.7.2027", _EX2_LINES[0])
 _EX5_CT = _exam("CT", "14.3.2028", _EX5_LINES[2])
 _EX7_CT = _exam("CT reštaging", "9.1.2031", _EX7_LINES[1], "quoted_examination")
 _EX10_CT = _exam("CT staging", "2.12.2031", _EX10_LINES[1], "history")
+_EX12_CT = _exam("CT brucha a panvy", "14/10/2032", _EX12_LINES[4], "quoted_examination")
 _HERE = _exam()  # this page reports the examination; no dated heading printed
 
 
@@ -800,6 +825,20 @@ EXAMPLES: list[tuple[str, dict]] = [
                   response_as_printed="regresia", **_HERE, evidence=_EX11_LINES[5]),
         ],
     )),
+    (_EX12, _answer(  # physical examination and endoscopy: no imaging item (#1158)
+        procedures=[
+            _item("procedures", type="endoscopy", description_as_printed="kolonoskopia",
+                  date_as_printed="9/12/2032", evidence=_EX12_LINES[3]),
+            _item("procedures", type="imaging", description_as_printed="CT brucha a panvy",
+                  date_as_printed="14/10/2032", evidence=_EX12_LINES[4]),
+        ],
+        findings=[
+            _item("findings", site_as_printed="pečeň", finding_as_printed="bez ložísk",
+                  presence="absent", **_EX12_CT, evidence=_EX12_LINES[5]),
+            _item("findings", site_as_printed="obličky", finding_as_printed="bez dilatácie",
+                  presence="absent", **_EX12_CT, evidence=_EX12_LINES[6]),
+        ],
+    )),
 ]  # fmt: skip
 
 # Worked examples of the general profile (#815). Invented data only, years
@@ -1017,6 +1056,9 @@ ložísk"; else "present"), "date_as_printed".
 "text_as_printed" (the \
 conclusion text, copied verbatim), "response_as_printed" (a response category such as \
 "progresia", "regresia", "stabilné ochorenie", "PD", only if printed), "date_as_printed".
+- Not imaging, never an item: a physical examination of the body (palpation lines such as \
+"Abdomen: mäkké") and an endoscopy ("kolonoskopia"). Only an examination with an imaging \
+modality (CT, MR, PET, USG, RTG) gives items.
 - Every item also names its examination: "exam_as_printed" (as printed in its block heading or \
 its own sentence, e.g. "CT reštaging"), "exam_date_as_printed" (that examination's date, a day \
 or a month), "date_evidence" (the one line printing that date, often the block heading) and \
@@ -1181,7 +1223,7 @@ def _for(profile: str, pages: tuple[str, ...], *, omit_null: bool = False):
 # Which example pages each request shows (v14, #1104): the imaging pages never
 # reach the oncology prompt and the other way round, so both stay small.
 ONCOLOGY_EXAMPLES = _for(ONCOLOGY, (_EX1, _EX2, _EX3, _EX4, _EX5, _EX6))
-IMAGING_EXAMPLES = _for(IMAGING, (_EX2, _EX5, _EX7, _EX8, _EX10, _EX6), omit_null=True)
+IMAGING_EXAMPLES = _for(IMAGING, (_EX2, _EX5, _EX7, _EX8, _EX10, _EX12, _EX6), omit_null=True)
 IMAGING_REPORT_EXAMPLES = _for(IMAGING_REPORT, (_EX11, _EX2, _EX8, _EX6), omit_null=True)
 EXAMINATION_EXAMPLES = _for(EXAMINATION, (_EX11, _EX2, _EX6), omit_null=True)
 
@@ -1211,7 +1253,9 @@ EXAMPLES_BY_PROFILE = {
 # Prompt-size guard (#1104 v14, tested): a system prompt stays under this many
 # characters. At about 3.2 characters per token that is ~3.8k tokens, which with
 # LLM_EXTRACT_ANSWER_BUDGET (4k) and a 10k-token page leaves room in a 32k context.
-MAX_SYSTEM_PROMPT_CHARS = 12_000
+# v19 (#1158): 13.5k with the not-imaging example; ~4.2k tokens still leaves
+# the answer budget and a 10k-token page well inside 32k (tested)
+MAX_SYSTEM_PROMPT_CHARS = 13_500
 CHARS_PER_TOKEN = 3.2
 CONTEXT_TOKENS = 32_768
 PAGE_TOKEN_ALLOWANCE = 10_000
@@ -1408,7 +1452,9 @@ def heading_rescue_summary(items: list[dict]) -> dict:
     tried = sum(n for c, n in codes.items() if not c.startswith("blocked"))
     return {
         "tried": tried,
-        "picked": codes.get("picked", 0) + codes.get("date_from_line_above", 0),
+        "picked": codes.get("picked", 0)
+        + codes.get("date_from_line_above", 0)
+        + codes.get("bullet_header", 0),
         "reasons": dict(sorted(codes.items())),
     }
 
@@ -1565,10 +1611,16 @@ def extract_document(
     # #1104 v15: a radiology report's items without an examination of their own
     # belong to the ONE examination the report reports (its header)
     verifier_clinical.adopt_report_examination(items, document_category)
+    # #1158: an imaging item whose examination is no imaging one (a physical
+    # examination line, an endoscopy) is dropped and counted, never stored
+    items, not_imaging = verifier_clinical.drop_not_imaging(items, document_category)
+    for kind, n in not_imaging.items():
+        dropped[f"{kind}:{verifier_clinical.NOT_IMAGING_REASON}"] += n
     counts, reasons = summarize(items, document_kinds(profile))
     dob_known = bool(birth_dates)
     imaging = {**imaging_summary(items), "exam_request": exam_request,
-               "heading_rescue": heading_rescue_summary(items)}  # fmt: skip
+               "heading_rescue": heading_rescue_summary(items),
+               "not_imaging_examination": sum(not_imaging.values())}  # fmt: skip
     return {
         "items": items, "method": METHOD, "profile": profile, "pages": len(pages),
         "pages_used": len(pages) - len(not_assessed), "pages_not_assessed": not_assessed,

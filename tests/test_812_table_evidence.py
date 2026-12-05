@@ -246,7 +246,7 @@ def test_clinical_dose_row_with_or_without_pipes(evidence):
     assert item["verification"] == "machine", item["reasons"]
     assert item["derived"]["dose_value"] == 70
     assert item["evidence"] == verifier.ws(evidence)
-    assert verifier_clinical.CLINICAL_VERIFIER_VERSION == 12
+    assert verifier_clinical.CLINICAL_VERIFIER_VERSION == 13
 
 
 @pytest.mark.parametrize("evidence", ["L1 18 mm", "| L1 | 18 | mm |"])

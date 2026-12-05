@@ -471,6 +471,9 @@ _PRINTED_DATE = re.compile(
     r"(?<![\d.])\d{1,2}\.\s?\d{1,2}\.(?:\s?\d{4})?(?![\d,])|\d{4}-\d{2}-\d{2}"
 )
 _PRINTED_TIME = re.compile(r"(?<!\d)\d{1,2}:\d{2}(?!\d)")
+# a day/month/year slash date ("21/11/2031", #1158): a dated Context line of
+# the clinical imaging parts only (``by_lines``); the lab split is unchanged
+_SLASH_DATE = re.compile(r"(?<![\d/])\d{1,2}/\d{1,2}/(?:\d{4}|\d{2})(?![\d/])")
 _LETTER = re.compile(r"[^\W\d_]")
 _LABEL_COLON = re.compile(r"(?<!\d):|:(?!\d)")  # not the colon of a time ("07:40")
 _COMMA_BEFORE_LABEL = re.compile(r",\s+(?=[^\W\d_])")
@@ -630,7 +633,9 @@ def split_by_density(
                 continue
             if not has_result[j] or by_lines:  # by lines: a dated block heading is a unit
                 if len(line) <= _CONTEXT_MAX_CHARS and (
-                    _PRINTED_DATE.search(line) or _is_heading(line)
+                    _PRINTED_DATE.search(line)
+                    or _is_heading(line)
+                    or (by_lines and _SLASH_DATE.search(line))
                 ):
                     context.append(line)
             elif prefixes[j] and _PRINTED_DATE.search(prefixes[j]):

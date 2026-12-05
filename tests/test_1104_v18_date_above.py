@@ -217,7 +217,7 @@ def test_the_line_above_never_crosses_text_nor_picks_between_dates():
 
 
 def test_the_prompts_know_spaced_conclusions_and_dateless_headings():
-    assert lx.EXTRACTOR_VERSION == "llm-clinical-v18" and vc.CLINICAL_VERIFIER_VERSION == 12
+    assert lx.EXTRACTOR_VERSION == "llm-clinical-v19" and vc.CLINICAL_VERIFIER_VERSION == 13
     assert (
         "Z á v e r" in lx.IMAGING_SYSTEM_PROMPT and "Z á v e r" in lx.IMAGING_REPORT_SYSTEM_PROMPT
     )

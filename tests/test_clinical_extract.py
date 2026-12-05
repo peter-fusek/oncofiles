@@ -186,6 +186,7 @@ EXAMPLE_CATEGORY = {
     lx._EX9: "imaging",
     lx._EX10: "referral",  # #1104: a request restating history
     lx._EX11: "imaging",  # #1104 v15: a radiology report naming its examination in the header
+    lx._EX12: "discharge",  # #1158: physical examination, endoscopy, a slash-dated CT block
 }
 
 
@@ -276,7 +277,7 @@ def _marker(**kw):
         (_med(evidence="Testoplatina 75 mg i.v."), "evidence_not_found"),
         (_med(route_as_printed="p.o."), "route_not_in_evidence"),
         (_med(start_date_as_printed="5.5.2028"), "date_not_printed"),
-        (_med(start_date_as_printed="4/5/2028"), "date_unparsed"),
+        (_med(start_date_as_printed="4-5-2028"), "date_unparsed"),
         (_lesion(size_as_printed="1"), "size_not_in_evidence"),  # the digit of the label
         (_lesion(size_as_printed="19"), "size_not_in_evidence"),
         (_lesion(date_as_printed="4.5.2028"), "date_not_in_evidence"),  # on the page only
@@ -707,8 +708,14 @@ async def test_preview_writes_nothing_and_reports_counts_only(seeded, local_mode
     taught = [it for p in PAGES_A + PAGES_B for it in ANSWERS[p]["lesions"]]
     dated = sum(1 for it in taught if it["date_as_printed"] or it["exam_date_as_printed"])
     # #1095: on a report / discharge document an undated lesion gets no date;
-    # #1104: a lesion under a dated examination heading is dated by it
-    assert totals["counts"]["lesions"] == {"machine": dated, "unverified": len(taught) - dated}
+    # #1104: a lesion under a dated examination heading is dated by it;
+    # #1158: a lesion naming no examination on a non-imaging document is no
+    # imaging row: dropped and counted, never stored
+    assert totals["counts"]["lesions"] == {"machine": dated, "unverified": 0}
+    dropped = sum(d["dropped"].get("lesions:not_imaging_examination", 0)
+                  for d in job["report"]["documents"])  # fmt: skip
+    assert dropped == len(taught) - dated
+    assert totals["not_imaging_examination"] >= dropped
     assert totals["counts"]["diagnoses"]["machine"] == len(["C18.7", "meta", "C20"])
     assert all(d["result"] == "previewed" for d in job["report"]["documents"])
     assert set(seen) == {"curated clinical extraction"}
