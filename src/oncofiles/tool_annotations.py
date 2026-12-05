@@ -163,6 +163,7 @@ WRITE_TOOLS: frozenset[str] = frozenset(
         "backfill_ai_classification",
         "backfill_lab_values_from_metadata",
         "lifecycle_send",  # #1136: sends one e-mail (dry run by default)
+        "adoption_digest_send",  # #709: one test digest e-mail (dry run by default)
         "backfill_orphan_prompt_logs",
         "calendar_auth_enable",
         "compare_labs",

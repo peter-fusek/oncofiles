@@ -212,6 +212,41 @@ async def adoption_digest_iteration(
     return {"sent": 1, "patients": len(data["patients"])}
 
 
+async def send_test(db, *, dry_run: bool = True, now: datetime | None = None) -> dict:
+    """Operator one-off (``adoption_digest_send``): this week's digest to
+    ``NOTIFY_TO_EMAIL`` NOW, so the maintainer can see the mail before the
+    first Monday. Never reads or writes the once-per-ISO-week marker, so the
+    scheduled Monday send still goes out. Ignores ``ADOPTION_DIGEST_ENABLED``
+    (an explicit operator action); ``ADOPTION_DIGEST_NAMES`` still decides
+    names vs slugs. The subject is marked as a test. Codes and counts only."""
+    from oncofiles import adoption, mailer
+
+    if not mailer.is_configured():
+        return {"result": "refused", "code": "mail_not_configured"}
+    recipients = mailer.admin_recipients()
+    if not recipients:
+        return {"result": "refused", "code": "no_recipient"}
+    now = (now or datetime.now(UTC)).astimezone(UTC)
+    week = iso_week(now.astimezone(ZoneInfo("Europe/Bratislava")).date())
+    data = await adoption.overview(db, weeks=2, now=now)
+    names = digest_names()
+    out = {"week": week, "patients": len(data["patients"]), "names": names,
+           "recipients": len(recipients)}  # fmt: skip
+    if dry_run:
+        return {"result": "would_send", **out}
+    subject, body = digest_text(data, week, names=names)
+    ok = await mailer.send_mail(
+        recipients,
+        "[test] " + subject,
+        body,
+        tags=[MAIL_TAG],
+        headers={"Auto-Submitted": "auto-generated"},
+    )
+    logger.info("Adoption digest test send: %s, %d patients", "sent" if ok else "refused",
+                out["patients"])  # fmt: skip
+    return {"result": "sent" if ok else "send_failed", **out}
+
+
 async def adoption_digest_loop(
     db, semaphore: asyncio.Semaphore, *, grace_s: float | None = None
 ) -> None:

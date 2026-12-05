@@ -348,6 +348,33 @@ async def test_no_recipient_sends_nothing(db: Database, monkeypatch):
     assert out == {"no_recipient": 1} and send.await_count == 0
 
 
+async def test_test_send_never_touches_the_weekly_marker(db: Database, monkeypatch):
+    """The operator preview (adoption_digest_send) goes out now and leaves the
+    once-per-week marker alone, so the scheduled Monday digest still sends."""
+    monkeypatch.setenv("ADOPTION_DIGEST_ENABLED", "true")
+    monkeypatch.setenv("NOTIFY_TO_EMAIL", "ops.synthetic@example.invalid")
+    await _set_patient(db)
+    send = AsyncMock(return_value=True)
+    with patch("oncofiles.mailer.is_configured", return_value=True), \
+            patch("oncofiles.mailer.send_mail", send):  # fmt: skip
+        dry = await adoption_digest.send_test(db, dry_run=True, now=NOW)
+        assert dry["result"] == "would_send" and send.await_count == 0
+        out = await adoption_digest.send_test(db, dry_run=False, now=NOW)
+        assert out["result"] == "sent" and send.await_count == 1
+        assert send.await_args.args[1].startswith("[test] ")
+        assert await adoption_digest._marker(db) is None
+        sched = await adoption_digest.adoption_digest_iteration(db, asyncio.Semaphore(1), now=NOW)
+    assert sched["sent"] == 1 and send.await_count == 2
+
+
+async def test_test_send_refuses_without_mail_or_recipient(db: Database, monkeypatch):
+    with patch("oncofiles.mailer.is_configured", return_value=False):
+        assert (await adoption_digest.send_test(db, dry_run=False))["code"] == "mail_not_configured"
+    monkeypatch.delenv("NOTIFY_TO_EMAIL", raising=False)
+    with patch("oncofiles.mailer.is_configured", return_value=True):
+        assert (await adoption_digest.send_test(db, dry_run=False))["code"] == "no_recipient"
+
+
 # ── dashboard ────────────────────────────────────────────────────────────
 
 
