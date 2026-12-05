@@ -444,6 +444,7 @@ def chat(
     lane: str = "background",
     slot_timeout: float | None = None,
     caller: str | None = None,
+    system_role: bool = True,
 ) -> str:
     """One blocking chat completion; returns the answer text.
 
@@ -490,7 +491,16 @@ def chat(
     ``caller`` (#1044): a code from ``CALLERS`` naming the code path, written
     to the usage log line only (``resolve_caller``) together with
     ``marker=on|off``; never sent, so the request body is the same with or
-    without it."""
+    without it.
+    ``system_role`` (default ``True`` = every production caller, request
+    unchanged): ``False`` sends NO system message at all, only the user turn,
+    for specialised OCR models whose chat template rejects the system role
+    (PaddleOCR-VL answers HTTP 400 to system + user). ``system`` must then be
+    empty (the instruction goes in ``user_content``); a non-empty one raises
+    ``ValueError`` before anything is sent. Only the dry re-OCR compare's
+    ``ocr_prompt="plain"`` passes it."""
+    if not system_role and system:
+        raise ValueError("system_role=False takes no system text")
     if not configured():
         raise LocalLLMTransportError("LOCAL_LLM_BASE_URL / LOCAL_LLM_MODEL not set")
     require_private_base_url()  # #925: before anything is built or sent
@@ -524,7 +534,11 @@ def chat(
         # pass a large budget. thinking=False also puts it in the user turn (#689).
         "reasoning_effort": reasoning_effort,
         "messages": [
-            {"role": "system", "content": _system_content(system, thinking, marker)},
+            *(
+                [{"role": "system", "content": _system_content(system, thinking, marker)}]
+                if system_role
+                else []
+            ),
             {"role": "user", "content": user_content},
         ],
     }

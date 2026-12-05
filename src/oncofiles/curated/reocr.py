@@ -573,7 +573,9 @@ def _vision_passes(
 
     ``ocr_prompt`` (``None`` = production, the structured OCR request): the
     dry re-OCR compare's per-job prompt (#1059). ``"plain"`` sends
-    ``PLAIN_OCR_PROMPT`` instead (system message and text before the image)
+    ``PLAIN_OCR_PROMPT`` instead, as the only text before the image in a
+    request WITHOUT a system message (``llm.chat(system_role=False)``: some
+    specialised OCR models' chat templates reject the system role)
     on every transcription call (both passes, the second-pass halves, the
     near-empty retry) and skips the orientation question: the page is read as
     rendered (MuPDF already applies an explicit PDF /Rotate or JPEG EXIF
@@ -601,7 +603,9 @@ def _vision_passes(
     stamp, hand = prompt_variant(ocr_prompt)  # None = the runtime env
     if ocr_prompt in OCR_PROMPTS:
         rec_over["ocr_prompt"] = ocr_prompt
-    system_prompt = PLAIN_OCR_PROMPT if plain else reocr_system_prompt(stamp, hand)
+    # plain: no system message at all, the prompt is the user text only
+    system_prompt = "" if plain else reocr_system_prompt(stamp, hand)
+    plain_kw = {"system_role": False} if plain else {}
 
     def call(part: dict, i: int, total: int, k: int = 0, retry: bool = False,
              probe: bool = False, tile: tuple[int, int] | None = None,
@@ -632,6 +636,7 @@ def _vision_passes(
                 caller=caller,
                 **mode,
                 **over,
+                **plain_kw,
             )
             return text, (info.get("reasoning_tokens"), info.get("completion_tokens"))
         except Exception as exc:

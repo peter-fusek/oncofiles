@@ -68,7 +68,9 @@ class FakeLMStudio:
             return httpx.Response(200, json={"object": "list", "data": data})
         body = json.loads(request.content)
         self.bodies.append(body)
-        system = body["messages"][0]["content"]
+        first = body["messages"][0]
+        # a plain OCR request has no system message (#1059 follow-up)
+        system = first["content"] if first["role"] == "system" else ""
         retry = (body.get("chat_template_kwargs") or {}).get("enable_thinking") is False
         if system.startswith(orientation.ORIENTATION_PROMPT[:40]):
             content = '{"orientation": "upright", "confident": true}'
