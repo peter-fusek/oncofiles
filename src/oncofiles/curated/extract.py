@@ -176,13 +176,20 @@ def ingest_config() -> dict:
     """What an ingest reading made NOW depends on besides the file (#1137 OCR
     cache key): the OCR version with its variant suffixes, the per-call
     request mode (with the #1044 rollback env folded in), the retry mode, the
-    orientation mode, the model and the render dpi. JSON-serialisable."""
+    orientation mode, the model and the render dpi. JSON-serialisable.
+    #1162: ``model`` is the ingest transcription's model (``llm.model_for``:
+    LOCAL_LLM_MODEL unless ``LOCAL_LLM_MODEL_OCR`` routes it); an
+    ``orientation_model`` key is added only when the direction question goes
+    to another model, so the key is unchanged while nothing is routed."""
+    model = llm.model_for("ocr_ingest")
+    orient = llm.model_for("orientation")
     return {
         "ocr_version": ocr_version(),
         "ingest_mode": ocr_mode.ingest_mode(),
         "retry_mode": dict(RETRY_MODE),
         "orientation": orientation.mode(),
-        "model": llm.model_id(),
+        "model": model,
+        **({"orientation_model": orient} if orient != model else {}),
         "dpi": RENDER_DPI,
     }
 
@@ -378,6 +385,9 @@ class VisionRead:
     rotated_region_pages: list[int]
     orientation_calls: int = 0
     retried_pages: list[int] = field(default_factory=list)
+    # #1162: models that answered routed transcription calls (model -> calls);
+    # empty when nothing is routed (the engine is then LOCAL_LLM_MODEL)
+    routed_models: dict[str, int] = field(default_factory=dict)
     handwritten_pages: list[int] = field(default_factory=list)
     rotated_stamp_pages: list[int] = field(default_factory=list)
     handwritten_doubtful_pages: list[int] = field(default_factory=list)
@@ -403,6 +413,7 @@ def _vision_pages(
     takes the normal path. Images are never measured (unknown = not blank)."""
     calls = 0
     retried: set[int] = set()
+    routed: dict[str, int] = {}  # #1162: model that answered -> transcription calls
     # #1044 log code: the holding reader shares this ingest path
     ingest = (
         "holding_extract" if cloud_guard.local_only_job() == "holding_extract" else "ocr_ingest"
@@ -435,6 +446,8 @@ def _vision_pages(
                 try:
                     text = llm.chat(system_prompt, content, info=info,
                                     caller="ocr_retry" if retry else ingest, **mode)  # fmt: skip
+                    if isinstance(used := info.get("model_used"), str):  # routed only
+                        routed[used] = routed.get(used, 0) + 1
                     return text, (info.get("reasoning_tokens"), info.get("completion_tokens"))
                 finally:
                     info.clear()  # the raw answer channels never outlive the call
@@ -479,7 +492,18 @@ def _vision_pages(
     return VisionRead("\n\n".join(texts), bool(hand_pages), rotation, sources, charts,
                       regions, orientation_calls=calls, retried_pages=sorted(retried),
                       handwritten_pages=hand_pages, rotated_stamp_pages=stamps,
-                      handwritten_doubtful_pages=doubtful)  # fmt: skip
+                      handwritten_doubtful_pages=doubtful, routed_models=routed)  # fmt: skip
+
+
+def vision_engine(routed: dict[str, int] | None) -> str:
+    """The ``engine`` of an ingest vision read (#1162): LOCAL_LLM_MODEL when
+    no transcription was routed (as before); else ``llm.engine_name`` of the
+    model that answered most of them (a tie goes to LOCAL_LLM_MODEL)."""
+    if not routed:
+        return llm.model_id()
+    production = llm.model_id()
+    best = max(routed.items(), key=lambda kv: (kv[1], kv[0] == production))[0]
+    return llm.engine_name(best)
 
 
 def _vision_extraction(
@@ -492,7 +516,7 @@ def _vision_extraction(
 ) -> Extraction:
     v = _vision_pages(png_pages, hints, blanks)
     return Extraction(
-        v.text, "vision", pages, llm.model_id(), handwritten=v.handwritten,
+        v.text, "vision", pages, vision_engine(v.routed_models), handwritten=v.handwritten,
         handwritten_pages=v.handwritten_pages,
         rotation=v.rotation, rotation_source=v.rotation_source, chart_pages=v.chart_pages,
         rotated_region_pages=v.rotated_region_pages, ocr_version=ocr_version(),

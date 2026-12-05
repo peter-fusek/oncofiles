@@ -3038,10 +3038,12 @@ def _compare_settings(
         overrides["reasoning_marker"] = marker = reasoning_marker
     if ocr_prompt is not None:
         overrides["ocr_prompt"] = ocr_prompt
-    out = {"model": model or llm.model_id(), "reasoning_marker": marker,
+    out = {"model": model or llm.model_for("reocr_pass"), "reasoning_marker": marker,
            "ocr_prompt": ocr_prompt or "production"}  # fmt: skip
     if second_pass_model is not None:
         out["second_pass_model"] = overrides["second_pass_model"] = second_pass_model
+    elif (check := llm.routed_model("ocr_check")) is not None:
+        out["second_pass_model"] = check  # #1162: the production second reader (env)
     return {**out, "overrides": overrides}
 
 
@@ -3417,6 +3419,20 @@ def _overrides(
         if value is not None:
             out[key] = value
     return out
+
+
+def _extract_route_label() -> str | None:
+    """#1162: the extraction scorecard's model when an extractor is routed
+    (``LOCAL_LLM_MODEL_EXTRACT_LAB`` / ``_CLINICAL``): the one model, or
+    ``extract_lab=<a>;extract_clinical=<b>`` when they differ; None while
+    neither is routed (so ``versions`` and earlier baselines are unchanged)."""
+    from oncofiles.curated import llm
+
+    lab, clinical = llm.routed_model("extract_lab"), llm.routed_model("extract_clinical")
+    if lab is None and clinical is None:
+        return None
+    lab, clinical = lab or llm.model_id(), clinical or llm.model_id()
+    return lab if lab == clinical else f"extract_lab={lab};extract_clinical={clinical}"
 
 
 _SHADOW_DOC_KEYS = (
@@ -3982,7 +3998,13 @@ async def _clinical_job(
     (``replace: kept_old_rows`` + ``replace_code``). A preview with
     ``replace`` only reports what would be removed (read only)."""
     from oncofiles import config
-    from oncofiles.curated import clinical_store, llm_extract_call, verifier, verifier_clinical
+    from oncofiles.curated import (
+        clinical_store,
+        llm,
+        llm_extract_call,
+        verifier,
+        verifier_clinical,
+    )
     from oncofiles.curated import llm_extract_clinical as lx
     from oncofiles.curated.facts_rules import Vocabulary
 
@@ -4012,7 +4034,8 @@ async def _clinical_job(
             if write:
                 verifier.require_dob_for_write(births)
             vocab = Vocabulary.from_rows(await db.fact_code_vocabulary())
-            model = config.LOCAL_LLM_MODEL or None
+            # #1162: the model the clinical extractor is routed to (extracted_by)
+            model = llm.model_for("extract_clinical") if config.LOCAL_LLM_MODEL else None
             works = [await _clinical_work(db, pid, d, vocab=vocab, births=births, cfg=cfg)
                      for d in docs]  # fmt: skip
             # a write streams: document i is stored (event loop, in input order)
@@ -4717,7 +4740,7 @@ async def _lab_job(
     ``LLM_LAB_WRITE_ENABLED`` says (that switch keeps gating the manual tool);
     ``auto_parallel`` is its ``AUTO_EXTRACT_PARALLEL_DOCS``."""
     from oncofiles import config
-    from oncofiles.curated import lab_store, llm_extract, llm_extract_call, verifier
+    from oncofiles.curated import lab_store, llm, llm_extract, llm_extract_call, verifier
     from oncofiles.curated.facts_rules import Vocabulary
 
     llm_extract_call.refuse_overrides_on_write(
@@ -4743,7 +4766,8 @@ async def _lab_job(
             if write:
                 verifier.require_dob_for_write(births)
             vocab = Vocabulary.from_rows(await db.fact_code_vocabulary())
-            model = config.LOCAL_LLM_MODEL or None
+            # #1162: the model the lab extractor is routed to (extracted_by)
+            model = llm.model_for("extract_lab") if config.LOCAL_LLM_MODEL else None
             # rule facts only: the LLM lab rows are not part of the comparison
             stored = await db.fact_verification_rows(patient_id=pid)
             name = "curated LLM lab write" if write else "curated LLM lab preview"
@@ -5389,7 +5413,9 @@ async def _scorecard_job(
             extractor=llm_extract.EXTRACTOR_VERSION, verifier=verifier.VERIFIER_VERSION,
             clinical_extractor=lx.EXTRACTOR_VERSION,
             clinical_verifier=verifier_clinical.CLINICAL_VERIFIER_VERSION,
-            model=model, reasoning_effort=reasoning_effort, reasoning_marker=reasoning_marker,
+            # #1162: a routed extraction model is another definition, like an override
+            model=model if model is not None else _extract_route_label(),
+            reasoning_effort=reasoning_effort, reasoning_marker=reasoning_marker,
         )  # fmt: skip
         job.update(state="done", report={
             "dry_run": True, "scorecard": scorecard.SCORECARD_VERSION, "label": label,
@@ -5399,7 +5425,7 @@ async def _scorecard_job(
                            "lab": llm_extract.EXTRACTOR_VERSION,
                            "lab_verifier": verifier.VERIFIER_VERSION},
             "settings": {**cfg.report(), "parallel_docs": parallel,
-                         "model": model or llm.model_id(),
+                         "model": model or _extract_route_label() or llm.model_id(),
                          "reasoning_effort": reasoning_effort or llm.DEFAULT_REASONING_EFFORT,
                          "overrides": _overrides(thinking, sampling, timeout_s, reasoning_marker,
                                                  parallel_docs, model, reasoning_effort)},
@@ -5708,7 +5734,7 @@ async def _classify_scorecard_job(
             "kind": csc.KIND, "dry_run": True, "scorecard": csc.SCORECARD_VERSION,
             "label": label, "partial": stopped, "versions": versions,
             "settings": {**request, "repeat": repeat, "auto_vocab": auto_vocab,
-                         "max_age_days": None, "model": model or llm.model_id(),
+                         "max_age_days": None, "model": model or llm.model_for("classify"),
                          "reasoning_effort": reasoning_effort or llm.DEFAULT_REASONING_EFFORT,
                          # effective (#1059): override, else CURATED_CLASSIFY_REASONING_MARKER
                          "reasoning_marker": request.get("reasoning_marker") or "off",
@@ -5954,7 +5980,7 @@ async def _chat_scorecard_job(
     from oncofiles.chat import core as chat_core
     from oncofiles.chat import scorecard as chs
     from oncofiles.chat import tools as chat_tools
-    from oncofiles.curated import llm, llm_lanes
+    from oncofiles.curated import llm
 
     started = time.monotonic()
     job = _reocr_jobs[pid]
@@ -5984,7 +6010,8 @@ async def _chat_scorecard_job(
                     history = [{"role": "user", "content": prior[0]},
                                {"role": "assistant", "content": prior[1]}]  # fmt: skip
                 messages = [*history, {"role": "user", "content": q.text}]
-                lane_snaps.append(chs.lane_snapshot(llm_lanes.status()))
+                # #1162: the lanes of the model the chat is routed to
+                lane_snaps.append(chs.lane_snapshot(llm.lane_status_for("chat")))
                 t0 = time.monotonic()
                 with (
                     chat_tools.record_results() as recorded,
@@ -6016,7 +6043,7 @@ async def _chat_scorecard_job(
                 break
         totals = chs.totals(cards, repeat=repeat, lane_peak=chs.lane_peaks(lane_snaps))
         totals["speed"]["wall_seconds"] = round(time.monotonic() - started, 1)
-        versions = chs.versions(question_set=qset.name, model=model or llm.model_id())
+        versions = chs.versions(question_set=qset.name, model=model or llm.model_for("chat"))
         prev = await db.get_last_scorecard(
             patient_id=pid, label_prefix=compare_to_label, before_id=row_id, kind=chs.KIND
         )
@@ -6025,7 +6052,7 @@ async def _chat_scorecard_job(
             "kind": chs.KIND, "dry_run": True, "scorecard": chs.SCORECARD_VERSION,
             "label": label, "partial": stopped, "versions": versions,
             "settings": {"question_set": qset.name, "lang": lang, "repeat": repeat,
-                         "model": model or llm.model_id(), "lane": "background",
+                         "model": model or llm.model_for("chat"), "lane": "background",
                          "overrides": {"model": model} if model else {}},
             "totals": totals, "gate": chs.gate(totals),
             "compared_to": {"row_id": prev["id"], "label": prev_report.get("label"),

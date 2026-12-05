@@ -1526,7 +1526,7 @@ async def _store_trace(
         grounding=dict(stats.grounding),
         lane_wait_seconds=stats.lane_wait_seconds,
         finish_reason=stats.finish_reason,
-        model=llm.model_id(),
+        model=llm.model_for("chat"),
         answer_lang=lang,
         seconds=round(time.monotonic() - t0, 2),
     )
@@ -1672,7 +1672,7 @@ async def _turn(
             "invalid_actions=%d grounding=%s seconds=%.1f model=%s error=%s lang=%s trace=%s",
             stats.route, stats.result, stats.model_calls, stats.tool_calls, stats.tool_errors,
             stats.invalid_actions, json.dumps(stats.grounding, sort_keys=True), seconds,
-            llm.model_id(), error_code, lang, trace_id or "-",
+            llm.model_for("chat"), error_code, lang, trace_id or "-",
         )  # fmt: skip
         if error_code != "cancelled":
             await _audit(db, pid, principal, stats, seconds, error_code, lang)
@@ -1699,7 +1699,7 @@ def _done(stats: Stats, t0: float, n_citations: int, lang: str) -> dict:
     data = asdict(stats)
     data.update({
         "seconds": round(time.monotonic() - t0, 2),
-        "model": llm.model_id(),
+        "model": llm.model_for("chat"),
         "citations": n_citations,
         "disclaimer": prompts.phrase(prompts.DISCLAIMER, lang),
         "answer_lang": lang,
@@ -1736,7 +1736,7 @@ async def _audit(db, pid, principal, stats: Stats, seconds: float, error_code, l
         "not_found_reason": stats.not_found_reason,
         "lane_wait_seconds": stats.lane_wait_seconds,
         "lane_timeouts": stats.lane_timeouts,
-        "model": llm.model_id(),
+        "model": llm.model_for("chat"),
         "answer_lang": lang,
         "date_intent": stats.date_intent,
         "dates_parsed": stats.dates_parsed,

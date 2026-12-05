@@ -325,7 +325,8 @@ def versions(
         "prompt_variant": classify.prompt_variant(prompt_variant),
         "prompt_version": prompt_version(prompt_variant),
         "sampling": sampling,
-        "model": model if model is not None else llm.model_id()[:64],
+        # #1162: the model classification is routed to (LOCAL_LLM_MODEL_CLASSIFY)
+        "model": model if model is not None else llm.model_for("classify")[:64],
     }
     if reasoning_effort is not None:
         out["reasoning_effort"] = reasoning_effort

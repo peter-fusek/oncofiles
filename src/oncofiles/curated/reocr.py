@@ -405,6 +405,35 @@ def _pass_record(
     return rec
 
 
+def _routed_record(rec: dict, info: dict) -> None:
+    """#1162: a call the resolver routed to a task's own model records the
+    model that answered (``llm.chat`` sets ``model_used`` only for a routed
+    call) and ``routed_fallback`` when it was retried on LOCAL_LLM_MODEL; an
+    unrouted call's record is unchanged."""
+    used = info.get("model_used")
+    if isinstance(used, str) and llm.model_override_error(used, None) is None:
+        rec["model"] = used
+        if info.get("routed_fallback"):
+            rec["routed_fallback"] = True
+
+
+def _routed_engine(usage: list[dict], default: str) -> str:
+    """The engine of a read whose pass-1 transcriptions were routed (#1162):
+    the model that answered most of them (``llm.engine_name``), else
+    ``default``. Only pass-1 page readings count (never the orientation
+    question, a probe or a pass-2 reading)."""
+    counts: dict[str, int] = {}
+    for rec in usage:
+        if (rec.get("pass") == 1 and "kind" not in rec and not rec.get("orientation_probe")
+                and isinstance(rec.get("model"), str)):  # fmt: skip
+            counts[rec["model"]] = counts.get(rec["model"], 0) + 1
+    if not counts:
+        return default
+    production = llm.model_id()
+    best = max(counts.items(), key=lambda kv: (kv[1], kv[0] == production))[0]
+    return llm.engine_name(best)
+
+
 def _by_page_and_pass(records: list[dict]) -> list[dict]:
     return sorted(
         records,
@@ -595,6 +624,14 @@ def _vision_passes(
     Its usage records carry ``model`` = the second model and ``second_pass:
     true``. Only the compare passes it (validated by the tool first); every
     production request body is unchanged.
+
+    Production second reader (#1162): with no ``second_pass_model`` and a
+    validated ``LOCAL_LLM_MODEL_OCR_CHECK`` route (``llm.routed_model
+    ("ocr_check")``) the same pass-2 branch runs, but the model comes from the
+    resolver through caller code ``reocr_check`` (so a model the server does
+    not know falls back to ``LOCAL_LLM_MODEL``, still with the plain prompt).
+    Without that env nothing changes. Every routed call's record carries the
+    model that answered (``model``, and ``routed_fallback`` after a fallback).
     """
     import threading
     from concurrent.futures import ThreadPoolExecutor
@@ -618,9 +655,16 @@ def _vision_passes(
     # plain: no system message at all, the prompt is the user text only
     system_prompt = "" if plain else reocr_system_prompt(stamp, hand)
     plain_kw = {"system_role": False} if plain else {}
-    # #1076: pass 2 to another model, plain prompt, no system message
-    second_over = {"model": second_pass_model, "system_role": False}
-    second_rec = {"model": second_pass_model, "ocr_prompt": "plain", "second_pass": True}
+    # #1076: pass 2 to another model, plain prompt, no system message. #1162: the
+    # production second reader (LOCAL_LLM_MODEL_OCR_CHECK) takes the same branch;
+    # its model comes from the resolver (caller ``reocr_check``), not from here.
+    checked = second_pass_model is None and llm.routed_model("ocr_check") is not None
+    if second_pass_model is not None:
+        second_over = {"model": second_pass_model, "system_role": False}
+        second_rec = {"model": second_pass_model, "ocr_prompt": "plain", "second_pass": True}
+    else:
+        second_over = {"system_role": False}
+        second_rec = {"ocr_prompt": "plain", "second_pass": True}
 
     def call(part: dict, i: int, total: int, k: int = 0, retry: bool = False,
              probe: bool = False, tile: tuple[int, int] | None = None,
@@ -640,10 +684,13 @@ def _vision_passes(
             caller = ("orientation_probe" if probe
                       else "reocr_tile" if tile is not None else "reocr_pass")  # fmt: skip
         # #1076: a pass-2 reading by the job's second model (never the retry,
-        # which stays with the pass-1 model, nor a probe, which is pass 1)
-        second = second_pass_model is not None and k >= 1 and not retry and not probe
+        # which stays with the pass-1 model, nor a probe, which is pass 1);
+        # #1162: or by the production second reader
+        second = (second_pass_model is not None or checked) and k >= 1 and not retry and not probe
         if second:
             lead, system, kw = PLAIN_OCR_PROMPT, "", second_over
+            if checked:
+                caller = "reocr_check"
         else:
             lead = PLAIN_OCR_PROMPT if plain else tile_prompt(i, total, tile)
             system, kw = system_prompt, {**over, **plain_kw}
@@ -679,6 +726,7 @@ def _vision_passes(
                     if meta:
                         rec.update(meta)
                     rec.update(rec_over)
+                    _routed_record(rec, info)  # #1162: only when the resolver routed it
                     if second:
                         rec.update(second_rec)
                     if retry and marked:  # the retry always sends RETRY_MODE's marker
@@ -1016,9 +1064,12 @@ def reread(
     ``model``: see ``_vision_passes`` (dry re-OCR compare only); the
     ``engine`` then names that model. ``reasoning_marker``: see
     ``_vision_passes`` (dry re-OCR compare only, #1044); so are ``ocr_prompt``
-    (#1059) and ``second_pass_model`` (#1076)."""
+    (#1059) and ``second_pass_model`` (#1076). Without ``model`` the
+    ``engine`` is LOCAL_LLM_MODEL as before, or, when pass 1 is routed
+    (``LOCAL_LLM_MODEL_OCR``, #1162), ``local:<alias>`` of the model that
+    answered (``_routed_engine``)."""
     ext = extract_mod._ext(name)
-    engine = model or llm.model_id()
+    engine = model or llm.engine_name(llm.model_for("reocr_pass"))
     usage: list[dict] = []  # per-pass LLM usage (#800), kept also when a pass fails
     try:
         if ext in extract_mod.TEXT_EXTS:
@@ -1050,6 +1101,8 @@ def reread(
                    if second_pass_model is not None else {}),
             )  # fmt: skip
         seconds = round(time.monotonic() - t0, 1)
+        if model is None:
+            engine = _routed_engine(usage, engine)
         first, hand_flagged = _strip_handwritten_pages(answers[0])
         stamp_v, hand_v = prompt_variant(ocr_prompt)
         # #1096: the model's own reading decides the sanity check (before reconcile)
@@ -1087,6 +1140,27 @@ def reread(
         logger.warning("re-OCR failed for doc %s", doc_ref, exc_info=True)
         return Reread([], "none", "-", error=type(exc).__name__,
                       llm_passes=_by_page_and_pass(usage))  # fmt: skip
+
+
+def child_lane_models(
+    passes: int, *, model: str | None = None, second_pass_model: str | None = None
+) -> set[str | None]:
+    """The ``llm_lanes`` arbiters a re-OCR child may use (#1162): always the
+    production model (as before #1162, and the lane of a routed fallback),
+    plus the routed alias of pass 1 / its retries and probes, of the
+    orientation question and of pass 2 when they are routed. A dry-run
+    override that no task is routed to holds nothing extra (as before)."""
+    used = [
+        model or llm.model_for("reocr_pass"),
+        model or llm.model_for("orientation"),
+    ]
+    if passes >= 2:
+        used.append(second_pass_model or llm.routed_model("ocr_check"))
+    keys: set[str | None] = {None}
+    for name in used:
+        if name and (key := llm.arbiter_key(name)) is not llm.NO_LANE:
+            keys.add(key)
+    return keys
 
 
 def reread_isolated(
@@ -1135,6 +1209,8 @@ def reread_isolated(
                     if second_pass_model is not None
                     else {}
                 ),
+                # #1162: the parent's validated routes, only when a task is routed
+                **({"routes": routes} if (routes := llm.routes()) else {}),
             },
             default=str,  # fmt: skip
         ).encode()
@@ -1142,8 +1218,12 @@ def reread_isolated(
     )
     try:
         # #1021: the child's model calls run in another process, so the parent
-        # holds their background slots (``parallel`` passes at once) for it.
-        with llm_lanes.slot(llm_lanes.BACKGROUND, slots=max(1, int(parallel or 1))):
+        # holds their background slots (``parallel`` passes at once) for it;
+        # #1162: on every model the child may call (``child_lane_models``).
+        with llm_lanes.slots_on(
+            child_lane_models(passes, model=model, second_pass_model=second_pass_model),
+            llm_lanes.BACKGROUND, slots=max(1, int(parallel or 1)),
+        ):  # fmt: skip
             proc = subprocess.run(
                 [sys.executable, "-m", "oncofiles.curated.reocr_child"],
                 input=header + content,
