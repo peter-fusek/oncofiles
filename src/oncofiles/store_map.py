@@ -110,6 +110,13 @@ TABLES: dict[str, tuple[str, str]] = {
         "a person's confirm / reject of a lesion link across imaging examinations "
         "(#1102); DB only, not yet journaled into a sidecar",
     ),
+    "outreach_leads": (
+        _A,
+        "outreach CRM leads (#1175): institutions and people contacted about trials, "
+        "written through MCP; Oncofiles is the system of record",
+    ),
+    "outreach_messages": (_A, "outreach communication history (#1175), append-only"),
+    "outreach_events": (_A, "who changed an outreach lead and when (#1175), append-only"),
     "clinical_analyses": (_A, "stored analyses written through MCP"),
     "treatment_events": (_A, "legacy user-entered treatment events"),
     "document_references": (_A, "legacy event references to documents"),

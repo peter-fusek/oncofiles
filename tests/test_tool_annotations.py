@@ -30,6 +30,8 @@ SELF_MANAGED_MODULES = (
     # #742: verify_fact / unverify_fact / correct_fact set explicit write
     # annotations (readOnlyHint=false) at registration.
     "oncofiles.tools.fact_review",
+    # #1175: outreach tools set explicit read / non-destructive write annotations.
+    "oncofiles.tools.outreach",
 )
 
 

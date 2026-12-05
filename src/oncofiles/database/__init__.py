@@ -32,6 +32,7 @@ from ._lifecycle_mail import LifecycleMailMixin
 from ._ocr_cache import OcrCacheMixin
 from ._onboarding import OnboardingEventsMixin
 from ._operational import OperationalMixin
+from ._outreach import OutreachMixin
 from ._patients import PatientsMixin
 from ._prompt_log import PromptLogMixin
 from ._trials import TrialsMixin
@@ -49,6 +50,7 @@ class Database(
     FactReviewMixin,
     AutoExtractMixin,
     LesionLinksMixin,
+    OutreachMixin,
     HardFactsMixin,
     HardExtractMixin,
     GmailMixin,
