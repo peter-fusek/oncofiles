@@ -31,6 +31,7 @@ from ._lesion_links import LesionLinksMixin
 from ._lifecycle_mail import LifecycleMailMixin
 from ._ocr_cache import OcrCacheMixin
 from ._onboarding import OnboardingEventsMixin
+from ._onboarding_state import OnboardingStateMixin
 from ._operational import OperationalMixin
 from ._patients import PatientsMixin
 from ._prompt_log import PromptLogMixin
@@ -55,6 +56,7 @@ class Database(
     CalendarMixin,
     OperationalMixin,
     OnboardingEventsMixin,
+    OnboardingStateMixin,
     CuratedMixin,
     PatientsMixin,
     PromptLogMixin,

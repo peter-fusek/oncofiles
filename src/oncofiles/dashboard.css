@@ -742,9 +742,32 @@
       .quarantine-rows .doc-card.quarantine-tile { flex-direction: column; }
       .quarantine-rows .doc-card .quarantine-shots { width: auto; border-right: none; border-bottom: 1px solid var(--rule); }
     }
-    /* #950 phase 2: first steps of a welcome@ trial. */
-    .trial-card[hidden] { display: none; }
-    .trial-card { margin-top: 1.25rem; border-left: 4px solid var(--peach); }
+    /* #1172: first steps, the caregiver's checklist. State = shape + label:
+       done = filled bar, next = highlighted ring, waiting = hollow bar. */
+    .onboarding-card[hidden], .onboarding-trial[hidden], #onboarding-body[hidden], .onboarding-next[hidden] { display: none; }
+    .onboarding-card { margin-top: 1.25rem; border-left: 4px solid var(--peach); }
+    .onboarding-head { align-items: center; gap: 0.5rem 0.75rem; flex-wrap: wrap; }
+    .onboarding-progress { font-family: var(--num); font-weight: 600; font-size: 0.9375rem; color: var(--ink); background: var(--bg-2); border: 1px solid var(--rule); border-radius: 999px; padding: 0.0625rem 0.625rem; }
+    .onboarding-toggle { margin-left: auto; min-height: 2.5rem; padding: 0.3125rem 0.75rem; font-size: 0.8125rem; }
+    .onboarding-next { margin: 0; color: var(--ink); font-weight: 600; font-size: 0.9375rem; }
+    .onboarding-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+    .onboarding-step { display: flex; align-items: flex-start; gap: 0.75rem; padding: 0.625rem 0.75rem; border-radius: 8px; border: 1px solid transparent; }
+    .onboarding-step .step-mark { margin-top: 0.4375rem; }
+    .onboarding-step.is-done { padding-top: 0.25rem; padding-bottom: 0.25rem; }
+    .onboarding-step.is-next { border-color: var(--rule); border-left: 3px solid var(--coral); background: var(--bg-2); }
+    .onboarding-step-main { flex: 1; min-width: 0; display: grid; gap: 0.375rem; }
+    .onboarding-step-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; }
+    .onboarding-step-title { color: var(--ink); font-weight: 600; font-size: 0.9375rem; }
+    .onboarding-step.is-done .onboarding-step-title { font-weight: 500; color: var(--ink-2); }
+    .onboarding-step-state { font-size: 0.75rem; font-weight: 600; letter-spacing: 0.02em; text-transform: uppercase; color: var(--ink-3); }
+    .onboarding-step.is-next .onboarding-step-state { color: var(--ink); }
+    .onboarding-step.is-done .onboarding-step-state { color: var(--ok); }
+    .onboarding-step-help, .onboarding-connected { margin: 0; font-size: 0.875rem; color: var(--ink-2); overflow-wrap: anywhere; }
+    .onboarding-connected { color: var(--ok); font-weight: 600; }
+    .onboarding-step-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+    .onboarding-step-actions .copy-btn, .onboarding-step-actions .btn-primary { min-height: 2.5rem; padding: 0.3125rem 0.75rem; font-size: 0.8125rem; }
+    .onboarding-trial { margin-top: 0.875rem; padding-top: 0.75rem; border-top: 1px solid var(--rule); }
+    /* #950 phase 2: the trial's own lines inside the card. */
     .trial-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.625rem; }
     .trial-steps li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.625rem; color: var(--ink); }
     .trial-steps .copy-btn { min-height: 2.5rem; padding: 0.3125rem 0.75rem; font-size: 0.8125rem; }
@@ -827,6 +850,8 @@
     .step-track { display: inline-flex; gap: 0.1875rem; flex: none; }
     .step-mark { display: inline-block; width: 0.875rem; height: 0.4375rem; border-radius: 0.25rem; border: 1.5px solid var(--rule-2); background: transparent; box-sizing: border-box; flex: none; }
     .step-mark.done { background: var(--turq); border-color: var(--turq-dark); }
+    /* #1172: the next step of the first-steps checklist: a highlighted ring */
+    .step-mark.next { width: 0.875rem; height: 0.875rem; border-radius: 50%; border: 2.5px solid var(--coral); background: transparent; }
     /* Step done / not done: a filled disc against a hollow ring (shape, not only colour) */
     .dot {
       display: inline-block;
@@ -1385,6 +1410,14 @@
     .share-pre { background: var(--bg-2); border: 1px solid var(--border); border-radius: 8px; padding: 0.75rem; margin-top: 0.5rem; font-size: 0.75rem; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); }
     .share-token-box { border-top: 1px solid var(--border); padding-top: 1rem; margin-bottom: 1rem; }
     .share-token-box .wizard-btn-secondary { padding: 0.4375rem 0.875rem; font-size: 0.875rem; }
+    /* #1172: "Connected ✓" per client, the warning, the guide illustrations */
+    .share-connected[hidden] { display: none; }
+    .share-connected { list-style: none; margin: -0.5rem 0 1rem; padding: 0; display: grid; gap: 0.25rem; }
+    .share-connected li { display: flex; align-items: center; gap: 0.5rem; color: var(--ok); font-weight: 600; font-size: 0.875rem; }
+    .share-warn { color: var(--ink); font-weight: 600; margin-bottom: 1rem; }
+    .share-shot { margin: 0.75rem 0 0; }
+    .share-shot img { display: block; width: 100%; max-width: 30rem; height: auto; border: 1px solid var(--rule); border-radius: 8px; background: var(--bg-2); }
+    .share-shot figcaption { font-size: 0.75rem; color: var(--ink-3); margin-top: 0.25rem; }
     header .archive-patient-btn.armed { border-color: var(--peach); color: var(--peach); border-width: 2px; }
     /* #950 admin zone: unmatched senders (counts only) */
     .inbound-admin-table { width: 100%; border-collapse: collapse; font-size: 0.8125rem; }

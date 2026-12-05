@@ -12,6 +12,7 @@ for every API path the dashboard calls an answer of the same shape:
     activity   ~ GET /api/activity
     inbound_address ~ GET /api/inbound-address   (#950, invented address)
     trial_status ~ GET /api/trial-status   (#950 phase 2, not a trial)
+    onboarding ~ GET /api/onboarding   (#1172, invented progress: 4/5, Claude.ai connected)
     chat_suggestions ~ GET /api/chat/suggestions   (#1023, invented questions)
     chat_script  the scripted demo chat (#1024): per suggested question its
                  pre-written answer + citations, and the one free-text answer;
@@ -723,6 +724,48 @@ def _adoption_demo() -> dict:
     }
 
 
+def _onboarding_demo() -> dict:
+    """An invented #1172 checklist (same shape as ``GET /api/onboarding``):
+    four of five steps done, Claude.ai connected, the first question next."""
+    return {
+        "steps": [
+            {
+                "code": "signed_in",
+                "done": True,
+                "first_at": "2027-01-19T15:10:00Z",
+                "optional": False,
+            },
+            {
+                "code": "documents_in",
+                "done": True,
+                "first_at": "2027-01-19T15:20:00Z",
+                "optional": False,
+                "drive_connected": True,
+            },
+            {
+                "code": "first_ready",
+                "done": True,
+                "first_at": "2027-01-19T15:44:00Z",
+                "optional": False,
+            },
+            {
+                "code": "ai_connected",
+                "done": True,
+                "first_at": "2027-01-21T18:02:00Z",
+                "optional": False,
+                "ai_clients": ["claude"],
+                "ai_clients_since": {"claude": "2027-01-21T18:02:00Z"},
+            },
+            {"code": "first_question", "done": False, "first_at": None, "optional": False},
+            {"code": "signal_connected", "done": False, "first_at": None, "optional": True},
+        ],
+        "next": "first_question",
+        "done_count": 4,
+        "total": 5,
+        "trial": {"trial": False},
+    }
+
+
 def build(showcase_documents: list[dict], version: str) -> dict:
     """The ``dashboard`` section of ``/api/demo-data``."""
     rows: list[dict] = []
@@ -889,8 +932,11 @@ def build(showcase_documents: list[dict], version: str) -> dict:
             "terms_url": TERMS_URL,
         },
         # #950 phase 2: the demo twin of GET /api/trial-status (the demo
-        # patient did not start through welcome@, so no first-steps card).
+        # patient did not start through welcome@, so no trial lines).
         "trial_status": {"trial": False},
+        # #1172: the demo twin of GET /api/onboarding (invented progress: four
+        # of five steps done, Claude.ai connected, the first question next)
+        "onboarding": _onboarding_demo(),
         # #950 quarantine: the demo twin of GET /api/inbound-quarantine (one
         # invented item; approving or rejecting only explains itself).
         "inbound_quarantine": {
