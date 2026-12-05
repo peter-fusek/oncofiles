@@ -432,6 +432,9 @@ _SPECS: dict[str, _Spec] = {
     "lesion_link_match_reason": _from("oncofiles.lesion_links", "MATCH_REASONS"),
     "lifecycle_mail_kind": _from("oncofiles.database._lifecycle_mail", "LIFECYCLE_MAIL_KINDS"),
     "lang_source": _from("oncofiles.database._account_prefs", "LANG_SOURCES"),
+    "patient_member_role": _from("oncofiles.database._members", "MEMBER_ROLES"),
+    "patient_member_status": _from("oncofiles.database._members", "MEMBER_STATUSES"),
+    "patient_member_mail_kind": _from("oncofiles.database._members", "MEMBER_MAIL_KINDS"),
 }
 
 # (table, column) → domain. Every enum-like column is here, in
@@ -526,6 +529,10 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("lesion_link_reviews", "proposed_as"): "lesion_link_rule",
     ("lesion_link_reviews", "match_reason"): "lesion_link_match_reason",
     ("lifecycle_mail_log", "kind"): "lifecycle_mail_kind",
+    ("patient_members", "role"): "patient_member_role",
+    ("patient_members", "status"): "patient_member_status",
+    ("patient_member_mails", "kind"): "patient_member_mail_kind",
+    ("patient_members", "mail_lang"): "language",
 }
 
 # Codes used as keys into a reference table or an external code system that this
@@ -1080,6 +1087,20 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "digest": ("Prehľad spracovania", "Processing digest"),
         "attention": ("Dokumenty na kontrolu", "Documents to review"),
         "reauth": ("Znova pripojiť Google Drive", "Reconnect Google Drive"),
+    },
+    "patient_member_role": {
+        "viewer": ("Len na čítanie", "Read-only"),
+        "caregiver": ("Opatrovateľ (plný prístup)", "Caregiver (full access)"),
+    },
+    "patient_member_status": {
+        "pending": ("Pozvánka odoslaná", "Invitation sent"),
+        "accepted": ("Prijatá", "Accepted"),
+        "revoked": ("Zrušená", "Revoked"),
+    },
+    "patient_member_mail_kind": {
+        "invite": ("Pozvánka", "Invitation"),
+        "resend": ("Opätovné odoslanie", "Resend"),
+        "retry": ("Odložené odoslanie", "Deferred send"),
     },
 }
 
