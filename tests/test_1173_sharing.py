@@ -69,6 +69,16 @@ async def sdb(db: Database, sharing_on) -> Database:
     return db
 
 
+async def _accept(db, email) -> int:
+    """The invitee's explicit acceptance of every invitation on its card."""
+    n = 0
+    for inv in await sharing.my_invitations(db, email):
+        res = await sharing.decide(db, email, inv["id"], accept=True)
+        assert res["ok"], res
+        n += 1
+    return n
+
+
 async def _patient(db, pid=A):
     return await db.get_patient(pid)
 
@@ -78,7 +88,9 @@ async def _invite_and_accept(db, sent=None) -> int:
         db, patient=await _patient(db), owner_email=OWNER, invitee_email=VIEWER, lang="en"
     )
     assert res["ok"], res
-    assert await sharing.accept_for_sign_in(db, VIEWER_SIGNIN) == 1
+    assert await sharing.accept_for_sign_in(db, VIEWER_SIGNIN) == 1  # seen, not accepted
+    assert await sharing.viewer_grants(db, VIEWER_SIGNIN) == {}
+    assert await _accept(db, VIEWER_SIGNIN) == 1
     return res["member_id"]
 
 
@@ -498,10 +510,10 @@ async def test_no_holding_secret_fails_closed(sdb, sent, monkeypatch):
 async def test_accept_needs_the_invited_mailbox(sdb, sent):
     p = await _patient(sdb)
     await sharing.invite(sdb, patient=p, owner_email=OWNER, invitee_email=VIEWER)
-    assert await sharing.accept_for_sign_in(sdb, STRANGER) == 0
-    assert await sharing.accept_for_sign_in(sdb, "viewerone@example.test") == 0
+    assert await _accept(sdb, STRANGER) == 0
+    assert await _accept(sdb, "viewerone@example.test") == 0
     assert await sharing.viewer_grants(sdb, VIEWER) == {}
-    assert await sharing.accept_for_sign_in(sdb, VIEWER_SIGNIN) == 1
+    assert await _accept(sdb, VIEWER_SIGNIN) == 1
     grants = await sharing.viewer_grants(sdb, VIEWER_SIGNIN)
     assert list(grants) == [A]
 
@@ -516,11 +528,11 @@ async def test_expired_invitation_is_not_accepted_and_resend_renews(sdb, sent):
     )
     await sdb.db.commit()
     assert (await sharing.list_members(sdb, A))[0]["status"] == "expired"
-    assert await sharing.accept_for_sign_in(sdb, VIEWER) == 0
+    assert await _accept(sdb, VIEWER) == 0
     again = await sharing.resend(sdb, patient=p, owner_email=OWNER, member_id=res["member_id"])
     assert again["ok"] and len(sent) == 2
     assert (await sharing.list_members(sdb, A))[0]["status"] == "sent"
-    assert await sharing.accept_for_sign_in(sdb, VIEWER) == 1
+    assert await _accept(sdb, VIEWER) == 1
 
 
 async def test_resend_rules(sdb, sent):
@@ -537,7 +549,7 @@ async def test_resend_rules(sdb, sent):
     assert (await sharing.resend(sdb, patient=p, owner_email=OWNER, member_id="1"))["code"] == (
         "not_found"
     )
-    await sharing.accept_for_sign_in(sdb, VIEWER)
+    await _accept(sdb, VIEWER)
     assert (await sharing.resend(sdb, patient=p, owner_email=OWNER, member_id=mid))["code"] == (
         "not_pending"
     )
@@ -772,7 +784,7 @@ async def test_members_route_says_disabled_while_off(sdb, sent, monkeypatch):
     assert _body(resp) == {"enabled": False}
 
 
-async def test_sign_in_accepts_pending_invitations(sdb, sent):
+async def test_sign_in_never_accepts_by_itself(sdb, sent):
     await sharing.invite(sdb, patient=await _patient(sdb), owner_email=OWNER, invitee_email=VIEWER)
     request = MagicMock()
     request.json = AsyncMock(return_value={"credential": "synthetic"})
@@ -787,7 +799,10 @@ async def test_sign_in_accepts_pending_invitations(sdb, sent):
     ):
         resp = await server.dashboard_verify(request)
     assert resp.status_code == 200
-    assert list(await sharing.viewer_grants(sdb, VIEWER)) == [A]
+    # a sign-in only marks the invitation seen: nothing is granted yet
+    assert await sharing.viewer_grants(sdb, VIEWER) == {}
+    row = (await sdb.list_patient_members(patient_id=A))[0]
+    assert row["status"] == "pending" and row["seen_at"]
 
 
 # ── MCP ──────────────────────────────────────────────────────────────────
@@ -876,19 +891,6 @@ async def test_middleware_hides_viewed_patient_from_non_viewer_tools(sdb, sent):
             _verified_viewer_grants.reset(t2)
             _verified_patient_id.reset(t1)
         assert seen == {"pid": expected, "tool": tool}, tool
-
-
-async def test_oauth_resolution_binds_a_viewer_only_account(sdb, sent):
-    from oncofiles.persistent_oauth import PersistentOAuthProvider, _verified_viewer_grants
-
-    mid = await _invite_and_accept(sdb)
-    provider = PersistentOAuthProvider(db=sdb, base_url="https://oncofiles.example.test")
-    tok = _verified_viewer_grants.set(((A, mid),))
-    try:
-        assert await provider._resolve_oauth_patient(user_email=VIEWER) == A
-    finally:
-        _verified_viewer_grants.reset(tok)
-    assert await provider._resolve_oauth_patient(user_email=VIEWER) == NO_PATIENT_ACCESS_SENTINEL
 
 
 # ── security review follow-ups (#1183) ───────────────────────────────────
@@ -1118,3 +1120,123 @@ async def test_viewer_cannot_starve_the_owner_tool_bucket(sdb, monkeypatch):
     assert await call(OWNER) == "ok"
     assert await call(OWNER) == "ok"
     patient_middleware._tool_call_times.clear()
+
+
+# ── explicit acceptance (review of #1183) ────────────────────────────────
+
+
+async def test_invitee_card_and_explicit_accept_decline_routes(sdb, sent):
+    other = await _second_patient_of_owner(sdb)
+    p = await _patient(sdb)
+    await sharing.invite(sdb, patient=p, owner_email=OWNER, invitee_email=VIEWER)
+    await sharing.invite(sdb, patient=other, owner_email=OWNER, invitee_email=VIEWER)
+    with _caller(VIEWER_SIGNIN):
+        card = _body(await server.api_invitations(_request(sdb)))["invitations"]
+        assert [c["patient_name"] for c in card] == ["Synthia Invented", "Cora Invented"]
+        assert all(set(c) == {"id", "patient_name", "invited_at", "expires_at"} for c in card)
+        assert OWNER not in json.dumps(card)
+        acc = await server.api_invitations_accept(_request(sdb, body={"member_id": card[0]["id"]}))
+        assert acc.status_code == 200
+        again = await server.api_invitations_accept(
+            _request(sdb, body={"member_id": card[0]["id"]})
+        )
+        assert again.status_code == 200 and _body(again)["already"] is True
+        dec = await server.api_invitations_decline(_request(sdb, body={"member_id": card[1]["id"]}))
+        assert dec.status_code == 200
+        assert _body(
+            await server.api_invitations_decline(_request(sdb, body={"member_id": card[1]["id"]}))
+        )["already"]
+        # the other decision on a decided invitation: the one not_found
+        cross = await server.api_invitations_accept(
+            _request(sdb, body={"member_id": card[1]["id"]})
+        )
+        assert cross.status_code == 404
+        assert _body(await server.api_invitations(_request(sdb)))["invitations"] == []
+    assert list(await sharing.viewer_grants(sdb, VIEWER)) == [A]
+    # the owner sees the decline
+    members = await sharing.list_members(sdb, other.patient_id)
+    assert members[0]["status"] == "declined"
+
+
+async def test_only_the_invited_account_can_decide(sdb, sent):
+    res = await sharing.invite(
+        sdb, patient=await _patient(sdb), owner_email=OWNER, invitee_email=VIEWER
+    )
+    for who in (STRANGER, OWNER, "viewerone@example.test"):
+        with _caller(who):
+            r = await server.api_invitations_accept(
+                _request(sdb, body={"member_id": res["member_id"]})
+            )
+            assert r.status_code == 404, who
+            assert _body(await server.api_invitations(_request(sdb)))["invitations"] == []
+    assert await sharing.viewer_grants(sdb, VIEWER) == {}
+
+
+async def test_invitation_routes_refuse_the_operator_bearer_and_cross_origin(sdb, sent):
+    res = await sharing.invite(
+        sdb, patient=await _patient(sdb), owner_email=OWNER, invitee_email=VIEWER
+    )
+    with (
+        patch.object(server, "_get_dashboard_email", return_value=None),
+        patch.object(server, "_check_bearer", return_value=None),
+    ):
+        r = await server.api_invitations_accept(_request(sdb, body={"member_id": res["member_id"]}))
+        assert r.status_code == 403
+    with _caller(VIEWER):
+        req = _request(sdb, body={"member_id": res["member_id"]})
+        req.headers = {
+            "authorization": "Bearer session:synthetic",
+            "origin": "https://evil.example.test",
+            "host": "oncofiles.test",
+        }
+        assert (await server.api_invitations_accept(req)).status_code == 403
+    assert await sharing.viewer_grants(sdb, VIEWER) == {}
+
+
+async def test_caregiver_of_one_patient_who_views_another_keeps_own_default(sdb, sent):
+    from oncofiles.persistent_oauth import PersistentOAuthProvider, _verified_viewer_grants
+
+    # STRANGER is the caregiver of B and views A
+    res = await sharing.invite(
+        sdb, patient=await _patient(sdb), owner_email=OWNER, invitee_email=STRANGER
+    )
+    await sharing.decide(sdb, STRANGER, res["member_id"], accept=True)
+    provider = PersistentOAuthProvider(db=sdb, base_url="https://oncofiles.example.test")
+    tok = _verified_viewer_grants.set(((A, res["member_id"]),))
+    try:
+        assert await provider._resolve_oauth_patient(user_email=STRANGER) == B
+        await sdb.set_patient_selection(STRANGER, A)  # even a stored selection
+        assert await provider._resolve_oauth_patient(user_email=STRANGER) == B
+    finally:
+        _verified_viewer_grants.reset(tok)
+
+
+async def test_viewer_only_account_has_no_default_patient(sdb, sent):
+    from oncofiles.persistent_oauth import PersistentOAuthProvider, _verified_viewer_grants
+
+    mid = await _invite_and_accept(sdb)
+    provider = PersistentOAuthProvider(db=sdb, base_url="https://oncofiles.example.test")
+    tok = _verified_viewer_grants.set(((A, mid),))
+    try:
+        assert await provider._resolve_oauth_patient(user_email=VIEWER) == (
+            NO_PATIENT_ACCESS_SENTINEL
+        )
+        await sdb.set_patient_selection(VIEWER, A)  # explicit select_patient
+        assert await provider._resolve_oauth_patient(user_email=VIEWER) == A
+    finally:
+        _verified_viewer_grants.reset(tok)
+
+
+async def test_dashboard_never_defaults_to_a_viewed_patient(sdb, sent):
+    await _invite_and_accept(sdb)
+    with _caller(VIEWER):
+        # no patient named: no implicit default (nothing of A's)
+        docs = await server.api_documents(_request(sdb))
+        assert _body(docs)["documents"] == []
+        # named explicitly: readable
+        named = await server.api_documents(_request(sdb, "share-a"))
+        assert len(_body(named)["documents"]) == 1
+        # and listed for the selector
+        assert [
+            p["patient_id"] for p in _body(await server.api_list_patients(_request(sdb)))["shared"]
+        ] == [A]

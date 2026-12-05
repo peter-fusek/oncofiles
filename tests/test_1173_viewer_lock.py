@@ -200,7 +200,7 @@ async def vdb(db: Database, monkeypatch) -> Database:
         db, patient=await db.get_patient(A), owner_email=OWNER, invitee_email=VIEWER
     )
     assert res["ok"]
-    assert await sharing.accept_for_sign_in(db, VIEWER) == 1
+    assert (await sharing.decide(db, VIEWER, res["member_id"], accept=True))["ok"]
     return db
 
 
@@ -212,6 +212,8 @@ NOT_PATIENT_WRITES = {
     "api_bug_report": "a bug report, no patient",
     "api_create_patient": "a NEW patient of the caller's own (onboarding gate)",
     "api_preferences_lang": "the caller's own account language (#1177), no patient",
+    "api_invitations_accept": "the caller's OWN invitation (exact address), no patient write",
+    "api_invitations_decline": "the caller's OWN invitation (exact address), no patient write",
     "inbound_email_webhook": "public webhook, own secret",
     "inbound_brevo_webhook": "public webhook, own secret",
     "quarantine_link_action": "e-mail action link, own signed token (neutral page)",

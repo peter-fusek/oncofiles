@@ -145,7 +145,8 @@ externý poskytovateľ hostingu ani databázy.</p>
 <h3 id="read-only-access">Ľudia s prístupom len na čítanie</h3>
 <p>Opatrovateľ môže e-mailom pozvať osobu (napríklad lekára alebo člena rodiny), aby mohla
 záznamy pacienta <strong>len čítať</strong>. Tej osobe pošleme jeden e-mail bez mena pacienta
-a bez zdravotných údajov; prístup sa začne, až keď sa prihlási cez Google s touto adresou.
+a bez zdravotných údajov; prístup sa začne, až keď sa prihlási cez Google s touto adresou
+a prijme ho.
 Osoba s prístupom len na čítanie vidí dokumenty, časovú os a údaje s ich zdrojmi; nemôže nič
 pridať, zmeniť ani vymazať, nemôže používať chat, exportovať údaje ani vidieť e-mailovú adresu
 na dokumenty. Jej adresu ukladáme len zašifrovanú a ako kľúčovaný odtlačok; zaznamenávame, kedy

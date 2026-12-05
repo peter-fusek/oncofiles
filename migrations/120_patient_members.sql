@@ -8,8 +8,10 @@
 --                    for the #652/#653 model; the API refuses it today, so
 --                    co-caregivers stay in patients.caregiver_email.
 --                    (vocab domain patient_member_role)
---   status:          pending | accepted | revoked (vocab domain
---                    patient_member_status). "expired" is not stored: a
+--   status:          pending | accepted | declined | revoked (vocab domain
+--                    patient_member_status). A sign-in never accepts by
+--                    itself: the invitee accepts or declines on the
+--                    dashboard card (exact canonical address match). "expired" is not stored: a
 --                    pending row past expires_at is shown as expired and can
 --                    no longer be accepted (a resend renews it).
 --   email_hash:      keyed HMAC of the CANONICAL invited address
@@ -21,6 +23,9 @@
 --                    list), AAD member|<patient_id>|<row_uuid>. Never logged.
 --   invited_by_hash: keyed caller hash of the owner who invited
 --                    (secrets_keys.caller_email_hash), never the address.
+--   seen_at:         the invited account's first sign-in while the
+--                    invitation was pending (it saw the invitation card).
+--   declined_at:     the invitee declined (status declined; terminal).
 --   last_used_at:    the viewer's last read, written at most once an hour.
 --   mail_deferred_at: the invitation mail is still owed (the global
 --                    per-address budget was full, or the relay refused it).
@@ -41,13 +46,16 @@ CREATE TABLE IF NOT EXISTS patient_members (
     patient_id      TEXT    NOT NULL REFERENCES patients(patient_id),
     row_uuid        TEXT    NOT NULL UNIQUE,
     role            TEXT    NOT NULL CHECK (role IN ('viewer', 'caregiver')),
-    status          TEXT    NOT NULL CHECK (status IN ('pending', 'accepted', 'revoked')),
+    status          TEXT    NOT NULL
+                    CHECK (status IN ('pending', 'accepted', 'declined', 'revoked')),
     email_hash      TEXT    NOT NULL,
     email_enc       BLOB    NOT NULL,
     invited_by_hash TEXT,
     invited_at      TEXT    NOT NULL,
     expires_at      TEXT    NOT NULL,
     accepted_at     TEXT,
+    seen_at         TEXT,
+    declined_at     TEXT,
     last_used_at    TEXT,
     resent_at       TEXT,
     resend_count    INTEGER NOT NULL,
