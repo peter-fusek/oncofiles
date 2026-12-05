@@ -116,6 +116,7 @@ from oncofiles.curated import (
     ocr_markers,
     ocr_mode,
     orientation,
+    roman_month,
 )
 
 logger = logging.getLogger(__name__)
@@ -231,6 +232,29 @@ def is_local_engine(engine: str | None) -> bool:
 # a person compares and promotes (``curated_restore_sidecar``).
 LOCAL_REREAD = "local_reread"
 LOCAL_REREAD_REVIEW = "local_reread_candidate"
+
+
+# #1168: a sidecar that says so is a summary of the page images, not a
+# transcription ("no raw OCR is kept; the content above was read from …")
+_NO_RAW_OCR = re.compile(r"\bno\s+raw\s+ocr\b", re.I)
+
+
+def baseline_kind(sidecar_text: str) -> tuple[str, list[str]]:
+    """("summary" | "transcription", reason codes) of a sidecar as a baseline
+    for a transcription compare (#1168). ``summary`` when its front matter has
+    no local engine (the ``cowork_ocr`` rule of ``needs_reocr``, so the same
+    decision as re-OCR selection) or its text says no raw OCR is kept: such a
+    text was written from the page images and its numbers and dates are no
+    transcription to count against. Codes only."""
+    from oncofiles.curated.indexer import parse_sidecar
+
+    meta, _ = parse_sidecar(sidecar_text or "")
+    reasons = []
+    if "cowork_ocr" in needs_reocr(meta, []):
+        reasons.append("not_local_engine")
+    if _NO_RAW_OCR.search(sidecar_text or ""):
+        reasons.append("no_raw_ocr_kept")
+    return ("summary" if reasons else "transcription"), reasons
 
 
 def needs_reocr(meta: dict, pages: list[str]) -> list[str]:
@@ -1374,9 +1398,10 @@ def _body(text: str) -> str:
 
 
 def _date_key(token: str) -> str:
-    """One key per printed date: ``5.3.2027``, ``05. 03. 2027`` and
-    ``2027-03-05`` are the same day; a 2-digit year stays as printed."""
-    t = re.sub(r"\s", "", token)
+    """One key per printed date: ``5.3.2027``, ``05. 03. 2027``,
+    ``2027-03-05`` and ``5.III.2027`` are the same day (#1168: a Roman month
+    reads as its number); a 2-digit year stays as printed."""
+    t = re.sub(r"\s", "", roman_month.normalise(token))
     if "-" in t:
         y, m, d = t.split("-")
     else:
@@ -1385,7 +1410,7 @@ def _date_key(token: str) -> str:
 
 
 def _tokens(text: str) -> tuple[set[str], set[str]]:
-    body = _body(text)
+    body = roman_month.normalise(_body(text))  # #1168: "21.XI.2031" is a date
     dates = {_date_key(m.group(0)) for m in _DATE_TOKEN.finditer(body)}
     rest = _DATE_TOKEN.sub(" ", body)  # a date never also counts as numbers
     nums = {m.group(0).replace(",", ".") for m in _NUM_TOKEN.finditer(rest)}
@@ -1514,7 +1539,7 @@ def uncertain_share(text: str) -> float:
     occurrence, a date counted once) that sit on a line carrying ``[?]``.
     0.0 for a text without any numeric token. A number only."""
     total = marked = 0
-    for line in _body(text).splitlines():
+    for line in roman_month.normalise(_body(text)).splitlines():
         n = len(_DATE_TOKEN.findall(line)) + len(_NUM_TOKEN.findall(_DATE_TOKEN.sub(" ", line)))
         total += n
         if "[?]" in line:
