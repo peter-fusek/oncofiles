@@ -84,6 +84,7 @@ CALLERS = frozenset(
         "reocr_retry",  # the near-empty retry of a re-OCR pass
         "classify",  # curated classification (#926)
         "extract_lab",  # LLM lab extractor (#714)
+        "extract_lab_code",  # a model-proposed code for unmapped lab labels (#814)
         "extract_clinical",  # LLM clinical extractor (#726)
         "chat",  # the dashboard / Signal chat core (#1020)
         "chat_scorecard",  # the chat scorecard (#1025)
@@ -119,6 +120,7 @@ CALLER_TASKS: dict[str, str | None] = {
     "orientation": "orientation",
     "classify": "classify",
     "extract_lab": "extract_lab",
+    "extract_lab_code": "extract_lab",  # the lab extractor's model
     "extract_clinical": "extract_clinical",
     "chat": "chat",
     "chat_scorecard": "chat",  # the scorecard measures what the chat would use

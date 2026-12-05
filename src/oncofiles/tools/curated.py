@@ -3412,15 +3412,17 @@ def _source_reason(meta: dict, category=None) -> str | None:
 
 def _overrides(
     thinking, sampling, timeout_s, reasoning_marker, parallel_docs=None, model=None,
-    reasoning_effort=None,
+    reasoning_effort=None, code_proposals=None,
 ) -> dict:  # fmt: skip
     """The per-job A/B overrides as echoed in job and report (#767, #770);
     ``parallel_docs`` (#773), ``model`` and ``reasoning_effort`` (scorecards
-    only) only when given (the effective values are in ``settings``)."""
+    only) and ``code_proposals`` (#814) only when given (the effective values
+    are in ``settings``)."""
     out = {"thinking": thinking, "sampling": sampling, "timeout_s": timeout_s,
            "reasoning_marker": reasoning_marker}  # fmt: skip
     for key, value in (("parallel_docs", parallel_docs), ("model", model),
-                       ("reasoning_effort", reasoning_effort)):  # fmt: skip
+                       ("reasoning_effort", reasoning_effort),
+                       ("code_proposals", code_proposals)):  # fmt: skip
         if value is not None:
             out[key] = value
     return out
@@ -3622,8 +3624,14 @@ def _lab_shadow_entry(w: _DocWork, stored) -> dict:
         rows, _source_reason(meta, d.get("category")), [n for n, _ in w.pages],
         _source_reason_pages(meta),
     )  # fmt: skip
+    from oncofiles.curated import llm_code_proposals
+
+    # #814: counts only here (this entry may be persisted by the lab write job);
+    # the review list rides only in ``_add_label_review``
+    proposals = llm_code_proposals.counts(out.get("code_proposals"))
     return {
         **w.entry, "result": "compared", **{k: out[k] for k in _SHADOW_DOC_KEYS},
+        **({"code_proposals": proposals} if proposals is not None else {}),
         **llm_extract.shadow_compare(
             rows, out["facts"], not_assessed_pages=out["pages_not_assessed"],
             crosscheck_pages=cross,
@@ -3642,6 +3650,29 @@ def _add_label_review(entry: dict, w: _DocWork) -> None:
     labels, omitted = llm_extract.unmapped_labels(w.out["facts"])
     entry["unmapped_labels"] = labels
     entry["unmapped_labels_omitted"] = omitted
+    proposals = w.out.get("code_proposals") or {}
+    if "list" in proposals:  # #814 promotion list: masked labels and codes only
+        entry["code_proposal_list"] = proposals["list"]
+        entry["code_proposal_list_omitted"] = proposals.get("list_omitted", 0)
+
+
+def _proposal_totals(entries: list[dict]) -> dict:
+    """Sum of the documents' ``code_proposals`` counts (#814): labels asked,
+    accepted and rejected per reason. Counts only."""
+    out: dict = {"documents": 0, "facts": 0, "labels": 0, "labels_asked": 0, "accepted": 0,
+                 "rejected": {}, "calls_failed": 0}  # fmt: skip
+    for e in entries:
+        p = e.get("code_proposals")
+        if not isinstance(p, dict) or "facts" not in p:
+            continue
+        out["documents"] += 1
+        for k in ("facts", "labels", "labels_asked", "accepted"):
+            out[k] += int(p.get(k) or 0)
+        for r, n in (p.get("rejected") or {}).items():
+            out["rejected"][r] = out["rejected"].get(r, 0) + int(n)
+        out["calls_failed"] += int(bool((p.get("call") or {}).get("error_kind")))
+    out["rejected"] = dict(sorted(out["rejected"].items()))
+    return out
 
 
 async def _llm_shadow_job(
@@ -3654,6 +3685,7 @@ async def _llm_shadow_job(
     timeout_s: int | None = None,
     reasoning_marker: str | None = None,
     parallel_docs: int | None = None,
+    code_proposals: str | None = None,
 ) -> None:
     """LLM extractor + generic verifier on stored page text, compared with the
     stored rule facts (#714 phase 2a). Writes NOTHING: no facts, no Drive, no
@@ -3666,9 +3698,11 @@ async def _llm_shadow_job(
 
     started = time.monotonic()
     job = _reocr_jobs[pid]
-    cfg = llm_extract_call.settings(thinking, sampling, timeout_s, reasoning_marker)
+    cfg = llm_extract_call.settings(thinking, sampling, timeout_s, reasoning_marker,
+                                    code_proposals=code_proposals)  # fmt: skip
     parallel = llm_extract_call.parallel_docs(parallel_docs)
-    overrides = _overrides(thinking, sampling, timeout_s, reasoning_marker, parallel_docs)
+    overrides = _overrides(thinking, sampling, timeout_s, reasoning_marker, parallel_docs,
+                           code_proposals=code_proposals)  # fmt: skip
     report: list[dict] = []
     try:
         vocab = Vocabulary.from_rows(await db.fact_code_vocabulary())
@@ -3688,6 +3722,8 @@ async def _llm_shadow_job(
                    "llm_only", "llm_no_value", "llm_uncoded", "pages_used", "pages_truncated",
                    "dates_unchecked_no_dob")}  # fmt: skip
         totals["pages_not_assessed"] = sum(len(r["pages_not_assessed"]) for r in done)
+        if cfg.code_proposals:
+            totals["code_proposals"] = _proposal_totals(done)
         job.update(state="done", report={
             "dry_run": True, "extractor": llm_extract.EXTRACTOR_VERSION,
             "verifier": verifier.VERIFIER_VERSION,
@@ -3713,6 +3749,7 @@ async def curated_llm_extract_preview(
     timeout_s: int | None = None,
     reasoning_marker: str | None = None,
     parallel_docs: int | None = None,
+    code_proposals: str | None = None,
 ) -> str:
     """SHADOW mode of LLM-first fact extraction (#714): compare, never store.
 
@@ -3744,7 +3781,13 @@ async def curated_llm_extract_preview(
         parallel_docs: documents extracted at once (int, 1-3) for this job
             only (#773); null keeps LLM_EXTRACT_PARALLEL_DOCS (default 1).
             Each running document holds one LM Studio slot.
-        All five are echoed in the report (``settings``) and refused (error)
+        code_proposals: "on" / "off" overrides LLM_LAB_CODE_PROPOSALS for this
+            job only (#814): one extra local model call per document proposes
+            a code for the labels no alias maps; an accepted proposal is coded
+            but always unverified (``code_proposed_by_model``); each document
+            lists ``code_proposal_list`` (masked label, proposed code,
+            accepted or reason) for promotion to real aliases.
+        All of these are echoed in the report (``settings``) and refused (error)
         with dry_run=false. The report's ``timing`` has the job's wall-clock
         seconds next to the summed per-page seconds.
     """
@@ -3754,6 +3797,7 @@ async def curated_llm_extract_preview(
     llm_extract_call.refuse_overrides_on_write(
         write=not dry_run, thinking=thinking, sampling=sampling, timeout_s=timeout_s,
         reasoning_marker=reasoning_marker, parallel_docs=parallel_docs,
+        code_proposals=code_proposals,
     )  # fmt: skip
     if config.LLM_EXTRACT_SHADOW_DISABLED:
         return json.dumps({"error": "disabled by LLM_EXTRACT_SHADOW_DISABLED=true"})
@@ -3778,14 +3822,15 @@ async def curated_llm_extract_preview(
     _reocr_jobs[pid] = {
         "state": "running", "kind": "llm_shadow", "dry_run": True,
         "extractor": EXTRACTOR_VERSION, "started_at": datetime.now(UTC).isoformat(),
-        "overrides": _overrides(thinking, sampling, timeout_s, reasoning_marker, parallel_docs),
+        "overrides": _overrides(thinking, sampling, timeout_s, reasoning_marker, parallel_docs,
+                                code_proposals=code_proposals),
         "parallel_docs": llm_extract_call.parallel_docs(parallel_docs),
         "documents": [{"document_id": d["id"], "category": d.get("category")} for d in docs],
     }  # fmt: skip
     _reocr_jobs[pid]["task"] = asyncio.create_task(
         _llm_shadow_job(db, pid, docs, thinking=thinking, sampling=sampling,
                         timeout_s=timeout_s, reasoning_marker=reasoning_marker,
-                        parallel_docs=parallel_docs)
+                        parallel_docs=parallel_docs, code_proposals=code_proposals)
     )  # fmt: skip
     return json.dumps(
         {k: v for k, v in _reocr_jobs[pid].items() if k != "task"}, ensure_ascii=False
@@ -4731,6 +4776,7 @@ async def _lab_job(
     parallel_docs: int | None = None,
     auto: bool = False,
     auto_parallel: int | None = None,
+    code_proposals: str | None = None,
 ) -> None:
     """LLM lab extraction of each document + the generic verifier, compared with
     the stored rule facts (the shadow metrics), and on a write stored through
@@ -4751,9 +4797,11 @@ async def _lab_job(
     llm_extract_call.refuse_overrides_on_write(
         write=write, thinking=thinking, sampling=sampling, timeout_s=timeout_s,
         reasoning_marker=reasoning_marker, parallel_docs=parallel_docs,
+        code_proposals=code_proposals,
     )  # fmt: skip
     started = time.monotonic()
-    cfg = llm_extract_call.settings(thinking, sampling, timeout_s, reasoning_marker)
+    cfg = llm_extract_call.settings(thinking, sampling, timeout_s, reasoning_marker,
+                                    code_proposals=code_proposals)  # fmt: skip
     parallel = _job_parallel(parallel_docs, auto_parallel if auto else None)
     job = _reocr_jobs[pid]
     if write and not _lab_write_allowed(auto=auto):  # refused at the tool already
@@ -5152,6 +5200,7 @@ async def curated_lab_extract(
     timeout_s: int | None = None,
     reasoning_marker: str | None = None,
     parallel_docs: int | None = None,
+    code_proposals: str | None = None,
 ) -> str:
     """LLM lab facts for curated documents whose lab layout has no rule parser (#714).
 
@@ -5180,8 +5229,10 @@ async def curated_lab_extract(
     values. Roll back with curated_lab_retract.
 
     ``thinking`` / ``sampling`` / ``timeout_s`` / ``reasoning_marker`` /
-    ``parallel_docs`` (see curated_llm_extract_preview) are accepted with
-    dry_run=true only; with dry_run=false they are refused (error).
+    ``parallel_docs`` / ``code_proposals`` (see curated_llm_extract_preview)
+    are accepted with dry_run=true only; with dry_run=false they are refused
+    (error). A write proposes codes only while LLM_LAB_CODE_PROPOSALS=true
+    (#814); such facts are stored unverified (``code_proposed_by_model``).
     """
     from oncofiles import config
     from oncofiles.curated import lab_store, llm, llm_extract_call
@@ -5191,6 +5242,7 @@ async def curated_lab_extract(
     llm_extract_call.refuse_overrides_on_write(
         write=write, thinking=thinking, sampling=sampling, timeout_s=timeout_s,
         reasoning_marker=reasoning_marker, parallel_docs=parallel_docs,
+        code_proposals=code_proposals,
     )  # fmt: skip
     if write and not config.LLM_LAB_WRITE_ENABLED:
         return json.dumps({"error": "writes are disabled: LLM_LAB_WRITE_ENABLED is not true "
@@ -5231,7 +5283,8 @@ async def curated_lab_extract(
         "dry_run": not write, "extractor": EXTRACTOR_VERSION,
         "writer": lab_store.WRITER_VERSION, "started_at": datetime.now(UTC).isoformat(),
         "actor": "mcp", "caller_email_hash": caller_email_hash(_caller_email()),
-        "overrides": _overrides(thinking, sampling, timeout_s, reasoning_marker, parallel_docs),
+        "overrides": _overrides(thinking, sampling, timeout_s, reasoning_marker, parallel_docs,
+                                code_proposals=code_proposals),
         "parallel_docs": llm_extract_call.parallel_docs(parallel_docs),
         "documents": [{"document_id": d["id"], "category": d.get("category")} for d in docs],
     }  # fmt: skip
@@ -5263,7 +5316,7 @@ async def curated_lab_extract(
             _lab_job(
                 db, pid, docs, write=write, thinking=thinking, sampling=sampling,
                 timeout_s=timeout_s, reasoning_marker=reasoning_marker,
-                parallel_docs=parallel_docs,
+                parallel_docs=parallel_docs, code_proposals=code_proposals,
             )
         )  # fmt: skip
     return json.dumps({k: v for k, v in job.items() if k != "task"}, ensure_ascii=False)
@@ -5357,6 +5410,7 @@ async def _scorecard_job(
     parallel_docs: int | None = None,
     model: str | None = None,
     reasoning_effort: str | None = None,
+    code_proposals: str | None = None,
 ) -> None:
     """Run the existing extractors + verifiers over a fixed document set and
     score them (#773). DRY RUN: no facts, no Drive; the only write is the
@@ -5382,7 +5436,8 @@ async def _scorecard_job(
     started = time.monotonic()
     job = _reocr_jobs[pid]
     cfg = llm_extract_call.settings(thinking, sampling, timeout_s, reasoning_marker,
-                                    model=model, reasoning_effort=reasoning_effort)  # fmt: skip
+                                    model=model, reasoning_effort=reasoning_effort,
+                                    code_proposals=code_proposals)  # fmt: skip
     parallel = llm_extract_call.parallel_docs(parallel_docs)
     cards: list[dict] = []
     stopped = False
@@ -5421,7 +5476,11 @@ async def _scorecard_job(
             # #1162: a routed extraction model is another definition, like an override
             model=model if model is not None else _extract_route_label(),
             reasoning_effort=reasoning_effort, reasoning_marker=reasoning_marker,
+            # #814: proposals on (env or override) are another definition
+            code_proposals="on" if cfg.code_proposals and lab_docs else None,
         )  # fmt: skip
+        if cfg.code_proposals and lab_docs:
+            totals["code_proposals"] = _proposal_totals(cards)
         job.update(state="done", report={
             "dry_run": True, "scorecard": scorecard.SCORECARD_VERSION, "label": label,
             "partial": stopped, "versions": versions,
@@ -5433,7 +5492,8 @@ async def _scorecard_job(
                          "model": model or _extract_route_label() or llm.model_id(),
                          "reasoning_effort": reasoning_effort or llm.DEFAULT_REASONING_EFFORT,
                          "overrides": _overrides(thinking, sampling, timeout_s, reasoning_marker,
-                                                 parallel_docs, model, reasoning_effort)},
+                                                 parallel_docs, model, reasoning_effort,
+                                                 code_proposals)},
             "totals": totals,
             "compared_to": {"row_id": prev["id"], "label": prev_report.get("label"),
                             "finished_at": prev.get("finished_at")} if prev else None,
@@ -5475,6 +5535,7 @@ async def curated_extraction_scorecard(
     parallel_docs: int | None = None,
     model: str | None = None,
     reasoning_effort: str | None = None,
+    code_proposals: str | None = None,
 ) -> str:
     """DRY RUN extraction scorecard (#773): measure the LOCAL-model extractors
     on a fixed set of curated documents, as counts and codes only.
@@ -5536,12 +5597,23 @@ async def curated_extraction_scorecard(
             ``reasoning_marker`` (#1059): ``settings.reasoning_marker`` is the
             effective "on" / "off", ``settings.overrides`` says whether the
             job set it, and a set marker is recorded in ``versions``.
+        code_proposals: "on" / "off" overrides LLM_LAB_CODE_PROPOSALS for the
+            lab documents of this job (#814, see curated_llm_extract_preview).
+            While effectively on, ``versions.code_proposals`` is "on" (another
+            definition) and ``totals.code_proposals`` sums the counts.
     """
     from oncofiles import config
     from oncofiles.curated import llm, llm_extract_call
 
     llm_extract_call.validate_overrides(
-        thinking, sampling, timeout_s, reasoning_marker, parallel_docs, model, reasoning_effort
+        thinking,
+        sampling,
+        timeout_s,
+        reasoning_marker,
+        parallel_docs,
+        model,
+        reasoning_effort,
+        code_proposals,
     )
     for name, value in (("label", label), ("compare_to_label", compare_to_label)):
         if value is not None and not _SCORECARD_LABEL.fullmatch(str(value)):
@@ -5581,7 +5653,7 @@ async def curated_extraction_scorecard(
         "state": "running", "kind": "extraction_scorecard", "dry_run": True, "label": label,
         "compare_to_label": compare_to_label, "started_at": datetime.now(UTC).isoformat(),
         "overrides": _overrides(thinking, sampling, timeout_s, reasoning_marker, parallel_docs,
-                                model, reasoning_effort),
+                                model, reasoning_effort, code_proposals),
         "parallel_docs": llm_extract_call.parallel_docs(parallel_docs),
         "documents": [{"document_id": d["id"], "category": d.get("category"),
                        "extractor": "clinical"} for d in clinical_docs]
@@ -5609,7 +5681,7 @@ async def curated_extraction_scorecard(
                 compare_to_label=compare_to_label, requested=requested, missing=len(missing),
                 thinking=thinking, sampling=sampling, timeout_s=timeout_s,
                 reasoning_marker=reasoning_marker, parallel_docs=parallel_docs,
-                model=model, reasoning_effort=reasoning_effort,
+                model=model, reasoning_effort=reasoning_effort, code_proposals=code_proposals,
             )
         )  # fmt: skip
     return json.dumps(_public_job(pid), ensure_ascii=False)
