@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 270" width="480" height="270" role="img" font-family="system-ui, -apple-system, 'Segoe UI', Arial, sans-serif">
+  <title>Illustration: Settings, Connectors, Add custom connector, the server address</title>
+  <!-- #1172: a synthetic sketch of a connector settings screen (not a screenshot). -->
+  <rect width="480" height="270" fill="#f8fafc"/>
+  <rect x="12" y="12" width="456" height="246" rx="10" fill="#ffffff" stroke="#cbd5e1"/>
+  <path d="M12 22a10 10 0 0 1 10-10h436a10 10 0 0 1 10 10v16H12z" fill="#f1f5f9"/>
+  <circle cx="28" cy="25" r="4" fill="#cbd5e1"/><circle cx="42" cy="25" r="4" fill="#cbd5e1"/><circle cx="56" cy="25" r="4" fill="#cbd5e1"/>
+  <text x="240" y="29" font-size="11" fill="#475569" text-anchor="middle">Settings</text>
+  <line x1="124" y1="38" x2="124" y2="258" stroke="#e2e8f0"/>
+  <text x="28" y="62" font-size="11" fill="#475569">General</text>
+  <text x="28" y="86" font-size="11" fill="#475569">Account</text>
+  <rect x="20" y="96" width="98" height="22" rx="6" fill="#eef1ff"/>
+  <text x="28" y="111" font-size="11" fill="#000059" font-weight="700">Connectors</text>
+  <text x="28" y="136" font-size="11" fill="#475569">Privacy</text>
+  <text x="136" y="62" font-size="14" fill="#000059" font-weight="700">Connectors</text>
+  <text x="136" y="80" font-size="10" fill="#5b6b82">Custom connectors</text>
+  <rect x="136" y="90" width="150" height="24" rx="6" fill="#ffffff" stroke="#ff4646" stroke-width="2"/>
+  <text x="211" y="106" font-size="11" fill="#000059" text-anchor="middle" font-weight="600">Add custom connector</text>
+  <circle cx="298" cy="102" r="8" fill="#ff4646"/><text x="298" y="106" font-size="10" fill="#000059" font-weight="700" text-anchor="middle">1</text>
+  <rect x="150" y="124" width="306" height="126" rx="8" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="164" y="144" font-size="12" fill="#000059" font-weight="700">Add custom connector</text>
+  <text x="164" y="162" font-size="9" fill="#5b6b82">Name</text>
+  <rect x="164" y="166" width="180" height="16" rx="4" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="170" y="178" font-size="10" fill="#000059">Oncofiles</text>
+  <text x="164" y="196" font-size="9" fill="#5b6b82">Remote MCP server URL</text>
+  <rect x="164" y="200" width="240" height="16" rx="4" fill="#f8fafc" stroke="#ff4646" stroke-width="1.5"/>
+  <text x="170" y="212" font-size="10" fill="#000059">https://oncofiles.com/mcp</text>
+  <circle cx="420" cy="208" r="8" fill="#ff4646"/><text x="420" y="212" font-size="10" fill="#000059" font-weight="700" text-anchor="middle">2</text>
+  <text x="164" y="238" font-size="9" fill="#5b6b82">&#9656; Advanced settings (leave empty)</text>
+  <circle cx="372" cy="235" r="8" fill="#ff4646"/><text x="372" y="239" font-size="10" fill="#000059" font-weight="700" text-anchor="middle">3</text>
+  <rect x="390" y="226" width="54" height="18" rx="5" fill="#000059"/>
+  <text x="417" y="239" font-size="10" fill="#ffffff" font-weight="700" text-anchor="middle">Add</text>
+</svg>

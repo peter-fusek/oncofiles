@@ -1783,6 +1783,7 @@
       if (path === '/api/activity') return d.activity;
       if (path === '/api/inbound-address') return d.inbound_address;
       if (path === '/api/trial-status') return d.trial_status;
+      if (path === '/api/onboarding') return d.onboarding;  // #1172: invented progress
       if (path === '/api/inbound-quarantine') return d.inbound_quarantine;
       if (path === '/api/inbound-quarantine/preview') {
         // #976: an invented drawing per item and file (never a network call)
@@ -2982,12 +2983,86 @@
       not_live: ['welcome@: ešte nie je spustené (INBOUND_GO_LIVE)', 'welcome@: not live yet (INBOUND_GO_LIVE)']
     };
 
-    // ── First steps of a welcome@ trial (#950 phase 2) ──────────────────
-    // Shown only for a patient that started by e-mail: trial days left, the
-    // documents being read, Connect AI (the existing share modal) and Connect
-    // Google Drive later (the existing wizard, step 2). Counts only.
-    var trialFor = null;
+    // ── First steps (#1172; generalises the #950 trial card) ─────────────
+    // GET /api/onboarding: the caregiver's checklist, derived on the server
+    // (onboarding.state): step codes, done flags, first instants, the next
+    // step, the progress, and the #950 trial block. Hidden in an admin's
+    // read-only view (the server answers 403 read_only too) and once every
+    // step is done (unless a trial still waits for its Drive). A step's state
+    // is a shape AND a label: done = filled bar, next = highlighted ring,
+    // waiting = hollow bar. Collapsing is remembered per patient in this
+    // browser; a step that is no longer done opens the card again.
+    var ONBOARDING_KEY = 'oncofiles_onboarding_collapsed';
+    var onboardingData = null;
+    var ONBOARDING_STEPS = {
+      signed_in: ['Prihláste sa do prehľadu', 'Sign in to the dashboard'],
+      documents_in: ['Dajte sem prvé dokumenty', 'Add your first documents'],
+      first_ready: ['Počkajte, kým prečítame prvý dokument', 'Wait until the first document is read'],
+      ai_connected: ['Pripojte svoju AI (Claude alebo ChatGPT)', 'Connect your AI (Claude or ChatGPT)'],
+      first_question: ['Položte prvú otázku', 'Ask your first question']
+    };
+    var ONBOARDING_HELP = {
+      documents_in: ['Vyberte si jeden spôsob: pripojte priečinok na Google Drive, pošlite dokumenty e-mailom na svoju súkromnú adresu alebo ich nahrajte tu.',
+        'Pick one way: connect a Google Drive folder, send documents by e-mail to your private address, or upload them here.'],
+      first_ready: ['Dokumenty čítame na našom serveri lokálnym modelom; jedna strana trvá niekoľko minút. Medzitým si môžete pripojiť AI.',
+        'We read your documents on our own server with a local model; one page takes a few minutes. Meanwhile you can connect your AI.'],
+      ai_connected: ['Claude.ai a ChatGPT sa pripájajú prihlásením cez Google, bez tokenu. Návod krok za krokom je v okne Pripojiť AI.',
+        'Claude.ai and ChatGPT connect by signing in with Google, no token needed. The step-by-step guide is in the Connect AI window.'],
+      first_question: ['V Claude alebo ChatGPT sa opýtajte napríklad: „Aké boli moje posledné odbery krvi?“ Pri odpovedi uvidíte, z ktorej správy a strany je.',
+        'In Claude or ChatGPT ask, for example: “What were my latest blood results?” The answer shows the report and the page it comes from.']
+    };
+    var ONBOARDING_CLIENTS = {
+      claude: ['Claude.ai', 'Claude.ai'],
+      chatgpt: ['ChatGPT', 'ChatGPT'],
+      loopback: ['aplikácia v počítači', 'a desktop app'],
+      other: ['iná aplikácia', 'another app']
+    };
 
+    /** A first instant as [SK, EN] day and month ("4. 12." / "4 Dec"), or null. */
+    function onboardingDay(iso) {
+      if (!iso) return null;
+      var d = new Date(iso);
+      if (isNaN(d.getTime())) return null;
+      return [d.getDate() + '. ' + (d.getMonth() + 1) + '.',
+        d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })];
+    }
+
+    /** "Pripojené ✓ (Claude.ai, 4. 12.)" per connected client, as [SK, EN] pairs. */
+    function onboardingClientLines(step) {
+      if (!step || !step.done) return [];
+      var since = step.ai_clients_since || {};
+      return (step.ai_clients || []).map(function (code) {
+        var name = ONBOARDING_CLIENTS[code] || [code, code];
+        var day = onboardingDay(since[code]);
+        return ['Pripojené ✓ (' + name[0] + (day ? ', ' + day[0] : '') + ')',
+          'Connected ✓ (' + name[1] + (day ? ', ' + day[1] : '') + ')'];
+      });
+    }
+
+    function onboardingStep(code) {
+      var steps = (onboardingData && onboardingData.steps) || [];
+      for (var i = 0; i < steps.length; i++) if (steps[i].code === code) return steps[i];
+      return null;
+    }
+
+    function readOnboardingCollapsed() {
+      try { return JSON.parse(localStorage.getItem(ONBOARDING_KEY) || '{}') || {}; }
+      catch (e) { return {}; }
+    }
+
+    function writeOnboardingCollapsed(map) {
+      try { localStorage.setItem(ONBOARDING_KEY, JSON.stringify(map)); }
+      catch (e) { /* no storage: the choice lasts this page */ }
+    }
+
+    function hideOnboardingCard() {
+      var card = document.getElementById('onboarding-card');
+      if (card) card.hidden = true;
+      onboardingData = null;
+      hideTrialCard();
+    }
+
+    // #950 phase 2: a welcome@ trial's own lines, inside the card.
     function hideTrialCard() {
       var card = document.getElementById('trial-card');
       if (card) card.hidden = true;
@@ -3014,18 +3089,214 @@
       card.hidden = false;
     }
 
-    async function loadTrialStatus(force) {
-      if (!document.getElementById('trial-card')) return;
-      if (!DEMO && !currentPatientId) { hideTrialCard(); trialFor = null; return; }
-      if (!force && trialFor === currentPatientId) return;
-      trialFor = currentPatientId;
-      try {
-        var data = await apiFetch('/api/trial-status');
-        if (!data || !data.trial) { hideTrialCard(); return; }
-        showTrialCard(data);
-      } catch (e) {
-        hideTrialCard();
+    function onboardingButton(sk, en, action, primary) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = primary ? 'btn-primary btn-small' : 'copy-btn';
+      b.setAttribute('data-action', action);
+      setI18n(b, sk, en);
+      return b;
+    }
+
+    /** The buttons of a step that is not done yet. */
+    function onboardingActions(step, isNext) {
+      var out = [];
+      if (step.code === 'documents_in') {
+        if (!step.drive_connected) {
+          out.push(onboardingButton('Pripojiť Google Drive', 'Connect Google Drive', 'showGdriveSetup', isNext));
+        }
+        if (inboundData && inboundData.address) {
+          out.push(onboardingButton('Poslať e-mailom', 'Send by e-mail', 'onboardingSendByEmail', false));
+        }
+        out.push(onboardingButton('Nahrať súbory', 'Upload files', 'onboardingUpload', isNext && !!step.drive_connected));
+      } else if (step.code === 'ai_connected') {
+        out.push(onboardingButton('Pripojiť AI', 'Connect AI', 'showShareModal', isNext));
+      } else if (step.code === 'first_question' && (chatEnabled || DEMO)) {
+        out.push(onboardingButton('Opýtať sa v chate', 'Ask in the chat', 'onboardingAsk', isNext));
       }
+      return out;
+    }
+
+    function renderOnboarding(data) {
+      var card = document.getElementById('onboarding-card');
+      var list = document.getElementById('onboarding-steps');
+      if (!card || !list) return;
+      onboardingData = data;
+      var steps = (data.steps || []).filter(function (s) { return !s.optional && ONBOARDING_STEPS[s.code]; });
+      var trial = data.trial && data.trial.trial ? data.trial : null;
+      if (trial) showTrialCard(trial); else hideTrialCard();
+      var allDone = !data.next;
+      if (allDone && !(trial && !trial.converted)) { card.hidden = true; return; }
+
+      clearEl(list);
+      steps.forEach(function (step) {
+        var isNext = step.code === data.next;
+        var li = document.createElement('li');
+        li.className = 'onboarding-step ' + (step.done ? 'is-done' : (isNext ? 'is-next' : 'is-waiting'));
+        li.setAttribute('data-step', step.code);
+        if (isNext) li.setAttribute('aria-current', 'step');
+        var mark = document.createElement('span');
+        mark.className = 'step-mark' + (step.done ? ' done' : (isNext ? ' next' : ''));
+        mark.setAttribute('aria-hidden', 'true');
+        li.appendChild(mark);
+        var main = document.createElement('div');
+        main.className = 'onboarding-step-main';
+        var head = document.createElement('div');
+        head.className = 'onboarding-step-head';
+        var title = document.createElement('span');
+        title.className = 'onboarding-step-title';
+        setI18n(title, ONBOARDING_STEPS[step.code][0], ONBOARDING_STEPS[step.code][1]);
+        head.appendChild(title);
+        var state = document.createElement('span');
+        state.className = 'onboarding-step-state';
+        var day = step.done ? onboardingDay(step.first_at) : null;
+        if (step.done) {
+          setI18n(state, 'Hotové' + (day ? ' ' + day[0] : ''), 'Done' + (day ? ' ' + day[1] : ''));
+        } else if (isNext) {
+          setI18n(state, 'Ďalší krok', 'Next step');
+        } else {
+          setI18n(state, 'Čaká', 'Waiting');
+        }
+        head.appendChild(state);
+        main.appendChild(head);
+        if (step.code === 'ai_connected') {
+          onboardingClientLines(step).forEach(function (pair) {
+            var p = document.createElement('p');
+            p.className = 'onboarding-connected';
+            setI18n(p, pair[0], pair[1]);
+            main.appendChild(p);
+          });
+        }
+        if (!step.done) {
+          // the explanation only for the next step; a later one keeps its action
+          var help = isNext ? ONBOARDING_HELP[step.code] : null;
+          if (isNext && step.code === 'first_question' && (chatEnabled || DEMO)) {
+            help = ['Opýtajte sa v chate nižšie alebo v Claude či ChatGPT, napríklad: „Aké boli moje posledné odbery krvi?“',
+              'Ask in the chat below or in Claude or ChatGPT, for example: “What were my latest blood results?”'];
+          }
+          if (help) {
+            var hp = document.createElement('p');
+            hp.className = 'onboarding-step-help';
+            setI18n(hp, help[0], help[1]);
+            main.appendChild(hp);
+          }
+          var actions = onboardingActions(step, isNext);
+          if (actions.length) {
+            var box = document.createElement('div');
+            box.className = 'onboarding-step-actions';
+            actions.forEach(function (b) { box.appendChild(b); });
+            main.appendChild(box);
+          }
+        }
+        li.appendChild(main);
+        list.appendChild(li);
+      });
+
+      var progress = document.getElementById('onboarding-progress');
+      if (progress) {
+        var done = Number(data.done_count || 0), total = Number(data.total || steps.length);
+        progress.textContent = done + '/' + total;
+        var skLabel = 'Hotové ' + done + ' z ' + total + ' krokov';
+        var enLabel = done + ' of ' + total + ' steps done';
+        progress.setAttribute('data-sk-label', skLabel);
+        progress.setAttribute('data-en-label', enLabel);
+        progress.setAttribute('aria-label', dashLang === 'sk' ? skLabel : enLabel);
+      }
+      var nextLine = document.getElementById('onboarding-next');
+      if (nextLine) {
+        var label = data.next && ONBOARDING_STEPS[data.next];
+        if (label) setI18n(nextLine, 'Ďalší krok: ' + label[0], 'Next step: ' + label[1]);
+        else setI18n(nextLine, 'Všetky kroky sú hotové.', 'Every step is done.');
+      }
+      // A remembered collapse holds only while no step went back to not done.
+      var map = readOnboardingCollapsed();
+      var key = currentPatientId || 'demo';
+      var collapsed = Object.prototype.hasOwnProperty.call(map, key) && Number(map[key]) <= Number(data.done_count || 0);
+      if (Object.prototype.hasOwnProperty.call(map, key) && !collapsed) { delete map[key]; writeOnboardingCollapsed(map); }
+      setOnboardingCollapsed(collapsed);
+      card.hidden = false;
+    }
+
+    function setOnboardingCollapsed(collapsed) {
+      var body = document.getElementById('onboarding-body');
+      var toggle = document.getElementById('onboarding-toggle');
+      var nextLine = document.getElementById('onboarding-next');
+      if (body) body.hidden = !!collapsed;
+      if (nextLine) nextLine.hidden = !collapsed;
+      if (toggle) {
+        toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        setI18n(toggle, collapsed ? 'Zobraziť' : 'Skryť', collapsed ? 'Show' : 'Hide');
+      }
+    }
+
+    function toggleOnboarding() {
+      var body = document.getElementById('onboarding-body');
+      if (!body) return;
+      var collapse = !body.hidden;
+      var map = readOnboardingCollapsed();
+      var key = currentPatientId || 'demo';
+      if (collapse) map[key] = Number((onboardingData && onboardingData.done_count) || 0);
+      else delete map[key];
+      writeOnboardingCollapsed(map);
+      setOnboardingCollapsed(collapse);
+    }
+
+    async function loadOnboarding() {
+      if (!document.getElementById('onboarding-card')) return;
+      if (isAdminMode || (!DEMO && !currentPatientId)) { hideOnboardingCard(); return; }
+      var forPatient = currentPatientId;
+      try {
+        var data = await apiFetch('/api/onboarding');
+        if (forPatient !== currentPatientId) return;  // the patient changed meanwhile
+        if (!data || !Array.isArray(data.steps)) { hideOnboardingCard(); return; }
+        renderOnboarding(data);
+      } catch (e) {
+        hideOnboardingCard();
+      }
+    }
+
+    /** documents_in, "send by e-mail": show the address card and copy the address. */
+    function onboardingSendByEmail() {
+      var card = document.getElementById('inbound-card');
+      if (card && !card.hidden && card.scrollIntoView) card.scrollIntoView({ block: 'center' });
+      copyInboundAddress();
+    }
+
+    /** documents_in, "upload": open the upload panel and move to it. */
+    function onboardingUpload() {
+      openUploadPanel();
+      var zone = document.getElementById('drop-zone');
+      if (zone && zone.scrollIntoView) zone.scrollIntoView({ block: 'center' });
+      var pick = document.getElementById('upload-files');  // the "Choose files" input
+      if (pick && pick.focus) pick.focus();
+    }
+
+    /** first_question: move to the chat and put the cursor in the question box. */
+    function onboardingAsk() {
+      var card = document.getElementById('chat-card');
+      if (card && card.scrollIntoView) card.scrollIntoView({ block: 'start' });
+      var input = document.getElementById('chat-input');
+      if (input && input.focus) input.focus();
+    }
+
+    /** The "Connect AI" modal: one "Connected ✓" line per client the server saw. */
+    function renderShareConnected() {
+      var box = document.getElementById('share-connected');
+      if (!box) return;
+      clearEl(box);
+      var lines = onboardingClientLines(onboardingStep('ai_connected'));
+      lines.forEach(function (pair) {
+        var li = document.createElement('li');
+        var mark = document.createElement('span');
+        mark.className = 'state-mark ready';
+        mark.setAttribute('aria-hidden', 'true');
+        li.appendChild(mark);
+        var text = document.createElement('span');
+        setI18n(text, pair[0], pair[1]);
+        li.appendChild(text);
+        box.appendChild(li);
+      });
+      box.hidden = lines.length === 0;
     }
 
     // Google caps an unverified OAuth client at 100 users: warn from 80 on,
@@ -3493,6 +3764,8 @@
       if (isAdminMode) closeUploadPanel();
       // #950: the document e-mail address is the caregiver's (a write credential).
       if (isAdminMode) { hideInboundCard(); inboundFor = null; }
+      // #1172: the first steps are the caregiver's own checklist (the server refuses an admin).
+      if (isAdminMode) hideOnboardingCard();
       // #856: only the caregiver disconnects Drive (the server refuses an admin too).
       var disconnectBtn = document.getElementById('drive-disconnect-btn');
       if (disconnectBtn) disconnectBtn.hidden = isAdminMode;
@@ -3628,8 +3901,7 @@
       activityData = null;
       hideInboundCard();
       inboundFor = null;
-      hideTrialCard();
-      trialFor = null;
+      hideOnboardingCard();
       resetChat();
       tableMessage('Načítavam…', 'Loading…');
       var countEl = document.getElementById('docs-count');
@@ -5060,6 +5332,7 @@
       setI18n(genBtn, 'Vygenerovať token', 'Generate a token');
       setI18n(document.getElementById('share-token'), 'zatiaľ nevygenerovaný', 'not generated yet');
       updateShareInstructions('');
+      renderShareConnected();  // #1172: "Connected ✓ (Claude.ai, 4. 12.)" per client
       document.getElementById('share-overlay').classList.add('active');
     }
 
@@ -5136,8 +5409,9 @@
       }
       document.getElementById('share-desktop-config').textContent = JSON.stringify(config, null, 2);
 
-      // Claude Code command
-      var cmd = 'claude mcp add oncofiles ' + MCP_URL;
+      // Claude Code command (#1172: a remote server needs the http transport;
+      // without a token Claude Code signs in through /mcp, OAuth)
+      var cmd = 'claude mcp add --transport http oncofiles ' + MCP_URL;
       if (token) cmd += " --header 'Authorization: Bearer " + token + "'";
       document.getElementById('share-code-cmd').textContent = cmd;
     }
@@ -5227,8 +5501,8 @@
       }
       // #950: the document e-mail address (once per patient; hides itself on any error).
       await loadInboundAddress(false);
-      // #950 phase 2: first steps of a welcome@ trial (counts change while documents are read).
-      await loadTrialStatus(true);
+      // #1172: first steps (incl. the #950 trial lines); steps change as documents are read.
+      await loadOnboarding();
       // #950 quarantine: attachments from other senders waiting for approval.
       await loadQuarantine();
       // #1023: the chat's suggested questions (once per patient; no model call).

@@ -151,6 +151,7 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     ("/dashboard.css", "dashboard_css"): "static asset",
     ("/dashboard.js", "dashboard_js"): "static asset",
     ("/fonts/{name}", "font_asset"): "static asset from a fixed file allowlist",
+    ("/guide/{name}", "guide_asset"): "static SVG from a fixed file allowlist (#1172)",
     ("/demo.css", "demo_css"): "static asset",
     ("/demo.js", "demo_js"): "static asset",
     ("/consent.js", "consent_js"): "static asset",

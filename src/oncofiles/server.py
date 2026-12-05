@@ -3233,6 +3233,29 @@ _DASHBOARD_CSS: str | None = None
 _DASHBOARD_JS: str | None = None
 
 
+# #1172: the small synthetic illustrations of the "Connect AI" guides (drawn
+# by us, no third-party image). Only the SVG files present in guide/ at import
+# time are served (allowlist, no path reaches the filesystem otherwise). They
+# hold no script, handler or external reference (locked by a test).
+_GUIDE_DIR = Path(__file__).parent / "guide"
+_GUIDE_FILES = frozenset(p.name for p in _GUIDE_DIR.glob("*.svg") if p.is_file())
+_GUIDE_CACHE: dict[str, bytes] = {}
+
+
+@mcp.custom_route("/guide/{name}", methods=["GET"])
+async def guide_asset(request: Request) -> Response:
+    name = request.path_params.get("name", "")
+    if name not in _GUIDE_FILES:
+        return Response("not found", status_code=404)
+    body = _GUIDE_CACHE.get(name)
+    if body is None:
+        body = (_GUIDE_DIR / name).read_bytes()
+        _GUIDE_CACHE[name] = body
+    return Response(
+        body, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=86400"}
+    )
+
+
 @mcp.custom_route("/dashboard.css", methods=["GET"])
 async def dashboard_css(request: Request) -> Response:
     global _DASHBOARD_CSS  # noqa: PLW0603
@@ -8877,32 +8900,71 @@ async def api_trial_status(request: Request) -> JSONResponse:
     try:
         db: Database = request.app.state.fastmcp_server._lifespan_result["db"]
         patient_id = await _get_dashboard_patient_id(request)
-        trial = await db.get_trial(patient_id=patient_id)
-        if trial is None:
-            return JSONResponse({"trial": False})
-        from oncofiles import holding_store
-
-        counts = await db.holding_document_counts(patient_id=patient_id)
-        ends = datetime.strptime(trial["trial_ends_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
-        days_left = max(0, -(-int((ends - datetime.now(UTC)).total_seconds()) // 86400))
-        return JSONResponse(
-            {
-                "trial": True,
-                "trial_until": trial["trial_ends_at"],
-                "days_left": days_left,
-                "documents": sum(counts.values()),
-                "reading": counts.get("pending", 0) + counts.get("reading", 0),
-                "ready": counts.get("done", 0),
-                "attention": counts.get("failed", 0) + counts.get("excluded", 0),
-                "drive_connected": not await holding_store.holding_mode(db, patient_id),
-                # #950 phase 3: held files with a verified copy in Drive, and
-                # whether every one has one (the trial is converted)
-                "moved_to_drive": await db.holding_moved_count(patient_id=patient_id),
-                "converted": bool(trial.get("converted_at")),
-            }
-        )
+        return JSONResponse(await _trial_status_payload(db, patient_id))
     except Exception:
         logger.exception("API trial-status error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+
+
+async def _trial_status_payload(db: Database, patient_id: str) -> dict:
+    """The #950 trial block of ``/api/trial-status`` and ``/api/onboarding``
+    (#1172): ``{"trial": false}`` for every patient that did not start through
+    welcome@, else days left, held documents per reading state and the Drive
+    move. Counts only; sequential reads."""
+    trial = await db.get_trial(patient_id=patient_id)
+    if trial is None:
+        return {"trial": False}
+    from oncofiles import holding_store
+
+    counts = await db.holding_document_counts(patient_id=patient_id)
+    ends = datetime.strptime(trial["trial_ends_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    days_left = max(0, -(-int((ends - datetime.now(UTC)).total_seconds()) // 86400))
+    return {
+        "trial": True,
+        "trial_until": trial["trial_ends_at"],
+        "days_left": days_left,
+        "documents": sum(counts.values()),
+        "reading": counts.get("pending", 0) + counts.get("reading", 0),
+        "ready": counts.get("done", 0),
+        "attention": counts.get("failed", 0) + counts.get("excluded", 0),
+        "drive_connected": not await holding_store.holding_mode(db, patient_id),
+        # #950 phase 3: held files with a verified copy in Drive, and
+        # whether every one has one (the trial is converted)
+        "moved_to_drive": await db.holding_moved_count(patient_id=patient_id),
+        "converted": bool(trial.get("converted_at")),
+    }
+
+
+@mcp.custom_route("/api/onboarding", methods=["GET"])
+async def api_onboarding(request: Request) -> JSONResponse:
+    """The patient's "First steps" checklist (#1172), codes and instants only.
+
+    The #867 ACL (``_dashboard_patient_or_refusal``: unknown and foreign are the
+    same 404), then the #921 write refusal: the checklist is the caregiver's
+    own to-do list with write actions (connect Drive, upload, the document
+    address), so an admin's read-only view and the operator bearer get 403
+    ``read_only``. Body: ``onboarding.state`` (steps with done flags and first
+    instants, the next step code, the progress) plus the #950 ``trial`` block
+    (the same payload as ``/api/trial-status``). No id, name, address or file.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    from oncofiles import onboarding
+
+    try:
+        out = await onboarding.state(db_inst, patient_id, viewer_signed_in=True)
+        out["trial"] = await _trial_status_payload(db_inst, patient_id)
+        return JSONResponse(out, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        logger.warning("API onboarding failed (%s)", type(exc).__name__)
         return JSONResponse({"error": "internal error"}, status_code=500)
 
 

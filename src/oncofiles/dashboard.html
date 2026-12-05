@@ -159,6 +159,27 @@
  <p id="pending-note" class="pending-note" hidden></p>
  </section>
 
+ <!-- #1172: first steps, the caregiver's checklist (hidden in an admin's read-only view and once every step is done); the steps are built by dashboard.js from GET /api/onboarding. Generalises the #950 trial card, whose lines stay inside it. -->
+ <section class="panel onboarding-card" id="onboarding-card" hidden aria-labelledby="onboarding-title">
+ <div class="section-head onboarding-head">
+ <h2 id="onboarding-title" data-sk="Prvé kroky" data-en="First steps">Prvé kroky</h2>
+ <span class="onboarding-progress" id="onboarding-progress" role="img"></span>
+ <button type="button" class="copy-btn onboarding-toggle" id="onboarding-toggle" data-action="toggleOnboarding" aria-expanded="true" aria-controls="onboarding-body" data-sk="Skryť" data-en="Hide">Skryť</button>
+ </div>
+ <p class="onboarding-next" id="onboarding-next" hidden></p>
+ <div id="onboarding-body">
+ <ol class="onboarding-steps" id="onboarding-steps"></ol>
+ <!-- #950 phase 2: a welcome@ trial's own lines (hidden for every other patient) -->
+ <div class="onboarding-trial" id="trial-card" hidden>
+ <p class="section-lead" id="trial-days"></p>
+ <ul class="trial-steps">
+ <li><span class="step-mark" id="trial-step-docs-mark" aria-hidden="true"></span> <span id="trial-step-docs"></span></li>
+ <li><span class="step-mark" id="trial-step-drive-mark" aria-hidden="true"></span> <span data-sk="Neskôr pripojte vlastný Google Drive, kde dokumenty zostanú natrvalo." data-en="Later, connect your own Google Drive, where the documents stay for good.">Neskôr pripojte vlastný Google Drive, kde dokumenty zostanú natrvalo.</span> <button type="button" class="copy-btn" id="trial-drive-btn" data-action="showGdriveSetup" data-sk="Pripojiť Google Drive" data-en="Connect Google Drive">Pripojiť Google Drive</button></li>
+ </ul>
+ </div>
+ </div>
+ </section>
+
  <!-- #1023: chat over this patient's records (caregiver only, local model only; hidden until the server enables it) -->
  <section class="panel chat-card" id="chat-card" hidden aria-labelledby="chat-title">
  <div class="section-head">
@@ -227,19 +248,6 @@
  <p class="section-lead" data-sk="Tieto prílohy prišli na adresu pre dokumenty z inej adresy, než je vaša. Kým ich neschválite, nič sa s nimi nedeje. Ak odosielateľa nepoznáte, odmietnite ich." data-en="These attachments came to the document address from an address other than yours. Nothing happens to them until you approve them. If you do not know the sender, reject them.">Tieto prílohy prišli na adresu pre dokumenty z inej adresy, než je vaša. Kým ich neschválite, nič sa s nimi nedeje. Ak odosielateľa nepoznáte, odmietnite ich.</p>
  <div id="quarantine-list" class="quarantine-list"></div>
  <p id="quarantine-status" class="inbound-status" role="status" hidden></p>
- </section>
-
- <!-- #950 phase 2: first steps of a welcome@ trial (hidden for every other patient) -->
- <section class="panel trial-card" id="trial-card" hidden aria-labelledby="trial-title">
- <div class="section-head">
- <h2 id="trial-title" data-sk="Prvé kroky" data-en="First steps">Prvé kroky</h2>
- </div>
- <p class="section-lead" id="trial-days"></p>
- <ol class="trial-steps">
- <li><span class="step-mark" id="trial-step-docs-mark" aria-hidden="true"></span> <span id="trial-step-docs"></span></li>
- <li><span class="step-mark" aria-hidden="true"></span> <span data-sk="Pripojte svoju AI (Claude alebo ChatGPT) a pýtajte sa na dokumenty." data-en="Connect your AI (Claude or ChatGPT) and ask about your documents.">Pripojte svoju AI (Claude alebo ChatGPT) a pýtajte sa na dokumenty.</span> <button type="button" class="copy-btn" data-action="showShareModal" data-sk="Pripojiť AI" data-en="Connect AI">Pripojiť AI</button></li>
- <li><span class="step-mark" id="trial-step-drive-mark" aria-hidden="true"></span> <span data-sk="Neskôr pripojte vlastný Google Drive, kde dokumenty zostanú natrvalo." data-en="Later, connect your own Google Drive, where the documents stay for good.">Neskôr pripojte vlastný Google Drive, kde dokumenty zostanú natrvalo.</span> <button type="button" class="copy-btn" id="trial-drive-btn" data-action="showGdriveSetup" data-sk="Pripojiť Google Drive" data-en="Connect Google Drive">Pripojiť Google Drive</button></li>
- </ol>
  </section>
 
  <!-- Documents -->
@@ -760,8 +768,8 @@
  </ol>
  <p style="font-weight:600;margin-bottom:0.25rem" data-sk="ChatGPT – tiež prihlásenie cez Google:" data-en="ChatGPT – also sign in with Google:">ChatGPT – tiež prihlásenie cez Google:</p>
  <ol style="padding-left:1.25rem;margin-bottom:0.75rem">
- <li data-sk="Settings → Connectors → Advanced → povoľte MCP (Developer Mode)" data-en="Settings → Connectors → Advanced → enable MCP (Developer Mode)">Settings → Connectors → Advanced → povoľte MCP (Developer Mode)</li>
- <li data-sk="„Add server“ → vložte adresu vyššie → prihláste sa cez Google" data-en="“Add server” → paste the Server URL above → sign in with Google">„Add server“ → vložte adresu vyššie → prihláste sa cez Google</li>
+ <li data-sk="Settings → Apps alebo Connectors → Advanced settings → zapnite Developer mode" data-en="Settings → Apps or Connectors → Advanced settings → turn on Developer mode">Settings → Apps alebo Connectors → Advanced settings → zapnite Developer mode</li>
+ <li data-sk="Create → vložte adresu vyššie, Authentication: OAuth → prihláste sa cez Google" data-en="Create → paste the Server URL above, Authentication: OAuth → sign in with Google">Create → vložte adresu vyššie, Authentication: OAuth → prihláste sa cez Google</li>
  </ol>
  <p style="font-weight:600;margin-bottom:0.25rem" data-sk="Bearer token – iba pre Claude Desktop / Cursor / vlastné skripty:" data-en="Bearer token – only for Claude Desktop / Cursor / custom scripts:">Bearer token – iba pre Claude Desktop / Cursor / vlastné skripty:</p>
  <p style="margin-top:0.25rem;opacity:0.85" data-sk="Do claude_desktop_config.json ako Authorization: Bearer onco_... – nikdy nie do chatu/prompt. V claude.ai web sa token nepoužíva." data-en="Into claude_desktop_config.json as Authorization: Bearer onco_... – never into a chat/prompt. claude.ai web does not use a token.">Do claude_desktop_config.json ako Authorization: Bearer onco_... – nikdy nie do chatu/prompt. V claude.ai web sa token nepoužíva.</p>
@@ -780,6 +788,9 @@
  <div class="wizard-panel" style="max-width:36rem">
  <h2 id="share-title" style="margin-bottom:0.5rem" data-sk="Pripojiť AI asistenta" data-en="Connect an AI assistant">Pripojiť AI asistenta</h2>
  <p class="share-lead" data-sk="Asistent potom odpovedá z dokumentov tohto pacienta. Claude.ai a ChatGPT sa pripájajú prihlásením cez Google, token nepotrebujú." data-en="The assistant then answers from this patient's documents. Claude.ai and ChatGPT connect by signing in with Google; they need no token.">Asistent potom odpovedá z dokumentov tohto pacienta. Claude.ai a ChatGPT sa pripájajú prihlásením cez Google, token nepotrebujú.</p>
+ <!-- #1172: one "Connected ✓ (client, date)" line per AI client the server has seen for this patient (dashboard.js renderShareConnected) -->
+ <ul class="share-connected" id="share-connected" hidden></ul>
+ <p role="note" class="share-note share-warn" data-sk="Adresu nevkladajte do chatu: patrí do nastavení (Settings) vašej AI aplikácie." data-en="Do not paste the address into a chat: it goes into the Settings of your AI app.">Adresu nevkladajte do chatu: patrí do nastavení (Settings) vašej AI aplikácie.</p>
 
  <label class="share-label" data-sk="Adresa servera (MCP)" data-en="Server address (MCP)">Adresa servera (MCP)</label>
  <div class="share-field">
@@ -795,28 +806,56 @@
  <button class="share-tab" data-action="switchShareTab|claude-desktop|@this">Claude Desktop</button>
  <button class="share-tab" data-action="switchShareTab|claude-code|@this">Claude Code</button>
  </div>
+ <!-- #1172: numbered guides; each has a small synthetic illustration (/guide/*.svg, drawn by us, numbers match the steps). Menu names are phrased to survive small renames in the apps. -->
  <div id="share-tab-claude-ai" class="share-tab-content">
  <ol class="share-steps">
- <li data-sk="V Claude.ai otvorte Settings → Connectors → „Add custom connector“." data-en="In Claude.ai open Settings → Connectors → “Add custom connector”.">V Claude.ai otvorte Settings → Connectors → „Add custom connector“.</li>
- <li data-sk="Name: Zdravomat. Do poľa Remote MCP server URL vložte adresu vyššie." data-en="Name: Oncofiles. Paste the address above into Remote MCP server URL.">Name: Zdravomat. Do poľa Remote MCP server URL vložte adresu vyššie.</li>
- <li data-sk="Polia OAuth Client ID a Secret nechajte prázdne." data-en="Leave OAuth Client ID and Secret empty.">Polia OAuth Client ID a Secret nechajte prázdne.</li>
- <li data-sk="Kliknite Add a prihláste sa tým istým Google účtom ako tu." data-en="Click Add and sign in with the same Google account as here.">Kliknite Add a prihláste sa tým istým Google účtom ako tu.</li>
+ <li data-sk="V Claude.ai otvorte Settings (Nastavenia) → Connectors a kliknite „Add custom connector“." data-en="In Claude.ai open Settings → Connectors and click “Add custom connector”.">V Claude.ai otvorte Settings (Nastavenia) → Connectors a kliknite „Add custom connector“.</li>
+ <li data-sk="Name: Zdravomat. Do poľa Remote MCP server URL vložte adresu vyššie (Kopírovať)." data-en="Name: Oncofiles. Paste the address above into Remote MCP server URL (Copy).">Name: Zdravomat. Do poľa Remote MCP server URL vložte adresu vyššie (Kopírovať).</li>
+ <li data-sk="Rozšírené nastavenia (OAuth Client ID a Secret) nechajte prázdne a kliknite Add." data-en="Leave the advanced settings (OAuth Client ID and Secret) empty and click Add.">Rozšírené nastavenia (OAuth Client ID a Secret) nechajte prázdne a kliknite Add.</li>
+ <li data-sk="Kliknite Connect a prihláste sa tým istým Google účtom ako tu." data-en="Click Connect and sign in with the same Google account as here.">Kliknite Connect a prihláste sa tým istým Google účtom ako tu.</li>
+ <li data-sk="V novom chate skontrolujte, že je konektor zapnutý v ponuke nástrojov pri poli na správu. Konektor pridaný na claude.ai funguje aj v aplikácii Claude v mobile a v počítači." data-en="In a new chat, check that the connector is on in the tools menu next to the message box. A connector added on claude.ai also works in the Claude apps on your phone and computer.">V novom chate skontrolujte, že je konektor zapnutý v ponuke nástrojov pri poli na správu. Konektor pridaný na claude.ai funguje aj v aplikácii Claude v mobile a v počítači.</li>
  </ol>
+ <figure class="share-shot">
+ <img src="/guide/connect-claude.svg" alt="" width="480" height="270" loading="lazy" decoding="async">
+ <figcaption data-sk="Ilustrácia, nie snímka obrazovky: názvy menu sa môžu mierne líšiť." data-en="An illustration, not a screenshot: menu names may differ slightly.">Ilustrácia, nie snímka obrazovky: názvy menu sa môžu mierne líšiť.</figcaption>
+ </figure>
  </div>
  <div id="share-tab-chatgpt" class="share-tab-content" style="display:none">
  <ol class="share-steps">
- <li data-sk="V ChatGPT otvorte Settings → Connectors → Advanced a zapnite Developer Mode." data-en="In ChatGPT open Settings → Connectors → Advanced and turn on Developer Mode.">V ChatGPT otvorte Settings → Connectors → Advanced a zapnite Developer Mode.</li>
- <li data-sk="Kliknite „Add server“ a vložte adresu vyššie." data-en="Click “Add server” and paste the address above.">Kliknite „Add server“ a vložte adresu vyššie.</li>
+ <li data-sk="V ChatGPT otvorte Settings (Nastavenia) → Apps alebo Connectors → Advanced settings a zapnite Developer mode." data-en="In ChatGPT open Settings → Apps or Connectors → Advanced settings and turn on Developer mode.">V ChatGPT otvorte Settings (Nastavenia) → Apps alebo Connectors → Advanced settings a zapnite Developer mode.</li>
+ <li data-sk="Vytvorte novú aplikáciu alebo konektor (Create). Name: Zdravomat, MCP server URL: adresa vyššie." data-en="Create a new app or connector (Create). Name: Oncofiles, MCP server URL: the address above.">Vytvorte novú aplikáciu alebo konektor (Create). Name: Zdravomat, MCP server URL: adresa vyššie.</li>
+ <li data-sk="Ako overenie (Authentication) zvoľte OAuth, potvrďte a kliknite Create." data-en="Choose OAuth as the authentication, confirm and click Create.">Ako overenie (Authentication) zvoľte OAuth, potvrďte a kliknite Create.</li>
  <li data-sk="Prihláste sa tým istým Google účtom ako tu." data-en="Sign in with the same Google account as here.">Prihláste sa tým istým Google účtom ako tu.</li>
+ <li data-sk="V novom chate ho zapnite cez + pri poli na správu (Developer mode)." data-en="In a new chat, turn it on from the + next to the message box (Developer mode).">V novom chate ho zapnite cez + pri poli na správu (Developer mode).</li>
  </ol>
+ <figure class="share-shot">
+ <img src="/guide/connect-chatgpt.svg" alt="" width="480" height="270" loading="lazy" decoding="async">
+ <figcaption data-sk="Ilustrácia, nie snímka obrazovky: názvy menu sa môžu mierne líšiť." data-en="An illustration, not a screenshot: menu names may differ slightly.">Ilustrácia, nie snímka obrazovky: názvy menu sa môžu mierne líšiť.</figcaption>
+ </figure>
  </div>
  <div id="share-tab-claude-desktop" class="share-tab-content" style="display:none">
- <p data-sk="Do súboru claude_desktop_config.json pridajte (token vygenerujete nižšie):" data-en="Add this to claude_desktop_config.json (generate the token below):">Do súboru claude_desktop_config.json pridajte (token vygenerujete nižšie):</p>
+ <ol class="share-steps">
+ <li data-sk="V aplikácii Claude v počítači otvorte Settings (Nastavenia) → Connectors. Konektor, ktorý ste už pridali na claude.ai, tu nájdete tiež." data-en="In the Claude desktop app open Settings → Connectors. A connector you already added on claude.ai is there too.">V aplikácii Claude v počítači otvorte Settings (Nastavenia) → Connectors. Konektor, ktorý ste už pridali na claude.ai, tu nájdete tiež.</li>
+ <li data-sk="Inak kliknite „Add custom connector“, vložte adresu vyššie a prihláste sa cez Google, rovnako ako na claude.ai." data-en="Otherwise click “Add custom connector”, paste the address above and sign in with Google, the same as on claude.ai.">Inak kliknite „Add custom connector“, vložte adresu vyššie a prihláste sa cez Google, rovnako ako na claude.ai.</li>
+ <li data-sk="Iné aplikácie s podporou MCP, ktoré čítajú konfiguračný súbor, použijú adresu s tokenom (token vygenerujete nižšie):" data-en="Other MCP apps that read a configuration file use the address with a token (generate the token below):">Iné aplikácie s podporou MCP, ktoré čítajú konfiguračný súbor, použijú adresu s tokenom (token vygenerujete nižšie):</li>
+ </ol>
  <pre id="share-desktop-config" class="share-pre"></pre>
+ <figure class="share-shot">
+ <img src="/guide/connect-desktop.svg" alt="" width="480" height="270" loading="lazy" decoding="async">
+ <figcaption data-sk="Ilustrácia, nie snímka obrazovky: názvy menu sa môžu mierne líšiť." data-en="An illustration, not a screenshot: menu names may differ slightly.">Ilustrácia, nie snímka obrazovky: názvy menu sa môžu mierne líšiť.</figcaption>
+ </figure>
  </div>
  <div id="share-tab-claude-code" class="share-tab-content" style="display:none">
- <p data-sk="V termináli spustite (token vygenerujete nižšie):" data-en="Run in a terminal (generate the token below):">V termináli spustite (token vygenerujete nižšie):</p>
+ <ol class="share-steps">
+ <li data-sk="V termináli spustite príkaz nižšie." data-en="Run the command below in a terminal.">V termináli spustite príkaz nižšie.</li>
+ <li data-sk="V Claude Code napíšte /mcp, vyberte oncofiles a prihláste sa cez Google v prehliadači." data-en="In Claude Code type /mcp, pick oncofiles and sign in with Google in the browser.">V Claude Code napíšte /mcp, vyberte oncofiles a prihláste sa cez Google v prehliadači.</li>
+ <li data-sk="Bez prihlásenia v prehliadači: vygenerujte nižšie token; príkaz ho potom pridá ako hlavičku." data-en="Without the browser sign-in: generate a token below; the command then adds it as a header.">Bez prihlásenia v prehliadači: vygenerujte nižšie token; príkaz ho potom pridá ako hlavičku.</li>
+ </ol>
  <pre id="share-code-cmd" class="share-pre"></pre>
+ <figure class="share-shot">
+ <img src="/guide/connect-code.svg" alt="" width="480" height="270" loading="lazy" decoding="async">
+ <figcaption data-sk="Ilustrácia, nie snímka obrazovky." data-en="An illustration, not a screenshot.">Ilustrácia, nie snímka obrazovky.</figcaption>
+ </figure>
  </div>
  </div>
 

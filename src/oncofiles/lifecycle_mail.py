@@ -304,6 +304,9 @@ class MailContext:
     review: int = 0
     values: int = 0
     reason: str = "needs_reauth"
+    # #1172: the patient's next undone onboarding step (``onboarding.STEPS``
+    # code) or None; the welcome names it in one line
+    next_step: str | None = None
 
 
 @dataclass(frozen=True)
@@ -341,6 +344,32 @@ def _box(text: str):
 
 # ── copy (SK: Zdravomat landing tone, formal "vy"; EN: Oncofiles landing tone) ──
 
+# #1172: one line naming the next undone onboarding step (the same steps as the
+# dashboard's "First steps" card); a code without a line adds nothing.
+NEXT_STEP_TEXT = {
+    "sk": {
+        "signed_in": "Ďalší krok: prihláste sa cez Google (tlačidlo vyššie).",
+        "documents_in": "Ďalší krok: dajte do Zdravomatu prvé dokumenty (ako, píšeme nižšie).",
+        "first_ready": "Ďalší krok: počkajte, kým prečítame prvé dokumenty. Medzitým si môžete "
+        "pripojiť Claude.",
+        "ai_connected": "Ďalší krok: pripojte Zdravomat ku Claude (návod nižšie).",
+        "first_question": "Ďalší krok: opýtajte sa na svoje dokumenty vlastnými slovami.",
+    },
+    "en": {
+        "signed_in": "Your next step: sign in with Google (the button above).",
+        "documents_in": "Your next step: add your first documents (how, see below).",
+        "first_ready": "Your next step: wait until we have read your first documents. "
+        "Meanwhile you can connect Claude.",
+        "ai_connected": "Your next step: connect Oncofiles to Claude (see below).",
+        "first_question": "Your next step: ask about your documents in your own words.",
+    },
+}
+
+
+def _next_step_blocks(lang: str, c: MailContext) -> list:
+    text = NEXT_STEP_TEXT.get(lang, NEXT_STEP_TEXT["en"]).get(c.next_step or "")
+    return [_p(text)] if text else []
+
 
 def _welcome(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
     if lang == "sk":
@@ -361,6 +390,7 @@ def _welcome(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
             _h("Ako sa prihlásiť"),
             _p("Prihláste sa cez Google účtom ", Code(c.recipient), ". Heslo nepotrebujete."),
             _button("Otvoriť Zdravomat", ln.dashboard),
+            *_next_step_blocks(lang, c),
             _h("Ako dať dokumenty do Zdravomatu"),
         ]
         if c.document_address:
@@ -460,6 +490,7 @@ def _welcome(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
         _h("How you sign in"),
         _p("Sign in with Google with your account ", Code(c.recipient), ". There is no password."),
         _button("Open Oncofiles", ln.dashboard),
+        *_next_step_blocks(lang, c),
         _h("How documents get in"),
     ]
     if c.document_address:
@@ -1161,10 +1192,13 @@ async def operator_send(db, patient_id: str, kind: str, *, dry_run: bool = True)
     if dry_run:
         return {"result": "would_send", "kind": kind, "lang": patient_lang(patient)}
     target = _Target(patient_id, to, patient_lang(patient))
+    from oncofiles import onboarding
+
     ctx = MailContext(
         recipient=to,
         document_address=await _document_address(db, patient_id),
         chat=_chat_for(to),
+        next_step=await onboarding.next_step(db, patient_id),  # #1172
     )
     return {"result": await _send(db, target, "welcome", ctx, window_s=None), "kind": kind}
 
@@ -1264,10 +1298,14 @@ async def send_welcome(db, patient_id: str) -> str:
             # maintainer decision: a welcome@ trial already got the welcome reply
             _count("welcome_trial_skipped")
             return "trial_skipped"
+        from oncofiles import onboarding
+
         ctx = MailContext(
             recipient=target.to,
             document_address=await _document_address(db, patient_id),
             chat=_chat_for(target.to),
+            # #1172: the same next step as the dashboard's "First steps" card
+            next_step=await onboarding.next_step(db, patient_id),
         )
         return await _send(db, target, "welcome", ctx, window_s=None)
     except Exception as exc:  # noqa: BLE001 - never into the caller
@@ -1449,6 +1487,7 @@ PREVIEW_CONTEXT = MailContext(
     review=2,
     values=41,
     reason="needs_reauth",
+    next_step="documents_in",
 )
 
 
