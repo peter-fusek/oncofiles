@@ -105,7 +105,7 @@ async def _consent_rows(db: Database) -> list[dict]:
 
 
 def test_consent_version_is_the_approved_one():
-    assert CONSENT_VERSION == "2026-12-04"  # Slovak pages name the service Zdravomat
+    assert CONSENT_VERSION == "2026-12-04.2"  # #709: usage statistics sentence
 
 
 @pytest.mark.usefixtures("api")

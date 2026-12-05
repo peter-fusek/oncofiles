@@ -1228,6 +1228,15 @@
     .curated-ops-note { color: var(--text-muted); font-size: 0.8125rem; margin: 0 0 0.75rem; }
     .oauth-users-line { display: flex; align-items: center; gap: 0.5rem; color: var(--ink); font-size: 0.9375rem; }
     .oauth-users-line.is-warn { font-weight: 600; }
+    /* #709 adoption panel (admin only): a scrollable table with inline week bars */
+    .adoption-wrap { overflow-x: auto; max-width: 100%; }
+    .adoption-table { border-collapse: collapse; font-size: 0.8125rem; min-width: 640px; width: 100%; }
+    .adoption-table th, .adoption-table td { text-align: left; vertical-align: top; padding: 0.375rem 0.5rem; border-bottom: 1px solid var(--rule); }
+    .adoption-name { font-weight: 600; color: var(--ink); }
+    .adoption-bars { display: flex; align-items: flex-end; gap: 2px; height: 1.75rem; margin-bottom: 0.25rem; }
+    .adoption-bar { display: inline-block; width: 0.5rem; background: var(--navy); }
+    .adoption-bar.is-empty { background: transparent; border: 1px solid var(--rule); }
+    .adoption-step { display: inline-flex; align-items: center; gap: 0.25rem; margin-right: 0.5rem; white-space: nowrap; }
     .curated-ops-card { border: 1px solid var(--border); border-radius: 10px; padding: 0.75rem 1rem; margin-bottom: 0.75rem; }
     .curated-ops-card h3 { margin: 0 0 0.25rem; font-size: 0.95rem; }
     .curated-ops-meta { color: var(--text-muted); font-size: 0.8125rem; margin-bottom: 0.5rem; overflow-wrap: anywhere; }

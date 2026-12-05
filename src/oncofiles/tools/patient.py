@@ -470,6 +470,47 @@ async def lifecycle_send(
     return json.dumps(out, ensure_ascii=False)
 
 
+async def adoption_digest_send(ctx: Context, dry_run: bool = True) -> str:
+    """Send this week's adoption digest NOW to NOTIFY_TO_EMAIL (admin, operator, #709).
+
+    A one-off preview of the Monday mail: it never touches the once-per-week
+    marker, so the scheduled Monday digest still goes out. Ignores
+    ADOPTION_DIGEST_ENABLED; ADOPTION_DIGEST_NAMES still decides names vs
+    slugs. Dry run (default) reports counts only; a real run leaves one
+    activity_log row (result code, caller as keyed hash).
+
+    Args:
+        dry_run: True (default) reports only; False sends.
+    """
+    from oncofiles import adoption_digest
+    from oncofiles.constants import SYSTEM_NO_PATIENT
+    from oncofiles.models import ActivityLogEntry
+    from oncofiles.secrets_keys import caller_email_hash
+    from oncofiles.tools._helpers import _caller_email, _require_admin_or_raise
+
+    try:
+        _require_admin_or_raise("adoption_digest_send")
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)})
+    db = _get_db(ctx)
+    out = await adoption_digest.send_test(db, dry_run=bool(dry_run))
+    out["dry_run"] = bool(dry_run)
+    if not dry_run:
+        await db.insert_activity_log(
+            ActivityLogEntry(
+                patient_id=SYSTEM_NO_PATIENT,
+                session_id="adoption-digest-send",
+                agent_id="mcp",
+                tool_name="adoption_digest_send",
+                input_summary=json.dumps(
+                    {"caller_email_hash": caller_email_hash(_caller_email()), "dry_run": False}
+                ),
+                output_summary=json.dumps({"result": out.get("result"), "code": out.get("code")}),
+            )
+        )
+    return json.dumps(out, ensure_ascii=False)
+
+
 async def erase_patient(
     ctx: Context,
     patient_slug: str,
@@ -533,4 +574,5 @@ def register(mcp):
     mcp.tool(annotations=READ_ONLY)(list_patient_tokens)
     mcp.tool()(revoke_patient_tokens)
     mcp.tool()(lifecycle_send)
+    mcp.tool()(adoption_digest_send)
     mcp.tool()(erase_patient)

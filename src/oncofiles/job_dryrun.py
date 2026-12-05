@@ -12,7 +12,10 @@ One subcommand per job (``memory_check`` touches no DB and has none).
 ``oauth_token_cleanup`` (the MCP OAuth token cleanup loop) needs no data
 directory and no option, nor does ``chat_history_retention`` (the #1022
 chat history loop: rows it would move to the trash and purge with
-``CHAT_RETENTION_MODE=on``). ``dashboard_access_log_retention`` (the #868
+``CHAT_RETENTION_MODE=on``) or ``adoption_retention`` (the #709 loop:
+raw ``activity_log`` rows past 180 days and ``usage_daily`` rollups past 13
+months it would delete with ``ADOPTION_RETENTION_MODE=on``).
+``dashboard_access_log_retention`` (the #868
 access log retention loop) takes ``--retention-days`` (stands for
 ``DASHBOARD_ACCESS_LOG_RETENTION_DAYS``, default 90, clamped to 30 like the
 job) and needs no data directory. ``inbound_maintenance``
@@ -36,7 +39,8 @@ quarantine files live under ``<data-dir>/quarantine``. Guarantees, like ``oncofi
   SMTP call is possible.
 * **The production predicates.** The SQL is ``oncofiles.holding_sql`` /
   ``oncofiles.inbound_sql`` / ``oncofiles.access_log_sql`` /
-  ``oncofiles.oauth_cleanup_sql`` / ``oncofiles.chat_retention_sql``, the very
+  ``oncofiles.oauth_cleanup_sql`` / ``oncofiles.chat_retention_sql`` /
+  ``oncofiles.adoption_sql``, the very
   statements the ``database`` helpers run for the jobs (and the purge's own
   path checks, ``purge_plan``), and the limits are the jobs' own constants,
   so the counts cannot drift.
@@ -643,8 +647,50 @@ def dry_chat_history_retention(conn: sqlite3.Connection, *, now: datetime, **_op
     }
 
 
+# ── adoption_retention (#709) ───────────────────────────────────────────
+
+
+def dry_adoption_retention(conn: sqlite3.Connection, *, now: datetime, **_opts) -> dict:
+    """What one ``adoption_retention`` run with ``ADOPTION_RETENTION_MODE=on``
+    would delete now: raw ``activity_log`` rows past 180 days and
+    ``usage_daily`` rollups past 13 months, with the production predicates
+    (``oncofiles.adoption_sql``). Counts only (``usage_daily`` is None on a
+    copy made before migration 118)."""
+    from oncofiles import adoption_sql as q
+
+    activity_total = _count(conn, "SELECT COUNT(*) FROM activity_log")
+    would_activity = _count(
+        conn,
+        f"SELECT COUNT(*) FROM activity_log WHERE {q.ACTIVITY_WHERE}",
+        (q.activity_cutoff(now),),
+    )
+    has_usage = _count(
+        conn, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='usage_daily'"
+    )
+    usage_total = would_usage = None
+    if has_usage:
+        usage_total = _count(conn, "SELECT COUNT(*) FROM usage_daily")
+        would_usage = _count(
+            conn,
+            f"SELECT COUNT(*) FROM usage_daily WHERE {q.USAGE_WHERE}",
+            (q.usage_cutoff(now),),
+        )
+    return {
+        "activity_keep_days": q.ACTIVITY_KEEP_DAYS,
+        "usage_keep_months": q.USAGE_KEEP_MONTHS,
+        "activity_cutoff": q.activity_cutoff(now),
+        "usage_cutoff": q.usage_cutoff(now),
+        "activity_rows_total": activity_total,
+        "would_delete_activity": would_activity,
+        "activity_chunks": -(-would_activity // q.CHUNK_ROWS),
+        "usage_rows_total": usage_total,
+        "would_delete_usage": would_usage,
+    }
+
+
 # job name -> counting function (conn, now=, data_dir=, **options) -> dict
 JOBS: dict[str, Callable[..., dict]] = {
+    "adoption_retention": dry_adoption_retention,
     "chat_history_retention": dry_chat_history_retention,
     "holding_move": dry_holding_move,
     "inbound_maintenance": dry_inbound_maintenance,

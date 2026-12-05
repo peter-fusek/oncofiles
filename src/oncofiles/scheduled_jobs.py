@@ -32,6 +32,8 @@ from typing import Any
 
 from oncofiles import (
     access_log_loop,
+    adoption_digest,
+    adoption_retention,
     auto_extract_loop,
     chat_retention,
     erase_retention,
@@ -144,6 +146,27 @@ CATALOGUE: dict[str, tuple[str, str, str, str, str]] = {
         "Chat history older than 90 days moves to the trash and its text is deleted 30 days "
         "later; controlled by CHAT_RETENTION_MODE (off by default) "
         "(runs also with SYNC_ENABLED=false)",
+    ),
+    # Lifespan loops (oncofiles.adoption_retention / adoption_digest), #709.
+    adoption_retention.JOB_ID: (
+        "infra",
+        "Retencia štatistík používania",
+        "Usage statistics retention",
+        "Zmazanie surových záznamov volaní starších ako 180 dní a denných súhrnov "
+        "používania starších ako 13 mesiacov; riadi ADOPTION_RETENTION_MODE "
+        "(predvolene vypnuté) (beží aj pri SYNC_ENABLED=false)",
+        "Delete raw call records older than 180 days and daily usage rollups older than "
+        "13 months; controlled by ADOPTION_RETENTION_MODE (off by default) "
+        "(runs also with SYNC_ENABLED=false)",
+    ),
+    adoption_digest.JOB_ID: (
+        "infra",
+        "Týždenný prehľad používania",
+        "Weekly usage digest",
+        "E-mail správcovi v pondelok od 7:00 (počty); riadi ADOPTION_DIGEST_ENABLED "
+        "(predvolene vypnuté) (beží aj pri SYNC_ENABLED=false)",
+        "E-mail to the operator on Monday from 07:00 (counts); controlled by "
+        "ADOPTION_DIGEST_ENABLED (off by default) (runs also with SYNC_ENABLED=false)",
     ),
     # A lifespan loop (oncofiles.erase_retention), not an APScheduler job (#856).
     erase_retention.JOB_ID: (
@@ -285,6 +308,8 @@ INTERVAL_LOOPS = {
     **inbound_loop.JOBS,
     **access_log_loop.JOBS,
     **chat_retention.JOBS,
+    **adoption_retention.JOBS,
+    **adoption_digest.JOBS,
     **oauth_cleanup_loop.JOBS,
     **memory_check_loop.JOBS,
     **auto_extract_loop.JOBS,

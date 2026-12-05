@@ -1,0 +1,171 @@
+"""#709 admin adoption view: who uses Oncofiles, through which channel (counts only).
+
+``overview(db, weeks=8)`` builds the payload of ``GET /api/admin/adoption``
+(admin only, ``server._require_admin``) and of the weekly digest
+(``adoption_digest``). Per active patient (display name and slug, shown to
+admins only by maintainer decision 2026-12-04; created_at, patient type,
+trial flag):
+
+* ``weekly_active_days``: distinct UTC days per ISO week with a person's
+  activity (MCP call, chat turn, or a ``usage_daily`` counter), oldest first;
+* ``mcp_by_client``: people's MCP calls by ``client_kind`` (operator traffic
+  and the poll tools of ``adoption_sql.POLL_TOOLS`` excluded);
+* ``chat_by_result``: chat turns by ``result`` (the scorecard excluded);
+* ``usage``: ``usage_daily`` signals summed over the window;
+* ``funnel``: created → Drive connected → first document → first OAuth MCP
+  call → first chat turn → active in week 2 (true / false, or null while the
+  second week is not over).
+
+Totals: WAU / MAU (distinct keyed caller hashes of OAuth MCP calls, dashboard
+chat turns and dashboard sign-ins), the top ten user tools and the error rate
+of people's MCP calls. All queries run one after another and are bounded by
+the window (the funnel's first instants read the whole retained log).
+Never a document, a filename, a value or an address.
+"""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from datetime import UTC, date, datetime, timedelta
+
+from oncofiles import adoption_sql as q
+
+WEEKS_DEFAULT = 8
+WEEKS_MAX = 26
+TOP_TOOLS = 10
+
+
+def clamp_weeks(raw) -> int:
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        return WEEKS_DEFAULT
+    return max(1, min(WEEKS_MAX, n))
+
+
+def week_key(day: date) -> str:
+    y, w, _ = day.isocalendar()
+    return f"{y}-W{w:02d}"
+
+
+def week_keys(today: date, weeks: int) -> list[str]:
+    monday = today - timedelta(days=today.weekday())
+    return [week_key(monday - timedelta(weeks=i)) for i in range(weeks - 1, -1, -1)]
+
+
+def _day(raw: str) -> date | None:
+    try:
+        return date.fromisoformat(str(raw)[:10])
+    except ValueError:
+        return None
+
+
+def _patient_type(pid: str) -> str:
+    try:
+        from oncofiles.patient_context import get_context
+
+        return str(get_context(pid).get("patient_type") or "oncology")
+    except Exception:  # noqa: BLE001 - an unknown context is the default type
+        return "oncology"
+
+
+async def overview(db, *, weeks: int = WEEKS_DEFAULT, now: datetime | None = None) -> dict:
+    now = (now or datetime.now(UTC)).astimezone(UTC)
+    today = now.date()
+    keys = week_keys(today, weeks)
+    since_day = today - timedelta(days=today.weekday()) - timedelta(weeks=weeks - 1)
+    since = since_day.isoformat() + "T00:00:00Z"
+
+    # sequential: one DB connection
+    patients = await db.adoption_patients()
+    mcp = await db.adoption_mcp_rows(since=since)
+    chat = await db.adoption_chat_rows(since=since)
+    usage_rows = await db.usage_daily_rows(since=since_day.isoformat())
+    funnel_rows = await db.adoption_funnel_rows()
+    week2 = await db.adoption_week2_active()
+    wau = await db.adoption_distinct_callers(since=q.ts(now - timedelta(days=7)))
+    mau = await db.adoption_distinct_callers(since=q.ts(now - timedelta(days=30)))
+
+    active: dict[str, set[date]] = defaultdict(set)
+    by_client: dict[str, Counter] = defaultdict(Counter)
+    by_result: dict[str, Counter] = defaultdict(Counter)
+    usage: dict[str, Counter] = defaultdict(Counter)
+    tools: Counter = Counter()
+    calls = errors = 0
+    for r in mcp:
+        pid, n = r["patient_id"], int(r["n"])
+        d = _day(r["day"])
+        if d:
+            active[pid].add(d)
+        by_client[pid][r["client_kind"] or "other"] += n
+        tools[r["tool_name"]] += n
+        calls += n
+        errors += n if r["status"] == "error" else 0
+    for r in chat:
+        pid, n = r["patient_id"], int(r["n"])
+        d = _day(r["day"])
+        if d:
+            active[pid].add(d)
+        by_result[pid][r["result"] or "unknown"] += n
+    for r in usage_rows:
+        pid = r["patient_id"]
+        d = _day(r["usage_date"])
+        if d:
+            active[pid].add(d)
+        usage[pid][r["signal"]] += int(r["event_count"])
+
+    out_patients = []
+    for p in patients:
+        pid = p["patient_id"]
+        weekly = Counter(week_key(d) for d in active.get(pid, ()))
+        f = funnel_rows.get(pid, {})
+        created = p.get("created_at")
+        created_day = _day(created) if created else None
+        if pid in week2:
+            w2 = True
+        elif created_day and today >= created_day + timedelta(days=14):
+            w2 = False
+        else:
+            w2 = None
+        out_patients.append(
+            {
+                "patient_id": pid,
+                "slug": p.get("slug") or "",
+                "display_name": p.get("display_name") or "",
+                "created_at": created,
+                "patient_type": _patient_type(pid),
+                "trial": bool(p.get("trial")),
+                "weekly_active_days": [weekly.get(k, 0) for k in keys],
+                "mcp_by_client": dict(sorted(by_client.get(pid, Counter()).items())),
+                "chat_by_result": dict(sorted(by_result.get(pid, Counter()).items())),
+                "usage": dict(sorted(usage.get(pid, Counter()).items())),
+                "funnel": {
+                    "created_at": created,
+                    "drive_connected_at": f.get("drive_connected_at"),
+                    "first_document_at": f.get("first_document_at"),
+                    "first_oauth_mcp_at": f.get("first_oauth_mcp_at"),
+                    "first_chat_at": f.get("first_chat_at"),
+                    "active_week2": w2,
+                },
+            }
+        )
+    return {
+        "generated_at": q.ts(now),
+        "weeks": keys,
+        "since": since_day.isoformat(),
+        "poll_tools_excluded": list(q.POLL_TOOLS),
+        "people_auth_methods": list(q.PEOPLE_AUTH_METHODS),
+        "patients": out_patients,
+        "totals": {
+            "wau": wau,
+            "mau": mau,
+            "mcp_calls": calls,
+            "mcp_errors": errors,
+            "error_rate": round(errors / calls, 4) if calls else None,
+            "top_tools": [{"tool": t, "calls": n} for t, n in tools.most_common(TOP_TOOLS)],
+            "chat_turns": sum(sum(c.values()) for c in by_result.values()),
+            "active_patients_this_week": sum(
+                1 for p in out_patients if p["weekly_active_days"] and p["weekly_active_days"][-1]
+            ),
+        },
+    }
