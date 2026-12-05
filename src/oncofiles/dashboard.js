@@ -211,6 +211,7 @@
     // ── Patient state ─────────────────────────────────────────────────
     var currentPatientId = localStorage.getItem('oncofiles_patient_id') || '';
     var patientsCache = [];
+    var patientsListOk = false;  // #1159: /api/patients answered at least once
 
     /** #898: the same-origin /authorize URL to return to after sign-in, or ''.
         Declared before init() runs, so its initializer never resets it. */
@@ -3711,6 +3712,7 @@
           if (!resp.ok) return;
           data = await resp.json();
         }
+        patientsListOk = true;
 
         // Handle both new format {own, admin} and legacy array format
         var ownPatients = data.own || data;
@@ -3731,6 +3733,9 @@
           emptyOpt.value = '';
           emptyOpt.textContent = dashLang === 'sk' ? 'Žiadny pacient' : 'No patients';
           select.appendChild(emptyOpt);
+          // #1159: a remembered id of another session is no patient of this one.
+          currentPatientId = '';
+          isAdminMode = false;
           return;
         }
 
@@ -5474,8 +5479,32 @@
       });
     }
 
+    // #1159: patient-scoped routes are called only while a patient is selected
+    // and is in the list the server returned (never for an admin session with
+    // no active patient, nor a fresh sign-in before the wizard created one):
+    // every such call was an #868 acl_refused row.
+    function hasActivePatient() {
+      if (DEMO) return true;
+      return !!currentPatientId && patientsCache.some(function(p) {
+        return p.patient_id === currentPatientId;
+      });
+    }
+
+    function showNoPatientState() {
+      hideSkeletons();
+      setConnectionState('ok');
+      tableMessage('Zatiaľ nie je vybraný žiadny pacient.', 'No patient selected yet.');
+      var pill = document.getElementById('budget-pill');
+      if (pill) pill.style.display = 'none';
+    }
+
     async function refresh() {
       hideError();
+      if (!hasActivePatient()) {
+        // /api/patients is not patient-scoped: retry it only when it never answered.
+        if (!patientsListOk) await loadPatients();
+        if (!hasActivePatient()) { showNoPatientState(); return; }
+      }
       setConnectionState('loading');
 
       // Stale-while-revalidate: render last known state instantly so the UI
