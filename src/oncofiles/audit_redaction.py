@@ -137,7 +137,15 @@ ENUM_VALUES: dict[str, frozenset[str]] = {
     "reasoning_marker": frozenset({"on", "off"}),
     # the dry re-OCR compare's per-job prompt (#1059), mirrored from reocr.OCR_PROMPTS
     "ocr_prompt": frozenset({"plain", "stamp", "handwriting", "stamp+handwriting"}),
+    # outreach CRM codes (#1175), mirrored from oncofiles.outreach (a test keeps them equal)
+    "stage": frozenset(
+        {"candidate", "proposed", "sent_waiting", "replied", "waiting_trigger", "closed"}
+    ),
+    "waiting_on": frozenset({"caregiver", "agent", "response", "trigger", "nobody"}),
+    "actor": frozenset({"agent", "dashboard", "chat", "operator"}),
 }
+# expected_version of the outreach tools (#1175) is a counter, safe as an int.
+INT_KEYS = INT_KEYS | {"expected_version"}
 
 
 def _is_int(v: Any) -> bool:

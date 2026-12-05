@@ -436,6 +436,17 @@ _SPECS: dict[str, _Spec] = {
     "patient_member_role": _from("oncofiles.database._members", "MEMBER_ROLES"),
     "patient_member_status": _from("oncofiles.database._members", "MEMBER_STATUSES"),
     "patient_member_mail_kind": _from("oncofiles.database._members", "MEMBER_MAIL_KINDS"),
+    # outreach CRM (#1175)
+    "outreach_stage": _from("oncofiles.outreach", "STAGES"),
+    "outreach_waiting_on": _from("oncofiles.outreach", "WAITING_ON"),
+    "outreach_lead_type": _from("oncofiles.outreach", "LEAD_TYPES"),
+    "outreach_channel": _from("oncofiles.outreach", "CHANNELS"),
+    "outreach_contact_status": _from("oncofiles.outreach", "CONTACT_STATUSES"),
+    "outreach_trigger_type": _from("oncofiles.outreach", "TRIGGER_TYPES"),
+    "outreach_direction": _from("oncofiles.outreach", "DIRECTIONS"),
+    "outreach_actor": _from("oncofiles.outreach", "ACTORS"),
+    "outreach_event_action": _from("oncofiles.outreach", "EVENT_ACTIONS"),
+    "outreach_lang": _from("oncofiles.outreach", "LANGS"),
 }
 
 # (table, column) → domain. Every enum-like column is here, in
@@ -534,6 +545,19 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("patient_members", "status"): "patient_member_status",
     ("patient_member_mails", "kind"): "patient_member_mail_kind",
     ("patient_members", "mail_lang"): "language",
+    ("outreach_leads", "stage"): "outreach_stage",
+    ("outreach_leads", "waiting_on"): "outreach_waiting_on",
+    ("outreach_leads", "lead_type"): "outreach_lead_type",
+    ("outreach_leads", "channel"): "outreach_channel",
+    ("outreach_leads", "contact_status"): "outreach_contact_status",
+    ("outreach_leads", "trigger_type"): "outreach_trigger_type",
+    ("outreach_leads", "draft_lang"): "outreach_lang",
+    ("outreach_leads", "updated_via"): "outreach_actor",
+    ("outreach_messages", "direction"): "outreach_direction",
+    ("outreach_messages", "channel"): "outreach_channel",
+    ("outreach_messages", "created_via"): "outreach_actor",
+    ("outreach_events", "action"): "outreach_event_action",
+    ("outreach_events", "actor"): "outreach_actor",
 }
 
 # Codes used as keys into a reference table or an external code system that this
@@ -582,6 +606,10 @@ FREE_TEXT_BY_DESIGN: dict[tuple[str, str], str] = {
     "decision (open set, grows with the routes)",
     ("auto_extract_state", "result_code"): "outcome code of the last attempt (#1137): a job "
     "result or skip code, or an exception class name (open set)",
+    ("outreach_leads", "person_role"): "the contact person's job title as the caller "
+    "writes it (#1175)",
+    ("outreach_leads", "contact_source"): "where the work contact was found, as the caller "
+    "describes it (#1175); the URL is contact_source_url",
 }
 
 
@@ -1044,6 +1072,74 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "same_segment_label": ("Rovnaký segment", "Same segment label"),
         "overlapping_segment": ("Prekrývajúce sa segmenty", "Overlapping segments"),
         "adjacent_segment": ("Susedný segment", "Adjacent segment"),
+    },
+    "outreach_stage": {
+        "candidate": ("Kandidát", "Candidate"),
+        "proposed": ("Návrh na schválenie", "Proposed for approval"),
+        "sent_waiting": ("Odoslané, čaká sa", "Sent, awaiting a reply"),
+        "replied": ("Odpovedali", "Replied"),
+        "waiting_trigger": ("Čaká na spúšťač", "Waiting for a trigger"),
+        "closed": ("Uzavreté", "Closed"),
+    },
+    "outreach_waiting_on": {
+        "caregiver": ("Opatrovateľ", "Caregiver"),
+        "agent": ("Agent", "Agent"),
+        "response": ("Odpoveď adresáta", "The addressee's reply"),
+        "trigger": ("Spúšťač", "Trigger"),
+        "nobody": ("Nikto", "Nobody"),
+    },
+    "outreach_lead_type": {
+        "trial_site": ("Centrum klinickej štúdie", "Trial site"),
+        "sponsor": ("Sponzor štúdie", "Trial sponsor"),
+        "manufacturer": ("Výrobca", "Manufacturer"),
+        "expert": ("Odborník", "Expert"),
+        "home_centre": ("Domovské centrum", "Home centre"),
+    },
+    "outreach_channel": {
+        "email": ("E-mail", "E-mail"),
+        "phone": ("Telefón", "Phone"),
+        "web_form": ("Webový formulár", "Web form"),
+        "letter": ("List", "Letter"),
+        "in_person": ("Osobne", "In person"),
+        "video_call": ("Videohovor", "Video call"),
+        "other": ("Iné", "Other"),
+    },
+    "outreach_contact_status": {
+        "verified": ("Kontakt overený", "Contact verified"),
+        "needs_verification": ("Kontakt treba overiť", "Contact needs verification"),
+    },
+    "outreach_trigger_type": {
+        "study": ("Štúdia", "Study"),
+        "signal": ("Signál", "Signal"),
+        "state": ("Stav pacienta", "Patient state"),
+    },
+    "outreach_direction": {
+        "sent": ("Odoslané", "Sent"),
+        "received": ("Prijaté", "Received"),
+        "internal": ("Interná poznámka", "Internal note"),
+    },
+    "outreach_actor": {
+        "agent": ("Agent", "Agent"),
+        "dashboard": ("Dashboard", "Dashboard"),
+        "chat": ("Chat", "Chat"),
+        "operator": ("Operátor", "Operator"),
+    },
+    "outreach_event_action": {
+        "lead_created": ("Kontakt pridaný", "Lead created"),
+        "lead_updated": ("Kontakt upravený", "Lead updated"),
+        "stage_set": ("Zmenená fáza", "Stage changed"),
+        "message_added": ("Pridaná správa", "Message added"),
+    },
+    "outreach_lang": {
+        "sk": ("Slovenčina", "Slovak"),
+        "cs": ("Čeština", "Czech"),
+        "en": ("Angličtina", "English"),
+        "de": ("Nemčina", "German"),
+        "hu": ("Maďarčina", "Hungarian"),
+        "pl": ("Poľština", "Polish"),
+        "fr": ("Francúzština", "French"),
+        "it": ("Taliančina", "Italian"),
+        "es": ("Španielčina", "Spanish"),
     },
     "inbound_claimed_job_state": {
         "pending": ("Čaká na overenie", "Pending verification"),

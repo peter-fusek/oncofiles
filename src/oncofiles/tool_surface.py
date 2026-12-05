@@ -85,6 +85,15 @@ USER_TOOLS: frozenset[str] = frozenset(
         "verify_fact",
         # lesion identity across imaging examinations: a person's decision (#1102)
         "confirm_lesion_link",
+        # outreach CRM: leads + communication history, records only (#1175)
+        "outreach_list",
+        "outreach_get",
+        "outreach_due",
+        "outreach_summary",
+        "outreach_upsert_lead",
+        "outreach_add_message",
+        "outreach_set_stage",
+        "outreach_import",
         # clinical records
         "add_clinical_record",
         "add_clinical_record_note",

@@ -45,7 +45,10 @@ is the one source, not repeated here.
   reject of a lesion link across imaging examinations, #1102; when the later
   lesion's document is curated the decision is also journaled into its sidecar,
   front-matter key `lesion_link_review`, through `fact_review_outbox`, and a
-  re-index / clinical extraction restores it, #1108), `clinical_analyses`, `treatment_events`,
+  re-index / clinical extraction restores it, #1108), `outreach_leads`,
+  `outreach_messages`, `outreach_events` (the outreach CRM written through MCP,
+  #1175; Oncofiles is its system of record, nothing is deleted),
+  `clinical_analyses`, `treatment_events`,
   `document_references`, `research_entries`, `agent_state`,
   `conversation_entries` (diary, local only, never Drive), `chat_messages`
   (AES-GCM; 90 days → trash → purged 30 days later, loop ships off, #1022),
