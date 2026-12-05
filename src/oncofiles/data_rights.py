@@ -233,6 +233,7 @@ NOT_PATIENT_DATA: dict[str, str] = {
     "mcp_oauth_tokens": "MCP connector tokens of a Google account, not of a patient",
     "newsletter_subscribers": "waitlist addresses, per e-mail, not per patient",
     "session_revocations": "dashboard logout denylist",
+    "account_preferences": "language of an account, keyed hash of its address, no patient",
     "signal_sender_limits": "per-sender Signal throttle counters, keyed phone hash, no patient",
     "schema_migrations": "migration bookkeeping",
     "sqlite_sequence": "SQLite internal",

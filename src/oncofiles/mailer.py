@@ -15,6 +15,13 @@ Configuration is read from the environment at call time:
   plaintext fallback.
 - ``MAIL_FROM`` (required), e.g. ``Oncofiles <noreply@oncofiles.com>``
 - ``MAIL_REPLY_TO`` (optional, default Reply-To)
+- ``MAIL_FROM_SK`` / ``MAIL_REPLY_TO_SK`` (optional): sender and Reply-To of
+  every mail sent in Slovak (Zdravomat, e.g. ``Zdravomat <ahoj@zdravomat.sk>``),
+  chosen by :func:`sender_for`. Each falls back to ``MAIL_FROM`` /
+  ``MAIL_REPLY_TO`` while unset, so it is deploy-safe before the relay has
+  authenticated the zdravomat.sk domain. Neither oncofiles.com nor
+  zdravomat.sk has a mailbox: a Reply-To comes ONLY from the env (a read
+  inbox), never from a template or a default here.
 - ``NOTIFY_TO_EMAIL`` (admin alerts; comma-separated list allowed)
 
 Logging rule: never an address, a password, a subject or a body. A send is
@@ -86,6 +93,30 @@ def load_config() -> MailConfig | None:
 def is_configured() -> bool:
     """True when SMTP_HOST and MAIL_FROM are set (a send can be attempted)."""
     return load_config() is not None
+
+
+@dataclass(frozen=True)
+class MailSender:
+    """From + Reply-To of one mail, picked by the recipient's language."""
+
+    mail_from: str
+    reply_to: str
+    lang: str
+
+
+def sender_for(lang: str | None) -> MailSender:
+    """THE sender of a user-facing mail in ``lang`` (maintainer request
+    2026-12-05): ``sk`` = Zdravomat (``MAIL_FROM_SK`` / ``MAIL_REPLY_TO_SK``,
+    each falling back to ``MAIL_FROM`` / ``MAIL_REPLY_TO``), anything else =
+    Oncofiles (``MAIL_FROM`` / ``MAIL_REPLY_TO``). Operator mails (alerts,
+    onboarding notes) pass no sender and keep the default."""
+    if (lang or "").strip().lower() == "sk":
+        return MailSender(
+            mail_from=_env("MAIL_FROM_SK") or _env("MAIL_FROM"),
+            reply_to=_env("MAIL_REPLY_TO_SK") or _env("MAIL_REPLY_TO"),
+            lang="sk",
+        )
+    return MailSender(mail_from=_env("MAIL_FROM"), reply_to=_env("MAIL_REPLY_TO"), lang="en")
 
 
 def admin_recipients() -> list[str]:
@@ -175,6 +206,7 @@ async def send_mail(
     reply_to: str | None = None,
     tags: list[str] | None = None,
     headers: dict[str, str] | None = None,
+    sender: MailSender | None = None,
 ) -> bool:
     """Send one message; True when the relay accepted it.
 
@@ -185,6 +217,8 @@ async def send_mail(
     an automatic reply, RFC 3834): names must be plain header tokens and may
     not replace a header this function sets; values are collapsed to one line.
     A rejected header refuses the whole send (False, one WARNING).
+    ``sender`` (from :func:`sender_for`) replaces the configured From and the
+    default Reply-To; an explicit ``reply_to`` still wins.
     """
     kind = _one_line(tags[0], 40) if tags else "mail"
     cfg = load_config()
@@ -197,11 +231,13 @@ async def send_mail(
         )
         return False
     recipients = [a.strip() for a in to if a and a.strip()]
-    reply = reply_to if reply_to is not None else cfg.reply_to
+    mail_from = (sender.mail_from if sender is not None else "") or cfg.mail_from
+    default_reply = sender.reply_to if sender is not None else cfg.reply_to
+    reply = reply_to if reply_to is not None else default_reply
     if (
         not recipients
         or not all(_valid_address(a) for a in recipients)
-        or not _valid_address(cfg.mail_from)
+        or not _valid_address(mail_from)
         or (reply and not _valid_address(reply))
     ):
         logger.warning(
@@ -217,11 +253,11 @@ async def send_mail(
         return False
 
     msg = EmailMessage()
-    msg["From"] = cfg.mail_from
+    msg["From"] = mail_from
     msg["To"] = ", ".join(recipients)
     msg["Subject"] = _one_line(subject, 250)
     msg["Date"] = formatdate(localtime=False, usegmt=True)
-    domain = parseaddr(cfg.mail_from)[1].rpartition("@")[2] or None
+    domain = parseaddr(mail_from)[1].rpartition("@")[2] or None
     msg["Message-ID"] = make_msgid(domain=domain)
     if reply:
         msg["Reply-To"] = reply

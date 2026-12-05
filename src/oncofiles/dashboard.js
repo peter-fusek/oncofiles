@@ -118,9 +118,16 @@
 
     // ── Language toggle (SK/EN) ─────────────────────────────────────────
     var dashLang = localStorage.getItem('oncofiles_lang') || 'sk';
+    // ?lang=sk|en of the entry URL (the Slovak site and the site switch link
+    // here with it): the "domain" signal of a new account's initial language.
+    var entryLang = null;
 
-    function setDashLang(lang) {
+    // fromServer = true: the account's stored language applied on return, not
+    // a choice; a click (the data-action dispatcher) is an explicit choice and
+    // is stored for the account (POST /api/preferences/lang).
+    function setDashLang(lang, fromServer) {
       dashLang = lang;
+      if (fromServer !== true) saveLangChoice(lang);
       localStorage.setItem('oncofiles_lang', dashLang);
       applyDashLang();
       // names, dates and file names are formatted per language: draw them again
@@ -128,6 +135,24 @@
       if (typeof renderTable === 'function' && docsData.length) renderTable();
       if (typeof renderActivity === 'function' && activityData) renderActivity(null);
       if (typeof renderQuickLook === 'function' && quickLook && quickLook.id !== null) renderQuickLook();
+    }
+
+    function saveLangChoice(lang) {
+      if (DEMO || authMode !== 'session' || (lang !== 'sk' && lang !== 'en')) return;
+      fetch('/api/preferences/lang', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ lang: lang })
+      }).catch(function () { /* the choice still applies on this device */ });
+    }
+
+    // The account's stored language decides the dashboard language on return:
+    // an explicit choice always, a first guess only when the URL named none.
+    function applyServerLang(lang, source) {
+      if (lang !== 'sk' && lang !== 'en' || lang === dashLang) return;
+      if (source !== 'explicit' && entryLang) return;
+      setDashLang(lang, true);
     }
 
     function toggleDashLang() {
@@ -209,7 +234,7 @@
       }
       // ?lang=sk|en picks the language (the demo's hreflang links use it)
       var wantLang = params.get('lang');
-      if (wantLang === 'sk' || wantLang === 'en') { dashLang = wantLang; applyDashLang(); }
+      if (wantLang === 'sk' || wantLang === 'en') { dashLang = wantLang; entryLang = wantLang; applyDashLang(); }
       if (DEMO) {
         ensureDemoData().then(showDashboard).catch(function () {
           document.getElementById('dashboard').style.display = 'block';
@@ -308,7 +333,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ credential: response.credential })
+        body: JSON.stringify({ credential: response.credential, entry_lang: entryLang || undefined })
       })
         .then(function(r) {
           if (r.status === 403) throw new Error('Access denied — your email is not authorized');
@@ -322,6 +347,7 @@
           sessionStorage.setItem('oncofiles_auth_mode', 'session');
           sessionStorage.setItem('oncofiles_email', data.email || '');
           sessionStorage.setItem('oncofiles_name', data.name || '');
+          applyServerLang(data.ui_lang, data.ui_lang_source);
           // #898: the session cookie is set now; finish the connector's OAuth flow.
           var back = safeAuthorizeNext(authorizeNext);
           if (back) { window.location.replace(back); return; }
@@ -3692,6 +3718,7 @@
         var isAdmin = data.is_admin || false;
         isGlobalAdmin = isAdmin;
         chatEnabled = !!data.chat_enabled;  // #1023: the server's CHAT_ENABLED
+        applyServerLang(data.ui_lang, data.ui_lang_source);
 
         // Build combined cache (own + admin)
         patientsCache = ownPatients.concat(adminPatients);

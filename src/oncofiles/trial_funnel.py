@@ -115,6 +115,14 @@ def _recipient(patient) -> str:
     return first_recipient(getattr(patient, "caregiver_email", "") or "")
 
 
+async def _sender_of(db, to: str, patient):
+    """Zdravomat or Oncofiles sender by the recipient's language (trials
+    default to Slovak, maintainer decision)."""
+    from oncofiles import account_prefs, mailer
+
+    return mailer.sender_for(await account_prefs.mail_lang(db, to, patient=patient, default="sk"))
+
+
 def _rate_ok(now: float) -> bool:
     while _sent_times and now - _sent_times[0] > 3600:
         _sent_times.pop(0)
@@ -153,6 +161,7 @@ async def send_due_ready_mails(db) -> int:
             body,
             tags=["trial_ready"],
             headers={"Auto-Submitted": "auto-generated"},
+            sender=await _sender_of(db, to, patient),
         )
         if not ok:
             await db.clear_trial_event("ready_mail_sent_at", patient_id=pid, at=at)
@@ -230,7 +239,9 @@ async def send_due_end_mails(db) -> int:
         if not await db.note_trial_event("end_mail_sent_at", patient_id=pid, at=at):
             continue  # claimed by another run
         subject, body = end_text()
-        ok = await mailer.send_mail([to], subject, body, tags=["trial_ended"])
+        ok = await mailer.send_mail(
+            [to], subject, body, tags=["trial_ended"], sender=await _sender_of(db, to, patient)
+        )
         if not ok:
             await db.clear_trial_event("end_mail_sent_at", patient_id=pid, at=at)
             _end_last_failed[pid] = now

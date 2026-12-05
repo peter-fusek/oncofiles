@@ -45,7 +45,8 @@ class LifecycleMailMixin(DatabaseBase):
     async def lifecycle_mail_state(self, *, patient_id: str, kind: str) -> dict | None:
         """The row of one patient and kind (instants and counts), or None."""
         async with self.db.execute(
-            "SELECT kind, sent_at, previous_sent_at, failed_at, sent_count, review_count "
+            "SELECT kind, sent_at, previous_sent_at, failed_at, sent_count, review_count, "
+            "resent_at, resend_count "
             "FROM lifecycle_mail_log WHERE patient_id = ? AND kind = ?",
             (patient_id, _kind(kind)),
         ) as cursor:
@@ -89,6 +90,18 @@ class LifecycleMailMixin(DatabaseBase):
             "UPDATE lifecycle_mail_log SET sent_count = sent_count + 1, failed_at = NULL, "
             f"updated_at = {_NOW} WHERE patient_id = ? AND kind = ? AND sent_at = ?",
             (require_patient_id(patient_id), _kind(kind), at),
+        )
+        await self.db.commit()
+
+    async def note_lifecycle_resend(self, *, patient_id: str, kind: str, at: str) -> None:
+        """An operator re-send the relay accepted (``resent_at``, ``resend_count``
+        + 1); ``sent_at`` of the first send is never touched (migration 119)."""
+        await self._ensure_lifecycle_row(patient_id=patient_id, kind=kind)
+        await self.db.execute(
+            "UPDATE lifecycle_mail_log SET resent_at = ?, "
+            "resend_count = COALESCE(resend_count, 0) + 1, "
+            f"updated_at = {_NOW} WHERE patient_id = ? AND kind = ?",
+            (at, require_patient_id(patient_id), _kind(kind)),
         )
         await self.db.commit()
 
