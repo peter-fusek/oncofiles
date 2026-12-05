@@ -1708,16 +1708,52 @@ def _done(stats: Stats, t0: float, n_citations: int, lang: str) -> dict:
     return data
 
 
-async def _audit(db, pid, principal, stats: Stats, seconds: float, error_code, lang=None) -> None:
-    """One ``activity_log`` row per turn: counts and codes, the caller as a keyed hash."""
-    from oncofiles.models import ActivityLogEntry
+SIGNAL_PRINCIPAL_PREFIX = "signal:"
+SCORECARD_PRINCIPAL_PREFIX = "chat-scorecard"
 
+
+def turn_identity(principal: str) -> tuple[str, str, str | None]:
+    """(channel, auth_method, caller hash) of a chat turn's principal (#709).
+
+    * the background scorecard (``chat-scorecard:<row>``, or any turn in the
+      scorecard's background context): ``scorecard``, no caller;
+    * Signal (``signal:<sender hash prefix>``): ``signal``, the caller is that
+      keyed sender hash prefix itself (never a number);
+    * otherwise the dashboard session e-mail: ``dashboard`` /
+      ``dashboard_session``, the caller its keyed ``caller_email_hash``.
+    """
+    p = principal or ""
+    if _background() or p.startswith(SCORECARD_PRINCIPAL_PREFIX):
+        return "scorecard", "scorecard", None
+    if p.startswith(SIGNAL_PRINCIPAL_PREFIX):
+        return "signal", "signal", p[len(SIGNAL_PRINCIPAL_PREFIX) :] or None
     try:
         from oncofiles.secrets_keys import caller_email_hash
 
-        caller = caller_email_hash(principal)
+        caller = caller_email_hash(p)
     except Exception:  # noqa: BLE001 - no key configured: no hash
         caller = None
+    return "dashboard", "dashboard_session", caller
+
+
+def turn_result(stats: Stats, error_code) -> str:
+    """answered | not_found | refused | error (``usage.CHAT_TURN_RESULTS``)."""
+    if error_code is not None:
+        return "error"
+    if stats.result in ("answered", "refused"):
+        return stats.result
+    return "not_found"  # not_found, grounding_replaced: the safe not-found text
+
+
+async def _audit(db, pid, principal, stats: Stats, seconds: float, error_code, lang=None) -> None:
+    """One ``activity_log`` row per turn: counts and codes, the caller as a keyed hash.
+
+    #709: ``auth_method``, ``caller_email_hash``, ``result`` and ``channel``
+    are columns too, so a turn can be attributed and counted per result.
+    """
+    from oncofiles.models import ActivityLogEntry
+
+    channel, auth_method, caller = turn_identity(principal)
     summary = {
         "route": stats.route,
         "result": stats.result if error_code is None else "error",
@@ -1754,6 +1790,10 @@ async def _audit(db, pid, principal, stats: Stats, seconds: float, error_code, l
                 output_summary=json.dumps(summary, sort_keys=True),
                 duration_ms=int(seconds * 1000),
                 status="ok" if error_code is None else "error",
+                auth_method=auth_method,
+                caller_email_hash=caller,
+                result=turn_result(stats, error_code),
+                channel=channel,
             )
         )
     except Exception as exc:  # noqa: BLE001 - the audit never changes the answer

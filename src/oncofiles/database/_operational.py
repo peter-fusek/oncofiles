@@ -100,8 +100,9 @@ class OperationalMixin:
                 """
                 INSERT INTO activity_log
                     (session_id, agent_id, tool_name, input_summary, output_summary,
-                     duration_ms, status, error_message, tags, patient_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     duration_ms, status, error_message, tags, patient_id,
+                     auth_method, caller_email_hash, client_kind, result, channel)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     entry.session_id,
@@ -114,6 +115,11 @@ class OperationalMixin:
                     entry.error_message,
                     entry.tags,
                     entry.patient_id,
+                    entry.auth_method,
+                    entry.caller_email_hash,
+                    entry.client_kind,
+                    entry.result,
+                    entry.channel,
                 ),
             )
             await self.db.commit()

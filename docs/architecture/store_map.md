@@ -62,7 +62,8 @@ is the one source, not repeated here.
   handled, #1137; never deleted),
   `inbound_quarantine_tokens`, `lifecycle_mail_log` (lifecycle e-mail throttle
   state per patient and kind, #1136), `curated_runs`, `sync_history`,
-  `onboarding_events`, `activity_log`, `prompt_log` (90 days),
+  `onboarding_events`, `activity_log` (raw rows 180 days, #709 retention job), `usage_daily`
+  (daily usage counters per patient and signal, 13 months, #709), `prompt_log` (90 days),
   `dashboard_access_log` (90 days, #868), `patient_selection`,
   `session_revocations`, `signal_sender_limits`, `schema_migrations`,
   `ocr_cache_entries` (#1137: encrypted OCR readings kept from the curated

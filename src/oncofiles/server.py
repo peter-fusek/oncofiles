@@ -5255,6 +5255,36 @@ async def _dashboard_write_refusal(
     )
 
 
+async def _note_dashboard_usage(
+    request: Request, db: Database, patient_id: str | None, signal: str, *, n: int = 1
+) -> None:
+    """#709: add to the patient's daily usage counter; never raises, never refuses.
+
+    Only for the patient's OWN caregiver signed in to the dashboard: an admin's
+    read-only view, the operator bearer and the no-access sentinel count
+    nothing. ``session`` counts once per session tid per patient per UTC day
+    (in-memory dedupe, checked before any DB call). Counts only.
+    """
+    from oncofiles import usage
+
+    try:
+        if not patient_id or patient_id == NO_PATIENT_ACCESS_SENTINEL:
+            return
+        who = _get_dashboard_email(request)
+        if not who:
+            return
+        if signal == "session" and not usage.note_session(
+            _dashboard_session_key(request, who), patient_id
+        ):
+            return
+        patient = await db.get_patient(patient_id)
+        if patient is None or not _email_matches_caregiver(who, patient.caregiver_email):
+            return
+        await usage.record(db, patient_id, signal, n=n)
+    except Exception as exc:  # noqa: BLE001 - a counter never changes the answer
+        logger.debug("usage: dashboard counter skipped (%s)", type(exc).__name__)
+
+
 async def _audit_body_refusal(
     request: Request, db: Database, email: str | None, is_admin: bool, patient_id: str | None
 ) -> None:
@@ -6156,6 +6186,8 @@ async def api_documents(request: Request) -> JSONResponse:
             # snapshot of THIS patient (no Drive call here; #921 follow-up)
             inbox_items=inbox_snapshot(patient_id),
         )
+        # #709: one dashboard session per tid, patient and UTC day (counts only)
+        await _note_dashboard_usage(request, db, patient_id, "session")
         return JSONResponse(result)
     except Exception:
         logger.exception("API documents endpoint error")
@@ -6279,6 +6311,7 @@ async def api_doc_detail(request: Request) -> JSONResponse:
             for p in page_rows
         ]
 
+        await _note_dashboard_usage(request, db, patient_id, "doc_detail_open")  # #709
         return JSONResponse(
             {
                 "id": doc.id,
@@ -6318,7 +6351,8 @@ async def api_doc_thumbnails(request: Request) -> JSONResponse:
     documents are all ``null`` (#590); so is everything while
     ``GOOGLE_INTEGRATION_ENABLED`` is off or the caller has no patient.
     400 ``{"error": <code>}`` for a malformed query. ``Cache-Control:
-    private, no-store``. Drive is only read; no DB write.
+    private, no-store``. Drive is only read; the only DB write is the #709
+    ``quicklook_open`` usage counter for ``size=l`` (the quick look's large page).
     """
     err = _check_dashboard_auth(request)
     if err:
@@ -6347,6 +6381,8 @@ async def api_doc_thumbnails(request: Request) -> JSONResponse:
             google_enabled=GOOGLE_INTEGRATION_ENABLED,
             make_clients=_create_patient_clients,
         )
+        if size == "l":  # #709: the quick look asks for one large page
+            await _note_dashboard_usage(request, db, patient_id, "quicklook_open")
         return JSONResponse({"thumbnails": thumbnails}, headers=no_store)
     except Exception as exc:
         # The type only: a message could carry a URL or a name.
@@ -7706,6 +7742,9 @@ async def api_upload(request: Request) -> JSONResponse:
     try:
         uploads = [f for f in form.getlist("files") if isinstance(f, UploadFile)]
         outcome = await dashboard_upload.handle_upload(db_inst, patient_id, uploads)
+        stored = outcome.payload.get("uploaded") if isinstance(outcome.payload, dict) else 0
+        if isinstance(stored, int) and stored > 0:  # #709: files stored, counts only
+            await _note_dashboard_usage(request, db_inst, patient_id, "upload_file", n=stored)
         return JSONResponse(outcome.payload, status_code=outcome.status)
     except Exception:
         logger.exception("API upload error")
@@ -7902,6 +7941,7 @@ async def api_patient_export(request: Request) -> Response:
         caller_email=email,
         data={"status": "started", "is_admin": bool(is_admin)},
     )
+    await _note_dashboard_usage(request, db_inst, patient_id, "export")  # #709
     slug = re.sub(r"[^a-z0-9-]+", "-", (patient.slug or "patient").lower()).strip("-")
     stamp = datetime.now(UTC).strftime("%Y%m%d")
     return StreamingResponse(
@@ -8482,6 +8522,7 @@ async def api_chat(request: Request) -> Response:
             status_code=429,
             headers={"Retry-After": str(retry_after)},
         )
+    await _note_dashboard_usage(request, db_inst, patient_id, "chat_turn")  # #709
     return StreamingResponse(
         chat_dashboard.stream(
             db_inst,

@@ -300,6 +300,12 @@ class ActivityLogEntry(BaseModel):
     status: str = "ok"
     error_message: str | None = None
     tags: str = "[]"
+    # #590/#604 caller identity, #709 adoption codes (chat_turn rows fill them)
+    auth_method: str = ""
+    caller_email_hash: str | None = None
+    client_kind: str = ""
+    result: str = ""
+    channel: str = ""
     created_at: datetime | None = None
 
 

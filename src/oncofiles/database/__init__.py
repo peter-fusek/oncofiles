@@ -34,6 +34,7 @@ from ._operational import OperationalMixin
 from ._patients import PatientsMixin
 from ._prompt_log import PromptLogMixin
 from ._trials import TrialsMixin
+from ._usage import UsageDailyMixin
 from ._verification import FactVerificationMixin
 
 
@@ -67,6 +68,7 @@ class Database(
     ChatHistoryMixin,
     ChatTraceMixin,
     OcrCacheMixin,
+    UsageDailyMixin,
     DatabaseBase,
 ):
     """Async database for document metadata: a local SQLite file via aiosqlite (#617)."""

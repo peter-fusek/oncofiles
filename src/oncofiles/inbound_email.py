@@ -2220,6 +2220,10 @@ async def _process_message(db, msg: InboundMessage, progress: JobProgress | None
             logger.info("inbound: patient %s retry later accepted=%d reason=%s", pp, accepted, code)
             return Result("retry", pp, accepted, skipped, temporary=code)
         _state.counters["mails_filed"] += 1
+        if accepted:  # #709: one mail whose files were filed (counts only, never raises)
+            from oncofiles import usage
+
+            await usage.record(db, patient_id, "inbound_mail_filed")
         for code, n in skipped.items():
             _state.counters[f"skipped_{code}"] += n
         if msg.message_id:
