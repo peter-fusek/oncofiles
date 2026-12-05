@@ -1,7 +1,9 @@
 """Lifecycle e-mails (#1136 phase 1): welcome, first documents ready, processing
 digest, needs your attention, reconnect Google Drive.
 
-Language and brand come from ``patients.preferred_lang``: ``sk`` = Zdravomat
+Language and brand come from the recipient account's explicit language
+(``account_prefs``), else ``patients.preferred_lang``: ``sk`` = Zdravomat
+(sender ``mailer.sender_for("sk")``),
 (Slovak pages on ``SK_SITE_URL`` while it is set), anything else = Oncofiles in
 English. Every mail is multipart: a full plain-text part plus an HTML part in
 the landing page's look (navy header with the text logo and the coral dot, one
@@ -220,6 +222,14 @@ def creation_lang(body: dict, *, host: str = "") -> tuple[str, str | None]:
 
 def patient_lang(patient) -> str:
     return normalise_lang(getattr(patient, "preferred_lang", None)) or DEFAULT_LANG
+
+
+async def _recipient_lang(db, to: str, patient) -> str:
+    """The recipient account's explicit language, else the patient's
+    ``preferred_lang`` (``account_prefs.mail_lang``)."""
+    from oncofiles import account_prefs
+
+    return await account_prefs.mail_lang(db, to, patient=patient, default=patient_lang(patient))
 
 
 # ── links ────────────────────────────────────────────────────────────────────
@@ -1028,7 +1038,7 @@ async def _eligible(db, patient_id: str) -> _Target | None:
         _count("recipient_unverified")
         logger.info("lifecycle mail: recipient_unverified patient %s", patient_id[:4])
         return None
-    return _Target(patient_id, to, patient_lang(patient))
+    return _Target(patient_id, to, await _recipient_lang(db, to, patient))
 
 
 _ADDR_FORBIDDEN = frozenset("<>%!,;\"'()[]\\:")
@@ -1158,12 +1168,17 @@ async def note_sign_in(db, email: str | None) -> int:
         return 0
 
 
-async def operator_send(db, patient_id: str, kind: str, *, dry_run: bool = True) -> dict:
+async def operator_send(
+    db, patient_id: str, kind: str, *, dry_run: bool = True, resend: bool = False
+) -> dict:
     """Operator one-off send (``lifecycle_send``): the ``welcome`` of ONE named
     patient, ignoring ``LIFECYCLE_MAILS_SINCE`` (a retroactive welcome with the
     maintainer's OK). Every other gate holds: the switch, mail configured,
     an active patient, the verified recipient, once per patient (the same DB
-    claim). Codes only in the answer, never the address."""
+    claim). ``resend`` (maintainer decision 2026-12-05) skips only the
+    ``already_sent`` refusal: exactly one send per call, the first ``sent_at``
+    stays, the re-send is counted in ``resent_at`` / ``resend_count``.
+    Codes only in the answer, never the address."""
     if kind != "welcome":
         return {"result": "refused", "code": "unsupported_kind", "kinds": ["welcome"]}
     if not enabled():
@@ -1187,11 +1202,16 @@ async def operator_send(db, patient_id: str, kind: str, *, dry_run: bool = True)
     if not stored or not wanted or not hmac.compare_digest(stored, wanted):
         return {"result": "refused", "code": "recipient_unverified"}
     state = await db.lifecycle_mail_state(patient_id=patient_id, kind="welcome")
-    if state and state.get("sent_at"):
+    again = bool(state and state.get("sent_at"))
+    if again and not resend:
         return {"result": "refused", "code": "already_sent"}
     if dry_run:
-        return {"result": "would_send", "kind": kind, "lang": patient_lang(patient)}
-    target = _Target(patient_id, to, patient_lang(patient))
+        return {
+            "result": "would_resend" if again else "would_send",
+            "kind": kind,
+            "lang": await _recipient_lang(db, to, patient),
+        }
+    target = _Target(patient_id, to, await _recipient_lang(db, to, patient))
     from oncofiles import onboarding
 
     ctx = MailContext(
@@ -1200,7 +1220,42 @@ async def operator_send(db, patient_id: str, kind: str, *, dry_run: bool = True)
         chat=_chat_for(to),
         next_step=await onboarding.next_step(db, patient_id),  # #1172
     )
+    if again:
+        return {"result": await _resend(db, target, "welcome", ctx), "kind": kind, "resend": True}
     return {"result": await _send(db, target, "welcome", ctx, window_s=None), "kind": kind}
+
+
+async def _resend(db, target: _Target, kind: str, ctx: MailContext) -> str:
+    """One operator re-send: no claim on ``sent_at`` (the first send stays),
+    counted in ``resent_at`` / ``resend_count`` once the relay accepted it."""
+    from oncofiles import mailer
+
+    mono = time.monotonic()
+    if not _rate_ok(mono):
+        _count("rate_limited")
+        return "rate_limited"
+    mail = render(kind, target.lang, replace(ctx, recipient=target.to))
+    ok = await mailer.send_mail(
+        [target.to],
+        mail.subject,
+        mail.text,
+        html=mail.html,
+        tags=[f"lifecycle_{kind}", "resend"],
+        sender=mailer.sender_for(target.lang),
+    )
+    if not ok:
+        _count(f"{kind}_resend_failed")
+        return "failed"
+    await db.note_lifecycle_resend(patient_id=target.patient_id, kind=kind, at=_iso(_now()))
+    _sent_times.append(mono)
+    _count(f"{kind}_resent")
+    logger.info(
+        "lifecycle mail: resent kind=%s lang=%s patient %s",
+        kind,
+        target.lang,
+        target.patient_id[:4],
+    )
+    return "resent"
 
 
 def _rate_ok(now: float) -> bool:
@@ -1239,6 +1294,7 @@ async def _send(db, target: _Target, kind: str, ctx: MailContext, *, window_s: i
         html=mail.html,
         tags=[f"lifecycle_{kind}"],
         headers=headers,
+        sender=mailer.sender_for(target.lang),
     )
     if not ok:
         await db.release_lifecycle_mail(

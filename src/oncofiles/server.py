@@ -2936,6 +2936,9 @@ patient, how the caller signed in, whether it succeeded, and a keyed hash of the
 e-mail address (never the address itself). Arguments are logged only when they cannot contain
 health data (for example a document number or an option); everything else is stored only as
 its length. We use this log to answer who accessed which records.</p>
+<p>We store the language you choose (Slovak or English) for your account, under a keyed hash of
+your e-mail address, never the address itself, so the dashboard and our e-mails use it; a
+first-party cookie keeps the same choice on our website.</p>
 <p>Administrators of the service can open any patient's records, for operation and
 support.</p>
 <p>The web dashboard keeps its own access log: each sign-in, each refused attempt to open a
@@ -6105,11 +6108,23 @@ async def dashboard_verify(request: Request) -> JSONResponse:
         from oncofiles import lifecycle_mail
 
         await lifecycle_mail.note_sign_in(audit_db, email)
+    # Account language (maintainer request 2026-12-05): a new account gets its
+    # initial guess (choice cookie, then the domain / ?lang=, then
+    # Accept-Language); the stored preference is the dashboard's language.
+    ui_pref = None
+    if audit_db is not None:
+        from oncofiles import account_prefs
+
+        ui_pref = await account_prefs.ensure_initial(
+            audit_db, email, request, entry_lang=body.get("entry_lang")
+        )
     resp = JSONResponse(
         {
             "ok": True,
             "email": email,
             "name": token_info.get("name", ""),
+            "ui_lang": ui_pref["lang"] if ui_pref else None,
+            "ui_lang_source": ui_pref["lang_source"] if ui_pref else None,
         },
         headers={"Cache-Control": "no-store"},
     )
@@ -7030,6 +7045,9 @@ async def api_list_patients(request: Request) -> JSONResponse:
             )
 
         own = [p for p in all_patients if _email_matches_caregiver(email or "", p.caregiver_email)]
+        from oncofiles import account_prefs
+
+        ui_pref = await account_prefs.get_pref(db_inst, email) if email else None
         admin_patients = []
         if is_admin:
             own_ids = {p.patient_id for p in own}
@@ -7044,6 +7062,9 @@ async def api_list_patients(request: Request) -> JSONResponse:
                 # server refuses an admin's read-only view of another one).
                 # #1026: and only for a caller the go-live allowlist lists
                 "chat_enabled": chat_dashboard.available_to(email),
+                # the account's stored language (the dashboard language on return)
+                "ui_lang": ui_pref["lang"] if ui_pref else None,
+                "ui_lang_source": ui_pref["lang_source"] if ui_pref else None,
             }
         )
     except Exception:
@@ -7270,6 +7291,21 @@ async def api_create_patient(request: Request) -> JSONResponse:
 
         # Default caregiver_email to the signed-in user so they can see the patient
         caregiver_email = body.get("caregiver_email") or _get_dashboard_email(request)
+        # Account language (maintainer request 2026-12-05): the caller's
+        # account gets its initial guess if it has none; the patient's
+        # language follows its first caregiver's explicit account choice.
+        from oncofiles import account_prefs
+        from oncofiles.holding_sql import first_recipient
+
+        session_caller = _get_dashboard_email(request)
+        if session_caller:
+            await account_prefs.ensure_initial(db_inst, session_caller, request)
+        preferred_lang, _ = await account_prefs.creation_lang(
+            db_inst,
+            body,
+            request.headers.get("host", ""),
+            first_recipient(caregiver_email or ""),
+        )
 
         patient = Patient(
             patient_id=patient_id,
@@ -9029,6 +9065,69 @@ async def api_admin_adoption(request: Request) -> JSONResponse:
         logger.warning("API admin adoption failed (%s)", type(exc).__name__)
         return JSONResponse({"error": "internal error"}, status_code=500)
     return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+
+PREFERENCES_MAX_BODY_BYTES = 1024
+
+
+def _lang_choice_cookie(resp: JSONResponse, lang: str) -> None:
+    from oncofiles import account_prefs
+
+    resp.set_cookie(
+        key=account_prefs.CHOICE_COOKIE,
+        value=lang,
+        max_age=account_prefs.CHOICE_COOKIE_MAX_AGE,
+        httponly=False,  # site-lang.js reads it: an explicit choice is never redirected
+        secure=True,
+        samesite="lax",
+        path="/",
+    )
+
+
+@mcp.custom_route("/api/preferences/lang", methods=["POST"])
+async def api_preferences_lang(request: Request) -> JSONResponse:
+    """Store the signed-in account's explicit language (``{"lang": "sk"|"en"}``).
+
+    Dashboard session only (the operator bearer has no account: 403), a
+    cross-origin request is refused, body capped. Stored per account in
+    ``account_preferences`` (keyed hash of the canonical address, never the
+    address); the patients whose first caregiver this is follow it. Also sets
+    the first-party ``oncofiles_lang_choice`` cookie, so the site never
+    redirects against the choice. Logs carry the language code only.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    caller = _get_dashboard_email(request)
+    if not caller:
+        return JSONResponse({"error": "session_required"}, status_code=403)
+    cross = _cross_origin(request)
+    if cross:
+        return cross
+    raw = await _read_capped_body(request, PREFERENCES_MAX_BODY_BYTES)
+    if raw is None:
+        return JSONResponse({"error": "body_too_large"}, status_code=413)
+    try:
+        body = json.loads(bytes(raw) or b"{}")
+    except ValueError:
+        return JSONResponse({"error": "invalid_json"}, status_code=400)
+    from oncofiles import account_prefs
+
+    lang = account_prefs.normalise(body.get("lang") if isinstance(body, dict) else None)
+    if lang is None:
+        return JSONResponse({"error": "lang must be 'sk' or 'en'"}, status_code=400)
+    try:
+        db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+        await account_prefs.set_explicit(db_inst, caller, lang)
+    except Exception:
+        logger.exception("API preferences/lang error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    resp = JSONResponse(
+        {"ok": True, "lang": lang, "lang_source": account_prefs.EXPLICIT},
+        headers={"Cache-Control": "no-store"},
+    )
+    _lang_choice_cookie(resp, lang)
+    return resp
 
 
 async def _read_capped_body(request: Request, limit: int) -> bytearray | None:

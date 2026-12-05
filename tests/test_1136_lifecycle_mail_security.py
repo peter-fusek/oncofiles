@@ -267,3 +267,69 @@ async def test_update_patient_never_stores_a_crafted_caregiver(db, crafted):
     assert (await db.get_patient(PID)).caregiver_email == CARER
     await db.update_patient(PID, caregiver_email=f"{CARER}, second1136@example.com")
     assert (await db.get_patient(PID)).caregiver_email.startswith(CARER)
+
+
+# ── operator re-send (maintainer decision 2026-12-05) ────────────────────
+
+
+async def _welcome_row(db: Database) -> dict:
+    return await db.lifecycle_mail_state(patient_id=PID, kind="welcome")
+
+
+@pytest.mark.usefixtures("admin_scope")
+async def test_operator_resend_sends_once_per_call_and_counts(db, smtp):
+    from oncofiles.tools import patient as patient_tools
+
+    await _setup(db)
+    assert await lifecycle_mail.send_welcome(db, PID) == "sent"
+    first = (await _welcome_row(db))["sent_at"]
+    out = json.loads(await patient_tools.lifecycle_send(_ctx(db), "synth-1136", dry_run=False))
+    assert out["code"] == "already_sent"
+    dry = json.loads(await patient_tools.lifecycle_send(_ctx(db), "synth-1136", resend=True))
+    assert dry["result"] == "would_resend" and len(_messages(smtp)) == 1
+    for n in (1, 2):
+        out = json.loads(
+            await patient_tools.lifecycle_send(_ctx(db), "synth-1136", dry_run=False, resend=True)
+        )
+        assert out["result"] == "resent" and out["resend"] is True
+        row = await _welcome_row(db)
+        assert row["resend_count"] == n and row["resent_at"] and row["sent_at"] == first
+        assert row["sent_count"] == 1
+    assert len(_messages(smtp)) == 3
+    assert "resend" in _messages(smtp)[-1]["X-Mailin-Tag"]
+    async with db.db.execute(
+        "SELECT input_summary FROM activity_log WHERE tool_name = 'lifecycle_send' ORDER BY id"
+    ) as cur:
+        rows = [json.loads(r[0]) for r in await cur.fetchall()]
+    assert [r["resend"] for r in rows] == [False, True, True]
+
+
+@pytest.mark.usefixtures("admin_scope")
+async def test_operator_resend_keeps_every_other_gate(db, smtp):
+    from oncofiles.tools import patient as patient_tools
+
+    await _setup(db)
+    assert await lifecycle_mail.send_welcome(db, PID) == "sent"
+    await db.db.execute(
+        "UPDATE patients SET lifecycle_recipient_hash = NULL WHERE patient_id = ?", (PID,)
+    )
+    await db.db.commit()
+    out = json.loads(
+        await patient_tools.lifecycle_send(_ctx(db), "synth-1136", dry_run=False, resend=True)
+    )
+    assert out["code"] == "recipient_unverified"
+    out = json.loads(await patient_tools.lifecycle_send(_ctx(db), "synth-1136", resend=True))
+    assert out["code"] == "recipient_unverified"
+    assert await lifecycle_mail.record_verified_recipient(db, PID, CARER)
+    await db.db.execute(
+        "INSERT INTO trial_accounts (patient_id, sender_hash, source, trial_ends_at) "
+        "VALUES (?, 'synthetic-hash-resend', 'welcome_email', '2031-09-01')",
+        (PID,),
+    )
+    await db.db.commit()
+    out = json.loads(
+        await patient_tools.lifecycle_send(_ctx(db), "synth-1136", dry_run=False, resend=True)
+    )
+    assert out["code"] == "trial"
+    assert len(_messages(smtp)) == 1
+    assert (await _welcome_row(db))["resend_count"] is None
