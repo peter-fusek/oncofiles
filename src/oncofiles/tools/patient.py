@@ -146,20 +146,24 @@ async def list_patients(ctx: Context) -> str:
             ensure_ascii=False,
             indent=2,
         )
+    from oncofiles.persistent_oauth import viewer_grants_for_caller
+
+    viewed = viewer_grants_for_caller()
     result = []
     for p in patients:
         doc_count = await db.count_documents(patient_id=p.patient_id)
         ctx_data = patient_context.get_context(p.patient_id)
-        result.append(
-            {
-                "patient_id": p.patient_id,
-                "slug": p.slug,
-                "name": p.display_name,
-                "patient_type": ctx_data.get("patient_type", "oncology"),
-                "documents": doc_count,
-                "is_current": p.patient_id == current_pid,
-            }
-        )
+        entry = {
+            "patient_id": p.patient_id,
+            "slug": p.slug,
+            "name": p.display_name,
+            "patient_type": ctx_data.get("patient_type", "oncology"),
+            "documents": doc_count,
+            "is_current": p.patient_id == current_pid,
+        }
+        if p.patient_id in viewed:
+            entry["access"] = "viewer"  # #1173: shared with you read-only
+        result.append(entry)
     return json.dumps(result, ensure_ascii=False, indent=2)
 
 
@@ -204,9 +208,16 @@ async def select_patient(
     # any other stored selection. Never write a selection for someone else's
     # email (the old fallback keyed it by a Drive token's owner_email, so an
     # operator call could change another user's default patient).
+    from oncofiles.persistent_oauth import viewer_grants_for_caller
+
     caller_email = _caller_email().strip()
     persisted_across_requests = False
-    if caller_email and _email_matches_caregiver(caller_email, target.caregiver_email):
+    # #1173: a read-only viewer may store its own default patient too (only the
+    # caller's own selection; the viewer tool limit still applies on every call).
+    if caller_email and (
+        _email_matches_caregiver(caller_email, target.caregiver_email)
+        or target.patient_id in viewer_grants_for_caller()
+    ):
         await db.set_patient_selection(caller_email, target.patient_id)
         persisted_across_requests = True
 

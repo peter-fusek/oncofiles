@@ -51,6 +51,8 @@
       approveQuarantine: 1, rejectQuarantine: 1, restoreQuarantine: 1, confirmReviewAsIs: 1,
       confirmInboxAsIs: 1,
       disconnectDrive: 1, downloadPatientExport: 1,
+      // #1173: invitations write on the server and send mail
+      inviteMember: 1, resendMember: 1, revokeMember: 1,
       // #1024: sendChat is NOT here: in the demo it answers from the scripted
       // set inside the page (demoSendChat) and never sends anything
       // #1022: deleting and restoring a saved conversation write on the server
@@ -1812,6 +1814,7 @@
       if (path === '/api/trial-status') return d.trial_status;
       if (path === '/api/onboarding') return d.onboarding;  // #1172: invented progress
       if (path === '/api/inbound-quarantine') return d.inbound_quarantine;
+      if (path === '/api/members') return d.members;  // #1173: invented people with access
       if (path === '/api/inbound-quarantine/preview') {
         // #976: an invented drawing per item and file (never a network call)
         var qp = new URL(url, location.origin).searchParams;
@@ -2264,6 +2267,203 @@
       } catch (e) {
         inboundStatus('Novú adresu sa nepodarilo vytvoriť. Skúste to znova neskôr.',
           'A new address could not be created. Try again later.');
+      }
+    }
+
+    // ── #1173: people with read-only access (the caregiver's settings) ──────
+    // GET /api/members lists invitations; invite / resend / revoke POST with the
+    // patient in the body. Owner only: hidden in every read-only view (an
+    // admin's, a viewer's) and while the server says sharing is off. A revoke
+    // arms the button first (second click within a few seconds does it).
+    var membersArmed = null;
+
+    var MEMBER_STATUS_TEXT = {
+      sent: ['Pozvánka odoslaná', 'Invitation sent'],
+      accepted: ['Prijatá', 'Accepted'],
+      revoked: ['Zrušená', 'Revoked'],
+      expired: ['Vypršala', 'Expired']
+    };
+    var MEMBER_ERROR_TEXT = {
+      invalid_email: ['Zadajte platnú e-mailovú adresu.', 'Enter a valid e-mail address.'],
+      already_caregiver: ['Táto adresa už je opatrovateľom pacienta.', 'This address is already the patient’s caregiver.'],
+      already_invited: ['Táto adresa už pozvánku alebo prístup má.', 'This address already has an invitation or access.'],
+      too_many_members: ['Pacient má priveľa pozvánok; najprv niektorú zrušte.', 'The patient has too many invitations; revoke one first.'],
+      daily_limit: ['Dnes ste poslali priveľa pozvánok. Skúste to zajtra.', 'You sent too many invitations today. Try again tomorrow.'],
+      resend_too_soon: ['Pozvánku ste práve poslali. Skúste to o chvíľu.', 'The invitation was just sent. Try again in a few minutes.'],
+      not_pending: ['Túto pozvánku už nemožno poslať znova.', 'This invitation can no longer be sent again.'],
+      sharing_unavailable: ['Zdieľanie je teraz vypnuté.', 'Sharing is switched off right now.']
+    };
+
+    function membersStatus(sk, en) {
+      var el = document.getElementById('members-status');
+      if (!el) return;
+      if (!sk) { el.hidden = true; el.textContent = ''; return; }
+      setI18n(el, sk, en);
+      el.hidden = false;
+    }
+
+    function hideMembersCard() {
+      var card = document.getElementById('members-card');
+      if (card) card.hidden = true;
+    }
+
+    function memberDay(iso) {
+      return iso ? String(iso).slice(0, 10) : '–';
+    }
+
+    function renderMembers(data) {
+      var card = document.getElementById('members-card');
+      var list = document.getElementById('members-list');
+      if (!card || !list) return;
+      if (!data || !data.enabled || isAdminMode) { hideMembersCard(); return; }
+      clearEl(list);
+      var members = data.members || [];
+      if (!members.length) {
+        var empty = document.createElement('p');
+        empty.className = 'members-empty';
+        setI18n(empty, 'Zatiaľ nikto ďalší nemá prístup.', 'Nobody else has access yet.');
+        list.appendChild(empty);
+      }
+      members.forEach(function (m) {
+        var row = document.createElement('div');
+        row.className = 'members-row';
+        var who = document.createElement('span');
+        who.className = 'members-email-cell';
+        who.textContent = m.email || '–';
+        row.appendChild(who);
+        var st = document.createElement('span');
+        st.className = 'members-state members-state-' + String(m.status || '');
+        var label = MEMBER_STATUS_TEXT[m.status] || [String(m.status || ''), String(m.status || '')];
+        setI18n(st, label[0] + ' · len na čítanie', label[1] + ' · read-only');
+        row.appendChild(st);
+        var times = document.createElement('span');
+        times.className = 'members-times';
+        setI18n(times,
+          'Prijatá: ' + memberDay(m.accepted_at) + ' · Naposledy: ' + memberDay(m.last_used_at),
+          'Accepted: ' + memberDay(m.accepted_at) + ' · Last used: ' + memberDay(m.last_used_at));
+        row.appendChild(times);
+        var actions = document.createElement('span');
+        actions.className = 'members-actions';
+        if (m.status === 'sent' || m.status === 'expired') {
+          var resendBtn = document.createElement('button');
+          resendBtn.type = 'button';
+          resendBtn.className = 'copy-btn';
+          resendBtn.setAttribute('data-action', 'resendMember|' + String(m.id) + '|@this');
+          setI18n(resendBtn, 'Poslať znova', 'Resend');
+          actions.appendChild(resendBtn);
+        }
+        if (m.status !== 'revoked') {
+          var revokeBtn = document.createElement('button');
+          revokeBtn.type = 'button';
+          revokeBtn.className = 'copy-btn';
+          revokeBtn.setAttribute('data-action', 'revokeMember|' + String(m.id) + '|@this');
+          setI18n(revokeBtn, 'Zrušiť prístup', 'Revoke');
+          actions.appendChild(revokeBtn);
+        }
+        row.appendChild(actions);
+        list.appendChild(row);
+      });
+      card.hidden = false;
+    }
+
+    async function loadMembers() {
+      if (!document.getElementById('members-card')) return;
+      if (isAdminMode || (!DEMO && !currentPatientId)) { hideMembersCard(); return; }
+      try {
+        renderMembers(await apiFetch('/api/members'));
+      } catch (e) {
+        hideMembersCard();
+      }
+    }
+
+    function memberError(data) {
+      var t = MEMBER_ERROR_TEXT[(data && data.error) || ''];
+      if (t) membersStatus(t[0], t[1]);
+      else membersStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
+    }
+
+    async function postMembers(path, payload) {
+      payload.patient_id = currentPatientId;
+      var resp = await fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (resp.status === 401) { logout(); return null; }
+      var data = null;
+      try { data = await resp.json(); } catch (e) { data = null; }
+      return { ok: resp.ok, data: data };
+    }
+
+    async function inviteMember() {
+      if (isAdminMode || !currentPatientId) return;
+      var input = document.getElementById('member-email');
+      var langSel = document.getElementById('member-lang');
+      var email = input ? String(input.value || '').trim() : '';
+      if (!email) { membersStatus('Zadajte e-mailovú adresu.', 'Enter an e-mail address.'); return; }
+      membersStatus('', '');
+      try {
+        var res = await postMembers('/api/members/invite', {
+          email: email, role: 'viewer', lang: langSel ? langSel.value : dashLang
+        });
+        if (!res) return;
+        if (!res.ok) { memberError(res.data); return; }
+        if (input) input.value = '';
+        // #1173: every invitation answers "queued" (the server sends the
+        // e-mail now or as soon as it can); the panel never tells them apart
+        membersStatus('Pozvánka je odoslaná.', 'The invitation is sent.');
+        await loadMembers();
+      } catch (e) {
+        memberError(null);
+      }
+    }
+
+    async function resendMember(id, btn) {
+      if (isAdminMode || !currentPatientId) return;
+      if (btn) btn.disabled = true;
+      membersStatus('', '');
+      try {
+        var langSel = document.getElementById('member-lang');
+        var res = await postMembers('/api/members/resend', {
+          member_id: parseInt(id, 10), lang: langSel ? langSel.value : dashLang
+        });
+        if (!res) return;
+        if (!res.ok) { memberError(res.data); return; }
+        membersStatus('Pozvánka je odoslaná znova.', 'The invitation is sent again.');
+        await loadMembers();
+      } catch (e) {
+        memberError(null);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function revokeMember(id, btn) {
+      if (isAdminMode || !currentPatientId) return;
+      var key = currentPatientId + ':' + id;
+      if (membersArmed !== key) {
+        membersArmed = key;
+        if (btn) { btn.classList.add('armed'); setI18n(btn, 'Prístup skončí hneď. Kliknite znova', 'Access ends at once. Click again'); }
+        setTimeout(function () {
+          if (membersArmed !== key) return;
+          membersArmed = null;
+          if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Zrušiť prístup', 'Revoke'); }
+        }, 6000);
+        return;
+      }
+      membersArmed = null;
+      if (btn) { btn.classList.remove('armed'); btn.disabled = true; }
+      membersStatus('', '');
+      try {
+        var res = await postMembers('/api/members/revoke', { member_id: parseInt(id, 10) });
+        if (!res) return;
+        if (!res.ok) { memberError(res.data); return; }
+        membersStatus('Prístup je zrušený.', 'The access is revoked.');
+        await loadMembers();
+      } catch (e) {
+        memberError(null);
+      } finally {
+        if (btn) btn.disabled = false;
       }
     }
 
@@ -3678,7 +3878,9 @@
     // ── Patient selector ────────────────────────────────────────────────
 
     var adminPatientIds = new Set();
+    var sharedPatientIds = new Set();  // #1173: shared with me read-only
     var isAdminMode = false;
+    var isSharedMode = false;
     // #411: caller is global admin (DASHBOARD_ADMIN_EMAILS / static bearer).
     // Distinct from `isAdminMode` which means "current selected patient is one
     // I'm admin-viewing read-only". The leaderboard widget on the analytics
@@ -3716,14 +3918,17 @@
 
         // Handle both new format {own, admin} and legacy array format
         var ownPatients = data.own || data;
-        var adminPatients = data.admin || [];
+        // #1173: patients shared with me read-only (accepted invitations)
+        var sharedPatients = data.shared || [];
+        sharedPatientIds = new Set(sharedPatients.map(function(p) { return p.patient_id; }));
+        var adminPatients = (data.admin || []).filter(function(p) { return !sharedPatientIds.has(p.patient_id); });
         var isAdmin = data.is_admin || false;
         isGlobalAdmin = isAdmin;
         chatEnabled = !!data.chat_enabled;  // #1023: the server's CHAT_ENABLED
         applyServerLang(data.ui_lang, data.ui_lang_source);
 
-        // Build combined cache (own + admin)
-        patientsCache = ownPatients.concat(adminPatients);
+        // Build combined cache (own + shared + admin)
+        patientsCache = ownPatients.concat(sharedPatients, adminPatients);
         adminPatientIds = new Set(adminPatients.map(function(p) { return p.patient_id; }));
 
         var select = document.getElementById('patient-select');
@@ -3746,6 +3951,20 @@
           opt.textContent = patientLabel(p);
           select.appendChild(opt);
         });
+
+        // #1173: separator + patients shared with me (read-only)
+        if (sharedPatients.length > 0) {
+          var shSep = document.createElement('option');
+          shSep.disabled = true;
+          shSep.textContent = dashLang === 'sk' ? '── Zdieľané so mnou (len na čítanie) ──' : '── Shared with me (read-only) ──';
+          select.appendChild(shSep);
+          sharedPatients.forEach(function(p) {
+            var opt = document.createElement('option');
+            opt.value = p.patient_id;
+            opt.textContent = patientLabel(p);
+            select.appendChild(opt);
+          });
+        }
 
         // Render admin separator + admin patients (read-only)
         if (isAdmin && adminPatients.length > 0) {
@@ -3780,10 +3999,21 @@
     }
 
     function updateAdminMode() {
-      isAdminMode = adminPatientIds.has(currentPatientId);
+      // #1173: a patient shared with me is read-only exactly like an admin's
+      // view (every write control hidden; the server refuses them anyway).
+      isSharedMode = sharedPatientIds.has(currentPatientId);
+      isAdminMode = adminPatientIds.has(currentPatientId) || isSharedMode;
       // Show/hide admin read-only banner
       var banner = document.getElementById('admin-readonly-banner');
-      if (banner) banner.style.display = isAdminMode ? 'block' : 'none';
+      if (banner) banner.style.display = isAdminMode && !isSharedMode ? 'block' : 'none';
+      var sharedBanner = document.getElementById('shared-readonly-banner');
+      if (sharedBanner) sharedBanner.style.display = isSharedMode ? 'block' : 'none';
+      // #856/#1173: the export is for the owner only (the server refuses a viewer)
+      var exportBtn = document.getElementById('patient-export-btn');
+      if (exportBtn) exportBtn.hidden = isSharedMode;
+      var dataRights = document.getElementById('data-rights-card');
+      if (dataRights) dataRights.hidden = isSharedMode;
+      if (isAdminMode) hideMembersCard();
       // Disable modify controls in admin mode
       var archiveBtn = document.getElementById('archive-patient-btn');
       if (archiveBtn) archiveBtn.style.display = isAdminMode ? 'none' : '';
@@ -4237,7 +4467,7 @@
 
     // #857: version of the privacy + terms text the consent checkbox refers to.
     // Must equal oncofiles.patient_consent.CONSENT_VERSION (a test keeps them equal).
-    var CONSENT_VERSION = '2026-12-04.2';  // #709: usage statistics sentence (section 6)
+    var CONSENT_VERSION = '2026-12-05';  // #1173: /privacy People you invite
 
     async function wizardStep1Submit() {
       var btn = document.getElementById('wiz-create-btn');
@@ -5561,6 +5791,8 @@
       await loadOnboarding();
       // #950 quarantine: attachments from other senders waiting for approval.
       await loadQuarantine();
+      // #1173: people with read-only access (owner only; hides itself otherwise).
+      await loadMembers();
       // #1023: the chat's suggested questions (once per patient; no model call).
       await loadChat();
       // Budget pill (#442) — fire-and-forget, hides itself when tier is admin/paid_*.

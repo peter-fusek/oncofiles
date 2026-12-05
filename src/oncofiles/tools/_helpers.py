@@ -115,6 +115,14 @@ def _get_patient_id(*, required: bool = True) -> str:
     from oncofiles.patient_middleware import get_current_patient_id
 
     pid = get_current_patient_id()
+    if pid and pid != NO_PATIENT_ACCESS_SENTINEL:
+        # #1173 second layer (the patient middleware is the first): a patient
+        # shared read-only is no patient for a tool outside VIEWER_TOOLS.
+        from oncofiles.patient_middleware import viewer_tool_allowed
+        from oncofiles.persistent_oauth import viewer_grants_for_caller
+
+        if pid in viewer_grants_for_caller() and not viewer_tool_allowed():
+            pid = NO_PATIENT_ACCESS_SENTINEL
     if pid == NO_PATIENT_ACCESS_SENTINEL:
         if required:
             # Caller authenticated (OAuth or bearer) but we couldn't bind
@@ -238,7 +246,25 @@ async def _resolve_patient_id(
     caller_email = _caller_email().strip()
     caregiver_match = _email_matches_caregiver(caller_email, patient.caregiver_email)
 
-    if bearer_match or caregiver_match:
+    if caregiver_match:
+        _note_resolved(pid)
+        return pid
+
+    # #1173: a patient shared read-only with this account resolves ONLY for a
+    # read-only viewer tool (sharing.VIEWER_TOOLS); for any other tool it is
+    # the same not-accessible error as a foreign slug (no oracle). A viewer
+    # binding never counts as a bearer match for other tools either.
+    from oncofiles.patient_middleware import viewer_tool_allowed
+    from oncofiles.persistent_oauth import viewer_grants_for_caller
+
+    viewed = viewer_grants_for_caller()
+    if pid in viewed:
+        if viewer_tool_allowed():
+            _note_resolved(pid)
+            return pid
+        raise ValueError(_patient_not_accessible_message(patient_slug))
+
+    if bearer_match:
         _note_resolved(pid)
         return pid
 
@@ -326,12 +352,18 @@ async def _accessible_patients(db: Database) -> list:
     """
     from oncofiles.constants import NO_PATIENT_ACCESS_SENTINEL
     from oncofiles.patient_middleware import get_current_patient_id
-    from oncofiles.persistent_oauth import _email_matches_caregiver
+    from oncofiles.persistent_oauth import _email_matches_caregiver, viewer_grants_for_caller
 
     patients = await db.list_patients(active_only=True)
     caller_email = _caller_email().strip()
     if caller_email:
-        return [p for p in patients if _email_matches_caregiver(caller_email, p.caregiver_email)]
+        # #1173: plus the patients shared read-only with this account
+        viewed = viewer_grants_for_caller()
+        return [
+            p
+            for p in patients
+            if _email_matches_caregiver(caller_email, p.caregiver_email) or p.patient_id in viewed
+        ]
     if _is_admin_caller():
         return patients
     bound_pid = get_current_patient_id()

@@ -149,6 +149,10 @@ REGISTRY: tuple[TableRule, ...] = (
     _direct("trial_accounts", False, "welcome@ trial bookkeeping, keyed sender hash"),
     # #1136: which lifecycle e-mail went when (kind, instants, counts; no address)
     _direct("lifecycle_mail_log", True, "lifecycle e-mails sent: kind, times and counts"),
+    # #1173: people invited to view the patient read-only (role, status, times;
+    # the address only as keyed hash + AES-GCM, both left out of the export)
+    _direct("patient_members", True, "people with read-only access: role, status and times"),
+    _direct("patient_member_mails", False, "invitation e-mail throttle: keyed hashes and times"),
     # chat over Signal (#1032): the number only as keyed hash + AES-GCM, never exported
     _direct("signal_link_codes", False, "one-time Signal link code hashes (credential)"),
     _direct("signal_bindings", True, "connected Signal senders: times and state only"),
