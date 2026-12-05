@@ -3330,6 +3330,15 @@ async def movement_atlas_asset(request: Request) -> Response:
     return atlas_showcase.asset_response(request.path_params.get("name", ""))
 
 
+@mcp.custom_route("/mail-assets/{name}", methods=["GET"])
+async def mail_asset(request: Request) -> Response:
+    """Pictures of the lifecycle e-mails (fixed allowlist ``mail_assets.MAIL_IMAGES``,
+    invented demo data only; the same URL for every recipient, served on both sites)."""
+    from oncofiles import mail_assets
+
+    return mail_assets.asset_response(request.path_params.get("name", ""))
+
+
 @mcp.custom_route("/pouzitie/pohybovy-atlas", methods=["GET"])
 async def movement_atlas_use_case_sk(request: Request) -> HTMLResponse:
     from oncofiles import atlas_showcase

@@ -245,6 +245,19 @@ class Links:
     mcp: str
 
 
+def section_url(lang: str, anchor: str) -> str:
+    """A section of the landing page in the mail's language: the Slovak site
+    (``SK_SITE_URL``) while it is set, else ``/?lang=sk#…`` on oncofiles.com;
+    English on ``EN_SITE_URL``. The ids are the same on both sites."""
+    from oncofiles import site_lang
+
+    if lang == "sk":
+        if site_lang.enabled():
+            return f"{site_lang.sk_base()}/#{anchor}"
+        return f"{site_lang.en_base()}/?lang=sk#{anchor}"
+    return f"{site_lang.en_base()}/#{anchor}"
+
+
 def links(lang: str) -> Links:
     """Plain links of one language: Slovak pages on ``SK_SITE_URL`` when set
     (else the Slovak pages on oncofiles.com); the dashboard is always on the
@@ -352,6 +365,126 @@ def _box(text: str):
     return ("box", text)
 
 
+@dataclass(frozen=True)
+class Step:
+    """One numbered step of the welcome guide: a small picture from our own
+    site (``mail_assets``, the same URL for everyone), its alt text in the
+    mail's language and a link to the matching section of the website."""
+
+    n: int
+    title: str
+    text: str
+    image: str
+    alt: str
+    link_label: str
+    link_url: str
+
+
+def _steps(*steps: Step):
+    return ("steps", list(steps))
+
+
+def _guide(lang: str, c: MailContext, ln: Links):
+    """The four steps (sign in, documents in, values with their source, ask),
+    each with a picture of the invented demo patient (#834: no real data)."""
+    from oncofiles import mail_assets
+
+    def img(step: str) -> str:
+        return mail_assets.url(step, lang)
+
+    if lang == "sk":
+        ask = (
+            "Pýtajte sa v Claude alebo ChatGPT, keď k nim pripojíte Zdravomat"
+            + (", alebo priamo v chate v prehľade." if c.chat else ".")
+            + " Odpoveď uvádza dokument a stranu, z ktorej je."
+        )
+        return _steps(
+            Step(
+                1,
+                "Prihláste sa cez Google",
+                "Otvorte prehľad a prihláste sa svojím účtom Google. Heslo nepotrebujete.",
+                img("step-signin"),
+                "Prihlasovacia stránka Zdravomatu s tlačidlom Prihlásiť sa cez Google",
+                "Otvoriť prehľad",
+                ln.dashboard,
+            ),
+            Step(
+                2,
+                "Pripojte priečinok alebo pošlite dokumenty e-mailom",
+                "Vyberte priečinok na Google Drive, v ktorom už správy máte, alebo ich pošlite "
+                "ako prílohu na svoju adresu pre dokumenty. Súbory zostávajú vo vašom Drive.",
+                img("step-folder"),
+                "Priečinok na Google Drive s pomenovanými správami vymyslenej pacientky",
+                "Ako to funguje",
+                section_url(lang, "folder"),
+            ),
+            Step(
+                3,
+                "Pozrite si hodnoty so zdrojom",
+                "Pri každej hodnote vidíte dátum odberu, dokument, stranu a riadok, aj či je "
+                "overená.",
+                img("step-values"),
+                "Laboratórne hodnoty vymyslenej pacientky so stranou, riadkom a stavom overenia",
+                "Odkiaľ je každá hodnota",
+                section_url(lang, "provenance"),
+            ),
+            Step(
+                4,
+                "Pýtajte sa vlastnými slovami",
+                ask,
+                img("step-ask"),
+                "Rozhovor v Claude, odpovede s odkazom na stranu a riadok (vymyslené údaje)",
+                "Ukážky rozhovorov",
+                section_url(lang, "ask"),
+            ),
+        )
+    ask = (
+        "Ask in Claude or ChatGPT once you connect Oncofiles"
+        + (", or right in the dashboard chat." if c.chat else ".")
+        + " Every answer names the document and page it comes from."
+    )
+    return _steps(
+        Step(
+            1,
+            "Sign in with Google",
+            "Open the dashboard and sign in with your Google account. There is no password.",
+            img("step-signin"),
+            "The Oncofiles sign-in page with the Sign in with Google button",
+            "Open the dashboard",
+            ln.dashboard,
+        ),
+        Step(
+            2,
+            "Connect a Drive folder or send documents by e-mail",
+            "Pick the Google Drive folder that already holds your reports, or send them as "
+            "attachments to your document address. The files stay in your Drive.",
+            img("step-folder"),
+            "A Google Drive folder with neatly named reports of an invented patient",
+            "How it works",
+            section_url(lang, "folder"),
+        ),
+        Step(
+            3,
+            "See every value with its source",
+            "Each value shows its sample date, the document, the page and the line, and "
+            "whether it is verified.",
+            img("step-values"),
+            "Lab values of an invented patient with page, line and verification state",
+            "Where each value comes from",
+            section_url(lang, "provenance"),
+        ),
+        Step(
+            4,
+            "Ask in your own words",
+            ask,
+            img("step-ask"),
+            "A conversation in Claude with answers that cite page and line (invented data)",
+            "Example conversations",
+            section_url(lang, "ask"),
+        ),
+    )
+
+
 # ── copy (SK: Zdravomat landing tone, formal "vy"; EN: Oncofiles landing tone) ──
 
 # #1172: one line naming the next undone onboarding step (the same steps as the
@@ -397,6 +530,8 @@ def _welcome(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
                 "Zdravomat nenahrádza lekára. Pomôže vám a vašim blízkym pripraviť sa na "
                 "rozhovor s ním."
             ),
+            _h("Ako začať v štyroch krokoch"),
+            _guide(lang, c, ln),
             _h("Ako sa prihlásiť"),
             _p("Prihláste sa cez Google účtom ", Code(c.recipient), ". Heslo nepotrebujete."),
             _button("Otvoriť Zdravomat", ln.dashboard),
@@ -497,6 +632,8 @@ def _welcome(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
             "does not replace your doctor. It helps you and your family prepare for the "
             "conversation."
         ),
+        _h("Get started in four steps"),
+        _guide(lang, c, ln),
         _h("How you sign in"),
         _p("Sign in with Google with your account ", Code(c.recipient), ". There is no password."),
         _button("Open Oncofiles", ln.dashboard),
@@ -849,6 +986,10 @@ def _text_block(block) -> str:
         return "\n".join(f"{label}: {n}" for label, n in block[1])
     if kind == "box":
         return "    " + block[1]
+    if kind == "steps":
+        return "\n\n".join(
+            f"{s.n}. {s.title}\n   {s.text}\n   {s.link_label}: {s.link_url}" for s in block[1]
+        )
     raise ValueError(kind)
 
 
@@ -899,7 +1040,46 @@ def _html_block(block, *, gap: str = "16px") -> str:
             f"border:1px solid {RULE};border-radius:8px;font-family:{FONT_MONO};font-size:16px;"
             f'font-weight:700;color:{NAVY};overflow-wrap:anywhere;">{_esc(block[1])}</p>'
         )
+    if kind == "steps":
+        return "\n".join(_html_step(s) for s in block[1])
     raise ValueError(kind)
+
+
+def _html_step(s: Step) -> str:
+    """One step: number + title, the picture (linked, full width up to 520 px,
+    alt text styled so the mail reads fine with images blocked), text, link."""
+    from oncofiles import mail_assets
+
+    badge = (
+        f"display:inline-block;width:28px;height:28px;line-height:28px;border-radius:14px;"
+        f"background-color:{CORAL};color:{NAVY};font-family:{FONT_NUM};font-size:15px;"
+        "font-weight:700;text-align:center;"
+    )
+    title = (
+        f"font-family:{FONT_DISPLAY};font-size:17px;line-height:1.3;font-weight:700;"
+        f"color:{NAVY};padding-left:10px;"
+    )
+    img = (
+        f"display:block;width:100%;max-width:{mail_assets.WIDTH}px;height:auto;border:1px solid "
+        f"{RULE};border-radius:8px;font-family:{FONT_TEXT};font-size:14px;line-height:1.4;"
+        f"color:{SLATE};background-color:{PAGE};"
+    )
+    return (
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+        'style="margin:0 0 24px;">'
+        '<tr><td style="padding:0 0 10px;">'
+        f'<span style="{badge}">{int(s.n)}</span><span style="{title}">{_esc(s.title)}</span>'
+        "</td></tr>"
+        '<tr><td style="padding:0 0 10px;">'
+        f'<a href="{_esc(s.link_url)}" style="text-decoration:none;">'
+        f'<img src="{_esc(s.image)}" width="{mail_assets.WIDTH}" alt="{_esc(s.alt)}" '
+        f'style="{img}"></a>'
+        "</td></tr>"
+        f'<tr><td><p style="margin:0 0 6px;">{_esc(s.text)}</p>'
+        f'<a href="{_esc(s.link_url)}" style="color:{NAVY};text-decoration:underline;'
+        f'font-weight:700;">{_esc(s.link_label)}</a></td></tr>'
+        "</table>"
+    )
 
 
 def _tag(name: str, style: str, **attrs: str) -> str:
@@ -912,7 +1092,9 @@ _TABLE = {"role": "presentation", "cellpadding": "0", "cellspacing": "0", "borde
 
 
 def _html_page(lang: str, subject: str, preheader: str, blocks: list, footer: list) -> str:
-    """The HTML part: table layout, inline styles only, nothing loaded remotely."""
+    """The HTML part: table layout, inline styles only. The only remote
+    resources are the welcome's step pictures from our own site
+    (``mail_assets``, fixed allowlist, no per-recipient URL)."""
     body = "\n".join(_html_block(b) for b in blocks)
     foot = "\n".join(_html_block(b, gap="8px") for b in footer)
     logo_style = (
