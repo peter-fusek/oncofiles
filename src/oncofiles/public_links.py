@@ -434,6 +434,7 @@ async def render_page(db, link: dict, lang: str) -> str:
     patient = await db.get_patient(pid)
     tokens = await source_refs.patient_tokens(db, pid)
     docs = await db.list_documents(patient_id=pid, limit=DOCS_MAX)
+    total_docs = await db.count_documents(patient_id=pid)  # one bounded COUNT
     doc_rows = {}
     doc_list = []
     for d in docs:
@@ -518,5 +519,15 @@ async def render_page(db, link: dict, lang: str) -> str:
             document_rows,
             lang,
         )
+        + _more(total_docs - len(document_rows), lang)
     )
     return _shell(lang, _t("title", lang), body)
+
+
+def _more(hidden: int, lang: str) -> str:
+    """'and N more documents' when the list was cut at DOCS_MAX (never silent)."""
+    if hidden <= 0:
+        return ""
+    sk = f"… a ďalších {hidden} dokumentov (zoznam je skrátený)."
+    en = f"… and {hidden} more documents (the list is shortened)."
+    return f'<p class="muted">{_e(sk if lang == "sk" else en)}</p>'

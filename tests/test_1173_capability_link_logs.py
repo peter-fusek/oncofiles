@@ -17,6 +17,7 @@ import pytest
 from oncofiles import app_log, ratelimit
 from oncofiles.ratelimit import (
     QLINK,
+    SLINK,
     ClassLimits,
     Limit,
     RateLimitConfig,
@@ -50,6 +51,7 @@ def _mw(*, burst: int, body: int) -> RateLimitMiddleware:
     big = Limit(6000, 1000)
     classes = {c: ClassLimits(big, big, big, 1 << 20) for c in ratelimit.CLASSES}
     classes[QLINK] = ClassLimits(lim, big, big, body)
+    classes[SLINK] = ClassLimits(lim, big, big, body)
     cfg = RateLimitConfig(classes=classes, static_bearer="x")
     return RateLimitMiddleware(_ok_app, config=cfg, clock=_Clock())
 
@@ -68,10 +70,12 @@ def _assert_clean(caplog, token: str) -> None:
 @pytest.mark.parametrize("path", PATHS)
 async def test_429_keeps_the_token_out_of_the_log(path, caplog):
     caplog.set_level(logging.DEBUG, logger="oncofiles.ratelimit")
-    assert ratelimit.classify(path) == QLINK
+    assert ratelimit.classify(path) in (QLINK, SLINK)
     async with _client(_mw(burst=1, body=4096)) as c:
         assert (await c.get(path)).status_code == 200
-        assert (await c.get(path)).status_code == 429
+        refused = await c.get(path)
+        # a refusal of these classes is the neutral page, 200 + Retry-After
+        assert refused.status_code == 200 and refused.headers["retry-after"]
     _assert_clean(caplog, TOKENS[path])
     assert any("[redacted]" in r.getMessage() for r in caplog.records)
 
@@ -80,7 +84,7 @@ async def test_429_keeps_the_token_out_of_the_log(path, caplog):
 async def test_413_by_content_length_keeps_the_token_out_of_the_log(path, caplog):
     caplog.set_level(logging.DEBUG, logger="oncofiles.ratelimit")
     async with _client(_mw(burst=100, body=10)) as c:
-        assert (await c.post(path, content=b"x" * 50)).status_code == 413
+        assert (await c.post(path, content=b"x" * 50)).status_code == 200
     _assert_clean(caplog, TOKENS[path])
 
 
@@ -93,7 +97,7 @@ async def _chunks():
 async def test_streamed_413_keeps_the_token_out_of_the_log(path, caplog):
     caplog.set_level(logging.DEBUG, logger="oncofiles.ratelimit")
     async with _client(_mw(burst=100, body=10)) as c:
-        assert (await c.post(path, content=_chunks())).status_code == 413
+        assert (await c.post(path, content=_chunks())).status_code == 200
     _assert_clean(caplog, TOKENS[path])
 
 
