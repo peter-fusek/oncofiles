@@ -217,6 +217,10 @@ NOT_PATIENT_WRITES = {
     "inbound_email_webhook": "public webhook, own secret",
     "inbound_brevo_webhook": "public webhook, own secret",
     "quarantine_link_action": "e-mail action link, own signed token (neutral page)",
+    # #1173 slice B: the public link page matches every method so the proxy
+    # never logs a 405; a non-GET only ever answers the neutral page (tested
+    # in test_1173_public_links: same bytes, no view counted, nothing written)
+    "public_link_page": "public capability page, every non-GET is the neutral page",
 }
 
 

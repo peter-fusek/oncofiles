@@ -54,7 +54,9 @@ is the one source, not repeated here.
   inactive), `inbound_addresses`, `inbound_quarantine` (#950, row kept as
   `purged`), `trial_accounts`, `patient_members` (#1173 read-only
   invitations; address as keyed hash + AES-GCM, nothing deleted, revoke =
-  status), and the credentials `oauth_tokens`,
+  status), `public_links` (#1173 public read-only links; the token only as a
+  keyed hash, nothing deleted, revoke = `revoked_at`), and the credentials
+  `oauth_tokens`,
   `patient_tokens`, `mcp_oauth_clients`, `mcp_oauth_tokens`, plus
   `newsletter_subscribers`.
 - **`operational`**: `inbound_jobs` (durable mail queue #952; no row deleted
