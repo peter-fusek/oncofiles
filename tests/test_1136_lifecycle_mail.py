@@ -163,6 +163,9 @@ def test_every_kind_renders_text_and_html_with_its_brand(kind, lang):
 @pytest.mark.parametrize("lang", lifecycle_mail.LANGS)
 def test_html_loads_nothing_remotely(kind, lang):
     page = lifecycle_mail.render(kind, lang, lifecycle_mail.PREVIEW_CONTEXT).html.lower()
+    # the only remote resources: the welcome's step pictures from our own
+    # allowlist (tests/test_lifecycle_mail_visual.py checks every URL)
+    page = re.sub(r'<img src="https://oncofiles\.com/mail-assets/[a-z-]+\.jpg"', "<pic", page)
     for needle in ("<img", " src=", "<link", "url(", "@import", "<script", "<style", "http://"):
         assert needle not in page, needle
     hrefs = re.findall(r'href="([^"]+)"', page)
