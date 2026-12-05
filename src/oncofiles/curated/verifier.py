@@ -37,6 +37,7 @@ import re
 import unicodedata
 from datetime import date
 
+from oncofiles.curated import roman_month
 from oncofiles.curated.facts_rules import (
     _ABSOLUTE_LABEL,
     _DIFFERENTIAL,
@@ -82,7 +83,11 @@ from oncofiles.curated.reread_verify import date_printed
 # table_row``); no quote crosses two table rows, and a quote must start and
 # end on a word / number boundary ("HGB 135" is not in "HGB 1350"). Every
 # other rule (tokens inside the evidence, dates, birth date) is unchanged.
-VERIFIER_VERSION = 6
+# v7 (#1168): a date printed with a Roman-numeral month ("21.XI.2031",
+# "3. IV. 2032", "12.vii.33") reads exactly like its numeric month
+# (``roman_month.normalise``) in every date check: the model's date, the page,
+# the date evidence, ranges and the two-digit-year anchoring. No other change.
+VERIFIER_VERSION = 7
 
 # Document categories that ARE lab sheets: their printed report / issue date
 # is the result's date as the lab states it. On every other known category
@@ -364,7 +369,7 @@ def parse_printed_range(s: str | None) -> tuple[str, str, tuple[str, str]] | Non
     which is then the year of the end printed in the same range. No 2-digit
     years, no day-only start, no swapped or reversed ends: anything else is
     not a range (``None``). ``key`` is what ``range_printed`` looks for."""
-    m = _DATE_RANGE.match(undecorate_date(s))
+    m = _DATE_RANGE.match(roman_month.normalise(undecorate_date(s)))
     if not m:
         return None
     d0, m0, y0, d1, m1, y1 = m.groups()
@@ -382,7 +387,8 @@ def range_printed(key: tuple[str, str], page_text: str) -> bool:
     """Is this very range printed on the page: both ends, in this order,
     joined by a dash, the start with or without its year exactly as in
     ``key``? Two dates that merely both occur on the page are not a range."""
-    return any(_range_key(m) == key for m in _DATE_RANGE_ON_PAGE.finditer(page_text or ""))
+    page = roman_month.normalise(page_text)
+    return any(_range_key(m) == key for m in _DATE_RANGE_ON_PAGE.finditer(page))
 
 
 def date_exactly_printed(day: str, page_text: str) -> bool:
@@ -390,7 +396,8 @@ def date_exactly_printed(day: str, page_text: str) -> bool:
     ``reocr._date_key`` (#804): no 2-digit year, no bare day.month."""
     y, mo, d = day[:10].split("-")
     key = f"{int(d)}.{int(mo)}.{y}"
-    return any(_date_key(t.group(0)) == key for t in _DATE_TOKEN.finditer(page_text or ""))
+    page = roman_month.normalise(page_text)
+    return any(_date_key(t.group(0)) == key for t in _DATE_TOKEN.finditer(page))
 
 
 def date_evidence_holds(
@@ -425,6 +432,7 @@ def parse_printed_date(s: str | None) -> str | None:
     """'5.3.2027', '05.03.2027 07:40', '2027-03-05' → ISO date[Thh:mm]."""
     if not s:
         return None
+    s = roman_month.normalise(s)  # #1168: "5.III.2027" is "5.3.2027"
     m = _DMY.match(s)
     if m:
         d, mo, y, h, mi = m.groups()
@@ -456,9 +464,10 @@ def anchor_two_digit_year(
     Two anchors with different years (2027 and 2127) → None, so the caller
     keeps ``date_unparsed``. A page anchor wins over the document date only
     when both name the same year."""
-    m = _DMY2.match(s or "")
+    m = _DMY2.match(roman_month.normalise(s))
     if not m:
         return None
+    page_text = roman_month.normalise(page_text)
     d, mo, yy, h, mi = (int(g) if g is not None else None for g in m.groups())
     page_years = {
         int(y) for dd, mm, y in _DMY4_ON_PAGE.findall(page_text or "")

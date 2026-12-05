@@ -3071,6 +3071,11 @@ async def _reocr_compare_job(
             "dry_run": True,
             "settings": _compare_settings(model, reasoning_marker, ocr_prompt, second_pass_model),
             "compared": len(done),
+            # #1168: how many compared documents had a summary as today's sidecar
+            "baselines": {
+                kind: sum(r.get("baseline") == kind for r in done)
+                for kind in ("transcription", "summary")
+            },
             "totals": totals, "warnings": warnings, "documents": [*report, *skipped],
         })  # fmt: skip
     except Exception as exc:
