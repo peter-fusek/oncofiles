@@ -317,10 +317,13 @@ async def test_create_patient_defaults_to_oncology_without_birth_date(db: Databa
         {"date_of_birth": "19010203"},
         {"date_of_birth": 19010203},
         {"date_of_birth": "1899-12-31"},
-        {"date_of_birth": (date.today() + timedelta(days=1)).isoformat()},
+        {"date_of_birth": "TOMORROW"},  # resolved at run time (no midnight flake)
     ],
 )
 async def test_create_patient_rejects_bad_type_or_birth_date(db: Database, extra):
+    if extra.get("date_of_birth") == "TOMORROW":
+        # computed here, not at collection: a run crossing midnight made it today
+        extra = {"date_of_birth": (date.today() + timedelta(days=2)).isoformat()}
     status, data = await _create(db, **extra)
     assert status == 400 and "error" in data
     # Nothing was written: no patient row, no context row.
