@@ -677,8 +677,31 @@ async def replace_preview(db, *, patient_id: str, document_id: int) -> dict[str,
     """What a ``store_document(replace=True)`` of ONE document would remove,
     per target: the same rows ``retract_document`` would remove (same
     ``_plan_removal``, read only). Counts only."""
+    return (await replace_preview_detail(db, patient_id=patient_id, document_id=document_id))[
+        "remove"
+    ]
+
+
+async def replace_preview_detail(db, *, patient_id: str, document_id: int) -> dict:
+    """``replace_preview`` plus, per target, how many of the rows it would
+    remove are machine-verified (``machine``): text the verifier found on the
+    page, which a replace drops even when the re-run returns nothing in its
+    place. A dry replace reports both so a shortfall of verified rows is
+    visible before any write (verified / corrected rows are never removed).
+    Counts only."""
     plan = await _plan_removal(db, patient_id=patient_id, document_id=document_id)
-    return {s: c["removed"] for s, c in _planned_counts(plan).items() if c["removed"]}
+    remove = {s: c["removed"] for s, c in _planned_counts(plan).items() if c["removed"]}
+    machine: Counter = Counter()
+    for e, r in plan["remove_hard"]:
+        if r.get("verification") == "machine":
+            machine[STAT_OF[e]] += 1
+    for r in plan["remove_records"]:
+        if r.get("verification") == "machine":
+            machine[_record_stat(r)] += 1
+    for r in plan["remove_encounters"]:
+        if r.get("verification") == "machine":
+            machine["planned_encounters"] += 1
+    return {"remove": remove, "machine": dict(machine)}
 
 
 async def store_document(  # noqa: PLR0912, PLR0915

@@ -3954,7 +3954,11 @@ def _replace_totals(report: list[dict]) -> dict:
     target — counts only."""
     results: dict[str, int] = {}
     codes: dict[str, int] = {}
-    sums: dict[str, dict[str, int]] = {"replaced_removed": {}, "would_remove": {}}
+    sums: dict[str, dict[str, int]] = {
+        "replaced_removed": {},
+        "would_remove": {},
+        "would_remove_machine": {},
+    }
     for r in report:
         if "replace" not in r:
             continue
@@ -3962,7 +3966,8 @@ def _replace_totals(report: list[dict]) -> dict:
         if r.get("replace_code"):
             codes[r["replace_code"]] = codes.get(r["replace_code"], 0) + 1
         for key, src in (("replaced_removed", "replaced_removed"),
-                           ("would_remove", "replace_would_remove")):  # fmt: skip
+                           ("would_remove", "replace_would_remove"),
+                           ("would_remove_machine", "replace_would_remove_machine")):  # fmt: skip
             for target, n in (r.get(src) or {}).items():
                 sums[key][target] = sums[key].get(target, 0) + n
     return {"results": results, "codes": dict(sorted(codes.items())), **sums}
@@ -4129,9 +4134,13 @@ async def _clinical_job(
                         _replace_kept(entry, "page_not_assessed", write=write)
                     elif replace and not write:  # read only: what a replace would remove
                         entry["replace"] = "would_replace"
-                        entry["replace_would_remove"] = await clinical_store.replace_preview(
+                        would = await clinical_store.replace_preview_detail(
                             db, patient_id=pid, document_id=d["id"]
                         )
+                        entry["replace_would_remove"] = would["remove"]
+                        # machine-verified rows among them: verified text a
+                        # replace would drop even with nothing in its place
+                        entry["replace_would_remove_machine"] = would["machine"]
                     if write and out["pages_not_assessed"]:
                         entry.update(
                             result="skipped", error="a page was not assessed: nothing stored"
@@ -4481,7 +4490,8 @@ async def curated_clinical_extract(
     document with a page not assessed, a store error or a skip keeps its old
     rows untouched (``replace: kept_old_rows`` + ``replace_code``). With
     dry_run=true it only reports per document what would be removed
-    (``replace_would_remove``). Counts only.
+    (``replace_would_remove``) and how many of those rows are machine-verified
+    (``replace_would_remove_machine``). Counts only.
     """
     return await _start_clinical(
         ctx, document_ids, patient_slug, write=not dry_run, thinking=thinking, sampling=sampling,
