@@ -199,6 +199,68 @@ def run_active() -> bool:
     )
 
 
+JOB_ACTIVE_KEYS = ("kind", "started_at", "writes", "docs")
+
+
+def _job_docs(job: dict) -> int | None:
+    """How many documents a running job covers, when its record says so cheaply."""
+    for key in ("documents", "document_ids"):
+        value = job.get(key)
+        if isinstance(value, list | tuple):
+            return len(value)
+    if job.get("document_id") is not None:
+        return 1
+    return None
+
+
+def jobs_active() -> dict:
+    """The running background work of this module, for operator /readiness (#1134).
+
+    Kinds, start times and counts only: never a patient id, slug, document id
+    or filename. In memory, no DB or Drive call, no side effect (the registries
+    are only read, through snapshots). ``writes`` is False for a dry kind
+    (``_NO_WRITE_KINDS``: a deploy may cut it, CI never waits for it) and True
+    for everything :func:`run_active` counts, so ``write_capable_count > 0``
+    exactly when ``run_active()`` is true."""
+    jobs: list[dict] = []
+    for run in list(_runs.values()):
+        if run.get("state") != "running":
+            continue
+        started = run.get("started")
+        jobs.append(
+            {
+                "kind": "curated_run",
+                "started_at": (
+                    datetime.fromtimestamp(started, UTC).isoformat()
+                    if isinstance(started, int | float)
+                    else None
+                ),
+                "writes": True,
+                "docs": None,
+            }
+        )
+    for registry, dry_kinds in ((_reocr_jobs, _NO_WRITE_KINDS), (_restoring, frozenset())):
+        for job in list(registry.values()):
+            if job.get("state") != "running":
+                continue
+            kind = str(job.get("kind") or "unknown")
+            started = job.get("started_at")
+            jobs.append(
+                {
+                    "kind": kind,
+                    "started_at": started if isinstance(started, str) else None,
+                    "writes": kind not in dry_kinds,
+                    "docs": _job_docs(job),
+                }
+            )
+    jobs.sort(key=lambda j: (j["started_at"] or "", j["kind"]))
+    return {
+        "count": len(jobs),
+        "write_capable_count": sum(1 for j in jobs if j["writes"]),
+        "jobs": jobs,
+    }
+
+
 def _confirm_blocked(pid: str) -> bool:
     """Does write-capable work for THIS patient block a caregiver's "Confirm
     as is" (#919)? A curated run, a restore/confirm slot, a held patient lock
