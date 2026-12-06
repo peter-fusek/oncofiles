@@ -10,25 +10,43 @@ has it, without an account (e.g. an oncologist). Rules:
   a usable link. The token is never logged: ``app_log.mask_request_path``
   masks ``/s/<token>`` in uvicorn's access log, our own logs carry only the
   link id and the patient id prefix;
-* expiry 7 days by default, 30 or 90 days; "no expiry" only with an explicit
-  ``confirm_no_expiry: true`` (the dashboard shows a warning first);
+* expiry 7 days by default, 30 or 90 days; never more and never "no expiry"
+  (#1220). The owner renews a LIVE link (``renew``: expiry from now, again at
+  most 90 days). A row written before the cap with no ``expires_at`` counts
+  as expiring ``MAX_EXPIRY_DAYS`` after its ``created_at``
+  (``effective_expires_at``, and the same rule in the SQL of
+  ``live_public_link``): nothing is rewritten, and such an old link stopped
+  at once if it is older than that;
 * revocation takes effect at once (every view reads the row); every view
-  updates ``last_used_at`` and ``view_count``;
+  updates ``last_used_at`` and ``view_count`` (after the page is sent);
 * the page is minimal server-rendered HTML (no script, no form, no link out):
   the document list, the timeline and the latest facts with their source
   (document label, date, page). No chat, export, upload, MCP, Drive link,
-  dashboard link or file name. ``Cache-Control: no-store``,
+  dashboard link or file name. Raw genotype data never shows (#1220): a
+  document the extraction exclusion refuses (``llm_input.extraction_exclusion``,
+  checked on its stored page text too when it is a raw export) is left out
+  together with every fact and timeline row it is the source of, and any row
+  whose shown text holds an rsID is left out. ``Cache-Control: no-store``,
   ``X-Robots-Tag: noindex, nofollow``, ``Referrer-Policy: no-referrer`` and a
   CSP of its own (nothing allowed but inline style);
 * off by default: ``PUBLIC_LINKS_ENABLED=true`` (runtime env) AND
-  ``HOLDING_STORE_SECRET``, else no link is created and ``/s/<token>``
-  answers the app's unknown-path 404.
+  ``HOLDING_STORE_SECRET``, else no link is created.
 
-A bad, revoked or expired token gets one identical neutral page.
+``/s/<token>`` always answers **200**, never 404 (Traefik keeps an access-log
+row, with the full path and so the token, for every 4xx/5xx and for every
+request of five seconds or more): a live link gets its page; a bad, revoked
+or expired token, an archived patient, another method, a failed render, a
+render over the cap (#1216, ``server._CAPABILITY_RENDER_TIMEOUT_S``) and the
+feature switched off all get one identical neutral page (``gone_page``). A
+refusal of the rate limiter gets its own neutral "try again in a minute" page
+(``busy_page`` + ``Retry-After``, #1220), so a flood of random tokens never
+makes a doctor think a valid link was revoked; it is 200 too, for the same
+reason (a 429 would put the token into the access log).
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import html
@@ -47,6 +65,7 @@ BASE_URL = "https://oncofiles.com"
 
 EXPIRY_DAYS = (7, 30, 90)
 DEFAULT_EXPIRY_DAYS = 7
+MAX_EXPIRY_DAYS = max(EXPIRY_DAYS)  # #1220: no link lives longer, no "never"
 LABEL_MAX = 40
 MAX_LIVE_LINKS_PER_PATIENT = 10
 MAX_CREATES_PER_DAY = 10
@@ -61,7 +80,7 @@ _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 STATUS_BY_CODE = {
     "public_links_unavailable": 503,
     "invalid_expiry": 400,
-    "no_expiry_needs_confirmation": 400,
+    "not_renewable": 409,
     "invalid_label": 400,
     "too_many_links": 409,
     "daily_limit": 429,
@@ -116,14 +135,44 @@ def link_url(token: str) -> str:
     return f"{BASE_URL}{PATH_PREFIX}{token}"
 
 
+def _parse_iso(value) -> datetime | None:
+    try:
+        return datetime.strptime(str(value), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    except (TypeError, ValueError):
+        return None
+
+
+def legacy_cutoff(now: datetime | None = None) -> str:
+    """A row without ``expires_at`` created at or before this instant is expired."""
+    return _iso((now or _now()) - timedelta(days=MAX_EXPIRY_DAYS))
+
+
+def effective_expires_at(row: dict) -> str | None:
+    """``expires_at``, or for a row written before the #1220 cap (no expiry)
+    ``created_at`` + ``MAX_EXPIRY_DAYS``. None only when such a row has an
+    unreadable ``created_at``; ``display_status`` treats that as expired."""
+    if row.get("expires_at"):
+        return str(row["expires_at"])
+    created = _parse_iso(row.get("created_at"))
+    return _iso(created + timedelta(days=MAX_EXPIRY_DAYS)) if created else None
+
+
 def display_status(row: dict, now: datetime | None = None) -> str:
     """active | expired | revoked."""
     if row.get("revoked_at"):
         return "revoked"
-    exp = row.get("expires_at")
-    if exp and str(exp) <= _iso(now or _now()):
+    exp = effective_expires_at(row)
+    if exp is None or exp <= _iso(now or _now()):
         return "expired"
     return "active"
+
+
+def _valid_expiry(expiry_days) -> bool:
+    return (
+        isinstance(expiry_days, int)
+        and not isinstance(expiry_days, bool)
+        and expiry_days in EXPIRY_DAYS
+    )
 
 
 def _refusal(code: str) -> dict:
@@ -176,25 +225,26 @@ async def create(
     patient,
     owner_email: str | None,
     expiry_days=DEFAULT_EXPIRY_DAYS,
-    confirm_no_expiry=False,
     label=None,
 ) -> dict:
-    """Create a link; the ONLY place the token exists in clear is the answer."""
+    """Create a link; the ONLY place the token exists in clear is the answer.
+
+    ``expiry_days`` must be one of ``EXPIRY_DAYS``; None ("no expiry") is
+    ``invalid_expiry`` since #1220."""
     if not available():
         return _refusal("public_links_unavailable")
-    if expiry_days is None:
-        if confirm_no_expiry is not True:
-            return _refusal("no_expiry_needs_confirmation")
-        expires_at = None
-    elif isinstance(expiry_days, bool) or expiry_days not in EXPIRY_DAYS:
+    if not _valid_expiry(expiry_days):
         return _refusal("invalid_expiry")
     clean = _clean_label(label)
     if clean is None:
         return _refusal("invalid_label")
     pid = patient.patient_id
     now = _now()
-    if await db.count_public_links(patient_id=pid, live_at=_iso(now)) >= (
-        MAX_LIVE_LINKS_PER_PATIENT
+    if (
+        await db.count_public_links(
+            patient_id=pid, live_at=_iso(now), legacy_cutoff=legacy_cutoff(now)
+        )
+        >= MAX_LIVE_LINKS_PER_PATIENT
     ):
         return _refusal("too_many_links")
     if (
@@ -202,8 +252,7 @@ async def create(
         >= MAX_CREATES_PER_DAY
     ):
         return _refusal("daily_limit")
-    if expiry_days is not None:
-        expires_at = _iso(now + timedelta(days=int(expiry_days)))
+    expires_at = _iso(now + timedelta(days=int(expiry_days)))
     token = secrets.token_urlsafe(32)
     digest = token_hash(token)
     if digest is None:
@@ -238,7 +287,7 @@ async def list_links(db, patient_id: str) -> list[dict]:
                 "label": r["label"] or "",
                 "status": display_status(r, now),
                 "created_at": r["created_at"],
-                "expires_at": r["expires_at"],
+                "expires_at": effective_expires_at(r),
                 "revoked_at": r["revoked_at"],
                 "last_used_at": r["last_used_at"],
                 "view_count": int(r["view_count"] or 0),
@@ -264,25 +313,77 @@ async def revoke(db, *, patient, owner_email: str | None, link_id) -> dict:
     return {"ok": True, "link_id": link_id}
 
 
-async def resolve(db, token: str) -> dict | None:
+async def renew(db, *, patient, owner_email: str | None, link_id, expiry_days) -> dict:
+    """The owner extends a LIVE link: ``expires_at`` = now + ``expiry_days``
+    (one of ``EXPIRY_DAYS``, so never more than ``MAX_EXPIRY_DAYS`` from now).
+
+    A revoked or already expired link is ``not_renewable`` (409): an old token
+    the owner may have forgotten they shared is never brought back to life;
+    they create a new link instead."""
+    if not available():
+        return _refusal("public_links_unavailable")
+    if not isinstance(link_id, int) or isinstance(link_id, bool):
+        return _refusal("not_found")
+    if not _valid_expiry(expiry_days):
+        return _refusal("invalid_expiry")
+    pid = patient.patient_id
+    row = await db.get_public_link(link_id, patient_id=pid)
+    if row is None:
+        return _refusal("not_found")
+    now = _now()
+    if display_status(row, now) != "active":
+        return _refusal("not_renewable")
+    expires_at = _iso(now + timedelta(days=int(expiry_days)))
+    renewed = await db.renew_public_link(
+        link_id,
+        patient_id=pid,
+        expires_at=expires_at,
+        now=_iso(now),
+        legacy_cutoff=legacy_cutoff(now),
+    )
+    if not renewed:
+        return _refusal("not_renewable")  # revoked or expired in between
+    _count("renewed")
+    await _audit(db, pid, "renew", owner_email, {"link_id": link_id, "expiry_days": expiry_days})
+    return {"ok": True, "link_id": link_id, "expires_at": expires_at}
+
+
+async def lookup(db, token: str) -> dict | None:
     """The live row of a token (not revoked, not expired, ACTIVE patient), or
-    None. Counts the view (``view_count`` + 1, ``last_used_at``)."""
+    None. READ-ONLY (one SELECT): the page route runs it under its render cap
+    (#1216), and cancelling a read never leaves a transaction open."""
     if not available():
         return None
     digest = token_hash(token)
     if digest is None:
         _count("bad_token")
         return None
-    now = _iso(_now())
-    row = await db.live_public_link(token_hash=digest, now=now)
+    now = _now()
+    row = await db.live_public_link(
+        token_hash=digest, now=_iso(now), legacy_cutoff=legacy_cutoff(now)
+    )
     if row is None:
         _count("bad_token")
         return None
+    return row
+
+
+async def count_view(db, link: dict) -> None:
+    """``view_count`` + 1 and ``last_used_at`` of a shown link. Never raises.
+    The page route runs it AFTER the page is sent (a background task), so this
+    one write is never under the render cap and never delays the answer."""
     try:
-        await db.count_public_link_view(int(row["id"]), now=now)
+        await db.count_public_link_view(int(link["id"]), now=_iso(_now()))
     except Exception as exc:  # noqa: BLE001 - a view never fails on its counter
         logger.warning("public_links: view count failed (%s)", type(exc).__name__)
     _count("views")
+
+
+async def resolve(db, token: str) -> dict | None:
+    """``lookup`` then ``count_view`` in one call (for callers outside the page)."""
+    row = await lookup(db, token)
+    if row is not None:
+        await count_view(db, row)
     return row
 
 
@@ -339,6 +440,13 @@ _T = {
     "page": ("s.", "p."),
     "unverified": ("neoverené", "unverified"),
     "empty": ("Žiadne záznamy.", "No entries."),
+    "busy_title": ("Priveľa požiadaviek", "Too many requests"),
+    "busy": (
+        "Na tento server prišlo práve priveľa požiadaviek. Skúste to znova o minútu; "
+        "váš odkaz tým nie je dotknutý.",
+        "This server received too many requests just now. Try again in a minute; this "
+        "does not affect your link.",
+    ),
     "gone_title": ("Odkaz nie je platný", "This link is not valid"),
     "gone": (
         "Odkaz neexistuje, vypršal alebo ho opatrovateľ zrušil. Požiadajte ho o nový.",
@@ -380,6 +488,17 @@ def gone_page(lang: str) -> str:
         lang,
         _t("gone_title", lang),
         f"<h1>{_e(_t('gone_title', lang))}</h1><p>{_e(_t('gone', lang))}</p>",
+    )
+
+
+def busy_page(lang: str) -> str:
+    """The rate limiter's neutral answer (#1220): says nothing about the link
+    (same for a live, unknown or revoked token), only "try again in a minute",
+    so a flood of random tokens never looks like a revocation to a doctor."""
+    return _shell(
+        lang,
+        _t("busy_title", lang),
+        f"<h1>{_e(_t('busy_title', lang))}</h1><p>{_e(_t('busy', lang))}</p>",
     )
 
 
@@ -426,8 +545,70 @@ def _value(row: dict, lang: str) -> str:
     return _e(text.strip())
 
 
+_RSID = re.compile(r"\brs\d{3,}\b", re.I)
+# at most this many raw exports per page get their stored text read for the
+# rsID rule; any further raw export is left out unchecked (fail closed)
+RAW_EXPORT_TEXT_CHECKS = 20
+
+
+def _has_rsid(*values) -> bool:
+    """True when any shown value holds an rsID (raw genotype data, #1220)."""
+    return any(_RSID.search(str(v)) for v in values if v not in (None, ""))
+
+
+def _probe(doc, name) -> dict:
+    meta = doc.structured_metadata
+    if isinstance(meta, str) and meta:
+        # left as text when unreadable: counts as unsure (excluded for a raw export)
+        with contextlib.suppress(ValueError):
+            meta = json.loads(meta)
+    return {
+        "filename": name or "",
+        "mime_type": doc.mime_type,
+        "category": doc.category.value if doc.category else "other",
+        "structured_metadata": meta,
+    }
+
+
+async def _excluded_docs(db, pid: str, docs) -> set[int]:
+    """Ids of documents that must never show on a public page (#1220): what
+    ``llm_input.extraction_exclusion`` refuses for the stored or the original
+    file name, and a raw export whose stored page text it refuses (rsIDs),
+    reading the text of at most ``RAW_EXPORT_TEXT_CHECKS`` raw exports."""
+    from oncofiles.curated.llm_input import extraction_exclusion, is_raw_export
+
+    out: set[int] = set()
+    checks = 0
+    for d in docs:
+        probes = [_probe(d, n) for n in {d.filename, getattr(d, "original_filename", None)} if n]
+        if not probes:
+            probes = [_probe(d, "")]
+        if any(extraction_exclusion(p) for p in probes) or _has_rsid(
+            d.filename, getattr(d, "title", None)
+        ):
+            out.add(d.id)
+            continue
+        if not any(is_raw_export(p) for p in probes):
+            continue
+        if checks >= RAW_EXPORT_TEXT_CHECKS:
+            out.add(d.id)
+            continue
+        checks += 1
+        pages = [
+            (p["page_number"], p["extracted_text"] or "")
+            for p in await db.get_ocr_pages(d.id, patient_id=pid)
+        ]
+        if any(extraction_exclusion(p, pages) for p in probes):
+            out.add(d.id)
+    return out
+
+
 async def render_page(db, link: dict, lang: str) -> str:
-    """The read-only page of one patient (``link["patient_id"]``)."""
+    """The read-only page of one patient (``link["patient_id"]``).
+
+    READ-ONLY on purpose (every call a SELECT): the page route runs it under
+    the render cap (#1216), and cancelling a read on the shared connection
+    never leaves a transaction open."""
     from oncofiles import source_refs, vocab
 
     pid = link["patient_id"]
@@ -435,6 +616,36 @@ async def render_page(db, link: dict, lang: str) -> str:
     tokens = await source_refs.patient_tokens(db, pid)
     docs = await db.list_documents(patient_id=pid, limit=DOCS_MAX)
     total_docs = await db.count_documents(patient_id=pid)  # one bounded COUNT
+    excluded = await _excluded_docs(db, pid, docs)
+    facts = (await db.latest_fact_rows(patient_id=pid))[:FACTS_MAX]
+    timeline = await db.timeline_rows(
+        patient_id=pid, limit=TIMELINE_MAX, exclude_entities=("document",)
+    )
+    # the source documents of facts / timeline rows beyond the listed ones are
+    # checked too; a source that is not a live document of this patient
+    # cannot be checked, so its rows are left out (fail closed)
+    listed = {d.id for d in docs}
+    sources = {
+        r.get("source_document_id") for r in [*facts, *timeline] if r.get("source_document_id")
+    }
+    extra_ids = {int(i) for i in sources if isinstance(i, int) and i not in listed}
+    extra = await db.get_documents_by_ids(extra_ids, patient_id=pid) if extra_ids else {}
+    excluded |= await _excluded_docs(db, pid, list(extra.values()))
+    known = listed | set(extra)
+
+    def _shown(row: dict) -> bool:
+        src = row.get("source_document_id")
+        if src is not None and (src in excluded or src not in known):
+            return False
+        return not _has_rsid(
+            row.get("title"), row.get("value_text"), row.get("value"), row.get("evidence"),
+            row.get("param"), row.get("detail"),
+        )  # fmt: skip
+
+    hidden = sum(1 for d in docs if d.id in excluded)
+    docs = [d for d in docs if d.id not in excluded]
+    facts = [f for f in facts if _shown(f)]
+    timeline = [t for t in timeline if _shown(t)]
     doc_rows = {}
     doc_list = []
     for d in docs:
@@ -449,10 +660,6 @@ async def render_page(db, link: dict, lang: str) -> str:
         }
         doc_rows[d.id] = row
         doc_list.append((d, row))
-    facts = (await db.latest_fact_rows(patient_id=pid))[:FACTS_MAX]
-    timeline = await db.timeline_rows(
-        patient_id=pid, limit=TIMELINE_MAX, exclude_entities=("document",)
-    )
 
     name_key = "name_sk" if lang == "sk" else "name_en"
     fact_rows = [
@@ -489,7 +696,7 @@ async def render_page(db, link: dict, lang: str) -> str:
                 _e(d.institution if d.institution and d.institution != "Unknown" else ""),
             ]
         )
-    expires = link.get("expires_at")
+    expires = effective_expires_at(link)
     valid = f"{_t('valid', lang)} {_e(str(expires)[:10])}" if expires else _e(_t("no_expiry", lang))
     name = patient.display_name if patient else ""
     body = (
@@ -519,7 +726,8 @@ async def render_page(db, link: dict, lang: str) -> str:
             document_rows,
             lang,
         )
-        + _more(total_docs - len(document_rows), lang)
+        # left-out documents are not "more documents" (never hinted at)
+        + _more(total_docs - hidden - len(document_rows), lang)
     )
     return _shell(lang, _t("title", lang), body)
 

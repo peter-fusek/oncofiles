@@ -109,18 +109,11 @@ async def test_longer_expiries(ldb, days):
     assert res["expires_at"]
 
 
-async def test_no_expiry_needs_explicit_confirmation(ldb):
+async def test_no_expiry_is_refused(ldb):
+    """#1220: no "never"; the 90-day cap is covered in test_1216_1220_*."""
     p = await ldb.get_patient(A)
     res = await public_links.create(ldb, patient=p, owner_email=OWNER, expiry_days=None)
-    assert res == {"ok": False, "code": "no_expiry_needs_confirmation"}
-    res = await public_links.create(
-        ldb, patient=p, owner_email=OWNER, expiry_days=None, confirm_no_expiry="true"
-    )
-    assert res["code"] == "no_expiry_needs_confirmation"
-    res = await public_links.create(
-        ldb, patient=p, owner_email=OWNER, expiry_days=None, confirm_no_expiry=True
-    )
-    assert res["ok"] and res["expires_at"] is None
+    assert res == {"ok": False, "code": "invalid_expiry"}
 
 
 @pytest.mark.parametrize("days", [0, 1, 14, 365, "7", True, -7])
@@ -192,7 +185,8 @@ async def test_slovak_page_by_accept_language(ldb):
 async def test_views_are_counted(ldb):
     res, token = await _create(ldb)
     for _ in range(3):
-        await server.public_link_page(_page_request(ldb, token))
+        resp = await server.public_link_page(_page_request(ldb, token))
+        await resp.background()  # the counter runs after the page is sent
     row = (await public_links.list_links(ldb, A))[0]
     assert row["view_count"] == 3 and row["last_used_at"]
 
@@ -354,7 +348,7 @@ async def test_owner_creates_lists_revokes(ldb):
             _request(ldb, body={"patient_id": "links-a", "expiry_days": None})
         )
         assert none.status_code == 400
-        assert json.loads(none.body)["error"] == "no_expiry_needs_confirmation"
+        assert json.loads(none.body)["error"] == "invalid_expiry"
 
 
 async def test_viewer_and_stranger_cannot_create_list_or_revoke(ldb):

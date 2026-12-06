@@ -8415,6 +8415,35 @@ async def api_invitations_decline(request: Request) -> JSONResponse:
 # ── Public read-only links (#1173 slice B): owner only; the page is public ──
 
 
+# #1216: Traefik keeps an access-log row (full path, so the token) for every
+# request of five seconds or more. The READ-ONLY lookup + render of the two
+# capability-link pages (/s/<token>, GET /q/<token>) is capped well below.
+_CAPABILITY_RENDER_TIMEOUT_S = 3.0
+_capability_render_timeouts: dict[str, int] = {}
+
+
+async def _capped_link_render(awaitable, kind: str):
+    """``awaitable``'s result, or None when it takes longer than the cap.
+
+    Only READ-ONLY work may be passed: cancelling a coroutine that awaits the
+    single aiosqlite connection abandons the future (aiosqlite drops the late
+    result), while the statement still finishes on the DB thread. For a
+    SELECT that holds no transaction: Python's sqlite3 opens an implicit
+    transaction only for INSERT / UPDATE / DELETE, and the ``async with
+    db.execute(...)`` cursors close on cancellation. A write cancelled
+    half-way could leave an implicit transaction for the next coroutine's
+    commit, which is why the /s view counter and the POST /q decision are
+    never under this cap. Logs the kind only, never the token."""
+    try:
+        return await asyncio.wait_for(awaitable, timeout=_CAPABILITY_RENDER_TIMEOUT_S)
+    except TimeoutError:
+        _capability_render_timeouts[kind] = _capability_render_timeouts.get(kind, 0) + 1
+        logger.warning(
+            "%s page: render over %.1fs cap, neutral page sent", kind, _CAPABILITY_RENDER_TIMEOUT_S
+        )
+        return None
+
+
 def _public_links_response(result: dict) -> JSONResponse:
     from oncofiles import public_links
 
@@ -8469,8 +8498,9 @@ async def api_public_links(request: Request) -> JSONResponse:
 async def api_public_links_create(request: Request) -> JSONResponse:
     """Create a public read-only link (#1173 slice B). Owner only.
 
-    Body ``{patient_id, expiry_days: 7|30|90|null, confirm_no_expiry, label}``.
-    The answer is the only place the link exists in clear (``no-store``)."""
+    Body ``{patient_id, expiry_days: 7|30|90, label}`` (no "no expiry" since
+    #1220: null is ``invalid_expiry``). The answer is the only place the link
+    exists in clear (``no-store``)."""
     err = _check_dashboard_auth(request)
     if err:
         return err
@@ -8487,11 +8517,38 @@ async def api_public_links_create(request: Request) -> JSONResponse:
             patient=patient,
             owner_email=_get_dashboard_email(request),
             expiry_days=expiry,
-            confirm_no_expiry=body.get("confirm_no_expiry"),
             label=body.get("label"),
         )
     except Exception:
         logger.exception("API public-links create error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _public_links_response(result)
+
+
+@mcp.custom_route("/api/public-links/renew", methods=["POST"])
+async def api_public_links_renew(request: Request) -> JSONResponse:
+    """Renew a LIVE public link (#1220): expiry from now, 7|30|90 days (never
+    more than 90). Owner only. Body ``{patient_id, link_id, expiry_days}``;
+    a revoked or expired link is 409 ``not_renewable`` (create a new one)."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _members_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient, body = target
+    from oncofiles import public_links
+
+    try:
+        result = await public_links.renew(
+            db_inst,
+            patient=patient,
+            owner_email=_get_dashboard_email(request),
+            link_id=body.get("link_id"),
+            expiry_days=body.get("expiry_days", public_links.MAX_EXPIRY_DAYS),
+        )
+    except Exception:
+        logger.exception("API public-links renew error")
         return JSONResponse({"error": "internal error"}, status_code=500)
     return _public_links_response(result)
 
@@ -8536,7 +8593,15 @@ async def public_link_page(request: Request) -> HTMLResponse:
     the feature switched off (``PUBLIC_LINKS_ENABLED``) alike, so none of them
     can be told apart. ``no-store``, ``noindex``, ``no-referrer`` and a CSP of
     its own; the token never reaches our logs (``app_log``). Class ``slink``.
+
+    #1216: Traefik also logs every request of five seconds or more, so the
+    lookup and the render together are capped at
+    ``_CAPABILITY_RENDER_TIMEOUT_S`` (see ``_capped_link_render``); over it
+    the neutral page goes out. The view counter (the one write) runs as a
+    background task after the page is sent, never under the cap.
     """
+    from starlette.background import BackgroundTask
+
     from oncofiles import public_links
 
     lang = public_links.page_lang(request.headers.get("accept-language"))
@@ -8546,14 +8611,25 @@ async def public_link_page(request: Request) -> HTMLResponse:
     token = str(request.path_params.get("token") or "")
     try:
         db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
-        link = await public_links.resolve(db_inst, token)
-        if link is None:
-            return neutral
-        page = await public_links.render_page(db_inst, link, lang)
+
+        async def _read() -> tuple[dict, str] | None:
+            link = await public_links.lookup(db_inst, token)
+            if link is None:
+                return None
+            return link, await public_links.render_page(db_inst, link, lang)
+
+        shown = await _capped_link_render(_read(), "public link")
     except Exception as exc:
         logger.warning("public link page failed (%s)", type(exc).__name__)
         return neutral
-    return HTMLResponse(page, headers=public_links.PAGE_HEADERS)
+    if shown is None:
+        return neutral
+    link, page = shown
+    return HTMLResponse(
+        page,
+        headers=public_links.PAGE_HEADERS,
+        background=BackgroundTask(public_links.count_view, db_inst, link),
+    )
 
 
 # ── Data rights (#856): Drive disconnect and export ──────────────────────────
@@ -8891,7 +8967,12 @@ def _quarantine_neutral() -> HTMLResponse:
 async def quarantine_link_page(request: Request) -> HTMLResponse:
     """Confirm page of an e-mail button. A GET NEVER changes anything (link
     scanners prefetch): it shows the sender (escaped), counts, types and sizes
-    and one confirm button that POSTs the token in the body."""
+    and one confirm button that POSTs the token in the body.
+
+    #1216: ``link_view`` is read-only and capped at
+    ``_CAPABILITY_RENDER_TIMEOUT_S`` (Traefik logs every request of five
+    seconds or more with its path); over it the neutral page goes out. The
+    POST /q decision is NOT capped: it writes and must finish."""
     import html as _html
 
     from oncofiles import inbound_quarantine
@@ -8901,7 +8982,9 @@ async def quarantine_link_page(request: Request) -> HTMLResponse:
         # inside the try: any failure is the neutral page, never a 5xx (the
         # proxy logs the path, which carries the token, of every 4xx/5xx)
         db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
-        view = await inbound_quarantine.link_view(db_inst, token)
+        view = await _capped_link_render(
+            inbound_quarantine.link_view(db_inst, token), "quarantine link"
+        )
     except Exception as exc:
         logger.warning("quarantine link page failed (%s)", type(exc).__name__)
         view = None
