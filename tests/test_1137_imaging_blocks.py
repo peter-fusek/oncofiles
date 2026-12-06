@@ -131,6 +131,24 @@ def test_printout_and_bullet_shapes_are_blocks():
                                      "- obličky bez dilatácie"]  # fmt: skip
 
 
+@pytest.mark.parametrize("label", ["Záver:", "Z á v e r :", "Zhrnutie", "Conclusion:",
+                                   "Impression"])  # fmt: skip
+def test_a_conclusion_after_a_blank_line_stays_in_the_block(label):
+    conclusion = [label, "Regresia ložiska v pečeni.", "Bez novej lézie."]
+    page = "\n".join([HEADING, "Anamnéza:", *PROSE_BEFORE, "", CT_HEADER, *CT_LINES[:3], "",
+                      *conclusion, "", "Terapia:", *PROSE_AFTER])  # fmt: skip
+    crop = lx.imaging_crop(page)
+    assert crop.mode == "blocks" and crop.blocks == 1
+    assert crop.text == "\n".join([CT_HEADER, *CT_LINES[:3], "", *conclusion])
+    assert "Terapia:" not in crop.text
+    assert not any(line in crop.text for line in PROSE_BEFORE + PROSE_AFTER)
+
+
+def test_a_conclusion_label_is_vocabulary_not_any_label():
+    assert lx._is_conclusion_label("Z á v e r:") and lx._is_conclusion_label("Závěr: stac.")
+    assert not lx._is_conclusion_label("Terapia:") and not lx._is_conclusion_label("Kontrola")
+
+
 def test_a_stray_imaging_line_outside_every_block_is_kept():
     page = VISIT.replace(PROSE_AFTER[3], "Doplniť USG obličiek podľa stavu.")
     crop = lx.imaging_crop(page)

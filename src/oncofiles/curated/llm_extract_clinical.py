@@ -379,6 +379,26 @@ def _opens_other_section(line: str) -> bool:
     return xcall._is_heading(s) or bool(_SECTION_LABEL.match(s))
 
 
+# Conclusion labels (vocabulary data, folded: lower case, no diacritics, no
+# spaces, so "Z á v e r :" and "Závěr" are "zaver"). A radiologist's conclusion
+# often stands after a blank line under such a bare label; directly after a
+# block (only blank lines between) it stays in that block (#1137 v20).
+CONCLUSION_LABELS = frozenset({"zaver", "zhrnutie", "conclusion", "impression"})
+_CONCLUSION_LABEL_MAX = 40  # a longer label is text, not a label
+
+
+def _is_conclusion_label(line: str) -> bool:
+    """A line whose label (the text before its first colon, or the whole line
+    without one) folds to a ``CONCLUSION_LABELS`` word; text may follow the
+    colon. Spaced-out letters ("Z á v e r") fold to the word."""
+    from oncofiles.curated import imaging_exam
+
+    label = line.strip().split(":", 1)[0]
+    if not label or len(label) > _CONCLUSION_LABEL_MAX:
+        return False
+    return imaging_exam.fold(label).replace(" ", "") in CONCLUSION_LABELS
+
+
 def imaging_crop(text: str) -> ImagingCrop:
     """The imaging block(s) of an oncology page (#1137 v20), generic shapes only.
 
@@ -386,7 +406,9 @@ def imaging_crop(text: str) -> ImagingCrop:
     a date or a modality heading ending in ":"; or a modality line under a
     short date line, the v18 printout shape, whose date line opens the block)
     and runs down to the next header or to a blank line followed by a line
-    that opens another section (``_opens_other_section``). A "- " bullet list
+    that opens another section (``_opens_other_section``), except a
+    conclusion label (``CONCLUSION_LABELS``: "Záver:", "Z á v e r", ...),
+    which with its lines stays in the block it follows. A "- " bullet list
     under its dated header (#1158) is part of that header's block. Every other
     line naming a modality is kept on its own (an imaging sentence outside a
     detected block is never lost). Context: the page's first line and the
@@ -432,7 +454,9 @@ def imaging_crop(text: str) -> ImagingCrop:
                 k = j
                 while k < n and not lines[k].strip():
                     k += 1
-                if k >= n or k in headers or _opens_other_section(lines[k]):
+                if k >= n or k in headers:
+                    break
+                if _opens_other_section(lines[k]) and not _is_conclusion_label(lines[k]):
                     break
                 j = k
                 continue
