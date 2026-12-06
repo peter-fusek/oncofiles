@@ -22,6 +22,11 @@ Metrics (per page, per document and in total):
   % pages with ``reasoning_tokens`` > ``REASONING_TOKENS_MAX`` (≈0 expected
   with thinking off);
 * speed: p50 / p95 seconds and completion tokens per page (nearest rank);
+  per call (#1137): model calls, the largest single-call prompt (p95),
+  completion tokens per second per call and per card (p50 / p95), and
+  completion tokens wasted on whole-page calls cut at ``finish=length``
+  before a split. Added fields only: no existing total changed meaning, so
+  ``SCORECARD_VERSION`` stays (a baseline without them shows ``None``);
 * trust: items machine / unverified / dropped per kind, unverified and drop
   reason codes, % machine;
 * lab agreement against the stored rule facts, one bucket per fact as
@@ -115,12 +120,58 @@ def _code_counts(d) -> dict[str, int]:
     return dict(sorted(out.items()))
 
 
+def _rate_per_s(tokens, seconds) -> float | None:
+    """Completion tokens per second of a call or a card; None without both
+    numbers or with zero seconds (a mocked or instant call)."""
+    tokens, seconds = _num(tokens), _num(seconds)
+    if tokens is None or not seconds or seconds <= 0:
+        return None
+    return round(tokens / seconds, 2)
+
+
+def _calls_of(diag: dict) -> list[dict]:
+    """The model calls behind one page card (#1137): the card's numbers are
+    SUMS over these. A split page (#773/#826) lists the truncated whole-page
+    call (``first_call``, when there was one) and every chunk it called; an
+    unsplit page is its own single call."""
+    if diag.get("split") is not True:
+        return [diag]
+    first = diag.get("first_call")
+    chunks = diag.get("chunks")
+    calls = [first] if isinstance(first, dict) else []
+    calls += [c for c in chunks if isinstance(c, dict)] if isinstance(chunks, list) else []
+    return calls
+
+
 def page_card(diag: dict) -> dict:
-    """finish / error kind / seconds / tokens of one page — never its text."""
+    """finish / error kind / seconds / tokens of one page — never its text.
+
+    Per-call telemetry (#1137), counts only: ``calls`` (model calls behind
+    the card), ``max_call_prompt_tokens`` (the largest single request; the
+    card's ``prompt_tokens`` is a sum), ``completion_tokens_per_s`` of the
+    card and of each call (``call_completion_tokens_per_s``, decode speed:
+    prefill vs decode), and ``wasted_truncated_tokens`` (completion tokens of
+    the whole-page call that ended ``finish=length`` before the split)."""
     diag = diag if isinstance(diag, dict) else {}
     out = {k: _num(diag.get(k)) for k in _PAGE_NUMBERS}
     out.update({k: _code(diag.get(k)) for k in _PAGE_CODES})
     out["split"] = diag.get("split") is True
+    calls = _calls_of(diag)
+    prompts = [p for p in (_num(c.get("prompt_tokens")) for c in calls) if p is not None]
+    first = diag.get("first_call") if out["split"] else None
+    wasted = 0
+    if isinstance(first, dict) and first.get("finish_reason") == "length":
+        wasted = int(_num(first.get("completion_tokens")) or 0)
+    out.update(
+        calls=len(calls),
+        max_call_prompt_tokens=max(prompts) if prompts else None,
+        completion_tokens_per_s=_rate_per_s(out["completion_tokens"], out["seconds"]),
+        call_completion_tokens_per_s=[
+            r for r in (_rate_per_s(c.get("completion_tokens"), c.get("seconds")) for c in calls)
+            if r is not None
+        ],
+        wasted_truncated_tokens=wasted,
+    )  # fmt: skip
     return out
 
 
@@ -306,9 +357,15 @@ def _profile_totals(pages: list[dict]) -> dict[str, dict]:
         mine = [p for p in pages if p.get("profile") == profile]
         prompts = [p["prompt_tokens"] for p in mine if p.get("prompt_tokens") is not None]
         seconds = [p["seconds"] for p in mine if p.get("seconds") is not None]
+        call_prompts = [
+            p["max_call_prompt_tokens"] for p in mine if p.get("max_call_prompt_tokens") is not None
+        ]
         out[profile] = {
-            "calls": len(mine),
+            "calls": len(mine),  # page cards (requests) of this profile
+            "model_calls": sum(p.get("calls") or 0 for p in mine),  # #1137
             "prompt_tokens_max": max(prompts) if prompts else None,
+            "max_call_prompt_tokens_p95": percentile(call_prompts, 0.95),
+            "wasted_truncated_tokens": sum(p.get("wasted_truncated_tokens") or 0 for p in mine),
             "seconds_p95": percentile(seconds, 0.95),
             "truncations": sum(
                 1 for p in mine if p["finish_reason"] == "length" or p["error_kind"] == "truncated"
@@ -326,6 +383,13 @@ def totals(cards: list[dict], *, requested: int = 0, missing: int = 0) -> dict:
     seconds = [p["seconds"] for p in pages if p["seconds"] is not None]
     tokens = [p["completion_tokens"] for p in pages if p["completion_tokens"] is not None]
     prompts = [p["prompt_tokens"] for p in pages if p.get("prompt_tokens") is not None]
+    call_prompts = [
+        p["max_call_prompt_tokens"] for p in pages if p.get("max_call_prompt_tokens") is not None
+    ]
+    call_rates = [r for p in pages for r in p.get("call_completion_tokens_per_s") or ()]
+    card_rates = [
+        p["completion_tokens_per_s"] for p in pages if p.get("completion_tokens_per_s") is not None
+    ]
     by_kind: dict[str, dict[str, int]] = {}
     reasons: dict[str, int] = {}
     drops: dict[str, int] = {}
@@ -382,6 +446,16 @@ def totals(cards: list[dict], *, requested: int = 0, missing: int = 0) -> dict:
             # headroom against the context window (a longer prompt, a dense page)
             "prompt_tokens_p95": percentile(prompts, 0.95),
             "prompt_tokens_max": max(prompts) if prompts else None,
+            # per-call telemetry (#1137): a page card's tokens and seconds are
+            # sums over its calls; these say how many calls and how big each was
+            "calls": sum(p.get("calls") or 0 for p in pages),
+            "max_call_prompt_tokens_p95": percentile(call_prompts, 0.95),
+            "max_call_prompt_tokens_max": max(call_prompts) if call_prompts else None,
+            "completion_tokens_per_s_p50": percentile(call_rates, 0.5),
+            "completion_tokens_per_s_p95": percentile(call_rates, 0.95),
+            "card_completion_tokens_per_s_p50": percentile(card_rates, 0.5),
+            "card_completion_tokens_per_s_p95": percentile(card_rates, 0.95),
+            "wasted_truncated_tokens": sum(p.get("wasted_truncated_tokens") or 0 for p in pages),
         },
         "profiles": _profile_totals(pages),
         "trust": {
