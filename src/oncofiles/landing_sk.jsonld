@@ -167,7 +167,7 @@
         "name": "Ako prepojím Zdravomat s Claude alebo ChatGPT?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "V Claude.ai otvorte Settings, Connectors, Add custom connector, vložte https://oncofiles.com/mcp a prihláste sa cez Google. V ChatGPT zapnite Developer Mode v Settings, Connectors, Advanced a pridajte tú istú adresu. Claude Desktop a Claude Code používajú tú istú adresu s prístupovým tokenom. Aplikácie, ktorých pripojenie sme na novom serveri ešte znova neoverili, sú v postupe nastavenia označené „pripravujeme“."
+          "text": "V Claude.ai otvorte Settings (Nastavenia) → Connectors, kliknite „Add custom connector“, vložte https://oncofiles.com/mcp, polia OAuth nechajte prázdne a prihláste sa cez Google; konektor potom funguje aj v aplikácii Claude v počítači a v mobile. V ChatGPT otvorte Settings (Nastavenia) → Apps alebo Connectors → Advanced settings, zapnite Developer mode, vytvorte konektor s tou istou adresou a Authentication: OAuth a prihláste sa cez Google. V Claude Code spustite claude mcp add --transport http oncofiles https://oncofiles.com/mcp, potom napíšte /mcp a prihláste sa cez Google. Ďalšie aplikácie s podporou MCP použijú tú istú adresu s prístupovým tokenom z prehľadu po prihlásení. Aplikácie, ktorých pripojenie sme na novom serveri ešte znova neoverili, sú v postupe nastavenia označené „pripravujeme“."
         }
       },
       {

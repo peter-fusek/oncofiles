@@ -3541,7 +3541,10 @@ async def sitemap_xml(request: Request) -> HTMLResponse:
 @mcp.custom_route("/llms.txt", methods=["GET"])
 async def llms_txt(request: Request) -> HTMLResponse:
     """LLM-readable site description following the llms.txt standard."""
+    from oncofiles.connect_guide import llms_lines
+
     tools_count = _count_tools()
+    guide = "".join(line + "\n" for line in llms_lines("en"))
     return HTMLResponse(
         f"# Oncofiles\n"
         f"> Find any result in your medical reports in seconds,"
@@ -3601,7 +3604,9 @@ async def llms_txt(request: Request) -> HTMLResponse:
         f"Claude works today through MCP. ChatGPT and Gemini CLI are marked coming soon:\n"
         f"their connection has not been re-verified on the new server yet.\n"
         f"Connect via streamable-http transport at https://oncofiles.com/mcp.\n"
-        f"Claude.ai signs in with Google; other MCP clients use an access token.\n"
+        f"Claude.ai, ChatGPT and Claude Code sign in with Google; other MCP clients\n"
+        f"use an access token.\n"
+        f"{guide}"
         f"Only what the user asks about inside the assistant goes to that assistant.\n"
         f"\n"
         f"## Links\n"
@@ -3623,7 +3628,10 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
     Zdravomat is the Slovak version of Oncofiles (maintainer decision
     2026-12-03); this file says only what the Slovak landing says.
     """
+    from oncofiles.connect_guide import llms_lines
+
     tools_count = _count_tools()
+    guide = "".join(line + "\n" for line in llms_lines("sk"))
     return HTMLResponse(
         f"# Zdravomat\n"
         f"> Každý výsledok zo svojich lekárskych správ nájdete za pár sekúnd,"
@@ -3697,7 +3705,9 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
         f"Claude funguje už dnes cez MCP. ChatGPT a Gemini CLI označujeme „pripravujeme“:\n"
         f"ich spojenie sme na novom serveri ešte znova neoverili.\n"
         f"Adresa konektora (streamable-http): https://oncofiles.com/mcp.\n"
-        f"Claude.ai sa prihlasuje cez Google; ostatné MCP klienty používajú prístupový token.\n"
+        f"Claude.ai, ChatGPT a Claude Code sa prihlasujú cez Google; ostatné MCP klienty\n"
+        f"používajú prístupový token.\n"
+        f"{guide}"
         f"\n"
         f"## Technické detaily\n"
         f"- Verzia: {VERSION}\n"
@@ -10502,6 +10512,8 @@ async def api_redeem_share_link(request: Request) -> JSONResponse:
     # One-time use: delete after redemption
     del _share_codes[code]
 
+    from oncofiles.connect_guide import share_instructions
+
     # Determine MCP URL
     mcp_url = "https://oncofiles.com/mcp"
 
@@ -10510,28 +10522,8 @@ async def api_redeem_share_link(request: Request) -> JSONResponse:
             "patient_name": entry["patient_name"],
             "mcp_url": mcp_url,
             "bearer_token": entry["bearer_token"],
-            "instructions": {
-                "claude_ai": (
-                    "In Claude.ai: Project Settings > Connectors > "
-                    "Add MCP server > paste the URL and token above."
-                ),
-                "chatgpt": (
-                    "In ChatGPT: Settings > Developer Mode > MCP > "
-                    "Add server > paste the URL and token above."
-                ),
-                "claude_desktop": {
-                    "mcpServers": {
-                        "oncofiles": {
-                            "url": mcp_url,
-                            "headers": {"Authorization": (f"Bearer {entry['bearer_token']}")},
-                        }
-                    }
-                },
-                "claude_code": (
-                    f"claude mcp add oncofiles {mcp_url} "
-                    f"--header 'Authorization: Bearer {entry['bearer_token']}'"
-                ),
-            },
+            # #1172: the same guide text as the dashboard modal (connect_guide)
+            "instructions": share_instructions(mcp_url, entry["bearer_token"]),
         }
     )
 
