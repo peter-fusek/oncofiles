@@ -160,15 +160,53 @@ _ISO_PREFIX = re.compile(r"(\d{4}-\d{2}-\d{2})[T ][\d:.Z+\-]*")
 EVENT_WINDOW_DAYS = 1  # a date moved out of ``text`` is searched ± this many days
 
 
+INSTITUTION_MATCH_MIN = 3  # letters of the shorter side of a prefix / substring match
+
+
+def _inst_key(value: str) -> str:
+    from oncofiles.chat.grounding import fold
+
+    return re.sub(r"[^a-z0-9]", "", fold(value or ""))
+
+
+def map_institution(value: str, institutions: list[str] | None) -> str | None:
+    """The patient's stored institution value the model meant, or None.
+
+    ``search_documents(institution=…)`` filters on the exact stored value, so
+    a model-chosen ``Nemocnica Lúčnica`` misses ``NemocnicaLucnica``. Matched
+    after folding (lower case, no diacritics, letters and digits only): an
+    equal key first, else a unique prefix or substring either way (the
+    shorter side at least ``INSTITUTION_MATCH_MIN`` characters). Several
+    candidates → None (never a guess between two institutions)."""
+    if not isinstance(value, str) or not institutions or value in institutions:
+        return None
+    key = _inst_key(value)
+    if len(key) < INSTITUTION_MATCH_MIN:
+        return None
+    stored = [(v, _inst_key(v)) for v in institutions if v and v.strip().lower() != "unknown"]
+    equal = [v for v, k in stored if k == key]
+    if equal:
+        return equal[0] if len(equal) == 1 else None
+    near = [
+        v
+        for v, k in stored
+        if len(k) >= INSTITUTION_MATCH_MIN and (k.startswith(key) or key in k or k in key)
+    ]
+    return near[0] if len(near) == 1 else None
+
+
 def normalize_args(name: str, args: Any, today: str | None = None,
-                   data_days: list | None = None) -> tuple[Any, int]:  # fmt: skip
+                   data_days: list | None = None,
+                   institutions: list[str] | None = None) -> tuple[Any, int]:  # fmt: skip
     """(arguments with dates normalised, count of normalised arguments), before
     ``clean_args`` (#1020 date questions): a date parameter given as
     ``dd.mm.yyyy``, ``d.m.yyyy``, ``d.m.`` (year inferred, ``chat.dates``) or an
     ISO timestamp becomes an ISO day; a date the model put into
     ``search_documents.text`` moves into ``date_from`` / ``date_to`` (± one
-    day) and leaves ``text``. Anything unreadable stays as it was (and
-    ``clean_args`` refuses it)."""
+    day) and leaves ``text``. An ``institution`` argument that is not a stored
+    value becomes the one stored value it names (``map_institution``;
+    ``institutions`` = the patient's stored values). Anything unreadable stays
+    as it was (and ``clean_args`` refuses it)."""
     from datetime import date, timedelta
 
     from oncofiles.chat import clock, dates
@@ -201,6 +239,9 @@ def normalize_args(name: str, args: Any, today: str | None = None,
             else:
                 out.pop("text")
             count += 1
+    if "institution" in spec.params and (mapped := map_institution(out.get("institution"),
+                                                                    institutions)):  # fmt: skip
+        out["institution"], count = mapped, count + 1
     lo, hi = out.get("date_from"), out.get("date_to")
     if _date(lo) and _date(hi) and lo > hi:
         out["date_from"], out["date_to"] = hi, lo
@@ -763,10 +804,12 @@ async def run_tool(
     today: str | None = None,
     data_days: list | None = None,
     limit_max: int | None = None,
+    institutions: list[str] | None = None,
 ) -> ToolResult:
     """Run one allowlisted read tool for the scoped patient. Never raises.
-    ``limit_max``: see ``clean_args`` (router only)."""
-    args, normalized = normalize_args(name, args, today, data_days)
+    ``limit_max``: see ``clean_args`` (router only); ``institutions``: the
+    patient's stored institution values (``normalize_args``)."""
+    args, normalized = normalize_args(name, args, today, data_days, institutions)
     result = await _run_tool(db, name, args, limit_max)
     result.normalized = normalized
     recorded = _recorder.get()
