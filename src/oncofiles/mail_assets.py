@@ -2,7 +2,8 @@
 
 A fixed allowlist (like the atlas assets): JPEG crops of our own public pages
 (the landing's Drive mock, values with their source page, the chat example,
-the dashboard sign-in), rendered by ``scripts/mail_images/render.py``. They
+the dashboard sign-in) and of the ``/demo`` dashboard chat answering one
+scripted question (citation chips, disclaimer), rendered by ``scripts/mail_images/render.py``. They
 show the INVENTED demo patient only, never a real document.
 
 URL rule (:func:`url`): the same URL for every recipient, no query string, no
@@ -16,7 +17,7 @@ from __future__ import annotations
 from pathlib import Path
 
 DIR = Path(__file__).parent / "mail_images"
-STEPS = ("step-signin", "step-folder", "step-values", "step-ask")
+STEPS = ("step-signin", "step-folder", "step-values", "step-chat", "step-ask")
 MAIL_IMAGES: frozenset[str] = frozenset(f"{s}-{lang}.jpg" for s in STEPS for lang in ("sk", "en"))
 WIDTH = 520  # px, every picture
 ROUTE = "/mail-assets/"
