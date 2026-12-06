@@ -281,7 +281,9 @@ async def _process_attachment(
             file_id=file_metadata.id,
             filename=filename,
             original_filename=filename,
-            document_date=parsed.document_date or email_entry.date.date(),
+            # The e-mail's date is not the document's date: never invent one
+            # (#930, #544). Left empty until a printed date is known.
+            document_date=parsed.document_date,
             institution=parsed.institution,
             category=parsed.category or DocumentCategory.OTHER,
             description=description,
