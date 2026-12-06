@@ -455,7 +455,15 @@ async def test_cli_module_runs_as_subprocess(live_server):
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    out, err = await asyncio.wait_for(proc.communicate(), 60)
+    # A cold interpreter importing the whole package on a busy CI runner has
+    # taken over 60 s (main CI, 2026-12-06): wait longer, and never leave the
+    # child behind when it does time out.
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), 180)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise
     assert proc.returncode == 0, err.decode()[-500:]
     assert "curated_reocr\toperator" in out.decode()
     assert OPERATOR_TOKEN.encode() not in out + err
