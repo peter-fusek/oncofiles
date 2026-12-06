@@ -178,7 +178,7 @@ def local_model(monkeypatch):
 
 
 def test_requests_are_locked_oncology_imaging_v14_general_v11():
-    assert lx.EXTRACTOR_VERSION == "llm-clinical-v21"
+    assert lx.EXTRACTOR_VERSION == "llm-clinical-v19"
     exam = lx.EXAMINATION_SYSTEM_PROMPT
     assert _digest(exam.encode()) == V18_EXAM_PROMPT_SHA256
     exam_fmt = json.dumps(lx.RESPONSE_FORMATS[lx.EXAMINATION], sort_keys=True).encode()

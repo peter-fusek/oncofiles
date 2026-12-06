@@ -190,6 +190,10 @@ class CallSettings:
     # body stays byte-identical.
     model: str | None = None
     reasoning_effort: str | None = None
+    # #1137 v21: the clinical extractor's imaging crop for this job only (the
+    # extraction scorecard's dry-run override); None = the deployed default
+    # ``llm_extract_clinical.IMAGING_CROP_DEFAULT``
+    imaging_crop: bool | None = None
 
     @property
     def params(self) -> dict:

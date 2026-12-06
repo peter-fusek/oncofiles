@@ -10,14 +10,23 @@ Synthetic data only: invented pages, dates in 2031 (shared with
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from oncofiles.curated import llm
+from oncofiles.curated import llm_extract_call as xcall
 from oncofiles.curated import llm_extract_clinical as lx
 from tests.test_1137_imaging_blocks import CT_HEADER, CT_LINES, IMAGING_ANSWER, VISIT, _extract
 
 CROP_PREFIX = "Page 1, imaging lines only:"
+
+
+@pytest.fixture(autouse=True)
+def _crop_on(monkeypatch):
+    monkeypatch.setattr(lx, "IMAGING_CROP_DEFAULT", True)
 
 
 class CropModel:
@@ -111,3 +120,37 @@ def test_the_reason_rule():
     assert lx.crop_fallback_reason(big, empty) is None  # sent ≥ 80 % of the page
     assert lx.crop_fallback_reason(blocks, ok) is None
     assert set(lx.CROP_REFETCH_REASONS) == {"crop_not_assessed", "crop_empty"}
+
+
+# ── the switch (#1198): v19 stays the deployed request until the gate passes ──
+
+
+async def test_off_by_default_the_request_is_v19_and_never_cropped(db, monkeypatch):
+    monkeypatch.setattr(lx, "IMAGING_CROP_DEFAULT", False)
+    model = CropModel("unused")
+    out = await _extract(db, [VISIT], chat=model)
+    assert not any(u.startswith(CROP_PREFIX) for u in model.users(lx.IMAGING))
+    assert out["imaging"]["request_modes"] == {}
+    assert all("imaging_request_mode" not in d for d in out["page_diagnostics"].values())
+
+
+async def test_a_job_setting_turns_the_crop_on_or_off(db, monkeypatch):
+    from oncofiles.cloud_guard import local_only
+    from oncofiles.curated.facts_rules import Vocabulary
+
+    vocab = Vocabulary.from_rows(await db.fact_code_vocabulary())
+    for default, setting, cropped in ((False, True, True), (True, False, False)):
+        monkeypatch.setattr(lx, "IMAGING_CROP_DEFAULT", default)
+        cfg = dataclasses.replace(xcall.settings(), imaging_crop=setting)
+        model = CropModel(json.dumps(IMAGING_ANSWER, ensure_ascii=False))
+        with local_only("test"):
+            lx.extract_document([(1, VISIT)], vocab=vocab, report_date="2031-06-02",
+                                birth_dates={"1960-01-01"}, chat=model, cfg=cfg,
+                                document_category="report")  # fmt: skip
+        assert any(u.startswith(CROP_PREFIX) for u in model.users(lx.IMAGING)) is cropped
+
+
+def test_the_version_follows_the_switch():
+    assert lx.extractor_version(False) == lx.CLINICAL_V19 == "llm-clinical-v19"
+    assert lx.extractor_version(True) == lx.CLINICAL_V21 == "llm-clinical-v21"
+    assert lx.EXTRACTOR_VERSION == lx.CLINICAL_V19  # tests run without the env: v19 deployed
