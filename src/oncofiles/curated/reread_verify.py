@@ -22,6 +22,8 @@ import json
 import re
 from collections import Counter
 
+from oncofiles.curated import roman_month
+
 CONFIRMABLE = "cowork_ocr"
 
 
@@ -36,9 +38,11 @@ def fact_key(code: str, value, day: str, page) -> tuple:
 def date_printed(day: str | None, text: str) -> bool:
     """Is ``day`` printed in ``text``? With its year in any form; a bare
     day.month ("3.8.") counts only when the page shows that day and month with
-    no other year, so a page quoting two years never confirms the wrong one."""
+    no other year, so a page quoting two years never confirms the wrong one.
+    A Roman-numeral month reads as its number (#1168: "3.VIII.2027")."""
     if not day or not re.match(r"\d{4}-\d{2}-\d{2}", day):
         return False
+    text = roman_month.normalise(text)
     y, m, d = int(day[:4]), int(day[5:7]), int(day[8:10])
     dm = rf"(?<!\d)0?{d}\.\s?0?{m}\."
     if re.search(dm + rf"\s?(?:{y}|{y % 100:02d})(?!\d)", text):

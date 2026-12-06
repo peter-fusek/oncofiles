@@ -62,7 +62,9 @@ INDEX_ENGINE = "curated-sidecar"
 # v30: the DocumentType Transcript (a recorded visit, curated/transcript.py) is
 #      category transcript, and every fact read from it is unverified with the
 #      source reason spoken_transcript
-INDEX_VERSION = 30
+# v31: the lab rule parsers read a date printed with a Roman-numeral month
+#      ("Odber: 21.XI.2031", "labs 3. IV. 2032: …") as its numeric month (#1168)
+INDEX_VERSION = 31
 TEXT_SOURCE_EXTS = {"md", "txt", "csv", "json"}
 MAX_TEXT_SOURCE_BYTES = 512 * 1024
 _PAGE_RE = re.compile(r"^<!-- page (\d+) -->\s*$", re.M)

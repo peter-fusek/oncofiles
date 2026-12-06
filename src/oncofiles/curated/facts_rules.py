@@ -26,6 +26,7 @@ import unicodedata
 from dataclasses import dataclass, field
 
 from oncofiles.curated.ocr_markers import strip_charts_pages
+from oncofiles.curated.roman_month import normalise as _rn  # #1168: Roman months
 
 _DT_RE = re.compile(r"(\d{1,2})\.(\d{1,2})\.(\d{4})(?:\s+(\d{1,2}):(\d{2}))?")
 _BORY_ODBER = re.compile(r"Odber:\s*(\d{1,2}\.\d{1,2}\.\d{4}(?:\s+\d{1,2}:\d{2})?)")
@@ -91,7 +92,7 @@ def _num(s: str | None) -> float | None:
 def _iso(dt: str | None) -> str | None:
     if not dt:
         return None
-    m = _DT_RE.search(dt)
+    m = _DT_RE.search(_rn(dt))
     if not m:
         return None
     d, mo, y, h, mi = m.groups()
@@ -416,7 +417,7 @@ def _bory_lines(text: str) -> list[str]:
         if (
             "..." in prev
             and line.strip()
-            and not _BORY_ODBER.search(line)
+            and not _BORY_ODBER.search(_rn(line))
             and (_BORY_OPEN_END.search(prev.rstrip()) or _BORY_CONTINUES.match(line))
         ):
             # inside "[unit" the break is in the middle of the unit: no space
@@ -433,7 +434,7 @@ def parse_bory(pages: list[str], vocab: Vocabulary, *, unreliable: bool = False)
     for page_no, text in enumerate(pages, start=1):
         physical = text.splitlines()
         for line in _bory_lines(text):
-            if m := _BORY_ODBER.search(line):
+            if m := _BORY_ODBER.search(_rn(line)):
                 when = _iso(m.group(1))
                 continue
             if "..." not in line or _NOT_DATA.match(line):
@@ -477,7 +478,7 @@ def parse_okb(pages: list[str], vocab: Vocabulary, *, unreliable: bool = False) 
             continue
         lines = text.splitlines()
         for idx, line in enumerate(lines):
-            if m := _OKB_ODOBRANE.search(line):
+            if m := _OKB_ODOBRANE.search(_rn(line)):
                 when = _iso(m.group(1))
             if line.lstrip().startswith("Test") and "Hodnota" in line:
                 in_table = True
@@ -562,7 +563,7 @@ def parse_markdown_table(
         when = None
         cols: list[str] | None = None
         for line in text.splitlines():
-            if m := _OKB_ODOBRANE.search(line):
+            if m := _OKB_ODOBRANE.search(_rn(line)):
                 when = _iso(m.group(1))
             row = _MD_ROW.match(line)
             if not row:
@@ -647,7 +648,7 @@ def _segment_date(segment: str) -> tuple[int, int, int | None, str | None] | Non
     both ends in the metadata (#726)."""
     if ":" not in segment:
         return None
-    prefix = segment.replace("*", "").rsplit(":", 1)[0]
+    prefix = _rn(segment.replace("*", "").rsplit(":", 1)[0])
     hits = list(_SEG_DATE.finditer(prefix))
     if not hits:
         return None
@@ -684,7 +685,7 @@ def _continues(prev: str, nxt: str) -> bool:
     return (
         bool(re.match(r"^[<>]?\s*\d", n))
         or label_without_value
-        or (p.endswith(";") and n.count(";") >= 1 and not _LINE_DATE.search(n))
+        or (p.endswith(";") and n.count(";") >= 1 and not _LINE_DATE.search(_rn(n)))
     )
 
 
@@ -763,7 +764,7 @@ _NUMBERS_ONLY = re.compile(r"^[\d\s,.<>]+$")  # a wrapped value ("99,9")
 
 def _block_header(line: str) -> tuple[int, int, int | None, str | None] | None:
     """(day, month, year or None, range start) when ``line`` opens a lab block."""
-    text = line.replace("*", "").strip()
+    text = _rn(line.replace("*", "").strip())
     if not text or text.startswith(("|", "#")):
         return None
     if m := _SAMPLED.match(text):
@@ -865,8 +866,11 @@ def parse_inline_results(
                 # two known codes in a ";" list ("CEA …; CA 19-9 …") are results too
                 is_results = sum(1 for _, c in parsed if c) >= 2
                 if is_results:
-                    dm = _LINE_DATE.search(line) or _LINE_DATE.search(prev)
-                    src_line = line if _LINE_DATE.search(line) else prev
+                    # dates are read with a Roman month as its number (#1168);
+                    # the evidence stays the line as printed
+                    dline, dprev = _rn(line), _rn(prev)
+                    dm = _LINE_DATE.search(dline) or _LINE_DATE.search(dprev)
+                    src_line = dline if _LINE_DATE.search(dline) else dprev
                     full_start = None
                     if dm and (tail := _RANGE_END_AFTER.match(src_line, dm.end())):
                         # "17.3.2028 - 26.3.2028" (#726): the first date is the range
