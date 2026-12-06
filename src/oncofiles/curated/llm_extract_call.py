@@ -36,7 +36,7 @@ import re
 import time
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any
 
 from oncofiles.curated import llm
@@ -705,7 +705,6 @@ def call_page(
     label: str = "llm extract",
     split_lines: int | None = None,
     density: DensitySplit | None = None,
-    context: tuple[str, ...] | None = None,
 ) -> list[AnswerPart] | None:
     """Blocking. The page's answer as a list of parts (1, or one per chunk
     after a split), or ``None`` when the page is NOT assessed (``res.error``
@@ -730,12 +729,6 @@ def call_page(
     leaves the page not assessed, so a page costs at most
     ``1 + density.max_chunks`` calls.
 
-    With ``context`` (#1137, the imaging request of an oncology page; ``None``
-    = exactly the behaviour above) ``text`` is a crop of the page, not the
-    whole page: the user message says so and carries these page lines as
-    "Context:" before "Text:", and every density chunk carries them in front
-    of its own Context lines.
-
     The caller verifies every item against the FULL page text and calls
     ``dedupe_split`` on its candidates."""
     from oncofiles import config
@@ -745,10 +738,6 @@ def call_page(
               "parse_content": parse_content, "parse_reasoning": parse_reasoning,
               "cfg": cfg, "chat": chat, "shape": shape}  # fmt: skip
     user = f"Page {res.page_number}:\n"
-    if context is not None:  # a crop of the page (#1137)
-        user = f"Page {res.page_number}, imaging lines only:\n"
-        if context:
-            user += "Context:\n" + "\n".join(context) + "\nText:\n"
 
     def dense_requests() -> list[_ChunkRequest] | None:
         chunks = split_by_density(
@@ -756,10 +745,6 @@ def call_page(
         )
         if chunks is None:
             return None
-        if context:
-            chunks = [
-                replace(c, context=tuple(dict.fromkeys((*context, *c.context)))) for c in chunks
-            ]
         return [
             _ChunkRequest(dense_chunk_user(res.page_number, i, len(chunks), c), c.lines, c.segments)
             for i, c in enumerate(chunks, 1)
