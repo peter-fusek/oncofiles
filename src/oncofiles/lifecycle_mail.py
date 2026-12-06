@@ -378,26 +378,80 @@ class Step:
     alt: str
     link_label: str
     link_url: str
+    # example questions shown as a short list under the text (the chat step)
+    examples: tuple[str, ...] = ()
 
 
 def _steps(*steps: Step):
     return ("steps", list(steps))
 
 
+# Example questions of the dashboard chat step (generic, no value of anyone).
+CHAT_EXAMPLES = {
+    "sk": (
+        "Aká je posledná hodnota hemoglobínu?",
+        "Ako sa menili trombocyty v čase?",
+        "Čo bolo v poslednej správe?",
+    ),
+    "en": (
+        "What is the latest haemoglobin value?",
+        "How have the platelets changed over time?",
+        "What did the last report say?",
+    ),
+}
+
+
 def _guide(lang: str, c: MailContext, ln: Links):
-    """The four steps (sign in, documents in, values with their source, ask),
-    each with a picture of the invented demo patient (#834: no real data)."""
+    """The steps (sign in, documents in, values with their source, ask), each
+    with a picture of the invented demo patient (#834: no real data). When the
+    dashboard chat is open to this recipient (``c.chat`` =
+    ``chat_dashboard.available_to``) it is its own step 4 with example
+    questions, and Claude / ChatGPT becomes an optional step 5; otherwise the
+    four steps never mention the chat."""
     from oncofiles import mail_assets
 
     def img(step: str) -> str:
         return mail_assets.url(step, lang)
 
     if lang == "sk":
-        ask = (
-            "Pýtajte sa v Claude alebo ChatGPT, keď k nim pripojíte Zdravomat"
-            + (", alebo priamo v chate v prehľade." if c.chat else ".")
-            + " Odpoveď uvádza dokument a stranu, z ktorej je."
-        )
+        if c.chat:
+            chat_step = Step(
+                4,
+                "Pýtajte sa priamo v Zdravomate, ChatGPT nepotrebujete",
+                "V prehľade je chat, ktorý odpovedá len z vašich dokumentov a pri každom údaji "
+                "ukáže dokument a stranu. Nepotrebujete účet v ChatGPT ani v Claude a nič "
+                "nepripájate. Skúste napríklad:",
+                img("step-chat"),
+                "Chat v prehľade Zdravomatu: otázka na hemoglobín, odpoveď so zdrojmi a "
+                "upozornením (vymyslená pacientka)",
+                "Otvoriť chat v prehľade",
+                ln.dashboard,
+                CHAT_EXAMPLES["sk"],
+            )
+            ask_step = Step(
+                5,
+                "Pripojte Claude alebo ChatGPT (voliteľné, pre pokročilých)",
+                "Ak už Claude alebo ChatGPT používate, pridajte k nim Zdravomat ako konektor a "
+                "pýtajte sa tam. Aj tam odpoveď uvádza dokument a stranu, z ktorej je.",
+                img("step-ask"),
+                "Rozhovor v Claude, odpovede s odkazom na stranu a riadok (vymyslené údaje)",
+                "Ukážky rozhovorov",
+                section_url(lang, "ask"),
+            )
+            last = (chat_step, ask_step)
+        else:
+            last = (
+                Step(
+                    4,
+                    "Pýtajte sa vlastnými slovami",
+                    "Pýtajte sa v Claude alebo ChatGPT, keď k nim pripojíte Zdravomat. "
+                    "Odpoveď uvádza dokument a stranu, z ktorej je.",
+                    img("step-ask"),
+                    "Rozhovor v Claude, odpovede s odkazom na stranu a riadok (vymyslené údaje)",
+                    "Ukážky rozhovorov",
+                    section_url(lang, "ask"),
+                ),
+            )
         return _steps(
             Step(
                 1,
@@ -428,21 +482,47 @@ def _guide(lang: str, c: MailContext, ln: Links):
                 "Odkiaľ je každá hodnota",
                 section_url(lang, "provenance"),
             ),
+            *last,
+        )
+    if c.chat:
+        last = (
             Step(
                 4,
-                "Pýtajte sa vlastnými slovami",
-                ask,
+                "Ask right in Oncofiles, no ChatGPT needed",
+                "The dashboard has a chat that answers only from your documents and names the "
+                "document and page for every value. You need no ChatGPT or Claude account and "
+                "nothing to connect. Try for example:",
+                img("step-chat"),
+                "The Oncofiles dashboard chat: a question about haemoglobin, the answer with its "
+                "sources and the disclaimer (invented patient)",
+                "Open the chat in the dashboard",
+                ln.dashboard,
+                CHAT_EXAMPLES["en"],
+            ),
+            Step(
+                5,
+                "Connect Claude or ChatGPT (optional, for advanced users)",
+                "If you already use Claude or ChatGPT, add Oncofiles to it as a connector and ask "
+                "there. Those answers name the document and page too.",
                 img("step-ask"),
-                "Rozhovor v Claude, odpovede s odkazom na stranu a riadok (vymyslené údaje)",
-                "Ukážky rozhovorov",
+                "A conversation in Claude with answers that cite page and line (invented data)",
+                "Example conversations",
                 section_url(lang, "ask"),
             ),
         )
-    ask = (
-        "Ask in Claude or ChatGPT once you connect Oncofiles"
-        + (", or right in the dashboard chat." if c.chat else ".")
-        + " Every answer names the document and page it comes from."
-    )
+    else:
+        last = (
+            Step(
+                4,
+                "Ask in your own words",
+                "Ask in Claude or ChatGPT once you connect Oncofiles. Every answer names the "
+                "document and page it comes from.",
+                img("step-ask"),
+                "A conversation in Claude with answers that cite page and line (invented data)",
+                "Example conversations",
+                section_url(lang, "ask"),
+            ),
+        )
     return _steps(
         Step(
             1,
@@ -473,15 +553,7 @@ def _guide(lang: str, c: MailContext, ln: Links):
             "Where each value comes from",
             section_url(lang, "provenance"),
         ),
-        Step(
-            4,
-            "Ask in your own words",
-            ask,
-            img("step-ask"),
-            "A conversation in Claude with answers that cite page and line (invented data)",
-            "Example conversations",
-            section_url(lang, "ask"),
-        ),
+        *last,
     )
 
 
@@ -530,7 +602,7 @@ def _welcome(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
                 "Zdravomat nenahrádza lekára. Pomôže vám a vašim blízkym pripraviť sa na "
                 "rozhovor s ním."
             ),
-            _h("Ako začať v štyroch krokoch"),
+            _h("Ako začať v piatich krokoch" if c.chat else "Ako začať v štyroch krokoch"),
             _guide(lang, c, ln),
             _h("Ako sa prihlásiť"),
             _p("Prihláste sa cez Google účtom ", Code(c.recipient), ". Heslo nepotrebujete."),
@@ -632,7 +704,7 @@ def _welcome(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
             "does not replace your doctor. It helps you and your family prepare for the "
             "conversation."
         ),
-        _h("Get started in four steps"),
+        _h("Get started in five steps" if c.chat else "Get started in four steps"),
         _guide(lang, c, ln),
         _h("How you sign in"),
         _p("Sign in with Google with your account ", Code(c.recipient), ". There is no password."),
@@ -988,7 +1060,10 @@ def _text_block(block) -> str:
         return "    " + block[1]
     if kind == "steps":
         return "\n\n".join(
-            f"{s.n}. {s.title}\n   {s.text}\n   {s.link_label}: {s.link_url}" for s in block[1]
+            f"{s.n}. {s.title}\n   {s.text}\n"
+            + "".join(f"   - {q}\n" for q in s.examples)
+            + f"   {s.link_label}: {s.link_url}"
+            for s in block[1]
         )
     raise ValueError(kind)
 
@@ -1064,6 +1139,13 @@ def _html_step(s: Step) -> str:
         f"{RULE};border-radius:8px;font-family:{FONT_TEXT};font-size:14px;line-height:1.4;"
         f"color:{SLATE};background-color:{PAGE};"
     )
+    examples = (
+        '<ul style="margin:0 0 8px;padding:0 0 0 20px;">'
+        + "".join(f'<li style="margin:0 0 4px;">{_esc(q)}</li>' for q in s.examples)
+        + "</ul>"
+        if s.examples
+        else ""
+    )
     return (
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
         'style="margin:0 0 24px;">'
@@ -1075,7 +1157,7 @@ def _html_step(s: Step) -> str:
         f'<img src="{_esc(s.image)}" width="{mail_assets.WIDTH}" alt="{_esc(s.alt)}" '
         f'style="{img}"></a>'
         "</td></tr>"
-        f'<tr><td><p style="margin:0 0 6px;">{_esc(s.text)}</p>'
+        f'<tr><td><p style="margin:0 0 6px;">{_esc(s.text)}</p>{examples}'
         f'<a href="{_esc(s.link_url)}" style="color:{NAVY};text-decoration:underline;'
         f'font-weight:700;">{_esc(s.link_label)}</a></td></tr>'
         "</table>"
