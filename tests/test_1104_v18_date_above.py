@@ -24,6 +24,7 @@ from oncofiles.cloud_guard import local_only
 from oncofiles.curated import llm_extract_clinical as lx
 from oncofiles.curated import verifier_clinical as vc
 from oncofiles.curated.facts_rules import Vocabulary
+from tests.helpers import request_page
 
 DOB = "2030-01-02"  # invented
 URINE_DAY, USG_DAY, BLOOD_DAY = "2031-03-11", "2031-03-12", "2031-03-13"
@@ -136,7 +137,7 @@ def chat(system, user, info=None, **kw):
     info = info if info is not None else {}
     info["finish_reason"] = "stop"
     profile = next(p for p, s in lx.SYSTEM_PROMPTS.items() if s == system)
-    page = user.split("\n", 1)[1]
+    page = request_page(user, ANSWERS)
     answer = ANSWERS.get(page, {}).get(profile, {})
     return json.dumps({k: answer.get(k, []) for k in lx.PROFILE_KINDS[profile]},
                       ensure_ascii=False)  # fmt: skip
@@ -217,7 +218,7 @@ def test_the_line_above_never_crosses_text_nor_picks_between_dates():
 
 
 def test_the_prompts_know_spaced_conclusions_and_dateless_headings():
-    assert lx.EXTRACTOR_VERSION == "llm-clinical-v19" and vc.CLINICAL_VERIFIER_VERSION == 13
+    assert lx.EXTRACTOR_VERSION == "llm-clinical-v20" and vc.CLINICAL_VERIFIER_VERSION == 13
     assert (
         "Z á v e r" in lx.IMAGING_SYSTEM_PROMPT and "Z á v e r" in lx.IMAGING_REPORT_SYSTEM_PROMPT
     )
