@@ -55,7 +55,9 @@ slug can widen it) and ``cloud_guard.local_only("chat")`` covers every step.
    replaced by the not-found text (``uncited_replaced``). Before that, a
    JSON-loop answer that never searched page text gets ONE page-text search
    for the question's own words (``text_search_terms``, never model-chosen)
-   and one more answer call on that result (``text_search_retry``, #1071).
+   and one more answer call on that result (``text_search_retry``, #1071);
+   so does a JSON loop whose answer came back empty (``no_data``; an early
+   stop or the step limit keep their bounded call count).
 
 The model is only ``oncofiles.curated.llm.chat`` (the #925 host check
 applies). There is NO cloud fallback: a busy or unavailable model is an
@@ -112,6 +114,9 @@ REGENERATE_DATE_BUDGET = ROUTER_ANSWER_BUDGET
 SEARCHED_DAYS_MAX = 62  # a longer searched range is not spelled out day by day
 TOOL_RESULT_MODEL_BYTES = 2_500  # one tool result as the JSON loop shows it (series: own budget)
 TOOL_CONTEXT_BYTES = 8_000  # all tool results of one JSON-loop prompt (a full series + one more)
+# #1071: an empty JSON-loop answer the model chose (no early stop, no step limit:
+# those keep their bounded call count) still gets the one page-text search
+RETRY_EMPTY_REASONS = frozenset({"no_data"})
 EMPTY_RESULTS_STOP = 2  # tool calls in a row without new data end the JSON loop
 # #1071: the page-text search of an uncited JSON-loop answer
 TEXT_SEARCH_MAX_TERMS = 3
@@ -592,6 +597,7 @@ async def _tool(
         today=_today(),
         data_days=frame.vocab.data_days() if frame else None,
         limit_max=limit_max,
+        institutions=list(frame.vocab.institutions) if frame else None,
     )
     if not result.ok:
         stats.tool_errors += 1
@@ -1580,9 +1586,21 @@ async def _turn(
                 shown = await _guard(
                     text, results, question, today, regen, stats, lang, doc_days, extra
                 )
-                if stats.result == "answered":
-                    citations = _citations(shown, results) or _fallback_citations(
-                        shown, results, stats.route
+                # #1071: a JSON loop that came back EMPTY (the model saw no row
+                # with the fact and wrote nothing) gets the same one page-text
+                # search as an uncited answer; truncation / errors / grounding
+                # keep their own not-found
+                empty_json = (
+                    plan is None
+                    and stats.result == "not_found"
+                    and stats.not_found_reason in RETRY_EMPTY_REASONS
+                )
+                if stats.result == "answered" or empty_json:
+                    citations = (
+                        []
+                        if empty_json
+                        else _citations(shown, results)
+                        or _fallback_citations(shown, results, stats.route)
                     )
                     if not citations and plan is None:
                         retried = await _text_search_retry(
@@ -1590,6 +1608,8 @@ async def _turn(
                         )
                         if retried is not None:
                             text, results = retried
+                            if empty_json:
+                                stats.result, stats.not_found_reason = "answered", None
                             shown = await _guard(
                                 text, results, question, today, _no_regenerate, stats, lang,
                                 doc_days, extra,

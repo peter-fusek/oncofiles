@@ -4,12 +4,14 @@ The router is the fast path the spike chose (#1019, protocol c): for a
 recognised intent it picks the tool and arguments itself and the model only
 writes the answer. Intents, in order:
 
-* ``labs``: the question names a lab code the patient has (code in capitals,
-  its Slovak / English name or an alias); with a "since" word and a date it
-  becomes a trend (``date_from``), a year alone a ``date_from``/``date_to``
-  window; ``fact_series``;
+* ``labs``: the question names a lab code the patient has (code in capitals
+  of any length, ``K`` and ``BILI_DIRECT`` too, its Slovak / English name or
+  an alias); an open "since <date>" (``chat.dates.since``, any day form)
+  becomes a trend (``date_from`` only), a year alone a
+  ``date_from``/``date_to`` window; ``fact_series``;
 * ``institution``: an institution of the patient's documents or organisations
-  is named; ``search_documents`` with that exact stored value (a list route,
+  is named (a stored acronym shorter than four letters as a whole word);
+  ``search_documents`` with that exact stored value (a list route,
   #1063: the model sees the newest ``LIST_PREVIEW_ROWS`` unless ``wants_list``);
 * ``report``: the last report; ``search_documents(category=report)`` and then
   ``document_detail`` of the newest hit;
@@ -112,13 +114,34 @@ def _term_in(term: str, folded: str, words: list[str]) -> bool:
     return any(w.startswith(stem) for w in words)
 
 
+# a code written as printed: capitals, digits, ``_`` / ``-`` joins, any length
+_UPPER = re.compile(r"(?<![\w-])[A-Z][A-Z0-9]*(?:[_-][A-Z0-9]+)*(?![\w-])")
+
+
+def _literal_codes(question: str) -> set[str]:
+    """Codes written literally in the question (``WBC``, ``BILI_DIRECT``,
+    ``PT-INR``). A one-letter code (``K``, ``P``) counts only when it is not
+    the question's first word (a capitalised one-letter preposition or
+    conjunction opens a Slovak sentence: "K čomu…", "A aká…")."""
+    out = set()
+    first = re.match(r"\s*(\S+)", question)
+    first_end = first.end() if first else 0
+    for m in _UPPER.finditer(question):
+        tok = m[0]
+        if len(tok) == 1 and m.start() < first_end:
+            continue
+        out.add(tok)
+    return out
+
+
 def find_codes(question: str, codes: dict[str, set[str]]) -> list[str]:
     folded = fold(question)
     words = _WORD.findall(folded)
-    upper = set(re.findall(r"\b[A-Z][A-Z0-9_]{1,9}\b", question))
+    upper = _literal_codes(question)
+    lowered = set(re.findall(r"[a-z0-9]+(?:[_-][a-z0-9]+)*", folded))
     found = []
     for code, terms in codes.items():
-        literal = code in upper or (len(code) >= 4 and code.lower() in words)
+        literal = code in upper or (len(code) >= 4 and code.lower() in lowered)
         if literal or any(_term_in(t, folded, words) for t in terms):
             found.append(code)
     return found[:8]
@@ -149,7 +172,13 @@ _PLANNED = re.compile(
 _YEAR_ONLY = re.compile(r"\b(?:v\s+roku|in|rok|year)\s+(\d{4})\b")
 
 
-def _date_window(folded: str) -> dict:
+def _date_window(question: str, folded: str, today: str, vocab: Vocab) -> dict:
+    """``fact_series`` window of a lab question: an open "since <date>" start
+    (``chat.dates.since``, any day form) is ``date_from`` with no ``date_to``;
+    else an ISO day / month with a trend word, else a year alone."""
+    start = dates.since(question, today, vocab.data_days())
+    if start is not None:
+        return {"date_from": start.isoformat()}
     out: dict = {}
     for tok in tokens(folded):
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", tok):
@@ -167,11 +196,29 @@ def _date_window(folded: str) -> dict:
     return out
 
 
+SHORT_INSTITUTION_MIN = 2  # a stored value this short (an acronym) matches whole only
+
+
+def _short_value_in(value: str, question: str) -> bool:
+    """A stored institution value shorter than four letters (an acronym such as
+    ``NOU``) matches only as a whole word: three letters in any case and
+    without diacritics, two letters exactly as stored."""
+    v = (value or "").strip()
+    if not SHORT_INSTITUTION_MIN <= len(v) < 4 or not v.isalnum():
+        return False
+    if len(v) == 2:
+        return bool(re.search(rf"(?<!\w){re.escape(v)}(?!\w)", question))
+    return bool(re.search(rf"(?<![a-z0-9]){re.escape(fold(v))}(?![a-z0-9])", fold(question)))
+
+
 def _institution(question: str, institutions: dict[str, set[str]]) -> str | None:
     folded = fold(question)
     words = _WORD.findall(folded)
     for value, terms in institutions.items():
         if any(_term_in(t, folded, words) for t in terms if len(t) >= 4):
+            return value
+    for value in institutions:
+        if _short_value_in(value, question):
             return value
     return None
 
@@ -250,7 +297,7 @@ def route(question: str, vocab: Vocab, today: str, lang: str | None = None) -> R
     folded = fold(question)
     codes = find_codes(question, vocab.codes) if keywords else []
     if codes:
-        args: dict = {"codes": codes, **_date_window(folded)}
+        args: dict = {"codes": codes, **_date_window(question, folded, today, vocab)}
         return Route("labs", [("fact_series", args)])
     on_dates = date_route(question, vocab, today)
     if on_dates is not None:

@@ -23,6 +23,12 @@ folded text: lower case, no diacritics):
 
 A month alone (``v novembri``, ``od marca 2027``) is not a day: no window.
 
+A single day after a "since" word (``od 15. 5. 2031``, ``since 2031-05-15``,
+``seit dem 15. Mai``, ``ab``, ``after``, ``po``) and joined to no other date
+is the START of an open window, not an asked day: ``parse`` leaves it out and
+``since`` returns it (a trend "since <date>" asks for everything after it,
+never for documents of that one day). ``od 10. do 20. 11.`` stays a range.
+
 Year of a day written without one: the explicit year of the date it is
 joined to, else its most recent occurrence on or before ``today``; when the
 patient has no document within ``DATA_NEAR_DAYS`` of that day but has one
@@ -101,6 +107,8 @@ _RELATIVE = {
     "predvcerom": 2, "predevcirem": 2, "vorgestern": 2,
 }  # fmt: skip
 _LAST = r"(?:minul\w*|posledn\w*|last|letzt\w*|vergangen\w*)"
+# a "since" word right before a lone date: the date opens a window (no end)
+_OPEN_LEAD = re.compile(r"\b(?:od|odo|since|seit(?:\s+de[mn])?|ab|after|po)\s*$")
 
 
 @dataclass(frozen=True)
@@ -285,6 +293,19 @@ def _relative(folded: str, today: date) -> list[tuple[int, date]]:
 
 def parse(text: str, today: date | str, data_days: list[date] | None = None) -> list[Window]:
     """The asked days of ``text`` (see the module docstring)."""
+    return _windows(text, today, data_days)[0]
+
+
+def since(text: str, today: date | str, data_days: list[date] | None = None) -> date | None:
+    """The start of an open "since <date>" window of ``text`` (the first one),
+    or None. Such a day is never one of ``parse``'s asked days."""
+    opens = _windows(text, today, data_days)[1]
+    return opens[0] if opens else None
+
+
+def _windows(
+    text: str, today: date | str, data_days: list[date] | None
+) -> tuple[list[Window], list[date]]:
     if isinstance(today, str):
         today = date.fromisoformat(today[:10])
     folded = fold(text or "")
@@ -299,8 +320,11 @@ def parse(text: str, today: date | str, data_days: list[date] | None = None) -> 
                 continue
         groups.append(("one", [atom]))
     windows: list[Window] = []
+    opens: list[date] = []
     for kind, members in groups:
         year = next((a.year for a in reversed(members) if a.year is not None), None)
+        lone = kind == "one" and len(members) == 1
+        is_open = lone and bool(_OPEN_LEAD.search(folded[: members[0].start]))
         days: list[tuple[date, bool]] = []
         for a in members:
             if a.year is not None or year is not None:
@@ -310,6 +334,9 @@ def parse(text: str, today: date | str, data_days: list[date] | None = None) -> 
             else:
                 days.append((infer_year(a.day, a.month, today, data_days), False))
         if not days:
+            continue
+        if is_open:
+            opens.append(days[0][0])
             continue
         if kind == "range" and len(days) >= 2:
             start, end = days[0][0], days[-1][0]
@@ -321,14 +348,14 @@ def parse(text: str, today: date | str, data_days: list[date] | None = None) -> 
                 windows.append(Window(start, end, all(e for _d, e in days)))
             continue
         windows.extend(Window(d, d, explicit) for d, explicit in days)
-    if not windows:  # a weekday next to a date is only its name
+    if not windows and not opens:  # a weekday next to a date is only its name
         for _pos, d in _relative(folded, today):
             windows.append(Window(d, d, False))
     out: list[Window] = []
     for w in windows:
         if w not in out and all((w.start, w.end) != (o.start, o.end) for o in out):
             out.append(w)
-    return out[:MAX_WINDOWS]
+    return out[:MAX_WINDOWS], opens
 
 
 _FILLER = re.compile(
