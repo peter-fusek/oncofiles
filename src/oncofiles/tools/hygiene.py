@@ -1683,6 +1683,80 @@ async def _build_reconciliation_report(
     }
 
 
+# Error codes of audit_gdrive_folder_hygiene (#1153). A failure must never
+# look like an empty, clean folder (``folders_scanned: 0``).
+AUDIT_DRIVE_NOT_CONNECTED = "drive_not_connected"
+AUDIT_AUTH_FAILED = "auth_failed"
+AUDIT_PERMISSION_DENIED = "permission_denied"
+AUDIT_FOLDER_NOT_FOUND = "folder_not_found"
+AUDIT_NETWORK_UNAVAILABLE = "network_unavailable"
+AUDIT_DRIVE_ERROR = "drive_error"
+
+_AUDIT_ERROR_TEXT = {
+    AUDIT_DRIVE_NOT_CONNECTED: "Google Drive is not connected for this patient.",
+    AUDIT_AUTH_FAILED: (
+        "Google refused the stored credentials (expired or revoked). Reconnect Google Drive."
+    ),
+    AUDIT_PERMISSION_DENIED: "Google Drive refused access to the patient's folder.",
+    AUDIT_FOLDER_NOT_FOUND: "The patient's Drive folder was not found.",
+    AUDIT_NETWORK_UNAVAILABLE: "Google could not be reached (network). Try again later.",
+    AUDIT_DRIVE_ERROR: "The Drive listing failed.",
+}
+
+
+def _audit_error(code: str, pid: str) -> dict:
+    return {
+        "error": code,
+        "message": _AUDIT_ERROR_TEXT.get(code, _AUDIT_ERROR_TEXT[AUDIT_DRIVE_ERROR]),
+        "patient_id": pid,
+        "folders_scanned": None,
+    }
+
+
+def _http_status(exc: BaseException) -> int | None:
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        status = getattr(getattr(exc, "resp", None), "status", None)
+    try:
+        return int(status) if status is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _audit_drive_error_code(exc: BaseException) -> str:
+    """Classify a failed Drive listing into an audit error code (#1153).
+
+    Order: network (``network_errors``, the one classifier), then a dead
+    credential (a RefreshError anywhere in the chain, e.g. ``invalid_grant``;
+    the structural hard-auth markers of ``server._hard_auth_reason``; HTTP
+    401), then HTTP 403 as a permission refusal (``insufficientFilePermissions``
+    included: a per-file ownership problem, never a credential failure, #445),
+    HTTP 404, else a generic ``drive_error``.
+    """
+    from oncofiles.network_errors import is_network_unavailable
+    from oncofiles.server import _hard_auth_reason
+
+    if is_network_unavailable(exc):
+        return AUDIT_NETWORK_UNAVAILABLE
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen and len(seen) < 6:
+        seen.add(id(cur))
+        if any(cls.__name__ == "RefreshError" for cls in type(cur).__mro__):
+            return AUDIT_AUTH_FAILED
+        cur = cur.__cause__ or cur.__context__
+    if _hard_auth_reason(exc) is not None:
+        return AUDIT_AUTH_FAILED
+    status = _http_status(exc)
+    if status == 401:
+        return AUDIT_AUTH_FAILED
+    if status == 403:
+        return AUDIT_PERMISSION_DENIED
+    if status == 404:
+        return AUDIT_FOLDER_NOT_FOUND
+    return AUDIT_DRIVE_ERROR
+
+
 async def audit_gdrive_folder_hygiene(
     ctx: Context,
     patient_slug: str | None = None,
@@ -1728,9 +1802,21 @@ async def audit_gdrive_folder_hygiene(
         )
     root_folder_id = token.gdrive_folder_id
 
-    gdrive = await _get_gdrive(ctx, patient_slug=patient_slug) if False else await _get_gdrive(ctx)
+    # The Drive client of THIS patient (never the request's patient when an
+    # admin names another one, #839), and an explicit code when it cannot be
+    # built, so a dead connection never reads as an empty clean folder (#1153).
+    from oncofiles.server import patient_client_unavailable_reason
+    from oncofiles.tools.gdrive import _gdrive_for_patient
+
+    gdrive = await _gdrive_for_patient(ctx, pid)
     if gdrive is None:
-        return json.dumps({"error": "GDrive client unavailable for this patient"})
+        reason = patient_client_unavailable_reason(pid)
+        code = {
+            "network_unavailable": AUDIT_NETWORK_UNAVAILABLE,
+            "refresh_failed": AUDIT_AUTH_FAILED,
+        }.get(reason or "", AUDIT_DRIVE_NOT_CONNECTED)
+        logger.warning("audit_gdrive_folder_hygiene: patient %s: %s", pid[:8], code)
+        return json.dumps(_audit_error(code, pid))
 
     ym_re = re.compile(r"^\d{4}-\d{2}$")
     # Recognise managed category folders (both legacy EN-only and bilingual).
@@ -1750,28 +1836,22 @@ async def audit_gdrive_folder_hygiene(
     def _extract(parent_id: str) -> None:
         page_token = None
         while True:
-            try:
-                resp = (
-                    gdrive._service.files()
-                    .list(
-                        q=(
-                            f"'{parent_id}' in parents "
-                            f"and mimeType = 'application/vnd.google-apps.folder' "
-                            f"and trashed = false"
-                        ),
-                        fields=page_field,
-                        pageSize=100,
-                        pageToken=page_token,
-                    )
-                    .execute()
+            # A failure propagates: the walk stops and the tool answers with an
+            # error code instead of a partial (or empty) "clean" scan (#1153).
+            resp = (
+                gdrive._service.files()
+                .list(
+                    q=(
+                        f"'{parent_id}' in parents "
+                        f"and mimeType = 'application/vnd.google-apps.folder' "
+                        f"and trashed = false"
+                    ),
+                    fields=page_field,
+                    pageSize=100,
+                    pageToken=page_token,
                 )
-            except Exception as exc:
-                logger.warning(
-                    "audit_gdrive_folder_hygiene: list failed for %s — %s",
-                    parent_id,
-                    str(exc)[:200],
-                )
-                return
+                .execute()
+            )
             for f in resp.get("files", []):
                 fid = f["id"]
                 folders[fid] = {
@@ -1790,7 +1870,23 @@ async def audit_gdrive_folder_hygiene(
     visited.add(root_folder_id)
     while _queue:
         current = _queue.pop(0)
-        await asyncio.to_thread(_extract, current)
+        try:
+            await asyncio.to_thread(_extract, current)
+        except Exception as exc:  # noqa: BLE001 - classified into a code below
+            code = _audit_drive_error_code(exc)
+            # Code + exception class only: never the message (it may carry a
+            # folder name, an id or a token fragment).
+            logger.warning(
+                "audit_gdrive_folder_hygiene: patient %s: listing failed: %s (%s)",
+                pid[:8],
+                code,
+                type(exc).__name__,
+            )
+            err = _audit_error(code, pid)
+            err["root_folder_id"] = root_folder_id
+            err["failed_at_root"] = current == root_folder_id
+            err["folders_listed_before_error"] = len(folders)
+            return json.dumps(err)
 
     # Check 1 — nested YYYY-MM folders
     nested_ym: list[dict] = []
