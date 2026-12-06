@@ -255,7 +255,9 @@ class Extraction:
     # that read like print (``handwriting_doubtful``); recorded, not trusted
     handwritten_doubtful_pages: list[int] = field(default_factory=list)
     # #882: ``orientation.tally`` of this extraction (model direction questions
-    # vs pages decided without one); counts only, never written to a sidecar.
+    # vs pages decided without one) plus ``timing`` (seconds, tokens, p50 /
+    # p95) and the per-page ``calls`` of the questions asked; counts only,
+    # never the answer text, never written to a sidecar.
     orientation: dict = field(default_factory=dict)
     # Set when ``error`` came from the local model: ``llm.LocalLLMError.failure``
     # (transport | answer | unknown). None = not a model error (corrupt file, …).
@@ -384,6 +386,8 @@ class VisionRead:
     chart_pages: list[int]
     rotated_region_pages: list[int]
     orientation_calls: int = 0
+    # #882: ``orientation.usage_entry`` per direction question (counts only)
+    orientation_usage: list[dict] = field(default_factory=list)
     retried_pages: list[int] = field(default_factory=list)
     # #1162: models that answered routed transcription calls (model -> calls);
     # empty when nothing is routed (the engine is then LOCAL_LLM_MODEL)
@@ -412,6 +416,8 @@ def _vision_pages(
     duplex scan's empty reverse, maintainer 2026-12-02); a reading with text
     takes the normal path. Images are never measured (unknown = not blank)."""
     calls = 0
+    usage: list[dict] = []  # #882: one counts-only record per direction question
+    page_no = [0]  # the page the next question belongs to
     retried: set[int] = set()
     routed: dict[str, int] = {}  # #1162: model that answered -> transcription calls
     # #1044 log code: the holding reader shares this ingest path
@@ -419,10 +425,18 @@ def _vision_pages(
         "holding_extract" if cloud_guard.local_only_job() == "holding_extract" else "ocr_ingest"
     )
 
-    def ask(image: bytes, *, client=None):
+    def ask(image: bytes, *, client=None, recheck: bool = False):
         nonlocal calls
         calls += 1
-        return orientation.ask_rotation(image, client=client)
+        record: dict = {}
+        try:
+            return orientation.ask_rotation(image, client=client, record=record)
+        finally:
+            if record:  # seconds and tokens, never the answer text
+                usage.append(orientation.usage_entry(page_no[0], record, recheck=recheck))
+
+    def ask_again(image: bytes, *, client=None):
+        return ask(image, client=client, recheck=True)  # the safety net's question
 
     system_prompt = ocr_system_prompt()  # one variant for the whole document
     texts: list[str] = []
@@ -434,6 +448,7 @@ def _vision_pages(
     charts: list[int] = []
     regions: list[int] = []
     for i, png in enumerate(png_pages, start=1):
+        page_no[0] = i
 
         def read(image: bytes, i=i) -> str:
             content = [{"type": "text", "text": f"Page {i} of {len(png_pages)}."},
@@ -471,7 +486,7 @@ def _vision_pages(
         if page is None:
             page = orientation.decide(png, read, hint=hint, ask=ask)
             answer = page.text if page.text is not None else read(page.png)
-            if (again := orientation.settle(page, answer, read, ask=ask)) is not None:
+            if (again := orientation.settle(page, answer, read, ask=ask_again)) is not None:
                 page = again
                 answer = again.text if again.text is not None else read(again.png)
         rotation.append(page.rotation)
@@ -490,7 +505,8 @@ def _vision_pages(
     # #1096: with the strict rule a long, readable flagged page is recorded only
     hand_pages, doubtful = split_handwriting(hand_pages, readings)
     return VisionRead("\n\n".join(texts), bool(hand_pages), rotation, sources, charts,
-                      regions, orientation_calls=calls, retried_pages=sorted(retried),
+                      regions, orientation_calls=calls, orientation_usage=usage,
+                      retried_pages=sorted(retried),
                       handwritten_pages=hand_pages, rotated_stamp_pages=stamps,
                       handwritten_doubtful_pages=doubtful, routed_models=routed)  # fmt: skip
 
@@ -522,7 +538,8 @@ def _vision_extraction(
         rotated_region_pages=v.rotated_region_pages, ocr_version=ocr_version(),
         rotated_stamp_pages=v.rotated_stamp_pages,
         handwritten_doubtful_pages=v.handwritten_doubtful_pages,
-        orientation=orientation.tally(v.rotation_source, v.orientation_calls),
+        orientation=orientation.tally(v.rotation_source, v.orientation_calls,
+                                      v.orientation_usage),
         retried_pages=v.retried_pages, text_layer_ignored=layer_ignored,
     )  # fmt: skip
 

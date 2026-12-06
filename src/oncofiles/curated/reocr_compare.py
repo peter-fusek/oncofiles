@@ -176,6 +176,9 @@ def compare_one(
         method=rr.method, engine=rr.engine, dpi=list(rr.dpi), seconds=rr.seconds,
         pages_today=len(today_pages), pages_new=len(rr.pages),
         flagged_lines=rr.flagged_lines, handwritten=bool(rr.handwritten),
+        # #882: direction questions vs pre-filter pages, with their seconds,
+        # tokens and p50 / p95 (``orientation.tally``, counts only)
+        orientation=dict(getattr(rr, "orientation", None) or {}),
         totals=_totals(pages), pages=pages, facts=compare_facts(today, new_text, vocab),
         # the turned-stamp bench (counts only): pages the new reading marked
         vision={
