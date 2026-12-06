@@ -29,6 +29,7 @@ _COLS = """id, patient_id, row_uuid, role, status, email_hash, email_enc, invite
            invited_at, expires_at, accepted_at, seen_at, declined_at, last_used_at,
            resent_at, resend_count,
            mail_deferred_at, mail_lang, mail_attempts, mail_failed_at, revoked_at,
+           is_ai_connector_allowed, google_sub_hash, access_expires_at,
            created_at, updated_at"""
 
 _NOW = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
@@ -47,6 +48,7 @@ class PatientMembersMixin(DatabaseBase):
         invited_at: str,
         expires_at: str,
         mail_lang: str | None = None,
+        ai_connector_allowed: bool = False,
     ) -> int | None:
         """Insert one pending invitation; returns its id, or None when a live
         (pending / accepted) row for this patient and address already exists."""
@@ -56,8 +58,9 @@ class PatientMembersMixin(DatabaseBase):
         cursor = await self.db.execute(
             """INSERT INTO patient_members
                  (patient_id, row_uuid, role, status, email_hash, email_enc, invited_by_hash,
-                  invited_at, expires_at, resend_count, mail_lang, mail_attempts)
-               VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, 0, ?, 0)
+                  invited_at, expires_at, resend_count, mail_lang, mail_attempts,
+                  is_ai_connector_allowed)
+               VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, 0, ?, 0, ?)
                ON CONFLICT DO NOTHING""",
             (
                 pid,
@@ -69,6 +72,7 @@ class PatientMembersMixin(DatabaseBase):
                 invited_at,
                 expires_at,
                 mail_lang,
+                1 if ai_connector_allowed else 0,
             ),  # fmt: skip
         )
         await self.db.commit()
@@ -326,19 +330,32 @@ class PatientMembersMixin(DatabaseBase):
             return [dict(r) for r in await cursor.fetchall()]
 
     async def decide_invitation(
-        self, member_id: int, *, email_hash: str, accept: bool, now: str
+        self,
+        member_id: int,
+        *,
+        email_hash: str,
+        accept: bool,
+        now: str,
+        google_sub_hash: str | None = None,
+        access_expires_at: str | None = None,
     ) -> str:
         """The invitee's own decision on one invitation (exact address hash).
         ``done`` | ``already`` (the same decision was made before) |
         ``not_found`` (another address, expired, revoked, the other decision,
-        an archived patient: one answer)."""
+        an archived patient: one answer). An acceptance records the keyed
+        Google-sub hash and the access end (#1219) in the same UPDATE; it
+        refuses without a sub hash (no grant could ever be used)."""
         target = "accepted" if accept else "declined"
         col = "accepted_at" if accept else "declined_at"
+        if accept and not google_sub_hash:
+            raise ValueError("an acceptance needs the Google sub hash (#1219)")
+        extra = ", google_sub_hash = ?, access_expires_at = ?" if accept else ""
+        extra_params = (google_sub_hash, access_expires_at) if accept else ()
         cursor = await self.db.execute(
-            f"""UPDATE patient_members SET status = ?, {col} = ?, updated_at = {_NOW}
+            f"""UPDATE patient_members SET status = ?, {col} = ?{extra}, updated_at = {_NOW}
                  WHERE id = ? AND email_hash = ? AND status = 'pending' AND expires_at > ?
                    AND patient_id IN (SELECT patient_id FROM patients WHERE is_active = 1)""",
-            (target, now, member_id, email_hash, now),
+            (target, now, *extra_params, member_id, email_hash, now),
         )
         await self.db.commit()
         if cursor.rowcount == 1:
@@ -352,9 +369,11 @@ class PatientMembersMixin(DatabaseBase):
 
     async def member_rows_for_email_hash(self, *, email_hash: str) -> list[dict]:
         """Accepted rows of this address hash on ACTIVE patients (the viewer's
-        grants), oldest first."""
+        grants), oldest first. The Google-sub, expiry and AI-connector checks
+        (#1217, #1219) are applied by ``sharing.viewer_grants``."""
         async with self.db.execute(
-            """SELECT m.id, m.patient_id, m.role, p.caregiver_email
+            """SELECT m.id, m.patient_id, m.role, p.caregiver_email,
+                      m.google_sub_hash, m.access_expires_at, m.is_ai_connector_allowed
                  FROM patient_members m
                  JOIN patients p ON p.patient_id = m.patient_id
                 WHERE m.email_hash = ? AND m.status = 'accepted' AND p.is_active = 1
@@ -371,6 +390,32 @@ class PatientMembersMixin(DatabaseBase):
                  WHERE id = ? AND status = 'accepted'
                    AND (last_used_at IS NULL OR last_used_at < ?)""",
             (now, member_id, not_after),
+        )
+        await self.db.commit()
+        return bool(cursor.rowcount)
+
+    async def set_member_ai_connector(
+        self, member_id: int, *, patient_id: str, allowed: bool
+    ) -> bool:
+        """The owner allows / forbids the viewer's own AI connector (#1217) on
+        a live (pending or accepted) row of this patient."""
+        cursor = await self.db.execute(
+            f"""UPDATE patient_members SET is_ai_connector_allowed = ?, updated_at = {_NOW}
+                 WHERE id = ? AND patient_id = ? AND status IN ('pending', 'accepted')""",
+            (1 if allowed else 0, member_id, patient_id),
+        )
+        await self.db.commit()
+        return bool(cursor.rowcount)
+
+    async def renew_member_access(
+        self, member_id: int, *, patient_id: str, access_expires_at: str
+    ) -> bool:
+        """The owner renews an ACCEPTED access of this patient (#1219): a new
+        end, also for an access that already lapsed (the sub binding stays)."""
+        cursor = await self.db.execute(
+            f"""UPDATE patient_members SET access_expires_at = ?, updated_at = {_NOW}
+                 WHERE id = ? AND patient_id = ? AND status = 'accepted'""",
+            (access_expires_at, member_id, patient_id),
         )
         await self.db.commit()
         return bool(cursor.rowcount)

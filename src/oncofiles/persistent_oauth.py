@@ -234,6 +234,10 @@ class ConsentedBinding:
     client_id: str
     code_challenge: str
     redirect_uri: str  # normalised with normalize_redirect_uri
+    # #1219: keyed Google-sub hash of the consenting dashboard session (None
+    # when it carried none); persisted as mcp_oauth_tokens.user_sub_hash and
+    # required by a read-only viewer grant over MCP.
+    sub_hash: str | None = None
 
 
 _consented_binding: contextvars.ContextVar[ConsentedBinding | None] = contextvars.ContextVar(
@@ -255,7 +259,14 @@ def normalize_redirect_uri(uri: object) -> str:
 
 
 @contextlib.contextmanager
-def consented_binding(email: str, client_id: str, code_challenge: str, redirect_uri: str):
+def consented_binding(
+    email: str,
+    client_id: str,
+    code_challenge: str,
+    redirect_uri: str,
+    *,
+    sub_hash: str | None = None,
+):
     """Mark the current request as consented by ``email`` for this exact tuple."""
     token = _consented_binding.set(
         ConsentedBinding(
@@ -263,6 +274,7 @@ def consented_binding(email: str, client_id: str, code_challenge: str, redirect_
             client_id=client_id,
             code_challenge=code_challenge,
             redirect_uri=normalize_redirect_uri(redirect_uri),
+            sub_hash=sub_hash,
         )
     )
     try:
@@ -560,10 +572,17 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                     if email_lower in admin_emails_lower:
                         _verified_caller_is_admin.set(True)
                     # #1173: read-only grants of this account (fail closed: {}
-                    # while sharing is off or on any error).
+                    # while sharing is off or on any error). #1217: only grants
+                    # whose owner allowed the AI connector (for_mcp). #1219:
+                    # only with the Google-sub hash bound at consent.
                     from oncofiles import sharing
 
-                    grants = await sharing.viewer_grants(self._db, bound_email)
+                    grants = await sharing.viewer_grants(
+                        self._db,
+                        bound_email,
+                        sub_hash=await self._read_user_sub_hash_by_digest(token_digest(token)),
+                        for_mcp=True,
+                    )
                     _verified_viewer_grants.set(tuple(sorted(grants.items())))
                 pid = await self._resolve_oauth_patient(user_email=bound_email)
                 if pid:
@@ -992,6 +1011,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         # see a patient in a multi-patient deployment.
         binding = pop_binding_for_code(authorization_code.code)
         user_email = None
+        user_sub_hash = None
         if binding is not None:
             if (
                 binding.client_id == authorization_code.client_id
@@ -1000,6 +1020,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                 and binding.redirect_uri == normalize_redirect_uri(authorization_code.redirect_uri)
             ):
                 user_email = binding.email
+                user_sub_hash = binding.sub_hash
             else:
                 logger.info("MCP OAuth code exchange refused: code=binding_tuple_mismatch")
                 raise TokenError("invalid_grant", UNBOUND_REFUSAL_MESSAGE)
@@ -1012,6 +1033,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
             token_digest(result.access_token),
             token_digest(result.refresh_token) if result.refresh_token else None,
             user_email=user_email,
+            user_sub_hash=user_sub_hash if user_email else None,
         )
         return result
 
@@ -1043,6 +1065,9 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         if not old_email and not unbound_tokens_allowed():
             logger.info("MCP OAuth refresh refused: code=unbound_refresh_token")
             raise TokenError("invalid_grant", UNBOUND_REFUSAL_MESSAGE)
+        # #1219: the Google-sub binding travels with the email (strict, so a DB
+        # error never silently drops it from the rotated pair).
+        old_sub_hash = await self._read_user_sub_hash_by_digest(old_refresh, strict=True)
 
         # Rotation: the old pair is revoked when the new pair is issued.
         self._revoke_internal(refresh_token_str=old_refresh)
@@ -1053,6 +1078,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
             token_digest(result.access_token),
             token_digest(result.refresh_token) if result.refresh_token else None,
             user_email=old_email,
+            user_sub_hash=old_sub_hash if old_email else None,
         )
         return result
 
@@ -1093,6 +1119,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         refresh_key: str | None,
         *,
         user_email: str | None = None,
+        user_sub_hash: str | None = None,
     ) -> None:
         """Write the pair's rows; both keys are ``token_digest`` values."""
         if not self._db:
@@ -1104,8 +1131,8 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                     """
                     INSERT OR REPLACE INTO mcp_oauth_tokens
                         (token, token_type, client_id, scopes_json, expires_at,
-                         linked_token, user_email)
-                    VALUES (?, 'access', ?, ?, ?, ?, ?)
+                         linked_token, user_email, user_sub_hash)
+                    VALUES (?, 'access', ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         access_key,
@@ -1114,6 +1141,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                         access_obj.expires_at,
                         refresh_key,
                         user_email,
+                        user_sub_hash,
                     ),
                 )
 
@@ -1124,8 +1152,8 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                         """
                         INSERT OR REPLACE INTO mcp_oauth_tokens
                             (token, token_type, client_id, scopes_json, expires_at,
-                             linked_token, user_email)
-                        VALUES (?, 'refresh', ?, ?, ?, ?, ?)
+                             linked_token, user_email, user_sub_hash)
+                        VALUES (?, 'refresh', ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             refresh_key,
@@ -1134,6 +1162,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                             refresh_obj.expires_at,
                             access_key,
                             user_email,
+                            user_sub_hash,
                         ),
                     )
 
@@ -1176,6 +1205,35 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                 )
                 raise OAuthStoreUnavailableError("token store unavailable") from exc
             logger.debug("user_email lookup failed for token", exc_info=True)
+            return None
+
+    async def _read_user_sub_hash_by_digest(
+        self, key: str | None, *, strict: bool = False
+    ) -> str | None:
+        """The keyed Google-sub hash bound to a persisted MCP token row (#1219).
+
+        None for a missing row, a row without one, or (unless ``strict``) a DB
+        error: no sub hash means no viewer grant, never another one.
+        """
+        if not self._db or not key:
+            return None
+        try:
+            async with self._db.db.execute(
+                "SELECT user_sub_hash FROM mcp_oauth_tokens WHERE token = ?",
+                (key,),
+            ) as cursor:
+                row = await cursor.fetchone()
+                if not row:
+                    return None
+                return row["user_sub_hash"] if isinstance(row, dict) else row[0]
+        except Exception as exc:
+            if strict:
+                logger.warning(
+                    "MCP OAuth token store unavailable: code=sub_hash_lookup_failed (%s)",
+                    type(exc).__name__,
+                )
+                raise OAuthStoreUnavailableError("token store unavailable") from exc
+            logger.debug("user_sub_hash lookup failed for token", exc_info=True)
             return None
 
     async def _delete_tokens(self, access_key: str | None, refresh_key: str | None) -> None:

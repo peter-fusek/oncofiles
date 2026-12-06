@@ -21,6 +21,24 @@ An accepted ``viewer`` READS the patient and nothing else:
 * no chat (it is caregiver only and stores history), no export, no upload, no
   inbound address, no quarantine, no tokens, no folder, no invitations.
 
+Hardening (#1217, #1219):
+
+* **AI connector off by default.** A viewer's MCP grant exists only when the
+  owner set ``is_ai_connector_allowed`` on the invitation (when inviting, or
+  later with :func:`set_ai_connector`). Without it, ``verify_token`` passes
+  ``for_mcp=True`` and gets no grant, so the viewer's own Claude / ChatGPT
+  connector never sees the patient (the document text would otherwise leave
+  for that person's AI account). The dashboard read-only view is unaffected.
+* **Bound to the Google account.** Acceptance stores a keyed hash of the
+  Google ID token ``sub`` (:func:`sub_hash`); every later use must present the
+  same hash (the dashboard session carries it inside its signed ``tid``, the
+  MCP token row since the consent), so a recycled address or a lapsed domain
+  with another Google account inherits nothing. A mismatch is the same
+  neutral "no grant" as a stranger.
+* **Expiry.** An accepted access ends :data:`ACCESS_TTL_DAYS` after the
+  acceptance (``access_expires_at``) unless the owner renews it
+  (:func:`renew_access`).
+
 Fail closed: ``SHARING_ENABLED`` (runtime env, default false) and the
 mandatory ``HOLDING_STORE_SECRET`` (the keys of the address hash and its
 AES-GCM copy) must both be set, else there is no invitation and no viewer
@@ -49,6 +67,8 @@ ROLE_CAREGIVER = "caregiver"  # reserved for #652/#653; refused by invite()
 INVITE_ROLES = (ROLE_VIEWER,)
 
 INVITE_TTL_DAYS = 14
+# #1219: an accepted access lasts this long, then the owner may renew it.
+ACCESS_TTL_DAYS = 365
 RESEND_MIN_INTERVAL_S = 600
 MAX_LIVE_MEMBERS_PER_PATIENT = 20
 # 24-hour caps on invitation e-mails (first sends AND resends). Refusing caps
@@ -133,6 +153,9 @@ STATUS_BY_CODE = {
     "not_found": 404,
     "not_pending": 409,
     "resend_too_soon": 429,
+    "not_accepted": 409,
+    "sign_in_again": 409,
+    "bad_request": 400,
 }
 
 _invite_locks: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
@@ -254,14 +277,47 @@ def open_email(blob, patient_id: str, row_uuid: str) -> str | None:
         return None
 
 
+def sub_hash(sub) -> str | None:
+    """Keyed hash (32 hex) of a Google ID token ``sub`` (#1219), None when
+    there is no sub, sharing is unavailable or no key (never raises)."""
+    import hashlib
+    import hmac
+
+    if not isinstance(sub, str) or not sub.strip() or not available():
+        return None
+    try:
+        from oncofiles.secrets_keys import member_google_sub_key
+
+        key = member_google_sub_key()
+    except Exception:  # noqa: BLE001 - no key = no binding (fail closed)
+        return None
+    return hmac.new(key, sub.strip().encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def _same_sub(stored, presented) -> bool:
+    import hmac
+
+    if not isinstance(stored, str) or not stored or not isinstance(presented, str):
+        return False
+    return hmac.compare_digest(stored, presented)
+
+
 # ── grants (read side) ───────────────────────────────────────────────────
 
 
-async def viewer_grants(db, email: str | None) -> dict[str, int]:
+async def viewer_grants(
+    db, email: str | None, *, sub_hash: str | None, for_mcp: bool = False
+) -> dict[str, int]:
     """``{patient_id: member_id}`` of the ACTIVE patients this address may
     view as an accepted viewer. Empty when sharing is off, there is no key,
-    no address or any error (fail closed, never raises)."""
-    if not email or not available():
+    no address or any error (fail closed, never raises).
+
+    #1219: a grant counts only when ``sub_hash`` (the caller's keyed Google
+    sub, from the session or the MCP token) equals the one stored at
+    acceptance and the access has not ended (``access_expires_at``). #1217:
+    ``for_mcp=True`` (the MCP auth path) also needs the owner's
+    ``is_ai_connector_allowed``. Every miss is the same empty answer."""
+    if not email or not sub_hash or not available():
         return {}
     digest = email_hash(email)
     if not digest:
@@ -274,19 +330,33 @@ async def viewer_grants(db, email: str | None) -> dict[str, int]:
         return {}
     from oncofiles.persistent_oauth import _email_matches_caregiver
 
-    # A patient the address is (also) a caregiver of is never a viewer grant:
-    # the caregiver rule decides there, so a viewer limit never narrows it.
-    return {
-        r["patient_id"]: int(r["id"])
-        for r in rows
-        if r.get("role") == ROLE_VIEWER
-        and not _email_matches_caregiver(email, r.get("caregiver_email"))
-    }
+    now_iso = _iso(_now())
+    grants: dict[str, int] = {}
+    for r in rows:
+        # A patient the address is (also) a caregiver of is never a viewer
+        # grant: the caregiver rule decides there, so a viewer limit never
+        # narrows it.
+        if r.get("role") != ROLE_VIEWER:
+            continue
+        if _email_matches_caregiver(email, r.get("caregiver_email")):
+            continue
+        if not _same_sub(r.get("google_sub_hash"), sub_hash):
+            _count("grant_sub_mismatch")
+            continue
+        if str(r.get("access_expires_at") or "") <= now_iso:
+            _count("grant_expired")
+            continue
+        if for_mcp and not r.get("is_ai_connector_allowed"):
+            continue
+        grants[r["patient_id"]] = int(r["id"])
+    return grants
 
 
-async def viewer_member(db, email: str | None, patient_id: str) -> int | None:
+async def viewer_member(
+    db, email: str | None, patient_id: str, *, sub_hash: str | None, for_mcp: bool = False
+) -> int | None:
     """The accepted viewer row id of this address for this patient, or None."""
-    return (await viewer_grants(db, email)).get(patient_id)
+    return (await viewer_grants(db, email, sub_hash=sub_hash, for_mcp=for_mcp)).get(patient_id)
 
 
 async def note_used(db, member_id: int) -> None:
@@ -344,10 +414,16 @@ async def my_invitations(db, email: str | None) -> list[dict]:
     ]
 
 
-async def decide(db, email: str | None, member_id, *, accept: bool) -> dict:
+async def decide(db, email: str | None, member_id, *, accept: bool, sub_hash: str | None) -> dict:
     """Accept or decline one invitation as the invited account itself
     (canonical address hash must match). Idempotent; anything else is the
-    one ``not_found``."""
+    one ``not_found``.
+
+    #1219: an acceptance binds the grant to the accepting Google account
+    (``sub_hash`` of the session, keyed) and starts the
+    :data:`ACCESS_TTL_DAYS` access. A session without a sub hash (issued
+    before the binding existed, or while sharing was off) cannot accept:
+    ``sign_in_again``."""
     if not available():
         return _refusal("sharing_unavailable")
     if not isinstance(member_id, int) or isinstance(member_id, bool):
@@ -355,8 +431,16 @@ async def decide(db, email: str | None, member_id, *, accept: bool) -> dict:
     digest = email_hash(email)
     if not digest:
         return _refusal("not_found")
+    if accept and not sub_hash:
+        return _refusal("sign_in_again")
+    now = _now()
     result = await db.decide_invitation(
-        member_id, email_hash=digest, accept=accept, now=_iso(_now())
+        member_id,
+        email_hash=digest,
+        accept=accept,
+        now=_iso(now),
+        google_sub_hash=sub_hash if accept else None,
+        access_expires_at=_iso(now + timedelta(days=ACCESS_TTL_DAYS)) if accept else None,
     )
     if result == "not_found":
         return _refusal("not_found")
@@ -370,12 +454,16 @@ async def decide(db, email: str | None, member_id, *, accept: bool) -> dict:
 
 
 def display_status(row: dict, now: datetime | None = None) -> str:
-    """sent | accepted | declined | revoked | expired (the settings panel). "sent" is
+    """sent | accepted | access_expired | declined | revoked | expired (the
+    settings panel). "sent" is
     the INVITATION (it exists and waits for acceptance), never the mail
     delivery: whether its mail went out now or is still owed is never shown
     (no oracle about other tenants' activity on the address)."""
     status = row.get("status")
     if status == "accepted":
+        # #1219: an accepted access past its end (renewable by the owner)
+        if str(row.get("access_expires_at") or "") <= _iso(now or _now()):
+            return "access_expired"
         return "accepted"
     if status == "revoked":
         return "revoked"
@@ -402,6 +490,8 @@ async def list_members(db, patient_id: str) -> list[dict]:
                 "invited_at": r["invited_at"],
                 "expires_at": r["expires_at"],
                 "accepted_at": r["accepted_at"],
+                "access_expires_at": r.get("access_expires_at"),
+                "allow_ai_connector": bool(r.get("is_ai_connector_allowed")),
                 "last_used_at": r["last_used_at"],
                 "resent_at": r["resent_at"],
                 "revoked_at": r["revoked_at"],
@@ -658,13 +748,17 @@ async def invite(
     invitee_email,
     role="viewer",
     lang="en",
+    allow_ai_connector=False,
 ) -> dict:
     """Create a pending invitation and mail it. The caller (the route) has
-    already checked that ``owner_email`` is this patient's caregiver."""
+    already checked that ``owner_email`` is this patient's caregiver.
+    ``allow_ai_connector`` (#1217) counts only as the JSON boolean ``true``;
+    anything else is the default off."""
     if not available():
         return _refusal("sharing_unavailable")
     if role not in INVITE_ROLES:
         return _refusal("role_not_supported")
+    ai_allowed = allow_ai_connector is True
     address = valid_address(invitee_email)
     if address is None:
         return _refusal("invalid_email")
@@ -705,6 +799,7 @@ async def invite(
             invited_at=_iso(now),
             expires_at=expires_at,
             mail_lang=_lang(lang),
+            ai_connector_allowed=ai_allowed,
         )
     if member_id is None:  # another container inserted the same address first
         return _refusal("already_invited")
@@ -715,7 +810,7 @@ async def invite(
         pid,
         "grant",
         owner_email,
-        {"member_id": member_id, "role": role, "mail": delivery},
+        {"member_id": member_id, "role": role, "mail": delivery, "ai_connector": ai_allowed},
     )
     logger.info("sharing: invitation created patient=%s mail=%s", pid[:4], delivery)
     # The SAME answer whether the mail went now or is owed (no oracle).
@@ -785,3 +880,44 @@ async def revoke(db, *, patient, owner_email: str | None, member_id) -> dict:
     _count("revoked")
     await _audit(db, pid, "revoke", owner_email, {"member_id": member_id})
     return {"ok": True, "member_id": member_id}
+
+
+async def set_ai_connector(db, *, patient, owner_email: str | None, member_id, allowed) -> dict:
+    """The owner allows or forbids the viewer's own AI connector (#1217) on a
+    live invitation or access. ``allowed`` must be a JSON boolean. Takes
+    effect on the viewer's next MCP call (grants are read per request)."""
+    if not available():
+        return _refusal("sharing_unavailable")
+    if not isinstance(member_id, int) or isinstance(member_id, bool):
+        return _refusal("not_found")
+    if not isinstance(allowed, bool):
+        return _refusal("bad_request")
+    pid = patient.patient_id
+    if not await db.set_member_ai_connector(member_id, patient_id=pid, allowed=allowed):
+        return _refusal("not_found")
+    _count("ai_connector_on" if allowed else "ai_connector_off")
+    await _audit(
+        db, pid, "ai_connector", owner_email, {"member_id": member_id, "ai_connector": allowed}
+    )
+    return {"ok": True, "member_id": member_id, "allow_ai_connector": allowed}
+
+
+async def renew_access(db, *, patient, owner_email: str | None, member_id) -> dict:
+    """The owner renews an accepted access for another :data:`ACCESS_TTL_DAYS`
+    (#1219), also one that already ended. The Google-account binding stays."""
+    if not available():
+        return _refusal("sharing_unavailable")
+    if not isinstance(member_id, int) or isinstance(member_id, bool):
+        return _refusal("not_found")
+    pid = patient.patient_id
+    row = await db.get_patient_member(member_id, patient_id=pid)
+    if row is None:
+        return _refusal("not_found")
+    if row["status"] != "accepted":
+        return _refusal("not_accepted")
+    ends = _iso(_now() + timedelta(days=ACCESS_TTL_DAYS))
+    if not await db.renew_member_access(member_id, patient_id=pid, access_expires_at=ends):
+        return _refusal("not_accepted")
+    _count("renewed")
+    await _audit(db, pid, "renew", owner_email, {"member_id": member_id})
+    return {"ok": True, "member_id": member_id, "access_expires_at": ends}

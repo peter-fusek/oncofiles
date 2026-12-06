@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
-CONSENT_VERSION = "2026-12-05"  # #1173: /privacy "People you invite" (read-only)
+CONSENT_VERSION = "2026-12-06"  # #1217: /privacy invited person's own AI assistant
 
 # ``patient_consents.kind`` (migration 097): ``wizard`` = the #857 checkbox,
 # ``by_sending`` = consent by sending documents to welcome@ (#950 phase 2,

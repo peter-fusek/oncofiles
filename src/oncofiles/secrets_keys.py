@@ -557,3 +557,16 @@ def member_email_hash_key() -> bytes:
 def member_email_key() -> bytes:
     """32-byte AES-GCM key of ``patient_members.email_enc``."""
     return hmac.new(holding_store_key(), _MEMBER_EMAIL_ENC_PURPOSE, hashlib.sha256).digest()
+
+
+# #1219: the Google account (ID token ``sub``) that accepted a read-only
+# invitation is stored only as a keyed hash, with its own purpose string, from
+# the same mandatory ``HOLDING_STORE_SECRET``. The same hash travels in the
+# dashboard session token and on the MCP OAuth token row, so a later use of
+# the grant by another Google account with the same address finds nothing.
+_MEMBER_GOOGLE_SUB_PURPOSE = b"oncofiles.sharing.member_google_sub.v1"
+
+
+def member_google_sub_key() -> bytes:
+    """HMAC key of ``patient_members.google_sub_hash`` (Google ID token sub)."""
+    return hmac.new(holding_store_key(), _MEMBER_GOOGLE_SUB_PURPOSE, hashlib.sha256).digest()

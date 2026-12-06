@@ -279,6 +279,12 @@
  </select>
  <button type="button" class="copy-btn" id="member-invite-btn" data-action="inviteMember" data-sk="Pridať (len na čítanie)" data-en="Add (read-only)">Pridať (len na čítanie)</button>
  </div>
+ <!-- #1217: the viewer's own AI assistant over MCP, off unless the owner allows it -->
+ <div class="members-ai">
+ <input type="checkbox" id="member-ai-connector">
+ <label for="member-ai-connector" data-sk="Povoliť aj pripojenie vlastného AI asistenta (Claude, ChatGPT)" data-en="Also allow connecting their own AI assistant (Claude, ChatGPT)">Povoliť aj pripojenie vlastného AI asistenta (Claude, ChatGPT)</label>
+ <p class="members-ai-note" id="member-ai-note" data-sk="Bez tohto povolenia vidí táto osoba záznamy len v Oncofiles. S ním si môže pripojiť vlastného AI asistenta a text dokumentov potom odchádza do jej AI účtu (nie do vášho), kde platia pravidlá toho poskytovateľa. Môžete to kedykoľvek vypnúť." data-en="Without this, the person sees the records only in Oncofiles. With it, they can connect their own AI assistant, and the text of the documents then goes to their AI account (not yours), under that provider's rules. You can switch it off at any time.">Bez tohto povolenia vidí táto osoba záznamy len v Oncofiles. S ním si môže pripojiť vlastného AI asistenta a text dokumentov potom odchádza do jej AI účtu (nie do vášho), kde platia pravidlá toho poskytovateľa. Môžete to kedykoľvek vypnúť.</p>
+ </div>
  <div id="members-list" class="members-list"></div>
  <p id="members-status" class="inbound-status" role="status" hidden></p>
  </section>

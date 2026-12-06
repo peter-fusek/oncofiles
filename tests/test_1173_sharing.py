@@ -25,6 +25,12 @@ VIEWER_SIGNIN = "ViewerOne@googlemail.com"  # the same Gmail mailbox
 STRANGER = "stranger-1173@example.test"
 A = PRIMARY_TEST_UUID
 B = "00000000-0000-4000-8000-000000001173"
+VIEWER_GOOGLE_SUB = "109876543210000001173"  # invented Google account id
+
+
+def _subh() -> str | None:
+    """The viewer's keyed Google-sub hash (#1219), as its session carries it."""
+    return sharing.sub_hash(VIEWER_GOOGLE_SUB)
 
 
 @pytest.fixture
@@ -73,7 +79,7 @@ async def _accept(db, email) -> int:
     """The invitee's explicit acceptance of every invitation on its card."""
     n = 0
     for inv in await sharing.my_invitations(db, email):
-        res = await sharing.decide(db, email, inv["id"], accept=True)
+        res = await sharing.decide(db, email, inv["id"], accept=True, sub_hash=_subh())
         assert res["ok"], res
         n += 1
     return n
@@ -89,7 +95,7 @@ async def _invite_and_accept(db, sent=None) -> int:
     )
     assert res["ok"], res
     assert await sharing.accept_for_sign_in(db, VIEWER_SIGNIN) == 1  # seen, not accepted
-    assert await sharing.viewer_grants(db, VIEWER_SIGNIN) == {}
+    assert await sharing.viewer_grants(db, VIEWER_SIGNIN, sub_hash=_subh()) == {}
     assert await _accept(db, VIEWER_SIGNIN) == 1
     return res["member_id"]
 
@@ -490,7 +496,7 @@ async def test_sharing_off_means_no_invitation_and_no_grant(sdb, sent, monkeypat
     member_id = await _invite_and_accept(sdb)
     assert member_id
     monkeypatch.setenv("SHARING_ENABLED", "false")
-    assert await sharing.viewer_grants(sdb, VIEWER) == {}
+    assert await sharing.viewer_grants(sdb, VIEWER, sub_hash=_subh()) == {}
     res = await sharing.invite(
         sdb, patient=await _patient(sdb), owner_email=OWNER, invitee_email="x@example.test"
     )
@@ -501,7 +507,7 @@ async def test_no_holding_secret_fails_closed(sdb, sent, monkeypatch):
     await _invite_and_accept(sdb)
     monkeypatch.delenv("HOLDING_STORE_SECRET")
     assert not sharing.available()
-    assert await sharing.viewer_grants(sdb, VIEWER) == {}
+    assert await sharing.viewer_grants(sdb, VIEWER, sub_hash=_subh()) == {}
 
 
 # ── accept / grants / revoke ─────────────────────────────────────────────
@@ -512,9 +518,9 @@ async def test_accept_needs_the_invited_mailbox(sdb, sent):
     await sharing.invite(sdb, patient=p, owner_email=OWNER, invitee_email=VIEWER)
     assert await _accept(sdb, STRANGER) == 0
     assert await _accept(sdb, "viewerone@example.test") == 0
-    assert await sharing.viewer_grants(sdb, VIEWER) == {}
+    assert await sharing.viewer_grants(sdb, VIEWER, sub_hash=_subh()) == {}
     assert await _accept(sdb, VIEWER_SIGNIN) == 1
-    grants = await sharing.viewer_grants(sdb, VIEWER_SIGNIN)
+    grants = await sharing.viewer_grants(sdb, VIEWER_SIGNIN, sub_hash=_subh())
     assert list(grants) == [A]
 
 
@@ -568,10 +574,10 @@ async def test_member_ids_of_another_patient_are_not_found(sdb, sent):
 
 async def test_revoke_takes_effect_at_once(sdb, sent):
     mid = await _invite_and_accept(sdb)
-    assert await sharing.viewer_member(sdb, VIEWER, A) == mid
+    assert await sharing.viewer_member(sdb, VIEWER, A, sub_hash=_subh()) == mid
     res = await sharing.revoke(sdb, patient=await _patient(sdb), owner_email=OWNER, member_id=mid)
     assert res == {"ok": True, "member_id": mid}
-    assert await sharing.viewer_member(sdb, VIEWER, A) is None
+    assert await sharing.viewer_member(sdb, VIEWER, A, sub_hash=_subh()) is None
     again = await sharing.revoke(sdb, patient=await _patient(sdb), owner_email=OWNER, member_id=mid)
     assert again["already"] is True
     rows = await sdb.list_patient_members(patient_id=A)
@@ -587,7 +593,7 @@ async def test_archived_patient_grants_nothing(sdb, sent):
     await _invite_and_accept(sdb)
     await sdb.db.execute("UPDATE patients SET is_active = 0 WHERE patient_id = ?", (A,))
     await sdb.db.commit()
-    assert await sharing.viewer_grants(sdb, VIEWER) == {}
+    assert await sharing.viewer_grants(sdb, VIEWER, sub_hash=_subh()) == {}
 
 
 async def test_caregiver_of_the_patient_is_never_a_viewer_grant(sdb, sent):
@@ -596,7 +602,7 @@ async def test_caregiver_of_the_patient_is_never_a_viewer_grant(sdb, sent):
         "UPDATE patients SET caregiver_email = ? WHERE patient_id = ?", (f"{OWNER},{VIEWER}", A)
     )
     await sdb.db.commit()
-    assert await sharing.viewer_grants(sdb, VIEWER) == {}
+    assert await sharing.viewer_grants(sdb, VIEWER, sub_hash=_subh()) == {}
 
 
 async def test_last_used_at_most_once_an_hour(sdb, sent):
@@ -654,6 +660,7 @@ def _caller(email):
     unauthorized = JSONResponse({"error": "unauthorized"}, status_code=401)
     with (
         patch.object(server, "_get_dashboard_email", return_value=email),
+        patch.object(server, "_get_dashboard_sub_hash", return_value=_subh()),
         patch.object(server, "_check_bearer", return_value=unauthorized),
         patch.object(server, "_is_admin_email", return_value=False),
     ):
@@ -800,7 +807,7 @@ async def test_sign_in_never_accepts_by_itself(sdb, sent):
         resp = await server.dashboard_verify(request)
     assert resp.status_code == 200
     # a sign-in only marks the invitation seen: nothing is granted yet
-    assert await sharing.viewer_grants(sdb, VIEWER) == {}
+    assert await sharing.viewer_grants(sdb, VIEWER, sub_hash=_subh()) == {}
     row = (await sdb.list_patient_members(patient_id=A))[0]
     assert row["status"] == "pending" and row["seen_at"]
 
@@ -1152,7 +1159,7 @@ async def test_invitee_card_and_explicit_accept_decline_routes(sdb, sent):
         )
         assert cross.status_code == 404
         assert _body(await server.api_invitations(_request(sdb)))["invitations"] == []
-    assert list(await sharing.viewer_grants(sdb, VIEWER)) == [A]
+    assert list(await sharing.viewer_grants(sdb, VIEWER, sub_hash=_subh())) == [A]
     # the owner sees the decline
     members = await sharing.list_members(sdb, other.patient_id)
     assert members[0]["status"] == "declined"
@@ -1169,7 +1176,7 @@ async def test_only_the_invited_account_can_decide(sdb, sent):
             )
             assert r.status_code == 404, who
             assert _body(await server.api_invitations(_request(sdb)))["invitations"] == []
-    assert await sharing.viewer_grants(sdb, VIEWER) == {}
+    assert await sharing.viewer_grants(sdb, VIEWER, sub_hash=_subh()) == {}
 
 
 async def test_invitation_routes_refuse_the_operator_bearer_and_cross_origin(sdb, sent):
@@ -1190,7 +1197,7 @@ async def test_invitation_routes_refuse_the_operator_bearer_and_cross_origin(sdb
             "host": "oncofiles.test",
         }
         assert (await server.api_invitations_accept(req)).status_code == 403
-    assert await sharing.viewer_grants(sdb, VIEWER) == {}
+    assert await sharing.viewer_grants(sdb, VIEWER, sub_hash=_subh()) == {}
 
 
 async def test_caregiver_of_one_patient_who_views_another_keeps_own_default(sdb, sent):
@@ -1200,7 +1207,7 @@ async def test_caregiver_of_one_patient_who_views_another_keeps_own_default(sdb,
     res = await sharing.invite(
         sdb, patient=await _patient(sdb), owner_email=OWNER, invitee_email=STRANGER
     )
-    await sharing.decide(sdb, STRANGER, res["member_id"], accept=True)
+    await sharing.decide(sdb, STRANGER, res["member_id"], accept=True, sub_hash=_subh())
     provider = PersistentOAuthProvider(db=sdb, base_url="https://oncofiles.example.test")
     tok = _verified_viewer_grants.set(((A, res["member_id"]),))
     try:

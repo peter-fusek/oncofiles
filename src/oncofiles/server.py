@@ -2833,7 +2833,7 @@ async def privacy_policy(request: Request) -> HTMLResponse:
             path="/privacy",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
-Consent version 2026-12-05</p>
+Consent version 2026-12-06</p>
 
 <p>Oncofiles is operated by <strong>Instarea s.r.o.</strong> ("we", "us").
 This policy describes how Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>)
@@ -2970,7 +2970,15 @@ A person with read-only access sees the documents, the timeline and the
 facts with their sources; they cannot add, change or delete anything, cannot use the chat,
 export the data or see the document e-mail address. Their address is stored only encrypted and
 as a keyed hash; we record when the e-mail was sent, when the access started and when it was
-last used. The caregiver can revoke the access at any time and it ends at once.</p>
+last used. The access is tied to the Google account that accepted it (a different Google
+account with the same address gets nothing) and ends after 12 months unless the caregiver
+renews it. The caregiver can revoke the access at any time and it ends at once.</p>
+<p>Only if the caregiver allows it for that person, the invited person may also connect
+<strong>their own</strong> AI assistant (for example Claude or ChatGPT) to Oncofiles. The text
+of the documents they then ask about goes to <strong>that person's own AI account</strong>,
+under that provider's terms, not to the caregiver's account. Without that permission the
+invited person sees the records only in Oncofiles. The caregiver can switch it off at any
+time.</p>
 
 <h2 id="audit">6. Access Log</h2>
 <p>Every request an AI assistant makes to Oncofiles is logged: the tool used, the time, the
@@ -3052,7 +3060,7 @@ async def terms_of_service(request: Request) -> HTMLResponse:
             path="/terms",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
-Consent version 2026-12-05</p>
+Consent version 2026-12-06</p>
 
 <p>These terms govern your use of Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>),
 operated by <strong>Instarea s.r.o.</strong> ("we", "us").</p>
@@ -5092,16 +5100,27 @@ def _parse_session_token(token: str) -> tuple[str, int, str, str, str] | None:
     return email, expiry, tid, sig, sep
 
 
-def _make_session_token(email: str) -> str:
+_TID_SUB_SEP = "~"
+
+
+def _make_session_token(email: str, sub_hash: str | None = None) -> str:
     """Create an HMAC-signed session token: email|expiry|tid|signature.
 
     The `tid` (token id, 16 hex chars) is the handle by which a logged-out
     session is revoked server-side via /api/logout (#510).
+
+    #1219: ``sub_hash`` (``sharing.sub_hash`` of the Google ID token ``sub``,
+    32 hex) is appended to the tid as ``<tid>~<sub_hash>``, so it is covered
+    by the signature and the format stays four fields. The whole field stays
+    the revocation / dedupe handle; only :func:`_session_sub_hash` reads the
+    suffix. A token without it simply carries no sharing grant.
     """
     if not MCP_BEARER_TOKEN:
         raise ValueError("Cannot create session token: MCP_BEARER_TOKEN not configured")
     expiry = str(int(time.time()) + _SESSION_MAX_AGE)
     tid = session_revocation.make_tid()
+    if sub_hash and all(c in "0123456789abcdef" for c in sub_hash):
+        tid = f"{tid}{_TID_SUB_SEP}{sub_hash}"
     key = dashboard_session_key(MCP_BEARER_TOKEN)
     payload = f"{email}|{expiry}|{tid}"
     sig = hmac.new(key, payload.encode(), hashlib.sha256).hexdigest()[:32]
@@ -5230,6 +5249,29 @@ def _get_dashboard_email(request: Request) -> str | None:
     session_token = _dashboard_session_token(request)
     if session_token:
         return _verify_session_token(session_token)
+    return None
+
+
+def _session_sub_hash(token: str | None) -> str | None:
+    """The keyed Google-sub hash a session token carries in its tid (#1219),
+    or None (legacy token, sharing off at sign-in, unparseable). No
+    verification here: callers only use it after the token verified."""
+    parsed = _parse_session_token(token or "")
+    return _tid_sub_hash(parsed[2]) if parsed is not None else None
+
+
+def _tid_sub_hash(tid: str | None) -> str | None:
+    """The ``<sub_hash>`` suffix of a session tid ``<tid>~<sub_hash>`` (#1219)."""
+    _bare, sep, sub = (tid or "").partition(_TID_SUB_SEP)
+    return sub if sep and sub else None
+
+
+def _get_dashboard_sub_hash(request: Request) -> str | None:
+    """The signed-in session's keyed Google-sub hash (#1219), None for the
+    operator bearer, an invalid session or a session without one."""
+    session_token = _dashboard_session_token(request)
+    if session_token and _verify_session_token(session_token, log=False):
+        return _session_sub_hash(session_token)
     return None
 
 
@@ -5673,7 +5715,9 @@ async def _get_dashboard_patient_id(
             # #1173: an accepted read-only viewer (active patients only)
             from oncofiles import sharing
 
-            viewer_member = await sharing.viewer_member(db, email, resolved)
+            viewer_member = await sharing.viewer_member(
+                db, email, resolved, sub_hash=_get_dashboard_sub_hash(request)
+            )
         own = [p for p in patients if _email_matches_caregiver(email, p.caregiver_email)]
     except Exception as exc:
         logger.warning(
@@ -6175,8 +6219,13 @@ async def dashboard_verify(request: Request) -> JSONResponse:
     if email_verified not in ("true", True):
         return JSONResponse({"error": "email not verified"}, status_code=401)
 
-    # Issue session token (open signup — any verified Google email can sign in)
-    session_token = _make_session_token(email)
+    # Issue session token (open signup — any verified Google email can sign in).
+    # #1219: the keyed hash of the Google account id (``sub``) rides in the
+    # signed tid, so a read-only grant is used only by the Google account that
+    # accepted it (None while sharing is off / without the key).
+    from oncofiles import sharing as _sharing
+
+    session_token = _make_session_token(email, _sharing.sub_hash(token_info.get("sub")))
     logger.info("Dashboard session issued caller=%s", _acl_caller_log_id(email))
     try:
         audit_db = request.app.state.fastmcp_server._lifespan_result["db"]
@@ -7163,7 +7212,9 @@ async def api_list_patients(request: Request) -> JSONResponse:
         # read-only like an admin's view.
         from oncofiles import sharing
 
-        grants = await sharing.viewer_grants(db_inst, email)
+        grants = await sharing.viewer_grants(
+            db_inst, email, sub_hash=_get_dashboard_sub_hash(request)
+        )
         shared = [
             {k: v for k, v in _to_dict(p).items() if k != "caregiver_email"} | {"role": "viewer"}
             for p in all_patients
@@ -8092,6 +8143,7 @@ async def api_members(request: Request) -> JSONResponse:
             "members": members,
             "roles": list(sharing.INVITE_ROLES),
             "invite_ttl_days": sharing.INVITE_TTL_DAYS,
+            "access_ttl_days": sharing.ACCESS_TTL_DAYS,
         },
         headers={"Cache-Control": "no-store"},
     )
@@ -8132,7 +8184,9 @@ async def _members_write_target(request: Request):
 async def api_members_invite(request: Request) -> JSONResponse:
     """Invite a person by e-mail to view the patient read-only (#1173).
 
-    Body ``{patient_id, email, role: "viewer", lang: "sk"|"en"}``. Owner only.
+    Body ``{patient_id, email, role: "viewer", lang: "sk"|"en",
+    allow_ai_connector: bool}``. Owner only. ``allow_ai_connector`` (#1217,
+    default false) lets the person connect their own AI assistant over MCP.
     The mail carries no patient name, no inviter and no token.
     """
     err = _check_dashboard_auth(request)
@@ -8152,6 +8206,7 @@ async def api_members_invite(request: Request) -> JSONResponse:
             invitee_email=body.get("email"),
             role=body.get("role") or sharing.ROLE_VIEWER,
             lang=body.get("lang"),
+            allow_ai_connector=body.get("allow_ai_connector"),
         )
     except Exception:
         logger.exception("API members invite error")
@@ -8210,6 +8265,61 @@ async def api_members_revoke(request: Request) -> JSONResponse:
     return _sharing_response(result)
 
 
+@mcp.custom_route("/api/members/ai-connector", methods=["POST"])
+async def api_members_ai_connector(request: Request) -> JSONResponse:
+    """Allow or forbid a viewer's own AI connector over MCP (#1217). Owner only.
+
+    Body ``{patient_id, member_id, allowed: true|false}`` (a JSON boolean).
+    The dashboard read-only view is not affected either way.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _members_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient, body = target
+    from oncofiles import sharing
+
+    try:
+        result = await sharing.set_ai_connector(
+            db_inst,
+            patient=patient,
+            owner_email=_get_dashboard_email(request),
+            member_id=body.get("member_id"),
+            allowed=body.get("allowed"),
+        )
+    except Exception:
+        logger.exception("API members ai-connector error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _sharing_response(result)
+
+
+@mcp.custom_route("/api/members/renew", methods=["POST"])
+async def api_members_renew(request: Request) -> JSONResponse:
+    """Renew an accepted read-only access for another 12 months (#1219). Owner only."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _members_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient, body = target
+    from oncofiles import sharing
+
+    try:
+        result = await sharing.renew_access(
+            db_inst,
+            patient=patient,
+            owner_email=_get_dashboard_email(request),
+            member_id=body.get("member_id"),
+        )
+    except Exception:
+        logger.exception("API members renew error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _sharing_response(result)
+
+
 # ── Sharing invitations of the signed-in person (#1173): explicit accept ──
 
 
@@ -8263,7 +8373,13 @@ async def _decide_invitation(request: Request, *, accept: bool) -> JSONResponse:
 
     db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
     try:
-        result = await sharing.decide(db_inst, email, body.get("member_id"), accept=accept)
+        result = await sharing.decide(
+            db_inst,
+            email,
+            body.get("member_id"),
+            accept=accept,
+            sub_hash=_get_dashboard_sub_hash(request),
+        )
     except Exception:
         logger.exception("API invitation decision error")
         return JSONResponse({"error": "internal error"}, status_code=500)
@@ -10984,7 +11100,16 @@ class MCPAuthorizeEmailCaptureMiddleware:
         async def empty_receive():
             return {"type": "http.request", "body": b"", "more_body": False}
 
-        with consented_binding(account, client.client_id, params["code_challenge"], redirect_uri):
+        # #1219: the session's keyed Google-sub hash is bound to the token too,
+        # so a viewer grant over MCP needs the very Google account that accepted.
+        sub_hash = _tid_sub_hash(tid)
+        with consented_binding(
+            account,
+            client.client_id,
+            params["code_challenge"],
+            redirect_uri,
+            sub_hash=sub_hash,
+        ):
             await self.app(forward, empty_receive, send)
 
 
