@@ -54,7 +54,9 @@ async def test_route_with_its_own_cache_control_keeps_it(monkeypatch):
     assert values[0].startswith("public, max-age=")
 
 
-@pytest.mark.parametrize("path", ["/health", "/dashboard.js", "/dashboard.css", "/privacy"])
+# Not /health here: in a test process its #1012 memory failsafe may send
+# SIGTERM (RSS over the default ceiling); covers() checks it below.
+@pytest.mark.parametrize("path", ["/dashboard.js", "/dashboard.css", "/privacy"])
 async def test_other_paths_are_untouched(monkeypatch, path):
     app = production_http_app(monkeypatch)
     async with asgi_client(app) as client:
