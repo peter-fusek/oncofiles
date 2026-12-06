@@ -12,7 +12,7 @@ import hashlib
 import json
 from datetime import UTC, datetime
 
-from oncofiles.curated.runner import CANARY, PROCESSED_BY, RunOptions, run_curated
+from oncofiles.curated.runner import CANARY, PROCESSED_BY, RunOptions, probe, run_curated
 from tests.test_curated_runner import INBOX, LABS, LOGS, FakeDrive, fake_extract, fake_propose
 
 NOW = datetime(2027, 9, 23, 14, 10, tzinfo=UTC)
@@ -165,3 +165,43 @@ def test_a_taken_target_name_gets_a_number():
     assert r.status == "ok", r.message
     assert f"_orphan-sidecar-2027-09-23-2-{ORPHAN}" in d.names(d.folder[LOGS])
     assert TARGET in d.names(d.folder[LOGS])
+
+
+class JournalRecordingDrive(FakeDrive):
+    def move_rename(self, fid, new_name, from_parent, to_parent, **kw):
+        if new_name == TARGET:
+            self.journal_at_move = self.download(self.find(self.root, CANARY)).decode()
+        super().move_rename(fid, new_name, from_parent, to_parent, **kw)
+
+
+def test_the_journal_line_alone_is_enough_to_undo():
+    d = _drive()
+    d.__class__ = JournalRecordingDrive
+    side_id = d.find(d.folder[INBOX], ORPHAN)
+    assert _run(d, dry_run=False).status == "ok"
+    line = next(
+        json.loads(x) for x in d.journal_at_move.splitlines()[1:] if "move_orphan_sidecar" in x
+    )
+    assert line["id"] == side_id
+    assert line["from_parent"] == d.folder[INBOX] and line["to_parent"] == d.folder[LOGS]
+    logged = [
+        json.loads(x) for x in d.download(d.find(d.root, "_actions.jsonl")).decode().splitlines()
+    ]
+    undo = next(a for a in logged if a["action"] == "move_orphan_sidecar")["undo"]
+    assert undo["id"] == side_id
+    assert undo["from_parent"] == d.folder[LOGS] and undo["to_parent"] == d.folder[INBOX]
+
+
+def test_probe_does_not_count_our_sourceless_sidecar_as_pending():
+    d = _drive()
+    p = probe(d, d.root, now=NOW)
+    pending = set(p.pending.values())
+    assert f"{INBOX}/inbox_note_zz.pdf" in pending
+    assert not any(ORPHAN in v for v in pending)
+    assert not any(e.name == ORPHAN for e in p.inbox)
+
+
+def test_probe_still_lists_a_foreign_sourceless_sidecar():
+    d = _drive(_sidecar(processed_by="someone else"))
+    p = probe(d, d.root, now=NOW)
+    assert any(ORPHAN in v for v in p.pending.values())

@@ -2177,7 +2177,18 @@ class Runner:
                     "action": "move_orphan_sidecar",
                     "from": entry["from"],
                     "to": entry["to"],
-                    "undo": {"op": "move", "from": entry["to"], "to": entry["from"]},
+                    # the journal line alone is enough to undo (like normalise_rename)
+                    "id": item.id,
+                    "from_parent": src_id,
+                    "to_parent": dst_id,
+                    "undo": {
+                        "op": "move",
+                        "from": entry["to"],
+                        "to": entry["from"],
+                        "id": item.id,
+                        "from_parent": dst_id,
+                        "to_parent": src_id,
+                    },
                 },
                 lambda item=item, new_name=new_name: self.drive.move_rename(
                     item.id, new_name, src_id, dst_id, allowed_parents=tree.folder_ids()
@@ -2474,6 +2485,24 @@ def _signature(tree: Tree) -> str:
     return hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
 
 
+def _our_sourceless_inbox_sidecars(drive, tree: Tree, contract: Contract) -> set[str]:
+    """Ids of inbox sidecars written by this pipeline whose source is missing."""
+    items = tree.files.get(contract.inbox, [])
+    siblings = {nfc(i.name) for i in items}
+    out: set[str] = set()
+    for item in items:
+        n = nfc(item.name)
+        if not (n.endswith(".md") and SOURCE_EXT_RE.search(n[:-3])) or _is_sidecar(n, siblings):
+            continue
+        try:
+            parts = _split_sidecar(drive.download(item.id).decode("utf-8"))
+        except Exception:  # unreadable: left as it was (the run decides)
+            continue
+        if parts and _front_value(parts[0], "processed_by") == PROCESSED_BY:
+            out.add(item.id)
+    return out
+
+
 def probe(
     drive,
     root_id: str,
@@ -2510,6 +2539,10 @@ def probe(
         return result
     r = Runner(drive, root_id, RunOptions(dry_run=True, now=now))
     r._set_auto_vocab(readme_text, contract)
+    # #1222: an inbox sidecar of ours without its source is not a document and
+    # not pending work; the next real run moves it to the logs (or stops for a
+    # human when its source is elsewhere in the tree).
+    r._orphan_ids = _our_sourceless_inbox_sidecars(drive, tree, contract)
     inbox: list[InboxEntry] = []
     for folder, item in r._candidates(tree, contract):
         side_id, codes = None, ()
