@@ -89,6 +89,12 @@ STALE_CANARY_MIN_AGE_S = 300
 MAX_TECHNICAL_ATTEMPTS = 3
 ACTIONS_PER_DOCUMENT = 3  # sidecar + source move + sidecar move
 SOURCE_EXT_RE = re.compile(r"\.[A-Za-z0-9]{1,5}$")
+# The ``processed_by`` value of every sidecar this pipeline writes.
+PROCESSED_BY = "oncofiles curated pipeline (#562)"
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
+# #1222: an inbox sidecar whose source is gone moves to the logs folder as
+# ``_orphan-sidecar-<YYYY-MM-DD>-<original sidecar name>`` (nothing deleted).
+ORPHAN_PREFIX = "_orphan-sidecar-"
 YYYY_MM_RE = re.compile(r"^\d{4}-\d{2}( \(\d+\))?$")
 DUP_FOLDER_RE = re.compile(r"^(?P<base>.+?)(?: \(\d+\)| \d+)$")
 # #919 item 4: filed documents held in review without a recognised reason are
@@ -202,6 +208,13 @@ class RunReport:
     # (``_recheck_stale_reviews``). Names only in this report; codes, never
     # reason sentences; server logs get counts only.
     stale_review: dict = field(default_factory=lambda: _stale_review_report())
+    # #1222: inbox sidecars of ours whose source is gone from the tree, moved
+    # (real run) or to be moved (dry run) to the logs folder; ``deferred`` =
+    # left for a later run (action budget). Names only in this report; server
+    # logs get counts only.
+    orphan_sidecars: dict = field(
+        default_factory=lambda: {"planned": [], "moved": [], "deferred": [], "count": 0}
+    )
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -334,7 +347,55 @@ def _is_sidecar(name: str, siblings: set[str]) -> bool:
 # ── preflight ────────────────────────────────────────────────────────
 
 
-def preflight(drive, tree: Tree, contract: Contract) -> list[Gate]:
+def _tree_shas(drive, root_id: str) -> set[str]:
+    """sha256 of every file anywhere in the curated tree (all depths)."""
+    return {i.sha256 for _, i in _walk_all(drive, root_id) if i.sha256}
+
+
+def orphan_sidecar_reason(drive, item: Item, tree_shas: set[str]) -> str | None:
+    """Why an inbox sidecar without its source must still stop the run (#1222).
+
+    None = it may be moved to the logs folder: written by this pipeline
+    (``processed_by`` ours), with a recorded ``sha256`` that no file anywhere
+    in the tree has (so the source did not just move inside the tree).
+    Everything else, an unreadable sidecar included, fails closed with a code.
+    """
+    try:
+        text = drive.download(item.id).decode("utf-8")
+    except Exception:  # unreadable → a human looks
+        return "sidecar_unreadable"
+    parts = _split_sidecar(text)
+    if parts is None:
+        return "no_front_matter"
+    front = parts[0]
+    if _front_value(front, "processed_by") != PROCESSED_BY:
+        return "not_ours"
+    sha = (_front_value(front, "sha256") or "").lower()
+    if not SHA256_RE.fullmatch(sha):
+        return "no_sha256"
+    if sha in tree_shas:
+        return "source_elsewhere_in_tree"
+    return None
+
+
+def orphan_target_name(name: str, day: str, taken: set[str]) -> str | None:
+    """``_orphan-sidecar-<YYYY-MM-DD>-<name>``, or a numbered variant when taken."""
+    base = f"{ORPHAN_PREFIX}{day}-{name}"
+    if base not in taken:
+        return base
+    for n in range(2, 100):
+        candidate = f"{ORPHAN_PREFIX}{day}-{n}-{name}"
+        if candidate not in taken:
+            return candidate
+    return None
+
+
+def preflight(
+    drive, tree: Tree, contract: Contract, resolvable: list[Item] | None = None
+) -> list[Gate]:
+    """Gates of the run. ``resolvable`` (when given) collects the inbox sidecars
+    whose source is gone and that the run may move to the logs folder (#1222);
+    they never fail a gate."""
     gates: list[Gate] = []
 
     names = list(tree.folders)
@@ -350,16 +411,33 @@ def preflight(drive, tree: Tree, contract: Contract) -> list[Gate]:
 
     orphans: list[str] = []
     quarantined: list[str] = []
+    inbox_orphans: list[Item] = []
     for folder, items in tree.files.items():
         siblings = {nfc(i.name) for i in items}
-        for n in siblings:
+        for item in items:
+            n = nfc(item.name)
             if n.endswith(".md") and SOURCE_EXT_RE.search(n[:-3]) and not _is_sidecar(n, siblings):
                 if folder.startswith("98-logs"):
                     continue
                 # The duplicates folder is the quarantine: a sidecar parked there
                 # without its source was put there on purpose — report, never block.
-                bucket = quarantined if folder.startswith(DUPLICATES_PREFIX) else orphans
-                bucket.append(f"{folder}/{n}")
+                if folder.startswith(DUPLICATES_PREFIX):
+                    quarantined.append(f"{folder}/{n}")
+                elif folder == contract.inbox:
+                    inbox_orphans.append(item)
+                else:
+                    orphans.append(f"{folder}/{n}")
+    # #1222: an inbox sidecar of ours whose source is gone from the whole tree
+    # is moved to the logs folder by the run instead of stopping every run.
+    if inbox_orphans:
+        shas = _tree_shas(drive, tree.root_id)
+        has_logs = contract.logs in tree.folders
+        for item in inbox_orphans:
+            if has_logs and orphan_sidecar_reason(drive, item, shas) is None:
+                if resolvable is not None:
+                    resolvable.append(item)
+            else:
+                orphans.append(f"{contract.inbox}/{nfc(item.name)}")
     gates.append(Gate("every sidecar has its source", not orphans, ", ".join(orphans[:10])))
     if quarantined:
         gates.append(
@@ -456,7 +534,7 @@ def render_sidecar(
         "summary": raw.get("summary"),
         # #926 v2: written by the local model, not checked against the text
         **({"summary_source": "local_model" if raw.get("summary") else None} if verified else {}),
-        "processed_by": "oncofiles curated pipeline (#562)",
+        "processed_by": PROCESSED_BY,
     }
     meta.update(extra or {})
     if item.link and item.mime.startswith(extract_mod.GOOGLE_NATIVE_PREFIX):
@@ -796,6 +874,7 @@ class Runner:
         self._preview_requeue = False
         self._docs_base: int | None = None  # documents counted against the cap
         self._new_docs = 0  # documents this run sent to OCR (#855)
+        self._orphan_ids: set[str] = set()  # #1222: inbox sidecars without source
 
     # -- writes (no-ops in dry run, always logged) --
 
@@ -898,7 +977,8 @@ class Runner:
         # From here on the canary exists: always log the outcome and clean up,
         # including a preflight abort (a run that stops and explains is a success).
         try:
-            self.report.gates.extend(preflight(self.drive, tree, contract))
+            resolvable: list[Item] = []
+            self.report.gates.extend(preflight(self.drive, tree, contract, resolvable))
             for g in self.report.gates:
                 if not g.ok and not g.blocking:
                     self.report.flags.append(f"{g.name}: {g.detail} (not processed)")
@@ -916,6 +996,7 @@ class Runner:
                 self.report.flags.append(
                     "root holds files outside the four state files: " + ", ".join(stray_root)
                 )
+            self._move_orphan_sidecars(tree, contract, resolvable)
             self._process(tree, contract)
             # #919: after the inbox, before the backfill (whose new sidecars do
             # not exist yet in a dry run) and before the index that follows the run
@@ -1093,8 +1174,8 @@ class Runner:
                 n = nfc(i.name)
                 if folder == "" and (n in ROOT_STATE_FILES or n == CANARY):
                     continue
-                if _is_sidecar(n, siblings):
-                    continue
+                if _is_sidecar(n, siblings) or i.id in self._orphan_ids:
+                    continue  # #1222: an orphan sidecar is never a document
                 out.append((folder, i))
         return sorted(out, key=lambda fi: fi[1].modified or "")
 
@@ -2071,6 +2152,52 @@ class Runner:
             self.report.status = "aborted"
             self.report.message = (self.report.message + "; " if self.report.message else "") + msg
 
+    def _move_orphan_sidecars(self, tree: Tree, contract: Contract, items: list[Item]) -> None:
+        """#1222: move inbox sidecars of ours whose source is gone from the tree
+        into the logs folder (journaled ``move_rename`` inside the tree, read
+        back, never retried, nothing deleted). ``preflight`` decided which."""
+        self._orphan_ids = {i.id for i in items}
+        if not items:
+            return
+        rep = self.report.orphan_sidecars
+        inbox, logs = contract.inbox, contract.logs
+        src_id, dst_id = tree.folders[inbox].id, tree.folders[logs].id
+        taken = {nfc(i.name) for i in self.drive.list_children(dst_id)}
+        day = f"{self.now:%Y-%m-%d}"
+        for item in items:
+            name = nfc(item.name)
+            entry = {"from": f"{inbox}/{name}"}
+            new_name = orphan_target_name(name, day, taken)
+            if new_name is None or self.actions_used + 1 > self.opts.max_actions:
+                rep["deferred"].append(entry)
+                continue
+            entry["to"] = f"{logs}/{new_name}"
+            self._act(
+                {
+                    "action": "move_orphan_sidecar",
+                    "from": entry["from"],
+                    "to": entry["to"],
+                    "undo": {"op": "move", "from": entry["to"], "to": entry["from"]},
+                },
+                lambda item=item, new_name=new_name: self.drive.move_rename(
+                    item.id, new_name, src_id, dst_id, allowed_parents=tree.folder_ids()
+                ),
+            )
+            taken.add(new_name)
+            rep["planned" if self.opts.dry_run else "moved"].append(entry)
+            if not self.opts.dry_run:
+                tree.files[inbox] = [i for i in tree.files[inbox] if i.id != item.id]
+                tree.files.setdefault(logs, []).append(
+                    Item(id=item.id, name=new_name, mime=item.mime, parent=dst_id)
+                )
+        rep["count"] = len(rep["planned"]) + len(rep["moved"])
+        logger.info(
+            "curated: orphan sidecars %s=%d deferred=%d",
+            "planned" if self.opts.dry_run else "moved",
+            rep["count"],
+            len(rep["deferred"]),
+        )
+
     def _move_pair(self, tree, from_folder, to_folder, item, side_id, new_name) -> None:
         src_id, dst_id = self._folder_id(tree, from_folder), tree.folders[to_folder].id
         old_side = f"{item.name}.md"
@@ -2247,6 +2374,14 @@ class Runner:
                     f"- `{d['source']}` — **review_needed** ({'; '.join(d.get('reasons', []))}), "
                     f"stays in `{d.get('stays_in', '?')}`"
                 )
+        for x in r.orphan_sidecars["moved"]:
+            lines.append(
+                f"- sidecar without its source (gone from the tree) moved to the logs (#1222): "
+                f"`{x['from']}` → `{x['to']}`"
+            )
+        if r.orphan_sidecars["deferred"]:
+            n = len(r.orphan_sidecars["deferred"])
+            lines.append(f"- sidecars without source left for a later run (cap): {n}")
         for x in r.normalise["renamed"]:
             lines.append(
                 f"- filed name normalised (#919): `{x['folder']}/{x['from']}` → `{x['to']}`"
