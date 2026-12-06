@@ -44,6 +44,9 @@ VIDEO_SIDE_PX = 1080
 # (`poster-{lang}.jpg`) stay as og:image / JSON-LD thumbnails.
 VIDEO_START_SECONDS = 12
 PUBLISHED = "2026-11-15"
+# VideoObject.uploadDate must be a full ISO 8601 datetime WITH a timezone
+# (Search Console: "missing a timezone" / "invalid datetime value").
+UPLOAD_DATETIME = f"{PUBLISHED}T12:00:00+01:00"
 # Cache buster for the videos and posters (served with a month of max-age):
 # bump it whenever scripts/atlas_video/render.py replaces them, so returning
 # visitors and link-preview crawlers fetch the new files. 2 = realistic
@@ -452,7 +455,7 @@ def _video_json_ld(lang: str) -> str:
         "description": c["video_alt"],
         "thumbnailUrl": f"{SITE}{ATLAS_PATH}/poster-{lang}.jpg{MEDIA_QUERY}",
         "contentUrl": f"{SITE}{ATLAS_PATH}/video-{lang}.mp4{MEDIA_QUERY}",
-        "uploadDate": PUBLISHED,
+        "uploadDate": UPLOAD_DATETIME,
         "duration": f"PT{VIDEO_SECONDS}S",
         "inLanguage": lang,
         "width": VIDEO_SIDE_PX,
