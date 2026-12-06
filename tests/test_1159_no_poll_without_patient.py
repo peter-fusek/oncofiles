@@ -47,7 +47,7 @@ _STUBS = [
     "_swrSet",
     "openPendingDeepLink",
     "loadInboundAddress",
-    "loadTrialStatus",
+    "loadOnboarding",
     "loadQuarantine",
     "loadChat",
     "updateBudgetPill",
@@ -98,7 +98,7 @@ def test_no_patient_selected_calls_no_patient_route():
     # Admin session: the list answered, but no patient is active.
     res = _run("patientsListOk = true; patientsCache = []; currentPatientId = '';")
     assert res["fetched"] == []
-    for fn in ("loadInboundAddress", "loadTrialStatus", "loadQuarantine", "loadChat",
+    for fn in ("loadInboundAddress", "loadOnboarding", "loadQuarantine", "loadChat",
                "updateBudgetPill", "loadPatients"):  # fmt: skip
         assert fn not in res["calls"]
     assert "tableMessage" in res["calls"]  # the empty state is shown instead
