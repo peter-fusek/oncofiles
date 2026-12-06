@@ -29,7 +29,7 @@ from oncofiles.curated import verifier_clinical as vc
 from oncofiles.curated.facts_rules import Vocabulary
 from oncofiles.tools import clinical_facts as cf
 from oncofiles.tools import curated as tool
-from tests.helpers import PRIMARY_TEST_UUID, request_page
+from tests.helpers import PRIMARY_TEST_UUID
 
 DOB = "2027-01-02"  # invented
 DAY = "2028-06-20"  # document date of the seeded documents
@@ -78,7 +78,7 @@ def model_chat(system, user, info=None, **kw):
     """The mocked local model: the worked-example answer of the page, in the
     profile whose prompt it was given (the oncology page also exists only in
     one profile, so a wrong prompt fails here)."""
-    page = request_page(user, ANSWERS)
+    page = user.split("\n", 1)[1]
     profile, answer = ANSWERS[page]
     if page == lx._EX6:  # the empty page is an example in every profile
         profile = next(p for p, s in lx.SYSTEM_PROMPTS.items() if s == system)
@@ -178,7 +178,7 @@ def local_model(monkeypatch):
 
 
 def test_requests_are_locked_oncology_imaging_v14_general_v11():
-    assert lx.EXTRACTOR_VERSION == "llm-clinical-v20"
+    assert lx.EXTRACTOR_VERSION == "llm-clinical-v19"
     exam = lx.EXAMINATION_SYSTEM_PROMPT
     assert _digest(exam.encode()) == V18_EXAM_PROMPT_SHA256
     exam_fmt = json.dumps(lx.RESPONSE_FORMATS[lx.EXAMINATION], sort_keys=True).encode()
@@ -615,7 +615,7 @@ async def raw_seeded(seeded):
 
 def _counting_chat(calls: list):
     def chat(system, user, info=None, **kw):
-        calls.append(request_page(user, ANSWERS))
+        calls.append(user.split("\n", 1)[1])
         return model_chat(system, user, info=info, **kw)
 
     return chat

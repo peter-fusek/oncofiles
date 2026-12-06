@@ -1,4 +1,4 @@
-"""Imaging rows need an imaging examination (#1158, llm-clinical-v20, clinical
+"""Imaging rows need an imaging examination (#1158, llm-clinical-v19, clinical
 verifier 13).
 
 Production finding (counts only): after the #1104 re-run many imaging rows of
@@ -118,7 +118,7 @@ async def _extract(db, pages, *, category="discharge", answers=None):
 
 
 def test_versions_are_bumped():
-    assert lx.EXTRACTOR_VERSION == "llm-clinical-v20"
+    assert lx.EXTRACTOR_VERSION == "llm-clinical-v19"
     assert vc.CLINICAL_VERIFIER_VERSION == 13
 
 

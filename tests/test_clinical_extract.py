@@ -24,7 +24,7 @@ from oncofiles.curated.facts_rules import Vocabulary
 from oncofiles.tools import clinical_facts as cf
 from oncofiles.tools import curated as tool
 from oncofiles.tools import treatment as tt
-from tests.helpers import PRIMARY_TEST_UUID, request_page
+from tests.helpers import PRIMARY_TEST_UUID
 
 BOB_UUID = "00000000-0000-4000-8000-000000000002"
 DOB = "2027-01-02"  # invented
@@ -54,7 +54,7 @@ def model_chat(system, user, info=None, **kw):
     assert system in lx.SYSTEM_PROMPTS.values()
     if info is not None:
         info["finish_reason"] = "stop"
-    return json.dumps(ANSWERS[request_page(user, ANSWERS)], ensure_ascii=False)
+    return json.dumps(ANSWERS[user.split("\n", 1)[1]], ensure_ascii=False)
 
 
 async def _vocab(db):
@@ -894,7 +894,7 @@ def _reasoning_chat(body_for):
         if info is not None:
             info["finish_reason"] = "stop"
             info["raw_content"] = ""
-            info["reasoning_content"] = body_for(request_page(user, ANSWERS), system)
+            info["reasoning_content"] = body_for(user.split("\n", 1)[1], system)
         return ""
 
     return chat
@@ -954,7 +954,7 @@ def test_structured_output_is_off_by_default_and_switchable(monkeypatch):
 
     def chat(system, user, info=None, **kw):
         seen.append("response_format" in kw)
-        return json.dumps(ANSWERS[request_page(user, ANSWERS)], ensure_ascii=False)
+        return json.dumps(ANSWERS[user.split("\n", 1)[1]], ensure_ascii=False)
 
     with local_only("test"):
         monkeypatch.setattr(config, "LLM_CLINICAL_STRUCTURED_OUTPUT", False)
