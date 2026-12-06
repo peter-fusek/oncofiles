@@ -157,7 +157,14 @@ from oncofiles.database._facts import LLM_CLINICAL_FAMILY
 # where no block is found keeps it too (``fallback``, counted). Every item is
 # still verified against the FULL page. All system prompts are unchanged byte
 # for byte; an imaging document is unchanged.
-EXTRACTOR_VERSION = "llm-clinical-v20"
+# v21 (the v20 gate failed: a crop answered no JSON and left a whole document
+# unassessed; another crop found 0 items where the whole page gave 7): a
+# cropped request that is not assessed, or that returns nothing while sending
+# clearly less than the page, is asked ONCE more with the whole page (the v19
+# request), whose answer replaces the crop's (``crop_fallback_reason``;
+# diagnostics ``fallback_reason``, ``crop_seconds``; summary
+# ``request_modes["refetch:<reason>"]``).
+EXTRACTOR_VERSION = "llm-clinical-v21"
 EXTRACTOR_FAMILY = LLM_CLINICAL_FAMILY  # prefix of every version: re-extraction scope
 METHOD = "stored_sidecar_text"
 
@@ -338,6 +345,27 @@ class ImagingCrop:
     blocks: int
     chars_sent: int
     page_chars: int
+
+
+# v21: when a cropped imaging request is asked again with the whole page
+CROP_REFETCH_REASONS = ("crop_not_assessed", "crop_empty")
+
+
+def crop_fallback_reason(crop: ImagingCrop | None, pr) -> str | None:
+    """Why a cropped imaging request is repeated with the whole page, or None.
+
+    Only a real crop (``blocks``) is repeated: ``crop_not_assessed`` when its
+    answer was not assessed (no JSON, truncated, any error), ``crop_empty`` when
+    it was assessed, returned no candidate and sent less than
+    ``IMAGING_CROP_MAX_RATIO`` of the page (the crop may have cut the items
+    away). At most one repeat per request; counts only."""
+    if crop is None or crop.mode != "blocks":
+        return None
+    if not pr.assessed:
+        return "crop_not_assessed"
+    if not pr.candidates and crop.chars_sent < IMAGING_CROP_MAX_RATIO * crop.page_chars:
+        return "crop_empty"
+    return None
 
 
 def _is_block_header(line: str) -> bool:
@@ -1790,6 +1818,19 @@ def extract_document(
             )  # fmt: skip
             results.append(pr)
             calls[page_profile] += 1
+            # v21: a cropped request that was not assessed, or that found nothing
+            # while it sent clearly less than the page, is asked ONCE more with
+            # the whole page (the v19 request); that answer replaces the crop's
+            fallback_reason = crop_fallback_reason(crop, pr)
+            crop_seconds = 0.0
+            if fallback_reason:
+                crop_seconds = pr.seconds
+                crop_modes[f"refetch:{fallback_reason}"] += 1
+                pr = extract_page(
+                    text, page_number=number, chat=chat, cfg=cfg, profile=page_profile,
+                )  # fmt: skip
+                results.append(pr)
+                calls[page_profile] += 1
             # the first request of a page keeps the page's key; a second one
             # (the imaging request of an oncology page) is "<page>:imaging"
             key = str(number) if n == 0 else f"{number}:{page_profile}"
@@ -1798,8 +1839,11 @@ def extract_document(
                 page_diag[key].update(
                     imaging_request_mode=crop.mode, imaging_blocks=crop.blocks,
                     imaging_chars_sent=crop.chars_sent, page_chars=crop.page_chars,
+                    fallback_reason=fallback_reason,
                 )  # fmt: skip
-            seconds += pr.seconds
+                if fallback_reason:
+                    page_diag[key]["crop_seconds"] = round(crop_seconds, 2)
+            seconds += pr.seconds + crop_seconds
             dropped.update(pr.dropped)
             finish[key] = pr.finish_reason
             truncated += pr.truncated
