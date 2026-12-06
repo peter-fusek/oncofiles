@@ -628,8 +628,19 @@ def extract_document(
             facts.append(fact)
             if DATE_SHAPE_REASONS.intersection(fact["metadata"].get("unverified_reasons") or ()):
                 date_shapes[date_shape(cand.get("date_as_printed"))] += 1
+    proposals = None
+    if cfg.code_proposals:  # #814, off by default: nothing above changes with it
+        from oncofiles.curated import llm_code_proposals
+
+        if stop and stop():
+            proposals = {"enabled": True, "skipped": "stopping"}
+        else:
+            proposals = llm_code_proposals.propose(facts, vocab=vocab, cfg=cfg, chat=chat)
+            seconds += float((proposals.get("call") or {}).get("seconds") or 0)
     dob_known = bool(birth_dates)
+    extra = {"code_proposals": proposals} if proposals is not None else {}
     return {
+        **extra,
         "facts": facts, "method": METHOD, "pages": len(pages),
         "pages_used": len(pages) - len(not_assessed), "pages_not_assessed": not_assessed,
         "pages_truncated": truncated, "page_errors": errors, "finish_reasons": finish,

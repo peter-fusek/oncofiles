@@ -54,6 +54,9 @@ GREEDY = llm.SAMPLING_PROFILES["greedy"]
 # for the LM Studio Prompt Template rule; env LLM_EXTRACT_REASONING_MARKER
 # (extractor default on, #773; the global LLM_REASONING_MARKER is not read here).
 REASONING_MARKER_MODES = ("on", "off")
+# #814: per-job switch of the model-proposed codes (dry runs only), over the
+# env LLM_LAB_CODE_PROPOSALS (``curated.llm_code_proposals``)
+CODE_PROPOSAL_MODES = ("on", "off")
 TIMEOUT_MIN_S, TIMEOUT_MAX_S = 30, 900
 PARALLEL_DOCS_MIN, PARALLEL_DOCS_MAX = 1, 3  # documents at once (#773)
 
@@ -99,11 +102,16 @@ def validate_overrides(
     parallel_docs: int | None = None,
     model: str | None = None,
     reasoning_effort: str | None = None,
+    code_proposals: str | None = None,
 ) -> None:
     """Per-job overrides must be one of the known modes, ``timeout_s`` an
-    int of seconds in [30, 900], ``parallel_docs`` an int in [1, 3] and
+    int of seconds in [30, 900], ``parallel_docs`` an int in [1, 3],
     ``model`` / ``reasoning_effort`` valid per ``llm.model_override_error``
-    (ValueError otherwise)."""
+    and ``code_proposals`` "on" / "off" (#814) (ValueError otherwise)."""
+    if code_proposals is not None and code_proposals not in CODE_PROPOSAL_MODES:
+        raise ValueError(
+            f"code_proposals must be one of {CODE_PROPOSAL_MODES} or null, got {code_proposals!r}"
+        )
     if err := llm.model_override_error(model, reasoning_effort):
         raise ValueError(err)
     if parallel_docs is not None and (
@@ -145,19 +153,28 @@ def refuse_overrides_on_write(
     parallel_docs: int | None = None,
     model: str | None = None,
     reasoning_effort: str | None = None,
+    code_proposals: str | None = None,
 ) -> None:
     """Overrides are for the dry-run A/B only: a write path never takes them."""
     validate_overrides(
-        thinking, sampling, timeout_s, reasoning_marker, parallel_docs, model, reasoning_effort
+        thinking,
+        sampling,
+        timeout_s,
+        reasoning_marker,
+        parallel_docs,
+        model,
+        reasoning_effort,
+        code_proposals,
     )
     values = (thinking, sampling, timeout_s, reasoning_marker, parallel_docs, model,
-              reasoning_effort)  # fmt: skip
+              reasoning_effort, code_proposals)  # fmt: skip
     if write and any(v is not None for v in values):
         raise ValueError(
-            "thinking/sampling/timeout_s/reasoning_marker/parallel_docs/model/reasoning_effort "
-            "overrides are allowed only on a dry run; a write always uses the configured "
-            "LLM_EXTRACT_THINKING / LLM_EXTRACT_SAMPLING / LLM_EXTRACT_TIMEOUT_S / "
-            "LLM_EXTRACT_REASONING_MARKER / LLM_EXTRACT_PARALLEL_DOCS / LOCAL_LLM_MODEL"
+            "thinking/sampling/timeout_s/reasoning_marker/parallel_docs/model/reasoning_effort/"
+            "code_proposals overrides are allowed only on a dry run; a write always uses the "
+            "configured LLM_EXTRACT_THINKING / LLM_EXTRACT_SAMPLING / LLM_EXTRACT_TIMEOUT_S / "
+            "LLM_EXTRACT_REASONING_MARKER / LLM_EXTRACT_PARALLEL_DOCS / LOCAL_LLM_MODEL / "
+            "LLM_LAB_CODE_PROPOSALS"
         )
 
 
@@ -190,6 +207,9 @@ class CallSettings:
     # body stays byte-identical.
     model: str | None = None
     reasoning_effort: str | None = None
+    # #814: the lab extractor's model-proposed code step (off by default; the
+    # extraction requests themselves never change with it)
+    code_proposals: bool = False
 
     @property
     def params(self) -> dict:
@@ -202,11 +222,16 @@ class CallSettings:
         return {k: v for k, v in out.items() if v is not None}
 
     def report(self) -> dict:
-        """Effective settings for a job report (numbers and modes only)."""
-        return {"thinking": "on" if self.thinking else "off", "sampling": self.sampling,
-                "max_tokens": self.max_tokens, "timeout_s": self.timeout_s,
-                "reasoning_marker": "on" if self.reasoning_marker else "off",
-                **self.params, **self.overrides}  # fmt: skip
+        """Effective settings for a job report (numbers and modes only);
+        ``code_proposals`` only while on (#814), so a report with the step off
+        is unchanged."""
+        out = {"thinking": "on" if self.thinking else "off", "sampling": self.sampling,
+               "max_tokens": self.max_tokens, "timeout_s": self.timeout_s,
+               "reasoning_marker": "on" if self.reasoning_marker else "off",
+               **self.params, **self.overrides}  # fmt: skip
+        if self.code_proposals:
+            out["code_proposals"] = "on"
+        return out
 
 
 def settings(
@@ -217,6 +242,7 @@ def settings(
     *,
     model: str | None = None,
     reasoning_effort: str | None = None,
+    code_proposals: str | None = None,
 ) -> CallSettings:
     """Effective call settings: per-job overrides over the env defaults.
 
@@ -231,11 +257,14 @@ def settings(
     Defaults (no env, no override) = the configuration of scorecard rows
     132/133: thinking off, qwen sampling, marker on, 300 s timeout.
     ``model`` / ``reasoning_effort``: the extraction scorecard's dry-run
-    overrides (never a write: ``refuse_overrides_on_write``)."""
+    overrides (never a write: ``refuse_overrides_on_write``). ``code_proposals``
+    ("on" / "off", #814) overrides ``LLM_LAB_CODE_PROPOSALS`` for a dry run."""
     from oncofiles import config
+    from oncofiles.curated import llm_code_proposals
 
     validate_overrides(thinking, sampling, timeout_s, reasoning_marker, model=model,
-                       reasoning_effort=reasoning_effort)  # fmt: skip
+                       reasoning_effort=reasoning_effort,
+                       code_proposals=code_proposals)  # fmt: skip
     on = (thinking or config.LLM_EXTRACT_THINKING) == "on"
     mode = sampling or config.LLM_EXTRACT_SAMPLING
     if mode not in SAMPLING_MODES:
@@ -248,7 +277,8 @@ def settings(
         else bool(config.LLM_EXTRACT_REASONING_MARKER)
     )
     return CallSettings(on, mode, int(budget), float(timeout), reasoning_marker=marker,
-                        model=model, reasoning_effort=reasoning_effort)  # fmt: skip
+                        model=model, reasoning_effort=reasoning_effort,
+                        code_proposals=llm_code_proposals.enabled(code_proposals))  # fmt: skip
 
 
 @dataclass
@@ -327,6 +357,7 @@ def call_and_parse(
     chat: Callable[..., str] | None = None,
     shape: Callable[[str, str], dict] | None = None,
     label: str = "llm extract",
+    caller: str | None = None,
 ) -> Any:
     """Blocking. One model call for one page; returns the parsed answer, or
     ``None`` with ``res.error`` / ``error_kind`` / ``error_class`` set (the
@@ -342,7 +373,8 @@ def call_and_parse(
     res.reasoning_marker = cfg.reasoning_marker
     # reasoning_marker is always explicit here (#770): this job's setting, never
     # read from shared state by the concurrent classify / re-OCR calls.
-    caller = "extract_clinical" if label.startswith("clinical") else "extract_lab"  # #1044 log
+    if caller is None:  # #1044 log code; the code proposal step passes its own (#814)
+        caller = "extract_clinical" if label.startswith("clinical") else "extract_lab"
     kwargs = {"max_tokens": cfg.max_tokens, "thinking": cfg.thinking,
               "timeout": cfg.timeout_s, "reasoning_marker": cfg.reasoning_marker,
               **cfg.params, **cfg.overrides, "caller": caller}  # fmt: skip
