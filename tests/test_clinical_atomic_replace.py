@@ -271,3 +271,24 @@ async def test_replace_must_be_a_boolean(seeded, local_model):
         )
         assert out == {"error": "replace must be true or false"}
     assert PRIMARY_TEST_UUID not in tool._reocr_jobs
+
+
+async def test_dry_replace_reports_machine_verified_rows_it_would_remove(seeded, local_model):
+    """A dry replace also says how many removed rows are machine-verified, so
+    verified text a re-run does not return is visible before a write."""
+    db = seeded
+    await _store(db, DOC_A, PAGES_A)
+    detail = await clinical_store.replace_preview_detail(
+        db, patient_id=PRIMARY_TEST_UUID, document_id=DOC_A
+    )
+    assert detail["remove"] == await clinical_store.replace_preview(
+        db, patient_id=PRIMARY_TEST_UUID, document_id=DOC_A
+    )
+    assert detail["machine"]  # the stored rows include machine-verified ones
+    for target, n in detail["machine"].items():
+        assert 0 < n <= detail["remove"][target]
+
+    job = await _run(db, replace=True)
+    doc = job["report"]["documents"][0]
+    assert doc["replace_would_remove_machine"] == detail["machine"]
+    assert job["report"]["totals"]["replace"]["would_remove_machine"] == detail["machine"]
