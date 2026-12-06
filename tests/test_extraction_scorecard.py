@@ -245,6 +245,12 @@ async def test_scorecard_report_shape_counts_only_and_writes_no_facts(seeded, lo
     # headroom against the context window: the largest prompt of any page
     assert t["speed"]["prompt_tokens_max"] == PROMPT_TOKENS
     assert t["speed"]["prompt_tokens_p95"] == PROMPT_TOKENS
+    # per-call telemetry (#1137): no page of this set is split, one call each
+    assert t["speed"]["calls"] == N_PAGES
+    assert t["speed"]["max_call_prompt_tokens_p95"] == PROMPT_TOKENS
+    assert t["speed"]["wasted_truncated_tokens"] == 0
+    assert all(p["calls"] == 1 for p in first_page_cards(report))
+    assert profiles["imaging"]["model_calls"] == profiles["imaging"]["calls"]
     assert t["trust"]["machine"] > 0 and 0 < t["trust"]["pct_machine"] <= 100
     assert t["trust"]["by_kind"]["lab"]["machine"] == lab["items"]["lab"]["machine"]
     assert t["lab"]["comparable"] == 1 and t["lab"]["pct_agree"] == 100.0
@@ -603,6 +609,70 @@ def test_lab_totals_sum_every_bucket_of_bucket_facts():
 
 
 # ── pure helpers ────────────────────────────────────────────────────────
+
+
+def first_page_cards(report):
+    return [p for d in report["documents"] for p in d["page"].values()]
+
+
+def _call(finish, prompt, completion, seconds, **extra):
+    return {"finish_reason": finish, "prompt_tokens": prompt, "completion_tokens": completion,
+            "reasoning_tokens": 0, "seconds": seconds, **extra}  # fmt: skip
+
+
+def test_page_card_per_call_telemetry_of_an_unsplit_page():
+    card = sc.page_card(_call("stop", 4000, 300, 20.0))
+    assert card["calls"] == 1 and card["max_call_prompt_tokens"] == 4000
+    assert card["completion_tokens_per_s"] == 15.0
+    assert card["call_completion_tokens_per_s"] == [15.0]
+    assert card["wasted_truncated_tokens"] == 0
+    # zero seconds (a mocked call) gives no rate rather than a division error
+    zero = sc.page_card(_call("stop", 10, 5, 0.0))
+    assert zero["completion_tokens_per_s"] is None and zero["call_completion_tokens_per_s"] == []
+
+
+def test_page_card_per_call_telemetry_of_a_truncated_then_split_page():
+    """The card's tokens are sums; calls, the largest single request and the
+    wasted decode of the truncated whole-page call come from the call list."""
+    first = _call("length", 4500, 4000, 250.0)
+    chunks = [_call("stop", 4200, 900, 60.0, lines=20), _call("stop", 4300, 1200, 80.0, lines=22)]
+    diag = {**_call("stop", 13000, 6100, 390.0), "split": True, "split_trigger": "truncated",
+            "first_call": first, "chunks": chunks, "chunk_count": 2}  # fmt: skip
+    card = sc.page_card(diag)
+    assert card["calls"] == 3 and card["prompt_tokens"] == 13000
+    assert card["max_call_prompt_tokens"] == 4500
+    assert card["wasted_truncated_tokens"] == 4000
+    assert card["call_completion_tokens_per_s"] == [16.0, 15.0, 15.0]
+    assert card["completion_tokens_per_s"] == round(6100 / 390.0, 2)
+    # a proactive split has no whole-page call: nothing wasted
+    proactive = sc.page_card({**diag, "split_trigger": "proactive", "first_call": None})
+    assert proactive["calls"] == 2 and proactive["wasted_truncated_tokens"] == 0
+    assert proactive["max_call_prompt_tokens"] == 4300
+
+
+def test_totals_per_call_telemetry_and_no_version_bump():
+    split = {**_call("stop", 9000, 2100, 140.0), "split": True, "profile": "imaging",
+             "first_call": _call("length", 4700, 4000, 260.0),
+             "chunks": [_call("stop", 4600, 1000, 70.0),
+                        _call("stop", 4400, 1100, 70.0)]}  # fmt: skip
+    plain = {**_call("stop", 3800, 400, 25.0), "profile": "oncology"}
+    card = {"page": {"1": sc.page_card(plain), "1:imaging": sc.page_card(split)}}
+    speed = sc.totals([card])["speed"]
+    assert speed["calls"] == 4
+    assert speed["max_call_prompt_tokens_p95"] == 4700
+    assert speed["max_call_prompt_tokens_max"] == 4700
+    assert speed["wasted_truncated_tokens"] == 4000
+    rates = sorted([16.0, 15.38, 14.29, 15.71])
+    assert speed["completion_tokens_per_s_p50"] == rates[1]
+    assert speed["completion_tokens_per_s_p95"] == rates[-1]
+    assert speed["card_completion_tokens_per_s_p95"] == 16.0
+    imaging = sc.totals([card])["profiles"]["imaging"]
+    assert imaging["calls"] == 1 and imaging["model_calls"] == 3
+    assert imaging["max_call_prompt_tokens_p95"] == 4700
+    assert imaging["wasted_truncated_tokens"] == 4000
+    # added fields only: the version (what existing totals mean) is unchanged
+    assert sc.SCORECARD_VERSION == "scorecard-v2"
+    _assert_counts_only({"totals": sc.totals([card])})
 
 
 def test_percentile_is_nearest_rank():
