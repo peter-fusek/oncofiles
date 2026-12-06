@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import re
 import struct
-from datetime import date
+from datetime import date, datetime
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -449,7 +449,9 @@ async def test_use_case_page_head_and_video(lang):
     assert data["contentUrl"] == video_url
     assert data["thumbnailUrl"] == og_image
     assert data["duration"] == "PT82S" and data["inLanguage"] == lang
-    assert date.fromisoformat(data["uploadDate"]) <= date.today()
+    uploaded = datetime.fromisoformat(data["uploadDate"])
+    assert uploaded.tzinfo is not None  # Search Console requires a timezone
+    assert uploaded.date() <= date.today()
     for key in ("name", "description"):
         assert data[key].strip()
 
