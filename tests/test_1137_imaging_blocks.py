@@ -1,5 +1,5 @@
 """The imaging request of an oncology page reads only its imaging blocks
-(#1137, llm-clinical-v20).
+(#1137, llm-clinical-v20; v21 behind ``LLM_CLINICAL_IMAGING_CROP``).
 
 v19 sent the imaging request the WHOLE page whenever one line named a
 modality next to a date; its line count (prose included) then split a visit
@@ -90,6 +90,12 @@ async def _extract(db, pages, category="report", chat=None):
             list(enumerate(pages, 1)), vocab=vocab, report_date="2031-06-02", birth_dates={DOB},
             chat=chat, document_category=category,
         )  # fmt: skip
+
+
+@pytest.fixture(autouse=True)
+def _crop_on(monkeypatch):
+    """These tests exercise the crop: turn the deployed default on (#1198)."""
+    monkeypatch.setattr(lx, "IMAGING_CROP_DEFAULT", True)
 
 
 # ── the crop itself ─────────────────────────────────────────────────────
@@ -247,7 +253,7 @@ def test_without_context_the_shared_call_path_sends_the_same_request():
 
 
 def test_the_extractor_version_is_bumped_and_the_prompts_are_unchanged():
-    assert lx.EXTRACTOR_VERSION == "llm-clinical-v21"
+    assert lx.extractor_version(True) == lx.CLINICAL_V21 == "llm-clinical-v21"
     for profile in (lx.ONCOLOGY, lx.GENERAL, lx.IMAGING, lx.IMAGING_REPORT, lx.EXAMINATION):
         assert "imaging lines only" not in lx.SYSTEM_PROMPTS[profile]
 

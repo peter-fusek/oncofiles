@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from collections import Counter
 from collections.abc import Callable
@@ -164,7 +165,25 @@ from oncofiles.database._facts import LLM_CLINICAL_FAMILY
 # request), whose answer replaces the crop's (``crop_fallback_reason``;
 # diagnostics ``fallback_reason``, ``crop_seconds``; summary
 # ``request_modes["refetch:<reason>"]``).
-EXTRACTOR_VERSION = "llm-clinical-v21"
+# v21 is OFF by default (infra review of #1198): with AUTO_EXTRACT_PATIENTS a
+# deployed extractor writes, so the deployed request stays v19 (no crop,
+# byte-identical to the request before #1192) until the dry scorecard gate
+# passes; the scorecard asks for v21 per job (``imaging_crop: "on"``) and the
+# maintainer then sets the runtime env ``LLM_CLINICAL_IMAGING_CROP=true``
+# (read once at import, so a container restart applies it; only the exact
+# value ``true`` turns it on). ``EXTRACTOR_VERSION`` follows the env, so every
+# stored row names the request that produced it.
+CLINICAL_V19 = "llm-clinical-v19"
+CLINICAL_V21 = "llm-clinical-v21"
+IMAGING_CROP_DEFAULT = os.environ.get("LLM_CLINICAL_IMAGING_CROP", "").strip().lower() == "true"
+
+
+def extractor_version(imaging_crop: bool) -> str:
+    """The version of the request with or without the v21 imaging crop."""
+    return CLINICAL_V21 if imaging_crop else CLINICAL_V19
+
+
+EXTRACTOR_VERSION = extractor_version(IMAGING_CROP_DEFAULT)
 EXTRACTOR_FAMILY = LLM_CLINICAL_FAMILY  # prefix of every version: re-extraction scope
 METHOD = "stored_sidecar_text"
 
@@ -1733,6 +1752,11 @@ def extract_document(
     error_kinds: Counter = Counter()
     sources: Counter = Counter()
     calls: Counter = Counter()
+    use_crop = (
+        cfg.imaging_crop
+        if cfg is not None and cfg.imaging_crop is not None
+        else IMAGING_CROP_DEFAULT
+    )  # #1137 v21: off by default (v19 request)
     crop_modes: Counter = Counter()  # #1137: how each imaging request of a page was sent
 
     def verify(cand, number):
@@ -1809,7 +1833,7 @@ def extract_document(
             if n and not assessed:
                 break  # the page is not assessed already: no second call
             crop = None
-            if page_profile == IMAGING and profile in (ONCOLOGY, GENERAL):
+            if use_crop and page_profile == IMAGING and profile in (ONCOLOGY, GENERAL):
                 crop = imaging_crop(text)  # #1137: only the page's imaging blocks
                 crop_modes[crop.mode] += 1
             pr = extract_page(

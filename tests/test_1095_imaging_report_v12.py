@@ -126,7 +126,7 @@ def _verify(db_vocab, cand, page, category="imaging"):
 
 
 def test_the_prompt_teaches_organ_previous_size_findings_and_conclusion():
-    assert lx.EXTRACTOR_VERSION == "llm-clinical-v21"
+    assert lx.EXTRACTOR_VERSION == "llm-clinical-v19"
     assert vc.CLINICAL_VERIFIER_VERSION == 14
     prompt = lx.IMAGING_SYSTEM_PROMPT  # v14: the imaging kinds are their own request
     for needle in ('"previous_size_as_printed"', '"compared_to"', '"findings"',

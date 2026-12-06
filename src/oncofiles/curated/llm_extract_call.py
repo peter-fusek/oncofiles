@@ -210,6 +210,10 @@ class CallSettings:
     # #814: the lab extractor's model-proposed code step (off by default; the
     # extraction requests themselves never change with it)
     code_proposals: bool = False
+    # #1137 v21: the clinical extractor's imaging crop for this job only (the
+    # extraction scorecard's dry-run override); None = the deployed default
+    # ``llm_extract_clinical.IMAGING_CROP_DEFAULT``
+    imaging_crop: bool | None = None
 
     @property
     def params(self) -> dict:
