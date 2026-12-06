@@ -757,3 +757,16 @@ async def test_welcome_uses_the_same_next_step_as_the_card(odb, monkeypatch):
     assert await lifecycle_mail.send_welcome(odb, A_UUID) == "sent"
     card = await onboarding.state(odb, A_UUID)
     assert sent["ctx"].next_step == card["next"] == "first_ready"
+
+
+async def test_patient_token_call_counts_as_ai_connected(odb):
+    """Maintainer decision 2026-12-06: Claude Desktop / Claude Code with the
+    patient's own token completes ai_connected; the operator bearer does not."""
+    from oncofiles import onboarding
+
+    await _log(odb, at=_at(3), tool="search_documents", auth="static_bearer", kind="bearer")
+    st = await onboarding.state(odb, A_UUID)
+    assert not _step(st, "ai_connected")["done"]
+    await _log(odb, at=_at(4), tool="search_documents", auth="patient_bearer", kind="bearer")
+    st = await onboarding.state(odb, A_UUID)
+    assert _step(st, "ai_connected")["done"]
