@@ -42,6 +42,7 @@ import json
 import re
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass
 from functools import partial
 
 from oncofiles import cloud_guard
@@ -143,7 +144,20 @@ from oncofiles.database._facts import LLM_CLINICAL_FAMILY
 # an imaging item of no imaging examination (``not_imaging_examination``) and
 # anchors a bullet under a dated modality header. The oncology and general
 # requests are unchanged byte for byte.
-EXTRACTOR_VERSION = "llm-clinical-v19"
+# v20 (#1137, the p95 cost of v19: about 30k prompt tokens per card): the
+# imaging request of an oncology page read the WHOLE page, and its line count
+# (prose included) split a visit page into up to 6 parts, each re-sending the
+# imaging prompt while most parts held no imaging line. It now reads only the
+# page's imaging blocks (``imaging_crop``: from the modality/date header line,
+# with a short date line above it, down to the next header or the next
+# blank-line-separated section that opens with a non-imaging heading or label;
+# stray lines naming a modality kept too) with the page heading and the
+# heading above each block as "Context:". A crop that saves less than
+# ``IMAGING_CROP_MAX_RATIO`` keeps the whole page (``whole_page``), and a page
+# where no block is found keeps it too (``fallback``, counted). Every item is
+# still verified against the FULL page. All system prompts are unchanged byte
+# for byte; an imaging document is unchanged.
+EXTRACTOR_VERSION = "llm-clinical-v20"
 EXTRACTOR_FAMILY = LLM_CLINICAL_FAMILY  # prefix of every version: re-extraction scope
 METHOD = "stored_sidecar_text"
 
@@ -297,6 +311,188 @@ def has_imaging_block(text: str) -> bool:
         ):
             return True
     return False
+
+
+# The imaging request of an oncology page reads only the page's imaging
+# blocks (#1137 v20). A crop that would still send this share of the page's
+# characters or more is not worth changing what the model reads: whole page.
+IMAGING_CROP_MAX_RATIO = 0.8
+IMAGING_CROP_CONTEXT_MAX = 8  # Context lines of a crop (page heading + block headings)
+_ABOVE_LOOK = 3  # non-empty lines looked at above a header for its date line (v18 shape)
+_ABOVE_DATE_MAX = 60  # a longer line is text, not a block's date line
+_ABOVE_SEPARATOR_MAX = 15  # a short line that may stand between the date line and the header
+_PAGE_HEADING_MAX = 120
+# a labelled line opening a section ("Terapia: ...", "Odporúčanie: ..."): a
+# short label of letters before the first colon (never a time's colon)
+_SECTION_LABEL = re.compile(r"^[^\W\d_][^:\n]{0,39}:(?!\d)")
+IMAGING_REQUEST_MODES = ("blocks", "whole_page", "fallback")
+
+
+@dataclass(frozen=True)
+class ImagingCrop:
+    """What the imaging request of an oncology page reads (#1137)."""
+
+    mode: str  # blocks | whole_page | fallback
+    text: str  # the page (whole_page / fallback) or its imaging blocks in page order
+    context: tuple[str, ...] | None  # Context lines of a crop; None = the whole page
+    blocks: int
+    chars_sent: int
+    page_chars: int
+
+
+def _is_block_header(line: str) -> bool:
+    """The ``has_imaging_block`` line: a modality next to a date, or a
+    modality heading ending in ":"."""
+    from oncofiles.curated import imaging_exam
+
+    s = line.strip()
+    return bool(s and imaging_exam.modality_of(s) and (_DATE_TOKEN.search(s) or s.endswith(":")))
+
+
+def _date_line_above(lines: list[str], i: int) -> int | None:
+    """The short date line ABOVE a modality line (the v18 printout shape,
+    ``verifier_clinical.date_above``): within ``_ABOVE_LOOK`` non-empty lines,
+    only short separator-like lines between; its index, else None."""
+    seen = 0
+    for j in range(i - 1, -1, -1):
+        above = lines[j].strip()
+        if not above:
+            continue
+        seen += 1
+        if seen > _ABOVE_LOOK:
+            return None
+        if len(above) <= _ABOVE_DATE_MAX and _DATE_TOKEN.search(above):
+            return j
+        if len(above) > _ABOVE_SEPARATOR_MAX:
+            return None
+    return None
+
+
+def _opens_other_section(line: str) -> bool:
+    """A line that opens a non-imaging section: a heading (``#``, a trailing
+    ":", capitals) or a short labelled line, naming no modality. Generic."""
+    from oncofiles.curated import imaging_exam
+
+    s = line.strip()
+    if not s or imaging_exam.modality_of(s):
+        return False
+    return xcall._is_heading(s) or bool(_SECTION_LABEL.match(s))
+
+
+# Conclusion labels (vocabulary data, folded: lower case, no diacritics, no
+# spaces, so "Z á v e r :" and "Závěr" are "zaver"). A radiologist's conclusion
+# often stands after a blank line under such a bare label; directly after a
+# block (only blank lines between) it stays in that block (#1137 v20).
+CONCLUSION_LABELS = frozenset({"zaver", "zhrnutie", "conclusion", "impression"})
+_CONCLUSION_LABEL_MAX = 40  # a longer label is text, not a label
+
+
+def _is_conclusion_label(line: str) -> bool:
+    """A line whose label (the text before its first colon, or the whole line
+    without one) folds to a ``CONCLUSION_LABELS`` word; text may follow the
+    colon. Spaced-out letters ("Z á v e r") fold to the word."""
+    from oncofiles.curated import imaging_exam
+
+    label = line.strip().split(":", 1)[0]
+    if not label or len(label) > _CONCLUSION_LABEL_MAX:
+        return False
+    return imaging_exam.fold(label).replace(" ", "") in CONCLUSION_LABELS
+
+
+def imaging_crop(text: str) -> ImagingCrop:
+    """The imaging block(s) of an oncology page (#1137 v20), generic shapes only.
+
+    A block starts at a header line (``has_imaging_block``: a modality next to
+    a date or a modality heading ending in ":"; or a modality line under a
+    short date line, the v18 printout shape, whose date line opens the block)
+    and runs down to the next header or to a blank line followed by a line
+    that opens another section (``_opens_other_section``), except a
+    conclusion label (``CONCLUSION_LABELS``: "Záver:", "Z á v e r", ...),
+    which with its lines stays in the block it follows. A "- " bullet list
+    under its dated header (#1158) is part of that header's block. Every other
+    line naming a modality is kept on its own (an imaging sentence outside a
+    detected block is never lost). Context: the page's first line and the
+    heading line right above each block, when not sent already.
+
+    ``blocks`` when the crop saves enough, ``whole_page`` when it would still
+    send ``IMAGING_CROP_MAX_RATIO`` of the page or more, ``fallback`` when no
+    block is found (the page is sent whole, as before v20)."""
+    from oncofiles.curated import imaging_exam
+
+    page = text or ""
+    lines = page.split("\n")
+    n = len(lines)
+    page_chars = len(page)
+
+    def whole(mode: str, blocks: int = 0) -> ImagingCrop:
+        return ImagingCrop(mode, page, None, blocks, page_chars, page_chars)
+
+    headers = {i for i, line in enumerate(lines) if _is_block_header(line)}
+    for i, line in enumerate(lines):
+        if (
+            i not in headers
+            and imaging_exam.modality_of(line.strip())
+            and _date_line_above(lines, i) is not None
+        ):
+            headers.add(i)
+    if not headers:
+        return whole("fallback")
+    keep = [False] * n
+    blocks = 0
+    starts: list[int] = []
+    for h in sorted(headers):
+        if keep[h]:
+            continue  # inside the block of a header above it
+        blocks += 1
+        # a header printing its own date never takes a date line above (as
+        # ``verifier_clinical.date_above``: that is the heading's own case)
+        above = None if _DATE_TOKEN.search(lines[h]) else _date_line_above(lines, h)
+        start = above if above is not None and not keep[above] else h
+        j = h + 1
+        while j < n:
+            if not lines[j].strip():
+                k = j
+                while k < n and not lines[k].strip():
+                    k += 1
+                if k >= n or k in headers:
+                    break
+                if _opens_other_section(lines[k]) and not _is_conclusion_label(lines[k]):
+                    break
+                j = k
+                continue
+            if j in headers:
+                break  # the next block starts here
+            j += 1
+        for x in range(start, j):
+            keep[x] = True
+        starts.append(start)
+    for i, line in enumerate(lines):
+        if not keep[i] and line.strip() and imaging_exam.modality_of(line.strip()):
+            keep[i] = True  # a stray imaging line outside every block
+    if all(keep[i] for i, line in enumerate(lines) if line.strip()):
+        return whole("whole_page", blocks)
+    context: list[str] = []
+    first = next((i for i, line in enumerate(lines) if line.strip()), None)
+    if first is not None and not keep[first] and len(lines[first].strip()) <= _PAGE_HEADING_MAX:
+        context.append(lines[first].strip())
+    for start in starts:
+        j = start - 1
+        while j >= 0 and not lines[j].strip():
+            j -= 1
+        if j >= 0 and not keep[j] and xcall._is_heading(lines[j]):
+            context.append(lines[j].strip())
+    context = list(dict.fromkeys(context))[:IMAGING_CROP_CONTEXT_MAX]
+    pieces: list[str] = []
+    for i, line in enumerate(lines):
+        if keep[i]:
+            if pieces and not keep[i - 1] and pieces[-1] != "":
+                pieces.append("")  # a gap of the page: the blocks stay apart
+            pieces.append(line)
+    crop = "\n".join(pieces).strip("\n")
+    sent = len(crop) + sum(len(c) + 1 for c in context)
+    if sent >= IMAGING_CROP_MAX_RATIO * page_chars:
+        return whole("whole_page", blocks)
+    return ImagingCrop("blocks", crop, tuple(context), blocks, sent, page_chars)
 
 
 def page_profiles(profile: str, text: str) -> tuple[str, ...]:
@@ -1353,10 +1549,13 @@ def extract_page(
     chat: Callable[..., str] | None = None,
     cfg: xcall.CallSettings | None = None,
     profile: str = ONCOLOGY,
+    context: tuple[str, ...] | None = None,
 ) -> PageResult:
     """Blocking. Candidate items of one page (not yet verified).
     ``cfg`` (from ``llm_extract_call.settings``) defaults to the env settings;
-    ``profile`` picks the request (oncology, general or imaging, #1104)."""
+    ``profile`` picks the request (oncology, general or imaging, #1104);
+    ``context`` (#1137) marks ``text`` as a crop of the page with these
+    Context lines (``imaging_crop``)."""
     if not cloud_guard.local_only_job():
         raise cloud_guard.CloudForbiddenError("llm_extract_clinical must run inside local_only()")
     res = PageResult(page_number=page_number)
@@ -1369,7 +1568,7 @@ def extract_page(
         parse_content=partial(parse_answer, kinds=kinds),
         parse_reasoning=partial(parse_reasoning_channel, kinds=kinds),
         cfg=cfg or xcall.settings(), chat=chat, label="clinical extract",
-        density=IMAGING_DENSITY if profile in IMAGING_PROFILES else None,
+        density=IMAGING_DENSITY if profile in IMAGING_PROFILES else None, context=context,
     )  # fmt: skip
     if parts is None:
         return res
@@ -1506,6 +1705,7 @@ def extract_document(
     error_kinds: Counter = Counter()
     sources: Counter = Counter()
     calls: Counter = Counter()
+    crop_modes: Counter = Counter()  # #1137: how each imaging request of a page was sent
 
     def verify(cand, number):
         return verifier_clinical.verify_item(
@@ -1580,13 +1780,25 @@ def extract_document(
         for n, page_profile in enumerate(page_profiles(profile, text)):
             if n and not assessed:
                 break  # the page is not assessed already: no second call
-            pr = extract_page(text, page_number=number, chat=chat, cfg=cfg, profile=page_profile)
+            crop = None
+            if page_profile == IMAGING and profile in (ONCOLOGY, GENERAL):
+                crop = imaging_crop(text)  # #1137: only the page's imaging blocks
+                crop_modes[crop.mode] += 1
+            pr = extract_page(
+                crop.text if crop else text, page_number=number, chat=chat, cfg=cfg,
+                profile=page_profile, context=crop.context if crop else None,
+            )  # fmt: skip
             results.append(pr)
             calls[page_profile] += 1
             # the first request of a page keeps the page's key; a second one
             # (the imaging request of an oncology page) is "<page>:imaging"
             key = str(number) if n == 0 else f"{number}:{page_profile}"
             page_diag[key] = {**pr.diagnostics(), "profile": page_profile}
+            if crop is not None:  # counts only, never text
+                page_diag[key].update(
+                    imaging_request_mode=crop.mode, imaging_blocks=crop.blocks,
+                    imaging_chars_sent=crop.chars_sent, page_chars=crop.page_chars,
+                )  # fmt: skip
             seconds += pr.seconds
             dropped.update(pr.dropped)
             finish[key] = pr.finish_reason
@@ -1620,7 +1832,9 @@ def extract_document(
     dob_known = bool(birth_dates)
     imaging = {**imaging_summary(items), "exam_request": exam_request,
                "heading_rescue": heading_rescue_summary(items),
-               "not_imaging_examination": sum(not_imaging.values())}  # fmt: skip
+               "not_imaging_examination": sum(not_imaging.values()),
+               "request_modes": dict(sorted(crop_modes.items())),
+               "imaging_block_fallback": crop_modes.get("fallback", 0)}  # fmt: skip
     return {
         "items": items, "method": METHOD, "profile": profile, "pages": len(pages),
         "pages_used": len(pages) - len(not_assessed), "pages_not_assessed": not_assessed,
