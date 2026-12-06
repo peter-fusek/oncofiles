@@ -10779,6 +10779,7 @@ def main() -> None:
         from starlette.middleware import Middleware
         from starlette.middleware.cors import CORSMiddleware
 
+        from oncofiles.api_cache import NoStoreDefaultMiddleware
         from oncofiles.ratelimit import RateLimitMiddleware
         from oncofiles.redirect_location import RelativeRedirectMiddleware
         from oncofiles.register_guard import RegisterJSONGuardMiddleware
@@ -10799,6 +10800,11 @@ def main() -> None:
                 # FORWARDED_ALLOW_IPS is deliberately NOT widened (#887).
                 Middleware(RelativeRedirectMiddleware),
                 Middleware(SecurityHeadersMiddleware),
+                # #1218: Cache-Control no-store, private on /api/* and the
+                # dashboard when the route set none (never overrides). Outside
+                # CORS and the rate limiter, so their 429/413/preflight answers
+                # on these paths carry it too; headers only, streams untouched.
+                Middleware(NoStoreDefaultMiddleware),
                 Middleware(
                     CORSMiddleware,
                     allow_origins=[
