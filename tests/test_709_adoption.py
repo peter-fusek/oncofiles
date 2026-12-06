@@ -411,4 +411,4 @@ def test_privacy_states_the_usage_statistics_in_both_languages():
     assert 'id="usage-statistics"' in en and 'id="usage-statistics"' in sk
     assert "no third-party\ntrackers in the app" in en and "180 days" in en and "13 months" in en
     assert "tretích strán v aplikácii" in sk and "180 dňoch" in sk and "13 mesiacoch" in sk
-    assert CONSENT_VERSION == "2026-12-04.2"
+    assert CONSENT_VERSION >= "2026-12-04.2"  # a later bump (#1173) keeps this sentence

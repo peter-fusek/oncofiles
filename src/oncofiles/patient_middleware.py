@@ -25,6 +25,13 @@ _current_patient_id: contextvars.ContextVar[str] = contextvars.ContextVar("patie
 # Per-request correlation ID (OF-4) — set by middleware, included in logs
 _current_request_id: contextvars.ContextVar[str] = contextvars.ContextVar("request_id", default="")
 
+# Name of the MCP tool being called (#1173): the viewer gate grants a patient
+# shared read-only only to tools in sharing.VIEWER_TOOLS. Empty outside a
+# tool call (in-process calls, tests): never a viewer tool, so fail closed.
+_current_tool_name: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "current_tool_name", default=""
+)
+
 # Per-token rate limiting: {token_prefix: [timestamps]} — prevents credit depletion
 _tool_call_times: dict[str, list[float]] = {}
 _TOOL_RATE_LIMIT = 120  # max tool calls per minute per token
@@ -34,6 +41,33 @@ _TOOL_RATE_WINDOW = 60  # 1 minute window
 def get_current_patient_id() -> str:
     """Get the patient_id for the current request. Thread/task-safe."""
     return _current_patient_id.get()
+
+
+def get_current_tool_name() -> str:
+    """The MCP tool of the current call ('' outside a tool call)."""
+    return _current_tool_name.get()
+
+
+def viewer_tool_allowed() -> bool:
+    """True when the current tool may act on a patient shared read-only (#1173)."""
+    from oncofiles.sharing import VIEWER_TOOLS
+
+    return _current_tool_name.get() in VIEWER_TOOLS
+
+
+def _caller_bucket() -> str | None:
+    """``caller:<keyed hash prefix>`` of the OAuth-bound account, else None."""
+    try:
+        from oncofiles.persistent_oauth import _verified_caller_email
+        from oncofiles.secrets_keys import caller_email_hash
+
+        email = (_verified_caller_email.get() or "").strip()
+        if not email:
+            return None
+        digest = caller_email_hash(email)
+        return f"caller:{digest[:16]}" if digest else None
+    except Exception:
+        return None
 
 
 def get_current_request_id() -> str:
@@ -74,6 +108,12 @@ class PatientResolutionMiddleware(Middleware):
                     if verified:
                         patient_id = verified
                         token_key = f"verified:{patient_id[:8]}"
+                        # #1173: an OAuth caller gets a bucket of their own
+                        # (keyed hash of the bound account), so a read-only
+                        # viewer bound to the same patient never shares, nor
+                        # starves, the owner's 120/min. Bearer and stdio keep
+                        # the patient key.
+                        token_key = _caller_bucket() or token_key
                     else:
                         # Fallback: stdio transport (dev/Claude Desktop) — no token expected
                         transport = fastmcp_ctx.request_context.lifespan_context.get(
@@ -108,10 +148,40 @@ class PatientResolutionMiddleware(Middleware):
             )
         _tool_call_times[token_key].append(now)
 
+        # #1173: the bound patient is one the caller may only VIEW → only the
+        # read-only viewer tools get it; any other tool sees no patient (the
+        # sentinel), so a write tool can never act on it through the binding.
+        message = getattr(context, "message", None)
+        called_tool = str(getattr(message, "name", "") or "")
+        viewer_member = None
+        try:
+            from oncofiles.constants import NO_PATIENT_ACCESS_SENTINEL
+            from oncofiles.persistent_oauth import viewer_grants_for_caller
+            from oncofiles.sharing import VIEWER_TOOLS
+
+            viewer_member = viewer_grants_for_caller().get(patient_id) if patient_id else None
+            if viewer_member is not None and called_tool not in VIEWER_TOOLS:
+                patient_id = NO_PATIENT_ACCESS_SENTINEL
+                viewer_member = None
+        except Exception:
+            logger.warning("viewer gate failed, refusing the patient", exc_info=True)
+            patient_id = ""
+            viewer_member = None
+        if viewer_member is not None:
+            try:
+                from oncofiles import sharing
+
+                db = context.fastmcp_context.request_context.lifespan_context.get("db")
+                if db is not None:
+                    await sharing.note_used(db, viewer_member)
+            except Exception:
+                logger.debug("viewer last-used update skipped", exc_info=True)
+
         # Set contextvars for this request (patient_id + correlation ID)
         request_id = generate_request_id()
         ctx_token = _current_patient_id.set(patient_id)
         req_id_token = _current_request_id.set(request_id)
+        tool_token = _current_tool_name.set(called_tool)
         tool_name = getattr(context, "tool_name", "unknown")
         logger.info(
             "[req:%s] tool=%s patient=%s",
@@ -124,3 +194,4 @@ class PatientResolutionMiddleware(Middleware):
         finally:
             _current_patient_id.reset(ctx_token)
             _current_request_id.reset(req_id_token)
+            _current_tool_name.reset(tool_token)

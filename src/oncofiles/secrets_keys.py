@@ -400,3 +400,23 @@ def account_pref_hash(canonical: str, bearer: str | None = None) -> str | None:
         return None
     key = hmac.new(base, _ACCOUNT_PREF_PURPOSE, hashlib.sha256).digest()
     return hmac.new(key, canonical.encode(), hashlib.sha256).hexdigest()
+
+
+# #1173 sharing (read-only invitations): the invited address is stored only as
+# a keyed hash of its canonical form (the lookup key) and AES-GCM (resend, the
+# owner's list). Both keys derive from the MANDATORY ``HOLDING_STORE_SECRET``
+# (never from the bearer), each with its own purpose string. Unset →
+# ``HoldingStoreSecretMissingError``: no invitation is created and no viewer
+# grant is found (fail closed).
+_MEMBER_EMAIL_HASH_PURPOSE = b"oncofiles.sharing.member_email_hash.v1"
+_MEMBER_EMAIL_ENC_PURPOSE = b"oncofiles.sharing.member_email_enc.v1"
+
+
+def member_email_hash_key() -> bytes:
+    """HMAC key of ``patient_members.email_hash`` (canonical invited address)."""
+    return hmac.new(holding_store_key(), _MEMBER_EMAIL_HASH_PURPOSE, hashlib.sha256).digest()
+
+
+def member_email_key() -> bytes:
+    """32-byte AES-GCM key of ``patient_members.email_enc``."""
+    return hmac.new(holding_store_key(), _MEMBER_EMAIL_ENC_PURPOSE, hashlib.sha256).digest()

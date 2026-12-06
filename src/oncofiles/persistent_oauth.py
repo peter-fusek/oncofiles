@@ -145,6 +145,20 @@ _verified_auth_method: contextvars.ContextVar[str] = contextvars.ContextVar(
     "verified_auth_method", default=""
 )
 
+# #1173: the patients the OAuth-bound account may only VIEW (accepted
+# read-only invitations, never a patient it is a caregiver of), as
+# ``((patient_id, member_id), ...)``. Set in verify_token; read by the
+# patient middleware and ``_resolve_patient_id``, which grant such a patient
+# only to the tools in ``sharing.VIEWER_TOOLS``. Empty for every other caller.
+_verified_viewer_grants: contextvars.ContextVar[tuple[tuple[str, int], ...]] = (
+    contextvars.ContextVar("verified_viewer_grants", default=())
+)
+
+
+def viewer_grants_for_caller() -> dict[str, int]:
+    """``{patient_id: member_id}`` of the current caller's read-only grants."""
+    return dict(_verified_viewer_grants.get())
+
 
 # #709: which MCP client the verified token belongs to (a code of
 # ``usage.CLIENT_KINDS``), set by verify_token: ``bearer`` for the static and
@@ -497,6 +511,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         _verified_caller_email.set("")
         _verified_auth_method.set("")
         _verified_client_kind.set("")
+        _verified_viewer_grants.set(())
 
         # 1. Static bearer token (Claude Desktop, dev) — implicit admin scope
         if self._bearer_token and hmac.compare_digest(token.encode(), self._bearer_token.encode()):
@@ -544,6 +559,12 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                     admin_emails_lower = {e.lower() for e in DASHBOARD_ADMIN_EMAILS}
                     if email_lower in admin_emails_lower:
                         _verified_caller_is_admin.set(True)
+                    # #1173: read-only grants of this account (fail closed: {}
+                    # while sharing is off or on any error).
+                    from oncofiles import sharing
+
+                    grants = await sharing.viewer_grants(self._db, bound_email)
+                    _verified_viewer_grants.set(tuple(sorted(grants.items())))
                 pid = await self._resolve_oauth_patient(user_email=bound_email)
                 if pid:
                     _verified_patient_id.set(pid)
@@ -607,16 +628,22 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
             logger.warning("list_patients failed during OAuth resolve", exc_info=True)
             return NO_PATIENT_ACCESS_SENTINEL
 
+        # #1173: a patient shared read-only is NEVER an implicit default: it
+        # resolves only when explicitly selected (select_patient) or passed as
+        # patient_slug. It never changes a caregiver's own default.
+        viewed = viewer_grants_for_caller()
         matches = [p for p in patients if _email_matches_caregiver(user_email, p.caregiver_email)]
         if len(matches) == 1:
             return matches[0].patient_id
-        if len(matches) > 1:
+        sel = None
+        if len(matches) > 1 or viewed:
             try:
                 sel = await self._db.get_patient_selection(user_email)
             except Exception:
                 logger.debug("get_patient_selection failed", exc_info=True)
                 sel = None
-            if sel and any(p.patient_id == sel for p in matches):
+        if len(matches) > 1:
+            if sel and (any(p.patient_id == sel for p in matches) or sel in viewed):
                 return sel
             logger.info(
                 "OAuth caller %s matches %d patients but no stored selection — "
@@ -625,6 +652,8 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                 len(matches),
             )
             return NO_PATIENT_ACCESS_SENTINEL
+        if sel and sel in viewed and any(p.patient_id == sel for p in patients):
+            return sel  # a viewer-only account that selected a shared patient
         # No caregiver match — email has no patient access
         logger.info(
             "OAuth caller %s has no caregiver match in active patients — sentinel",
