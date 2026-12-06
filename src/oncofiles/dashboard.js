@@ -1838,6 +1838,7 @@
       }
       if (path === '/api/chat/trace') return d.chat_trace;  // #1049: an invented trace
       if (path === '/api/admin/adoption') return d.adoption;  // #709: invented counts
+      if (path === '/api/admin/chat') return d.chat_monitor;  // #1026: invented counts
       if (path === '/api/patient-budget') return { show_pill: false };
       if (path.indexOf('/api/doc-detail/') === 0) {
         var detailId = path.split('/').pop();
@@ -3906,6 +3907,86 @@
         'Google OAuth users: ' + n + ' / ' + cap +
           (warn ? ' (warning: approaching Google’s unverified-app cap)' : ''));
       line.appendChild(text);
+    }
+
+    // #1026 chat monitoring (admin only): counts and codes, never text.
+    var CHAT_MON_RESULTS = {
+      answered: ['odpovedané', 'answered'], not_found: ['nenájdené', 'not found'],
+      refused: ['odmietnuté', 'refused'], error: ['chyba', 'error'],
+      cancelled: ['zrušené', 'cancelled']
+    };
+
+    function chatMonPairs(obj, labels) {
+      var sk = [], en = [];
+      Object.keys(obj || {}).forEach(function (k) {
+        var n = Number(obj[k]) || 0;
+        var l = (labels && labels[k]) || [k, k];
+        sk.push(l[0] + ' ' + n);
+        en.push(l[1] + ' ' + n);
+      });
+      return [sk.join(', ') || '–', en.join(', ') || '–'];
+    }
+
+    function chatMonLine(parent, sk, en) {
+      var p = document.createElement('p');
+      p.className = 'curated-ops-meta';
+      setI18n(p, sk, en);
+      parent.appendChild(p);
+    }
+
+    function renderChatMonitor(data) {
+      var alertEl = document.getElementById('chat-monitor-alert');
+      var body = document.getElementById('chat-monitor-body');
+      if (!alertEl || !body || !data) return;
+      clearEl(alertEl);
+      clearEl(body);
+      var a = data.alert || {};
+      var warn = !!data.alerting;
+      var mark = document.createElement('span');
+      mark.className = 'state-mark ' + (warn ? 'attention' : 'ready');
+      mark.setAttribute('aria-hidden', 'true');
+      alertEl.appendChild(mark);
+      var share = a.share === null || a.share === undefined ? '–' : Math.round(a.share * 100) + ' %';
+      var text = document.createElement('span');
+      setI18n(text,
+        (warn ? 'Pozor: kontrola zdrojov nahradila priveľa odpovedí' : 'Kontrola zdrojov: v norme') +
+          ' (' + (a.grounding_failures || 0) + ' z ' + (a.window_turns || 0) + ', ' + share +
+          '; prah ' + Math.round((a.threshold || 0) * 100) + ' % od ' + (a.min_sample || 0) + ' otázok)',
+        (warn ? 'Warning: the grounding guard replaced too many answers' : 'Grounding guard: normal') +
+          ' (' + (a.grounding_failures || 0) + ' of ' + (a.window_turns || 0) + ', ' + share +
+          '; threshold ' + Math.round((a.threshold || 0) * 100) + ' % from ' + (a.min_sample || 0) + ' questions)');
+      alertEl.appendChild(text);
+      var since = String(data.since || '').slice(0, 16).replace('T', ' ');
+      chatMonLine(body, 'Od ' + since + ' UTC, dnes ' + (data.turns_today || 0) + ' otázok',
+        'Since ' + since + ' UTC, ' + (data.turns_today || 0) + ' questions today');
+      var t = data.totals || {};
+      var res = {};
+      Object.keys(CHAT_MON_RESULTS).forEach(function (k) { res[k] = t[k] || 0; });
+      var rp = chatMonPairs(res, CHAT_MON_RESULTS);
+      chatMonLine(body, 'Spolu ' + (t.total || 0) + ': ' + rp[0], 'Total ' + (t.total || 0) + ': ' + rp[1]);
+      var days = data.turns_by_day || {};
+      var dsk = [], den = [];
+      Object.keys(days).forEach(function (d) {
+        var n = Number((days[d] || {}).total) || 0;
+        dsk.push(d.slice(5) + ' ' + n);
+        den.push(d.slice(5) + ' ' + n);
+      });
+      chatMonLine(body, 'Po dňoch: ' + (dsk.join(', ') || '–'), 'Per day: ' + (den.join(', ') || '–'));
+      var g = data.grounding || {};
+      chatMonLine(body,
+        'Kontrola zdrojov: nahradené ' + (g.turns_replaced || 0) + ', nanovo napísané ' +
+          (g.turns_regenerated || 0) + ', skrátené ' + (g.turns_pruned || 0),
+        'Grounding guard: replaced ' + (g.turns_replaced || 0) + ', regenerated ' +
+          (g.turns_regenerated || 0) + ', pruned ' + (g.turns_pruned || 0));
+      var nf = chatMonPairs(data.not_found_reasons);
+      chatMonLine(body, 'Dôvody „nenašlo sa“: ' + nf[0], 'Not-found reasons: ' + nf[1]);
+      var er = chatMonPairs(data.errors);
+      chatMonLine(body, 'Chyby podľa kódu: ' + er[0], 'Errors by code: ' + er[1]);
+      var s = data.seconds || {};
+      var fmt = function (v) { return v === null || v === undefined ? '–' : String(v) + ' s'; };
+      chatMonLine(body,
+        'Trvanie (posledných ' + (s.samples || 0) + '): p50 ' + fmt(s.p50) + ', p95 ' + fmt(s.p95),
+        'Duration (last ' + (s.samples || 0) + '): p50 ' + fmt(s.p50) + ', p95 ' + fmt(s.p95));
     }
 
     // #709 adoption (admin only): per patient and in total, counts only.
@@ -7994,6 +8075,11 @@
         if (key === 'adoption') {
           var adoption = await apiFetch('/api/admin/adoption?weeks=8');
           if (adoption) renderAdoption(adoption);
+          return;
+        }
+        if (key === 'chat') {
+          var chatMon = await apiFetch('/api/admin/chat');
+          if (chatMon) renderChatMonitor(chatMon);
           return;
         }
         if (key === 'oauth') {

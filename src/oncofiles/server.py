@@ -4593,6 +4593,12 @@ async def readiness(request: Request) -> JSONResponse:
 
         result["llm_config"] = llm_config.status()
         result["llm_gateway_refusals"] = llm_config.gateway_refusals()
+        # #1026: chat turns per day, refusals, grounding failures, not-found
+        # reasons, errors by code, p50/p95 seconds and the grounding alert;
+        # in memory since process start, codes and counts only (never text).
+        from oncofiles.chat import monitor as chat_monitor
+
+        result["chat"] = chat_monitor.overview()
         # #1137: OCR readings reused vs read fresh since start (counts only).
         from oncofiles.curated import ocr_cache
 
@@ -9789,6 +9795,21 @@ async def api_admin_oauth_users(request: Request) -> JSONResponse:
             "unaudited_links": counts["unaudited_links"],
         }
     )
+
+
+@mcp.custom_route("/api/admin/chat", methods=["GET"])
+async def api_admin_chat(request: Request) -> JSONResponse:
+    """#1026 chat monitoring (admin only): the same payload as operator
+    ``/readiness.chat`` (``chat.monitor.overview``): turns per UTC day, results,
+    refusals, grounding repairs, not-found reasons, errors by code, p50/p95
+    seconds and the ``grounding_failures_high`` alert. In memory since process
+    start, no DB call; codes and counts only. ``Cache-Control: no-store``."""
+    err = _require_admin(request)
+    if err:
+        return err
+    from oncofiles.chat import monitor as chat_monitor
+
+    return JSONResponse(chat_monitor.overview(), headers={"Cache-Control": "no-store"})
 
 
 @mcp.custom_route("/api/admin/adoption", methods=["GET"])

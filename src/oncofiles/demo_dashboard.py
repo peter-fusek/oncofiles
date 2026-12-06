@@ -683,6 +683,52 @@ def _quarantine_previews() -> dict[str, dict]:
     return out
 
 
+def _chat_monitor_demo() -> dict:
+    """An invented #1026 chat monitoring view (same shape as ``chat.monitor.overview``)."""
+    days = {f"2031-03-{d:02d}": {"total": n, "answered": n - 1, "not_found": 1, "refused": 0,
+                                 "error": 0, "cancelled": 0}
+            for d, n in zip(range(4, 11), (3, 5, 2, 6, 4, 7, 5), strict=True)}  # fmt: skip
+    return {
+        "source": "memory",
+        "since": "2031-03-04T06:00:00+00:00",
+        "turns_today": 5,
+        "turns_by_day": days,
+        "totals": {
+            "total": 32,
+            "answered": 25,
+            "not_found": 7,
+            "refused": 0,
+            "error": 0,
+            "cancelled": 0,
+        },  # fmt: skip
+        "refusals": 0,
+        "channels": {"dashboard": 32},
+        "grounding": {
+            "turns_replaced": 1,
+            "turns_regenerated": 2,
+            "turns_pruned": 3,
+            "regenerated": 2,
+            "pruned": 3,
+        },  # fmt: skip
+        "not_found_reasons": {"grounding": 1, "no_data": 6},
+        "errors": {},
+        "seconds": {"samples": 32, "window": 200, "p50": 11.4, "p95": 27.9},
+        "alerting": False,
+        "alert": {
+            "alerting": False,
+            "codes": [],
+            "window_turns": 32,
+            "grounding_failures": 1,
+            "share": 0.031,
+            "threshold": 0.25,
+            "min_sample": 10,
+            "window_max_turns": 50,
+            "window_s": 86400,
+            "since": None,
+        },  # fmt: skip
+    }
+
+
 def _adoption_demo() -> dict:
     """An invented #709 adoption view (same shape as ``adoption.overview``)."""
     return {
@@ -898,6 +944,8 @@ def build(showcase_documents: list[dict], version: str) -> dict:
         **_chat_demo(),
         # #709: the demo twin of GET /api/admin/adoption (invented counts)
         "adoption": _adoption_demo(),
+        # #1026: the demo twin of GET /api/admin/chat (invented counts)
+        "chat_monitor": _chat_monitor_demo(),
         "status": {
             "status": "ok",
             "version": version,

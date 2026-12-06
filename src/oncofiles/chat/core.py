@@ -81,6 +81,7 @@ from datetime import UTC, date, datetime, timedelta
 
 from oncofiles import chat_trace, cloud_guard, source_refs
 from oncofiles.chat import clock, dates, grounding, language, prompts, router
+from oncofiles.chat import monitor as chat_monitor
 from oncofiles.chat import tools as chat_tools
 from oncofiles.chat import trace as turn_trace
 from oncofiles.chat.scope import chat_scope
@@ -281,6 +282,21 @@ def validate(messages, lang) -> list[dict] | None:
     return out
 
 
+def monitor_channel(principal) -> str | None:
+    """The monitoring channel of a turn (#1026): ``signal`` or ``dashboard``;
+    None for the background scorecard, which is never counted."""
+    p = principal if isinstance(principal, str) else ""
+    if _background() or p.startswith(SCORECARD_PRINCIPAL_PREFIX):
+        return None
+    return "signal" if p.startswith(SIGNAL_PRINCIPAL_PREFIX) else "dashboard"
+
+
+def _monitored(channel: str | None, event: ChatEvent) -> ChatEvent:
+    """Record a turn's end event in the in-memory monitor, return it unchanged."""
+    chat_monitor.record_end(channel, event.type, event.data)
+    return event
+
+
 def _error(code: str, lang: str) -> ChatEvent:
     texts = prompts.ERRORS.get(code, prompts.ERRORS["internal_error"])
     return ChatEvent("error", {"code": code, "message": prompts.phrase(texts, lang)})
@@ -304,6 +320,8 @@ async def answer(
     ``lang`` (the UI or adapter language) is only the fallback for a question
     whose language ``language.detect`` cannot tell."""
     lang_ok = lang if lang in prompts.LANGS else "en"
+    # #1026 monitoring: the end event of every person's turn (never the scorecard)
+    channel = monitor_channel(principal)
     clean = validate(messages, lang)
     if (
         clean is None
@@ -312,7 +330,7 @@ async def answer(
         or not isinstance(principal, str)
         or not principal
     ):
-        yield _error("invalid_request", lang_ok)
+        yield _monitored(channel, _error("invalid_request", lang_ok))
         return
     answer_lang, detected = answer_language(clean[-1]["content"], lang)
     interactive = not _background()
@@ -323,10 +341,10 @@ async def answer(
     # From here to the adds there is no await: check and take are atomic on
     # the one event loop.
     if principal in _running or (interactive and patient_id in _running_patients):
-        yield _error("busy", answer_lang)
+        yield _monitored(channel, _error("busy", answer_lang))
         return
     if _turns.get(day_key, 0) >= limit:
-        yield _error("daily_limit", answer_lang)
+        yield _monitored(channel, _error("daily_limit", answer_lang))
         return
     _turns[day_key] = _turns.get(day_key, 0) + 1
     _running.add(principal)
@@ -336,14 +354,20 @@ async def answer(
     task = asyncio.create_task(
         _turn(db, patient_id, principal, clean, answer_lang, detected, queue.put_nowait)
     )
+    ended = False
     try:
         while True:
             event = await queue.get()
             if event is None:
                 break
+            if not ended and event.type in ("done", "error"):
+                ended = True
+                _monitored(channel, event)
             yield event
         await task
     finally:
+        if not ended:
+            chat_monitor.record_cancelled(channel)
         if not task.done():
             task.cancel()
         _running.discard(principal)
