@@ -33,7 +33,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from oncofiles import cloud_guard, config
-from oncofiles.curated import llm_lanes
+from oncofiles.curated import llm_config, llm_lanes
 
 logger = logging.getLogger(__name__)
 
@@ -170,6 +170,8 @@ REASONING_EFFORTS = ("none", "low", "medium", "high")
 MODEL_ID_MAX = 200
 _MODEL_ID_RE = re.compile(r"[A-Za-z0-9._:/@-]+")
 MODELS_TIMEOUT_S = 10.0
+# #1203: HTTP answers of the gateway counted as refusals per caller code.
+GATEWAY_REFUSAL_STATUSES = (400, 401, 403, 404)
 
 # Named sampling profiles (#767, #926). The Qwen3.8 model card: thinking
 # T 1.0 / top_p 0.95 / top_k 20, non-thinking T 0.7 / top_p 0.8 / top_k 20 /
@@ -358,7 +360,7 @@ def _headers() -> dict:
     return headers
 
 
-def allowed_models(*, client: httpx.Client | None = None) -> set[str]:
+def allowed_models(*, client: httpx.Client | None = None, timeout: float | None = None) -> set[str]:
     """The model ids ``LOCAL_LLM_API_KEY`` may use, from the LiteLLM proxy's
     OpenAI-compatible ``GET {LOCAL_LLM_BASE_URL}/models`` (#1088): LiteLLM
     returns exactly the aliases this key is allowed (the infra-owned
@@ -367,21 +369,28 @@ def allowed_models(*, client: httpx.Client | None = None) -> set[str]:
     every model). Raises ``LocalLLMTransportError`` when the list is
     unavailable (unreachable, any non-200, a body that is not
     ``{"data": [{"id": ...}, ...]}``); the message holds an exception class
-    or HTTP status only, never the URL or the key."""
+    or HTTP status only, never the URL or the key; its ``code`` attribute
+    (#1203) is ``not_configured`` | ``unreachable`` | ``http_<status>`` |
+    ``bad_payload``. ``timeout`` (seconds) defaults to ``MODELS_TIMEOUT_S``."""
     if not config.LOCAL_LLM_BASE_URL:
-        raise LocalLLMTransportError("LOCAL_LLM_BASE_URL not set")
+        raise _coded(LocalLLMTransportError("LOCAL_LLM_BASE_URL not set"), "not_configured")
     require_private_base_url()  # #925
     own = client is None
-    http = client or httpx.Client(timeout=MODELS_TIMEOUT_S)
+    http = client or httpx.Client(timeout=MODELS_TIMEOUT_S if timeout is None else timeout)
     try:
         resp = http.get(f"{config.LOCAL_LLM_BASE_URL.rstrip('/')}/models", headers=_headers())
     except httpx.HTTPError as exc:
-        raise LocalLLMTransportError(f"local LLM unreachable: {type(exc).__name__}") from exc
+        raise _coded(
+            LocalLLMTransportError(f"local LLM unreachable: {type(exc).__name__}"), "unreachable"
+        ) from exc
     finally:
         if own:
             http.close()
     if resp.status_code != 200:
-        raise LocalLLMTransportError(f"local LLM HTTP {resp.status_code}")
+        raise _coded(
+            LocalLLMTransportError(f"local LLM HTTP {resp.status_code}"),
+            f"http_{resp.status_code}",
+        )
     try:
         data = resp.json().get("data")
         if not isinstance(data, list) or not all(
@@ -390,7 +399,16 @@ def allowed_models(*, client: httpx.Client | None = None) -> set[str]:
             raise TypeError("unexpected model list")
         return {m["id"] for m in data}
     except (AttributeError, TypeError, ValueError) as exc:
-        raise LocalLLMTransportError("local LLM returned an unexpected model list") from exc
+        raise _coded(
+            LocalLLMTransportError("local LLM returned an unexpected model list"), "bad_payload"
+        ) from exc
+
+
+def _coded(exc: LocalLLMError, code: str) -> LocalLLMError:
+    """``exc`` with a short ``code`` attribute (#1203: the startup model check
+    reports why the list was unreadable as a code, never a message)."""
+    exc.code = code
+    return exc
 
 
 def model_refusal(model: str, *, client: httpx.Client | None = None) -> str | None:
@@ -932,6 +950,12 @@ def chat(
             info["routed_cooldown"] = True
     if (routed is not None or cooled is not None) and info is not None:
         info["model_used"] = payload["model"]
+    if resp.status_code in GATEWAY_REFUSAL_STATUSES and not (
+        resp.status_code == 400 and _is_overflow(resp)
+    ):
+        # #1203: a refusal by the gateway (wrong alias, key, route): counted
+        # per caller code for operator /readiness; nothing else changes.
+        llm_config.note_gateway_refusal(code, resp.status_code)
     if resp.status_code == 400 and _is_overflow(resp):
         # Our estimate was low: same per-document path as a truncation
         # (review after limited retries), never a run abort.

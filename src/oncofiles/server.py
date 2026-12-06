@@ -625,6 +625,16 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
             local_only_task("llm_route_validation", llm_route_check.run)()
         )
 
+    # #1203: one background check that every configured model id (LOCAL_LLM_MODEL,
+    # the per-task envs, LLM_MODEL_SLOTS aliases) is in the gateway model list (a
+    # GET of /models, #925 host check first, short timeout, no retry). Never
+    # blocks or refuses startup; the result is on operator /readiness.llm_config.
+    from oncofiles.curated import llm_config
+
+    llm_config_task = asyncio.create_task(
+        local_only_task("llm_config_check", llm_config.check_at_startup)()
+    )
+
     # #1032: chat over Signal. OFF by default: the loop starts only with
     # SIGNAL_ENABLED=true, a private SIGNAL_API_URL, SIGNAL_NUMBER and a key;
     # otherwise one warning naming the missing variables. One per process.
@@ -672,6 +682,8 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
             "transport": MCP_TRANSPORT,
         }
     finally:
+        if not llm_config_task.done():
+            llm_config_task.cancel()  # #1203: the startup model-id check
         if route_check_task is not None and not route_check_task.done():
             route_check_task.cancel()  # #1162: a pending model-list retry
         # #784: shared singletons stop only when their last holder exits.
@@ -4563,6 +4575,12 @@ async def readiness(request: Request) -> JSONResponse:
         from oncofiles.curated import llm_lanes
 
         result["llm_lanes"] = llm_lanes.status()
+        # #1203: configured model ids vs the gateway model list (state, env
+        # names, config ids) and gateway refusals per caller code (counts).
+        from oncofiles.curated import llm_config
+
+        result["llm_config"] = llm_config.status()
+        result["llm_gateway_refusals"] = llm_config.gateway_refusals()
         # #1137: OCR readings reused vs read fresh since start (counts only).
         from oncofiles.curated import ocr_cache
 
