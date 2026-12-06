@@ -404,3 +404,57 @@ async def test_raw_exports_beyond_the_text_check_budget_are_left_out(ldb, monkey
     _, token = await _create(ldb)
     body = (await server.public_link_page(_page_request(ldb, token))).body.decode()
     assert "2031-03-03" not in body
+
+
+@pytest.mark.parametrize("field", ["name_sk", "name_en", "code", "unit", "flag", "future_field"])
+async def test_rsid_in_any_fact_field_hides_the_row(ldb, monkeypatch, field):
+    """Security review: the rsID rule covers every field, not a chosen list."""
+    fact = {"effective_at": "2031-05-06", "name_en": "SynthRowUnderTest", "code": "X9",
+            "value_num": 1, "source_document_id": None}  # fmt: skip
+    fact[field] = "rs" + "7777777"
+    keep = {"effective_at": "2031-05-07", "name_en": "SynthRowKept", "code": "X8",
+            "value_num": 2, "source_document_id": None}  # fmt: skip
+    monkeypatch.setattr(ldb, "latest_fact_rows", AsyncMock(return_value=[fact, keep]))
+    monkeypatch.setattr(ldb, "timeline_rows", AsyncMock(return_value=[]))
+    _, token = await _create(ldb)
+    for lang in ("en", "sk"):
+        body = (await server.public_link_page(_page_request(ldb, token, lang))).body.decode()
+        assert "SynthRowKept" in body
+        assert "SynthRowUnderTest" not in body and "7777777" not in body
+
+
+async def test_rsid_in_timeline_kind_hides_the_row(ldb, monkeypatch):
+    timeline = [
+        {"at": "2031-11-12", "kind": "rs" + "6666666", "title": "SynthKindRow",
+         "source_document_id": None},
+        {"at": "2031-11-13", "kind": "procedure", "title": "SynthKindKept",
+         "source_document_id": None},
+    ]  # fmt: skip
+    monkeypatch.setattr(ldb, "latest_fact_rows", AsyncMock(return_value=[]))
+    monkeypatch.setattr(ldb, "timeline_rows", AsyncMock(return_value=timeline))
+    _, token = await _create(ldb)
+    body = (await server.public_link_page(_page_request(ldb, token))).body.decode()
+    assert "SynthKindKept" in body
+    assert "SynthKindRow" not in body and "6666666" not in body
+
+
+async def test_rsid_in_a_document_institution_hides_the_document(ldb):
+    await ldb.insert_document(
+        make_doc(
+            file_id="links-a-inst",
+            filename="20310404_A_SynthClinic_Labs_InstDoc.pdf",
+            institution="SynthLab rs" + "8888888",
+            document_date=date(2031, 4, 4),
+        ),
+        patient_id=A,
+    )
+    _, token = await _create(ldb)
+    body = (await server.public_link_page(_page_request(ldb, token))).body.decode()
+    assert "2031-04-04" not in body and "8888888" not in body
+    assert "2031-05-05" in body
+    assert "more documents" not in body
+
+
+def test_rendered_cells_are_checked_after_escaping():
+    rows = [["2031-01-01", "a &amp; rs1234567"], ["2031-01-02", "clean &lt;b&gt;"]]
+    assert public_links._clean_cells(rows) == [rows[1]]

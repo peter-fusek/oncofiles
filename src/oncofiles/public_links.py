@@ -556,6 +556,11 @@ def _has_rsid(*values) -> bool:
     return any(_RSID.search(str(v)) for v in values if v not in (None, ""))
 
 
+def _clean_cells(rows: list[list[str]]) -> list[list[str]]:
+    """Rows whose final rendered cells (unescaped back to text) hold no rsID."""
+    return [r for r in rows if not _has_rsid(*(html.unescape(c) for c in r))]
+
+
 def _probe(doc, name) -> dict:
     meta = doc.structured_metadata
     if isinstance(meta, str) and meta:
@@ -637,10 +642,9 @@ async def render_page(db, link: dict, lang: str) -> str:
         src = row.get("source_document_id")
         if src is not None and (src in excluded or src not in known):
             return False
-        return not _has_rsid(
-            row.get("title"), row.get("value_text"), row.get("value"), row.get("evidence"),
-            row.get("param"), row.get("detail"),
-        )  # fmt: skip
+        # every text field of the row (not a chosen list), then the final
+        # rendered cells again below (``_clean_cells``): nothing escapes it
+        return not _has_rsid(*(v for v in row.values() if isinstance(v, str)))
 
     hidden = sum(1 for d in docs if d.id in excluded)
     docs = [d for d in docs if d.id not in excluded]
@@ -696,6 +700,12 @@ async def render_page(db, link: dict, lang: str) -> str:
                 _e(d.institution if d.institution and d.institution != "Unknown" else ""),
             ]
         )
+    # #1220: the last check runs on exactly what would be rendered
+    fact_rows = _clean_cells(fact_rows)
+    timeline_rows = _clean_cells(timeline_rows)
+    shown_docs = _clean_cells(document_rows)
+    hidden += len(document_rows) - len(shown_docs)
+    document_rows = shown_docs
     expires = effective_expires_at(link)
     valid = f"{_t('valid', lang)} {_e(str(expires)[:10])}" if expires else _e(_t("no_expiry", lang))
     name = patient.display_name if patient else ""
