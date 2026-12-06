@@ -255,7 +255,6 @@ async def test_message_needs_date_and_direction(env):
         ({"patient_dob": "2031-01-01"}, "birth_date_field"),
         ({"note": "Dátum narodenia: 1.2.2031"}, "birth_date_text"),
         ({"why_fits": "CEA 12.5 ng/ml since spring"}, "clinical_value"),
-        ({"contact": "ada.quillfeather@gmail.com"}, "private_contact"),
         ({"contact_private": True}, "private_contact"),
         ({"stage": "archived"}, "invalid_value"),
         ({"score_molecular": 26}, "invalid_value"),
@@ -269,6 +268,15 @@ async def test_privacy_and_validation_refusals(env, over, code):
     assert out["error"] == code, out
     async with env.db.db.execute("SELECT COUNT(*) FROM outreach_leads") as cur:
         assert (await cur.fetchone())[0] == 0
+
+
+async def test_webmail_contact_is_accepted_with_a_warning(env):
+    """Maintainer decision 2026-12-06: a doctor may use a consumer webmail
+    address for work; it is stored, with the warning code in the answer."""
+    lead = {**LEAD, "contact": "ada.quillfeather@gmail.com"}
+    out = _j(await tools.outreach_upsert_lead(env.ctx, lead=lead))
+    assert out["status"] == "created", out
+    assert out["warnings"] == ["personal_mail_domain"]
 
 
 async def test_message_refuses_birth_number_and_clinical_value(env):

@@ -321,10 +321,12 @@ async def outreach_upsert_lead(
             ext = rules.external_id("external_id", lead.get("external_id"))
             current = await db.outreach_lead_by_external(patient_id=pid, external_id=ext)
         values = rules.validate_lead(lead, partial=current is not None)
+        warnings = rules.contact_warnings(values)
         await _check_refs(db, pid, values)
         if current is not None:
-            return await _apply_update(db, pid, current, values, expected_version, who,
-                                       "lead_updated")  # fmt: skip
+            answer = await _apply_update(db, pid, current, values, expected_version, who,
+                                         "lead_updated")  # fmt: skip
+            return _with_warnings(answer, warnings)
         values = rules.finish_lead(None, values)
         try:
             new_id = await db.outreach_insert_lead(
@@ -335,7 +337,20 @@ async def outreach_upsert_lead(
     except OutreachError as exc:
         return _err(exc)
     row = await db.outreach_lead(patient_id=pid, lead_id=new_id)
-    return _out({"status": "created", "lead": rules.lead_view(row)})
+    created = {"status": "created", "lead": rules.lead_view(row)}
+    if warnings:
+        created["warnings"] = warnings
+    return _out(created)
+
+
+def _with_warnings(answer: str, warnings: list[str]) -> str:
+    """Add warning codes to a successful JSON answer (never to an error)."""
+    if not warnings:
+        return answer
+    data = json.loads(answer)
+    if "error" not in data:
+        data["warnings"] = warnings
+    return _out(data)
 
 
 async def outreach_set_stage(

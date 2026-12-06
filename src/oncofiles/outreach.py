@@ -16,8 +16,10 @@ Rules enforced here, pure (no I/O):
   named like a birth date is refused (``birth_date_field``), a slash-form
   birth number anywhere (``birth_number``), a date written after a birth word
   (``birth_date_text``).
-* **Work contacts only.** A contact flagged private (``contact_private``) or
-  on a consumer webmail domain is refused (``private_contact``). A personal
+* **Work contacts only.** A contact flagged private (``contact_private``) is
+  refused (``private_contact``). A contact on a consumer webmail domain is
+  accepted with the warning ``personal_mail_domain`` (maintainer decision
+  2026-12-06: some doctors use one for work). A personal
   mobile number cannot be told from a work one generically, so the tool
   descriptions tell the agent "work contacts only".
 * **An unverified contact** (no source URL or no verified date) is stored with
@@ -334,6 +336,12 @@ def contact_status(contact: str | None, source_url: str | None, verified: str | 
     return "verified" if source_url and verified else NEEDS_VERIFICATION
 
 
+def contact_warnings(values: dict) -> list[str]:
+    """Warning codes for a validated lead write (never a refusal)."""
+    contact = values.get("contact")
+    return ["personal_mail_domain"] if contact and private_mail_domain(contact) else []
+
+
 def validate_lead(data: dict, *, partial: bool) -> dict:
     """Validated column values of a lead write.
 
@@ -385,8 +393,9 @@ def validate_lead(data: dict, *, partial: bool) -> dict:
         out["record_refs_json"] = record_refs(data["record_refs"])
     if "stage_at" in data:
         out["stage_at"] = parse_instant("stage_at", data["stage_at"])
-    if out.get("contact") and private_mail_domain(out["contact"]):
-        raise OutreachError("private_contact", "contact", "work contacts only")
+    # maintainer decision 2026-12-06: a doctor may use a consumer webmail
+    # address for work, so it is accepted; the tools answer a warning
+    # (``contact_warnings``) and the agent says so to the caregiver
     if not partial:
         if not out.get("lead_type"):
             raise OutreachError("missing_field", "lead_type")
