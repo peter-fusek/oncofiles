@@ -193,7 +193,7 @@ def _verify(vocab, cand, page=RAD, category="imaging", report_date=REPORT_DAY, b
 
 
 def test_an_imaging_document_asks_for_its_examination():
-    assert lx.EXTRACTOR_VERSION == "llm-clinical-v20" and vc.CLINICAL_VERIFIER_VERSION == 13
+    assert lx.EXTRACTOR_VERSION == "llm-clinical-v21" and vc.CLINICAL_VERIFIER_VERSION == 13
     assert lx.profile_for("oncology", "imaging") == lx.IMAGING_REPORT
     # v16: the page request asks for the imaging kinds, the examination is its
     # own request on the head of page one (never split with a long page)
