@@ -22,9 +22,12 @@ SETUP_TOOLS = (
     *q.POLL_TOOLS,
 )
 
-# An OAuth MCP tool call made by a person's AI client (Claude.ai, ChatGPT, a
-# desktop client signed in through OAuth): agent ``auto`` + auth ``oauth``.
-OAUTH_CALL_WHERE = "agent_id = 'auto' AND auth_method = 'oauth'"
+# An MCP tool call made by a person's AI client: Claude.ai / ChatGPT / a
+# desktop client signed in through OAuth, or Claude Desktop / Claude Code with
+# the patient's own token (maintainer decision 2026-12-06: a token connection
+# counts too). Agent ``auto`` + auth ``oauth`` or ``patient_bearer``; the
+# operator's static bearer never counts.
+OAUTH_CALL_WHERE = "agent_id = 'auto' AND auth_method IN ('oauth', 'patient_bearer')"
 
 
 def _sql_list(values) -> str:
