@@ -171,9 +171,14 @@ def model_settings(model: str) -> dict:
     hold knobs are the production ones."""
     total = model_slots().get(model, DEFAULT_MODEL_SLOTS)
     cap = _env_int("LLM_BACKGROUND_MAX_WHILE_INTERACTIVE", 3, 0)
+    bg_cap = min(cap, total - 1 if total > 1 else total)
+    if total == 1:
+        # A one-slot model never caps background at 0: it runs whenever no
+        # chat is waiting (a waiting chat still goes first).
+        bg_cap = max(1, bg_cap)
     return {
         "slots_total": total,
-        "background_max_while_interactive": min(cap, total - 1 if total > 1 else total),
+        "background_max_while_interactive": bg_cap,
         "background_max_wait_s": _env_float("LLM_BACKGROUND_MAX_WAIT_S", 120.0, 0.0),
         "interactive_hold_s": _env_float("LLM_INTERACTIVE_HOLD_S", 120.0, 0.0),
     }
@@ -382,6 +387,7 @@ _ARBITER = Arbiter()  # the production model (LOCAL_LLM_MODEL)
 # the registry holds at most one entry per routing env.
 _MODEL_ARBITERS: dict[str, Arbiter] = {}
 _FALLBACKS: dict[str, int] = {}  # routed model -> calls retried on the production model
+_COOLDOWNS: dict[str, int] = {}  # routed model -> calls sent to production in a cooldown
 _REGISTRY_LOCK = threading.Lock()
 _POLL_S = 0.02  # checkpoint poll across several arbiters
 
@@ -460,6 +466,13 @@ def note_routed_fallback(model: str) -> None:
         _FALLBACKS[model] = _FALLBACKS.get(model, 0) + 1
 
 
+def note_routed_cooldown(model: str) -> None:
+    """Count one call that skipped the routed ``model`` because its task is in
+    the fallback cooldown (sent straight to the production model)."""
+    with _REGISTRY_LOCK:
+        _COOLDOWNS[model] = _COOLDOWNS.get(model, 0) + 1
+
+
 # #1162: the routing telemetry ``llm`` reports here (``note_routing``), so the
 # operator ``/readiness`` serves it with the lanes without importing the model
 # client. State codes and config ids only.
@@ -505,11 +518,14 @@ def status(model: str | None = None) -> dict:
     with _REGISTRY_LOCK:
         arbs = dict(_MODEL_ARBITERS)
         fallbacks = dict(_FALLBACKS)
+        cooldowns = dict(_COOLDOWNS)
     models = {}
-    for name in sorted({*arbs, *fallbacks}):
+    for name in sorted({*arbs, *fallbacks, *cooldowns}):
         arb = arbs.get(name) or Arbiter(settings=functools.partial(model_settings, name))
-        models[name] = {**arb.status(), "routed_fallbacks": fallbacks.get(name, 0)}
+        models[name] = {**arb.status(), "routed_fallbacks": fallbacks.get(name, 0),
+                        "routed_cooldowns": cooldowns.get(name, 0)}  # fmt: skip
     out["models"] = models
     out["routed_fallbacks"] = sum(fallbacks.values())
+    out["routed_cooldowns"] = sum(cooldowns.values())
     out["routing"] = routing()
     return out

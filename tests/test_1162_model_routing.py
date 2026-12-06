@@ -47,6 +47,13 @@ PROD = "invented/production-dense"
 MOE = "invented/fast-moe-a3b"
 OCR_VLM = "invented/ocr-vlm"
 _RealClient = httpx.Client
+
+
+def _missing() -> httpx.Response:
+    """A 404 whose body names the missing model (LM Studio / LiteLLM shape)."""
+    return httpx.Response(404, json={"error": {"message": "Model 'invented/x' not found"}})
+
+
 NO_WAIT = (0.0,)  # one retry delay of no seconds (tests never sleep)
 REPRESENTATIVE_CALLERS = (
     "ocr_ingest", "ocr_retry", "orientation", "orientation_probe", "reocr_pass", "reocr_tile",
@@ -67,9 +74,11 @@ def fresh_routing(monkeypatch):
                                                  "refused": {}})  # fmt: skip
     monkeypatch.setattr(llm, "_route_errors_logged", set())
     monkeypatch.setattr(llm, "_fallback_logged_at", {})
+    monkeypatch.setattr(llm, "_fallback_cooldown_until", {})
     monkeypatch.setattr(llm_lanes, "_ARBITER", llm_lanes.Arbiter())
     monkeypatch.setattr(llm_lanes, "_MODEL_ARBITERS", {})
     monkeypatch.setattr(llm_lanes, "_FALLBACKS", {})
+    monkeypatch.setattr(llm_lanes, "_COOLDOWNS", {})
     monkeypatch.setattr(llm_lanes, "_slots_cache", {})
     monkeypatch.setattr(llm_lanes, "_slots_warned", set())
     for name in llm.TASK_ENV.values():
@@ -580,28 +589,29 @@ def test_checkpoints_look_at_every_model(monkeypatch):
 def test_a_404_is_retried_once_on_the_production_model(server, monkeypatch, caplog):
     caplog.set_level(logging.WARNING, logger="oncofiles.curated.llm")
     _route(monkeypatch, classify=MOE)
-    server.replies[MOE] = httpx.Response(404, json={"error": "not here"})
+    server.replies[MOE] = _missing()
     info: dict = {}
     assert _call("classify", info=info, thinking=False, reasoning_marker=True) == "ok"
     first, second = server.bodies
     assert first["model"] == MOE and second["model"] == PROD
     assert {**first, "model": PROD} == second  # the same request otherwise
     assert info["routed_fallback"] is True and info["model_used"] == PROD
-    _call("classify")  # a second fallback in the same minute: counted, not logged
+    assert "routed_cooldown" not in info
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1
     assert "task=classify" in warnings[0] and f"alias={MOE}" in warnings[0]
     assert "status=404" in warnings[0] and "Synthetic" not in warnings[0]
     st = llm_lanes.status()
-    assert st["models"][MOE]["routed_fallbacks"] == 2 and st["routed_fallbacks"] == 2
-    # the retries held production slots, the first sends the routed model's
-    assert st["admitted"][BACKGROUND] == 2 and st["models"][MOE]["admitted"][BACKGROUND] == 2
+    assert st["models"][MOE]["routed_fallbacks"] == 1 and st["routed_fallbacks"] == 1
+    # the retry held a production slot, the first send the routed model's
+    assert st["admitted"][BACKGROUND] == 1 and st["models"][MOE]["admitted"][BACKGROUND] == 1
 
 
 def test_the_fallback_warning_is_per_task_and_minute(server, monkeypatch, caplog):
     caplog.set_level(logging.WARNING, logger="oncofiles.curated.llm")
     _route(monkeypatch, classify=MOE, chat=MOE)
-    server.replies[MOE] = httpx.Response(404)
+    monkeypatch.setattr(llm, "ROUTED_FALLBACK_COOLDOWN_S", 0.0)  # every call tries MOE
+    server.replies[MOE] = _missing()
     _call("classify")
     _call("chat")
     _call("chat")
@@ -648,8 +658,8 @@ def test_no_fallback_on_an_overflow_another_400_a_5xx_or_a_timeout(
 
 def test_an_explicit_model_never_falls_back(server, monkeypatch):
     _route(monkeypatch, classify=MOE)
-    server.replies[MOE] = httpx.Response(404)
-    server.replies[BENCH_MODEL] = httpx.Response(404)
+    server.replies[MOE] = _missing()
+    server.replies[BENCH_MODEL] = _missing()
     for explicit in (MOE, BENCH_MODEL):  # a routed alias or a bench model, named per call
         with pytest.raises(llm.LocalLLMTransportError):
             _call("classify", model=explicit)
@@ -666,7 +676,7 @@ def test_a_production_404_is_not_retried(server):
 
 def test_the_fallback_waits_for_a_production_slot(server, monkeypatch):
     _route(monkeypatch, chat=MOE)
-    server.replies[MOE] = httpx.Response(404)
+    server.replies[MOE] = _missing()
     prod = llm_lanes.arbiter()
     held = [prod.acquire(BACKGROUND) for _ in range(4)]
     try:
@@ -728,7 +738,7 @@ def test_ocr_check_falls_back_to_production_with_the_plain_prompt(lmstudio, monk
     def handler(request):
         if request.method == "POST" and json.loads(request.content)["model"] == BENCH_MODEL:
             lmstudio.bodies.append(json.loads(request.content))
-            return httpx.Response(404)
+            return _missing()
         return real(request)
 
     monkeypatch.setattr(lmstudio, "handler", handler)
