@@ -85,6 +85,7 @@ import re
 import unicodedata
 from datetime import date
 
+from oncofiles.curated import roman_month
 from oncofiles.curated import verifier as _lab_verifier
 from oncofiles.curated.reread_verify import date_printed
 from oncofiles.curated.verifier import (
@@ -131,7 +132,10 @@ from oncofiles.curated.verifier import (
 # a "- " bullet item without an examination of its own takes the dated
 # modality header line right above its bullet block (``bullet_header``)
 # (#1158)
-CLINICAL_VERIFIER_VERSION = 13
+# 14: a date printed with a Roman-numeral month ("21.XI.2031", "XI.2031") reads
+# exactly like its numeric month (``roman_month``): parsed, found on the page
+# and in the evidence, and blanked as a date, never read as a number (#1168)
+CLINICAL_VERIFIER_VERSION = 14
 
 # answer key -> fields whose (non-empty) value must occur inside the evidence
 TOKEN_FIELDS: dict[str, tuple[str, ...]] = {
@@ -271,6 +275,8 @@ _DATE_LIKE = re.compile(
     r"(?<![\d/])\d{1,2}/\d{1,2}/(?:\d{4}|\d{2})(?![\d/])"
     r"|\d{1,2}\.\s?\d{1,2}\.\s?\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}\s?[./]\s?(?:19|20)\d{2}"
     r"|\b\d{1,2}:\d{2}\b"
+    # #1168: a Roman-numeral month, as printed ("21.XI.2031", "XI.2031")
+    rf"|{roman_month.DAY_DATE}|{roman_month.MONTH_YEAR}"
 )
 _NAMED_LIKE = re.compile(r"(?<!\w)(?:\d{1,2}\.\s*)?([^\W\d_]+)\s+(?:19|20)\d{2}(?!\d)")
 _ICD = re.compile(r"^[A-Z]\d{2}(?:\.\d{1,2})?[A-Z]?$")
@@ -329,6 +335,8 @@ def parse_any_date(
     (``verifier.anchor_two_digit_year``); otherwise unparsed."""
     if not printed:
         return None, None
+    # #1168: a Roman-numeral month reads as its number ("21.XI.2031", "XI.2031")
+    printed = roman_month.normalise(printed, month_only=True)
     full = parse_printed_date(printed)
     if full:
         return full, "datetime" if "T" in full else "day"
@@ -402,11 +410,18 @@ def _check_date(printed: str, *, evidence: str, page: str, births: set[str], rea
     if iso is None:
         reasons.append("date_unparsed")
         return None
-    if precision in ("day", "datetime") and not re.search(r"[^\W\d_]", printed):
+    # a day with a Roman month (#1168) is a numeric day: read on the page by date
+    if precision in ("day", "datetime") and not re.search(
+        r"[^\W\d_]", roman_month.normalise(printed)
+    ):
         on_page, in_evidence = day_printed(iso[:10], page), day_printed(iso[:10], evidence)
     else:  # month / year, or a day with a month name: the printed form itself
-        needle = re.compile(rf"(?<!\w){re.escape(ws(printed))}(?!\w)", re.I)
-        on_page, in_evidence = bool(needle.search(page)), bool(needle.search(evidence))
+        # (a Roman month as its number on both sides, #1168: "XI.2031" == "11.2031")
+        def rn(text: str) -> str:
+            return roman_month.normalise(text, month_only=True)
+
+        needle = re.compile(rf"(?<!\w){re.escape(ws(rn(printed)))}(?!\w)", re.I)
+        on_page, in_evidence = bool(needle.search(rn(page))), bool(needle.search(rn(evidence)))
     if not on_page:
         reasons.append("date_not_printed")
     elif not in_evidence:
