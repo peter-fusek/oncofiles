@@ -333,6 +333,13 @@ LLM_CLINICAL_EXTRACT_DISABLED: bool = (
 LLM_LAB_WRITE_ENABLED: bool = (
     os.environ.get("LLM_LAB_WRITE_ENABLED", "false").strip().lower() == "true"
 )
+# Model-proposed codes for lab labels no fact_codes alias maps (#814, #1137):
+# one extra local model call per document picks a code from a generic
+# candidate list, a deterministic check (code exists, unit converts,
+# plausible) accepts it, and the fact is coded but ALWAYS unverified
+# (``code_proposed_by_model``). OFF by default; only the exact value "true"
+# turns it on (``curated.llm_code_proposals``).
+LLM_LAB_CODE_PROPOSALS: bool = os.environ.get("LLM_LAB_CODE_PROPOSALS", "") == "true"
 
 GOOGLE_OAUTH_CLIENT_ID: str = os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "")
 GOOGLE_OAUTH_CLIENT_SECRET: str = os.environ.get("GOOGLE_OAUTH_CLIENT_SECRET", "")
