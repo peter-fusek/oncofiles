@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from oncofiles.database import Database
 from oncofiles.models import OAuthToken
@@ -104,7 +104,7 @@ async def test_repair_nested_ym_dry_run_reports_plan(db: Database):
     gdrive = _make_gdrive_with_tree(folders, children)
     ctx = _mock_ctx(db, gdrive)
 
-    with patch("oncofiles.tools.hygiene._get_gdrive", return_value=gdrive):
+    with patch("oncofiles.tools.gdrive._gdrive_for_patient", AsyncMock(return_value=gdrive)):
         raw = await repair_gdrive_folder_hygiene(ctx, dry_run=True)
 
     result = json.loads(raw)
@@ -141,7 +141,7 @@ async def test_repair_nested_ym_live_moves_and_trashes(db: Database):
     gdrive = _make_gdrive_with_tree(folders, children)
     ctx = _mock_ctx(db, gdrive)
 
-    with patch("oncofiles.tools.hygiene._get_gdrive", return_value=gdrive):
+    with patch("oncofiles.tools.gdrive._gdrive_for_patient", AsyncMock(return_value=gdrive)):
         raw = await repair_gdrive_folder_hygiene(ctx, dry_run=False)
 
     result = json.loads(raw)
@@ -171,7 +171,7 @@ async def test_repair_nested_ym_idempotent(db: Database):
     gdrive = _make_gdrive_with_tree(folders, children)
     ctx = _mock_ctx(db, gdrive)
 
-    with patch("oncofiles.tools.hygiene._get_gdrive", return_value=gdrive):
+    with patch("oncofiles.tools.gdrive._gdrive_for_patient", AsyncMock(return_value=gdrive)):
         raw = await repair_gdrive_folder_hygiene(ctx, dry_run=True)
 
     result = json.loads(raw)
