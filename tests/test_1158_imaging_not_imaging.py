@@ -1,4 +1,4 @@
-"""Imaging rows need an imaging examination (#1158, llm-clinical-v19, clinical
+"""Imaging rows need an imaging examination (#1158, llm-clinical-v20, clinical
 verifier 13).
 
 Production finding (counts only): after the #1104 re-run many imaging rows of

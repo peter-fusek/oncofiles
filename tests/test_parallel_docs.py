@@ -27,7 +27,7 @@ from oncofiles import cloud_guard, config, pre_store
 from oncofiles.curated import llm, llm_extract_call
 from oncofiles.curated import llm_extract_clinical as lx
 from oncofiles.tools import curated as tool
-from tests.helpers import PRIMARY_TEST_UUID
+from tests.helpers import PRIMARY_TEST_UUID, request_page
 from tests.test_extraction_scorecard import DAY, DOB, PAGES_A, PAGES_B
 from tests.test_extraction_scorecard import chat as model_chat
 from tests.test_llm_extract import PAGE as LAB_PAGE
@@ -303,7 +303,7 @@ async def test_a_write_stores_document_zero_while_document_one_still_extracts(
     _spy_store(monkeypatch, lambda doc_id: doc_id == DOC_X and x_stored.set())
 
     def chat(system, user, info=None, **kw):
-        if user.split("\n", 1)[1] in PAGES_B:  # document Y: wait until X is stored
+        if request_page(user, PAGES_A + PAGES_B) in PAGES_B:  # document Y: wait until X is stored
             waited.append(x_stored.wait(timeout=10))
             if ending == "model_fails":
                 raise RuntimeError("model gone")
