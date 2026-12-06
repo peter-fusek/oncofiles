@@ -111,6 +111,23 @@ def _http_status(exc: BaseException) -> int | None:
     return None
 
 
+_MCP_MESSAGE_MAX = 200
+
+
+def _mcp_error_detail(exc: BaseException) -> str:
+    """Code and message of an MCP protocol error (``McpError.error``), e.g. a
+    client-side read timeout, so a failure says more than the class name
+    (#1210). The message comes from the protocol layer, never from the
+    arguments this CLI sent; it is cut to one bounded line."""
+    error = getattr(exc, "error", None)
+    code = getattr(error, "code", None)
+    message = getattr(error, "message", None)
+    if not isinstance(code, int) and not isinstance(message, str):
+        return ""
+    text = " ".join(str(message or "").split())[:_MCP_MESSAGE_MAX]
+    return f" [code {code}] {text}".rstrip()
+
+
 async def run(argv: list[str] | None = None, *, out=None, err=None) -> int:
     """Entry point usable in-process (tests) and from ``main()``."""
     out = out or sys.stdout
@@ -166,6 +183,7 @@ async def run(argv: list[str] | None = None, *, out=None, err=None) -> int:
     except Exception as exc:  # connection refused, 401, protocol errors
         status = _http_status(exc)
         detail = f" (HTTP {status})" if status else ""
+        detail += _mcp_error_detail(exc)
         print(f"error: request failed: {type(exc).__name__}{detail}", file=err)
         return 2
 

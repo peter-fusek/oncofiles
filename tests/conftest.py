@@ -53,6 +53,38 @@ def _reset_anthropic_client():
     oncofiles.enhance._shared_client = None
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _sse_drain_off_session():
+    """sse-starlette's shutdown flag is process-global (#1210).
+
+    ``AppStatus.should_exit`` is a class attribute that nothing ever resets: a
+    poller started by the first SSE response watches the uvicorn server that
+    owns SIGTERM and flips the flag when that server's ``should_exit`` is set.
+    A test server's teardown on a busy runner gave the poller time to see it,
+    and every later SSE response in the process (each MCP POST answer) then
+    returned without a byte ("ASGI callable returned without completing
+    response"), so the next MCP client waited out its timeout and failed with
+    ``McpError``. The graceful drain is for real deployments; test servers
+    close their own clients first, so it is switched off for the session.
+    """
+    from sse_starlette.sse import AppStatus
+
+    before = AppStatus.enable_automatic_graceful_drain  # a bool attribute
+    AppStatus.disable_automatic_graceful_drain()
+    yield
+    AppStatus.enable_automatic_graceful_drain = before
+
+
+@pytest.fixture(autouse=True)
+def _reset_sse_shutdown_flag():
+    """Every test starts with a clear sse-starlette shutdown flag (#1210)."""
+    from sse_starlette.sse import AppStatus
+
+    AppStatus.should_exit = False
+    yield
+    AppStatus.should_exit = False
+
+
 # Module-level state of ``oncofiles.tools.curated`` that one test can leave
 # behind for the next (#893, #823): the shutdown flag (set by every lifespan
 # shutdown and by tests of the stop path), the job registries a "another job
