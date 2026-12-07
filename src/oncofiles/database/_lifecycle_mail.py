@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 LIFECYCLE_MAIL_KINDS = ("welcome", "first_ready", "digest", "attention", "reauth")
 _NOW = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
 # Real curated runs only (the same filter as the dashboard activity log).
-_NOT_RUNS = "trigger NOT IN ('reocr', 'reread', 'clinical', 'scorecard', 'lab')"
+_NOT_RUNS = "trigger NOT IN ('reocr', 'reread', 'clinical', 'scorecard', 'lab', 'dry_report')"
 
 
 def _kind(kind: str) -> str:

@@ -3310,15 +3310,50 @@ def _mismatch(kind: str, source: str, other: dict, *, run_row: bool) -> dict:
     return {"state": "none", "kind": kind, "result": "kind_mismatch", "found": found}
 
 
-async def reocr_status(db, pid: str, kind: str | None = None) -> dict:
+async def _status_from_row(db, pid: str, run_row_id: int, kind: str | None) -> dict:
+    """One persisted job row by id (#1240): a dry job report (``dry_report``)
+    or a re-OCR / re-read row of this patient; any other row, a foreign or
+    unknown id, or another kind is ``state: none`` / ``not_found``."""
+    from oncofiles.curated import dry_report
+
+    row = await db.get_curated_run(int(run_row_id), patient_id=pid)
+    trigger = (row or {}).get("trigger")
+    row_kind = (
+        ((row or {}).get("report") or {}).get("kind") if trigger == dry_report.TRIGGER else trigger
+    )
+    if (
+        row is None
+        or trigger not in (dry_report.TRIGGER, *_DB_STATUS_KINDS)
+        or (kind is not None and row_kind != kind)
+    ):
+        return {"state": "none", "kind": kind, "run_row_id": run_row_id, "result": "not_found"}
+    return {"state": row.get("status"), "kind": row_kind, "source": "db", "job": row}
+
+
+async def reocr_status(
+    db, pid: str, kind: str | None = None, run_row_id: int | None = None
+) -> dict:
     """State and report of the last re-OCR / re-read job (#660, #667).
 
     With ``kind`` (#1067) only a job of that kind is returned: the in-memory
     job when its kind matches, else a ``curated_runs`` row only when its
     trigger IS that kind (re-OCR / re-read rows only). Anything else answers
     ``state: none`` (``result: kind_mismatch`` + the other job's kind, ids and
-    times when one exists). Without ``kind`` the behaviour is unchanged."""
+    times when one exists). Without ``kind`` the behaviour is unchanged.
+
+    #1240: a finished dry clinical / lab / shadow job is persisted as a
+    ``dry_report`` row; with such a ``kind`` and no in-memory job of it, the
+    newest row of that kind answers (``source: db``) before any mismatch.
+    ``run_row_id`` reads one persisted row (an older batch) instead."""
+    from oncofiles.curated import dry_report
+
+    if run_row_id is not None:
+        return await _status_from_row(db, pid, run_row_id, kind)
     job = _reocr_jobs.get(pid)
+    if kind is not None and kind in dry_report.KINDS and not (job and job.get("kind") == kind):
+        row = await db.get_last_dry_report(patient_id=pid, kind=kind)
+        if row is not None:
+            return {"state": row.get("status"), "kind": kind, "source": "db", "job": row}
     if kind is not None:
         if job and job.get("kind") != kind:
             return _mismatch(kind, "memory", job, run_row=False)
@@ -3645,6 +3680,37 @@ def _timing(started: float, entries: list[dict], parallel: int) -> dict:
             "speedup": round(pages / wall, 2) if wall > 0 else None}  # fmt: skip
 
 
+async def _persist_dry_report(db, pid: str, job: dict) -> None:
+    """A FINISHED dry clinical / lab / shadow job leaves one ``curated_runs``
+    row (trigger ``dry_report``, #1240) so a deploy does not lose its report:
+    codes, counts and document ids only (``dry_report.persisted``). A job cut
+    while running (cancelled, state still ``running``) writes nothing. On the
+    event loop (the job's own task), never in a worker thread; never raises."""
+    from oncofiles.curated import dry_report
+
+    kind = job.get("kind")
+    if kind not in dry_report.KINDS or not job.get("dry_run", True):
+        return
+    if job.get("state") not in ("done", "failed"):
+        return
+    docs = (job.get("report") or {}).get("documents") or []
+    stopped = any(isinstance(d, dict) and d.get("error") == "stopping" for d in docs)
+    status = "failed"
+    if job.get("state") == "done":
+        status = "partial" if stopped else "ok"
+    try:
+        row_id = await db.insert_curated_run(
+            patient_id=pid, dry_run=True, trigger=dry_report.TRIGGER
+        )
+        await db.finish_curated_run(
+            row_id, patient_id=pid, status=status, message=job.get("error") or "",
+            report=dry_report.persisted(kind, job),
+        )  # fmt: skip
+        job["run_row_id"] = row_id
+    except Exception:
+        logger.exception("could not persist the dry %s report for %s", kind, pid)
+
+
 async def _lab_shadow_work(
     db, pid: str, d: dict, *, vocab, births, cfg, job_name: str = "curated LLM extract shadow"
 ) -> _DocWork:
@@ -3804,6 +3870,7 @@ async def _llm_shadow_job(
         job.update(state="failed", error=type(exc).__name__, report={"documents": report})
     finally:
         job["finished_at"] = datetime.now(UTC).isoformat()
+        await _persist_dry_report(db, pid, job)
 
 
 async def curated_llm_extract_preview(
@@ -4275,6 +4342,8 @@ async def _clinical_job(
                 logger.exception("could not persist the clinical extraction job for %s", pid)
         if write:
             await _audit_clinical_write(db, pid, job)
+        else:
+            await _persist_dry_report(db, pid, job)
 
 
 async def _audit_clinical_write(db, pid: str, job: dict) -> None:
@@ -4993,6 +5062,8 @@ async def _lab_job(
                 logger.exception("could not persist the LLM lab job for %s", pid)
         if write:
             await _audit_lab_write(db, pid, job)
+        else:
+            await _persist_dry_report(db, pid, job)
 
 
 async def _audit_lab_write(db, pid: str, job: dict) -> None:
@@ -6385,17 +6456,31 @@ async def curated_chat_scorecard(
 
 
 async def curated_reocr_status(
-    ctx: Context, patient_slug: str | None = None, kind: str | None = None
+    ctx: Context,
+    patient_slug: str | None = None,
+    kind: str | None = None,
+    run_row_id: int | None = None,
 ) -> str:
     """State and report of the last re-OCR job for this patient (#660). Read-only.
 
     ``kind`` (e.g. ``reocr``, ``classify_scorecard``; #1067): answer only for a
     job of that kind; another job (in memory or the last re-OCR row) gives
-    ``state: none`` with ``result: kind_mismatch`` and that job's kind."""
+    ``state: none`` with ``result: kind_mismatch`` and that job's kind.
+    A finished dry ``clinical_preview`` / ``lab_preview`` / ``llm_shadow`` job
+    survives a deploy as a persisted report (#1240, codes and counts only),
+    returned when memory has no job of that kind.
+
+    Args:
+        run_row_id: read one persisted job row of this patient by id (a dry
+            job report or a re-OCR / re-read row), e.g. an older batch; the
+            id is in the job (``run_row_id``) once its report is persisted."""
     if kind is not None and not _STATUS_KIND_RE.match(kind):
         return json.dumps({"error": "invalid kind"})
+    if run_row_id is not None and (isinstance(run_row_id, bool) or not isinstance(run_row_id, int)
+                                   or run_row_id < 1):  # fmt: skip
+        return json.dumps({"error": "invalid run_row_id"})
     pid = await _resolve_patient_id(patient_slug, ctx)
-    out = await reocr_status(_get_db(ctx), pid, kind)
+    out = await reocr_status(_get_db(ctx), pid, kind, run_row_id)
     return json.dumps(out, ensure_ascii=False, default=str)
 
 

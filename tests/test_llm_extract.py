@@ -323,7 +323,9 @@ async def _seed(db):
 async def _snapshot(db):
     out = {}
     for table in ("clinical_records", "clinical_record_audit", "curated_runs", "document_pages"):
-        async with db.db.execute(f"SELECT * FROM {table} ORDER BY 1") as cur:  # noqa: S608
+        # a finished dry job's own report row (#1240) is not data
+        where = " WHERE trigger != 'dry_report'" if table == "curated_runs" else ""
+        async with db.db.execute(f"SELECT * FROM {table}{where} ORDER BY 1") as cur:  # noqa: S608
             out[table] = [tuple(dict(r).values()) for r in await cur.fetchall()]
     return out
 
