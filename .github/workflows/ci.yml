@@ -14,8 +14,8 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
       - run: uv sync --extra dev
       - run: uv run ruff check
       - run: uv run ruff format --check
@@ -23,8 +23,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
       - run: uv sync --extra dev
       - run: uv run pytest
 
@@ -51,7 +51,7 @@ jobs:
 
       - name: Log in to GHCR
         if: env.PUSH == 'true'
-        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -69,8 +69,11 @@ jobs:
             ${{ env.IMAGE }}:main
           build-args: |
             GIT_SHA=${{ github.sha }}
-          cache-from: type=gha,scope=oncofiles-arm64
-          cache-to: type=gha,scope=oncofiles-arm64,mode=max
+          # No shared build cache (supply-chain hardening): the image pushed to
+          # GHCR is built from scratch every time, so no cache entry written by
+          # another workflow run (e.g. a PR) can end up in a production layer.
+          # This job restores no GitHub Actions cache at all (no setup-uv here).
+          no-cache: true
 
   # Deploy na Mac mini (Coolify vo VM), len po pushi do main a zelených testoch.
   # Coolify API nie je z internetu dostupné, runner sa preto pripojí do tailnetu
