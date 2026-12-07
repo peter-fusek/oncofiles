@@ -32,9 +32,9 @@ from oncofiles import secrets_keys
 
 def report(candidate: str | None = None, bearer: str | None = None) -> dict:
     out: dict = {
-        "inbound_address_secret_set": secrets_keys.inbound_address_secret_set(),
-        "inbound_address_secret_pinned": secrets_keys.inbound_address_secret_pinned(),
-        "mcp_consent_secret_set": secrets_keys.mcp_consent_secret_set(),
+        "inbound_address_secret_set": secrets_keys.inbound_address_override_set(),
+        "inbound_address_secret_pinned": secrets_keys.inbound_address_override_pinned(),
+        "mcp_consent_secret_set": secrets_keys.mcp_consent_override_set(),
     }
     try:
         derived: bytes | None = secrets_keys.derived_inbound_address_key(bearer)
@@ -52,7 +52,7 @@ def report(candidate: str | None = None, bearer: str | None = None) -> dict:
     out["matches_derived"] = bool(effective and derived and effective == derived)
     if candidate is not None:
         try:
-            key: bytes | None = secrets_keys.secret_value_key(candidate) if candidate else None
+            key: bytes | None = secrets_keys.override_key_bytes(candidate) if candidate else None
             out["candidate_valid"] = key is not None
         except secrets_keys.PinnedKeyFormatError:
             key, out["candidate_valid"] = None, False

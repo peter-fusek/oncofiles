@@ -248,12 +248,12 @@ def _warn_bearer_bound_secrets() -> None:
     ``INBOUND_ADDRESS_SECRET`` is unset changes every inbound address."""
     from oncofiles import secrets_keys as _sk
 
-    if not _sk.inbound_address_secret_set():
+    if not _sk.inbound_address_override_set():
         logger.warning(
             "INBOUND_ADDRESS_SECRET unset: inbound addresses derive from "
             "MCP_BEARER_TOKEN; do not rotate the bearer (#1221)"
         )
-    if not _sk.mcp_consent_secret_set():
+    if not _sk.mcp_consent_override_set():
         logger.warning("MCP_CONSENT_SECRET unset: consent nonces derive from MCP_BEARER_TOKEN")
     try:
         _sk.inbound_address_key()
@@ -4489,9 +4489,9 @@ async def readiness(request: Request) -> JSONResponse:
         from oncofiles import secrets_keys as _sk
 
         result["secrets"] = {
-            "inbound_address_secret_set": _sk.inbound_address_secret_set(),
-            "inbound_address_secret_pinned": _sk.inbound_address_secret_pinned(),
-            "mcp_consent_secret_set": _sk.mcp_consent_secret_set(),
+            "inbound_address_secret_set": _sk.inbound_address_override_set(),
+            "inbound_address_secret_pinned": _sk.inbound_address_override_pinned(),
+            "mcp_consent_secret_set": _sk.mcp_consent_override_set(),
         }
         # #552: full detail for structural credential failures. Operator-only,
         # so patient IDs are safe here (unlike /health, which gets counts only).

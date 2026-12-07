@@ -124,9 +124,9 @@ def test_cli_prints_no_secret_material(monkeypatch, capsys):
 
 
 def test_consent_secret_flag(monkeypatch):
-    assert secrets_keys.mcp_consent_secret_set() is False
+    assert secrets_keys.mcp_consent_override_set() is False
     monkeypatch.setenv("MCP_CONSENT_SECRET", "synthetic-consent-1221")
-    assert secrets_keys.mcp_consent_secret_set() is True
+    assert secrets_keys.mcp_consent_override_set() is True
     assert secrets_keys.mcp_consent_key() == b"synthetic-consent-1221"
 
 

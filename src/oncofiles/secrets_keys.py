@@ -149,7 +149,7 @@ def _decode_pinned(value: str) -> bytes:
     return raw
 
 
-def secret_value_key(value: str) -> bytes:
+def override_key_bytes(value: str) -> bytes:
     """Key bytes of a dedicated secret value: ``hex:<64 hex>`` → those raw
     bytes; any other non-empty string → its UTF-8 bytes (the original rule)."""
     if value.startswith(PINNED_KEY_PREFIX):
@@ -163,15 +163,15 @@ def key_fingerprint(key: bytes) -> str:
     return hmac.new(key, _FINGERPRINT_PURPOSE, hashlib.sha256).hexdigest()[:FINGERPRINT_CHARS]
 
 
-def inbound_address_secret_set() -> bool:
+def inbound_address_override_set() -> bool:
     return bool(os.environ.get(INBOUND_ADDRESS_SECRET_ENV, ""))
 
 
-def inbound_address_secret_pinned() -> bool:
+def inbound_address_override_pinned() -> bool:
     return os.environ.get(INBOUND_ADDRESS_SECRET_ENV, "").startswith(PINNED_KEY_PREFIX)
 
 
-def mcp_consent_secret_set() -> bool:
+def mcp_consent_override_set() -> bool:
     return bool(os.environ.get(MCP_CONSENT_SECRET_ENV, ""))
 
 
@@ -195,7 +195,7 @@ def inbound_address_key(bearer: str | None = None) -> bytes:
     """
     override = os.environ.get(INBOUND_ADDRESS_SECRET_ENV, "")
     if override:
-        return secret_value_key(override)
+        return override_key_bytes(override)
     return derived_inbound_address_key(bearer)
 
 
