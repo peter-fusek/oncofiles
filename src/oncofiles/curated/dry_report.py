@@ -109,6 +109,11 @@ def _code(value: object) -> bool:
     return isinstance(value, str) and bool(_CODE_RE.match(value))
 
 
+def code_or_empty(value: object) -> str:
+    """The value when it looks like a code, else an empty string (no free text)."""
+    return value if isinstance(value, str) and _code(value) else ""
+
+
 def codes_only(value: object, depth: int = 0) -> object:
     """Numbers, booleans, None and code-like strings; dicts with code keys and
     lists of those, recursively. Anything else is dropped (``_DROP``)."""

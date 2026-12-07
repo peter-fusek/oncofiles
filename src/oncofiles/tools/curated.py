@@ -3703,12 +3703,16 @@ async def _persist_dry_report(db, pid: str, job: dict) -> None:
             patient_id=pid, dry_run=True, trigger=dry_report.TRIGGER
         )
         await db.finish_curated_run(
-            row_id, patient_id=pid, status=status, message=job.get("error") or "",
+            row_id,
+            patient_id=pid,
+            status=status,
+            message=dry_report.code_or_empty(job.get("error")),
             report=dry_report.persisted(kind, job),
-        )  # fmt: skip
+        )
         job["run_row_id"] = row_id
-    except Exception:
-        logger.exception("could not persist the dry %s report for %s", kind, pid)
+    except Exception as exc:  # noqa: BLE001 - logged by class only
+        # Kind + exception class only: never the patient id or the message.
+        logger.warning("could not persist a dry %s report (%s)", kind, type(exc).__name__)
 
 
 async def _lab_shadow_work(
