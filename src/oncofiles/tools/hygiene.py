@@ -1757,6 +1757,39 @@ def _audit_drive_error_code(exc: BaseException) -> str:
     return AUDIT_DRIVE_ERROR
 
 
+def _no_client_code(pid: str) -> str:
+    """Error code when no Drive client could be built for ``pid`` (#1153)."""
+    from oncofiles.server import patient_client_unavailable_reason
+
+    reason = patient_client_unavailable_reason(pid)
+    return {
+        "network_unavailable": AUDIT_NETWORK_UNAVAILABLE,
+        "refresh_failed": AUDIT_AUTH_FAILED,
+    }.get(reason or "", AUDIT_DRIVE_NOT_CONNECTED)
+
+
+class _RepairListingError(Exception):
+    """A listing inside repair_gdrive_folder_hygiene failed (#1223): stop all
+    further writes. Carries only the code and the exception class name."""
+
+    def __init__(self, code: str, exc_type: str, folder_id: str) -> None:
+        super().__init__(code)
+        self.code = code
+        self.exc_type = exc_type
+        self.folder_id = folder_id
+
+
+def _write_error(op: str, exc: BaseException, **ids: str) -> dict:
+    """A failed Drive write in the repair report: code + class, never the
+    exception message (it may carry a name, an id or a token fragment)."""
+    return {
+        "op": op,
+        **ids,
+        "error": _audit_drive_error_code(exc),
+        "error_type": type(exc).__name__,
+    }
+
+
 async def audit_gdrive_folder_hygiene(
     ctx: Context,
     patient_slug: str | None = None,
@@ -1805,16 +1838,11 @@ async def audit_gdrive_folder_hygiene(
     # The Drive client of THIS patient (never the request's patient when an
     # admin names another one, #839), and an explicit code when it cannot be
     # built, so a dead connection never reads as an empty clean folder (#1153).
-    from oncofiles.server import patient_client_unavailable_reason
     from oncofiles.tools.gdrive import _gdrive_for_patient
 
     gdrive = await _gdrive_for_patient(ctx, pid)
     if gdrive is None:
-        reason = patient_client_unavailable_reason(pid)
-        code = {
-            "network_unavailable": AUDIT_NETWORK_UNAVAILABLE,
-            "refresh_failed": AUDIT_AUTH_FAILED,
-        }.get(reason or "", AUDIT_DRIVE_NOT_CONNECTED)
+        code = _no_client_code(pid)
         logger.warning("audit_gdrive_folder_hygiene: %s", code)
         return json.dumps(_audit_error(code, pid))
 
@@ -2030,9 +2058,19 @@ async def repair_gdrive_folder_hygiene(
         )
     root_folder_id = token.gdrive_folder_id
 
-    gdrive = await _get_gdrive(ctx)
+    # The Drive client of THIS patient (never the request's patient or the
+    # lifespan client when an admin names another one, #839/#1223), and an
+    # explicit code when it cannot be built.
+    from oncofiles.tools.gdrive import _gdrive_for_patient
+
+    gdrive = await _gdrive_for_patient(ctx, pid)
     if gdrive is None:
-        return json.dumps({"error": "GDrive client unavailable for this patient"})
+        code = _no_client_code(pid)
+        logger.warning("repair_gdrive_folder_hygiene: %s", code)
+        err = _audit_error(code, pid)
+        err["dry_run"] = dry_run
+        err["writes_performed"] = 0
+        return json.dumps(err)
 
     ym_re = re.compile(r"^\d{4}-\d{2}$")
     category_names = {f for f in ALL_FOLDERS} | {bilingual_name(f) for f in ALL_FOLDERS}
@@ -2045,28 +2083,22 @@ async def repair_gdrive_folder_hygiene(
     def _extract(parent_id: str) -> None:
         page_token = None
         while True:
-            try:
-                resp = (
-                    gdrive._service.files()
-                    .list(
-                        q=(
-                            f"'{parent_id}' in parents "
-                            f"and mimeType = 'application/vnd.google-apps.folder' "
-                            f"and trashed = false"
-                        ),
-                        fields=page_field,
-                        pageSize=100,
-                        pageToken=page_token,
-                    )
-                    .execute()
+            # A failure propagates: a failed listing must never look like
+            # "nothing to repair", and nothing is written after it (#1223).
+            resp = (
+                gdrive._service.files()
+                .list(
+                    q=(
+                        f"'{parent_id}' in parents "
+                        f"and mimeType = 'application/vnd.google-apps.folder' "
+                        f"and trashed = false"
+                    ),
+                    fields=page_field,
+                    pageSize=100,
+                    pageToken=page_token,
                 )
-            except Exception as exc:
-                logger.warning(
-                    "repair_gdrive_folder_hygiene: list failed for %s — %s",
-                    parent_id,
-                    str(exc)[:200],
-                )
-                return
+                .execute()
+            )
             for f in resp.get("files", []):
                 fid = f["id"]
                 folders[fid] = {
@@ -2081,39 +2113,75 @@ async def repair_gdrive_folder_hygiene(
             if not page_token:
                 break
 
+    def _log_listing_failure(stage: str, code: str, exc: BaseException) -> None:
+        # Code + exception class only, never the message (it may carry a
+        # folder name, an id or a token fragment).
+        logger.warning(
+            "repair_gdrive_folder_hygiene: %s failed: %s (%s)",
+            stage,
+            code,
+            type(exc).__name__,
+        )
+
+    # Walk the whole tree BEFORE any write: a failure here aborts with no write.
     visited.add(root_folder_id)
     while _queue:
         current = _queue.pop(0)
-        await asyncio.to_thread(_extract, current)
+        try:
+            await asyncio.to_thread(_extract, current)
+        except Exception as exc:  # noqa: BLE001 - classified into a code
+            code = _audit_drive_error_code(exc)
+            _log_listing_failure("folder walk", code, exc)
+            err = _audit_error(code, pid)
+            err.update(
+                {
+                    "root_folder_id": root_folder_id,
+                    "dry_run": dry_run,
+                    "failed_at_root": current == root_folder_id,
+                    "folders_listed_before_error": len(folders),
+                    "error_type": type(exc).__name__,
+                    "writes_performed": 0,
+                }
+            )
+            return json.dumps(err)
 
     def _list_children_all(parent_id: str) -> list[dict]:
-        """List ALL children of a folder (files + folders) with pagination."""
+        """List ALL children of a folder (files + folders) with pagination.
+
+        Raises on failure: a partial child list must never drive a move or a
+        trash (#1223)."""
         out: list[dict] = []
         page_token = None
         while True:
-            try:
-                resp = (
-                    gdrive._service.files()
-                    .list(
-                        q=f"'{parent_id}' in parents and trashed = false",
-                        fields="nextPageToken, files(id, name, mimeType)",
-                        pageSize=200,
-                        pageToken=page_token,
-                    )
-                    .execute()
+            resp = (
+                gdrive._service.files()
+                .list(
+                    q=f"'{parent_id}' in parents and trashed = false",
+                    fields="nextPageToken, files(id, name, mimeType)",
+                    pageSize=200,
+                    pageToken=page_token,
                 )
-            except Exception as exc:
-                logger.warning(
-                    "repair_gdrive_folder_hygiene: list children failed for %s — %s",
-                    parent_id,
-                    str(exc)[:200],
-                )
-                return out
+                .execute()
+            )
             out.extend(resp.get("files", []))
             page_token = resp.get("nextPageToken")
             if not page_token:
                 break
         return out
+
+    async def _children(parent_id: str) -> list[dict]:
+        try:
+            return await asyncio.to_thread(_list_children_all, parent_id)
+        except Exception as exc:  # noqa: BLE001 - classified into a code
+            code = _audit_drive_error_code(exc)
+            _log_listing_failure("children listing", code, exc)
+            raise _RepairListingError(code, type(exc).__name__, parent_id) from None
+
+    writes = {"moved": 0, "trashed": 0}
+
+    async def _move(file_id: str, target: str) -> None:
+        await asyncio.to_thread(gdrive.move_file, file_id, target)
+        writes["moved"] += 1
 
     report: dict = {
         "patient_id": pid,
@@ -2126,163 +2194,173 @@ async def repair_gdrive_folder_hygiene(
         "errors": [],
     }
 
-    if fix_nested:
-        for fid, info in folders.items():
-            if not ym_re.match(info["name"]):
-                continue
-            parents = info.get("parents", [])
-            for outer_parent_id in parents:
-                outer = folders.get(outer_parent_id)
-                if not (outer and ym_re.match(outer["name"])):
+    try:
+        if fix_nested:
+            for fid, info in folders.items():
+                if not ym_re.match(info["name"]):
                     continue
+                parents = info.get("parents", [])
+                for outer_parent_id in parents:
+                    outer = folders.get(outer_parent_id)
+                    if not (outer and ym_re.match(outer["name"])):
+                        continue
 
-                children = await asyncio.to_thread(_list_children_all, fid)
-                entry: dict = {
-                    "inner_folder_id": fid,
-                    "inner_folder_name": info["name"],
-                    "outer_parent_id": outer_parent_id,
-                    "outer_parent_name": outer["name"],
-                    "children_to_move": len(children),
-                    "moved": 0,
-                    "trashed_inner": False,
-                }
+                    kids = await _children(fid)
+                    entry: dict = {
+                        "inner_folder_id": fid,
+                        "inner_folder_name": info["name"],
+                        "outer_parent_id": outer_parent_id,
+                        "outer_parent_name": outer["name"],
+                        "children_to_move": len(kids),
+                        "moved": 0,
+                        "trashed_inner": False,
+                    }
 
-                if dry_run:
-                    entry["children_preview"] = [
-                        {"id": c["id"], "name": c.get("name", "")} for c in children[:5]
-                    ]
+                    if dry_run:
+                        entry["children_preview"] = [
+                            {"id": c["id"], "name": c.get("name", "")} for c in kids[:5]
+                        ]
+                        report["nested_fixed"].append(entry)
+                        continue
+
+                    # Execute: move children to outer parent, then trash inner
+                    move_failed = False
+                    for child in kids:
+                        try:
+                            await _move(child["id"], outer_parent_id)
+                            entry["moved"] += 1
+                        except Exception as exc:  # noqa: BLE001 - reported by code
+                            report["errors"].append(
+                                _write_error(
+                                    "move_file",
+                                    exc,
+                                    file_id=child["id"],
+                                    file_name=child.get("name", ""),
+                                    target_parent=outer_parent_id,
+                                )
+                            )
+                            move_failed = True
+
+                    if not move_failed:
+                        try:
+                            await asyncio.to_thread(gdrive.trash_file, fid)
+                            writes["trashed"] += 1
+                            entry["trashed_inner"] = True
+                        except Exception as exc:  # noqa: BLE001 - reported by code
+                            report["errors"].append(_write_error("trash_file", exc, file_id=fid))
+
                     report["nested_fixed"].append(entry)
+
+        if fix_duplicates:
+            siblings: dict[tuple[str, str], list[str]] = {}
+            for fid, info in folders.items():
+                for p_id in info.get("parents", []):
+                    key = (p_id, info["name"].lower())
+                    siblings.setdefault(key, []).append(fid)
+
+            for (parent_id, lower_name), ids in siblings.items():
+                if len(ids) < 2:
                     continue
-
-                # Execute: move children to outer parent, then trash inner
-                move_failed = False
-                for child in children:
-                    try:
-                        await asyncio.to_thread(gdrive.move_file, child["id"], outer_parent_id)
-                        entry["moved"] += 1
-                    except Exception as exc:
-                        report["errors"].append(
-                            {
-                                "op": "move_file",
-                                "file_id": child["id"],
-                                "file_name": child.get("name", ""),
-                                "target_parent": outer_parent_id,
-                                "error": str(exc)[:200],
-                            }
-                        )
-                        move_failed = True
-
-                if not move_failed:
-                    try:
-                        await asyncio.to_thread(gdrive.trash_file, fid)
-                        entry["trashed_inner"] = True
-                    except Exception as exc:
-                        report["errors"].append(
-                            {
-                                "op": "trash_file",
-                                "file_id": fid,
-                                "error": str(exc)[:200],
-                            }
-                        )
-
-                report["nested_fixed"].append(entry)
-
-    if fix_duplicates:
-        siblings: dict[tuple[str, str], list[str]] = {}
-        for fid, info in folders.items():
-            for p_id in info.get("parents", []):
-                key = (p_id, info["name"].lower())
-                siblings.setdefault(key, []).append(fid)
-
-        for (parent_id, lower_name), ids in siblings.items():
-            if len(ids) < 2:
-                continue
-            # Rank by child-count (ascending) — we merge smaller into the largest
-            counts: list[tuple[str, list[dict]]] = [
-                (dup_id, await asyncio.to_thread(_list_children_all, dup_id)) for dup_id in ids
-            ]
-            counts.sort(key=lambda t: len(t[1]))  # smallest first
-            winners = counts[-1][0]  # largest becomes the keeper
-            entry = {
-                "parent_id": parent_id,
-                "duplicate_name": lower_name,
-                "keeper": winners,
-                "merged_from": [],
-                "errors": [],
-            }
-
-            for loser_id, loser_children in counts[:-1]:
-                if dry_run:
-                    entry["merged_from"].append(
-                        {
-                            "folder_id": loser_id,
-                            "children_count": len(loser_children),
-                        }
-                    )
-                    continue
-                merge_ok = True
-                moved = 0
-                for child in loser_children:
-                    try:
-                        await asyncio.to_thread(gdrive.move_file, child["id"], winners)
-                        moved += 1
-                    except Exception as exc:
-                        entry["errors"].append(
-                            {"op": "move_file", "file_id": child["id"], "error": str(exc)[:200]}
-                        )
-                        merge_ok = False
-                if merge_ok:
-                    try:
-                        await asyncio.to_thread(gdrive.trash_file, loser_id)
-                        entry["merged_from"].append(
-                            {"folder_id": loser_id, "moved": moved, "trashed": True}
-                        )
-                    except Exception as exc:
-                        entry["errors"].append(
-                            {"op": "trash_file", "file_id": loser_id, "error": str(exc)[:200]}
-                        )
-            report["duplicates_fixed"].append(entry)
-
-    if fix_orphans:
-        other_folder_id: str | None = None
-        for fid, info in folders.items():
-            if info["name"] in {"other", bilingual_name("other")} and root_folder_id in info.get(
-                "parents", []
-            ):
-                other_folder_id = fid
-                break
-
-        for fid, info in folders.items():
-            if not ym_re.match(info["name"]):
-                continue
-            parents = info.get("parents", [])
-            for p_id in parents:
-                parent = folders.get(p_id)
-                if parent is None:
-                    continue
-                if parent["name"] in category_names:
-                    continue
+                # Rank by child-count (ascending) — we merge smaller into the
+                # largest. Every duplicate of the group is listed before any write.
+                counts: list[tuple[str, list[dict]]] = [
+                    (dup_id, await _children(dup_id)) for dup_id in ids
+                ]
+                counts.sort(key=lambda t: len(t[1]))  # smallest first
+                winners = counts[-1][0]  # largest becomes the keeper
                 entry = {
-                    "folder_id": fid,
-                    "folder_name": info["name"],
-                    "current_parent_id": p_id,
-                    "current_parent_name": parent["name"],
-                    "moved_to_other": False,
+                    "parent_id": parent_id,
+                    "duplicate_name": lower_name,
+                    "keeper": winners,
+                    "merged_from": [],
+                    "errors": [],
                 }
-                if not other_folder_id:
-                    entry["error"] = "no 'other' category folder under root — skipped"
-                    report["orphans_fixed"].append(entry)
-                    continue
-                if dry_run:
-                    entry["planned_target_parent"] = other_folder_id
-                else:
-                    try:
-                        await asyncio.to_thread(gdrive.move_file, fid, other_folder_id)
-                        entry["moved_to_other"] = True
-                    except Exception as exc:
-                        entry["error"] = str(exc)[:200]
-                report["orphans_fixed"].append(entry)
 
+                for loser_id, loser_children in counts[:-1]:
+                    if dry_run:
+                        entry["merged_from"].append(
+                            {
+                                "folder_id": loser_id,
+                                "children_count": len(loser_children),
+                            }
+                        )
+                        continue
+                    merge_ok = True
+                    moved = 0
+                    for child in loser_children:
+                        try:
+                            await _move(child["id"], winners)
+                            moved += 1
+                        except Exception as exc:  # noqa: BLE001 - reported by code
+                            entry["errors"].append(
+                                _write_error("move_file", exc, file_id=child["id"])
+                            )
+                            merge_ok = False
+                    if merge_ok:
+                        try:
+                            await asyncio.to_thread(gdrive.trash_file, loser_id)
+                            writes["trashed"] += 1
+                            entry["merged_from"].append(
+                                {"folder_id": loser_id, "moved": moved, "trashed": True}
+                            )
+                        except Exception as exc:  # noqa: BLE001 - reported by code
+                            entry["errors"].append(
+                                _write_error("trash_file", exc, file_id=loser_id)
+                            )
+                report["duplicates_fixed"].append(entry)
+
+        if fix_orphans:
+            other_folder_id: str | None = None
+            for fid, info in folders.items():
+                if info["name"] in {
+                    "other",
+                    bilingual_name("other"),
+                } and root_folder_id in info.get("parents", []):
+                    other_folder_id = fid
+                    break
+
+            for fid, info in folders.items():
+                if not ym_re.match(info["name"]):
+                    continue
+                parents = info.get("parents", [])
+                for p_id in parents:
+                    parent = folders.get(p_id)
+                    if parent is None:
+                        continue
+                    if parent["name"] in category_names:
+                        continue
+                    entry = {
+                        "folder_id": fid,
+                        "folder_name": info["name"],
+                        "current_parent_id": p_id,
+                        "current_parent_name": parent["name"],
+                        "moved_to_other": False,
+                    }
+                    if not other_folder_id:
+                        entry["error"] = "no 'other' category folder under root — skipped"
+                        report["orphans_fixed"].append(entry)
+                        continue
+                    if dry_run:
+                        entry["planned_target_parent"] = other_folder_id
+                    else:
+                        try:
+                            await _move(fid, other_folder_id)
+                            entry["moved_to_other"] = True
+                        except Exception as exc:  # noqa: BLE001 - reported by code
+                            entry["error"] = _audit_drive_error_code(exc)
+                            entry["error_type"] = type(exc).__name__
+                    report["orphans_fixed"].append(entry)
+    except _RepairListingError as abort:
+        # Stop: no write after a failed listing. Report what was already done.
+        report["error"] = abort.code
+        report["message"] = _AUDIT_ERROR_TEXT.get(abort.code, _AUDIT_ERROR_TEXT[AUDIT_DRIVE_ERROR])
+        report["error_type"] = abort.exc_type
+        report["aborted"] = True
+        report["failed_listing_folder_id"] = abort.folder_id
+
+    report["writes_performed"] = writes["moved"] + writes["trashed"]
+    report["files_moved"] = writes["moved"]
+    report["folders_trashed"] = writes["trashed"]
     return json.dumps(report, default=str)
 
 
