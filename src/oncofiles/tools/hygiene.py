@@ -1815,7 +1815,7 @@ async def audit_gdrive_folder_hygiene(
             "network_unavailable": AUDIT_NETWORK_UNAVAILABLE,
             "refresh_failed": AUDIT_AUTH_FAILED,
         }.get(reason or "", AUDIT_DRIVE_NOT_CONNECTED)
-        logger.warning("audit_gdrive_folder_hygiene: patient %s: %s", pid[:8], code)
+        logger.warning("audit_gdrive_folder_hygiene: %s", code)
         return json.dumps(_audit_error(code, pid))
 
     ym_re = re.compile(r"^\d{4}-\d{2}$")
@@ -1877,8 +1877,7 @@ async def audit_gdrive_folder_hygiene(
             # Code + exception class only: never the message (it may carry a
             # folder name, an id or a token fragment).
             logger.warning(
-                "audit_gdrive_folder_hygiene: patient %s: listing failed: %s (%s)",
-                pid[:8],
+                "audit_gdrive_folder_hygiene: listing failed: %s (%s)",
                 code,
                 type(exc).__name__,
             )
