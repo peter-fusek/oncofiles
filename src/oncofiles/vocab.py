@@ -334,6 +334,7 @@ _SPECS: dict[str, _Spec] = {
             "reread",
             "clinical",
             "scorecard",
+            "dry_report",
         ),
         "tools/curated.py (insert_curated_run call sites)",
     ),  # fmt: skip
@@ -846,6 +847,7 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "reread": ("Opätovné prečítanie", "Re-read"),
         "clinical": ("Klinická extrakcia", "Clinical extraction"),
         "scorecard": ("Hodnotenie extrakcie", "Extraction scorecard"),
+        "dry_report": ("Správa náhľadu extrakcie", "Extraction preview report"),
     },
     "curated_run_status": {
         "running": ("Prebieha", "Running"),

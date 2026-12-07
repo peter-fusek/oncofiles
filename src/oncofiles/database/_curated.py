@@ -9,8 +9,9 @@ from ._tenant import require_patient_id
 
 # background jobs persisted in curated_runs that are not curated-folder runs
 # (re-OCR, verify-only re-read, clinical extraction #726, LLM lab write #714, scorecard
-# #773): never listed as runs and never satisfy the preview gate
-_NOT_RUNS = "trigger NOT IN ('reocr', 'reread', 'clinical', 'scorecard', 'lab')"
+# #773, persisted dry job reports #1240): never listed as runs and never
+# satisfy the preview gate
+_NOT_RUNS = "trigger NOT IN ('reocr', 'reread', 'clinical', 'scorecard', 'lab', 'dry_report')"
 
 
 class CuratedMixin(DatabaseBase):
@@ -257,6 +258,22 @@ class CuratedMixin(DatabaseBase):
         async with self.db.execute(
             f"SELECT id FROM curated_runs WHERE {' AND '.join(where)} ORDER BY id DESC LIMIT 1",
             tuple(params),
+        ) as cursor:
+            row = await cursor.fetchone()
+        if row is None:
+            return None
+        return await self.get_curated_run(
+            row["id"] if isinstance(row, dict) else row[0], patient_id=patient_id
+        )
+
+    async def get_last_dry_report(self, *, patient_id: str, kind: str) -> dict | None:
+        """The newest persisted report of a finished DRY job of ``kind`` (#1240):
+        codes, counts and document ids only, survives a deploy."""
+        async with self.db.execute(
+            "SELECT id FROM curated_runs WHERE patient_id = ? AND trigger = 'dry_report' "
+            "AND json_valid(report_json) AND json_extract(report_json, '$.kind') = ? "
+            "ORDER BY id DESC LIMIT 1",
+            (patient_id, kind),
         ) as cursor:
             row = await cursor.fetchone()
         if row is None:

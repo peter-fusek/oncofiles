@@ -431,7 +431,9 @@ async def _snapshot(db):
         "conditions", "procedures", "medication_events", "clinical_records", "encounters",
         "provenance", "codings", "devices", "curated_runs",
     ):  # fmt: skip
-        async with db.db.execute(f"SELECT * FROM {table} ORDER BY 1") as cur:  # noqa: S608
+        # a finished dry job's own report row (#1240) is not data
+        where = " WHERE trigger != 'dry_report'" if table == "curated_runs" else ""
+        async with db.db.execute(f"SELECT * FROM {table}{where} ORDER BY 1") as cur:  # noqa: S608
             out[table] = [tuple(dict(r).values()) for r in await cur.fetchall()]
     return out
 

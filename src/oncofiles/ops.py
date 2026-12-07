@@ -71,6 +71,12 @@ def _parser() -> argparse.ArgumentParser:
         "(run → curated_folder_status; reocr/reread/llm_shadow/clinical_*… → "
         "curated_reocr_status); needs --patient",
     )
+    p.add_argument(
+        "--run-row-id",
+        type=int,
+        default=None,
+        help="with --status: read one persisted job row by id (an older batch, #1240)",
+    )
     p.add_argument("--url", default=None, help=f"endpoint URL (default {default_url()})")
     p.add_argument("--timeout", type=float, default=120.0, help="seconds per request")
     return p
@@ -157,6 +163,11 @@ async def run(argv: list[str] | None = None, *, out=None, err=None) -> int:
             # the server answers only for a job of this kind (#1067): a lost
             # job is "state: none" in the JSON, never another kind's old row
             arguments["kind"] = args.status
+            if args.run_row_id is not None:
+                arguments["run_row_id"] = args.run_row_id
+    elif args.run_row_id is not None:
+        print("error: --run-row-id needs --status KIND", file=err)
+        return 2
     elif not args.tool:
         print("error: give a tool name, 'list' or --status KIND", file=err)
         return 2

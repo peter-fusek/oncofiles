@@ -117,9 +117,12 @@ async def _active(db, table, pid=PRIMARY_TEST_UUID):
 
 
 async def _snapshot(db):
+    """Every hard table; a finished dry job's own report row (``dry_report``,
+    #1240: codes and counts only) is not data and is left out."""
     out = {}
     for table in HARD_TABLES:
-        async with db.db.execute(f"SELECT * FROM {table} ORDER BY 1") as cur:  # noqa: S608
+        where = " WHERE trigger != 'dry_report'" if table == "curated_runs" else ""
+        async with db.db.execute(f"SELECT * FROM {table}{where} ORDER BY 1") as cur:  # noqa: S608
             out[table] = [tuple(dict(r).values()) for r in await cur.fetchall()]
     return out
 

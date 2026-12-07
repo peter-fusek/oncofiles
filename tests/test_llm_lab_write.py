@@ -143,9 +143,11 @@ async def _all(db, table, where="1=1", params=()):
 
 
 async def _snapshot(db):
+    """A finished dry job's own report row (``dry_report``, #1240) is not data."""
     out = {}
     for t in TABLES:
-        out[t] = [tuple(r.values()) for r in await _all(db, t)]
+        where = "trigger != 'dry_report'" if t == "curated_runs" else "1=1"
+        out[t] = [tuple(r.values()) for r in await _all(db, t, where)]
     return out
 
 
