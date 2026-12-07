@@ -439,6 +439,45 @@ async def test_cli_shares_the_server_job_registry(live_server, monkeypatch):
             await asyncio.wait_for(task, 5)
 
 
+async def test_server_shutdown_never_leaves_the_sse_flag_set(live_server):
+    """#1210: a test server's shutdown must not cancel later SSE answers.
+
+    sse-starlette's ``AppStatus.should_exit`` is process-global; when it stuck
+    at True every later MCP POST answer returned empty and the next client
+    (the ops CLI subprocess) timed out with ``McpError``. conftest turns the
+    graceful drain off for the session (which also keeps the patched
+    ``Server.handle_exit`` from setting it); this pins the poller that reads
+    the SIGTERM owner's ``should_exit``, the trigger seen in CI. Never call
+    ``handle_exit`` here: uvicorn re-raises a captured signal at exit.
+    """
+    import signal
+
+    from sse_starlette.sse import AppStatus
+
+    assert AppStatus.enable_automatic_graceful_drain is False
+    async with _client(f"{live_server}{OPS_MCP_PATH}", OPERATOR_TOKEN) as c:
+        assert await c.list_tools()  # starts sse-starlette's shutdown poller
+    srv = getattr(signal.getsignal(signal.SIGTERM), "__self__", None)
+    assert srv is not None and hasattr(srv, "should_exit"), "uvicorn owns SIGTERM"
+    srv.should_exit = True  # what the fixture's teardown does
+    await asyncio.sleep(1.2)  # the poller looks every half second
+    assert AppStatus.should_exit is False
+
+
+def test_cli_error_line_names_the_mcp_error_code_and_message():
+    """#1210: 'request failed: McpError' alone said nothing about the cause."""
+    from mcp.shared.exceptions import McpError
+    from mcp.types import ErrorData
+
+    from oncofiles.ops import _mcp_error_detail
+
+    exc = McpError(ErrorData(code=408, message="Timed out while waiting\nfor response."))
+    assert _mcp_error_detail(exc) == " [code 408] Timed out while waiting for response."
+    long = McpError(ErrorData(code=-32603, message="x" * 500))
+    assert len(_mcp_error_detail(long)) <= len(" [code -32603] ") + 200
+    assert _mcp_error_detail(RuntimeError("boom")) == ""
+
+
 async def test_cli_module_runs_as_subprocess(live_server):
     """``python -m oncofiles.ops`` end to end, as infra runs it in the container."""
     env = {
