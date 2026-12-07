@@ -125,6 +125,8 @@ async def test_public_readiness_and_health_unchanged(monkeypatch):
     import oncofiles.server as server
 
     monkeypatch.setattr(server, "MCP_BEARER_TOKEN", OPERATOR_TOKEN)
+    # /health's memory ceiling must not see the real pytest RSS (#1213)
+    monkeypatch.setattr(server, "get_rss_mb", lambda: 100.0)
     curated._reocr_jobs[PID_A] = {"state": "running", "kind": "lab_preview"}
     request, _db = _request(operator=False)
     body = json.loads((await server.readiness(request)).body)

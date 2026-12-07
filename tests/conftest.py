@@ -4,10 +4,11 @@ import pytest
 
 from oncofiles.database import Database
 from oncofiles.patient_middleware import _current_patient_id
-from tests import network_guard
+from tests import network_guard, signal_guard
 
 # Installed at import, before collection, so module-level code is covered too.
 network_guard.install()
+signal_guard.install()
 
 PRIMARY_TEST_UUID = "00000000-0000-4000-8000-000000000001"
 
@@ -41,6 +42,65 @@ def _no_network():
     message = network_guard.failure_message()
     if message:
         pytest.fail(message, pytrace=False)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_self_signal_session():
+    """Tests cannot signal the pytest process itself (``tests/signal_guard.py``,
+    #1213): a production ``os.kill(os.getpid(), SIGTERM)`` or uvicorn's
+    re-raised signal used to end the run with exit 143 and no summary."""
+    signal_guard.install()
+    yield
+    leftover = signal_guard.take()
+    signal_guard.uninstall()
+    if leftover:
+        # Sent after the last test's teardown: still a failure, never silent.
+        print("\n" + signal_guard.failure_message(leftover))
+        pytest.exit("signal aimed at the pytest process after the last test", returncode=1)
+
+
+@pytest.fixture
+def self_signals():
+    """Records of signals a test aimed at the pytest process (blocked, not
+    delivered). Taking this fixture means the test checks them itself; the
+    autouse guard then does not fail it."""
+    records: list[signal_guard.SelfSignal] = []
+
+    class _Recorder:
+        def take(self) -> list[signal_guard.SelfSignal]:
+            records.extend(signal_guard.take())
+            return list(records)
+
+    yield _Recorder()
+    signal_guard.take()
+
+
+@pytest.fixture(autouse=True)
+def _no_self_signal(request):
+    """Fail the test whose code (or a thread it left behind) sent a terminating
+    signal to the pytest process, unless it took ``self_signals``."""
+    signal_guard.install()
+    # No drain at setup: a signal sent between tests fails the next test.
+    yield
+    records = signal_guard.take()
+    if records and "self_signals" not in request.fixturenames:
+        pytest.fail(signal_guard.failure_message(records), pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def _memory_ceiling_off_real_rss():
+    """``/health`` runs the #1012 hard memory ceiling on the REAL process RSS.
+    Without a container limit the levels are the old defaults (hundreds of
+    MB), which a long pytest run passes, so any test reaching ``/health``
+    triggered the SIGTERM path (#1213). Levels far above any test RSS by
+    default; the ceiling tests reset and set their own levels."""
+    from oncofiles import memory_ceiling
+
+    memory_ceiling._reset_for_tests(
+        {memory_ceiling.CEILING_ENV: str(10**9), memory_ceiling.LAST_RESORT_ENV: str(2 * 10**9)}
+    )
+    yield
+    memory_ceiling._reset_for_tests()
 
 
 @pytest.fixture(autouse=True)
