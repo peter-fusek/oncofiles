@@ -1875,7 +1875,9 @@ async def _index_patient(db, pid: str, *, force_ids: set[int] | None = None) -> 
     for rec in scanned.records:
         seen.add(rec.gdrive_id)
         existing = state.get(rec.gdrive_id)
-        if getattr(rec, "fact_review_unreadable", False):
+        if getattr(rec, "fact_review_unreadable", False) or getattr(
+            rec, "lesion_link_review_unreadable", False
+        ):
             # #1052: a hand-edited fact_review line; the outbox still restores
             # the DB's reviews, and the next journal write refuses the sidecar
             stats["journal_unreadable"] += 1
@@ -1901,6 +1903,14 @@ async def _index_patient(db, pid: str, *, force_ids: set[int] | None = None) -> 
                         # #1052: the sidecar's fact review journal (restored on
                         # every re-extraction, also by the LLM lab writer)
                         **({"fact_review": rec.fact_review} if rec.fact_review else {}),
+                        # #1108: lesion link decisions (restored into
+                        # lesion_link_reviews after the index and after a
+                        # clinical extraction)
+                        **(
+                            {"lesion_link_review": rec.lesion_link_review}
+                            if getattr(rec, "lesion_link_review", None)
+                            else {}
+                        ),
                     },
                     **rec.metadata,
                 },
@@ -1976,6 +1986,10 @@ async def _index_patient(db, pid: str, *, force_ids: set[int] | None = None) -> 
         stats["verification"] = await _corroborate_and_measure(db, pid)
     except Exception:
         logger.exception("curated index: corroboration failed for %s", pid)
+    try:  # #1108: decisions journaled in the sidecars back into the DB
+        stats["lesion_link_reviews"] = await db.apply_lesion_link_journal(patient_id=pid)
+    except Exception as exc:
+        logger.warning("curated index: lesion link journal not applied (%s)", type(exc).__name__)
     stats.update(
         status="ok" if not stats["errors"] else "partial",
         documents=len(ids),
@@ -4311,6 +4325,13 @@ async def _clinical_job(
                     w.consumed.set()
                 for t in tasks:  # a no-op unless the job failed or was cancelled
                     t.cancel()
+            if write and any(r.get("result") == "stored" for r in report):
+                # #1108: lesion rows exist now; journaled decisions find them again
+                try:
+                    await db.apply_lesion_link_journal(patient_id=pid)
+                except Exception as exc:
+                    logger.warning("clinical extraction: lesion link journal not applied (%s)",
+                                   type(exc).__name__)  # fmt: skip
         job.update(state="done", report={
             "dry_run": not write, "extractor": lx.EXTRACTOR_VERSION,
             "verifier": verifier_clinical.CLINICAL_VERIFIER_VERSION, "dob_known": bool(births),
@@ -7014,6 +7035,41 @@ async def journal_fact_review(db, pid: str, result: dict, agent_user: str) -> st
     except Exception as exc:  # the row stays pending; the loop retries
         logger.warning("fact review journal: drain failed (%s)", type(exc).__name__)
     state = await db.fact_review_outbox_state(row_id, patient_id=pid)
+    return "written" if state == "written" else "pending"
+
+
+async def journal_lesion_link_review(db, pid: str, review_id: int, agent_user: str) -> str | None:
+    """After a committed ``confirm_lesion_link`` decision (#1108): queue it for
+    the sidecar of the LATER lesion's document (key ``lesion_link_review``)
+    through the ``fact_review_outbox`` and try to write it now.
+
+    None when that document is not a curated mirror row with a sidecar (the
+    decision stands in the DB only, as before), else ``written`` / ``pending``
+    / ``skipped`` like :func:`journal_fact_review`."""
+    from oncofiles.curated import fact_review_journal as fj
+
+    row = await db.lesion_link_review_row(review_id, patient_id=pid)
+    if row is None:
+        return None
+    doc_id = int(row["later_document_id"])
+    if _journal_sidecar(await db.get_document(doc_id, patient_id=pid)) is None:
+        return None
+    entry = fj.make_lesion_entry(
+        link_id=row["link_uuid"], earlier_key=row["earlier_key"], later_key=row["later_key"],
+        decision=row["decision"], proposed_as=row["proposed_as"],
+        match_reason=row.get("match_reason"),
+        at=fj.normalise_at(row.get("created_at"))
+        or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        by=fj.by_of(agent_user),
+    )  # fmt: skip
+    if entry is None:
+        return "skipped"
+    outbox_id = await db.enqueue_fact_review(patient_id=pid, document_id=doc_id, entry=entry)
+    try:
+        await drain_fact_review_outbox(db, pid)
+    except Exception as exc:  # the row stays pending; the loop retries
+        logger.warning("lesion link journal: drain failed (%s)", type(exc).__name__)
+    state = await db.fact_review_outbox_state(outbox_id, patient_id=pid)
     return "written" if state == "written" else "pending"
 
 

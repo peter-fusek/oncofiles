@@ -108,7 +108,8 @@ TABLES: dict[str, tuple[str, str]] = {
     "lesion_link_reviews": (
         _A,
         "a person's confirm / reject of a lesion link across imaging examinations "
-        "(#1102); DB only, not yet journaled into a sidecar",
+        "(#1102); journaled into the later lesion's curated sidecar "
+        "(lesion_link_review, #1108) and restored on re-index; DB only otherwise",
     ),
     "clinical_analyses": (_A, "stored analyses written through MCP"),
     "treatment_events": (_A, "legacy user-entered treatment events"),
