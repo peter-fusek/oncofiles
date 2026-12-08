@@ -123,7 +123,10 @@ TABLES: dict[str, tuple[str, str]] = {
     "inbound_addresses": (_A, "document e-mail address token hashes (#950)"),
     "inbound_quarantine": (_A, "quarantine items; files in local encrypted store until approved"),
     "trial_accounts": (_A, "welcome@ trial state (#950)"),
-    "patient_members": (_A, "read-only invitations; address hashed + sealed (#1173)"),
+    "patient_members": (
+        _A,
+        "read-only invitations; address hashed + sealed, Google sub hashed (#1173, #1219)",
+    ),
     "oauth_tokens": (_A, "Google grant + folder link (credential)"),
     "patient_tokens": (_A, "patient bearer token hashes (credential)"),
     "mcp_oauth_clients": (_A, "registered MCP OAuth apps"),

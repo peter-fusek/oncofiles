@@ -30,6 +30,7 @@ from tests.helpers import PRIMARY_TEST_UUID, make_doc
 
 OWNER = "owner-lock@example.test"
 VIEWER = "viewer-lock@example.test"
+VIEWER_SUB = "109876543210000002222"  # invented Google account id (#1219)
 A = PRIMARY_TEST_UUID
 
 
@@ -200,7 +201,11 @@ async def vdb(db: Database, monkeypatch) -> Database:
         db, patient=await db.get_patient(A), owner_email=OWNER, invitee_email=VIEWER
     )
     assert res["ok"]
-    assert (await sharing.decide(db, VIEWER, res["member_id"], accept=True))["ok"]
+    assert (
+        await sharing.decide(
+            db, VIEWER, res["member_id"], accept=True, sub_hash=sharing.sub_hash(VIEWER_SUB)
+        )
+    )["ok"]
     return db
 
 
@@ -268,6 +273,7 @@ def _as_viewer():
     unauthorized = JSONResponse({"error": "unauthorized"}, status_code=401)
     with (
         patch.object(server, "_get_dashboard_email", return_value=VIEWER),
+        patch.object(server, "_get_dashboard_sub_hash", return_value=sharing.sub_hash(VIEWER_SUB)),
         patch.object(server, "_check_bearer", return_value=unauthorized),
         patch.object(server, "_is_admin_email", return_value=False),
         patch.object(server, "_check_rate_limit", return_value=None),

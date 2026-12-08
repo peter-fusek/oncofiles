@@ -53,6 +53,8 @@
       disconnectDrive: 1, downloadPatientExport: 1,
       // #1173: invitations write on the server and send mail
       inviteMember: 1, resendMember: 1, revokeMember: 1, decideOffer: 1,
+      // #1217 / #1219: the AI-connector switch and the renewal write too
+      toggleMemberAi: 1, renewMember: 1,
       // #1024: sendChat is NOT here: in the demo it answers from the scripted
       // set inside the page (demoSendChat) and never sends anything
       // #1022: deleting and restoring a saved conversation write on the server
@@ -2281,6 +2283,7 @@
     var MEMBER_STATUS_TEXT = {
       sent: ['Pozvánka odoslaná', 'Invitation sent'],
       accepted: ['Prijatá', 'Accepted'],
+      access_expired: ['Prístup vypršal', 'Access ended'],
       declined: ['Odmietnutá', 'Declined'],
       revoked: ['Zrušená', 'Revoked'],
       expired: ['Vypršala', 'Expired']
@@ -2293,6 +2296,7 @@
       daily_limit: ['Dnes ste poslali priveľa pozvánok. Skúste to zajtra.', 'You sent too many invitations today. Try again tomorrow.'],
       resend_too_soon: ['Pozvánku ste práve poslali. Skúste to o chvíľu.', 'The invitation was just sent. Try again in a few minutes.'],
       not_pending: ['Túto pozvánku už nemožno poslať znova.', 'This invitation can no longer be sent again.'],
+      not_accepted: ['Predĺžiť sa dá len prijatý prístup.', 'Only an accepted access can be renewed.'],
       sharing_unavailable: ['Zdieľanie je teraz vypnuté.', 'Sharing is switched off right now.']
     };
 
@@ -2341,11 +2345,36 @@
         var times = document.createElement('span');
         times.className = 'members-times';
         setI18n(times,
-          'Prijatá: ' + memberDay(m.accepted_at) + ' · Naposledy: ' + memberDay(m.last_used_at),
-          'Accepted: ' + memberDay(m.accepted_at) + ' · Last used: ' + memberDay(m.last_used_at));
+          'Prijatá: ' + memberDay(m.accepted_at) + ' · Platí do: ' + memberDay(m.access_expires_at) +
+            ' · Naposledy: ' + memberDay(m.last_used_at) +
+            ' · AI asistent: ' + (m.allow_ai_connector ? 'povolený' : 'nie'),
+          'Accepted: ' + memberDay(m.accepted_at) + ' · Valid until: ' + memberDay(m.access_expires_at) +
+            ' · Last used: ' + memberDay(m.last_used_at) +
+            ' · AI assistant: ' + (m.allow_ai_connector ? 'allowed' : 'no'));
         row.appendChild(times);
         var actions = document.createElement('span');
         actions.className = 'members-actions';
+        if (m.status === 'sent' || m.status === 'accepted' || m.status === 'access_expired') {
+          // #1217: the owner switches the viewer's own AI connector on or off
+          var aiBtn = document.createElement('button');
+          aiBtn.type = 'button';
+          aiBtn.className = 'copy-btn';
+          aiBtn.setAttribute('aria-pressed', m.allow_ai_connector ? 'true' : 'false');
+          aiBtn.setAttribute('data-action',
+            'toggleMemberAi|' + String(m.id) + '|' + (m.allow_ai_connector ? '0' : '1') + '|@this');
+          if (m.allow_ai_connector) setI18n(aiBtn, 'Vypnúť AI asistenta', 'Turn off AI assistant');
+          else setI18n(aiBtn, 'Povoliť AI asistenta', 'Allow AI assistant');
+          actions.appendChild(aiBtn);
+        }
+        if (m.status === 'accepted' || m.status === 'access_expired') {
+          // #1219: an accepted access lasts 12 months; the owner renews it
+          var renewBtn = document.createElement('button');
+          renewBtn.type = 'button';
+          renewBtn.className = 'copy-btn';
+          renewBtn.setAttribute('data-action', 'renewMember|' + String(m.id) + '|@this');
+          setI18n(renewBtn, 'Predĺžiť o 12 mesiacov', 'Renew for 12 months');
+          actions.appendChild(renewBtn);
+        }
         if (m.status === 'sent' || m.status === 'expired') {
           var resendBtn = document.createElement('button');
           resendBtn.type = 'button';
@@ -2401,16 +2430,19 @@
       if (isAdminMode || !currentPatientId) return;
       var input = document.getElementById('member-email');
       var langSel = document.getElementById('member-lang');
+      var aiBox = document.getElementById('member-ai-connector');
       var email = input ? String(input.value || '').trim() : '';
       if (!email) { membersStatus('Zadajte e-mailovú adresu.', 'Enter an e-mail address.'); return; }
       membersStatus('', '');
       try {
         var res = await postMembers('/api/members/invite', {
-          email: email, role: 'viewer', lang: langSel ? langSel.value : dashLang
+          email: email, role: 'viewer', lang: langSel ? langSel.value : dashLang,
+          allow_ai_connector: !!(aiBox && aiBox.checked)  // #1217: off unless ticked
         });
         if (!res) return;
         if (!res.ok) { memberError(res.data); return; }
         if (input) input.value = '';
+        if (aiBox) aiBox.checked = false;
         // #1173: every invitation answers "queued" (the server sends the
         // e-mail now or as soon as it can); the panel never tells them apart
         membersStatus('Pozvánka je odoslaná.', 'The invitation is sent.');
@@ -2432,6 +2464,46 @@
         if (!res) return;
         if (!res.ok) { memberError(res.data); return; }
         membersStatus('Pozvánka je odoslaná znova.', 'The invitation is sent again.');
+        await loadMembers();
+      } catch (e) {
+        memberError(null);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function toggleMemberAi(id, on, btn) {
+      // #1217: allow / forbid the viewer's own AI connector (owner only)
+      if (isAdminMode || !currentPatientId) return;
+      if (btn) btn.disabled = true;
+      membersStatus('', '');
+      try {
+        var allowed = String(on) === '1';
+        var res = await postMembers('/api/members/ai-connector', {
+          member_id: parseInt(id, 10), allowed: allowed
+        });
+        if (!res) return;
+        if (!res.ok) { memberError(res.data); return; }
+        if (allowed) membersStatus('AI asistent tejto osoby je povolený.', 'This person’s AI assistant is allowed.');
+        else membersStatus('AI asistent tejto osoby je vypnutý.', 'This person’s AI assistant is turned off.');
+        await loadMembers();
+      } catch (e) {
+        memberError(null);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function renewMember(id, btn) {
+      // #1219: another 12 months of an accepted access (owner only)
+      if (isAdminMode || !currentPatientId) return;
+      if (btn) btn.disabled = true;
+      membersStatus('', '');
+      try {
+        var res = await postMembers('/api/members/renew', { member_id: parseInt(id, 10) });
+        if (!res) return;
+        if (!res.ok) { memberError(res.data); return; }
+        membersStatus('Prístup je predĺžený o 12 mesiacov.', 'The access is renewed for 12 months.');
         await loadMembers();
       } catch (e) {
         memberError(null);
@@ -2556,6 +2628,17 @@
           body: JSON.stringify({ member_id: parseInt(id, 10) })
         });
         if (resp.status === 401) { logout(); return; }
+        if (resp.status === 409) {
+          // #1219: the acceptance binds the access to this Google account; a
+          // session from before that binding must sign in again first
+          var err409 = null;
+          try { err409 = await resp.json(); } catch (e) { err409 = null; }
+          if (err409 && err409.error === 'sign_in_again') {
+            offersStatus('Odhláste sa a prihláste sa znova cez Google, potom pozvánku prijmite.',
+              'Sign out and sign in with Google again, then accept the invitation.');
+            return;
+          }
+        }
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
         if (action === 'accept') {
           offersStatus('Prístup je prijatý. Pacienta nájdete v zozname pacientov.',
@@ -4574,7 +4657,7 @@
 
     // #857: version of the privacy + terms text the consent checkbox refers to.
     // Must equal oncofiles.patient_consent.CONSENT_VERSION (a test keeps them equal).
-    var CONSENT_VERSION = '2026-12-05';  // #1173: /privacy People you invite
+    var CONSENT_VERSION = '2026-12-06';  // #1217: /privacy invited person's own AI assistant
 
     async function wizardStep1Submit() {
       var btn = document.getElementById('wiz-create-btn');

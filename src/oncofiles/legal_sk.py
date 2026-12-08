@@ -14,7 +14,7 @@ TERMS_TITLE = "Podmienky používania"
 
 PRIVACY_BODY = """
 <p class="meta">Účinné od: 25. marca 2026 · Naposledy aktualizované: 3. decembra 2026 ·
-Verzia súhlasu 2026-12-05</p>
+Verzia súhlasu 2026-12-06</p>
 
 <p>Zdravomat (slovenská verzia služby Oncofiles) prevádzkuje spoločnosť
 <strong>Instarea s.r.o.</strong> („my“). Tieto zásady opisujú, ako Zdravomat
@@ -151,7 +151,14 @@ Osoba s prístupom len na čítanie vidí dokumenty, časovú os a údaje s ich 
 pridať, zmeniť ani vymazať, nemôže používať chat, exportovať údaje ani vidieť e-mailovú adresu
 na dokumenty. Jej adresu ukladáme len zašifrovanú a ako kľúčovaný odtlačok; zaznamenávame, kedy
 bol e-mail odoslaný, kedy sa prístup začal a kedy bol naposledy použitý. Opatrovateľ môže
-prístup kedykoľvek zrušiť a skončí okamžite.</p>
+prístup kedykoľvek zrušiť a skončí okamžite. Prístup je viazaný na účet Google, ktorý ho prijal
+(iný účet Google s rovnakou adresou nedostane nič), a skončí po 12 mesiacoch, ak ho opatrovateľ
+nepredĺži.</p>
+<p>Len ak to opatrovateľ tejto osobe povolí, môže si táto osoba pripojiť do Zdravomatu aj
+<strong>vlastného</strong> AI asistenta (napríklad Claude alebo ChatGPT). Text dokumentov, na
+ktoré sa potom pýta, odchádza do <strong>AI účtu tejto osoby</strong> podľa podmienok jeho
+poskytovateľa, nie do účtu opatrovateľa. Bez tohto povolenia vidí táto osoba záznamy len
+v Zdravomate. Opatrovateľ to môže kedykoľvek vypnúť.</p>
 
 <h2 id="audit">6. Záznam prístupov</h2>
 <p>Každá požiadavka, ktorú AI asistent pošle do Zdravomatu, sa zaznamená: použitý nástroj, čas,
@@ -219,7 +226,7 @@ Services User Data Policy</a> vrátane požiadaviek Limited Use.</p>
 
 TERMS_BODY = """
 <p class="meta">Účinné od: 25. marca 2026 · Naposledy aktualizované: 3. decembra 2026 ·
-Verzia súhlasu 2026-12-05</p>
+Verzia súhlasu 2026-12-06</p>
 
 <p>Tieto podmienky upravujú používanie služby Zdravomat
 (<a href="https://zdravomat.sk">zdravomat.sk</a>), slovenskej verzie služby Oncofiles

@@ -944,6 +944,7 @@ def build(showcase_documents: list[dict], version: str) -> dict:
             "enabled": True,
             "roles": ["viewer"],
             "invite_ttl_days": 14,
+            "access_ttl_days": 365,
             "members": [
                 {
                     "id": 2,
@@ -953,6 +954,8 @@ def build(showcase_documents: list[dict], version: str) -> dict:
                     "invited_at": "2027-02-10T08:00:00Z",
                     "expires_at": "2027-02-24T08:00:00Z",
                     "accepted_at": None,
+                    "access_expires_at": None,
+                    "allow_ai_connector": False,
                     "last_used_at": None,
                     "resent_at": None,
                     "revoked_at": None,
@@ -965,6 +968,8 @@ def build(showcase_documents: list[dict], version: str) -> dict:
                     "invited_at": "2027-01-21T18:30:00Z",
                     "expires_at": "2027-02-04T18:30:00Z",
                     "accepted_at": "2027-01-22T07:12:00Z",
+                    "access_expires_at": "2028-01-22T07:12:00Z",
+                    "allow_ai_connector": True,
                     "last_used_at": "2027-02-08T19:40:00Z",
                     "resent_at": None,
                     "revoked_at": None,

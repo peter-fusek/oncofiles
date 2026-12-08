@@ -53,8 +53,9 @@ is the one source, not repeated here.
   `signal_bindings` / `signal_link_codes` (#1032; nothing deleted, revoke =
   inactive), `inbound_addresses`, `inbound_quarantine` (#950, row kept as
   `purged`), `trial_accounts`, `patient_members` (#1173 read-only
-  invitations; address as keyed hash + AES-GCM, nothing deleted, revoke =
-  status), and the credentials `oauth_tokens`,
+  invitations; address as keyed hash + AES-GCM, accepting Google account as
+  a keyed `sub` hash, per-invite AI-connector flag and access end #1217 /
+  #1219; nothing deleted, revoke = status), and the credentials `oauth_tokens`,
   `patient_tokens`, `mcp_oauth_clients`, `mcp_oauth_tokens`, plus
   `newsletter_subscribers`.
 - **`operational`**: `inbound_jobs` (durable mail queue #952; no row deleted
