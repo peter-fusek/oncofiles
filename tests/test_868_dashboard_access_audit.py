@@ -439,10 +439,14 @@ def test_every_patient_read_write_goes_through_the_hourly_dedupe():
     the caller asking ``should_record_read`` first. Lock: the only write site
     sits inside that check, so no high-frequency route can bypass it."""
     src = inspect.getsource(server)
-    assert src.count('"patient_read"') == 1
-    site = src.index('"patient_read"')
-    guard = src.rfind("dashboard_audit.should_record_read(", 0, site)
-    assert guard != -1 and site - guard < 300
+    # the admin read and (#1173) the read-only viewer read, both deduped
+    assert src.count('"patient_read"') == 2
+    start = 0
+    for _ in range(2):
+        site = src.index('"patient_read"', start)
+        guard = src.rfind("dashboard_audit.should_record_read(", 0, site)
+        assert guard != -1 and site - guard < 300
+        start = site + 1
 
 
 def test_refusal_dedupe_memory_is_bounded():

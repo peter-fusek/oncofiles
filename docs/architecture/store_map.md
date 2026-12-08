@@ -52,7 +52,9 @@ is the one source, not repeated here.
   #1049),
   `signal_bindings` / `signal_link_codes` (#1032; nothing deleted, revoke =
   inactive), `inbound_addresses`, `inbound_quarantine` (#950, row kept as
-  `purged`), `trial_accounts`, and the credentials `oauth_tokens`,
+  `purged`), `trial_accounts`, `patient_members` (#1173 read-only
+  invitations; address as keyed hash + AES-GCM, nothing deleted, revoke =
+  status), and the credentials `oauth_tokens`,
   `patient_tokens`, `mcp_oauth_clients`, `mcp_oauth_tokens`, plus
   `newsletter_subscribers`.
 - **`operational`**: `inbound_jobs` (durable mail queue #952; no row deleted
@@ -60,7 +62,9 @@ is the one source, not repeated here.
   `fact_review_outbox` (fact_review journal writes waiting for Drive, #1052),
   `auto_extract_state` (which documents the automatic post-filing extraction
   handled, #1137; never deleted),
-  `inbound_quarantine_tokens`, `lifecycle_mail_log` (lifecycle e-mail throttle
+  `inbound_quarantine_tokens`, `patient_member_mails` (#1173 invitation
+  e-mail throttle: keyed hashes and instants, never deleted),
+  `lifecycle_mail_log` (lifecycle e-mail throttle
   state per patient and kind, #1136), `curated_runs`, `sync_history`,
   `onboarding_events`, `activity_log` (raw rows 180 days, #709 retention job), `usage_daily`
   (daily usage counters per patient and signal, 13 months, #709), `prompt_log` (90 days),

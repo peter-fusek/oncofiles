@@ -11,7 +11,9 @@ connection), in the ``local_only_task`` zone ``inbound_queue``:
    ``PROCESS_LOCK`` (files filed, receipt, quarantine of other senders);
 3. ``inbound_quarantine.run_maintenance`` under ``PROCESS_LOCK``: expiry of
    old pending items, the purge (encrypted files after the 30-day trash;
-   approved copies only with ``QUARANTINE_PURGE_APPROVED``) and the digests.
+   approved copies only with ``QUARANTINE_PURGE_APPROVED``) and the digests;
+4. ``sharing.retry_deferred_mails``: #1173 invitation mails still owed
+   (global per-address budget full or the relay refused), until expiry.
 
 It was an APScheduler job, which never starts in production
 (``SYNC_ENABLED=false``, #784), so none of the above ran there except through
@@ -41,7 +43,7 @@ def _sum(c: dict[str, int], prefix: str, *, skip: tuple[str, ...] = ()) -> int:
 
 def summarize(c: dict[str, int]) -> dict[str, int]:
     """Named totals of one ``inbound_queue.run_cycle`` pass (counts only)."""
-    return {
+    out = {
         "jobs_processed": _sum(c, "job_"),
         "jobs_done": _sum(c, "job_done_"),
         "jobs_failed": _sum(c, "job_failed_"),
@@ -56,6 +58,9 @@ def summarize(c: dict[str, int]) -> dict[str, int]:
         + c.get("quarantine_approved_purged_items", 0),
         "purged_bytes": c.get("quarantine_purged_bytes", 0),
     }
+    if c.get("sharing_retry_sent"):  # #1173, only when a mail went
+        out["invitation_mails_retried"] = c["sharing_retry_sent"]
+    return out
 
 
 INBOUND = IntervalJob(JOB_ID, inbound_queue.WORKER_INTERVAL_MIN * 60, summarize=summarize)
@@ -65,7 +70,15 @@ JOBS = {JOB_ID: INBOUND}
 async def inbound_iteration(db, semaphore: asyncio.Semaphore):
     """One sweep under ``semaphore`` (single DB connection), as the former job."""
     async with semaphore:
-        return await inbound_queue.run_cycle(db)
+        counts = await inbound_queue.run_cycle(db)
+        # #1173: invitation mails still owed (global per-address budget or a
+        # refused relay) piggyback on this loop; counts only
+        from oncofiles import sharing
+
+        for key, value in (await sharing.retry_deferred_mails(db)).items():
+            if value:
+                counts[f"sharing_{key}"] += value
+        return counts
 
 
 async def inbound_queue_loop(db, semaphore: asyncio.Semaphore, *, grace_s: float | None = None):

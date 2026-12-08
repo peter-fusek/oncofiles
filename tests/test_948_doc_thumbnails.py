@@ -868,7 +868,10 @@ def test_module_never_touches_files_api_cloud_or_writes():
 
 def test_route_and_module_use_the_scoped_lookup_and_the_acl_helper():
     route = inspect.getsource(server.api_doc_thumbnails)
-    assert "_get_dashboard_patient_id(request, fallback_to_own=False)" in route
+    # #1173: an accepted read-only viewer may see the previews too
+    assert " ".join(route.split()).count(
+        "_get_dashboard_patient_id( request, fallback_to_own=False, allow_viewer=True )"
+    )
     assert "private, no-store" in route
     batch = inspect.getsource(doc_thumbnails.thumbnails_for)
     assert "get_document(doc_id, patient_id=patient_id)" in batch

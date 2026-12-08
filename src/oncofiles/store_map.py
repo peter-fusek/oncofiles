@@ -123,6 +123,7 @@ TABLES: dict[str, tuple[str, str]] = {
     "inbound_addresses": (_A, "document e-mail address token hashes (#950)"),
     "inbound_quarantine": (_A, "quarantine items; files in local encrypted store until approved"),
     "trial_accounts": (_A, "welcome@ trial state (#950)"),
+    "patient_members": (_A, "read-only invitations; address hashed + sealed (#1173)"),
     "oauth_tokens": (_A, "Google grant + folder link (credential)"),
     "patient_tokens": (_A, "patient bearer token hashes (credential)"),
     "mcp_oauth_clients": (_A, "registered MCP OAuth apps"),
@@ -132,6 +133,7 @@ TABLES: dict[str, tuple[str, str]] = {
     "inbound_jobs": (_O, "durable inbound mail queue (#952); done rows kept"),
     "inbound_claimed_jobs": (_O, "unverified mail awaiting DKIM verification"),
     "inbound_quarantine_tokens": (_O, "single-use quarantine action links"),
+    "patient_member_mails": (_O, "invitation e-mail throttle, 24 h caps (#1173)"),
     "lifecycle_mail_log": (
         _O,
         "lifecycle e-mail throttle state per patient and kind (#1136): instants and counts",

@@ -13,6 +13,7 @@ for every API path the dashboard calls an answer of the same shape:
     inbound_address ~ GET /api/inbound-address   (#950, invented address)
     trial_status ~ GET /api/trial-status   (#950 phase 2, not a trial)
     onboarding ~ GET /api/onboarding   (#1172, invented progress: 4/5, Claude.ai connected)
+    members    ~ GET /api/members   (#1173, two invented people with access)
     chat_suggestions ~ GET /api/chat/suggestions   (#1023, invented questions)
     chat_script  the scripted demo chat (#1024): per suggested question its
                  pre-written answer + citations, and the one free-text answer;
@@ -937,6 +938,39 @@ def build(showcase_documents: list[dict], version: str) -> dict:
         # #1172: the demo twin of GET /api/onboarding (invented progress: four
         # of five steps done, Claude.ai connected, the first question next)
         "onboarding": _onboarding_demo(),
+        # #1173: the demo twin of GET /api/members (two invented people with
+        # access; inviting, resending and revoking only explain themselves).
+        "members": {
+            "enabled": True,
+            "roles": ["viewer"],
+            "invite_ttl_days": 14,
+            "members": [
+                {
+                    "id": 2,
+                    "email": "dr.priklad@example.com",
+                    "role": "viewer",
+                    "status": "sent",
+                    "invited_at": "2027-02-10T08:00:00Z",
+                    "expires_at": "2027-02-24T08:00:00Z",
+                    "accepted_at": None,
+                    "last_used_at": None,
+                    "resent_at": None,
+                    "revoked_at": None,
+                },
+                {
+                    "id": 1,
+                    "email": "peter.vzor@example.com",
+                    "role": "viewer",
+                    "status": "accepted",
+                    "invited_at": "2027-01-21T18:30:00Z",
+                    "expires_at": "2027-02-04T18:30:00Z",
+                    "accepted_at": "2027-01-22T07:12:00Z",
+                    "last_used_at": "2027-02-08T19:40:00Z",
+                    "resent_at": None,
+                    "revoked_at": None,
+                },
+            ],
+        },
         # #950 quarantine: the demo twin of GET /api/inbound-quarantine (one
         # invented item; approving or rejecting only explains itself).
         "inbound_quarantine": {

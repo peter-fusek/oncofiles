@@ -2833,7 +2833,7 @@ async def privacy_policy(request: Request) -> HTMLResponse:
             path="/privacy",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
-Consent version 2026-12-04</p>
+Consent version 2026-12-05</p>
 
 <p>Oncofiles is operated by <strong>Instarea s.r.o.</strong> ("we", "us").
 This policy describes how Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>)
@@ -2961,6 +2961,16 @@ Analytics, and it never receives your medical documents or values.</li>
 </ul>
 <p>Hosting is our own server in Slovakia (EU); no third-party hosting or database provider
 stores or processes your data.</p>
+<h3 id="read-only-access">People you give read-only access</h3>
+<p>The caregiver can invite a person (for example a doctor or a family member) by e-mail to
+view a patient's records <strong>read-only</strong>. We send that person one e-mail without the
+patient's name and without health data; the access starts only when they sign in with Google
+using that address and accept it.
+A person with read-only access sees the documents, the timeline and the
+facts with their sources; they cannot add, change or delete anything, cannot use the chat,
+export the data or see the document e-mail address. Their address is stored only encrypted and
+as a keyed hash; we record when the e-mail was sent, when the access started and when it was
+last used. The caregiver can revoke the access at any time and it ends at once.</p>
 
 <h2 id="audit">6. Access Log</h2>
 <p>Every request an AI assistant makes to Oncofiles is logged: the tool used, the time, the
@@ -3042,7 +3052,7 @@ async def terms_of_service(request: Request) -> HTMLResponse:
             path="/terms",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
-Consent version 2026-12-04</p>
+Consent version 2026-12-05</p>
 
 <p>These terms govern your use of Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>),
 operated by <strong>Instarea s.r.o.</strong> ("we", "us").</p>
@@ -5527,7 +5537,9 @@ def _dashboard_session_key(request: Request, email: str | None) -> str:
     return f"caller:{dashboard_audit.caller_hash(email) or '-'}"
 
 
-async def _get_dashboard_patient_id(request: Request, *, fallback_to_own: bool = True) -> str:
+async def _get_dashboard_patient_id(
+    request: Request, *, fallback_to_own: bool = True, allow_viewer: bool = False
+) -> str:
     """Extract patient_id from query params and resolve slug → UUID.
 
     The single ACL path for every dashboard GET route that reads a patient
@@ -5552,6 +5564,12 @@ async def _get_dashboard_patient_id(request: Request, *, fallback_to_own: bool =
     patient scoping. Unauthorized requests get the sentinel — NEVER empty
     string — so downstream `if patient_id:` truthy checks still apply the DB
     filter.
+
+    ``allow_viewer=True`` (#1173): an accepted read-only viewer of the named
+    patient (``sharing.viewer_member``) is let through as well. Only the
+    read-only GET routes in ``sharing.VIEWER_DASHBOARD_ROUTES`` pass it (lock
+    test ``tests/test_1173_viewer_lock.py``); every other route refuses a
+    viewer by default, exactly like any stranger.
 
     Fail closed (#531): every error or miss on the way (no caller identity,
     slug resolution, patient listing, caregiver match) returns the sentinel,
@@ -5582,6 +5600,8 @@ async def _get_dashboard_patient_id(request: Request, *, fallback_to_own: bool =
                 ]
             if patients:
                 return patients[0].patient_id
+            # #1173: a patient shared read-only is never an implicit default;
+            # the dashboard names it (patient_id) once the user picks it
         except Exception as exc:
             logger.warning(
                 "dashboard patient ACL: default-patient lookup raised %s caller=%s — sentinel",
@@ -5648,6 +5668,12 @@ async def _get_dashboard_patient_id(request: Request, *, fallback_to_own: bool =
         if target is not None and _email_matches_caregiver(email, target.caregiver_email):
             return resolved
         admin_read = target is not None and _is_admin_email(email)
+        viewer_member = None
+        if allow_viewer and target is not None and not admin_read:
+            # #1173: an accepted read-only viewer (active patients only)
+            from oncofiles import sharing
+
+            viewer_member = await sharing.viewer_member(db, email, resolved)
         own = [p for p in patients if _email_matches_caregiver(email, p.caregiver_email)]
     except Exception as exc:
         logger.warning(
@@ -5658,6 +5684,18 @@ async def _get_dashboard_patient_id(request: Request, *, fallback_to_own: bool =
         return NO_PATIENT_ACCESS_SENTINEL
 
     route = dashboard_audit.route_name(request)
+    if viewer_member is not None:
+        from oncofiles import sharing
+
+        await sharing.note_used(db, viewer_member)
+        # #1173 / #868: a viewer read is audited like an admin read (same
+        # dedupe: once per session + patient per hour), as `patient_read`
+        # with is_admin = 0, which only a read-only viewer can produce.
+        if dashboard_audit.should_record_read(_dashboard_session_key(request, email), resolved):
+            await dashboard_audit.record(
+                db, "patient_read", email=email, is_admin=False, patient_id=resolved, route=route
+            )
+        return resolved
     if admin_read:
         # Admin read-only access — allowed but audited (#868: once per
         # session + patient per hour in the DB, throttled in the app log).
@@ -5681,7 +5719,9 @@ async def _get_dashboard_patient_id(request: Request, *, fallback_to_own: bool =
     return own[0].patient_id if own and fallback_to_own else NO_PATIENT_ACCESS_SENTINEL
 
 
-async def _dashboard_patient_or_refusal(request: Request) -> tuple[str, JSONResponse | None]:
+async def _dashboard_patient_or_refusal(
+    request: Request, *, allow_viewer: bool = False
+) -> tuple[str, JSONResponse | None]:
     """``_get_dashboard_patient_id`` for routes that refuse instead of falling back (#867).
 
     Same ACL, without the "own first patient" fallback for a named patient:
@@ -5690,7 +5730,7 @@ async def _dashboard_patient_or_refusal(request: Request) -> tuple[str, JSONResp
     closed) and 400 when they named none and have no patient. A typed result
     that tells a DB error apart (for a 503, the #469 contract) is a follow-up.
     """
-    pid = await _get_dashboard_patient_id(request, fallback_to_own=False)
+    pid = await _get_dashboard_patient_id(request, fallback_to_own=False, allow_viewer=allow_viewer)
     if pid != NO_PATIENT_ACCESS_SENTINEL:
         return pid, None
     if request.query_params.get("patient_id", "").strip():
@@ -6160,6 +6200,11 @@ async def dashboard_verify(request: Request) -> JSONResponse:
         from oncofiles import lifecycle_mail
 
         await lifecycle_mail.note_sign_in(audit_db, email)
+        # #1173: the invited address's own Google sign-in marks its pending
+        # invitations as seen (never accepts; the card asks; never raises).
+        from oncofiles import sharing
+
+        await sharing.accept_for_sign_in(audit_db, email)
     # Account language (maintainer request 2026-12-05): a new account gets its
     # initial guess (choice cookie, then the domain / ?lang=, then
     # Accept-Language); the stored preference is the dashboard's language.
@@ -6287,7 +6332,8 @@ async def api_documents(request: Request) -> JSONResponse:
         from oncofiles.tools.hygiene import _build_document_matrix
 
         db: Database = request.app.state.fastmcp_server._lifespan_result["db"]
-        patient_id = await _get_dashboard_patient_id(request)
+        # #1173: an accepted read-only viewer may list the documents
+        patient_id = await _get_dashboard_patient_id(request, allow_viewer=True)
         filter_param = request.query_params.get("filter", "all")
         # Cap bumped from 200 → 2000 (#419). Dashboard currently renders the full
         # result so high limits are fine; heavy-pagination consumers should pass
@@ -6346,7 +6392,8 @@ async def api_activity(request: Request) -> JSONResponse:
         from oncofiles.tools.curated import probe_stats
 
         db: Database = request.app.state.fastmcp_server._lifespan_result["db"]
-        patient_id = await _get_dashboard_patient_id(request)
+        # #1173: counts-only event log, readable by an accepted viewer
+        patient_id = await _get_dashboard_patient_id(request, allow_viewer=True)
         try:
             limit = int(request.query_params.get("limit", "30"))
         except (ValueError, TypeError):
@@ -6387,8 +6434,11 @@ async def api_doc_detail(request: Request) -> JSONResponse:
 
         db: Database = request.app.state.fastmcp_server._lifespan_result["db"]
         # #867: no own-patient fallback for a named patient, so an unknown and
-        # a foreign ?patient_id= give the same answer (#590).
-        patient_id = await _get_dashboard_patient_id(request, fallback_to_own=False)
+        # a foreign ?patient_id= give the same answer (#590). #1173: an
+        # accepted read-only viewer may open a document.
+        patient_id = await _get_dashboard_patient_id(
+            request, fallback_to_own=False, allow_viewer=True
+        )
 
         # Scoped in SQL (the #499 pattern): a foreign id, a soft-deleted
         # document, an unknown or foreign patient all answer the same 404.
@@ -6496,8 +6546,11 @@ async def api_doc_thumbnails(request: Request) -> JSONResponse:
     try:
         db: Database = request.app.state.fastmcp_server._lifespan_result["db"]
         # #867: no own-patient fallback for a named patient; a sentinel makes
-        # every id null, the same answer as unknown ids (#590).
-        patient_id = await _get_dashboard_patient_id(request, fallback_to_own=False)
+        # every id null, the same answer as unknown ids (#590). #1173: an
+        # accepted read-only viewer sees the previews.
+        patient_id = await _get_dashboard_patient_id(
+            request, fallback_to_own=False, allow_viewer=True
+        )
         thumbnails = await doc_thumbnails.thumbnails_for(
             db,
             patient_id,
@@ -7100,15 +7153,28 @@ async def api_list_patients(request: Request) -> JSONResponse:
         from oncofiles import account_prefs
 
         ui_pref = await account_prefs.get_pref(db_inst, email) if email else None
+        own_ids = {p.patient_id for p in own}
         admin_patients = []
         if is_admin:
-            own_ids = {p.patient_id for p in own}
             admin_patients = [p for p in all_patients if p.patient_id not in own_ids]
+
+        # #1173: active patients shared with the caller read-only (accepted
+        # invitations). Never the owner's address; the dashboard shows them
+        # read-only like an admin's view.
+        from oncofiles import sharing
+
+        grants = await sharing.viewer_grants(db_inst, email)
+        shared = [
+            {k: v for k, v in _to_dict(p).items() if k != "caregiver_email"} | {"role": "viewer"}
+            for p in all_patients
+            if p.patient_id in grants and p.patient_id not in own_ids
+        ]
 
         return JSONResponse(
             {
                 "own": [_to_dict(p) for p in own],
                 "admin": [_to_dict(p) for p in admin_patients],
+                "shared": shared,
                 "is_admin": is_admin,
                 # #1023: the Chat section shows only for "own" patients (the
                 # server refuses an admin's read-only view of another one).
@@ -7142,7 +7208,8 @@ async def api_patient_context(request: Request) -> JSONResponse:
         db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
 
         # #867: the single dashboard ACL path (slug or UUID; foreign → 403).
-        target_pid, refusal = await _dashboard_patient_or_refusal(request)
+        # #1173: an accepted read-only viewer may read the clinical summary.
+        target_pid, refusal = await _dashboard_patient_or_refusal(request, allow_viewer=True)
         if refusal is not None:
             return refusal
 
@@ -7971,6 +8038,255 @@ async def api_inbound_address_rotate(request: Request) -> JSONResponse:
     except Exception:
         logger.exception("API inbound-address rotate error")
         return JSONResponse({"error": "internal error"}, status_code=500)
+
+
+# ── People with access (#1173): read-only invitations, owner only ────────────
+
+
+def _sharing_response(result: dict) -> JSONResponse:
+    """200 for a done action, else the refusal code with its status."""
+    from oncofiles import sharing
+
+    if result.get("ok"):
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    code = str(result.get("code") or "bad_request")
+    return JSONResponse(
+        {"error": code},
+        status_code=sharing.STATUS_BY_CODE.get(code, 400),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@mcp.custom_route("/api/members", methods=["GET"])
+async def api_members(request: Request) -> JSONResponse:
+    """The patient's invitations and people with access (#1173).
+
+    Owner only: the #867 ACL (``_dashboard_patient_or_refusal``, no viewer
+    grant) then the #921 write refusal, so a viewer, an admin's read-only view
+    and the operator bearer never see who has access nor any address.
+    ``{"enabled": false}`` while sharing is off (``SHARING_ENABLED`` /
+    ``HOLDING_STORE_SECRET``).
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    from oncofiles import sharing
+
+    if not sharing.available():
+        return JSONResponse({"enabled": False}, headers={"Cache-Control": "no-store"})
+    try:
+        members = await sharing.list_members(db_inst, patient_id)
+    except Exception:
+        logger.exception("API members error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse(
+        {
+            "enabled": True,
+            "members": members,
+            "roles": list(sharing.INVITE_ROLES),
+            "invite_ttl_days": sharing.INVITE_TTL_DAYS,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def _members_write_target(request: Request):
+    """Shared head of the member POST routes: auth, body, #867 body ACL, #921
+    write refusal (owner only), same-origin. Returns ``(db, patient, body)``
+    or a JSONResponse refusal."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(
+        request, db_inst, str(body.get("patient_id") or "")
+    )
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    patient = await db_inst.get_patient(patient_id)
+    if patient is None:
+        return _patient_not_found()
+    return db_inst, patient, body
+
+
+@mcp.custom_route("/api/members/invite", methods=["POST"])
+async def api_members_invite(request: Request) -> JSONResponse:
+    """Invite a person by e-mail to view the patient read-only (#1173).
+
+    Body ``{patient_id, email, role: "viewer", lang: "sk"|"en"}``. Owner only.
+    The mail carries no patient name, no inviter and no token.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _members_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient, body = target
+    from oncofiles import sharing
+
+    try:
+        result = await sharing.invite(
+            db_inst,
+            patient=patient,
+            owner_email=_get_dashboard_email(request),
+            invitee_email=body.get("email"),
+            role=body.get("role") or sharing.ROLE_VIEWER,
+            lang=body.get("lang"),
+        )
+    except Exception:
+        logger.exception("API members invite error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _sharing_response(result)
+
+
+@mcp.custom_route("/api/members/resend", methods=["POST"])
+async def api_members_resend(request: Request) -> JSONResponse:
+    """Mail a pending invitation again and renew its expiry (#1173). Owner only."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _members_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient, body = target
+    from oncofiles import sharing
+
+    try:
+        result = await sharing.resend(
+            db_inst,
+            patient=patient,
+            owner_email=_get_dashboard_email(request),
+            member_id=body.get("member_id"),
+            lang=body.get("lang"),
+        )
+    except Exception:
+        logger.exception("API members resend error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _sharing_response(result)
+
+
+@mcp.custom_route("/api/members/revoke", methods=["POST"])
+async def api_members_revoke(request: Request) -> JSONResponse:
+    """Revoke an invitation or an access at once (#1173). Owner only."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _members_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient, body = target
+    from oncofiles import sharing
+
+    try:
+        result = await sharing.revoke(
+            db_inst,
+            patient=patient,
+            owner_email=_get_dashboard_email(request),
+            member_id=body.get("member_id"),
+        )
+    except Exception:
+        logger.exception("API members revoke error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _sharing_response(result)
+
+
+# ── Sharing invitations of the signed-in person (#1173): explicit accept ──
+
+
+async def _invitee_email(request: Request) -> tuple[str | None, JSONResponse | None]:
+    """The signed-in session's own address, or a refusal: the operator bearer
+    is no invitee (403), no session is 401."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return None, err
+    email = _get_dashboard_email(request)
+    if not email:
+        return None, JSONResponse({"error": "session_required"}, status_code=403)
+    return email, None
+
+
+@mcp.custom_route("/api/invitations", methods=["GET"])
+async def api_invitations(request: Request) -> JSONResponse:
+    """Pending sharing invitations for the signed-in account (exact canonical
+    address match): patient display name, times; never the inviter."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    email, refusal = await _invitee_email(request)
+    if refusal is not None:
+        return refusal
+    from oncofiles import sharing
+
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        invitations = await sharing.my_invitations(db_inst, email)
+    except Exception:
+        logger.exception("API invitations error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse({"invitations": invitations}, headers={"Cache-Control": "no-store"})
+
+
+async def _decide_invitation(request: Request, *, accept: bool) -> JSONResponse:
+    email, refusal = await _invitee_email(request)
+    if refusal is not None:
+        return refusal
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    from oncofiles import sharing
+
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        result = await sharing.decide(db_inst, email, body.get("member_id"), accept=accept)
+    except Exception:
+        logger.exception("API invitation decision error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _sharing_response(result)
+
+
+@mcp.custom_route("/api/invitations/accept", methods=["POST"])
+async def api_invitations_accept(request: Request) -> JSONResponse:
+    """The invited account accepts one invitation (idempotent)."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    return await _decide_invitation(request, accept=True)
+
+
+@mcp.custom_route("/api/invitations/decline", methods=["POST"])
+async def api_invitations_decline(request: Request) -> JSONResponse:
+    """The invited account declines one invitation (idempotent); the owner
+    sees it as declined."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    return await _decide_invitation(request, accept=False)
 
 
 # ── Data rights (#856): Drive disconnect and export ──────────────────────────
