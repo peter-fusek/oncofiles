@@ -2746,9 +2746,21 @@ def _load_landing_html() -> str:
     return _LANDING_HTML
 
 
+def _hashed_csp_response(html: str) -> HTMLResponse:
+    """#1027: the public HTML policy with ``script-src`` hashes of THIS
+    page's inline blocks instead of ``'unsafe-inline'`` (``csp_hashes``).
+    Computed from the exact HTML returned, so a changed block can never drift
+    from its hash; SecurityHeadersMiddleware keeps a route's own CSP, and the
+    Zdravomat renderer recomputes it after rewriting the body."""
+    from oncofiles.csp_hashes import with_script_hashes
+
+    csp = with_script_hashes(_PUBLIC_HTML_CSP, html)
+    return HTMLResponse(html, headers={"Content-Security-Policy": csp})
+
+
 @mcp.custom_route("/", methods=["GET"])
 async def landing(request: Request) -> HTMLResponse:
-    return HTMLResponse(_load_landing_html())
+    return _hashed_csp_response(_load_landing_html())
 
 
 # ── Legal pages (required for Google OAuth verification) ─────────────────────
@@ -3052,7 +3064,7 @@ Services User Data Policy</a>, including the Limited Use requirements.</p>
 <p>Instarea s.r.o. · Bratislava, Slovakia</p>
 """,
         )
-    return HTMLResponse(_PRIVACY_HTML)
+    return _hashed_csp_response(_PRIVACY_HTML)
 
 
 _TERMS_HTML: str | None = None
@@ -3146,7 +3158,7 @@ When we change what you agree to when creating a patient, the consent version ch
 <p>Instarea s.r.o. · Bratislava, Slovakia</p>
 """,
         )
-    return HTMLResponse(_TERMS_HTML)
+    return _hashed_csp_response(_TERMS_HTML)
 
 
 @mcp.custom_route("/sk/privacy", methods=["GET"])
@@ -3154,7 +3166,7 @@ async def privacy_policy_sk(request: Request) -> HTMLResponse:
     """Slovak version of /privacy (#1008): same sections and anchors."""
     from oncofiles import legal_sk
 
-    return HTMLResponse(
+    return _hashed_csp_response(
         _legal_page(
             legal_sk.PRIVACY_TITLE,
             legal_sk.PRIVACY_BODY.replace("__CONTACT__", _LEGAL_CONTACT),
@@ -3169,7 +3181,7 @@ async def terms_of_service_sk(request: Request) -> HTMLResponse:
     """Slovak version of /terms (#1008): same sections and anchors."""
     from oncofiles import legal_sk
 
-    return HTMLResponse(
+    return _hashed_csp_response(
         _legal_page(
             legal_sk.TERMS_TITLE,
             legal_sk.TERMS_BODY.replace("__CONTACT__", _LEGAL_CONTACT),
@@ -11467,6 +11479,8 @@ def main() -> None:
             uvicorn_config={
                 "timeout_keep_alive": 120,
                 "limit_concurrency": 50,
+                # pentest 2026-11-27 (#1027): no "server: uvicorn" banner
+                "server_header": False,
             },
         )
 
