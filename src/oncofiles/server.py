@@ -243,18 +243,28 @@ def _setup_logging() -> None:
 
 
 def _warn_bearer_bound_secrets() -> None:
-    """#1221: one startup WARNING per secret still derived from the bearer
-    (names only, never a value). Rotating ``MCP_BEARER_TOKEN`` while
-    ``INBOUND_ADDRESS_SECRET`` is unset changes every inbound address."""
+    """#1221: one startup WARNING per unset env of a bearer-derived key whose
+    values are stored (rotating ``MCP_BEARER_TOKEN`` then silently breaks them),
+    one INFO line naming the unset short-lived ones. Env names only, never a
+    value."""
     from oncofiles import secrets_keys as _sk
 
-    if not _sk.inbound_address_override_set():
-        logger.warning(
-            "INBOUND_ADDRESS_SECRET unset: inbound addresses derive from "
-            "MCP_BEARER_TOKEN; do not rotate the bearer (#1221)"
+    short_lived = []
+    for spec in _sk.BEARER_DERIVED_KEYS:
+        if spec.override_set():
+            continue
+        if spec.stored:
+            logger.warning(
+                "%s unset: stored values derive from MCP_BEARER_TOKEN; "
+                "do not rotate the bearer (#1221)",
+                spec.env,
+            )
+        else:
+            short_lived.append(spec.env)
+    if short_lived:
+        logger.info(
+            "unset, derived from MCP_BEARER_TOKEN (short-lived only): %s", ", ".join(short_lived)
         )
-    if not _sk.mcp_consent_override_set():
-        logger.warning("MCP_CONSENT_SECRET unset: consent nonces derive from MCP_BEARER_TOKEN")
     try:
         _sk.inbound_address_key()
     except _sk.PinnedKeyFormatError:
@@ -4484,15 +4494,11 @@ async def readiness(request: Request) -> JSONResponse:
         from oncofiles.onboarding_gate import onboarding_mode
 
         result["onboarding"] = onboarding_mode()  # #852, mode only
-        # #1221: dedicated secrets that let MCP_BEARER_TOKEN rotate without
-        # changing any inbound address (booleans only, never on /health)
+        # #1221: one flag per bearer-derived key's dedicated env, plus
+        # bearer_rotation_ready (booleans only, never on /health)
         from oncofiles import secrets_keys as _sk
 
-        result["secrets"] = {
-            "inbound_address_secret_set": _sk.inbound_address_override_set(),
-            "inbound_address_secret_pinned": _sk.inbound_address_override_pinned(),
-            "mcp_consent_secret_set": _sk.mcp_consent_override_set(),
-        }
+        result["secrets"] = _sk.bearer_derived_flags()
         # #552: full detail for structural credential failures. Operator-only,
         # so patient IDs are safe here (unlike /health, which gets counts only).
         if _hard_auth_failures:

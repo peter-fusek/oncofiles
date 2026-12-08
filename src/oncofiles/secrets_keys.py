@@ -460,3 +460,80 @@ def account_pref_hash(canonical: str, bearer: str | None = None) -> str | None:
         return None
     key = hmac.new(base, _ACCOUNT_PREF_PURPOSE, hashlib.sha256).digest()
     return hmac.new(key, canonical.encode(), hashlib.sha256).hexdigest()
+
+
+class BearerDerivedKey:
+    """#1221: a key that falls back to ``MCP_BEARER_TOKEN`` while its dedicated
+    env is unset. ``stored`` = values derived from it are kept (DB rows, visible
+    addresses), so a bearer rotation with the env unset silently breaks them;
+    the others sign only short-lived things (a rotation signs people out or
+    voids an open OAuth / consent page). ``pinnable`` = the env also takes
+    ``hex:<64 hex>`` (raw key bytes). Reporting only: each key's own function
+    above stays the rule (a test keeps ``effective`` equal to it)."""
+
+    __slots__ = ("name", "env", "purpose", "stored", "pinnable")
+
+    def __init__(self, name: str, env: str, purpose: bytes, *, stored: bool, pinnable: bool):
+        self.name, self.env, self.purpose = name, env, purpose
+        self.stored, self.pinnable = stored, pinnable
+
+    def override_set(self) -> bool:
+        return bool(os.environ.get(self.env, ""))
+
+    def pinned(self) -> bool:
+        return self.pinnable and os.environ.get(self.env, "").startswith(PINNED_KEY_PREFIX)
+
+    def value_bytes(self, value: str) -> bytes:
+        """Key bytes of an env value under this key's own rule."""
+        return override_key_bytes(value) if self.pinnable else value.encode()
+
+    def derived(self, bearer: str | None = None) -> bytes:
+        return _derive(self.purpose, bearer)
+
+    def effective(self, bearer: str | None = None) -> bytes:
+        value = os.environ.get(self.env, "")
+        return self.value_bytes(value) if value else self.derived(bearer)
+
+
+# The bearer may rotate only once every env here is set (the stored ones with
+# the CURRENT key: a pin for the address key, the value already in use for the
+# audit key).
+BEARER_DERIVED_KEYS: tuple[BearerDerivedKey, ...] = (
+    BearerDerivedKey(
+        "inbound_address",
+        INBOUND_ADDRESS_SECRET_ENV,
+        _INBOUND_ADDRESS_PURPOSE,
+        stored=True,
+        pinnable=True,
+    ),
+    BearerDerivedKey(
+        "audit_email_hash",
+        "AUDIT_EMAIL_HASH_SECRET",
+        _AUDIT_EMAIL_PURPOSE,
+        stored=True,
+        pinnable=False,
+    ),
+    BearerDerivedKey(
+        "dashboard_session",
+        "DASHBOARD_SESSION_SECRET",
+        _DASHBOARD_SESSION_PURPOSE,
+        stored=False,
+        pinnable=False,
+    ),
+    BearerDerivedKey(
+        "oauth_state", "OAUTH_STATE_SECRET", _OAUTH_STATE_PURPOSE, stored=False, pinnable=False
+    ),
+    BearerDerivedKey(
+        "mcp_consent", MCP_CONSENT_SECRET_ENV, _MCP_CONSENT_PURPOSE, stored=False, pinnable=False
+    ),
+)
+BEARER_DERIVED_BY_NAME = {k.name: k for k in BEARER_DERIVED_KEYS}
+
+
+def bearer_derived_flags() -> dict[str, bool]:
+    """Booleans only: ``<name>_secret_set`` per key,
+    ``inbound_address_secret_pinned`` and ``bearer_rotation_ready`` (every env set)."""
+    flags = {f"{k.name}_secret_set": k.override_set() for k in BEARER_DERIVED_KEYS}
+    flags["inbound_address_secret_pinned"] = inbound_address_override_pinned()
+    flags["bearer_rotation_ready"] = all(k.override_set() for k in BEARER_DERIVED_KEYS)
+    return flags
