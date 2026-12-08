@@ -49,6 +49,7 @@ _STUBS = [
     "loadInboundAddress",
     "loadOnboarding",
     "loadQuarantine",
+    "loadMembers",
     "loadChat",
     "updateBudgetPill",
     "updateAdminArea",
@@ -98,7 +99,7 @@ def test_no_patient_selected_calls_no_patient_route():
     # Admin session: the list answered, but no patient is active.
     res = _run("patientsListOk = true; patientsCache = []; currentPatientId = '';")
     assert res["fetched"] == []
-    for fn in ("loadInboundAddress", "loadOnboarding", "loadQuarantine", "loadChat",
+    for fn in ("loadInboundAddress", "loadOnboarding", "loadQuarantine", "loadMembers", "loadChat",
                "updateBudgetPill", "loadPatients"):  # fmt: skip
         assert fn not in res["calls"]
     assert "tableMessage" in res["calls"]  # the empty state is shown instead
