@@ -363,7 +363,9 @@ async def test_viewer_and_stranger_cannot_create_list_or_revoke(ldb):
         ldb, patient=await ldb.get_patient(A), owner_email=OWNER, invitee_email=VIEWER
     )
     assert inv["ok"]
-    assert (await sharing.decide(ldb, VIEWER, inv["member_id"], accept=True))["ok"]
+    # #1219: an acceptance needs the accepting Google account's keyed sub hash
+    sub = sharing.sub_hash("viewer-google-sub-links-test")
+    assert (await sharing.decide(ldb, VIEWER, inv["member_id"], accept=True, sub_hash=sub))["ok"]
     for who in (VIEWER, STRANGER):
         with _caller(who):
             assert (await server.api_public_links(_request(ldb, "links-a"))).status_code == 404
