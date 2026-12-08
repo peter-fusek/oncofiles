@@ -6,11 +6,11 @@ visit: plain UTF-8 text exported by a recording app, lines like
 
 * **Type** (deterministic, no model): a text source (``.txt`` / ``.md``)
   whose text has at least ``MIN_MARKERS`` speaker / timestamp lines
-  (``Speaker 2 00:01:15`` on a line of its own, or a line starting with
-  ``[01:15]``), in recording order and starting near the beginning of a
-  recording, is a transcript (``is_transcript``). It is filed as the
-  DocumentType ``Transcript`` only when the README §2 contract has that
-  folder; otherwise it waits in the inbox (``NO_FOLDER_NOTE``).
+  (``Speaker 2 00:01:15`` or, time first, ``00:01:15 Speaker 2`` on a line
+  of its own, or a line starting with ``[01:15]``), in recording order and
+  starting near the beginning of a recording, is a transcript
+  (``is_transcript``). It is filed as the DocumentType ``Transcript`` only
+  when the README §2 contract has that folder; otherwise it waits in the inbox (``NO_FOLDER_NOTE``).
 * **Date**: ONLY from the file name (``YYYYMMDD`` or ``YYYY-MM-DD`` anywhere
   in it) or from the first non-empty line of the text (any form with a
   four-digit year that ``classify.date_in_text`` accepts, e.g.
@@ -82,6 +82,8 @@ DATES_DISAGREE_NOTE = (
 _STAMP = r"(?P<t>\d{1,2}:\d{2}(?::\d{2})?)"
 _SPEAKER_LINE_RE = re.compile(rf"^Speaker\s+\d{{1,3}}\s+{_STAMP}$", re.I)
 _BRACKET_LINE_RE = re.compile(rf"^\[{_STAMP}\]")
+# some recording apps export the time first: ``00:01:15 Speaker 2``
+_STAMP_SPEAKER_LINE_RE = re.compile(rf"^{_STAMP}\s+Speaker\s+\d{{1,3}}$", re.I)
 _NAME_COMPACT_RE = re.compile(r"(?<!\d)(\d{4})(\d{2})(\d{2})(?!\d)")
 _NAME_DASHED_RE = re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)")
 # Day-month-year candidates on the first line; ``date_in_text`` decides which
@@ -106,7 +108,11 @@ def markers(text: str) -> list[int]:
     out: list[int] = []
     for raw in (text or "").splitlines():
         line = raw.strip().lstrip(_BOM).strip()
-        m = _SPEAKER_LINE_RE.match(line) or _BRACKET_LINE_RE.match(line)
+        m = (
+            _SPEAKER_LINE_RE.match(line)
+            or _STAMP_SPEAKER_LINE_RE.match(line)
+            or _BRACKET_LINE_RE.match(line)
+        )
         if m and (sec := _seconds(m.group("t"))) is not None:
             out.append(sec)
     return out

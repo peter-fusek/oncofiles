@@ -79,6 +79,13 @@ def test_speaker_and_bracket_transcripts_are_detected():
     assert transcript.is_transcript("export.txt", brackets)
     crlf = chr(0xFEFF) + talk().replace("\n", "\r\n")  # a Windows export with a BOM
     assert transcript.is_transcript("export.TXT", crlf)
+    # time first, then the speaker (another app's export)
+    time_first = "\n".join(
+        f"{s} Speaker {i % 2 + 1}\n{said}\n"
+        for i, (s, said) in enumerate(zip(STAMPS, TALK, strict=True))
+    )
+    assert transcript.is_transcript("export.txt", time_first)
+    assert transcript.markers(time_first) == transcript.markers(talk())
 
 
 @pytest.mark.parametrize(
@@ -91,6 +98,8 @@ def test_speaker_and_bracket_transcripts_are_detected():
         ("navsteva.pdf", talk()),  # not a text source
         ("navsteva.csv", talk()),  # a table export, not a note
         ("navsteva.txt", "\n".join(f"Speaker 1 {s} text" for s in STAMPS)),  # text on it
+        ("navsteva.txt", "\n".join(f"{s} Speaker 1 text" for s in STAMPS)),  # same, time first
+        ("lieky.txt", "07:10 kvapky\n13:40 kvapky\n21:05 kvapky\n"),  # clock times, no speaker
     ],
 )
 def test_other_texts_are_not_transcripts(name, text):
