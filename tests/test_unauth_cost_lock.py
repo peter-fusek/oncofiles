@@ -137,6 +137,13 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
         "quarantine_link_action",
     ): "#950 quarantine decision: token + CSRF value in the body (4 KiB cap), cross-site "
     "refused, the token checked as for the GET before anything; class qlink",
+    (
+        "/s/{token:path}",
+        "public_link_page",
+    ): "#1173 public read-only link: the token IS the credential (256-bit random, only a "
+    "keyed hash stored, 7/30/90 days or confirmed no expiry, revocable at once); off "
+    "(the neutral page, always 200) unless PUBLIC_LINKS_ENABLED; GET reads one patient's "
+    "documents / timeline / latest facts; class slink (own per-IP and global buckets)",
     ("/oncoteam", "oncoteam_page"): "static HTML",
     ("/privacy", "privacy_policy"): "static HTML",
     ("/terms", "terms_of_service"): "static HTML",
@@ -464,6 +471,11 @@ DB_ALLOWLIST: dict[tuple[str, str], str] = {
         "quarantine_link_action",
     ): "#950 quarantine: the token lookup, a conditional single-use UPDATE, then the "
     "approve (phase-one filing with its caps) or reject UPDATE and one activity_log row",
+    (
+        "/s/{token:path}",
+        "public_link_page",
+    ): "#1173 public link: one token-hash lookup joined to its patient, one view-count "
+    "UPDATE, then reads of that one patient (documents, timeline_v, latest_fact_v)",
     ("/api/logout", "api_logout"): "one revocation row, only for a token that verifies",
     (
         "/dashboard/verify",

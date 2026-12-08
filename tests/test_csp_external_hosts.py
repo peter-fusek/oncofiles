@@ -87,6 +87,8 @@ ALLOWED_EXTERNAL: dict[str, dict[str, frozenset[str]]] = {
     "atlas": {},
     # /q/<token> (#950)
     "quarantine_page": {},
+    # #1173 public read-only link page /s/<token>: nothing external
+    "public_link_page": {},
     # /api/inbound-quarantine/preview (#976)
     "quarantine_preview": {},
     # /authorize consent page (#898)
@@ -112,13 +114,17 @@ ROUTE_POLICY = {
 
 # Every literal CSP in src/ (count of "default-src" per file). A new CSP
 # anywhere must be added to `_policies()` and to ALLOWED_EXTERNAL.
-DEFAULT_SRC_LITERALS = {"server.py": 5, "atlas_showcase.py": 1}
+DEFAULT_SRC_LITERALS = {
+    "server.py": 5,
+    "atlas_showcase.py": 1,
+    "public_links.py": 1,  # #1173 the public link page
+}
 
 _LOCAL_SCHEMES = {"data:", "blob:", "mediastream:", "filesystem:"}
 
 
 def _policies() -> dict[str, str]:
-    from oncofiles import server
+    from oncofiles import public_links, server
     from oncofiles.atlas_showcase import ATLAS_CSP
 
     consent = dict(server._CONSENT_HEADERS)[b"content-security-policy"].decode("latin-1")
@@ -127,6 +133,7 @@ def _policies() -> dict[str, str]:
         "dashboard": server._STRICT_DASHBOARD_CSP,
         "atlas": ATLAS_CSP,
         "quarantine_page": server._QUARANTINE_PAGE_CSP,
+        "public_link_page": public_links.PAGE_CSP,
         "quarantine_preview": server.QUARANTINE_PREVIEW_HEADERS["Content-Security-Policy"],
         "oauth_consent": consent,
     }

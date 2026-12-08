@@ -37,6 +37,7 @@ from ._onboarding_state import OnboardingStateMixin
 from ._operational import OperationalMixin
 from ._patients import PatientsMixin
 from ._prompt_log import PromptLogMixin
+from ._public_links import PublicLinksMixin
 from ._trials import TrialsMixin
 from ._usage import UsageDailyMixin
 from ._verification import FactVerificationMixin
@@ -71,6 +72,7 @@ class Database(
     TrialsMixin,
     LifecycleMailMixin,
     PatientMembersMixin,
+    PublicLinksMixin,
     ChatHistoryMixin,
     ChatTraceMixin,
     OcrCacheMixin,

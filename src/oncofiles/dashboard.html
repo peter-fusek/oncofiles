@@ -287,6 +287,30 @@
  </div>
  <div id="members-list" class="members-list"></div>
  <p id="members-status" class="inbound-status" role="status" hidden></p>
+ <!-- #1173 slice B: public read-only links (hidden while the server has them off) -->
+ <div id="links-block" class="links-block" hidden>
+ <h3 data-sk="Odkazy len na čítanie" data-en="Read-only links">Odkazy len na čítanie</h3>
+ <p class="section-lead" data-sk="Odkaz ukáže zoznam dokumentov, časovú os a posledné hodnoty bez prihlásenia. Kto ho má, môže záznamy čítať: zdieľajte ho len s ľuďmi, ktorým dôverujete. Môžete ho kedykoľvek zrušiť." data-en="A link shows the document list, the timeline and the latest values without signing in. Whoever has it can read the records: share it only with people you trust. You can revoke it at any time.">Odkaz ukáže zoznam dokumentov, časovú os a posledné hodnoty bez prihlásenia. Kto ho má, môže záznamy čítať: zdieľajte ho len s ľuďmi, ktorým dôverujete. Môžete ho kedykoľvek zrušiť.</p>
+ <div class="members-invite">
+ <label for="link-label" class="sr-only" data-sk="Označenie odkazu" data-en="Label of the link">Označenie odkazu</label>
+ <input type="text" id="link-label" class="members-email" autocomplete="off" maxlength="40" placeholder="onkológ" data-sk-placeholder="onkológ" data-en-placeholder="oncologist">
+ <label for="link-expiry" class="sr-only" data-sk="Platnosť" data-en="Valid for">Platnosť</label>
+ <select id="link-expiry" class="members-lang" data-change="linkExpiryChanged">
+ <option value="7" data-sk="7 dní" data-en="7 days">7 dní</option>
+ <option value="30" data-sk="30 dní" data-en="30 days">30 dní</option>
+ <option value="90" data-sk="90 dní" data-en="90 days">90 dní</option>
+ <option value="none" data-sk="Bez obmedzenia" data-en="No expiry">Bez obmedzenia</option>
+ </select>
+ <button type="button" class="copy-btn" id="link-create-btn" data-action="createPublicLink" data-sk="Vytvoriť odkaz" data-en="Create link">Vytvoriť odkaz</button>
+ </div>
+ <p id="link-no-expiry-warn" class="inbound-terms links-warn" hidden><label><input type="checkbox" id="link-no-expiry-ok"> <span data-sk="Rozumiem: odkaz bez obmedzenia platí, kým ho nezruším, a kto ho má, môže záznamy čítať." data-en="I understand: a link without expiry works until I revoke it, and whoever has it can read the records.">Rozumiem: odkaz bez obmedzenia platí, kým ho nezruším, a kto ho má, môže záznamy čítať.</span></label></p>
+ <div id="link-new" class="inbound-row" hidden>
+ <code id="link-new-url" class="inbound-address"></code>
+ <div class="inbound-actions"><button type="button" class="copy-btn" data-action="copyPublicLink" data-sk="Kopírovať" data-en="Copy">Kopírovať</button></div>
+ </div>
+ <p id="link-new-note" class="inbound-terms" hidden data-sk="Odkaz sa zobrazí len teraz; uložený je len jeho odtlačok." data-en="The link is shown only now; only its fingerprint is stored.">Odkaz sa zobrazí len teraz; uložený je len jeho odtlačok.</p>
+ <div id="links-list" class="members-list"></div>
+ </div>
  </section>
 
  <!-- Documents -->

@@ -14,6 +14,7 @@ for every API path the dashboard calls an answer of the same shape:
     trial_status ~ GET /api/trial-status   (#950 phase 2, not a trial)
     onboarding ~ GET /api/onboarding   (#1172, invented progress: 4/5, Claude.ai connected)
     members    ~ GET /api/members   (#1173, two invented people with access)
+    public_links ~ GET /api/public-links   (#1173 slice B, one invented link)
     chat_suggestions ~ GET /api/chat/suggestions   (#1023, invented questions)
     chat_script  the scripted demo chat (#1024): per suggested question its
                  pre-written answer + citations, and the one free-text answer;
@@ -938,6 +939,25 @@ def build(showcase_documents: list[dict], version: str) -> dict:
         # #1172: the demo twin of GET /api/onboarding (invented progress: four
         # of five steps done, Claude.ai connected, the first question next)
         "onboarding": _onboarding_demo(),
+        # #1173 slice B: the demo twin of GET /api/public-links (one invented
+        # link, never a token; creating and revoking only explain themselves)
+        "public_links": {
+            "enabled": True,
+            "expiry_days": [7, 30, 90],
+            "default_expiry_days": 7,
+            "links": [
+                {
+                    "id": 1,
+                    "label": "onkológ (ukážka)",
+                    "status": "active",
+                    "created_at": "2027-02-11T09:00:00Z",
+                    "expires_at": "2027-02-18T09:00:00Z",
+                    "revoked_at": None,
+                    "last_used_at": "2027-02-12T16:20:00Z",
+                    "view_count": 3,
+                }
+            ],
+        },
         # #1173: the demo twin of GET /api/members (two invented people with
         # access; inviting, resending and revoking only explain themselves).
         "members": {
