@@ -353,15 +353,19 @@ TEXT_REVIEW_SEED_RUNS = 30
 
 
 def _remember_text_reviews(pid: str, report: dict | None) -> None:
+    from oncofiles.curated.runner import text_review_key
+
     for d in (report or {}).get("documents", []):
         ts = d.get("text_source")
         if d.get("result") == "review_needed" and ts:
-            _text_reviews.setdefault(pid, set()).add((ts.get("id"), ts.get("modified")))
+            key = text_review_key(ts.get("id"), ts.get("modified"), d.get("source"))
+            _text_reviews.setdefault(pid, set()).add(key)
 
 
 async def reviewed_text_sources(db, pid: str) -> frozenset:
-    """(id, modified) of text sources earlier runs sent to review; seeded from
-    the DB once per process, so a restart does not re-classify them."""
+    """``runner.text_review_key`` (id, modified, name) of text sources earlier
+    runs sent to review; seeded from the DB once per process, so a restart
+    does not re-classify them. A renamed or changed file is new work."""
     if pid not in _text_reviews:
         _text_reviews[pid] = set()
         for row in await db.list_curated_runs(patient_id=pid, limit=TEXT_REVIEW_SEED_RUNS):

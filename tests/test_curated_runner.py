@@ -808,18 +808,24 @@ def test_identical_uploads_in_one_run_file_once_and_quarantine_the_rest():
 
 
 def test_text_source_sent_to_review_is_not_reclassified_on_later_runs():
-    from oncofiles.curated.runner import probe
+    from oncofiles.curated.runner import probe, text_review_key
 
     d = FakeDrive()
     d.add("old note\n.txt", d.folder[INBOX], b"BIRTH 03.02.1970", modified=_old(60))
     first = run(d, dry_run=False)
     doc = next(x for x in first.documents if x["source"] == "old note\n.txt")
     assert doc["result"] == "review_needed" and doc["text_source"]["id"]
-    key = (doc["text_source"]["id"], doc["text_source"]["modified"])
+    ts = doc["text_source"]
+    key = text_review_key(ts["id"], ts["modified"], doc["source"])
     again = run(d, dry_run=False, reviewed_text=frozenset({key}))
     assert again.documents == [] and again.awaiting_review
     assert probe(d, d.root, now=NOW, reviewed_text=frozenset({key})).pending == {}
     assert len(probe(d, d.root, now=NOW).pending) == 1  # without the memory it would rerun
+    # a rename is the person's answer (Drive keeps modifiedTime): it is new work
+    d.items[ts["id"]]["name"] = "20270301 old note.txt"
+    assert len(probe(d, d.root, now=NOW, reviewed_text=frozenset({key})).pending) == 1
+    renamed = run(d, dry_run=False, reviewed_text=frozenset({key}))
+    assert [x["source"] for x in renamed.documents] == ["20270301 old note.txt"]
 
 
 # ── Google Docs in the inbox are read through Drive's text export ──
