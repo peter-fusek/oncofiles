@@ -123,20 +123,80 @@ def caller_email_hash(email: str, bearer: str | None = None) -> str | None:
 
 
 _INBOUND_ADDRESS_PURPOSE = b"oncofiles.inbound_address.v1"
+INBOUND_ADDRESS_SECRET_ENV = "INBOUND_ADDRESS_SECRET"
+MCP_CONSENT_SECRET_ENV = "MCP_CONSENT_SECRET"
+# #1221: ``hex:`` + 64 hex chars = the raw 32 key bytes, so infra can pin the
+# CURRENT bearer-derived key and keep every address (and stored hash) stable.
+PINNED_KEY_PREFIX = "hex:"
+_PINNED_KEY_BYTES = 32
+_FINGERPRINT_PURPOSE = b"oncofiles.key_fingerprint.v1"
+FINGERPRINT_CHARS = 12
+
+
+class PinnedKeyFormatError(RuntimeError):
+    """A ``hex:`` secret value is not exactly 64 hex characters (#1221)."""
+
+
+def _decode_pinned(value: str) -> bytes:
+    body = value[len(PINNED_KEY_PREFIX) :].strip()
+    try:
+        raw = bytes.fromhex(body)
+    except ValueError:
+        # from None: never chain an exception that could quote the value
+        raise PinnedKeyFormatError("pinned key is not hex") from None
+    if len(raw) != _PINNED_KEY_BYTES:
+        raise PinnedKeyFormatError("pinned key must be 32 bytes")
+    return raw
+
+
+def override_key_bytes(value: str) -> bytes:
+    """Key bytes of a dedicated secret value: ``hex:<64 hex>`` → those raw
+    bytes; any other non-empty string → its UTF-8 bytes (the original rule)."""
+    if value.startswith(PINNED_KEY_PREFIX):
+        return _decode_pinned(value)
+    return value.encode()
+
+
+def key_fingerprint(key: bytes) -> str:
+    """Short keyed digest of a key (first ``FINGERPRINT_CHARS`` hex chars of
+    ``HMAC(key, purpose)``): lets two keys be compared without printing either."""
+    return hmac.new(key, _FINGERPRINT_PURPOSE, hashlib.sha256).hexdigest()[:FINGERPRINT_CHARS]
+
+
+def inbound_address_override_set() -> bool:
+    return bool(os.environ.get(INBOUND_ADDRESS_SECRET_ENV, ""))
+
+
+def inbound_address_override_pinned() -> bool:
+    return os.environ.get(INBOUND_ADDRESS_SECRET_ENV, "").startswith(PINNED_KEY_PREFIX)
+
+
+def mcp_consent_override_set() -> bool:
+    return bool(os.environ.get(MCP_CONSENT_SECRET_ENV, ""))
+
+
+def derived_inbound_address_key(bearer: str | None = None) -> bytes:
+    """The bearer-derived address key, ignoring ``INBOUND_ADDRESS_SECRET``
+    (what a pinned value must equal; used only by the check, #1221)."""
+    return _derive(_INBOUND_ADDRESS_PURPOSE, bearer)
 
 
 def inbound_address_key(bearer: str | None = None) -> bytes:
     """Key for the patient document e-mail address token (#950).
 
-    ``token = base32(HMAC(key, f"{patient_id}:{version}"))[:10]``; the DB keeps
+    ``token = base32(HMAC(key, f"{patient_id}:{version}"))[:6]``; the DB keeps
     only a keyed hash of it. Override with ``INBOUND_ADDRESS_SECRET`` so the
     addresses survive a rotation of ``MCP_BEARER_TOKEN`` (the derived key
-    changes with it, and with it every patient's address).
+    changes with it, and with it every patient's address). To move an existing
+    deployment without changing any address, set it to ``hex:`` + the current
+    derived key (#1221, ``python -m oncofiles.inbound_secret_check``). A
+    malformed ``hex:`` value raises ``PinnedKeyFormatError``, never a silent
+    fallback to the bearer.
     """
-    override = os.environ.get("INBOUND_ADDRESS_SECRET", "")
+    override = os.environ.get(INBOUND_ADDRESS_SECRET_ENV, "")
     if override:
-        return override.encode()
-    return _derive(_INBOUND_ADDRESS_PURPOSE, bearer)
+        return override_key_bytes(override)
+    return derived_inbound_address_key(bearer)
 
 
 _INBOUND_TOKEN_HASH_PURPOSE = b"oncofiles.inbound_token_hash.v1"
