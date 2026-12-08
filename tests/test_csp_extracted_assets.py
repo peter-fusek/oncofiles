@@ -230,6 +230,10 @@ async def test_dashboard_js_route_serves_extracted_file():
 # the pre-#501 permissive policy that allows their inline <style>, inline
 # <script> (gtag bootstrap, lang switch, JSON-LD), and inline event-handler
 # attributes (CTA tab buttons) to keep working.
+#
+# #1027: `_csp_for_path` is only the middleware's fallback. The routes in
+# `csp_hashes.HASHED_PATHS` (landing, legal) set their own policy with sha256
+# hashes instead of script-src 'unsafe-inline' (tests/test_1027_pentest_low.py).
 
 
 @pytest.mark.parametrize(

@@ -8,7 +8,7 @@ Over real HTTP (uvicorn on 127.0.0.1, the production app built by
 * anonymous ``initialize`` (and ``notifications/initialized``) stay 401: a
   200 there made Claude.ai pre-select "No sign-in" for a new connector;
 * ``tools/call`` and any other method, a batch mixing in one, a body that is
-  not JSON or too long → 401 with ``WWW-Authenticate`` (as before);
+  not JSON, too long or holding a duplicate key (#1027) → 401 with ``WWW-Authenticate`` (as before);
 * an invalid token is NOT treated as anonymous (401, so clients re-auth);
 * ``MCP_ANON_TOOLS_LIST=false`` → 401 for everything anonymous;
 * authenticated calls and /ops/mcp are unchanged.
@@ -91,6 +91,32 @@ def test_not_json_is_refused():
     assert not mcp_anon.anonymous_allowed(b"\xff\xfe")
 
 
+# #1027: a duplicate key anywhere is never anonymous (the Brevo route's rule).
+DUP_METHOD = b'{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "method": "tools/list"}'
+DUP_NESTED = b'{"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"k": "x", "k": "y"}}'
+DUP_IN_BATCH = (
+    b'[{"jsonrpc": "2.0", "id": 1, "method": "tools/list"},'
+    b' {"jsonrpc": "2.0", "jsonrpc": "2.0", "id": 2, "method": "tools/list"}]'
+)
+
+
+@pytest.mark.parametrize(
+    "raw", [DUP_METHOD, DUP_NESTED, DUP_IN_BATCH], ids=["method", "nested", "batch"]
+)
+def test_duplicate_keys_are_refused(raw):
+    # the stdlib parser alone (last key wins) accepts these bodies
+    assert json.loads(raw)
+    assert not mcp_anon.anonymous_allowed(raw)
+    with pytest.raises(ValueError):
+        mcp_anon.parse_strict(raw)
+
+
+def test_strict_parser_keeps_ordinary_bodies():
+    body = json.dumps({**LIST, "params": {"cursor": "x", "nested": {"a": 1}}}).encode()
+    assert mcp_anon.parse_strict(body) == json.loads(body)
+    assert mcp_anon.anonymous_allowed(body)
+
+
 @pytest.mark.parametrize("value", ["false", "0", "no", "OFF", " False "])
 def test_switch_off_values(monkeypatch, value):
     monkeypatch.setenv(mcp_anon.ENV_SWITCH, value)
@@ -165,8 +191,18 @@ async def test_anonymous_handshake_stays_401(live_server, body):  # noqa: F811
         ({"jsonrpc": "2.0", "id": 4, "method": "resources/list", "params": {}}, None),
         (None, b"{not json"),
         (None, json.dumps(LIST).encode() + b" " * (mcp_anon.ANON_MAX_BODY_BYTES + 1)),
+        (None, DUP_METHOD),
+        (None, DUP_NESTED),
     ],
-    ids=["tools-call", "mixed-batch", "resources", "not-json", "too-long"],
+    ids=[
+        "tools-call",
+        "mixed-batch",
+        "resources",
+        "not-json",
+        "too-long",
+        "duplicate-method",
+        "duplicate-nested",
+    ],
 )
 async def test_anything_else_anonymous_is_401(live_server, body, raw):  # noqa: F811
     r = await _post(f"{live_server}/mcp", body, raw=raw)

@@ -61,6 +61,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
+from oncofiles.csp_hashes import HASHED_PATHS, with_script_hashes
+
 logger = logging.getLogger(__name__)
 
 SK = "sk"
@@ -1067,6 +1069,17 @@ def _header(scope, name: bytes) -> str:
     return ""
 
 
+def _rehash_csp(headers: list, html: str) -> list:
+    """A route's own hash-based CSP (#1027) recomputed for ``html``; a
+    response without one is returned unchanged."""
+    out = []
+    for k, v in headers:
+        if k.lower() == b"content-security-policy":
+            v = with_script_hashes(v.decode("latin-1"), html).encode("latin-1")
+        out.append((k, v))
+    return out
+
+
 async def _send_simple(send, status: int, body: bytes, media_type: str, extra=()) -> None:
     headers = [
         (b"content-type", media_type.encode("latin-1")),
@@ -1157,6 +1170,10 @@ class SiteLangMiddleware:
                     body = rendered
                     headers = [(k, v) for k, v in headers if k.lower() != b"content-length"]
                     headers.append((b"content-length", str(len(body)).encode("latin-1")))
+                    if scope.get("path") in HASHED_PATHS:
+                        # #1027: the route hashed its own inline scripts;
+                        # hash the RENDERED body instead
+                        headers = _rehash_csp(headers, rendered.decode("utf-8"))
                     start = dict(start, headers=headers)
             await send(start)
             await send({"type": "http.response.body", "body": body})
