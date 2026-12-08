@@ -188,7 +188,10 @@ async def test_forged_caregiver_is_quarantined_with_a_warning(idb, drive, mails)
     assert note["to"] == [CARER]  # the real caregiver, never a reply "to the sender"
     # infra review of #970: no approve link for an unverified claim of the
     # caregiver's own address; reject + the dashboard only
-    assert "not signed by your mail provider" in note["text"]
+    # one language per mail (#1262): this caregiver's notice is Slovak
+    assert note["sender"].lang == "sk"
+    assert "váš poskytovateľ pošty ju nepodpísal" in note["text"]
+    assert "not signed by your mail provider" not in note["text"]
     assert "Approve:" not in note["text"] and "Schváliť:" not in note["text"]
     assert len(set(links(note["text"]))) == 1 and "/dashboard" in note["text"]
     tokens = await rows(idb, "SELECT action FROM inbound_quarantine_tokens")
@@ -650,8 +653,11 @@ async def test_pending_item_six_days_old_does_not_expire(idb, drive, mails):
 async def test_notice_says_seven_days_then_the_trash(idb, drive, mails):
     await quarantine_one(idb)
     body = notices(mails)[0]["text"]
-    assert "do 7 dní" in body and "within 7 days" in body
-    assert "na 30 dní do koša" in body and "trash for 30 days" in body
+    # one language per mail (#1262): Slovak here, English from the builder
+    assert "do 7 dní" in body and "na 30 dní do koša" in body
+    assert "within 7 days" not in body
+    english = inbound_quarantine.notice_text([], 0, "en")[1]
+    assert "within 7 days" in english and "trash for 30 days" in english
     assert "valid for 7 days" not in body
 
 

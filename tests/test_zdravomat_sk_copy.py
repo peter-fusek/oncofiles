@@ -183,25 +183,44 @@ async def test_english_legal_pages_keep_oncofiles():
 # ── e-mails ──────────────────────────────────────────────────────────────
 
 
-def test_slovak_mail_halves_say_zdravomat_english_halves_oncofiles():
+def test_slovak_mails_say_zdravomat_english_mails_oncofiles():
+    """#1262: one language per mail, so one brand per mail; the subject has no
+    brand prefix (the From name carries it)."""
     from collections import Counter
 
     from oncofiles import inbound_email, inbound_welcome, trial_funnel
 
-    texts = [
-        inbound_email.receipt_text(1, Counter()),
-        inbound_welcome.welcome_text(1, Counter(), "jana-abc123@docs.example"),
-        inbound_welcome.not_open_text(),
-        inbound_welcome.trial_ended_text(),
-        trial_funnel.ready_text(2),
-        trial_funnel.end_text(),
-    ]
-    for subject, body in texts:
-        sk_subject, en_subject = subject.split(" / ")
-        assert sk_subject.startswith("Zdravomat: ") and en_subject.startswith("Oncofiles: ")
-        sk_half, en_half = body.split("\n\n---\n\n")
-        assert "Oncofiles" not in sk_half
-        assert "Zdravomat" not in en_half.replace("Zdravomat / Oncofiles", "")
+    def mails(lang):
+        return [
+            inbound_email.receipt_text(1, Counter(), lang),
+            inbound_welcome.welcome_text(1, Counter(), "jana-abc123@docs.example", lang),
+            inbound_welcome.trial_ended_text(lang),
+            trial_funnel.ready_text(2, lang),
+            trial_funnel.end_text(lang),
+        ]
+
+    for lang, brand, other in (("sk", "Zdravomat", "Oncofiles"), ("en", "Oncofiles", "Zdravomat")):
+        for subject, body in mails(lang):
+            assert " / " not in subject and ": " not in subject
+            assert "Zdravomat" not in subject and "Oncofiles" not in subject
+            assert "\n---\n" not in body
+            assert other not in body
+            assert body.endswith(f"\n\n{brand}\n")
+
+
+def test_the_reply_to_a_stranger_keeps_both_languages():
+    """#1262: nothing is known about a stranger at welcome@, so that one reply
+    stays in both languages, Slovak first; its subject has no brand prefix."""
+    from oncofiles import inbound_welcome
+
+    subject, body = inbound_welcome.not_open_text()
+    sk_subject, en_subject = subject.split(" / ")
+    assert "Zdravomat" not in subject and "Oncofiles" not in subject
+    assert sk_subject and en_subject
+    sk_half, en_half = body.split("\n\n---\n\n")
+    assert "Dobrý deň" in sk_half and "Oncofiles" not in sk_half
+    assert "Hello" in en_half
+    assert "Zdravomat" not in en_half.replace("Zdravomat / Oncofiles", "")
 
 
 # ── assets ───────────────────────────────────────────────────────────────

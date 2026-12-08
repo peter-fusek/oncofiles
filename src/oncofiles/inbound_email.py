@@ -1768,34 +1768,32 @@ TERMS_SENTENCE_EN = (
 )
 
 
-def receipt_text(accepted: int, skipped: Counter) -> tuple[str, str]:
-    """(subject, body): counts and reason codes only, never a name or file name."""
-    subject = "Zdravomat: dokumenty prijaté / Oncofiles: documents received"
-    lines_sk = [
-        "Dobrý deň,",
-        "",
-        f"prijali sme {accepted} súbor(ov) na spracovanie.",
-    ]
-    lines_en = ["Hello,", "", f"we received {accepted} file(s) for processing."]
-    if skipped:
-        lines_sk.append(f"Preskočené: {sum(skipped.values())}")
-        lines_en.append(f"Skipped: {sum(skipped.values())}")
-        for code, n in sorted(skipped.items()):
-            sk, en = REASON_TEXT.get(code, (code, code))
-            lines_sk.append(f"  - {sk} ({code}): {n}")
-            lines_en.append(f"  - {en} ({code}): {n}")
-    lines_sk += [
-        "",
-        "Prijaté súbory idú bez zmeny do priečinka pacienta a spracujú sa automaticky.",
-        TERMS_SENTENCE_SK,
-    ]
-    lines_en += [
-        "",
-        "Accepted files go unchanged into the patient folder and are processed automatically.",
-        TERMS_SENTENCE_EN,
-    ]
-    body = "\n".join(lines_sk) + "\n\n---\n\n" + "\n".join(lines_en) + "\n\nZdravomat / Oncofiles\n"
-    return subject, body
+def receipt_text(accepted: int, skipped: Counter, lang: str = "en") -> tuple[str, str]:
+    """(subject, body) in ONE language (``lang``: "sk", anything else English):
+    counts and reasons in plain words only, never a name, a file name or an
+    internal reason code (#1262)."""
+    from oncofiles import mail_text
+
+    lang = mail_text.mail_lang(lang)
+    files = mail_text.count_phrase(lang, accepted, mail_text.FILES)
+    if lang == "sk":
+        subject = f"Prijali sme {files}" if accepted else "Súbory sme nemohli prijať"
+        lines = ["Dobrý deň,", "", f"prijali sme {files} na spracovanie."]
+        closing = [
+            "",
+            "Prijaté súbory idú bez zmeny do priečinka pacienta a spracujú sa automaticky.",
+            TERMS_SENTENCE_SK,
+        ]
+    else:
+        subject = f"We received {files}" if accepted else "We could not accept your files"
+        lines = ["Hello,", "", f"we received {files} for processing."]
+        closing = [
+            "",
+            "Accepted files go unchanged into the patient folder and are processed automatically.",
+            TERMS_SENTENCE_EN,
+        ]
+    lines += mail_text.reason_lines(lang, skipped, REASON_TEXT)
+    return subject, mail_text.assemble(lang, lines + closing)
 
 
 async def _send_receipt(
@@ -1817,19 +1815,22 @@ async def _send_receipt(
         _state.counters["reply_throttled"] += 1
         return False
     _state.last_reply[th] = now
+    if sender is None:
+        sender = mailer.sender_for("en")
+    # one language per mail: the text follows the sender's language (#1262)
     if welcome_address is not None:
         from oncofiles.inbound_welcome import welcome_text
 
-        subject, body = welcome_text(accepted, skipped, welcome_address)
+        subject, body = welcome_text(accepted, skipped, welcome_address, sender.lang)
     else:
-        subject, body = receipt_text(accepted, skipped)
+        subject, body = receipt_text(accepted, skipped, sender.lang)
     sent = await mailer.send_mail(
         [to],
         subject,
         body,
         tags=["inbound_welcome" if welcome_address is not None else "inbound_receipt"],
         headers={"Auto-Submitted": "auto-replied"},  # RFC 3834: never answered by robots
-        sender=sender if sender is not None else mailer.sender_for("en"),
+        sender=sender,
     )
     _state.counters["reply_sent" if sent else "reply_failed"] += 1
     return sent
