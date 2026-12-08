@@ -152,6 +152,15 @@ OCR_ORIENTATION: str = os.environ.get("LOCAL_LLM_OCR_ORIENTATION", "prefilter").
 # env, default off (the OCR request is byte-identical); only the exact value
 # ``true`` turns it on. The ``LOCAL_LLM_`` prefix reaches the re-OCR child.
 OCR_STAMP_MARKER: bool = os.environ.get("LOCAL_LLM_OCR_STAMP_MARKER", "").strip().lower() == "true"
+# Visit transcripts named by a recording app with month and day only
+# ("12-02 Title.txt"): the year is taken from the file's own time, but only
+# when exactly one reading of the two numbers falls within the last
+# ``transcript.NAME_MD_MAX_AGE_DAYS`` days before it (maintainer request
+# 2026-12-08, curated/transcript.py). Default on; only the exact value
+# ``false`` turns it off (such a file then waits with ``transcript_no_date``).
+TRANSCRIPT_NAME_MONTH_DAY: bool = (
+    os.environ.get("CURATED_TRANSCRIPT_NAME_MONTH_DAY", "true").strip().lower() != "false"
+)
 # Stricter handwriting rule (#1096): the OCR prompt says that only a page whose
 # MAIN text is handwritten is '[handwritten]' (a signature, initials, a short
 # note or a stamp never count; typewriter / monospace is print), and a long,

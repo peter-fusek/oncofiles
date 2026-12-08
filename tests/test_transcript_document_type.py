@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import ast
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from oncofiles import source_refs, vocab
+from oncofiles import config, source_refs, vocab
 from oncofiles.chat import core
 from oncofiles.curated import indexer, review_codes, transcript, verifier
 from oncofiles.curated import verifier_clinical as vc
@@ -79,6 +79,13 @@ def test_speaker_and_bracket_transcripts_are_detected():
     assert transcript.is_transcript("export.txt", brackets)
     crlf = chr(0xFEFF) + talk().replace("\n", "\r\n")  # a Windows export with a BOM
     assert transcript.is_transcript("export.TXT", crlf)
+    # time first, then the speaker (another app's export)
+    time_first = "\n".join(
+        f"{s} Speaker {i % 2 + 1}\n{said}\n"
+        for i, (s, said) in enumerate(zip(STAMPS, TALK, strict=True))
+    )
+    assert transcript.is_transcript("export.txt", time_first)
+    assert transcript.markers(time_first) == transcript.markers(talk())
 
 
 @pytest.mark.parametrize(
@@ -91,6 +98,8 @@ def test_speaker_and_bracket_transcripts_are_detected():
         ("navsteva.pdf", talk()),  # not a text source
         ("navsteva.csv", talk()),  # a table export, not a note
         ("navsteva.txt", "\n".join(f"Speaker 1 {s} text" for s in STAMPS)),  # text on it
+        ("navsteva.txt", "\n".join(f"{s} Speaker 1 text" for s in STAMPS)),  # same, time first
+        ("lieky.txt", "07:10 kvapky\n13:40 kvapky\n21:05 kvapky\n"),  # clock times, no speaker
     ],
 )
 def test_other_texts_are_not_transcripts(name, text):
@@ -133,6 +142,59 @@ def test_no_usable_date_keeps_it_for_review():
         iso, why = transcript.transcript_date(name, text)
         assert iso is None, (name, text)
         assert review_codes.code_of(why) == "transcript_no_date"
+
+
+# ── a recording app's name with month and day only ──────────────────────
+
+MD_NAME = f"{MONTH:02d}-{DAY:02d} Lekarska konzultacia-transcript.txt"
+SEEN = date(YEAR, MONTH, DAY + 6)  # the file's own day, six days after the visit
+WINDOW = timedelta(days=transcript.NAME_MD_MAX_AGE_DAYS)
+
+
+@pytest.mark.parametrize(
+    ("name", "seen", "expected"),
+    [
+        (MD_NAME, SEEN, VISIT_ISO),  # month-day; day-month would be months earlier
+        (MD_NAME.replace("-", ".", 1), SEEN, VISIT_ISO),  # a dot between them
+        (MD_NAME, VISIT, VISIT_ISO),  # exported the same day
+        (MD_NAME, VISIT + WINDOW, VISIT_ISO),  # the last day of the window, across the year
+        (MD_NAME, VISIT + WINDOW + timedelta(days=1), None),  # too long ago to be sure
+        (MD_NAME, date(YEAR, MONTH, DAY - 1), None),  # only last year's day is not after it
+        (MD_NAME, None, None),  # no file time
+        ("11-12 Kontrola.txt", date(YEAR, 12, 12), None),  # both readings fit: never a pick
+        ("25-12 Kontrola.txt", date(YEAR, 12, 28), f"{YEAR}-12-25"),  # only day-month is a day
+        ("31-02 Kontrola.txt", date(YEAR, 3, 3), None),  # no such day either way
+        (f"Kontrola {MONTH:02d}-{DAY:02d}.txt", SEEN, None),  # not at the start of the name
+        (f"{MONTH:02d}-{DAY:02d}-{YEAR} Kontrola.txt", SEEN, None),  # part of a longer date
+        (f"{MONTH:02d}-{DAY:02d}Kontrola.txt", SEEN, None),  # glued to the title
+    ],
+)
+def test_a_month_and_day_name_gets_its_year_only_when_unambiguous(name, seen, expected):
+    assert transcript.name_month_day(name, seen) == expected
+
+
+def test_assess_uses_the_file_time_only_for_a_month_and_day_name(monkeypatch):
+    modified = f"{SEEN.isoformat()}T10:00:00.000Z"
+    a = transcript.assess(contract(), MD_NAME, talk(), today=TODAY, modified=modified)
+    assert a.doc_date == VISIT_ISO and a.reasons == () and a.year_from_file_time
+    # a printed date still wins and is never mixed with the name rule
+    full = transcript.assess(
+        contract(), MD_NAME, talk(first=f"Dátum: {OTHER_ISO}"), today=TODAY, modified=modified
+    )
+    assert full.doc_date == OTHER_ISO and not full.year_from_file_time
+    # the file time is never later than today
+    early = date(YEAR, MONTH, DAY - 1)
+    assert (
+        transcript.assess(contract(), MD_NAME, talk(), today=early, modified=modified).doc_date
+        is None
+    )
+    for kwargs in ({}, {"modified": ""}, {"modified": "yesterday"}):  # no usable file time
+        none = transcript.assess(contract(), MD_NAME, talk(), today=TODAY, **kwargs)
+        assert none.doc_date is None and not none.year_from_file_time
+        assert [review_codes.code_of(r) for r in none.reasons] == ["transcript_no_date"]
+    monkeypatch.setattr(config, "TRANSCRIPT_NAME_MONTH_DAY", False)
+    off = transcript.assess(contract(), MD_NAME, talk(), today=TODAY, modified=modified)
+    assert off.doc_date is None and not off.year_from_file_time
 
 
 def test_a_name_and_a_line_that_agree_count_once():
@@ -236,6 +298,17 @@ def test_a_dated_transcript_is_filed_as_transcript():
     assert d.items[src]["parent"] == d.folder[FOLDER] and d.items[src]["name"] == FILED
     assert not any(n.endswith(".txt.md") for n in d.names(d.folder[FOLDER]))  # no sidecar
     assert model.calls == 1
+
+
+def test_a_month_and_day_named_transcript_is_filed_with_a_flag():
+    d = _drive()
+    modified = f"{SEEN.isoformat()}T10:00:00.000Z"
+    src = d.add(MD_NAME, d.folder[INBOX], talk().encode(), modified=modified)
+    r = _run(d, Model())
+    [doc] = r.documents
+    assert doc["result"] == "filed" and doc["to"] == f"{FOLDER}/{FILED}"
+    assert d.items[src]["name"] == FILED
+    assert any(transcript.MONTH_DAY_FLAG in flag for flag in r.flags)
 
 
 def test_the_dry_run_plans_the_same_and_writes_nothing():
