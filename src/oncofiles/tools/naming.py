@@ -10,6 +10,7 @@ from fastmcp import Context
 
 from oncofiles.config import DOC_QUERY_LIMIT
 from oncofiles.filename_parser import is_corrupted_filename, is_standard_format, rename_to_standard
+from oncofiles.files_api import name_len
 from oncofiles.tools._helpers import _get_db, _get_gdrive, _resolve_patient_id
 
 logger = logging.getLogger(__name__)
@@ -142,14 +143,14 @@ async def rename_documents_to_standard(
             from oncofiles.filename_parser import CATEGORY_FILENAME_TOKENS
             from oncofiles.patient_context import get_patient_name
 
+            if not doc.document_date:
+                # Never invent a date (#930, #544): no created_at, no literal
+                # placeholder. Keep the name until a date is known.
+                stats["skipped"] += 1
+                continue
             patient = get_patient_name(pid).replace(" ", "") or "Patient"
             cat_token = CATEGORY_FILENAME_TOKENS.get(doc.category, "Other")
-            if doc.document_date:
-                date_str = doc.document_date.strftime("%Y%m%d")
-            elif doc.created_at:
-                date_str = doc.created_at.strftime("%Y%m%d")
-            else:
-                date_str = "20260201"
+            date_str = doc.document_date.strftime("%Y%m%d")
             inst = doc.institution or "Unknown"
             desc = en_desc or doc.description or "Document"
             desc = re.sub(r"[^a-zA-Z0-9]", "", desc)[:60]
@@ -243,7 +244,9 @@ async def rename_documents_to_standard(
 
                 # Update DB filename (keep original_filename for rollback)
                 await db.update_document_filename(doc_id, new_name)
-                logger.info("Renamed doc %d: '%s' → '%s'", doc_id, doc.filename, new_name)
+                logger.info(
+                    "Renamed doc %d: %s → %s", doc_id, name_len(doc.filename), name_len(new_name)
+                )
                 stats["renamed"] += 1
 
             except Exception:

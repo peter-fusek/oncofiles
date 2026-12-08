@@ -271,6 +271,11 @@ async def backfill_missing_institutions(db) -> dict:
         rows = await cursor.fetchall()
     for row in rows:
         stats["checked"] += 1
+        # Never for a curated or Drive-only row (#930): their institution comes
+        # from the README contract / printed text only, on every path here.
+        if _institution_fallback_excluded(row["id"], row["file_id"]):
+            stats["skipped_curated"] += 1
+            continue
         try:
             meta = _json.loads(row["structured_metadata"])
         except (ValueError, TypeError):
@@ -284,11 +289,7 @@ async def backfill_missing_institutions(db) -> dict:
             # for the allowlisted categories only (#404 Option B).
             cat = (row["category"] or "").lower()
             pid = row["patient_id"]
-            # Never for a curated or Drive-only row (#930).
             if cat in _PRIMARY_CLINIC_FALLBACK_CATEGORIES and pid:
-                if _institution_fallback_excluded(row["id"], row["file_id"]):
-                    stats["skipped_curated"] += 1
-                    continue
                 inst = _primary_institution_for_patient(pid)
                 from_fallback = bool(inst)
         if inst:
