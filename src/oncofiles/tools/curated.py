@@ -5567,6 +5567,7 @@ async def _scorecard_job(
     model: str | None = None,
     reasoning_effort: str | None = None,
     code_proposals: str | None = None,
+    imaging_crop: str | None = None,
 ) -> None:
     """Run the existing extractors + verifiers over a fixed document set and
     score them (#773). DRY RUN: no facts, no Drive; the only write is the
@@ -5594,6 +5595,10 @@ async def _scorecard_job(
     cfg = llm_extract_call.settings(thinking, sampling, timeout_s, reasoning_marker,
                                     model=model, reasoning_effort=reasoning_effort,
                                     code_proposals=code_proposals)  # fmt: skip
+    if imaging_crop is not None:  # #1137 v21, this dry job only
+        cfg = dataclasses.replace(cfg, imaging_crop=imaging_crop == "on")
+    crop_on = lx.IMAGING_CROP_DEFAULT if imaging_crop is None else imaging_crop == "on"
+    clinical_version = lx.extractor_version(crop_on)
     parallel = llm_extract_call.parallel_docs(parallel_docs)
     cards: list[dict] = []
     stopped = False
@@ -5627,7 +5632,7 @@ async def _scorecard_job(
         prev_report = (prev or {}).get("report") or {}
         versions = scorecard.versions(
             extractor=llm_extract.EXTRACTOR_VERSION, verifier=verifier.VERIFIER_VERSION,
-            clinical_extractor=lx.EXTRACTOR_VERSION,
+            clinical_extractor=clinical_version,
             clinical_verifier=verifier_clinical.CLINICAL_VERIFIER_VERSION,
             # #1162: a routed extraction model is another definition, like an override
             model=model if model is not None else _extract_route_label(),
@@ -5640,16 +5645,19 @@ async def _scorecard_job(
         job.update(state="done", report={
             "dry_run": True, "scorecard": scorecard.SCORECARD_VERSION, "label": label,
             "partial": stopped, "versions": versions,
-            "extractors": {"clinical": lx.EXTRACTOR_VERSION,
+            "extractors": {"clinical": clinical_version,
                            "clinical_verifier": verifier_clinical.CLINICAL_VERIFIER_VERSION,
                            "lab": llm_extract.EXTRACTOR_VERSION,
                            "lab_verifier": verifier.VERIFIER_VERSION},
             "settings": {**cfg.report(), "parallel_docs": parallel,
+                         "imaging_crop": "on" if crop_on else "off",
                          "model": model or _extract_route_label() or llm.model_id(),
                          "reasoning_effort": reasoning_effort or llm.DEFAULT_REASONING_EFFORT,
-                         "overrides": _overrides(thinking, sampling, timeout_s, reasoning_marker,
-                                                 parallel_docs, model, reasoning_effort,
-                                                 code_proposals)},
+                         "overrides": {**_overrides(thinking, sampling, timeout_s,
+                                                    reasoning_marker, parallel_docs, model,
+                                                    reasoning_effort, code_proposals),
+                                       **({"imaging_crop": imaging_crop}
+                                          if imaging_crop is not None else {})}},
             "totals": totals,
             "compared_to": {"row_id": prev["id"], "label": prev_report.get("label"),
                             "finished_at": prev.get("finished_at")} if prev else None,
@@ -5692,6 +5700,7 @@ async def curated_extraction_scorecard(
     model: str | None = None,
     reasoning_effort: str | None = None,
     code_proposals: str | None = None,
+    imaging_crop: str | None = None,
 ) -> str:
     """DRY RUN extraction scorecard (#773): measure the LOCAL-model extractors
     on a fixed set of curated documents, as counts and codes only.
@@ -5757,6 +5766,12 @@ async def curated_extraction_scorecard(
             lab documents of this job (#814, see curated_llm_extract_preview).
             While effectively on, ``versions.code_proposals`` is "on" (another
             definition) and ``totals.code_proposals`` sums the counts.
+        imaging_crop: "on" | "off" | null (#1137 v21, this dry job only): the
+            clinical extractor's imaging crop with its whole-page fallback.
+            null = the deployed default (``LLM_CLINICAL_IMAGING_CROP``, off =
+            the v19 request). ``versions.clinical_extractor_version`` is the
+            version of the request the job sent (v21 with the crop), so a v19
+            baseline is another definition; echoed in ``settings``.
     """
     from oncofiles import config
     from oncofiles.curated import llm, llm_extract_call
@@ -5771,6 +5786,9 @@ async def curated_extraction_scorecard(
         reasoning_effort,
         code_proposals,
     )
+    if imaging_crop is not None and imaging_crop not in ("on", "off"):
+        return json.dumps({"error": f"imaging_crop must be 'on', 'off' or null, "
+                           f"got {imaging_crop!r}"})  # fmt: skip
     for name, value in (("label", label), ("compare_to_label", compare_to_label)):
         if value is not None and not _SCORECARD_LABEL.fullmatch(str(value)):
             return json.dumps({"error": f"{name} must be 1-60 letters, digits or . _ : - "
@@ -5838,6 +5856,7 @@ async def curated_extraction_scorecard(
                 thinking=thinking, sampling=sampling, timeout_s=timeout_s,
                 reasoning_marker=reasoning_marker, parallel_docs=parallel_docs,
                 model=model, reasoning_effort=reasoning_effort, code_proposals=code_proposals,
+                imaging_crop=imaging_crop,
             )
         )  # fmt: skip
     return json.dumps(_public_job(pid), ensure_ascii=False)
