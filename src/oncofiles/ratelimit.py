@@ -264,13 +264,21 @@ DEFAULT_MCP_CONCURRENCY = 4
 CAPABILITY_LINK_CLASSES = frozenset({QLINK, SLINK})
 
 
-def _neutral_body(route_class: str, scope) -> tuple[bytes, list[tuple[bytes, bytes]]]:
-    """The route's own neutral page and headers for a refused capability link."""
+def _neutral_body(
+    route_class: str, scope, rate_limited: bool = False
+) -> tuple[bytes, list[tuple[bytes, bytes]]]:
+    """The route's own neutral page and headers for a refused capability link.
+
+    For ``slink`` a rate-limit refusal gets its own "too many requests, try
+    again in a minute" page (#1220: never the "link not valid" page, which a
+    flood of random tokens would otherwise show a doctor with a valid link);
+    any other refusal (body cap) the route's neutral page."""
     if route_class == SLINK:
         from oncofiles import public_links
 
         lang = public_links.page_lang(_header(scope, b"accept-language") if scope else "")
-        body = public_links.gone_page(lang).encode()
+        page = public_links.busy_page if rate_limited else public_links.gone_page
+        body = page(lang).encode()
         headers = public_links.PAGE_HEADERS
     else:
         from oncofiles.server import _quarantine_neutral
@@ -284,8 +292,10 @@ def _neutral_body(route_class: str, scope) -> tuple[bytes, list[tuple[bytes, byt
     return body, out
 
 
-async def _neutral_link_page(send, route_class: str, retry_after, scope) -> None:
-    body, headers = _neutral_body(route_class, scope)
+async def _neutral_link_page(
+    send, route_class: str, retry_after, scope, rate_limited: bool = False
+) -> None:
+    body, headers = _neutral_body(route_class, scope, rate_limited)
     if retry_after is not None:
         headers.append((b"retry-after", str(retry_after).encode()))
     headers.append((b"content-length", str(len(body)).encode()))
@@ -677,8 +687,12 @@ class RateLimitMiddleware:
             # #1173 / Traefik: the proxy logs the path of every 4xx/5xx, and a
             # capability link carries its token in the path. A refusal of
             # these two classes answers 200 with the route's own neutral page
-            # (+ Retry-After when known), never a status the proxy logs.
-            await _neutral_link_page(send, route_class, retry_after, scope)
+            # (+ Retry-After when known), never a status the proxy logs. A
+            # rate-limit refusal of /s gets its own "try again" page (#1220);
+            # 200, not 429, for the same access-log reason.
+            await _neutral_link_page(
+                send, route_class, retry_after, scope, rate_limited=status == 429
+            )
             return
         headers = []
         if route_class in _JSON_CLASSES:

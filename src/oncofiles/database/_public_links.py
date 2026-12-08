@@ -20,6 +20,13 @@ _COLS = """id, patient_id, token_hash, label, created_by_hash, created_at, expir
 
 _NOW = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
 
+# #1220: no link lives longer than 90 days. ``expires_at`` > now, or, for a
+# row written before the cap without an expiry, ``created_at`` > now - 90 days
+# (params: now, legacy cutoff). A NULL cutoff makes such a row never live.
+_LIVE_EXPIRY = (
+    "((expires_at IS NOT NULL AND expires_at > ?) OR (expires_at IS NULL AND created_at > ?))"
+)
+
 
 class PublicLinksMixin(DatabaseBase):
     async def insert_public_link(
@@ -59,13 +66,21 @@ class PublicLinksMixin(DatabaseBase):
         return dict(row) if row else None
 
     async def count_public_links(
-        self, *, patient_id: str, live_at: str | None = None, created_since: str | None = None
+        self,
+        *,
+        patient_id: str,
+        live_at: str | None = None,
+        legacy_cutoff: str | None = None,
+        created_since: str | None = None,
     ) -> int:
+        """``live_at`` counts live links only; a row without ``expires_at``
+        (written before the #1220 cap) is live while created after
+        ``legacy_cutoff`` (None = never live)."""
         sql = "SELECT COUNT(*) FROM public_links WHERE patient_id = ?"
         params: list = [patient_id]
         if live_at is not None:
-            sql += " AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)"
-            params.append(live_at)
+            sql += f" AND revoked_at IS NULL AND {_LIVE_EXPIRY}"
+            params.extend([live_at, legacy_cutoff])
         if created_since is not None:
             sql += " AND created_at >= ?"
             params.append(created_since)
@@ -81,15 +96,33 @@ class PublicLinksMixin(DatabaseBase):
         await self.db.commit()
         return bool(cursor.rowcount)
 
-    async def live_public_link(self, *, token_hash: str, now: str) -> dict | None:
+    async def renew_public_link(
+        self, link_id: int, *, patient_id: str, expires_at: str, now: str, legacy_cutoff: str
+    ) -> bool:
+        """Set a new ``expires_at`` on a LIVE link of this patient (not revoked,
+        not expired at ``now``); False when there is no such row."""
+        cursor = await self.db.execute(
+            f"""UPDATE public_links SET expires_at = ?, updated_at = {_NOW}
+                 WHERE id = ? AND patient_id = ? AND revoked_at IS NULL AND {_LIVE_EXPIRY}""",
+            (expires_at, link_id, patient_id, now, legacy_cutoff),
+        )
+        await self.db.commit()
+        return bool(cursor.rowcount)
+
+    async def live_public_link(
+        self, *, token_hash: str, now: str, legacy_cutoff: str | None = None
+    ) -> dict | None:
         """The row of this token hash when not revoked, not expired and its
-        patient is active; else None."""
+        patient is active; else None. Read-only (one SELECT)."""
+        live = _LIVE_EXPIRY.replace("expires_at", "l.expires_at").replace(
+            "created_at", "l.created_at"
+        )
         async with self.db.execute(
-            """SELECT l.id, l.patient_id, l.label, l.expires_at
+            f"""SELECT l.id, l.patient_id, l.label, l.expires_at, l.created_at
                  FROM public_links l JOIN patients p ON p.patient_id = l.patient_id
                 WHERE l.token_hash = ? AND l.revoked_at IS NULL
-                  AND (l.expires_at IS NULL OR l.expires_at > ?) AND p.is_active = 1""",
-            (token_hash, now),
+                  AND {live} AND p.is_active = 1""",
+            (token_hash, now, legacy_cutoff),
         ) as cursor:
             row = await cursor.fetchone()
         return dict(row) if row else None

@@ -55,7 +55,7 @@
       inviteMember: 1, resendMember: 1, revokeMember: 1, decideOffer: 1,
       // #1217 / #1219: the AI-connector switch and the renewal write too
       toggleMemberAi: 1, renewMember: 1,
-      createPublicLink: 1, revokePublicLink: 1, copyPublicLink: 1,
+      createPublicLink: 1, revokePublicLink: 1, copyPublicLink: 1, renewPublicLink: 1,
       // #1024: sendChat is NOT here: in the demo it answers from the scripted
       // set inside the page (demoSendChat) and never sends anything
       // #1022: deleting and restoring a saved conversation write on the server
@@ -2667,7 +2667,8 @@
       revoked: ['Zrušený', 'Revoked']
     };
     var LINK_ERROR_TEXT = {
-      no_expiry_needs_confirmation: ['Potvrďte, že rozumiete odkazu bez obmedzenia.', 'Confirm that you understand a link without expiry.'],
+      invalid_expiry: ['Vyberte platnosť 7, 30 alebo 90 dní.', 'Choose 7, 30 or 90 days.'],
+      not_renewable: ['Zrušený alebo vypršaný odkaz sa nedá predĺžiť; vytvorte nový.', 'A revoked or expired link cannot be renewed; create a new one.'],
       invalid_label: ['Označenie môže mať najviac 40 znakov.', 'The label can have at most 40 characters.'],
       too_many_links: ['Priveľa platných odkazov; najprv niektorý zrušte.', 'Too many active links; revoke one first.'],
       daily_limit: ['Dnes ste vytvorili priveľa odkazov. Skúste to zajtra.', 'You created too many links today. Try again tomorrow.']
@@ -2694,7 +2695,7 @@
         var st = document.createElement('span');
         st.className = 'members-state';
         var label = LINK_STATUS_TEXT[l.status] || [String(l.status || ''), String(l.status || '')];
-        var until = l.expires_at ? memberDay(l.expires_at) : (dashLang === 'sk' ? 'bez obmedzenia' : 'no expiry');
+        var until = memberDay(l.expires_at);
         setI18n(st, label[0] + ' · do ' + until, label[1] + ' · until ' + until);
         row.appendChild(st);
         var times = document.createElement('span');
@@ -2706,6 +2707,12 @@
         var actions = document.createElement('span');
         actions.className = 'members-actions';
         if (l.status === 'active') {
+          var renew = document.createElement('button');
+          renew.type = 'button';
+          renew.className = 'copy-btn';
+          renew.setAttribute('data-action', 'renewPublicLink|' + String(l.id) + '|@this');
+          setI18n(renew, 'Predĺžiť na 90 dní', 'Renew for 90 days');
+          actions.appendChild(renew);
           var btn = document.createElement('button');
           btn.type = 'button';
           btn.className = 'copy-btn';
@@ -2729,30 +2736,14 @@
       }
     }
 
-    function linkExpiryChanged() {
-      var sel = document.getElementById('link-expiry');
-      var warn = document.getElementById('link-no-expiry-warn');
-      var ok = document.getElementById('link-no-expiry-ok');
-      if (warn) warn.hidden = !(sel && sel.value === 'none');
-      if (ok) ok.checked = false;
-    }
-
     async function createPublicLink() {
       if (isAdminMode || !currentPatientId) return;
       var sel = document.getElementById('link-expiry');
       var labelEl = document.getElementById('link-label');
-      var ok = document.getElementById('link-no-expiry-ok');
-      var noExpiry = sel && sel.value === 'none';
-      if (noExpiry && !(ok && ok.checked)) {
-        var t = LINK_ERROR_TEXT.no_expiry_needs_confirmation;
-        membersStatus(t[0], t[1]);
-        return;
-      }
       membersStatus('', '');
       try {
         var res = await postMembers('/api/public-links/create', {
-          expiry_days: noExpiry ? null : parseInt(sel ? sel.value : '7', 10),
-          confirm_no_expiry: noExpiry ? true : false,
+          expiry_days: parseInt(sel ? sel.value : '7', 10),
           label: labelEl ? String(labelEl.value || '').trim() : ''
         });
         if (!res) return;
@@ -2781,6 +2772,28 @@
       navigator.clipboard.writeText(newLinkUrl).then(function () {
         membersStatus('Odkaz je skopírovaný.', 'The link is copied.');
       }, function () {});
+    }
+
+    // #1220: a live link is renewed to 90 days from now (never longer)
+    async function renewPublicLink(id, btn) {
+      if (isAdminMode || !currentPatientId) return;
+      if (btn) btn.disabled = true;
+      try {
+        var res = await postMembers('/api/public-links/renew', { link_id: parseInt(id, 10), expiry_days: 90 });
+        if (!res) return;
+        if (!res.ok) {
+          var e = LINK_ERROR_TEXT[(res.data && res.data.error) || ''];
+          if (e) membersStatus(e[0], e[1]);
+          else membersStatus('Odkaz sa nepodarilo predĺžiť.', 'The link could not be renewed.');
+          return;
+        }
+        membersStatus('Odkaz je predĺžený.', 'The link is renewed.');
+        await loadPublicLinks();
+      } catch (e) {
+        membersStatus('Odkaz sa nepodarilo predĺžiť.', 'The link could not be renewed.');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
     }
 
     async function revokePublicLink(id, btn) {
@@ -4813,7 +4826,7 @@
 
     // #857: version of the privacy + terms text the consent checkbox refers to.
     // Must equal oncofiles.patient_consent.CONSENT_VERSION (a test keeps them equal).
-    var CONSENT_VERSION = '2026-12-08';  // #1173: /privacy read-only links
+    var CONSENT_VERSION = '2026-12-08.2';  // #1220: read-only links at most 90 days
 
     async function wizardStep1Submit() {
       var btn = document.getElementById('wiz-create-btn');
