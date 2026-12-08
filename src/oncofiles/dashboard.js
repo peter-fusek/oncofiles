@@ -4826,7 +4826,7 @@
 
     // #857: version of the privacy + terms text the consent checkbox refers to.
     // Must equal oncofiles.patient_consent.CONSENT_VERSION (a test keeps them equal).
-    var CONSENT_VERSION = '2026-12-08';  // #1173: /privacy read-only links
+    var CONSENT_VERSION = '2026-12-08.2';  // #1220: read-only links at most 90 days
 
     async function wizardStep1Submit() {
       var btn = document.getElementById('wiz-create-btn');

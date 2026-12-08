@@ -2833,7 +2833,7 @@ async def privacy_policy(request: Request) -> HTMLResponse:
             path="/privacy",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
-Consent version 2026-12-08</p>
+Consent version 2026-12-08.2</p>
 
 <p>Oncofiles is operated by <strong>Instarea s.r.o.</strong> ("we", "us").
 This policy describes how Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>)
@@ -2982,7 +2982,7 @@ time.</p>
 <p>The caregiver can also create a <strong>read-only link</strong> for one patient (for example
 for a doctor without an account): anyone who has the link sees the documents list, the timeline
 and the latest values with their sources, nothing else, and cannot change anything. A link is
-valid for 7 days unless the caregiver chooses 30 or 90 days, or explicitly no expiry; it can be
+valid for 7 days unless the caregiver chooses 30 or 90 days (never longer); it can be
 revoked at any time and stops at once. We store only a keyed fingerprint of the link (never the
 link itself), its label, when it expires and how many times it was opened. Share such a link
 only with people you trust: whoever has it can read the records.</p>
@@ -3067,7 +3067,7 @@ async def terms_of_service(request: Request) -> HTMLResponse:
             path="/terms",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
-Consent version 2026-12-08</p>
+Consent version 2026-12-08.2</p>
 
 <p>These terms govern your use of Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>),
 operated by <strong>Instarea s.r.o.</strong> ("we", "us").</p>
