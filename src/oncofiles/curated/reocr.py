@@ -1372,6 +1372,9 @@ def rewrite_sidecar(
     # re-OCR decides handwriting for the whole document only: an ingest
     # reading's per-page list would no longer match the new text
     drop = set(drop) | {"handwritten_pages", "handwritten_doubtful_pages"}
+    # nor does a re-read read a rotated region turned (``turned_read`` is
+    # ingest only): the new text holds no such block
+    drop |= {"turned_tried_pages", "turned_read_pages"}
     if getattr(rr, "handwritten_doubtful_pages", None):  # #1096: recorded, not trusted
         import json as _json
 

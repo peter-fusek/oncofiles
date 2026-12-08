@@ -32,7 +32,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from oncofiles import cloud_guard, config
-from oncofiles.curated import llm, llm_input, ocr_markers, ocr_mode, orientation
+from oncofiles.curated import llm, llm_input, ocr_markers, ocr_mode, orientation, turned_read
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +60,12 @@ RENDER_DPI = 150
 # near-empty is a blank back side: no direction question, never a review.
 # A prompt variant behind a switch (default off, default request unchanged) is
 # recorded as a suffix instead of a bump: ``+stamp`` (#1092), ``+hand`` (#1096).
-OCR_VERSION = "ocr-v6"
+# ocr-v7 (maintainer request 2026-12-08): a page whose reading holds a
+# ``[rotated region]`` is read again turned (``turned_read``) and the text
+# found there is added. With the rollback ``LOCAL_LLM_OCR_TURNED_READ=false``
+# a reading is the ocr-v6 one and is recorded as such (``ocr_version``).
+OCR_VERSION = "ocr-v7"
+OCR_VERSION_NO_TURNED_READ = "ocr-v6"
 
 # #806, shared by ingest and re-OCR (#931); thresholds may only become stricter
 NEAR_EMPTY_CHARS = 50  # a page answer with fewer stripped characters is near-empty
@@ -162,11 +167,17 @@ def ocr_system_prompt(stamp: bool | None = None, hand: bool | None = None) -> st
     return prompt
 
 
+def turned_read_on() -> bool:
+    """Rotated regions are read turned (``config.OCR_TURNED_READ``, default on)."""
+    return bool(config.OCR_TURNED_READ)
+
+
 def ocr_version(stamp: bool | None = None, hand: bool | None = None) -> str:
-    """``OCR_VERSION``, with ``+stamp`` when the stamp variant read the page and
+    """``OCR_VERSION`` (``OCR_VERSION_NO_TURNED_READ`` while the turned read is
+    switched off), with ``+stamp`` when the stamp variant read the page and
     ``+hand`` when the strict handwriting rule did."""
     return (
-        OCR_VERSION
+        (OCR_VERSION if turned_read_on() else OCR_VERSION_NO_TURNED_READ)
         + ("+stamp" if stamp_marker_on(stamp) else "")
         + ("+hand" if strict_handwriting_on(hand) else "")
     )
@@ -269,6 +280,14 @@ class Extraction:
     # #950 phase 2: the #815 exclusion code when the file was refused before
     # any model call (``_excluded``), so callers never match the error text.
     excluded: str | None = None
+    # ``turned_read``: 1-based pages whose rotated region was read with the page
+    # turned (``turned_tried_pages``) and, of those, the pages where that added
+    # text (``turned_read_pages``; no longer in ``rotated_region_pages``).
+    turned_read_pages: list[int] = field(default_factory=list)
+    turned_tried_pages: list[int] = field(default_factory=list)
+    # the turned readings' transcription calls of THIS extraction (telemetry,
+    # counts only: never written to a sidecar, zero for a reused reading)
+    turned_calls: int = 0
 
     @property
     def ok(self) -> bool:
@@ -283,7 +302,7 @@ class Extraction:
         notes = []
         if self.chart_pages:
             notes.append(f"chart on page {_pages(self.chart_pages)}: values never read as data")
-        if self.rotated_region_pages:
+        if self.rotated_region_pages:  # still unread after the turned read, when it ran
             notes.append(f"rotated region on page {_pages(self.rotated_region_pages)}: not read")
         unsure = [i for i, s in enumerate(self.rotation_source, start=1)
                   if s in orientation.UNSURE_SOURCES]  # fmt: skip
@@ -308,6 +327,10 @@ class Extraction:
             keys["rotated_stamp"] = True
         if self.handwritten_doubtful_pages:  # only then (strict handwriting rule, #1096)
             keys["handwritten_doubtful_pages"] = list(self.handwritten_doubtful_pages)
+        if self.turned_tried_pages:  # only then: a page with a rotated region
+            keys["turned_tried_pages"] = list(self.turned_tried_pages)
+        if self.turned_read_pages:
+            keys["turned_read_pages"] = list(self.turned_read_pages)
         return keys
 
 
@@ -391,6 +414,9 @@ class VisionRead:
     handwritten_pages: list[int] = field(default_factory=list)
     rotated_stamp_pages: list[int] = field(default_factory=list)
     handwritten_doubtful_pages: list[int] = field(default_factory=list)
+    turned_read_pages: list[int] = field(default_factory=list)
+    turned_tried_pages: list[int] = field(default_factory=list)
+    turned_calls: int = 0
 
 
 def _vision_pages(
@@ -410,7 +436,10 @@ def _vision_pages(
     near-empty reading makes it a blank back side (``SOURCE_BLANK``: no
     direction question, never an unsure orientation, so never a review; the
     duplex scan's empty reverse, maintainer 2026-12-02); a reading with text
-    takes the normal path. Images are never measured (unknown = not blank)."""
+    takes the normal path. Images are never measured (unknown = not blank).
+    A page whose reading holds a ``[rotated region]`` is read again turned
+    (``turned_read.read_turned``, same request, ``turned_read_on``); the text
+    found there replaces the marker and the page is no review reason."""
     calls = 0
     retried: set[int] = set()
     routed: dict[str, int] = {}  # #1162: model that answered -> transcription calls
@@ -433,6 +462,9 @@ def _vision_pages(
     sources: list[str] = []
     charts: list[int] = []
     regions: list[int] = []
+    turned_tried: list[int] = []
+    turned_done: list[int] = []
+    turned_calls = 0
     for i, png in enumerate(png_pages, start=1):
 
         def read(image: bytes, i=i) -> str:
@@ -479,6 +511,13 @@ def _vision_pages(
         if answer.lower().startswith("[handwritten]"):
             hand_pages.append(i)
             answer = answer.split("\n", 1)[1] if "\n" in answer else ""
+        if ocr_markers.has_rotated_region(answer) and turned_read_on() and orientation.enabled():
+            turned_tried.append(i)
+            turned = turned_read.read_turned(page.png, answer, read)
+            turned_calls += turned.calls
+            if turned.read:
+                answer = turned.text
+                turned_done.append(i)
         if ocr_markers.has_chart(answer):
             charts.append(i)
         if ocr_markers.has_rotated_region(answer):
@@ -492,7 +531,9 @@ def _vision_pages(
     return VisionRead("\n\n".join(texts), bool(hand_pages), rotation, sources, charts,
                       regions, orientation_calls=calls, retried_pages=sorted(retried),
                       handwritten_pages=hand_pages, rotated_stamp_pages=stamps,
-                      handwritten_doubtful_pages=doubtful, routed_models=routed)  # fmt: skip
+                      handwritten_doubtful_pages=doubtful, routed_models=routed,
+                      turned_read_pages=turned_done, turned_tried_pages=turned_tried,
+                      turned_calls=turned_calls)  # fmt: skip
 
 
 def vision_engine(routed: dict[str, int] | None) -> str:
@@ -524,6 +565,8 @@ def _vision_extraction(
         handwritten_doubtful_pages=v.handwritten_doubtful_pages,
         orientation=orientation.tally(v.rotation_source, v.orientation_calls),
         retried_pages=v.retried_pages, text_layer_ignored=layer_ignored,
+        turned_read_pages=v.turned_read_pages, turned_tried_pages=v.turned_tried_pages,
+        turned_calls=v.turned_calls,
     )  # fmt: skip
 
 

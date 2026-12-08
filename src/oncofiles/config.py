@@ -161,6 +161,15 @@ OCR_STAMP_MARKER: bool = os.environ.get("LOCAL_LLM_OCR_STAMP_MARKER", "").strip(
 TRANSCRIPT_NAME_MONTH_DAY: bool = (
     os.environ.get("CURATED_TRANSCRIPT_NAME_MONTH_DAY", "true").strip().lower() != "false"
 )
+# A rotated region is read with the page turned (maintainer request 2026-12-08,
+# curated/turned_read.py): an ingest page whose reading holds ``[rotated region]``
+# is read again turned by 90 / 270 (and 180) degrees by the same local model, and
+# the new text goes into a ``[turned text]`` block instead of a review. Default
+# on; only the exact value ``false`` turns it off (then every request and
+# sidecar is the ocr-v6 one). Only pages that would go to review are read again.
+OCR_TURNED_READ: bool = (
+    os.environ.get("LOCAL_LLM_OCR_TURNED_READ", "true").strip().lower() != "false"
+)
 # Stricter handwriting rule (#1096): the OCR prompt says that only a page whose
 # MAIN text is handwritten is '[handwritten]' (a signature, initials, a short
 # note or a stamp never count; typewriter / monospace is print), and a long,
