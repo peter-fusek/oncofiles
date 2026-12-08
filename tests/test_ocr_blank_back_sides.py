@@ -107,7 +107,7 @@ def test_blank_back_sides_are_not_an_orientation_review(monkeypatch):
     assert fake.reads == 4  # each page read once
     assert ex.review_notes() == []
     assert ex.orientation["by_source"] == {"prefilter": 2, "blank": 2}
-    assert extract.OCR_VERSION == "ocr-v6"
+    assert extract.OCR_VERSION == "ocr-v7"
 
 
 def test_measured_blank_pages_of_a_real_pdf():

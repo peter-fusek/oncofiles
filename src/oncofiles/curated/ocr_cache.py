@@ -82,6 +82,8 @@ META_FIELDS = (
     "rotated_stamp_pages",
     "handwritten_doubtful_pages",
     "text_layer_ignored",
+    "turned_read_pages",
+    "turned_tried_pages",
 )
 
 LIST_FIELDS = (
@@ -92,6 +94,8 @@ LIST_FIELDS = (
     "rotated_region_pages",
     "rotated_stamp_pages",
     "handwritten_doubtful_pages",
+    "turned_read_pages",
+    "turned_tried_pages",
 )
 
 _lock = threading.Lock()

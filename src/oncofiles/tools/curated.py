@@ -107,6 +107,8 @@ def cached_extract(
             hit = dataclasses.replace(hit, orientation={**hit.orientation, "model_calls": 0})
         if getattr(hit, "retried_pages", None):  # #931: nor did it retry a page
             hit = dataclasses.replace(hit, retried_pages=[])
+        if getattr(hit, "turned_calls", 0):  # nor did it read a page turned again
+            hit = dataclasses.replace(hit, turned_calls=0)
         ocr_cache.note("hits", store)
         if store is not None:
             store.touch(sha, okey)  # a persisted copy of it has served its purpose too

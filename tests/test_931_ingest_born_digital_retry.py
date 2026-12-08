@@ -265,7 +265,8 @@ def test_ignored_layer_is_counted_in_the_run_report(monkeypatch, model):
 
 
 def test_ocr_version_bumped():
-    assert extract.OCR_VERSION == "ocr-v6"  # #1044, then the blank back sides
+    # #1044, the blank back sides, then the turned read of rotated regions
+    assert extract.OCR_VERSION == "ocr-v7"
 
 
 # --- 4. infra review: the OCR_VERSION bump changes nothing over existing sidecars ----

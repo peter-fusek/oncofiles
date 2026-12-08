@@ -228,6 +228,14 @@ class RunReport:
             self.ocr["retried_pages"] += len(retried)
         if getattr(extraction, "text_layer_ignored", False) is True:
             self.ocr["text_layer_ignored"] += 1
+        # turned read of rotated regions: keys only when a page had one
+        for key in ("turned_tried_pages", "turned_read_pages"):
+            pages = getattr(extraction, key, None)
+            if isinstance(pages, list) and pages:
+                self.ocr[key] = self.ocr.get(key, 0) + len(pages)
+        calls = getattr(extraction, "turned_calls", 0)
+        if isinstance(calls, int) and calls > 0:  # extra OCR calls of this run
+            self.ocr["turned_read_calls"] = self.ocr.get("turned_read_calls", 0) + calls
 
 
 class RunAbortError(Exception):
@@ -590,6 +598,21 @@ VISION_SOFT_REASONS = {
     "rotated_region": re.compile(r"^rotated region on page "),
     "orientation_unsure": re.compile(r"^orientation unsure on page "),
 }
+
+
+def _held_for_unturned_region(reasons: list[str], front: str) -> bool:
+    """An inbox sidecar held ONLY for a rotated region whose page was never
+    read turned (no ``turned_tried_pages`` key: written before
+    ``turned_read``): it is read again, once, while the turned read is on
+    (and page orientation is not switched off, which skips it). A sidecar
+    written since carries the key, so it is never read twice for it."""
+    return bool(
+        reasons
+        and extract_mod.turned_read_on()
+        and orientation_mod.enabled()
+        and all(VISION_SOFT_REASONS["rotated_region"].match(r) for r in reasons)
+        and not re.search(r"^turned_tried_pages:", front, re.M)
+    )
 
 
 def _split_sidecar(text: str) -> tuple[str, str] | None:
@@ -1308,6 +1331,8 @@ class Runner:
         requeue = self._auto_vocab or self._preview_requeue
         if reasons and requeue and all(_is_vocabulary_only(r) for r in reasons):
             return False  # #854: only a new institution / doctor kept it here — file it now
+        if _held_for_unturned_region(reasons, text):
+            return False  # read before the turned read existed: read the region now
         if reasons and all(_is_technical(r) for r in reasons):
             m = re.search(r"^technical_attempts:\s*(\d+)", text, re.M)
             attempts = int(m.group(1)) if m else 1
