@@ -1390,6 +1390,7 @@ class Runner:
                     item.name,
                     ex.text,
                     today=self.now.date(),
+                    modified=item.modified,
                 )
             if transcript is not None and transcript.reasons:
                 # no Transcript folder or no usable date: decided without the model
@@ -1402,7 +1403,13 @@ class Runner:
                         raise RunAbortError(f"local model unavailable — {exc}") from exc
                     note = f"classification failed: {exc}"  # this document stays for review
         if cls is None and raw is not None and transcript is not None:
-            cls = transcript_mod.classify(contract, raw, ex.text, doc_date=transcript.doc_date)
+            cls = transcript_mod.classify(
+                contract,
+                raw,
+                ex.text,
+                doc_date=transcript.doc_date,
+                year_from_file_time=transcript.year_from_file_time,
+            )
         elif cls is None and raw is not None:
             cls = classify_mod.validate(
                 contract,

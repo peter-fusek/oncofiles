@@ -17,6 +17,15 @@ visit: plain UTF-8 text exported by a recording app, lines like
   ``Dátum: 2. 12. 2031`` or ``Date: 2031-12-02``). Never the file's modified
   or created time, never guessed. No date, several dates, or a name and a
   first line that disagree: the file waits in the inbox (``NO_DATE_NOTE``).
+  **One exception (maintainer request 2026-12-08):** recording apps name an
+  export with month and day only (``12-02 Title.txt``). When the name STARTS
+  with such a pair and nothing else gives a date, the year comes from the
+  file's own time (Drive ``modifiedTime``, never later than today), but only
+  when exactly ONE reading of the pair (month-day or day-month) is a real
+  day within ``NAME_MD_MAX_AGE_DAYS`` before that time
+  (``name_month_day``). Two fitting readings, a day outside the window or a
+  file without a time: no date, as before. The classification then carries
+  ``MONTH_DAY_FLAG``. Off-switch ``CURATED_TRANSCRIPT_NAME_MONTH_DAY=false``.
   The date then passes the usual checks (a real calendar day, not in the
   future, not before 1900, not the README birth date; age alone is no
   reason since #1137), with the sentences ``classify.validate`` uses.
@@ -37,8 +46,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 
+from oncofiles import config
 from oncofiles.curated.classify import (
     Classification,
     date_in_text,
@@ -86,6 +96,17 @@ _BRACKET_LINE_RE = re.compile(rf"^\[{_STAMP}\]")
 _STAMP_SPEAKER_LINE_RE = re.compile(rf"^{_STAMP}\s+Speaker\s+\d{{1,3}}$", re.I)
 _NAME_COMPACT_RE = re.compile(r"(?<!\d)(\d{4})(\d{2})(\d{2})(?!\d)")
 _NAME_DASHED_RE = re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)")
+# A recording app's export name: two digits, a dash or dot, two digits, then a
+# space or underscore, at the very start ("12-02 Title"). Never part of a
+# longer date ("12-02-2031", "2031-12-02").
+_NAME_MD_RE = re.compile(r"^\s*(\d{2})[-.](\d{2})(?=[\s_])")
+# The day such a name gives must lie within this many days before the file's
+# own time: a visit is uploaded soon after it, and a year-old recording must
+# never get this year.
+NAME_MD_MAX_AGE_DAYS = 31
+MONTH_DAY_FLAG = (
+    "the file name gives only month and day: the year was taken from the file's own time"
+)
 # Day-month-year candidates on the first line; ``date_in_text`` decides which
 # printed forms count (four-digit years only: a century is never guessed).
 _LINE_DMY_RE = re.compile(r"(?<!\d)(\d{1,2})\s*[./]\s*(\d{1,2})\s*[./]\s*(\d{4})(?!\d)")
@@ -190,6 +211,37 @@ def transcript_date(name: str, text: str) -> tuple[str | None, str | None]:
     return next(iter(found)), None
 
 
+def _file_day(modified: str | None) -> date | None:
+    """The calendar day of a Drive ``modifiedTime`` (UTC), or None."""
+    try:
+        return datetime.fromisoformat((modified or "").replace("Z", "+00:00")).date()
+    except ValueError:
+        return None
+
+
+def name_month_day(name: str, not_after: date | None) -> str | None:
+    """The one day a name starting with ``MM-DD`` / ``DD-MM`` can mean, or None.
+
+    Each reading (month-day, day-month) is placed in the latest year that
+    keeps it on or before ``not_after``; it counts only when that is at most
+    ``NAME_MD_MAX_AGE_DAYS`` earlier. Exactly one counting day: that day.
+    None or two: None (never a pick)."""
+    m = _NAME_MD_RE.match(name or "")
+    if not m or not_after is None:
+        return None
+    a, b = m.groups()
+    earliest = not_after - timedelta(days=NAME_MD_MAX_AGE_DAYS)
+    found: set[str] = set()
+    for month, day in ((a, b), (b, a)):
+        for year in (not_after.year, not_after.year - 1):
+            iso = _day(str(year), month, day)
+            if iso and date.fromisoformat(iso) <= not_after:
+                if date.fromisoformat(iso) >= earliest:
+                    found.add(iso)
+                break  # the latest such day; an earlier year is never tried
+    return next(iter(found)) if len(found) == 1 else None
+
+
 def date_problem(iso: str, contract: Contract, today: date) -> str | None:
     """The ``classify.validate`` date checks (same sentences, same review
     codes), without "printed in the text": a transcript prints no date."""
@@ -210,6 +262,8 @@ class Assessment:
     doc_type: str  # ``Transcript``, or ``Other`` when README §2 has no such folder
     doc_date: str | None  # validated ISO day
     reasons: tuple[str, ...]  # non-empty: the file waits in the inbox
+    # the name gave month and day only; the year is from the file's own time
+    year_from_file_time: bool = False
 
 
 def assess(
@@ -218,18 +272,32 @@ def assess(
     text: str,
     *,
     today: date,
+    modified: str | None = None,
 ) -> Assessment:
+    """``modified``: the file's Drive ``modifiedTime`` (only read by the
+    month-and-day name rule, ``name_month_day``)."""
     reasons: list[str] = []
     has_folder = DOC_TYPE in contract.doc_types
     if not has_folder:
         reasons.append(NO_FOLDER_NOTE)
     iso, why = transcript_date(name, text)
+    inferred = False
+    if iso is None and why == NO_DATE_NOTE and config.TRANSCRIPT_NAME_MONTH_DAY:
+        file_day = _file_day(modified)
+        if file_day is not None:
+            iso = name_month_day(name, min(file_day, today))
+            inferred = iso is not None
     if iso is None:
         reasons.append(why)
     elif bad := date_problem(iso, contract, today):
         reasons.append(bad)
         iso = None
-    return Assessment(DOC_TYPE if has_folder else "Other", iso, tuple(reasons))
+    return Assessment(
+        DOC_TYPE if has_folder else "Other",
+        iso,
+        tuple(reasons),
+        year_from_file_time=inferred and iso is not None,
+    )
 
 
 def review(assessment: Assessment) -> Classification:
@@ -248,7 +316,14 @@ def _text(raw: dict, key: str) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
-def classify(contract: Contract, raw: dict, text: str, *, doc_date: str) -> Classification:
+def classify(
+    contract: Contract,
+    raw: dict,
+    text: str,
+    *,
+    doc_date: str,
+    year_from_file_time: bool = False,
+) -> Classification:
     """The classification of a dated transcript in a README with the folder.
 
     ``doc_date`` comes from ``assess`` (already checked). Only README §3
@@ -258,7 +333,7 @@ def classify(contract: Contract, raw: dict, text: str, *, doc_date: str) -> Clas
     addition. Subject follows the builder's rule (``subject_token``)."""
     raw = raw if isinstance(raw, dict) else {}
     reasons: list[str] = []
-    flags: list[str] = []
+    flags: list[str] = [MONTH_DAY_FLAG] if year_from_file_time else []
     known = contract.known_tokens
 
     def readme_token(label: str, token: str) -> str:
