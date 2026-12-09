@@ -339,7 +339,7 @@ _SPECS: dict[str, _Spec] = {
         "tools/curated.py (insert_curated_run call sites)",
     ),  # fmt: skip
     "curated_run_status": _here(
-        ("running", "ok", "partial", "aborted", "failed", "interrupted"),
+        ("running", "ok", "partial", "aborted", "failed", "interrupted", "deferred"),
         "database._curated, tools/curated.py, curated.runner.RunReport",
     ),
     "sync_trigger": _here(
@@ -863,6 +863,7 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "aborted": ("Zastavený kontrolou", "Aborted"),
         "failed": ("Zlyhal", "Failed"),
         "interrupted": ("Prerušený reštartom", "Interrupted"),
+        "deferred": ("Odložený, priečinok sa ešte synchronizuje", "Deferred, folder still syncing"),
     },
     "sync_trigger": {
         "scheduled": ("Plánovaná", "Scheduled"),
