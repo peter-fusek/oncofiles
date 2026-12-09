@@ -1234,7 +1234,10 @@ class Runner:
             if self.actions_used + ACTIONS_PER_DOCUMENT > self.opts.max_actions:
                 self.report.not_processed.append(label)
                 continue
-            if _is_text_source(item) and (item.id, item.modified) in self.opts.reviewed_text:
+            if (
+                _is_text_source(item)
+                and text_review_key(item.id, item.modified, item.name) in self.opts.reviewed_text
+            ):
                 self.report.awaiting_review.append(label)
                 continue
             sidecar = self._existing_sidecar(tree, folder, item)
@@ -1645,7 +1648,8 @@ class Runner:
                     "result": "review_needed",
                     "stays_in": folder or inbox,
                     "reasons": reasons,
-                    # Lets later runs skip it until the file changes (no sidecar).
+                    # Lets later runs skip it until the file changes or is
+                    # renamed (no sidecar); the name is ``source`` above.
                     "text_source": {"id": item.id, "modified": item.modified},
                 }
             )
@@ -2506,6 +2510,15 @@ class Probe:
     inbox: list[InboxEntry] | None = None
 
 
+def text_review_key(file_id, modified, name) -> tuple:
+    """What "this text source already went to review" is keyed on: the Drive
+    id, its ``modifiedTime`` AND its name. A rename is the person's answer to
+    a review (the transcript note asks for the date in the file name) and
+    Drive does not change ``modifiedTime`` on a rename, so without the name
+    a renamed file was never looked at again."""
+    return (file_id, modified, nfc(name or ""))
+
+
 def _is_text_source(item: Item) -> bool:
     return item.name.rsplit(".", 1)[-1].lower() in extract_mod.TEXT_EXTS
 
@@ -2578,7 +2591,10 @@ def probe(
     inbox: list[InboxEntry] = []
     for folder, item in r._candidates(tree, contract):
         side_id, codes = None, ()
-        if _is_text_source(item) and (item.id, item.modified) in reviewed_text:
+        if (
+            _is_text_source(item)
+            and text_review_key(item.id, item.modified, item.name) in reviewed_text
+        ):
             review = True
         else:
             side = r._existing_sidecar(tree, folder, item)
