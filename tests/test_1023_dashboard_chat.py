@@ -576,7 +576,9 @@ def test_chat_states_have_shapes_not_only_colour():
 def test_dashboard_csp_is_unchanged():
     assert (
         "default-src 'self'; "
-        "script-src 'self' 'unsafe-inline' https://accounts.google.com; "
+        # security-headers baseline: no 'unsafe-inline' in script-src,
+        # object-src 'none' explicit
+        "script-src 'self' https://accounts.google.com; "
         "script-src-elem 'self' https://accounts.google.com; "
         "script-src-attr 'none'; "
         "style-src 'self' 'unsafe-inline' https://accounts.google.com; "
@@ -590,6 +592,7 @@ def test_dashboard_csp_is_unchanged():
         "https://www.googleapis.com; "
         "frame-src https://accounts.google.com "
         "https://drive.google.com https://docs.google.com; "
+        "object-src 'none'; "
         "frame-ancestors 'self'; "
         "base-uri 'self'; "
         "form-action 'self' https://accounts.google.com; "

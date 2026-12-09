@@ -1,4 +1,4 @@
-"""Hash-based ``script-src`` for the landing and legal pages (#1027).
+"""Hash-based ``script-src`` for the landing, legal and demo pages (#1027).
 
 The public HTML policy (``server._PUBLIC_HTML_CSP``) allows inline scripts
 with ``'unsafe-inline'``. On the pages listed in ``HASHED_PATHS`` that is
@@ -32,7 +32,9 @@ import hashlib
 import re
 
 # Pages served with the hashed policy (route path after any Zdravomat rewrite).
-HASHED_PATHS: frozenset[str] = frozenset({"/", "/privacy", "/terms", "/sk/privacy", "/sk/terms"})
+HASHED_PATHS: frozenset[str] = frozenset(
+    {"/", "/privacy", "/terms", "/sk/privacy", "/sk/terms", "/demo"}
+)
 
 # Script types a browser never executes (data blocks).
 DATA_TYPES: frozenset[str] = frozenset({"application/ld+json", "application/json"})
