@@ -93,6 +93,9 @@ ALLOWED_EXTERNAL: dict[str, dict[str, frozenset[str]]] = {
     "quarantine_preview": {},
     # /authorize consent page (#898)
     "oauth_consent": {},
+    # every error response without a CSP of its own (unknown-path 404,
+    # hidden-route 404s, 401/405/413/429, JSON errors): nothing external
+    "error_response": {},
 }
 
 # Paths and the policy the per-route CSP middleware must pick for them.
@@ -115,7 +118,7 @@ ROUTE_POLICY = {
 # Every literal CSP in src/ (count of "default-src" per file). A new CSP
 # anywhere must be added to `_policies()` and to ALLOWED_EXTERNAL.
 DEFAULT_SRC_LITERALS = {
-    "server.py": 5,
+    "server.py": 6,  # incl. the error-response policy
     "atlas_showcase.py": 1,
     "public_links.py": 1,  # #1173 the public link page
 }
@@ -136,6 +139,7 @@ def _policies() -> dict[str, str]:
         "public_link_page": public_links.PAGE_CSP,
         "quarantine_preview": server.QUARANTINE_PREVIEW_HEADERS["Content-Security-Policy"],
         "oauth_consent": consent,
+        "error_response": server._ERROR_CSP,
     }
 
 

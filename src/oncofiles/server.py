@@ -5862,7 +5862,14 @@ async def demo_dashboard(request: Request) -> HTMLResponse:
     Actions that would write only explain themselves. The earlier showcase of
     assistant answers lives on at /demo/assistant.
     """
-    return HTMLResponse(_load_demo_dashboard_html())
+    from oncofiles.csp_hashes import with_script_hashes
+
+    html = _load_demo_dashboard_html()
+    # no 'unsafe-inline' (#1027 pattern): only the hashes of this page's own
+    # inline blocks, computed from the HTML served (today none: the JSON-LD
+    # block is data and consent.js is same-origin)
+    csp = with_script_hashes(_PUBLIC_HTML_CSP, html)
+    return HTMLResponse(html, headers={"Content-Security-Policy": csp})
 
 
 @mcp.custom_route("/demo/assistant", methods=["GET"])
@@ -11408,11 +11415,13 @@ class SecurityHeadersMiddleware:
             return
 
         path = scope.get("path", "") or ""
+        query = (scope.get("query_string") or b"").decode("latin-1", errors="replace")
 
         async def send_with_headers(message):
             if message["type"] == "http.response.start":
                 headers = list(message.get("headers") or [])
                 existing = {k.decode("latin-1").lower(): v for k, v in headers}
+                status = int(message.get("status") or 200)
                 defaults = [
                     (b"x-content-type-options", b"nosniff"),
                     (b"x-frame-options", b"SAMEORIGIN"),
@@ -11423,11 +11432,31 @@ class SecurityHeadersMiddleware:
                 for name, value in defaults:
                     if name.decode("latin-1").lower() not in existing:
                         headers.append((name, value))
-                # CSP only for HTML responses — avoid interfering with MCP/JSON clients
                 ct = existing.get("content-type", b"").decode("latin-1", errors="replace").lower()
-                if ct.startswith("text/html") and "content-security-policy" not in existing:
-                    csp = _csp_for_path(path)
-                    headers.append((b"content-security-policy", csp.encode("latin-1")))
+                is_html = ct.startswith("text/html")
+                # A route's own CSP always wins. HTML gets its per-route page
+                # policy (whatever the status); every other error response
+                # the app produces (the unknown-path 404, the hidden-route
+                # 404s, 401, 405, 413, 429, JSON errors) gets the strict error
+                # policy. Non-HTML success bodies (JSON, assets) stay without
+                # a CSP, and the public /mcp endpoint is left as it was.
+                if "content-security-policy" not in existing:
+                    csp = None
+                    if is_html:
+                        csp = _csp_for_path(path)
+                    elif status >= 400 and path != "/mcp":
+                        csp = _ERROR_CSP
+                    if csp:
+                        headers.append((b"content-security-policy", csp.encode("latin-1")))
+                # COOP / CORP on HTML documents only: images, og cards, mail
+                # assets, icons and atlas media never get CORP, so other sites
+                # and webmail clients can still load them.
+                if is_html:
+                    coop = _coop_for_path(path, query)
+                    if coop and "cross-origin-opener-policy" not in existing:
+                        headers.append((b"cross-origin-opener-policy", coop.encode("latin-1")))
+                    if "cross-origin-resource-policy" not in existing:
+                        headers.append((b"cross-origin-resource-policy", b"same-origin"))
                 message["headers"] = headers
             await send(message)
 
@@ -11466,7 +11495,9 @@ _GSI_INLINE_STYLE_HASH = "'sha256-88QphsXJQwxKP9xXR175ZSMzpaq6Swzj9u3QQ+G2Wig='"
 
 _STRICT_DASHBOARD_CSP = (
     "default-src 'self'; "
-    "script-src 'self' 'unsafe-inline' https://accounts.google.com; "
+    # no 'unsafe-inline': the page has no inline script (script-src-elem and
+    # script-src-attr already block them), so it was dead weight
+    "script-src 'self' https://accounts.google.com; "
     "script-src-elem 'self' https://accounts.google.com; "
     "script-src-attr 'none'; "
     "style-src 'self' 'unsafe-inline' https://accounts.google.com; "
@@ -11481,6 +11512,7 @@ _STRICT_DASHBOARD_CSP = (
     "https://www.googleapis.com; "
     "frame-src https://accounts.google.com "
     "https://drive.google.com https://docs.google.com; "
+    "object-src 'none'; "
     "frame-ancestors 'self'; "
     "base-uri 'self'; "
     "form-action 'self' https://accounts.google.com; "
@@ -11509,11 +11541,39 @@ _PUBLIC_HTML_CSP = (
     "https://www.googleapis.com; "
     "frame-src https://accounts.google.com "
     "https://drive.google.com https://docs.google.com; "
+    "object-src 'none'; "
     "frame-ancestors 'self'; "
     "base-uri 'self'; "
     "form-action 'self' https://accounts.google.com; "
     "upgrade-insecure-requests"
 )
+
+# Error responses without a CSP of their own (the router's unknown-path 404,
+# the hidden-route 404s, 401/405/413/429, JSON errors): nothing on such a page
+# may load, run, frame it or submit anywhere. One policy for every error, so a
+# hidden route's 404 stays byte-identical to an unknown path's
+# (tests/test_hidden_routes.py). Its 'none' default also covers object-src.
+_ERROR_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+
+
+def _coop_for_path(path: str, query: str) -> str | None:
+    """Cross-Origin-Opener-Policy of an HTML document (None = not sent).
+
+    * ``/authorize*`` (the MCP OAuth consent page) and ``/dashboard?next=…``
+      (the sign-in step of that flow): none. Claude.ai / ChatGPT may open the
+      MCP authorization in a popup; any COOP other than ``unsafe-none`` on a
+      page whose opener is cross-origin moves it into a new browsing context
+      group, and the connector would see its popup as closed.
+    * ``/dashboard*``: ``same-origin-allow-popups``, what Google Identity
+      Services requires for its popup sign-in (``ux_mode: 'popup'``).
+    * every other HTML page: ``same-origin``."""
+    if path.startswith("/authorize"):
+        return None
+    if path.startswith("/dashboard"):
+        if any(part.split("=", 1)[0] == "next" for part in query.split("&")):
+            return None
+        return "same-origin-allow-popups"
+    return "same-origin"
 
 
 def _csp_for_path(path: str) -> str:
