@@ -575,7 +575,7 @@ def invitation_mail(lang: str, expires_at: str) -> tuple[str, str]:
 
 
 async def _send_invitation(address: str, lang: str, expires_at: str) -> bool:
-    from oncofiles import mailer
+    from oncofiles import mail_kit, mailer
 
     subject, text = invitation_mail(lang, expires_at)
     # the sender of the invitee's language: Zdravomat for Slovak (MAIL_FROM_SK),
@@ -584,6 +584,7 @@ async def _send_invitation(address: str, lang: str, expires_at: str) -> bool:
         [address],
         subject,
         text,
+        html=mail_kit.plain_mail_html(_lang(lang), subject, text),
         tags=["sharing_invitation"],
         headers={"Auto-Submitted": "auto-generated"},
         sender=mailer.sender_for(_lang(lang)),

@@ -74,7 +74,7 @@ def test_the_kit_imports_only_the_standard_library_and_our_mail_assets():
             modules |= {a.name.split(".")[0] for a in node.names}
         elif isinstance(node, ast.ImportFrom) and node.module:
             modules.add(node.module)
-    assert modules <= {"__future__", "html", "dataclasses", "oncofiles"}, modules
+    assert modules <= {"__future__", "html", "re", "dataclasses", "oncofiles"}, modules
     froms = {
         (n.module, a.name)
         for n in ast.walk(tree)

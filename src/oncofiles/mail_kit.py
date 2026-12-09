@@ -21,6 +21,7 @@ the other mails on it. Stdlib only, no I/O.
 from __future__ import annotations
 
 import html as _html
+import re
 from dataclasses import dataclass
 
 NAVY = "#000059"
@@ -347,3 +348,78 @@ def render_parts(
     text = "\n\n".join(_text_block(b) for b in blocks)
     text += "\n\n-- \n" + "\n".join(_text_block(b) for b in footer) + "\n"
     return text, _html_page(lang, subject, preheader, blocks, footer, logo=logo, logo_img=logo_img)
+
+
+# ── the plain-text mails in the same look (#1262 phase 2) ────────────────────
+
+_URL = re.compile(r"https://[^\s<>\"']+")
+_LIST_ITEM = re.compile(r"^\s*- ")
+
+
+def _segments(line: str) -> list:
+    """A line as text and links: every https URL becomes a link to itself
+    (trailing punctuation stays text)."""
+    segs: list = []
+    pos = 0
+    for m in _URL.finditer(line):
+        url = m.group(0).rstrip(".,;:)")
+        if m.start() > pos:
+            segs.append(line[pos : m.start()])
+        segs.append(A(url, url))
+        pos = m.start() + len(url)
+    if pos < len(line):
+        segs.append(line[pos:])
+    return segs or [line]
+
+
+def blocks_from_text(body: str, brand: str) -> tuple[list, list]:
+    """(blocks, footer) of a plain-text body: one paragraph per line, the
+    ``- `` lines of a block as one list, the closing brand line as the
+    footer. Only what the text says: nothing is added or left out."""
+    paragraphs = [p for p in body.strip().split("\n\n") if p.strip()]
+    footer: list = []
+    if paragraphs and paragraphs[-1].strip() == brand:
+        footer = [_p(paragraphs.pop().strip())]
+    blocks: list = []
+    for para in paragraphs:
+        items: list = []
+        for line in para.split("\n"):
+            if _LIST_ITEM.match(line):
+                items.append(_segments(_LIST_ITEM.sub("", line, count=1)))
+                continue
+            if items:
+                blocks.append(_ul(*items))
+                items = []
+            if line.strip():
+                blocks.append(_p(*_segments(line.strip())))
+        if items:
+            blocks.append(_ul(*items))
+    return blocks, footer
+
+
+def plain_mail_html(lang: str, subject: str, body: str) -> str:
+    """The HTML part of a plain-text mail (receipts, welcome@ replies, trial
+    mails): the same words as ``body`` in the landing look with the wordmark.
+    Never for the quarantine notice, which stays text/plain (#950)."""
+    from oncofiles import mail_assets
+
+    lang = "sk" if lang == "sk" else "en"
+    brand = "Zdravomat" if lang == "sk" else "Oncofiles"
+    blocks, footer = blocks_from_text(body, brand)
+    preheader = next(
+        (
+            _text_block(b)
+            for b in blocks
+            if b[0] == "p" and not _text_block(b).rstrip().endswith(",")
+        ),
+        subject,
+    )  # the first sentence after the greeting
+    return _html_page(
+        lang,
+        subject,
+        preheader,
+        blocks,
+        footer,
+        logo=brand.lower(),
+        logo_img=mail_assets.logo(lang),
+    )

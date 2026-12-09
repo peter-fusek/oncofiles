@@ -1824,10 +1824,13 @@ async def _send_receipt(
         subject, body = welcome_text(accepted, skipped, welcome_address, sender.lang)
     else:
         subject, body = receipt_text(accepted, skipped, sender.lang)
+    from oncofiles import mail_kit
+
     sent = await mailer.send_mail(
         [to],
         subject,
         body,
+        html=mail_kit.plain_mail_html(sender.lang, subject, body),
         tags=["inbound_welcome" if welcome_address is not None else "inbound_receipt"],
         headers={"Auto-Submitted": "auto-replied"},  # RFC 3834: never answered by robots
         sender=sender,
