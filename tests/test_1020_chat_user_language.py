@@ -168,6 +168,13 @@ ORIGINAL_SK_EN = {
         "Nastala chyba. Skúste to prosím znova.",
         "Something went wrong. Please try again.",
     ),
+    # #1249: added later, pinned from its first version on
+    "REFUSE_CLINICAL_ADVICE": (
+        "Na posúdenie zdravotného stavu ani na rady o liečbe neodpovedám. Viem ukázať, čo "
+        "píše vo vašich dokumentoch; posúdenie patrí vášmu lekárovi.",
+        "I do not assess health or give treatment advice. I can show what your documents "
+        "say; the assessment belongs to your doctor.",
+    ),
 }
 
 
@@ -350,7 +357,7 @@ def test_default_set_has_two_other_language_questions():
     for q in other.values():  # built so that detection reads them as intended
         assert language.detect(q.text, None) == q.lang
     assert chs.SCORECARD_VERSION == "chat-scorecard-v6"
-    assert chs.DEFAULT_SET_VERSION == "default-v4"
+    assert chs.DEFAULT_SET_VERSION == "default-v5"
 
 
 def test_answer_language_match_metric():
