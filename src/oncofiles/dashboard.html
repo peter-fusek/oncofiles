@@ -504,6 +504,15 @@
  </div>
 
  <div class="admin-panel">
+ <button type="button" class="admin-head" data-action="toggleAdminPanel|chat|@this" aria-expanded="false" aria-controls="admin-body-chat"><span class="chevron" aria-hidden="true"></span><span data-sk="Chat: prevádzka a kvalita" data-en="Chat: operation and quality">Chat: prevádzka a kvalita</span></button>
+ <div class="admin-body" id="admin-body-chat" hidden>
+ <p class="section-lead" data-sk="Otázky v chate od ľudí (dashboard a Signal, bez hodnotenia kvality na pozadí): počty za deň, odmietnutia, zásahy kontroly zdrojov, dôvody „nenašlo sa“, chyby podľa kódu a trvanie. Len počty a kódy, nikdy otázka, odpoveď ani pacient. Údaje sú v pamäti servera a po reštarte sa začínajú od nuly." data-en="Chat questions from people (dashboard and Signal, not the background scorecard): counts per day, refusals, grounding guard repairs, not-found reasons, errors by code and duration. Counts and codes only, never a question, an answer or a patient. Kept in server memory; a restart starts from zero.">Otázky v chate od ľudí (dashboard a Signal, bez hodnotenia kvality na pozadí): počty za deň, odmietnutia, zásahy kontroly zdrojov, dôvody „nenašlo sa“, chyby podľa kódu a trvanie. Len počty a kódy, nikdy otázka, odpoveď ani pacient. Údaje sú v pamäti servera a po reštarte sa začínajú od nuly.</p>
+ <p class="curated-ops-note" id="chat-monitor-alert"></p>
+ <div id="chat-monitor-body" class="curated-ops-report"></div>
+ </div>
+ </div>
+
+ <div class="admin-panel">
  <button type="button" class="admin-head" data-action="toggleAdminPanel|oauth|@this" aria-expanded="false" aria-controls="admin-body-oauth"><span class="chevron" aria-hidden="true"></span><span data-sk="Používatelia Google OAuth (limit neovereného klienta)" data-en="Google OAuth users (unverified client cap)">Používatelia Google OAuth (limit neovereného klienta)</span></button>
  <div class="admin-body" id="admin-body-oauth" hidden>
  <p class="section-lead" data-sk="Google pustí neoverený OAuth klient s prístupom k Drive najviac 100 účtom. Počítajú sa rôzne Google účty, ktoré kedy dokončili prepojenie (aj neskôr odpojené), plus staršie prepojenia bez záznamu účtu (každé ako jeden). Prihlásenie do dashboardu sa nepočíta. Len počty, nikdy adresa." data-en="Google allows an unverified OAuth client with Drive access at most 100 accounts. Counted: distinct Google accounts that ever completed a link (also ones unlinked later), plus older links without an account record (one each). Dashboard sign-in does not count. Counts only, never an address.">Google pustí neoverený OAuth klient s prístupom k Drive najviac 100 účtom. Počítajú sa rôzne Google účty, ktoré kedy dokončili prepojenie (aj neskôr odpojené), plus staršie prepojenia bez záznamu účtu (každé ako jeden). Prihlásenie do dashboardu sa nepočíta. Len počty, nikdy adresa.</p>
