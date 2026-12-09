@@ -33,7 +33,8 @@ from typing import Any
 
 from oncofiles import source_refs
 from oncofiles.curated.llm_input import extraction_exclusion
-from oncofiles.fact_labels import verification_label
+from oncofiles.fact_labels import FLAG_GENERIC, verification_label
+from oncofiles.facts_timeline import GENERIC_RANGE_TEXT
 
 logger = logging.getLogger(__name__)
 
@@ -494,13 +495,26 @@ def _doc_of(p: dict) -> tuple[Any, Any]:
     return did, page
 
 
+def _flag_cell(row: dict) -> str:
+    """The flag as the model sees it: a flag from a generic range (#929,
+    ``flag_source = generic``: the lab printed no range of its own) is spelled
+    out the way ``facts_timeline.summary_of`` writes it, so the chat never
+    passes it off as the lab's own mark (#1249)."""
+    flag = row.get("flag")
+    if not flag:
+        return "-"
+    if row.get("flag_source") == FLAG_GENERIC:
+        return f"{flag}, {GENERIC_RANGE_TEXT}"
+    return str(flag)
+
+
 def _point_row(p: dict, unit: str | None, cols: frozenset[str]) -> str:
     value = _num(p.get("value")) if p.get("value") is not None else "-"
     if "unit" in cols and (p.get("unit") or unit):
         value = f"{value} {p.get('unit') or unit}"
     cells = [_point_date(p), value]
     if "flag" in cols:
-        cells.append(str(p.get("flag") or "-"))
+        cells.append(_flag_cell(p))
     if "ref" in cols:
         cells.append(_ref(p.get("ref")))
     if "doc" in cols:
@@ -658,7 +672,7 @@ def _timeline_row(r: dict, with_page: bool) -> str:
         str(r.get("kind") or "-"),
         str(title)[:80] if title else "-",
         f"{_num(value)} {r.get('unit') or ''}".strip() if value is not None else "-",
-        str(r.get("flag") or "-"),
+        _flag_cell(r),
     ]
     did, page = _doc_of(r)
     cell = f"doc:{did}" if did is not None else "doc:-"
