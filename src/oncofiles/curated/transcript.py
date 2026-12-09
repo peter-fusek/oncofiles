@@ -90,10 +90,10 @@ DATES_DISAGREE_NOTE = (
 )
 
 _STAMP = r"(?P<t>\d{1,2}:\d{2}(?::\d{2})?)"
-_SPEAKER_LINE_RE = re.compile(rf"^Speaker\s+\d{{1,3}}\s+{_STAMP}$", re.I)
+_SPEAKER_LINE_RE = re.compile(rf"^Speaker\s+(?P<n>\d{{1,3}})\s+{_STAMP}$", re.I)
 _BRACKET_LINE_RE = re.compile(rf"^\[{_STAMP}\]")
 # some recording apps export the time first: ``00:01:15 Speaker 2``
-_STAMP_SPEAKER_LINE_RE = re.compile(rf"^{_STAMP}\s+Speaker\s+\d{{1,3}}$", re.I)
+_STAMP_SPEAKER_LINE_RE = re.compile(rf"^{_STAMP}\s+Speaker\s+(?P<n>\d{{1,3}})$", re.I)
 _NAME_COMPACT_RE = re.compile(r"(?<!\d)(\d{4})(\d{2})(\d{2})(?!\d)")
 _NAME_DASHED_RE = re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)")
 # A recording app's export name: two digits, a dash or dot, two digits, then a
@@ -137,6 +137,20 @@ def markers(text: str) -> list[int]:
         if m and (sec := _seconds(m.group("t"))) is not None:
             out.append(sec)
     return out
+
+
+def canonical_marker(line: str) -> str | None:
+    """One spelling for a speaker line whichever way the app wrote it
+    (``Speaker 2 00:01:15`` or ``00:01:15 Speaker 2``): ``speaker 2``.
+    None for any other line. Used to see that two exports of one recording
+    hold the same text (``text_twin``). The time is left out on purpose: two
+    exports of the same recording round it differently (a second apart), and
+    who speaks plus every spoken line is what makes the text the same. For the
+    same reason the time need not be a possible one here (an export may write
+    sixty seconds where another writes the next minute)."""
+    text = (line or "").strip().lstrip(_BOM).strip()
+    m = _SPEAKER_LINE_RE.match(text) or _STAMP_SPEAKER_LINE_RE.match(text)
+    return f"speaker {int(m.group('n'))}" if m else None
 
 
 def is_text_source(name: str) -> bool:

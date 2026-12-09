@@ -1,7 +1,8 @@
 """One run of the curated-folder pipeline (#562).
 
     contract → preflight gates → candidates (inbox + loose root files)
-      → per document: exact-duplicate quarantine | extract → classify → sidecar → file
+      → per document: duplicate quarantine (same bytes, or the same text: ``text_twin``)
+        | extract → classify → sidecar → file
       → state files (_actions.jsonl, _changelog.md, _index.json, daily report) → canary cleanup
 
 Rules from the folder README that this module enforces:
@@ -40,7 +41,7 @@ from datetime import UTC, datetime
 
 from oncofiles.curated import classify as classify_mod
 from oncofiles.curated import extract as extract_mod
-from oncofiles.curated import llm, llm_input, llm_lanes, review_codes
+from oncofiles.curated import llm, llm_input, llm_lanes, review_codes, text_twin
 from oncofiles.curated import naming as naming_mod
 from oncofiles.curated import normalise as normalise_mod
 from oncofiles.curated import orientation as orientation_mod
@@ -887,6 +888,10 @@ class Runner:
         self.canary_id: str | None = None
         self._journal = f"{self.run_id} {JOURNAL_MARK}\n"
         self._technical_attempts: dict[str, int] = {}
+        # ``text_twin``: fingerprint per text file read in this run (None = none),
+        # and the fingerprints of text sources this run filed
+        self._twin_prints: dict[str, str | None] = {}
+        self._twins_filed: dict[str, tuple[str, str]] = {}
         self._readme: Item | None = None
         self._readme_text = ""
         self._auto_vocab = False  # set per run once the README is known
@@ -1234,6 +1239,20 @@ class Runner:
             if self.actions_used + ACTIONS_PER_DOCUMENT > self.opts.max_actions:
                 self.report.not_processed.append(label)
                 continue
+            # A duplicate of a filed document goes to the quarantine FIRST,
+            # before any "waits for a person" shortcut: a copy an earlier run
+            # left for review is still a copy. Same bytes (sha256), or for a
+            # text source the same text (``text_twin``: another export of it).
+            survivor = filed.get(item.sha256) if item.sha256 else None
+            match = MATCH_BYTES
+            if survivor is None and _is_text_source(item):
+                survivor = self._text_twin(tree, contract, item)
+                match = MATCH_TEXT
+            if survivor is not None:
+                done += 1
+                sidecar = self._existing_sidecar(tree, folder, item)
+                self._quarantine(tree, contract, folder, item, sidecar, survivor, match=match)
+                continue
             if (
                 _is_text_source(item)
                 and text_review_key(item.id, item.modified, item.name) in self.opts.reviewed_text
@@ -1248,25 +1267,57 @@ class Runner:
                     self.report.awaiting_review.append(label)
                     continue
                 override = self._override_for(side_text, item)
-            duplicate = bool(item.sha256 and item.sha256 in filed)
             # an override reads no file and runs no OCR: only the document cap applies
-            if not duplicate and (hold := self._hold_reason(tree, contract, ocr=not override)):
+            if hold := self._hold_reason(tree, contract, ocr=not override):
                 self.report.held.append({"source": label, "reason": hold})
                 continue  # #855: stays in the inbox, unread
             done += 1
-            if not duplicate:
-                llm_lanes.yield_to_interactive()  # #1021 checkpoint: a waiting chat first
-            if duplicate:
-                self._quarantine(tree, contract, folder, item, sidecar, filed[item.sha256])
-                continue
+            llm_lanes.yield_to_interactive()  # #1021 checkpoint: a waiting chat first
             self._new_docs += 1
             self._file_document(tree, contract, folder, item, sidecar, override)
             last = self.report.documents[-1] if self.report.documents else {}
-            if item.sha256 and last.get("source") == item.name and last.get("result") == "filed":
+            if last.get("source") == item.name and last.get("result") == "filed":
                 # Later candidates in this same run must see it as already filed:
                 # two identical uploads in one batch → second one is a duplicate.
                 to_folder, _, to_name = last["to"].partition("/")
-                filed[item.sha256] = (to_folder, nfc(to_name))
+                if item.sha256:
+                    filed[item.sha256] = (to_folder, nfc(to_name))
+                if (mark := self._twin_prints.get(item.id)) is not None:
+                    self._twins_filed[mark] = (to_folder, nfc(to_name))
+
+    def _twin_print(self, item: Item) -> str | None:
+        """``text_twin.fingerprint`` of a text file, read once per run."""
+        if item.id not in self._twin_prints:
+            too_big = int(item.size or 0) > text_twin.MAX_BYTES
+            self._twin_prints[item.id] = (
+                None if too_big else text_twin.fingerprint(self.drive.download(item.id))
+            )
+        return self._twin_prints[item.id]
+
+    def _text_twin(self, tree: Tree, contract: Contract, item: Item) -> tuple[str, str] | None:
+        """The filed text source that says the same as this inbox text file
+        (``text_twin``), as (folder, name), or None. Only filed text sources of
+        a similar size are read (never a sidecar), each once per run."""
+        mine = self._twin_print(item)
+        if mine is None:
+            return None
+        if mine in self._twins_filed:  # filed earlier in this very run
+            return self._twins_filed[mine]
+        for folder, items in tree.files.items():
+            if contract.folders.get(folder) is None:
+                continue  # only DocumentType folders hold survivors
+            names = {nfc(i.name) for i in items}
+            for other in items:
+                if (
+                    other.id == item.id
+                    or not _is_text_source(other)
+                    or _is_sidecar(nfc(other.name), names)
+                    or not text_twin.size_close(item.size, other.size)
+                ):
+                    continue
+                if self._twin_print(other) == mine:
+                    return (folder, nfc(other.name))
+        return None
 
     def _filed_count(self, tree: Tree, contract: Contract) -> int:
         n = 0
@@ -1347,10 +1398,18 @@ class Runner:
     def _folder_id(self, tree: Tree, folder: str) -> str:
         return tree.folders[folder].id if folder else self.root_id
 
-    def _quarantine(self, tree, contract, folder, item, sidecar, survivor) -> None:
+    def _quarantine(
+        self, tree, contract, folder, item, sidecar, survivor, *, match: str = "same_bytes"
+    ) -> None:
+        """Move a duplicate (and its sidecar) to the duplicates folder.
+        ``match``: ``MATCH_BYTES`` (the same sha256) or ``MATCH_TEXT`` (a text
+        source with the same text, ``text_twin``); the journal line and the
+        report entry carry the key only for the latter."""
         dup = contract.duplicates
+        kind = "same text as" if match == MATCH_TEXT else "exact duplicate of"
+        extra = {"match": match} if match == MATCH_TEXT else {}
         if dup not in tree.folders:
-            self.report.flags.append(f"exact duplicate of {survivor[0]}/{survivor[1]} but no {dup}")
+            self.report.flags.append(f"{kind} {survivor[0]}/{survivor[1]} but no {dup}")
             return
         taken = tree.names_in(dup)
         moving = [item] + ([sidecar] if sidecar else [])
@@ -1366,6 +1425,7 @@ class Runner:
                     "to": f"{dup}/{m.name}",
                     "survivor": f"{survivor[0]}/{survivor[1]}",
                     "sha256": item.sha256,
+                    **extra,
                     "undo": {"op": "move", "from": f"{dup}/{m.name}", "to": f"{folder}/{m.name}"},
                 },
                 lambda m=m: self.drive.move_rename(
@@ -1379,6 +1439,7 @@ class Runner:
                 "source": item.name,
                 "result": "quarantined",
                 "survivor": f"{survivor[0]}/{survivor[1]}",
+                **extra,
             }
         )
 
@@ -2410,7 +2471,8 @@ class Runner:
             if d["result"] == "filed":
                 lines.append(f"- `{d['source']}` → `{d['to']}` ({d.get('extraction')})")
             elif d["result"] == "quarantined":
-                lines.append(f"- `{d['source']}` exact duplicate of `{d['survivor']}` → quarantine")
+                kind = "same text as" if d.get("match") == MATCH_TEXT else "exact duplicate of"
+                lines.append(f"- `{d['source']}` {kind} `{d['survivor']}` → quarantine")
             elif d["result"] == "sidecar_added":
                 prop = f" — proposal: reclassify as {d['proposal']}" if d.get("proposal") else ""
                 lines.append(f"- sidecar added to already-filed `{d['source']}`{prop}")
@@ -2519,6 +2581,11 @@ def text_review_key(file_id, modified, name) -> tuple:
     return (file_id, modified, nfc(name or ""))
 
 
+# how a duplicate was recognised (``Runner._quarantine``)
+MATCH_BYTES = "same_bytes"
+MATCH_TEXT = "same_text"
+
+
 def _is_text_source(item: Item) -> bool:
     return item.name.rsplit(".", 1)[-1].lower() in extract_mod.TEXT_EXTS
 
@@ -2589,6 +2656,7 @@ def probe(
     # human when its source is elsewhere in the tree).
     r._orphan_ids = _our_sourceless_inbox_sidecars(drive, tree, contract)
     inbox: list[InboxEntry] = []
+    filed = r._filed_hashes(tree, contract)
     for folder, item in r._candidates(tree, contract):
         side_id, codes = None, ()
         if (
@@ -2606,6 +2674,10 @@ def probe(
                 side_id, codes = side.id, tuple(codes_of(_review_reasons(text[:4000])))
             else:
                 result.pending[item.id] = f"{folder or '(root)'}/{item.name}"
+        if review and item.sha256 and item.sha256 in filed:
+            # a copy of a filed document is work for the next run (it goes to
+            # the duplicates folder) even while it is held for a person
+            result.pending[item.id] = f"{folder or '(root)'}/{item.name} (duplicate)"
         inbox.append(
             InboxEntry(
                 item.id,
