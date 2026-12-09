@@ -7754,7 +7754,8 @@ async def curated_folder_status(ctx: Context, patient_slug: str | None = None) -
 
 def register(mcp):
     mcp.tool()(curated_folder_run)
-    mcp.tool()(curated_folder_status)
+    # reads the last run row and the in-memory probe: writes nothing (#1256)
+    mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})(curated_folder_status)
     mcp.tool()(curated_index)
     mcp.tool()(curated_reocr)
     mcp.tool()(curated_reocr_status)
