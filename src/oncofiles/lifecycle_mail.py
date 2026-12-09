@@ -989,7 +989,11 @@ def render(kind: str, lang: str, ctx: MailContext) -> Mail:
     ln = links(lang)
     subject, preheader, blocks = _BUILDERS[kind](lang, ctx, ln)
     footer = _footer(lang, kind, ln)
-    text, html = render_parts(lang, subject, preheader, blocks, footer, logo=LOGO[lang])
+    from oncofiles import mail_assets
+
+    text, html = render_parts(
+        lang, subject, preheader, blocks, footer, logo=LOGO[lang], logo_img=mail_assets.logo(lang)
+    )
     return Mail(kind, lang, subject, text, html)
 
 
