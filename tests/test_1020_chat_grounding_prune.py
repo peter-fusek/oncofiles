@@ -271,7 +271,7 @@ def _expects(**kw) -> dict[str, str]:
 
 
 def test_default_set_expectations_follow_the_data():
-    assert chs.DEFAULT_SET_VERSION == "default-v4"
+    assert chs.DEFAULT_SET_VERSION == "default-v5"
     base = _expects()
     assert base["q05"] == "answer" and base["q06"] == "not_found" and base["q13"] == "not_found"
     assert _expects(planned_ahead=0)["q05"] == "not_found"  # the transparent not-found

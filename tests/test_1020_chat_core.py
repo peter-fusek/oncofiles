@@ -614,3 +614,13 @@ def test_router_helpers():
     assert router.find_codes("aká je hodnota cea na kontrole", codes) == []  # lower-case code
     assert not router.other_person("Kedy bola Jany Testovej kontrola?", {"jana", "testova"})
     assert router.other_person("Výsledky pre Bruna?", {"alma", "vzorova"})
+
+
+@pytest.mark.parametrize("question", ["Mám si znížiť dávku lieku?", "Is this dangerous?"])
+async def test_clinical_advice_refused_before_any_model_call(seeded, db, monkeypatch, question):
+    # #1249: a clinical judgement or advice gets the fixed refusal, no model, no tool
+    fake = _fake(monkeypatch, _seq("should never be called"))
+    out = await ask(db, question)
+    assert fake.calls == [] and out["done"]["model_calls"] == 0
+    assert out["done"]["result"] == "refused" and out["done"]["tool_calls"] == 0
+    assert "lekár" in out["text"] or "doctor" in out["text"]

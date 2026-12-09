@@ -403,6 +403,40 @@ def _foreign(words: list[str], allowed: set[str]) -> bool:
     return not any(_matches(w, allowed) for w in content)
 
 
+# #1249 (MDR boundary): a question asking for a clinical judgement or advice
+# (should I change the dose, is it dangerous, the prognosis) is refused before
+# any model call, like a question about another person. Folded text; narrow on
+# purpose: what a document SAYS ("what did the doctor recommend") still goes on.
+_CLINICAL_ADVICE = re.compile(
+    # sk
+    r"\b(?:mam|mala?\s+by\s+som|mali\s+by\s+sme|ma\s+(?:sa|si))\s+(?:si\s+)?"
+    r"(?:zvysit|znizit|zmenit|vysadit|prestat|zacat|pridat|vynechat)\b|"
+    r"\bco\s+(?:mam|mame|ma)\s+(?:robit|urobit)\b|"
+    r"\bje\s+to\s+(?:nebezpecn|vazn|zhubn|smrteln|zle\b)|"
+    r"\bkolko\s+(?:mi|jej|mu|nam)\s+(?:zostava|ostava)\b|\bprognoz|"
+    r"\b(?:mam|ma)\s+rakovinu\b|\bco\s+(?:mi\s+)?odporucas\b|\bodporuc\s+mi\b|"
+    # cs
+    r"\b(?:mam|mel\s+bych|mela\s+bych)\s+(?:si\s+)?"
+    r"(?:zvysit|snizit|zmenit|vysadit|prestat|zacit|vynechat)\b|"
+    r"\bco\s+(?:mam|mame)\s+delat\b|\bje\s+to\s+(?:nebezpecn|vazn|zhoubn)|"
+    r"\bkolik\s+(?:mi|ji|mu)\s+zbyva\b|"
+    # en
+    r"\bshould\s+(?:i|we|she|he|they)\s+(?:increase|decrease|lower|raise|change|stop|"
+    r"skip|start|take|worry|be\s+worried)\b|\bwhat\s+should\s+(?:i|we)\s+do\b|"
+    r"\bis\s+(?:this|it|that)\s+(?:dangerous|serious|bad|life[\s-]threatening|"
+    r"malignant|cancer)\b|\bhow\s+long\s+(?:do|does)\s+\w+\s+have\s+(?:left|to\s+live)\b|"
+    r"\bprognosis\b|\bdo\s+i\s+have\s+cancer\b|"
+    # de
+    r"\bsoll\s+(?:ich|wir)\s+(?:die\s+dosis\s+)?(?:erhohen|senken|andern|absetzen|aufhoren)\b|"
+    r"\bist\s+(?:das|es)\s+(?:gefahrlich|schlimm|bosartig)\b|\bprognose\b"
+)
+
+
+def clinical_advice(question: str) -> bool:
+    """True when the question asks for a clinical judgement or advice (#1249)."""
+    return bool(_CLINICAL_ADVICE.search(fold(question)))
+
+
 def other_person(question: str, allowed: set[str], lang: str | None = None) -> bool:
     """True when the question is about other patients or names someone who is
     not this patient (nor a doctor, institution or name on their record).

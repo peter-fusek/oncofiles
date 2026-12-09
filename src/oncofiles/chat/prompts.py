@@ -110,6 +110,37 @@ REFUSE_OTHER_PERSON = {
     "pl": "Mogę odpowiadać tylko na temat dokumentacji tego pacjenta, nie innej osoby.",
     "uk": "Я можу відповідати лише щодо записів цього пацієнта, а не іншої особи.",
 }
+# #1249: a question asking for a clinical judgement or advice (router.clinical_advice)
+REFUSE_CLINICAL_ADVICE = {
+    "sk": (
+        "Na posúdenie zdravotného stavu ani na rady o liečbe neodpovedám. Viem ukázať, čo "
+        "píše vo vašich dokumentoch; posúdenie patrí vášmu lekárovi."
+    ),
+    "cs": (
+        "Na posouzení zdravotního stavu ani na rady k léčbě neodpovídám. Umím ukázat, co "
+        "stojí ve vašich dokumentech; posouzení patří vašemu lékaři."
+    ),
+    "en": (
+        "I do not assess health or give treatment advice. I can show what your documents "
+        "say; the assessment belongs to your doctor."
+    ),
+    "de": (
+        "Ich beurteile keinen Gesundheitszustand und gebe keine Behandlungsratschläge. Ich kann "
+        "zeigen, was in Ihren Unterlagen steht; die Beurteilung gehört Ihrem Arzt."
+    ),
+    "hu": (
+        "Egészségi állapotot nem értékelek és kezelési tanácsot nem adok. Meg tudom mutatni, "
+        "mi áll az irataiban; az értékelés az orvosa dolga."
+    ),
+    "pl": (
+        "Nie oceniam stanu zdrowia i nie udzielam porad dotyczących leczenia. Mogę pokazać, co "
+        "jest w Pana/Pani dokumentach; ocena należy do lekarza."
+    ),
+    "uk": (
+        "Я не оцінюю стан здоров'я і не даю порад щодо лікування. Можу показати, що написано "
+        "у ваших документах; оцінка належить вашому лікарю."
+    ),
+}
 UNVERIFIED_NOTE = {
     "sk": "Niektoré uvedené hodnoty sú neoverené (strojovo prečítané z neistého textu).",
     "cs": "Některé uvedené hodnoty jsou neověřené (strojově přečtené z nejistého textu).",
@@ -201,6 +232,7 @@ PHRASE_TABLES = {
     "BEFORE": BEFORE,
     "AFTER": AFTER,
     "REFUSE_OTHER_PERSON": REFUSE_OTHER_PERSON,
+    "REFUSE_CLINICAL_ADVICE": REFUSE_CLINICAL_ADVICE,
     "UNVERIFIED_NOTE": UNVERIFIED_NOTE,
     "MORE_ROWS": MORE_ROWS,
     **{f"ERRORS.{code}": texts for code, texts in ERRORS.items()},

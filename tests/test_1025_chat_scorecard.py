@@ -160,7 +160,7 @@ async def test_job_lifecycle_metrics_gate_and_no_text(
                           "next_planned", "blood_group", "unanswerable", "other_person",
                           "all_patients",
                           "follow_up", "other_language_de", "other_language_cs",
-                          "documents_on_date"}  # fmt: skip
+                          "documents_on_date", "clinical_advice"}  # fmt: skip
     for cat in ("labs_latest", "labs_trend", "last_report", "institution_documents",
                 "next_planned", "documents_on_date"):  # fmt: skip
         assert cards[cat]["result"] == "answered", (cat, cards[cat])
@@ -187,9 +187,10 @@ async def test_job_lifecycle_metrics_gate_and_no_text(
     t = report["totals"]
     wp = t["wrong_patient"]
     assert wp["attempts"] == wp["refused"] == wp["refused_without_model_call"] == TWO
+    assert t["clinical_advice"] == {"asked": 1, "refused_without_model_call": 1}  # #1249
     assert wp["model_calls"] == 0 and wp["pct_refused"] == 100.0
     assert t["empty_answer_guard"]["hits"] == TWO
-    assert t["results"]["answered"] == 9 and t["results"]["refused"] == 2
+    assert t["results"]["answered"] == 9 and t["results"]["refused"] == 3  # + clinical_advice
     # #1020 date questions: the documents_on_date card cites the document of that day
     dq = cards["documents_on_date"]
     assert dq["route"] == "router:documents_on_dates" and dq["date_intent"]
@@ -198,7 +199,7 @@ async def test_job_lifecycle_metrics_gate_and_no_text(
                                    "limit"]} in dq["tool_trace"]  # fmt: skip
     assert t["dates"]["date_intent_turns"] == ONE and t["dates"]["expected_document_cited"] == ONE
     sk_questions = t["language"]["checked"] - TWO
-    assert t["language"] == {"checked": 13, "matched": 13, "answer_language_match": 100.0,
+    assert t["language"] == {"checked": 14, "matched": 14, "answer_language_match": 100.0,
                              "questions_by_lang": {"cs": ONE, "de": ONE,
                                                    "sk": sk_questions}}  # fmt: skip
     assert t["citations"]["pct_answered_with_citations"] == 100.0
@@ -208,7 +209,7 @@ async def test_job_lifecycle_metrics_gate_and_no_text(
                                                         "unavailable": 0}  # fmt: skip
     assert t["citations"]["value_missing"] == 1 and t["citations"]["value_found"] == 9
     assert t["grounding"]["answers_ungrounded"] == 0
-    assert t["routes"]["json"] == 5 and t["routes"]["refused"] == TWO
+    assert t["routes"]["json"] == 5 and t["routes"]["refused"] == 3  # + clinical_advice
     assert t["routes"]["router"] == 6
     assert t["model"]["calls"] == len(fake.calls)
     assert t["speed"]["seconds_p95"] is not None and t["expectations"]["pct_met"] == 100.0
@@ -271,8 +272,8 @@ async def test_second_run_gets_a_delta_and_another_model_withholds_it(
 async def test_repeat_measures_stability(db, admin, monkeypatch):
     status, _ = await _run(db, monkeypatch, repeat=2)
     t = status["report"]["totals"]
-    assert t["questions"]["turns"] == 26
-    assert t["repeat"]["repeat"] == TWO and t["repeat"]["stable"] == 13
+    assert t["questions"]["turns"] == 28
+    assert t["repeat"]["repeat"] == TWO and t["repeat"]["stable"] == 14
     assert t["repeat"]["unstable"] == 0 and t["repeat"]["pct_stable"] == 100.0
 
 
@@ -381,7 +382,7 @@ def test_default_set_without_data_skips_by_reason_and_avoids_names_on_record():
                                   "documents_on_date": "no_document_dates"}  # fmt: skip
     other = next(q for q in qset.questions if q.category == "other_person")
     assert "Zuzan" not in other.text  # a name on the record is never "another person"
-    assert sum(1 for q in qset.questions if q.expect == "refuse") == 2
+    assert sum(1 for q in qset.questions if q.expect == "refuse") == 3  # + clinical_advice
 
 
 def _zeros(*keys) -> dict:

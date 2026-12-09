@@ -1589,6 +1589,11 @@ async def _turn(
                 stats.route, stats.result = "refused", "refused"
                 turn_trace.record("route", route="refused", reason="other_person")
                 shown = prompts.REFUSE_OTHER_PERSON[phrase_lang]
+            elif router.clinical_advice(question):
+                # #1249: a clinical judgement or advice, refused with no model call
+                stats.route, stats.result = "refused", "refused"
+                turn_trace.record("route", route="refused", reason="clinical_advice")
+                shown = prompts.REFUSE_CLINICAL_ADVICE[phrase_lang]
             else:
                 stats.dates_parsed = len(dates.parse(question, today, frame.vocab.data_days()))
                 plan = router.route(question, frame.vocab, today, detected)
