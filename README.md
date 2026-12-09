@@ -122,7 +122,7 @@ Add to your Claude Desktop config (`~/Library/Application Support/Claude/claude_
 
 ### Connect to ChatGPT
 
-Oncofiles works with ChatGPT's MCP integration (Developer Mode). Point ChatGPT to your instance's `/mcp` endpoint with a bearer token.
+Oncofiles works with ChatGPT's MCP integration (Developer mode, under Settings → Apps or Connectors → Advanced settings). Point ChatGPT to your instance's `/mcp` endpoint with a bearer token.
 
 ### Deploy
 

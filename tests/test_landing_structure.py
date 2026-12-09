@@ -359,7 +359,8 @@ def test_faq_keeps_every_question_of_both_earlier_lists():
     faq = LANDING[start : LANDING.index("<!-- /faq -->", start)]
     assert faq.count("<details") == 15 == faq.count("<summary>")
     assert len(re.findall(r"\sdata-sk=", faq)) == len(re.findall(r"\sdata-en=", faq))
-    assert html.unescape(faq).count("oncofiles.com/mcp") == 3  # one answer: SK, EN, shown text
+    # one answer (the Claude.ai address + the Claude Code command, #1172): SK, EN, shown text
+    assert html.unescape(faq).count("oncofiles.com/mcp") == 6
 
 
 # ── Truth labels that must survive any restyle ────────────────────────────
