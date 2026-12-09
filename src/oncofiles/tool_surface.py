@@ -162,6 +162,7 @@ OPERATOR_TOOLS: frozenset[str] = frozenset(
         "curated_reocr_status",
         "curated_reread_verify",
         "curated_restore_sidecar",
+        "curated_scorecard_report",
         # AI enrichment / backfills (cloud AI is off by default)
         "backfill_activity_log_attribution",
         "backfill_ai_classification",

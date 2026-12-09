@@ -368,6 +368,7 @@ async def test_cli_list_marks_operator_tools(live_server, monkeypatch):
     assert code == 0
     rows = dict(line.split("\t") for line in out.strip().splitlines())
     assert rows["curated_reocr"] == "operator"
+    assert rows["curated_scorecard_report"] == "operator"
     assert rows["search_documents"] == "user"
 
 

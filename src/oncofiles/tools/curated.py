@@ -6534,6 +6534,114 @@ async def curated_reocr_status(
     return json.dumps(out, ensure_ascii=False, default=str)
 
 
+SCORECARD_KINDS = ("extraction", "classification", "chat")
+SCORECARD_REPORT_MAX_LIMIT = 50
+
+
+def _scorecard_kind(report: dict | None) -> str | None:
+    """A row's kind; a finished row without one is an extraction scorecard
+    (#773); a row with no report yet (running, cut) has none."""
+    if not isinstance(report, dict):
+        return None
+    return report.get("kind") or "extraction"
+
+
+def _scorecard_summary(row: dict) -> dict:
+    """One listing line: ids, status, times, kind, label and the gate; the
+    totals only by their key names (the full report: call with ``label``)."""
+    report = row.get("report") if isinstance(row.get("report"), dict) else None
+    totals = (report or {}).get("totals")
+    gate = (report or {}).get("gate")
+    if gate is None and isinstance(totals, dict):
+        gate = totals.get("gate")  # the extraction scorecard keeps it in its totals
+    return {
+        "id": row.get("id"),
+        "status": row.get("status"),
+        "started_at": row.get("started_at"),
+        "finished_at": row.get("finished_at"),
+        "kind": _scorecard_kind(report),
+        "label": (report or {}).get("label"),
+        "partial": (report or {}).get("partial"),
+        "gate": gate,
+        "totals_keys": sorted(totals) if isinstance(totals, dict) else None,
+    }
+
+
+async def curated_scorecard_report(
+    ctx: Context,
+    patient_slug: str,
+    label: str | None = None,
+    kind: str | None = None,
+    limit: int = 10,
+) -> str:
+    """Read stored scorecards of ONE patient (#773). Read-only, admin only.
+
+    With ``label``: every stored scorecard row whose label equals it exactly,
+    newest first: ``{"label", "rows": [{id, status, started_at, finished_at,
+    kind, label, report}]}``; ``report`` is the stored summary as-is (label,
+    settings, versions, totals, gate, delta: counts and codes only, through
+    the same redaction as every curated run reader). Without ``label``: the
+    newest ``limit`` (1-50) scorecard rows as ``{"rows": [{id, status,
+    started_at, finished_at, kind, label, partial, gate, totals_keys}]}``.
+    Interrupted and failed rows are listed too (a cut row has no report:
+    kind and label null). Writes nothing.
+
+    Args:
+        patient_slug: the patient (required).
+        label: exact scorecard label, e.g. "before-1025".
+        kind: "extraction" (also rows without a kind), "classification" or
+            "chat"; null = every kind.
+        limit: rows to return (1-50, default 10).
+    """
+    from oncofiles.tools._helpers import _require_admin_or_raise
+
+    try:
+        _require_admin_or_raise("curated_scorecard_report")
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)})
+    if not (patient_slug or "").strip():
+        return json.dumps({"error": "patient_slug is required"})
+    if label is not None and not _SCORECARD_LABEL.fullmatch(str(label)):
+        return json.dumps({"error": "label must be 1-60 letters, digits or . _ : - "
+                           "(starting with a letter or digit)"})  # fmt: skip
+    if kind is not None and kind not in SCORECARD_KINDS:
+        return json.dumps({"error": f"kind must be one of {', '.join(SCORECARD_KINDS)}"})
+    if (
+        isinstance(limit, bool)
+        or not isinstance(limit, int)
+        or not 1 <= limit <= SCORECARD_REPORT_MAX_LIMIT
+    ):
+        return json.dumps({"error": f"limit must be an int, 1-{SCORECARD_REPORT_MAX_LIMIT}"})
+    pid = await _resolve_patient_id(patient_slug, ctx)
+    db = _get_db(ctx)
+    if label is not None:
+        rows = await db.list_scorecards(
+            patient_id=pid, label=label, kind=kind, limit=SCORECARD_REPORT_MAX_LIMIT
+        )
+        out = {
+            "label": label,
+            "rows": [
+                {
+                    "id": r.get("id"),
+                    "status": r.get("status"),
+                    "started_at": r.get("started_at"),
+                    "finished_at": r.get("finished_at"),
+                    "kind": _scorecard_kind(r.get("report")),
+                    "label": label,
+                    "report": r.get("report"),
+                }
+                for r in rows
+            ],
+        }
+        if not rows:
+            out["result"] = "not_found"
+        return json.dumps(out, ensure_ascii=False, default=str)
+    rows = await db.list_scorecards(patient_id=pid, kind=kind, limit=limit)
+    return json.dumps(
+        {"rows": [_scorecard_summary(r) for r in rows]}, ensure_ascii=False, default=str
+    )
+
+
 RESTORE_REASON_MAX = 200
 
 
@@ -7665,6 +7773,8 @@ def register(mcp):
     # dry run (#926): re-classifies stored sidecar texts; only its summary row
     mcp.tool()(curated_classify_scorecard)
     mcp.tool()(curated_chat_scorecard)
+    # reads stored scorecard rows (#773): writes nothing; admin-only in the tool
+    mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})(curated_scorecard_report)
     # admin, user-invoked (#806): replaces a sidecar's text, its current text
     # is backed up first; never scheduled
     mcp.tool(annotations=_RETRACT_ANNOTATIONS)(curated_restore_sidecar)
