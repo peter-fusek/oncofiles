@@ -2641,16 +2641,21 @@ from oncofiles.audit_middleware import AuditMiddleware  # noqa: E402
 _MCP_INSTRUCTIONS = """\
 Medical document management for oncology and general health patient records.
 
+WHAT THE DATA IS: what the patient's documents print, with its source. Oncofiles does not \
+interpret values, diagnose or recommend treatment; leave the assessment to the patient's \
+doctor. A `flag` with `flag_source: "generic"` comes from a general reference range because \
+the lab printed none of its own; say so whenever you mention it.
+
 SOURCE ATTRIBUTION — every response includes verifiable source links:
 1. Every document has a `gdrive_url` field linking to Google Drive. Always present this \
 link to the user so they can view, verify, or share the original document.
 2. Research entries include a `url` field linking to PubMed or ClinicalTrials.gov. \
 Always display these when citing research findings.
-3. When making clinical observations, cite the specific source document(s) by filename \
+3. When quoting values or findings, cite the specific source document(s) by filename \
 and `gdrive_url`. Never state medical facts without a traceable source.
 4. `get_related_documents` returns related documents when links exist; an empty result \
 with a `note` is normal. Never present documents as linked unless the tool returns them.
-5. For lab trend analysis, reference the source `document_id` for each data point.
+5. When listing lab values over time, reference the source `document_id` for each data point.
 6. Values, timeline rows and documents carry a `source_ref` object (document_id, fact_id, \
 page, title, date with date_kind, verification, `drive_url`, `dashboard_url`). \
 `drive_url` / `gdrive_url` opens the original in the user's Google Drive ("View \
@@ -2674,9 +2679,9 @@ RECOMMENDED WORKFLOW for chat clients:
 - In export packages, all entries include `gdrive_url` for offline verification.
 
 PATIENT TYPES — the system supports two patient profiles:
-- `oncology`: cancer patients with chemo protocols, biomarker tracking. \
+- `oncology`: cancer patients: treatment records, biomarkers as printed. \
 Categories include pathology, genetics, chemo_sheet.
-- `general`: healthy patients with preventive care screening, general health lab ranges. \
+- `general`: everyone else: preventive checks, vaccinations, labs. \
 Categories include vaccination, dental, preventive. `get_preventive_care_status` lists the \
 screenings and vaccinations found in the records (with source documents) next to EU guideline \
 intervals; the intervals are a general reference, not advice for the patient.
