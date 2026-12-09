@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-from fastmcp import Client
 
 from oncofiles import server, tool_surface
 
@@ -16,8 +15,9 @@ def test_every_user_tool_has_a_title_and_nothing_else_does():
 
 @pytest.fixture
 async def tools():
-    async with Client(server.mcp) as c:
-        return {t.name: t for t in await c.list_tools()}
+    # mcp.list_tools() goes through the transforms without starting the server
+    # lifespan (a Client would reconfigure logging for every later test)
+    return {t.name: t for t in await server.mcp.list_tools()}
 
 
 async def test_listed_user_tools_have_title_and_hints(tools):
