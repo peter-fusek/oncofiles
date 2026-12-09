@@ -36,7 +36,8 @@ again from the **source file**, on the **local** model only:
   portrait page) reads pass 1 first and the later passes only after that
   check, so a page the model then reports as turned is read again in full,
   never with a pass 2 of the wrong direction. Per document and per run the
-  report carries ``orientation`` (``orientation.tally``: counts only).
+  report carries ``orientation`` (``orientation.tally``: counts only, with the
+  questions' summed seconds, tokens and p50 / p95 in ``timing``).
 
 Guard: the old and the new text are both parsed; when the new one loses a
 code with its value, or dates it differently, the sidecar is NOT rewritten
@@ -839,7 +840,10 @@ def _vision_passes(
                 return orientation.ask_rotation(image, client=client, record=record,
                                                 **over, **marked)  # fmt: skip
             finally:
-                if usage is not None and record:  # #882: the question itself, counts only
+                if record:  # #882: the question itself, counts only
+                    with lock:
+                        asked_usage.append(orientation.usage_entry(i + 1, record, recheck=recheck))
+                if usage is not None and record:
                     rec = {"page": i + 1, "pass": 0, "kind": "orientation", **record, **rec_over}
                     if recheck:
                         rec["recheck"] = True
@@ -918,6 +922,7 @@ def _vision_passes(
     recorded: list[int] = []  # per page, the rotation reported (#882: incl. EXIF / PDF)
     sources: list[str] = []
     asked = [0]  # direction questions asked (#882 telemetry)
+    asked_usage: list[dict] = []  # their seconds and tokens (#882), counts only
 
     def read_page(page, i: int, total: int, first: str | None = None):
         """All passes of one page: (answers, True when its second pass is
@@ -1012,7 +1017,8 @@ def _vision_passes(
         diag.update(page_ink=inks, page_text_layer=layers, retried_pages=sorted(retried),
                     check_fallback_pages=sorted(fallback_pages),
                     rotation=recorded, rotation_source=sources,
-                    orientation=orientation.tally(sources, asked[0]))  # fmt: skip
+                    orientation=orientation.tally(sources, asked[0], asked_usage,
+                                                  per_call=False))  # fmt: skip
     return passes
 
 
