@@ -13,7 +13,15 @@ from collections import Counter
 
 import pytest
 
-from oncofiles import inbound_email, inbound_welcome, mail_assets, mail_kit, mailer, trial_funnel
+from oncofiles import (
+    inbound_email,
+    inbound_welcome,
+    mail_assets,
+    mail_kit,
+    mailer,
+    sharing,
+    trial_funnel,
+)
 
 ADDRESS = "jana-ab12cd@docs.oncofiles.com"
 SKIPPED = Counter({"duplicate": 1, "code_nobody_knows": 2})
@@ -26,6 +34,7 @@ def _bodies(lang):
         "welcome": inbound_welcome.welcome_text(1, Counter(), ADDRESS, lang),
         "ready": trial_funnel.ready_text(4, lang),
         "end": trial_funnel.end_text(lang),
+        "invitation": sharing.invitation_mail(lang, "2031-05-14T10:00:00Z"),
     }
 
 
@@ -36,7 +45,9 @@ def _visible(page: str) -> str:
 
 
 @pytest.mark.parametrize("lang", ["sk", "en"])
-@pytest.mark.parametrize("which", ["receipt", "receipt_none", "welcome", "ready", "end"])
+@pytest.mark.parametrize(
+    "which", ["receipt", "receipt_none", "welcome", "ready", "end", "invitation"]
+)
 def test_the_html_says_what_the_text_says(lang, which):
     subject, body = _bodies(lang)[which]
     page = mail_kit.plain_mail_html(lang, subject, body)
@@ -110,7 +121,8 @@ async def test_the_receipt_and_the_welcome_reply_send_both_parts(capture, monkey
         "t2", "b@example.test", 1, Counter(), 0.0, welcome_address=ADDRESS, sender=sender
     )
     await inbound_welcome._send("c@example.test", trial_funnel.end_text("en"), "trial_ended")
-    assert len(capture.calls) == 3
+    await sharing._send_invitation("d@example.test", "sk", "2031-05-14T10:00:00Z")
+    assert len(capture.calls) == 4
     for call in capture.calls:
         assert call["html"] and call["subject"] in call["html"]
         assert "logo-" in call["html"]
