@@ -116,6 +116,13 @@ async def update_patient_context(
     )
 
 
+ADMIN_EMPTY_LIST_GUIDANCE = (
+    "As an admin you can still read a patient you know by passing patient_slug "
+    "on each call; the full patient list is shown only on the dashboard "
+    "(https://oncofiles.com/dashboard)."
+)
+
+
 async def list_patients(ctx: Context) -> str:
     """List the patients you can access.
 
@@ -125,13 +132,23 @@ async def list_patients(ctx: Context) -> str:
     see only their bound patient; the static operator bearer keeps the full
     list for server-to-server use. See `_accessible_patients`.
     """
-    from oncofiles.tools._helpers import _accessible_patients
+    from oncofiles.persistent_oauth import caller_auth_method
+    from oncofiles.tools._helpers import _accessible_patients, _caller_email, _is_admin_caller
 
     db = _get_db(ctx)
     current_pid = _get_patient_id(required=False)
     patients = await _accessible_patients(db)
 
     if not patients:
+        auth_method = caller_auth_method(ctx.request_context.lifespan_context.get("transport", ""))
+        if _is_admin_caller() and auth_method == "oauth" and _caller_email().strip():
+            # #1112: an OAuth admin with no caregiver link lists nobody (#590);
+            # say how to read a known patient instead of the onboarding steps.
+            return json.dumps(
+                {"patients": [], "guidance": ADMIN_EMPTY_LIST_GUIDANCE},
+                ensure_ascii=False,
+                indent=2,
+            )
         return json.dumps(
             {
                 "patients": [],
@@ -310,6 +327,10 @@ async def whoami(ctx: Context) -> str:
             "https://oncofiles.com/dashboard with your Google account, then "
             "disconnect and reconnect the Oncofiles connector."
         )
+    elif not patients and is_admin and auth_method == "oauth":
+        # #1112: the #590 rule keeps the list empty; tell the admin how to
+        # read a known patient instead of the caregiver-onboarding text.
+        result["guidance"] = ADMIN_EMPTY_LIST_GUIDANCE
     elif not patients:
         result["guidance"] = (
             "No patients are linked to this identity. Sign in at "
