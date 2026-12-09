@@ -506,6 +506,7 @@ async def test_tool_annotations():
     # A bulk export of the diary is EGRESS: never read-only.
     export = tools["export_manifest"].annotations
     assert export is None or export.readOnlyHint is not True
+    assert export is None or export.destructiveHint is not False
 
 
 async def test_diary_tools_are_not_deprecated():

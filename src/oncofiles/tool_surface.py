@@ -263,18 +263,126 @@ def visible_on_user_surface(name: str) -> bool:
     return name in USER_TOOLS
 
 
+# ── titles and hints for the connector directories (#1256) ────────────────────
+# Every user tool gets a human title, and every tool an explicit behaviour hint.
+# A tool that set no hints of its own (the write and bulk-export tools, on
+# purpose since #608) gets the MCP spec defaults written out
+# (readOnlyHint=false, destructiveHint=true): what clients assumed anyway, so
+# they keep asking for a manual Allow. A new user tool needs a title here
+# (tests/test_1256_tool_titles.py).
+USER_TOOL_TITLES: dict[str, str] = {
+    "add_clinical_record": "Add a clinical record",
+    "add_clinical_record_note": "Add a note to a clinical record",
+    "add_treatment_event": "Add a treatment event",
+    "calendar_auth_enable": "Connect Google Calendar",
+    "confirm_lesion_link": "Confirm or reject a lesion link",
+    "correct_fact": "Correct a value",
+    "curated_folder_status": "Folder processing status",
+    "dashboard_feed": "Dashboard feed of values",
+    "delete_clinical_record": "Delete a clinical record",
+    "delete_conversation": "Delete a diary entry",
+    "delete_document": "Move a document to the trash",
+    "delete_treatment_event": "Delete a treatment event",
+    "diary_add": "Add a diary entry",
+    "document_detail": "Document detail with its values",
+    "document_text": "Read a document's text",
+    "encounter_detail": "Visit detail",
+    "export_document_package": "Export a document package",
+    "export_manifest": "Export the document list",
+    "export_patient_summary": "Export a patient summary",
+    "fact_catalog": "List recorded values",
+    "fact_series": "Values over time",
+    "fhir_capabilities": "FHIR capabilities",
+    "fhir_read": "Read a FHIR resource",
+    "fhir_search": "Search FHIR resources",
+    "gdrive_auth_callback": "Finish connecting Google Drive",
+    "gdrive_auth_status": "Google Drive connection status",
+    "gdrive_auth_url": "Connect Google Drive",
+    "get_calendar_event": "Get a calendar event",
+    "get_clinical_record": "Get a clinical record",
+    "get_conversation": "Get a diary entry",
+    "get_conversation_stats": "Diary statistics",
+    "get_document": "Get a document by name",
+    "get_document_by_id": "Get a document",
+    "get_document_group": "Get the parts of a document",
+    "get_document_versions": "Document versions",
+    "get_email": "Get an e-mail",
+    "get_journey_timeline": "Care timeline",
+    "get_patient_context": "Patient profile",
+    "get_preventive_care_status": "Preventive checks found in the records",
+    "get_record_audit": "Change history of a record",
+    "get_related_documents": "Related documents",
+    "get_treatment_event": "Get a treatment event",
+    "gmail_auth_enable": "Connect Gmail",
+    "imaging_overview": "Imaging examinations overview",
+    "integration_status": "Connected services",
+    "list_clinical_record_notes": "List notes of a clinical record",
+    "list_clinical_records": "List clinical records",
+    "list_documents": "List documents",
+    "list_patients": "List my patients",
+    "list_trash": "List the trash",
+    "log_conversation": "Save a session to the diary",
+    "patient_everything": "All records of the patient (FHIR)",
+    "patient_overview": "Patient overview",
+    "people_and_places": "Doctors and institutions",
+    "restore_clinical_record": "Restore a clinical record",
+    "restore_conversation": "Restore a diary entry",
+    "restore_document": "Restore a document from the trash",
+    "restore_treatment_event": "Restore a treatment event",
+    "search_calendar_events": "Search calendar events",
+    "search_conversations": "Search the diary",
+    "search_documents": "Search documents",
+    "search_emails": "Search e-mails",
+    "search_notes": "Search notes",
+    "select_patient": "Choose the patient",
+    "timeline": "Timeline of events",
+    "unverify_fact": "Mark a value as unverified",
+    "update_clinical_record": "Update a clinical record",
+    "update_document_category": "Change a document's category",
+    "update_patient_context": "Update the patient profile",
+    "update_treatment_event": "Update a treatment event",
+    "upload_document": "Upload a document",
+    "verify_fact": "Mark a value as verified",
+    "view_document": "View a document",
+    "whoami": "Who am I",
+}  # fmt: skip
+
+
+def with_meta(tool):
+    """The tool as clients see it: a title (user tools) and explicit hints."""
+    from mcp.types import ToolAnnotations
+
+    title = USER_TOOL_TITLES.get(tool.name)
+    current = tool.annotations
+    update: dict = {}
+    if current is None or (current.readOnlyHint is None and current.destructiveHint is None):
+        # the spec defaults, written out: never looser than leaving them out
+        update.update(readOnlyHint=False, destructiveHint=True)
+    if title is not None:
+        update["title"] = title
+    if not update:
+        return tool
+    annotations = (current or ToolAnnotations()).model_copy(update=update)
+    changes = {"annotations": annotations}
+    if title is not None:
+        changes["title"] = title
+    return tool.model_copy(update=changes)
+
+
 class ToolSurfaceTransform(Transform):
     """Hide operator (and unclassified) tools from every non-ops request."""
 
     async def list_tools(self, tools: Sequence) -> Sequence:
         if ops_surface_active():
-            return tools
-        return [t for t in tools if visible_on_user_surface(t.name)]
+            return [with_meta(t) for t in tools]
+        return [with_meta(t) for t in tools if visible_on_user_surface(t.name)]
 
     async def get_tool(self, name, call_next, *, version=None):
         tool = await call_next(name, version=version)
-        if tool is None or ops_surface_active() or visible_on_user_surface(tool.name):
-            return tool
+        if tool is None:
+            return None
+        if ops_surface_active() or visible_on_user_surface(tool.name):
+            return with_meta(tool)
         return None
 
 
