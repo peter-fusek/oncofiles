@@ -140,7 +140,7 @@ async def send_due_ready_mails(db) -> int:
     """Send the ready e-mail to every trial that is due; returns how many sent.
     Never after the #1136 lifecycle "first documents ready" mail of the same
     patient (and that mail never follows this one)."""
-    from oncofiles import lifecycle_mail, mailer
+    from oncofiles import lifecycle_mail, mail_kit, mailer
 
     sent_count = 0
     for due in await db.trials_awaiting_ready_mail():
@@ -167,6 +167,7 @@ async def send_due_ready_mails(db) -> int:
             [to],
             subject,
             body,
+            html=mail_kit.plain_mail_html(sender.lang, subject, body),
             tags=["trial_ready"],
             headers={"Auto-Submitted": "auto-generated"},
             sender=sender,
@@ -233,7 +234,7 @@ def _end_rate_ok(now: float) -> bool:
 async def send_due_end_mails(db) -> int:
     """Send the one end-of-trial e-mail to every trial that is due; returns how
     many were sent. Never deletes or changes anything but the claim column."""
-    from oncofiles import mailer
+    from oncofiles import mail_kit, mailer
 
     sent_count = 0
     for pid in await db.trials_awaiting_end_mail(now=_now_iso()):
@@ -255,7 +256,14 @@ async def send_due_end_mails(db) -> int:
             continue  # claimed by another run
         sender = await _sender_of(db, to, patient)
         subject, body = end_text(sender.lang)  # one language (#1262)
-        ok = await mailer.send_mail([to], subject, body, tags=["trial_ended"], sender=sender)
+        ok = await mailer.send_mail(
+            [to],
+            subject,
+            body,
+            html=mail_kit.plain_mail_html(sender.lang, subject, body),
+            tags=["trial_ended"],
+            sender=sender,
+        )
         if not ok:
             await db.clear_trial_event("end_mail_sent_at", patient_id=pid, at=at)
             _end_last_failed[pid] = now

@@ -304,16 +304,18 @@ def welcome_text(accepted: int, skipped, address: str, lang: str = "sk") -> tupl
 
 
 async def _send(to: str, text: tuple[str, str], tag: str, sender=None) -> None:
-    from oncofiles import mailer
+    from oncofiles import mail_kit, mailer
 
     subject, body = text
+    sender = sender if sender is not None else mailer.sender_for("sk")
     sent = await mailer.send_mail(
         [to],
         subject,
         body,
+        html=mail_kit.plain_mail_html(sender.lang, subject, body),
         tags=[tag],
         headers={"Auto-Submitted": "auto-replied"},
-        sender=sender if sender is not None else mailer.sender_for("sk"),
+        sender=sender,
     )
     _count(f"{tag}_sent" if sent else f"{tag}_failed")
 
