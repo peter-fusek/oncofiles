@@ -213,3 +213,23 @@ def test_a_held_file_that_is_no_copy_still_waits():
     r = run(d)
     assert r.documents == [] and len(r.awaiting_review) == 1
     assert d.items[src]["parent"] == d.folder[INBOX]
+
+
+def test_a_held_text_twin_is_work_for_the_next_run():
+    # continuous mode only runs on pending work: a text twin parked for review
+    # must count, or it would wait for the nightly sweep
+    d, _ = filed_drive()
+    src = d.add("kontrola-transcript.txt", d.folder[INBOX], export("time", shift=1))
+    item = d._item(src)
+    parked = frozenset({text_review_key(item.id, item.modified, item.name)})
+    pending = probe(d, d.root, now=NOW, reviewed_text=parked).pending
+    assert pending[src].endswith("(duplicate)")
+
+
+def test_a_held_text_that_is_no_twin_is_not_work():
+    d, _ = filed_drive()
+    other = export("time").replace(b"mesiac", b"rok")
+    src = d.add("ina.txt", d.folder[INBOX], other)
+    item = d._item(src)
+    parked = frozenset({text_review_key(item.id, item.modified, item.name)})
+    assert src not in probe(d, d.root, now=NOW, reviewed_text=parked).pending

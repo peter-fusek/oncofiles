@@ -2803,6 +2803,11 @@ def probe(
             # a copy of a filed document is work for the next run (it goes to
             # the duplicates folder) even while it is held for a person
             result.pending[item.id] = f"{folder or '(root)'}/{item.name} (duplicate)"
+        elif review and _is_text_source(item) and r._text_twin(tree, contract, item):
+            # the same for a text export that says what a filed text says
+            # (#1273): read only for held text sources, and only when the tree
+            # changed since the last idle probe
+            result.pending[item.id] = f"{folder or '(root)'}/{item.name} (duplicate)"
         inbox.append(
             InboxEntry(
                 item.id,
