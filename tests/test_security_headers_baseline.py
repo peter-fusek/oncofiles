@@ -242,3 +242,25 @@ async def test_embeddable_resources_get_no_same_origin_corp(app, path):
 async def test_json_api_untouched_by_corp(app):
     r = await _req(app, "GET", "/api/demo-data")
     assert "cross-origin-resource-policy" not in r.headers
+
+
+# ── #1281: the 500 of an unhandled exception ─────────────────────────────────
+
+
+async def test_unhandled_exception_500_carries_the_error_headers(app):
+    async def boom(request):
+        raise RuntimeError("synthetic failure, never shown")
+
+    app.router.add_route("/__test_boom_1281", boom)
+    transport = httpx.ASGITransport(
+        app=app, client=("203.0.113.9", 40123), raise_app_exceptions=False
+    )
+    async with httpx.AsyncClient(transport=transport, base_url="http://oncofiles.com") as c:
+        r = await c.get("/__test_boom_1281")
+    assert r.status_code == 500
+    assert r.text == "Internal Server Error"  # Starlette's own body, nothing of the error
+    assert "synthetic failure" not in r.text
+    assert r.headers["content-security-policy"] == server._ERROR_CSP
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["cache-control"] == "no-store"
+    assert "cross-origin-resource-policy" not in r.headers

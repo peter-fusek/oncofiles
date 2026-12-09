@@ -2733,6 +2733,10 @@ class _OncofilesMCP(FastMCP):
         from oncofiles.site_lang import SiteLangMiddleware
 
         app.user_middleware.append(Middleware(SiteLangMiddleware))
+        # #1281: an unhandled exception is answered by Starlette's outermost
+        # ServerErrorMiddleware, outside SecurityHeadersMiddleware; its handler
+        # gives that 500 the same body as before plus the error headers
+        app.exception_handlers.setdefault(Exception, _server_error_response)
         return app
 
 
@@ -11559,6 +11563,29 @@ _PUBLIC_HTML_CSP = (
 # hidden route's 404 stays byte-identical to an unknown path's
 # (tests/test_hidden_routes.py). Its 'none' default also covers object-src.
 _ERROR_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+
+# the baseline headers of SecurityHeadersMiddleware, for the one answer it never
+# sees: the 500 of an unhandled exception (#1281)
+_SERVER_ERROR_HEADERS = {
+    "content-security-policy": _ERROR_CSP,
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "SAMEORIGIN",
+    "referrer-policy": "strict-origin-when-cross-origin",
+    "permissions-policy": "geolocation=(), microphone=(), camera=()",
+    "strict-transport-security": "max-age=31536000; includeSubDomains",
+    "cache-control": "no-store",
+}
+
+
+async def _server_error_response(request, exc):
+    """Starlette's own 500 body, with the error headers (#1281). The exception
+    is still logged and re-raised by ServerErrorMiddleware as before; nothing
+    of it goes into the answer."""
+    from starlette.responses import PlainTextResponse
+
+    return PlainTextResponse(
+        "Internal Server Error", status_code=500, headers=_SERVER_ERROR_HEADERS
+    )
 
 
 def _coop_for_path(path: str, query: str) -> str | None:
