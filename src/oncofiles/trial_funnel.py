@@ -89,24 +89,31 @@ def _now_iso() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def ready_text(done: int) -> tuple[str, str]:
-    """(subject, body) of the ready e-mail: one count and the dashboard link."""
-    sk = [
-        "Dobrý deň,",
-        "",
-        f"prečítali sme dokumenty, ktoré ste poslali. Pripravené: {done}.",
-        "",
-        "Prihláste sa cez Google adresou, z ktorej ste ich poslali: " + DASHBOARD_URL,
-    ]
-    en = [
-        "Hello,",
-        "",
-        f"we have read the documents you sent. Ready: {done}.",
-        "",
-        "Sign in with Google with the address you sent them from: " + DASHBOARD_URL,
-    ]
-    body = "\n".join(sk) + "\n\n---\n\n" + "\n".join(en) + "\n\nZdravomat / Oncofiles\n"
-    return "Zdravomat: dokumenty sú pripravené / Oncofiles: documents are ready", body
+def ready_text(done: int, lang: str = "sk") -> tuple[str, str]:
+    """(subject, body) of the ready e-mail in ONE language: one count and the
+    dashboard link."""
+    from oncofiles import mail_text
+
+    lang = mail_text.mail_lang(lang)
+    if lang == "sk":
+        subject = "Vaše dokumenty sú pripravené"
+        lines = [
+            "Dobrý deň,",
+            "",
+            f"prečítali sme dokumenty, ktoré ste poslali. Pripravené: {done}.",
+            "",
+            "Prihláste sa cez Google adresou, z ktorej ste ich poslali: " + DASHBOARD_URL,
+        ]
+    else:
+        subject = "Your documents are ready"
+        lines = [
+            "Hello,",
+            "",
+            f"we have read the documents you sent. Ready: {done}.",
+            "",
+            "Sign in with Google with the address you sent them from: " + DASHBOARD_URL,
+        ]
+    return subject, mail_text.assemble(lang, lines)
 
 
 def _recipient(patient) -> str:
@@ -154,14 +161,15 @@ async def send_due_ready_mails(db) -> int:
         at = _now_iso()
         if not await db.note_trial_event("ready_mail_sent_at", patient_id=pid, at=at):
             continue  # claimed by another run
-        subject, body = ready_text(int(due["done"]))
+        sender = await _sender_of(db, to, patient)
+        subject, body = ready_text(int(due["done"]), sender.lang)  # one language (#1262)
         ok = await mailer.send_mail(
             [to],
             subject,
             body,
             tags=["trial_ready"],
             headers={"Auto-Submitted": "auto-generated"},
-            sender=await _sender_of(db, to, patient),
+            sender=sender,
         )
         if not ok:
             await db.clear_trial_event("ready_mail_sent_at", patient_id=pid, at=at)
@@ -175,38 +183,45 @@ async def send_due_ready_mails(db) -> int:
     return sent_count
 
 
-def end_text() -> tuple[str, str]:
-    """(subject, body) of the end-of-trial e-mail: fixed text and one plain link."""
-    sk = [
-        "Dobrý deň,",
-        "",
-        "30-dňová skúšobná doba Zdravomatu sa skončila. Nové dokumenty už neprijímame "
-        "ani nespracúvame. Dokumenty, ktoré ste poslali, si môžete naďalej prezerať a "
-        "stiahnuť. Nič sa nemaže automaticky.",
-        "",
-        "Máte tri možnosti:",
-        "",
-        "1. Pripojte vlastný Google Drive: dokumenty sa presunú doň a môžete pokračovať. "
-        "Prihláste sa cez Google adresou, z ktorej ste ich poslali: " + DASHBOARD_URL,
-        "2. Stiahnite si svoje údaje: po prihlásení tlačidlo „Stiahnuť všetky údaje (ZIP)“.",
-        "3. Požiadajte o vymazanie: odpovedzte na tento e-mail. Žiadosť vybavíme do 30 dní.",
-    ]
-    en = [
-        "Hello,",
-        "",
-        "your 30-day Oncofiles trial has ended. New documents are no longer accepted "
-        "or processed. You can still view and download the documents you sent. Nothing "
-        "is deleted automatically.",
-        "",
-        "You have three options:",
-        "",
-        "1. Connect your own Google Drive: the documents move there and you can carry on. "
-        "Sign in with Google with the address you sent them from: " + DASHBOARD_URL,
-        '2. Download your data: after signing in, the "Download all data (ZIP)" button.',
-        "3. Ask for deletion: reply to this e-mail. We handle the request within 30 days.",
-    ]
-    body = "\n".join(sk) + "\n\n---\n\n" + "\n".join(en) + "\n\nZdravomat / Oncofiles\n"
-    return "Zdravomat: skúšobná doba sa skončila / Oncofiles: your trial has ended", body
+def end_text(lang: str = "sk") -> tuple[str, str]:
+    """(subject, body) of the end-of-trial e-mail in ONE language: fixed text
+    and one plain link."""
+    from oncofiles import mail_text
+
+    lang = mail_text.mail_lang(lang)
+    if lang == "sk":
+        subject = "Skúšobná doba sa skončila"
+        lines = [
+            "Dobrý deň,",
+            "",
+            "30-dňová skúšobná doba Zdravomatu sa skončila. Nové dokumenty už neprijímame "
+            "ani nespracúvame. Dokumenty, ktoré ste poslali, si môžete naďalej prezerať a "
+            "stiahnuť. Nič sa nemaže automaticky.",
+            "",
+            "Máte tri možnosti:",
+            "",
+            "1. Pripojte vlastný Google Drive: dokumenty sa presunú doň a môžete pokračovať. "
+            "Prihláste sa cez Google adresou, z ktorej ste ich poslali: " + DASHBOARD_URL,
+            "2. Stiahnite si svoje údaje: po prihlásení tlačidlo „Stiahnuť všetky údaje (ZIP)“.",
+            "3. Požiadajte o vymazanie: odpovedzte na tento e-mail. Žiadosť vybavíme do 30 dní.",
+        ]
+    else:
+        subject = "Your trial has ended"
+        lines = [
+            "Hello,",
+            "",
+            "your 30-day Oncofiles trial has ended. New documents are no longer accepted "
+            "or processed. You can still view and download the documents you sent. Nothing "
+            "is deleted automatically.",
+            "",
+            "You have three options:",
+            "",
+            "1. Connect your own Google Drive: the documents move there and you can carry on. "
+            "Sign in with Google with the address you sent them from: " + DASHBOARD_URL,
+            '2. Download your data: after signing in, the "Download all data (ZIP)" button.',
+            "3. Ask for deletion: reply to this e-mail. We handle the request within 30 days.",
+        ]
+    return subject, mail_text.assemble(lang, lines)
 
 
 def _end_rate_ok(now: float) -> bool:
@@ -238,10 +253,9 @@ async def send_due_end_mails(db) -> int:
         at = _now_iso()
         if not await db.note_trial_event("end_mail_sent_at", patient_id=pid, at=at):
             continue  # claimed by another run
-        subject, body = end_text()
-        ok = await mailer.send_mail(
-            [to], subject, body, tags=["trial_ended"], sender=await _sender_of(db, to, patient)
-        )
+        sender = await _sender_of(db, to, patient)
+        subject, body = end_text(sender.lang)  # one language (#1262)
+        ok = await mailer.send_mail([to], subject, body, tags=["trial_ended"], sender=sender)
         if not ok:
             await db.clear_trial_event("end_mail_sent_at", patient_id=pid, at=at)
             _end_last_failed[pid] = now

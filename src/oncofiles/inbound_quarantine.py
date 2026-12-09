@@ -546,67 +546,98 @@ def _recipient(patient) -> str:
     return parseaddr(raw.split(",", 1)[0].strip())[1]
 
 
-def notice_text(entries: list[dict], more: int) -> tuple[str, str]:
-    """(subject, body) of the notification: sender address as plain text,
-    counts, types and sizes, the two links per item. Never a patient name, a
-    file name, the mail's subject or any text of the mail."""
-    subject = (
-        "Zdravomat: príloha čaká na vaše schválenie / "
-        "Oncofiles: attachment waiting for your approval"
-    )
-    sk = [
-        "Dobrý deň,",
-        "",
-        "niekto poslal prílohy na adresu pre dokumenty vo vašom Zdravomate.",
-        "Kým ich neschválite, nič sa s nimi nedeje.",
-    ]
-    en = [
-        "Hello,",
-        "",
-        "someone sent attachments to the document address of your Oncofiles.",
-        "Nothing happens to them until you approve them.",
-    ]
+def notice_text(entries: list[dict], more: int, lang: str = "en") -> tuple[str, str]:
+    """(subject, body) of the notification in ONE language (``lang``: "sk",
+    anything else English; #1262): sender address as plain text, counts, types
+    and sizes, the two links per item. Never a patient name, a file name, the
+    mail's subject or any text of the mail."""
+    from oncofiles import mail_text
+
+    lang = mail_text.mail_lang(lang)
+    sk = lang == "sk"
+    several = more > 0 or sum(int(e["count"]) for e in entries) > 1
+    if sk:
+        subject = (
+            "Prílohy čakajú na vaše schválenie" if several else "Príloha čaká na vaše schválenie"
+        )
+        lines = [
+            "Dobrý deň,",
+            "",
+            "niekto poslal prílohy na adresu pre dokumenty vo vašom Zdravomate.",
+            "Kým ich neschválite, nič sa s nimi nedeje.",
+        ]
+    else:
+        subject = (
+            "Attachments are waiting for your approval"
+            if several
+            else "An attachment is waiting for your approval"
+        )
+        lines = [
+            "Hello,",
+            "",
+            "someone sent attachments to the document address of your Oncofiles.",
+            "Nothing happens to them until you approve them.",
+        ]
     for e in entries:
         types = ", ".join(f"{t} {human_size(s)}" for t, s in e["files"])
-        sk += ["", f"Odosielateľ: {e['sender']}", f"Príloh: {e['count']} ({types})"]
-        en += ["", f"Sender: {e['sender']}", f"Attachments: {e['count']} ({types})"]
+        if sk:
+            lines += ["", f"Odosielateľ: {e['sender']}", f"Príloh: {e['count']} ({types})"]
+        else:
+            lines += ["", f"Sender: {e['sender']}", f"Attachments: {e['count']} ({types})"]
         if e["reason"] == "auth_failed":
             # infra review of #970: the From may be the caregiver's OWN address
             # (forged). No approve link: only reject here; approving needs the
             # signed-in dashboard, which shows the warning.
-            sk += [
-                "POZOR: správa sa tvári, že je od vás, ale váš poskytovateľ pošty ju nepodpísal.",
-                "Ak ste ju neposlali vy, odmietnite ju. Schváliť sa dá len po prihlásení: "
-                + DASHBOARD_URL,
-                f"Odmietnuť: {e['reject']}",
-            ]
-            en += [
-                "WARNING: this mail claims to be from you, but it is not signed by your "
-                "mail provider.",
-                "If you did not send it, reject it. Approving is possible only after "
-                "signing in: " + DASHBOARD_URL,
-                f"Reject: {e['reject']}",
-            ]
+            if sk:
+                lines += [
+                    "POZOR: správa sa tvári, že je od vás, ale váš poskytovateľ pošty ju "
+                    "nepodpísal.",
+                    "Ak ste ju neposlali vy, odmietnite ju. Schváliť sa dá len po prihlásení: "
+                    + DASHBOARD_URL,
+                    f"Odmietnuť: {e['reject']}",
+                ]
+            else:
+                lines += [
+                    "WARNING: this mail claims to be from you, but it is not signed by your "
+                    "mail provider.",
+                    "If you did not send it, reject it. Approving is possible only after "
+                    "signing in: " + DASHBOARD_URL,
+                    f"Reject: {e['reject']}",
+                ]
             continue
-        sk += [f"Schváliť: {e['approve']}", f"Odmietnuť: {e['reject']}"]
-        en += [f"Approve: {e['approve']}", f"Reject: {e['reject']}"]
+        if sk:
+            lines += [f"Schváliť: {e['approve']}", f"Odmietnuť: {e['reject']}"]
+        else:
+            lines += [f"Approve: {e['approve']}", f"Reject: {e['reject']}"]
     if more:
-        sk += ["", f"Ďalšie čakajúce prílohy na schválenie: {more} (v Zdravomate)."]
-        en += ["", f"More attachments waiting for approval: {more} (in Oncofiles)."]
-    sk += [
-        "",
-        "Ak odosielateľa nepoznáte, prílohy odmietnite. Rozhodnúť sa dá do "
-        f"{EXPIRE_AFTER_DAYS} dní, cez odkazy alebo po prihlásení: " + DASHBOARD_URL,
-        f"Potom sa nerozhodnuté prílohy presunú na {TRASH_DAYS} dní do koša.",
-    ]
-    en += [
-        "",
-        "If you do not know the sender, reject them. You can decide within "
-        f"{EXPIRE_AFTER_DAYS} days, through the links or after signing in: " + DASHBOARD_URL,
-        f"After that, undecided attachments move to the trash for {TRASH_DAYS} days.",
-    ]
-    body = "\n".join(sk) + "\n\n---\n\n" + "\n".join(en) + "\n\nZdravomat / Oncofiles\n"
-    return subject, body
+        lines += [
+            "",
+            f"Ďalšie čakajúce prílohy na schválenie: {more} (v Zdravomate)."
+            if sk
+            else f"More attachments waiting for approval: {more} (in Oncofiles).",
+        ]
+    within = mail_text.count_phrase(lang, EXPIRE_AFTER_DAYS, _DAYS_WITHIN)
+    kept = mail_text.count_phrase(lang, TRASH_DAYS, _DAYS_FOR)
+    if sk:
+        lines += [
+            "",
+            "Ak odosielateľa nepoznáte, prílohy odmietnite. Rozhodnúť sa dá do "
+            f"{within}, cez odkazy alebo po prihlásení: " + DASHBOARD_URL,
+            f"Potom sa nerozhodnuté prílohy presunú na {kept} do koša.",
+        ]
+    else:
+        lines += [
+            "",
+            "If you do not know the sender, reject them. You can decide within "
+            f"{within}, through the links or after signing in: " + DASHBOARD_URL,
+            f"After that, undecided attachments move to the trash for {kept}.",
+        ]
+    return subject, mail_text.assemble(lang, lines)
+
+
+# Slovak day forms by case: "do 7 dní" (genitive), "na 30 dní" (accusative).
+_DAYS_WITHIN = {"sk": ("dňa", "dní", "dní"), "en": ("day", "days")}
+_DAYS_FOR = {"sk": ("deň", "dni", "dní"), "en": ("day", "days")}
 
 
 def link_actions(refusal_reason: str) -> tuple[str, ...]:
@@ -712,7 +743,9 @@ async def notify_due(db, patient_id: str) -> int:
                 **links,
             }
         )
-    subject, body = notice_text(entries, len(due) - len(entries))
+    # one language per mail: the text follows the sender's language (#1262)
+    sender = mailer.sender_for(await account_prefs.mail_lang(db, to, patient=patient))
+    subject, body = notice_text(entries, len(due) - len(entries), sender.lang)
     # Click tracking (infra review of #970): Brevo documents NO SMTP header that
     # turns click tracking off per message (searched 2026-11-22:
     # https://developers.brevo.com/changelog only has `removeTrackingPixel`,
@@ -727,7 +760,7 @@ async def notify_due(db, patient_id: str) -> int:
         body,
         tags=[QUARANTINE_MAIL_TAG],
         headers={"Auto-Submitted": "auto-generated"},
-        sender=mailer.sender_for(await account_prefs.mail_lang(db, to, patient=patient)),
+        sender=sender,
     )
     if not ok:
         await db.clear_quarantine_notice(patient_id=patient_id, notice_key=notice_key)

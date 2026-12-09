@@ -190,14 +190,20 @@ async def trial_files_today(db, patient_id: str) -> int:
 
 
 def _bilingual(subject: str, sk: list[str], en: list[str]) -> tuple[str, str]:
+    """Both languages in one mail, Slovak first: ONLY for a reply to a sender
+    nothing is known about (:func:`not_open_text`). Every other mail is written
+    in one language (#1262)."""
     return subject, ("\n".join(sk) + "\n\n---\n\n" + "\n".join(en) + "\n\nZdravomat / Oncofiles\n")
 
 
 def not_open_text() -> tuple[str, str]:
     """(subject, body) of the closed-gate reply: no name, no file name, no
-    waitlist wording (the landing's: try the demo, sign in with Google)."""
+    waitlist wording (the landing's: try the demo, sign in with Google).
+
+    The one reply that keeps both languages (Slovak first, then English): it
+    answers a stranger whose language is not known (#1262)."""
     return _bilingual(
-        "Zdravomat: účty otvárame postupne / Oncofiles: opening step by step",
+        "Nové účty otvárame postupne / We are opening new accounts step by step",
         [
             "Dobrý deň,",
             "",
@@ -217,65 +223,84 @@ def not_open_text() -> tuple[str, str]:
     )
 
 
-def trial_ended_text() -> tuple[str, str]:
-    """(subject, body) for mail to an ended trial: sign in, connect Drive."""
-    return _bilingual(
-        "Zdravomat: skúšobná doba skončila / Oncofiles: trial ended",
-        [
+def trial_ended_text(lang: str = "sk") -> tuple[str, str]:
+    """(subject, body) for mail to an ended trial, in ONE language: sign in,
+    connect Drive."""
+    from oncofiles import mail_text
+
+    lang = mail_text.mail_lang(lang)
+    if lang == "sk":
+        subject = "Skúšobná doba sa skončila, súbory sme neuložili"
+        lines = [
             "Dobrý deň,",
             "",
             "skúšobná doba sa skončila, preto sme poslané súbory neuložili. Prihláste sa "
             "cez Google a pripojte vlastný Google Drive, potom môžete dokumenty posielať "
             "znova: " + SIGN_IN_URL,
-        ],
-        [
+        ]
+    else:
+        subject = "The trial has ended, the files were not kept"
+        lines = [
             "Hello,",
             "",
             "the trial has ended, so the files you sent were not kept. Sign in with Google "
             "and connect your own Google Drive, then you can send documents again: " + SIGN_IN_URL,
-        ],
-    )
+        ]
+    return subject, mail_text.assemble(lang, lines)
 
 
-def welcome_text(accepted: int, skipped, address: str) -> tuple[str, str]:
-    """(subject, body) of the welcome reply: counts and fixed links only.
+def welcome_text(accepted: int, skipped, address: str, lang: str = "sk") -> tuple[str, str]:
+    """(subject, body) of the welcome reply in ONE language: counts, reasons in
+    plain words and fixed links only.
 
-    Never a name, a file name, a token or a signed link (#834). ``address`` is
-    the patient's personal document address (phase 1), as plain text.
+    Never a name, a file name, a token, a signed link (#834) or an internal
+    reason code (#1262). ``address`` is the patient's personal document address
+    (phase 1), as plain text.
     """
-    sk = ["Dobrý deň,", "", f"prijali sme {accepted} dokument(ov) a čítame ich."]
-    en = ["Hello,", "", f"we received {accepted} document(s) and are reading them."]
-    if skipped:
-        sk.append(f"Preskočené: {sum(skipped.values())}")
-        en.append(f"Skipped: {sum(skipped.values())}")
-        for code, n in sorted(skipped.items()):
-            s_sk, s_en = inbound_email.REASON_TEXT.get(code, (code, code))
-            sk.append(f"  - {s_sk} ({code}): {n}")
-            en.append(f"  - {s_en} ({code}): {n}")
-    sk += [
-        "",
-        "Poslaním dokumentov ste súhlasili s podmienkami používania a so spracovaním "
-        "týchto údajov: " + inbound_email.TERMS_URL_SK,
-        "",
-        "Prihláste sa cez Google touto adresou a uvidíte ich: " + SIGN_IN_URL,
-        "",
-        "Ďalšie dokumenty posielajte na svoju osobnú adresu: " + address,
-        "",
-        f"Dokumenty u nás počkajú najviac {TRIAL_DAYS} dní, kým si pripojíte vlastný Google Drive.",
-    ]
-    en += [
-        "",
-        "By sending them you agreed to the terms of service and to the processing of "
-        "this data: " + inbound_email.TERMS_URL,
-        "",
-        "Sign in with Google with this address to see them: " + SIGN_IN_URL,
-        "",
-        "Send further documents to your personal address: " + address,
-        "",
-        f"The documents wait with us for at most {TRIAL_DAYS} days, until you connect "
-        "your own Google Drive.",
-    ]
-    return _bilingual("Zdravomat: dokumenty prijaté / Oncofiles: documents received", sk, en)
+    from oncofiles import mail_text
+
+    lang = mail_text.mail_lang(lang)
+    documents = mail_text.count_phrase(lang, accepted, mail_text.DOCUMENTS)
+    if lang == "sk":
+        subject = (
+            "Dokumenty sme prijali a čítame ich" if accepted else "Dokumenty sme nemohli prijať"
+        )
+        reading = "čítame ho" if accepted == 1 else "čítame ich"
+        lines = ["Dobrý deň,", "", f"prijali sme {documents} a {reading}."]
+        closing = [
+            "",
+            "Poslaním dokumentov ste súhlasili s podmienkami používania a so spracovaním "
+            "týchto údajov: " + inbound_email.TERMS_URL_SK,
+            "",
+            "Prihláste sa cez Google touto adresou a uvidíte ich: " + SIGN_IN_URL,
+            "",
+            "Ďalšie dokumenty posielajte na svoju osobnú adresu: " + address,
+            "",
+            f"Dokumenty u nás počkajú najviac {TRIAL_DAYS} dní, kým si pripojíte vlastný "
+            "Google Drive.",
+        ]
+    else:
+        subject = (
+            "We received your documents and are reading them"
+            if accepted
+            else "We could not accept your documents"
+        )
+        reading = "are reading it" if accepted == 1 else "are reading them"
+        lines = ["Hello,", "", f"we received {documents} and {reading}."]
+        closing = [
+            "",
+            "By sending them you agreed to the terms of service and to the processing of "
+            "this data: " + inbound_email.TERMS_URL,
+            "",
+            "Sign in with Google with this address to see them: " + SIGN_IN_URL,
+            "",
+            "Send further documents to your personal address: " + address,
+            "",
+            f"The documents wait with us for at most {TRIAL_DAYS} days, until you connect "
+            "your own Google Drive.",
+        ]
+    lines += mail_text.reason_lines(lang, skipped, inbound_email.REASON_TEXT)
+    return subject, mail_text.assemble(lang, lines + closing)
 
 
 async def _send(to: str, text: tuple[str, str], tag: str, sender=None) -> None:
@@ -471,14 +496,15 @@ async def admit(db, msg: inbound_email.InboundMessage) -> tuple[str, str, bool] 
             if not holding_store.trial_active(trial):
                 _count("welcome_trial_ended")
                 logger.info("inbound: welcome refused reason=trial_ended patient %s", pid[:4])
+                ended_sender = await reply_sender(db, as_sent)
                 _reply_once(
                     _state.ended_reply,
                     key,
                     inbound_email.REPLY_INTERVAL_S,
                     as_sent,
-                    trial_ended_text(),
+                    trial_ended_text(ended_sender.lang),  # one language (#1262)
                     "welcome_trial_ended",
-                    await reply_sender(db, as_sent),
+                    ended_sender,
                 )
                 return None
             if await trial_mails_over_cap(db, pid, including_this=False) or (
