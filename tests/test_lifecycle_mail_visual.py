@@ -11,6 +11,7 @@ addresses, 2031+); no network.
 from __future__ import annotations
 
 import re
+import struct
 from pathlib import Path
 
 import pytest
@@ -67,6 +68,29 @@ def test_route_refuses_everything_off_the_allowlist():
     client = _client()
     for name in ("step-ask-de.jpg", "..%2Fserver.py", "mail_assets.py", "x.png", ""):
         assert client.get(mail_assets.ROUTE + name).status_code == 404
+
+
+LOGO = re.compile(r'<img src="([^"]+)" alt="([^"]*)" width="(\d+)" height="(\d+)"')
+
+
+@pytest.mark.parametrize("kind", lifecycle_mail.KINDS)
+@pytest.mark.parametrize("lang", ["sk", "en"])
+@pytest.mark.parametrize("sk_site", ["", "https://zdravomat.sk"])
+def test_every_mail_carries_its_wordmark_picture(kind, lang, sk_site, monkeypatch):
+    monkeypatch.setattr("oncofiles.config.SK_SITE_URL", sk_site)
+    mail = lifecycle_mail.render(kind, lang, lifecycle_mail.PREVIEW_CONTEXT)
+    [(url, alt, width, height)] = LOGO.findall(mail.html)
+    host = "https://zdravomat.sk" if (lang == "sk" and sk_site) else "https://oncofiles.com"
+    assert url == f"{host}{mail_assets.ROUTE}logo-{lang}.png"
+    assert alt == f"{lifecycle_mail.LOGO[lang]}."  # blocked images still show the name
+    assert (int(width), int(height)) == mail_assets.LOGO_SIZE[lang]
+    resp = _client().get(mail_assets.ROUTE + f"logo-{lang}.png")
+    assert resp.status_code == 200 and resp.headers["content-type"] == "image/png"
+    assert resp.content[:8] == b"\x89PNG\r\n\x1a\n"
+    # drawn at twice the size the mail shows, for sharp high-density screens
+    w, h = struct.unpack(">II", resp.content[16:24])
+    assert (w, h) == (2 * int(width), 2 * int(height))
+    assert len(resp.content) < 20_000
 
 
 def test_allowlist_matches_the_files_and_sizes():

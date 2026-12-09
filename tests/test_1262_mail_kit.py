@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from oncofiles import lifecycle_mail, mail_kit
+from oncofiles import lifecycle_mail, mail_assets, mail_kit
 
 SRC = Path(mail_kit.__file__)
 
@@ -40,7 +40,13 @@ def test_every_lifecycle_mail_is_rendered_by_the_kit(kind, lang):
     )
     footer = lifecycle_mail._footer(lang, kind, ln)
     text, html = mail_kit.render_parts(
-        lang, subject, preheader, blocks, footer, logo=lifecycle_mail.LOGO[lang]
+        lang,
+        subject,
+        preheader,
+        blocks,
+        footer,
+        logo=lifecycle_mail.LOGO[lang],
+        logo_img=mail_assets.logo(lang),
     )
     assert (mail.subject, mail.text, mail.html) == (subject, text, html)
 
@@ -76,3 +82,13 @@ def test_the_kit_imports_only_the_standard_library_and_our_mail_assets():
         for a in n.names
     }
     assert froms <= {("oncofiles", "mail_assets")}, froms
+
+
+def test_the_wordmark_picture_keeps_its_text_as_alt():
+    blocks = [mail_kit._p("Ahoj.")]
+    src = "https://example.test/mail-assets/logo-sk.png"
+    _, html = mail_kit.render_parts(
+        "sk", "Predmet", "Úvod", blocks, [], logo="znacka", logo_img=(src, 148, 36)
+    )
+    assert f'<img src="{src}" alt="znacka." width="148" height="36"' in html
+    assert ">znacka<" not in html  # the text mark is replaced, not doubled

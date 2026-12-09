@@ -154,7 +154,8 @@ def test_every_kind_renders_text_and_html_with_its_brand(kind, lang):
     assert brand in mail.subject and brand in mail.text
     assert other not in mail.subject and other not in mail.text
     logo = "zdravomat" if lang == "sk" else "oncofiles"
-    assert f">{logo}<span" in mail.html  # the text logo with the coral dot
+    # the wordmark picture (#1262), its alt the name with the dot
+    assert f'alt="{logo}." width=' in mail.html and f"/logo-{lang}.png" in mail.html
     assert f'<html lang="{lang}">' in mail.html
     assert "#ff4646" in mail.html and "#000059" in mail.html  # coral + navy
 
@@ -163,9 +164,10 @@ def test_every_kind_renders_text_and_html_with_its_brand(kind, lang):
 @pytest.mark.parametrize("lang", lifecycle_mail.LANGS)
 def test_html_loads_nothing_remotely(kind, lang):
     page = lifecycle_mail.render(kind, lang, lifecycle_mail.PREVIEW_CONTEXT).html.lower()
-    # the only remote resources: the welcome's step pictures from our own
-    # allowlist (tests/test_lifecycle_mail_visual.py checks every URL)
-    page = re.sub(r'<img src="https://oncofiles\.com/mail-assets/[a-z-]+\.jpg"', "<pic", page)
+    # the only remote resources: the header wordmark and the welcome's step
+    # pictures from our own allowlist (tests/test_lifecycle_mail_visual.py
+    # checks every URL)
+    page = re.sub(r'<img src="https://oncofiles\.com/mail-assets/[a-z-]+\.(jpg|png)"', "<pic", page)
     for needle in ("<img", " src=", "<link", "url(", "@import", "<script", "<style", "http://"):
         assert needle not in page, needle
     hrefs = re.findall(r'href="([^"]+)"', page)

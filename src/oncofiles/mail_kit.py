@@ -255,8 +255,27 @@ def _tag(name: str, style: str, **attrs: str) -> str:
 _TABLE = {"role": "presentation", "cellpadding": "0", "cellspacing": "0", "border": "0"}
 
 
+def _logo_html(logo: str, logo_img: tuple[str, int, int] | None, style: str) -> str:
+    """The header wordmark: the picture when given (alt = the same text, styled
+    like the text mark for a client that blocks images), else the text."""
+    if logo_img is None:
+        return _tag("span", style) + logo + _tag("span", f"color:{CORAL};") + ".</span></span>"
+    src, width, height = logo_img
+    return (
+        f'<img src="{_esc(src)}" alt="{_esc(logo)}." width="{width}" height="{height}" '
+        f'style="display:block;border:0;outline:none;text-decoration:none;{style}">'
+    )
+
+
 def _html_page(
-    lang: str, subject: str, preheader: str, blocks: list, footer: list, *, logo: str
+    lang: str,
+    subject: str,
+    preheader: str,
+    blocks: list,
+    footer: list,
+    *,
+    logo: str,
+    logo_img: tuple[str, int, int] | None = None,
 ) -> str:
     """The HTML part: table layout, inline styles only. The only remote
     resources are the welcome's step pictures from our own site
@@ -297,7 +316,7 @@ def _html_page(
         "<tr>" + _tag("td", "padding:24px 12px;", align="center"),
         _tag("table", card_style, width="600", bgcolor=WHITE, **_TABLE),
         "<tr>" + _tag("td", head_style, bgcolor=NAVY),
-        _tag("span", logo_style) + logo + _tag("span", f"color:{CORAL};") + ".</span></span>",
+        _logo_html(logo, logo_img, logo_style),
         "</td></tr>",
         "<tr>" + _tag("td", body_style),
         body,
@@ -315,9 +334,16 @@ def _html_page(
 
 
 def render_parts(
-    lang: str, subject: str, preheader: str, blocks: list, footer: list, *, logo: str
+    lang: str,
+    subject: str,
+    preheader: str,
+    blocks: list,
+    footer: list,
+    *,
+    logo: str,
+    logo_img: tuple[str, int, int] | None = None,
 ) -> tuple[str, str]:
     """(text, html) of one mail from its blocks and footer blocks."""
     text = "\n\n".join(_text_block(b) for b in blocks)
     text += "\n\n-- \n" + "\n".join(_text_block(b) for b in footer) + "\n"
-    return text, _html_page(lang, subject, preheader, blocks, footer, logo=logo)
+    return text, _html_page(lang, subject, preheader, blocks, footer, logo=logo, logo_img=logo_img)
