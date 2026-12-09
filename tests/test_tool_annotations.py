@@ -79,8 +79,11 @@ def test_destructive_tools_annotated(tools):
 def test_bulk_export_tools_keep_manual_allow(tools):
     """Bulk patient-data egress into a chat must never be auto-approvable."""
     assert {"export_manifest", "export_document_package"} <= EGRESS_TOOLS
+    # #1256: the spec defaults are written out (readOnlyHint false,
+    # destructiveHint true): never auto-approvable, as before
     for name in EGRESS_TOOLS:
-        assert tools[name].annotations is None, name
+        ann = tools[name].annotations
+        assert ann.readOnlyHint is False and ann.destructiveHint is True, name
 
 
 def test_write_tools_keep_spec_defaults(tools):
@@ -137,6 +140,7 @@ def test_annotations_reach_the_wire():
     assert wire["list_documents"].annotations.readOnlyHint is True
     assert wire["query_db"].annotations.readOnlyHint is True
     assert wire["delete_document"].annotations.destructiveHint is True
-    assert wire["export_manifest"].annotations is None
+    export = wire["export_manifest"].annotations  # #1256: spec defaults written out
+    assert export.readOnlyHint is False and export.destructiveHint is True
     upload = wire["upload_document"].annotations
     assert upload is None or upload.readOnlyHint is not True
