@@ -21,6 +21,17 @@
        invented patient from /api/demo-data. No sign-in, nothing is written. */
     var DEMO = document.documentElement.getAttribute('data-demo') === '1';
     var DEMO_ALLOWED_PATHS = ['/api/demo-data'];
+    // #1285: the Google Analytics hit, only after the visitor accepted analytics
+    // cookies (consent.js), only https, only the GA collect path on its hosts.
+    // Nothing of the demo patient is in it (consent.js sends the page path only).
+    var DEMO_GA_HOST = /(^|\.)(google-analytics\.com|analytics\.google\.com)$/;
+    function demoAnalyticsHit(target) {
+      var granted = false;
+      try { granted = localStorage.getItem('oncofiles_analytics_consent') === 'granted'; }
+      catch (e) { granted = false; }
+      return granted && target.protocol === 'https:' && DEMO_GA_HOST.test(target.hostname) &&
+        target.pathname === '/g/collect';
+    }
     if (DEMO) {
       // Chokepoint: in demo mode the page can reach nothing but the demo data.
       var _nativeFetch = window.fetch.bind(window);
@@ -28,6 +39,7 @@
         var target;
         try { target = new URL(typeof input === 'string' ? input : (input && input.url) || '', location.origin); }
         catch (e) { return Promise.reject(new Error('demo: request blocked')); }
+        if (demoAnalyticsHit(target)) return _nativeFetch(input, init);
         if (target.origin !== location.origin || DEMO_ALLOWED_PATHS.indexOf(target.pathname) === -1) {
           return Promise.reject(new Error('demo: request blocked: ' + target.pathname));
         }
@@ -38,6 +50,7 @@
       var _nativeXhrOpen = XMLHttpRequest.prototype.open;
       XMLHttpRequest.prototype.open = function (method, url) {
         var target = new URL(String(url || ''), location.origin);
+        if (demoAnalyticsHit(target)) return _nativeXhrOpen.apply(this, arguments);
         if (target.origin !== location.origin || DEMO_ALLOWED_PATHS.indexOf(target.pathname) === -1) {
           throw new Error('demo: request blocked: ' + target.pathname);
         }
