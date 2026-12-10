@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
-CONSENT_VERSION = "2026-12-08.2"  # #1220: read-only links at most 90 days
+CONSENT_VERSION = "2026-12-10"  # #1305: Apple Health device data
 
 # ``patient_consents.kind`` (migration 097): ``wizard`` = the #857 checkbox,
 # ``by_sending`` = consent by sending documents to welcome@ (#950 phase 2,

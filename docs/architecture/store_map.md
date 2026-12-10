@@ -70,7 +70,11 @@ is the one source, not repeated here.
   a keyed `sub` hash, per-invite AI-connector flag and access end #1217 /
   #1219; nothing deleted, revoke = status), `public_links` (#1173 public
   read-only links; the token only as a keyed hash, nothing deleted, revoke =
-  `revoked_at`), and the credentials `oauth_tokens`,
+  `revoked_at`), `device_ingest_tokens` (#1305 Apple Health push token;
+  only a keyed hash, nothing deleted, revoke = `revoked_at`),
+  `device_source_settings` (#1305 source switch, metric selection, last
+  import counts; disconnect = `enabled = 0`, measurements kept), and the
+  credentials `oauth_tokens`,
   `patient_tokens`, `mcp_oauth_clients`, `mcp_oauth_tokens`, plus
   `newsletter_subscribers`.
 - **`operational`**: `inbound_jobs` (durable mail queue #952; no row deleted

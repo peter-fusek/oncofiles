@@ -19,6 +19,7 @@ from ._clinical_records import ClinicalRecordsMixin
 from ._conversations import ConversationMixin
 from ._curated import CuratedMixin
 from ._device_facts import DeviceFactsMixin
+from ._device_sources import DeviceSourcesMixin
 from ._documents import DocumentMixin
 from ._fact_review import FactReviewMixin
 from ._facts import FactsMixin
@@ -53,6 +54,7 @@ class Database(
     FactsMixin,
     FactVerificationMixin,
     DeviceFactsMixin,
+    DeviceSourcesMixin,
     FactReviewMixin,
     AutoExtractMixin,
     LesionLinksMixin,

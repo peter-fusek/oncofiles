@@ -69,6 +69,9 @@
       // #1217 / #1219: the AI-connector switch and the renewal write too
       toggleMemberAi: 1, renewMember: 1,
       createPublicLink: 1, revokePublicLink: 1, copyPublicLink: 1, renewPublicLink: 1,
+      // #1305: Apple Health token, settings, disconnect and the export upload write
+      createAppleHealthToken: 1, copyAppleHealthToken: 1, disconnectAppleHealth: 1,
+      saveAppleHealthSettings: 1, uploadAppleHealthExport: 1, sendAppleHealthExport: 1,
       // #1024: sendChat is NOT here: in the demo it answers from the scripted
       // set inside the page (demoSendChat) and never sends anything
       // #1022: deleting and restoring a saved conversation write on the server
@@ -1833,6 +1836,7 @@
       if (path === '/api/members') return d.members;  // #1173: invented people with access
       if (path === '/api/invitations') return { invitations: [] };  // #1173: none in the demo
       if (path === '/api/public-links') return d.public_links;  // #1173 slice B: invented links
+      if (path === '/api/apple-health') return d.apple_health;  // #1305: invented import state
       if (path === '/api/inbound-quarantine/preview') {
         // #976: an invented drawing per item and file (never a network call)
         var qp = new URL(url, location.origin).searchParams;
@@ -2286,6 +2290,280 @@
       } catch (e) {
         inboundStatus('Novú adresu sa nepodarilo vytvoriť. Skúste to znova neskôr.',
           'A new address could not be created. Try again later.');
+      }
+    }
+
+    // ── #1305: Apple Health (the caregiver's settings) ──────────────────────
+    // GET /api/apple-health gives the switch, the metric selection, the live
+    // token's times and the last import (counts only). Token / settings /
+    // disconnect POST with the patient in the body; the export upload sends
+    // the file as the raw body. Owner only: hidden in every read-only view
+    // and while the server has the feature off. Disconnect arms first.
+    var appleHealthData = null;
+    var appleHealthToken = '';
+    var appleHealthArmed = null;
+    var appleHealthPoll = null;
+    var AH_GROUP_TEXT = {
+      weight: ['Hmotnosť', 'Weight'],
+      blood_pressure: ['Krvný tlak', 'Blood pressure'],
+      temperature: ['Telesná teplota', 'Body temperature'],
+      resting_heart_rate: ['Pokojový pulz', 'Resting heart rate'],
+      hrv: ['Variabilita pulzu (HRV)', 'Heart rate variability (HRV)'],
+      oxygen_saturation: ['Saturácia kyslíkom', 'Oxygen saturation'],
+      steps: ['Kroky', 'Steps'],
+      active_energy: ['Aktívna energia', 'Active energy'],
+      sleep: ['Spánok', 'Sleep']
+    };
+    var AH_ERROR_TEXT = {
+      daily_limit: ['Dnes ste vytvorili priveľa tokenov. Skúste to zajtra.', 'You created too many tokens today. Try again tomorrow.'],
+      source_disabled: ['Najprv zapnite prijímanie údajov z Apple Health.', 'Switch on accepting data from Apple Health first.'],
+      busy: ['Práve sa spracúva iný export. Skúste to o minútu.', 'Another export is being processed. Try again in a minute.'],
+      body_too_large: ['Súbor je príliš veľký.', 'The file is too large.'],
+      not_zip_or_xml: ['Nahrajte súbor export.zip alebo export.xml z aplikácie Zdravie.', 'Upload the export.zip or export.xml file from the Health app.'],
+      export_xml_not_found: ['V súbore ZIP chýba export.xml.', 'The ZIP file has no export.xml.'],
+      not_an_apple_health_export: ['Toto nie je export z aplikácie Zdravie.', 'This is not an export from the Health app.'],
+      xml_malformed: ['Súbor je poškodený.', 'The file is damaged.'],
+      apple_health_unavailable: ['Apple Health je teraz vypnuté.', 'Apple Health is switched off right now.'],
+      import_running: ['Export sa ešte spracúva. Počkajte, kým sa dokončí.', 'An export is still being processed. Wait until it finishes.'],
+      zip_unreadable: ['Súbor ZIP sa nedá prečítať.', 'The ZIP file cannot be read.'],
+      zip_ratio: ['Súbor ZIP vyzerá podozrivo a odmietli sme ho.', 'The ZIP file looks suspicious and was refused.'],
+      xml_too_large: ['export.xml je príliš veľký.', 'export.xml is too large.'],
+      'request timeout': ['Nahrávanie trvalo príliš dlho. Skúste to cez Wi-Fi.', 'The upload took too long. Try over Wi-Fi.']
+    };
+
+    function appleHealthStatus(sk, en) {
+      var el = document.getElementById('ah-status');
+      if (!el) return;
+      if (!sk) { el.hidden = true; el.textContent = ''; return; }
+      setI18n(el, sk, en);
+      el.hidden = false;
+    }
+
+    function hideAppleHealthCard() {
+      var card = document.getElementById('apple-health-card');
+      if (card) card.hidden = true;
+      appleHealthData = null;
+      if (appleHealthPoll) { clearTimeout(appleHealthPoll); appleHealthPoll = null; }
+    }
+
+    function renderAppleHealth(data) {
+      var card = document.getElementById('apple-health-card');
+      if (!card) return;
+      if (!data || !data.available) { hideAppleHealthCard(); return; }
+      appleHealthData = data;
+      var enabled = document.getElementById('ah-enabled');
+      if (enabled) enabled.checked = !!data.enabled;
+      var list = document.getElementById('ah-metrics');
+      if (list) {
+        while (list.firstChild) list.removeChild(list.firstChild);
+        (data.groups || []).forEach(function (g) {
+          var row = document.createElement('div');
+          row.className = 'ah-metric';
+          var box = document.createElement('input');
+          box.type = 'checkbox';
+          box.id = 'ah-metric-' + g;
+          box.value = g;
+          box.checked = (data.metrics || []).indexOf(g) >= 0;
+          box.setAttribute('data-change', 'saveAppleHealthSettings');
+          var label = document.createElement('label');
+          label.htmlFor = box.id;
+          var t = AH_GROUP_TEXT[g] || [g, g];
+          setI18n(label, t[0], t[1]);
+          row.appendChild(box);
+          row.appendChild(label);
+          list.appendChild(row);
+        });
+      }
+      var url = document.getElementById('ah-url');
+      if (url) url.textContent = location.origin + '/ingest/apple-health';
+      var state = document.getElementById('ah-state');
+      if (state) {
+        var sk = [], en = [];
+        if (data.token) {
+          sk.push('Token vytvorený ' + fmtDateTime(data.token.created_at));
+          en.push('Token created ' + fmtDateTime(data.token.created_at));
+          if (data.token.last_used_at) {
+            sk.push('naposledy použitý ' + fmtDateTime(data.token.last_used_at));
+            en.push('last used ' + fmtDateTime(data.token.last_used_at));
+          }
+        } else {
+          sk.push('Žiadny token');
+          en.push('No token');
+        }
+        if (data.last_import_at && data.last_import) {
+          var li = data.last_import;
+          var n = (li.inserted || 0) + (li.versioned || 0);
+          sk.push('posledný import ' + fmtDateTime(data.last_import_at) + ': ' + n + ' nových alebo zmenených hodnôt, ' + (li.unchanged || 0) + ' bez zmeny');
+          en.push('last import ' + fmtDateTime(data.last_import_at) + ': ' + n + ' new or changed values, ' + (li.unchanged || 0) + ' unchanged');
+        }
+        var imp = data.import;
+        if (imp && imp.state === 'running') {
+          sk.push('export sa práve spracúva…');
+          en.push('the export is being processed…');
+        } else if (imp && imp.state === 'failed') {
+          var t = AH_ERROR_TEXT[imp.code] || ['Spracovanie exportu sa nepodarilo.', 'Processing the export failed.'];
+          sk.push(t[0]);
+          en.push(t[1]);
+        } else if (imp && imp.state === 'interrupted') {
+          sk.push('spracovanie exportu prerušil reštart servera, nahrajte ho prosím znova');
+          en.push('a server restart cut the export processing, please upload it again');
+        }
+        setI18n(state, sk.join(' · '), en.join(' · '));
+      }
+      card.hidden = false;
+      // #1305: poll while an export import runs in the background
+      if (appleHealthPoll) { clearTimeout(appleHealthPoll); appleHealthPoll = null; }
+      if (!DEMO && data.import && data.import.state === 'running') {
+        appleHealthPoll = setTimeout(function () { appleHealthPoll = null; loadAppleHealth(); }, 5000);
+      }
+    }
+
+    async function loadAppleHealth() {
+      if (!document.getElementById('apple-health-card')) return;
+      if (isAdminMode || (!DEMO && !currentPatientId)) { hideAppleHealthCard(); return; }
+      try {
+        renderAppleHealth(await apiFetch('/api/apple-health'));
+      } catch (e) {
+        hideAppleHealthCard();
+      }
+    }
+
+    function appleHealthError(data) {
+      var t = AH_ERROR_TEXT[(data && data.error) || ''];
+      if (t) appleHealthStatus(t[0], t[1]);
+      else appleHealthStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
+    }
+
+    async function postAppleHealth(path, payload) {
+      payload.patient_id = currentPatientId;
+      var resp = await fetch(path, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (resp.status === 401) { logout(); return null; }
+      var data = null;
+      try { data = await resp.json(); } catch (e) { data = null; }
+      if (!resp.ok) { appleHealthError(data); return null; }
+      return data;
+    }
+
+    async function saveAppleHealthSettings() {
+      if (!appleHealthData || isAdminMode || !currentPatientId) return;
+      var enabled = document.getElementById('ah-enabled');
+      var metrics = [];
+      (appleHealthData.groups || []).forEach(function (g) {
+        var box = document.getElementById('ah-metric-' + g);
+        if (box && box.checked) metrics.push(g);
+      });
+      try {
+        var data = await postAppleHealth('/api/apple-health/settings', {
+          enabled: !!(enabled && enabled.checked), metrics: metrics
+        });
+        if (!data) return;
+        appleHealthStatus('Nastavenie je uložené.', 'The setting is saved.');
+        await loadAppleHealth();
+      } catch (e) {
+        appleHealthError(null);
+      }
+    }
+
+    async function createAppleHealthToken() {
+      if (!appleHealthData || isAdminMode || !currentPatientId) return;
+      try {
+        var data = await postAppleHealth('/api/apple-health/token', {});
+        if (!data || !data.token) return;
+        appleHealthToken = data.token;
+        var box = document.getElementById('ah-token-new');
+        var val = document.getElementById('ah-token-value');
+        var note = document.getElementById('ah-token-note');
+        if (val) val.textContent = data.token;
+        if (box) box.hidden = false;
+        if (note) note.hidden = false;
+        appleHealthStatus('Token je vytvorený. Skopírujte ho do Health Auto Export.', 'The token is created. Copy it into Health Auto Export.');
+        var keep = appleHealthToken;
+        await loadAppleHealth();
+        appleHealthToken = keep;
+      } catch (e) {
+        appleHealthError(null);
+      }
+    }
+
+    function copyAppleHealthToken() {
+      if (!appleHealthToken) return;
+      var done = function () { appleHealthStatus('Token je skopírovaný.', 'The token is copied.'); };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(appleHealthToken).then(done, function () {
+          appleHealthStatus('Kopírovanie sa nepodarilo; označte token a skopírujte ho ručne.',
+            'Copying failed; select the token and copy it by hand.');
+        });
+      }
+    }
+
+    async function disconnectAppleHealth() {
+      if (!appleHealthData || isAdminMode || !currentPatientId) return;
+      var btn = document.getElementById('ah-disconnect-btn');
+      if (appleHealthArmed !== currentPatientId) {
+        appleHealthArmed = currentPatientId;
+        if (btn) {
+          btn.classList.add('armed');
+          setI18n(btn, 'Telefón prestane posielať údaje. Kliknite znova', 'The phone stops sending data. Click again');
+        }
+        setTimeout(function () {
+          if (appleHealthArmed === null) return;
+          appleHealthArmed = null;
+          if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Odpojiť', 'Disconnect'); }
+        }, 6000);
+        return;
+      }
+      appleHealthArmed = null;
+      if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Odpojiť', 'Disconnect'); }
+      try {
+        var data = await postAppleHealth('/api/apple-health/disconnect', {});
+        if (!data) return;
+        appleHealthToken = '';
+        var box = document.getElementById('ah-token-new');
+        var note = document.getElementById('ah-token-note');
+        if (box) box.hidden = true;
+        if (note) note.hidden = true;
+        appleHealthStatus('Apple Health je odpojené. Uložené merania zostali.', 'Apple Health is disconnected. Stored measurements are kept.');
+        await loadAppleHealth();
+      } catch (e) {
+        appleHealthError(null);
+      }
+    }
+
+    function uploadAppleHealthExport() {
+      if (!appleHealthData || isAdminMode || !currentPatientId) return;
+      var input = document.getElementById('ah-file');
+      if (input) { input.value = ''; input.click(); }
+    }
+
+    async function sendAppleHealthExport(input) {
+      if (!input || !input.files || !input.files[0] || !currentPatientId) return;
+      var file = input.files[0];
+      appleHealthStatus('Nahrávam a spracúvam export, môže to trvať niekoľko minút…', 'Uploading and processing the export, this can take a few minutes…');
+      try {
+        var resp = await fetch('/api/apple-health/import?patient_id=' + encodeURIComponent(currentPatientId), {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: file
+        });
+        if (resp.status === 401) { logout(); return; }
+        var data = null;
+        try { data = await resp.json(); } catch (e) { data = null; }
+        if (!resp.ok || !data) { appleHealthError(data); return; }
+        // 202: the file is on our server; it is read in the background and
+        // the card polls GET /api/apple-health until the import ends
+        appleHealthStatus('Súbor je nahraný a spracúva sa na pozadí. Výsledok sa tu zobrazí sám.',
+          'The file is uploaded and is being processed in the background. The result appears here by itself.');
+        await loadAppleHealth();
+      } catch (e) {
+        appleHealthError(null);
+      } finally {
+        input.value = '';
       }
     }
 
@@ -4935,7 +5213,7 @@
 
     // #857: version of the privacy + terms text the consent checkbox refers to.
     // Must equal oncofiles.patient_consent.CONSENT_VERSION (a test keeps them equal).
-    var CONSENT_VERSION = '2026-12-08.2';  // #1220: read-only links at most 90 days
+    var CONSENT_VERSION = '2026-12-10';  // #1305: Apple Health device data
 
     async function wizardStep1Submit() {
       var btn = document.getElementById('wiz-create-btn');
@@ -6261,6 +6539,8 @@
       await loadQuarantine();
       // #1173: people with read-only access (owner only; hides itself otherwise).
       await loadMembers();
+      // #1305: Apple Health (owner only; hides itself otherwise).
+      await loadAppleHealth();
       // #1023: the chat's suggested questions (once per patient; no model call).
       await loadChat();
       // Budget pill (#442) — fire-and-forget, hides itself when tier is admin/paid_*.

@@ -581,3 +581,16 @@ _PUBLIC_LINK_TOKEN_PURPOSE = b"oncofiles.sharing.public_link_token.v1"
 def public_link_token_key() -> bytes:
     """HMAC key of ``public_links.token_hash``."""
     return hmac.new(holding_store_key(), _PUBLIC_LINK_TOKEN_PURPOSE, hashlib.sha256).digest()
+
+
+# #1305 device connectors (Apple Health first): the per-patient ingest token a
+# phone pushes with. Only a keyed HMAC is stored; the key derives from the
+# MANDATORY ``HOLDING_STORE_SECRET`` (never from the bearer, never the MCP
+# patient token's) with its own purpose string. Unset = no token is created
+# and no push is accepted (fail closed).
+_DEVICE_INGEST_TOKEN_PURPOSE = b"oncofiles.device_ingest_token.v1"
+
+
+def device_ingest_token_key() -> bytes:
+    """HMAC key of ``device_ingest_tokens.token_hash``."""
+    return hmac.new(holding_store_key(), _DEVICE_INGEST_TOKEN_PURPOSE, hashlib.sha256).digest()

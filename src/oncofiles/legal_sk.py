@@ -14,7 +14,7 @@ TERMS_TITLE = "Podmienky používania"
 
 PRIVACY_BODY = """
 <p class="meta">Účinné od: 25. marca 2026 · Naposledy aktualizované: 3. decembra 2026 ·
-Verzia súhlasu 2026-12-08.2</p>
+Verzia súhlasu 2026-12-10</p>
 
 <p>Zdravomat (slovenská verzia služby Oncofiles) prevádzkuje spoločnosť
 <strong>Instarea s.r.o.</strong> („my“). Tieto zásady opisujú, ako Zdravomat
@@ -100,6 +100,15 @@ konverzácia presunie do koša, kde sa ešte dá obnoviť, a o 30 dní neskôr s
 vymaže. História chatu je súčasťou exportu údajov pacienta a vymaže sa spolu s pacientom.
 Pre opravu chýb ukladáme 7 dní šifrovaný záznam krokov každej odpovede chatu; vidí ho len
 vlastník účtu.</p>
+<h3 id="device-data">Údaje zo zariadení (Apple Health)</h3>
+<p>Len ak to pre pacienta zapnete: hodnoty namerané telefónom alebo hodinkami (hmotnosť, krvný
+tlak, telesná teplota, pokojový pulz, variabilita pulzu, saturácia kyslíkom, kroky, aktívna
+energia, spánok) posiela telefón s tokenom, ktorý vytvoríte v dashboarde, alebo ich nahráte ako
+export z Apple Zdravia. Uchovávame jednu hodnotu za deň (a vaše váženia a merania tlaku), len
+pre hodnoty, ktoré vyberiete; samotný nahraný súbor exportu neuchovávame a nejde do Google
+Drive. Tieto hodnoty spracúvame len na našom serveri, nikdy cloudovým AI modelom. Zdroj môžete
+kedykoľvek vypnúť alebo odpojiť; odpojenie zastaví nové údaje a uložené ponechá, môžete ich
+exportovať alebo nechať vymazať spolu s pacientom.</p>
 <p>Vaše údaje <strong>nepoužívame</strong> na reklamu, profilovanie ani na žiadny účel, ktorý
 nesúvisí so správou vašich zdravotných dokumentov.</p>
 
@@ -233,7 +242,7 @@ Services User Data Policy</a> vrátane požiadaviek Limited Use.</p>
 
 TERMS_BODY = """
 <p class="meta">Účinné od: 25. marca 2026 · Naposledy aktualizované: 3. decembra 2026 ·
-Verzia súhlasu 2026-12-08.2</p>
+Verzia súhlasu 2026-12-10</p>
 
 <p>Tieto podmienky upravujú používanie služby Zdravomat
 (<a href="https://zdravomat.sk">zdravomat.sk</a>), slovenskej verzie služby Oncofiles

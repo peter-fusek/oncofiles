@@ -296,6 +296,14 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
     db = Database(DATABASE_PATH)
     await db.connect()
     await db.migrate()
+    # #1305: an Apple Health import cut by the previous shutdown is marked
+    # interrupted (the caregiver uploads again).
+    try:
+        from oncofiles import apple_health as _apple_health
+
+        await _apple_health.mark_interrupted(db)
+    except Exception as exc:
+        logger.warning("apple_health: could not mark interrupted imports (%s)", type(exc).__name__)
     # #510: rehydrate the in-memory dashboard-session revocation set from
     # the persisted table so revocations survive Railway restarts.
     try:
@@ -2866,7 +2874,7 @@ async def privacy_policy(request: Request) -> HTMLResponse:
             path="/privacy",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
-Consent version 2026-12-08.2</p>
+Consent version 2026-12-10</p>
 
 <p>Oncofiles is operated by <strong>Instarea s.r.o.</strong> ("we", "us").
 This policy describes how Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>)
@@ -2952,6 +2960,16 @@ a conversation moves to the trash, where it can still be restored, and 30 days l
 permanently deleted. The chat history is included in the patient's data export and is deleted
 together with the patient. To fix errors, we keep an encrypted record of the steps of each chat
 answer for 7 days; only the account owner can see it.</p>
+<h3 id="device-data">Device data (Apple Health)</h3>
+<p>Only if you switch it on for a patient: values measured by a phone or a watch (weight, blood
+pressure, body temperature, resting heart rate, heart rate variability, oxygen saturation,
+steps, active energy, sleep) are sent from the phone with a token you create in the dashboard,
+or uploaded as an Apple Health export. We keep one value per day (and the weighings and
+blood-pressure readings you take), only for the metrics you select; the uploaded export file
+itself is not kept and does not go to Google Drive. These values are processed only on our
+server, never by a cloud AI model. You can switch the source off or disconnect it at any time;
+disconnecting stops new data and keeps what was stored, which you can export or have deleted
+with the patient.</p>
 <p>We do <strong>not</strong> use your data for advertising, profiling, or any purpose
 unrelated to managing your medical documents.</p>
 
@@ -3100,7 +3118,7 @@ async def terms_of_service(request: Request) -> HTMLResponse:
             path="/terms",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
-Consent version 2026-12-08.2</p>
+Consent version 2026-12-10</p>
 
 <p>These terms govern your use of Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>),
 operated by <strong>Instarea s.r.o.</strong> ("we", "us").</p>
@@ -8683,6 +8701,335 @@ async def api_public_links_revoke(request: Request) -> JSONResponse:
         logger.exception("API public-links revoke error")
         return JSONResponse({"error": "internal error"}, status_code=500)
     return _public_links_response(result)
+
+
+# ── Apple Health (#1305): ingest token, settings, export upload, phone push ──
+
+
+def _apple_health_response(result: dict) -> JSONResponse:
+    from oncofiles import apple_health
+
+    if result.get("ok"):
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    code = str(result.get("code") or "bad_request")
+    return JSONResponse(
+        {"error": code},
+        status_code=apple_health.STATUS_BY_CODE.get(code, 400),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@mcp.custom_route("/api/apple-health", methods=["GET"])
+async def api_apple_health(request: Request) -> JSONResponse:
+    """The Apple Health card (#1305): source switch, metric selection, the
+    live token's times and the last import (counts only). Never a token.
+
+    The patient's own caregiver only (the #867 ACL, then the #921 write
+    refusal). ``{"available": false}`` without ``HOLDING_STORE_SECRET``.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    from oncofiles import apple_health
+
+    if not apple_health.available():
+        return JSONResponse({"available": False}, headers={"Cache-Control": "no-store"})
+    try:
+        state = await apple_health.status(db_inst, patient_id)
+    except Exception:
+        logger.exception("API apple-health error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse({"available": True, **state}, headers={"Cache-Control": "no-store"})
+
+
+async def _apple_health_write_target(request: Request):
+    """Auth, JSON body, the #867 body ACL, the #921 write refusal, same origin.
+    Returns ``(db, patient_id, body)`` or a JSONResponse refusal."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(
+        request, db_inst, str(body.get("patient_id") or "")
+    )
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    return db_inst, patient_id, body
+
+
+@mcp.custom_route("/api/apple-health/token", methods=["POST"])
+async def api_apple_health_token(request: Request) -> JSONResponse:
+    """Create the ingest token (#1305), shown ONCE in this answer (``no-store``).
+    A new token revokes the previous one and switches the source on. Body
+    ``{patient_id}``. The patient's own caregiver only."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _apple_health_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient_id, _body = target
+    from oncofiles import apple_health
+
+    try:
+        result = await apple_health.create_token(
+            db_inst, patient_id=patient_id, email=_get_dashboard_email(request)
+        )
+    except Exception:
+        logger.exception("API apple-health token error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _apple_health_response(result)
+
+
+@mcp.custom_route("/api/apple-health/disconnect", methods=["POST"])
+async def api_apple_health_disconnect(request: Request) -> JSONResponse:
+    """Revoke every ingest token and switch the source off (#1305). The stored
+    measurements stay. Body ``{patient_id}``. Caregiver only."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _apple_health_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient_id, _body = target
+    from oncofiles import apple_health
+
+    try:
+        result = await apple_health.disconnect(
+            db_inst, patient_id=patient_id, email=_get_dashboard_email(request)
+        )
+    except Exception:
+        logger.exception("API apple-health disconnect error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _apple_health_response(result)
+
+
+@mcp.custom_route("/api/apple-health/settings", methods=["POST"])
+async def api_apple_health_settings(request: Request) -> JSONResponse:
+    """Source on / off and the metric selection (#1305). Body ``{patient_id,
+    enabled: bool, metrics: [group, ...]}``. Caregiver only."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _apple_health_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient_id, body = target
+    from oncofiles import apple_health
+
+    try:
+        result = await apple_health.update_settings(
+            db_inst,
+            patient_id=patient_id,
+            email=_get_dashboard_email(request),
+            enabled=body.get("enabled"),
+            metrics=body.get("metrics"),
+        )
+    except Exception:
+        logger.exception("API apple-health settings error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _apple_health_response(result)
+
+
+@mcp.custom_route("/api/apple-health/import", methods=["POST"])
+async def api_apple_health_import(request: Request) -> JSONResponse:
+    """Upload the Apple Health export (#1305): the raw body is ``export.zip``
+    or ``export.xml`` (``?patient_id=``). Never Drive, never a ``documents``
+    row: the body is streamed into an anonymous temporary file (no name on
+    disk, gone when closed), parsed in a worker thread with bounded memory
+    (``apple_health.parse_export_file``, no DB in the worker) and only the
+    selected metrics are stored per day through ``device_store``.
+
+    Infra review: the anonymous temp file lives on the data volume
+    (``apple_health.tmp_dir``, ``<DATA_DIR>/tmp-ingest``, never /tmp) and is
+    never visible on disk. Once the body is fully on disk the answer is
+    **202** ``{"status": "accepted", "import_id"}`` and parse + store run as a
+    background task (the file and the held lock move into it), so nothing
+    outlasts the proxy timeouts; ``GET /api/apple-health`` reports the state
+    (running / done / failed / interrupted + a code). One running import per
+    patient (409 ``import_running``); a restart marks it ``interrupted``.
+
+    Fairness (security review): the read holds no shared lock. At most
+    ``IMPORT_READ_SLOTS`` uploads are read at once and one per patient (full
+    or a second upload of the same patient = 429 busy, nothing read); each
+    read runs under ``IMPORT_READ_DEADLINE_S`` (408) and the size cap (413;
+    the rate limiter caps the declared body first,
+    ``RATE_LIMIT_DEVICE_IMPORT_MAX_BODY_BYTES``). Only parse + store take the
+    process-wide import lock (held by the background task), waiting at most
+    ``IMPORT_LOCK_WAIT_S`` (then 429 busy)."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    raw_patient_id = str(request.query_params.get("patient_id") or "").strip()
+    if not raw_patient_id:
+        return JSONResponse({"error": "patient_id required"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(request, db_inst, raw_patient_id)
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+
+    from oncofiles import apple_health
+
+    if not apple_health.available():
+        return _apple_health_response({"ok": False, "code": "apple_health_unavailable"})
+    current = await apple_health.settings(db_inst, patient_id)
+    if not current["enabled"]:
+        return JSONResponse({"error": "source_disabled"}, status_code=409)
+    if _declared_too_large(request, apple_health.UPLOAD_MAX_BYTES):
+        return JSONResponse({"error": "body_too_large"}, status_code=413)
+    busy = JSONResponse({"error": "busy"}, status_code=429, headers={"Retry-After": "60"})
+    if (current["row"] or {}).get("import_state") == "running":
+        return _apple_health_response({"ok": False, "code": "import_running"})
+    if not apple_health.claim_import_slot(patient_id):
+        return busy
+    fh = apple_health.new_import_file()
+    handed_over = False
+    try:
+        size = 0
+        try:
+            async with asyncio.timeout(apple_health.IMPORT_READ_DEADLINE_S):
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > apple_health.UPLOAD_MAX_BYTES:
+                        return JSONResponse({"error": "body_too_large"}, status_code=413)
+                    fh.write(chunk)
+        except TimeoutError:
+            return JSONResponse({"error": "request timeout"}, status_code=408)
+        if size == 0:
+            return JSONResponse({"error": "empty_body"}, status_code=400)
+        fh.seek(0)
+        lock = apple_health.import_lock()
+        try:
+            async with asyncio.timeout(apple_health.IMPORT_LOCK_WAIT_S):
+                await lock.acquire()
+        except TimeoutError:
+            return busy
+        import_ref = apple_health.new_import_ref()
+        try:
+            started = await db_inst.start_device_import(
+                patient_id=patient_id,
+                source=apple_health.SOURCE,
+                import_uuid=import_ref,
+                now=apple_health._iso(apple_health._now()),
+            )
+        except Exception:
+            lock.release()
+            logger.exception("API apple-health import start error")
+            return JSONResponse({"error": "internal error"}, status_code=500)
+        if not started:
+            lock.release()
+            return _apple_health_response({"ok": False, "code": "import_running"})
+        apple_health.start_background_import(
+            db_inst,
+            patient_id=patient_id,
+            import_uuid=import_ref,
+            fh=fh,
+            codes=apple_health.enabled_codes(current["metrics"]),
+            lock=lock,
+        )
+        handed_over = True
+    finally:
+        apple_health.release_import_slot(patient_id)
+        if not handed_over:
+            fh.close()
+    return JSONResponse(
+        {"status": "accepted", "import_id": import_ref},
+        status_code=202,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@mcp.custom_route("/ingest/apple-health", methods=["POST"])
+async def ingest_apple_health(request: Request) -> Response:
+    """Phone push of Health Auto Export's REST JSON (#1305).
+
+    Authenticated by the per-patient ingest token only (``Authorization:
+    Bearer ah_…``; never the session cookie, the static bearer or an MCP
+    patient token). Order: the feature must be available and the token
+    well-formed and live (unknown, revoked, malformed, another scheme and the
+    feature off all get the app's unknown-path 404, before a single body byte
+    is read); then the source must be on (409 ``source_disabled``, seen only
+    by a live token's holder); then the capped read (413), the strict JSON
+    parse (duplicate keys and non-finite numbers refused, 400) and the mapping
+    to ``device_store`` (idempotent: a re-delivery changes nothing). Unknown
+    metrics are counted, never an error. The payload is never stored or
+    logged; the answer carries counts only. Class ``ingest``; every other
+    method and the slash form are the unknown-path 404 (hidden route).
+    """
+    from starlette.exceptions import HTTPException
+
+    from oncofiles import apple_health
+
+    if not apple_health.available():
+        raise HTTPException(status_code=404)
+    token = apple_health.bearer_from_header(request.headers.get("authorization"))
+    if apple_health.token_hash(token) is None:
+        raise HTTPException(status_code=404)
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    row = await apple_health.lookup(db_inst, token)
+    if row is None:
+        logger.info("apple_health: refused push (token)")
+        raise HTTPException(status_code=404)
+    patient_id = row["patient_id"]
+    current = await apple_health.settings(db_inst, patient_id)
+    if not current["enabled"]:
+        return JSONResponse({"error": "source_disabled"}, status_code=409)
+    if _declared_too_large(request, apple_health.PUSH_MAX_BODY_BYTES):
+        return JSONResponse({"error": "body_too_large"}, status_code=413)
+    raw = await _read_capped_body(request, apple_health.PUSH_MAX_BODY_BYTES)
+    if raw is None:
+        return JSONResponse({"error": "body_too_large"}, status_code=413)
+    try:
+        mapped = apple_health.map_push(
+            apple_health.parse_json_strict(raw), apple_health.enabled_codes(current["metrics"])
+        )
+    except apple_health.PayloadError as exc:
+        logger.info("apple_health: push refused code=%s", exc.args[0])
+        return JSONResponse({"error": str(exc.args[0])}, status_code=400)
+    finally:
+        raw = None
+    try:
+        stored = await apple_health.store_items(
+            db_inst, patient_id=patient_id, items=mapped.items, via="push"
+        )
+        await apple_health.note_push(db_inst, row)
+    except Exception as exc:
+        logger.error("apple_health: push store failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    logger.info(
+        "apple_health: push metrics=%d items=%d inserted=%d versioned=%d",
+        mapped.counts.get("metrics", 0), len(mapped.items), stored["inserted"],
+        stored["versioned"],
+    )  # fmt: skip
+    return JSONResponse(
+        {"ok": True, "read": mapped.counts, "items": len(mapped.items), **stored},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @mcp.custom_route(
