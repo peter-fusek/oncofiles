@@ -106,7 +106,9 @@ MCP_BEARER_TOKEN=...
 
 ### Connect to Claude Desktop
 
-Add to your Claude Desktop config (`~/Library/Application Support/Claude/claude_desktop_config.json`):
+The hosted server is a remote connector: add `https://oncofiles.com/mcp` as a custom connector in Claude.ai, Claude Desktop, ChatGPT or Claude Code. Sign in with Google. Step-by-step setup and troubleshooting: **[docs/connectors.md](docs/connectors.md)**.
+
+To run your own copy locally over stdio, add it to your Claude Desktop config (`~/Library/Application Support/Claude/claude_desktop_config.json`):
 
 ```json
 {
@@ -122,7 +124,7 @@ Add to your Claude Desktop config (`~/Library/Application Support/Claude/claude_
 
 ### Connect to ChatGPT
 
-Oncofiles works with ChatGPT's MCP integration (Developer mode, under Settings → Apps or Connectors → Advanced settings). Point ChatGPT to your instance's `/mcp` endpoint with a bearer token.
+Use ChatGPT's Developer mode connector with the URL `https://oncofiles.com/mcp` and OAuth sign-in. See [docs/connectors.md](docs/connectors.md#chatgpt).
 
 ### Deploy
 
