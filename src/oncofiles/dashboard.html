@@ -247,6 +247,47 @@
  <p id="inbound-status" class="inbound-status" role="status" hidden></p>
  </section>
 
+ <!-- #1305: Apple Health (the caregiver only; hidden until the server enables it) -->
+ <section class="panel apple-health-card" id="apple-health-card" hidden aria-labelledby="apple-health-title">
+ <div class="section-head">
+ <h2 id="apple-health-title" data-sk="Apple Health" data-en="Apple Health">Apple Health</h2>
+ </div>
+ <p class="section-lead" data-sk="Hodnoty z iPhonu a hodiniek (hmotnosť, tlak, teplota, pokojový pulz, HRV, saturácia, kroky, aktívna energia, spánok) sa uložia ako merania zariadenia, po dňoch, nie ako dokumenty. Nič z toho nejde do Google Drive ani do cloudovej AI. Uložené merania zostanú, aj keď zdroj odpojíte." data-en="Values from an iPhone and a watch (weight, blood pressure, temperature, resting heart rate, HRV, oxygen saturation, steps, active energy, sleep) are stored as device measurements, per day, not as documents. None of it goes to Google Drive or to a cloud AI. Stored measurements stay when you disconnect the source.">Hodnoty z iPhonu a hodiniek (hmotnosť, tlak, teplota, pokojový pulz, HRV, saturácia, kroky, aktívna energia, spánok) sa uložia ako merania zariadenia, po dňoch, nie ako dokumenty. Nič z toho nejde do Google Drive ani do cloudovej AI. Uložené merania zostanú, aj keď zdroj odpojíte.</p>
+ <p id="ah-state" class="inbound-terms" role="status"></p>
+ <div class="members-ai">
+ <input type="checkbox" id="ah-enabled" data-change="saveAppleHealthSettings">
+ <label for="ah-enabled" data-sk="Prijímať údaje z Apple Health" data-en="Accept data from Apple Health">Prijímať údaje z Apple Health</label>
+ </div>
+ <fieldset class="ah-metrics">
+ <legend data-sk="Ktoré hodnoty ukladať" data-en="Which values to store">Ktoré hodnoty ukladať</legend>
+ <div id="ah-metrics" class="ah-metric-list"></div>
+ </fieldset>
+ <div class="inbound-actions">
+ <button type="button" class="copy-btn" id="ah-token-btn" data-action="createAppleHealthToken" data-sk="Vytvoriť token pre telefón" data-en="Create a token for the phone">Vytvoriť token pre telefón</button>
+ <button type="button" class="copy-btn" id="ah-upload-btn" data-action="uploadAppleHealthExport" data-sk="Nahrať export z Apple Zdravia" data-en="Upload the Apple Health export">Nahrať export z Apple Zdravia</button>
+ <button type="button" class="copy-btn" id="ah-disconnect-btn" data-action="disconnectAppleHealth" data-sk="Odpojiť" data-en="Disconnect">Odpojiť</button>
+ <input type="file" id="ah-file" accept=".zip,.xml,application/zip,text/xml,application/xml" hidden data-change="sendAppleHealthExport|@this">
+ </div>
+ <div id="ah-token-new" class="inbound-row" hidden>
+ <code id="ah-token-value" class="inbound-address"></code>
+ <div class="inbound-actions"><button type="button" class="copy-btn" data-action="copyAppleHealthToken" data-sk="Kopírovať" data-en="Copy">Kopírovať</button></div>
+ </div>
+ <p id="ah-token-note" class="inbound-terms" hidden data-sk="Token sa zobrazí len teraz; uložený je len jeho odtlačok. Nový token zruší predchádzajúci." data-en="The token is shown only now; only its fingerprint is stored. A new token cancels the previous one.">Token sa zobrazí len teraz; uložený je len jeho odtlačok. Nový token zruší predchádzajúci.</p>
+ <details class="ah-setup">
+ <summary data-sk="Ako nastaviť posielanie z telefónu (Health Auto Export)" data-en="How to set up sending from the phone (Health Auto Export)">Ako nastaviť posielanie z telefónu (Health Auto Export)</summary>
+ <ol class="ah-steps">
+ <li data-sk="V App Store si nainštalujte aplikáciu Health Auto Export a povoľte jej čítať údaje z aplikácie Zdravie." data-en="Install the Health Auto Export app from the App Store and let it read data from the Health app.">V App Store si nainštalujte aplikáciu Health Auto Export a povoľte jej čítať údaje z aplikácie Zdravie.</li>
+ <li data-sk="Tu kliknite na „Vytvoriť token pre telefón“ a token skopírujte." data-en="Click “Create a token for the phone” here and copy the token.">Tu kliknite na „Vytvoriť token pre telefón“ a token skopírujte.</li>
+ <li data-sk="V Health Auto Export pridajte automatizáciu typu REST API s formátom JSON. Ako URL zadajte adresu nižšie a pridajte hlavičku Authorization s hodnotou Bearer, medzerou a tokenom." data-en="In Health Auto Export add an automation of type REST API with the JSON format. Enter the address below as the URL and add the header Authorization with the value Bearer, a space and the token.">V Health Auto Export pridajte automatizáciu typu REST API s formátom JSON. Ako URL zadajte adresu nižšie a pridajte hlavičku Authorization s hodnotou Bearer, medzerou a tokenom.</li>
+ <li data-sk="Vyberte metriky kroky, aktívna energia, krvný tlak a spánok, zoskupenie po dňoch a obdobie s celými dňami (napríklad posledných 7 dní)." data-en="Choose the metrics step count, active energy, blood pressure and sleep, grouping by day and a period of whole days (for example the last 7 days).">Vyberte metriky kroky, aktívna energia, krvný tlak a spánok, zoskupenie po dňoch a obdobie s celými dňami (napríklad posledných 7 dní).</li>
+ <li data-sk="Hmotnosť, teplotu, pokojový pulz, HRV a saturáciu nahrajte exportom: v aplikácii Zdravie ťuknite na svoj profil, zvoľte Exportovať všetky zdravotné údaje a súbor export.zip nahrajte tu." data-en="Upload weight, temperature, resting heart rate, HRV and oxygen saturation with the export: in the Health app tap your profile, choose Export All Health Data and upload the export.zip file here.">Hmotnosť, teplotu, pokojový pulz, HRV a saturáciu nahrajte exportom: v aplikácii Zdravie ťuknite na svoj profil, zvoľte Exportovať všetky zdravotné údaje a súbor export.zip nahrajte tu.</li>
+ </ol>
+ <div class="inbound-row"><code id="ah-url" class="inbound-address"></code></div>
+ <p class="inbound-terms" data-sk="Health Auto Export je aplikácia tretej strany; s Oncofiles nemá nič spoločné. Údaje posiela priamo z vášho telefónu na náš server." data-en="Health Auto Export is a third-party app, not part of Oncofiles. It sends the data straight from your phone to our server.">Health Auto Export je aplikácia tretej strany; s Oncofiles nemá nič spoločné. Údaje posiela priamo z vášho telefónu na náš server.</p>
+ </details>
+ <p id="ah-status" class="inbound-status" role="status" hidden></p>
+ </section>
+
  <!-- #950 quarantine: attachments from other senders waiting for the caregiver's approval (hidden while nothing waits) -->
  <section class="panel quarantine-card" id="quarantine-card" hidden aria-labelledby="quarantine-title">
  <div class="section-head">

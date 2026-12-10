@@ -144,6 +144,16 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     "keyed hash stored, 7/30/90 days or confirmed no expiry, revocable at once); off "
     "(the neutral page, always 200) unless PUBLIC_LINKS_ENABLED; GET reads one patient's "
     "documents / timeline / latest facts; class slink (own per-IP and global buckets)",
+    (
+        "/ingest/apple-health",
+        "ingest_apple_health",
+    ): "#1305 Apple Health push webhook: the per-patient ingest token IS the credential "
+    "(ah_ + 256-bit random, only a keyed hash stored, revocable, not the MCP patient "
+    "token); unknown / revoked / malformed token and the feature off are the "
+    "unknown-path 404 before a body byte is read (a malformed token without any DB "
+    "lookup); body capped (10 MiB), strict JSON; reaches only device_store (no model, "
+    "no Drive, no background work); class ingest (own per-IP and global buckets); every "
+    "other method and the slash form are the unknown-path 404 (hidden route)",
     ("/oncoteam", "oncoteam_page"): "static HTML",
     ("/privacy", "privacy_policy"): "static HTML",
     ("/terms", "terms_of_service"): "static HTML",
@@ -478,6 +488,13 @@ DB_ALLOWLIST: dict[tuple[str, str], str] = {
         "public_link_page",
     ): "#1173 public link: one token-hash lookup joined to its patient, one view-count "
     "UPDATE, then reads of that one patient (documents, timeline_v, latest_fact_v)",
+    (
+        "/ingest/apple-health",
+        "ingest_apple_health",
+    ): "#1305 after a well-formed token: one token-hash lookup joined to its patient "
+    "(active only), the source settings row; after a valid payload the device_store "
+    "batch (fact_codes read, devices upsert, idempotent clinical_records writes in one "
+    "transaction), the last-import counts and the token's last_used_at",
     ("/api/logout", "api_logout"): "one revocation row, only for a token that verifies",
     (
         "/dashboard/verify",

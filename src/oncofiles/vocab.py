@@ -435,6 +435,7 @@ _SPECS: dict[str, _Spec] = {
     "lesion_link_match_reason": _from("oncofiles.lesion_links", "MATCH_REASONS"),
     "lifecycle_mail_kind": _from("oncofiles.database._lifecycle_mail", "LIFECYCLE_MAIL_KINDS"),
     "lang_source": _from("oncofiles.database._account_prefs", "LANG_SOURCES"),
+    "device_source": _from("oncofiles.database._device_sources", "DEVICE_SOURCES"),
     "patient_member_role": _from("oncofiles.database._members", "MEMBER_ROLES"),
     "patient_member_status": _from("oncofiles.database._members", "MEMBER_STATUSES"),
     "patient_member_mail_kind": _from("oncofiles.database._members", "MEMBER_MAIL_KINDS"),
@@ -521,6 +522,8 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("patients", "preferred_lang"): "language",
     ("account_preferences", "lang"): "language",
     ("account_preferences", "lang_source"): "lang_source",
+    ("device_ingest_tokens", "source"): "device_source",
+    ("device_source_settings", "source"): "device_source",
     ("newsletter_subscribers", "status"): "newsletter_status",
     ("oauth_tokens", "provider"): "oauth_provider",
     ("mcp_oauth_tokens", "token_type"): "mcp_token_type",
@@ -1177,6 +1180,9 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
     "chat_role": {
         "user": ("Otázka používateľa", "User question"),
         "assistant": ("Odpoveď asistenta", "Assistant answer"),
+    },
+    "device_source": {
+        "apple_health": ("Apple Health", "Apple Health"),
     },
     "lang_source": {
         "domain": ("Podľa stránky, z ktorej prišiel", "From the site the person came from"),

@@ -22,6 +22,10 @@ Every HTTP request is put into one *route class*:
 ``qlink``   the quarantine e-mail buttons ``/q/<token>`` and ``/q`` (#950):
             unauthenticated by design, so small per-IP and global buckets of
             their own and a 4 KiB body cap
+``ingest``  device push webhooks ``/ingest/*`` (#1305, Apple Health): per-IP
+            and global buckets of their own and a body cap of their own
+            (``RATE_LIMIT_INGEST_MAX_BODY_BYTES``, default 10 MiB; the route
+            checks it again), so a flood of pushes never drains ``/api/*``
 ``public``  everything else (landing pages, static assets, ``/readiness``,
             ``/api/public-config``)
 ``exempt``  ``/health`` — never limited, never size-checked (Coolify's
@@ -122,7 +126,8 @@ PUBLIC = "public"
 INBOUND = "inbound"
 QLINK = "qlink"
 SLINK = "slink"
-CLASSES = (MCP, AUTH, API, PUBLIC, INBOUND, QLINK, SLINK)
+INGEST = "ingest"
+CLASSES = (MCP, AUTH, API, PUBLIC, INBOUND, QLINK, SLINK, INGEST)
 
 _EXEMPT_PATHS = frozenset({"/health"})
 _AUTH_PATHS = frozenset(
@@ -134,6 +139,7 @@ _API_PATHS = frozenset({"/dashboard/config"})
 _PUBLIC_API_PATHS = frozenset({"/api/public-config"})
 _API_PREFIXES = ("/api/", "/ops/")
 _INBOUND_PREFIX = "/inbound/"
+_INGEST_PREFIX = "/ingest/"
 _QLINK_PATH = "/q"
 _QLINK_PREFIX = "/q/"
 # #1173 public read-only links /s/<token>: a class of their own (a flood of
@@ -149,7 +155,7 @@ def well_formed_link(path: str) -> bool:
     return bool(_SLINK_TOKEN.match(path or ""))
 
 
-_JSON_CLASSES = frozenset({MCP, API, AUTH, INBOUND})
+_JSON_CLASSES = frozenset({MCP, API, AUTH, INBOUND, INGEST})
 # Paths with their own body limit (bytes); the class buckets still apply.
 UPLOAD_PATHS = frozenset({"/api/upload"})
 DEFAULT_UPLOAD_MAX_BODY_BYTES = 26 * 1024 * 1024
@@ -157,6 +163,12 @@ DEFAULT_UPLOAD_MAX_BODY_BYTES = 26 * 1024 * 1024
 # never a file. A small cap of its own (the route checks it again).
 CHAT_PATHS = frozenset({"/api/chat"})
 DEFAULT_CHAT_MAX_BODY_BYTES = 32 * 1024
+# #1305 the Apple Health export upload (export.zip / export.xml, hundreds of
+# MB): its own body limit; the route streams it to an anonymous temp file and
+# checks the cap again while reading. The api buckets still apply.
+DEVICE_IMPORT_PATHS = frozenset({"/api/apple-health/import"})
+DEFAULT_DEVICE_IMPORT_MAX_BODY_BYTES = 512 * 1024 * 1024
+DEFAULT_INGEST_MAX_BODY_BYTES = 10 * 1024 * 1024
 # 0 = the middleware does not size-check /inbound/*: each route answers 404
 # while its adapter is off and only then caps the body itself (infra review),
 # so a disabled route never answers 413.
@@ -177,6 +189,8 @@ def classify(path: str) -> str:
         return API
     if path.startswith(_INBOUND_PREFIX):
         return INBOUND
+    if path.startswith(_INGEST_PREFIX):
+        return INGEST
     if path == _QLINK_PATH or path.startswith(_QLINK_PREFIX):
         return QLINK
     if path == _SLINK_PATH or path.startswith(_SLINK_PREFIX):
@@ -312,6 +326,10 @@ DEFAULTS: dict[str, ClassLimits] = {
     # #1173 public read-only links: a doctor opens a page now and then; per IP
     # and global buckets of their own (never the quarantine buttons')
     SLINK: ClassLimits(Limit(20, 10), Limit(120, 60), Limit(120, 60), 4 * 1024),
+    # #1305 device pushes: a phone sends a batch every few minutes at most
+    INGEST: ClassLimits(
+        Limit(20, 10), Limit(120, 60), Limit(120, 60), DEFAULT_INGEST_MAX_BODY_BYTES
+    ),
 }
 DEFAULT_MCP_CONCURRENCY = 4
 # Classes whose path carries a credential (#950 /q/<token>, #1173 /s/<token>):
@@ -376,10 +394,11 @@ class RateLimitConfig:
     static_bearer: str = ""
     upload_max_body_bytes: int = DEFAULT_UPLOAD_MAX_BODY_BYTES
     chat_max_body_bytes: int = DEFAULT_CHAT_MAX_BODY_BYTES
+    device_import_max_body_bytes: int = DEFAULT_DEVICE_IMPORT_MAX_BODY_BYTES
 
     @classmethod
     def from_env(cls, static_bearer: str = "") -> RateLimitConfig:
-        """Read env vars. Per class ``X`` in MCP/AUTH/API/PUBLIC/INBOUND/QLINK/SLINK:
+        """Read env vars. Per class ``X`` in MCP/AUTH/API/PUBLIC/INBOUND/QLINK/SLINK/INGEST:
         ``RATE_LIMIT_X_PER_MIN``, ``RATE_LIMIT_X_BURST``,
         ``RATE_LIMIT_X_GLOBAL_PER_MIN``, ``RATE_LIMIT_X_GLOBAL_BURST``,
         ``RATE_LIMIT_X_ANON_PER_MIN``, ``RATE_LIMIT_X_ANON_BURST``,
@@ -420,6 +439,12 @@ class RateLimitConfig:
             ),
             chat_max_body_bytes=int(
                 _env_num("RATE_LIMIT_CHAT_MAX_BODY_BYTES", DEFAULT_CHAT_MAX_BODY_BYTES)
+            ),
+            device_import_max_body_bytes=int(
+                _env_num(
+                    "RATE_LIMIT_DEVICE_IMPORT_MAX_BODY_BYTES",
+                    DEFAULT_DEVICE_IMPORT_MAX_BODY_BYTES,
+                )
             ),
         )
 
@@ -628,7 +653,7 @@ def principal_for(
 ) -> Principal:
     """Return the bucket principal for this request (no DB)."""
     ip = client_ip(scope, cfg.trusted_proxies, cfg.trusted_proxy_names)
-    if route_class in (AUTH, INBOUND, QLINK, SLINK):
+    if route_class in (AUTH, INBOUND, QLINK, SLINK, INGEST):
         return Principal("ip:" + ip, trusted=False)
     auth = _header(scope, b"authorization").strip()
     if auth[:7].lower() == "bearer ":
@@ -846,6 +871,8 @@ class RateLimitMiddleware:
             max_body = self.config.upload_max_body_bytes
         elif path in CHAT_PATHS:
             max_body = self.config.chat_max_body_bytes
+        elif path in DEVICE_IMPORT_PATHS:
+            max_body = self.config.device_import_max_body_bytes
 
         # 1. Body size from Content-Length — before reading anything.
         if max_body > 0:

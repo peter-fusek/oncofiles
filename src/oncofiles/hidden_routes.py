@@ -45,7 +45,9 @@ from starlette.types import Receive, Scope, Send
 from oncofiles.tool_surface import OPS_MCP_PATH
 
 INBOUND_PATHS: tuple[str, ...] = ("/inbound/brevo", "/inbound/email")
-HIDDEN_PATHS: tuple[str, ...] = (OPS_MCP_PATH, *INBOUND_PATHS)
+# #1305 the device push webhook: an unknown or revoked token is the same 404
+INGEST_PATHS: tuple[str, ...] = ("/ingest/apple-health",)
+HIDDEN_PATHS: tuple[str, ...] = (OPS_MCP_PATH, *INBOUND_PATHS, *INGEST_PATHS)
 SLASH_SUFFIX = "/{rest:path}"
 
 

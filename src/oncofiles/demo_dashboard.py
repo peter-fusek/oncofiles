@@ -15,6 +15,7 @@ for every API path the dashboard calls an answer of the same shape:
     onboarding ~ GET /api/onboarding   (#1172, invented progress: 4/5, Claude.ai connected)
     members    ~ GET /api/members   (#1173, two invented people with access)
     public_links ~ GET /api/public-links   (#1173 slice B, one invented link)
+    apple_health ~ GET /api/apple-health   (#1305, invented import state, never a token)
     chat_suggestions ~ GET /api/chat/suggestions   (#1023, invented questions)
     chat_script  the scripted demo chat (#1024): per suggested question its
                  pre-written answer + citations, and the one free-text answer;
@@ -772,6 +773,32 @@ def _adoption_demo() -> dict:
     }
 
 
+def _apple_health_demo() -> dict:
+    """The demo twin of GET /api/apple-health (#1305): invented, dated 2027."""
+    from oncofiles.apple_health import GROUPS
+
+    return {
+        "available": True,
+        "enabled": True,
+        "metrics": ["weight", "blood_pressure", "steps", "sleep"],
+        "groups": list(GROUPS),
+        "token": {
+            "id": 1,
+            "created_at": "2027-02-10T08:00:00Z",
+            "last_used_at": "2027-02-14T07:05:00Z",
+        },
+        "last_import_at": "2027-02-14T07:05:00Z",
+        "last_import": {
+            "via": "push",
+            "inserted": 4,
+            "versioned": 1,
+            "unchanged": 9,
+            "kept_protected": 0,
+            "skipped": {},
+        },
+    }
+
+
 def _onboarding_demo() -> dict:
     """An invented #1172 checklist (same shape as ``GET /api/onboarding``):
     four of five steps done, Claude.ai connected, the first question next."""
@@ -987,6 +1014,9 @@ def build(showcase_documents: list[dict], version: str) -> dict:
         # #1172: the demo twin of GET /api/onboarding (invented progress: four
         # of five steps done, Claude.ai connected, the first question next)
         "onboarding": _onboarding_demo(),
+        # #1305: the demo twin of GET /api/apple-health (invented state, never
+        # a token; token, settings, disconnect and upload only explain themselves)
+        "apple_health": _apple_health_demo(),
         # #1173 slice B: the demo twin of GET /api/public-links (one invented
         # link, never a token; creating and revoking only explain themselves)
         "public_links": {

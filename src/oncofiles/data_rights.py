@@ -156,6 +156,10 @@ REGISTRY: tuple[TableRule, ...] = (
     # #1173 slice B: public read-only links (label, times, views; the token only
     # as a keyed hash, left out of the export)
     _direct("public_links", True, "public read-only links: label, expiry, views"),
+    # #1305 Apple Health: the ingest token only as a keyed hash (never exported);
+    # the source switch, metric selection and last import counts (exported)
+    _direct("device_ingest_tokens", False, "device ingest token hashes (credential)"),
+    _direct("device_source_settings", True, "device sources: switch, metrics, last import"),
     # chat over Signal (#1032): the number only as keyed hash + AES-GCM, never exported
     _direct("signal_link_codes", False, "one-time Signal link code hashes (credential)"),
     _direct("signal_bindings", True, "connected Signal senders: times and state only"),
