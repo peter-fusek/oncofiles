@@ -220,6 +220,9 @@ class RunReport:
     # (real run) or to be moved (dry run) to the logs folder; ``deferred`` =
     # left for a later run (action budget). Names only in this report; server
     # logs get counts only.
+    # inbox documents filed (planned, in a dry run) by their printed export
+    # stamp because no clinical date is printed (``classify.printed_export_stamp``)
+    export_date_fallback: int = 0
     orphan_sidecars: dict = field(
         default_factory=lambda: {"planned": [], "moved": [], "deferred": [], "count": 0}
     )
@@ -603,6 +606,12 @@ def render_sidecar(
         **(
             {naming_mod.PRECISION_KEY: naming_mod.PRECISION_MONTH}
             if fields and naming_mod.date_precision(fields.date) == naming_mod.PRECISION_MONTH
+            else {}
+        ),
+        # a list export filed by its printed export stamp (absent = clinical date)
+        **(
+            {classify_mod.DATE_KIND_KEY: classify_mod.DATE_KIND_EXPORTED}
+            if fields and cls.date_kind == classify_mod.DATE_KIND_EXPORTED
             else {}
         ),
         **({"date_evidence": checked["date_evidence"]} if verified else {}),
@@ -1197,11 +1206,13 @@ class Runner:
         kw = {"today": self.now.date()}
         if self._auto_vocab:
             with_cls = cls  # planned tokens were recorded by _write_vocabulary
-            without_cls = classify_mod.validate(self._contract, raw, text, auto_vocab=False, **kw)
+            without_cls = classify_mod.validate(
+                self._contract, raw, text, auto_vocab=False, export_stamp=True, **kw
+            )
         else:
             without_cls = cls
             with_cls = classify_mod.validate(
-                self._shadow_contract, raw, text, auto_vocab=True, **kw
+                self._shadow_contract, raw, text, auto_vocab=True, export_stamp=True, **kw
             )
             if with_cls.additions and not with_cls.review_needed:
                 try:
@@ -1619,6 +1630,7 @@ class Runner:
                 ex.text,
                 today=self.now.date(),
                 auto_vocab=self._auto_vocab,
+                export_stamp=True,
             )
         if cls is not None and override is None and (why := _vision_review_notes(ex)):
             # #609: a chart, a rotated region or an unsure orientation goes to a
@@ -1717,6 +1729,10 @@ class Runner:
             side_id = sidecar.id
 
         marks = {"review_override": True, "override_dropped": override.dropped} if override else {}
+        if cls is not None and cls.date_kind == classify_mod.DATE_KIND_EXPORTED:
+            marks["date_source"] = "export_stamp"  # a list export dated by its print stamp
+            if not review:
+                self.report.export_date_fallback += 1
         if review:
             if not folder:  # loose root file → inbox, pair together
                 self._move_pair(tree, "", inbox, item, side_id, item.name)

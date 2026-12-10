@@ -346,6 +346,100 @@ class Classification:
     flags: list[str] = field(default_factory=list)
     # #854: vocabulary the runner adds to README §3 before filing (auto_vocab only)
     additions: list[VocabAddition] = field(default_factory=list)
+    # None = the clinical date as always; DATE_KIND_EXPORTED = the printed
+    # export stamp of a list export (``printed_export_stamp``)
+    date_kind: str | None = None
+
+
+# ── list exports: the printed export stamp (maintainer decision 2026-12-10) ──
+#
+# A list exported from a health portal (records summary, vaccination list,
+# prescription list) and saved through the browser's print-to-PDF has no single
+# clinical date. When the model returns no usable date, such a document is
+# filed by the date of the snapshot: a full date WITH a clock time that is
+# printed identically on EVERY page (the print header / footer). Generic, no
+# portal names, no layout rules. The sidecar records ``doc_date_kind:
+# exported``; an absent key means the clinical date as before.
+
+DATE_KIND_KEY = "doc_date_kind"
+DATE_KIND_EXPORTED = "exported"
+# A single page cannot show that a stamp repeats: one page with a date and a
+# time (a sampling or visit time) is never filed this way.
+EXPORT_STAMP_MIN_PAGES = 2
+EXPORT_STAMP_FLAG = "no clinical date printed: filed by the export date printed on every page"
+_PAGE_MARK_RE = re.compile(r"^<!-- page \d+ -->[ \t]*$", re.M)
+_TIME = r"(?:,?[ \t]+|,|T)(\d{1,2}):(\d{2})(?::(\d{2}))?(?![\d:])"
+_STAMP_DOTTED = re.compile(
+    rf"(?<![\d.])(\d{{1,2}})\.[ \t]?(\d{{1,2}})\.[ \t]?(\d{{4}})(?!\d){_TIME}"
+)
+_STAMP_ISO = re.compile(rf"(?<![\d-])(\d{{4}})-(\d{{2}})-(\d{{2}}){_TIME}")
+# browser print header "12/31/2027, 10:27": only with a four-digit year and
+# only when day and month cannot be swapped (one side above 12, or both equal)
+_STAMP_SLASH = re.compile(rf"(?<![\d/])(\d{{1,2}})/(\d{{1,2}})/(\d{{4}})(?![\d/]){_TIME}")
+
+
+def export_dated(meta) -> bool:
+    """A (structured) metadata dict of a document filed by its export stamp."""
+    return isinstance(meta, dict) and meta.get(DATE_KIND_KEY) == DATE_KIND_EXPORTED
+
+
+def _stamp_key(y: str, m: str, d: str, hh: str, mm: str, ss: str | None) -> tuple | None:
+    try:
+        day = date(int(y), int(m), int(d))
+    except ValueError:
+        return None
+    if int(hh) > 23 or int(mm) > 59 or (ss is not None and int(ss) > 59):
+        return None
+    clock = f"{int(hh):02d}:{mm}" + (f":{ss}" if ss is not None else "")
+    return day.isoformat(), clock
+
+
+def _page_stamps(page: str) -> set[tuple]:
+    """Every (ISO date, clock) printed on one page as a full date with a time."""
+    text = roman_month.normalise(page)  # #1168: a Roman month reads as its number
+    out: set[tuple] = set()
+    for m in _STAMP_DOTTED.finditer(text):
+        d, mo, y, hh, mm, ss = m.groups()
+        out.add(_stamp_key(y, mo, d, hh, mm, ss))
+    for m in _STAMP_ISO.finditer(text):
+        y, mo, d, hh, mm, ss = m.groups()
+        out.add(_stamp_key(y, mo, d, hh, mm, ss))
+    for m in _STAMP_SLASH.finditer(text):
+        a, b, y, hh, mm, ss = m.groups()
+        if int(a) > 12 or a == b:  # day first (or both the same)
+            out.add(_stamp_key(y, b, a, hh, mm, ss))
+        elif int(b) > 12:  # month first
+            out.add(_stamp_key(y, a, b, hh, mm, ss))
+    out.discard(None)
+    return out
+
+
+def printed_export_stamp(text: str, contract: Contract, today: date) -> str | None:
+    """The ISO date of the ONE full date + clock time printed identically on
+    every page of ``text`` (page markers required, at least
+    ``EXPORT_STAMP_MIN_PAGES`` pages), or None. Several distinct stamps → None.
+    The date must pass ``validate``'s date checks: not a README birth date,
+    not in the future, not before 1900."""
+    marks = list(_PAGE_MARK_RE.finditer(text or ""))
+    if len(marks) < EXPORT_STAMP_MIN_PAGES:
+        return None
+    pages = [
+        text[m.end() : marks[i + 1].start() if i + 1 < len(marks) else len(text)]
+        for i, m in enumerate(marks)
+    ]
+    common: set[tuple] | None = None
+    for page in pages:
+        stamps = _page_stamps(page)
+        common = stamps if common is None else common & stamps
+        if not common:
+            return None
+    if not common or len(common) != 1:
+        return None
+    iso = next(iter(common))[0]
+    day = date.fromisoformat(iso)
+    if iso.replace("-", "") in contract.birth_dates or day > today or day.year < 1900:
+        return None
+    return iso
 
 
 _DATE_PATTERNS = (
@@ -782,9 +876,14 @@ def validate(
     *,
     today: date | None = None,
     auto_vocab: bool = False,
+    export_stamp: bool = False,
 ) -> Classification:
-    """Apply the hard rules. ``auto_vocab`` (#854): see the module docstring."""
+    """Apply the hard rules. ``auto_vocab`` (#854): see the module docstring.
+    ``export_stamp`` (the runner's inbox filing only): when the model returned
+    no usable date, the date of ``printed_export_stamp`` is taken instead
+    (``Classification.date_kind`` = ``DATE_KIND_EXPORTED``)."""
     today = today or date.today()
+    date_kind = None
     reasons: list[str] = []
     flags: list[str] = []
     additions: list[VocabAddition] = []
@@ -883,7 +982,12 @@ def validate(
             reasons.append(f"month {month} is not printed on its own in the document text")
             month = None
     elif iso is None:
-        reasons.append("no valid clinical date")
+        stamp = printed_export_stamp(text or "", contract, today) if export_stamp else None
+        if stamp is None:
+            reasons.append("no valid clinical date")
+        else:  # checked by printed_export_stamp (printed, birth, future, 1900)
+            iso, date_kind = stamp, DATE_KIND_EXPORTED
+            flags.append(EXPORT_STAMP_FLAG)
     else:
         compact = iso.replace("-", "")
         if compact in contract.birth_dates:
@@ -987,4 +1091,5 @@ def validate(
         reasons=reasons,
         flags=flags,
         additions=additions,
+        date_kind=date_kind if fields is not None else None,
     )
