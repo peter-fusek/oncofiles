@@ -107,8 +107,12 @@ def test_a_stamp_on_every_page_files_the_list(stamp, iso):
         (listing("05/11/2027, 10:27"), "day and month could be swapped"),
         (listing("31.02.2027 10:27"), "not a calendar day"),
         (listing("12.11.2027 25:27"), "not a clock time"),
-        (pages("Zoznam\nVytlacene 12.11.2027 10:27"), "a single page"),
-        ("Zoznam\nVytlacene 12.11.2027 10:27\nZoznam\nVytlacene 12.11.2027 10:27", "no markers"),
+        ("Zoznam\nVygenerovane 12.11.2027 10:27\nAktualizovane 01.11.2027 08:00", "two stamps"),
+        (pages("Zoznam\nVygenerovane 12.11.2027 10:27\nZmena 13.11.2027 09:00"), "two, one page"),
+        ("Zoznam\nVygenerovane 12.11.2027 10:27\nPolozka 31.02.2027 10:00", "unreadable token"),
+        ("Zoznam\nVygenerovane 05/11/2027, 10:27", "swappable, unmarked"),
+        ("Zoznam\nVygenerovane 03.02.1970 10:27", "birth date, unmarked"),
+        ("Zoznam\nVygenerovane 12.11.2027", "no clock time, unmarked"),
     ],
 )
 def test_no_fallback_stays_in_review(text, why):
@@ -116,6 +120,23 @@ def test_no_fallback_stays_in_review(text, why):
     assert cls.review_needed and cls.fields is None, why
     assert "no valid clinical date" in cls.reasons, why
     assert cls.date_kind is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Zoznam ockovani\nVygenerovane 12.11.2027 10:27\nPolozka A",  # no markers
+        pages("Zoznam ockovani\nVygenerovane 12.11.2027 10:27"),  # one marked page
+        # the same token twice counts once
+        "Vygenerovane 12.11.2027 10:27\nZoznam\nVygenerovane 12.11.2027 10:27",
+        # entry dates without a clock time do not block it (a list holds many)
+        "Zoznam\n01.03.2027 vakcina A\n2027-05-04 vakcina B\nVygenerovane 12.11.2027 10:27",
+    ],
+)
+def test_the_only_date_and_time_of_an_unmarked_or_one_page_text_files_it(text):
+    cls = validate(text)
+    assert not cls.review_needed, cls.reasons
+    assert cls.date_kind == classify.DATE_KIND_EXPORTED and cls.fields.date == "20271112"
 
 
 def test_a_model_date_always_wins():
@@ -245,3 +266,84 @@ def test_clinical_marker_on_a_lab_list_takes_no_export_date():
     assert item["verification"] == "unverified"
     assert "date_missing" in item["reasons"]
     assert "date" not in item["dates"]
+
+
+# ── requeue of sidecars held for "no date" before this rule ───────────
+
+
+def _held(monkeypatch, text: str, propose=None):
+    """An inbox file held for "no valid clinical date" by a run without the rule."""
+    d = _drive(text)
+    with monkeypatch.context() as m:
+        m.setattr(classify, "printed_export_stamp", lambda *a: None)
+        r = _run(d, dry_run=False)
+    (doc,) = [x for x in r.documents if x["source"] == "export.pdf"]
+    assert doc["result"] == "review_needed" and doc["reasons"] == ["no valid clinical date"]
+    return d
+
+
+def _no_extract(*a, **kw):
+    raise AssertionError("a requeued document is never read or OCR'd again")
+
+
+def _run_kept(d, propose, **opts):
+    o = RunOptions(now=NOW, run_id="test-run-2", **opts)
+    return run_curated(d, d.root, o, extract_fn=_no_extract, propose_fn=propose)
+
+
+UNMARKED = "Zoznam ockovani\n01.03.2027 vakcina A\nVygenerovane 12.11.2027 10:27"
+
+
+def test_a_held_no_date_list_is_requeued_and_filed_from_its_kept_text(monkeypatch):
+    from oncofiles.curated.runner import probe
+
+    d = _held(monkeypatch, UNMARKED)
+    assert list(probe(d, d.root, now=NOW).pending.values()) == [f"{INBOX}/export.pdf"]
+    r = _run_kept(d, lambda c, t: raw(), dry_run=False)
+    assert r.status == "ok", r.message
+    (doc,) = [x for x in r.documents if x["source"] == "export.pdf"]
+    assert doc["result"] == "filed", doc
+    assert doc["requeued"] == "export_stamp" and doc["date_source"] == "export_stamp"
+    name = f"20271112-{BASE}.pdf"
+    side = d.items[d.find(d.folder[LABS], name + ".md")]["content"].decode()
+    front, _ = indexer.parse_sidecar(side)
+    assert front["doc_date_kind"] == "exported" and front["extraction"] == "text_layer"
+    assert "export_stamp_tried" not in front
+    assert r.export_date_fallback == 1
+
+
+def test_a_requeued_list_that_fails_again_stays_parked(monkeypatch):
+    from oncofiles.curated.runner import probe
+
+    d = _held(monkeypatch, UNMARKED)
+    r = _run_kept(d, lambda c, t: {**raw(), "confidence": 0.2}, dry_run=False)
+    (doc,) = [x for x in r.documents if x["source"] == "export.pdf"]
+    assert doc["result"] == "review_needed" and doc["requeued"] == "export_stamp"
+    side = d.items[d.find(d.folder[INBOX], "export.pdf.md")]["content"].decode()
+    front, _ = indexer.parse_sidecar(side)
+    assert front["export_stamp_tried"] is True and front["review_needed"] is True
+    assert probe(d, d.root, now=NOW).pending == {}
+    r3 = _run_kept(d, lambda c, t: raw(), dry_run=False)
+    assert not [x for x in r3.documents if x["source"] == "export.pdf"]
+    assert r3.awaiting_review == [f"{INBOX}/export.pdf"]
+
+
+def test_other_reasons_or_no_stamp_are_never_requeued(monkeypatch):
+    from oncofiles.curated.runner import probe
+
+    # no stamp in the kept text
+    d = _held(monkeypatch, "Zoznam ockovani\n01.03.2027 vakcina A")
+    assert probe(d, d.root, now=NOW).pending == {}
+    # a second reason besides the no-date one
+    d2 = _drive(UNMARKED)
+    with monkeypatch.context() as m:
+        m.setattr(classify, "printed_export_stamp", lambda *a: None)
+        _run(d2, dry_run=False)
+    side_id = d2.find(d2.folder[INBOX], "export.pdf.md")
+    text = (
+        d2.items[side_id]["content"]
+        .decode()
+        .replace('"no valid clinical date"]', '"no valid clinical date", "institution unknown"]')
+    )
+    d2.items[side_id]["content"] = text.encode()
+    assert "export.pdf" not in " ".join(probe(d2, d2.root, now=NOW).pending.values())

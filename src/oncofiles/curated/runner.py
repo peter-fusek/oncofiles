@@ -782,6 +782,34 @@ def _override_blocked_sidecar(sidecar_text: str, reasons: list[str]) -> str:
     return f"---\n{front}\n---{body}"
 
 
+# A held no-date sidecar re-classified once for its export stamp and still
+# held: the key keeps it parked (``Runner._export_stamp_requeue``).
+EXPORT_STAMP_TRIED_KEY = "export_stamp_tried"
+# Front-matter keys of a kept reading that a re-render must not lose: the
+# extraction's own keys (``Extraction.front_matter``) and the handwriting flag.
+KEPT_READING_KEYS = (
+    "handwritten", "handwritten_pages", "handwritten_doubtful_pages", "ocr_version",
+    "rotation", "rotation_source", "has_chart", "rotated_region", "rotated_stamp",
+    "turned_tried_pages", "turned_read_pages", "vision",
+)  # fmt: skip
+
+
+def _kept_front_keys(sidecar_text: str) -> dict:
+    """``KEPT_READING_KEYS`` of a sidecar's front matter, values as written."""
+    parts = _split_sidecar(sidecar_text)
+    out: dict = {}
+    if parts is None:
+        return out
+    for key in KEPT_READING_KEYS:
+        m = re.search(rf"^{re.escape(key)}:[ \t]*(.*?)[ \t]*$", parts[0], re.M)
+        if m:
+            try:
+                out[key] = json.loads(m.group(1))
+            except ValueError:
+                out[key] = m.group(1)
+    return out
+
+
 @dataclass
 class _Override:
     reason: str
@@ -995,6 +1023,10 @@ class Runner:
         self._shadow_text = ""
         self._shadow_contract: Contract | None = None
         self._preview_requeue = False
+        self._contract: Contract | None = None
+        # held no-date sidecars whose kept text shows a list export's stamp:
+        # re-classified once from the kept text (``_export_stamp_requeue``)
+        self._export_requeue: set[str] = set()
         self._docs_base: int | None = None  # documents counted against the cap
         self._new_docs = 0  # documents this run sent to OCR (#855)
         self._orphan_ids: set[str] = set()  # #1222: inbox sidecars without source
@@ -1391,14 +1423,20 @@ class Runner:
                     self.report.awaiting_review.append(label)
                     continue
                 override = self._override_for(side_text, item)
-            # an override reads no file and runs no OCR: only the document cap applies
-            if hold := self._hold_reason(tree, contract, ocr=not override):
+            kept = (
+                side_text
+                if override is None and sidecar is not None and item.id in self._export_requeue
+                else None
+            )
+            # an override (or a kept text) reads no file and runs no OCR: only
+            # the document cap applies
+            if hold := self._hold_reason(tree, contract, ocr=not (override or kept)):
                 self.report.held.append({"source": label, "reason": hold})
                 continue  # #855: stays in the inbox, unread
             done += 1
             llm_lanes.yield_to_interactive()  # #1021 checkpoint: a waiting chat first
             self._new_docs += 1
-            self._file_document(tree, contract, folder, item, sidecar, override)
+            self._file_document(tree, contract, folder, item, sidecar, override, kept_text=kept)
             last = self.report.documents[-1] if self.report.documents else {}
             if last.get("source") == item.name and last.get("result") == "filed":
                 # Later candidates in this same run must see it as already filed:
@@ -1495,6 +1533,7 @@ class Runner:
             text = self._sidecar_text(sidecar)
         if self._override_for(text, item) is not None:
             return False  # #900: the maintainer decided; the run files it (hard checks)
+        full = text
         text = text[:4000]
         review = re.search(r"^review_needed:\s*(true|\"true\")", text, re.M | re.I)
         sha = re.search(r"^sha256:\s*\"?([0-9a-f]{64})", text, re.M)
@@ -1511,12 +1550,37 @@ class Runner:
             return False  # #854: only a new institution / doctor kept it here — file it now
         if _held_for_unturned_region(reasons, text):
             return False  # read before the turned read existed: read the region now
+        if self._export_stamp_requeue(reasons, full, item):
+            return False  # a list export held for "no date": file it by its stamp now
         if reasons and all(_is_technical(r) for r in reasons):
             m = re.search(r"^technical_attempts:\s*(\d+)", text, re.M)
             attempts = int(m.group(1)) if m else 1
             if attempts < MAX_TECHNICAL_ATTEMPTS:
                 self._technical_attempts[item.id] = attempts
                 return False  # retry: nobody needs to look at a technical failure
+        return True
+
+    def _export_stamp_requeue(self, reasons: list[str], sidecar_text: str, item: Item) -> bool:
+        """A held inbox sidecar whose ONLY reason is the no-date sentence, that
+        was never re-classified for its stamp (no ``EXPORT_STAMP_TRIED_KEY``)
+        and whose KEPT text shows a list export's stamp
+        (``classify.printed_export_stamp``): the run re-classifies the kept
+        text once (no OCR). A second failure writes the key, so the file stays
+        parked and no probe asks again. The source must be unchanged (checked
+        by the caller)."""
+        contract = self._contract
+        if (
+            contract is None
+            or not reasons
+            or any(r != classify_mod.NO_DATE_REASON for r in reasons)
+            or re.search(rf"^{EXPORT_STAMP_TRIED_KEY}:", sidecar_text[:4000], re.M)
+            or _split_sidecar(sidecar_text) is None
+        ):
+            return False
+        body = _override_extraction(sidecar_text).text
+        if classify_mod.printed_export_stamp(body, contract, self.now.date()) is None:
+            return False
+        self._export_requeue.add(item.id)
         return True
 
     def _folder_id(self, tree: Tree, folder: str) -> str:
@@ -1567,13 +1631,20 @@ class Runner:
             }
         )
 
-    def _file_document(self, tree, contract, folder, item, sidecar, override=None) -> None:
+    def _file_document(
+        self, tree, contract, folder, item, sidecar, override=None, *, kept_text=None
+    ) -> None:
         native = item.mime.startswith(extract_mod.GOOGLE_NATIVE_PREFIX)
         if override is not None:
             # #900: the maintainer's sidecar text is the reading; never re-OCR it.
             # Chart blocks stay fenced in it, so the parsers still skip them.
             ex = _override_extraction(override.sidecar_text)
             logger.info("curated %s: review override used for one document", self.run_id)
+        elif kept_text is not None:
+            # a list export held for "no date" (``_export_stamp_requeue``): its
+            # kept sidecar text is classified again, nothing is read or OCR'd
+            ex = _override_extraction(kept_text)
+            logger.info("curated %s: export stamp requeue for one document", self.run_id)
         elif item.size > extract_mod.MAX_FILE_BYTES:  # never download it
             limit = extract_mod.MAX_FILE_BYTES >> 20
             ex = extract_mod.Extraction("", "none", 0, "-", error=f"file larger than {limit} MB")
@@ -1677,6 +1748,11 @@ class Runner:
         extra = None
         if note and _is_technical(note):
             extra = {"technical_attempts": self._technical_attempts.get(item.id, 0) + 1}
+        if kept_text is not None:
+            # the kept reading's OCR keys stay; a second miss parks the file for good
+            extra = {**(extra or {}), **_kept_front_keys(kept_text)}
+            if review:
+                extra[EXPORT_STAMP_TRIED_KEY] = True
         text = render_sidecar(
             source_name=new_name,
             contract=contract,
@@ -1729,6 +1805,8 @@ class Runner:
             side_id = sidecar.id
 
         marks = {"review_override": True, "override_dropped": override.dropped} if override else {}
+        if kept_text is not None:
+            marks["requeued"] = "export_stamp"
         if cls is not None and cls.date_kind == classify_mod.DATE_KIND_EXPORTED:
             marks["date_source"] = "export_stamp"  # a list export dated by its print stamp
             if not review:
@@ -2792,6 +2870,7 @@ def probe(
         return result
     r = Runner(drive, root_id, RunOptions(dry_run=True, now=now))
     r._set_auto_vocab(readme_text, contract)
+    r._contract = contract  # the export stamp requeue reads the README birth dates
     # #1222: an inbox sidecar of ours without its source is not a document and
     # not pending work; the next real run moves it to the logs (or stops for a
     # human when its source is elsewhere in the tree).
