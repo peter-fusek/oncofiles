@@ -1064,6 +1064,58 @@ def test_source_slots_are_capped(monkeypatch):
     assert agg.counts["over_cap"] == 3
 
 
+def test_source_names_over_the_caps_are_never_interned(monkeypatch):
+    # security review: a name is looked up first and interned only under
+    # every cap, so many distinct names never grow the interning table
+    monkeypatch.setattr(apple_health, "MAX_SOURCE_SLOTS", 3)
+    body = "".join(
+        _rec(
+            "HKQuantityTypeIdentifierStepCount",
+            "10",
+            f"2027-01-{1 + i % 28:02d} 10:00:00 +0100",
+            unit="count",
+            source=f"Synthetic Source {i}",
+        )
+        for i in range(500)
+    )
+    agg = _parse((EXPORT_HEAD + body + "</HealthData>").encode())
+    assert len(agg._source_keys) == 3
+    assert agg.counts["over_cap"] == 497
+    assert all(v for v in agg.sums.values())  # no empty accumulator left behind
+    assert len(agg.items()) == 3
+
+
+def test_source_name_table_is_capped_and_names_are_cut(monkeypatch):
+    monkeypatch.setattr(apple_health, "MAX_SOURCE_NAMES", 2)
+    body = "".join(
+        _rec(
+            "HKQuantityTypeIdentifierStepCount",
+            "10",
+            f"2027-01-0{1 + i} 10:00:00 +0100",
+            unit="count",
+            source="S" * 300 + str(i),
+        )
+        for i in range(4)
+    )
+    agg = _parse((EXPORT_HEAD + body + "</HealthData>").encode())
+    # the four names share their first 100 characters: one interned key
+    assert len(agg._source_keys) == 1
+    assert all(len(k) <= apple_health.SOURCE_NAME_MAX_CHARS for k in agg._source_keys)
+    body = "".join(
+        _rec(
+            "HKQuantityTypeIdentifierStepCount",
+            "10",
+            f"2027-01-0{1 + i} 10:00:00 +0100",
+            unit="count",
+            source=f"Synthetic Source {i}",
+        )
+        for i in range(5)
+    )
+    agg = _parse((EXPORT_HEAD + body + "</HealthData>").encode())
+    assert len(agg._source_keys) == 2
+    assert agg.counts["over_cap"] == 3
+
+
 @pytest.mark.parametrize(
     "start",
     ["1985-06-01 10:00:00 +0100", "2027-06-03 10:00:00 +0000", "2099-01-01 10:00:00 +0000"],
@@ -1205,6 +1257,35 @@ async def test_import_runs_in_the_background_and_reports_progress(adb, monkeypat
     state = (await apple_health.status(adb, A))["import"]
     assert state["state"] == "done" and state["code"] == "ok" and state["finished_at"]
     assert not apple_health.import_lock().locked()
+
+
+async def test_import_cancelled_before_it_runs_releases_lock_and_file(adb):
+    # security review: a task cancelled before its first step never runs the
+    # coroutine body; the done-callback releases the lock, closes the file and
+    # records the import as interrupted
+    await _token(adb)
+    ref = "c" * 32
+    assert await adb.start_device_import(
+        patient_id=A, source=apple_health.SOURCE, import_uuid=ref, now="2027-05-01T10:00:00Z"
+    )
+    lock = apple_health.import_lock()
+    await lock.acquire()
+    fh = io.BytesIO(EXPORT_XML)
+    apple_health.start_background_import(
+        adb, patient_id=A, import_uuid=ref, fh=fh, codes=frozenset(), lock=lock
+    )
+    _uuid, task = apple_health._RUNNING[A]
+    task.cancel()  # before the task ran a single step
+    await _drain()
+    assert task.cancelled()
+    assert not lock.locked()
+    assert fh.closed
+    assert A not in apple_health._RUNNING
+    state = (await apple_health.status(adb, A))["import"]
+    assert state["state"] == "interrupted" and state["code"] == "cancelled"
+    # the lock is usable again by the next import
+    assert lock.locked() is False and await asyncio.wait_for(lock.acquire(), 1)
+    lock.release()
 
 
 async def test_restart_marks_a_running_import_interrupted(adb):

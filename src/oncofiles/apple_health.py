@@ -83,6 +83,8 @@ MAX_DAY_KEYS = 50_000  # (code, day) accumulators held while parsing
 MAX_POINT_ITEMS = 100_000
 MAX_SOURCES_PER_DAY = 20
 MAX_SOURCE_SLOTS = 200_000  # (day, source) totals across the whole export
+MAX_SOURCE_NAMES = 1_000  # distinct source names interned per export
+SOURCE_NAME_MAX_CHARS = 100  # a longer sourceName is cut before it becomes a key
 MAX_SLEEP_INTERVALS_PER_DAY = 2_000  # disjoint intervals kept per day (merged on arrival)
 MAX_SLEEP_INTERVALS = 200_000  # disjoint sleep intervals across the whole export
 # a record dated outside [EARLIEST_RECORD, now + LATEST_SKEW] is refused
@@ -163,13 +165,56 @@ async def mark_interrupted(db) -> int:
     return n
 
 
+class _Handover:
+    """The temp file and the held parse + store lock of one background import.
+
+    Released exactly once, by whichever runs first: the coroutine's own
+    ``finally`` or the task's done-callback. A task cancelled before its first
+    step never runs the coroutine body (so never its ``finally``); without the
+    callback the process-wide lock would stay held until a restart."""
+
+    __slots__ = ("fh", "lock", "started", "released")
+
+    def __init__(self, fh, lock) -> None:
+        self.fh = fh
+        self.lock = lock
+        self.started = False
+        self.released = False
+
+    def close_file(self) -> None:
+        try:
+            self.fh.close()
+        except Exception as exc:  # noqa: BLE001 - a close never raises out
+            logger.warning("apple_health: temp file close failed (%s)", type(exc).__name__)
+
+    def release(self) -> None:
+        if self.released:
+            return
+        self.released = True
+        self.close_file()
+        self.lock.release()
+
+
+async def _finish_unstarted(db, *, patient_id: str, import_uuid: str) -> None:
+    """The import row of a task cancelled before it ran: ``interrupted``."""
+    try:
+        await db.finish_device_import(
+            patient_id=patient_id, source=SOURCE, import_uuid=import_uuid,
+            state="interrupted", code="cancelled", now=_iso(_now()),
+        )  # fmt: skip
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("apple_health: import state write failed (%s)", type(exc).__name__)
+
+
 def start_background_import(db, *, patient_id: str, import_uuid: str, fh, codes, lock) -> None:
     """Run parse + store after the 202. ``fh`` (the anonymous temp file) and
     the already-held ``lock`` move into the task, which closes and releases
-    them when it ends, whatever happens."""
+    them when it ends, whatever happens (also when it is cancelled before its
+    first step: the done-callback does it then)."""
+    handover = _Handover(fh, lock)
     task = asyncio.create_task(
         _run_import(
-            db, patient_id=patient_id, import_uuid=import_uuid, fh=fh, codes=codes, lock=lock
+            db, patient_id=patient_id, import_uuid=import_uuid, codes=codes, handover=handover
         )
     )
     _BACKGROUND.add(task)
@@ -179,6 +224,17 @@ def start_background_import(db, *, patient_id: str, import_uuid: str, fh, codes,
         _BACKGROUND.discard(t)
         if _RUNNING.get(patient_id, (None, None))[1] is t:
             _RUNNING.pop(patient_id, None)
+        started = handover.started
+        handover.release()  # idempotent: a no-op after the coroutine's finally
+        if not started:
+            # cancelled before the body ran: record it on the event loop (the
+            # callback runs there); one awaited write, never concurrent
+            _count("imports_cancelled_before_start")
+            follow = asyncio.get_running_loop().create_task(
+                _finish_unstarted(db, patient_id=patient_id, import_uuid=import_uuid)
+            )
+            _BACKGROUND.add(follow)
+            follow.add_done_callback(_BACKGROUND.discard)
 
     task.add_done_callback(_done)
 
@@ -217,17 +273,18 @@ async def _still_allowed(db, *, patient_id: str, import_uuid: str) -> frozenset[
     return enabled_codes(current["metrics"])
 
 
-async def _run_import(db, *, patient_id: str, import_uuid: str, fh, codes, lock) -> None:
+async def _run_import(db, *, patient_id: str, import_uuid: str, codes, handover) -> None:
+    handover.started = True
     state, code = "failed", "internal"
     try:
         try:
-            agg = await asyncio.to_thread(parse_export_file, fh, codes)
+            agg = await asyncio.to_thread(parse_export_file, handover.fh, codes)
         except ExportError as exc:
             code = str(exc.args[0])
             logger.info("apple_health: export refused code=%s", code)
             return
         finally:
-            fh.close()
+            handover.close_file()
         allowed = await _still_allowed(db, patient_id=patient_id, import_uuid=import_uuid)
         if allowed is None:
             state, code = "interrupted", "cancelled"
@@ -246,7 +303,7 @@ async def _run_import(db, *, patient_id: str, import_uuid: str, fh, codes, lock)
     except Exception as exc:  # noqa: BLE001 - recorded as a code, never re-raised
         logger.error("apple_health: export import failed (%s)", type(exc).__name__)
     finally:
-        lock.release()
+        handover.release()
         try:
             await db.finish_device_import(
                 patient_id=patient_id, source=SOURCE, import_uuid=import_uuid,
@@ -838,12 +895,18 @@ class ExportAggregator:
             return False
         return True
 
-    def _source(self, name: str | None) -> str:
-        # an opaque per-export key: the device name never leaves this object
-        name = name or ""
-        if name not in self._source_keys:
-            self._source_keys[name] = f"s{len(self._source_keys)}"
-        return self._source_keys[name]
+    @staticmethod
+    def _source_name(name: str | None) -> str:
+        return (name or "")[:SOURCE_NAME_MAX_CHARS]
+
+    def _intern_source(self, name: str) -> str | None:
+        # an opaque per-export key: the device name never leaves this object.
+        # Only called once every other cap passed; the table itself is capped
+        if len(self._source_keys) >= MAX_SOURCE_NAMES:
+            return None
+        key = f"s{len(self._source_keys)}"
+        self._source_keys[name] = key
+        return key
 
     def record(self, attrs: dict) -> None:
         rtype = attrs.get("type") or ""
@@ -914,12 +977,24 @@ class ExportAggregator:
             if stamp >= acc.last_at:
                 acc.last_at, acc.last = stamp, value
             return
-        by_source = self.sums.setdefault(key, {})
-        src = self._source(attrs.get("sourceName"))
-        if src not in by_source:
-            if len(by_source) >= MAX_SOURCES_PER_DAY or self._source_slots >= MAX_SOURCE_SLOTS:
+        # look the name up without inserting: a new name is interned only
+        # under every cap, so many distinct names never grow the state
+        name = self._source_name(attrs.get("sourceName"))
+        src = self._source_keys.get(name)
+        by_source = self.sums.get(key)
+        if by_source is None or src is None or src not in by_source:
+            if (by_source is not None and len(by_source) >= MAX_SOURCES_PER_DAY) or (
+                self._source_slots >= MAX_SOURCE_SLOTS
+            ):
                 self.bump("over_cap")
                 return
+            if src is None:
+                src = self._intern_source(name)
+                if src is None:
+                    self.bump("over_cap")
+                    return
+            if by_source is None:
+                by_source = self.sums[key] = {}
             self._source_slots += 1
         by_source[src] = by_source.get(src, 0.0) + value
 
