@@ -35,6 +35,7 @@ from ._ocr_cache import OcrCacheMixin
 from ._onboarding import OnboardingEventsMixin
 from ._onboarding_state import OnboardingStateMixin
 from ._operational import OperationalMixin
+from ._outreach import OutreachMixin
 from ._patients import PatientsMixin
 from ._prompt_log import PromptLogMixin
 from ._public_links import PublicLinksMixin
@@ -53,6 +54,7 @@ class Database(
     FactReviewMixin,
     AutoExtractMixin,
     LesionLinksMixin,
+    OutreachMixin,
     HardFactsMixin,
     HardExtractMixin,
     GmailMixin,

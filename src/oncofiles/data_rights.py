@@ -181,6 +181,10 @@ REGISTRY: tuple[TableRule, ...] = (
     _direct("auto_extract_state", True, "automatic extraction state per document (codes)"),
     # #1102: a person's confirm / reject of a lesion link across examinations
     _direct("lesion_link_reviews", True, "lesion link decisions (ids and codes)"),
+    # #1175: outreach CRM (history and messages before the leads they point at)
+    _direct("outreach_events", True, "outreach change history (actions, field names)"),
+    _direct("outreach_messages", True, "outreach communication history"),
+    _direct("outreach_leads", True, "outreach leads (institutions and people contacted)"),
     _direct("treatment_events", True, "treatment events"),
     _direct("document_references", True, "event references to documents"),
     _direct("calendar_entries", True, "calendar entries"),
