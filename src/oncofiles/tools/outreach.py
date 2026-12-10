@@ -282,27 +282,28 @@ async def outreach_upsert_lead(
     defaults to ``candidate``). With ``lead_id`` (or a stored ``external_id``)
     the lead is updated: pass ``expected_version`` = the lead's current
     ``version``; a mismatch answers ``{"error": "conflict", "current_version": n}``.
-    Only the fields present in ``lead`` change; ``null`` clears one.
-
-    Fields of ``lead``: external_id (O-xx), institution, person, person_role,
-    lead_type (trial_site | sponsor | manufacturer | expert | home_centre),
-    country, city, distance_km, stage, close_reason (required for stage closed),
-    waiting_on (caregiver | agent | response | trigger | nobody), match_score
-    (0-100), score_diagnosis (0-30), score_molecular (0-25), score_evidence
-    (0-20), score_availability (0-15), score_contact (0-10), why_fits,
-    addressee_motivation, ask, channel (email | phone | web_form | letter |
-    in_person | video_call | other), contact, contact_source,
-    contact_source_url, contact_verified_date, trigger_type (study | signal |
-    state), trigger_ref, trigger_text, next_step, next_step_date, draft_subject,
-    draft_text, draft_lang, note, added_date, record_refs ({"document_ids":
-    [...], "fact_codes": [...]}).
+    Only the fields present in ``lead`` change; ``null`` clears one. The
+    accepted fields are listed in the ``lead`` parameter.
 
     A contact counts as verified only with contact_source_url AND
     contact_verified_date; otherwise it is stored as ``needs_verification`` and
     returned as ``contact_unverified``, never as an address.
 
     Args:
-        lead: The fields to set (see above). Work contacts only.
+        lead: The fields to set; work contacts only. Accepted: external_id
+            (O-xx), institution, person, person_role, lead_type (trial_site |
+            sponsor | manufacturer | expert | home_centre), country, city,
+            distance_km, stage, close_reason (required for stage closed),
+            waiting_on (caregiver | agent | response | trigger | nobody),
+            match_score (0-100), score_diagnosis (0-30), score_molecular
+            (0-25), score_evidence (0-20), score_availability (0-15),
+            score_contact (0-10), why_fits, addressee_motivation, ask, channel
+            (email | phone | web_form | letter | in_person | video_call |
+            other), contact, contact_source, contact_source_url,
+            contact_verified_date, trigger_type (study | signal | state),
+            trigger_ref, trigger_text, next_step, next_step_date,
+            draft_subject, draft_text, draft_lang, note, added_date,
+            record_refs ({"document_ids": [...], "fact_codes": [...]}).
         lead_id: The lead to update (id or external id); omit to create.
         expected_version: Required for an update: the version you read.
         actor: Who acts: agent | dashboard | chat | operator (admin only).
