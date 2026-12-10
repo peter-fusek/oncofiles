@@ -145,9 +145,11 @@ async def test_scheduler_registers_gmail_calendar_jobs_when_on(
     monkeypatch, gmail_calendar_on, nightly_only
 ):
     ids = _job_ids_from_scheduler(monkeypatch, nightly_only=nightly_only)
-    assert {"gmail_sync", "calendar_sync"} <= ids
+    assert "calendar_sync" in ids
     if not nightly_only:
-        assert {"gmail_startup_sync", "calendar_startup_sync"} <= ids
+        assert "calendar_startup_sync" in ids
+    # #1316: Gmail is the lifespan loop gmail_import now, never a scheduler job
+    assert not ids & {"gmail_sync", "gmail_startup_sync", "gmail_import"}
 
 
 # ── OAuth scopes ───────────────────────────────────────────────────────────

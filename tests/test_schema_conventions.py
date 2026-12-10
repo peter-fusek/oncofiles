@@ -231,6 +231,7 @@ EXTERNAL_ID_NAMES: dict[str, str] = {
     "target_folder_id": "Google Drive folder id",
     "google_event_id": "Google Calendar event id",
     "gmail_message_id": "Gmail message id",
+    "gmail_label_id": "Gmail label id (#1316: the one label the caregiver chose)",
     "thread_id": "Gmail thread id",
     "external_id": "id in an external source (PubMed PMID, NCT number)",
 }

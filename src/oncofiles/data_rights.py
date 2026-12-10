@@ -189,6 +189,9 @@ REGISTRY: tuple[TableRule, ...] = (
     _direct("document_references", True, "event references to documents"),
     _direct("calendar_entries", True, "calendar entries"),
     _direct("email_entries", True, "e-mail entries"),
+    # #1316: the chosen Gmail label id + sync checkpoints (the caller hash is
+    # left out of the export as a *_hash column)
+    _direct("gmail_import_settings", True, "Gmail label source: chosen label id and progress"),
     _direct("encounters", True, "visits and planned appointments"),
     _direct("practitioners", True, "the patient's doctors (patient-scoped)"),
     _direct("documents", True, "the document index (originals stay in Drive)"),

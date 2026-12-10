@@ -19,6 +19,23 @@ _MAX_RETRIES = 3
 _INITIAL_BACKOFF = 1.0
 _CONNECTION_ERRORS = (ssl.SSLError, ConnectionError, OSError, BrokenPipeError, TimeoutError)
 
+# Partial response of ``get_message_parts`` (#1316): ids, labels, the date, the
+# top-level headers and the MIME tree down to MESSAGE_PART_DEPTH levels, with
+# ``body(attachmentId,size)`` only: Gmail never sends the body text or an
+# inline part's data, so the mail text is not even downloaded.
+MESSAGE_PART_DEPTH = 5
+
+
+def _parts_fields(depth: int = MESSAGE_PART_DEPTH) -> str:
+    part = "mimeType,filename,body(attachmentId,size)"
+    nested = part
+    for _ in range(depth):
+        nested = f"{part},parts({nested})"
+    return f"id,threadId,labelIds,internalDate,payload(headers,{nested})"
+
+
+MESSAGE_PARTS_FIELDS = _parts_fields()
+
 
 def _is_connection_error(exc: Exception) -> bool:
     if isinstance(exc, _CONNECTION_ERRORS):
@@ -46,10 +63,14 @@ def _retry_on_transient(func):
                     raise
                 last_exc = e
                 backoff = _INITIAL_BACKOFF * (2**attempt)
+                # #1316: the exception class and HTTP status only, never the
+                # message (a request URL carries message and label ids, a
+                # query, an e-mail address)
                 logger.warning(
-                    "Gmail API %s failed (%s), retry %d/%d in %.1fs",
+                    "Gmail API %s failed (%s %s), retry %d/%d in %.1fs",
                     func.__name__,
-                    str(e)[:120],
+                    type(e).__name__,
+                    status if status is not None else "-",
                     attempt + 1,
                     _MAX_RETRIES,
                     backoff,
@@ -104,14 +125,62 @@ class GmailClient(PerThreadServiceMixin):
         query: str = "",
         max_results: int = 100,
         page_token: str | None = None,
+        label_ids: list[str] | None = None,
     ) -> dict:
-        """List messages matching Gmail search query."""
+        """List messages matching Gmail search query (and every label in ``label_ids``)."""
         params: dict[str, Any] = {"userId": "me", "maxResults": max_results}
         if query:
             params["q"] = query
         if page_token:
             params["pageToken"] = page_token
+        if label_ids:
+            params["labelIds"] = list(label_ids)
         return self._service.users().messages().list(**params).execute()
+
+    @_retry_on_transient
+    def list_labels(self) -> list[dict]:
+        """The account's labels (``users.labels.list``): id, name, type."""
+        result = self._service.users().labels().list(userId="me").execute()
+        return list(result.get("labels") or [])
+
+    @_retry_on_transient
+    def list_history(
+        self,
+        start_history_id: str,
+        *,
+        label_id: str,
+        page_token: str | None = None,
+        max_results: int = 100,
+    ) -> dict:
+        """Changes since ``start_history_id`` for messages with ``label_id`` (#1316).
+
+        Only ``messageAdded`` and ``labelAdded`` records. An expired start id
+        is answered with HTTP 404 by Gmail (the caller falls back to a listing).
+        """
+        params: dict[str, Any] = {
+            "userId": "me",
+            "startHistoryId": start_history_id,
+            "labelId": label_id,
+            "historyTypes": ["messageAdded", "labelAdded"],
+            "maxResults": max_results,
+        }
+        if page_token:
+            params["pageToken"] = page_token
+        return self._service.users().history().list(**params).execute()
+
+    @_retry_on_transient
+    def get_message_parts(self, message_id: str) -> dict:
+        """A message's labels, date, top-level headers and part STRUCTURE only (#1316).
+
+        A partial response (``fields``): no body text, no inline part data, no
+        snippet; attachment parts carry their ``attachmentId`` and size only.
+        """
+        return (
+            self._service.users()
+            .messages()
+            .get(userId="me", id=message_id, format="full", fields=MESSAGE_PARTS_FIELDS)
+            .execute()
+        )
 
     @_retry_on_transient
     def get_message(self, message_id: str, format: str = "full") -> dict:

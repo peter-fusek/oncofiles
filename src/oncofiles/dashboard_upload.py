@@ -273,7 +273,7 @@ def _show_in_table(patient_id: str, res: dict, size: int, mime: str) -> None:
 
 
 async def handle_upload(
-    db, patient_id: str, uploads: list, *, log_pid: str | None = None
+    db, patient_id: str, uploads: list, *, log_pid: str | None = None, keep_ids: bool = False
 ) -> Outcome:
     """Check and store ``uploads`` (Starlette ``UploadFile``s) for one patient.
 
@@ -285,6 +285,10 @@ async def handle_upload(
 
     ``log_pid`` replaces the patient id in this function's log lines (the
     #950 e-mail path logs ``patient_id[:4]`` only).
+
+    ``keep_ids`` (server-side callers only, never the dashboard route): each
+    stored entry also carries ``drive_id`` (curated inbox) or ``document_id``
+    (Drive-only), so the #1316 Gmail import can record what it filed.
     """
     from oncofiles import config
     from oncofiles.curated.inbox_upload import InboxUnavailableError
@@ -341,6 +345,11 @@ async def handle_upload(
             for key in ("name", "code"):
                 if res.get(key):
                     entry[key] = res[key]
+            if keep_ids and entry["status"] == "uploaded":
+                if target.path == "curated_inbox" and res.get("id"):
+                    entry["drive_id"] = res["id"]
+                elif res.get("document_id") is not None:
+                    entry["document_id"] = res["document_id"]
             total_bytes += len(data)
             mimes[mime] += 1
             name_lens.append(name_len(name))

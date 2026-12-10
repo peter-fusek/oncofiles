@@ -274,6 +274,7 @@ EXPECTED_WRITE_SITES = {
     ("database/_operational.py", "upsert_oauth_token", "oauth_tokens"),
     ("database/_operational.py", "insert_sync_history", "sync_history"),
     ("database/_gmail.py", "upsert_email_entry", "email_entries"),
+    ("database/_gmail.py", "record_gmail_import", "email_entries"),
     ("database/_calendar.py", "upsert_calendar_entry", "calendar_entries"),
     ("database/_prompt_log.py", "insert_prompt_log", "prompt_log"),
     ("database/_curated.py", "set_curated_nightly", "curated_settings"),

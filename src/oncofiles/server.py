@@ -612,6 +612,21 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
         ),
     )
 
+    # #1316: Gmail as a document source (one chosen label per patient; the
+    # attachments go to the curated inbox / Drive-only path, local only). The
+    # loop always runs, but a pass reads nothing while GMAIL_CALENDAR_ENABLED
+    # is off (default). Each patient under _sync_semaphore. One per process.
+    from oncofiles.gmail_import import JOB_ID as GMAIL_IMPORT_JOB
+    from oncofiles.gmail_import import gmail_import_loop
+
+    gmail_import_task, _ = scheduler_singleton.ensure_background_loop(
+        GMAIL_IMPORT_JOB,
+        lambda: asyncio.create_task(
+            # literal job name: the #925 lock reads it (== GMAIL_IMPORT_JOB, tested)
+            local_only_task("gmail_import", gmail_import_loop)(db, _sync_semaphore)
+        ),
+    )
+
     # #1162: per-task model routing. Each configured LOCAL_LLM_MODEL_<TASK> alias
     # is checked once against the LiteLLM model list (a GET of /models, never a
     # completion, so nothing is warmed up or loaded); until it is confirmed the
@@ -701,6 +716,7 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
             (OAUTH_TOKEN_CLEANUP_JOB, oauth_cleanup_task),
             (MEMORY_CHECK_JOB, memory_check_task),
             (AUTO_EXTRACT_JOB, auto_extract_task),
+            (GMAIL_IMPORT_JOB, gmail_import_task),
             (signal_channel.JOB_ID, signal_task),
         ):
             if scheduler_singleton.release_background_loop(_name, _task):
@@ -1205,13 +1221,6 @@ def _start_sync_scheduler(
         if not clients:
             return None
         return (clients[0], clients[3])
-
-    async def _get_patient_gmail(pid: str):
-        """Get Gmail client for a patient. Uses shared lifespan clients for primary patient."""
-        if pid == primary_uuid and gmail_client:
-            return gmail_client
-        clients = await _create_patient_clients(db, pid)
-        return clients[1] if clients else None
 
     async def _get_patient_calendar(pid: str):
         """Get Calendar client for a patient. Uses shared lifespan clients for primary patient."""
@@ -2357,73 +2366,9 @@ def _start_sync_scheduler(
     )
     logger.info("Startup catchup scheduled for %s", startup_time.strftime("%H:%M:%S"))
 
-    # ── Gmail sync jobs ───────────────────────────────────────────────────
-    gmail_sync_timeout = 300  # 5 minutes max
-
-    async def _run_gmail_sync(trigger: str = "scheduled", *, initial: bool = False):
-        if is_memory_pressure("Gmail sync"):
-            return
-
-        from oncofiles.gmail_sync import gmail_sync as _gmail_sync
-
-        patients = await db.list_patients(active_only=True)
-        for p in patients:
-            pid = p.patient_id
-            p_gmail = await _get_patient_gmail(pid)
-            if not p_gmail:
-                continue
-
-            async with _sync_semaphore:
-                try:
-                    stats = await asyncio.wait_for(
-                        _gmail_sync(db, files, p_gmail, initial=initial, patient_id=pid),
-                        timeout=gmail_sync_timeout,
-                    )
-                    if not stats.get("skipped"):
-                        logger.info("Gmail sync [%s] (%s): %s", pid, trigger, stats)
-                    _record_service_sync(pid, "gmail")
-                except TimeoutError:
-                    logger.error("Gmail sync [%s] timed out after %ds", pid, gmail_sync_timeout)
-                except Exception as exc:
-                    _handle_sync_exception(pid, "gmail", exc, db=db)
-                finally:
-                    from oncofiles.memory import reclaim_memory
-
-                    reclaim_memory(f"gmail_sync:{pid}")
-
-    if not gmail_calendar_enabled():
-        logger.info("Gmail sync not scheduled — GMAIL_CALENDAR_ENABLED=false (#618/#699)")
-    elif AI_NIGHTLY_ONLY:
-        scheduler.add_job(
-            local_only_task("gmail_sync", _run_gmail_sync),
-            CronTrigger(hour=AI_NIGHT_WINDOW_START_UTC, minute=15),
-            id="gmail_sync",
-            max_instances=1,
-            misfire_grace_time=1800,
-            coalesce=True,
-        )
-        logger.info("Gmail sync scheduled — nightly at %02d:15 UTC", AI_NIGHT_WINDOW_START_UTC)
-    else:
-        scheduler.add_job(
-            local_only_task("gmail_sync", _run_gmail_sync),
-            IntervalTrigger(
-                minutes=SYNC_INTERVAL_MINUTES, start_date=datetime.now() + timedelta(minutes=2)
-            ),
-            id="gmail_sync",
-            max_instances=1,
-        )
-        gmail_startup_time = datetime.now() + timedelta(seconds=150)
-        scheduler.add_job(
-            local_only_task("gmail_startup_sync", lambda: _run_gmail_sync("startup", initial=True)),
-            DateTrigger(run_date=gmail_startup_time),
-            id="gmail_startup_sync",
-            max_instances=1,
-        )
-        logger.info(
-            "Gmail sync scheduled — every %d min (offset +2m), startup at %s",
-            SYNC_INTERVAL_MINUTES,
-            gmail_startup_time.strftime("%H:%M:%S"),
-        )
+    # Gmail is no longer a scheduler job: the #1316 label source runs as the
+    # lifespan loop ``gmail_import`` (oncofiles.gmail_import), local only, and
+    # the cloud classification of the old ``gmail_sync`` job is retired.
 
     # ── Calendar sync jobs ─────────────────────────────────────────────────
     calendar_sync_timeout = 300  # 5 minutes max
@@ -8203,6 +8148,103 @@ async def api_inbound_address_rotate(request: Request) -> JSONResponse:
     except Exception:
         logger.exception("API inbound-address rotate error")
         return JSONResponse({"error": "internal error"}, status_code=500)
+
+
+# ── Gmail label source (#1316): choose the ONE label whose mail is read ──────
+
+
+def _gmail_hidden(request: Request) -> bool:
+    """True while ``GMAIL_CALENDAR_ENABLED`` is off: the Gmail routes raise the
+    app's unknown-path 404 before anything else (env flag only: no header,
+    no body, no DB), as a disabled chat route does (#1023)."""
+    return not gmail_calendar_enabled()
+
+
+@mcp.custom_route("/api/gmail/labels", methods=["GET"])
+async def api_gmail_labels(request: Request) -> JSONResponse:
+    """The user labels of the patient's own Gmail grant, and the chosen one (#1316).
+
+    ``?patient_id=``. Flag → auth → the #867 ACL (``_dashboard_patient_or_refusal``:
+    unknown and foreign are the same 404) → the #921 write refusal (an admin's
+    read-only view and the operator bearer get 403 ``read_only``: a label list
+    is the caregiver's own mailbox data). System labels (INBOX …) are never
+    listed. Errors: 409 ``gmail_not_connected`` / ``needs_reauth``, 503
+    ``network_unavailable``, 502 ``gmail_failed``. Label names are never logged.
+    """
+    if _gmail_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    from oncofiles import gmail_import
+
+    try:
+        status, payload = await gmail_import.labels_payload(db_inst, patient_id)
+    except Exception as exc:
+        logger.warning("API gmail labels failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+@mcp.custom_route("/api/gmail/label", methods=["POST"])
+async def api_gmail_label(request: Request) -> JSONResponse:
+    """Choose the Gmail label whose messages are imported, or clear it (#1316).
+
+    Body ``{"patient_id": …, "label_id": "<user label id>" | null}``. Flag →
+    auth → Origin → ``_dashboard_body_patient`` (#867) → the #921 write
+    refusal. The label must be a USER label of this patient's own grant
+    (checked against Gmail again); a changed label starts a fresh listing.
+    """
+    if _gmail_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(
+        request, db_inst, str(body.get("patient_id") or "")
+    )
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    if "label_id" not in body:  # clearing needs an explicit null, never a missing key
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    from oncofiles import gmail_import
+    from oncofiles.secrets_keys import caller_email_hash
+
+    try:
+        status, payload = await gmail_import.set_label(
+            db_inst,
+            patient_id,
+            body.get("label_id"),
+            caller_hash=caller_email_hash(_get_dashboard_email(request) or ""),
+        )
+    except Exception as exc:
+        logger.warning("API gmail label failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
 
 
 # ── People with access (#1173): read-only invitations, owner only ────────────

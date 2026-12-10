@@ -17,9 +17,7 @@ from __future__ import annotations
 import ast
 import json
 import types
-from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -232,25 +230,6 @@ async def test_export_package_uses_slug_patient_context(db: Database):
 # ── gmail / calendar keyword builders ──────────────────────────────────────
 
 
-def test_gmail_query_uses_its_patient(two_patients):
-    from oncofiles.gmail_sync import _build_gmail_query
-
-    token = _current_patient_id.set(PID_A)
-    try:
-        q = _build_gmail_query("2027/01/01", None, patient_id=PID_B)
-    finally:
-        _current_patient_id.reset(token)
-    assert "Zorvan" in q
-    assert "Quilla" not in q
-
-
-def test_gmail_query_requires_patient_kwarg():
-    from oncofiles.gmail_sync import _build_gmail_query
-
-    with pytest.raises(TypeError):
-        _build_gmail_query("2027/01/01", None)  # type: ignore[call-arg]
-
-
 def test_calendar_keywords_use_their_patient(two_patients):
     from oncofiles.calendar_sync import _get_medical_keywords
 
@@ -267,43 +246,6 @@ async def test_calendar_classifier_fallback_matches_only_its_patient(two_patient
     miss, _, _ = await _classify_event_medical("Visit Quilla", "", "", patient_id=PID_B)
     assert hit is True
     assert miss is False
-
-
-async def test_gmail_attachment_is_parsed_and_stored_for_its_patient(db: Database, two_patients):
-    from oncofiles.gmail_sync import _process_attachment
-    from oncofiles.models import EmailEntry
-
-    await db.db.execute(
-        "INSERT OR IGNORE INTO patients (patient_id, slug, display_name) VALUES (?, ?, ?)",
-        (PID_B, SLUG_B, NAME_B),
-    )
-    await db.db.commit()
-    gmail = MagicMock()
-    gmail.get_attachment.return_value = b"%PDF-synthetic"
-    files = MagicMock()
-    files.upload.return_value = types.SimpleNamespace(id="file_synthetic_b")
-    entry = EmailEntry(
-        id=1,
-        gmail_message_id="m1",
-        thread_id="t1",
-        subject="synthetic",
-        sender="lab@example.test",
-        date=datetime(2027, 3, 1, tzinfo=UTC),
-        linked_document_ids="[]",
-        patient_id=PID_B,
-    )
-    att = {
-        "filename": "20270301_TestaZorvan_NOU_Labs_SyntheticPanel.pdf",
-        "mime_type": "application/pdf",
-        "attachment_id": "a1",
-    }
-    # No webhook to stub: the Oncoteam webhook is gone (#721).
-    doc = await _process_attachment(db, files, gmail, "m1", att, entry, patient_id=PID_B)
-
-    assert doc is not None
-    assert doc.institution == "NOU"  # parsed with B's name, not the request patient A's
-    assert await db.count_documents(patient_id=PID_B) == 1
-    assert await db.count_documents(patient_id=PID_A) == 0
 
 
 # ── Source sweep ────────────────────────────────────────────────────────────

@@ -96,7 +96,8 @@ def _registrations() -> tuple[
 
 def test_every_scheduler_job_is_registered_local_only():
     jobs, _, _ = _registrations()
-    assert len(jobs) >= 20, "discovery must see the real add_job calls"
+    # 17 since #1316 (the three Gmail add_job calls became the gmail_import loop)
+    assert len(jobs) >= 17, "discovery must see the real add_job calls"
     bad = [(rel, line) for rel, line, target in jobs if not _is_local_only_task_call(target)]
     assert not bad, f"add_job targets not wrapped in local_only_task (#925): {bad}"
 

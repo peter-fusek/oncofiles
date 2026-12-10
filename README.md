@@ -152,7 +152,7 @@ src/oncofiles/
 │   ├── research.py     # PubMed, ClinicalTrials.gov search
 │   └── ...
 ├── sync.py             # Bidirectional Google Drive sync
-├── gmail_sync.py       # Medical email detection and import
+├── gmail_import.py     # Gmail label source: one chosen label → curated inbox (local)
 ├── calendar_sync.py    # Calendar event classification
 ├── enhance.py          # AI metadata extraction (Haiku)
 ├── patient_middleware.py # Per-patient token → context resolution
