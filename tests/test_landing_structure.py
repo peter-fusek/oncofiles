@@ -653,3 +653,71 @@ def test_email_section_states_the_rules_and_shows_only_invented_data():
     addresses = re.findall(r"[\w.+-]+@[\w.-]+", block)
     assert addresses and all(a.endswith(".example") for a in addresses), addresses
     assert 'data-en="Shown on invented data."' in block
+
+
+# ── How Google user data is used (Google OAuth branding verification, #413) ──
+
+
+def _google_block() -> str:
+    start = LANDING.index('id="google-data"')
+    return LANDING[start : LANDING.index("</div>", start)]
+
+
+def test_google_data_block_sits_inside_privacy():
+    privacy = LANDING.index('id="privacy"')
+    block = LANDING.index('id="google-data"')
+    assert privacy < block < LANDING.index('id="family"')
+    assert LANDING.count('id="google-data"') == 1
+    assert LANDING.count('id="privacy"') == 1
+
+
+@pytest.mark.parametrize(
+    "sk,en",
+    [
+        ("Ako Zdravomat používa vaše údaje z Google", "How Oncofiles uses your Google data"),
+        (
+            "dostaneme len vašu e-mailovú adresu a meno",
+            "we receive only your e-mail address and name",
+        ),
+        (
+            "len na čítanie dokumentov v priečinku, ktorý pripojíte",
+            "only to read the documents in the folder you connect",
+        ),
+        ("Originály sa nikdy nemažú.", "Originals are never deleted."),
+        (
+            "Gmail a Google Kalendár: momentálne sa nepoužívajú.",
+            "Gmail and Google Calendar: not used at the moment.",
+        ),
+        (
+            "nikdy nepoužívame na trénovanie AI modelov",
+            "never use your Google data to train AI models",
+        ),
+        ("ani na vytváranie obrázkov ľudí", "to generate images of people"),
+        ("vrátane požiadaviek Limited Use.", "including the Limited Use requirements."),
+    ],
+)
+def test_google_data_block_states_the_use_in_both_languages(sk, en):
+    block = _google_block()
+    sk_values = re.findall(r'\sdata-sk="([^"]*)"', block)
+    en_values = re.findall(r'\sdata-en="([^"]*)"', block)
+    assert any(sk in v for v in sk_values), sk
+    assert any(en in v for v in en_values), en
+
+
+def test_google_data_block_links_the_policy_and_the_privacy_section():
+    block = _google_block()
+    assert 'href="https://developers.google.com/terms/api-services-user-data-policy"' in block
+    assert 'data-en-href="/privacy#google-api"' in block
+    assert 'data-sk-href="/sk/privacy#google-api"' in block
+
+
+def test_privacy_pages_keep_the_google_api_anchor():
+    from oncofiles import legal_sk, server
+
+    for text in (
+        Path(server.__file__).read_text(encoding="utf-8"),
+        Path(legal_sk.__file__).read_text(encoding="utf-8"),
+    ):
+        assert text.count('<h2 id="google-api">') == 1
+        assert "api-services-user-data-policy" in text
+        assert "Limited Use" in text

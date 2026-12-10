@@ -907,6 +907,12 @@
     .where ul { list-style: none; color: var(--ink-2); font-size: 0.95rem; }
     .where li { padding: 8px 0; border-top: 1px solid var(--rule); }
     .aside { color: var(--ink-2); margin-top: 32px; font-size: 0.97rem; max-width: 78ch; }
+    .google-data { margin-top: 40px; padding-top: 28px; border-top: 1px solid var(--rule); max-width: 78ch; scroll-margin-top: 80px; }
+    .google-data h4 { font: 700 1.3rem/1.25 var(--display); letter-spacing: -0.01em; margin-bottom: 10px; }
+    .google-data p { color: var(--ink-2); font-size: 0.97rem; }
+    .google-data ul { list-style: disc; padding-left: 1.2em; margin: 14px 0; color: var(--ink-2); font-size: 0.97rem; }
+    .google-data li { padding: 4px 0; }
+    .google-data .limited-use { font-size: 0.92rem; }
     .split { display: grid; gap: 32px; }
     .split > * { min-width: 0; }
     @media (min-width: 960px) { .split { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); column-gap: 64px; row-gap: 48px; } .split .full { grid-column: 1 / -1; } }
@@ -1706,6 +1712,18 @@ Nič sa nemaže, len presúva do koša.
             </div>
           </div>
           <p class="aside" data-sk="Pacienti sú v databáze od seba oddelení a každý prístup sa overuje: k pacientovi sa dostane len ten, komu bol priradený. Kód je otvorený, takže si to môžete overiť." data-en="Patients are separated from each other in the database and every access is checked: only people assigned to a patient can reach them. The code is open, so you can verify this.">Pacienti sú v databáze od seba oddelení a každý prístup sa overuje: k pacientovi sa dostane len ten, komu bol priradený. Kód je otvorený, takže si to môžete overiť.</p>
+          <!-- How Google user data is used: must match /privacy §1 and §9 (Google OAuth verification, #413) -->
+          <div class="google-data" id="google-data">
+            <h4 data-sk="Ako Zdravomat používa vaše údaje z Google" data-en="How Oncofiles uses your Google data">Ako Zdravomat používa vaše údaje z Google</h4>
+            <p data-sk="Zdravomat drží vaše vlastné lekárske dokumenty (správy, výsledky krvi) v poriadku: prečíta ich na našom vlastnom serveri lokálnym modelom, vytiahne z nich hodnoty aj so stranou, z ktorej sú, a potom sa na svoje záznamy môžete spýtať svojho AI asistenta (Claude, ChatGPT). Google potrebujeme len na toto." data-en="Oncofiles keeps your own medical documents (reports, lab results) in order: it reads them on our own server with a local model, extracts the values together with the page they came from, and lets you ask your AI assistant (Claude, ChatGPT) about your own records. That is all we need Google for.">Zdravomat drží vaše vlastné lekárske dokumenty (správy, výsledky krvi) v poriadku: prečíta ich na našom vlastnom serveri lokálnym modelom, vytiahne z nich hodnoty aj so stranou, z ktorej sú, a potom sa na svoje záznamy môžete spýtať svojho AI asistenta (Claude, ChatGPT). Google potrebujeme len na toto.</p>
+            <ul>
+              <li data-sk="Prihlásenie cez Google: dostaneme len vašu e-mailovú adresu a meno, aby sme vedeli, ktorých pacientov môžete vidieť." data-en="Google sign-in: we receive only your e-mail address and name, to know which patients you may see.">Prihlásenie cez Google: dostaneme len vašu e-mailovú adresu a meno, aby sme vedeli, ktorých pacientov môžete vidieť.</li>
+              <li data-sk="Google Drive: len na čítanie dokumentov v priečinku, ktorý pripojíte, a na ich zatriedenie v tom istom priečinku (jednotné názvy, podpriečinky, textový prepis ku každému súboru). Originály sa nikdy nemažú." data-en="Google Drive: only to read the documents in the folder you connect and to file them in that same folder (standard names, subfolders, a text transcript next to each file). Originals are never deleted.">Google Drive: len na čítanie dokumentov v priečinku, ktorý pripojíte, a na ich zatriedenie v tom istom priečinku (jednotné názvy, podpriečinky, textový prepis ku každému súboru). Originály sa nikdy nemažú.</li>
+              <li data-sk="Gmail a Google Kalendár: momentálne sa nepoužívajú." data-en="Gmail and Google Calendar: not used at the moment.">Gmail a Google Kalendár: momentálne sa nepoužívajú.</li>
+              <li data-sk="Vaše údaje z Google nikdy nepoužívame na trénovanie AI modelov, nepredávame ich a nepoužívame ich na reklamu ani na vytváranie obrázkov ľudí. Spracúva ich lokálny model na našom vlastnom serveri." data-en="We never use your Google data to train AI models, never sell it, and never use it for advertising or to generate images of people. It is processed on our own server by a local model.">Vaše údaje z Google nikdy nepoužívame na trénovanie AI modelov, nepredávame ich a nepoužívame ich na reklamu ani na vytváranie obrázkov ľudí. Spracúva ich lokálny model na našom vlastnom serveri.</li>
+            </ul>
+            <p class="limited-use"><span data-sk="Používanie a prenos informácií získaných z Google API v Zdravomate dodržiava" data-en="Oncofiles' use and transfer of information received from Google APIs adheres to the">Používanie a prenos informácií získaných z Google API v Zdravomate dodržiava</span> <a href="https://developers.google.com/terms/api-services-user-data-policy" rel="noreferrer noopener" data-sk="Google API Services User Data Policy" data-en="Google API Services User Data Policy">Google API Services User Data Policy</a><span data-sk=" vrátane požiadaviek Limited Use." data-en=", including the Limited Use requirements."> vrátane požiadaviek Limited Use.</span> <a href="/sk/privacy#google-api" data-sk-href="/sk/privacy#google-api" data-en-href="/privacy#google-api" data-sk="Podrobnosti v zásadách ochrany osobných údajov, časť 9" data-en="Details in the privacy policy, section 9">Podrobnosti v zásadách ochrany osobných údajov, časť 9</a></p>
+          </div>
         </div>
       </section>
 
