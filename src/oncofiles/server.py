@@ -915,10 +915,10 @@ def _handle_sync_exception(pid: str, service: str, exc: BaseException, *, db=Non
         key = (pid, service)
         if key not in _invalid_grant_tokens:
             _invalid_grant_tokens.add(key)
+            # codes only: the patient shows on /health.needs_reauth, never in a log line
             logger.warning(
-                "%s sync [%s] suspended — refresh token invalid, re-auth required",
+                "%s sync suspended — refresh token invalid, re-auth required",
                 service.capitalize(),
-                pid,
             )
             if db is not None:
                 from oncofiles import lifecycle_mail
@@ -941,15 +941,14 @@ def _handle_sync_exception(pid: str, service: str, exc: BaseException, *, db=Non
             # for a month because this path used to be an unremarkable
             # logger.exception among thousands of access-log lines.
             logger.error(
-                "%s sync [%s] BLOCKED — %s. Operator action required; "
+                "%s sync BLOCKED — %s. Operator action required; "
                 "no processing will run for this patient until credentials are repaired.",
                 service.capitalize(),
-                pid,
                 reason,
             )
         entry["last_seen"] = now
         return
-    logger.exception("%s sync [%s] failed", service.capitalize(), pid)
+    logger.exception("%s sync failed", service.capitalize())
 
 
 # Per-service last-sync timestamps for dashboard (#276)

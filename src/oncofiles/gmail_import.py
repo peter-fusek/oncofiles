@@ -15,7 +15,7 @@ off (the #552 kill switch) stops it too.
 (``users.labels.list``; system labels such as INBOX are never offered, so a
 choice can never mean "the whole inbox"); ``POST /api/gmail/label`` stores one
 (checked against that list again) or clears it, in ``gmail_import_settings``
-(migration 125: the label id only, never its name). No label = nothing read.
+(migration 129: the label id only, never its name). No label = nothing read.
 
 **Incremental sync** (``import_patient``), per patient with a chosen label and
 a Gmail grant:
@@ -57,7 +57,7 @@ never a cloud model. A temporary failure (Drive, no target, the document cap)
 stops the patient's run without recording the message, so it is tried again;
 a file an interrupted attempt already filed is then a ``duplicate``.
 
-**Stored** (``email_entries``, migration 125): Gmail message and thread id,
+**Stored** (``email_entries``, migration 129): Gmail message and thread id,
 the internal date, a keyed sender hash (``secrets_keys.gmail_sender_hash``),
 attachment / filed counts, the skip codes, the filed Drive ids (curated inbox)
 and document ids (Drive-only). Never the subject, an address or the body.
@@ -261,9 +261,7 @@ async def _file_one(db, patient_id: str, name: str, data: bytes) -> tuple[str, s
     from oncofiles.dashboard_upload import handle_upload
     from oncofiles.inbound_email import _BytesUpload
 
-    outcome = await handle_upload(
-        db, patient_id, [_BytesUpload(name, data)], log_pid=patient_id[:8], keep_ids=True
-    )
+    outcome = await handle_upload(db, patient_id, [_BytesUpload(name, data)], keep_ids=True)
     if outcome.status != 200:
         return str(outcome.payload.get("error") or "store_failed"), None
     entry = (outcome.payload.get("files") or [{}])[0]
@@ -545,7 +543,7 @@ async def import_patient(db, patient_id: str, gmail, settings: dict, counts: Cou
             counts["history_runs"] += 1
             return
         counts[fallback] += 1
-        logger.info("gmail import: patient %s %s, bounded re-list", patient_id[:8], fallback)
+        logger.info("gmail import: %s, bounded re-list", fallback)
         relist = _relist_after(settings, now)
         await db.update_gmail_import_state(
             patient_id=patient_id,
@@ -654,7 +652,7 @@ async def _run_patient(db, row: dict, counts: Counter) -> None:
     except TimeoutError as exc:
         if deadline.expired():
             counts["timeout"] += 1
-            logger.warning("gmail import: patient %s timed out", pid[:8])
+            logger.warning("gmail import: patient run timed out")
             return
         _count_failure(db, pid, exc, counts)
         return
@@ -670,7 +668,7 @@ def _count_failure(db, pid: str, exc: BaseException, counts: Counter) -> None:
     counts["error" if code == "gmail_failed" else code] += 1
     if code in (NETWORK_UNAVAILABLE, "gmail_failed"):
         # codes + the exception class only: a message can carry ids or addresses
-        logger.warning("gmail import: patient %s %s (%s)", pid[:8], code, type(exc).__name__)
+        logger.warning("gmail import: %s (%s)", code, type(exc).__name__)
 
 
 async def run_pass(db, semaphore: asyncio.Semaphore | None = None) -> Counter:
@@ -716,7 +714,7 @@ async def account_labels(db, patient_id: str) -> tuple[list[dict] | None, str | 
         raw = await asyncio.to_thread(gmail.list_labels)
     except Exception as exc:
         code = failure_code(db, patient_id, exc)
-        logger.warning("gmail labels: patient %s %s (%s)", patient_id[:8], code, type(exc).__name__)
+        logger.warning("gmail labels: %s (%s)", code, type(exc).__name__)
         return None, code
     return user_labels(raw), None
 
@@ -747,7 +745,7 @@ async def set_label(db, patient_id: str, label_id, *, caller_hash: str | None) -
         changed = await db.set_gmail_import_label(
             patient_id=patient_id, label_id=None, updated_by_hash=caller_hash
         )
-        logger.info("gmail import: patient %s label cleared changed=%s", patient_id[:8], changed)
+        logger.info("gmail import: label cleared changed=%s", changed)
         return 200, {"ok": True, "label_id": None, "changed": changed}
     if not isinstance(label_id, str) or not LABEL_ID_RE.fullmatch(label_id):
         return 400, {"error": "bad_request"}
@@ -760,7 +758,7 @@ async def set_label(db, patient_id: str, label_id, *, caller_hash: str | None) -
     changed = await db.set_gmail_import_label(
         patient_id=patient_id, label_id=label_id, updated_by_hash=caller_hash
     )
-    logger.info("gmail import: patient %s label set changed=%s", patient_id[:8], changed)
+    logger.info("gmail import: label set changed=%s", changed)
     return 200, {"ok": True, "label_id": label_id, "label_name": match["name"], "changed": changed}
 
 

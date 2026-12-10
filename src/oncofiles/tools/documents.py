@@ -279,9 +279,8 @@ async def _upload_drive_only(
         )
     except Exception as exc:
         logger.warning(
-            "upload_document: Drive-only upload failed for %s (patient %s) — %s",
+            "upload_document: Drive-only upload failed for %s — %s",
             name_len(filename),
-            patient_id,
             type(exc).__name__,
         )
         return json.dumps(
