@@ -105,6 +105,43 @@ def test_wording_is_honest_and_practical(lang):
 
 
 @pytest.mark.parametrize("lang", [SK, EN])
+def test_acceptance_run_findings_are_in_the_guide(lang):
+    """#1248 acceptance run 1 on real EZK exports: a lab result takes the
+    examination detail AND each test's detail (values only on the test page,
+    reached from "Výsledky testov"); list pages (vaccination card,
+    prescriptions, patient summary) have no single date and wait for review;
+    EZK has no PDF button; nothing promises that every saved page is filed."""
+    body = ezk_guide.BODY[lang]
+    text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", body)).lower()
+    assert "výsledky testov" in text and "loinc" in text
+    intro = re.sub(r"\s+", " ", body[body.index('class="intro"') : body.index("</p>")]).lower()
+    if lang == SK:
+        for part in (
+            "uložte preto detail vyšetrenia a k nemu detail každého testu",
+            "stránka testu sama neuvádza laboratórium",
+            "nezaradí sám: čaká na vašu kontrolu",
+            "detail jedného očkovania",
+            "ezk nemá vlastné tlačidlo na pdf",
+            "zaradí sa každé uložené pdf samo? nie každé.",
+        ):
+            assert part in text, part
+        assert "čaká na vašu kontrolu" in intro and "ako každý iný dokument" not in intro
+    else:
+        for part in (
+            "save the examination detail and, with it, the detail of each test",
+            "a test page does not name the laboratory",
+            "does not file it on its own: the pdf waits for your review",
+            "the detail of one vaccination",
+            "ezk has no pdf button of its own",
+            "is every saved pdf filed on its own? not every one.",
+        ):
+            assert part in text, part
+        assert "waits for your review" in intro and "like any other document" not in intro
+    # the old wording that implied a print button or automatic filing is gone
+    assert "view and print" not in text and "vytlačiť na portáli" not in text
+
+
+@pytest.mark.parametrize("lang", [SK, EN])
 def test_examples_are_invented_and_markup_is_csp_safe(lang):
     body = ezk_guide.BODY[lang]
     for year in re.findall(r"\b(20\d\d)\b", body):
@@ -124,6 +161,10 @@ def test_landing_faq_links_the_guide_in_both_languages():
     assert "https://oncofiles.com/guides/ezk" in landing
     sk_ld = (SRC / site_lang.LANDING_JSONLD_SK).read_text(encoding="utf-8")
     assert "https://zdravomat.sk/navody/ezk" in sk_ld
+    # the answer never promises that every saved page is filed (#1248 run 1)
+    assert "a list with many dates, such as the vaccination card, waits for your review" in landing
+    assert "zoznam s mnohými dátumami, napríklad očkovací preukaz, čaká na vašu kontrolu" in sk_ld
+    assert "like any other document" not in landing and "ako každý iný dokument" not in sk_ld
 
 
 def test_first_steps_card_links_the_guide():

@@ -167,7 +167,7 @@
         "name": "Viete moje údaje stiahnuť z EZK (npz.sk)?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Nie automaticky. Elektronická zdravotná knižka nemá rozhranie, cez ktoré by si údaje mohla stiahnuť pacientska aplikácia, a my sa za vás na npz.sk neprihlasujeme. Záznam si však viete na portáli otvoriť, uložiť do PDF a poslať Zdravomatu ako každý iný dokument. Návod krok za krokom: https://zdravomat.sk/navody/ezk"
+          "text": "Nie automaticky. Elektronická zdravotná knižka nemá rozhranie, cez ktoré by si údaje mohla stiahnuť pacientska aplikácia, a my sa za vás na npz.sk neprihlasujeme. Záznam si však viete na portáli otvoriť, uložiť do PDF a poslať Zdravomatu. Detail vyšetrenia alebo testu sa zaradí sám; zoznam s mnohými dátumami, napríklad očkovací preukaz, čaká na vašu kontrolu. Návod krok za krokom: https://zdravomat.sk/navody/ezk"
         }
       },
       {
