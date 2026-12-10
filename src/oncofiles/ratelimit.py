@@ -220,7 +220,7 @@ def parse_trusted_proxies(
 
     nets = []
     names: list[str] = []
-    for part in raw.split(","):
+    for index, part in enumerate(raw.split(","), start=1):
         part = part.strip()
         if not part:
             continue
@@ -234,7 +234,12 @@ def parse_trusted_proxies(
             if name not in names:
                 names.append(name)
         elif warn:
-            logger.warning("ratelimit: ignoring invalid TRUSTED_PROXIES entry %r", part)
+            # Position and length only: a mis-pasted value could be a secret.
+            logger.warning(
+                "ratelimit: ignoring invalid TRUSTED_PROXIES entry #%d (%d chars)",
+                index,
+                len(part),
+            )
     if register and names:
         trusted_proxy_dns.resolver.register(names)
     return tuple(nets), tuple(names)
