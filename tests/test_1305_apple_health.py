@@ -6,6 +6,7 @@ measurements and dates (2027+), an invented export.xml built in the test.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import logging
@@ -34,9 +35,9 @@ B = "00000000-0000-4000-8000-0000000013a5"
 def _env(monkeypatch):
     monkeypatch.setenv("HOLDING_STORE_SECRET", "synthetic-holding-secret-ah")
     # synthetic dates are in 2027: fix the device writer's clock after them
-    monkeypatch.setattr(
-        device_store, "_now", lambda: datetime.fromisoformat("2027-06-01T12:00:00+00:00")
-    )
+    now = datetime.fromisoformat("2027-06-01T12:00:00+00:00")
+    monkeypatch.setattr(device_store, "_now", lambda: now)
+    monkeypatch.setattr(apple_health, "_now", lambda: now)
 
 
 @pytest.fixture
@@ -983,3 +984,175 @@ def test_demo_twin_has_no_token():
     demo = demo_dashboard._apple_health_demo()
     assert demo["available"] and "token" in demo
     assert not any(str(v).startswith("ah_") for v in json.dumps(demo).split('"'))
+
+
+# ── security review: bounded sleep state, date window, defaults, fairness ──
+
+
+def _sleep_rec(start, end, value="HKCategoryValueSleepAnalysisAsleepCore"):
+    return _rec("HKCategoryTypeIdentifierSleepAnalysis", value, start, end)
+
+
+def test_overlapping_sleep_is_merged_on_arrival():
+    """Thousands of overlapping samples keep ONE stored interval per night."""
+    body = "".join(
+        _sleep_rec(f"2027-03-03 23:{m % 60:02d}:00 +0100", "2027-03-04 06:00:00 +0100")
+        for m in range(5000)
+    )
+    agg = _parse((EXPORT_HEAD + body + "</HealthData>").encode())
+    assert len(agg.sleep["2027-03-04"]) == 1
+    assert agg.items()[0]["value"] == 7.0  # 23:00 → 06:00
+
+
+def test_touching_and_bridging_sleep_intervals_merge():
+    body = (
+        _sleep_rec("2027-03-04 01:00:00 +0100", "2027-03-04 02:00:00 +0100")
+        + _sleep_rec("2027-03-04 03:00:00 +0100", "2027-03-04 04:00:00 +0100")
+        + _sleep_rec("2027-03-04 05:00:00 +0100", "2027-03-04 06:00:00 +0100")
+        + _sleep_rec("2027-03-04 01:30:00 +0100", "2027-03-04 05:00:00 +0100")  # bridges all
+    )
+    agg = _parse((EXPORT_HEAD + body + "</HealthData>").encode())
+    assert len(agg.sleep["2027-03-04"]) == 1
+    assert agg.items()[0]["value"] == 5.0
+
+
+def test_total_sleep_intervals_are_capped(monkeypatch):
+    monkeypatch.setattr(apple_health, "MAX_SLEEP_INTERVALS", 5)
+    body = "".join(
+        _sleep_rec(f"2027-01-{d:02d} 0{h}:00:00 +0100", f"2027-01-{d:02d} 0{h}:30:00 +0100")
+        for d in range(1, 4)
+        for h in range(1, 4)
+    )  # nine disjoint intervals on three days
+    agg = _parse((EXPORT_HEAD + body + "</HealthData>").encode())
+    assert sum(len(v) for v in agg.sleep.values()) == 5
+    assert agg.counts["over_cap"] == 4
+
+
+def test_source_slots_are_capped(monkeypatch):
+    monkeypatch.setattr(apple_health, "MAX_SOURCE_SLOTS", 2)
+    body = "".join(
+        _rec(
+            "HKQuantityTypeIdentifierStepCount",
+            "10",
+            "2027-01-05 10:00:00 +0100",
+            unit="count",
+            source=f"Synthetic Source {i}",
+        )
+        for i in range(5)
+    )
+    agg = _parse((EXPORT_HEAD + body + "</HealthData>").encode())
+    assert agg.counts["over_cap"] == 3
+
+
+@pytest.mark.parametrize(
+    "start",
+    ["1985-06-01 10:00:00 +0100", "2027-06-03 10:00:00 +0000", "2099-01-01 10:00:00 +0000"],
+)
+def test_record_dates_outside_the_window_are_refused(start):
+    body = _rec("HKQuantityTypeIdentifierBodyMass", "70", start, unit="kg") + _sleep_rec(
+        start, start.replace("10:00:00", "11:00:00")
+    )
+    agg = _parse((EXPORT_HEAD + body + "</HealthData>").encode())
+    assert agg.items() == [] and agg.counts["bad_records"] == 2
+
+
+def test_attlist_defaults_never_become_record_values():
+    head = EXPORT_HEAD.replace(
+        "<!ATTLIST HealthData locale CDATA #REQUIRED>",
+        "<!ATTLIST HealthData locale CDATA #REQUIRED>\n"
+        '<!ATTLIST Record value CDATA "9999" unit CDATA "kg"'
+        ' type CDATA "HKQuantityTypeIdentifierBodyMass">',
+    )
+    body = (
+        ' <Record type="HKQuantityTypeIdentifierBodyMass" sourceName="Synthetic Phone"'
+        ' startDate="2027-03-04 07:00:00 +0100" endDate="2027-03-04 07:00:00 +0100"/>\n'
+        ' <Record sourceName="Synthetic Phone" value="71" unit="kg"'
+        ' startDate="2027-03-05 07:00:00 +0100" endDate="2027-03-05 07:00:00 +0100"/>\n'
+    )
+    agg = _parse((head + body + "</HealthData>").encode())
+    assert agg.items() == []
+    assert agg.counts["bad_records"] == 1 and agg.counts["unsupported_records"] == 1
+
+
+class _SlowBody:
+    """A body that sends one chunk and then never finishes (a slow uploader)."""
+
+    def __init__(self):
+        self.release = asyncio.Event()
+
+    def request(self, db, patient="ah-a"):
+        app = MagicMock()
+        app.state.fastmcp_server._lifespan_result = {"db": db}
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/apple-health/import",
+            "query_string": f"patient_id={patient}".encode(),
+            "headers": [(b"content-type", b"application/octet-stream")],
+            "app": app,
+        }
+        first = [True]
+
+        async def receive():
+            if first[0]:
+                first[0] = False
+                return {"type": "http.request", "body": b"PK\x03\x04", "more_body": True}
+            await self.release.wait()
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        return Request(scope, receive)
+
+
+async def test_slow_upload_does_not_block_another_patients_import(adb):
+    await _token(adb, A, OWNER)
+    await _token(adb, B, STRANGER)
+    slow = _SlowBody()
+    e, b, a = _caller(OWNER)
+    with e, b, a:
+        slow_task = asyncio.create_task(server.api_apple_health_import(slow.request(adb)))
+        await asyncio.sleep(0.05)
+    assert not slow_task.done()
+    data = _zip({"apple_health_export/export.xml": EXPORT_XML})
+    resp = await _as(STRANGER, server.api_apple_health_import, _import(adb, data, "ah-b"))
+    assert resp.status_code == 200 and json.loads(resp.body)["items"] == 10
+    # the same patient cannot open a second read while the first one hangs
+    again = await _as(OWNER, server.api_apple_health_import, _import(adb, data))
+    assert again.status_code == 429
+    slow_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await slow_task
+    ok = await _as(OWNER, server.api_apple_health_import, _import(adb, data))
+    assert ok.status_code == 200  # the slot was given back
+
+
+async def test_slow_upload_hits_the_read_deadline(adb, monkeypatch):
+    await _token(adb)
+    monkeypatch.setattr(apple_health, "IMPORT_READ_DEADLINE_S", 0.05)
+    resp = await _as(OWNER, server.api_apple_health_import, _SlowBody().request(adb))
+    assert resp.status_code == 408
+    assert not apple_health._import_reading  # slot released
+    assert await _facts(adb) == []
+
+
+async def test_read_slots_are_bounded(adb, monkeypatch):
+    await _token(adb)
+    monkeypatch.setattr(apple_health, "IMPORT_READ_SLOTS", 1)
+    assert apple_health.claim_import_slot("someone-else")
+    try:
+        resp = await _as(OWNER, server.api_apple_health_import, _import(adb, EXPORT_XML))
+        assert resp.status_code == 429
+    finally:
+        apple_health.release_import_slot("someone-else")
+
+
+async def test_import_lock_wait_is_bounded(adb, monkeypatch):
+    await _token(adb)
+    monkeypatch.setattr(apple_health, "IMPORT_LOCK_WAIT_S", 0.05)
+    lock = apple_health.import_lock()
+    await lock.acquire()
+    try:
+        resp = await _as(OWNER, server.api_apple_health_import, _import(adb, EXPORT_XML))
+        assert resp.status_code == 429
+    finally:
+        lock.release()
+    assert not apple_health._import_reading

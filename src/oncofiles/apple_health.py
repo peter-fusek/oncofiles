@@ -38,6 +38,8 @@ never logged: logs and answers carry counts and codes only.
 
 from __future__ import annotations
 
+import asyncio
+import bisect
 import hashlib
 import hmac
 import json
@@ -80,8 +82,43 @@ ZIP_MAX_MEMBERS = 200_000
 MAX_DAY_KEYS = 50_000  # (code, day) accumulators held while parsing
 MAX_POINT_ITEMS = 100_000
 MAX_SOURCES_PER_DAY = 20
-MAX_SLEEP_INTERVALS_PER_DAY = 2_000
+MAX_SOURCE_SLOTS = 200_000  # (day, source) totals across the whole export
+MAX_SLEEP_INTERVALS_PER_DAY = 2_000  # disjoint intervals kept per day (merged on arrival)
+MAX_SLEEP_INTERVALS = 200_000  # disjoint sleep intervals across the whole export
+# a record dated outside [EARLIEST_RECORD, now + LATEST_SKEW] is refused
+EARLIEST_RECORD = datetime(1990, 1, 1, tzinfo=UTC)
+LATEST_SKEW = timedelta(days=1)
 CHUNK = 64 * 1024
+
+# Export upload fairness (security review): reads never hold the shared lock
+IMPORT_READ_SLOTS = 2  # uploads read at once (one per patient)
+IMPORT_READ_DEADLINE_S = 900.0  # a whole upload must arrive within this
+IMPORT_LOCK_WAIT_S = 5.0  # wait for parse + store of another import, then busy
+
+_import_reading: set[str] = set()
+_import_lock: tuple[object, asyncio.Lock] | None = None
+
+
+def claim_import_slot(patient_id: str) -> bool:
+    """One of ``IMPORT_READ_SLOTS`` read slots, never two for one patient."""
+    if patient_id in _import_reading or len(_import_reading) >= IMPORT_READ_SLOTS:
+        return False
+    _import_reading.add(patient_id)
+    return True
+
+
+def release_import_slot(patient_id: str) -> None:
+    _import_reading.discard(patient_id)
+
+
+def import_lock() -> asyncio.Lock:
+    """The process-wide parse + store lock (one per running event loop)."""
+    global _import_lock
+    loop = asyncio.get_running_loop()
+    if _import_lock is None or _import_lock[0] is not loop:
+        _import_lock = (loop, asyncio.Lock())
+    return _import_lock[1]
+
 
 STATUS_BY_CODE = {
     "apple_health_unavailable": 503,
@@ -623,8 +660,20 @@ class ExportAggregator:
         # largest wins, so an iPhone and a Watch counting the same walk never
         # double it
         self.sums: dict[tuple[str, str], dict[str, float]] = {}
+        # wake-up day → sorted DISJOINT intervals, merged as they arrive, so
+        # overlapping samples (phone + watch) never grow the state
         self.sleep: dict[str, list[tuple[float, float]]] = {}
+        self._sleep_total = 0
+        self._source_slots = 0
         self._source_keys: dict[str, str] = {}
+        self._latest = _now() + LATEST_SKEW
+
+    def _when(self, value: str | None) -> datetime | None:
+        """A record date inside the plausible window, else None."""
+        when = _xml_date(value)
+        if when is None or when < EARLIEST_RECORD or when > self._latest:
+            return None
+        return when
 
     def bump(self, key: str, n: int = 1) -> None:
         self.counts[key] = self.counts.get(key, 0) + n
@@ -685,7 +734,7 @@ class ExportAggregator:
                 self.bump("unit_unknown")
                 return
             value *= factor
-        start = _xml_date(attrs.get("startDate"))
+        start = self._when(attrs.get("startDate"))
         if start is None:
             self.bump("bad_records")
             return
@@ -715,9 +764,11 @@ class ExportAggregator:
             return
         by_source = self.sums.setdefault(key, {})
         src = self._source(attrs.get("sourceName"))
-        if src not in by_source and len(by_source) >= MAX_SOURCES_PER_DAY:
-            self.bump("over_cap")
-            return
+        if src not in by_source:
+            if len(by_source) >= MAX_SOURCES_PER_DAY or self._source_slots >= MAX_SOURCE_SLOTS:
+                self.bump("over_cap")
+                return
+            self._source_slots += 1
         by_source[src] = by_source.get(src, 0.0) + value
 
     def _sleep(self, attrs: dict) -> None:
@@ -727,7 +778,7 @@ class ExportAggregator:
         if attrs.get("value") not in _SLEEP_ASLEEP:
             self.bump("sleep_not_asleep")
             return
-        start, end = _xml_date(attrs.get("startDate")), _xml_date(attrs.get("endDate"))
+        start, end = self._when(attrs.get("startDate")), self._when(attrs.get("endDate"))
         if start is None or end is None or end <= start or end - start > timedelta(hours=24):
             self.bump("bad_records")
             return
@@ -738,11 +789,26 @@ class ExportAggregator:
                 self.bump("over_cap")
                 return
             intervals = self.sleep[day] = []
-        if len(intervals) >= MAX_SLEEP_INTERVALS_PER_DAY:
+        new_s, new_e = start.timestamp(), end.timestamp()
+        # merge with every stored interval it overlaps or touches
+        lo = bisect.bisect_left(intervals, (new_s, new_s))
+        if lo > 0 and intervals[lo - 1][1] >= new_s:
+            lo -= 1
+        hi = lo
+        while hi < len(intervals) and intervals[hi][0] <= new_e:
+            new_s = min(new_s, intervals[hi][0])
+            new_e = max(new_e, intervals[hi][1])
+            hi += 1
+        grows = 1 - (hi - lo)  # +1 when nothing merged, else 0 or fewer
+        if grows > 0 and (
+            len(intervals) >= MAX_SLEEP_INTERVALS_PER_DAY
+            or self._sleep_total >= MAX_SLEEP_INTERVALS
+        ):
             self.bump("over_cap")
             return
+        intervals[lo:hi] = [(new_s, new_e)]
+        self._sleep_total += grows
         self.bump("used_records")
-        intervals.append((start.timestamp(), end.timestamp()))
 
     def items(self) -> list[dict]:
         out: list[dict] = []
@@ -766,17 +832,7 @@ class ExportAggregator:
         for (code, day), by_source in sorted(self.sums.items()):
             out.append({"metric": code, "value": round(max(by_source.values()), 4), "day": day})
         for day, intervals in sorted(self.sleep.items()):
-            total = 0.0
-            cur_s = cur_e = None
-            for s, e in sorted(intervals):  # union: overlapping sources count once
-                if cur_e is None or s > cur_e:
-                    if cur_e is not None:
-                        total += cur_e - cur_s
-                    cur_s, cur_e = s, e
-                else:
-                    cur_e = max(cur_e, e)
-            if cur_e is not None:
-                total += cur_e - cur_s
+            total = sum(e - s for s, e in intervals)  # already disjoint
             out.append({"metric": "SLEEP_DURATION", "value": round(total / 3600, 4), "day": day})
         return out
 
@@ -794,6 +850,7 @@ def parse_xml_chunks(chunks: Iterable[bytes], codes: frozenset[str]) -> ExportAg
 
     agg = ExportAggregator(codes)
     parser = pyexpat.ParserCreate()
+    parser.specified_attributes = True  # never an ATTLIST default on a Record
     parser.SetParamEntityParsing(pyexpat.XML_PARAM_ENTITY_PARSING_NEVER)
     parser.EntityDeclHandler = _refuse_entity
     parser.UnparsedEntityDeclHandler = _refuse_entity
