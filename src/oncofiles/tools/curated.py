@@ -7747,6 +7747,10 @@ async def curated_folder_status(ctx: Context, patient_slug: str | None = None) -
     ``fact_review_journal``, when present, counts this patient's fact reviews
     (verify / unverify / correct) by their state in the Drive sidecar journal:
     ``pending`` (not written yet), ``written``, ``failed`` (#1073).
+
+    Args:
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient.
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     return json.dumps(await run_status(_get_db(ctx), pid), ensure_ascii=False, default=str)

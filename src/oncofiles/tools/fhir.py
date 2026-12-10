@@ -96,6 +96,17 @@ async def fhir_search(
     with the ``page_token`` value from the Bundle's ``next`` link.
     Unverified values are included and tagged; never state them as facts.
     Read-only.
+
+    Args:
+        type: FHIR resource type to search, e.g. "Observation", "Condition"
+            (one of the types listed above).
+        params: FHIR search parameters as an object, e.g. {"code":
+            "http://loinc.org|718-7", "date": ["ge2027-01-01"]}; omit for all.
+        _count: Max matches per page (default 50, max 200).
+        page_token: The page token from the previous Bundle's ``next`` link;
+            omit for the first page.
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient. Admins must pass it.
     """
     try:
         index = await _index(ctx, patient_slug)
@@ -109,6 +120,12 @@ async def fhir_read(ctx: Context, type: str, id: str, patient_slug: str | None =
 
     Ids are stable (the row's ``fhir_id``, else a deterministic UUIDv5).
     Another patient's id returns not-found. Read-only.
+
+    Args:
+        type: FHIR resource type, e.g. "Observation", "DocumentReference".
+        id: The resource id, as returned in a Bundle entry (``resource.id``).
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient. Admins must pass it.
     """
     try:
         index = await _index(ctx, patient_slug)
@@ -133,6 +150,17 @@ async def patient_everything(
     ``end`` (ISO dates) limit dated resources; ``_type`` limits resource types
     (list or comma-separated). Continue with ``page_token`` from the ``next``
     link. Read-only.
+
+    Args:
+        start: Earliest date of dated resources, ISO date YYYY-MM-DD.
+        end: Latest date of dated resources, ISO date YYYY-MM-DD.
+        _type: Resource types to include, a list or a comma-separated string,
+            e.g. ["Observation", "Condition"]; omit for all types.
+        _count: Max resources per page (default 50, max 200).
+        page_token: The page token from the previous Bundle's ``next`` link;
+            omit for the first page.
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient. Admins must pass it.
     """
     try:
         index = await _index(ctx, patient_slug)
@@ -155,6 +183,12 @@ async def export_patient_summary(
     ``unavailable``. Every fact keeps its Provenance (source document, page,
     quotation) and verification tag. Unverified facts are EXCLUDED unless
     ``include_unverified=true``. Read-only.
+
+    Args:
+        include_unverified: Also include unverified facts, tagged as such
+            (default false).
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient. Admins must pass it.
     """
     try:
         index = await _index(ctx, patient_slug)

@@ -74,7 +74,10 @@ async def add_clinical_record(
             'normal' | 'abnormal' | 'high' | 'low'.
         occurred_at: ISO date/datetime of the clinical event (YYYY-MM-DD).
         source_document_id: Id of the source PDF if this was extracted from one.
-        ref_range_low / ref_range_high: Reference range bounds (for labs).
+        ref_range_low: Lower bound of the printed reference range (labs), in the
+            same unit as value_num.
+        ref_range_high: Upper bound of the printed reference range (labs), in the
+            same unit as value_num.
         metadata_json: JSON string for type-specific overflow fields.
         session_id: MCP/Claude.ai/ChatGPT conversation UUID for audit linking.
         caller_identity: Token hash or OAuth sub — shapes accountability.
@@ -296,9 +299,21 @@ async def update_clinical_record(
         record_id: Target clinical record id.
         source: Provenance tag for this update — 'manual', 'ai-extract',
             'oncoteam', 'mcp-claude', 'mcp-chatgpt'.
-        record_type / param / value_num / value_text / unit / status /
-        occurred_at / source_document_id / ref_range_low / ref_range_high /
-        metadata_json: Fields to update. Pass only what should change.
+        record_type: New record type — 'lab' | 'finding' | 'medication' |
+            'treatment_event' | 'biomarker' | 'condition' | 'procedure' |
+            'imaging' | 'pathology' | 'genetic_variant' | 'allergy' | 'vital'.
+        param: New parameter name, e.g. 'CEA', 'KRAS'.
+        value_num: New numeric value (labs, doses, sizes).
+        value_text: New text value, e.g. 'wild-type', 'G12S'.
+        unit: New unit string, e.g. 'ng/mL', 'mm'.
+        status: New clinical status — 'active' | 'resolved' | 'suspected' |
+            'confirmed' | 'normal' | 'abnormal' | 'high' | 'low'.
+        occurred_at: New ISO date/datetime of the clinical event (YYYY-MM-DD).
+        source_document_id: New id of the source document.
+        ref_range_low: New lower bound of the reference range (same unit as value_num).
+        ref_range_high: New upper bound of the reference range (same unit as value_num).
+        metadata_json: New JSON string for type-specific overflow fields.
+            Omitted (None) fields are left unchanged.
         session_id: MCP conversation UUID — links audit row to the chat.
         caller_identity: Token hash / OAuth sub — accountability.
         changed_by: Email of the actor.
@@ -375,6 +390,17 @@ async def delete_clinical_record(
     captures the delete action. Recovery via restore_clinical_record at any
     time (per global deletion policy). Nothing is ever hard-deleted from this
     table and nothing purges soft-deleted rows.
+
+    Args:
+        record_id: Target clinical record id.
+        source: Provenance tag for this delete — 'manual', 'mcp-claude',
+            'mcp-chatgpt', 'oncoteam', 'dashboard'.
+        session_id: MCP conversation UUID — links the audit row to the chat.
+        caller_identity: Token hash / OAuth sub — accountability.
+        deleted_by: Email of the actor.
+        reason: Human explanation of why the record was deleted (audit).
+        patient_slug: Explicit patient slug per Option A (#429); validates the
+            record belongs to that patient.
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
@@ -409,7 +435,19 @@ async def restore_clinical_record(
     reason: str | None = None,
     patient_slug: str | None = None,
 ) -> str:
-    """Restore a soft-deleted clinical record. Emits a 'restore' audit row."""
+    """Restore a soft-deleted clinical record. Emits a 'restore' audit row.
+
+    Args:
+        record_id: Target clinical record id (must be soft-deleted).
+        source: Provenance tag for this restore — 'manual', 'mcp-claude',
+            'mcp-chatgpt', 'oncoteam', 'dashboard'.
+        session_id: MCP conversation UUID — links the audit row to the chat.
+        caller_identity: Token hash / OAuth sub — accountability.
+        restored_by: Email of the actor.
+        reason: Human explanation of why the record was restored (audit).
+        patient_slug: Explicit patient slug per Option A (#429); validates the
+            record belongs to that patient.
+    """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
 
@@ -452,7 +490,8 @@ async def list_clinical_records(
     Args:
         record_type: Filter by type — 'lab', 'biomarker', 'finding', etc.
         param: Filter by parameter name (e.g. 'CEA', 'KRAS').
-        since / until: Date bounds on occurred_at (ISO strings).
+        since: Earliest occurred_at to include, ISO date (YYYY-MM-DD) or datetime.
+        until: Latest occurred_at to include, ISO date (YYYY-MM-DD) or datetime.
         include_deleted: If True, also returns soft-deleted rows.
         limit: Max records to return (default 200, max 2000).
         patient_slug: Explicit patient slug per Option A (#429).
@@ -489,6 +528,12 @@ async def get_record_audit(
     Returns every create / update / delete / restore event newest-first.
     Each entry has before_json + after_json snapshots + changed_fields list
     so the caller can render a git-style diff view.
+
+    Args:
+        record_id: Target clinical record id.
+        limit: Max audit entries to return (default 200).
+        patient_slug: Explicit patient slug per Option A (#429); validates the
+            record belongs to that patient.
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
