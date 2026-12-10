@@ -1344,3 +1344,121 @@ async def test_refused_ingest_requests_spend_the_per_ip_limiter():
         await mw(scope, receive, send)
         statuses.append(sent[0]["status"])
     assert statuses == [404, 404, 404, 429, 429] and len(answered) == 3
+
+
+# ── security review: re-check before the write, cancel on disable / erase ──
+
+
+async def _start_gated_import(adb, monkeypatch) -> threading.Event:
+    """Upload a full export whose parse waits on the returned gate."""
+    await _token(adb)
+    gate = threading.Event()
+    real_parse = apple_health.parse_export_file
+
+    def gated(fh, codes):
+        gate.wait(5)
+        return real_parse(fh, codes)
+
+    monkeypatch.setattr(apple_health, "parse_export_file", gated)
+    data = _zip({"apple_health_export/export.xml": EXPORT_XML})
+    resp = await _as(OWNER, server.api_apple_health_import, _import(adb, data))
+    assert resp.status_code == 202
+    assert (await apple_health.status(adb, A))["import"]["state"] == "running"
+    return gate
+
+
+async def _import_state(adb) -> dict:
+    return (await apple_health.status(adb, A))["import"]
+
+
+async def test_disabling_the_source_cancels_a_running_import(adb, monkeypatch):
+    gate = await _start_gated_import(adb, monkeypatch)
+    res = await apple_health.update_settings(
+        adb, patient_id=A, email=OWNER, enabled=False, metrics=list(apple_health.GROUPS)
+    )
+    assert res["ok"]
+    gate.set()
+    await _drain()
+    state = await _import_state(adb)
+    assert state["state"] == "interrupted" and state["code"] == "cancelled"
+    assert await _facts(adb) == [] and not apple_health.import_lock().locked()
+    assert A not in apple_health._RUNNING
+
+
+async def test_disconnect_cancels_a_running_import(adb, monkeypatch):
+    gate = await _start_gated_import(adb, monkeypatch)
+    await apple_health.disconnect(adb, patient_id=A, email=OWNER)
+    gate.set()
+    await _drain()
+    assert (await _import_state(adb))["code"] == "cancelled"
+    assert await _facts(adb) == []
+
+
+async def test_source_switched_off_without_a_cancel_is_caught_before_the_write(adb, monkeypatch):
+    """Even when nothing cancels the task (another process wrote the row),
+    the re-check after the parse refuses to store."""
+    gate = await _start_gated_import(adb, monkeypatch)
+    await adb.upsert_device_source_settings(
+        patient_id=A, source=apple_health.SOURCE, enabled=False, metrics_json='["weight"]'
+    )
+    gate.set()
+    await _drain()
+    state = await _import_state(adb)
+    assert state["state"] == "interrupted" and state["code"] == "cancelled"
+    assert await _facts(adb) == []
+
+
+async def test_patient_gone_during_the_parse_stores_nothing(adb, monkeypatch):
+    """Archived (is_active = 0) or erased (no row): nothing is written."""
+    gate = await _start_gated_import(adb, monkeypatch)
+    await adb.db.execute("UPDATE patients SET is_active = 0 WHERE patient_id = ?", (A,))
+    await adb.db.commit()
+    gate.set()
+    await _drain()
+    assert (await _import_state(adb))["code"] == "cancelled"
+    assert await _facts(adb) == []
+
+
+def test_erasure_cancels_a_running_import_before_deleting_rows():
+    import inspect
+
+    from oncofiles import patient_erasure
+
+    src = inspect.getsource(patient_erasure.erase_patient)
+    cancel = src.index("apple_health.cancel_import(patient_id)")
+    assert cancel < src.index("_delete_rows_sync")
+
+
+async def test_cancel_import_cancels_the_patients_task_only(adb, monkeypatch):
+    gate = await _start_gated_import(adb, monkeypatch)
+    assert not await apple_health.cancel_import(B)  # another patient: nothing
+    assert await apple_health.cancel_import(A)
+    gate.set()
+    await _drain()
+    assert (await _import_state(adb))["code"] == "cancelled"
+
+
+async def test_metric_deselected_during_the_parse_is_not_stored(adb, monkeypatch):
+    gate = await _start_gated_import(adb, monkeypatch)
+    res = await apple_health.update_settings(
+        adb, patient_id=A, email=OWNER, enabled=True, metrics=["weight", "steps"]
+    )
+    assert res["ok"]
+    gate.set()
+    await _drain()
+    state = await _import_state(adb)
+    assert state["state"] == "done" and state["code"] == "ok"
+    assert {r["code"] for r in await _facts(adb, A)} == {"WEIGHT", "STEPS"}
+
+
+async def test_superseded_import_stores_nothing(adb, monkeypatch):
+    gate = await _start_gated_import(adb, monkeypatch)
+    await adb.db.execute(
+        "UPDATE device_source_settings SET import_uuid = ? WHERE patient_id = ?", ("c" * 32, A)
+    )
+    await adb.db.commit()
+    gate.set()
+    await _drain()
+    assert await _facts(adb) == []
+    # the row now names the other import, which this task never touches
+    assert (await _import_state(adb))["state"] == "running"

@@ -122,6 +122,8 @@ def import_lock() -> asyncio.Lock:
 
 TMP_DIR_NAME = "tmp-ingest"
 _BACKGROUND: set[asyncio.Task] = set()
+# patient id → (import_uuid, task) of the import running for that patient
+_RUNNING: dict[str, tuple[str, asyncio.Task]] = {}
 
 
 def tmp_dir():
@@ -166,11 +168,53 @@ def start_background_import(db, *, patient_id: str, import_uuid: str, fh, codes,
     the already-held ``lock`` move into the task, which closes and releases
     them when it ends, whatever happens."""
     task = asyncio.create_task(
-        _run_import(db, patient_id=patient_id, import_uuid=import_uuid, fh=fh, codes=codes,
-                    lock=lock)
-    )  # fmt: skip
+        _run_import(
+            db, patient_id=patient_id, import_uuid=import_uuid, fh=fh, codes=codes, lock=lock
+        )
+    )
     _BACKGROUND.add(task)
-    task.add_done_callback(_BACKGROUND.discard)
+    _RUNNING[patient_id] = (import_uuid, task)
+
+    def _done(t: asyncio.Task) -> None:
+        _BACKGROUND.discard(t)
+        if _RUNNING.get(patient_id, (None, None))[1] is t:
+            _RUNNING.pop(patient_id, None)
+
+    task.add_done_callback(_done)
+
+
+async def cancel_import(patient_id: str, *, wait_s: float = 5.0) -> bool:
+    """Cancel this patient's running import task (disconnect, switching the
+    source off, erasure) and wait briefly for it to end; the task records
+    ``interrupted`` / ``cancelled`` itself and stores nothing after this."""
+    entry = _RUNNING.get(patient_id)
+    if entry is None:
+        return False
+    task = entry[1]
+    if task.done() or task is asyncio.current_task():
+        return False
+    task.cancel()
+    await asyncio.wait({task}, timeout=wait_s)
+    _count("imports_cancelled")
+    return True
+
+
+async def _still_allowed(db, *, patient_id: str, import_uuid: str) -> frozenset[str] | None:
+    """Re-check after the parse, before any write: the feature is on, the
+    patient is active (an erased patient has no row), the source is still on,
+    the settings row still names THIS running import. Returns the codes
+    selected NOW, or None (store nothing)."""
+    if not available():
+        return None
+    if not await db.device_patient_active(patient_id=patient_id):
+        return None
+    current = await settings(db, patient_id)
+    row = current["row"] or {}
+    if not current["enabled"]:
+        return None
+    if row.get("import_uuid") != import_uuid or row.get("import_state") != "running":
+        return None
+    return enabled_codes(current["metrics"])
 
 
 async def _run_import(db, *, patient_id: str, import_uuid: str, fh, codes, lock) -> None:
@@ -184,7 +228,12 @@ async def _run_import(db, *, patient_id: str, import_uuid: str, fh, codes, lock)
             return
         finally:
             fh.close()
-        items = agg.items()
+        allowed = await _still_allowed(db, patient_id=patient_id, import_uuid=import_uuid)
+        if allowed is None:
+            state, code = "interrupted", "cancelled"
+            logger.info("apple_health: export import cancelled after the parse")
+            return
+        items = [i for i in agg.items() if i["metric"] in allowed]
         stored = await store_items(db, patient_id=patient_id, items=items, via="export")
         state, code = "done", "ok"
         logger.info(
@@ -368,7 +417,9 @@ async def create_token(db, *, patient_id: str, email: str | None) -> dict:
 
 
 async def disconnect(db, *, patient_id: str, email: str | None) -> dict:
-    """Revoke every token and switch the source off. Stored data is kept."""
+    """Revoke every token, switch the source off and cancel a running import.
+    Stored data is kept."""
+    await cancel_import(patient_id)
     revoked = await db.revoke_device_tokens(
         patient_id=patient_id, source=SOURCE, revoked_at=_iso(_now())
     )
@@ -399,6 +450,8 @@ async def update_settings(db, *, patient_id: str, email: str | None, enabled, me
     await db.upsert_device_source_settings(
         patient_id=patient_id, source=SOURCE, enabled=enabled, metrics_json=json.dumps(clean)
     )
+    if not enabled:
+        await cancel_import(patient_id)
     await _audit(db, patient_id, "settings", email, {"enabled": enabled, "metrics": clean})
     return {"ok": True, "enabled": enabled, "metrics": clean}
 
