@@ -203,7 +203,8 @@ def client_ip(scope) -> str:
     from oncofiles import ratelimit
 
     nets, names = ratelimit.trusted_proxies_from_env()
-    return ratelimit.client_ip(scope, nets, names)
+    # The middleware already counted this request's X-Forwarded-For handling.
+    return ratelimit.client_ip(scope, nets, names, count=False)
 
 
 def frame(event_type: str, data: dict) -> bytes:

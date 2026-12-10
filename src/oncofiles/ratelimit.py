@@ -105,6 +105,7 @@ import logging
 import math
 import os
 import re
+import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
@@ -268,7 +269,11 @@ def trusted_proxies_status() -> dict:
     nets, names = parse_trusted_proxies(
         os.environ.get("TRUSTED_PROXIES", DEFAULT_TRUSTED_PROXIES), register=False, warn=False
     )
-    return {"networks": len(nets), **trusted_proxy_dns.resolver.status(names)}
+    return {
+        "networks": len(nets),
+        **trusted_proxy_dns.resolver.status(names),
+        **xff_counters(),
+    }
 
 
 @dataclass(frozen=True)
@@ -488,8 +493,47 @@ def _in_networks(ip: str, nets: tuple[Network, ...], addrs: frozenset = frozense
     return addr in addrs or any(addr in n for n in nets)
 
 
+# macmini#30 follow-up: how X-Forwarded-For was handled, so infra can verify
+# the proxy setup. In memory since process start, counts only (no addresses,
+# no header values); on operator /readiness.trusted_proxies.
+XFF_COUNTER_KEYS = (
+    "xff_trusted",  # trusted peer, X-Forwarded-For used
+    "xff_ignored_untrusted_peer",  # an untrusted peer sent X-Forwarded-For
+    "no_xff_from_trusted_peer",  # trusted peer without X-Forwarded-For
+    "xff_malformed_from_trusted_peer",  # trusted peer, unparsable chain (peer used)
+)
+XFF_LOG_INTERVAL_S = 60.0
+_xff_lock = threading.Lock()
+_xff_counters: dict[str, int] = dict.fromkeys(XFF_COUNTER_KEYS, 0)
+_xff_last_log: list[float | None] = [None]
+_xff_clock = time.monotonic
+
+
+def xff_counters() -> dict[str, int]:
+    with _xff_lock:
+        return dict(_xff_counters)
+
+
+def _xff_note(key: str) -> None:
+    log = False
+    with _xff_lock:
+        _xff_counters[key] += 1
+        if key == "xff_ignored_untrusted_peer":
+            now = _xff_clock()
+            last = _xff_last_log[0]
+            if last is None or now - last >= XFF_LOG_INTERVAL_S:
+                _xff_last_log[0] = now
+                log = True
+    if log:
+        logger.info("ratelimit: X-Forwarded-For ignored from untrusted peer")
+
+
 def client_ip(
-    scope, trusted_proxies: tuple[Network, ...] = (), trusted_names: tuple[str, ...] = ()
+    scope,
+    trusted_proxies: tuple[Network, ...] = (),
+    trusted_names: tuple[str, ...] = (),
+    *,
+    count: bool = True,
 ) -> str:
     """Client address. ``X-Forwarded-For`` is used only when the direct peer is
     a trusted proxy; then the right-most entry that is not itself a trusted
@@ -505,23 +549,31 @@ def client_ip(
         from oncofiles import trusted_proxy_dns
 
         addrs = trusted_proxy_dns.resolver.addresses(trusted_names)
-    if not trusted_proxies and not addrs:
-        return peer
-    if not _in_networks(peer, trusted_proxies, addrs):
+    if (not trusted_proxies and not addrs) or not _in_networks(peer, trusted_proxies, addrs):
+        if count and _header(scope, b"x-forwarded-for"):
+            _xff_note("xff_ignored_untrusted_peer")
         return peer
     xff = _header(scope, b"x-forwarded-for")
     if not xff:
+        if count:
+            _xff_note("no_xff_from_trusted_peer")
         return peer
     hops = [h.strip() for h in xff.split(",") if h.strip()]
     for hop in reversed(hops):
         try:
             ipaddress.ip_address(hop)
         except ValueError:
+            if count:
+                _xff_note("xff_malformed_from_trusted_peer")
             return peer  # malformed chain — don't trust any of it
         if not _in_networks(hop, trusted_proxies, addrs):
+            if count:
+                _xff_note("xff_trusted")
             return hop
     # Every hop is a trusted proxy: the left-most entry is client-controlled,
     # so fall back to the direct peer.
+    if count:
+        _xff_note("xff_trusted")
     return peer
 
 

@@ -289,6 +289,8 @@ def test_status_counts_only_no_addresses(dns, monkeypatch):
     dns.run_pending()
     dns.clock.t += 3
     st = ratelimit.trusted_proxies_status()
+    assert set(ratelimit.XFF_COUNTER_KEYS) <= set(st)
+    st = {k: v for k, v in st.items() if k not in ratelimit.XFF_COUNTER_KEYS}
     assert st == {
         "networks": 1,
         "state": "degraded",
@@ -302,6 +304,65 @@ def test_status_counts_only_no_addresses(dns, monkeypatch):
     }
     flat = repr(st)
     assert PROXY_A not in flat and PROXY_V6 not in flat and "coolify" not in flat
+
+
+# ── X-Forwarded-For counters and the throttled line ─────────────────────
+
+
+@pytest.fixture
+def xff(monkeypatch):
+    monkeypatch.setattr(ratelimit, "_xff_counters", dict.fromkeys(ratelimit.XFF_COUNTER_KEYS, 0))
+    monkeypatch.setattr(ratelimit, "_xff_last_log", [None])
+    clock = FakeClock()
+    monkeypatch.setattr(ratelimit, "_xff_clock", clock)
+    return clock
+
+
+NETS = ratelimit.parse_networks("10.0.0.0/8")
+
+
+def test_trusted_peer_with_xff_counts_xff_trusted(xff):
+    assert client_ip(_scope("10.1.2.3", CLIENT), NETS) == CLIENT
+    assert client_ip(_scope("10.1.2.3"), NETS) == "10.1.2.3"
+    assert client_ip(_scope("10.1.2.3", "not-an-ip"), NETS) == "10.1.2.3"
+    assert ratelimit.xff_counters() == {
+        "xff_trusted": 1,
+        "xff_ignored_untrusted_peer": 0,
+        "no_xff_from_trusted_peer": 1,
+        "xff_malformed_from_trusted_peer": 1,
+    }
+
+
+def test_spoofed_xff_from_direct_peer_counts_ignored(xff):
+    assert client_ip(_scope(SPOOF, CLIENT), NETS) == SPOOF
+    assert client_ip(_scope(SPOOF, CLIENT)) == SPOOF  # no proxy configured at all
+    assert client_ip(_scope(SPOOF)) == SPOOF  # no header: not counted
+    assert ratelimit.xff_counters()["xff_ignored_untrusted_peer"] == 2
+    assert ratelimit.xff_counters()["xff_trusted"] == 0
+
+
+def test_ignored_line_is_throttled_and_carries_no_address(xff, caplog):
+    caplog.set_level(logging.INFO, logger="oncofiles.ratelimit")
+    for _ in range(5):
+        client_ip(_scope(SPOOF, CLIENT), NETS)
+    xff.t += 59
+    client_ip(_scope(SPOOF, CLIENT), NETS)
+    xff.t += 2
+    client_ip(_scope(SPOOF, CLIENT), NETS)
+    lines = [
+        r.getMessage()
+        for r in caplog.records
+        if "X-Forwarded-For ignored from untrusted peer" in r.getMessage()
+    ]
+    assert lines == ["ratelimit: X-Forwarded-For ignored from untrusted peer"] * 2
+    assert ratelimit.xff_counters()["xff_ignored_untrusted_peer"] == 7
+
+
+def test_chat_client_ip_does_not_count_twice(xff, monkeypatch):
+    monkeypatch.setenv("TRUSTED_PROXIES", "10.0.0.0/8")
+    assert chat_dashboard.client_ip(_scope("10.1.2.3", CLIENT)) == CLIENT
+    assert chat_dashboard.client_ip(_scope(SPOOF, CLIENT)) == SPOOF
+    assert set(ratelimit.xff_counters().values()) == {0}
 
 
 def test_readiness_has_trusted_proxies_and_health_does_not():
