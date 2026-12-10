@@ -65,7 +65,7 @@ def test_a_kv_block_verifies_as_machine():
     fact = _verify(BLOCK)
     assert fact["verification"] == "machine", _reasons(fact)
     assert fact["metadata"]["evidence_match"] == "kv_block"
-    assert fact["metadata"]["verifier"] == verifier.VERIFIER_VERSION == 8
+    assert fact["metadata"]["verifier"] == verifier.VERIFIER_VERSION == 9
     assert fact["code"] == "FAKTOR_K" and fact["value_num"] == 0.99
     assert fact["occurred_at"] == "2027-03-17T14:11"
     assert (fact["ref_low"], fact["ref_high"]) == (0.0, 4.0)
