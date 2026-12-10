@@ -281,12 +281,36 @@ def lab_card(entry: dict) -> dict:
     if "unmapped_labels" in entry:  # in memory only: ``persisted`` drops the cards
         card["unmapped_labels"] = review_labels(entry.get("unmapped_labels"))
         card["unmapped_labels_omitted"] = int(_num(entry.get("unmapped_labels_omitted")) or 0)
+    for key in ("unverified_items_masked", "value_mismatch_masked"):  # in memory only
+        if key in entry:
+            card[key] = masked_items(entry.get(key))
+            card[f"{key}_omitted"] = int(_num(entry.get(f"{key}_omitted")) or 0)
     if isinstance(entry.get("code_proposals"), dict):  # #814: counts and codes only
         card["code_proposals"] = proposal_counts(entry["code_proposals"])
     if "code_proposal_list" in entry:  # in memory only, like unmapped_labels
         card["code_proposal_list"] = proposal_list(entry.get("code_proposal_list"))
         card["code_proposal_list_omitted"] = int(_num(entry.get("code_proposal_list_omitted")) or 0)
     return card
+
+
+_MASKED_TEXT_FIELDS = ("evidence_masked", "rule_evidence_masked", "llm_evidence_masked",
+                       "rule_unit", "llm_unit", "day_shape")  # fmt: skip
+_UNMASKED_DIGIT = re.compile(r"[0-8]")
+
+
+def masked_items(items) -> list[dict]:
+    """The masked evidence diagnostics of a lab entry re-checked: dicts only,
+    and an item whose masked text holds a digit other than the mask's ``9``
+    (an unmasked value) is dropped. In memory only, like the label list."""
+    out = []
+    for it in items if isinstance(items, list) else []:
+        if not isinstance(it, dict):
+            continue
+        texts = [it.get(k) for k in _MASKED_TEXT_FIELDS if it.get(k) is not None]
+        if any(not isinstance(t, str) or _UNMASKED_DIGIT.search(t) for t in texts):
+            continue
+        out.append(dict(it))
+    return out
 
 
 def proposal_counts(block: dict) -> dict:

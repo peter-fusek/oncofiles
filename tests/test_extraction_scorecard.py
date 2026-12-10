@@ -155,6 +155,13 @@ def _assert_counts_only(report):
             labels = card.pop("unmapped_labels")
             assert sc.review_labels(labels) == labels
             card.pop("unmapped_labels_omitted", None)
+        # the masked evidence diagnostics: in memory only, re-checked by
+        # ``sc.masked_items`` (lab vocabulary words stay readable there)
+        for key in ("unverified_items_masked", "value_mismatch_masked"):
+            if isinstance(card, dict) and key in card:
+                items = card.pop(key)
+                assert sc.masked_items(items) == items
+                card.pop(f"{key}_omitted", None)
     for path, key, value in _walk(report):
         assert key not in FORBIDDEN_KEYS, f"{path}.{key}"
         if isinstance(value, str) and key not in _TIMING_KEYS:
