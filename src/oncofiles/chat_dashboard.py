@@ -202,10 +202,9 @@ def client_ip(scope) -> str:
     """The client address the rate limiter uses (``TRUSTED_PROXIES`` only)."""
     from oncofiles import ratelimit
 
-    nets = ratelimit.parse_networks(
-        os.environ.get("TRUSTED_PROXIES", ratelimit.DEFAULT_TRUSTED_PROXIES)
-    )
-    return ratelimit.client_ip(scope, nets)
+    nets, names = ratelimit.trusted_proxies_from_env()
+    # The middleware already counted this request's X-Forwarded-For handling.
+    return ratelimit.client_ip(scope, nets, names, count=False)
 
 
 def frame(event_type: str, data: dict) -> bytes:
