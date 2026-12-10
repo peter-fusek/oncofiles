@@ -4639,6 +4639,11 @@ async def readiness(request: Request) -> JSONResponse:
         # #784: one scheduler per process, verifiable after a rolling deploy:
         # every answer must carry the same instance_id. In-memory, no DB.
         result["scheduler"] = scheduler_singleton.status()
+        # macmini#30: TRUSTED_PROXIES host names (counts and state only, never
+        # an address; reads the resolver cache, starts no lookup).
+        from oncofiles.ratelimit import trusted_proxies_status
+
+        result["trusted_proxies"] = trusted_proxies_status()
         # #1021: local-model lanes (interactive first): per-lane active/waiting,
         # wait p50/p95, interactive turns per hour. In-memory counts, no DB.
         # #1162: ``models`` per routed model (its lanes + routed_fallbacks) and

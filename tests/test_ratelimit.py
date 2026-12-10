@@ -579,7 +579,7 @@ def test_from_env_overrides_and_kill_switch(monkeypatch):
     monkeypatch.setenv("RATE_LIMIT_AUTH_MAX_BODY_BYTES", "2048")
     monkeypatch.setenv("RATE_LIMIT_MCP_CONCURRENCY", "7")
     monkeypatch.setenv("RATE_LIMIT_API_BURST", "not-a-number")
-    monkeypatch.setenv("TRUSTED_PROXIES", "10.0.0.0/8, bogus")
+    monkeypatch.setenv("TRUSTED_PROXIES", "10.0.0.0/8, bo gus!")
     cfg = RateLimitConfig.from_env()
     assert cfg.enabled is False
     assert cfg.classes[MCP].principal.per_minute == 10
@@ -588,6 +588,7 @@ def test_from_env_overrides_and_kill_switch(monkeypatch):
     assert cfg.mcp_concurrency == 7
     assert cfg.classes[API].principal.burst == ratelimit.DEFAULTS[API].principal.burst
     assert [str(n) for n in cfg.trusted_proxies] == ["10.0.0.0/8"]
+    assert cfg.trusted_proxy_names == ()
 
 
 def test_empty_trusted_proxies_env_trusts_none(monkeypatch):

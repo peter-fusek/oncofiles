@@ -53,7 +53,11 @@ before any auth or DB work:
 
 The ``auth`` class is always keyed by client IP. ``X-Forwarded-For`` is
 honoured **only** when the direct peer is in ``TRUSTED_PROXIES`` (CIDRs,
-**empty by default** — infra sets Traefik's exact address). Entries are
+IPs or RFC 1123 host names such as the proxy's Docker service name,
+**empty by default** — infra sets Traefik's address or name). A host name is
+resolved in the background and re-resolved at most every
+``TRUSTED_PROXY_DNS_TTL_S`` seconds; the request path only reads the cache, and
+a name that does not resolve trusts nobody (``trusted_proxy_dns``). Entries are
 walked right to left, skipping trusted proxies; if every hop is a trusted
 proxy the direct peer is used, never the client-controlled left-most entry.
 This is only sound when the app port is reachable solely through Traefik and
@@ -204,21 +208,62 @@ def _env_num(name: str, default: float) -> float:
 Network = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 
-def parse_networks(raw: str) -> tuple[Network, ...]:
-    """Parse a comma-separated CIDR list; invalid entries are logged and skipped."""
+def parse_trusted_proxies(
+    raw: str, *, register: bool = True, warn: bool = True
+) -> tuple[tuple[Network, ...], tuple[str, ...]]:
+    """Parse ``TRUSTED_PROXIES``: comma-separated CIDRs / IPs and (macmini#30)
+    RFC 1123 host names. Returns ``(networks, names)``; anything else is
+    logged and skipped. CIDR/IP entries parse exactly as before. Names are
+    registered with ``trusted_proxy_dns.resolver``, which starts their first
+    resolution in the background (never on the caller's path)."""
+    from oncofiles import trusted_proxy_dns
+
     nets = []
+    names: list[str] = []
     for part in raw.split(","):
         part = part.strip()
         if not part:
             continue
         try:
             nets.append(ipaddress.ip_network(part, strict=False))
+            continue
         except ValueError:
+            pass
+        name = trusted_proxy_dns.parse_entry(part)
+        if name is not None:
+            if name not in names:
+                names.append(name)
+        elif warn:
             logger.warning("ratelimit: ignoring invalid TRUSTED_PROXIES entry %r", part)
-    return tuple(nets)
+    if register and names:
+        trusted_proxy_dns.resolver.register(names)
+    return tuple(nets), tuple(names)
+
+
+def parse_networks(raw: str) -> tuple[Network, ...]:
+    """The CIDR/IP part of a ``TRUSTED_PROXIES`` value (names: see
+    ``parse_trusted_proxies``); invalid entries are logged and skipped."""
+    return parse_trusted_proxies(raw)[0]
 
 
 DEFAULT_TRUSTED_PROXIES = ""
+
+
+def trusted_proxies_from_env() -> tuple[tuple[Network, ...], tuple[str, ...]]:
+    """The ONE reader of ``TRUSTED_PROXIES`` for both the middleware and the
+    chat's per-IP limits: ``(networks, names)``."""
+    return parse_trusted_proxies(os.environ.get("TRUSTED_PROXIES", DEFAULT_TRUSTED_PROXIES))
+
+
+def trusted_proxies_status() -> dict:
+    """Operator ``/readiness.trusted_proxies`` (never ``/health``): counts and
+    state only, never an address. Reads the cache; starts no lookup."""
+    from oncofiles import trusted_proxy_dns
+
+    nets, names = parse_trusted_proxies(
+        os.environ.get("TRUSTED_PROXIES", DEFAULT_TRUSTED_PROXIES), register=False, warn=False
+    )
+    return {"networks": len(nets), **trusted_proxy_dns.resolver.status(names)}
 
 
 @dataclass(frozen=True)
@@ -315,6 +360,8 @@ class RateLimitConfig:
     trusted_proxies: tuple[Network, ...] = field(
         default_factory=lambda: parse_networks(DEFAULT_TRUSTED_PROXIES)
     )
+    # macmini#30: host-name entries, resolved off the request path.
+    trusted_proxy_names: tuple[str, ...] = ()
     max_principals: int = DEFAULT_MAX_PRINCIPALS
     static_bearer: str = ""
     upload_max_body_bytes: int = DEFAULT_UPLOAD_MAX_BODY_BYTES
@@ -328,7 +375,8 @@ class RateLimitConfig:
         ``RATE_LIMIT_X_ANON_PER_MIN``, ``RATE_LIMIT_X_ANON_BURST``,
         ``RATE_LIMIT_X_MAX_BODY_BYTES``. Plus ``RATE_LIMIT_ENABLED``,
         ``RATE_LIMIT_MCP_CONCURRENCY``, ``RATE_LIMIT_MAX_PRINCIPALS`` and
-        ``TRUSTED_PROXIES`` (CIDR list; set it to an empty string to trust none)."""
+        ``TRUSTED_PROXIES`` (CIDRs, IPs and host names; set it to an empty
+        string to trust none)."""
         classes = {}
         for name, d in DEFAULTS.items():
             p = f"RATE_LIMIT_{name.upper()}_"
@@ -347,13 +395,13 @@ class RateLimitConfig:
                 ),
                 max_body_bytes=int(_env_num(p + "MAX_BODY_BYTES", d.max_body_bytes)),
             )
+        trusted_nets, trusted_names = trusted_proxies_from_env()
         return cls(
             enabled=_env_bool("RATE_LIMIT_ENABLED", True),
             classes=classes,
             mcp_concurrency=int(_env_num("RATE_LIMIT_MCP_CONCURRENCY", DEFAULT_MCP_CONCURRENCY)),
-            trusted_proxies=parse_networks(
-                os.environ.get("TRUSTED_PROXIES", DEFAULT_TRUSTED_PROXIES)
-            ),
+            trusted_proxies=trusted_nets,
+            trusted_proxy_names=trusted_names,
             max_principals=int(_env_num("RATE_LIMIT_MAX_PRINCIPALS", DEFAULT_MAX_PRINCIPALS))
             or DEFAULT_MAX_PRINCIPALS,
             static_bearer=static_bearer,
@@ -427,21 +475,34 @@ def _header(scope, name: bytes) -> str:
     return ""
 
 
-def _in_networks(ip: str, nets: tuple[Network, ...]) -> bool:
+def _in_networks(ip: str, nets: tuple[Network, ...], addrs: frozenset = frozenset()) -> bool:
     try:
         addr = ipaddress.ip_address(ip)
     except ValueError:
         return False
-    return any(addr in n for n in nets)
+    return addr in addrs or any(addr in n for n in nets)
 
 
-def client_ip(scope, trusted_proxies: tuple[Network, ...] = ()) -> str:
+def client_ip(
+    scope, trusted_proxies: tuple[Network, ...] = (), trusted_names: tuple[str, ...] = ()
+) -> str:
     """Client address. ``X-Forwarded-For`` is used only when the direct peer is
     a trusted proxy; then the right-most entry that is not itself a trusted
-    proxy wins (left-most entries are client-controlled)."""
+    proxy wins (left-most entries are client-controlled).
+
+    ``trusted_names`` (macmini#30) count with their CACHED addresses only
+    (``trusted_proxy_dns``): this never waits for DNS, and a name without a
+    successful resolution trusts nobody."""
     client = scope.get("client")
     peer = client[0] if client else "unknown"
-    if not trusted_proxies or not _in_networks(peer, trusted_proxies):
+    addrs: frozenset = frozenset()
+    if trusted_names:
+        from oncofiles import trusted_proxy_dns
+
+        addrs = trusted_proxy_dns.resolver.addresses(trusted_names)
+    if not trusted_proxies and not addrs:
+        return peer
+    if not _in_networks(peer, trusted_proxies, addrs):
         return peer
     xff = _header(scope, b"x-forwarded-for")
     if not xff:
@@ -452,7 +513,7 @@ def client_ip(scope, trusted_proxies: tuple[Network, ...] = ()) -> str:
             ipaddress.ip_address(hop)
         except ValueError:
             return peer  # malformed chain — don't trust any of it
-        if not _in_networks(hop, trusted_proxies):
+        if not _in_networks(hop, trusted_proxies, addrs):
             return hop
     # Every hop is a trusted proxy: the left-most entry is client-controlled,
     # so fall back to the direct peer.
@@ -509,7 +570,7 @@ def principal_for(
     session_verifier: SessionVerifier | None = None,
 ) -> Principal:
     """Return the bucket principal for this request (no DB)."""
-    ip = client_ip(scope, cfg.trusted_proxies)
+    ip = client_ip(scope, cfg.trusted_proxies, cfg.trusted_proxy_names)
     if route_class in (AUTH, INBOUND, QLINK, SLINK):
         return Principal("ip:" + ip, trusted=False)
     auth = _header(scope, b"authorization").strip()
@@ -560,7 +621,7 @@ class RateLimitMiddleware:
         self.clock = clock
         self.session_verifier = session_verifier
         limits = dict(config.classes)
-        if not config.trusted_proxies:
+        if not config.trusted_proxies and not config.trusted_proxy_names:
             # No trusted proxy → every client may share one address; a strict
             # per-IP auth bucket would silently be a second global bucket.
             a = limits[AUTH]
@@ -585,7 +646,8 @@ class RateLimitMiddleware:
                     for n, c in limits.items()
                 ),
                 config.mcp_concurrency,
-                ",".join(str(n) for n in config.trusted_proxies) or "none",
+                ",".join([*(str(n) for n in config.trusted_proxies), *config.trusted_proxy_names])
+                or "none",
             )
         else:
             logger.warning("ratelimit DISABLED (RATE_LIMIT_ENABLED=false)")
