@@ -58,7 +58,10 @@ from oncofiles.curated.ocr_markers import strip_charts_pages
 # v11 (#933): every item carries ``date_evidence``, the printed text its date
 # was taken from; the worked examples show it, and one shows a report that
 # prints the draw date apart from the visit date.
-EXTRACTOR_VERSION = "llm-extract-v11"
+# v12 (#1248): key/value forms (one field per line): rule 9 and a worked
+# example; the evidence is the block of field lines from the test name to the
+# result, the reference range comes from a minimum / maximum table.
+EXTRACTOR_VERSION = "llm-extract-v12"
 
 # Density split of the lab extractor (#826); the constants live with the splitter.
 DENSITY = xcall.DensitySplit()
@@ -155,6 +158,12 @@ one into the evidence ("date_evidence" may be copied from a Context line).
 visit date and, elsewhere, the day the blood was taken: use the sampling date when it \
 is printed for these results. If no date on the page belongs to the result, give \
 null; never borrow an unrelated date.
+9. A form that prints one field per line ("Názov: …", "Jednotka: …", "Výsledok: …"): \
+the evidence is the block of those lines from the line with the test name down to the \
+line with the result, copied line by line, never more than eight lines and never across \
+an empty line or into the next test. "date_evidence" is the line with the date. A \
+reference range printed as a small table with a minimum and a maximum row is given as \
+"<minimum> - <maximum>" with the two numbers exactly as printed.
 """
 
 
@@ -231,6 +240,17 @@ EXAMPLES: tuple[tuple[str, str, list[dict]], ...] = (
          _example("Faktor S", "88", "Faktor S 88 % (30 - 120) L", unit="%", ref="30 - 120",
                   flag="L", date="9.1.2028 07:10", role="sample",
                   date_evidence="Odobrané: 9.1.2028 07:10")],
+    ),
+    (
+        "Page (a form, one field per line; the evidence is the block of field lines):",
+        "Názov: Faktor K Qn IA\nSkratka: FKQ\nLOINC: 99999-9\nJednotka: ug/l\n"
+        "Výsledok: 0,99 ug/l\nDátum a čas uvoľnenia výsledku: 17. 3. 2027 14:11:55\n"
+        "Hodnota | Hranica\n0 ug/l | MINIMUM\n4 ug/l | MAXIMUM",
+        [_example("Faktor K Qn IA", "0,99",
+                  "Názov: Faktor K Qn IA\nSkratka: FKQ\nLOINC: 99999-9\nJednotka: ug/l\n"
+                  "Výsledok: 0,99 ug/l",
+                  unit="ug/l", ref="0 - 4", date="17. 3. 2027 14:11:55", role="report",
+                  date_evidence="Dátum a čas uvoľnenia výsledku: 17. 3. 2027 14:11:55")],
     ),
 )  # fmt: skip
 

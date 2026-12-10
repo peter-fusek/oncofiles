@@ -112,6 +112,15 @@ def _unit_key(u: str | None) -> str:
 # biomarker verifier reads them, through ``match_biomarker``.
 BIOMARKER_CATEGORIES = frozenset({"genetic_variant", "biomarker"})
 
+# A LOINC code: one to seven digits, a dash, one check digit (#1248).
+_LOINC_CODE = re.compile(r"^\d{1,7}-\d$")
+
+
+def loinc_key(value) -> str | None:
+    """``value`` as a LOINC code ("2857-1"), or None when it is not one."""
+    s = str(value or "").strip()
+    return s if _LOINC_CODE.match(s) else None
+
 
 @dataclass
 class Vocabulary:
@@ -119,6 +128,8 @@ class Vocabulary:
     by_code: dict[str, dict] = field(default_factory=dict)
     biomarker_by_alias: dict[str, dict] = field(default_factory=dict)
     biomarker_by_code: dict[str, dict] = field(default_factory=dict)
+    # lab side only, LOINC -> row (#1248); a LOINC two codes share maps to None
+    by_loinc: dict[str, dict | None] = field(default_factory=dict)
 
     @classmethod
     def from_rows(cls, rows: list[dict]) -> Vocabulary:
@@ -128,10 +139,20 @@ class Vocabulary:
                 codes, aliases = v.biomarker_by_code, v.biomarker_by_alias
             else:
                 codes, aliases = v.by_code, v.by_alias
+                if loinc := loinc_key(r.get("loinc")):
+                    other = v.by_loinc.get(loinc, r)
+                    same = other is not None and other["code"] == r["code"]
+                    v.by_loinc[loinc] = r if same else None
             codes[r["code"]] = r
             for alias in [r["code"], *r.get("aliases", [])]:
                 aliases.setdefault(norm_label(alias), r)
         return v
+
+    def match_loinc(self, loinc: str | None) -> dict | None:
+        """The lab row whose ``fact_codes.loinc`` is ``loinc`` (#1248); None
+        when no row or more than one code carries it."""
+        key = loinc_key(loinc)
+        return self.by_loinc.get(key) if key else None
 
     def match_biomarker(self, label: str) -> dict | None:
         """A gene / marker label → its ``genetic_variant`` / ``biomarker`` row."""

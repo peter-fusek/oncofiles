@@ -87,7 +87,23 @@ from oncofiles.curated.reread_verify import date_printed
 # "3. IV. 2032", "12.vii.33") reads exactly like its numeric month
 # (``roman_month.normalise``) in every date check: the model's date, the page,
 # the date evidence, ranges and the two-digit-year anchoring. No other change.
-VERIFIER_VERSION = 7
+# v8 (#1248): key/value forms. A form prints each field on its own line
+# ("Názov: …", "Jednotka: …", "Výsledok: …"), so no single line holds the
+# label and the value. A quote made of whole ``Key: value`` lines of ONE block
+# (``kv_block``: at most ``KV_BLOCK_MAX_LINES`` consecutive key/value lines,
+# no blank or other line between them, no key twice, so never two records) is
+# found as ``evidence_match: kv_block``; lines of the block may be left out.
+# Like a table row (#812), an exact quote never crosses the break between two
+# key/value lines, so every such quote is judged by the block rules. Inside a
+# block the value must open a field ("Výsledok: 0,99 ug/l"), so a number of
+# another field ("LOINC: 2857-1") never passes as the value, and every number
+# of the reference range must be printed on the page (``ref_not_on_page``).
+# A date with seconds ("17. 3. 2027 14:11:55") parses like one without. A
+# ``LOINC: <code>`` printed in the evidence maps the item to the ``fact_codes``
+# row with that LOINC when the label maps to nothing (metadata ``code_source:
+# loinc``), and contradicting the label's code is ``loinc_mismatch``. Every
+# other rule is unchanged; the clinical verifier is not changed.
+VERIFIER_VERSION = 8
 
 # Document categories that ARE lab sheets: their printed report / issue date
 # is the result's date as the lab states it. On every other known category
@@ -235,11 +251,17 @@ REASONS = (
     "implausible",
     "ocr_uncertain",  # "[?]" in the evidence
     "llm_reasoning_channel",  # parsed from reasoning_content: never machine
+    "ref_not_on_page",  # a key/value block's reference range is not printed (#1248)
+    "loinc_mismatch",  # the printed LOINC names another code than the label (#1248)
 )
 
 _NUMERIC = re.compile(r"-?\d+(?:[.,]\d+)?")
 _RANGE = re.compile(r"^\s*(-?\d+(?:[.,]\d+)?)\s*[-–]\s*(-?\d+(?:[.,]\d+)?)\s*$")
 _DMY = re.compile(r"^\s*(\d{1,2})\.\s?(\d{1,2})\.\s?(\d{4})(?:[\s,]+(\d{1,2}):(\d{2}))?\s*$")
+# the same with optional seconds after the minutes (lab verifier only, #1248)
+_DMY_S = re.compile(
+    r"^\s*(\d{1,2})\.\s?(\d{1,2})\.\s?(\d{4})(?:[\s,]+(\d{1,2}):(\d{2})(?::\d{2})?)?\s*$"
+)
 _YMD = re.compile(r"^\s*(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2}))?\s*$")
 _HIGH = {"H", "HH", "↑", "▲"}
 _LOW = {"L", "LL", "↓", "▼"}
@@ -321,20 +343,101 @@ def _bounded_in(needle: str, hay: str) -> bool:
     return False
 
 
-def evidence_match(evidence: str | None, page_text: str | None) -> str | None:
+# Key/value forms (#1248). Generic shape only: a line "Key: value" whose key
+# starts with a letter, holds no ":" or "|" and is short, with a non-empty
+# value. Never a field name, a form or a source.
+KV_BLOCK_MAX_LINES = 8
+_KV_LINE = re.compile(r"^(?=[^\W\d_])([^:|]{1,40}?)\s*:\s*(\S.*)$")
+_SEAL = "\x00"  # a mark no quote can contain
+
+
+def kv_field(line: str | None) -> tuple[str, str] | None:
+    """(key, value) of a ``Key: value`` line, or None."""
+    m = _KV_LINE.match(ws(line))
+    return (m.group(1).strip(), m.group(2)) if m else None
+
+
+def _kv_sealed(page_text: str) -> str:
+    """``page_text`` with a seal between two key/value lines that only blank
+    lines separate: an exact quote never crosses from one field to the next
+    (such a quote is judged by ``kv_block``)."""
+    out: list[str] = []
+    prev_kv = False
+    for line in page_text.split("\n"):
+        if line.strip():
+            is_kv = kv_field(line) is not None
+            if prev_kv and is_kv:
+                out.append(_SEAL)
+            prev_kv = is_kv
+        out.append(line)
+    return "\n".join(out)
+
+
+def kv_block(evidence: str | None, page_text: str | None) -> list[str] | None:
+    """The page lines an evidence quote is made of, when it is two or more
+    whole key/value lines of ONE block, in page order (lines in between may be
+    left out), else None. A block is at most ``KV_BLOCK_MAX_LINES``
+    consecutive key/value lines: a blank line, any other line or a key seen
+    before (a second record) ends it."""
+    needle = ws(evidence)
+    if not needle:
+        return None
+    lines = [ws(x) for x in (page_text or "").split("\n")]
+    fields = [kv_field(x) if x else None for x in lines]
+    for s, first in enumerate(lines):
+        if fields[s] is None or not needle.startswith(first):
+            continue
+        keys: set[str] = set()
+        lim = s
+        for e in range(s, min(len(lines), s + KV_BLOCK_MAX_LINES)):
+            field = fields[e]
+            if field is None or field[0].casefold() in keys:
+                break
+            keys.add(field[0].casefold())
+            lim = e
+        if hit := _kv_pick(needle, lines, len(first), s, lim, [first]):
+            return hit
+    return None
+
+
+def _kv_pick(
+    needle: str, lines: list[str], pos: int, last: int, lim: int, chosen: list[str]
+) -> list[str] | None:
+    """Lines after ``last`` (up to ``lim``) that, joined by single spaces,
+    spell the rest of ``needle`` from ``pos``; at least two lines in all."""
+    if pos == len(needle):
+        return chosen if len(chosen) > 1 else None
+    if needle[pos] != " ":
+        return None
+    for j in range(last + 1, lim + 1):
+        if needle.startswith(lines[j], pos + 1):
+            hit = _kv_pick(needle, lines, pos + 1 + len(lines[j]), j, lim, [*chosen, lines[j]])
+            if hit:
+                return hit
+    return None
+
+
+def evidence_match(evidence: str | None, page_text: str | None, *, kv: bool = False) -> str | None:
     """Where the evidence is printed on the page: ``"exact"`` (whitespace
     normalised, as before #812, but never across two table rows),
     ``"table_row"`` (inside one markdown table
     row once table syntax is whitespace on both sides) or None. Both paths
-    require the quote to start and end on a word / number boundary."""
+    require the quote to start and end on a word / number boundary.
+    ``kv`` (lab verifier, #1248): an exact quote never crosses the break
+    between two key/value lines, and ``"kv_block"`` is a quote of whole
+    key/value lines of one block (``kv_block``). Off by default: the clinical
+    verifier shares this helper and is unchanged."""
     needle = ws(evidence)
     if not needle:
         return None
-    if _bounded_in(needle, ws(_ROW_BREAK.sub(" \x00 ", page_text or ""))):
+    page = _kv_sealed(page_text or "") if kv else page_text or ""
+    if _bounded_in(needle, ws(_ROW_BREAK.sub(" \x00 ", page))):
         return "exact"
     flat = table_ws(evidence)
     if flat and any(_bounded_in(flat, row) for row in table_rows(page_text)):
         return "table_row"
+    if kv and kv_block(evidence, page_text):
+        return "kv_block"
     return None
 
 
@@ -428,12 +531,14 @@ def date_evidence_holds(
     return bool(day) and date_printed(day[:10], evidence)
 
 
-def parse_printed_date(s: str | None) -> str | None:
-    """'5.3.2027', '05.03.2027 07:40', '2027-03-05' → ISO date[Thh:mm]."""
+def parse_printed_date(s: str | None, *, seconds: bool = False) -> str | None:
+    """'5.3.2027', '05.03.2027 07:40', '2027-03-05' → ISO date[Thh:mm].
+    ``seconds`` (lab verifier, #1248): '17. 3. 2027 14:11:55' too (the seconds
+    are dropped); off for the clinical verifier, which is unchanged."""
     if not s:
         return None
     s = roman_month.normalise(s)  # #1168: "5.III.2027" is "5.3.2027"
-    m = _DMY.match(s)
+    m = (_DMY_S if seconds else _DMY).match(s)
     if m:
         d, mo, y, h, mi = m.groups()
     elif m := _YMD.match(s):
@@ -526,6 +631,32 @@ def blank_dot_leaders(text: str, printed: str | None = None) -> str:
     for m in _DOT_LEADER.finditer(source):
         text = text[: m.start()] + " " * (m.end() - m.start()) + text[m.end() :]
     return text
+
+
+def _kv_value(
+    field_lines: list[str], value: str, comparator: str | None, label: str, ref: str | None
+) -> tuple[bool, bool]:
+    """(value found, comparator ok) inside the fields of a key/value block:
+    the value (after an optional comparator) must open a field's value and
+    end at a space or the field's end, the label and the range blanked out
+    first, so "LOINC: 2857-1" never yields 2857 and "Názov: Faktor X7" never
+    yields 7 (#1248)."""
+    if not value:
+        return False, False
+    pattern = _value_pattern(value, ellipsis_blocks=True)
+    for line in field_lines:
+        field = kv_field(line)
+        if field is None:
+            continue
+        text = _blank(field[1], label)
+        if ref:
+            text = _blank(text, ref)
+        text = text.strip()
+        lead = re.match(r"(<=|>=|<|>)?\s*", text)
+        m = pattern.match(text, lead.end())
+        if m and (m.end() == len(text) or text[m.end()].isspace()):
+            return True, not comparator or lead.group(1) == comparator
+    return False, False
 
 
 def _blank(text: str, needle: str | None) -> str:
@@ -626,7 +757,27 @@ def _code_for(
 
 
 # the reasons ``vocab_check`` decides; every other reason is independent of the vocabulary
-VOCAB_REASONS = ("label_unmapped", "label_fuzzy", "unit_unconvertible", "implausible")
+VOCAB_REASONS = (
+    "label_unmapped",
+    "label_fuzzy",
+    "unit_unconvertible",
+    "implausible",
+    "loinc_mismatch",
+)
+
+
+# A LOINC printed in the evidence (#1248): "LOINC: 2857-1", "LOINC 2857-1".
+_PRINTED_LOINC = re.compile(r"\bLOINC\s*:?\s*(\d{1,7}-\d)(?![\d-])", re.I)
+
+
+def printed_loinc(evidence: str | None) -> str | None:
+    """The one LOINC code printed in ``evidence``; None for none or several."""
+    codes = set(_PRINTED_LOINC.findall(evidence or ""))
+    return codes.pop() if len(codes) == 1 else None
+
+
+def _base_code(row: dict) -> str:
+    return row["code"].removesuffix("_PCT")
 
 
 def vocab_check(
@@ -636,12 +787,20 @@ def vocab_check(
     value_num: float | None,
     *,
     normalise: bool = True,
+    loinc_row: dict | None = None,
 ) -> tuple[dict | None, float | None, list[str]]:
     """(fact_codes row, canonical value, reasons) of one printed label, unit
     and numeric value: the vocabulary part of ``verify`` (reasons from
-    ``VOCAB_REASONS`` only). ``value_num=None`` is a text value."""
+    ``VOCAB_REASONS`` only). ``value_num=None`` is a text value.
+    ``loinc_row`` (#1248): the row of a LOINC printed with the result; it is
+    the code when the label maps to nothing, and a label mapping to another
+    code is ``loinc_mismatch``."""
     reasons: list[str] = []
     row, fuzzy = _code_for(vocab, label, unit, normalise=normalise)
+    if row is None and loinc_row is not None:
+        row = loinc_row
+    elif row is not None and loinc_row is not None and _base_code(row) != _base_code(loinc_row):
+        reasons.append("loinc_mismatch")
     if row is None:
         reasons.append("label_unmapped")
     elif fuzzy:
@@ -691,22 +850,34 @@ def verify(  # noqa: PLR0912, PLR0915
     checked = table_ws(cand.get("evidence"))
     ev_low = checked.lower()
 
-    matched = evidence_match(cand.get("evidence"), page_text)
+    matched = evidence_match(cand.get("evidence"), page_text, kv=True)
     if not matched:
         reasons.append("evidence_not_found")
     if not label or label.lower() not in ev_low:
         reasons.append("label_not_in_evidence")
     if unit and unit.lower() not in ev_low:
         reasons.append("unit_not_in_evidence")
-    rest = _blank(checked, label)
-    if ref and ref.lower() in rest.lower():
-        rest = _blank(rest, ref)
-    rest = blank_dot_leaders(rest, checked)  # filler dots are whitespace (#833)
-    m = _value_pattern(value, ellipsis_blocks=True).search(rest) if value else None
-    if not m:
-        reasons.append("value_not_in_evidence")
-    elif comparator and not rest[: m.start()].rstrip().endswith(comparator):
-        reasons.append("comparator_not_in_evidence")
+    if matched == "kv_block":
+        # a form: the value opens a field, never a number of another field
+        found, comparator_ok = _kv_value(
+            kv_block(cand.get("evidence"), page_text) or [], value, comparator, label, ref
+        )
+        if not found:
+            reasons.append("value_not_in_evidence")
+        elif not comparator_ok:
+            reasons.append("comparator_not_in_evidence")
+        if ref and not all(_value_pattern(n).search(page_text) for n in _NUMERIC.findall(ref)):
+            reasons.append("ref_not_on_page")
+    else:
+        rest = _blank(checked, label)
+        if ref and ref.lower() in rest.lower():
+            rest = _blank(rest, ref)
+        rest = blank_dot_leaders(rest, checked)  # filler dots are whitespace (#833)
+        m = _value_pattern(value, ellipsis_blocks=True).search(rest) if value else None
+        if not m:
+            reasons.append("value_not_in_evidence")
+        elif comparator and not rest[: m.start()].rstrip().endswith(comparator):
+            reasons.append("comparator_not_in_evidence")
     if "[?]" in evidence:
         reasons.append("ocr_uncertain")
     if source_reason:
@@ -724,7 +895,7 @@ def verify(  # noqa: PLR0912, PLR0915
     n_before = len(reasons)
     if printed:
         date_source = "printed"
-        when = parse_printed_date(printed)
+        when = parse_printed_date(printed, seconds=True)
         if when is not None:
             if not date_printed(when[:10], page_text):
                 reasons.append("date_not_printed")
@@ -740,7 +911,7 @@ def verify(  # noqa: PLR0912, PLR0915
                 reasons.append("date_not_printed")
             if start in _birth_isos(birth_dates):
                 reasons.append("birth_date")
-        elif when := parse_printed_date(undecorate_date(printed)):
+        elif when := parse_printed_date(undecorate_date(printed), seconds=True):
             # a decorated single date ("9.5.2027:") must be on the page as is
             if not (date_exactly_printed(when, page_text) and date_printed(when[:10], page_text)):
                 reasons.append("date_not_printed")
@@ -772,8 +943,15 @@ def verify(  # noqa: PLR0912, PLR0915
         reasons.append("birth_date")
 
     # vocabulary, units, plausibility (fact_codes data)
+    loinc = printed_loinc(checked)
+    loinc_row = vocab.match_loinc(loinc) if loinc else None
     row, value_canonical, vocab_reasons = vocab_check(
-        vocab, label, unit, value_num if numeric else None, normalise=normalise_label
+        vocab,
+        label,
+        unit,
+        value_num if numeric else None,
+        normalise=normalise_label,
+        loinc_row=loinc_row,
     )
     reasons += vocab_reasons
     unit_canonical = row.get("unit_canonical") if row else None
@@ -798,8 +976,13 @@ def verify(  # noqa: PLR0912, PLR0915
     meta: dict = {"verifier": VERIFIER_VERSION, "date_source": date_source,
                   "answer_source": cand.get("answer_source") or "content"}  # fmt: skip
     meta.update(date_meta)
-    if matched == "table_row":  # counted: found only once table syntax was whitespace
+    if matched in ("table_row", "kv_block"):  # counted: not found as one plain quote
         meta["evidence_match"] = matched
+    if (
+        loinc_row is not None
+        and _code_for(vocab, label, unit, normalise=normalise_label)[0] is None
+    ):
+        meta["code_source"] = "loinc"  # the label maps to nothing; the printed LOINC does
     if cand.get("date_role"):
         meta["date_role"] = cand["date_role"]
     if comparator:

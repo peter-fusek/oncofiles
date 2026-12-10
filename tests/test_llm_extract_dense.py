@@ -357,6 +357,10 @@ def test_worked_examples_quote_segments_and_every_one_verifies_as_machine():
         for item in facts:
             fact = verifier.verify(item, page_text=page, vocab=vocab)
             assert fact["verification"] == "machine", (item["label_as_printed"], fact["metadata"])
+            if "\n" in item["evidence"]:  # a key/value form: a block of field lines (#1248)
+                assert fact["metadata"]["evidence_match"] == "kv_block"
+                assert item["date_as_printed"] not in item["evidence"]
+                continue
             line = next(ln for ln in page.split("\n") if item["evidence"] in ln)
             if xcall.count_result_segments(line) > 1:
                 multi += 1
@@ -373,7 +377,7 @@ def test_worked_examples_quote_segments_and_every_one_verifies_as_machine():
 
 def test_the_prompt_asks_for_the_segment_and_explains_context_lines():
     prompt = llm_extract.SYSTEM_PROMPT
-    assert llm_extract.EXTRACTOR_VERSION == "llm-extract-v11"
+    assert llm_extract.EXTRACTOR_VERSION == "llm-extract-v12"
     assert "never the whole line" in prompt and "evidence line" not in prompt
     assert '"Context:"' in prompt and "never return a result from a Context line" in prompt
-    assert prompt.count("Example ") == len(llm_extract.EXAMPLES) == 7
+    assert prompt.count("Example ") == len(llm_extract.EXAMPLES) == 8
