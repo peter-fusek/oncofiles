@@ -1,0 +1,280 @@
+"""Guide: records from EZK (the Slovak national health record) into Zdravomat (#1248).
+
+A page pair in ``site_lang.PAGES``: ``/navody/ezk`` (Slovak, Zdravomat) and
+``/guides/ezk`` (English, Oncofiles), served by the two routes in ``server.py``
+with the topic-page shell (``server._topic_page_html``).
+
+EZK has no interface for patient apps and takes no uploads: this guide is the
+manual path (sign in on npz.sk, open a record, print it to PDF, hand the PDF
+over). Rules for the copy (#722, #1248): never claim an EZK integration or
+"interoperability with EHR systems"; describe the portal only as NCZI's public
+pages and user guide describe it (the menu names may change, so the guide says
+what to look for, not where to click); practical copy, no slogans. Examples use
+invented values only. Lock tests: ``tests/test_1248_ezk_guide.py``.
+"""
+
+from __future__ import annotations
+
+SK_PATH = "/navody/ezk"
+EN_PATH = "/guides/ezk"
+
+# Comparison table + step list, on top of the topic-page CSS.
+EXTRA_CSS = """
+  ol.steps { margin:0 0 1.5rem 1.25rem; color:var(--text-muted); }
+  ol.steps li { margin-bottom:0.6rem; }
+  .compare-wrap { overflow-x:auto; margin:1.25rem 0 2rem; }
+  .compare { width:100%; border-collapse:collapse; font-size:0.95rem;
+    border:1px solid var(--border); }
+  .compare th, .compare td { padding:0.7rem 0.85rem; text-align:left;
+    border-bottom:1px solid var(--border); vertical-align:top; color:var(--text-muted); }
+  .compare th { background:var(--surface); font-weight:700; color:var(--text);
+    font-size:0.85rem; }
+  .compare td:first-child { font-weight:700; color:var(--text); }
+  .note { background:var(--surface); border:1px solid var(--border); border-radius:14px;
+    padding:1rem 1.25rem; margin:1.5rem 0; }
+  .note p { margin:0; }
+  h3 { font-family:'Outfit','DM Sans',sans-serif; font-weight:700; font-size:1.1rem;
+    margin:1.5rem 0 0.5rem; color:var(--text); }
+"""
+
+TITLE = {
+    "sk": "Ako dostať záznamy z EZK do Zdravomatu — návod",
+    "en": "How to get your records from EZK into Oncofiles — guide",
+}
+
+DESCRIPTION = {
+    "sk": (
+        "Návod krok za krokom: prihlásenie na npz.sk, ktoré záznamy v elektronickej "
+        "zdravotnej knižke otvoriť, ako ich uložiť do PDF a ako ich dať Zdravomatu: "
+        "cez Google Drive, nahraním v prehľade alebo e-mailom."
+    ),
+    "en": (
+        "Step by step: sign in on npz.sk, which records of the Slovak electronic "
+        "health record (EZK) to open, how to save them as PDF and how to hand them "
+        "to Oncofiles: through Google Drive, an upload in the dashboard or by e-mail."
+    ),
+}
+
+BODY_SK = """
+<h1>Ako dostať záznamy z EZK do Zdravomatu</h1>
+<p class="intro">Elektronická zdravotná knižka (EZK) na Národnom portáli zdravia
+npz.sk ukazuje, čo o vás zapísali lekári. Záznamy si v nej viete pozrieť a
+vytlačiť, ale stiahnuť ich do inej aplikácie automaticky nejde. Tento návod
+ukazuje ručnú cestu: záznam otvoríte, uložíte do PDF a PDF dáte Zdravomatu.
+Zaberie to pár minút na jeden záznam.</p>
+
+<div class="note"><p><strong>Zdravomat nie je napojený na EZK.</strong> Do EZK sa
+neprihlasuje za vás, nič z nej nesťahuje a nič do nej nezapisuje. Prihlasujete sa
+vy, na stránke štátu, a do Zdravomatu idú len PDF, ktoré mu sami pošlete.</p></div>
+
+<h2>1. Prihláste sa na npz.sk</h2>
+<ol class="steps">
+<li>Otvorte <a href="https://www.npz.sk/" rel="noreferrer noopener">www.npz.sk</a>
+a zvoľte odkaz <strong>Moja zdravotná knižka</strong>.</li>
+<li>Portál vás pošle na prihlásenie cez slovensko.sk. Do EZK sa prihlasujete ako
+fyzická osoba (nie za firmu).</li>
+<li>Vyberte spôsob prihlásenia, ktorý tam slovensko.sk ponúka: občiansky preukaz
+s čipom (eID) a čítačkou kariet, s nainštalovanou Aplikáciou pre eID a vaším
+bezpečnostným osobným kódom (BOK), alebo prihlásenie mobilom cez aplikáciu
+Slovensko v mobile, ak ho máte aktivované. Ponuka sa môže meniť; platí to, čo
+uvidíte na slovensko.sk.</li>
+</ol>
+<p>Prihlásenie platí obmedzený čas. Ak vás portál odhlási, prihláste sa znova.</p>
+
+<h2>2. Otvorte záznamy, ktoré chcete mať u seba</h2>
+<p>Názvy položiek v ponuke EZK sa môžu meniť. Hľadajte tieto druhy záznamov:</p>
+<ul>
+<li><strong>Záznamy z vyšetrení a lekárske správy</strong> (napríklad správa
+z ambulancie alebo z nemocnice).</li>
+<li><strong>Výsledky laboratórnych vyšetrení</strong>, ak ich laboratórium poslalo
+do EZK.</li>
+<li><strong>Predpísané lieky</strong> (recepty, medikačná história).</li>
+<li><strong>Očkovania</strong> (očkovací preukaz).</li>
+<li><strong>Pacientsky sumár</strong>: základné údaje o vašom zdravotnom stave,
+ktoré vidí váš všeobecný lekár a záchranári.</li>
+</ul>
+
+<h2>3. Uložte záznam do PDF</h2>
+<ol class="steps">
+<li>Otvorte detail záznamu tak, aby bol na obrazovke celý.</li>
+<li>Stlačte Ctrl+P (na Macu Cmd+P), alebo v prehliadači zvoľte Tlačiť.</li>
+<li>Ako tlačiareň zvoľte <strong>Uložiť ako PDF</strong> a súbor uložte.</li>
+</ol>
+<p>Najlepšie je jeden záznam do jedného PDF. Názov súboru môže byť napríklad
+<code>2027-03-15 kontrola.pdf</code>; Zdravomat ho aj tak premenuje podľa dátumu
+a druhu dokumentu, ktoré nájde v texte.</p>
+
+<h2>4. Dajte PDF Zdravomatu</h2>
+<p>Vyberte si jeden z troch spôsobov. Všetky vedú na to isté miesto.</p>
+<h3>Priečinok na Google Drive</h3>
+<p>Ak máte pripojený priečinok, presuňte PDF do jeho priečinka Inbox. Zdravomat
+sa do priečinka pozrie zhruba každé 2 minúty.</p>
+<h3>Nahranie v prehľade</h3>
+<p>Po prihlásení na <a href="/dashboard">prehľad</a> zvoľte Nahrať súbory a vyberte
+PDF.</p>
+<h3>E-mailom</h3>
+<p>V prehľade nájdete súkromnú adresu na dokumenty, napríklad
+<code>meno-abc123@docs.example.test</code> (vaša bude iná). PDF pošlite ako prílohu
+zo svojej adresy, ktorou sa prihlasujete, s touto adresou v poli Komu alebo Kópia
+(nie v Skrytej kópii).</p>
+
+<h2>Čo sa stane potom</h2>
+<p>PDF prečíta lokálny model na našom serveri v EÚ (Slovensko), rovnako ako každý
+iný dokument. Dostane jednotný názov, zaradí sa podľa druhu a dátumu a z
+laboratórnych výsledkov sa vytiahnu hodnoty s odkazom na stranu a riadok, z
+ktorého sú. Ak niečo nesedí, dokument čaká na vašu kontrolu.</p>
+<p>Ten istý výsledok máte niekedy dvakrát: raz ako PDF z laboratória a raz z EZK.
+Stačí poslať jeden z nich.</p>
+
+<h2>EZK a Zdravomat: čo robí ktoré</h2>
+<div class="compare-wrap">
+<table class="compare">
+<thead><tr><th scope="col"></th><th scope="col">EZK (npz.sk)</th>
+<th scope="col">Zdravomat</th></tr></thead>
+<tbody>
+<tr><td>Čo v nej je</td><td>Čo zapísali lekári a laboratóriá do štátneho
+systému.</td><td>Vaša vlastná kópia: aj papierové správy, staršie výsledky,
+výsledky zo súkromných laboratórií.</td></tr>
+<tr><td>Kto do nej píše</td><td>Lekári a zdravotnícke zariadenia. Vy nič
+nenahráte.</td><td>Vy: priečinok na Google Drive, nahranie alebo e-mail.</td></tr>
+<tr><td>Ako sa dostať k údajom</td><td>Pozrieť a vytlačiť na portáli.</td><td>
+Originály a prepisy vo vašom Google Drive, hodnoty na jednej časovej osi,
+otázky asistentovi s odkazom na zdroj.</td></tr>
+<tr><td>Prepojenie</td><td colspan="2">Žiadne. Medzi EZK a Zdravomatom nejde nič
+automaticky; prenášate len PDF, ktoré sami uložíte.</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Časté otázky</h2>
+<h3>Viete moje údaje z EZK stiahnuť automaticky?</h3>
+<p>Nie. EZK nemá rozhranie, cez ktoré by si ich mohla pacientska aplikácia
+stiahnuť, a my sa za vás na npz.sk neprihlasujeme. Jediná cesta je táto ručná:
+záznam vytlačiť do PDF a poslať ho Zdravomatu.</p>
+<h3>Zapíše Zdravomat niečo do mojej EZK?</h3>
+<p>Nie. Zdravomat do EZK nič nezapisuje a oficiálnu zdravotnú dokumentáciu
+nemení.</p>
+<h3>Musím prenášať všetko?</h3>
+<p>Nie. Začnite tým, čo potrebujete na najbližšiu kontrolu, napríklad posledné
+výsledky krvi a poslednú správu. Ďalšie môžete pridávať postupne.</p>
+
+<p>Zdravomat nenahrádza lekára, nestanovuje diagnózy a nenavrhuje liečbu.</p>
+<a class="cta" href="/dashboard">Prihlásiť sa a pridať PDF &rarr;</a>
+<p style="margin-top:1rem; font-size:0.875rem;"><a href="/demo">Pozrieť ukážku
+s vymyslenou pacientkou</a></p>
+"""
+
+BODY_EN = """
+<h1>How to get your records from EZK into Oncofiles</h1>
+<p class="intro">The Slovak electronic health record (EZK, elektronická zdravotná
+knižka) on the National Health Portal npz.sk shows what doctors wrote about you.
+You can view and print the records there, but they cannot be downloaded into
+another app automatically. This guide shows the manual path: open a record, save
+it as PDF and hand the PDF to Oncofiles. It takes a few minutes per record.</p>
+
+<div class="note"><p><strong>Oncofiles is not connected to EZK.</strong> It does
+not sign in for you, downloads nothing from it and writes nothing into it. You
+sign in yourself, on the state's website, and only the PDFs you send reach
+Oncofiles.</p></div>
+
+<h2>1. Sign in on npz.sk</h2>
+<ol class="steps">
+<li>Open <a href="https://www.npz.sk/" rel="noreferrer noopener">www.npz.sk</a>
+and choose the link <strong>Moja zdravotná knižka</strong> (My health record).</li>
+<li>The portal sends you to sign in through slovensko.sk. You sign in to EZK as a
+natural person (not on behalf of a company).</li>
+<li>Pick a sign-in method that slovensko.sk offers there: the ID card with a chip
+(eID) and a card reader, with the eID application installed and your security
+code (BOK), or signing in with your phone through the Slovensko v mobile app if
+you have activated it. The options can change; what slovensko.sk shows you is
+what counts.</li>
+</ol>
+<p>A sign-in lasts a limited time. If the portal signs you out, sign in again.</p>
+
+<h2>2. Open the records you want to keep</h2>
+<p>The names in the EZK menu can change. Look for these kinds of records:</p>
+<ul>
+<li><strong>Examination records and medical reports</strong> (for example a
+report from an outpatient clinic or a hospital).</li>
+<li><strong>Laboratory results</strong>, where the laboratory sent them to
+EZK.</li>
+<li><strong>Prescribed medicines</strong> (prescriptions, medication
+history).</li>
+<li><strong>Vaccinations</strong> (the vaccination record).</li>
+<li><strong>Patient summary</strong>: basic data about your health that your
+general practitioner and the emergency services see.</li>
+</ul>
+
+<h2>3. Save the record as PDF</h2>
+<ol class="steps">
+<li>Open the record's detail so that all of it is on the screen.</li>
+<li>Press Ctrl+P (Cmd+P on a Mac), or choose Print in your browser.</li>
+<li>As the printer, choose <strong>Save as PDF</strong> and save the file.</li>
+</ol>
+<p>One record per PDF works best. The file name can be, for example,
+<code>2027-03-15 checkup.pdf</code>; Oncofiles renames it anyway by the date and
+the kind of document it finds in the text.</p>
+
+<h2>4. Hand the PDF to Oncofiles</h2>
+<p>Pick one of three ways. They all lead to the same place.</p>
+<h3>Google Drive folder</h3>
+<p>If you have connected a folder, move the PDF into its Inbox folder. Oncofiles
+checks the folder about every 2 minutes.</p>
+<h3>Upload in the dashboard</h3>
+<p>Sign in to the <a href="/dashboard">dashboard</a>, choose Upload files and pick
+the PDF.</p>
+<h3>By e-mail</h3>
+<p>The dashboard shows your private address for documents, for example
+<code>name-abc123@docs.example.test</code> (yours will differ). Send the PDF as an
+attachment from the address you sign in with, with that address in To or Cc (not
+Bcc).</p>
+
+<h2>What happens next</h2>
+<p>A local model on our own server in the EU (Slovakia) reads the PDF, like any
+other document. It gets a standard name, is filed by kind and date, and lab
+values are taken out with a link to the page and line they come from. If
+something does not add up, the document waits for your review.</p>
+<p>Sometimes you have the same result twice: once as the laboratory's own PDF and
+once from EZK. Sending one of them is enough.</p>
+
+<h2>EZK and Oncofiles: what each one does</h2>
+<div class="compare-wrap">
+<table class="compare">
+<thead><tr><th scope="col"></th><th scope="col">EZK (npz.sk)</th>
+<th scope="col">Oncofiles</th></tr></thead>
+<tbody>
+<tr><td>What it holds</td><td>What doctors and laboratories wrote into the state
+system.</td><td>Your own copy: paper reports too, older results, results from
+private laboratories.</td></tr>
+<tr><td>Who writes into it</td><td>Doctors and health care providers. You cannot
+upload anything.</td><td>You: a Google Drive folder, an upload or an
+e-mail.</td></tr>
+<tr><td>How you use the data</td><td>View and print on the portal.</td><td>
+Originals and transcripts in your Google Drive, values on one timeline, questions
+to an assistant with a link to the source.</td></tr>
+<tr><td>Connection</td><td colspan="2">None. Nothing moves between EZK and
+Oncofiles automatically; you only carry over PDFs you save yourself.</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Frequently asked questions</h2>
+<h3>Can you pull my data from EZK automatically?</h3>
+<p>No. EZK has no interface through which a patient app could download it, and we
+do not sign in to npz.sk for you. The only way is this manual one: print the
+record to PDF and send it to Oncofiles.</p>
+<h3>Does Oncofiles write anything into my EZK?</h3>
+<p>No. Oncofiles writes nothing into EZK and does not change official health
+records.</p>
+<h3>Do I have to carry over everything?</h3>
+<p>No. Start with what you need for the next appointment, for example the latest
+blood results and the latest report. You can add more over time.</p>
+
+<p>Oncofiles does not replace your doctor, does not diagnose and does not propose
+treatment.</p>
+<a class="cta" href="/dashboard">Sign in and add a PDF &rarr;</a>
+<p style="margin-top:1rem; font-size:0.875rem;"><a href="/demo">See the demo with
+an invented patient</a></p>
+"""
+
+BODY = {"sk": BODY_SK, "en": BODY_EN}

@@ -3778,6 +3778,21 @@
             setI18n(hp, help[0], help[1]);
             main.appendChild(hp);
           }
+          if (isNext && step.code === 'documents_in') {
+            // #1248: records from the national EZK reach us only as PDFs
+            var guide = document.createElement('a');
+            guide.className = 'onboarding-step-guide';
+            guide.setAttribute('data-sk-href', '/navody/ezk');
+            guide.setAttribute('data-en-href', '/guides/ezk');
+            guide.setAttribute('href', dashLang === 'sk' ? '/navody/ezk' : '/guides/ezk');
+            guide.setAttribute('target', '_blank');
+            guide.setAttribute('rel', 'noopener');
+            setI18n(guide, 'Ako dostať záznamy z EZK (npz.sk)', 'How to get your records from EZK (npz.sk)');
+            var gp = document.createElement('p');
+            gp.className = 'onboarding-step-help';
+            gp.appendChild(guide);
+            main.appendChild(gp);
+          }
           var actions = onboardingActions(step, isNext);
           if (actions.length) {
             var box = document.createElement('div');

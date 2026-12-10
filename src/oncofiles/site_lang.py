@@ -157,6 +157,8 @@ PAGES: tuple[Page, ...] = (
     ),
     Page("oncology", "/oncology", "/onkologia", legacy=("/onkologia",), priority="0.7"),
     Page("eu", "/eu", "/slovensko", route_sk="/sk", legacy=("/sk",), priority="0.8"),
+    # #1248: records from EZK (npz.sk) by hand, print to PDF, hand over
+    Page("ezk_guide", "/guides/ezk", "/navody/ezk", priority="0.6"),
     Page(
         "movement_atlas_use_case",
         "/use-cases/movement-atlas",

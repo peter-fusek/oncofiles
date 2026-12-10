@@ -3516,7 +3516,15 @@ async def sitemap_xml(request: Request) -> HTMLResponse:
         '<xhtml:link rel="alternate" hreflang="sk" href="https://oncofiles.com/onkologia"/>'
         '<xhtml:link rel="alternate" hreflang="en" href="https://oncofiles.com/oncology"/>'
         "</url>\n"
-        f"  <url><loc>https://oncofiles.com/eu</loc><lastmod>{today}</lastmod>"
+        + "".join(
+            f"  <url><loc>https://oncofiles.com{loc}</loc><lastmod>{today}</lastmod>"
+            "<priority>0.6</priority><changefreq>monthly</changefreq>"
+            '<xhtml:link rel="alternate" hreflang="sk" href="https://oncofiles.com/navody/ezk"/>'
+            '<xhtml:link rel="alternate" hreflang="en" href="https://oncofiles.com/guides/ezk"/>'
+            "</url>\n"
+            for loc in ("/navody/ezk", "/guides/ezk")
+        )
+        + f"  <url><loc>https://oncofiles.com/eu</loc><lastmod>{today}</lastmod>"
         "<priority>0.8</priority><changefreq>monthly</changefreq>"
         '<xhtml:link rel="alternate" hreflang="en" href="https://oncofiles.com/eu"/>'
         '<xhtml:link rel="alternate" hreflang="sk" href="https://oncofiles.com/sk"/>'
@@ -3987,6 +3995,38 @@ oncology: a movement atlas from your own reports</a></p>
         body_html=body,
     )
     return HTMLResponse(html)
+
+
+# ── Guide: records from EZK into Zdravomat / Oncofiles (#1248) ───────────────
+
+
+def _ezk_guide_html(lang: str) -> str:
+    from oncofiles import ezk_guide
+
+    other = "en" if lang == "sk" else "sk"
+    path = {"sk": ezk_guide.SK_PATH, "en": ezk_guide.EN_PATH}
+    html = _topic_page_html(
+        lang=lang,
+        title=ezk_guide.TITLE[lang],
+        description=ezk_guide.DESCRIPTION[lang],
+        canonical=f"https://oncofiles.com{path[lang]}",
+        alt_hreflang=other,
+        alt_href=f"https://oncofiles.com{path[other]}",
+        body_html=ezk_guide.BODY[lang],
+    )
+    return html.replace("</head>", f"<style>{ezk_guide.EXTRA_CSS}</style></head>", 1)
+
+
+@mcp.custom_route("/navody/ezk", methods=["GET"])
+async def ezk_guide_sk(request: Request) -> HTMLResponse:
+    """SK guide: záznamy z EZK do Zdravomatu (#1248)."""
+    return HTMLResponse(_ezk_guide_html("sk"))
+
+
+@mcp.custom_route("/guides/ezk", methods=["GET"])
+async def ezk_guide_en(request: Request) -> HTMLResponse:
+    """EN guide: records from EZK into Oncofiles (#1248)."""
+    return HTMLResponse(_ezk_guide_html("en"))
 
 
 # ── EU positioning pages: /eu (EN) + /sk (SK with press angles) ──────────────
