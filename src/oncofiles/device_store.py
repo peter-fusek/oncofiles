@@ -348,9 +348,9 @@ async def store(db, *, patient_id: str, source: str, device: dict, items: list) 
         "provenance_id": result["provenance_id"],
     }
     logger.info(
-        "device_store: source=%s patient=%s inserted=%d versioned=%d unchanged=%d "
+        "device_store: source=%s inserted=%d versioned=%d unchanged=%d "
         "kept_protected=%d skipped=%d",
-        source, patient_id[:8], out["inserted"], out["versioned"], out["unchanged"],
+        source, out["inserted"], out["versioned"], out["unchanged"],
         out["kept_protected"], sum(skipped.values()),
     )  # fmt: skip
     return out
