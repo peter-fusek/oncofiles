@@ -67,7 +67,7 @@ def test_lab_row_quoted_with_or_without_pipes_is_machine(evidence):
     # identical padding stays on the exact path, any other on the table path
     assert fact["metadata"].get("evidence_match") in (None, "table_row")
     assert fact["evidence"] == verifier.ws(evidence)  # stored as quoted
-    assert fact["metadata"]["verifier"] == verifier.VERIFIER_VERSION == 7
+    assert fact["metadata"]["verifier"] == verifier.VERIFIER_VERSION >= 7
 
 
 def test_cells_joined_with_single_spaces_take_the_table_path():

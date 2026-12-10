@@ -226,10 +226,10 @@ def test_a_range_date_needs_its_range_in_the_date_evidence():
 
 
 def test_versions_are_bumped_and_reasons_listed():
-    assert llm_extract.EXTRACTOR_VERSION == "llm-extract-v11"
-    assert verifier.VERIFIER_VERSION == 7
+    assert llm_extract.EXTRACTOR_VERSION == "llm-extract-v12"
+    assert verifier.VERIFIER_VERSION == 8
     assert {"date_unknown", "date_evidence_mismatch"} <= set(verifier.REASONS)
-    assert lab_store.WRITER_VERSION == "llm-lab-v11"
+    assert lab_store.WRITER_VERSION == "llm-lab-v12"
 
 
 def test_schema_prompt_and_examples_carry_date_evidence():
