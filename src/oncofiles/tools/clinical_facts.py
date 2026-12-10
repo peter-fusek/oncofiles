@@ -22,8 +22,10 @@ from oncofiles.database._facts import LLM_LAB_FAMILY
 from oncofiles.fact_labels import (
     FLAG_GENERIC,
     LLM_NOTE,
+    device_marks,
     flag_source,
     group_llm,
+    is_device,
     is_llm,
     label_row,
     norm,
@@ -196,12 +198,17 @@ def _feed_fact(
 
 def _llm_marks(r: dict) -> dict:
     """``method`` and ``verification_label`` for a row an LLM writer family
-    wrote (``llm-clinical``, ``llm-lab``); empty for rule / manual rows."""
-    if not is_llm(r.get("extracted_by")):
+    wrote (``llm-clinical``, ``llm-lab``) or a device measured (#1304, also
+    ``device_source`` and ``device``); empty for rule / manual rows."""
+    eb = r.get("extracted_by")
+    if not (is_llm(eb) or is_device(eb)):
         return {}
-    labelled = label_row({"verification": r.get("verification"),
-                          "extracted_by": r.get("extracted_by")})  # fmt: skip
-    return {"method": labelled["method"], "verification_label": labelled["verification_label"]}
+    labelled = label_row({"verification": r.get("verification"), "extracted_by": eb})
+    return {
+        "method": labelled["method"],
+        "verification_label": labelled["verification_label"],
+        **device_marks(eb, r.get("metadata_json")),
+    }
 
 
 def _feed_duplicate(twin: tuple[dict, dict, dict], fact_id: str, at: str, ids: dict) -> dict:
@@ -380,7 +387,7 @@ def _dedupe(rows: list[dict]) -> tuple[list[dict], list[dict]]:
         m = _meta(r)
         return bool(m.get("date_range_start") and m.get("date_range_end"))
 
-    rank = {"verified": 0, "corrected": 0, "machine": 1, "unverified": 2}
+    rank = {"verified": 0, "corrected": 0, "machine": 1, "device": 1, "unverified": 2}
     # deterministic in any input order (#802): ties end on the row id, so every
     # reader (fact_series, timeline, dashboard_feed) keeps the same row
     rows = sorted(
@@ -394,7 +401,8 @@ def _dedupe(rows: list[dict]) -> tuple[list[dict], list[dict]]:
     # every draw (source document, day) → {code: (value, unit, row)}
     draws: dict[tuple, dict] = {}
     for r in rows:
-        if r["value_canonical"] is not None:
+        # a device measurement (#1304) is no document draw: never quoted from
+        if r["value_canonical"] is not None and not is_device(r.get("extracted_by")):
             draws.setdefault((r["source_document_id"], day_of(r)), {})[r["code"]] = r
 
     def same(a: dict, b: dict) -> bool:
@@ -457,6 +465,10 @@ def _dedupe(rows: list[dict]) -> tuple[list[dict], list[dict]]:
                 })  # fmt: skip
                 continue
         key = (r["code"], day_of(r), r["value_canonical"], r["value_text"])
+        if is_device(r.get("extracted_by")):
+            # two weighings of one day with the same value are two measurements,
+            # and a device value never hides (or is hidden by) a document value
+            key = ("device", r.get("id"))
         # a range value checks its window first, so the reason never depends on
         # whether the matching draw happens to fall on the range end (#726)
         other, reason = in_range(r), "range"
@@ -812,7 +824,9 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
 
     ``diagnoses_and_markers`` lists conditions (printed text, code, stage) and
     biomarker / genomic results, each with its verification, document and
-    page. Every row says how it was obtained (``method``, ``verification_label``):
+    page. ``latest_device_values`` is the newest value per code a device
+    measured (``method: device``, ``device_source``, ``device``; #1304).
+    Every row says how it was obtained (``method``, ``verification_label``):
     ``llm-clinical`` rows were read by the local model and only their text was
     checked against the page; which line is the diagnosis is the model's
     interpretation and is not verified. Identical model-read rows from several
@@ -904,6 +918,19 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
                 )
                 for r in key
             ],  # fmt: skip
+            # newest device-measured value per code (#1304): method "device"
+            "latest_device_values": [
+                {
+                    "code": r["code"],
+                    "name": r["name_en"],
+                    "value": r["value_canonical"],
+                    "unit": r["unit_canonical"],
+                    "at": r["effective_at"],
+                    "verification": r["verification"],
+                    **_llm_marks(r),
+                }
+                for r in await db.latest_device_rows(patient_id=pid)
+            ],
             "recent_visits": visits,
             "measured_codes": len(catalog),
             "unverified_values": sum(r["unverified"] or 0 for r in catalog),
@@ -1153,6 +1180,8 @@ async def fact_series(
                     "verification",
                     "method",
                     "verification_label",
+                    "device_source",
+                    "device",
                     "source",
                     "fact_id",
                     "source_ref",

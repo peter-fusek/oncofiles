@@ -43,12 +43,19 @@ LLM_CLINICAL_FAMILY = "llm-clinical"
 # the unverified metric and the shadow comparison never see them.
 LLM_LAB_FAMILY = "llm-lab"
 LLM_FAMILIES = (LLM_CLINICAL_FAMILY, LLM_LAB_FAMILY)
+# extracted_by prefix of device-measured facts (#1304, ``device_store``):
+# ``device:<source>``. They have no source document: the rule re-extraction
+# never sees them (it works per document), and corroboration, date-conflict
+# checks and the unverified metric leave them out like the LLM families.
+DEVICE_FAMILY = "device:"
 
 
 def not_llm_sql(column: str = "extracted_by") -> str:
     """SQL condition: a row of the rule parsers (or manual / legacy), not of an
-    LLM writer family."""
-    return " AND ".join(f"COALESCE({column}, '') NOT LIKE '{f}%'" for f in LLM_FAMILIES)
+    LLM writer family nor a device (#1304)."""
+    return " AND ".join(
+        f"COALESCE({column}, '') NOT LIKE '{f}%'" for f in (*LLM_FAMILIES, DEVICE_FAMILY)
+    )
 
 
 _NOT_LLM = not_llm_sql()
@@ -1195,11 +1202,13 @@ class FactsMixin:
         return out
 
     async def has_coded_facts(self, *, patient_id: str, categories: list[str]) -> bool:
-        """Whether the facts model holds coded values of these categories."""
+        """Whether the facts model holds coded document values of these
+        categories. Device values (#1304) do not count: a patient with only a
+        connected scale keeps the legacy lab readers' ``lab_values`` table."""
         row = await self._one(
             "SELECT 1 AS ok FROM clinical_records WHERE patient_id = ? AND deleted_at IS NULL "
             f"AND code IS NOT NULL AND record_type IN ({','.join('?' * len(categories))}) "
-            "LIMIT 1",
+            f"AND COALESCE(extracted_by, '') NOT LIKE '{DEVICE_FAMILY}%' LIMIT 1",
             (patient_id, *categories),
         )
         return row is not None

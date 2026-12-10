@@ -111,6 +111,12 @@ def _unit_key(u: str | None) -> str:
 # verifier and the masking word lists) never sees them. Only the clinical
 # biomarker verifier reads them, through ``match_biomarker``.
 BIOMARKER_CATEGORIES = frozenset({"genetic_variant", "biomarker"})
+# fact_codes category of codes only a device measures (#1304: resting heart
+# rate, HRV, SpO2, steps, sleep, active energy). Their code names ("SPO2",
+# "STEPS", …) would otherwise become lab aliases and start matching printed
+# document labels, which would change what the rule parsers store. Neither side
+# of the Vocabulary ever sees them; ``device_store`` reads them directly.
+DEVICE_CODE_CATEGORY = "device_metric"
 
 
 @dataclass
@@ -124,6 +130,8 @@ class Vocabulary:
     def from_rows(cls, rows: list[dict]) -> Vocabulary:
         v = cls()
         for r in rows:
+            if r.get("category") == DEVICE_CODE_CATEGORY:
+                continue  # device-only codes are never document labels (#1304)
             if r.get("category") in BIOMARKER_CATEGORIES:
                 codes, aliases = v.biomarker_by_code, v.biomarker_by_alias
             else:

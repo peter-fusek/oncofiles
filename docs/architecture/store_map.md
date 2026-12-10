@@ -39,6 +39,14 @@ is the one source, not repeated here.
   `fact_review_outbox` while the patient is busy or Drive is unavailable, and a
   re-index restores them (a verification only while the value is unchanged).
   Legacy (non-curated) rows stay DB-only and count as authoritative here.
+- **Device-measured facts** (#1304, `clinical_records` rows with
+  `extracted_by = device:<source>`, verification `device`): written only by
+  `device_store`; there is no Drive copy, so they are authoritative in the DB
+  (a connector re-delivers them idempotently: same measurement = no-op, a
+  changed day aggregate = a new version, the old row soft-deleted with an
+  audit row). Exported and erased with the patient through `clinical_records`.
+  The `devices` row they name is shared reference data (a device model, never
+  a serial number).
 - **`authoritative_db`** (nothing else holds it): `patients`, `patient_context`,
   `patient_consents`, `curated_settings`, `clinical_record_audit`,
   `clinical_record_notes`, `lesion_link_reviews` (a person's confirm /

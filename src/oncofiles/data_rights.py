@@ -169,7 +169,7 @@ REGISTRY: tuple[TableRule, ...] = (
     _direct("treatment_courses", True, "treatment courses"),
     _direct("cancer_stages", True, "cancer stages"),
     _direct("procedures", True, "procedures, vaccinations, screenings"),
-    _direct("clinical_records", True, "facts: lab values, markers, findings"),
+    _direct("clinical_records", True, "facts: lab values, markers, findings, device values"),
     _direct("reports", True, "diagnostic reports"),
     _direct("specimens", True, "specimens"),
     _direct("conditions", True, "diagnoses, allergies"),
@@ -234,7 +234,7 @@ REGISTRY: tuple[TableRule, ...] = (
 NOT_PATIENT_DATA: dict[str, str] = {
     "departments": "shared directory of hospital departments",
     "organizations": "shared directory of institutions",
-    "devices": "shared list of software / models that extracted facts",
+    "devices": "shared list of extractor software and device models (no serial numbers)",
     "fact_codes": "shared vocabulary of fact codes",
     "mcp_oauth_clients": "registered MCP OAuth apps",
     "mcp_oauth_tokens": "MCP connector tokens of a Google account, not of a patient",

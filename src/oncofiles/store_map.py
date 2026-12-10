@@ -49,13 +49,17 @@ TABLES: dict[str, tuple[str, str]] = {
         "holding: rows index the local holding store (authoritative there until moved)",
     ),
     "document_pages": (_R, "curated-sidecar text from Drive; holding-local text from held files"),
-    "clinical_records": (_R, "rule / LLM facts re-derived from the sidecar text; " + _MOVING),
+    "clinical_records": (
+        _R,
+        "rule / LLM facts re-derived from the sidecar text; device facts (#1304) are "
+        "re-delivered by their connector; " + _MOVING,
+    ),
     "fact_rereads": (_R, "verify-only re-read of the Drive original; " + _MOVING),
     "encounters": (_R, "derived by fact extraction from the sidecar text"),
     "practitioners": (_R, "derived by fact extraction from the sidecar text"),
     "organizations": (_R, "shared directory, derived by fact extraction"),
     "departments": (_R, "shared directory, derived by fact extraction"),
-    "devices": (_R, "shared list of extractor/model versions, written by extraction"),
+    "devices": (_R, "shared list of extractor/model versions and device models (#1304)"),
     # hard-data tables (#711): written by user-invoked local extraction jobs
     "conditions": (_R, "LLM clinical extraction from the sidecar text; " + _MOVING),
     "cancer_stages": (_R, "LLM clinical extraction from the sidecar text"),

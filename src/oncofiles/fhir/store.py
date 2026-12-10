@@ -83,6 +83,21 @@ def _in(values: set[int]) -> tuple[str, tuple]:
     return ", ".join("?" for _ in vals), vals
 
 
+def _observation_devices(rows: list[dict]) -> set[int]:
+    """``devices`` ids a device-measured fact names in its metadata (#1304)."""
+    out: set[int] = set()
+    for r in rows:
+        if not str(r.get("extracted_by") or "").startswith("device:"):
+            continue
+        try:
+            dev = (json.loads(r.get("metadata_json") or "{}") or {}).get("device")
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if isinstance(dev, dict) and isinstance(dev.get("id"), int):
+            out.add(dev["id"])
+    return out
+
+
 async def load_patient(db: Any, patient_id: str) -> PatientData:
     """Every row the projection needs for one patient (sequential queries)."""
     if not patient_id:
@@ -200,6 +215,7 @@ async def load_patient(db: Any, patient_id: str) -> PatientData:
         for p in rows
         if p.get("agent_device_id") is not None
     }
+    device_ids |= _observation_devices(data.observations)
     if device_ids:
         marks, vals = _in(device_ids)
         data.devices = await _all(

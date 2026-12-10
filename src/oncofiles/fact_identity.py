@@ -180,3 +180,32 @@ def ids_for_rows(
         )
         out.update(zip((r["id"] for r in group), ids, strict=True))
     return out
+
+
+def device_family(source: str) -> str:
+    """The id family of one device connector (#1304): ``device:<source>``."""
+    return f"device:{source}"
+
+
+def device_fact_id(patient_id: str, *, source: str, code: str, when: str) -> str:
+    """Stable id of a device-measured fact (#1304, ``device_store``).
+
+    ``when`` is the day (``YYYY-MM-DD``) of a daily aggregate or the exact UTC
+    instant of a point measurement (a weighing, a blood-pressure reading). The
+    key is salted with the connector's family, so a device fact never shares
+    an id with a document fact of the same code and day, and two connectors
+    never share one. There is no document and no page; the full ``when`` is
+    part of the key, so two weighings of one day are two facts. A re-delivery
+    of the same measurement gets the same id: a changed aggregate is the same
+    fact in a new version."""
+    key = natural_key(
+        patient_id,
+        None,
+        code=code,
+        label=None,
+        occurred_at=when,
+        page=None,
+        meta={},
+        family=device_family(source),
+    )
+    return fact_uuid(f"{key}|at:{when}", 0)
