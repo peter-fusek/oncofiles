@@ -135,7 +135,7 @@ def _verification_labels() -> dict[str, tuple[str, str]]:
     label = _obj("oncofiles.fact_labels", "verification_label")
     return {
         code: (label(code, None)["sk"], label(code, None)["en"])
-        for code in ("machine", "unverified", "verified", "corrected")
+        for code in ("machine", "unverified", "verified", "corrected", "device")
     }
 
 
@@ -189,10 +189,12 @@ _SPECS: dict[str, _Spec] = {
     ),
     "clinical_record_type": _Spec(
         source="oncofiles.audit_redaction.ENUM_VALUES['record_type'] "
-        "| oncofiles.fhir.terminology.OBSERVATION_RECORD_TYPES",
+        "| oncofiles.fhir.terminology.OBSERVATION_RECORD_TYPES "
+        "| oncofiles.curated.facts_rules.DEVICE_CODE_CATEGORY",
         load=lambda: (
             frozenset(_obj("oncofiles.audit_redaction", "ENUM_VALUES")["record_type"])
             | frozenset(_obj("oncofiles.fhir.terminology", "OBSERVATION_RECORD_TYPES"))
+            | {_obj("oncofiles.curated.facts_rules", "DEVICE_CODE_CATEGORY")}
         ),
     ),
     "clinical_record_status": _here(
@@ -702,6 +704,7 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "allergy": ("Alergia", "Allergy"),
         "vital": ("Vitálna funkcia", "Vital sign"),
         "tumor_marker": ("Nádorový marker", "Tumour marker"),
+        "device_metric": ("Údaj zo zariadenia", "Device metric"),
     },
     "clinical_record_status": {
         "active": ("Aktívne", "Active"),

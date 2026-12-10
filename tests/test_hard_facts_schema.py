@@ -89,12 +89,20 @@ async def test_migration_creates_tables_and_columns(db):
 
 async def test_fact_code_plausibility_is_seeded_only_by_094(db):
     """080 left the ranges empty, 094 seeds the former in-code constant (#929,
-    the full snapshot is in tests/test_929_flag_source_plausible.py)."""
+    the full snapshot is in tests/test_929_flag_source_plausible.py). The
+    device-only codes of migration 124 (#1304) carry their own ranges; no
+    code the lab parsers read got one."""
     async with db.db.execute(
         "SELECT COUNT(*) FROM fact_codes "
-        "WHERE plausible_low IS NOT NULL OR plausible_high IS NOT NULL"
+        "WHERE (plausible_low IS NOT NULL OR plausible_high IS NOT NULL) "
+        "AND category != 'device_metric'"
     ) as cur:
         assert (await cur.fetchone())[0] == 28
+    async with db.db.execute(
+        "SELECT COUNT(*) FROM fact_codes WHERE category = 'device_metric' "
+        "AND plausible_low IS NOT NULL AND plausible_high IS NOT NULL"
+    ) as cur:
+        assert (await cur.fetchone())[0] == 6
 
 
 async def test_migration_is_idempotent_with_runner(db):

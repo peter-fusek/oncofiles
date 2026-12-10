@@ -2,7 +2,7 @@
 
 Verification mapping (design §3.1):
 
-* our QA state (``machine | unverified | verified | corrected``) is a
+* our QA state (``machine | unverified | verified | corrected | device``) is a
   ``meta.tag`` in ``urn:oncofiles:verification`` — never a clinical status;
 * machine- or LLM-derived resources carry ``meta.security = AIAST`` (AI
   Transparency IG, ballot);
@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from oncofiles.database._facts import DEVICE_FAMILY
 from oncofiles.fhir import terminology as t
 from oncofiles.fhir.ids import derived_id, row_id
 from oncofiles.fhir.store import PatientData
@@ -55,6 +56,11 @@ def _clean(obj: Any) -> Any:
         out = [_clean(v) for v in obj]
         return [v for v in out if v not in (None, "", [], {})]
     return obj
+
+
+def _is_device_row(row: dict) -> bool:
+    """A device-measured fact (#1304): ``extracted_by = device:<source>``."""
+    return str(row.get("extracted_by") or "").startswith(DEVICE_FAMILY)
 
 
 def _meta_json(row: dict) -> dict:
@@ -183,6 +189,8 @@ class Projector:
     # ── meta ──────────────────────────────────────────────────────────
 
     def _is_machine(self, table: str, row: dict) -> bool:
+        if _is_device_row(row):
+            return False  # measured by a device (#1304): not asserted by an AI
         if row.get("extracted_by"):
             return True
         if (row.get("source") or "") in _MACHINE_SOURCES:
@@ -261,6 +269,8 @@ class Projector:
             "issued": t.fhir_instant(row.get("issued_at")),
             "performer": [self._org_ref(row)],
             "derivedFrom": [self.ref("documents", row.get("source_document_id"))],
+            # the device that measured it (#1304): the shared devices row
+            "device": self._device_ref(row),
         }
         res.update(self._effective(row))
         res.update(self._obs_value(row))
@@ -275,6 +285,12 @@ class Projector:
                  "text": t.printed_flag(row) or interp}
             ]  # fmt: skip
         return _clean(res)
+
+    def _device_ref(self, row: dict) -> dict | None:
+        if not _is_device_row(row):
+            return None
+        dev = _meta_json(row).get("device")
+        return self.ref("devices", dev.get("id")) if isinstance(dev, dict) else None
 
     @staticmethod
     def _effective(row: dict) -> dict:
@@ -805,7 +821,9 @@ class Projector:
         if not (row.get("source_document_id") or row.get("extracted_by")):
             return []
         agents = []
-        if row.get("extracted_by"):
+        if _is_device_row(row) and self._device_ref(row):
+            agents.append(self._agent("author", self._device_ref(row)))
+        elif row.get("extracted_by"):
             dev = self.extractor_device(row["extracted_by"])
             agents.append(self._agent("assembler", {"reference": f"Device/{dev['id']}"}))
         if row.get("verification") in ("verified", "corrected"):

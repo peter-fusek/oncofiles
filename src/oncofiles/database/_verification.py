@@ -37,7 +37,7 @@ from ._hard_facts import PROVENANCE_ACTIVITIES, PROVENANCE_AGENT_ROLES
 
 _NOW = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
 REVIEW_SOURCE = "fact-review"
-REVIEWABLE = ("machine", "unverified")
+REVIEWABLE = ("machine", "unverified", "device")  # device: measured by a device (#1304)
 
 # Copied from the old row to its correction unchanged.
 _CARRY_COLUMNS = (

@@ -641,7 +641,10 @@ class ClinicalAnalysis(BaseModel):
 # ``patient_id`` is rejected. ``verification`` is our QA state and is never a
 # clinical status.
 
-Verification = Literal["machine", "unverified", "verified", "corrected"]
+Verification = Literal["machine", "unverified", "verified", "corrected", "device"]
+# The hard-data tables (migration 080) CHECK the four document states only:
+# ``device`` (measured by a device, #1304) lives in ``clinical_records`` alone.
+HardVerification = Literal["machine", "unverified", "verified", "corrected"]
 
 
 class HardFact(BaseModel):
@@ -654,7 +657,7 @@ class HardFact(BaseModel):
     page_number: int | None = None
     evidence: str | None = Field(default=None, description="Verbatim quote from the source")
     extracted_by: str | None = None
-    verification: Verification = "unverified"
+    verification: HardVerification = "unverified"
     version_id: int = 1
     last_updated: str | None = None
     created_at: str | None = None

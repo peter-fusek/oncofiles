@@ -23,10 +23,17 @@ import json
 import re
 from collections.abc import Callable, Hashable
 
-from oncofiles.database._facts import LLM_CLINICAL_FAMILY, LLM_FAMILIES, LLM_LAB_FAMILY
+from oncofiles.database._facts import (
+    DEVICE_FAMILY,
+    LLM_CLINICAL_FAMILY,
+    LLM_FAMILIES,
+    LLM_LAB_FAMILY,
+)
 
 LLM_METHOD = LLM_CLINICAL_FAMILY
 LLM_LAB_METHOD = LLM_LAB_FAMILY
+# measured by a device (#1304, ``device_store``): ``extracted_by = device:<source>``
+DEVICE_METHOD = "device"
 DEDUPE_ISSUE = "#730"
 LLM_NOTE = (
     "Rows with method 'llm-clinical' were read by the local model: the verifier only "
@@ -46,8 +53,11 @@ _LABELS = {
                        "sk": "prečítané modelom, text neoverený"},
     "verified": {"en": "verified by a person", "sk": "overené človekom"},
     "corrected": {"en": "corrected by a person", "sk": "opravené človekom"},
+    "device": {"en": "measured by a device", "sk": "namerané zariadením"},
 }  # fmt: skip
-_RANK = {"verified": 0, "corrected": 0, "machine": 1, "unverified": 2}
+# device values count like machine-verified ones (#1304): read from the device
+# itself, never from uncertain text, so statistics include them
+_RANK = {"verified": 0, "corrected": 0, "machine": 1, "device": 1, "unverified": 2}
 
 
 def is_llm(extracted_by: str | None) -> bool:
@@ -55,10 +65,22 @@ def is_llm(extracted_by: str | None) -> bool:
     return str(extracted_by or "").startswith(LLM_FAMILIES)
 
 
+def is_device(extracted_by: str | None) -> bool:
+    """Measured by a device (#1304): ``extracted_by = device:<source>``."""
+    return str(extracted_by or "").startswith(DEVICE_FAMILY)
+
+
+def device_source(extracted_by: str | None) -> str | None:
+    """The connector a device fact came from (``device:<source>`` → ``<source>``)."""
+    return str(extracted_by)[len(DEVICE_FAMILY) :] or None if is_device(extracted_by) else None
+
+
 def method_of(extracted_by: str | None) -> str | None:
-    """``llm-clinical`` | ``llm-lab`` | ``rule`` (rule parsers, re-reads) | None
-    (manual / legacy)."""
+    """``llm-clinical`` | ``llm-lab`` | ``device`` | ``rule`` (rule parsers,
+    re-reads) | None (manual / legacy)."""
     eb = str(extracted_by or "")
+    if eb.startswith(DEVICE_FAMILY):
+        return DEVICE_METHOD
     if eb.startswith(LLM_LAB_FAMILY):
         return LLM_LAB_METHOD
     if eb.startswith(LLM_CLINICAL_FAMILY):
@@ -109,6 +131,28 @@ def label_row(row: dict, *, verification_key: str = "verification") -> dict:
     row["method"] = method_of(eb)
     row["verification_label"] = verification_label(row.get(verification_key), eb)
     return row
+
+
+def device_marks(extracted_by: str | None, metadata: dict | str | None) -> dict:
+    """``device_source`` (the connector) and ``device`` of a device-measured
+    fact (#1304), else ``{}``. Not ``source``: ``fact_series`` points already
+    carry a ``source`` key (the document) whose value must not change.
+
+    ``device`` is the shared ``devices`` row as the writer recorded it in the
+    fact's metadata (``kind``, ``name``, ``model``): a device model, never a
+    serial number."""
+    if not is_device(extracted_by):
+        return {}
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata or "{}")
+        except ValueError:
+            metadata = {}
+    dev = metadata.get("device") if isinstance(metadata, dict) else None
+    out: dict = {"device_source": device_source(extracted_by)}
+    if isinstance(dev, dict):
+        out["device"] = {k: dev[k] for k in ("kind", "name", "model") if dev.get(k)}
+    return out
 
 
 def norm(value) -> str:
