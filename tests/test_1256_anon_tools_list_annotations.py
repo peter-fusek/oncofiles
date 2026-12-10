@@ -5,7 +5,7 @@ Over real HTTP (uvicorn on 127.0.0.1, the production app built by
 
 * without any Authorization header, ``tools/list`` answers and every listed
   tool carries a non-empty ``title`` (matching ``USER_TOOL_TITLES``) and
-  explicit ``readOnlyHint`` / ``destructiveHint`` annotations;
+  explicit ``readOnlyHint`` / ``destructiveHint`` / ``openWorldHint`` annotations;
 * no operator tool name appears in the anonymous list;
 * a tool with ``readOnlyHint: true`` never has ``destructiveHint: true``.
 
@@ -59,7 +59,7 @@ async def test_titles_match_user_tool_titles_dict(live_server):  # noqa: F811
         assert title == expected, f"tool {name!r} title is {title!r}, expected {expected!r}"
 
 
-async def test_every_tool_has_readonlyhint_and_destructivehint(live_server):  # noqa: F811
+async def test_every_tool_has_all_three_hints(live_server):  # noqa: F811
     r = await _post(f"{live_server}/mcp", LIST)
     assert r.status_code == 200, r.text
     [listed] = _payloads(r.text)
@@ -71,6 +71,7 @@ async def test_every_tool_has_readonlyhint_and_destructivehint(live_server):  # 
         assert "destructiveHint" in annotations, (
             f"tool {name!r} annotations missing destructiveHint"
         )
+        assert "openWorldHint" in annotations, f"tool {name!r} annotations missing openWorldHint"
 
 
 async def test_hints_are_boolean(live_server):  # noqa: F811
@@ -81,6 +82,8 @@ async def test_hints_are_boolean(live_server):  # noqa: F811
         name = tool["name"]
         ro = tool["annotations"]["readOnlyHint"]
         ds = tool["annotations"]["destructiveHint"]
+        ow = tool["annotations"]["openWorldHint"]
+        assert isinstance(ow, bool), f"tool {name!r} openWorldHint is {ow!r}, expected bool"
         assert isinstance(ro, bool), f"tool {name!r} readOnlyHint is {ro!r}, expected bool"
         assert isinstance(ds, bool), f"tool {name!r} destructiveHint is {ds!r}, expected bool"
 

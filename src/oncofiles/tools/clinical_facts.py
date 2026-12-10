@@ -818,6 +818,10 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
     interpretation and is not verified. Identical model-read rows from several
     documents are one item with ``sources``. Start here for any question about a
     patient. Read-only.
+
+    Args:
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient. Admins must pass it.
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
@@ -930,33 +934,29 @@ async def timeline(
 ) -> str:
     """What happened, newest first: visits, documents, treatments, diagnoses, abnormal values.
 
-    kinds filters by: encounter, document, treatment (courses, cycles and legacy
-    treatment events), condition, procedure (surgery, biopsy, imaging,
-    radiotherapy), medication, genetic_variant, biomarker, imaging (CT lesion
-    sizes), planned (next cycle, examination or visit), lab, tumor_marker.
-    Dates are ISO (YYYY-MM-DD). Every row links its source document and page;
-    ``date_source = document`` means no date was printed for the item and the
-    document date is shown. A flagged value has ``flag_source``: ``printed``
-    (the lab's own range or mark) or ``generic`` (computed from a generic
-    range because the lab printed none; say so). Every row has ``method`` and
-    ``verification_label``: ``llm-clinical`` rows (diagnoses, treatments, doses, procedures, lesion
-    sizes, biomarkers, planned dates) were read by the local model; only their
-    text was checked against the page, while the interpretation (which line is
-    the diagnosis, a current vs a historical regimen) is the model's and is not
-    verified. Identical model-read rows from several documents are one row with
-    ``sources`` (document, page). A lab or tumour-marker value printed in two
-    documents (same code, day and value, a report quote, or the same value
-    inside a printed date range) is shown once, as in fact_series; every
-    hidden row is listed in ``duplicates`` with both documents and pages.
-    An imaging row that names its examination carries ``examination_id`` and
-    ``source_role`` (result = radiology report, quote = a visit report
-    repeating it, request / history = restated); a quote or history row of an
-    examination whose report (or a quote) is in the record is hidden behind it
-    (``duplicates`` reason ``quoted_examination`` / ``history``), imaging
-    procedures too; identical rows of one role are grouped (see imaging_overview).
-    Every row has ``source_ref`` (document id, fact_id for a fact, page,
-    title, date with date_kind, verification, ``drive_url`` = "View original",
-    ``dashboard_url`` = "Open in Oncofiles"). Read-only.
+    Every row links its source document and page and has ``source_ref``
+    (document, ``fact_id``, page, date with ``date_kind``, verification,
+    ``drive_url`` = "View original", ``dashboard_url`` = "Open in Oncofiles").
+    ``date_source = document``: no date was printed for the item, the document
+    date is shown. A flag has ``flag_source``: ``printed`` (the lab's own range)
+    or ``generic`` (a generic range, the lab printed none; say so). Rows with
+    ``method`` ``llm-clinical`` were read by the local model: only their text was
+    checked against the page, the interpretation (which line is the diagnosis,
+    current vs historical regimen) is not verified. A value printed in two
+    documents is shown once; hidden rows are in ``duplicates`` with both
+    documents. Imaging rows carry ``examination_id`` and ``source_role``; quotes
+    of an examination whose report is in the record are hidden behind it (see
+    imaging_overview). Read-only.
+
+    Args:
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient. Admins must pass it.
+        date_from: Earliest day to include, ISO date YYYY-MM-DD.
+        date_to: Latest day to include (the whole day), ISO date YYYY-MM-DD.
+        kinds: Only these row kinds: encounter, document, treatment, condition,
+            procedure, medication, genetic_variant, biomarker, imaging, planned,
+            lab, tumor_marker. Omit for all.
+        limit: Max rows to return (default 200, max 1000).
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
@@ -1032,6 +1032,10 @@ async def fact_catalog(ctx: Context, patient_slug: str | None = None) -> str:
     ``local_codes`` maps a laboratory's own abbreviation system to its code for
     ours, e.g. {"urn:oncofiles:local:nou": "ANC"} for NEUT. Use it before
     fact_series to know which codes exist. Read-only.
+
+    Args:
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient. Admins must pass it.
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
@@ -1052,28 +1056,29 @@ async def fact_series(
 ) -> str:
     """How values developed over time, e.g. codes=["PLT","CEA"], in canonical units.
 
-    Returns each value with its source (document, page, Drive link) and
-    statistics (min, max, first, last, change, out-of-range count; of those,
-    ``out_of_range_generic`` were flagged against a generic range, not the
-    lab's own: every point says so in ``flag_source``). Unverified
-    values are listed separately and excluded from the statistics unless
+    Each value has its source (document, page, ``source_ref`` with ``drive_url``
+    = "View original" and ``dashboard_url`` = "Open in Oncofiles") and a stable
+    ``fact_id``. Statistics per code: min, max, first, last, change, out-of-range
+    count (``out_of_range_generic`` = flagged against a generic range, not the
+    lab's own; each point says so in ``flag_source``). Unverified values are
+    listed separately and left out of the statistics unless
     include_unverified=true; ``latest_any`` is the newest value of any
-    verification (say which). ``duplicates`` lists every hidden point (exact
-    duplicate, report quote, or same value inside a printed date range) with
-    both documents. A value printed under a date range carries
-    ``date_precision="range"`` with ``at_from``/``at_to``: for a range, ``at``
-    is the latest possible day, not a sample date. Each point has
-    ``unit_source``: ``printed`` (its own printed unit), or
-    ``inferred_same_lab`` for a value printed without a unit when the same lab
-    printed this code in exactly one unit: then the point carries that ``unit``
-    and the donor ``unit_document_id``, an offer, never converted; a point
-    whose inferred unit is not the series unit is left out of the statistics
-    (``stats_excluded_inferred_unit``). No ``unit_source``: no unit printed or
-    inferred. Each point has ``source`` (document, title, document date, url,
-    page), its stable ``fact_id`` and ``source_ref``: document, fact_id, page,
-    evidence, the sample date (``date``, ``date_kind`` sample), verification,
-    ``drive_url`` ("View original") and ``dashboard_url`` ("Open in
-    Oncofiles"). Read-only.
+    verification (say which). ``duplicates`` lists hidden points with both
+    documents. A value printed under a date range has ``date_precision="range"``
+    with ``at_from``/``at_to``: for a range, ``at`` is the latest possible day,
+    not a sample date. ``unit_source``: ``printed``, or ``inferred_same_lab``
+    (no unit printed; the same lab printed this code in one unit, given with
+    ``unit_document_id``: an offer, never converted). Read-only.
+
+    Args:
+        codes: Fact codes to return, e.g. ["PLT", "CEA"] (case-insensitive);
+            fact_catalog lists the codes that exist.
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient. Admins must pass it.
+        date_from: Earliest sample day, ISO date YYYY-MM-DD.
+        date_to: Latest sample day (the whole day), ISO date YYYY-MM-DD.
+        include_unverified: Include unverified values in the statistics
+            (default false; they are always listed separately).
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
@@ -1189,13 +1194,20 @@ async def document_text(
 ) -> str:
     """The text read from one document, page by page (the transcript every fact
     of the document was read from), so an assistant can check a value against
-    what the page prints. ``page`` (1-based) returns that page only.
+    what the page prints.
 
     Returns ``document`` (id, filename, date, category, ``gdrive_url``,
     ``dashboard_url``), ``page_count`` and ``pages`` = [{page, text, chars,
     truncated}]. Long pages are cut (``truncated``). Birth-number-like
     identifiers are masked as ``[ID]``. Raw genetic data exports are never
     returned (``excluded``). Read-only; the original opens via ``gdrive_url``.
+
+    Args:
+        document_id: The document id (integer), e.g. from list_documents or
+            a fact's ``source_ref``.
+        page: Return only this page (1-based); omit for all pages.
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient. Admins must pass it.
     """
     from oncofiles.curated import llm_input
 
@@ -1377,6 +1389,12 @@ async def document_detail(ctx: Context, document_id: int, patient_slug: str | No
     ``examination_id``, ``source_role``, ``context``, ``hidden_by`` when the
     timeline and the feed show its examination's report instead, and
     ``sources`` when it stands for identical quotes. Read-only.
+
+    Args:
+        document_id: The document id (integer), e.g. from list_documents or
+            a fact's ``source_ref``.
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient. Admins must pass it.
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
@@ -1510,30 +1528,24 @@ async def imaging_overview(ctx: Context, patient_slug: str | None = None) -> str
     """Imaging examinations (CT, MR, PET, USG, ...), newest first: one entry per
     examination, however many documents repeat it.
 
-    Per examination: ``examination_id``, ``modality``, ``region`` (body region
-    words as printed, folded), ``names_as_printed``, ``date`` with
-    ``date_precision`` (day or month, as printed); ``documents`` by role:
-    ``result`` (the radiology report), ``quote`` (a visit report repeating its
-    findings), ``request`` (a request's epicrisis) and ``history`` (an
-    anamnesis), with ``counts``; ``shown_from`` (the best role present, whose
-    rows are shown); ``organ_status`` (findings: site, finding, mention
-    ``described`` / ``explicitly_absent``); ``conclusion`` (the radiologist's
-    conclusion and printed response); ``lesions`` (measured lesions in mm, with
-    the same-report previous size ``prior_*``); ``flags``:
-    ``result_only_quoted`` (no radiology report in the record) and
-    ``remeasured_prior`` (a previous size differs from the earlier report's
-    value: reported, not an error). A lesion may carry ``lesion_track_id`` (the
-    same lesion on other examinations: identity printed, or confirmed by a
-    person), ``candidate_same_as`` + ``match_reason`` + ``match_confidence``
-    (possibly the same lesion, identity not printed: never state it as the
-    same) and ``lesion_links`` (each with ``link_id`` for
-    ``confirm_lesion_link``). ``lesion_track_id`` changes when an earlier lesion
-    joins the track: never store it as a permanent id. ``orphaned_reviews``
-    counts lesion-link decisions whose lesions are no longer in the record.
-    Every row has its document, page, stable
-    ``fact_id`` and verification. Rows read before examinations were recorded
-    are counted in ``rows_without_examination`` (by code and extractor
-    version in ``rows_without_examination_breakdown``). Read-only.
+    Per examination: ``examination_id``, ``modality``, ``region``,
+    ``names_as_printed``, ``date`` with ``date_precision`` (day or month);
+    ``documents`` by role (``result`` = radiology report, ``quote``,
+    ``request``, ``history``) with ``counts``; ``shown_from`` (the best role
+    present); ``organ_status`` (findings with mention ``described`` /
+    ``explicitly_absent``); ``conclusion``; ``lesions`` (sizes in mm, same-report
+    previous size ``prior_*``); ``flags``: ``result_only_quoted`` (no radiology
+    report in the record) and ``remeasured_prior`` (reported, not an error).
+    A lesion may carry ``lesion_track_id`` (the same lesion on other
+    examinations: identity printed or confirmed by a person; it can change,
+    never store it), ``candidate_same_as`` with ``match_reason`` /
+    ``match_confidence`` (only possibly the same: never state it as the same)
+    and ``lesion_links`` (each ``link_id`` for confirm_lesion_link). Every row
+    has its document, page, ``fact_id`` and verification. Read-only.
+
+    Args:
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient. Admins must pass it.
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
@@ -1627,7 +1639,14 @@ async def imaging_overview(ctx: Context, patient_slug: str | None = None) -> str
 
 
 async def encounter_detail(ctx: Context, encounter_id: int, patient_slug: str | None = None) -> str:
-    """One visit (or lab draw, procedure, chemo day): its documents and doctor. Read-only."""
+    """One visit (or lab draw, procedure, chemo day): its documents and doctor. Read-only.
+
+    Args:
+        encounter_id: The encounter id (integer), e.g. from a timeline row
+            with kind ``encounter`` (its ``entity_id``).
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient. Admins must pass it.
+    """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
     enc = await db.encounter_row(patient_id=pid, encounter_id=encounter_id)
@@ -1645,6 +1664,10 @@ async def people_and_places(ctx: Context, patient_slug: str | None = None) -> st
     """Doctors and institutions involved in this patient's care, with counts and dates.
 
     Read-only.
+
+    Args:
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient. Admins must pass it.
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     return _dump(await _get_db(ctx).people_and_places_rows(patient_id=pid))
@@ -1660,77 +1683,33 @@ async def dashboard_feed(
 ) -> str:
     """Compact facts for a patient's dashboard: one row per fact, plus its source documents.
 
-    Facts only, never interpretation: no evidence text, no statistics. Returns
-    {facts: [{id, code, at, value, value_text, unit, unit_source, unit_document_id, ref_low,
-    ref_high, ref_source, ref_document_id, flag, verification, document_id, page}],
-    documents: [{id, title, date,
-    category, institution, url, drive_url, dashboard_url}], duplicates: [...], generated_at,
-    next_cursor}.
-
-    * ``id`` is a stable fact id (UUID): the same fact keeps it across re-indexing.
-    * ``at`` is ISO (date, or date and time as printed). A value dated from a
-      printed date range also has ``at_from`` / ``at_to``. ``since`` (ISO)
-      keeps facts with ``at >= since``.
-    * Values are in the code's canonical unit when the printed unit converts,
-      with the reference range in the same unit. An uncoded fact has
-      ``code: null`` and its printed ``label``. Optional keys without a value are
-      omitted. ``verification='unverified'`` values are included and labelled.
-    * A reference range is always one a lab printed, never a generic or
-      computed one. ``ref_source`` says where: ``printed`` = next to this value
-      in its own document; ``same_result_other_doc`` = this very measurement is
-      printed with its range in the document ``ref_document_id`` (the
-      duplicate the feed hides); ``same_lab_other_doc`` = this value was
-      printed without a range, and the same lab printed this range for the
-      same code and unit in ``ref_document_id``, the nearest in time: an offer
-      to be marked as such, not this value's own range. ``flag`` is only ever
-      the one printed or derived from the value's own range. No range and no
-      ``ref_source`` means none of the three exists.
-    * ``unit_source`` says where a unit comes from: ``printed`` = this value's
-      own printed unit; ``inferred_same_lab`` = the value was printed without
-      a unit, and the same lab printed this code in exactly one unit (shown,
-      as printed there, with the donor ``unit_document_id``): an offer to be
-      marked as such. The value and flag are never converted or recomputed
-      from an inferred unit. No ``unit_source`` = no unit was printed and none
-      could be inferred; a ``unit`` then is the code's canonical unit, assumed.
-    * ``documents`` lists only the documents the returned facts cite (also as
-      ``ref_document_id`` / ``unit_document_id``); ``url`` opens the original in Drive,
-      ``dashboard_url`` in Oncofiles.
-    * ``kinds`` defaults to ["lab"] (lab values, tumour markers, vital signs).
-      Also accepted: biomarker, genetic_variant, imaging / lesion (CT lesion
-      sizes, code LESION_SIZE in mm; each row has ``label`` = the site as
-      printed, ``value`` = the longest dimension, ``value_text`` = all printed
-      dimensions when more than one, ``size`` = stored dims / basis / date
-      source), condition, treatment, medication,
-      procedure (the last four still empty here: use timeline); anything else
-      is listed in ``unknown_kinds`` and returns nothing.
-    * A fact read by the local model carries ``method`` ("llm-clinical", or
-      "llm-lab" for lab values read where no rule parser knows the layout) and
-      a ``verification_label`` ({en, sk}): only its text was checked against
-      the page; the interpretation is the model's and is not verified.
-    * A lab or tumour-marker value printed in two documents (same code, day and
-      value, a report quote, or the same value inside a printed date range) is
-      returned once, as in fact_series; the kept fact keeps its id. Each hidden
-      one is listed in ``duplicates`` as {id, code, at, reason, document_id,
-      page, kept: {id, at, document_id, page}} on the page where its own
-      (at, id) falls. Stored rows are never merged or deleted.
-    * An imaging fact that names its examination carries ``examination_id``,
-      ``source_role`` (result | quote | request | history) and ``context``.
-      Per examination the radiology report wins: a quote or history row with
-      the same code is listed in ``duplicates`` (reason ``quoted_examination``,
-      or ``history`` behind a quote) with ``examination_id``; identical rows of
-      one examination are returned once with ``sources`` ({id, document_id,
-      page}), the others listed as ``quote_copy`` / ``report_copy``.
-    * A lesion size of one examination is never merged with a lesion of
-      another. ``lesion_track_id`` joins lesions only where the identity is
-      printed (machine link) or a person confirmed it; ``candidate_same_as``
-      (fact ids), ``match_reason`` and ``match_confidence`` mark a lesion that
-      is only possibly the same (``identity_not_printed``); ``lesion_links``
-      lists each link with its ``link_id`` for ``confirm_lesion_link``. A
-      ``lesion_track_id`` changes when an earlier lesion joins the track.
-    * Pages of at most ``limit`` facts (default 1000, max 2000) and about 140 kB,
-      ordered by (at, id). Pass ``next_cursor`` back as ``cursor`` until it is null.
-
+    Facts only, no evidence text or statistics. Returns {facts: [{id, code, at,
+    value, value_text, unit, unit_source, unit_document_id, ref_low, ref_high,
+    ref_source, ref_document_id, flag, verification, document_id, page}],
+    documents: [{id, title, date, category, institution, url, drive_url,
+    dashboard_url}], duplicates, generated_at, next_cursor}. ``id`` is a stable
+    fact id. Values are in the code's canonical unit; unverified values are
+    included and labelled. A reference range is always one a lab printed:
+    ``ref_source`` ``printed`` (own document), ``same_result_other_doc`` or
+    ``same_lab_other_doc`` (an offer from ``ref_document_id``, mark it as such).
+    ``unit_source`` ``inferred_same_lab`` is an offer too, never converted. Rows
+    with ``method`` llm-clinical / llm-lab were read by the local model: only
+    their text was checked against the page. A value printed twice is returned
+    once; hidden ones are in ``duplicates``. Imaging rows carry
+    ``examination_id``, ``source_role`` and lesion links (see imaging_overview).
     Admin callers must pass patient_slug. Read-only.
+
+    Args:
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient. Admins must pass it.
+        since: Only facts with ``at`` on or after this ISO date or datetime.
+        kinds: Fact kinds, default ["lab"] (labs, tumour markers, vitals). Also
+            biomarker, genetic_variant, imaging / lesion (lesion sizes in mm);
+            condition, treatment, medication, procedure return nothing here
+            (use timeline); unknown kinds are listed in ``unknown_kinds``.
+        cursor: The ``next_cursor`` of the previous page; omit for the first.
+        limit: Max facts per page (default 1000, max 2000); a page also stops
+            near 140 kB. Repeat with ``cursor`` until ``next_cursor`` is null.
     """
     if _is_admin_caller() and not patient_slug:
         # same rule as query_db / export_manifest: no implicit admin patient

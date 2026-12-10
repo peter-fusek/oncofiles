@@ -432,6 +432,8 @@ async def search_documents(
         date_to: Filter to this date (YYYY-MM-DD).
         limit: Maximum results to return (max 200).
         offset: Skip this many results (for pagination).
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient.
         match_event_dates: Optional, default false (the date filters match the
             document date only, as before). When true and a date filter is
             given, documents whose facts were sampled or whose visits took

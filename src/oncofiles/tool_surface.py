@@ -365,6 +365,24 @@ USER_TOOL_TITLES: dict[str, str] = {
 }  # fmt: skip
 
 
+# User tools that reach a service outside our server on the user's behalf
+# (openWorldHint=true, #1256). Every other user tool touches only our own server
+# and the patient's own stored data (openWorldHint=false). A module that set the
+# hint itself keeps it; tests/test_1256_open_world_and_params.py checks both.
+OPEN_WORLD_USER_TOOLS: frozenset[str] = frozenset(
+    {
+        "gdrive_auth_url",  # starts a Google sign-in for Drive
+        "gdrive_auth_callback",  # exchanges the code with Google's token endpoint
+        "gmail_auth_enable",  # starts a Google sign-in for Gmail
+        "calendar_auth_enable",  # starts a Google sign-in for Calendar
+        "view_document",  # downloads the original from the patient's Drive / Files API
+        "upload_document",  # writes the file into the patient's Google Drive
+        "update_document_category",  # moves the file in the patient's Google Drive
+        "delete_document",  # deletes the Anthropic Files API copy
+    }
+)
+
+
 def with_meta(tool):
     """The tool as clients see it: a title (user tools) and explicit hints."""
     from mcp.types import ToolAnnotations
@@ -375,6 +393,8 @@ def with_meta(tool):
     if current is None or (current.readOnlyHint is None and current.destructiveHint is None):
         # the spec defaults, written out: never looser than leaving them out
         update.update(readOnlyHint=False, destructiveHint=True)
+    if tool.name in USER_TOOLS and (current is None or current.openWorldHint is None):
+        update["openWorldHint"] = tool.name in OPEN_WORLD_USER_TOOLS
     if title is not None:
         update["title"] = title
     if not update:
