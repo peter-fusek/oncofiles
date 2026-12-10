@@ -16,6 +16,9 @@
 --                    (stored data is kept).
 --   metrics_json:    the fact codes the caregiver selected (JSON list).
 --   last_import_at / last_import_json: the last import, counts only.
+--   import_uuid / import_state / import_code / import_started_at /
+--   import_finished_at: the export upload running in the background
+--   (state running, done, failed or interrupted, a result code, no content).
 -- No row is ever deleted (#734). Both are erased with the patient
 -- (data_rights); tokens never exported, settings exported.
 -- No semicolons inside comments: the best-effort fallback splits on them.
@@ -42,6 +45,11 @@ CREATE TABLE IF NOT EXISTS device_source_settings (
     metrics_json     TEXT    NOT NULL,
     last_import_at   TEXT,
     last_import_json TEXT,
+    import_uuid        TEXT,
+    import_state       TEXT,
+    import_code        TEXT,
+    import_started_at  TEXT,
+    import_finished_at TEXT,
     created_at       TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     updated_at       TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     UNIQUE (patient_id, source)

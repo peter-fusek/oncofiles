@@ -10,6 +10,7 @@ import asyncio
 import io
 import json
 import logging
+import threading
 import tracemalloc
 import zipfile
 from datetime import datetime
@@ -867,12 +868,28 @@ def _import(db, data: bytes, patient="ah-a", chunk=4096):
     )
 
 
+async def _drain():
+    """Wait for every background import task (the route answers 202 first)."""
+    while apple_health._BACKGROUND:
+        await asyncio.gather(*list(apple_health._BACKGROUND), return_exceptions=True)
+
+
+async def _accepted(resp) -> str:
+    assert resp.status_code == 202, resp.body
+    out = json.loads(resp.body)
+    assert out["status"] == "accepted" and len(out["import_id"]) == 32
+    await _drain()
+    return out["import_id"]
+
+
 async def test_import_route_stores_the_export(adb):
     await _token(adb)
     data = _zip({"apple_health_export/export.xml": EXPORT_XML})
     resp = await _as(OWNER, server.api_apple_health_import, _import(adb, data))
-    out = json.loads(resp.body)
-    assert resp.status_code == 200 and out["inserted"] == 10 and out["items"] == 10
+    import_id = await _accepted(resp)
+    state = await apple_health.status(adb, A)
+    assert state["import"]["id"] == import_id and state["import"]["state"] == "done"
+    assert state["import"]["code"] == "ok" and state["last_import"]["inserted"] == 10
     codes = {r["code"] for r in await _facts(adb, A)}
     assert codes == {
         "WEIGHT",
@@ -889,8 +906,9 @@ async def test_import_route_stores_the_export(adb):
     async with adb.db.execute("SELECT COUNT(*) FROM documents") as cur:
         assert (await cur.fetchone())[0] == 0  # never a document row
     again = await _as(OWNER, server.api_apple_health_import, _import(adb, data))
-    assert json.loads(again.body)["unchanged"] == 10  # idempotent
-    assert (await apple_health.status(adb, A))["last_import"]["via"] == "export"
+    await _accepted(again)
+    last = (await apple_health.status(adb, A))["last_import"]
+    assert last["unchanged"] == 10 and last["via"] == "export"  # idempotent
 
 
 async def test_import_route_acl_and_refusals(adb):
@@ -902,7 +920,9 @@ async def test_import_route_acl_and_refusals(adb):
     admin = await _as(ADMIN, server.api_apple_health_import, _import(adb, data), admin=True)
     assert admin.status_code == 403
     bad = await _as(OWNER, server.api_apple_health_import, _import(adb, b"%PDF-1.7 synthetic"))
-    assert bad.status_code == 400 and json.loads(bad.body) == {"error": "not_zip_or_xml"}
+    await _accepted(bad)
+    state = (await apple_health.status(adb, A))["import"]
+    assert state["state"] == "failed" and state["code"] == "not_zip_or_xml"
     assert await _facts(adb) == []
 
 
@@ -1114,7 +1134,8 @@ async def test_slow_upload_does_not_block_another_patients_import(adb):
     assert not slow_task.done()
     data = _zip({"apple_health_export/export.xml": EXPORT_XML})
     resp = await _as(STRANGER, server.api_apple_health_import, _import(adb, data, "ah-b"))
-    assert resp.status_code == 200 and json.loads(resp.body)["items"] == 10
+    await _accepted(resp)
+    assert len(await _facts(adb, B)) == 10
     # the same patient cannot open a second read while the first one hangs
     again = await _as(OWNER, server.api_apple_health_import, _import(adb, data))
     assert again.status_code == 429
@@ -1122,7 +1143,7 @@ async def test_slow_upload_does_not_block_another_patients_import(adb):
     with pytest.raises(asyncio.CancelledError):
         await slow_task
     ok = await _as(OWNER, server.api_apple_health_import, _import(adb, data))
-    assert ok.status_code == 200  # the slot was given back
+    await _accepted(ok)  # the slot was given back
 
 
 async def test_slow_upload_hits_the_read_deadline(adb, monkeypatch):
@@ -1156,3 +1177,170 @@ async def test_import_lock_wait_is_bounded(adb, monkeypatch):
     finally:
         lock.release()
     assert not apple_health._import_reading
+
+
+# ── infra review: data-volume temp file, 202 + background, limiter ────────
+
+
+async def test_import_runs_in_the_background_and_reports_progress(adb, monkeypatch):
+    await _token(adb)
+    gate = threading.Event()
+    real_parse = apple_health.parse_export_file
+
+    def slow_parse(fh, codes):
+        gate.wait(5)
+        return real_parse(fh, codes)
+
+    monkeypatch.setattr(apple_health, "parse_export_file", slow_parse)
+    data = _zip({"apple_health_export/export.xml": EXPORT_XML})
+    resp = await _as(OWNER, server.api_apple_health_import, _import(adb, data))
+    assert resp.status_code == 202  # answered before parse + store
+    state = (await apple_health.status(adb, A))["import"]
+    assert state["state"] == "running" and state["finished_at"] is None
+    # one running import per patient
+    again = await _as(OWNER, server.api_apple_health_import, _import(adb, data))
+    assert again.status_code == 409 and json.loads(again.body) == {"error": "import_running"}
+    gate.set()
+    await _drain()
+    state = (await apple_health.status(adb, A))["import"]
+    assert state["state"] == "done" and state["code"] == "ok" and state["finished_at"]
+    assert not apple_health.import_lock().locked()
+
+
+async def test_restart_marks_a_running_import_interrupted(adb):
+    await _token(adb)
+    ok = await adb.start_device_import(
+        patient_id=A, source=apple_health.SOURCE, import_uuid="a" * 32, now="2027-05-01T10:00:00Z"
+    )
+    assert ok
+    assert await apple_health.mark_interrupted(adb) == 1
+    state = (await apple_health.status(adb, A))["import"]
+    assert state["state"] == "interrupted" and state["code"] == "restart"
+    # a late finish of the cut task writes its own row only
+    assert not await adb.finish_device_import(
+        patient_id=A,
+        source=apple_health.SOURCE,
+        import_uuid="b" * 32,
+        state="done",
+        code="ok",
+        now="2027-05-01T10:05:00Z",
+    )
+
+
+async def test_temp_file_is_anonymous_on_the_data_volume(adb, tmp_path, monkeypatch):
+    from oncofiles import config
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    await _token(adb)
+    seen = {}
+    real_new = apple_health.new_import_file
+
+    def spy():
+        fh = real_new()
+        seen["dir"] = apple_health.tmp_dir()
+        seen["listing"] = sorted(p.name for p in seen["dir"].iterdir())
+        return fh
+
+    monkeypatch.setattr(apple_health, "new_import_file", spy)
+    data = _zip({"apple_health_export/export.xml": EXPORT_XML})
+    resp = await _as(OWNER, server.api_apple_health_import, _import(adb, data))
+    await _accepted(resp)
+    assert seen["dir"] == tmp_path / "tmp-ingest"
+    assert (seen["dir"].stat().st_mode & 0o777) == 0o700
+    assert seen["listing"] == []  # never a named file, not even while open
+    assert list(seen["dir"].iterdir()) == []
+
+
+async def test_import_never_reads_the_whole_body_at_once(adb, monkeypatch):
+    await _token(adb)
+
+    async def no_full_read(self):
+        raise AssertionError("request.body() must not be called")
+
+    monkeypatch.setattr(Request, "body", no_full_read)
+    monkeypatch.setattr(Request, "json", no_full_read)
+    data = _zip({"apple_health_export/export.xml": EXPORT_XML})
+    resp = await _as(OWNER, server.api_apple_health_import, _import(adb, data, chunk=1024))
+    await _accepted(resp)
+    assert len(await _facts(adb, A)) == 10
+
+
+def test_large_zip_member_is_streamed_with_bounded_memory(tmp_path):
+    """A stored (uncompressed) member of tens of MB is parsed from the zip
+    stream: the peak never approaches the file size."""
+    n_records = 120_000
+    line = _rec(
+        "HKQuantityTypeIdentifierStepCount", "7", "2027-02-{d} 10:00:00 +0100", unit="count"
+    )
+    path = tmp_path / "export.zip"
+    with (
+        zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as zf,
+        zf.open("apple_health_export/export.xml", "w") as member,
+    ):
+        member.write(EXPORT_HEAD.encode())
+        for i in range(0, n_records, 1000):
+            member.write(
+                "".join(
+                    line.replace("{d}", f"{(i + j) % 28 + 1:02d}") for j in range(1000)
+                ).encode()
+            )
+        member.write(b"</HealthData>")
+    assert path.stat().st_size > 20 * 1024 * 1024
+    tracemalloc.start()
+    try:
+        with path.open("rb") as fh:
+            agg = apple_health.parse_export_file(fh, ALL)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert agg.counts["used_records"] == n_records
+    assert peak < 5 * 1024 * 1024, peak
+
+
+def test_ingest_token_check_is_a_keyed_hash_lookup():
+    """The token is never compared in clear: only its HMAC goes to the DB."""
+    import inspect
+
+    src = inspect.getsource(apple_health.lookup)
+    assert "token_hash(token)" in src and "live_device_token(token_hash=" in src
+    assert apple_health.token_hash("ah_" + "a" * 43) != apple_health.token_hash("ah_" + "b" * 43)
+
+
+async def test_refused_ingest_requests_spend_the_per_ip_limiter():
+    """Every request of the ingest class costs the per-IP bucket, also the
+    ones the route then refuses with 404 (an unknown token)."""
+    answered = []
+
+    async def app(scope, receive, send):
+        answered.append(scope["path"])
+        await send({"type": "http.response.start", "status": 404, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    limits = dict(ratelimit.DEFAULTS)
+    c = limits[ratelimit.INGEST]
+    limits[ratelimit.INGEST] = ratelimit.ClassLimits(
+        ratelimit.Limit(3, 3), c.global_, c.anon_global, c.max_body_bytes
+    )
+    mw = ratelimit.RateLimitMiddleware(
+        app, config=ratelimit.RateLimitConfig(classes=limits), clock=lambda: 1000.0
+    )
+    statuses = []
+    for i in range(5):
+        sent = []
+
+        async def send(msg, sent=sent):
+            sent.append(msg)
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/ingest/apple-health",
+            "client": ("198.51.100.9", 1000 + i),
+            "headers": [(b"authorization", f"Bearer ah_{'Q' * 42}{i}".encode())],
+        }
+        await mw(scope, receive, send)
+        statuses.append(sent[0]["status"])
+    assert statuses == [404, 404, 404, 429, 429] and len(answered) == 3

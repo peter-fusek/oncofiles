@@ -16,6 +16,25 @@ from ._tenant import require_patient_id
 
 # connector ids of device_ingest_tokens / device_source_settings.source
 DEVICE_SOURCES = ("apple_health",)
+# device_source_settings.import_state: the export upload in the background
+IMPORT_STATES = ("running", "done", "failed", "interrupted")
+# device_source_settings.import_code: the result of the last import
+IMPORT_CODES = (
+    "ok",
+    "restart",
+    "cancelled",
+    "internal",
+    "not_zip_or_xml",
+    "zip_unreadable",
+    "zip_too_many_members",
+    "export_xml_not_found",
+    "zip_encrypted",
+    "zip_ratio",
+    "xml_too_large",
+    "xml_malformed",
+    "not_an_apple_health_export",
+    "entity_declaration",
+)
 
 _NOW = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
 
@@ -95,7 +114,9 @@ class DeviceSourcesMixin(DatabaseBase):
 
     async def get_device_source_settings(self, *, patient_id: str, source: str) -> dict | None:
         async with self.db.execute(
-            """SELECT enabled, metrics_json, last_import_at, last_import_json, updated_at
+            """SELECT enabled, metrics_json, last_import_at, last_import_json, import_uuid,
+                      import_state, import_code, import_started_at, import_finished_at,
+                      updated_at
                  FROM device_source_settings WHERE patient_id = ? AND source = ?""",
             (patient_id, source),
         ) as cursor:
@@ -126,3 +147,49 @@ class DeviceSourcesMixin(DatabaseBase):
             (at, counts_json, patient_id, source),
         )
         await self.db.commit()
+
+    async def start_device_import(
+        self, *, patient_id: str, source: str, import_uuid: str, now: str
+    ) -> bool:
+        """Mark an export import ``running`` unless one already runs for this
+        patient (conditional UPDATE); False = one is running."""
+        cursor = await self.db.execute(
+            f"""UPDATE device_source_settings
+                   SET import_uuid = ?, import_state = 'running', import_code = NULL,
+                       import_started_at = ?, import_finished_at = NULL, updated_at = {_NOW}
+                 WHERE patient_id = ? AND source = ?
+                   AND (import_state IS NULL OR import_state != 'running')""",
+            (import_uuid, now, patient_id, source),
+        )
+        await self.db.commit()
+        return bool(cursor.rowcount)
+
+    async def finish_device_import(
+        self, *, patient_id: str, source: str, import_uuid: str, state: str, code: str, now: str
+    ) -> bool:
+        """End THIS import (matched by its id) with ``state`` and a code."""
+        if state not in IMPORT_STATES:
+            raise ValueError("unknown import state")
+        if code not in IMPORT_CODES:
+            code = "internal"
+        cursor = await self.db.execute(
+            f"""UPDATE device_source_settings
+                   SET import_state = ?, import_code = ?, import_finished_at = ?,
+                       updated_at = {_NOW}
+                 WHERE patient_id = ? AND source = ? AND import_uuid = ?""",
+            (state, code, now, patient_id, source, import_uuid),
+        )
+        await self.db.commit()
+        return bool(cursor.rowcount)
+
+    async def mark_interrupted_device_imports(self, *, now: str) -> int:
+        """At startup: every import still ``running`` was cut by a restart."""
+        cursor = await self.db.execute(
+            f"""UPDATE device_source_settings
+                   SET import_state = 'interrupted', import_code = 'restart',
+                       import_finished_at = ?, updated_at = {_NOW}
+                 WHERE import_state = 'running'""",
+            (now,),
+        )
+        await self.db.commit()
+        return int(cursor.rowcount or 0)

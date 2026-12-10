@@ -296,6 +296,14 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
     db = Database(DATABASE_PATH)
     await db.connect()
     await db.migrate()
+    # #1305: an Apple Health import cut by the previous shutdown is marked
+    # interrupted (the caregiver uploads again).
+    try:
+        from oncofiles import apple_health as _apple_health
+
+        await _apple_health.mark_interrupted(db)
+    except Exception as exc:
+        logger.warning("apple_health: could not mark interrupted imports (%s)", type(exc).__name__)
     # #510: rehydrate the in-memory dashboard-session revocation set from
     # the persisted table so revocations survive Railway restarts.
     try:
@@ -8851,14 +8859,23 @@ async def api_apple_health_import(request: Request) -> JSONResponse:
     (``apple_health.parse_export_file``, no DB in the worker) and only the
     selected metrics are stored per day through ``device_store``.
 
+    Infra review: the anonymous temp file lives on the data volume
+    (``apple_health.tmp_dir``, ``<DATA_DIR>/tmp-ingest``, never /tmp) and is
+    never visible on disk. Once the body is fully on disk the answer is
+    **202** ``{"status": "accepted", "import_id"}`` and parse + store run as a
+    background task (the file and the held lock move into it), so nothing
+    outlasts the proxy timeouts; ``GET /api/apple-health`` reports the state
+    (running / done / failed / interrupted + a code). One running import per
+    patient (409 ``import_running``); a restart marks it ``interrupted``.
+
     Fairness (security review): the read holds no shared lock. At most
     ``IMPORT_READ_SLOTS`` uploads are read at once and one per patient (full
     or a second upload of the same patient = 429 busy, nothing read); each
     read runs under ``IMPORT_READ_DEADLINE_S`` (408) and the size cap (413;
     the rate limiter caps the declared body first,
     ``RATE_LIMIT_DEVICE_IMPORT_MAX_BODY_BYTES``). Only parse + store take the
-    process-wide import lock, waiting at most ``IMPORT_LOCK_WAIT_S`` (then
-    429 busy). The answer is counts only."""
+    process-wide import lock (held by the background task), waiting at most
+    ``IMPORT_LOCK_WAIT_S`` (then 429 busy)."""
     err = _check_dashboard_auth(request)
     if err:
         return err
@@ -8875,7 +8892,6 @@ async def api_apple_health_import(request: Request) -> JSONResponse:
     bad_origin = _cross_origin(request)
     if bad_origin is not None:
         return bad_origin
-    import tempfile
 
     from oncofiles import apple_health
 
@@ -8887,54 +8903,63 @@ async def api_apple_health_import(request: Request) -> JSONResponse:
     if _declared_too_large(request, apple_health.UPLOAD_MAX_BYTES):
         return JSONResponse({"error": "body_too_large"}, status_code=413)
     busy = JSONResponse({"error": "busy"}, status_code=429, headers={"Retry-After": "60"})
+    if (current["row"] or {}).get("import_state") == "running":
+        return _apple_health_response({"ok": False, "code": "import_running"})
     if not apple_health.claim_import_slot(patient_id):
         return busy
+    fh = apple_health.new_import_file()
+    handed_over = False
     try:
-        with tempfile.TemporaryFile() as fh:
-            size = 0
-            try:
-                async with asyncio.timeout(apple_health.IMPORT_READ_DEADLINE_S):
-                    async for chunk in request.stream():
-                        size += len(chunk)
-                        if size > apple_health.UPLOAD_MAX_BYTES:
-                            return JSONResponse({"error": "body_too_large"}, status_code=413)
-                        fh.write(chunk)
-            except TimeoutError:
-                return JSONResponse({"error": "request timeout"}, status_code=408)
-            if size == 0:
-                return JSONResponse({"error": "empty_body"}, status_code=400)
-            fh.seek(0)
-            lock = apple_health.import_lock()
-            try:
-                async with asyncio.timeout(apple_health.IMPORT_LOCK_WAIT_S):
-                    await lock.acquire()
-            except TimeoutError:
-                return busy
-            try:
-                codes = apple_health.enabled_codes(current["metrics"])
-                try:
-                    agg = await asyncio.to_thread(apple_health.parse_export_file, fh, codes)
-                except apple_health.ExportError as exc:
-                    logger.info("apple_health: export refused code=%s", exc.args[0])
-                    return JSONResponse({"error": str(exc.args[0])}, status_code=400)
-                items = agg.items()
-                try:
-                    stored = await apple_health.store_items(
-                        db_inst, patient_id=patient_id, items=items, via="export"
-                    )
-                except Exception:
-                    logger.exception("API apple-health import store error")
-                    return JSONResponse({"error": "internal error"}, status_code=500)
-            finally:
-                lock.release()
+        size = 0
+        try:
+            async with asyncio.timeout(apple_health.IMPORT_READ_DEADLINE_S):
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > apple_health.UPLOAD_MAX_BYTES:
+                        return JSONResponse({"error": "body_too_large"}, status_code=413)
+                    fh.write(chunk)
+        except TimeoutError:
+            return JSONResponse({"error": "request timeout"}, status_code=408)
+        if size == 0:
+            return JSONResponse({"error": "empty_body"}, status_code=400)
+        fh.seek(0)
+        lock = apple_health.import_lock()
+        try:
+            async with asyncio.timeout(apple_health.IMPORT_LOCK_WAIT_S):
+                await lock.acquire()
+        except TimeoutError:
+            return busy
+        import_ref = apple_health.new_import_ref()
+        try:
+            started = await db_inst.start_device_import(
+                patient_id=patient_id,
+                source=apple_health.SOURCE,
+                import_uuid=import_ref,
+                now=apple_health._iso(apple_health._now()),
+            )
+        except Exception:
+            lock.release()
+            logger.exception("API apple-health import start error")
+            return JSONResponse({"error": "internal error"}, status_code=500)
+        if not started:
+            lock.release()
+            return _apple_health_response({"ok": False, "code": "import_running"})
+        apple_health.start_background_import(
+            db_inst,
+            patient_id=patient_id,
+            import_uuid=import_ref,
+            fh=fh,
+            codes=apple_health.enabled_codes(current["metrics"]),
+            lock=lock,
+        )
+        handed_over = True
     finally:
         apple_health.release_import_slot(patient_id)
-    logger.info(
-        "apple_health: export import records=%d items=%d inserted=%d versioned=%d",
-        agg.counts.get("records", 0), len(items), stored["inserted"], stored["versioned"],
-    )  # fmt: skip
+        if not handed_over:
+            fh.close()
     return JSONResponse(
-        {"ok": True, "read": agg.counts, "items": len(items), **stored},
+        {"status": "accepted", "import_id": import_ref},
+        status_code=202,
         headers={"Cache-Control": "no-store"},
     )
 

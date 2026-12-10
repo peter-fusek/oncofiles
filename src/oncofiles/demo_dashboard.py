@@ -796,6 +796,7 @@ def _apple_health_demo() -> dict:
             "kept_protected": 0,
             "skipped": {},
         },
+        "import": None,
     }
 
 

@@ -93,7 +93,7 @@ CHUNK = 64 * 1024
 # Export upload fairness (security review): reads never hold the shared lock
 IMPORT_READ_SLOTS = 2  # uploads read at once (one per patient)
 IMPORT_READ_DEADLINE_S = 900.0  # a whole upload must arrive within this
-IMPORT_LOCK_WAIT_S = 5.0  # wait for parse + store of another import, then busy
+IMPORT_LOCK_WAIT_S = 5.0  # wait for the parse + store lock, then busy
 
 _import_reading: set[str] = set()
 _import_lock: tuple[object, asyncio.Lock] | None = None
@@ -120,12 +120,100 @@ def import_lock() -> asyncio.Lock:
     return _import_lock[1]
 
 
+TMP_DIR_NAME = "tmp-ingest"
+_BACKGROUND: set[asyncio.Task] = set()
+
+
+def tmp_dir():
+    """``<DATA_DIR>/tmp-ingest`` (0700), created on demand. Uploads land here
+    ONLY as anonymous ``tempfile.TemporaryFile`` objects: unlinked when they
+    are created, so nothing is ever visible on disk, nothing reaches a backup
+    and nothing needs a sweep or a delete call (#734 unchanged). On the data
+    volume, never in the container's /tmp (memory-backed, infra review)."""
+    import os
+    from pathlib import Path
+
+    from oncofiles import config
+
+    path = Path(config.DATA_DIR) / TMP_DIR_NAME
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(path, 0o700)
+    return path
+
+
+def new_import_file():
+    import tempfile
+
+    return tempfile.TemporaryFile(dir=tmp_dir())
+
+
+def new_import_ref() -> str:
+    """An opaque id for one export import (32 hex characters)."""
+    return secrets.token_hex(16)
+
+
+async def mark_interrupted(db) -> int:
+    """At startup: an import still ``running`` was cut by the restart; the
+    caregiver uploads again."""
+    n = await db.mark_interrupted_device_imports(now=_iso(_now()))
+    if n:
+        logger.warning("apple_health: marked %d import(s) interrupted by the restart", n)
+    return n
+
+
+def start_background_import(db, *, patient_id: str, import_uuid: str, fh, codes, lock) -> None:
+    """Run parse + store after the 202. ``fh`` (the anonymous temp file) and
+    the already-held ``lock`` move into the task, which closes and releases
+    them when it ends, whatever happens."""
+    task = asyncio.create_task(
+        _run_import(db, patient_id=patient_id, import_uuid=import_uuid, fh=fh, codes=codes,
+                    lock=lock)
+    )  # fmt: skip
+    _BACKGROUND.add(task)
+    task.add_done_callback(_BACKGROUND.discard)
+
+
+async def _run_import(db, *, patient_id: str, import_uuid: str, fh, codes, lock) -> None:
+    state, code = "failed", "internal"
+    try:
+        try:
+            agg = await asyncio.to_thread(parse_export_file, fh, codes)
+        except ExportError as exc:
+            code = str(exc.args[0])
+            logger.info("apple_health: export refused code=%s", code)
+            return
+        finally:
+            fh.close()
+        items = agg.items()
+        stored = await store_items(db, patient_id=patient_id, items=items, via="export")
+        state, code = "done", "ok"
+        logger.info(
+            "apple_health: export import records=%d items=%d inserted=%d versioned=%d",
+            agg.counts.get("records", 0), len(items), stored["inserted"], stored["versioned"],
+        )  # fmt: skip
+    except asyncio.CancelledError:
+        state, code = "interrupted", "cancelled"
+        raise
+    except Exception as exc:  # noqa: BLE001 - recorded as a code, never re-raised
+        logger.error("apple_health: export import failed (%s)", type(exc).__name__)
+    finally:
+        lock.release()
+        try:
+            await db.finish_device_import(
+                patient_id=patient_id, source=SOURCE, import_uuid=import_uuid,
+                state=state, code=code, now=_iso(_now()),
+            )  # fmt: skip
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("apple_health: import state write failed (%s)", type(exc).__name__)
+
+
 STATUS_BY_CODE = {
     "apple_health_unavailable": 503,
     "daily_limit": 429,
     "invalid_metrics": 400,
     "invalid_enabled": 400,
     "not_found": 404,
+    "import_running": 409,
 }
 
 _counters: dict[str, int] = {}
@@ -341,6 +429,17 @@ async def status(db, patient_id: str) -> dict:
         ),
         "last_import_at": row.get("last_import_at"),
         "last_import": last if isinstance(last, dict) else None,
+        "import": (
+            {
+                "id": row.get("import_uuid"),
+                "state": row.get("import_state"),
+                "code": row.get("import_code"),
+                "started_at": row.get("import_started_at"),
+                "finished_at": row.get("import_finished_at"),
+            }
+            if row.get("import_state")
+            else None
+        ),
     }
 
 

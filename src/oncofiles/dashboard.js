@@ -2302,6 +2302,7 @@
     var appleHealthData = null;
     var appleHealthToken = '';
     var appleHealthArmed = null;
+    var appleHealthPoll = null;
     var AH_GROUP_TEXT = {
       weight: ['Hmotnosť', 'Weight'],
       blood_pressure: ['Krvný tlak', 'Blood pressure'],
@@ -2322,7 +2323,12 @@
       export_xml_not_found: ['V súbore ZIP chýba export.xml.', 'The ZIP file has no export.xml.'],
       not_an_apple_health_export: ['Toto nie je export z aplikácie Zdravie.', 'This is not an export from the Health app.'],
       xml_malformed: ['Súbor je poškodený.', 'The file is damaged.'],
-      apple_health_unavailable: ['Apple Health je teraz vypnuté.', 'Apple Health is switched off right now.']
+      apple_health_unavailable: ['Apple Health je teraz vypnuté.', 'Apple Health is switched off right now.'],
+      import_running: ['Export sa ešte spracúva. Počkajte, kým sa dokončí.', 'An export is still being processed. Wait until it finishes.'],
+      zip_unreadable: ['Súbor ZIP sa nedá prečítať.', 'The ZIP file cannot be read.'],
+      zip_ratio: ['Súbor ZIP vyzerá podozrivo a odmietli sme ho.', 'The ZIP file looks suspicious and was refused.'],
+      xml_too_large: ['export.xml je príliš veľký.', 'export.xml is too large.'],
+      'request timeout': ['Nahrávanie trvalo príliš dlho. Skúste to cez Wi-Fi.', 'The upload took too long. Try over Wi-Fi.']
     };
 
     function appleHealthStatus(sk, en) {
@@ -2337,6 +2343,7 @@
       var card = document.getElementById('apple-health-card');
       if (card) card.hidden = true;
       appleHealthData = null;
+      if (appleHealthPoll) { clearTimeout(appleHealthPoll); appleHealthPoll = null; }
     }
 
     function renderAppleHealth(data) {
@@ -2389,9 +2396,26 @@
           sk.push('posledný import ' + fmtDateTime(data.last_import_at) + ': ' + n + ' nových alebo zmenených hodnôt, ' + (li.unchanged || 0) + ' bez zmeny');
           en.push('last import ' + fmtDateTime(data.last_import_at) + ': ' + n + ' new or changed values, ' + (li.unchanged || 0) + ' unchanged');
         }
+        var imp = data.import;
+        if (imp && imp.state === 'running') {
+          sk.push('export sa práve spracúva…');
+          en.push('the export is being processed…');
+        } else if (imp && imp.state === 'failed') {
+          var t = AH_ERROR_TEXT[imp.code] || ['Spracovanie exportu sa nepodarilo.', 'Processing the export failed.'];
+          sk.push(t[0]);
+          en.push(t[1]);
+        } else if (imp && imp.state === 'interrupted') {
+          sk.push('spracovanie exportu prerušil reštart servera, nahrajte ho prosím znova');
+          en.push('a server restart cut the export processing, please upload it again');
+        }
         setI18n(state, sk.join(' · '), en.join(' · '));
       }
       card.hidden = false;
+      // #1305: poll while an export import runs in the background
+      if (appleHealthPoll) { clearTimeout(appleHealthPoll); appleHealthPoll = null; }
+      if (!DEMO && data.import && data.import.state === 'running') {
+        appleHealthPoll = setTimeout(function () { appleHealthPoll = null; loadAppleHealth(); }, 5000);
+      }
     }
 
     async function loadAppleHealth() {
@@ -2531,9 +2555,10 @@
         var data = null;
         try { data = await resp.json(); } catch (e) { data = null; }
         if (!resp.ok || !data) { appleHealthError(data); return; }
-        var n = (data.inserted || 0) + (data.versioned || 0);
-        appleHealthStatus('Export je spracovaný: ' + n + ' nových alebo zmenených hodnôt, ' + (data.unchanged || 0) + ' bez zmeny.',
-          'The export is processed: ' + n + ' new or changed values, ' + (data.unchanged || 0) + ' unchanged.');
+        // 202: the file is on our server; it is read in the background and
+        // the card polls GET /api/apple-health until the import ends
+        appleHealthStatus('Súbor je nahraný a spracúva sa na pozadí. Výsledok sa tu zobrazí sám.',
+          'The file is uploaded and is being processed in the background. The result appears here by itself.');
         await loadAppleHealth();
       } catch (e) {
         appleHealthError(null);
