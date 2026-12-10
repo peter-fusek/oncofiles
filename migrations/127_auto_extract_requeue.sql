@@ -1,0 +1,13 @@
+-- #1137 follow-up: explicit, maintainer-triggered requeue of the automatic
+-- post-filing extraction (operator tool auto_extract_requeue).
+--
+--   requeued_at: when an operator last sent this stage back to the automatic
+--                stage (ISO, UTC); NULL = never. A requeued row is
+--                state 'failed', result_code 'requeued', attempts 0 and
+--                next_attempt_at = now, so the existing state machine picks
+--                it up. For a document indexed BEFORE AUTO_EXTRACT_SINCE a
+--                stage runs only while its row carries requeued_at (the
+--                old-document backfill is a per-call maintainer decision).
+--
+-- Additive only; no backfill; no row is ever deleted (#734).
+ALTER TABLE auto_extract_state ADD COLUMN requeued_at TEXT;

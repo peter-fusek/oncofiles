@@ -5236,12 +5236,18 @@ def _auto_patient_reason(pid: str) -> str | None:
     return None
 
 
-def _auto_due(row: dict | None, now: datetime) -> bool:
-    """Does this stage still need a run (no row, or a failed row that is due)?"""
+def _auto_due(row: dict | None, now: datetime, *, in_window: bool = True) -> bool:
+    """Does this stage still need a run (no row, or a failed row that is due)?
+
+    A document indexed before ``AUTO_EXTRACT_SINCE`` (``in_window`` false) runs
+    a stage only while an operator requeued it (``requeued_at``, see
+    ``auto_extract_requeue``)."""
     from oncofiles import auto_extract_loop as ax
 
     if row is None:
-        return True
+        return in_window
+    if not in_window and not row.get("requeued_at"):
+        return False
     if row.get("state") != "failed" or int(row.get("attempts") or 0) >= ax.MAX_ATTEMPTS:
         return False
     return str(row.get("next_attempt_at") or "") <= now.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -5325,6 +5331,7 @@ async def _auto_patient(db, pid: str, picked: list[dict], *, pre_store: str, par
     from oncofiles.curated import llm_lanes
 
     ids = {r["document_id"] for r in picked}
+    in_window = {r["document_id"]: bool(r.get("in_window", 1)) for r in picked}
     docs = [d for d in await db.curated_reocr_candidates(patient_id=pid) if d["id"] in ids]
     counts["documents"] += len(docs)
     for stage in ax.STAGES:
@@ -5338,7 +5345,7 @@ async def _auto_patient(db, pid: str, picked: list[dict], *, pre_store: str, par
         for d in docs:
             if stage in ax.stages_for(d.get("category")):
                 row = (await db.auto_extract_states(patient_id=pid, document_id=d["id"])).get(stage)
-                if _auto_due(row, now):
+                if _auto_due(row, now, in_window=in_window.get(d["id"], True)):
                     todo.append(d)
         if not todo:
             continue
@@ -5406,6 +5413,190 @@ async def auto_extract_pass(db) -> Counter:
                                    parallel=cfg.parallel_docs, now=now, counts=counts):  # fmt: skip
             break
     return counts
+
+
+# ── explicit requeue of the automatic stage (#1137 follow-up) ──────────
+#
+# Nothing re-runs a finished automatic stage by itself (the stored extractor
+# version is never compared). After a vocabulary or extractor improvement a
+# maintainer sends chosen documents back with this operator tool; the
+# old-document backfill (documents indexed before AUTO_EXTRACT_SINCE) is a
+# separate, explicit choice per call. Rows only change state (#734).
+
+REQUEUE_MAX_DOCS = 50
+REQUEUE_BACKFILL_MAX = 200
+REQUEUE_REASON_MAX = 200
+
+
+async def _audit_auto_extract_requeue(db, pid: str, out: dict, *, caller_hash) -> None:
+    from oncofiles.models import ActivityLogEntry
+
+    try:
+        await db.insert_activity_log(
+            ActivityLogEntry(
+                patient_id=pid,
+                session_id="auto-extract-requeue",
+                agent_id="mcp",
+                tool_name="auto_extract_requeue",
+                input_summary=json.dumps(
+                    {
+                        "caller_email_hash": caller_hash,
+                        "dry_run": False,
+                        "mode": out.get("mode"),
+                        "stages": out.get("stages"),
+                    }
+                ),  # fmt: skip
+                output_summary=json.dumps({k: out.get(k) for k in ("counts", "remaining")}),
+                duration_ms=0,
+                status="ok",
+                tags='["auto_extract","curated","1137"]',
+            )
+        )
+    except Exception:
+        logger.exception("could not write the activity_log row for an auto extract requeue")
+
+
+async def auto_extract_requeue_for(
+    db, pid: str, *, document_ids: list[int] | None = None, stages=("lab", "clinical"),
+    include_before_since: bool = False, dry_run: bool = True, caller_hash: str | None = None,
+) -> dict:  # fmt: skip
+    """Plan (and with ``dry_run`` false apply) a requeue of the automatic
+    post-filing extraction for ONE patient; see ``auto_extract_requeue``.
+    Returns counts and document ids only."""
+    from oncofiles import auto_extract_loop as ax
+
+    cfg = ax.settings()
+    wanted = tuple(dict.fromkeys(str(x).strip().lower() for x in (stages or ())))
+    if not wanted or any(x not in ax.STAGES for x in wanted):
+        return {"error": "stages must be a non-empty subset of " + ", ".join(ax.STAGES)}
+    out: dict = {"dry_run": dry_run, "stages": list(wanted),
+                 "auto_extract": {"enabled": cfg.enabled, "since": cfg.since}}  # fmt: skip
+    if document_ids is not None:
+        try:
+            ids = list(dict.fromkeys(int(i) for i in document_ids))
+        except (TypeError, ValueError):
+            return {"error": "document_ids must be integers"}
+        if not ids:
+            return {"error": "document_ids is empty"}
+        if len(ids) > REQUEUE_MAX_DOCS:
+            return {"error": f"too many documents: at most {REQUEUE_MAX_DOCS} document_ids "
+                    f"per call, got {len(ids)}"}  # fmt: skip
+        rows, _ = await db.auto_extract_requeue_targets(patient_id=pid, document_ids=ids)
+        missing = sorted(set(ids) - {r["document_id"] for r in rows})
+        if missing:  # another patient's id looks exactly like an unknown one
+            return {"error": "not_found", "document_ids": missing,
+                    "message": "nothing was changed"}  # fmt: skip
+        out["mode"] = "documents"
+        remaining = 0
+    else:
+        if not include_before_since:
+            return {"error": "document_ids is required; the old-document backfill needs "
+                    "include_before_since=true (a maintainer decision per call)"}  # fmt: skip
+        if cfg.since is None:
+            return {"error": "since_missing: AUTO_EXTRACT_SINCE is unset or unreadable, so "
+                    "'filed before it' is undefined; nothing was changed"}  # fmt: skip
+        rows, total = await db.auto_extract_requeue_targets(
+            patient_id=pid, before=cfg.since, limit=REQUEUE_BACKFILL_MAX
+        )
+        out["mode"] = "backfill_before_since"
+        remaining = max(0, total - len(rows))
+    per_stage = {st: {"requeue": [], "insert": []} for st in wanted}
+    not_curated: list[int] = []
+    not_applicable: list[int] = []
+    items: list[tuple[int, str]] = []
+    for r in rows:
+        doc_id = int(r["document_id"])
+        if not r.get("curated"):
+            not_curated.append(doc_id)
+            continue
+        stages_here = [st for st in wanted if st in ax.stages_for(r.get("category"))]
+        if not stages_here:
+            not_applicable.append(doc_id)
+            continue
+        existing = await db.auto_extract_states(patient_id=pid, document_id=doc_id)
+        for st in stages_here:
+            per_stage[st]["requeue" if st in existing else "insert"].append(doc_id)
+            items.append((doc_id, st))
+    out["per_stage"] = {st: {"requeue": len(v["requeue"]), "insert": len(v["insert"]),
+                             "document_ids": sorted(set(v["requeue"] + v["insert"]))}
+                        for st, v in per_stage.items()}  # fmt: skip
+    out["not_curated"] = not_curated
+    out["not_applicable"] = not_applicable
+    out["remaining"] = remaining
+    out["counts"] = {
+        "documents": len({d for d, _ in items}),
+        "stage_rows": len(items),
+        "not_curated": len(not_curated),
+        "not_applicable": len(not_applicable),
+    }
+    if dry_run:
+        out["result"] = "previewed"
+        return out
+    if reason := patient_work_reason(pid):
+        return {**out, "error": "busy", "reason": reason, "message": "nothing was changed"}
+    applied = await db.requeue_auto_extract(patient_id=pid, items=items) if items else {
+        "requeued": 0, "inserted": 0}  # fmt: skip
+    out["counts"].update(applied)
+    out["result"] = "requeued"
+    # counts only: the patient is in the activity_log row, not the log line
+    logger.info("auto_extract requeue: %s", out["counts"])
+    await _audit_auto_extract_requeue(db, pid, out, caller_hash=caller_hash)
+    return out
+
+
+async def auto_extract_requeue(
+    ctx: Context,
+    patient_slug: str,
+    document_ids: list[int] | None = None,
+    stages: list[str] | None = None,
+    include_before_since: bool = False,
+    dry_run: bool = True,
+    reason: str = "",
+) -> str:
+    """ADMIN: send curated documents back to the automatic post-filing
+    extraction (#1137), e.g. after a vocabulary or extractor improvement.
+
+    Nothing re-runs a finished automatic stage by itself; this is the explicit
+    way. With ``document_ids`` (at most 50): those documents of THIS patient
+    (an id of another patient is ``not_found`` and nothing changes). Without
+    them the call is refused unless ``include_before_since=true``, which takes
+    the patient's curated documents indexed before AUTO_EXTRACT_SINCE that the
+    automatic stage never touched (at most 200 per call, ``remaining`` says
+    how many more): the old-document backfill, a maintainer decision per call.
+
+    Each applicable stage (``stages``, default lab and clinical; a stage the
+    document's category does not get is skipped) is set to state ``failed``,
+    code ``requeued``, attempts 0, due now; a missing row is inserted. No row
+    is ever deleted. The loop still runs only with AUTO_EXTRACT_ENABLED=true
+    and still waits while the patient is busy. Dry run (default) reports
+    counts per stage and the document ids; a real run (dry_run=false) needs
+    ``reason`` (at most 200 characters, never stored or logged), is refused
+    while any curated work of the patient runs, and writes one activity_log
+    row (counts, stages, caller hash). ``patient_slug`` is required.
+    """
+    from oncofiles.tools._helpers import _require_admin_or_raise
+
+    try:
+        _require_admin_or_raise("auto_extract_requeue")
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)})
+    if not (patient_slug or "").strip():
+        return json.dumps({"error": "patient_slug is required"})
+    reason = (reason or "").strip()
+    if not dry_run:
+        if not reason:
+            return json.dumps({"error": "reason is required with dry_run=false"})
+        if len(reason) > REQUEUE_REASON_MAX:
+            return json.dumps({"error": f"reason is too long: at most {REQUEUE_REASON_MAX} "
+                               "characters"})  # fmt: skip
+    pid = await _resolve_patient_id(patient_slug, ctx)
+    out = await auto_extract_requeue_for(
+        _get_db(ctx), pid, document_ids=document_ids,
+        stages=tuple(stages) if stages is not None else ("lab", "clinical"),
+        include_before_since=bool(include_before_since), dry_run=bool(dry_run),
+        caller_hash=caller_email_hash(_caller_email()),
+    )  # fmt: skip
+    return json.dumps(out, ensure_ascii=False, default=str)
 
 
 async def curated_lab_extract(
@@ -7831,3 +8022,7 @@ def register(mcp):
     # sidecars; dry run by default, never scheduled
     mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False,
                           "openWorldHint": False})(curated_fact_review_backfill)  # fmt: skip
+    # admin, user-invoked (#1137): requeues automatic extraction stages (state
+    # change only, never a delete); dry run by default, never scheduled
+    mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False,
+                          "openWorldHint": False})(auto_extract_requeue)  # fmt: skip
