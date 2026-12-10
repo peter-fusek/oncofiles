@@ -5503,7 +5503,8 @@ async def auto_extract_requeue_for(
         "requeued": 0, "inserted": 0}  # fmt: skip
     out["counts"].update(applied)
     out["result"] = "requeued"
-    logger.info("auto_extract requeue %s: %s", pid[:8], out["counts"])
+    # counts only: the patient is in the activity_log row, not the log line
+    logger.info("auto_extract requeue: %s", out["counts"])
     await _audit_auto_extract_requeue(db, pid, out, caller_hash=caller_hash)
     return out
 
