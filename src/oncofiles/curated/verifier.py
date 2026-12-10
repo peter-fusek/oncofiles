@@ -103,7 +103,14 @@ from oncofiles.curated.reread_verify import date_printed
 # row with that LOINC when the label maps to nothing (metadata ``code_source:
 # loinc``), and contradicting the label's code is ``loinc_mismatch``. Every
 # other rule is unchanged; the clinical verifier is not changed.
-VERIFIER_VERSION = 8
+# v9 (#1248, #814): national lab item labels. A label of the form
+# ``<analyte>_<specimen>[ Qn|Ql[ <method>]]`` ("Xyz_S/P Qn IA") is also looked
+# up as ``<analyte>`` alone (``label_keys``, ``_NATIONAL_ITEM``). Specimens are
+# a fixed generic list, the method one short upper-case token, so a label with
+# an underscore of another shape is looked up exactly as before. A printed
+# LOINC no code carries never blocks the label's own mapping (unchanged rule,
+# now pinned by tests). Every other rule is unchanged.
+VERIFIER_VERSION = 9
 
 # Document categories that ARE lab sheets: their printed report / issue date
 # is the result's date as the lab states it. On every other known category
@@ -686,6 +693,15 @@ _BRACKET_ABBR = re.compile(r"\[\s*([^\[\]]{1,12}?)\s*\]")  # "Hemoglobín [HGB]"
 _SPECIMEN_PREFIX = re.compile(r"^(U-?SED|[SPB])\s*-\s*", re.I)  # "U-SED - X", "P- PT- INR"
 _HYPHEN_SPACING = re.compile(r"\s*-\s*")
 _PARENTHESISED = re.compile(r"^\([^()]*\)$")  # "(U-SED)": a section marker alone
+# National lab item naming (#1248): "<analyte>_<specimen>[ Qn|Ql[ <method>]]",
+# e.g. "Xyz_S/P Qn IA". Specimen codes are generic (serum, plasma, blood,
+# urine, secretion, CSF, …), joined by "/"; the method is one short upper-case
+# token. Generic: no test names here, the analyte is matched as vocabulary data.
+_SPECIMEN = r"(?:S|P|B|U|Sec|Ser|Pl|Bld|Ur|CSF|Csf|Moč)"
+_NATIONAL_ITEM = re.compile(
+    rf"^(?P<analyte>[^_\s](?:[^_]{{0,38}}[^_\s])?)_{_SPECIMEN}(?:/{_SPECIMEN})*"
+    r"(?: (?:Qn|Ql)(?: [A-Z][A-Z0-9]{0,5})?)?$"
+)
 
 
 def strip_marker(label: str | None) -> str:
@@ -707,10 +723,14 @@ def label_keys(label: str | None) -> list[str]:
     square brackets and the label without it, then each of those with the
     dash after a specimen prefix normalised: ``U-SED-X`` / ``U-SED - X`` →
     ``USED - X`` (the vocabulary's form, never the bare ``X``), ``P- PT- INR``
-    → ``PT-INR``.
+    → ``PT-INR``. A national lab item label ``<analyte>_<specimen>[ Qn|Ql
+    [ <method>]]`` (#1248) also tries ``<analyte>`` alone, right after the
+    label itself.
     ``norm_label`` still applies to every key (accents, case, S-/P-/B-)."""
     base = strip_marker(label)
     keys = [base]
+    if nm := _NATIONAL_ITEM.match(base):
+        keys.append(nm.group("analyte"))
     if m := _BRACKET_ABBR.search(base):
         keys += [m.group(1), ws(_BRACKET_ABBR.sub(" ", base))]
     for key in list(keys):

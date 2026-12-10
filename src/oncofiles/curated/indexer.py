@@ -67,7 +67,10 @@ INDEX_ENGINE = "curated-sidecar"
 # v32: the sidecar's lesion link decisions (#1108, front-matter key
 #      lesion_link_review) are kept in structured_metadata.curated and
 #      restored into lesion_link_reviews; sidecar_sha leaves that line out too
-INDEX_VERSION = 32
+# v33: fact_codes gains PSA, PSA_FREE, PSA_FREE_RATIO and TESTO with their
+#      aliases (migration 126, #1248): the lab rule parsers may code these
+#      labels now
+INDEX_VERSION = 33
 TEXT_SOURCE_EXTS = {"md", "txt", "csv", "json"}
 MAX_TEXT_SOURCE_BYTES = 512 * 1024
 _PAGE_RE = re.compile(r"^<!-- page (\d+) -->\s*$", re.M)
