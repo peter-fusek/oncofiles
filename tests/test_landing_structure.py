@@ -327,7 +327,7 @@ def _faq_json_ld() -> list[tuple[str, str]]:
 
 def test_faq_json_ld_equals_the_visible_faq():
     visible, structured = _visible_faq(), _faq_json_ld()
-    assert len(visible) == 15
+    assert len(visible) == 16
     assert visible == structured
 
 
@@ -357,7 +357,7 @@ def test_faq_keeps_every_question_of_both_earlier_lists():
         assert q in questions, q
     start = LANDING.index('<div class="faq">')
     faq = LANDING[start : LANDING.index("<!-- /faq -->", start)]
-    assert faq.count("<details") == 15 == faq.count("<summary>")
+    assert faq.count("<details") == 16 == faq.count("<summary>")
     assert len(re.findall(r"\sdata-sk=", faq)) == len(re.findall(r"\sdata-en=", faq))
     # one answer (the Claude.ai address + the Claude Code command, #1172): SK, EN, shown text
     assert html.unescape(faq).count("oncofiles.com/mcp") == 6

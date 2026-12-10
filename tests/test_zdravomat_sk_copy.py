@@ -114,7 +114,7 @@ def test_social_meta_tags_have_slovak_twins():
 def test_slovak_json_ld_faq_equals_the_visible_slovak_faq():
     visible = _visible_sk_faq()
     structured = [(q["name"], q["acceptedAnswer"]["text"]) for q in _item("FAQPage")["mainEntity"]]
-    assert len(visible) == 15
+    assert len(visible) == 16
     assert visible == structured
 
 
