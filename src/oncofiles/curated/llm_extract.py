@@ -632,29 +632,84 @@ def evidence_shape(evidence: str | None, page_text: str | None, known: frozenset
     }
 
 
-def unverified_items_masked(facts: list[dict], shapes: list[dict | None]) -> tuple[list[dict], int]:
-    """(items, omitted) for ONE document: every fact that is not ``machine``
-    (after the transcription reasons were inherited), with its page, reason
-    codes, code (when mapped) and its ``evidence_shape`` (``shapes`` is
-    aligned with ``facts`` by ``extract_document``). At most
-    ``UNVERIFIED_DIAG_MAX`` items; the rest are counted as omitted."""
+def diag_reason_codes() -> frozenset[str]:
+    """Every reason code an unverified lab item can carry: the verifier's
+    ``REASONS``, the transcription reasons and the model-proposed code
+    (#814). ``diag_reasons`` must name only these."""
+    from oncofiles.curated import verifier
+    from oncofiles.curated.llm_code_proposals import PROPOSAL_REASON
+
+    return frozenset(verifier.REASONS) | verifier.TRANSCRIPTION_REASONS | {PROPOSAL_REASON}
+
+
+def diag_reasons_error(value) -> str | None:
+    """None when ``value`` is a valid ``diag_reasons`` (null, or a non-empty
+    list of known reason codes), else the error text."""
+    if value is None:
+        return None
+    known = diag_reason_codes()
+    if (not isinstance(value, list) or not value or len(value) > len(known)
+            or not all(isinstance(v, str) for v in value)):  # fmt: skip
+        return "diag_reasons must be null or a non-empty list of reason codes"
+    unknown = sorted({v for v in value if v not in known})
+    if unknown:
+        return f"diag_reasons: unknown reason code(s) {unknown}; known: {sorted(known)}"
+    return None
+
+
+def _round_robin(items: list[dict]) -> list[dict]:
+    """``items`` interleaved by reason so a rare reason never vanishes behind a
+    common one: each item belongs to its rarest reason in the document (ties by
+    name; no reason = the group ""), groups ordered by frequency descending
+    (ties by name), and the order takes one item of each group in turn, page
+    order within a group."""
+    freq: Counter = Counter(r for it in items for r in it["reasons"])
+    groups: dict[str, list[dict]] = {}
+    for it in items:
+        key = min(it["reasons"], key=lambda r: (freq[r], r)) if it["reasons"] else ""
+        groups.setdefault(key, []).append(it)
+    ordered = sorted(groups.items(), key=lambda kv: (-(freq[kv[0]] or len(kv[1])), kv[0]))
     out: list[dict] = []
-    omitted = 0
+    depth = max((len(g) for g in groups.values()), default=0)
+    for k in range(depth):
+        out.extend(g[k] for _, g in ordered if k < len(g))
+    return out
+
+
+def unverified_items_masked(
+    facts: list[dict], shapes: list[dict | None], *, diag_reasons=None
+) -> tuple[list[dict], int, dict[str, int]]:
+    """(items, omitted, omitted by reason) for ONE document: every fact that
+    is not ``machine`` (after the transcription reasons were inherited), with
+    its page, reason codes, code (when mapped) and its ``evidence_shape``
+    (``shapes`` is aligned with ``facts`` by ``extract_document``).
+
+    Order (at most ``UNVERIFIED_DIAG_MAX`` items are listed): with
+    ``diag_reasons`` the items carrying any of those reasons come first and
+    fill the cap before the others; within each part ``_round_robin`` (one
+    item per reason in turn, reasons by frequency descending). The omitted
+    items are counted in total and per reason (an item counts under each of
+    its reasons; ``none`` = no reason)."""
+    items: list[dict] = []
     for i, f in enumerate(facts):
         if f.get("verification") == "machine":
             continue
-        if len(out) >= UNVERIFIED_DIAG_MAX:
-            omitted += 1
-            continue
         shape = shapes[i] if i < len(shapes) and isinstance(shapes[i], dict) else {}
-        item = {
+        items.append({
             "page": _page(f),
             "reasons": list((f.get("metadata") or {}).get("unverified_reasons") or []),
             "code": f.get("code") or None,
             **shape,
-        }
-        out.append(item)
-    return out, omitted
+        })  # fmt: skip
+    wanted = set(diag_reasons or ())
+    first = [it for it in items if wanted.intersection(it["reasons"])]
+    rest = [it for it in items if not wanted.intersection(it["reasons"])]
+    ordered = _round_robin(first) + _round_robin(rest)
+    out, dropped = ordered[:UNVERIFIED_DIAG_MAX], ordered[UNVERIFIED_DIAG_MAX:]
+    by_reason: Counter = Counter()
+    for it in dropped:
+        by_reason.update(it["reasons"] or ["none"])
+    return out, len(dropped), dict(sorted(by_reason.items()))
 
 
 def _number_shapes(text: str | None) -> list[str]:

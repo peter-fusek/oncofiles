@@ -15,6 +15,7 @@ import inspect
 import json
 import re
 import threading
+from collections import Counter
 from unittest.mock import MagicMock
 
 from oncofiles import config, pre_store
@@ -111,9 +112,79 @@ def test_items_and_pairs_are_capped():
               "metadata": {"unverified_reasons": ["label_unmapped"]}}
              for _ in range(llm_extract.UNVERIFIED_DIAG_MAX + 4)]  # fmt: skip
     facts.append({"verification": "machine", "metadata": {}})
-    items, omitted = llm_extract.unverified_items_masked(facts, [])
+    items, omitted, by_reason = llm_extract.unverified_items_masked(facts, [])
     assert len(items) == llm_extract.UNVERIFIED_DIAG_MAX and omitted == 4
+    assert by_reason == {"label_unmapped": 4}
     assert items[0] == {"page": 1, "reasons": ["label_unmapped"], "code": None}
+
+
+def _unverified(reasons: list[str], page: int = 1) -> dict:
+    return {"verification": "unverified", "page_number": page, "code": None,
+            "metadata": {"unverified_reasons": reasons}}  # fmt: skip
+
+
+# the production shape: one common reason fills the cap ahead of a rare one
+CROWDED = (
+    [_unverified(["label_unmapped"], page=1)] * 70
+    + [_unverified(["evidence_not_found", "label_unmapped"], page=2)] * 22
+    + [_unverified([], page=3)] * 2
+)
+# pages of the reason groups, by frequency descending (one item each per round)
+PAGE_GROUPS = sorted({it["page_number"] for it in CROWDED})
+
+
+def test_without_a_filter_rare_reasons_are_interleaved_not_hidden():
+    items, omitted, by_reason = llm_extract.unverified_items_masked(CROWDED, [])
+    cap = llm_extract.UNVERIFIED_DIAG_MAX
+    assert len(items) == cap and omitted == len(CROWDED) - cap
+    # one item per reason group in turn, groups by frequency descending:
+    # label_unmapped (70) first, then evidence_not_found (22), then no reason
+    first_round = [it["page"] for it in items[: len(PAGE_GROUPS)]]
+    assert first_round == PAGE_GROUPS
+    shown = Counter(it["page"] for it in items)
+    assert shown[2] == 22 and "evidence_not_found" not in by_reason  # all 22 shown
+    assert shown[3] == 2 and "none" not in by_reason
+    assert by_reason["label_unmapped"] == omitted  # every omitted item carries it
+
+
+def test_diag_reasons_fill_the_cap_first_and_omitted_is_split_by_reason():
+    items, omitted, by_reason = llm_extract.unverified_items_masked(
+        CROWDED, [], diag_reasons=["evidence_not_found"]
+    )
+    cap = llm_extract.UNVERIFIED_DIAG_MAX
+    assert [it["page"] for it in items[:22]] == [2] * 22  # all 22 listed first
+    assert len(items) == cap and omitted == len(CROWDED) - cap
+    assert "evidence_not_found" not in by_reason
+    assert by_reason["label_unmapped"] + by_reason.get("none", 0) >= omitted
+    # a filter that matches more than the cap lists only matching items
+    many = [_unverified(["date_unknown"])] * (cap + 5) + [_unverified(["implausible"])]
+    items, omitted, by_reason = llm_extract.unverified_items_masked(
+        many, [], diag_reasons=["date_unknown"]
+    )
+    assert all(it["reasons"] == ["date_unknown"] for it in items)
+    extra = len(many) - cap
+    assert by_reason == {"date_unknown": extra - 1, "implausible": 1}
+    assert omitted == extra
+
+
+def test_diag_reasons_are_validated_against_the_known_codes():
+    err = llm_extract.diag_reasons_error
+    assert err(None) is None
+    assert err(["evidence_not_found", "handwritten", "code_proposed_by_model"]) is None
+    assert "unknown reason" in err(["evidence_not_found", "made_up"])
+    for bad in ([], "evidence_not_found", [3], {"evidence_not_found": 1}):
+        assert err(bad), bad
+    assert "evidence_not_found" in llm_extract.diag_reason_codes()
+
+
+async def test_the_tools_refuse_an_unknown_reason_before_anything_starts(db, monkeypatch):
+    _env(monkeypatch)
+    out = json.loads(await tool.curated_llm_extract_preview(
+        _ctx(db), document_ids=[DOC], diag_reasons=["made_up"]))  # fmt: skip
+    assert "unknown reason" in out["error"] and tool._reocr_jobs == {}
+    out = json.loads(await tool.curated_extraction_scorecard(
+        _ctx(db), document_ids=[], lab_document_ids=[DOC], diag_reasons=["made_up"]))  # fmt: skip
+    assert "unknown reason" in out["error"] and tool._reocr_jobs == {}
 
 
 def test_value_mismatch_pairs_quote_both_sides_masked():
@@ -234,6 +305,24 @@ async def test_the_preview_reports_masked_items_in_memory(db, monkeypatch, caplo
     logged = "\n".join(r.getMessage() for r in caplog.records)
     for key in (*NEW_KEYS, "evidence_masked"):
         assert key not in logged
+
+
+async def test_the_preview_puts_the_requested_reason_first(db, monkeypatch):
+    await _seed(db)
+    _env(monkeypatch)
+    await tool.curated_llm_extract_preview(
+        _ctx(db), document_ids=[DOC], diag_reasons=["evidence_not_found"]
+    )
+    await asyncio.wait_for(tool._reocr_jobs[PRIMARY_TEST_UUID]["task"], 10)
+    job = json.loads(await tool.curated_reocr_status(_ctx(db)))
+    assert job["state"] == "done", job
+    assert job["report"]["diag_reasons"] == ["evidence_not_found"]
+    doc = job["report"]["documents"][0]
+    assert "evidence_not_found" in doc["unverified_items_masked"][0]["reasons"]
+    assert doc["unverified_items_masked_omitted_by_reason"] == {}
+    _assert_masked(doc["unverified_items_masked"])
+    card = sc.lab_card(doc)
+    assert card["unverified_items_masked_omitted_by_reason"] == {}
 
 
 async def test_the_persisted_lab_write_report_never_carries_them(db, monkeypatch):

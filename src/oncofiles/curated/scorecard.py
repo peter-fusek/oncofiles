@@ -285,6 +285,10 @@ def lab_card(entry: dict) -> dict:
         if key in entry:
             card[key] = masked_items(entry.get(key))
             card[f"{key}_omitted"] = int(_num(entry.get(f"{key}_omitted")) or 0)
+    if "unverified_items_masked_omitted_by_reason" in entry:  # reason codes and counts
+        card["unverified_items_masked_omitted_by_reason"] = _code_counts(
+            entry.get("unverified_items_masked_omitted_by_reason")
+        )
     if isinstance(entry.get("code_proposals"), dict):  # #814: counts and codes only
         card["code_proposals"] = proposal_counts(entry["code_proposals"])
     if "code_proposal_list" in entry:  # in memory only, like unmapped_labels

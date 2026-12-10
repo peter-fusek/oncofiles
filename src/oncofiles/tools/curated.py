@@ -3813,7 +3813,9 @@ def _add_label_review(entry: dict, w: _DocWork) -> None:
         entry["code_proposal_list_omitted"] = proposals.get("list_omitted", 0)
 
 
-def _add_evidence_diag(entry: dict, w: _DocWork, stored, rule_evidence, vocab) -> None:
+def _add_evidence_diag(
+    entry: dict, w: _DocWork, stored, rule_evidence, vocab, diag_reasons=None
+) -> None:
     """Attach the masked per-item evidence diagnostics (#1313 / #1324 follow-up)
     to a compared lab entry, in place: ``unverified_items_masked`` (each
     unverified LLM item's page, reason codes, code and masked evidence shape)
@@ -3828,9 +3830,12 @@ def _add_evidence_diag(entry: dict, w: _DocWork, stored, rule_evidence, vocab) -
         return
     out, d = w.out, w.d
     facts = out["facts"]
-    items, omitted = llm_extract.unverified_items_masked(facts, out.get("evidence_shapes") or [])
+    items, omitted, by_reason = llm_extract.unverified_items_masked(
+        facts, out.get("evidence_shapes") or [], diag_reasons=diag_reasons
+    )
     entry["unverified_items_masked"] = items
     entry["unverified_items_masked_omitted"] = omitted
+    entry["unverified_items_masked_omitted_by_reason"] = by_reason
     meta = d.get("structured_metadata") or {}
     rows = [r for r in stored if r["source_document_id"] == d["id"]]
     cross = verifier.transcription_pages(
@@ -3875,6 +3880,7 @@ async def _llm_shadow_job(
     reasoning_marker: str | None = None,
     parallel_docs: int | None = None,
     code_proposals: str | None = None,
+    diag_reasons: list[str] | None = None,
 ) -> None:
     """LLM extractor + generic verifier on stored page text, compared with the
     stored rule facts (#714 phase 2a). Writes NOTHING: no facts, no Drive, no
@@ -3906,7 +3912,7 @@ async def _llm_shadow_job(
         report = [_lab_shadow_entry(w, stored) for w in works]
         for w, entry in zip(works, report, strict=True):
             _add_label_review(entry, w)
-            _add_evidence_diag(entry, w, stored, evidence, vocab)  # in memory only
+            _add_evidence_diag(entry, w, stored, evidence, vocab, diag_reasons)  # in memory only
         done = [r for r in report if r.get("result") == "compared"]
         totals = {k: sum(r[k] for r in done) for k in
                   ("rule_facts", "llm_facts", "llm_machine", "agree", "agree_machine",
@@ -3920,6 +3926,7 @@ async def _llm_shadow_job(
             "dry_run": True, "extractor": llm_extract.EXTRACTOR_VERSION,
             "verifier": verifier.VERIFIER_VERSION,
             "settings": {**cfg.report(), "parallel_docs": parallel, "overrides": overrides},
+            **({"diag_reasons": diag_reasons} if diag_reasons else {}),
             "timing": _timing(started, report, parallel),
             "warnings": llm_extract_call.merge_warnings(done),
             "totals": totals, "documents": report,
@@ -3943,6 +3950,7 @@ async def curated_llm_extract_preview(
     reasoning_marker: str | None = None,
     parallel_docs: int | None = None,
     code_proposals: str | None = None,
+    diag_reasons: list[str] | None = None,
 ) -> str:
     """SHADOW mode of LLM-first fact extraction (#714): compare, never store.
 
@@ -3980,6 +3988,12 @@ async def curated_llm_extract_preview(
             but always unverified (``code_proposed_by_model``); each document
             lists ``code_proposal_list`` (masked label, proposed code,
             accepted or reason) for promotion to real aliases.
+        diag_reasons: reason codes (e.g. ["evidence_not_found"]) whose items
+            are listed first in each document's masked ``unverified_items_masked``
+            (at most 60 items); null = items interleaved by reason, reasons by
+            frequency descending. ``unverified_items_masked_omitted_by_reason``
+            counts what the cap left out. Validated against the verifier's
+            reason codes; in-memory report only.
         All of these are echoed in the report (``settings``) and refused (error)
         with dry_run=false. The report's ``timing`` has the job's wall-clock
         seconds next to the summed per-page seconds.
@@ -3996,6 +4010,10 @@ async def curated_llm_extract_preview(
         return json.dumps({"error": "disabled by LLM_EXTRACT_SHADOW_DISABLED=true"})
     if not dry_run:
         return json.dumps({"error": "shadow mode only: this tool never writes facts"})
+    from oncofiles.curated.llm_extract import diag_reasons_error
+
+    if err := diag_reasons_error(diag_reasons):
+        return json.dumps({"error": err})
     if not llm.configured():
         return json.dumps({"error": "local model not configured (LOCAL_LLM_BASE_URL/MODEL)"})
     pid = await _resolve_patient_id(patient_slug, ctx)
@@ -4023,7 +4041,8 @@ async def curated_llm_extract_preview(
     _reocr_jobs[pid]["task"] = asyncio.create_task(
         _llm_shadow_job(db, pid, docs, thinking=thinking, sampling=sampling,
                         timeout_s=timeout_s, reasoning_marker=reasoning_marker,
-                        parallel_docs=parallel_docs, code_proposals=code_proposals)
+                        parallel_docs=parallel_docs, code_proposals=code_proposals,
+                        diag_reasons=diag_reasons)
     )  # fmt: skip
     return json.dumps(
         {k: v for k, v in _reocr_jobs[pid].items() if k != "task"}, ensure_ascii=False
@@ -5630,6 +5649,7 @@ async def _scorecard_job(
     reasoning_effort: str | None = None,
     code_proposals: str | None = None,
     imaging_crop: str | None = None,
+    diag_reasons: list[str] | None = None,
 ) -> None:
     """Run the existing extractors + verifiers over a fixed document set and
     score them (#773). DRY RUN: no facts, no Drive; the only write is the
@@ -5686,7 +5706,9 @@ async def _scorecard_job(
             else:
                 entry = _lab_shadow_entry(w, stored)
                 _add_label_review(entry, w)  # in-memory card only; never persisted
-                _add_evidence_diag(entry, w, stored, evidence, vocab)  # in-memory card only
+                _add_evidence_diag(
+                    entry, w, stored, evidence, vocab, diag_reasons
+                )  # in-memory card
                 cards.append(scorecard.lab_card(entry))
         stopped = any(w.stopped or (w.final or {}).get("error") == "stopping" for w in works)
         stopped = stopped or _stopping.is_set()  # a stop inside a document: pages unread
@@ -5767,6 +5789,7 @@ async def curated_extraction_scorecard(
     reasoning_effort: str | None = None,
     code_proposals: str | None = None,
     imaging_crop: str | None = None,
+    diag_reasons: list[str] | None = None,
 ) -> str:
     """DRY RUN extraction scorecard (#773): measure the LOCAL-model extractors
     on a fixed set of curated documents, as counts and codes only.
@@ -5838,6 +5861,10 @@ async def curated_extraction_scorecard(
             the v19 request). ``versions.clinical_extractor_version`` is the
             version of the request the job sent (v21 with the crop), so a v19
             baseline is another definition; echoed in ``settings``.
+        diag_reasons: reason codes whose items lead each lab card's masked
+            ``unverified_items_masked`` (see curated_llm_extract_preview);
+            null = interleaved by reason. In-memory cards only; not a
+            definition change.
     """
     from oncofiles import config
     from oncofiles.curated import llm, llm_extract_call
@@ -5852,6 +5879,10 @@ async def curated_extraction_scorecard(
         reasoning_effort,
         code_proposals,
     )
+    from oncofiles.curated.llm_extract import diag_reasons_error
+
+    if err := diag_reasons_error(diag_reasons):
+        return json.dumps({"error": err})
     if imaging_crop is not None and imaging_crop not in ("on", "off"):
         return json.dumps({"error": f"imaging_crop must be 'on', 'off' or null, "
                            f"got {imaging_crop!r}"})  # fmt: skip
@@ -5922,7 +5953,7 @@ async def curated_extraction_scorecard(
                 thinking=thinking, sampling=sampling, timeout_s=timeout_s,
                 reasoning_marker=reasoning_marker, parallel_docs=parallel_docs,
                 model=model, reasoning_effort=reasoning_effort, code_proposals=code_proposals,
-                imaging_crop=imaging_crop,
+                imaging_crop=imaging_crop, diag_reasons=diag_reasons,
             )
         )  # fmt: skip
     return json.dumps(_public_job(pid), ensure_ascii=False)
