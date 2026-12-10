@@ -173,3 +173,42 @@ def test_first_steps_card_links_the_guide():
     assert "'data-sk-href', '/navody/ezk'" in block
     assert "'data-en-href', '/guides/ezk'" in block
     assert "step.code === 'documents_in'" in js[js.index("#1248") - 200 : js.index("#1248")]
+
+
+@pytest.mark.parametrize("lang", [SK, EN])
+def test_steps_use_the_portal_labels(lang):
+    """The portal's own labels, from a real sign-in (UI labels only): the app,
+    the top menu, the EZKO tabs, row → Detail, Popis vyšetrenia and the
+    collapsed Sumár sections."""
+    text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", ezk_guide.BODY[lang]))
+    for label in (
+        "Elektronická zdravotná knižka",
+        "ezko.npz.sk",
+        "Výber EZKO",
+        "Moje záznamy",
+        "Správa súhlasov",
+        "Plánovač",
+        "Schránka správ",
+        "Osoba",
+        "Sumár",
+        "Očkovania",
+        "Liečba",
+        "Lab. vyšetrenia",
+        "Vyšetrenia",
+        "Recepty",
+        "Voľnopred. lieky",
+        "Dopĺň. informácie",
+        "Výsledky testov",
+        "Popis vyšetrenia",
+        "Detail",
+    ):
+        assert label in text, label
+    low = text.lower()
+    if lang == SK:
+        assert "riadok označíte jeho prepínačom" in low
+        assert "pred tlačou ich rozbaľte" in low
+        assert "ezk nemá vlastné tlačidlo na pdf" in low and "uložiť ako pdf" in low
+    else:
+        assert "select a row with its radio button" in low
+        assert "expand them before printing" in low
+        assert "ezk has no pdf button of its own" in low and "save as pdf" in low

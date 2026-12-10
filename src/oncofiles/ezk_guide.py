@@ -72,7 +72,8 @@ vy, na stránke štátu, a do Zdravomatu idú len PDF, ktoré mu sami pošlete.<
 <h2>1. Prihláste sa na npz.sk</h2>
 <ol class="steps">
 <li>Otvorte <a href="https://www.npz.sk/" rel="noreferrer noopener">www.npz.sk</a>
-a zvoľte odkaz <strong>Moja zdravotná knižka</strong>.</li>
+a zvoľte odkaz <strong>Moja zdravotná knižka</strong>. Otvorí sa aplikácia
+<strong>Elektronická zdravotná knižka</strong> na adrese ezko.npz.sk.</li>
 <li>Portál vás pošle na prihlásenie cez slovensko.sk. Do EZK sa prihlasujete ako
 fyzická osoba (nie za firmu).</li>
 <li>Vyberte spôsob prihlásenia, ktorý tam slovensko.sk ponúka: občiansky preukaz
@@ -84,35 +85,45 @@ uvidíte na slovensko.sk.</li>
 <p>Prihlásenie platí obmedzený čas. Ak vás portál odhlási, prihláste sa znova.</p>
 
 <h2>2. Otvorte záznamy, ktoré chcete mať u seba</h2>
-<p>Názvy položiek v ponuke EZK sa môžu meniť. Hľadajte tieto druhy záznamov:</p>
+<p>V hornej ponuke sú položky Výber EZKO, Moje záznamy, Správa súhlasov, Plánovač
+a Schránka správ. Vo vašej vlastnej EZKO sú záložky Osoba, Sumár, Očkovania,
+Liečba, Lab. vyšetrenia, Vyšetrenia, Recepty, Voľnopred. lieky a Dopĺň.
+informácie.</p>
+<p>Zoznamy fungujú všade rovnako: riadok označíte jeho prepínačom (krúžkom) a pod
+zoznamom stlačíte <strong>Detail</strong>.</p>
 <ul>
-<li><strong>Záznamy z vyšetrení a lekárske správy</strong> (napríklad správa
-z ambulancie alebo z nemocnice): uložte detail záznamu.</li>
-<li><strong>Výsledky laboratórnych vyšetrení</strong>, ak ich laboratórium poslalo
-do EZK: pozri nižšie, treba dve stránky.</li>
-<li><strong>Predpísané lieky</strong> (recepty, medikačná história).</li>
-<li><strong>Očkovania</strong> (očkovací preukaz).</li>
-<li><strong>Pacientsky sumár</strong>: základné údaje o vašom zdravotnom stave,
-ktoré vidí váš všeobecný lekár a záchranári.</li>
+<li><strong>Vyšetrenia</strong> (správy z ambulancie alebo z nemocnice): riadok →
+Detail. Text správy je v časti Popis vyšetrenia; niektoré záznamy sú
+prázdne.</li>
+<li><strong>Lab. vyšetrenia</strong> (výsledky z laboratória, ak ich poslalo do
+EZK): riadok → Detail, potom pod Výsledky testov riadok → Detail pre každý test.
+Treba dva druhy stránok, pozri nižšie.</li>
+<li><strong>Očkovania</strong>: riadok → Detail pre jedno očkovanie.</li>
+<li><strong>Recepty</strong>: predpísané lieky.</li>
+<li><strong>Sumár</strong> (pacientsky sumár): základné údaje o vašom zdravotnom
+stave, ktoré vidí váš všeobecný lekár a záchranári. Jeho časti sú zbalené: pred
+tlačou ich rozbaľte.</li>
 </ul>
 
 <h3>Laboratórny výsledok: detail vyšetrenia a detail každého testu</h3>
 <p>Detail laboratórneho vyšetrenia ukazuje laboratórium, dátum odberu a len
 <strong>názvy</strong> testov. Hodnoty (s jednotkou, referenčným rozsahom a kódom
-LOINC) sú na samostatnej stránke každého testu, ktorú otvoríte zo zoznamu
-<strong>Výsledky testov</strong>. Uložte preto detail vyšetrenia a k nemu detail
+LOINC) sú na samostatnej stránke každého testu: pod <strong>Výsledky testov</strong>
+označte riadok a stlačte Detail. Uložte preto detail vyšetrenia a k nemu detail
 každého testu, ktorý chcete mať. Pošlite ich spolu: stránka testu sama neuvádza
 laboratórium, to je len na detaile vyšetrenia.</p>
 
-<h3>Zoznamy: očkovací preukaz, predpísané lieky, pacientsky sumár</h3>
+<h3>Zoznamy: Očkovania, Recepty, Sumár</h3>
 <p>Tieto stránky obsahujú veľa záznamov s rôznymi dátumami. Zdravomat z nich nevie
 vybrať jeden dátum dokumentu, preto také PDF nezaradí sám: čaká na vašu kontrolu
 v prehľade (dlaždica Vyžaduje pozornosť). Ak portál pri zázname ponúka jeho detail
-(napríklad detail jedného očkovania), uložte radšej ten: má jeden dátum.</p>
+(napríklad detail jedného očkovania: Očkovania → riadok → Detail), uložte radšej
+ten: má jeden dátum.</p>
 
 <h2>3. Uložte záznam do PDF</h2>
 <ol class="steps">
-<li>Otvorte detail záznamu tak, aby bol na obrazovke celý.</li>
+<li>Otvorte detail záznamu tak, aby bol na obrazovke celý. V Sumári najprv
+rozbaľte všetky časti.</li>
 <li>EZK nemá vlastné tlačidlo na PDF. Stlačte Ctrl+P (na Macu Cmd+P), alebo
 v prehliadači zvoľte Tlačiť.</li>
 <li>Ako tlačiareň zvoľte <strong>Uložiť ako PDF</strong> a súbor uložte.</li>
@@ -208,7 +219,9 @@ Oncofiles.</p></div>
 <h2>1. Sign in on npz.sk</h2>
 <ol class="steps">
 <li>Open <a href="https://www.npz.sk/" rel="noreferrer noopener">www.npz.sk</a>
-and choose the link <strong>Moja zdravotná knižka</strong> (My health record).</li>
+and choose the link <strong>Moja zdravotná knižka</strong> (My health record).
+This opens the app <strong>Elektronická zdravotná knižka</strong> at
+ezko.npz.sk.</li>
 <li>The portal sends you to sign in through slovensko.sk. You sign in to EZK as a
 natural person (not on behalf of a company).</li>
 <li>Pick a sign-in method that slovensko.sk offers there: the ID card with a chip
@@ -220,37 +233,47 @@ what counts.</li>
 <p>A sign-in lasts a limited time. If the portal signs you out, sign in again.</p>
 
 <h2>2. Open the records you want to keep</h2>
-<p>The names in the EZK menu can change. Look for these kinds of records:</p>
+<p>The portal is in Slovak. The top menu has Výber EZKO, Moje záznamy, Správa
+súhlasov, Plánovač and Schránka správ. Your own EZKO has the tabs Osoba (person),
+Sumár (summary), Očkovania (vaccinations), Liečba (treatment), Lab. vyšetrenia
+(lab examinations), Vyšetrenia (examinations), Recepty (prescriptions),
+Voľnopred. lieky (over-the-counter medicines) and Dopĺň. informácie (additional
+information).</p>
+<p>Lists work the same way everywhere: select a row with its radio button, then
+press <strong>Detail</strong> under the list.</p>
 <ul>
-<li><strong>Examination records and medical reports</strong> (for example a
-report from an outpatient clinic or a hospital): save the record's detail.</li>
-<li><strong>Laboratory results</strong>, where the laboratory sent them to EZK:
-see below, they take two pages.</li>
-<li><strong>Prescribed medicines</strong> (prescriptions, medication
-history).</li>
-<li><strong>Vaccinations</strong> (the vaccination record).</li>
-<li><strong>Patient summary</strong>: basic data about your health that your
-general practitioner and the emergency services see.</li>
+<li><strong>Vyšetrenia</strong> (reports from an outpatient clinic or a
+hospital): row → Detail. The report text is under Popis vyšetrenia (description
+of the examination); some records are empty.</li>
+<li><strong>Lab. vyšetrenia</strong> (laboratory results, where the laboratory
+sent them to EZK): row → Detail, then under Výsledky testov row → Detail for each
+test. This takes two kinds of pages, see below.</li>
+<li><strong>Očkovania</strong>: row → Detail for one vaccination.</li>
+<li><strong>Recepty</strong>: prescribed medicines.</li>
+<li><strong>Sumár</strong> (patient summary): basic data about your health that
+your general practitioner and the emergency services see. Its sections are
+collapsed: expand them before printing.</li>
 </ul>
 
 <h3>A lab result: the examination detail and each test's detail</h3>
 <p>The detail of a lab examination shows the laboratory, the sample date and only
 the <strong>names</strong> of the tests. The values (with unit, reference range
-and LOINC code) are on each test's own page, which you open from the list
-<strong>Výsledky testov</strong> (test results). So save the examination detail
+and LOINC code) are on each test's own page: under <strong>Výsledky
+testov</strong> (test results) select a row and press Detail. So save the examination detail
 and, with it, the detail of each test you care about. Send them together: a test
 page does not name the laboratory, only the examination detail does.</p>
 
-<h3>Lists: vaccination card, prescribed medicines, patient summary</h3>
+<h3>Lists: Očkovania, Recepty, Sumár</h3>
 <p>These pages hold many entries with different dates. Oncofiles cannot choose one
 date for such a document, so it does not file it on its own: the PDF waits for
 your review in the dashboard (the Needs attention tile). Where the portal offers
-an entry's detail (for example the detail of one vaccination), save that instead:
-it has one date.</p>
+an entry's detail (for example the detail of one vaccination: Očkovania → row →
+Detail), save that instead: it has one date.</p>
 
 <h2>3. Save the record as PDF</h2>
 <ol class="steps">
-<li>Open the record's detail so that all of it is on the screen.</li>
+<li>Open the record's detail so that all of it is on the screen. In Sumár,
+expand every section first.</li>
 <li>EZK has no PDF button of its own. Press Ctrl+P (Cmd+P on a Mac), or choose
 Print in your browser.</li>
 <li>As the printer, choose <strong>Save as PDF</strong> and save the file.</li>
