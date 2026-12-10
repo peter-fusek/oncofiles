@@ -2695,7 +2695,7 @@ every value read from it is unverified, so say so when you quote it.
 CURATED PATIENT FOLDERS — a Drive folder holding README.md + _index.json is curated:
 - It is processed automatically by the curated pipeline on the server and mirrored into \
 search/labs/timeline. Check its state with `curated_folder_status`.
-- Re-runs, re-indexing (`curated_folder_run`, `curated_index`), re-OCR, backfills, audits \
+- Re-runs, re-indexing, re-OCR, backfills, audits \
 and the legacy Drive sync tools are operator tools: they are not available in this \
 connector. If documents are missing or a run looks stuck, suggest contacting the maintainer.
 

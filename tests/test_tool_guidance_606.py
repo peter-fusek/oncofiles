@@ -45,8 +45,10 @@ def test_server_instructions_have_no_railway_and_explain_curated():
     assert "railway" not in text
     # Every connected client sees this text: no hosting-stack details.
     assert "coolify" not in text
-    for name in ("curated_index", "curated_folder_status", "curated_folder_run"):
-        assert name in _MCP_INSTRUCTIONS
+    assert "curated_folder_status" in _MCP_INSTRUCTIONS
+    # operator tools are not callable in the connector, so not named (#1290)
+    for name in ("curated_index", "curated_folder_run"):
+        assert name not in _MCP_INSTRUCTIONS
     assert "self-hosted" in text
 
 
