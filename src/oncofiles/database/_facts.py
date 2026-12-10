@@ -481,6 +481,26 @@ class FactsMixin:
         ) as cur:
             return _rows(await cur.fetchall())
 
+    async def fact_evidence_rows(
+        self, *, patient_id: str, document_ids: list[int]
+    ) -> dict[int, dict]:
+        """``{fact id: {"evidence", "unit"}}`` of the active rule facts of the
+        given documents of this patient (the LLM families excluded, like
+        ``fact_verification_rows``). Read only for the in-memory masked
+        value-mismatch diagnostics of the lab preview / scorecard."""
+        ids = [int(d) for d in document_ids if d is not None]
+        if not ids:
+            return {}
+        marks = ", ".join("?" * len(ids))
+        async with self.db.execute(
+            "SELECT id, evidence, unit FROM clinical_records "
+            f"WHERE patient_id = ? AND deleted_at IS NULL AND code IS NOT NULL AND {_NOT_LLM} "
+            f"AND source_document_id IN ({marks})",
+            (patient_id, *ids),
+        ) as cur:
+            return {r["id"]: {"evidence": r["evidence"], "unit": r["unit"]}
+                    for r in _rows(await cur.fetchall())}  # fmt: skip
+
     async def coded_facts_outside_family(
         self, *, patient_id: str, document_id: int, family: str
     ) -> list[dict]:

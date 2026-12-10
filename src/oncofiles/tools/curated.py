@@ -3813,6 +3813,38 @@ def _add_label_review(entry: dict, w: _DocWork) -> None:
         entry["code_proposal_list_omitted"] = proposals.get("list_omitted", 0)
 
 
+def _add_evidence_diag(entry: dict, w: _DocWork, stored, rule_evidence, vocab) -> None:
+    """Attach the masked per-item evidence diagnostics (#1313 / #1324 follow-up)
+    to a compared lab entry, in place: ``unverified_items_masked`` (each
+    unverified LLM item's page, reason codes, code and masked evidence shape)
+    and ``value_mismatch_masked`` (each value_mismatch pair's masked quotes and
+    units). Masked by ``llm_extract.mask`` (digits → 9, words outside the lab
+    vocabulary → a's). Like ``_add_label_review`` only the in-memory reports
+    of the shadow preview and the scorecard call this; the persisted lab write
+    report never does, and nothing here is logged."""
+    from oncofiles.curated import llm_extract, verifier
+
+    if entry.get("result") != "compared" or w.out is None:
+        return
+    out, d = w.out, w.d
+    facts = out["facts"]
+    items, omitted = llm_extract.unverified_items_masked(facts, out.get("evidence_shapes") or [])
+    entry["unverified_items_masked"] = items
+    entry["unverified_items_masked_omitted"] = omitted
+    meta = d.get("structured_metadata") or {}
+    rows = [r for r in stored if r["source_document_id"] == d["id"]]
+    cross = verifier.transcription_pages(
+        rows, _source_reason(meta, d.get("category")), [n for n, _ in w.pages],
+        _source_reason_pages(meta),
+    )  # fmt: skip
+    pairs, omitted = llm_extract.value_mismatch_masked(
+        rows, facts, known=llm_extract.known_words(vocab), rule_evidence=rule_evidence,
+        not_assessed_pages=out["pages_not_assessed"], crosscheck_pages=cross,
+    )  # fmt: skip
+    entry["value_mismatch_masked"] = pairs
+    entry["value_mismatch_masked_omitted"] = omitted
+
+
 def _proposal_totals(entries: list[dict]) -> dict:
     """Sum of the documents' ``code_proposals`` counts (#814): labels asked,
     accepted and rejected per reason. Counts only."""
@@ -3866,12 +3898,15 @@ async def _llm_shadow_job(
         # same DOB resolution as the clinical path: context + README (#778)
         births = await _all_birth_dates(db, pid)
         stored = await db.fact_verification_rows(patient_id=pid)
+        # rule evidence + unit for the masked value-mismatch diagnostics (in memory)
+        evidence = await db.fact_evidence_rows(patient_id=pid, document_ids=[d["id"] for d in docs])
         works = [await _lab_shadow_work(db, pid, d, vocab=vocab, births=births, cfg=cfg)
                  for d in docs]  # fmt: skip
         await _extract_documents(works, parallel=parallel)
         report = [_lab_shadow_entry(w, stored) for w in works]
         for w, entry in zip(works, report, strict=True):
             _add_label_review(entry, w)
+            _add_evidence_diag(entry, w, stored, evidence, vocab)  # in memory only
         done = [r for r in report if r.get("result") == "compared"]
         totals = {k: sum(r[k] for r in done) for k in
                   ("rule_facts", "llm_facts", "llm_machine", "agree", "agree_machine",
@@ -5633,6 +5668,9 @@ async def _scorecard_job(
         births = await _all_birth_dates(db, pid)
         vocab = Vocabulary.from_rows(await db.fact_code_vocabulary())
         stored = await db.fact_verification_rows(patient_id=pid) if lab_docs else []
+        evidence = (await db.fact_evidence_rows(patient_id=pid,
+                                                document_ids=[d["id"] for d in lab_docs])
+                    if lab_docs else {})  # fmt: skip
         plan = [("clinical", d) for d in clinical_docs] + [("lab", d) for d in lab_docs]
         # phase 1 (event loop, DB one call at a time): every document's page text
         works = []
@@ -5648,6 +5686,7 @@ async def _scorecard_job(
             else:
                 entry = _lab_shadow_entry(w, stored)
                 _add_label_review(entry, w)  # in-memory card only; never persisted
+                _add_evidence_diag(entry, w, stored, evidence, vocab)  # in-memory card only
                 cards.append(scorecard.lab_card(entry))
         stopped = any(w.stopped or (w.final or {}).get("error") == "stopping" for w in works)
         stopped = stopped or _stopping.is_set()  # a stop inside a document: pages unread

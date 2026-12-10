@@ -543,6 +543,175 @@ def unmapped_labels(facts: list[dict]) -> tuple[list[dict], int]:
     return out, omitted
 
 
+# Masked per-item evidence diagnostics (lab verifier 8/9 follow-up, #1313 /
+# #1324): why an item stayed unverified, and what the two sides of a
+# value_mismatch quoted, without a single value or patient word. IN-MEMORY
+# report only (shadow preview and scorecard card), exactly like
+# ``unmapped_labels``: never in the persisted lab write report, never logged.
+# Every text goes through ``mask`` (digits → 9, words outside the lab
+# vocabulary → a's); a newline of the quote is shown as "⏎".
+EVIDENCE_DIAG_CHARS = 80
+EVIDENCE_DIAG_UNIT_CHARS = 20
+UNVERIFIED_DIAG_MAX = 60
+VALUE_MISMATCH_DIAG_MAX = 30
+KV_AROUND_LINES = 3
+NEWLINE_MARK = "⏎"
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+
+
+def masked_evidence(text: str | None, known: frozenset[str]) -> str:
+    """``text`` masked (``mask``), horizontal whitespace runs → one space, a
+    newline → "⏎", at most ``EVIDENCE_DIAG_CHARS`` characters."""
+    lines = [re.sub(r"[^\S\n]+", " ", x).strip() for x in (text or "").split("\n")]
+    flat = NEWLINE_MARK.join(x for x in lines if x)
+    return mask(flat, known)[:EVIDENCE_DIAG_CHARS]
+
+
+def _masked_unit(unit: str | None) -> str | None:
+    """A unit from its own field: whitespace-normalised, digits → 9; None
+    when empty or longer than ``EVIDENCE_DIAG_UNIT_CHARS``."""
+    u = re.sub(r"\s+", " ", str(unit or "")).strip()
+    return _digits_masked(u)[0] if u and len(u) <= EVIDENCE_DIAG_UNIT_CHARS else None
+
+
+def evidence_shape(evidence: str | None, page_text: str | None, known: frozenset[str]) -> dict:
+    """Where and how ONE evidence quote sits on its page, masked:
+
+    * ``evidence_lines`` — how many non-empty page lines the quote covers
+      (found as the whitespace-normalised quote in the page lines joined by
+      single spaces; not found → the quote's own non-empty lines) and
+      ``evidence_spans_lines`` (more than one); ``evidence_located``;
+    * ``kv_lines_around`` — how many page lines from ``KV_AROUND_LINES``
+      before the first covered line to as many after the last (the covered
+      lines included) have the verifier's key/value line shape
+      (``verifier.kv_field``); zero when the quote was not located;
+    * ``in_table_row`` — the quote, table syntax as whitespace, lies inside
+      one markdown table row of the page (``verifier.table_rows``);
+    * ``evidence_masked`` — ``masked_evidence``.
+
+    Pure; no value or patient word leaves it."""
+    from oncofiles.curated import verifier
+
+    raw = evidence or ""
+    page_lines = (page_text or "").split("\n")
+    wsl = [verifier.ws(x) for x in page_lines]
+    starts: list[tuple[int, int]] = []  # (offset in the joined text, line index)
+    parts: list[str] = []
+    pos = 0
+    for i, line in enumerate(wsl):
+        if not line:
+            continue
+        starts.append((pos, i))
+        parts.append(line)
+        pos += len(line) + 1
+    joined = " ".join(parts)
+    needle = verifier.ws(raw)
+    at = joined.find(needle) if needle else -1
+    covered: list[int] = []
+    if at >= 0:
+        end = at + len(needle)
+        for k, (off, i) in enumerate(starts):
+            stop = off + len(parts[k])
+            if off < end and stop > at:
+                covered.append(i)
+    n_lines = len(covered) if covered else sum(1 for x in raw.split("\n") if x.strip())
+    around = 0
+    if covered:
+        lo = max(0, covered[0] - KV_AROUND_LINES)
+        hi = min(len(wsl), covered[-1] + KV_AROUND_LINES + 1)
+        around = sum(1 for x in wsl[lo:hi] if x and verifier.kv_field(x) is not None)
+    flat = verifier.table_ws(raw)
+    in_row = bool(flat) and any(flat in row for row in verifier.table_rows(page_text))
+    return {
+        "evidence_spans_lines": n_lines > 1,
+        "evidence_lines": n_lines,
+        "evidence_located": bool(covered),
+        "evidence_masked": masked_evidence(raw, known),
+        "kv_lines_around": around,
+        "in_table_row": in_row,
+    }
+
+
+def unverified_items_masked(facts: list[dict], shapes: list[dict | None]) -> tuple[list[dict], int]:
+    """(items, omitted) for ONE document: every fact that is not ``machine``
+    (after the transcription reasons were inherited), with its page, reason
+    codes, code (when mapped) and its ``evidence_shape`` (``shapes`` is
+    aligned with ``facts`` by ``extract_document``). At most
+    ``UNVERIFIED_DIAG_MAX`` items; the rest are counted as omitted."""
+    out: list[dict] = []
+    omitted = 0
+    for i, f in enumerate(facts):
+        if f.get("verification") == "machine":
+            continue
+        if len(out) >= UNVERIFIED_DIAG_MAX:
+            omitted += 1
+            continue
+        shape = shapes[i] if i < len(shapes) and isinstance(shapes[i], dict) else {}
+        item = {
+            "page": _page(f),
+            "reasons": list((f.get("metadata") or {}).get("unverified_reasons") or []),
+            "code": f.get("code") or None,
+            **shape,
+        }
+        out.append(item)
+    return out, omitted
+
+
+def _number_shapes(text: str | None) -> list[str]:
+    return [_DIGIT.sub("9", m.group(0)) for m in _NUMBER.finditer(text or "")]
+
+
+def value_mismatch_masked(
+    stored: list[dict],
+    llm_facts: list[dict],
+    *,
+    known: frozenset[str],
+    rule_evidence: dict | None = None,
+    not_assessed_pages=(),
+    crosscheck_pages=(),
+) -> tuple[list[dict], int]:
+    """(pairs, omitted) for ONE document: each ``value_mismatch`` pair of
+    ``bucket_facts`` (same code and day, another value) as
+    ``{code, day_shape, rule_evidence_masked, llm_evidence_masked, rule_unit,
+    llm_unit, same_digit_shape}``. ``rule_evidence`` maps a stored fact id to
+    ``{"evidence", "unit"}`` (``db.fact_evidence_rows``); units come from their
+    own fields, digit-masked. ``same_digit_shape`` = the two quotes hold the
+    same sequence of number shapes (digits → 9, e.g. ``99,9`` both sides).
+    At most ``VALUE_MISMATCH_DIAG_MAX`` pairs; the rest are counted."""
+    rule_side, llm_side = bucket_facts(
+        stored, llm_facts, not_assessed_pages=not_assessed_pages,
+        crosscheck_pages=crosscheck_pages,
+    )  # fmt: skip
+    rules = [r for b, r in rule_side if b == "value_mismatch"]
+    mine = [f for b, f in llm_side if b == "value_mismatch"]
+    pending: dict[tuple, list[dict]] = {}
+    for f in mine:
+        pending.setdefault((f["code"], (f.get("occurred_at") or "")[:10]), []).append(f)
+    ev = rule_evidence or {}
+    out: list[dict] = []
+    omitted = 0
+    for r in rules:
+        day = (r.get("occurred_at") or "")[:10]
+        candidates = pending.get((r["code"], day)) or []
+        if not candidates:
+            continue
+        f = candidates.pop(0)
+        if len(out) >= VALUE_MISMATCH_DIAG_MAX:
+            omitted += 1
+            continue
+        rule_ev = (ev.get(r.get("id")) or {}).get("evidence")
+        out.append({
+            "code": r["code"],
+            "day_shape": date_shape(day),
+            "rule_evidence_masked": masked_evidence(rule_ev, known),
+            "llm_evidence_masked": masked_evidence(f.get("evidence"), known),
+            "rule_unit": _masked_unit((ev.get(r.get("id")) or {}).get("unit")),
+            "llm_unit": _masked_unit(f.get("unit")),
+            "same_digit_shape": _number_shapes(rule_ev) == _number_shapes(f.get("evidence")),
+        })  # fmt: skip
+    return out, omitted
+
+
 def _structured_output() -> bool:
     from oncofiles import config
 
@@ -616,6 +785,7 @@ def extract_document(
     pages = strip_charts_pages(pages)  # #609: chart blocks are never data
     text_of = dict(pages)
     facts: list[dict] = []
+    shapes: list[dict] = []  # aligned with ``facts``: masked evidence shape (in memory)
     dropped: Counter = Counter()
     errors = truncated = 0
     seconds = 0.0
@@ -646,6 +816,7 @@ def extract_document(
                 document_category=document_category,
             )  # fmt: skip
             facts.append(fact)
+            shapes.append(evidence_shape(cand.get("evidence"), text_of[number], known))
             if DATE_SHAPE_REASONS.intersection(fact["metadata"].get("unverified_reasons") or ()):
                 date_shapes[date_shape(cand.get("date_as_printed"))] += 1
     proposals = None
@@ -678,6 +849,9 @@ def extract_document(
         # find on the page: top shapes with counts, never a date (#826)
         "date_shapes_unverified": dict(date_shapes.most_common(DATE_SHAPE_TOP)),
         "dropped": dict(dropped), "seconds": round(seconds, 1),
+        # masked evidence shape per fact, aligned with ``facts`` (in-memory
+        # diagnostics; never a ``_SHADOW_DOC_KEYS`` key, so never persisted)
+        "evidence_shapes": shapes,
     }  # fmt: skip
 
 
