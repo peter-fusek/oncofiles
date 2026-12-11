@@ -2070,7 +2070,7 @@ async def _link_entities(db, pid: str, doc_id: int, rec) -> dict:
             department_id=dept_id,
         )
     enc_id = None
-    day = rec.document_date.isoformat() if rec.document_date else None
+    day = _lendable_day(rec.metadata, rec.document_date.isoformat() if rec.document_date else None)
     cat = rec.category.value
     if day and org_code and cat not in _NO_ENCOUNTER:
         kind = _ENCOUNTER_KIND.get(cat, "visit")
@@ -2101,6 +2101,17 @@ async def _link_entities(db, pid: str, doc_id: int, rec) -> dict:
             "organization_id": org_id, "department_id": dept_id}  # fmt: skip
 
 
+def _lendable_day(meta, day: str | None) -> str | None:
+    """The document date a fact or an encounter may take: never the printed
+    export stamp of a list export (``doc_date_kind: exported``,
+    ``classify.printed_export_stamp``): that is the date of the snapshot, not
+    of any result or visit, so an item without a date of its own stays
+    undated (``date_missing``) instead of being dated by it."""
+    from oncofiles.curated import classify
+
+    return None if classify.export_dated(meta) else day
+
+
 def _mark_handwritten_pages(facts: list[dict], pages: set[int]) -> None:
     """A rule fact read from a handwritten page is ``unverified`` with reason
     ``handwritten``, exactly as the whole-document rule would make it."""
@@ -2128,7 +2139,7 @@ async def _extract_facts(db, pid: str, doc_id: int, rec, entities: dict, vocab) 
     unreliable = source_reason is not None and not (
         source_reason == "handwritten" and hand_pages is not None
     )
-    day = rec.document_date.isoformat() if rec.document_date else None
+    day = _lendable_day(rec.metadata, rec.document_date.isoformat() if rec.document_date else None)
     facts, extractor = extract_lab_facts(
         rec.pages,
         vocab,
@@ -2140,7 +2151,7 @@ async def _extract_facts(db, pid: str, doc_id: int, rec, entities: dict, vocab) 
     # Always replace, even with nothing: a document whose new extraction finds
     # no facts must lose the machine rows an older parser version made (#633).
     extractor = extractor or "rule:none"
-    day = rec.document_date.isoformat() if rec.document_date else None
+    day = _lendable_day(rec.metadata, rec.document_date.isoformat() if rec.document_date else None)
     system = "curated_sidecar" if local else "cowork_sidecar"
     if hand_pages is not None and not unreliable:
         _mark_handwritten_pages(facts, set(hand_pages))
@@ -2777,8 +2788,10 @@ def _reread_one(drive, d: dict, old: list[dict], vocab, *, fingerprint: bool = F
     res.update(summary)  # never raises; job-level warnings come from truncated_passes
     if rr.error or not any(p.strip() for p in rr.pages):
         return {**res, "result": "failed", "error": rr.error or "no text"}
-    new, _ = extract_lab_facts(rr.pages, vocab, report_date=str(d.get("document_date") or "")[:10]
-                               or None, inline=d.get("category") in _REPORT_LIKE)  # fmt: skip
+    day = str(d.get("document_date") or "")[:10] or None
+    day = _lendable_day(d.get("structured_metadata"), day)
+    new, _ = extract_lab_facts(rr.pages, vocab, report_date=day,
+                               inline=d.get("category") in _REPORT_LIKE)  # fmt: skip
     assessment = rv.assess(old, new, rr.pages, old_page_count=len(old_pages))
     res.update({k: len(v) for k, v in assessment.items()}, seconds=rr.seconds,
                parallel=rr.parallel, pages=len(rr.pages), method=rr.method,
@@ -3631,7 +3644,7 @@ async def _doc_work(db, pid: str, d: dict, make_blocking) -> _DocWork:
         w.final = {**w.entry, "result": "skipped", "error": "no page text"}
         return w
     meta = d.get("structured_metadata") or {}
-    day = str(d.get("document_date") or "")[:10] or None
+    day = _lendable_day(meta, str(d.get("document_date") or "")[:10] or None)
     w.blocking = make_blocking(w.pages, meta, day)
     return w
 
@@ -4324,7 +4337,9 @@ async def _clinical_job(
                         report.append(entry)
                         w.consumed.set()
                         continue
-                    day = str(d.get("document_date") or "")[:10] or None
+                    day = _lendable_day(
+                        d.get("structured_metadata"), str(d.get("document_date") or "")[:10] or None
+                    )
                     if replace and out["pages_not_assessed"]:
                         _replace_kept(entry, "page_not_assessed", write=write)
                     elif replace and not write:  # read only: what a replace would remove

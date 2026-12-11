@@ -387,6 +387,8 @@ def _apply_sidecar(rec: IndexRecord, front: dict, pages: list[str], text: str = 
         "handwritten_pages",
         # #926 (optional): verified date evidence, dropped classifier fields, summary origin
         "date_evidence", "metadata_unverified", "summary_source",
+        # a list export filed by its printed export stamp (optional; absent = clinical)
+        "doc_date_kind",
     )  # fmt: skip
     rec.metadata = {k: front[k] for k in keep if k in front and front[k] not in (None, "")}
     rec.review_reasons = codes_of(front.get("review_reasons"))
