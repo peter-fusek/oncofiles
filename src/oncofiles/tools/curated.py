@@ -1815,7 +1815,7 @@ async def index_patient(db, pid: str, *, force_ids: set[int] | None = None) -> d
 
         await patient_context.load_from_db(db.db, pid)
     except Exception:
-        logger.warning("curated index: patient context not loaded for %s", pid)
+        logger.warning("curated index: patient context not loaded")
     async with patient_lock(pid):  # never alongside a run or backfill (#612)
         with local_only("curated index + fact extraction"):
             return await _index_patient(db, pid, force_ids=force_ids)
@@ -1831,7 +1831,7 @@ async def _index_patient_lock_held(db, pid: str, *, force_ids: set[int] | None =
 
         await patient_context.load_from_db(db.db, pid)
     except Exception:
-        logger.warning("curated index: patient context not loaded for %s", pid)
+        logger.warning("curated index: patient context not loaded")
     with local_only("curated index + fact extraction"):
         return await _index_patient(db, pid, force_ids=force_ids)
 
@@ -1981,7 +1981,7 @@ async def _index_patient(db, pid: str, *, force_ids: set[int] | None = None) -> 
             stats[key] += 1
         except Exception:
             stats["errors"] += 1
-            logger.exception("curated index: %s failed for %s", rec.filename, pid)
+            logger.exception("curated index: one document failed")
     for gdrive_id, row in state.items():
         # never a Drive-only row the legacy sync/upload created (#777)
         if gdrive_id not in seen and not row["deleted"] and not row.get("foreign"):
@@ -1990,7 +1990,7 @@ async def _index_patient(db, pid: str, *, force_ids: set[int] | None = None) -> 
     try:
         stats["verification"] = await _corroborate_and_measure(db, pid)
     except Exception:
-        logger.exception("curated index: corroboration failed for %s", pid)
+        logger.exception("curated index: corroboration failed")
     try:  # #1108: decisions journaled in the sidecars back into the DB
         stats["lesion_link_reviews"] = await db.apply_lesion_link_journal(patient_id=pid)
     except Exception as exc:
@@ -2000,7 +2000,7 @@ async def _index_patient(db, pid: str, *, force_ids: set[int] | None = None) -> 
         documents=len(ids),
         seconds=round(time.monotonic() - t0, 1),
     )
-    logger.info("curated index %s: %s", pid, stats)
+    logger.info("curated index: %s", stats)  # counts and codes only
     return stats
 
 
