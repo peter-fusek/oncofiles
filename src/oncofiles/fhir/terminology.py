@@ -122,7 +122,7 @@ DOC_TYPE_LOINC: dict[str, tuple[str, str]] = {
     "chemo_sheet": ("18776-5", "Plan of care note"),
     "vaccination": ("11369-6", "History of Immunization Narrative"),
 }
-# reference, advocate, other, dental, preventive, transcript: local category coding only.
+# reference, advocate, other, dental, preventive, transcript, video: local category coding only.
 
 
 # ── observations ─────────────────────────────────────────────────────────────

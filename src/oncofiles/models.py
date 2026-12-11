@@ -43,6 +43,9 @@ class DocumentCategory(StrEnum):
     # Transcript of a recorded doctor's visit (speech to text, never a printed
     # record; curated DocumentType ``Transcript``, ``curated/transcript.py``)
     TRANSCRIPT = "transcript"
+    # Phone video of rehabilitation / physiotherapy exercises (curated
+    # DocumentType ``Video``, ``curated/video.py``); no facts are read from it
+    VIDEO = "video"
     # Legacy aliases — kept for backward compat (DB may have these values)
     SURGICAL_REPORT = "surgical_report"
     DISCHARGE_SUMMARY = "discharge_summary"

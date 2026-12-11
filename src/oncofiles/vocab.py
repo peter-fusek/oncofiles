@@ -663,13 +663,14 @@ _CATEGORY_EN = {
     "dental": "Dental records",
     "preventive": "Preventive check-ups",
     "transcript": "Visit transcript",
+    "video": "Video (exercises, rehabilitation)",
     "surgical_report": "Surgery (legacy alias)",
     "discharge_summary": "Discharge reports (legacy alias)",
 }
 # SK labels that differ from the Drive folder name (``gdrive_folders.FOLDER_SK``):
 # a visit transcript is labelled per document ("Prepis návštevy"), its folder
 # in the plural ("prepisy návštev").
-_CATEGORY_SK = {"transcript": "Prepis návštevy"}
+_CATEGORY_SK = {"transcript": "Prepis návštevy", "video": "Video (cvičenia, rehabilitácia)"}
 _INTERPRETATION_SK = {
     "H": "Vysoká hodnota",
     "L": "Nízka hodnota",

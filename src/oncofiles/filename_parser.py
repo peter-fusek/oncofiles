@@ -126,6 +126,7 @@ CATEGORY_FILENAME_TOKENS: dict[DocumentCategory, str] = {
     DocumentCategory.DENTAL: "Dental",
     DocumentCategory.PREVENTIVE: "Preventive",
     DocumentCategory.TRANSCRIPT: "Transcript",
+    DocumentCategory.VIDEO: "Video",
 }
 
 # Reverse lookup: filename token (lowercase) → category
@@ -263,6 +264,7 @@ CATEGORY_ALIASES: dict[str, DocumentCategory] = {
     "screening": DocumentCategory.PREVENTIVE,
     "prehliadka": DocumentCategory.PREVENTIVE,
     "transcript": DocumentCategory.TRANSCRIPT,
+    "video": DocumentCategory.VIDEO,
 }
 
 _DATE_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})")
@@ -326,7 +328,7 @@ def _patient_prefix_re(patient_id: str = "") -> re.Pattern:
 _BILINGUAL_PREFIX_RE = re.compile(
     r"^(labs|report|pathology|imaging|genetics|surgery|"
     r"surgical_report|prescription|referral|discharge_summary|discharge|"
-    r"chemo_sheet|reference|advocate|other|vaccination|dental|preventive|transcript)-",
+    r"chemo_sheet|reference|advocate|other|vaccination|dental|preventive|transcript|video)-",
     re.IGNORECASE,
 )
 

@@ -46,6 +46,7 @@ from oncofiles.curated import naming as naming_mod
 from oncofiles.curated import normalise as normalise_mod
 from oncofiles.curated import orientation as orientation_mod
 from oncofiles.curated import transcript as transcript_mod
+from oncofiles.curated import video as video_mod
 from oncofiles.curated import vocabulary as vocab_mod
 from oncofiles.curated.contract import (
     DUPLICATES_PREFIX,
@@ -58,6 +59,7 @@ from oncofiles.curated.contract import (
 )
 from oncofiles.curated.drive_ops import (
     CANARY_NAME,
+    DownloadTooLargeError,
     Item,
     WriteVerificationError,
     is_text_state_mime,
@@ -251,6 +253,14 @@ class RunReport:
 
 class RunAbortError(Exception):
     """Stop the run now; the message goes into the report."""
+
+
+class _VideoHeldError(Exception):
+    """A video whose frames may not be described now (#855 gate): held."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
 
 
 # ── tree ─────────────────────────────────────────────────────────────
@@ -998,6 +1008,8 @@ class Runner:
         *,
         extract_fn: Callable = extract_mod.extract,
         propose_fn: Callable = classify_mod.propose,
+        video_describe_fn: Callable = video_mod.describe_frames,
+        on_model_pages: Callable[[int], None] | None = None,
     ):
         self.drive = drive
         self.root_id = root_id
@@ -1007,6 +1019,10 @@ class Runner:
         self.report = RunReport(run_id=self.run_id, dry_run=opts.dry_run)
         self.extract_fn = extract_fn
         self.propose_fn = propose_fn
+        # rehabilitation / exercise videos (curated/video.py): frame descriptions
+        # by the local model, and the #855 page budget counter they feed
+        self.video_describe_fn = video_describe_fn
+        self.on_model_pages = on_model_pages
         self.actions_used = 0
         self.canary_id: str | None = None
         self._journal = f"{self.run_id} {JOURNAL_MARK}\n"
@@ -1429,8 +1445,12 @@ class Runner:
                 else None
             )
             # an override (or a kept text) reads no file and runs no OCR: only
-            # the document cap applies
-            if hold := self._hold_reason(tree, contract, ocr=not (override or kept)):
+            # the document cap applies; a video ignores any override and its
+            # frames are model pages
+            is_vid = not item.mime.startswith(
+                extract_mod.GOOGLE_NATIVE_PREFIX
+            ) and video_mod.is_video_name(item.name)
+            if hold := self._hold_reason(tree, contract, ocr=is_vid or not (override or kept)):
                 self.report.held.append({"source": label, "reason": hold})
                 continue  # #855: stays in the inbox, unread
             done += 1
@@ -1545,6 +1565,14 @@ class Runner:
         ):
             return False  # written before Google Docs were exported as text: read it now
         reasons = _review_reasons(text)
+        if (
+            reasons
+            and video_mod.is_video_name(item.name)
+            and all(video_mod.requeue_reason(r) for r in reasons)
+        ):
+            # held by an extraction failure about size / type that a run wrote
+            # before video support existed: the video path reads it now
+            return False
         requeue = self._auto_vocab or self._preview_requeue
         if reasons and requeue and all(_is_vocabulary_only(r) for r in reasons):
             return False  # #854: only a new institution / doctor kept it here — file it now
@@ -1631,11 +1659,69 @@ class Runner:
             }
         )
 
+    def _read_video(self, contract: Contract, item: Item):
+        """(VideoExtraction, Classification) of an inbox video (curated/video.py).
+
+        Streamed to an anonymous temp file (never into memory as a whole),
+        container metadata read, date decided by rule; only a video that will
+        be filed has its keyframes described by the local model (those frames
+        count against the page budget). Never touches the original."""
+        limit = video_mod.max_bytes()
+        if item.size and item.size > limit:
+            note = video_mod.too_large_note(limit)
+            return video_mod.VideoExtraction(error="too_large"), video_mod.review([note])
+        with video_mod.temp_file() as fh:
+            try:  # any other Drive error aborts the run, like every download
+                self.drive.download_to(item.id, fh, max_bytes=limit)
+            except DownloadTooLargeError:  # Drive's listed size was wrong or missing
+                note = video_mod.too_large_note(limit)
+                return video_mod.VideoExtraction(error="too_large"), video_mod.review([note])
+            info = video_mod.read_container(fh, item.name)
+            if info is None:
+                ex = video_mod.VideoExtraction(error="not_a_container")
+                return ex, video_mod.review([video_mod.UNREADABLE_NOTE])
+            a = video_mod.assess(contract, item.name, info, today=self.now.date())
+            ex = video_mod.VideoExtraction(
+                info=info, date_source=a.date_source, doc_date=a.doc_date
+            )
+            if a.reasons:
+                return ex, video_mod.review(a.reasons, a.doc_type)
+            if self.opts.ocr_gate and (hold := self.opts.ocr_gate()):
+                # the day's page budget ran out since the run checked it: the
+                # file stays untouched, listed as held (no sidecar, no review)
+                logger.info("curated %s: video frames held (%s)", self.run_id, hold)
+                raise _VideoHeldError(hold)
+            try:
+                reading = self.video_describe_fn(fh, info, video_mod.frame_count())
+                ex.frames, ex.frames_skipped = reading.frames, reading.skipped
+            except llm.LocalLLMError as exc:
+                if _llm_down(exc.failure):
+                    raise RunAbortError(f"local model unavailable — {exc}") from exc
+                raise
+        ex.engine = llm.engine_name(llm.model_for(video_mod.CALLER)) if ex.pages else "-"
+        if ex.pages and self.on_model_pages is not None:
+            self.on_model_pages(ex.pages)
+        described = sum(1 for f in ex.frames if f.description)
+        logger.info("curated %s: video read, frames=%d described=%d",
+                    self.run_id, len(ex.frames), described)  # fmt: skip
+        return ex, video_mod.classify(contract, item.name, doc_date=a.doc_date)
+
     def _file_document(
         self, tree, contract, folder, item, sidecar, override=None, *, kept_text=None
     ) -> None:
         native = item.mime.startswith(extract_mod.GOOGLE_NATIVE_PREFIX)
-        if override is not None:
+        video = not native and video_mod.is_video_name(item.name)
+        if video:
+            override = None  # a video has no vision soft reasons to set aside
+        if video:
+            try:
+                ex, cls = self._read_video(contract, item)
+            except _VideoHeldError as held:
+                self._new_docs -= 1  # never read by the model
+                label = f"{folder or '(root)'}/{item.name}"
+                self.report.held.append({"source": label, "reason": held.reason})
+                return
+        elif override is not None:
             # #900: the maintainer's sidecar text is the reading; never re-OCR it.
             # Chart blocks stay fenced in it, so the parsers still skip them.
             ex = _override_extraction(override.sidecar_text)
@@ -1654,11 +1740,14 @@ class Runner:
                 item.name, content, item.mime, min_text_chars=self.opts.min_text_chars
             )
             self.report.count_orientation(ex)
-        cls = None
+        if not video:
+            cls = None
         raw = None
         note = ""
         transcript = None  # a visit transcript: type and date by rule (curated/transcript.py)
-        if not ex.ok:
+        if video:
+            pass  # type, date and name by rule; no classification model call
+        elif not ex.ok:
             note = f"extraction failed: {ex.error}"
             if _llm_down(getattr(ex, "llm_failure", None)):
                 raise RunAbortError(f"local model unavailable — {ex.error}")
@@ -1710,7 +1799,13 @@ class Runner:
             cls.reasons = [*cls.reasons, *why]
         planned_vocab = self._plan_vocabulary(cls) if cls is not None else None
         # a transcript adds no vocabulary (a heard name is not printed text)
-        if cls is not None and transcript is None and self.opts.dry_run and self._readme_vocab_ok:
+        if (
+            cls is not None
+            and transcript is None
+            and not video
+            and self.opts.dry_run
+            and self._readme_vocab_ok
+        ):
             self._preview_vocabulary(cls, raw, ex.text, item.name)
         self.report.flags.extend(f"{item.name}: {f}" for f in (cls.flags if cls else []))
 

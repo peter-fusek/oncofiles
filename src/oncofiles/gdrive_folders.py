@@ -31,7 +31,7 @@ ONCOLOGY_ONLY_CATEGORIES = {"chemo_sheet", "pathology", "genetics", "hereditary_
 GENERAL_ONLY_CATEGORIES = {"vaccination", "dental", "preventive"}
 # Document types of the curated pipeline only (a curated README lists them in
 # §2): recognised by folder name, never created in a legacy folder layout.
-CURATED_ONLY_CATEGORIES = {"transcript"}
+CURATED_ONLY_CATEGORIES = {"transcript", "video"}
 # The folders a legacy layout creates (``ensure_folder_structure``, set-folder).
 LEGACY_FOLDERS = [f for f in ALL_FOLDERS if f not in CURATED_ONLY_CATEGORIES]
 
@@ -56,6 +56,7 @@ FOLDER_SK: dict[str, str] = {
     "dental": "zubné záznamy",
     "preventive": "preventívne prehliadky",
     "transcript": "prepisy návštev",
+    "video": "videá cvičení",
     "conversations": "záznamy rozhovorov",
     "treatment": "priebeh liečby",
     "research": "výskum",

@@ -263,7 +263,10 @@ def test_only_the_ocr_modules_use_the_switch():
             users.add(rel)
         if "config.OCR_REASONING_MARKER" in text:
             readers.add(rel)
-    assert users == {"curated/extract.py", "curated/orientation.py", "curated/reocr.py"}
+    # curated/video.py: the keyframe descriptions of an inbox video (#1332), a vision
+    # call of the ingest path that follows the ingest OCR mode
+    assert users == {"curated/extract.py", "curated/orientation.py", "curated/reocr.py",
+                     "curated/video.py"}  # fmt: skip
     assert readers == {"curated/ocr_mode.py"}
 
 

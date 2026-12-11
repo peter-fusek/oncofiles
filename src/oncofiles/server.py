@@ -2570,9 +2570,11 @@ intervals; the intervals are a general reference, not advice for the patient.
 
 Available categories: labs, report, imaging, pathology, genetics, \
 surgery, surgical_report, prescription, referral, discharge, discharge_summary, chemo_sheet, \
-reference, advocate, other, vaccination, dental, preventive, transcript.
+reference, advocate, other, vaccination, dental, preventive, transcript, video.
 A `transcript` is the text of a recorded doctor's visit (speech to text, not a printed record): \
 every value read from it is unverified, so say so when you quote it.
+A `video` is a phone video of rehabilitation / physiotherapy exercises: its text describes a few \
+still frames, written by a local model (no values, no diagnosis); say so when you use it.
 
 CURATED PATIENT FOLDERS — a Drive folder holding README.md + _index.json is curated:
 - It is processed automatically by the curated pipeline on the server and mirrored into \
@@ -2762,7 +2764,7 @@ async def privacy_policy(request: Request) -> HTMLResponse:
             path="/privacy",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
-Consent version 2026-12-10</p>
+Consent version 2026-12-10.2</p>
 
 <p>Oncofiles is operated by <strong>Instarea s.r.o.</strong> ("we", "us").
 This policy describes how Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>)
@@ -2858,6 +2860,13 @@ itself is not kept and does not go to Google Drive. These values are processed o
 server, never by a cloud AI model. You can switch the source off or disconnect it at any time;
 disconnecting stops new data and keeps what was stored, which you can export or have deleted
 with the patient.</p>
+<h3 id="exercise-videos">Exercise videos</h3>
+<p>If you put a video of rehabilitation or physiotherapy exercises into the patient's folder,
+the local AI model on our own server looks at a few still frames of it and writes a short
+description of the body position, the movement and any equipment next to the video, as a text
+file in your folder. It is not asked to identify anyone and gives no diagnosis. The video is
+never sent to a cloud AI service, never changed, and is only copied to our server for the time
+it takes to read it; no values are extracted from it. The sound is not transcribed.</p>
 <p>We do <strong>not</strong> use your data for advertising, profiling, or any purpose
 unrelated to managing your medical documents.</p>
 
@@ -3006,7 +3015,7 @@ async def terms_of_service(request: Request) -> HTMLResponse:
             path="/terms",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
-Consent version 2026-12-10</p>
+Consent version 2026-12-10.2</p>
 
 <p>These terms govern your use of Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>),
 operated by <strong>Instarea s.r.o.</strong> ("we", "us").</p>

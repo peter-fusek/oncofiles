@@ -93,6 +93,19 @@ class FakeDrive:
             raise AssertionError("Drive cannot get_media a Google-native file; export it")
         return self.items[fid]["content"]
 
+    def download_to(self, fid, fh, *, max_bytes):
+        """The streamed download (videos): into the open file, capped."""
+        from oncofiles.curated.drive_ops import DownloadTooLargeError
+
+        self.streamed = [*getattr(self, "streamed", []), fid]
+        data = self.download(fid)
+        if len(data) > max_bytes:
+            raise DownloadTooLargeError(f"download over {max_bytes} bytes")
+        fh.seek(0)
+        fh.truncate()
+        fh.write(data)
+        return len(data)
+
     def export(self, fid, mime_type):
         self.exports.append((fid, mime_type))
         return self.items[fid]["content"]

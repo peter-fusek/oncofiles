@@ -1471,6 +1471,10 @@
     .tm-label { font: 700 7px var(--num); fill: #000059; letter-spacing: 0.02em; }
     .type-pdf .tm-badge { fill: var(--coral); }
     .type-image .tm-badge { fill: var(--turq); }
+    .tm-film { fill: #000059; }
+    .tm-hole { fill: #ffffff; }
+    .tm-play { fill: var(--peach); }
+    .type-video .tm-badge { fill: var(--peach); }
     .type-doc .tm-badge { fill: #000059; }
     .type-doc .tm-label { fill: #ffffff; }
 

@@ -88,7 +88,8 @@ def test_oncology_and_general_folder_sets_differ_as_in_562():
     assert {"Preventive", "Vaccination", "Dental"} <= general
     assert not {"Treatment", "Reference"} & general  # retired for general patients (#562)
     assert {"Transcript"} <= onco and {"Transcript"} <= general  # visit transcripts
-    assert len(_plan("oncology").folders) == 18 and len(_plan("general").folders) == 19
+    assert {"Video"} <= onco and {"Video"} <= general  # exercise videos (#1332)
+    assert len(_plan("oncology").folders) == 19 and len(_plan("general").folders) == 20
 
 
 def test_templates_are_generic():
@@ -399,7 +400,7 @@ def test_bootstrap_writes_journal_first_and_readme_last():
     planned = [json.loads(line) for line in drive.journal_at_first_folder.splitlines()]
     assert {p["status"] for p in planned} == {"planned"}
     assert [p["path"] for p in planned][: len(plan.folders)] == plan.folders
-    assert [p["seq"] for p in planned] == list(range(1, 23))  # 18 folders + 4 files
+    assert [p["seq"] for p in planned] == list(range(1, 24))  # 19 folders + 4 files
     assert planned[-1]["path"] == "README.md" and planned[-1]["run_id"] == plan.run_id
 
     # The folder is now what the pipeline recognises.
@@ -407,7 +408,7 @@ def test_bootstrap_writes_journal_first_and_readme_last():
     readme = drive.items[drive.find(folder, "README.md")]["content"].decode()
     assert readme == plan.readme
     assert set(drive.names(folder)) == {*plan.folders, *ROOT_STATE_FILES}
-    assert result["folders_created"] == 18 and result["files_created"] == 4
+    assert result["folders_created"] == 19 and result["files_created"] == 4
     assert result["journal_complete"] is True
     assert json.loads(drive.items[drive.find(folder, "_index.json")]["content"]) == []
 
@@ -419,7 +420,7 @@ def test_every_planned_write_is_confirmed_done():
     entries = _journal(drive, folder)
     planned = {e["seq"] for e in entries if e["status"] == "planned"}
     done = {e["seq"] for e in entries if e["status"] == "done"}
-    assert planned == done == set(range(1, 23))
+    assert planned == done == set(range(1, 24))
     assert entries[-1]["path"] == "README.md" and entries[-1]["status"] == "done"
 
 

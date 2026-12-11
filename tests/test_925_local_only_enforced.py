@@ -220,7 +220,7 @@ async def test_curated_run_refuses_the_cloud_inside(db):
 
     seen: dict[str, object] = {}
 
-    def fake_run(drive, folder_id, opts, *, extract_fn, propose_fn):
+    def fake_run(drive, folder_id, opts, *, extract_fn, propose_fn, on_model_pages=None):
         seen["zone"] = local_only_job()
         try:
             enhance._get_client()
@@ -242,7 +242,7 @@ async def test_curated_run_crash_from_a_cloud_call_is_reported_not_raised(db):
     from oncofiles.curated.runner import RunOptions
     from oncofiles.tools import curated as tool
 
-    def fake_run(drive, folder_id, opts, *, extract_fn, propose_fn):
+    def fake_run(drive, folder_id, opts, *, extract_fn, propose_fn, on_model_pages=None):
         enhance._get_client()  # raises inside the worker thread
 
     with patch("oncofiles.curated.runner.run_curated", side_effect=fake_run):
