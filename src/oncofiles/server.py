@@ -2654,10 +2654,12 @@ mcp = _OncofilesMCP(
     auth=auth,
 )
 from oncofiles.patient_middleware import PatientResolutionMiddleware  # noqa: E402
-from oncofiles.sk_connector import install_init_brand  # noqa: E402
+from oncofiles.sk_connector import discover_middleware, install_init_brand  # noqa: E402
 
-# #1310: initialize on the Zdravomat host answers Zdravomat + Slovak instructions
+# #1310: initialize / server/discover on the Zdravomat host answer Zdravomat +
+# the Slovak-edition instructions (both protocol eras)
 install_init_brand(mcp._mcp_server)
+mcp.add_middleware(discover_middleware())
 
 mcp.add_middleware(AuditMiddleware())
 mcp.add_middleware(PatientResolutionMiddleware())

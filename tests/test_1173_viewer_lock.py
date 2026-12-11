@@ -141,7 +141,7 @@ def test_viewer_tools_are_read_only_user_tools():
     assert sharing.VIEWER_TOOLS <= USER_TOOLS
     for name in sharing.VIEWER_TOOLS - {"select_patient"}:
         ann = tools[name].annotations
-        assert name in READ_ONLY_TOOLS or (ann is not None and ann.readOnlyHint), name
+        assert name in READ_ONLY_TOOLS or (ann is not None and ann.read_only_hint), name
         assert name not in EGRESS_TOOLS | DESTRUCTIVE_TOOLS | WRITE_TOOLS, name
     # never an export, the diary, the caregiver's mail / calendar, the trash
     for name in (

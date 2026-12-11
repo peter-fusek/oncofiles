@@ -15,7 +15,7 @@ import uuid
 from typing import Any
 
 from fastmcp.server.middleware.middleware import CallNext, Middleware, MiddlewareContext
-from fastmcp.tools.tool import ToolResult
+from fastmcp.tools import ToolResult
 
 logger = logging.getLogger(__name__)
 

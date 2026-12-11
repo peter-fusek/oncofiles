@@ -21,14 +21,18 @@ is set) the connector speaks Slovak under the Zdravomat brand:
 * **Brand.** ``initialize`` answers ``serverInfo.name`` ``Zdravomat``; the
   server instructions stay English (the model reads them, the user never
   does) with the product named Zdravomat and a rule to answer in the user's
-  language (:func:`install_init_brand`). The only Slovak in the MCP surface
-  is the display ``title`` of each user tool (:data:`USER_TOOL_TITLES_SK`, a
-  user-facing content table keyed by the English tool names, read by
-  ``tool_surface.with_meta``); tool names, descriptions and parameters stay
-  English on both hosts. The consent page and its refusals are Slovak
-  (``server._consent_page`` / ``_send_authorize_refusal``), and the sign-in
-  step of the flow (``/dashboard?next=/authorize…``) is served on the Slovak
-  host (``site_lang.resolve``), so the session cookie is set there.
+  language (:func:`install_init_brand`). Clients on protocol 2026-07-28
+  skip ``initialize``: ``server/discover`` gets the same instructions
+  (:func:`discover_middleware`) and the ``serverInfo`` ``_meta`` stamp of
+  every result names Zdravomat (:func:`localize_server_info_stamp`). The
+  only Slovak in the MCP surface is the display ``title`` of each user
+  tool (:data:`USER_TOOL_TITLES_SK`, a user-facing content table keyed by
+  the English tool names, read by ``tool_surface.with_meta``); tool names,
+  descriptions and parameters stay English on both hosts. The consent page
+  and its refusals are Slovak (``server._consent_page`` /
+  ``_send_authorize_refusal``), and the sign-in step of the flow
+  (``/dashboard?next=/authorize…``) is served on the Slovak host
+  (``site_lang.resolve``), so the session cookie is set there.
 
 With ``SK_SITE_URL`` unset, and on any other host, nothing here changes a
 byte: the middleware hands the very same scope / receive / send on, and the
@@ -123,19 +127,84 @@ def localize_init_options(options):
     )
 
 
+def localize_server_info_stamp(stamp):
+    """The ``serverInfo`` ``_meta`` stamp of THIS request (protocol 2026-07-28
+    and later, where every result carries it): on the Slovak host the same
+    stamp named Zdravomat, else ``stamp`` itself. The SDK hands out a fresh
+    copy per access, so renaming it never touches server state."""
+    if not request_is_sk() or not isinstance(stamp, dict):
+        return stamp
+    return {**stamp, "name": SERVER_NAME_SK}
+
+
 def install_init_brand(low_level_server) -> None:
-    """Wrap the low-level server's ``create_initialization_options`` (called
-    once per stateless request, inside the request's context) so ``initialize``
-    on the Slovak host names Zdravomat. Idempotent."""
+    """Brand the low-level server for the Slovak host, in both protocol eras.
+    Idempotent.
+
+    * **Handshake era** (``initialize``): wrap ``create_initialization_options``
+      (called once per stateless request, inside the request's context) so
+      ``initialize`` names Zdravomat with :func:`instructions_for_sk`.
+    * **2026-07-28 era** (``server/discover`` and the ``serverInfo`` ``_meta``
+      stamp the SDK adds to every result): ``server/discover`` never calls
+      ``create_initialization_options``, and the stamp is read from the
+      ``server_info_stamp`` property, so the server's class is swapped for a
+      subclass whose property goes through :func:`localize_server_info_stamp`.
+      The discover instructions are rewritten by :class:`SkDiscoverMiddleware`.
+    """
     current = low_level_server.create_initialization_options
-    if getattr(current, "_sk_brand", False):
+    if not getattr(current, "_sk_brand", False):
+
+        def create_initialization_options(*args, **kwargs):
+            return localize_init_options(current(*args, **kwargs))
+
+        create_initialization_options._sk_brand = True  # type: ignore[attr-defined]
+        low_level_server.create_initialization_options = create_initialization_options
+
+    base = type(low_level_server)
+    if getattr(base, "_sk_brand", False):
         return
 
-    def create_initialization_options(*args, **kwargs):
-        return localize_init_options(current(*args, **kwargs))
+    class _SkBrandedServer(base):  # type: ignore[misc, valid-type]
+        _sk_brand = True
 
-    create_initialization_options._sk_brand = True  # type: ignore[attr-defined]
-    low_level_server.create_initialization_options = create_initialization_options
+        @property
+        def server_info_stamp(self):
+            return localize_server_info_stamp(super().server_info_stamp)
+
+    _SkBrandedServer.__name__ = _SkBrandedServer.__qualname__ = f"SkBranded{base.__name__}"
+    low_level_server.__class__ = _SkBrandedServer
+
+
+def localize_discover_result(result):
+    """A ``server/discover`` result of THIS request: on the Slovak host a copy
+    with :func:`instructions_for_sk`, else ``result`` itself (the very same
+    object, so the English host is byte for byte unchanged)."""
+    if not request_is_sk():
+        return result
+    if isinstance(result, dict):
+        if "instructions" not in result:
+            return result
+        return {**result, "instructions": instructions_for_sk(result["instructions"])}
+    instructions = getattr(result, "instructions", None)
+    if instructions is None:
+        return result
+    return result.model_copy(update={"instructions": instructions_for_sk(instructions)})
+
+
+def discover_middleware():
+    """The FastMCP middleware that brands ``server/discover`` on the Slovak
+    host (built lazily: this module imports no FastMCP at import time)."""
+    from fastmcp.server.middleware.middleware import Middleware
+
+    class SkDiscoverMiddleware(Middleware):
+        """``server/discover`` (protocol 2026-07-28) answers the Slovak host
+        with :func:`instructions_for_sk`; its ``serverInfo`` stamp is branded
+        by :func:`install_init_brand`."""
+
+        async def on_discover(self, context, call_next):
+            return localize_discover_result(await call_next(context))
+
+    return SkDiscoverMiddleware()
 
 
 # ── user-facing content: Slovak display titles keyed by English tool names ──

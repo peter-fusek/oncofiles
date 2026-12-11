@@ -36,16 +36,16 @@ async def test_every_user_tool_declares_all_three_hints(user_tools):
     for name, tool in sorted(user_tools.items()):
         ann = tool.annotations
         assert ann is not None, name
-        for hint in ("readOnlyHint", "destructiveHint", "openWorldHint"):
+        for hint in ("read_only_hint", "destructive_hint", "open_world_hint"):
             value = getattr(ann, hint)
             assert isinstance(value, bool), f"{name}: {hint} is {value!r}"
 
 
 async def test_open_world_hint_matches_the_classification(user_tools):
     wrong = {
-        name: tool.annotations.openWorldHint
+        name: tool.annotations.open_world_hint
         for name, tool in user_tools.items()
-        if tool.annotations.openWorldHint != (name in OPEN_WORLD_USER_TOOLS)
+        if tool.annotations.open_world_hint != (name in OPEN_WORLD_USER_TOOLS)
     }
     assert wrong == {}
 

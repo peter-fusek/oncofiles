@@ -466,7 +466,7 @@ def test_tool_allowlist_is_user_surface_and_read_only():
         assert name in USER_TOOLS and name not in OPERATOR_TOOLS, name
         assert name not in WRITE_TOOLS | DESTRUCTIVE_TOOLS | EGRESS_TOOLS, name
         tool = registry[name]
-        hint = getattr(tool.annotations, "readOnlyHint", None) if tool.annotations else None
+        hint = getattr(tool.annotations, "read_only_hint", None) if tool.annotations else None
         assert hint is True or name in READ_ONLY_TOOLS, name
         assert tool.fn is chat_tools._functions()[name], name
     assert "query_db" not in chat_tools.CHAT_TOOLS

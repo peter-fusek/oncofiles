@@ -275,6 +275,94 @@ async def test_initialize_names_zdravomat_on_the_slovak_host(live_server, monkey
     assert res_en["result"]["instructions"] == _MCP_INSTRUCTIONS
 
 
+MODERN = "2026-07-28"
+MODERN_META = {
+    "_meta": {
+        "io.modelcontextprotocol/protocolVersion": MODERN,
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
+}
+SERVER_INFO_KEY = "io.modelcontextprotocol/serverInfo"
+
+
+async def _post_modern(url, method, host, token=None):
+    """A 2026-07-28 request: no handshake, the envelope in ``_meta``."""
+    body = {"jsonrpc": "2.0", "id": 7, "method": method, "params": MODERN_META}
+    headers = {**ACCEPT, "Host": host, "MCP-Protocol-Version": MODERN, "Mcp-Method": method}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    async with httpx.AsyncClient() as http:
+        return await http.post(url, content=json.dumps(body), headers=headers)
+
+
+async def test_server_discover_names_zdravomat_on_the_slovak_host(live_server, monkeypatch):  # noqa: F811
+    """fastmcp 4: a client on protocol 2026-07-28 never sends ``initialize``;
+    ``server/discover`` and the serverInfo stamp of every result must carry
+    the same Slovak brand, and the English host must not change."""
+    from oncofiles.server import _MCP_INSTRUCTIONS
+
+    monkeypatch.setattr(config, "SK_SITE_URL", SK_URL)
+    monkeypatch.setattr(config, "EN_SITE_URL", EN_URL)
+    sk = await _post_modern(f"{live_server}/mcp", "server/discover", "zdravomat.sk", OPERATOR_TOKEN)
+    assert sk.status_code == 200, sk.text
+    [res] = _payloads(sk.text)
+    result = res["result"]
+    assert result["_meta"][SERVER_INFO_KEY]["name"] == "Zdravomat"
+    assert result["instructions"].startswith(LANGUAGE_NOTE)
+    assert "Oncofiles" not in result["instructions"]
+
+    en = await _post_modern(
+        f"{live_server}/mcp", "server/discover", "oncofiles.com", OPERATOR_TOKEN
+    )
+    [res_en] = _payloads(en.text)
+    assert res_en["result"]["_meta"][SERVER_INFO_KEY]["name"] == "Oncofiles"
+    assert res_en["result"]["instructions"] == _MCP_INSTRUCTIONS
+
+    # every modern result carries the stamp: tools/list too
+    sk_list = _payloads(
+        (await _post_modern(f"{live_server}/mcp", "tools/list", "zdravomat.sk")).text
+    )[0]
+    en_list = _payloads(
+        (await _post_modern(f"{live_server}/mcp", "tools/list", "oncofiles.com")).text
+    )[0]
+    assert sk_list["result"]["_meta"][SERVER_INFO_KEY]["name"] == "Zdravomat"
+    assert en_list["result"]["_meta"][SERVER_INFO_KEY]["name"] == "Oncofiles"
+
+
+async def test_server_discover_on_the_english_host_is_byte_identical(live_server, monkeypatch):  # noqa: F811
+    """With the feature on, the English host answers ``server/discover``
+    exactly as with the feature off."""
+    monkeypatch.setattr(config, "EN_SITE_URL", EN_URL)
+    monkeypatch.setattr(config, "SK_SITE_URL", "")
+    off_resp = await _post_modern(
+        f"{live_server}/mcp", "server/discover", "oncofiles.com", OPERATOR_TOKEN
+    )
+    monkeypatch.setattr(config, "SK_SITE_URL", SK_URL)
+    on_resp = await _post_modern(
+        f"{live_server}/mcp", "server/discover", "oncofiles.com", OPERATOR_TOKEN
+    )
+    assert off_resp.status_code == on_resp.status_code == 200
+    assert _payloads(off_resp.text) == _payloads(on_resp.text)
+
+
+def test_discover_and_stamp_untouched_outside_the_slovak_host(on):
+    marker = object()
+    stamp = {"name": "Oncofiles", "version": "0"}
+    # no HTTP request context: the very same objects
+    assert sk_connector.localize_discover_result(marker) is marker
+    assert sk_connector.localize_server_info_stamp(stamp) is stamp
+
+
+def test_install_init_brand_is_idempotent():
+    from oncofiles.server import mcp
+
+    server = mcp._mcp_server
+    cls, create = type(server), server.create_initialization_options
+    sk_connector.install_init_brand(server)
+    assert type(server) is cls and server.create_initialization_options is create
+    assert getattr(cls, "_sk_brand", False)
+
+
 async def test_tool_titles_are_slovak_only_on_the_slovak_host(live_server, monkeypatch):  # noqa: F811
     monkeypatch.setattr(config, "SK_SITE_URL", SK_URL)
     monkeypatch.setattr(config, "EN_SITE_URL", EN_URL)

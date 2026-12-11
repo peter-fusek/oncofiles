@@ -571,7 +571,7 @@ async def test_registered_as_write_tools():
     tools = {t.name: t for t in await mcp.list_tools()}
     for name in ("verify_fact", "correct_fact", "unverify_fact"):
         ann = tools[name].annotations
-        assert ann.readOnlyHint is False and ann.destructiveHint is False
+        assert ann.read_only_hint is False and ann.destructive_hint is False
         assert "patient_slug" in tools[name].parameters["properties"]
 
 

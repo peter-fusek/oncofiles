@@ -433,10 +433,10 @@ def test_tools_on_user_surface_with_annotations():
     listed = {t.name: t for t in asyncio.run(mcp.list_tools())}
     assert tools.OUTREACH_TOOLS <= USER_TOOLS
     for name in tools.OUTREACH_READ_TOOLS:
-        assert listed[name].annotations.readOnlyHint is True
+        assert listed[name].annotations.read_only_hint is True
     for name in tools.OUTREACH_WRITE_TOOLS:
         ann = listed[name].annotations
-        assert ann.readOnlyHint is False and ann.destructiveHint is False
+        assert ann.read_only_hint is False and ann.destructive_hint is False
 
 
 def test_no_cloud_model_or_sending_in_outreach_code():

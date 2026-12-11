@@ -41,15 +41,27 @@ def _app(*, guarded: bool) -> tuple[Starlette, MagicMock]:
     return app, provider
 
 
-def test_unguarded_sdk_handler_still_500s_on_invalid_json():
-    """Documents the upstream bug. If this starts failing, the `mcp` SDK
-    handles it itself and the guard can be reconsidered."""
+def test_unguarded_sdk_handler_now_400s_on_invalid_json():
+    """Canary: since the `mcp` SDK v2 the handler answers invalid JSON with
+    400 `invalid_client_metadata` itself (it used to raise a 500, #584). The
+    guard stays for what the SDK still does not do: the body size cap (413,
+    the SDK reads any body in full) and a parser-free error description. If
+    this starts failing, upstream changed its answer again."""
     app, _ = _app(guarded=False)
     client = TestClient(app, raise_server_exceptions=False)
     resp = client.post(
         "/register", content=b"{not json", headers={"content-type": "application/json"}
     )
-    assert resp.status_code == 500
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "invalid_client_metadata"
+
+
+def test_unguarded_sdk_handler_reads_an_oversized_body():
+    """Canary for keeping the guard: the SDK has no body cap of its own."""
+    app, _ = _app(guarded=False)
+    client = TestClient(app, raise_server_exceptions=False)
+    resp = client.post("/register", content=b" " * (MAX_REGISTER_BODY_BYTES + 1))
+    assert resp.status_code != 413
 
 
 def test_invalid_json_returns_400_invalid_client_metadata():
@@ -101,9 +113,10 @@ def test_valid_json_with_bad_metadata_keeps_sdk_400():
 def test_other_paths_untouched():
     app, _ = _app(guarded=True)
     client = TestClient(app, raise_server_exceptions=False)
-    resp = client.post("/other", content=b"{not json")
-    # Not guarded: the SDK's own behaviour (500) is visible on other paths.
-    assert resp.status_code == 500
+    resp = client.post("/other", content=b" " * (MAX_REGISTER_BODY_BYTES + 1))
+    # Not guarded: the SDK's own behaviour (no body cap, so no 413) is
+    # visible on other paths.
+    assert resp.status_code != 413
 
 
 def test_main_wires_register_guard():

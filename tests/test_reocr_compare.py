@@ -340,4 +340,4 @@ def test_the_tool_is_registered_read_only():
     mcp = FastMCP("t")
     tool.register(mcp)
     found = asyncio.run(mcp.get_tool("curated_reocr_compare"))
-    assert found.annotations.readOnlyHint is True
+    assert found.annotations.read_only_hint is True

@@ -395,11 +395,14 @@ def with_meta(tool):
     title = tool_title(tool.name, USER_TOOL_TITLES.get(tool.name))
     current = tool.annotations
     update: dict = {}
-    if current is None or (current.readOnlyHint is None and current.destructiveHint is None):
+    # mcp v2 models use snake_case field names (the camelCase spellings are
+    # only wire aliases): model_copy(update=...) must name the fields, or the
+    # value is set as an extra attribute and never serialised.
+    if current is None or (current.read_only_hint is None and current.destructive_hint is None):
         # the spec defaults, written out: never looser than leaving them out
-        update.update(readOnlyHint=False, destructiveHint=True)
-    if tool.name in USER_TOOLS and (current is None or current.openWorldHint is None):
-        update["openWorldHint"] = tool.name in OPEN_WORLD_USER_TOOLS
+        update.update(read_only_hint=False, destructive_hint=True)
+    if tool.name in USER_TOOLS and (current is None or current.open_world_hint is None):
+        update["open_world_hint"] = tool.name in OPEN_WORLD_USER_TOOLS
     if title is not None:
         update["title"] = title
     if not update:
