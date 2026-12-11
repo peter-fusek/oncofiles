@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -206,7 +207,13 @@ async def test_a_pass_writes_lab_and_clinical_through_the_write_jobs(seeded, env
     assert audit and all("auto" in json.loads(r["tags"]) for r in audit)
     dumped = json.dumps([audit, dict(out), await _all(db, "auto_extract_state")],
                         ensure_ascii=False, default=str)  # fmt: skip
-    assert not [p for p in PRINTED if p in dumped]
+    # whole tokens only: a measured duration such as 0.45371… must not count
+    # as the printed value 0.4537 (flaky in CI)
+    leaked = [
+        p for p in PRINTED
+        if re.search(r"(?<![\w.,])" + re.escape(p) + r"(?![\w])", dumped)
+    ]  # fmt: skip
+    assert not leaked
 
 
 async def test_a_second_pass_finds_nothing_to_do(seeded, env):
