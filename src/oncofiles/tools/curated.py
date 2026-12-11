@@ -8035,8 +8035,10 @@ async def _video_audio_rows(db, pid: str, document_ids: list[int] | None):
     return docs, refused
 
 
-def _video_audio_blocking(gdrive, docs: list[dict], *, dry_run: bool, today, stop) -> dict:
-    """The Drive and model work of one call, in a worker thread (no DB).
+def _video_audio_work(own, docs: list[dict], *, dry_run: bool, today, stop) -> dict:
+    """The Drive and model work of one call on ``own``: a ``dedicated_copy()``
+    that the caller's ``_blocking`` worker made and closes (#579), in that
+    worker thread (no DB).
 
     Per candidate: the sidecar is read and checked (``video_audio.refusal``);
     a dry run stops there (``would_read``). A real run downloads the video
@@ -8055,7 +8057,6 @@ def _video_audio_blocking(gdrive, docs: list[dict], *, dry_run: bool, today, sto
     updated: list[int] = []
     picked = remaining = scanned = 0
     stopped = None
-    own = gdrive.dedicated_copy()
     try:
         with local_only("curated video audio"):
             ops = DriveOps(own)
@@ -8127,8 +8128,6 @@ def _video_audio_blocking(gdrive, docs: list[dict], *, dry_run: bool, today, sto
     except Exception as exc:  # a Drive error: what is done stays done, the rest is not tried
         logger.warning("curated video audio: stopped (%s)", type(exc).__name__)
         stopped = f"error:{type(exc).__name__}"
-    finally:
-        own.close()
     return {"documents": entries, "skipped": dict(sorted(skipped.items())),
             "remaining": remaining, "updated": updated, "stopped": stopped}  # fmt: skip
 
@@ -8187,10 +8186,18 @@ async def _video_audio_job(
             if not clients or clients[0] is None:
                 raise RuntimeError("Drive not connected")
             docs, refused = await _video_audio_rows(db, pid, ids)
-            result = await asyncio.to_thread(
-                _video_audio_blocking, clients[0], docs, dry_run=False,
-                today=datetime.now(UTC).date(), stop=_stopping.is_set,
-            )  # fmt: skip
+            gdrive = clients[0]
+
+            def _blocking():
+                own = gdrive.dedicated_copy()
+                try:
+                    return _video_audio_work(own, docs, dry_run=False,
+                                             today=datetime.now(UTC).date(),
+                                             stop=_stopping.is_set)  # fmt: skip
+                finally:
+                    own.close()
+
+            result = await asyncio.to_thread(_blocking)
             report = {**result, "documents": [*refused, *result["documents"]]}
             if result["updated"]:
                 report["index"] = await _index_patient_lock_held(
@@ -8198,14 +8205,17 @@ async def _video_audio_job(
                 )
         job.update(state="done", report=report)
     except Exception as exc:
-        logger.warning("curated video audio failed for %s (%s)", pid[:8], type(exc).__name__)
+        logger.warning("curated video audio: job failed (%s)", type(exc).__name__)
         job.update(state="failed", error=type(exc).__name__)
     finally:
         job["finished_at"] = datetime.now(UTC).isoformat()
         report = job.get("report") or {}
+        # codes and counts only: nothing derived from the patient, a file or speech
         logger.info(
-            "curated video audio: patient=%s state=%s updated=%d stopped=%s",
-            pid[:8], job.get("state"), len(report.get("updated") or []), report.get("stopped"),
+            "curated video audio: state=%s updated=%d stopped=%s",
+            "done" if job.get("state") == "done" else "failed",
+            len(report.get("updated") or []),
+            "yes" if report.get("stopped") else "no",
         )  # fmt: skip
         await _audit_video_audio(db, pid, job, caller_hash=caller_hash)
 
@@ -8249,10 +8259,17 @@ async def video_audio_for(
     if not clients or clients[0] is None:
         return {**out, "error": "Drive not connected"}
     docs, refused = await _video_audio_rows(db, pid, ids)
-    result = await asyncio.to_thread(
-        _video_audio_blocking, clients[0], docs, dry_run=True,
-        today=datetime.now(UTC).date(), stop=_stopping.is_set,
-    )  # fmt: skip
+    gdrive = clients[0]
+
+    def _blocking():
+        own = gdrive.dedicated_copy()
+        try:
+            return _video_audio_work(own, docs, dry_run=True, today=datetime.now(UTC).date(),
+                                     stop=_stopping.is_set)  # fmt: skip
+        finally:
+            own.close()
+
+    result = await asyncio.to_thread(_blocking)
     out.update(result)
     out["documents"] = [*refused, *result["documents"]]
     out.pop("updated", None)
