@@ -12,6 +12,7 @@ from ._analytics import AnalyticsMixin
 from ._auto_extract import AutoExtractMixin
 from ._base import DatabaseBase
 from ._calendar import CalendarMixin
+from ._calendar_sources import CalendarSourcesMixin
 from ._chat import ChatHistoryMixin
 from ._chat_trace import ChatTraceMixin
 from ._clinical import ClinicalMixin
@@ -63,6 +64,7 @@ class Database(
     HardExtractMixin,
     GmailMixin,
     CalendarMixin,
+    CalendarSourcesMixin,
     OperationalMixin,
     OnboardingEventsMixin,
     OnboardingStateMixin,

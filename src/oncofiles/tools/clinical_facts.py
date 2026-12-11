@@ -830,8 +830,10 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
     ``llm-clinical`` rows were read by the local model and only their text was
     checked against the page; which line is the diagnosis is the model's
     interpretation and is not verified. Identical model-read rows from several
-    documents are one item with ``sources``. Start here for any question about a
-    patient. Read-only.
+    documents are one item with ``sources``. A visit in ``upcoming`` or
+    ``recent_visits`` with ``source: "calendar"`` comes from the caregiver's
+    chosen Google calendar (title and ``location`` as typed, not verified).
+    Start here for any question about a patient. Read-only.
 
     Args:
         patient_slug: Optional patient slug; defaults to the connection's
@@ -973,7 +975,10 @@ async def timeline(
     documents is shown once; hidden rows are in ``duplicates`` with both
     documents. Imaging rows carry ``examination_id`` and ``source_role``; quotes
     of an examination whose report is in the record are hidden behind it (see
-    imaging_overview). Read-only.
+    imaging_overview). A visit imported from the caregiver's chosen Google
+    calendar has ``source: "calendar"`` (title and ``location`` as typed there,
+    time in ``at``, never verified); a cancelled calendar event is not shown.
+    Read-only.
 
     Args:
         patient_slug: Optional patient slug; defaults to the connection's

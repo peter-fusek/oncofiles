@@ -319,16 +319,3 @@ async def test_upload_document_works_when_flag_on(db: Database, flag_on_with_key
     assert "error" not in result
     files.upload.assert_called_once()
     assert await db.count_documents(patient_id=PRIMARY_TEST_UUID) == before + 1
-
-
-async def test_calendar_classifier_skips_cloud_when_flag_off(flag_off_with_key):
-    """The Gmail cloud classifier is gone (#1316: one chosen label, no
-    classification); the Calendar keyword path still never calls the cloud."""
-    from oncofiles.calendar_sync import _classify_event_medical
-
-    with patch("oncofiles.enhance._get_client") as get_client:
-        is_medical, _, _ = await _classify_event_medical(
-            "Synthetic event", "", "", patient_id=PRIMARY_TEST_UUID
-        )
-        assert is_medical is False
-    get_client.assert_not_called()

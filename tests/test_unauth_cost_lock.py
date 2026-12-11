@@ -54,7 +54,7 @@ FORBIDDEN_MODULES = {
     "oncofiles.calendar_client",
     "oncofiles.sync",
     "oncofiles.gmail_import",  # #1316 Gmail label source
-    "oncofiles.calendar_sync",
+    "oncofiles.calendar_import",  # Calendar source (#1317)
     "oncofiles.split",
     "oncofiles.consolidate",
     "oncofiles.curated_folder",  # Drive listing

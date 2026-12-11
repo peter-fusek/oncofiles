@@ -1,6 +1,8 @@
 """Lock tests for #930 part 1: legacy leftovers on the non-curated side.
 
-1. A calendar keyword match never creates a TreatmentEvent row.
+1. Calendar never creates a TreatmentEvent row: the keyword / cloud-classified
+   calendar_sync path is retired (#1317); the only Calendar reader,
+   ``calendar_import``, writes ``encounters`` and nothing else clinical.
 2. ``get_related_documents`` says so explicitly when there are no links, computes
    only the deterministic ``same_visit`` link (same patient, date and known
    institution; no model call, nothing written), and the server instructions
@@ -26,14 +28,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from oncofiles import patient_context
-from oncofiles.calendar_sync import (
-    KEYWORD_EVENT_TYPE,
-    _auto_create_treatment_event,
-    _calendar_sync_inner,
-    _classify_event_medical,
-)
 from oncofiles.database import Database
-from oncofiles.models import CalendarEntry, DocumentCategory
+from oncofiles.models import DocumentCategory
 from tests.helpers import PATIENT_A_UUID, make_doc
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "oncofiles"
@@ -50,78 +46,32 @@ def _mock_ctx(db: Database, gdrive: MagicMock | None = None) -> MagicMock:
     return ctx
 
 
-# ── 1. Calendar: keyword matches never create treatment events ─────────────
+# ── 1. Calendar: no path creates treatment events (#930, retired in #1317) ──
 
 
-async def _treatment_event_count(db: Database) -> int:
-    async with db.db.execute(
-        "SELECT COUNT(*) AS n FROM treatment_events WHERE patient_id = ?", (PATIENT_A_UUID,)
-    ) as cur:
-        return (await cur.fetchone())["n"]
+def test_legacy_calendar_sync_module_is_gone():
+    """The keyword / cloud-classification calendar path (and its treatment
+    events) is retired: the module no longer exists."""
+    import importlib.util
+
+    assert importlib.util.find_spec("oncofiles.calendar_sync") is None
+    assert not (SRC / "calendar_sync.py").exists()
 
 
-def _calendar(events: list[dict]) -> MagicMock:
-    cal = MagicMock()
-    cal.list_events.return_value = {"items": events}
-    return cal
-
-
-def _event(event_id: str, summary: str) -> dict:
-    return {
-        "id": event_id,
-        "summary": summary,
-        "description": "",
-        "location": "",
-        "start": {"dateTime": "2027-04-12T09:00:00Z"},
-        "end": {"dateTime": "2027-04-12T09:30:00Z"},
-    }
-
-
-async def test_keyword_fallback_marks_possibly_medical_with_keyword_type(db: Database):
-    with patch("oncofiles.cloud_guard.cloud_ai_enabled", return_value=False):
-        is_medical, _, event_type = await _classify_event_medical(
-            "Lab visit", "", "", patient_id=PATIENT_A_UUID
-        )
-    assert is_medical is True
-    assert event_type == KEYWORD_EVENT_TYPE
-
-
-async def test_calendar_keyword_match_creates_no_treatment_event(db: Database):
-    cal = _calendar([_event("ev_930_a", "CT kontrola"), _event("ev_930_b", "Lab")])
-    with patch("oncofiles.cloud_guard.cloud_ai_enabled", return_value=False):
-        stats = await _calendar_sync_inner(db, cal, True, patient_id=PATIENT_A_UUID)
-
-    assert stats["medical"] == 2  # still shown as possibly medical
-    assert stats["treatment_events_created"] == 0
-    assert await _treatment_event_count(db) == 0
-    entries = await db.list_calendar_entries(patient_id=PATIENT_A_UUID)
-    assert {e.google_event_id for e in entries} == {"ev_930_a", "ev_930_b"}
-    assert all(e.is_medical for e in entries)
-    assert all(e.treatment_event_id is None for e in entries)
-
-
-async def test_calendar_model_classification_still_creates_treatment_event(db: Database):
-    cal = _calendar([_event("ev_930_c", "Synthetic infusion")])
-    with patch(
-        "oncofiles.calendar_sync._classify_event_medical",
-        return_value=(True, 0.9, "chemo"),
-    ):
-        stats = await _calendar_sync_inner(db, cal, True, patient_id=PATIENT_A_UUID)
-    assert stats["treatment_events_created"] == 1
-    assert await _treatment_event_count(db) == 1
-
-
-async def test_auto_create_refuses_keyword_type_directly(db: Database):
-    entry = CalendarEntry(
-        google_event_id="ev_930_d",
-        summary="Lab",
-        start_time=datetime(2027, 4, 12, 9, 0, tzinfo=UTC),
-        is_medical=True,
-    )
-    entry.patient_id = PATIENT_A_UUID
-    entry = await db.upsert_calendar_entry(entry)
-    assert await _auto_create_treatment_event(db, entry, KEYWORD_EVENT_TYPE) is None
-    assert await _treatment_event_count(db) == 0
+def test_no_calendar_module_writes_treatment_events():
+    """Neither the Calendar reader nor its client names a treatment event, a
+    cloud model or a keyword classifier."""
+    for rel in ("calendar_import.py", "calendar_client.py", "database/_calendar_sources.py"):
+        text = (SRC / rel).read_text(encoding="utf-8")
+        for needle in (
+            "TreatmentEvent",
+            "insert_treatment_event",
+            "treatment_events",
+            "_get_client",
+            "_MEDICAL_KEYWORDS",
+            "anthropic",
+        ):
+            assert needle not in text, (rel, needle)
 
 
 # ── 2. Related documents: explicit note, no promise of automatic links ─────

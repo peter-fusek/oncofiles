@@ -192,6 +192,9 @@ REGISTRY: tuple[TableRule, ...] = (
     _direct("treatment_events", True, "treatment events"),
     _direct("document_references", True, "event references to documents"),
     _direct("calendar_entries", True, "calendar entries"),
+    # #1317: the chosen calendars and their sync state (the sync token is left
+    # out of the export by its name); the visits themselves are encounters rows
+    _direct("calendar_sources", True, "chosen calendars and their sync state"),
     _direct("email_entries", True, "e-mail entries"),
     # #1316: the chosen Gmail label id + sync checkpoints (the caller hash is
     # left out of the export as a *_hash column)

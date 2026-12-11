@@ -97,7 +97,8 @@ SPECS: dict[str, Spec] = {
     "timeline": Spec(
         "What happened, newest first. kinds filters by: encounter, document, treatment, "
         "condition, procedure, medication, imaging, planned (next cycle, examination or "
-        "visit), lab, tumor_marker.",
+        "visit), lab, tumor_marker. A row with source:calendar is an appointment from the "
+        "caregiver's own calendar (title and place as typed there, not verified).",
         {
             "date_from": Param("date"),
             "date_to": Param("date"),
@@ -667,8 +668,11 @@ TIMELINE_COLUMNS = (
 def _timeline_row(r: dict, with_page: bool) -> str:
     title = r.get("title") or r.get("label") or r.get("code")
     value = r.get("value")
+    at = str(r.get("at") or "?")
+    calendar = r.get("source") == "calendar"  # #1317: a visit from a chosen calendar
     cells = [
-        str(r.get("at") or "?")[:10],
+        # a calendar visit keeps its time (the calendar's own clock), others the day
+        at[:16].replace("T", " ") if calendar and "T" in at else at[:10],
         str(r.get("kind") or "-"),
         str(title)[:80] if title else "-",
         f"{_num(value)} {r.get('unit') or ''}".strip() if value is not None else "-",
@@ -681,6 +685,10 @@ def _timeline_row(r: dict, with_page: bool) -> str:
     cells.append(cell)
     if r.get("detail"):
         cells.append(str(r["detail"])[:60])
+    if calendar:
+        cells.append("source:calendar")
+        if r.get("location"):
+            cells.append(f"at:{str(r['location'])[:60]}")
     if r.get("verification") == "unverified":
         cells.append("(unverified)")
     return " | ".join(cells)

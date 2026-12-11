@@ -32,7 +32,9 @@ is the one source, not repeated here.
   rule parsers or the local extraction jobs from the sidecar text);
   `email_entries` (Gmail: since #1316 only messages of the ONE label the caregiver
   chose, as ids, date, a keyed sender hash, counts and filed ids) / `calendar_entries`
-  (Calendar); `fact_codes` (migrations);
+  (Calendar, legacy); `encounters` rows with `source = 'calendar'` (copied from the
+  caregiver's chosen Google calendars by the `calendar_import` loop, #1317; a
+  cancelled event is marked, never deleted); `fact_codes` (migrations);
   the FTS tables (triggers).
 - **Verification and corrections of facts** (`clinical_records.verification`,
   `clinical_record_audit`, `fact_rereads`): for curated facts they are
@@ -50,7 +52,9 @@ is the one source, not repeated here.
   The `devices` row they name is shared reference data (a device model, never
   a serial number).
 - **`authoritative_db`** (nothing else holds it): `patients`, `patient_context`,
-  `patient_consents`, `curated_settings`, `clinical_record_audit`,
+  `patient_consents`, `curated_settings`, `calendar_sources` (the calendars the
+  caregiver chose per patient and their Calendar API sync tokens, #1317; a
+  deselection keeps the row), `clinical_record_audit`,
   `clinical_record_notes`, `lesion_link_reviews` (a person's confirm /
   reject of a lesion link across imaging examinations, #1102; when the later
   lesion's document is curated the decision is also journaled into its sidecar,

@@ -230,24 +230,6 @@ async def test_export_package_uses_slug_patient_context(db: Database):
 # ── gmail / calendar keyword builders ──────────────────────────────────────
 
 
-def test_calendar_keywords_use_their_patient(two_patients):
-    from oncofiles.calendar_sync import _get_medical_keywords
-
-    kws = _get_medical_keywords(PID_B)
-    assert "Zorvan" in kws
-    assert "Quilla" not in kws
-
-
-async def test_calendar_classifier_fallback_matches_only_its_patient(two_patients, monkeypatch):
-    from oncofiles.calendar_sync import _classify_event_medical
-
-    monkeypatch.setattr("oncofiles.config.CLOUD_AI_ENABLED", False)
-    hit, _, _ = await _classify_event_medical("Visit Zorvan", "", "", patient_id=PID_B)
-    miss, _, _ = await _classify_event_medical("Visit Quilla", "", "", patient_id=PID_B)
-    assert hit is True
-    assert miss is False
-
-
 # ── Source sweep ────────────────────────────────────────────────────────────
 
 # Readers that resolve "the patient" — a call with no arguments relies on the

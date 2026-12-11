@@ -15,6 +15,11 @@ Lab facts written by the LLM lab writer (#714, ``extracted_by`` starting with
 ``llm-lab``) are labelled the same way, with ``method = "llm-lab"``: the
 verifier checked that label, value, unit and date are printed in the evidence
 line on the page; the model chose which line belongs to which test.
+
+Visits imported from the caregiver's chosen Google calendars (#1317,
+``extracted_by = "calendar"``) have ``method = "calendar"`` and, while
+unverified, their own label: typed by a person into a calendar, never read from
+a document.
 """
 
 from __future__ import annotations
@@ -34,6 +39,7 @@ LLM_METHOD = LLM_CLINICAL_FAMILY
 LLM_LAB_METHOD = LLM_LAB_FAMILY
 # measured by a device (#1304, ``device_store``): ``extracted_by = device:<source>``
 DEVICE_METHOD = "device"
+CALENDAR_METHOD = "calendar"  # == database._calendar_sources.CALENDAR_EXTRACTED_BY
 DEDUPE_ISSUE = "#730"
 LLM_NOTE = (
     "Rows with method 'llm-clinical' were read by the local model: the verifier only "
@@ -51,6 +57,8 @@ _LABELS = {
     "unverified": {"en": "unverified", "sk": "neoverené"},
     "llm_unverified": {"en": "read by the model, text not verified",
                        "sk": "prečítané modelom, text neoverený"},
+    "calendar_unverified": {"en": "from your calendar, not verified",
+                            "sk": "z vášho kalendára, neoverené"},
     "verified": {"en": "verified by a person", "sk": "overené človekom"},
     "corrected": {"en": "corrected by a person", "sk": "opravené človekom"},
     "device": {"en": "measured by a device", "sk": "namerané zariadením"},
@@ -77,7 +85,8 @@ def device_source(extracted_by: str | None) -> str | None:
 
 def method_of(extracted_by: str | None) -> str | None:
     """``llm-clinical`` | ``llm-lab`` | ``device`` | ``rule`` (rule parsers,
-    re-reads) | None (manual / legacy)."""
+    re-reads) | ``calendar`` (a chosen Google calendar, #1317) | None (manual /
+    legacy)."""
     eb = str(extracted_by or "")
     if eb.startswith(DEVICE_FAMILY):
         return DEVICE_METHOD
@@ -85,6 +94,8 @@ def method_of(extracted_by: str | None) -> str | None:
         return LLM_LAB_METHOD
     if eb.startswith(LLM_CLINICAL_FAMILY):
         return LLM_METHOD
+    if eb == CALENDAR_METHOD:
+        return CALENDAR_METHOD
     return "rule" if eb.startswith("rule") else None
 
 
@@ -96,6 +107,8 @@ def verification_label(verification: str | None, extracted_by: str | None) -> di
     if verification == "machine":
         return dict(_LABELS["llm" if llm else "machine"])
     if verification == "unverified":
+        if str(extracted_by or "") == CALENDAR_METHOD:
+            return dict(_LABELS["calendar_unverified"])
         return dict(_LABELS["llm_unverified" if llm else "unverified"])
     return dict(_LABELS[verification]) if verification in _LABELS else None
 
