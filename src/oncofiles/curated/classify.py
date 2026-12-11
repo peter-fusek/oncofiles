@@ -756,8 +756,12 @@ def _same_entity(token: str, known: str) -> bool:
 
 MAX_NEW_TOKEN_LEN = 40  # a longer CamelCase name is no usable filename field
 BIRTH_WINDOW = 60  # characters around a printed name that must not speak of birth
+# "narod" only as a birth word (narodená / narodený / narodenia / narodil):
+# the bare stem also matched institution names such as "Národný …" /
+# "Národné …" (folded), which then never counted as printed (2026-12-11).
 _BIRTH_CONTEXT_RE = re.compile(
-    r"narod|\bdob\b|date of birth|\bborn\b|geburt|rodne\s*cislo|\br\.\s*c\.(?!\w)"
+    r"\bnarod(?:en|il)|\bdob\b|date of birth|\bborn\b|geburt|rodne\s*cislo"
+    r"|\br\.\s*c\.(?!\w)"
 )
 _NEW_TOKEN_RE = re.compile(r"[A-Z][A-Za-z0-9]+")
 

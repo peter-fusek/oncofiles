@@ -503,3 +503,17 @@ def test_dry_run_preview_reports_an_unsupported_readme():
     r = _run(d, auto_vocab=False)
     assert "Standard version" in r.vocabulary["readme_unsupported"]
     assert r.vocabulary["planned"] == [] and r.vocabulary["outcomes"] == []
+
+
+def test_a_national_institution_name_is_no_birth_context():
+    """The stem "narod" once matched "Narodny …" / "Narodne …" (folded), so such
+    an institution name never counted as printed (2026-12-11)."""
+    text = "Vysetrenie: Narodny ustav pre testovacie data, Testovacia 1, Mestecko"
+    assert classify.printed_in_text("Narodny ustav pre testovacie data", text)
+    assert classify.printed_in_text("Národný ústav pre testovacie dáta", text)
+
+
+@pytest.mark.parametrize("word", ["narodená", "narodený", "dátum narodenia", "narodil sa"])
+def test_birth_words_still_block_a_printed_name(word):
+    text = f"Pacientka {word} v Testovom Meste 01.02.2031"
+    assert not classify.printed_in_text("Testovom Meste", text)
