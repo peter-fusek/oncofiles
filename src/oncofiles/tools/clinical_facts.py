@@ -22,6 +22,7 @@ from oncofiles.database._facts import LLM_LAB_FAMILY
 from oncofiles.fact_labels import (
     FLAG_GENERIC,
     LLM_NOTE,
+    condition_norm,
     device_marks,
     flag_source,
     group_llm,
@@ -869,8 +870,10 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
             for r in await db.condition_rows(patient_id=pid)  # #726: the conditions table
         ],
         # same text, stage and printed date: the same diagnosis, whatever document
-        lambda r: (norm(r["name"]), norm(r["value"]), r["at"] if r["date_source"] == "printed"
-                   else None),
+        # (#1256 N2: text and stage compared by condition_norm, so two prints
+        # differing only in case, punctuation, spacing or a repeated word group)
+        lambda r: (condition_norm(r["name"]), condition_norm(r["value"]),
+                   r["at"] if r["date_source"] == "printed" else None),
         page_key="page",
     )  # fmt: skip
     markers = group_llm(
@@ -948,8 +951,10 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
 
 def _timeline_key(r: dict) -> tuple:
     """Identical timeline rows across documents: same kind, entity type, name,
-    value, detail and date."""
-    return (r["kind"], r["entity"], norm(r["title"]), norm(r["value"]), norm(r.get("detail")),
+    value, detail and date. A condition row's text, value and detail compare
+    by ``condition_norm`` (#1256 N2), like ``patient_overview``."""
+    n = condition_norm if r["kind"] == "condition" else norm
+    return (r["kind"], r["entity"], n(r["title"]), n(r["value"]), n(r.get("detail")),
             r["at"])  # fmt: skip
 
 

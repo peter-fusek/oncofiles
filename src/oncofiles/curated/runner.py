@@ -1573,6 +1573,10 @@ class Runner:
             # held by an extraction failure about size / type that a run wrote
             # before video support existed: the video path reads it now
             return False
+        if reasons and self._folder_now_present(reasons):
+            # held only because README §2 had no folder for its type, and the
+            # maintainer has added it since: read and file it now
+            return False
         requeue = self._auto_vocab or self._preview_requeue
         if reasons and requeue and all(_is_vocabulary_only(r) for r in reasons):
             return False  # #854: only a new institution / doctor kept it here — file it now
@@ -1587,6 +1591,20 @@ class Runner:
                 self._technical_attempts[item.id] = attempts
                 return False  # retry: nobody needs to look at a technical failure
         return True
+
+    def _folder_now_present(self, reasons: list[str]) -> bool:
+        """True when EVERY review reason is a "README §2 has no <Type> folder"
+        sentence (video, transcript) and the contract read by this run has
+        that folder now. Any other reason keeps the file parked."""
+        contract = self._contract
+        if contract is None:
+            return False
+        no_folder = {
+            "video_no_folder": video_mod.DOC_TYPE,
+            "transcript_no_folder": transcript_mod.DOC_TYPE,
+        }
+        types = [no_folder.get(review_codes.code_of(r)) for r in reasons]
+        return all(t is not None and contract.folder_for(t) for t in types)
 
     def _export_stamp_requeue(self, reasons: list[str], sidecar_text: str, item: Item) -> bool:
         """A held inbox sidecar whose ONLY reason is the no-date sentence, that

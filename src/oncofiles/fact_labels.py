@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from collections.abc import Callable, Hashable
 
 from oncofiles.database._facts import (
@@ -170,6 +171,23 @@ def device_marks(extracted_by: str | None, metadata: dict | str | None) -> dict:
 
 def norm(value) -> str:
     return re.sub(r"\s+", " ", str(value if value is not None else "")).strip().lower()
+
+
+def condition_norm(value) -> str:
+    """The grouping key of a diagnosis text (#1256 N2), stronger than ``norm``
+    for trivial differences between two prints of one text: NFC, casefold,
+    every punctuation character a space, whitespace collapsed, then a token
+    repeated IMMEDIATELY collapsed to one ("susp., susp. X" = "susp. X").
+    Deliberately no fuzzy or edit-distance matching: texts that differ by one
+    letter stay two items, so a misreading stays visible. A display rule only:
+    nothing is merged or deleted in the DB."""
+    text = unicodedata.normalize("NFC", str(value if value is not None else "")).casefold()
+    text = "".join(" " if unicodedata.category(ch).startswith("P") else ch for ch in text)
+    tokens: list[str] = []
+    for token in text.split():
+        if not tokens or tokens[-1] != token:
+            tokens.append(token)
+    return " ".join(tokens)
 
 
 def group_llm(

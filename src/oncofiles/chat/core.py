@@ -707,7 +707,10 @@ def list_preview(
     if not isinstance(docs, list) or len(docs) <= rows:
         return result, 0
     shown = sorted(docs, key=_doc_order, reverse=True)[:rows]
-    data = {**result.data, "documents": shown, "total": len(shown)}
+    # the paging fields of #1256 describe the fetched page, not this preview:
+    # left out, so the preview shows exactly what it did before
+    data = {k: v for k, v in result.data.items() if k not in _PAGING_KEYS}
+    data.update({"documents": shown, "total": len(shown)})
     text = chat_tools.render(result.name, chat_tools.model_data(data), result.args)
     trimmed = chat_tools.ToolResult(
         result.name, result.args, True, data, text, normalized=result.normalized
@@ -783,7 +786,9 @@ def _parse_action(raw: str) -> dict | None:
     return None
 
 
-_COUNT_KEYS = frozenset({"total", "count", "duplicates_removed"})
+# #1256 N1: list paging fields (counts and flags, never data)
+_PAGING_KEYS = frozenset({"total_matches", "has_more", "next_offset", "paging_note"})
+_COUNT_KEYS = frozenset({"total", "count", "duplicates_removed"}) | _PAGING_KEYS
 
 
 def _has_data(obj) -> bool:

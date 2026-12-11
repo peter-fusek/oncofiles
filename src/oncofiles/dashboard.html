@@ -247,6 +247,31 @@
  <p id="inbound-status" class="inbound-status" role="status" hidden></p>
  </section>
 
+ <!-- #1318: data sources (Drive, Gmail, Calendar; the patient's own caregiver only) -->
+ <section class="panel sources-card" id="sources-card" hidden aria-labelledby="sources-title">
+ <div class="section-head">
+ <h2 id="sources-title" data-sk="Zdroje dát" data-en="Data sources">Zdroje dát</h2>
+ <button type="button" class="copy-btn" id="sources-reload-btn" data-action="loadSources" data-sk="Obnoviť" data-en="Refresh">Obnoviť</button>
+ </div>
+ <p class="section-lead" data-sk="Odkiaľ Oncofiles berie vaše dokumenty a návštevy. Gmail a Kalendár čítame len v rozsahu, ktorý si tu vyberiete, a všetko spracúvame na našom serveri bez cloudovej AI." data-en="Where Oncofiles takes your documents and visits from. Gmail and Calendar are read only as far as you choose here, and everything is processed on our server without a cloud AI.">Odkiaľ Oncofiles berie vaše dokumenty a návštevy. Gmail a Kalendár čítame len v rozsahu, ktorý si tu vyberiete, a všetko spracúvame na našom serveri bez cloudovej AI.</p>
+ <ul id="sources-list" class="sources-list"></ul>
+ <div id="sources-consent" class="sources-consent" role="group" aria-labelledby="sources-consent-title" hidden>
+ <h3 id="sources-consent-title" class="sources-consent-title" data-sk="Skôr než vás pošleme na Google" data-en="Before we send you to Google">Skôr než vás pošleme na Google</h3>
+ <p id="sources-consent-text" class="sources-consent-text"></p>
+ <p id="sources-consent-google" class="inbound-terms"></p>
+ <div class="members-ai">
+ <input type="checkbox" id="sources-consent-check" data-change="sourceConsentChecked|@this">
+ <label for="sources-consent-check" data-sk="Súhlasím, aby Oncofiles čítal tento zdroj takto." data-en="I agree that Oncofiles reads this source this way.">Súhlasím, aby Oncofiles čítal tento zdroj takto.</label>
+ </div>
+ <div class="inbound-actions">
+ <button type="button" class="btn-primary btn-small" id="sources-consent-go" data-action="sourceConsentContinue" disabled data-sk="Pokračovať na Google" data-en="Continue to Google">Pokračovať na Google</button>
+ <button type="button" class="copy-btn" data-action="sourceConsentCancel" data-sk="Zrušiť" data-en="Cancel">Zrušiť</button>
+ </div>
+ </div>
+ <p class="inbound-terms" data-sk="Ak čítanie zastavíte, dokumenty a návštevy, ktoré už sú v Oncofiles, zostanú. Ak ich chcete vymazať, napíšte nám. Prístup aplikácie zrušíte aj v nastaveniach svojho účtu Google." data-en="If you stop reading, the documents and visits already in Oncofiles stay. If you want them deleted, write to us. You can also remove the app's access in your Google Account settings.">Ak čítanie zastavíte, dokumenty a návštevy, ktoré už sú v Oncofiles, zostanú. Ak ich chcete vymazať, napíšte nám. Prístup aplikácie zrušíte aj v nastaveniach svojho účtu Google.</p>
+ <p id="sources-status" class="inbound-status" role="status" hidden></p>
+ </section>
+
  <!-- #1305: Apple Health (the caregiver only; hidden until the server enables it) -->
  <section class="panel apple-health-card" id="apple-health-card" hidden aria-labelledby="apple-health-title">
  <div class="section-head">

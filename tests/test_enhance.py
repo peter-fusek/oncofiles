@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from oncofiles.database import Database
 from oncofiles.enhance import (
     CLASSIFY_SYSTEM_PROMPT,
@@ -12,6 +14,22 @@ from oncofiles.enhance import (
 )
 from oncofiles.sync import enhance_documents
 from tests.helpers import PRIMARY_TEST_UUID, make_doc
+
+
+@pytest.fixture
+def no_cloud_followups():
+    """Stub the cloud calls enhance_documents makes after the summary.
+
+    The tests below mock only ``enhance_document_text``. The structured-
+    metadata and classification calls must not reach the real client: with
+    anthropic 2.x an empty key no longer fails locally, it sends a request.
+    """
+    with (
+        patch("oncofiles.sync.extract_structured_metadata", return_value={}),
+        patch("oncofiles.enhance.classify_document", return_value={}),
+    ):
+        yield
+
 
 # ── CLASSIFY_SYSTEM_PROMPT disambiguation anchors (#465) ────────────────────
 
@@ -104,6 +122,7 @@ def test_enhance_missing_keys():
 # ── enhance_documents (integration) ────────────────────────────────────────
 
 
+@pytest.mark.usefixtures("no_cloud_followups")
 async def test_enhance_documents_all_unprocessed(db: Database):
     """Enhances all documents without AI metadata."""
     doc = make_doc()
@@ -129,6 +148,7 @@ async def test_enhance_documents_all_unprocessed(db: Database):
     assert updated.ai_processed_at is not None
 
 
+@pytest.mark.usefixtures("no_cloud_followups")
 async def test_enhance_documents_specific_ids(db: Database):
     """Enhances only specified document IDs."""
     doc1 = await db.insert_document(make_doc(file_id="f1"), patient_id=PRIMARY_TEST_UUID)
@@ -233,6 +253,7 @@ async def test_search_documents_includes_ai_fields(db: Database):
 # ── text/* enhancement path ───────────────────────────────────────────────
 
 
+@pytest.mark.usefixtures("no_cloud_followups")
 async def test_enhance_text_document(db: Database):
     """Text documents (text/markdown, text/plain) get enhanced via UTF-8 decode."""
     doc = make_doc(
@@ -311,7 +332,7 @@ def test_infer_institution_none():
     assert infer_institution_from_providers(["Unknown Doctor"]) is None
 
 
-def test_infer_institution_svmichal_diacritics():
+def test_infer_institution_st_michael_hospital_diacritics():
     """SvMichal matched from diacritic-rich provider name (#261)."""
     assert infer_institution_from_providers(["Nemocnica svätého Michala, Bratislava"]) == "SvMichal"
 

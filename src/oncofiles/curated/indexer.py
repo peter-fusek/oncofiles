@@ -72,7 +72,9 @@ INDEX_ENGINE = "curated-sidecar"
 #      labels now
 # v34: the DocumentType Video (rehabilitation / exercise videos,
 #      curated/video.py) is category video, and no fact is ever read from it
-INDEX_VERSION = 34
+# v35: a row's filename description leaves out an Unknown HospitalName and a
+#      collision suffix (#1256 N4)
+INDEX_VERSION = 35
 TEXT_SOURCE_EXTS = {"md", "txt", "csv", "json"}
 MAX_TEXT_SOURCE_BYTES = 512 * 1024
 _PAGE_RE = re.compile(r"^<!-- page (\d+) -->\s*$", re.M)
@@ -352,8 +354,23 @@ def _record(folder: str, category: DocumentCategory, item: Item) -> IndexRecord:
         doc_month=_filename_month(nfc(item.name)),
         month_from_filename=_filename_month(nfc(item.name)) is not None,
         institution=fields[2] if len(fields) >= 6 and fields[2] != "Unknown" else None,
-        description="-".join(fields[5:]) if len(fields) > 5 else None,
+        description=_filename_description(fields),
     )
+
+
+_COLLISION_SUFFIX_RE = re.compile(r"^\d{2}$")
+
+
+def _filename_description(fields: list[str]) -> str | None:
+    """The description a filed name gives a row without a sidecar summary
+    (#1256 N4): the HospitalName and Subject fields (index five on) without
+    an ``Unknown`` field and without a trailing collision suffix (``-02``, a
+    Subject always starts with a letter); None when nothing is left."""
+    tail = fields[5:]
+    if len(tail) > 1 and _COLLISION_SUFFIX_RE.match(tail[-1]):
+        tail = tail[:-1]
+    kept = [f for f in tail if f and f != "Unknown"]
+    return "-".join(kept) or None
 
 
 def _apply_sidecar(rec: IndexRecord, front: dict, pages: list[str], text: str = "") -> None:

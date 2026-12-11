@@ -2593,6 +2593,19 @@ class _OncofilesMCP(FastMCP):
     """FastMCP whose streamable-http app also serves the operator surface on
     ``/ops/mcp`` (#887), behind the static operator bearer, in this process."""
 
+    def tool(self, name_or_fn=None, **kwargs):
+        """#1256: every tool is registered WITHOUT an output schema unless its
+        registration names one. Our tools return the JSON text the model reads
+        (``-> str``); FastMCP would otherwise derive ``{result: string}`` and
+        send ``structuredContent: {"result": "<that JSON as a string>"}``, which
+        the MCP spec says should match the text block and does not (MCP
+        Inspector: "No text block matches structured content"). Without a
+        schema a ``str`` result is one text block, byte for byte the same text,
+        and ``tools/list`` carries no ``outputSchema``.
+        Lock: ``tests/test_1256_tool_result_envelope.py``."""
+        kwargs.setdefault("output_schema", None)
+        return super().tool(name_or_fn, **kwargs)
+
     def http_app(self, path=None, *args, **kwargs):
         import fastmcp as _fastmcp
 
@@ -3756,8 +3769,8 @@ def _topic_page_html(
 
 
 @mcp.custom_route("/onkologia", methods=["GET"])
-async def onkologia_page(request: Request) -> HTMLResponse:
-    """SK topic page — AI pre onkologických pacientov."""
+async def oncology_sk_page(request: Request) -> HTMLResponse:
+    """Slovak topic page: AI for oncology patients (route /onkologia)."""
     body = """
 <h1>Lekárske správy onkologického pacienta prehľadne na jednom mieste</h1>
 <p class="intro">Pri onkologickej liečbe sa papiere hromadia rýchlo: výsledky krvi,
@@ -3934,7 +3947,7 @@ def _ezk_guide_html(lang: str) -> str:
 
 @mcp.custom_route("/navody/ezk", methods=["GET"])
 async def ezk_guide_sk(request: Request) -> HTMLResponse:
-    """SK guide: záznamy z EZK do Zdravomatu (#1248)."""
+    """Slovak guide: importing EZK records into Zdravomat (#1248)."""
     return HTMLResponse(_ezk_guide_html("sk"))
 
 
@@ -12161,6 +12174,7 @@ def main() -> None:
         from starlette.middleware.cors import CORSMiddleware
 
         from oncofiles.api_cache import NoStoreDefaultMiddleware
+        from oncofiles.protocol_cors import LoopbackProtocolCORSMiddleware
         from oncofiles.ratelimit import RateLimitMiddleware
         from oncofiles.redirect_location import RelativeRedirectMiddleware
         from oncofiles.register_guard import RegisterJSONGuardMiddleware
@@ -12186,6 +12200,13 @@ def main() -> None:
                 # CORS and the rate limiter, so their 429/413/preflight answers
                 # on these paths carry it too; headers only, streams untouched.
                 Middleware(NoStoreDefaultMiddleware),
+                # #1256: loopback browser MCP clients (MCP Inspector) on the
+                # MCP/OAuth protocol paths only, WITHOUT credentials. Directly
+                # outside CORS: it answers their preflights before the rate
+                # limiter (as CORS does for every preflight) and rewrites the
+                # Access-Control-* headers of their responses; any other
+                # origin or path goes to CORS below unchanged.
+                Middleware(LoopbackProtocolCORSMiddleware),
                 Middleware(
                     CORSMiddleware,
                     allow_origins=[
@@ -12197,10 +12218,11 @@ def main() -> None:
                     allow_methods=["GET", "POST", "OPTIONS", "DELETE"],
                     allow_headers=["Authorization", "Content-Type", "mcp-protocol-version"],
                 ),
-                # #591: innermost, so CORS + security headers wrap its 429/413 and
-                # preflights never reach it. /health is exempt. The verifier is
-                # HMAC-only (no DB) and silent (log=False), so forged sessions can
-                # neither key a victim's bucket nor flood the logs.
+                # #591: innermost, so CORS (+ the #1256 loopback layer) and
+                # security headers wrap its 429/413 and preflights never reach
+                # it. /health is exempt. The verifier is HMAC-only (no DB) and
+                # silent (log=False), so forged sessions can neither key a
+                # victim's bucket nor flood the logs.
                 Middleware(RateLimitMiddleware, session_verifier=_quiet_session_verifier),
                 # #478/#898: consent + binding for /authorize. INSIDE the rate
                 # limiter (auth class, incl. /authorize/consent), so its early

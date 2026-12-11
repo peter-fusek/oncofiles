@@ -33,8 +33,12 @@ visit: plain UTF-8 text exported by a recording app, lines like
   Doctor / HospitalName fields, and only with README §3 tokens: a name
   heard in a recording is not printed text, so it is never snapped to a
   near token, never added to the vocabulary and never a review reason
-  (``Unknown`` is fine). The model's type, date, confidence and "several
-  documents" answers do not count; the other-person check stays.
+  (``Unknown`` is fine). Such a token is kept only when it was HEARD
+  (``heard_in_text``): its spelling occurs in the transcript text, so a
+  README token the model guessed but nobody said is ``Unknown`` with a flag
+  (``NOT_HEARD_FLAG``), never a review reason. The model's type, date,
+  confidence and "several documents" answers do not count; the other-person
+  check stays.
 * **Facts**: speech to text is never a printed record. Every fact read from
   a transcript is ``unverified`` with the source reason ``SOURCE_REASON``
   (``spoken_transcript``, ``tools.curated._source_reason``).
@@ -45,6 +49,7 @@ Pure functions, no I/O.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
@@ -107,6 +112,9 @@ NAME_MD_MAX_AGE_DAYS = 31
 MONTH_DAY_FLAG = (
     "the file name gives only month and day: the year was taken from the file's own time"
 )
+# A README token the model named that nobody said in the recording (N3,
+# 2026-12-11): a guess is never filed as an institution or a doctor.
+NOT_HEARD_FLAG = "{label} {token!r} not heard in the recording — filed as Unknown"
 # Day-month-year candidates on the first line; ``date_in_text`` decides which
 # printed forms count (four-digit years only: a century is never guessed).
 _LINE_DMY_RE = re.compile(r"(?<!\d)(\d{1,2})\s*[./]\s*(\d{1,2})\s*[./]\s*(\d{4})(?!\d)")
@@ -325,6 +333,42 @@ def review(assessment: Assessment) -> Classification:
     )
 
 
+_TOKEN_PART_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+")
+
+
+def _heard_fold(value: str) -> str:
+    """NFKD, combining marks stripped, casefolded: ``Kováčová`` → ``kovacova``."""
+    return "".join(
+        c for c in unicodedata.normalize("NFKD", value) if not unicodedata.combining(c)
+    ).casefold()
+
+
+def token_parts(token: str) -> list[str]:
+    """The CamelCase parts of a README token, folded: ``NOUBratislava`` →
+    ``["nou", "bratislava"]``, ``SampleHospital`` → ``["sample", "hospital"]``."""
+    return [_heard_fold(p) for p in _TOKEN_PART_RE.findall(token)]
+
+
+def heard_in_text(token: str, text: str) -> bool:
+    """``token`` was said in the recording (the transcript text).
+
+    One rule: the token's CamelCase parts occur in the folded text (NFKD,
+    combining marks stripped, casefold) as CONSECUTIVE words in their order,
+    separated by any run of non-alphanumeric characters or by nothing (glued),
+    with a word boundary before the first part and after the last.
+    ``SampleHospital`` is heard in "sample hospital", "Sample-Hospital" and
+    "samplehospital", never in "hospital sample" nor in "samplehospitals". A
+    doctor token is the surname, so the surname must be said as is (a
+    declined form such as "Kováčovej" is not the token, and gives
+    ``Unknown``)."""
+    parts = token_parts(token)
+    if not parts or not text:
+        return False
+    body = r"[^0-9a-z]*".join(re.escape(p) for p in parts)
+    pattern = r"(?<![0-9a-z])" + body + r"(?![0-9a-z])"
+    return re.search(pattern, _heard_fold(text)) is not None
+
+
 def _text(raw: dict, key: str) -> str | None:
     value = raw.get(key)
     return value if isinstance(value, str) and value.strip() else None
@@ -344,22 +388,30 @@ def classify(
     tokens fill Institution / Doctor / HospitalName (exact spelling, or the
     README spelling of the same token in another case); anything else is
     ``Unknown`` with a flag, never a review reason and never a vocabulary
-    addition. Subject follows the builder's rule (``subject_token``)."""
+    addition. A README token is kept only when it was heard
+    (``heard_in_text``), else ``Unknown`` with ``NOT_HEARD_FLAG``. Subject
+    follows the builder's rule (``subject_token``)."""
     raw = raw if isinstance(raw, dict) else {}
     reasons: list[str] = []
     flags: list[str] = [MONTH_DAY_FLAG] if year_from_file_time else []
     known = contract.known_tokens
 
     def readme_token(label: str, token: str) -> str:
-        if token == UNKNOWN or token in known:
+        if token == UNKNOWN:
             return token
-        same = [k for k in known if k.lower() == token.lower()]
-        if len(same) == 1:
-            return same[0]
-        flags.append(
-            f"{label} {token!r} is not a README token — filed as Unknown "
-            "(a transcript is spoken, not printed)"
-        )
+        readme = token
+        if readme not in known:
+            same = [k for k in known if k.lower() == token.lower()]
+            readme = same[0] if len(same) == 1 else ""
+        if not readme:
+            flags.append(
+                f"{label} {token!r} is not a README token — filed as Unknown "
+                "(a transcript is spoken, not printed)"
+            )
+        elif heard_in_text(readme, text):
+            return readme
+        else:
+            flags.append(NOT_HEARD_FLAG.format(label=label, token=readme))
         return UNKNOWN
 
     inst = _text(raw, "institution")

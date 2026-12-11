@@ -393,11 +393,37 @@ async def list_documents(
         patient_slug: Optional — explicit patient slug (e.g. 'jana-testova'). Required
             in stateless HTTP contexts (Claude.ai connector, ChatGPT) where
             select_patient() state does not persist across tool calls (#429).
+
+    Returns ``documents`` plus paging fields: ``total`` is the number of
+    documents RETURNED in this answer (kept for compatibility, not the
+    patient's total); ``total_matches`` is how many documents the patient has
+    in all; ``has_more`` says whether more exist after this page and
+    ``next_offset`` is the ``offset`` for the next page (null when none).
     """
     db = _get_db(ctx)
     pid = await _resolve_patient_id(patient_slug, ctx)
     docs = await db.list_documents(limit=limit, offset=offset, patient_id=pid)
-    return json.dumps({"documents": [_doc_to_dict(d) for d in docs], "total": len(docs)})
+    total_matches = await db.count_documents(patient_id=pid)
+    return json.dumps(
+        {
+            "documents": [_doc_to_dict(d) for d in docs],
+            "total": len(docs),
+            **page_info(offset, limit, total_matches),
+        }
+    )
+
+
+def page_info(offset: int, limit: int, total_matches: int) -> dict:
+    """Paging fields of a list answer (#1256 N1): ``total_matches`` (every
+    match before limit / offset), ``has_more`` and ``next_offset`` (the offset
+    of the next page, None when this page reaches the end)."""
+    end = max(0, offset) + max(0, limit)
+    has_more = limit > 0 and end < total_matches
+    return {
+        "total_matches": total_matches,
+        "has_more": has_more,
+        "next_offset": end if has_more else None,
+    }
 
 
 async def search_documents(
@@ -445,6 +471,14 @@ async def search_documents(
 
     Every row has ``gdrive_url`` ("View original"), ``dashboard_url`` ("Open
     in Oncofiles") and ``source_ref`` (the channel-independent source reference).
+
+    Paging fields: ``total`` is the number of rows RETURNED in this answer
+    (kept for compatibility, not the number of matches); ``total_matches`` is
+    the number of documents the search matches before ``limit`` / ``offset``;
+    ``has_more`` says whether more matches follow and ``next_offset`` is the
+    ``offset`` of the next page (null when none). With ``match_event_dates``
+    the paging fields count the document-date matches only: rows added by an
+    event date are not in ``total_matches`` (``paging_note`` says so).
     """
     from oncofiles.memory import query_slot
 
@@ -471,7 +505,19 @@ async def search_documents(
         if match_event_dates and (date_from or date_to) and not text and offset == 0:
             rows = await _with_event_dates(db, pid, query, rows)
         await _add_sources(db, pid, rows)
-        return json.dumps({"documents": rows, "total": len(rows)})
+        async with query_slot("search_documents"):
+            total_matches = await db.count_search_documents(query, patient_id=pid)
+        result = {
+            "documents": rows,
+            "total": len(rows),
+            **page_info(query.offset, query.limit, total_matches),
+        }
+        if any(r.get("matched_on") == "event_date" for r in rows):
+            result["paging_note"] = (
+                "total_matches, has_more and next_offset count documents matched "
+                "on their document date only; rows matched on an event date are extra"
+            )
+        return json.dumps(result)
     except ValueError as e:
         return json.dumps({"error": str(e)})
 

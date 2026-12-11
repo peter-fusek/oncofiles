@@ -376,8 +376,12 @@ def _trak(buf: bytes, s: int, e: int, info: ContainerInfo) -> None:
         for kind, ps, pe in _boxes(buf, a, b):
             if kind == b"tkhd":
                 tkhd = (ps, pe)
-            elif kind == b"hdlr" and pe - ps >= 12:
-                handler = buf[ps + 8 : ps + 12]
+            elif kind == b"hdlr" and pe - ps >= 12 and buf[ps + 4 : ps + 8] != b"dhlr":
+                # QuickTime also has a DATA handler (component type ``dhlr``,
+                # subtype ``alis`` / ``url ``) inside ``minf``: it says where the
+                # media lives, not what it is, and must not replace the media
+                # handler (``mhlr`` / ``vide``) of ``mdia`` (iPhone MOV files).
+                handler = handler or buf[ps + 8 : ps + 12]
             elif kind in _CONTAINERS:
                 stack.append((ps, pe))
     if handler != b"vide" or tkhd is None or info.width:

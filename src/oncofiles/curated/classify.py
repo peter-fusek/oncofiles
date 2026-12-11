@@ -756,8 +756,12 @@ def _same_entity(token: str, known: str) -> bool:
 
 MAX_NEW_TOKEN_LEN = 40  # a longer CamelCase name is no usable filename field
 BIRTH_WINDOW = 60  # characters around a printed name that must not speak of birth
+# "narod" only as a birth word (narodená / narodený / narodenia / narodil):
+# the bare stem also matched institution names such as "Národný …" /
+# "Národné …" (folded), which then never counted as printed (2026-12-11).
 _BIRTH_CONTEXT_RE = re.compile(
-    r"narod|\bdob\b|date of birth|\bborn\b|geburt|rodne\s*cislo|\br\.\s*c\.(?!\w)"
+    r"\bnarod(?:en|il)|\bdob\b|date of birth|\bborn\b|geburt|rodne\s*cislo"
+    r"|\br\.\s*c\.(?!\w)"
 )
 _NEW_TOKEN_RE = re.compile(r"[A-Z][A-Za-z0-9]+")
 
@@ -778,21 +782,121 @@ def _birth_variants(birth_dates) -> set[str]:
     return out
 
 
-def printed_in_text(value: str, text: str, birth_dates=frozenset()) -> bool:
+def printed_in_text(
+    value: str, text: str, birth_dates=frozenset(), *, context_only: bool = False
+) -> bool:
     """``value`` is printed in ``text``: the same spelling ignoring diacritics, case
     and whitespace runs, on word boundaries, at least once outside a birth context
-    (a birth place next to "narodená" or the DOB is not an institution)."""
+    (a birth place next to "narodená" or the DOB is not an institution).
+    ``context_only`` (N6): the birth check reads only the text around the match,
+    so a name that itself holds a birth word ("Národný …") is not refused."""
     needle = _norm(value)
     if len(re.sub(r"[^a-z0-9]", "", needle)) < 2:
         return False
     hay = _norm(roman_month.normalise(text))  # #1168: a DOB with a Roman month
     births = _birth_variants(birth_dates)
     for m in re.finditer(r"(?<![a-z0-9])" + re.escape(needle) + r"(?![a-z0-9])", hay):
-        window = hay[max(0, m.start() - BIRTH_WINDOW) : m.end() + BIRTH_WINDOW]
+        before = hay[max(0, m.start() - BIRTH_WINDOW) : m.start()]
+        after = hay[m.end() : m.end() + BIRTH_WINDOW]
+        window = f"{before} | {after}" if context_only else before + m.group() + after
         if _BIRTH_CONTEXT_RE.search(window) or any(b in window for b in births):
             continue
         return True
     return False
+
+
+# ── N6: an institution abbreviation = initials of a printed name ─────
+#
+# National record exports print the issuer only as its full multi-word name
+# (in a footer), while the model proposes the usual abbreviation. An all-caps
+# token of ``INITIALS_MIN``–``INITIALS_MAX`` letters counts as printed when a
+# name printed on ONE line spells it with the first letters of its
+# significant words, in order and exactly (no extra, no missing word).
+# Significant = every word except the filler words below (data, folded);
+# filler words may stand between them. Only for an Institution, never for a
+# doctor; never a name in a birth context or naming the patient.
+
+INITIALS_MIN, INITIALS_MAX = 2, 8
+INITIALS_FILLER = frozenset(
+    {
+        # Slovak / Czech prepositions and conjunctions (folded)
+        *("a", "i", "o", "u", "v", "z", "s", "k", "na", "do", "pre", "pri", "od", "po"),
+        *("za", "so", "zo", "ku", "vo", "nad", "pod", "pred", "cez", "pro", "ve", "ze", "ke"),
+        # English
+        *("of", "and", "the", "for", "in", "at", "on", "to", "by"),
+        # German (folded)
+        *("und", "der", "die", "das", "fur", "von", "im", "am", "zu"),
+    }
+)
+INITIALS_MAX_LINES = 5000  # bounded scan of the text
+INITIALS_MAX_SEGMENT_WORDS = 30
+_INITIALS_TOKEN_RE = re.compile(rf"[A-Z]{{{INITIALS_MIN},{INITIALS_MAX}}}")
+# a printed name never runs across punctuation, a digit or a line break
+_SEGMENT_SPLIT_RE = re.compile(r"[^\w\s]|[\d_]")
+_LETTER_WORD_RE = re.compile(r"[^\W\d_]+")
+
+
+def initials_token(value) -> str | None:
+    """``value`` as an all-caps abbreviation (marks stripped, case kept), else None."""
+    if not isinstance(value, str):
+        return None
+    plain = "".join(
+        c for c in unicodedata.normalize("NFKD", value.strip()) if not unicodedata.combining(c)
+    )
+    return plain if _INITIALS_TOKEN_RE.fullmatch(plain) else None
+
+
+def name_initials(name: str) -> str:
+    """First letters (folded, upper case) of the significant words of ``name``."""
+    out = []
+    for word in _LETTER_WORD_RE.findall(name or ""):
+        folded = _fold(word).casefold()
+        if folded and folded not in INITIALS_FILLER:
+            out.append(folded[0].upper())
+    return "".join(out)
+
+
+def _significant_span(segment: str) -> str:
+    """``segment`` trimmed to its first .. last significant word."""
+    words = [
+        m
+        for m in _LETTER_WORD_RE.finditer(segment)
+        if _fold(m.group()).casefold() not in INITIALS_FILLER
+    ]
+    return segment[words[0].start() : words[-1].end()] if words else ""
+
+
+def printed_name_for_initials(
+    token: str, text: str, printed=None, birth_dates=frozenset()
+) -> str | None:
+    """The printed multi-word name whose initials spell ``token`` exactly, or None.
+
+    The model's ``printed`` name is preferred: it must be printed in the text
+    within one line (outside a birth context) and spell the token. Otherwise
+    the text's lines are scanned (bounded): a segment of one line between
+    punctuation / digits whose significant words spell the token. The caller
+    rules out the patient's own name."""
+    if initials_token(token) != token:
+        return None
+    lines = (text or "").splitlines()[:INITIALS_MAX_LINES]
+    if isinstance(printed, str) and printed.strip() and "\n" not in printed:
+        name = printed.strip()
+        if (
+            name_initials(name) == token
+            and printed_in_text(name, text or "", birth_dates, context_only=True)
+            and any(_printed_plain(name, line) for line in lines)
+        ):
+            return name
+    for line in lines:
+        for segment in _SEGMENT_SPLIT_RE.split(line):
+            if len(_LETTER_WORD_RE.findall(segment)) > INITIALS_MAX_SEGMENT_WORDS:
+                continue
+            if name_initials(segment) != token:
+                continue
+            name = re.sub(r"\s+", " ", _significant_span(segment)).strip()
+            if name and printed_in_text(name, text or "", birth_dates, context_only=True):
+                return name
+    return None
 
 
 # ── #926: verified classifier metadata ──────────────────────────────
@@ -943,11 +1047,22 @@ def validate(
             return match
         return token
 
-    def resolve_new(label: str, token: str, printed: list, sources: list, to_token=camel) -> str:
+    def resolve_new(
+        label: str,
+        token: str,
+        printed: list,
+        sources: list,
+        to_token=camel,
+        *,
+        initials: str | None = None,
+        initials_printed: str | None = None,
+    ) -> str:
         """#854: a token not in README §3 → README token, new printed token, or Unknown.
 
         Appends to ``additions`` only for a spelling printed in the text; a near
         neighbour of a README token that #754 says is another entity → review.
+        ``initials`` (N6, institution only): the model's raw value, accepted as
+        an abbreviation when ``printed_name_for_initials`` finds its name.
         """
         if token == UNKNOWN or token in contract.known_tokens:
             return token
@@ -955,13 +1070,9 @@ def validate(
             flags.append(f"{label} reading uncertain ('?') — filed as Unknown")
             return UNKNOWN
         lower = {k.lower(): k for k in contract.known_tokens}
-        for value in (v.strip() for v in printed if isinstance(v, str) and v.strip()):
-            if not printed_in_text(value, text or "", contract.birth_dates):
-                continue
-            if names_patient(value, contract):  # first: never matched, never added
-                flags.append(f"{label} value names the patient — filed as Unknown")
-                return UNKNOWN
-            cand = to_token(value)
+
+        def accept(cand: str, value: str) -> str:
+            """A printed candidate: README token, review neighbour, or a new token."""
             if cand.lower() in lower:
                 return lower[cand.lower()]
             snapped = snap(cand, label)
@@ -984,6 +1095,22 @@ def validate(
                 return UNKNOWN
             additions.append(VocabAddition(label.capitalize(), cand, value))
             return cand
+
+        # N6: an all-caps abbreviation spelled by a printed name's initials
+        # (institution only); the printed full name is the vocabulary line's form.
+        if initials is not None and initials_token(initials) == token:
+            name = printed_name_for_initials(
+                token, text or "", initials_printed, contract.birth_dates
+            )
+            if name is not None and not names_patient(name, contract):
+                return accept(token, name)
+        for value in (v.strip() for v in printed if isinstance(v, str) and v.strip()):
+            if not printed_in_text(value, text or "", contract.birth_dates):
+                continue
+            if names_patient(value, contract):  # first: never matched, never added
+                flags.append(f"{label} value names the patient — filed as Unknown")
+                return UNKNOWN
+            return accept(to_token(value), value)
         flags.append(f"new {label} {token!r} is not printed in the text — filed as Unknown")
         return UNKNOWN
 
@@ -1049,6 +1176,12 @@ def validate(
             institution,
             [raw.get("institution"), raw.get("institution_printed")],
             [raw.get("institution"), raw.get("institution_printed")],
+            initials=raw.get("institution") if isinstance(raw.get("institution"), str) else None,
+            initials_printed=(
+                raw.get("institution_printed")
+                if isinstance(raw.get("institution_printed"), str)
+                else None
+            ),
         )
         raw_doctor = raw.get("doctor") if isinstance(raw.get("doctor"), str) else None
         doctor = resolve_new(
