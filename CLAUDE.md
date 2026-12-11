@@ -23,6 +23,7 @@ uv run ruff check
 - FastMCP 3.0+ for MCP server
 - Pydantic for data models
 - ruff for linting/formatting
+- **Technical objects are English only (maintainer rule 2026-12-11):** identifiers, module/file names, DB tables/columns/code values, JSON keys, env vars, CLI flags, reason/error codes, log messages, MCP tool names/descriptions/parameters, comments, docstrings and test names. Slovak only in user-facing content (UI copy, locale tables, e-mails to end users, landing/legal/demo pages, public URL slugs such as `/onkologia`) and in document-reading data (parser keywords, month names, `fact_codes` aliases, router keywords, local-model prompt text quoting Slovak documents). Quoting a printed Slovak form inside an English comment is fine. A live Slovak contract (stored value, JSON key, env var, tool name, Drive README name) is never renamed silently: aliases + migration + deprecation. Lock: `tests/test_english_technical_objects.py` (its `ALLOWLIST` may only shrink).
 - Filenames follow standard convention: `YYYYMMDD_PatientName_Institution_Category_DescriptionEN.ext`
   - Separators: underscores only
   - Description: English, CamelCase, max 60 chars

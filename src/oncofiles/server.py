@@ -3756,8 +3756,8 @@ def _topic_page_html(
 
 
 @mcp.custom_route("/onkologia", methods=["GET"])
-async def onkologia_page(request: Request) -> HTMLResponse:
-    """SK topic page — AI pre onkologických pacientov."""
+async def oncology_sk_page(request: Request) -> HTMLResponse:
+    """Slovak topic page: AI for oncology patients (route /onkologia)."""
     body = """
 <h1>Lekárske správy onkologického pacienta prehľadne na jednom mieste</h1>
 <p class="intro">Pri onkologickej liečbe sa papiere hromadia rýchlo: výsledky krvi,
@@ -3934,7 +3934,7 @@ def _ezk_guide_html(lang: str) -> str:
 
 @mcp.custom_route("/navody/ezk", methods=["GET"])
 async def ezk_guide_sk(request: Request) -> HTMLResponse:
-    """SK guide: záznamy z EZK do Zdravomatu (#1248)."""
+    """Slovak guide: importing EZK records into Zdravomat (#1248)."""
     return HTMLResponse(_ezk_guide_html("sk"))
 
 

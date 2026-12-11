@@ -311,7 +311,7 @@ def test_infer_institution_none():
     assert infer_institution_from_providers(["Unknown Doctor"]) is None
 
 
-def test_infer_institution_svmichal_diacritics():
+def test_infer_institution_st_michael_hospital_diacritics():
     """SvMichal matched from diacritic-rich provider name (#261)."""
     assert infer_institution_from_providers(["Nemocnica svätého Michala, Bratislava"]) == "SvMichal"
 

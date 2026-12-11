@@ -65,13 +65,13 @@ class TestNewFormat:
         assert r.institution == "NOU"
         assert r.category == DocumentCategory.IMAGING
 
-    def test_report_sprava(self):
+    def test_report_from_sk_report_keyword(self):
         r = parse_filename("20300130 JanaTestova-NOU-SpravaDrNovakPrimarOnkolog.pdf")
         assert r.document_date == date(2030, 1, 30)
         assert r.institution == "NOU"
         assert r.category == DocumentCategory.REPORT
 
-    def test_report_anamneza(self):
+    def test_report_from_sk_history_keyword(self):
         r = parse_filename(
             "20291201 JanaTestova-BoryNemocnica-AnamnezaMudrDanihelPrimarChirurg.pdf"
         )
@@ -102,7 +102,7 @@ class TestNewFormat:
         r = parse_filename("20300415 JanaTestova-Ambry-GermlinePanelNegative.pdf")
         assert r.category == DocumentCategory.HEREDITARY_GENETICS
 
-    def test_hereditary_genetics_dedicna_sk(self):
+    def test_hereditary_genetics_from_sk_keyword(self):
         r = parse_filename("20300415 JanaTestova-NOU-DedicnaMutaciaBRCA1.pdf")
         assert r.category == DocumentCategory.HEREDITARY_GENETICS
 
@@ -114,15 +114,15 @@ class TestNewFormat:
         r = parse_filename("20300227 JanaTestova-NOU-KRV1z2SpravaPredChemoDrNovak.JPG")
         assert r.category == DocumentCategory.LABS
 
-    def test_priebezna_sprava_report(self):
+    def test_interim_report_sk_keyword(self):
         r = parse_filename("20300216 JanaTestova-NOU-PriebeznaSpravaZhospitalizaciePo1chemo.pdf")
         assert r.category == DocumentCategory.REPORT
 
-    def test_prijem_consultation(self):
+    def test_admission_sk_keyword_is_consultation(self):
         r = parse_filename("20300213 JanaTestova-NOU-PrijemNaChemoDrNovak.JPG")
         assert r.category == DocumentCategory.CONSULTATION
 
-    def test_konzultacia_consultation(self):
+    def test_consultation_sk_keyword(self):
         r = parse_filename("20300220 JanaTestova-NOU-KonzultaciaBioLiecbyPo1chemoDrNovak.JPG")
         assert r.category == DocumentCategory.CONSULTATION
 
@@ -133,7 +133,7 @@ class TestNewFormat:
         assert r.institution == "PacientAdvokat"
         assert r.document_date == date(2029, 1, 27)
 
-    def test_socialna_poistovna(self):
+    def test_social_insurance_agency_sk_keyword(self):
         r = parse_filename("20300209 JanaTestova-SocialnaPoistovna-UznanieNemocenskeho.pdf")
         assert r.institution == "SocialnaPoistovna"
         assert r.category == DocumentCategory.OTHER
@@ -165,7 +165,7 @@ class TestNewFormat:
         )
         assert r.category == DocumentCategory.DISCHARGE
 
-    def test_vysetrenie_consultation(self):
+    def test_examination_sk_keyword_is_consultation(self):
         r = parse_filename("20300129 JanaTestova-BoryNemocnica-PooperacneVysetrenieChirurg.pdf")
         assert r.category == DocumentCategory.CONSULTATION
 
@@ -259,7 +259,7 @@ class TestSubdirFilenames:
         assert r.institution is None
         assert r.extension == "pdf"
 
-    def test_guidelines_modra_kniha(self):
+    def test_guidelines_blue_book_sk_title(self):
         r = parse_filename("Modra kniha 2025.pdf")
         assert r.document_date is None
         assert r.extension == "pdf"
@@ -268,7 +268,7 @@ class TestSubdirFilenames:
         r = parse_filename("Jana Testová - 2030-02-20 15.51.29.jpg")
         assert r.extension == "jpg"
 
-    def test_analyzy_strategic_plan(self):
+    def test_sk_analyses_strategic_plan(self):
         r = parse_filename("20300217 Jana_Strategicky_Rozhodovaci_Plan_mCRC_20300217_220735.pdf")
         assert r.document_date == date(2030, 2, 17)
         assert r.extension == "pdf"

@@ -368,9 +368,10 @@ async def outreach_set_stage(
 ) -> str:
     """Move an outreach lead to another stage (optimistic locking).
 
-    Stages: candidate (Kandidát) | proposed (Návrh na schválenie) |
-    sent_waiting (Odoslané, čaká sa) | replied (Odpovedali) | waiting_trigger
-    (Čaká na spúšťač) | closed (Uzavreté). A lead is never deleted: close it
+    Stages: candidate | proposed (proposed for approval) | sent_waiting
+    (sent, awaiting a reply) | replied | waiting_trigger (waiting for a
+    trigger) | closed; their Slovak labels are in ``vocab.outreach_stage``.
+    A lead is never deleted: close it
     with stage ``closed`` and a ``close_reason``. ``waiting_on``,
     ``next_step``, ``next_step_date`` and ``close_reason`` change only when
     given. A version mismatch answers ``{"error": "conflict", "current_version": n}``.
