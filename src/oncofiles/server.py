@@ -12064,6 +12064,7 @@ def main() -> None:
         from starlette.middleware.cors import CORSMiddleware
 
         from oncofiles.api_cache import NoStoreDefaultMiddleware
+        from oncofiles.protocol_cors import LoopbackProtocolCORSMiddleware
         from oncofiles.ratelimit import RateLimitMiddleware
         from oncofiles.redirect_location import RelativeRedirectMiddleware
         from oncofiles.register_guard import RegisterJSONGuardMiddleware
@@ -12089,6 +12090,13 @@ def main() -> None:
                 # CORS and the rate limiter, so their 429/413/preflight answers
                 # on these paths carry it too; headers only, streams untouched.
                 Middleware(NoStoreDefaultMiddleware),
+                # #1256: loopback browser MCP clients (MCP Inspector) on the
+                # MCP/OAuth protocol paths only, WITHOUT credentials. Directly
+                # outside CORS: it answers their preflights before the rate
+                # limiter (as CORS does for every preflight) and rewrites the
+                # Access-Control-* headers of their responses; any other
+                # origin or path goes to CORS below unchanged.
+                Middleware(LoopbackProtocolCORSMiddleware),
                 Middleware(
                     CORSMiddleware,
                     allow_origins=[
@@ -12100,10 +12108,11 @@ def main() -> None:
                     allow_methods=["GET", "POST", "OPTIONS", "DELETE"],
                     allow_headers=["Authorization", "Content-Type", "mcp-protocol-version"],
                 ),
-                # #591: innermost, so CORS + security headers wrap its 429/413 and
-                # preflights never reach it. /health is exempt. The verifier is
-                # HMAC-only (no DB) and silent (log=False), so forged sessions can
-                # neither key a victim's bucket nor flood the logs.
+                # #591: innermost, so CORS (+ the #1256 loopback layer) and
+                # security headers wrap its 429/413 and preflights never reach
+                # it. /health is exempt. The verifier is HMAC-only (no DB) and
+                # silent (log=False), so forged sessions can neither key a
+                # victim's bucket nor flood the logs.
                 Middleware(RateLimitMiddleware, session_verifier=_quiet_session_verifier),
                 # #478/#898: consent + binding for /authorize. INSIDE the rate
                 # limiter (auth class, incl. /authorize/consent), so its early
