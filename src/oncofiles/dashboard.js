@@ -72,6 +72,10 @@
       // #1305: Apple Health token, settings, disconnect and the export upload write
       createAppleHealthToken: 1, copyAppleHealthToken: 1, disconnectAppleHealth: 1,
       saveAppleHealthSettings: 1, uploadAppleHealthExport: 1, sendAppleHealthExport: 1,
+      // #1318: going to Google, saving a label / calendars and stopping write
+      // (the consent step itself only shows its text)
+      sourceConsentContinue: 1, saveGmailLabel: 1, stopGmailLabel: 1,
+      saveCalendarSelection: 1, stopCalendarSelection: 1,
       // #1024: sendChat is NOT here: in the demo it answers from the scripted
       // set inside the page (demoSendChat) and never sends anything
       // #1022: deleting and restoring a saved conversation write on the server
@@ -1837,6 +1841,8 @@
       if (path === '/api/invitations') return { invitations: [] };  // #1173: none in the demo
       if (path === '/api/public-links') return d.public_links;  // #1173 slice B: invented links
       if (path === '/api/apple-health') return d.apple_health;  // #1305: invented import state
+      if (path === '/api/gmail/labels') return d.gmail_labels;  // #1318: invented labels
+      if (path === '/api/calendar/calendars') return d.calendar_calendars;  // #1318: invented calendars
       if (path === '/api/inbound-quarantine/preview') {
         // #976: an invented drawing per item and file (never a network call)
         var qp = new URL(url, location.origin).searchParams;
@@ -3859,6 +3865,471 @@
       not_live: ['welcome@: ešte nie je spustené (INBOUND_GO_LIVE)', 'welcome@: not live yet (INBOUND_GO_LIVE)']
     };
 
+    // ── Data sources (#1318): Drive, Gmail, Calendar ─────────────────────
+    // One card for the patient's own caregiver: hidden in an admin's or a
+    // viewer's read-only view (the routes answer 403 read_only there too) and
+    // for any caller the routes refuse. Gmail and Calendar share the server
+    // switch GMAIL_CALENDAR_ENABLED: while GET /api/calendar/calendars says
+    // {"enabled": false} both rows read "coming soon" and the Gmail route (an
+    // unknown-path 404 then) is never asked. Connecting goes through an
+    // explicit consent step in the card BEFORE the Google screen, then the
+    // existing incremental OAuth (/oauth/authorize/<service>, allowed_scopes).
+    // Stop = choose nothing (label null / empty calendar list): reading stops,
+    // what was already imported stays. Built with createElement + textContent.
+    var sourcesData = null;           // {enabled, gmail: {status, data}, calendar: {status, data}}
+    var sourcesConsentFor = null;     // 'gmail' | 'calendar' while the consent step is open
+    var sourcesArmed = null;          // 'gmail' | 'calendar' armed for the stop click
+    var SOURCE_KINDS = { gmail: 1, calendar: 1 };
+    var SOURCE_ERROR_TEXT = {
+      needs_reauth: ['Prístup ku Google treba obnoviť: pripojte zdroj znova.', 'Google access needs renewing: connect the source again.'],
+      hard_auth: ['Prístup ku Google treba obnoviť: pripojte zdroj znova.', 'Google access needs renewing: connect the source again.'],
+      refresh_failed: ['Prístup ku Google treba obnoviť: pripojte zdroj znova.', 'Google access needs renewing: connect the source again.'],
+      network_unavailable: ['Google je teraz nedostupný. Skúste to o chvíľu.', 'Google cannot be reached right now. Try again in a moment.'],
+      gmail_failed: ['Gmail teraz neodpovedá. Skúste to neskôr.', 'Gmail is not answering right now. Try again later.'],
+      google_failed: ['Google teraz neodpovedá. Skúste to neskôr.', 'Google is not answering right now. Try again later.'],
+      label_not_found: ['Tento štítok už v Gmaile nie je. Vyberte iný.', 'This label is no longer in Gmail. Choose another one.'],
+      unknown_calendar: ['Niektorý kalendár už v zozname nie je. Obnovte kartu.', 'A calendar is no longer in the list. Refresh the card.'],
+      too_many_calendars: ['Vybrali ste príliš veľa kalendárov.', 'You chose too many calendars.'],
+      calendar_ids_invalid: ['Výber kalendárov sa nepodarilo uložiť.', 'The calendar choice could not be saved.'],
+      enabled: ['Gmail a Kalendár sú zatiaľ vypnuté.', 'Gmail and Calendar are switched off for now.']
+    };
+    // The consent step, one text per source (what we read, where it goes).
+    var SOURCE_CONSENT_TEXT = {
+      gmail: ['Oncofiles bude čítať len e-maily s jedným štítkom, ktorý si vyberiete. Prílohy z nich uložíme do vášho priečinka na Google Drive a prečítame ich na našom serveri lokálnym modelom, ako každý iný dokument. Text e-mailov neukladáme. Nič z toho nejde do cloudovej AI a nepoužíva sa na trénovanie modelov.',
+        'Oncofiles will read only the e-mails with the one label you choose. Their attachments go to your Google Drive folder and are read on our server by a local model, like any other document. We do not store the text of the e-mails. Nothing of it goes to a cloud AI or is used to train models.'],
+      calendar: ['Oncofiles bude čítať len kalendáre, ktoré si vyberiete. Z udalostí, ktorých sa zúčastňujete, uložíme názov, miesto a čas ako návštevy (plánované alebo minulé) s označením, že pochádzajú z kalendára a nie sú overené. Popis a účastníkov neukladáme. Spracúvame ich na našom serveri, nič z toho nejde do cloudovej AI a nepoužíva sa na trénovanie modelov.',
+        'Oncofiles will read only the calendars you choose. For events you take part in we store the title, place and time as visits (planned or past), marked as coming from the calendar and not verified. We do not store the description or the attendees. They are processed on our server; nothing of it goes to a cloud AI or is used to train models.']
+    };
+    var SOURCE_CONSENT_GOOGLE = {
+      gmail: ['Google vám ukáže, že aplikácia môže čítať vaše e-maily. Užšie povolenie Google neponúka; my čítame len vybraný štítok.',
+        'Google will show that the app can read your e-mail. Google offers no narrower permission; we read only the chosen label.'],
+      calendar: ['Google vám ukáže, že aplikácia môže čítať vaše kalendáre. My čítame len tie, ktoré tu vyberiete.',
+        'Google will show that the app can read your calendars. We read only the ones you choose here.']
+    };
+
+    function hideSourcesCard() {
+      var card = document.getElementById('sources-card');
+      if (card) card.hidden = true;
+      sourcesData = null;
+      sourcesConsentFor = null;
+      sourcesArmed = null;
+      var consent = document.getElementById('sources-consent');
+      if (consent) consent.hidden = true;
+    }
+
+    function sourcesStatus(sk, en) {
+      var el = document.getElementById('sources-status');
+      if (!el) return;
+      setI18n(el, sk, en);
+      el.hidden = false;
+    }
+
+    function sourcesErrorText(code) {
+      return SOURCE_ERROR_TEXT[code] || ['Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.'];
+    }
+
+    /** GET a sources route: {status, data}; the demo answers from its twins. */
+    async function sourcesGet(path) {
+      if (DEMO) {
+        await ensureDemoData();
+        var twin = demoRoute(path);
+        return { status: twin == null ? 404 : 200, data: twin == null ? null : JSON.parse(JSON.stringify(twin)) };
+      }
+      var resp = await fetch(path + '?patient_id=' + encodeURIComponent(currentPatientId), { credentials: 'same-origin' });
+      if (resp.status === 401) { logout(); return { status: 401, data: null }; }
+      var data = null;
+      try { data = await resp.json(); } catch (e) { data = null; }
+      return { status: resp.status, data: data };
+    }
+
+    async function loadSources() {
+      if (!document.getElementById('sources-card')) return;
+      if (isAdminMode || (!DEMO && !currentPatientId)) { hideSourcesCard(); return; }
+      try {
+        var cal = await sourcesGet('/api/calendar/calendars');
+        // 403 read_only / 404 not the caller's patient: no card at all
+        if (cal.status === 401 || cal.status === 403 || cal.status === 404) { hideSourcesCard(); return; }
+        var enabled = !!(cal.status === 200 && cal.data && cal.data.enabled);
+        var gmail = enabled ? await sourcesGet('/api/gmail/labels') : null;
+        if (gmail && (gmail.status === 401 || gmail.status === 403)) { hideSourcesCard(); return; }
+        sourcesData = { enabled: enabled, calendar: cal, gmail: gmail };
+        renderSources();
+      } catch (e) {
+        hideSourcesCard();
+      }
+    }
+
+    function sourceButton(sk, en, action, primary, id) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = primary ? 'btn-primary btn-small' : 'copy-btn';
+      b.setAttribute('data-action', action);
+      if (id) b.id = id;
+      setI18n(b, sk, en);
+      return b;
+    }
+
+    function sourceRow(kind, nameSk, nameEn, markKind, stateSk, stateEn) {
+      var li = document.createElement('li');
+      li.className = 'source-row';
+      li.setAttribute('data-source', kind);
+      var head = document.createElement('div');
+      head.className = 'source-head';
+      var name = document.createElement('span');
+      name.className = 'source-name';
+      setI18n(name, nameSk, nameEn);
+      head.appendChild(name);
+      var state = document.createElement('span');
+      state.className = 'source-state';
+      state.appendChild(stateMark(markKind));
+      var label = document.createElement('span');
+      setI18n(label, stateSk, stateEn);
+      state.appendChild(label);
+      head.appendChild(state);
+      li.appendChild(head);
+      return li;
+    }
+
+    function sourceDetail(li, sk, en) {
+      var p = document.createElement('p');
+      p.className = 'source-detail';
+      setI18n(p, sk, en);
+      li.appendChild(p);
+      return p;
+    }
+
+    function sourceActions(li, buttons) {
+      var box = document.createElement('div');
+      box.className = 'inbound-actions';
+      buttons.forEach(function (b) { box.appendChild(b); });
+      li.appendChild(box);
+    }
+
+    /** A source that is not connected (or must be connected again). */
+    function sourceConnectRow(kind, nameSk, nameEn, code) {
+      var reauth = code === 'needs_reauth' || code === 'hard_auth' || code === 'refresh_failed';
+      var li = sourceRow(kind, nameSk, nameEn, reauth ? 'attention' : 'progress',
+        reauth ? 'Treba pripojiť znova' : 'Nepripojené', reauth ? 'Needs reconnecting' : 'Not connected');
+      if (reauth) {
+        var t = sourcesErrorText(code);
+        sourceDetail(li, t[0], t[1]);
+      }
+      sourceActions(li, [sourceButton(
+        (reauth ? 'Znova pripojiť ' : 'Pripojiť ') + nameSk,
+        (reauth ? 'Reconnect ' : 'Connect ') + nameEn,
+        'startSourceConsent|' + kind, true)]);
+      return li;
+    }
+
+    /** A source whose state could not be read (network, Google error). */
+    function sourceErrorRow(kind, nameSk, nameEn, code) {
+      var li = sourceRow(kind, nameSk, nameEn, 'attention', 'Nedostupné', 'Unavailable');
+      var t = sourcesErrorText(code);
+      sourceDetail(li, t[0], t[1]);
+      return li;
+    }
+
+    function driveSourceRow() {
+      var gs = (window._lastStatus && window._lastStatus.google_services) || {};
+      var connected = !!(gs.drive && (gs.folder_id || gs.folder_name));
+      var li = sourceRow('drive', 'Google Drive', 'Google Drive', connected ? 'ready' : 'progress',
+        connected ? 'Pripojené' : 'Nepripojené', connected ? 'Connected' : 'Not connected');
+      if (connected) {
+        var folder = loc(gs, 'folder_name') || '';
+        if (folder) sourceDetail(li, 'Priečinok: ' + folder, 'Folder: ' + folder);
+      } else {
+        sourceActions(li, [sourceButton('Pripojiť Google Drive', 'Connect Google Drive', 'showGdriveSetup', true)]);
+      }
+      return li;
+    }
+
+    function comingSoonRow(kind, nameSk, nameEn) {
+      var li = sourceRow(kind, nameSk, nameEn, 'progress', 'Pripravujeme', 'Coming soon');
+      sourceDetail(li,
+        'Tento zdroj ešte nie je zapnutý. Keď ho spustíme, pred pripojením vás požiadame o samostatný súhlas.',
+        'This source is not switched on yet. When we start it, we will ask for your separate consent before connecting.');
+      return li;
+    }
+
+    function gmailSourceRow() {
+      var g = sourcesData.gmail || { status: 0, data: null };
+      var code = (g.data && g.data.error) || '';
+      if (g.status !== 200) {
+        if (g.status === 409) return sourceConnectRow('gmail', 'Gmail', 'Gmail', code);
+        return sourceErrorRow('gmail', 'Gmail', 'Gmail', code);
+      }
+      var d = g.data || {};
+      var labels = d.labels || [];
+      var chosen = null;
+      labels.forEach(function (lb) { if (lb.id === d.selected) chosen = lb; });
+      var reading = !!(d.selected && !d.selected_missing);
+      var li = sourceRow('gmail', 'Gmail', 'Gmail', reading ? 'ready' : (d.selected_missing ? 'attention' : 'progress'),
+        reading ? 'Číta sa' : 'Pripojené, nič sa nečíta', reading ? 'Reading' : 'Connected, nothing is read');
+      if (reading && chosen) {
+        sourceDetail(li, 'Čítame len e-maily so štítkom „' + chosen.name + '“.', 'We read only e-mails labelled “' + chosen.name + '”.');
+      } else if (d.selected_missing) {
+        sourceDetail(li, 'Vybraný štítok už v Gmaile nie je. Vyberte iný.', 'The chosen label is no longer in Gmail. Choose another one.');
+      }
+      var imp = d.import || {};
+      if (reading) {
+        var n = Number(imp.messages_imported || 0), f = Number(imp.files_filed || 0);
+        var when = imp.last_ok_at ? fmtDateTime(imp.last_ok_at) : null;
+        sourceDetail(li,
+          (when ? 'Naposledy načítané ' + when : 'Prvé načítanie ešte prebieha') + ' · e-mailov: ' + n + ', uložených príloh: ' + f,
+          (when ? 'Last read ' + when : 'The first read is still running') + ' · e-mails: ' + n + ', attachments filed: ' + f);
+      }
+      if (!labels.length) {
+        sourceDetail(li,
+          'V Gmaile zatiaľ nemáte vlastný štítok. Vytvorte si napríklad štítok „Zdravie“ (aj s filtrom, ktorý ho pridáva automaticky) a obnovte kartu.',
+          'You have no label of your own in Gmail yet. Create one, for example “Health” (a Gmail filter can add it automatically), and refresh the card.');
+      } else {
+        var wrap = document.createElement('div');
+        wrap.className = 'source-pick';
+        var lab = document.createElement('label');
+        lab.setAttribute('for', 'src-gmail-label');
+        setI18n(lab, 'Štítok, ktorý čítame', 'Label to read');
+        wrap.appendChild(lab);
+        var sel = document.createElement('select');
+        sel.id = 'src-gmail-label';
+        var none = document.createElement('option');
+        none.value = '';
+        setI18n(none, 'Vyberte štítok', 'Choose a label');
+        sel.appendChild(none);
+        labels.forEach(function (lb) {
+          var o = document.createElement('option');
+          o.value = lb.id;
+          o.textContent = lb.name;
+          if (lb.id === d.selected) o.selected = true;
+          sel.appendChild(o);
+        });
+        wrap.appendChild(sel);
+        li.appendChild(wrap);
+      }
+      var buttons = [];
+      if (labels.length) buttons.push(sourceButton('Uložiť štítok', 'Save the label', 'saveGmailLabel', true));
+      if (d.selected) buttons.push(sourceButton('Zastaviť čítanie', 'Stop reading', 'stopGmailLabel', false, 'src-gmail-stop'));
+      if (buttons.length) sourceActions(li, buttons);
+      return li;
+    }
+
+    function calendarSourceRow() {
+      var c = sourcesData.calendar || { status: 0, data: null };
+      var d = c.data || {};
+      if (c.status !== 200) {
+        if (c.status === 409) return sourceConnectRow('calendar', 'Kalendár Google', 'Google Calendar', d.error || '');
+        return sourceErrorRow('calendar', 'Kalendár Google', 'Google Calendar', d.error || '');
+      }
+      if (!d.connected) {
+        if (d.code === 'network_unavailable') return sourceErrorRow('calendar', 'Kalendár Google', 'Google Calendar', d.code);
+        return sourceConnectRow('calendar', 'Kalendár Google', 'Google Calendar', d.code || '');
+      }
+      var chosen = d.chosen || [];
+      var reading = chosen.length > 0;
+      var li = sourceRow('calendar', 'Kalendár Google', 'Google Calendar', reading ? 'ready' : 'progress',
+        reading ? 'Číta sa' : 'Pripojené, nič sa nečíta', reading ? 'Reading' : 'Connected, nothing is read');
+      if (reading) {
+        var last = null;
+        chosen.forEach(function (r) { if (r.last_sync_at && (!last || r.last_sync_at > last)) last = r.last_sync_at; });
+        sourceDetail(li,
+          'Vybrané kalendáre: ' + chosen.length + ' · ' + (last ? 'naposledy načítané ' + fmtDateTime(last) : 'prvé načítanie ešte prebieha'),
+          'Chosen calendars: ' + chosen.length + ' · ' + (last ? 'last read ' + fmtDateTime(last) : 'the first read is still running'));
+      }
+      var missing = (d.chosen_not_listed || []).length;
+      if (missing) {
+        sourceDetail(li, 'Vybraných kalendárov, ktoré už v zozname nie sú: ' + missing,
+          'Chosen calendars that are no longer listed: ' + missing);
+      }
+      var fs = document.createElement('fieldset');
+      fs.className = 'source-pick source-calendars';
+      var legend = document.createElement('legend');
+      setI18n(legend, 'Kalendáre, ktoré čítame', 'Calendars to read');
+      fs.appendChild(legend);
+      (d.calendars || []).forEach(function (cal, i) {
+        var row = document.createElement('div');
+        row.className = 'members-ai';
+        var box = document.createElement('input');
+        box.type = 'checkbox';
+        box.id = 'src-cal-' + i;
+        box.checked = !!cal.chosen;
+        var lab = document.createElement('label');
+        lab.setAttribute('for', box.id);
+        if (cal.name) lab.textContent = cal.name;
+        else setI18n(lab, cal.primary ? 'Hlavný kalendár' : 'Kalendár bez názvu', cal.primary ? 'Main calendar' : 'Untitled calendar');
+        row.appendChild(box);
+        row.appendChild(lab);
+        fs.appendChild(row);
+      });
+      li.appendChild(fs);
+      var buttons = [sourceButton('Uložiť výber', 'Save the choice', 'saveCalendarSelection', true)];
+      if (reading) buttons.push(sourceButton('Zastaviť čítanie', 'Stop reading', 'stopCalendarSelection', false, 'src-calendar-stop'));
+      sourceActions(li, buttons);
+      return li;
+    }
+
+    function renderSources() {
+      var card = document.getElementById('sources-card');
+      var list = document.getElementById('sources-list');
+      if (!card || !list || !sourcesData) return;
+      clearEl(list);
+      list.appendChild(driveSourceRow());
+      if (sourcesData.enabled) {
+        list.appendChild(gmailSourceRow());
+        list.appendChild(calendarSourceRow());
+      } else {
+        list.appendChild(comingSoonRow('gmail', 'Gmail', 'Gmail'));
+        list.appendChild(comingSoonRow('calendar', 'Kalendár Google', 'Google Calendar'));
+      }
+      card.hidden = false;
+    }
+
+    // The consent step: explicit, per source, before the Google screen.
+    function startSourceConsent(kind) {
+      if (!SOURCE_KINDS[kind] || !sourcesData || !sourcesData.enabled || isAdminMode) return;
+      sourcesConsentFor = kind;
+      var box = document.getElementById('sources-consent');
+      var text = document.getElementById('sources-consent-text');
+      var google = document.getElementById('sources-consent-google');
+      var check = document.getElementById('sources-consent-check');
+      var go = document.getElementById('sources-consent-go');
+      if (text) setI18n(text, SOURCE_CONSENT_TEXT[kind][0], SOURCE_CONSENT_TEXT[kind][1]);
+      if (google) setI18n(google, SOURCE_CONSENT_GOOGLE[kind][0], SOURCE_CONSENT_GOOGLE[kind][1]);
+      if (check) check.checked = false;
+      if (go) go.disabled = true;
+      if (box) box.hidden = false;
+      if (check && check.focus) check.focus();
+    }
+
+    function sourceConsentChecked(el) {
+      var go = document.getElementById('sources-consent-go');
+      if (go) go.disabled = !(el && el.checked);
+    }
+
+    function sourceConsentCancel() {
+      sourcesConsentFor = null;
+      var box = document.getElementById('sources-consent');
+      if (box) box.hidden = true;
+    }
+
+    function sourceConsentContinue() {
+      var kind = sourcesConsentFor;
+      var check = document.getElementById('sources-consent-check');
+      if (!kind || !SOURCE_KINDS[kind] || !check || !check.checked || !currentPatientId || isAdminMode) return;
+      window.open('/oauth/authorize/' + kind + '?patient_id=' + encodeURIComponent(currentPatientId), '_blank');
+      sourceConsentCancel();
+      sourcesStatus('Dokončite pripojenie v novej karte a potom tu kliknite na Obnoviť.',
+        'Finish connecting in the new tab, then click Refresh here.');
+    }
+
+    async function postSources(path, payload) {
+      payload.patient_id = currentPatientId;
+      var resp = await fetch(path, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (resp.status === 401) { logout(); return null; }
+      var data = null;
+      try { data = await resp.json(); } catch (e) { data = null; }
+      if (!resp.ok) {
+        var t = sourcesErrorText((data && data.error) || (data && data.enabled === false ? 'enabled' : ''));
+        sourcesStatus(t[0], t[1]);
+        return null;
+      }
+      return data;
+    }
+
+    /** The stop buttons need a second click within a few seconds. */
+    function armSourceStop(kind, btnId) {
+      var btn = document.getElementById(btnId);
+      if (sourcesArmed !== kind) {
+        sourcesArmed = kind;
+        if (btn) {
+          btn.classList.add('armed');
+          setI18n(btn, 'Čítanie sa zastaví. Kliknite znova', 'Reading stops. Click again');
+        }
+        setTimeout(function () {
+          if (sourcesArmed !== kind) return;
+          sourcesArmed = null;
+          if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Zastaviť čítanie', 'Stop reading'); }
+        }, 6000);
+        return false;
+      }
+      sourcesArmed = null;
+      return true;
+    }
+
+    async function saveGmailLabel() {
+      if (!sourcesData || !sourcesData.enabled || isAdminMode || !currentPatientId) return;
+      var sel = document.getElementById('src-gmail-label');
+      var id = sel ? sel.value : '';
+      if (!id) { sourcesStatus('Vyberte štítok.', 'Choose a label.'); return; }
+      try {
+        var data = await postSources('/api/gmail/label', { label_id: id });
+        if (!data) return;
+        sourcesStatus('Štítok je uložený. E-maily s ním načítame do niekoľkých minút.',
+          'The label is saved. E-mails with it are read within a few minutes.');
+        await loadSources();
+      } catch (e) {
+        sourcesStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
+      }
+    }
+
+    async function stopGmailLabel() {
+      if (!sourcesData || !sourcesData.enabled || isAdminMode || !currentPatientId) return;
+      if (!armSourceStop('gmail', 'src-gmail-stop')) return;
+      try {
+        var data = await postSources('/api/gmail/label', { label_id: null });
+        if (!data) return;
+        sourcesStatus('Gmail sa už nečíta. Dokumenty, ktoré sa z neho uložili, zostávajú.',
+          'Gmail is no longer read. The documents already filed from it stay.');
+        await loadSources();
+      } catch (e) {
+        sourcesStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
+      }
+    }
+
+    async function saveCalendarSelection() {
+      if (!sourcesData || !sourcesData.enabled || isAdminMode || !currentPatientId) return;
+      var cal = (sourcesData.calendar && sourcesData.calendar.data) || {};
+      var ids = [];
+      (cal.calendars || []).forEach(function (c, i) {
+        var box = document.getElementById('src-cal-' + i);
+        if (box && box.checked) ids.push(c.id);
+      });
+      if (!ids.length) {
+        sourcesStatus('Vyberte aspoň jeden kalendár, alebo čítanie zastavte.', 'Choose at least one calendar, or stop reading.');
+        return;
+      }
+      if (cal.max_chosen && ids.length > cal.max_chosen) {
+        sourcesStatus('Vyberte najviac ' + cal.max_chosen + ' kalendárov.', 'Choose at most ' + cal.max_chosen + ' calendars.');
+        return;
+      }
+      try {
+        var data = await postSources('/api/calendar/selection', { calendar_ids: ids });
+        if (!data) return;
+        sourcesStatus('Výber je uložený. Návštevy z kalendárov sa načítavajú.',
+          'The choice is saved. Visits from the calendars are being read.');
+        await loadSources();
+      } catch (e) {
+        sourcesStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
+      }
+    }
+
+    async function stopCalendarSelection() {
+      if (!sourcesData || !sourcesData.enabled || isAdminMode || !currentPatientId) return;
+      if (!armSourceStop('calendar', 'src-calendar-stop')) return;
+      try {
+        var data = await postSources('/api/calendar/selection', { calendar_ids: [] });
+        if (!data) return;
+        sourcesStatus('Kalendár sa už nečíta. Návštevy, ktoré sa z neho uložili, zostávajú.',
+          'The calendar is no longer read. The visits already stored from it stay.');
+        await loadSources();
+      } catch (e) {
+        sourcesStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
+      }
+    }
+
     // ── First steps (#1172; generalises the #950 trial card) ─────────────
     // GET /api/onboarding: the caregiver's checklist, derived on the server
     // (onboarding.state): step codes, done flags, first instants, the next
@@ -4759,7 +5230,7 @@
       if (exportBtn) exportBtn.hidden = isSharedMode;
       var dataRights = document.getElementById('data-rights-card');
       if (dataRights) dataRights.hidden = isSharedMode;
-      if (isAdminMode) { hideMembersCard(); hideLinksBlock(); }
+      if (isAdminMode) { hideMembersCard(); hideLinksBlock(); hideSourcesCard(); }
       // Disable modify controls in admin mode
       var archiveBtn = document.getElementById('archive-patient-btn');
       if (archiveBtn) archiveBtn.style.display = isAdminMode ? 'none' : '';
@@ -4910,6 +5381,7 @@
       hideInboundCard();
       inboundFor = null;
       hideOnboardingCard();
+      hideSourcesCard();
       resetChat();
       tableMessage('Načítavam…', 'Loading…');
       var countEl = document.getElementById('docs-count');
@@ -6541,6 +7013,8 @@
       await loadMembers();
       // #1305: Apple Health (owner only; hides itself otherwise).
       await loadAppleHealth();
+      // #1318: data sources (owner only; hides itself otherwise).
+      await loadSources();
       // #1023: the chat's suggested questions (once per patient; no model call).
       await loadChat();
       // Budget pill (#442) — fire-and-forget, hides itself when tier is admin/paid_*.

@@ -16,6 +16,8 @@ for every API path the dashboard calls an answer of the same shape:
     members    ~ GET /api/members   (#1173, two invented people with access)
     public_links ~ GET /api/public-links   (#1173 slice B, one invented link)
     apple_health ~ GET /api/apple-health   (#1305, invented import state, never a token)
+    gmail_labels ~ GET /api/gmail/labels   (#1318, invented labels, "Zdravie" chosen)
+    calendar_calendars ~ GET /api/calendar/calendars   (#1318, invented calendars)
     chat_suggestions ~ GET /api/chat/suggestions   (#1023, invented questions)
     chat_script  the scripted demo chat (#1024): per suggested question its
                  pre-written answer + citations, and the one free-text answer;
@@ -800,6 +802,60 @@ def _apple_health_demo() -> dict:
     }
 
 
+def _gmail_labels_demo() -> dict:
+    """The demo twin of GET /api/gmail/labels (#1318): invented user labels."""
+    return {
+        "labels": [
+            {"id": "Label_demo_1", "name": "Zdravie"},
+            {"id": "Label_demo_2", "name": "Rodina"},
+            {"id": "Label_demo_3", "name": "Faktúry"},
+        ],
+        "selected": "Label_demo_1",
+        "selected_missing": False,
+        "import": {
+            "initial_done_at": "2027-01-22T09:30:00Z",
+            "last_ok_at": "2027-02-14T07:00:00Z",
+            "messages_imported": 12,
+            "files_filed": 9,
+        },
+    }
+
+
+def _calendar_calendars_demo() -> dict:
+    """The demo twin of GET /api/calendar/calendars (#1318): invented calendars."""
+    chosen = "zdravie-demo@group.calendar.example.test"
+    return {
+        "enabled": True,
+        "max_chosen": 20,
+        "chosen": [
+            {
+                "id": chosen,
+                "selected_at": "2027-01-22T09:15:00Z",
+                "last_sync_at": "2027-02-14T07:10:00Z",
+                "last_result": "ok",
+            }
+        ],
+        "connected": True,
+        "calendars": [
+            {
+                "id": "jana.demo@example.test",
+                "name": "Jana (ukážka)",
+                "primary": True,
+                "access_role": "owner",
+                "chosen": False,
+            },
+            {
+                "id": chosen,
+                "name": "Zdravie",
+                "primary": False,
+                "access_role": "owner",
+                "chosen": True,
+            },
+        ],
+        "chosen_not_listed": [],
+    }
+
+
 def _onboarding_demo() -> dict:
     """An invented #1172 checklist (same shape as ``GET /api/onboarding``):
     four of five steps done, Claude.ai connected, the first question next."""
@@ -834,6 +890,13 @@ def _onboarding_demo() -> dict:
             },
             {"code": "first_question", "done": False, "first_at": None, "optional": False},
             {"code": "signal_connected", "done": False, "first_at": None, "optional": True},
+            {
+                "code": "source_connected",
+                "done": True,
+                "first_at": "2027-01-22T09:15:00Z",
+                "optional": True,
+                "sources": ["gmail", "calendar"],
+            },
         ],
         "next": "first_question",
         "done_count": 4,
@@ -1018,6 +1081,10 @@ def build(showcase_documents: list[dict], version: str) -> dict:
         # #1305: the demo twin of GET /api/apple-health (invented state, never
         # a token; token, settings, disconnect and upload only explain themselves)
         "apple_health": _apple_health_demo(),
+        # #1318: the demo twins of the data sources card (invented labels and
+        # calendars; connecting, saving and stopping only explain themselves)
+        "gmail_labels": _gmail_labels_demo(),
+        "calendar_calendars": _calendar_calendars_demo(),
         # #1173 slice B: the demo twin of GET /api/public-links (one invented
         # link, never a token; creating and revoking only explain themselves)
         "public_links": {
