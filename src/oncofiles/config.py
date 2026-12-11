@@ -444,7 +444,7 @@ MCP_OAUTH_EXTRA_REDIRECT_URIS: tuple[str, ...] = tuple(
 )
 # First-party names a client_name may contain only when ALL its redirect URIs
 # are that vendor's exact callbacks (anti-impersonation on the consent page).
-# "oncofiles" belongs to no client.
+# "oncofiles" and "zdravomat" (its Slovak brand, #1310) belong to no client.
 MCP_OAUTH_RESERVED_CLIENT_NAMES: dict[str, tuple[str, ...]] = {
     "claude": (
         "https://claude.ai/api/mcp/auth_callback",
@@ -463,6 +463,7 @@ MCP_OAUTH_RESERVED_CLIENT_NAMES: dict[str, tuple[str, ...]] = {
         "https://chat.openai.com/connector_platform_oauth_redirect",
     ),
     "oncofiles": (),
+    "zdravomat": (),
 }
 
 # Sync scheduler (v1.0)

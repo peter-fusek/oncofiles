@@ -389,7 +389,10 @@ def with_meta(tool):
     """The tool as clients see it: a title (user tools) and explicit hints."""
     from mcp.types import ToolAnnotations
 
-    title = USER_TOOL_TITLES.get(tool.name)
+    from oncofiles.sk_connector import tool_title
+
+    # #1310: the Slovak twin on the Zdravomat host, else the English title
+    title = tool_title(tool.name, USER_TOOL_TITLES.get(tool.name))
     current = tool.annotations
     update: dict = {}
     if current is None or (current.readOnlyHint is None and current.destructiveHint is None):

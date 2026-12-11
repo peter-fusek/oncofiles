@@ -2685,6 +2685,16 @@ class _OncofilesMCP(FastMCP):
         from oncofiles.site_lang import SiteLangMiddleware
 
         app.user_middleware.append(Middleware(SiteLangMiddleware))
+        # #1310: OAuth discovery and the 401's resource_metadata on the Slovak
+        # host name that host; every other request is handed on untouched
+        from oncofiles.sk_connector import SkConnectorMiddleware
+
+        def _oauth_origin() -> str | None:
+            provider = getattr(self, "auth", None)
+            base = getattr(provider, "base_url", None)
+            return str(base) if base else None
+
+        app.user_middleware.append(Middleware(SkConnectorMiddleware, origin_getter=_oauth_origin))
         # #1281: an unhandled exception is answered by Starlette's outermost
         # ServerErrorMiddleware, outside SecurityHeadersMiddleware; its handler
         # gives that 500 the same body as before plus the error headers
@@ -2699,6 +2709,10 @@ mcp = _OncofilesMCP(
     auth=auth,
 )
 from oncofiles.patient_middleware import PatientResolutionMiddleware  # noqa: E402
+from oncofiles.sk_connector import install_init_brand  # noqa: E402
+
+# #1310: initialize on the Zdravomat host answers Zdravomat + Slovak instructions
+install_init_brand(mcp._mcp_server)
 
 mcp.add_middleware(AuditMiddleware())
 mcp.add_middleware(PatientResolutionMiddleware())
@@ -11594,7 +11608,15 @@ async def _send_simple(send, status: int, body: bytes, content_type: bytes, extr
     await send({"type": "http.response.body", "body": body})
 
 
-async def _send_authorize_refusal(send, code: str, status: int = 400) -> None:
+async def _send_authorize_refusal(send, code: str, status: int = 400, *, sk: bool = False) -> None:
+    if sk:
+        # #1310: the Zdravomat host (user-facing copy; the code stays English)
+        body = (
+            f"Táto žiadosť o pripojenie bola odmietnutá ({code}). Prihláste sa a potom "
+            "pripojte Zdravomat znova z Claude.ai alebo ChatGPT."
+        ).encode()
+        await _send_simple(send, status, body, b"text/plain; charset=utf-8")
+        return
     body = (
         f"This connection request was refused ({code}). Sign in at "
         "https://oncofiles.com/dashboard, then connect again from Claude.ai or ChatGPT."
@@ -11602,16 +11624,67 @@ async def _send_authorize_refusal(send, code: str, status: int = 400) -> None:
     await _send_simple(send, status, body, b"text/plain; charset=utf-8")
 
 
-async def _send_authorize_to_sign_in(qs: str, send) -> None:
-    """#898: GET /authorize without a session: 302 to sign-in, or 400."""
+def _scope_is_sk(scope) -> bool:
+    """#1310: the request came to the Zdravomat host (feature on only)."""
+    from oncofiles.sk_connector import scope_is_sk
+
+    return scope_is_sk(scope)
+
+
+async def _send_authorize_to_sign_in(qs: str, send, *, sk: bool = False) -> None:
+    """#898: GET /authorize without a session: 302 to sign-in, or 400. The
+    relative Location keeps the host, so on the Zdravomat host the sign-in
+    page is served there (#1310, ``site_lang.authorize_sign_in``)."""
     target = _safe_authorize_next("/authorize" + (f"?{qs}" if qs else ""))
     if target is None:
         logger.info("MCP /authorize refused: code=unsafe_query (no session)")
-        await _send_authorize_refusal(send, "unsafe_query")
+        await _send_authorize_refusal(send, "unsafe_query", sk=sk)
         return
     logger.info("MCP /authorize: no session, redirecting to sign-in (#898)")
     location = "/dashboard?next=" + quote(target, safe="")
     await _send_simple(send, 302, b"", b"text/plain", ((b"location", location.encode("ascii")),))
+
+
+def _consent_page_sk(client, redirect_uri: str, account: str, qs: str, nonce: str) -> bytes:
+    """#1310: the consent page on the Zdravomat host (Slovak copy, same form)."""
+    from html import escape
+
+    from oncofiles.persistent_oauth import is_loopback_redirect
+
+    name = escape((client.client_name or client.client_id or "?")[:120])
+    loopback = is_loopback_redirect(redirect_uri)
+    target = escape("aplikácia na tomto počítači" if loopback else redirect_uri)
+    who = escape(account)
+    return f"""<!doctype html>
+<html lang="sk"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Pripojiť Zdravomat</title>
+<style>
+body{{font-family:system-ui,sans-serif;background:#f6f7fb;color:#14213d;margin:0;padding:16px}}
+main{{max-width:520px;margin:40px auto;background:#fff;border-radius:12px;padding:24px}}
+dt{{font-weight:600;margin-top:12px}} dd{{margin:2px 0 0;word-break:break-all}}
+button{{background:#ff7f6b;color:#14213d;border:0;border-radius:8px;padding:12px 20px;
+font-size:16px;font-weight:600;cursor:pointer}}
+a{{color:#14213d;margin-left:16px}}
+</style></head><body><main>
+<h1>Pripojiť Zdravomat?</h1>
+<p>Aplikácia žiada o prístup na čítanie a zápis vašich záznamov v Zdravomate pod týmto
+účtom. Povoľte to, len ak ste pripojenie spustili vy.</p>
+<p><strong>Ak vám tento odkaz niekto poslal, kliknite na Zrušiť.</strong></p>
+<dl>
+<dt>Názov, ktorý uvádza aplikácia</dt>
+<dd>&bdquo;{name}&ldquo;</dd>
+<dt>Vráti sa na</dt><dd><code>{target}</code></dd>
+<dt>Váš účet</dt><dd>{who}</dd>
+</dl>
+<form method="post" action="{CONSENT_PATH}">
+<input type="hidden" name="q" value="{escape(qs)}">
+<input type="hidden" name="nonce" value="{escape(nonce)}">
+<p><button type="submit">Povoliť</button><a href="/">Zrušiť</a></p>
+</form>
+</main></body></html>
+""".encode()
 
 
 def _consent_page(client, redirect_uri: str, account: str, qs: str, nonce: str) -> bytes:
@@ -11718,12 +11791,13 @@ class MCPAuthorizeEmailCaptureMiddleware:
             return
         path = scope.get("path")
         method = scope.get("method")
+        sk = _scope_is_sk(scope)
         if path == "/authorize" and method == "GET":
             await self._authorize_get(scope, receive, send)
         elif path in ("/authorize", CONSENT_PATH) and method not in ("GET", "POST"):
             # HEAD (and anything else) never reaches FastMCP's handler.
             logger.info("MCP /authorize refused: code=method_not_allowed")
-            await _send_authorize_refusal(send, "method_not_allowed", status=405)
+            await _send_authorize_refusal(send, "method_not_allowed", status=405, sk=sk)
         elif path == "/authorize" and method == "POST":
             from oncofiles.persistent_oauth import unbound_tokens_allowed
 
@@ -11731,7 +11805,7 @@ class MCPAuthorizeEmailCaptureMiddleware:
                 await self.app(scope, receive, send)
             else:
                 logger.info("MCP /authorize refused: code=post_not_allowed")
-                await _send_authorize_refusal(send, "post_not_allowed", status=405)
+                await _send_authorize_refusal(send, "post_not_allowed", status=405, sk=sk)
         elif path == CONSENT_PATH and method == "POST":
             await self._consent_post(scope, receive, send)
         else:
@@ -11740,29 +11814,31 @@ class MCPAuthorizeEmailCaptureMiddleware:
     async def _authorize_get(self, scope, receive, send) -> None:
         from oncofiles.persistent_oauth import unbound_tokens_allowed
 
+        sk = _scope_is_sk(scope)
         qs = scope.get("query_string", b"").decode("latin-1", errors="replace")
         params, err = _authorize_params(qs)
         if err:
             logger.info("MCP /authorize refused: code=%s", err)
-            await _send_authorize_refusal(send, err)
+            await _send_authorize_refusal(send, err, sk=sk)
             return
         session = _session_from_scope(scope)
         if session is None:
             if unbound_tokens_allowed():
                 await self.app(scope, receive, send)
                 return
-            await _send_authorize_to_sign_in(qs, send)
+            await _send_authorize_to_sign_in(qs, send, sk=sk)
             return
         account, tid = session
         client, redirect_uri, err = await _consent_client(params)
         if err:
             logger.info("MCP /authorize refused: code=%s", err)
-            await _send_authorize_refusal(send, err)
+            await _send_authorize_refusal(send, err, sk=sk)
             return
         nonce = _make_consent_nonce(
             account, tid, client.client_id, params["code_challenge"], redirect_uri, qs
         )
-        body = _consent_page(client, redirect_uri, account, qs, nonce)
+        page = _consent_page_sk if sk else _consent_page
+        body = page(client, redirect_uri, account, qs, nonce)
         await _send_simple(send, 200, body, b"text/html; charset=utf-8")
 
     async def _consent_post(self, scope, receive, send) -> None:
@@ -11770,9 +11846,10 @@ class MCPAuthorizeEmailCaptureMiddleware:
 
         from oncofiles.persistent_oauth import consented_binding, redirect_host_for_log
 
+        sk = _scope_is_sk(scope)
         body = await _read_small_body(receive, CONSENT_BODY_MAX)
         if body is None:
-            await _send_authorize_refusal(send, "body_too_large", status=413)
+            await _send_authorize_refusal(send, "body_too_large", status=413, sk=sk)
             return
         try:
             form = parse_qsl(body.decode("ascii"), keep_blank_values=True)
@@ -11781,32 +11858,32 @@ class MCPAuthorizeEmailCaptureMiddleware:
         keys = [k for k, _ in form]
         if keys.count("q") != 1 or keys.count("nonce") != 1:
             logger.info("MCP consent refused: code=form_invalid")
-            await _send_authorize_refusal(send, "form_invalid")
+            await _send_authorize_refusal(send, "form_invalid", sk=sk)
             return
         values = dict(form)
         qs, nonce = values["q"], values["nonce"]
         params, err = _authorize_params(qs)
         if err:
             logger.info("MCP consent refused: code=%s", err)
-            await _send_authorize_refusal(send, err)
+            await _send_authorize_refusal(send, err, sk=sk)
             return
         session = _session_from_scope(scope)
         if session is None:
             logger.info("MCP consent refused: code=no_session")
-            await _send_authorize_refusal(send, "no_session", status=403)
+            await _send_authorize_refusal(send, "no_session", status=403, sk=sk)
             return
         account, tid = session
         client, redirect_uri, err = await _consent_client(params)
         if err:
             logger.info("MCP consent refused: code=%s", err)
-            await _send_authorize_refusal(send, err)
+            await _send_authorize_refusal(send, err, sk=sk)
             return
         err = _check_consent_nonce(
             nonce, account, tid, client.client_id, params["code_challenge"], redirect_uri, qs
         )
         if err:
             logger.info("MCP consent refused: code=%s", err)
-            await _send_authorize_refusal(send, err, status=403)
+            await _send_authorize_refusal(send, err, status=403, sk=sk)
             return
         logger.info(
             "MCP consent granted caller=%s host=%s",
