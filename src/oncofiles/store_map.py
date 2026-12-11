@@ -55,7 +55,11 @@ TABLES: dict[str, tuple[str, str]] = {
         "re-delivered by their connector; " + _MOVING,
     ),
     "fact_rereads": (_R, "verify-only re-read of the Drive original; " + _MOVING),
-    "encounters": (_R, "derived by fact extraction from the sidecar text"),
+    "encounters": (
+        _R,
+        "derived by fact extraction from the sidecar text; source=calendar rows "
+        "copied from the patient's chosen Google calendars (#1317)",
+    ),
     "practitioners": (_R, "derived by fact extraction from the sidecar text"),
     "organizations": (_R, "shared directory, derived by fact extraction"),
     "departments": (_R, "shared directory, derived by fact extraction"),
@@ -101,6 +105,10 @@ TABLES: dict[str, tuple[str, str]] = {
     "patient_context": (_A, "profile and treatment context (DOB may also be in the README)"),
     "patient_consents": (_A, "consent record"),
     "curated_settings": (_A, "per-patient automatic-processing switch"),
+    "calendar_sources": (
+        _A,
+        "the calendars the caregiver chose per patient (#1317) and their sync tokens",
+    ),
     "clinical_record_audit": (_A, "change history of facts; " + _MOVING),
     "clinical_record_notes": (_A, "user notes on facts"),
     "fact_review_outbox": (

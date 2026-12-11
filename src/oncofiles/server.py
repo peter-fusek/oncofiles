@@ -635,6 +635,21 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
         ),
     )
 
+    # #1317: Google Calendar as a visit source (the caregiver's chosen calendars
+    # -> encounters, syncToken, local only). The loop always runs, but a pass
+    # reads nothing while GMAIL_CALENDAR_ENABLED is off (default). It is the only
+    # Calendar reader (the legacy calendar_sync APScheduler jobs are retired).
+    from oncofiles.calendar_import import JOB_ID as CALENDAR_IMPORT_JOB
+    from oncofiles.calendar_import import calendar_import_loop
+
+    calendar_import_task, _ = scheduler_singleton.ensure_background_loop(
+        CALENDAR_IMPORT_JOB,
+        lambda: asyncio.create_task(
+            # literal job name: the #925 lock reads it (== CALENDAR_IMPORT_JOB, tested)
+            local_only_task("calendar_import", calendar_import_loop)(db, _sync_semaphore)
+        ),
+    )
+
     # #1162: per-task model routing. Each configured LOCAL_LLM_MODEL_<TASK> alias
     # is checked once against the LiteLLM model list (a GET of /models, never a
     # completion, so nothing is warmed up or loaded); until it is confirmed the
@@ -725,6 +740,7 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
             (MEMORY_CHECK_JOB, memory_check_task),
             (AUTO_EXTRACT_JOB, auto_extract_task),
             (GMAIL_IMPORT_JOB, gmail_import_task),
+            (CALENDAR_IMPORT_JOB, calendar_import_task),
             (signal_channel.JOB_ID, signal_task),
         ):
             if scheduler_singleton.release_background_loop(_name, _task):
@@ -948,6 +964,7 @@ def _handle_sync_exception(pid: str, service: str, exc: BaseException, *, db=Non
             # patient and no caregiver action can clear it. #552 went unnoticed
             # for a month because this path used to be an unremarkable
             # logger.exception among thousands of access-log lines.
+            # codes only: no patient id in the log line
             logger.error(
                 "%s sync BLOCKED — %s. Operator action required; "
                 "no processing will run for this patient until credentials are repaired.",
@@ -956,6 +973,7 @@ def _handle_sync_exception(pid: str, service: str, exc: BaseException, *, db=Non
             )
         entry["last_seen"] = now
         return
+    # no patient id in the log line
     logger.exception("%s sync failed", service.capitalize())
 
 
@@ -1214,8 +1232,6 @@ def _start_sync_scheduler(
 
     sync_timeout = 300  # 5 minutes max for scheduled sync
 
-    _last_calendar_sync_times: dict[str, str] = {}
-
     async def _get_patient_gdrive(pid: str) -> tuple | None:
         """Get GDrive client + folder_id for a patient."""
         if pid == primary_uuid and gdrive and oauth_folder_id:
@@ -1228,13 +1244,6 @@ def _start_sync_scheduler(
         if not clients:
             return None
         return (clients[0], clients[3])
-
-    async def _get_patient_calendar(pid: str):
-        """Get Calendar client for a patient. Uses shared lifespan clients for primary patient."""
-        if pid == primary_uuid and calendar_client:
-            return calendar_client
-        clients = await _create_patient_clients(db, pid)
-        return clients[2] if clients else None
 
     async def _run_sync(trigger: str = "scheduled"):
         if is_memory_pressure("sync"):
@@ -2377,91 +2386,12 @@ def _start_sync_scheduler(
     # lifespan loop ``gmail_import`` (oncofiles.gmail_import), local only, and
     # the cloud classification of the old ``gmail_sync`` job is retired.
 
-    # ── Calendar sync jobs ─────────────────────────────────────────────────
-    calendar_sync_timeout = 300  # 5 minutes max
-
-    async def _run_calendar_sync(trigger: str = "scheduled", *, initial: bool = False):
-        if is_memory_pressure("Calendar sync"):
-            return
-
-        from oncofiles.calendar_sync import calendar_sync as _calendar_sync
-
-        patients = await db.list_patients(active_only=True)
-        for p in patients:
-            pid = p.patient_id
-            p_calendar = await _get_patient_calendar(pid)
-            if not p_calendar:
-                continue
-
-            # Per-patient skip-if-unchanged optimization
-            last_cal = _last_calendar_sync_times.get(pid)
-            if last_cal and trigger == "scheduled":
-                try:
-                    has_changes = await asyncio.to_thread(p_calendar.has_changes_since, last_cal)
-                    if not has_changes:
-                        logger.debug(
-                            "Calendar sync [%s] skipped — no changes since %s", pid, last_cal
-                        )
-                        continue
-                except Exception:
-                    pass  # On error, proceed with full sync
-
-            async with _sync_semaphore:
-                try:
-                    stats = await asyncio.wait_for(
-                        _calendar_sync(db, p_calendar, initial=initial, patient_id=pid),
-                        timeout=calendar_sync_timeout,
-                    )
-                    if not stats.get("skipped"):
-                        logger.info("Calendar sync [%s] (%s): %s", pid, trigger, stats)
-                    _last_calendar_sync_times[pid] = datetime.now(UTC).isoformat()
-                    _record_service_sync(pid, "calendar")
-                except TimeoutError:
-                    logger.error(
-                        "Calendar sync [%s] timed out after %ds", pid, calendar_sync_timeout
-                    )
-                except Exception as exc:
-                    _handle_sync_exception(pid, "calendar", exc, db=db)
-                finally:
-                    from oncofiles.memory import reclaim_memory
-
-                    reclaim_memory(f"calendar_sync:{pid}")
-
-    if not gmail_calendar_enabled():
-        logger.info("Calendar sync not scheduled — GMAIL_CALENDAR_ENABLED=false (#618/#699)")
-    elif AI_NIGHTLY_ONLY:
-        scheduler.add_job(
-            local_only_task("calendar_sync", _run_calendar_sync),
-            CronTrigger(hour=AI_NIGHT_WINDOW_START_UTC, minute=20),
-            id="calendar_sync",
-            max_instances=1,
-            misfire_grace_time=1800,
-            coalesce=True,
-        )
-        logger.info("Calendar sync scheduled — nightly at %02d:20 UTC", AI_NIGHT_WINDOW_START_UTC)
-    else:
-        scheduler.add_job(
-            local_only_task("calendar_sync", _run_calendar_sync),
-            IntervalTrigger(
-                minutes=SYNC_INTERVAL_MINUTES, start_date=datetime.now() + timedelta(minutes=3)
-            ),
-            id="calendar_sync",
-            max_instances=1,
-        )
-        calendar_startup_time = datetime.now() + timedelta(seconds=210)
-        scheduler.add_job(
-            local_only_task(
-                "calendar_startup_sync", lambda: _run_calendar_sync("startup", initial=True)
-            ),
-            DateTrigger(run_date=calendar_startup_time),
-            id="calendar_startup_sync",
-            max_instances=1,
-        )
-        logger.info(
-            "Calendar sync scheduled — every %d min (offset +3m), startup at %s",
-            SYNC_INTERVAL_MINUTES,
-            calendar_startup_time.strftime("%H:%M:%S"),
-        )
+    # ── Calendar ───────────────────────────────────────────────────────────
+    # #1317: the legacy calendar_sync / calendar_startup_sync jobs are retired.
+    # They read the whole primary calendar (no choice), classified events with a
+    # cloud model or a keyword list and wrote treatment events (#930). The only
+    # Calendar reader is the calendar_import lifespan loop (chosen calendars ->
+    # encounters, local only), which runs whatever SYNC_ENABLED says.
 
     # ── Job tracking for /health endpoint ────────────────────────────────
     job_tracker: dict[str, dict] = {}
@@ -8261,6 +8191,87 @@ async def api_gmail_label(request: Request) -> JSONResponse:
     except Exception as exc:
         logger.warning("API gmail label failed (%s)", type(exc).__name__)
         return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+# ── Google Calendar as a visit source (#1317): which calendars to read ───────
+
+
+@mcp.custom_route("/api/calendar/calendars", methods=["GET"])
+async def api_calendar_calendars(request: Request) -> JSONResponse:
+    """The account's calendars and which of them are chosen for the patient.
+
+    The #867 ACL (``_dashboard_patient_or_refusal``: unknown and foreign are
+    the same 404), then the #921 write refusal: the calendar list belongs to
+    the caregiver's Google account, so an admin's read-only view and the
+    operator bearer get 403 ``read_only``. ``{"enabled": false}`` while
+    ``GMAIL_CALENDAR_ENABLED`` is off (nothing read). Counts and codes in the
+    log, never a calendar name or id. The dashboard card is #1318.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    from oncofiles import calendar_import
+
+    try:
+        status, payload = await calendar_import.overview(db_inst, patient_id)
+    except Exception as exc:
+        logger.error("API calendar-calendars error (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+@mcp.custom_route("/api/calendar/selection", methods=["POST"])
+async def api_calendar_selection(request: Request) -> JSONResponse:
+    """Choose the calendars to read for the patient (#1317).
+
+    Body ``{"patient_id": …, "calendar_ids": [...]}``: ``_dashboard_body_patient``
+    (#867), the #921 write refusal (only the patient's own caregiver), then
+    ``_cross_origin``. Every id must be in the account's calendar list right now
+    (at most ``calendar_import.MAX_CHOSEN``); an empty list stops reading every
+    calendar (visits already imported stay). A new choice is synced at once in
+    the background (``calendar_import.kick``). 409 ``{"enabled": false}`` while
+    ``GMAIL_CALENDAR_ENABLED`` is off.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(
+        request, db_inst, str(body.get("patient_id") or "")
+    )
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    from oncofiles import calendar_import
+
+    try:
+        status, payload = await calendar_import.choose(
+            db_inst, patient_id, body.get("calendar_ids")
+        )
+    except Exception as exc:
+        logger.error("API calendar-selection error (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    if status == 200 and payload.get("chosen"):
+        calendar_import.kick(db_inst, patient_id, _sync_semaphore)
     return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
 
 

@@ -15,6 +15,12 @@ import json
 import logging
 
 from oncofiles import fact_identity
+from oncofiles.database._calendar_sources import (
+    NOT_CANCELLED_SQL,
+    TIMELINE_ENCOUNTER_COLUMNS,
+    TIMELINE_ENCOUNTER_JOIN,
+    calendar_extras,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -669,14 +675,21 @@ class FactsMixin:
         """``timeline_v`` rows, newest first, each with ``flag_source`` (#929:
         ``printed`` | ``generic`` | None). The view has no metadata column, so a
         flagged fact row reads its fact's metadata through a same-patient join;
-        the view itself is unchanged."""
+        the view itself is unchanged.
+
+        #1317: an ``encounter`` row reads its encounter the same way: a visit
+        imported from a chosen Google Calendar gets ``source: "calendar"``,
+        ``location`` and ``end_at`` (``calendar_extras``), and a cancelled
+        calendar event (kept, marked ``cancelled``) is left out."""
         from oncofiles.fact_labels import flag_source  # fact_labels imports this module
 
         sql = (
-            "SELECT t.*, cr.metadata_json AS _flag_meta FROM timeline_v t "
+            f"SELECT t.*, cr.metadata_json AS _flag_meta, {TIMELINE_ENCOUNTER_COLUMNS} "
+            "FROM timeline_v t "
             "LEFT JOIN clinical_records cr ON t.entity = 'fact' AND t.flag IS NOT NULL "
             "AND cr.id = t.entity_id AND cr.patient_id = t.patient_id "
-            "WHERE t.patient_id = ? AND t.at IS NOT NULL"
+            f"{TIMELINE_ENCOUNTER_JOIN} "
+            f"WHERE t.patient_id = ? AND t.at IS NOT NULL AND {NOT_CANCELLED_SQL}"
         )
         params: list = [patient_id]
         if exclude_entities:
@@ -697,6 +710,7 @@ class FactsMixin:
             rows = _rows(await cur.fetchall())
         for r in rows:
             r["flag_source"] = flag_source(r.get("flag"), r.pop("_flag_meta", None))
+            calendar_extras(r)
         return rows
 
     async def has_timeline_facts(

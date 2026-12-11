@@ -35,6 +35,7 @@ from oncofiles import (
     adoption_digest,
     adoption_retention,
     auto_extract_loop,
+    calendar_import,
     chat_retention,
     erase_retention,
     gmail_import,
@@ -262,19 +263,18 @@ CATALOGUE: dict[str, tuple[str, str, str, str, str]] = {
         "folder; local processing only; controlled by GMAIL_CALENDAR_ENABLED (off by default) "
         "(runs also with SYNC_ENABLED=false)",
     ),
-    "calendar_sync": (
+    # Lifespan loop (oncofiles.calendar_import), not an APScheduler job (#1317);
+    # it replaced the retired calendar_sync / calendar_startup_sync jobs.
+    calendar_import.JOB_ID: (
         "sync",
-        "Synchronizácia kalendára",
-        "Calendar sync",
-        "Import udalostí kalendára a označenie lekárskych termínov",
-        "Import calendar events and tag medical appointments",
-    ),
-    "calendar_startup_sync": (
-        "sync",
-        "Kalendár po štarte",
-        "Calendar startup sync",
-        "Úvodný import kalendára po štarte servera",
-        "Initial calendar import after the server starts",
+        "Import z kalendára",
+        "Calendar import",
+        "Udalosti z kalendárov, ktoré opatrovateľ vybral, ako plánované a minulé návštevy "
+        "(lokálne, bez AI); riadi GMAIL_CALENDAR_ENABLED (predvolene vypnuté) "
+        "(beží aj pri SYNC_ENABLED=false)",
+        "Events of the calendars the caregiver chose, as planned and past visits "
+        "(local, no AI); controlled by GMAIL_CALENDAR_ENABLED (off by default) "
+        "(runs also with SYNC_ENABLED=false)",
     ),
     # Lifespan loop (oncofiles.memory_check_loop), not an APScheduler job (#999).
     memory_check_loop.JOB_ID: (
@@ -314,6 +314,7 @@ INTERVAL_LOOPS = {
     **memory_check_loop.JOBS,
     **auto_extract_loop.JOBS,
     **gmail_import.JOBS,
+    **calendar_import.JOBS,
 }
 BACKGROUND_LOOP_JOBS = {erase_retention.JOB_ID, *INTERVAL_LOOPS}
 
@@ -419,7 +420,6 @@ def inactive_reason(job_id: str, flags: dict) -> dict:
             return {"reason": "sync_disabled", "switch": "SYNC_ENABLED=false"}
         return {"reason": "scheduler_not_running", "switch": None}
     nightly = flags.get("ai_nightly_only", True)
-    gmail_cal = flags.get("gmail_calendar_enabled", True)
     if job_id in _LEGACY_ONLY and nightly:
         return {"reason": "ai_nightly_only", "switch": "AI_NIGHTLY_ONLY=true"}
     if job_id in _NIGHTLY_ONLY and not nightly:
@@ -428,11 +428,6 @@ def inactive_reason(job_id: str, flags: dict) -> dict:
         if not nightly:
             return {"reason": "legacy_mode", "switch": "AI_NIGHTLY_ONLY=false"}
         return {"reason": "run_on_startup_off", "switch": "AI_RUN_ON_STARTUP=false"}
-    if job_id in ("calendar_sync", "calendar_startup_sync"):
-        if not gmail_cal:
-            return {"reason": "gmail_calendar_disabled", "switch": "GMAIL_CALENDAR_ENABLED=false"}
-        if job_id.endswith("_startup_sync") and nightly:
-            return {"reason": "ai_nightly_only", "switch": "AI_NIGHTLY_ONLY=true"}
     if job_id == "pipeline_integrity" and not flags.get("integrity_check", False):
         return {"reason": "integrity_check_off", "switch": "ENABLE_INTEGRITY_CHECK=false"}
     return {"reason": "not_registered", "switch": None}

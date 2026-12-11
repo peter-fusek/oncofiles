@@ -1,4 +1,10 @@
-"""Google Calendar API client for reading medical appointments."""
+"""Google Calendar API client (read only).
+
+``calendar_import`` (#1317) uses ``list_calendars`` (the caregiver picks the
+calendars to read) and ``list_event_changes`` (a windowed full listing, or the
+changes since a ``syncToken``). Every method reads ``self._service`` in place,
+in the thread that executes the request (#579).
+"""
 
 from __future__ import annotations
 
@@ -45,10 +51,13 @@ def _retry_on_transient(func):
                     raise
                 last_exc = e
                 backoff = _INITIAL_BACKOFF * (2**attempt)
+                # class + status only: an HttpError text carries the request
+                # URL, and a calendar id there can be an e-mail address (#1317)
                 logger.warning(
-                    "Calendar API %s failed (%s), retry %d/%d in %.1fs",
+                    "Calendar API %s failed (%s %s), retry %d/%d in %.1fs",
                     func.__name__,
-                    str(e)[:120],
+                    type(e).__name__,
+                    status if status is not None else "-",
                     attempt + 1,
                     _MAX_RETRIES,
                     backoff,
@@ -120,6 +129,48 @@ class CalendarClient(PerThreadServiceMixin):
             params["timeMax"] = time_max
         if query:
             params["q"] = query
+        if page_token:
+            params["pageToken"] = page_token
+        return self._service.events().list(**params).execute()
+
+    @_retry_on_transient
+    def list_calendars(self, page_token: str | None = None) -> dict:
+        """One page of the account's calendar list (``calendarList.list``)."""
+        params: dict[str, Any] = {"maxResults": 250}
+        if page_token:
+            params["pageToken"] = page_token
+        return self._service.calendarList().list(**params).execute()
+
+    @_retry_on_transient
+    def list_event_changes(
+        self,
+        calendar_id: str,
+        *,
+        sync_token: str | None = None,
+        time_min: str | None = None,
+        time_max: str | None = None,
+        page_token: str | None = None,
+        max_results: int = 250,
+    ) -> dict:
+        """One page of ``events.list`` for a sync: with ``sync_token`` only the
+        changes since it (deleted events included, Google's rule); without it
+        the window ``time_min`` .. ``time_max`` (RFC3339). Recurring events come
+        as single instances, cancelled ones too (``showDeleted``), so the last
+        page's ``nextSyncToken`` sees every later change. A ``410`` answer
+        (``HttpError``) means the token is no longer valid: list again."""
+        params: dict[str, Any] = {
+            "calendarId": calendar_id,
+            "maxResults": max_results,
+            "singleEvents": True,
+            "showDeleted": True,
+        }
+        if sync_token:
+            params["syncToken"] = sync_token
+        else:
+            if time_min:
+                params["timeMin"] = time_min
+            if time_max:
+                params["timeMax"] = time_max
         if page_token:
             params["pageToken"] = page_token
         return self._service.events().list(**params).execute()

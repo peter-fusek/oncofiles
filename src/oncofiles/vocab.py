@@ -216,7 +216,10 @@ _SPECS: dict[str, _Spec] = {
     "date_precision": _here(
         ("year", "month", "day", "datetime"), "curated.verifier_clinical.parse_any_date"
     ),
-    "extraction_method": _here(("rule", "llm"), "tools/curated.index_patient, _hard_extract"),
+    "extraction_method": _here(
+        ("rule", "llm", "calendar"),
+        "tools/curated.index_patient, _hard_extract, calendar_import (#1317)",
+    ),
     # polymorphic references (rule 3: a <x>_type + <x>_id pair with an allowlist)
     "coding_owner_type": _with(
         _from("oncofiles.database._hard_facts", "CODING_OWNER_TYPES"), labels=_entity_labels
@@ -321,7 +324,18 @@ _SPECS: dict[str, _Spec] = {
             )
         ),
     ),
-    "encounter_status": _here(("planned",), "database._hard_extract.insert_planned_encounter"),
+    "encounter_status": _Spec(
+        source="database._hard_extract.insert_planned_encounter ('planned') "
+        "| oncofiles.database._calendar_sources.CALENDAR_ENCOUNTER_STATUSES",
+        load=lambda: list(
+            dict.fromkeys(
+                (
+                    "planned",
+                    *_obj("oncofiles.database._calendar_sources", "CALENDAR_ENCOUNTER_STATUSES"),
+                )
+            )
+        ),
+    ),
     # curated pipeline and sync
     "curated_run_trigger": _here(
         (
@@ -408,7 +422,10 @@ _SPECS: dict[str, _Spec] = {
         "migration 070 / server.py",
     ),  # fmt: skip
     "calendar_event_status": _with(
-        _here(("confirmed", "tentative", "cancelled"), "calendar_sync.py (Google's value)"),
+        _here(
+            ("confirmed", "tentative", "cancelled"),
+            "calendar_entries (legacy calendar sync, retired in #1317; Google's value)",
+        ),
         standard="Google Calendar API Event.status",
     ),
     "device_kind": _here(("llm-extractor",), "curated.clinical_store.device_id_for"),
@@ -438,6 +455,7 @@ _SPECS: dict[str, _Spec] = {
     "device_source": _from("oncofiles.database._device_sources", "DEVICE_SOURCES"),
     "device_import_state": _from("oncofiles.database._device_sources", "IMPORT_STATES"),
     "device_import_code": _from("oncofiles.database._device_sources", "IMPORT_CODES"),
+    "calendar_sync_result": _from("oncofiles.database._calendar_sources", "SYNC_RESULTS"),
     "patient_member_role": _from("oncofiles.database._members", "MEMBER_ROLES"),
     "patient_member_status": _from("oncofiles.database._members", "MEMBER_STATUSES"),
     "patient_member_mail_kind": _from("oncofiles.database._members", "MEMBER_MAIL_KINDS"),
@@ -528,6 +546,7 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("device_source_settings", "source"): "device_source",
     ("device_source_settings", "import_state"): "device_import_state",
     ("device_source_settings", "import_code"): "device_import_code",
+    ("calendar_sources", "last_result"): "calendar_sync_result",
     ("newsletter_subscribers", "status"): "newsletter_status",
     ("oauth_tokens", "provider"): "oauth_provider",
     ("mcp_oauth_tokens", "token_type"): "mcp_token_type",
@@ -748,6 +767,7 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
     "extraction_method": {
         "rule": ("Pravidlový parser", "Rule parser"),
         "llm": ("Lokálny jazykový model", "Local language model"),
+        "calendar": ("Kalendár Google", "Google Calendar"),
     },
     "provenance_activity": {
         "extract": ("Extrakcia", "Extraction"),
@@ -879,7 +899,11 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "stay": ("Hospitalizácia", "Hospital stay"),
         "other": ("Iné", "Other"),
     },
-    "encounter_status": {"planned": ("Plánovaná", "Planned")},
+    "encounter_status": {
+        "planned": ("Plánovaná", "Planned"),
+        "occurred": ("Uskutočnená", "Occurred"),
+        "cancelled": ("Zrušená", "Cancelled"),
+    },
     "curated_run_trigger": {
         "manual": ("Ručne", "Manual"),
         "mcp": ("Nástroj MCP", "MCP tool"),
@@ -1212,6 +1236,12 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "done": ("Hotovo", "Done"),
         "failed": ("Nepodarilo sa", "Failed"),
         "interrupted": ("Prerušené reštartom", "Interrupted by a restart"),
+    },
+    "calendar_sync_result": {
+        "ok": ("V poriadku", "OK"),
+        "not_found": ("Kalendár sa nenašiel", "Calendar not found"),
+        "forbidden": ("Prístup zamietnutý", "Access refused"),
+        "failed": ("Zlyhalo", "Failed"),
     },
     "lang_source": {
         "domain": ("Podľa stránky, z ktorej prišiel", "From the site the person came from"),

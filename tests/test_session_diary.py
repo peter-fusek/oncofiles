@@ -430,7 +430,7 @@ DIARY_ACCESS_ALLOWLIST = {
 # Extractors, indexers and every module that talks to a model.
 FORBIDDEN = ("curated/", "enhance.py", "doc_analysis.py", "tools/curated.py",
              "tools/clinical_facts.py", "tools/clinical_records.py", "tools/enhance_tools.py",
-             "sync.py", "gdrive_sync", "gmail_import.py", "calendar_sync.py")  # fmt: skip
+             "sync.py", "gdrive_sync", "gmail_import.py", "calendar_import.py")  # fmt: skip
 
 
 def _diary_readers() -> set[str]:
