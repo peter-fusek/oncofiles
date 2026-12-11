@@ -32,6 +32,7 @@ uv run ruff format --check
 
 - **Classify the tool** in `src/oncofiles/tool_surface.py` as `USER_TOOLS` or `OPERATOR_TOOLS`. `tests/test_tool_surface.py` fails on an unclassified name — unclassified tools are hidden from `/mcp`.
 - **Title and annotations.** A user tool needs a title in `USER_TOOL_TITLES` and explicit `readOnlyHint`, `destructiveHint`, `openWorldHint`. Register it with `mcp.tool(annotations={...})(fn)` inside `register(mcp)`. A tool that writes a cache (e.g. `view_document`) is not read-only. Enforced by `tests/test_1256_tool_titles.py` and `tests/test_1256_anon_tools_list_annotations.py`.
+- **Return the JSON text, no output schema.** Tools return `json.dumps(...)` (`-> str`). `_OncofilesMCP.tool` registers every tool without an output schema, so a call answers one text block and no `structuredContent` (MCP spec: structured content must match the text). Do not pass `output_schema` unless the tool returns a real object whose text block is its serialisation. Enforced by `tests/test_1256_tool_result_envelope.py`.
 - **Patient-scoped tools.** Take `patient_slug: str | None = None` and resolve through `_resolve_patient_id` (ACL gate). Tests that use another patient's slug need `admin_scope`.
 - **Test listing.** In tests, list tools with `await server.mcp.list_tools()`, not `Client(server.mcp)`.
 - **Server instructions.** Only user tools may be named in the server instructions (`tests/test_1283_instructions_name_only_user_tools.py`).
