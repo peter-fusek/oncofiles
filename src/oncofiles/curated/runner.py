@@ -39,6 +39,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 
+from oncofiles.curated import asr as asr_mod
 from oncofiles.curated import classify as classify_mod
 from oncofiles.curated import extract as extract_mod
 from oncofiles.curated import llm, llm_input, llm_lanes, review_codes, text_twin
@@ -1010,6 +1011,7 @@ class Runner:
         propose_fn: Callable = classify_mod.propose,
         video_describe_fn: Callable = video_mod.describe_frames,
         on_model_pages: Callable[[int], None] | None = None,
+        video_audio_fn: Callable = video_mod.transcribe_audio,
     ):
         self.drive = drive
         self.root_id = root_id
@@ -1023,6 +1025,11 @@ class Runner:
         # by the local model, and the #855 page budget counter they feed
         self.video_describe_fn = video_describe_fn
         self.on_model_pages = on_model_pages
+        # #1353: a video's own audio through the LOCAL speech-to-text model (off
+        # by default); after a failure that means the endpoint is unusable, the
+        # rest of this run's videos are not asked again (``asr.STOP_CODES``)
+        self.video_audio_fn = video_audio_fn
+        self._asr_down: str | None = None
         self.actions_used = 0
         self.canary_id: str | None = None
         self._journal = f"{self.run_id} {JOURNAL_MARK}\n"
@@ -1700,8 +1707,9 @@ class Runner:
                 return ex, video_mod.review([video_mod.UNREADABLE_NOTE])
             a = video_mod.assess(contract, item.name, info, today=self.now.date())
             ex = video_mod.VideoExtraction(
-                info=info, date_source=a.date_source, doc_date=a.doc_date
-            )
+                info=info, date_source=a.date_source, doc_date=a.doc_date,
+                recorded=video_mod.recorded_at(info, self.now.date()),
+            )  # fmt: skip
             if a.reasons:
                 return ex, video_mod.review(a.reasons, a.doc_type)
             if self.opts.ocr_gate and (hold := self.opts.ocr_gate()):
@@ -1716,13 +1724,33 @@ class Runner:
                 if _llm_down(exc.failure):
                     raise RunAbortError(f"local model unavailable — {exc}") from exc
                 raise
+            ex.set_audio(self._read_audio(fh, info))
         ex.engine = llm.engine_name(llm.model_for(video_mod.CALLER)) if ex.pages else "-"
         if ex.pages and self.on_model_pages is not None:
             self.on_model_pages(ex.pages)
         described = sum(1 for f in ex.frames if f.description)
-        logger.info("curated %s: video read, frames=%d described=%d",
-                    self.run_id, len(ex.frames), described)  # fmt: skip
+        logger.info("curated %s: video read, frames=%d described=%d audio=%s",
+                    self.run_id, len(ex.frames), described, ex.asr)  # fmt: skip
         return ex, video_mod.classify(contract, item.name, doc_date=a.doc_date)
+
+    def _read_audio(self, fh, info) -> video_mod.AudioReading:
+        """The video's own audio (#1353, local speech-to-text, off by default).
+        A preview never asks for it (its sidecar is never written); once the
+        endpoint failed in a way that holds for every video, the rest of the
+        run records the same code without asking again. Never raises."""
+        if self.opts.dry_run:
+            return video_mod.AudioReading()
+        if self._asr_down is not None:
+            return video_mod.AudioReading(state=f"{video_mod.AUDIO_FAILED}:{self._asr_down}")
+        try:
+            reading = self.video_audio_fn(fh, info)
+        except Exception as exc:  # the audio is optional: a filing never stops for it
+            logger.warning("curated %s: video audio failed (%s)", self.run_id,
+                           type(exc).__name__)  # fmt: skip
+            return video_mod.AudioReading(state=f"{video_mod.AUDIO_FAILED}:error")
+        if reading.failed_code in asr_mod.STOP_CODES:
+            self._asr_down = reading.failed_code
+        return reading
 
     def _file_document(
         self, tree, contract, folder, item, sidecar, override=None, *, kept_text=None

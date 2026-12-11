@@ -76,9 +76,11 @@ registry keeps only the patient's latest record, so the next job replaces it.
 | `extraction_scorecard` | `curated_extraction_scorecard` | dry | no | no | `curated_reocr_status` while the record is in memory. The stored summary (a `curated_runs` row, trigger `scorecard`) with `curated_scorecard_report` |
 | `classify_scorecard` | `curated_classify_scorecard` | dry | no | no | Same as `extraction_scorecard` |
 | `chat_scorecard` | `curated_chat_scorecard` | dry | no | no | Same as `extraction_scorecard` |
+| `video_audio` | `curated_video_audio` with `dry_run=false` (refused while local speech-to-text is off) | write-capable | yes | yes | `curated_reocr_status` while the record is in memory (no `curated_runs` row). One `activity_log` row when it ends |
 
 A retract with `dry_run=true` registers no job. It answers at once and has no
-kind. A real retract keeps its record only while the call runs. Then the
+kind. The same holds for `curated_video_audio` with `dry_run=true`: it reads
+only sidecars and answers at once. A real retract keeps its record only while the call runs. Then the
 patient's previous record is put back, or the slot is emptied when there was
 none.
 

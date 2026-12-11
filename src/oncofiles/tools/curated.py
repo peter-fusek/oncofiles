@@ -7994,6 +7994,322 @@ async def curated_promote_candidates(
     return json.dumps(out, ensure_ascii=False, default=str)
 
 
+# ── read the audio of filed videos (#1353 phase 5) ──────────────────────
+
+VIDEO_AUDIO_KIND = "video_audio"
+VIDEO_AUDIO_MAX_DOCS = 10  # videos whose audio one call reads
+VIDEO_AUDIO_SCAN_MAX = 200  # sidecars one automatic selection checks
+
+
+async def _video_audio_rows(db, pid: str, document_ids: list[int] | None):
+    """(candidates, refused entries). Explicit ids: each one a candidate or a
+    refusal (``not_found`` also for another patient's id: the query is
+    SQL-scoped); none: every curated video row with a sidecar."""
+    from oncofiles.curated import video
+
+    rows = {}
+    for r in await db.curated_reocr_candidates(patient_id=pid):
+        cur = (r.get("structured_metadata") or {}).get("curated") or {}
+        rows[r["id"]] = {
+            "document_id": r["id"], "filename": r.get("filename") or "",
+            "gdrive_id": r.get("gdrive_id"), "sidecar_id": cur.get("sidecar_id"),
+            "video": r.get("category") == video.CATEGORY,
+            "explicit": bool(document_ids),
+        }  # fmt: skip
+    if not document_ids:
+        found = [r for r in rows.values() if r["video"] and r["sidecar_id"] and r["gdrive_id"]]
+        return found, []
+    docs, refused = [], []
+    for doc_id in dict.fromkeys(document_ids):
+        row = rows.get(doc_id)
+        code = (
+            "not_found" if row is None
+            else "not_a_video" if not row["video"]
+            else "no_sidecar" if not (row["sidecar_id"] and row["gdrive_id"])
+            else None
+        )  # fmt: skip
+        if code:
+            refused.append({"document_id": doc_id, "result": "refused", "code": code})
+        else:
+            docs.append(row)
+    return docs, refused
+
+
+def _video_audio_blocking(gdrive, docs: list[dict], *, dry_run: bool, today, stop) -> dict:
+    """The Drive and model work of one call, in a worker thread (no DB).
+
+    Per candidate: the sidecar is read and checked (``video_audio.refusal``);
+    a dry run stops there (``would_read``). A real run downloads the video
+    into an anonymous temp file, reads its audio (``video.transcribe_audio``,
+    the frames are never described again) and writes the sidecar once
+    (``video_audio.write``: read again first, key-only front matter + the new
+    section, read back). A failed reading is never written; a failure that
+    holds for every video (``asr.STOP_CODES``) or a Drive error stops the call.
+    Codes and counts only."""
+    from oncofiles.cloud_guard import local_only
+    from oncofiles.curated import asr, llm_lanes, video, video_audio
+    from oncofiles.curated.drive_ops import DownloadTooLargeError, DriveOps
+
+    entries: list[dict] = []
+    skipped: Counter = Counter()
+    updated: list[int] = []
+    picked = remaining = scanned = 0
+    stopped = None
+    own = gdrive.dedicated_copy()
+    try:
+        with local_only("curated video audio"):
+            ops = DriveOps(own)
+            with contextlib.nullcontext() if dry_run else own.contract_writes():
+                for doc in docs:
+                    explicit = doc["explicit"]
+                    entry = {"document_id": doc["document_id"]}
+                    if stopped is not None or stop():
+                        stopped = stopped or "stopping"
+                        if explicit:
+                            entries.append({**entry, "result": "not_tried", "code": stopped})
+                        else:
+                            skipped["not_tried"] += 1
+                        continue
+                    if not explicit and scanned >= VIDEO_AUDIO_SCAN_MAX:
+                        skipped["not_checked"] += 1
+                        continue
+                    scanned += 1
+                    try:
+                        text = ops.download(doc["sidecar_id"]).decode("utf-8")
+                        code = video_audio.refusal(text, explicit=explicit)
+                    except UnicodeDecodeError:
+                        text, code = "", "sidecar_unreadable"
+                    if code:
+                        if explicit:
+                            entries.append({**entry, "result": "refused", "code": code})
+                        else:
+                            skipped[code] += 1
+                        continue
+                    if picked >= VIDEO_AUDIO_MAX_DOCS:
+                        remaining += 1
+                        continue
+                    picked += 1
+                    entry["audio_transcript"] = video_audio.state_of(text)
+                    entries.append(entry)
+                    if dry_run:
+                        entry["result"] = "would_read"
+                        continue
+                    llm_lanes.yield_to_interactive()
+                    with video.temp_file() as fh:
+                        try:
+                            ops.download_to(doc["gdrive_id"], fh, max_bytes=video.max_bytes())
+                        except DownloadTooLargeError:
+                            entry.update(result="refused", code="video_too_large")
+                            continue
+                        info = video.read_container(fh, doc["filename"])
+                        if info is None:
+                            entry.update(result="refused", code="not_a_container")
+                            continue
+                        reading = video.transcribe_audio(fh, info)
+                    entry["state"] = reading.state
+                    if (failed := reading.failed_code) is not None:
+                        entry.update(result="failed", code=failed)
+                        if failed in asr.STOP_CODES:
+                            stopped = failed
+                        continue
+                    try:
+                        video_audio.write(
+                            ops, doc["sidecar_id"], text, reading,
+                            recorded=video.recorded_at(info, today), explicit=explicit,
+                        )  # fmt: skip
+                    except video_audio.AudioRefusedError as exc:
+                        entry.update(result="refused", code=exc.code)
+                        continue
+                    entry.update(result="updated", segments=len(reading.segments))
+                    if reading.truncated:
+                        entry["truncated"] = reading.truncated
+                    updated.append(doc["document_id"])
+    except Exception as exc:  # a Drive error: what is done stays done, the rest is not tried
+        logger.warning("curated video audio: stopped (%s)", type(exc).__name__)
+        stopped = f"error:{type(exc).__name__}"
+    finally:
+        own.close()
+    return {"documents": entries, "skipped": dict(sorted(skipped.items())),
+            "remaining": remaining, "updated": updated, "stopped": stopped}  # fmt: skip
+
+
+async def _audit_video_audio(db, pid: str, job: dict, *, caller_hash: str | None) -> None:
+    """One activity_log row per REAL call: ids, result and state counts, the
+    caller as a keyed hash; never a file name or a spoken word."""
+    from oncofiles.models import ActivityLogEntry
+
+    report = job.get("report") or {}
+    docs = report.get("documents") or []
+    try:
+        await db.insert_activity_log(
+            ActivityLogEntry(
+                patient_id=pid,
+                session_id="curated-video-audio",
+                agent_id="mcp",
+                tool_name="curated_video_audio",
+                input_summary=json.dumps(
+                    {
+                        "caller_email_hash": caller_hash,
+                        "document_ids": job.get("document_ids"),
+                        "dry_run": False,
+                    }  # fmt: skip
+                ),
+                output_summary=json.dumps(
+                    {
+                        "results": dict(Counter(str(d.get("result")) for d in docs)),
+                        "states": dict(
+                            Counter(str(d.get("state")) for d in docs if d.get("state"))
+                        ),  # fmt: skip
+                        "updated": report.get("updated") or [],
+                        "stopped": report.get("stopped"),
+                        "index": (report.get("index") or {}).get("status"),
+                    }
+                ),
+                status="error" if job.get("state") == "failed" else "ok",
+                error_message=job.get("error"),
+                tags=json.dumps(["curated", "video", "audio", "real"]),
+            )
+        )
+    except Exception:
+        logger.exception("could not write the activity_log row for a video audio job")
+
+
+async def _video_audio_job(
+    db, pid: str, job: dict, ids: list[int] | None, *, caller_hash: str | None
+) -> None:
+    """The real run (background): under ``patient_lock``, the worker reads
+    and writes, then the updated documents are re-indexed (``force_ids``)."""
+    from oncofiles.server import _create_patient_clients
+
+    try:
+        async with patient_lock(pid):
+            clients = await _create_patient_clients(db, pid)
+            if not clients or clients[0] is None:
+                raise RuntimeError("Drive not connected")
+            docs, refused = await _video_audio_rows(db, pid, ids)
+            result = await asyncio.to_thread(
+                _video_audio_blocking, clients[0], docs, dry_run=False,
+                today=datetime.now(UTC).date(), stop=_stopping.is_set,
+            )  # fmt: skip
+            report = {**result, "documents": [*refused, *result["documents"]]}
+            if result["updated"]:
+                report["index"] = await _index_patient_lock_held(
+                    db, pid, force_ids=set(result["updated"])
+                )
+        job.update(state="done", report=report)
+    except Exception as exc:
+        logger.warning("curated video audio failed for %s (%s)", pid[:8], type(exc).__name__)
+        job.update(state="failed", error=type(exc).__name__)
+    finally:
+        job["finished_at"] = datetime.now(UTC).isoformat()
+        report = job.get("report") or {}
+        logger.info(
+            "curated video audio: patient=%s state=%s updated=%d stopped=%s",
+            pid[:8], job.get("state"), len(report.get("updated") or []), report.get("stopped"),
+        )  # fmt: skip
+        await _audit_video_audio(db, pid, job, caller_hash=caller_hash)
+
+
+async def video_audio_for(
+    db, pid: str, document_ids: list[int] | None = None, *, dry_run: bool = True,
+    caller_hash: str | None = None,
+) -> dict:  # fmt: skip
+    """``curated_video_audio`` for a resolved patient (the caller checked the
+    admin scope). Refused while a run, job, index, restore or the patient
+    lock is active. A dry run reads only sidecars and answers at once; a real
+    run (refused while speech-to-text is off) is a background job of kind
+    ``video_audio`` (``curated_reocr_status``), counted in ``run_active()``."""
+    from oncofiles.curated import asr
+    from oncofiles.server import _create_patient_clients
+
+    ids = list(dict.fromkeys(document_ids or [])) or None
+    if ids and len(ids) > VIDEO_AUDIO_MAX_DOCS:
+        return {"error": f"refused: at most {VIDEO_AUDIO_MAX_DOCS} documents per call"}
+    if (
+        _busy(pid)
+        or patient_lock(pid).locked()
+        or (_restoring.get(pid) or {}).get("state") == "running"
+    ):
+        return {"error": "busy: a curated run, index, re-OCR, re-read, extraction or restore "
+                "is in progress for this patient"}  # fmt: skip
+    if not dry_run:
+        if asr.alias() is None:
+            return {"error": "refused: asr_unavailable", "asr": asr.state()}
+        # the slot is reserved before any await: two calls can never both start
+        _reocr_jobs[pid] = job = {
+            "kind": VIDEO_AUDIO_KIND, "state": "running", "dry_run": False,
+            "document_ids": ids, "started_at": datetime.now(UTC).isoformat(),
+        }  # fmt: skip
+        job["task"] = asyncio.create_task(
+            _video_audio_job(db, pid, job, ids, caller_hash=caller_hash)
+        )
+        return {**_public_job(pid), "asr": asr.state()}
+    out: dict = {"dry_run": True, "asr": asr.state()}
+    clients = await _create_patient_clients(db, pid)
+    if not clients or clients[0] is None:
+        return {**out, "error": "Drive not connected"}
+    docs, refused = await _video_audio_rows(db, pid, ids)
+    result = await asyncio.to_thread(
+        _video_audio_blocking, clients[0], docs, dry_run=True,
+        today=datetime.now(UTC).date(), stop=_stopping.is_set,
+    )  # fmt: skip
+    out.update(result)
+    out["documents"] = [*refused, *result["documents"]]
+    out.pop("updated", None)
+    return out
+
+
+async def curated_video_audio(
+    ctx: Context,
+    patient_slug: str,
+    document_ids: list[int] | None = None,
+    dry_run: bool = True,
+) -> str:
+    """ADMIN: read the audio of filed curated videos with the LOCAL
+    speech-to-text model (#1353), for videos filed while it was off.
+
+    Candidates: filed videos whose sidecar says ``audio_transcript:
+    asr_unavailable`` (listed ``document_ids`` may also be a
+    ``failed:<code>``). Dry run (default): reads only the sidecars and lists
+    what would be read (``would_read``) plus skipped counts by reason code,
+    and ``asr`` = off | unchecked | ready. A real run (dry_run=false, refused
+    while speech-to-text is off) starts a background job (status:
+    curated_reocr_status with kind ``video_audio``): each video is downloaded
+    into an anonymous temp file, its audio read by the local model (the
+    frames are never described again), and ONLY its sidecar rewritten: the
+    audio keys, ``recorded_at`` when missing, the "Audio" summary line and an
+    ``## Audio transcript`` section (every spoken word unverified); the
+    original is never touched, nothing is deleted. A failed reading writes
+    nothing. Then the updated documents are re-indexed.
+
+    Args:
+        patient_slug: the patient (required).
+        document_ids: at most 10 filed videos; omitted = up to 10 candidates
+            (``remaining`` says how many more there are).
+        dry_run: true (default) = report only.
+
+    Refused while a run or job is active for the patient. Codes and counts only.
+    """
+    from oncofiles.tools._helpers import _require_admin_or_raise
+
+    try:
+        _require_admin_or_raise("curated_video_audio")
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)})
+    if not (patient_slug or "").strip():
+        return json.dumps({"error": "patient_slug is required"})
+    pid = await _resolve_patient_id(patient_slug, ctx)
+    try:
+        ids = [int(i) for i in document_ids] if document_ids else None
+    except (TypeError, ValueError):
+        return json.dumps({"error": "document_ids must be integers"})
+    out = await video_audio_for(
+        _get_db(ctx), pid, ids, dry_run=bool(dry_run),
+        caller_hash=caller_email_hash(_caller_email()),
+    )  # fmt: skip
+    return json.dumps(out, ensure_ascii=False, default=str)
+
+
 async def curated_index(
     ctx: Context, patient_slug: str | None = None, document_ids: list[int] | None = None
 ) -> str:
@@ -8069,6 +8385,10 @@ def register(mcp):
     # admin, user-invoked (#831): promotes kept candidates of Tesseract-era
     # sidecars through the restore path; dry run by default, never scheduled
     mcp.tool(annotations=_RETRACT_ANNOTATIONS)(curated_promote_candidates)
+    # admin, user-invoked (#1353): local speech-to-text of filed videos;
+    # rewrites only their sidecars, dry run by default, never scheduled
+    mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False,
+                          "openWorldHint": False})(curated_video_audio)  # fmt: skip
     # admin, user-invoked (#1052): journals existing fact reviews into the
     # sidecars; dry run by default, never scheduled
     mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False,

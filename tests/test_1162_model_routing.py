@@ -163,7 +163,9 @@ def test_every_caller_code_belongs_to_one_task_and_every_task_has_its_env():
         "extract_lab": "LOCAL_LLM_MODEL_EXTRACT_LAB",
         "extract_clinical": "LOCAL_LLM_MODEL_EXTRACT_CLINICAL",
         "chat": "LOCAL_LLM_MODEL_CHAT",
+        "asr": "LOCAL_LLM_MODEL_ASR",  # #1353: speech-to-text, no fallback (curated/asr.py)
     }
+    assert {"asr"} == llm.NO_FALLBACK_TASKS
 
 
 def test_the_routing_env_defaults_to_empty():

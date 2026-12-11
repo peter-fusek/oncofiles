@@ -408,6 +408,9 @@ def _apply_sidecar(rec: IndexRecord, front: dict, pages: list[str], text: str = 
         "date_evidence", "metadata_unverified", "summary_source",
         # a list export filed by its printed export stamp (optional; absent = clinical)
         "doc_date_kind",
+        # #1353 (videos, optional): the recording's wall-clock start and the
+        # state of its local speech-to-text (metadata only, never a fact)
+        "recorded_at", "recorded_at_source", "audio_transcript",
     )  # fmt: skip
     rec.metadata = {k: front[k] for k in keep if k in front and front[k] not in (None, "")}
     rec.review_reasons = codes_of(front.get("review_reasons"))
