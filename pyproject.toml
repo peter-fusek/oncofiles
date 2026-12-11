@@ -35,7 +35,7 @@ dependencies = [
     # DKIM alignment never on a public suffix d= (#966): the Public Suffix List is
     # bundled in the package (MPL-2.0, like the list itself), never fetched at
     # runtime. Pinned to a release at least two weeks old; bump to refresh.
-    "publicsuffixlist==1.1.2.20261204",
+    "publicsuffixlist==1.1.2.20261207",
     # Rehabilitation / exercise videos in a curated inbox (curated/video.py):
     # keyframes decoded locally for the local vision model. PyAV (BSD-3) ships
     # its own FFmpeg libraries in the wheel (no system ffmpeg, no apt package).
