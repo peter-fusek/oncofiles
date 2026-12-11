@@ -632,6 +632,62 @@ def test_other_held_sidecars_stay_parked(name, reasons):
     assert r.awaiting_review and describe.calls == 0 and r.documents == []
 
 
+def test_a_video_held_for_a_missing_folder_is_read_once_the_folder_exists():
+    d = _drive()  # README_V has the Video row and the folder exists
+    data = container()
+    d.add("IMG_0007.MOV", d.folder[INBOX], data)
+    held = _held_sidecar("IMG_0007.MOV", data, [video.NO_FOLDER_NOTE])
+    d.add("IMG_0007.MOV.md", d.folder[INBOX], held)
+    describe = Describe()
+    r = _run(d, describe)
+    [doc] = r.documents
+    assert doc["result"] == "filed" and describe.calls == 1
+
+
+def test_a_video_held_for_a_missing_folder_stays_while_the_folder_is_missing():
+    d = _drive(with_folder=False)
+    data = container()
+    d.add("IMG_0008.MOV", d.folder[INBOX], data)
+    held = _held_sidecar("IMG_0008.MOV", data, [video.NO_FOLDER_NOTE])
+    d.add("IMG_0008.MOV.md", d.folder[INBOX], held)
+    describe = Describe()
+    r = _run(d, describe)
+    assert r.awaiting_review and describe.calls == 0 and r.documents == []
+
+
+def test_a_missing_folder_plus_another_reason_stays_parked():
+    d = _drive()
+    data = container()
+    d.add("IMG_0009.MOV", d.folder[INBOX], data)
+    held = _held_sidecar("IMG_0009.MOV", data, [video.NO_FOLDER_NOTE, video.NO_DATE_NOTE])
+    d.add("IMG_0009.MOV.md", d.folder[INBOX], held)
+    describe = Describe()
+    r = _run(d, describe)
+    assert r.awaiting_review and describe.calls == 0 and r.documents == []
+
+
+def qt_trak(width: int, height: int) -> bytes:
+    """A QuickTime video track: ``mdia`` holds the media handler (``mhlr`` /
+    ``vide``) and ``minf`` a data handler (``dhlr`` / ``alis``), as phones
+    write it."""
+    a, b, c, d = matrix(0)
+    tkhd = (
+        bytes(20) + bytes(8) + bytes(8)
+        + struct.pack(">iiiiiiiii", a, b, ZERO, c, d, ZERO, ZERO, ZERO, W_ONE)
+        + struct.pack(">II", width << 16, height << 16)
+    )  # fmt: skip
+    media = full(b"hdlr", b"mhlr" + b"vide" + bytes(12) + b"\x00")
+    data = full(b"hdlr", b"dhlr" + b"alis" + bytes(12) + b"\x00")
+    minf = box(b"minf", data)
+    return box(b"trak", full(b"tkhd", tkhd) + box(b"mdia", media + minf))
+
+
+def test_a_quicktime_data_handler_does_not_hide_the_video_track():
+    moov = video.parse_moov(mvhd(duration_s=9.0) + qt_trak(3840, 2160), "qt")
+    assert (moov.width, moov.height) == (3840, 2160)
+    assert not video.too_many_pixels(moov.width, moov.height)
+
+
 def test_requeue_reasons_are_only_size_or_type_failures():
     assert video.requeue_reason("extraction failed: file larger than 50 MB")
     assert video.requeue_reason("extraction failed: unsupported file type .mov")
