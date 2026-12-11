@@ -111,6 +111,7 @@ VIEWER_TOOLS: frozenset[str] = frozenset(
         "document_detail",
         "document_text",
         "encounter_detail",
+        "exercise_program",
         "fact_catalog",
         "fact_series",
         "fhir_capabilities",

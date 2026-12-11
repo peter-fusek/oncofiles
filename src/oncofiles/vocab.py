@@ -470,6 +470,10 @@ _SPECS: dict[str, _Spec] = {
     "outreach_actor": _from("oncofiles.outreach", "ACTORS"),
     "outreach_event_action": _from("oncofiles.outreach", "EVENT_ACTIONS"),
     "outreach_lang": _from("oncofiles.outreach", "LANGS"),
+    # exercise programs (#1353)
+    "body_region": _from("oncofiles.exercises", "BODY_REGIONS"),
+    "exercise_side": _from("oncofiles.exercises", "SIDES"),
+    "exercise_source_role": _from("oncofiles.exercises", "SOURCE_ROLES"),
 }
 
 # (table, column) → domain. Every enum-like column is here, in
@@ -586,6 +590,10 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("outreach_messages", "created_via"): "outreach_actor",
     ("outreach_events", "action"): "outreach_event_action",
     ("outreach_events", "actor"): "outreach_actor",
+    ("exercise_prescriptions", "verification"): "verification",
+    ("exercise_prescriptions", "body_region"): "body_region",
+    ("exercise_prescriptions", "side"): "exercise_side",
+    ("exercise_sources", "role"): "exercise_source_role",
 }
 
 # Codes used as keys into a reference table or an external code system that this
@@ -599,6 +607,8 @@ REFERENCE_CODE_COLUMNS: dict[tuple[str, str], str] = {
     ("organizations", "code"): "natural key of a shared organisation (UNIQUE)",
     ("departments", "code"): "natural key of a department within its organisation (UNIQUE)",
     ("documents", "mime_type"): "IANA media type",
+    ("exercise_codes", "code"): "natural key of the shared exercise vocabulary "
+    "(UNIQUE, seeded by migrations, #1353)",
 }
 
 # Enum-like by name, free text on purpose. A column holding a printed value
@@ -699,6 +709,7 @@ _ENTITY_LABELS: dict[str, tuple[str, str]] = {
     "fact_code": ("Kód údaja", "Fact code"),
     "treatment_event": ("Liečebná udalosť", "Treatment event"),
     "conversation": ("Záznam v denníku", "Diary entry"),
+    "exercise_prescription": ("Cvičenie z programu", "Exercise prescription"),
 }
 
 # domain → code → (label_sk, label_en), for domains without a label source elsewhere
@@ -1270,6 +1281,31 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "invite": ("Pozvánka", "Invitation"),
         "resend": ("Opätovné odoslanie", "Resend"),
         "retry": ("Odložené odoslanie", "Deferred send"),
+    },
+    # exercise programs (#1353)
+    "body_region": {
+        "core": ("Stred tela (core)", "Core"),
+        "scapula_shoulder_girdle": ("Lopatky a ramenný pletenec", "Shoulder blades and girdle"),
+        "cervical_spine": ("Krčná chrbtica", "Cervical spine (neck)"),
+        "thoracic_spine": ("Hrudná chrbtica", "Thoracic spine"),
+        "lumbar_spine": ("Driekova chrbtica", "Lumbar spine (lower back)"),
+        "pelvis": ("Panva", "Pelvis"),
+        "hip": ("Bedro", "Hip"),
+        "knee": ("Koleno", "Knee"),
+        "ankle_foot": ("Členok a chodidlo", "Ankle and foot"),
+        "shoulder": ("Rameno", "Shoulder"),
+        "elbow_wrist_hand": ("Lakeť, zápästie a ruka", "Elbow, wrist and hand"),
+        "whole_body": ("Celé telo", "Whole body"),
+    },
+    "exercise_side": {
+        "left": ("Ľavá strana", "Left side"),
+        "right": ("Pravá strana", "Right side"),
+        "both": ("Obe strany", "Both sides"),
+        "alternating": ("Striedavo obe strany", "Alternating sides"),
+    },
+    "exercise_source_role": {
+        "transcript": ("Prepis návštevy", "Visit transcript"),
+        "video": ("Video ukážka", "Demonstration video"),
     },
 }
 

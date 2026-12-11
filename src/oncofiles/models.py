@@ -6,7 +6,7 @@ from datetime import date, datetime
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class DocumentCategory(StrEnum):
@@ -897,3 +897,48 @@ class ProvenanceRecord(BaseModel):
     reason: str | None = Field(default=None, description="e.g. no_source_document")
     recorded_at: str | None = None
     created_at: str | None = None
+
+
+# ── Exercise programs (#1353, migration 130) ───────────────────────────────
+
+
+class ExercisePrescription(BaseModel):
+    """One exercise of a rehab program as the therapist prescribed it: the input
+    of ``Database.insert_exercise_prescription``.
+
+    Types only; every rule (vocabularies, bounds, the spoken-source rule) is
+    ``oncofiles.exercises.check_prescription``, run by the store. Dose fields
+    are what was said, never a recommendation. ``exercise_code`` is a code of
+    the shared ``exercise_codes`` table (the store resolves it to the FK).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name_as_spoken: str | None = None
+    exercise_code: str | None = None
+    body_region: str | None = Field(default=None, description="vocab domain body_region")
+    side: str | None = Field(default=None, description="left | right | both | alternating")
+    position: str | None = None
+    equipment: str | None = None
+    sets: int | None = None
+    reps: int | None = None
+    reps_per_side: int | None = None
+    hold_s: float | None = None
+    transition_s: float | None = None
+    rest_s: float | None = None
+    steps: int | None = None
+    frequency_text: str | None = None
+    frequency_per_week: float | None = None
+    instructions: list[str] = Field(default_factory=list, description="verbatim quotes")
+    mistakes: list[str] = Field(default_factory=list, description="verbatim quotes")
+    prescribed_date: date | None = None
+    source_document_id: int | None = None
+    page_number: int | None = None
+    source_offset_s: float | None = Field(
+        default=None, description="seconds into the source transcript or video"
+    )
+    evidence: str | None = Field(default=None, description="Verbatim quote from the source")
+    extracted_by: str | None = None
+    verification: Literal["machine", "unverified"] = "unverified"
+    unverified_reasons: list[str] = Field(default_factory=list)
+    metadata: dict = Field(default_factory=dict)

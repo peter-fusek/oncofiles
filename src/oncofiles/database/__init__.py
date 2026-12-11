@@ -22,6 +22,7 @@ from ._curated import CuratedMixin
 from ._device_facts import DeviceFactsMixin
 from ._device_sources import DeviceSourcesMixin
 from ._documents import DocumentMixin
+from ._exercises import ExercisesMixin
 from ._fact_review import FactReviewMixin
 from ._facts import FactsMixin
 from ._gmail import GmailMixin
@@ -60,6 +61,7 @@ class Database(
     AutoExtractMixin,
     LesionLinksMixin,
     OutreachMixin,
+    ExercisesMixin,
     HardFactsMixin,
     HardExtractMixin,
     GmailMixin,
