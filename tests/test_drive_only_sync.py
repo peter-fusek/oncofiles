@@ -233,7 +233,6 @@ async def test_logs_never_contain_the_filename(db: Database, cloud_off, caplog):
     """Medical filenames carry names/dates/diagnoses: logs show ids + length only."""
     import logging
 
-    from oncofiles.gmail_sync import _process_attachment
     from oncofiles.tools.documents import upload_document
 
     caplog.set_level(logging.DEBUG)
@@ -260,16 +259,7 @@ async def test_logs_never_contain_the_filename(db: Database, cloud_off, caplog):
         ]
     )
     await sync(db, _real_files_client(), gdrive, "f", trigger="test", patient_id=PRIMARY_TEST_UUID)
-    # gmail attachment refused
-    await _process_attachment(
-        db,
-        _real_files_client(),
-        MagicMock(),
-        "msg_synth",
-        {"filename": SYNTH_NAME, "mime_type": "application/pdf", "attachment_id": "att_1"},
-        MagicMock(),
-        patient_id=PRIMARY_TEST_UUID,
-    )
+    # (the Gmail attachment path of the old gmail_sync is retired, #1316)
     # Drive-only upload failure
     failing = _gdrive([])
     failing.upload.side_effect = RuntimeError("synthetic: upload failed")
@@ -285,7 +275,6 @@ async def test_logs_never_contain_the_filename(db: Database, cloud_off, caplog):
 
     ours = [r.getMessage() for r in caplog.records if r.name.startswith("oncofiles")]
     text = "\n".join(ours)
-    assert "Gmail attachment <name len=" in text
     assert "Drive-only upload failed for <name len=" in text
     assert "gdrive_id=gd_synth_1 <name len=" in text
     stem = SYNTH_NAME.rsplit(".", 1)[0]
@@ -495,26 +484,3 @@ async def test_upload_document_cloud_off_drive_failure_stores_nothing(db: Databa
 
     assert "nothing was stored" in result["error"]
     assert await db.count_documents(patient_id=PRIMARY_TEST_UUID) == before
-
-
-# ── Gmail attachments with cloud AI off ──────────────────────────────────────
-
-
-async def test_gmail_attachment_cloud_off_not_uploaded(db: Database, cloud_off):
-    from oncofiles.gmail_sync import _process_attachment
-
-    files = _real_files_client()
-    gmail = MagicMock()
-    doc = await _process_attachment(
-        db,
-        files,
-        gmail,
-        "msg_synth",
-        {"filename": SYNTH_NAME, "mime_type": "application/pdf", "attachment_id": "att_1"},
-        MagicMock(),
-        patient_id=PRIMARY_TEST_UUID,
-    )
-
-    assert doc is None
-    _assert_no_files_api(files)
-    gmail.get_attachment.assert_not_called()

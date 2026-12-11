@@ -183,7 +183,8 @@ async def test_inactive_lists_known_unregistered_jobs_with_reason():
     assert set(inactive) | shown >= set(scheduled_jobs.CATALOGUE)
     assert inactive["gdrive_sync"]["reason"] == "ai_nightly_only"
     assert inactive["gdrive_sync"]["switch"] == "AI_NIGHTLY_ONLY=true"
-    assert inactive["gmail_sync"]["reason"] == "gmail_calendar_disabled"
+    assert inactive["calendar_sync"]["reason"] == "gmail_calendar_disabled"
+    assert "gmail_sync" not in inactive  # #1316: retired, the lifespan loop gmail_import
     assert inactive["pipeline_integrity"]["reason"] == "integrity_check_off"
     assert inactive["nightly_ai_oneoff"]["reason"] == "run_on_startup_off"
 

@@ -30,7 +30,9 @@ is the one source, not repeated here.
   hard-data tables (`conditions`, `procedures`, `treatment_*`, `medication_events`,
   …) and `encounters` / `practitioners` / `organizations` (re-derived by the
   rule parsers or the local extraction jobs from the sidecar text);
-  `email_entries` / `calendar_entries` (Gmail / Calendar); `fact_codes` (migrations);
+  `email_entries` (Gmail: since #1316 only messages of the ONE label the caregiver
+  chose, as ids, date, a keyed sender hash, counts and filed ids) / `calendar_entries`
+  (Calendar); `fact_codes` (migrations);
   the FTS tables (triggers).
 - **Verification and corrections of facts** (`clinical_records.verification`,
   `clinical_record_audit`, `fact_rereads`): for curated facts they are
@@ -82,6 +84,8 @@ is the one source, not repeated here.
   `fact_review_outbox` (fact_review journal writes waiting for Drive, #1052),
   `auto_extract_state` (which documents the automatic post-filing extraction
   handled, #1137; never deleted),
+  `gmail_import_settings` (the chosen Gmail label id, never its name, and the
+  history / listing checkpoints of the #1316 label import; never deleted),
   `inbound_quarantine_tokens`, `patient_member_mails` (#1173 invitation
   e-mail throttle: keyed hashes and instants, never deleted),
   `lifecycle_mail_log` (lifecycle e-mail throttle

@@ -279,7 +279,7 @@ async def test_every_job_first_runs_after_the_startup_grace(
     if run_on_startup:
         assert "nightly_ai_oneoff" in ids
     if not nightly_only:
-        assert {"gmail_startup_sync", "calendar_startup_sync", "gdrive_sync"} <= ids
+        assert {"calendar_startup_sync", "gdrive_sync"} <= ids
 
 
 async def test_a_cron_slot_inside_the_grace_is_deferred_not_skipped():

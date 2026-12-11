@@ -53,7 +53,7 @@ FORBIDDEN_MODULES = {
     "oncofiles.gmail_client",
     "oncofiles.calendar_client",
     "oncofiles.sync",
-    "oncofiles.gmail_sync",
+    "oncofiles.gmail_import",  # #1316 Gmail label source
     "oncofiles.calendar_sync",
     "oncofiles.split",
     "oncofiles.consolidate",
@@ -118,7 +118,8 @@ AUTH_GATES = {"_check_dashboard_auth", "_require_admin", "_check_bearer"}
 # token's HMAC, no body, no DB) and answer the app's unknown-path 404 (#1023:
 # a disabled chat route must not reveal itself with a 401). The only argument
 # allowed is the bare name ``request``. Nothing else may sit in that ``if``.
-FEATURE_OFF_CHECKS = {"_chat_hidden"}
+# #1316: ``_gmail_hidden`` reads only GMAIL_CALENDAR_ENABLED (no header either).
+FEATURE_OFF_CHECKS = {"_chat_hidden", "_gmail_hidden"}
 
 # ── allowlists (may only shrink) ─────────────────────────────────────────
 

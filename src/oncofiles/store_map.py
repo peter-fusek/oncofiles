@@ -80,7 +80,11 @@ TABLES: dict[str, tuple[str, str]] = {
     "lab_values": (_R, "legacy cloud lab extraction; read only for patients without coded facts"),
     "fact_codes": (_R, "vocabulary seeded by migrations (git)"),
     # ── read model: other sources ────────────────────────────────────────
-    "email_entries": (_R, "copied from the patient's Gmail (legacy sync)"),
+    "email_entries": (
+        _R,
+        "Gmail messages handled by the #1316 label import (ids, date, keyed sender hash, "
+        "counts, filed ids; legacy-sync rows may hold more)",
+    ),
     "calendar_entries": (_R, "copied from the patient's Calendar (legacy sync)"),
     "documents_fts": (_R, "full-text index of documents, kept by triggers"),
     "documents_fts_config": (_R, "FTS5 shadow table"),
@@ -103,6 +107,11 @@ TABLES: dict[str, tuple[str, str]] = {
         _O,
         "queue of fact_review journal writes to the Drive sidecar (#1052); "
         "drained when the patient is idle, kept as written/failed",
+    ),
+    "gmail_import_settings": (
+        _O,
+        "the chosen Gmail label id (never its name) + history / listing checkpoints of the "
+        "#1316 label import; a reset only re-lists (messages are skipped by Gmail id)",
     ),
     "auto_extract_state": (
         _O,

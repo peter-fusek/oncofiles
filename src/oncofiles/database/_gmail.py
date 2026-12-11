@@ -1,10 +1,23 @@
-"""Gmail email entry database mixin."""
+"""Gmail email entry database mixin (+ the #1316 label source's settings)."""
 
 from __future__ import annotations
 
 from oncofiles.database._converters import _row_to_email_entry
 from oncofiles.database._tenant import require_patient_id
 from oncofiles.models import EmailEntry, EmailQuery
+
+# Columns of gmail_import_settings that update_gmail_import_state may set.
+_GMAIL_STATE_COLUMNS = frozenset(
+    {
+        "history_checkpoint",
+        "listing_checkpoint",
+        "relist_after_date",
+        "initial_done_at",
+        "last_run_at",
+        "last_ok_at",
+    }
+)
+_IN_CHUNK = 400  # placeholders per IN (...) query
 
 
 class GmailMixin:
@@ -137,3 +150,156 @@ class GmailMixin:
         ) as cursor:
             row = await cursor.fetchone()
             return row["COUNT(*)"] if isinstance(row, dict) else row[0]
+
+    # ── #1316: Gmail label source ────────────────────────────────────────
+
+    async def record_gmail_import(
+        self,
+        *,
+        patient_id: str,
+        gmail_message_id: str,
+        thread_id: str,
+        sent_at: str,
+        sender_hash: str | None,
+        attachment_count: int,
+        filed_count: int,
+        skipped: dict[str, int],
+        filed_drive_ids: list[str],
+        linked_document_ids: list[int],
+    ) -> None:
+        """One handled message of the label import: ids, date, counts only.
+
+        Subject, sender address, recipients and body stay empty; a second
+        write for the same message is a no-op (``ON CONFLICT DO NOTHING``).
+        """
+        import json
+
+        require_patient_id(patient_id)
+        await self.db.execute(
+            """
+            INSERT INTO email_entries
+                (patient_id, gmail_message_id, thread_id, date, has_attachments,
+                 sender_hash, attachment_count, filed_count, skipped_json,
+                 filed_drive_ids_json, linked_document_ids, is_medical, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1,
+                    strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+            ON CONFLICT(patient_id, gmail_message_id) DO NOTHING
+            """,
+            (
+                patient_id,
+                gmail_message_id,
+                thread_id,
+                sent_at,
+                1 if attachment_count else 0,
+                sender_hash,
+                attachment_count,
+                filed_count,
+                json.dumps(dict(sorted(skipped.items()))),
+                json.dumps(list(filed_drive_ids)),
+                json.dumps(list(linked_document_ids)),
+            ),
+        )
+        await self.db.commit()
+
+    async def gmail_imported_ids(self, message_ids: list[str], *, patient_id: str) -> set[str]:
+        """The subset of ``message_ids`` already in ``email_entries`` for the patient."""
+        found: set[str] = set()
+        ids = list(dict.fromkeys(message_ids))
+        for i in range(0, len(ids), _IN_CHUNK):
+            chunk = ids[i : i + _IN_CHUNK]
+            marks = ",".join("?" * len(chunk))
+            async with self.db.execute(
+                "SELECT gmail_message_id FROM email_entries "
+                f"WHERE patient_id = ? AND gmail_message_id IN ({marks})",
+                (patient_id, *chunk),
+            ) as cursor:
+                found.update(r[0] for r in await cursor.fetchall())
+        return found
+
+    async def gmail_files_filed_since(self, *, patient_id: str, since: str) -> int:
+        """Files the label import filed for the patient since ``since`` (ISO, Z)."""
+        async with self.db.execute(
+            "SELECT COALESCE(SUM(filed_count), 0) FROM email_entries "
+            "WHERE patient_id = ? AND sender_hash IS NOT NULL AND created_at >= ?",
+            (patient_id, since),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return int(row[0] or 0)
+
+    async def get_gmail_import_settings(self, *, patient_id: str) -> dict | None:
+        async with self.db.execute(
+            "SELECT * FROM gmail_import_settings WHERE patient_id = ?", (patient_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+        return dict(row) if row else None
+
+    async def set_gmail_import_label(
+        self, *, patient_id: str, label_id: str | None, updated_by_hash: str | None
+    ) -> bool:
+        """Store the chosen label (None = read nothing). True when it changed.
+
+        A changed label resets the checkpoints (a fresh listing of the new
+        label); the same label again keeps them.
+        """
+        require_patient_id(patient_id)
+        before = await self.get_gmail_import_settings(patient_id=patient_id)
+        await self.db.execute(
+            """
+            INSERT INTO gmail_import_settings (patient_id, gmail_label_id, updated_by_hash)
+            VALUES (?, ?, ?)
+            ON CONFLICT(patient_id) DO UPDATE SET
+                history_checkpoint = CASE WHEN gmail_import_settings.gmail_label_id
+                    IS excluded.gmail_label_id THEN gmail_import_settings.history_checkpoint END,
+                listing_checkpoint = CASE WHEN gmail_import_settings.gmail_label_id
+                    IS excluded.gmail_label_id THEN gmail_import_settings.listing_checkpoint END,
+                relist_after_date = CASE WHEN gmail_import_settings.gmail_label_id
+                    IS excluded.gmail_label_id THEN gmail_import_settings.relist_after_date END,
+                initial_done_at = CASE WHEN gmail_import_settings.gmail_label_id
+                    IS excluded.gmail_label_id THEN gmail_import_settings.initial_done_at END,
+                gmail_label_id = excluded.gmail_label_id,
+                updated_by_hash = excluded.updated_by_hash,
+                updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+            """,
+            (patient_id, label_id, updated_by_hash),
+        )
+        await self.db.commit()
+        return (before or {}).get("gmail_label_id") != label_id
+
+    async def list_gmail_import_targets(self) -> list[dict]:
+        """Settings rows with a chosen label of active patients, oldest first."""
+        async with self.db.execute(
+            """SELECT s.* FROM gmail_import_settings s
+               JOIN patients p ON p.patient_id = s.patient_id
+               WHERE s.gmail_label_id IS NOT NULL AND p.is_active = 1
+               ORDER BY s.id"""
+        ) as cursor:
+            return [dict(r) for r in await cursor.fetchall()]
+
+    async def update_gmail_import_state(
+        self,
+        *,
+        patient_id: str,
+        label_id: str,
+        add_messages: int = 0,
+        add_files: int = 0,
+        **fields: str | None,
+    ) -> bool:
+        """Checkpoints / times of a run, only while ``label_id`` is still the
+        chosen label (a label changed mid-run keeps its fresh state). True
+        when the row was updated."""
+        unknown = set(fields) - _GMAIL_STATE_COLUMNS
+        if unknown:
+            raise ValueError(f"not a gmail_import_settings state column: {sorted(unknown)}")
+        sets = [f"{name} = ?" for name in fields]
+        params: list = list(fields.values())
+        sets.append("messages_imported = messages_imported + ?")
+        sets.append("files_filed = files_filed + ?")
+        params += [int(add_messages), int(add_files)]
+        async with self.db.execute(
+            f"UPDATE gmail_import_settings SET {', '.join(sets)} "
+            "WHERE patient_id = ? AND gmail_label_id = ?",
+            (*params, patient_id, label_id),
+        ) as cursor:
+            changed = cursor.rowcount
+        await self.db.commit()
+        return bool(changed)

@@ -37,6 +37,7 @@ from oncofiles import (
     auto_extract_loop,
     chat_retention,
     erase_retention,
+    gmail_import,
     holding_loops,
     inbound_loop,
     memory_check_loop,
@@ -248,19 +249,18 @@ CATALOGUE: dict[str, tuple[str, str, str, str, str]] = {
         "Jednorazový import z Drive po štarte servera",
         "One-off Drive import after the server starts",
     ),
-    "gmail_sync": (
+    # Lifespan loop (oncofiles.gmail_import), not an APScheduler job (#1316); it
+    # replaced the retired gmail_sync / gmail_startup_sync jobs.
+    gmail_import.JOB_ID: (
         "sync",
-        "Synchronizácia Gmailu",
-        "Gmail sync",
-        "Import medicínskych e-mailov a ich klasifikácia",
-        "Import and classify medical e-mails",
-    ),
-    "gmail_startup_sync": (
-        "sync",
-        "Gmail po štarte",
-        "Gmail startup sync",
-        "Úvodný import e-mailov po štarte servera",
-        "Initial e-mail import after the server starts",
+        "Import z Gmailu (jeden štítok)",
+        "Gmail import (one label)",
+        "Prílohy e-mailov so štítkom, ktorý vybral opatrovateľ, uloží do priečinka na nové "
+        "súbory; spracovanie len lokálne; riadi GMAIL_CALENDAR_ENABLED (predvolene vypnuté) "
+        "(beží aj pri SYNC_ENABLED=false)",
+        "Files the attachments of e-mails with the label the caregiver chose into the inbox "
+        "folder; local processing only; controlled by GMAIL_CALENDAR_ENABLED (off by default) "
+        "(runs also with SYNC_ENABLED=false)",
     ),
     "calendar_sync": (
         "sync",
@@ -313,6 +313,7 @@ INTERVAL_LOOPS = {
     **oauth_cleanup_loop.JOBS,
     **memory_check_loop.JOBS,
     **auto_extract_loop.JOBS,
+    **gmail_import.JOBS,
 }
 BACKGROUND_LOOP_JOBS = {erase_retention.JOB_ID, *INTERVAL_LOOPS}
 
@@ -427,7 +428,7 @@ def inactive_reason(job_id: str, flags: dict) -> dict:
         if not nightly:
             return {"reason": "legacy_mode", "switch": "AI_NIGHTLY_ONLY=false"}
         return {"reason": "run_on_startup_off", "switch": "AI_RUN_ON_STARTUP=false"}
-    if job_id in ("gmail_sync", "calendar_sync", "gmail_startup_sync", "calendar_startup_sync"):
+    if job_id in ("calendar_sync", "calendar_startup_sync"):
         if not gmail_cal:
             return {"reason": "gmail_calendar_disabled", "switch": "GMAIL_CALENDAR_ENABLED=false"}
         if job_id.endswith("_startup_sync") and nightly:

@@ -100,16 +100,14 @@ async def test_dated_corrupted_name_uses_the_document_date(db: Database):
 
 
 def test_gmail_attachment_document_date_has_no_fallback():
-    tree = ast.parse((SRC / "gmail_sync.py").read_text())
-    seen = 0
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and ast.unparse(node.func) == "Document":
-            for kw in node.keywords:
-                if kw.arg == "document_date":
-                    seen += 1
-                    assert not isinstance(kw.value, ast.BoolOp), ast.unparse(kw.value)
-                    assert "email" not in ast.unparse(kw.value)
-    assert seen >= 1
+    """#1316: the Gmail label import files the attachment unchanged into the
+    curated inbox / Drive-only path and builds no Document itself, so the
+    e-mail's date can never become the document's date."""
+    assert not (SRC / "gmail_sync.py").exists()
+    tree = ast.parse((SRC / "gmail_import.py").read_text())
+    calls = {ast.unparse(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    assert "Document" not in calls
+    assert "insert_document" not in {c.rsplit(".", 1)[-1] for c in calls}
 
 
 # ── Institution backfill: curated / gdrive: rows skipped on every path ──────

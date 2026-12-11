@@ -462,6 +462,29 @@ def account_pref_hash(canonical: str, bearer: str | None = None) -> str | None:
     return hmac.new(key, canonical.encode(), hashlib.sha256).hexdigest()
 
 
+_GMAIL_SENDER_PURPOSE = b"oncofiles.gmail_import.sender.v1"
+
+
+def gmail_sender_hash(canonical: str, bearer: str | None = None) -> str | None:
+    """Keyed hash of the CANONICAL From address of a Gmail message imported by
+    the label source (``email_entries.sender_hash``, #1316).
+
+    Same derivation as ``account_pref_hash`` (the audit e-mail hash key, so
+    ``AUDIT_EMAIL_HASH_SECRET`` keeps it stable across a bearer rotation) with
+    its own purpose string: never equal to a caller hash or an account key.
+    None when there is no address or no key; the address is never stored.
+    """
+    canonical = (canonical or "").strip()
+    if not canonical:
+        return None
+    try:
+        base = audit_email_hash_key(bearer)
+    except RuntimeError:
+        return None
+    key = hmac.new(base, _GMAIL_SENDER_PURPOSE, hashlib.sha256).digest()
+    return hmac.new(key, canonical.encode(), hashlib.sha256).hexdigest()
+
+
 class BearerDerivedKey:
     """#1221: a key that falls back to ``MCP_BEARER_TOKEN`` while its dedicated
     env is unset. ``stored`` = values derived from it are kept (DB rows, visible
