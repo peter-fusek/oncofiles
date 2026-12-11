@@ -54,7 +54,12 @@ TODAY = NOW.date()
 FILED = f"{VISIT_COMPACT}-JanaNovakova-NOU-Transcript-Kovacova-Unknown.txt"
 STAMPS = ("00:00:00", "00:00:12", "00:01:05")
 PAGES = (FIRST_PAGE := 1, FIRST_PAGE + 1)
-TALK = ("Dobrý deň, ako sa cítite?", "Lepšie, ďakujem.", "Kontrola znova o mesiac.")
+# The institution and the doctor are SAID (N3: a README token nobody said is Unknown).
+TALK = (
+    "Dobrý deň, ako sa cítite?",
+    "Lepšie, ďakujem.",
+    "Kontrola znova o mesiac, tu na NOU, doktorka Kováčová.",
+)
 
 
 def talk(stamps=("00:00:00", "00:00:12", "00:01:05"), *, first: str | None = None) -> str:
@@ -238,7 +243,8 @@ def test_classify_takes_only_readme_tokens_and_ignores_type_date_confidence():
     raw = {"doc_type": "Report", "doc_date": OTHER_ISO, "institution": "Nemocnica Testova",
            "doctor": "MUDr. Eva Hruškova", "hospital": "OKB", "subject": "kontrola po liecbe",
            "confidence": 0.1, "multiple_documents": True}  # fmt: skip
-    cls = transcript.classify(contract(), raw, talk(), doc_date=VISIT_ISO)
+    text = talk() + "\nSpeaker 2 00:02:00\nPani doktorka Hrušková to pozrie.\n"
+    cls = transcript.classify(contract(), raw, text, doc_date=VISIT_ISO)
     assert not cls.review_needed and cls.reasons == []
     assert cls.doc_type == "Transcript" and cls.additions == []
     f = cls.fields
@@ -247,6 +253,69 @@ def test_classify_takes_only_readme_tokens_and_ignores_type_date_confidence():
     assert f.doctor == "Hruskova"  # a README token
     assert f.subject == "KontrolaPoLiecbe"
     assert any("not a README token" in x for x in cls.flags)
+
+
+# ── N3: a README token is kept only when it was heard ───────────────────
+
+QUIET = (
+    "Speaker 1 00:00:00\nDobrý deň.\n\n"
+    "Speaker 2 00:00:12\nLepšie, ďakujem.\n\n"
+    "Speaker 1 00:01:05\nKontrola znova o mesiac.\n"
+)
+
+
+def _cls(raw: dict, text: str):
+    return transcript.classify(contract(), raw, text, doc_date=VISIT_ISO)
+
+
+def test_a_readme_token_nobody_said_is_unknown_with_a_flag():
+    cls = _cls({"institution": "NOU", "hospital": "SampleHospital"}, QUIET)
+    assert not cls.review_needed and cls.reasons == []  # never a review reason
+    assert cls.fields.institution == "Unknown" and cls.fields.hospital == "Unknown"
+    assert transcript.NOT_HEARD_FLAG.format(label="institution", token="NOU") in cls.flags
+    assert transcript.NOT_HEARD_FLAG.format(label="HospitalName", token="SampleHospital") in (
+        cls.flags
+    )
+    assert cls.additions == []
+
+
+@pytest.mark.parametrize("said", ["NOU", "nou", "Nóu", "(NOU)", "na NOU,"])
+def test_a_heard_token_is_kept_whatever_the_case_or_diacritics(said):
+    cls = _cls({"institution": "nou"}, QUIET + f"\nSpeaker 2 00:02:00\nTo je {said}.\n")
+    assert cls.fields.institution == "NOU"  # the README spelling
+    assert not any("not heard" in f for f in cls.flags)
+
+
+@pytest.mark.parametrize("said", ["Sample Hospital", "sample-hospital", "SAMPLEHOSPITAL"])
+def test_a_camelcase_token_said_as_consecutive_words_is_kept(said):
+    cls = _cls({"hospital": "Sample Hospital"}, QUIET + f"\nV nemocnici {said} dnes.\n")
+    assert cls.fields.hospital == "SampleHospital"
+
+
+@pytest.mark.parametrize(
+    "said", ["hospital sample", "sample a hospital", "samplehospitals", "xsample hospital"]
+)
+def test_camelcase_parts_out_of_order_or_inside_a_word_are_not_heard(said):
+    cls = _cls({"hospital": "SampleHospital"}, QUIET + f"\n{said}\n")
+    assert cls.fields.hospital == "Unknown"
+
+
+def test_a_doctor_surname_said_is_kept_and_one_not_said_is_unknown():
+    said = QUIET + "\nSpeaker 2 00:02:00\nPani doktorka KOVÁČOVÁ hovorila.\n"
+    assert _cls({"doctor": "MUDr. Jana Kováčová"}, said).fields.doctor == "Kovacova"
+    cls = _cls({"doctor": "MUDr. Jana Kováčová"}, QUIET)
+    assert cls.fields.doctor == "Unknown"
+    assert transcript.NOT_HEARD_FLAG.format(label="doctor", token="Kovacova") in cls.flags
+    # a declined form is not the surname as said
+    declined = QUIET + "\nU doktorky Kováčovej.\n"
+    assert _cls({"doctor": "MUDr. Jana Kováčová"}, declined).fields.doctor == "Unknown"
+
+
+def test_heard_in_text_rule():
+    assert transcript.token_parts("NOUBratislava") == ["nou", "bratislava"]
+    assert transcript.heard_in_text("NOUBratislava", "v NOU Bratislava")
+    assert not transcript.heard_in_text("NOUBratislava", "Bratislava, NOU")
+    assert not transcript.heard_in_text("NOU", "")
 
 
 def test_classify_keeps_the_other_person_check():
