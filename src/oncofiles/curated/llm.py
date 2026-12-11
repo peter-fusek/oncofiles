@@ -89,6 +89,7 @@ CALLERS = frozenset(
         "chat",  # the dashboard / Signal chat core (#1020)
         "chat_scorecard",  # the chat scorecard (#1025)
         "holding_extract",  # ingest transcription of a held trial document (#950)
+        "video_frames",  # a keyframe of a rehabilitation / exercise video (curated/video.py)
         "other",
     }
 )
@@ -112,6 +113,7 @@ CALLER_TASKS: dict[str, str | None] = {
     "ocr_ingest": "ocr",
     "ocr_retry": "ocr",
     "holding_extract": "ocr",  # the ingest path for a held trial document
+    "video_frames": "ocr",  # an inbox video's keyframe: the ingest vision model
     "reocr_pass": "ocr",
     "reocr_tile": "ocr",  # a pass-2 half WITHOUT a check model: the pass-1 model, as before
     "reocr_retry": "ocr",

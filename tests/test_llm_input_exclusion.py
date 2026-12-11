@@ -351,6 +351,10 @@ MODEL_CALLERS = {
     ("curated/classify.py", "propose"):
         "inbox classification; every propose_fn call in runner.py is guarded by "
         "llm_input.inbox_exclusion",
+    ("curated/video.py", "describe_frames"):
+        "keyframes of an inbox video (curated/video.py): images decoded locally from the "
+        "original file, no page text; only for a video the runner will file (date and "
+        "folder decided by rule first)",
     ("chat/core.py", "_call_llm"):
         "the chat core (#1020): only the caller's question and this patient's read-tool "
         "results (no page text); chat.tools drops raw genotype documents by "

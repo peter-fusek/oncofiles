@@ -201,6 +201,35 @@ def download(gdrive, file_id: str) -> bytes:
     return _read(gdrive, _once)
 
 
+class DownloadTooLargeError(RuntimeError):
+    """A streamed download passed its byte cap (nothing is kept)."""
+
+
+DOWNLOAD_CHUNK = 8 << 20  # bytes per ranged request of a streamed download
+
+
+def download_to(gdrive, file_id: str, fh, *, max_bytes: int) -> int:
+    """Stream a file's content into the open binary file ``fh`` (never into
+    memory as a whole), returning the byte count. Raises
+    ``DownloadTooLargeError`` as soon as more than ``max_bytes`` arrived. A
+    read: a connection error restarts the download from the start of ``fh``."""
+    from googleapiclient.http import MediaIoBaseDownload
+
+    def _once() -> int:
+        fh.seek(0)
+        fh.truncate()
+        request = gdrive._service.files().get_media(fileId=file_id)
+        downloader = MediaIoBaseDownload(fh, request, chunksize=DOWNLOAD_CHUNK)
+        done = False
+        while not done:
+            _, done = downloader.next_chunk()
+            if fh.tell() > max_bytes:
+                raise DownloadTooLargeError(f"download over {max_bytes} bytes")
+        return fh.tell()
+
+    return _read(gdrive, _once)
+
+
 def export(gdrive, file_id: str, mime_type: str) -> bytes:
     """Drive's export of a Google-native file (Docs → text). A read: no write guard."""
     from googleapiclient.http import MediaIoBaseDownload
@@ -511,6 +540,10 @@ class DriveOps:
     def download(self, file_id: str) -> bytes:
         self._fresh()
         return download(self.gdrive, file_id)
+
+    def download_to(self, file_id: str, fh, *, max_bytes: int) -> int:
+        self._fresh()
+        return download_to(self.gdrive, file_id, fh, max_bytes=max_bytes)
 
     def export(self, file_id: str, mime_type: str) -> bytes:
         self._fresh()

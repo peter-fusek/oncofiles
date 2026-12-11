@@ -81,7 +81,7 @@ STAGES = ("lab", "clinical")  # per patient: the lab job first, then the clinica
 # verifier keeps a value quoted in a report unverified (#933).
 LAB_CATEGORIES = frozenset({"labs", "report", "discharge", "discharge_summary", "chemo_sheet"})
 # Clinical: every category except pure lab sheets and non-clinical material.
-CLINICAL_SKIP_CATEGORIES = frozenset({"labs", "reference", "advocate"})
+CLINICAL_SKIP_CATEGORIES = frozenset({"labs", "reference", "advocate", "video"})
 
 _warned: set[str] = set()
 

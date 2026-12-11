@@ -612,7 +612,8 @@ async def _execute_locked_zone(db, pid: str, gdrive, folder_id: str, opts, *, tr
         extract = functools.partial(
             cached_extract, on_model_pages=_count, patient_id=pid, store=store
         )
-        kwargs = {"extract_fn": extract, "propose_fn": cached_propose}
+        # on_model_pages: the keyframes of an inbox video count like OCR pages
+        kwargs = {"extract_fn": extract, "propose_fn": cached_propose, "on_model_pages": _count}
         # Own HTTP connection: the shared patient client is used concurrently by
         # dashboard/API threads, and httplib2 is not thread-safe (2026-11-08 abort).
         own = gdrive.dedicated_copy()
@@ -2008,7 +2009,7 @@ _CATEGORY_TITLE = {
     "pathology": "Patológia", "genetics": "Genetika", "surgery": "Operácia / zákrok",
     "discharge": "Prepúšťacia správa", "referral": "Odporúčanie", "prescription": "Lieky",
     "chemo_sheet": "Liečba", "reference": "Referenčný materiál", "advocate": "Poznámka advokáta",
-    "transcript": "Prepis návštevy", "other": "Dokument",
+    "transcript": "Prepis návštevy", "video": "Video cvičení", "other": "Dokument",
 }  # fmt: skip
 _ENCOUNTER_KIND = {
     "labs": "lab_draw", "imaging": "imaging", "surgery": "procedure",
@@ -2140,14 +2141,18 @@ async def _extract_facts(db, pid: str, doc_id: int, rec, entities: dict, vocab) 
         source_reason == "handwritten" and hand_pages is not None
     )
     day = _lendable_day(rec.metadata, rec.document_date.isoformat() if rec.document_date else None)
-    facts, extractor = extract_lab_facts(
-        rec.pages,
-        vocab,
-        unreliable=unreliable,
-        report_date=day,
-        inline=rec.category.value in INLINE_CATEGORIES,
-        sex=_patient_sex(pid),
-    )
+    if rec.category.value == "video":
+        # frame descriptions by the local model (curated/video.py): never a fact
+        facts, extractor = [], "rule:none"
+    else:
+        facts, extractor = extract_lab_facts(
+            rec.pages,
+            vocab,
+            unreliable=unreliable,
+            report_date=day,
+            inline=rec.category.value in INLINE_CATEGORIES,
+            sex=_patient_sex(pid),
+        )
     # Always replace, even with nothing: a document whose new extraction finds
     # no facts must lose the machine rows an older parser version made (#633).
     extractor = extractor or "rule:none"

@@ -70,7 +70,9 @@ INDEX_ENGINE = "curated-sidecar"
 # v33: fact_codes gains PSA, PSA_FREE, PSA_FREE_RATIO and TESTO with their
 #      aliases (migration 126, #1248): the lab rule parsers may code these
 #      labels now
-INDEX_VERSION = 33
+# v34: the DocumentType Video (rehabilitation / exercise videos,
+#      curated/video.py) is category video, and no fact is ever read from it
+INDEX_VERSION = 34
 TEXT_SOURCE_EXTS = {"md", "txt", "csv", "json"}
 MAX_TEXT_SOURCE_BYTES = 512 * 1024
 _PAGE_RE = re.compile(r"^<!-- page (\d+) -->\s*$", re.M)

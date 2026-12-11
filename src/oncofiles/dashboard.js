@@ -5213,7 +5213,7 @@
 
     // #857: version of the privacy + terms text the consent checkbox refers to.
     // Must equal oncofiles.patient_consent.CONSENT_VERSION (a test keeps them equal).
-    var CONSENT_VERSION = '2026-12-10';  // #1305: Apple Health device data
+    var CONSENT_VERSION = '2026-12-10.2';  // #1332: exercise videos
 
     async function wizardStep1Submit() {
       var btn = document.getElementById('wiz-create-btn');
@@ -6685,7 +6685,11 @@
       raw_genotype_excluded: ['Surové genetické dáta sa modelu neposielajú; súbor zaraďte ručne.', 'Raw genetic data is never sent to the model; file it by hand.'],
       target_folder_missing: ['Cieľový priečinok pre tento typ chýba.', 'The target folder for this type is missing.'],
       transcript_no_folder: ['Súbor je prepis návštevy, ale README nemá priečinok Transcript. Doplňte ho do README (časť 2) a súbor premenujte alebo nahrajte znova.', 'The file is a visit transcript, but the README has no Transcript folder. Add it to the README (section 2), then rename or re-upload the file.'],
-      transcript_no_date: ['Prepis návštevy nemá jednoznačný dátum. Dajte dátum do názvu súboru (RRRRMMDD) alebo na jeho prvý riadok.', 'The visit transcript has no clear date. Put the date in the file name (YYYYMMDD) or on its first line.']
+      transcript_no_date: ['Prepis návštevy nemá jednoznačný dátum. Dajte dátum do názvu súboru (RRRRMMDD) alebo na jeho prvý riadok.', 'The visit transcript has no clear date. Put the date in the file name (YYYYMMDD) or on its first line.'],
+      video_no_folder: ['Súbor je video cvičení, ale README nemá priečinok Video. Doplňte ho do README (časť 2) a súbor premenujte alebo nahrajte znova.', 'The file is an exercise video, but the README has no Video folder. Add it to the README (section 2), then rename or re-upload the file.'],
+      video_no_date: ['Video nemá jednoznačný dátum nahrávania. Dajte dátum do názvu súboru (RRRRMMDD).', 'The video has no clear recording date. Put the date in the file name (YYYYMMDD).'],
+      video_too_large: ['Video je príliš veľké na spracovanie. Nahrajte kratšie video alebo menšiu kvalitu.', 'The video is too large to process. Upload a shorter video or a lower quality.'],
+      video_unreadable: ['Súbor sa nedá prečítať ako video MP4 / QuickTime.', 'The file cannot be read as an MP4 / QuickTime video.']
     };
     function attentionHelp(doc) {
       if (doc.attention_reason === 'review_needed' && Array.isArray(doc.review_reasons)) {
@@ -6713,6 +6717,7 @@
       reference: ['Referenčný materiál', 'Reference'], advocate: ['Poznámky', 'Notes'],
       vaccination: ['Očkovanie', 'Vaccination'], dental: ['Zubné', 'Dental'],
       preventive: ['Prevencia', 'Preventive care'], transcript: ['Prepis návštevy', 'Visit transcript'],
+      video: ['Video (cvičenia, rehabilitácia)', 'Video (exercises, rehabilitation)'],
       other: ['Iné', 'Other']
     };
 
@@ -7667,6 +7672,7 @@
     var quickLook = { id: null, opener: null, details: {}, page: null };
     var IMAGE_EXT = { jpg: 1, jpeg: 1, png: 1, gif: 1, webp: 1, heic: 1, heif: 1, tif: 1, tiff: 1, bmp: 1 };
     var TEXT_DOC_EXT = { doc: 1, docx: 1, odt: 1, rtf: 1, txt: 1, md: 1, pages: 1 };
+    var VIDEO_EXT = { mov: 1, mp4: 1, m4v: 1 };
     var SORT_DIR_TEXT = {
       date: [['od najstarších', 'oldest first'], ['od najnovších', 'newest first']],
       text: [['A–Z', 'A–Z'], ['Z–A', 'Z–A']],
@@ -7804,12 +7810,13 @@
 
     function thumbKey(id, size) { return String(id) + ':' + size; }
 
-    /** pdf | image | doc | other, from the file name's extension (rows carry no mime type). */
+    /** pdf | image | video | doc | other, from the file name's extension (rows carry no mime type). */
     function fileKind(d) {
       var m = /\.([a-z0-9]{1,5})$/i.exec(String(d.filename || ''));
       var ext = m ? m[1].toLowerCase() : '';
       if (ext === 'pdf') return { kind: 'pdf', label: 'PDF' };
       if (IMAGE_EXT[ext]) return { kind: 'image', label: ext === 'jpeg' ? 'JPG' : ext.toUpperCase().slice(0, 4) };
+      if (VIDEO_EXT[ext]) return { kind: 'video', label: ext.toUpperCase() };
       if (TEXT_DOC_EXT[ext]) return { kind: 'doc', label: ext === 'docx' ? 'DOC' : ext.toUpperCase().slice(0, 4) };
       return { kind: 'other', label: ext ? ext.toUpperCase().slice(0, 4) : '' };
     }
@@ -7828,6 +7835,14 @@
         svg.appendChild(svgEl('rect', { x: 7, y: 9, width: 26, height: 20, rx: 2, 'class': 'tm-frame' }));
         svg.appendChild(svgEl('circle', { cx: 26, cy: 15, r: 2.6, 'class': 'tm-sun' }));
         svg.appendChild(svgEl('path', { d: 'M8.5 27.5l7-8.5 5 6 3-3.5 8 6z', 'class': 'tm-hill' }));
+      } else if (info.kind === 'video') {
+        // a film strip: frame with sprocket holes on both edges and a play triangle
+        svg.appendChild(svgEl('rect', { x: 7, y: 8, width: 26, height: 22, rx: 2, 'class': 'tm-film' }));
+        [10, 15.5, 21, 26.5].forEach(function (y) {
+          svg.appendChild(svgEl('rect', { x: 8.5, y: y - 1, width: 2.4, height: 2, rx: 0.5, 'class': 'tm-hole' }));
+          svg.appendChild(svgEl('rect', { x: 29.1, y: y - 1, width: 2.4, height: 2, rx: 0.5, 'class': 'tm-hole' }));
+        });
+        svg.appendChild(svgEl('path', { d: 'M17 13.5v9l7.5-4.5z', 'class': 'tm-play' }));
       } else {
         [[9, 24], [14, 18], [19, 22], [24, 14]].forEach(function (l) {
           svg.appendChild(svgEl('rect', { x: 8, y: l[0], width: l[1], height: 2.2, rx: 1.1, 'class': 'tm-line' }));
