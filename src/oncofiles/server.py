@@ -2593,6 +2593,19 @@ class _OncofilesMCP(FastMCP):
     """FastMCP whose streamable-http app also serves the operator surface on
     ``/ops/mcp`` (#887), behind the static operator bearer, in this process."""
 
+    def tool(self, name_or_fn=None, **kwargs):
+        """#1256: every tool is registered WITHOUT an output schema unless its
+        registration names one. Our tools return the JSON text the model reads
+        (``-> str``); FastMCP would otherwise derive ``{result: string}`` and
+        send ``structuredContent: {"result": "<that JSON as a string>"}``, which
+        the MCP spec says should match the text block and does not (MCP
+        Inspector: "No text block matches structured content"). Without a
+        schema a ``str`` result is one text block, byte for byte the same text,
+        and ``tools/list`` carries no ``outputSchema``.
+        Lock: ``tests/test_1256_tool_result_envelope.py``."""
+        kwargs.setdefault("output_schema", None)
+        return super().tool(name_or_fn, **kwargs)
+
     def http_app(self, path=None, *args, **kwargs):
         import fastmcp as _fastmcp
 
