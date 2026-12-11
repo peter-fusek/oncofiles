@@ -161,6 +161,9 @@ OPERATOR_TOOLS: frozenset[str] = frozenset(
         "curated_clinical_extract_preview",
         "curated_clinical_retract",
         "curated_extraction_scorecard",
+        # #1353: exercise programs from visit transcripts (tools.exercise_extract)
+        "curated_exercise_extract",
+        "curated_exercise_extract_preview",
         "curated_fact_review_backfill",
         # #1137: admin requeue / old-document backfill of the automatic extraction
         "auto_extract_requeue",

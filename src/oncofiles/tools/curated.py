@@ -180,6 +180,7 @@ _NO_WRITE_KINDS = frozenset(
         "reocr_compare",
         "classify_scorecard",
         "chat_scorecard",
+        "exercise_preview",  # #1353: tools.exercise_extract, a dry run
     }  # fmt: skip
 )
 

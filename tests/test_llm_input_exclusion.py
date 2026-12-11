@@ -450,12 +450,13 @@ def test_text_extractors_get_text_only_from_load_for_llm():
     for attr in ("call_page", "call_and_parse"):
         mods = {m for m, _ in _refs(attr)}
         assert mods <= {"curated/llm_extract_call.py", "curated/llm_extract.py",
-                        "curated/llm_extract_clinical.py",
+                        "curated/llm_extract_clinical.py", "curated/llm_extract_exercise.py",
                         "curated/llm_code_proposals.py"}, (attr, mods)  # fmt: skip
     assert {m for m, _ in _refs("call_page")} <= {
         "curated/llm_extract_call.py",
         "curated/llm_extract.py",
         "curated/llm_extract_clinical.py",
+        "curated/llm_extract_exercise.py",  # #1353: visit transcripts
     }
     propose = set()
     for mod, tree in _modules():
@@ -471,9 +472,10 @@ def test_text_extractors_get_text_only_from_load_for_llm():
     callers = {c for c in callers if not c[0].startswith("curated/llm_extract")}
     callers -= {("curated/clinical_store.py", "<module>"), ("curated/lab_store.py", "<module>")}
     assert callers == {("tools/curated.py", "_lab_shadow_work"),
-                       ("tools/curated.py", "_clinical_work")}, callers  # fmt: skip
-    for builder in ("_lab_shadow_work", "_clinical_work"):
-        assert _calls(_fn("tools/curated.py", builder), "_doc_work"), builder
+                       ("tools/curated.py", "_clinical_work"),
+                       ("tools/exercise_extract.py", "_exercise_work")}, callers  # fmt: skip
+    for mod, builder in callers:
+        assert _calls(_fn(mod, builder), "_doc_work"), builder
     # _doc_work reads page text ONLY through the chokepoint
     doc_work = _fn("tools/curated.py", "_doc_work")
     assert _calls(doc_work, "load_for_llm")
@@ -485,7 +487,8 @@ def test_no_llm_module_reads_page_text_except_llm_input():
     ``get_ocr_pages`` themselves; only ``llm_input._pages`` does."""
     llm_mods = ("oncofiles.curated.llm", "oncofiles.curated.llm_extract",
                 "oncofiles.curated.llm_extract_clinical", "oncofiles.curated.llm_extract_call",
-                "oncofiles.curated.reocr", "oncofiles.curated.classify")  # fmt: skip
+                "oncofiles.curated.reocr", "oncofiles.curated.classify",
+                "oncofiles.curated.llm_extract_exercise")  # fmt: skip
     offenders = []
     for mod, tree in _modules():
         imports = set()

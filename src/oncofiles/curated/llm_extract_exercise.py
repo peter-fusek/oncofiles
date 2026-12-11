@@ -1,0 +1,468 @@
+"""Exercise programs from visit transcripts with the LOCAL model (#1353 phase 2).
+
+A recorded physiotherapy / rehabilitation visit (DocumentType ``Transcript``,
+``curated.transcript``) holds the therapist's spoken instructions: which
+exercise, the dose (sets, repetitions per side, hold and transition seconds,
+steps), how often, the cues and the mistakes to avoid. The LOCAL model reads
+the transcript in parts of whole turns and lists, as said, each prescribed
+exercise with a verbatim evidence passage and the time of the turn where it
+starts; ``curated.verifier_exercise`` (generic, no exercise knowledge) keeps
+or drops each item and field. Oncofiles reports what the therapist said; it
+never recommends exercises or doses, and the prompt says so.
+
+* The model reads one line per turn (``verifier_exercise.model_text``); a
+  long transcript is cut BY LINES (``EXERCISE_DENSITY``, the #826 density
+  split with line units), so a part never separates a time from its words.
+  Chatter is in the text the model sees; the prompt says to skip it, and
+  nothing of it is stored (an item needs an exercise name said near it).
+* The call path is the shared ``curated.llm_extract_call`` (settings,
+  reasoning-channel fallback, truncation, diagnostics), caller code
+  ``extract_exercise`` (the clinical extractor's model, ``llm.CALLER_TASKS``).
+* The worked examples are invented Slovak dialogue (no dates); a test checks
+  that every example item verifies.
+* A truncated, empty or unparseable answer leaves the page NOT assessed;
+  the write path stores nothing for such a document.
+* Everything kept is ``unverified``: speech to text is never a printed record
+  (the store adds ``spoken_transcript``); an item from the reasoning channel
+  also carries ``llm_reasoning_channel``.
+
+Bump ``EXTRACTOR_VERSION`` on ANY change to the prompt, the schema or the
+normalisation: it is stored in ``extracted_by``.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import Counter
+from collections.abc import Callable
+
+from oncofiles import cloud_guard
+from oncofiles.curated import llm
+from oncofiles.curated import llm_extract_call as xcall
+from oncofiles.curated import verifier_exercise as vx
+from oncofiles.curated.llm_extract import _text
+from oncofiles.curated.llm_extract_call import AnswerError, PageResult
+from oncofiles.curated.ocr_markers import strip_charts_pages
+
+EXTRACTOR_VERSION = "llm-exercise-v1"
+EXTRACTOR_FAMILY = "llm-exercise"  # prefix of every version: re-extraction scope
+CALLER = "extract_exercise"
+METHOD = "stored_sidecar_text"
+KIND = "exercises"
+
+TEXT_FIELDS = (
+    "name_as_spoken", "exercise_name_proposed", "body_region_spoken", "position", "equipment",
+    "dose_as_spoken", "frequency_spoken",
+)  # fmt: skip
+NUMBER_FIELDS = vx.NUMBER_FIELDS
+LIST_FIELDS = ("instructions", "mistakes")
+SIDES = ("left", "right", "both", "alternating")
+FIELDS = (*TEXT_FIELDS, "side", *NUMBER_FIELDS, *LIST_FIELDS, "evidence", "offset")
+
+# A long visit is read in parts of whole turns (#826 by-lines density split).
+EXERCISE_DENSITY = xcall.DensitySplit(per_chunk=40, proactive_over=60, max_chunks=8, by_lines=True)
+# An exercise item must name the exercise and quote where it is said.
+REQUIRED = ("name_as_spoken", "evidence", "offset")
+
+
+def _schema() -> dict:
+    text = {"type": ["string", "null"]}
+    number = {"type": ["number", "null"]}
+    props = {f: text for f in TEXT_FIELDS}
+    props["side"] = {"type": ["string", "null"], "enum": [*SIDES, None]}
+    props |= {f: number for f in NUMBER_FIELDS}
+    props |= {f: {"type": "array", "items": {"type": "string"}} for f in LIST_FIELDS}
+    props |= {"evidence": {"type": "string"}, "offset": {"type": "string"}}
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": [KIND],
+        "properties": {
+            KIND: {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": list(FIELDS),
+                    "properties": props,
+                },
+            }
+        },
+    }
+
+
+SCHEMA = _schema()
+RESPONSE_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {"name": "transcript_exercises", "strict": True, "schema": SCHEMA},
+}
+
+
+def _item(**values) -> dict:
+    out: dict = dict.fromkeys(FIELDS)
+    out.update(instructions=[], mistakes=[])
+    out.update(values)
+    return out
+
+
+# ── worked examples: invented Slovak physiotherapy dialogue, no dates ──────
+
+_EX1 = "\n".join(
+    [
+        "[00:03:10] Speaker 1: Prvé cvičenie je mŕtvy chrobák, ľahnite si na chrbát.",
+        "[00:03:16] Speaker 2: Takto?",
+        "[00:03:18] Speaker 1: Áno. Ruky hore ku stropu, kolená pokrčené nad bokmi. Pri výdychu "
+        "vystriete pravú ruku a ľavú nohu, pri nádychu späť. Spravte to 3-4x na každú stranu.",
+        "[00:03:41] Speaker 1: Dávajte pozor, aby sa vám driek nedvíhal od podložky.",
+    ]
+)
+_EX2 = "\n".join(
+    [
+        "[00:07:02] Speaker 1: Ďalej úkroky do strany s gumou okolo kolien.",
+        "[00:07:09] Speaker 1: Pokrčte mierne kolená, chrbát rovno a urobte 10 krokov doprava a "
+        "10 krokov doľava, 2 série.",
+        "[00:07:25] Speaker 2: A ako rýchlo?",
+        "[00:07:27] Speaker 1: Pomaly. Chyby, ktoré vidím najčastejšie: kolená padajú dovnútra a "
+        "trup sa kýve zo strany na stranu.",
+    ]
+)
+_EX3 = "\n".join(
+    [
+        "[00:11:40] Speaker 1: Teraz presun váhy v stoji. Postavte sa na šírku bokov, preneste "
+        "váhu na ľavú nohu a vydržte 5 sekúnd, potom na pravú.",
+        "[00:11:55] Speaker 1: Prechod medzi stranami 2 sekundy. 10-krát, každý deň.",
+        "[00:12:06] Speaker 2: Dobre.",
+    ]
+)
+_EX4 = "\n".join(
+    [
+        "[00:00:04] Speaker 1: Dobrý deň, ako sa máte?",
+        "[00:00:07] Speaker 2: Ide to, cez víkend som bol na chate, 3 dni sme hrabali lístie.",
+        "[00:00:15] Speaker 1: To je fajn. Kedy sa vidíme nabudúce, v utorok alebo v stredu?",
+    ]
+)
+
+EXAMPLES: list[tuple[str, dict]] = [
+    (
+        _EX1,
+        {
+            KIND: [
+                _item(
+                    name_as_spoken="mŕtvy chrobák",
+                    exercise_name_proposed="dead bug",
+                    position="na chrbát",
+                    side="both",
+                    dose_as_spoken="3-4x na každú stranu",
+                    instructions=[
+                        "Ruky hore ku stropu, kolená pokrčené nad bokmi.",
+                        "Pri výdychu vystriete pravú ruku a ľavú nohu, pri nádychu späť.",
+                    ],
+                    mistakes=["Dávajte pozor, aby sa vám driek nedvíhal od podložky."],
+                    evidence="Spravte to 3-4x na každú stranu.",
+                    offset="00:03:18",
+                )
+            ]
+        },
+    ),
+    (
+        _EX2,
+        {
+            KIND: [
+                _item(
+                    name_as_spoken="úkroky do strany",
+                    exercise_name_proposed="banded side step",
+                    equipment="s gumou okolo kolien",
+                    side="both",
+                    sets=2,
+                    steps=10,
+                    instructions=["Pokrčte mierne kolená, chrbát rovno", "Pomaly."],
+                    mistakes=[
+                        "kolená padajú dovnútra",
+                        "trup sa kýve zo strany na stranu",
+                    ],
+                    evidence="Pokrčte mierne kolená, chrbát rovno a urobte 10 krokov doprava a "
+                    "10 krokov doľava, 2 série.",
+                    offset="00:07:09",
+                )
+            ]
+        },
+    ),
+    (
+        _EX3,
+        {
+            KIND: [
+                _item(
+                    name_as_spoken="presun váhy v stoji",
+                    exercise_name_proposed="lateral weight shift hold",
+                    position="v stoji",
+                    side="both",
+                    reps=10,
+                    hold_s=5,
+                    transition_s=2,
+                    frequency_spoken="každý deň",
+                    instructions=["Postavte sa na šírku bokov"],
+                    evidence="Teraz presun váhy v stoji. Postavte sa na šírku bokov, preneste "
+                    "váhu na ľavú nohu a vydržte 5 sekúnd, potom na pravú. Prechod medzi "
+                    "stranami 2 sekundy. 10-krát, každý deň.",
+                    offset="00:11:40",
+                )
+            ]
+        },
+    ),
+    (_EX4, {KIND: []}),
+]
+
+_INSTRUCTIONS = """You copy a physiotherapist's exercise instructions from ONE part of the \
+transcript of a recorded visit (speech to text, Slovak, Czech or English). Every line is one \
+speaker turn: "[hh:mm:ss] Speaker N: words".
+
+Return ONLY a JSON object {"exercises": [...]}, one item per exercise the therapist prescribes, \
+each with every field below (null or [] when not said):
+- name_as_spoken: the exercise's name as said, copied verbatim.
+- exercise_name_proposed: a short generic English name of the exercise (e.g. "dead bug"), or null.
+- body_region_spoken: the body region as said ("koleno", "lopatky"), copied, or null.
+- position, equipment: as said, copied, or null.
+- side: "left", "right", "both" or "alternating", only when a side is said; else null.
+- sets, reps, reps_per_side, steps: a whole number only when said as ONE number in digits.
+- hold_s, transition_s, rest_s: seconds, only when said in seconds in digits.
+- frequency_per_week: a number only when said as a number per week ("3x týždenne").
+- dose_as_spoken: the dose phrase copied as said, for a range ("3-4x na každú stranu"), a number \
+said as a word, or anything that is not one number.
+- frequency_spoken: how often, copied as said ("každý deň"), or null.
+- instructions: the therapist's cues, each a verbatim quote.
+- mistakes: what to avoid, each a verbatim quote.
+- evidence: one verbatim passage of the spoken words holding every number you used (no time, \
+no speaker label).
+- offset: the hh:mm:ss of the line where the evidence starts.
+
+Rules:
+1. Copy, never compute, convert or translate: never turn minutes into seconds or a range into \
+one number, never add a number nobody said.
+2. Skip conversation unrelated to exercises (greetings, weekend, scheduling, payment, \
+symptoms). Skip what the patient says unless the therapist prescribes it.
+3. Never recommend, rank or add an exercise or a dose.
+4. Context lines only help: never take an item, a quote or evidence from them.
+5. A part without a prescribed exercise gives {"exercises": []}.
+"""
+
+
+def _build_prompt() -> str:
+    parts = [_INSTRUCTIONS]
+    for n, (page, answer) in enumerate(EXAMPLES, 1):
+        parts.append(
+            f"\nExample {n}. Page:\n{page}\nAnswer:\n{json.dumps(answer, ensure_ascii=False)}\n"
+        )
+    return "".join(parts)
+
+
+SYSTEM_PROMPT = _build_prompt()
+# Prompt-size guard (as the clinical extractor's, tested): with the answer
+# budget and a part of a page this stays well inside a 32k context.
+MAX_SYSTEM_PROMPT_CHARS = 8_000
+
+
+# ── answer parsing and normalisation ─────────────────────────────────────
+
+
+def parse_answer(text: str) -> dict:
+    """The exercise list of a model answer. Tolerates reasoning blocks,
+    ```json fences and text around the JSON. Raises ``AnswerError`` when none."""
+    text = llm.strip_think(text or "")
+    blobs = [m.group(1) for m in re.finditer(r"```(?:json)?\s*(.*?)```", text, re.S)]
+    blobs.append(text)
+    decoder = json.JSONDecoder()
+    for blob in blobs:
+        for i, ch in enumerate(blob):
+            if ch != "{":
+                continue
+            try:
+                obj, _ = decoder.raw_decode(blob[i:])
+            except ValueError:
+                continue
+            if isinstance(obj, dict) and isinstance(obj.get(KIND), list):
+                return {KIND: obj[KIND]}
+    raise AnswerError("no_json", "local LLM answer has no exercises JSON")
+
+
+def parse_reasoning_channel(text: str) -> dict:
+    """The exercise list from ``reasoning_content``, accepted ONLY when the
+    channel holds exactly one complete JSON object of exactly the schema's
+    shape (the lab / clinical rule): anything else is ``reasoning_ambiguous``
+    and the page is not assessed."""
+    body = llm.strip_think(text or "")
+    decoder = json.JSONDecoder()
+    values, i = [], 0
+    while i < len(body):
+        if body[i] not in "{[":
+            i += 1
+            continue
+        try:
+            obj, i = decoder.raw_decode(body, i)
+        except ValueError:
+            raise AnswerError("reasoning_ambiguous", "reasoning channel: partial JSON") from None
+        values.append(obj)
+    if len(values) != 1:
+        msg = f"reasoning channel: {len(values)} JSON values, need exactly one"
+        raise AnswerError("reasoning_ambiguous", msg)
+    obj = values[0]
+    if not (isinstance(obj, dict) and set(obj) == {KIND} and isinstance(obj[KIND], list)):
+        raise AnswerError("reasoning_ambiguous", "reasoning channel: JSON fails the schema")
+    return {KIND: obj[KIND]}
+
+
+def _number(value) -> float | int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int | float):
+        return value if value == value else None
+    if isinstance(value, str):
+        s = value.strip().replace(",", ".")
+        try:
+            n = float(s)
+        except ValueError:
+            return None
+        return int(n) if n.is_integer() else n
+    return None
+
+
+def normalize_item(raw) -> tuple[dict | None, str | None]:
+    """(candidate, None) or (None, drop reason). Never invents a field."""
+    if not isinstance(raw, dict):
+        return None, "not_an_object"
+    item: dict = {f: _text(raw.get(f)) for f in TEXT_FIELDS}
+    side = _text(raw.get("side"))
+    item["side"] = side.lower() if side and side.lower() in SIDES else None
+    for f in NUMBER_FIELDS:
+        item[f] = _number(raw.get(f))
+    for f in LIST_FIELDS:
+        value = raw.get(f)
+        item[f] = [t for t in (_text(v) for v in value) if t] if isinstance(value, list) else []
+    item["evidence"] = _text(raw.get("evidence"))
+    item["offset_s"] = vx.parse_offset(_text(raw.get("offset")))
+    if not item["evidence"]:
+        return None, "no_evidence"
+    if not item["name_as_spoken"]:
+        return None, "missing_required"
+    if item["offset_s"] is None:
+        return None, "bad_offset"
+    return item, None
+
+
+def _structured_output() -> bool:
+    from oncofiles import config
+
+    return config.LLM_CLINICAL_STRUCTURED_OUTPUT
+
+
+# ── extraction ───────────────────────────────────────────────────────────
+
+
+def extract_page(
+    text: str,
+    *,
+    page_number: int,
+    chat: Callable[..., str] | None = None,
+    cfg: xcall.CallSettings | None = None,
+) -> PageResult:
+    """Blocking. Candidate items of one transcript page (not yet verified).
+    ``text`` is the stored page text; the model reads it turn by turn."""
+    if not cloud_guard.local_only_job():
+        raise cloud_guard.CloudForbiddenError("llm_extract_exercise must run inside local_only()")
+    res = PageResult(page_number=page_number)
+    view = vx.model_text(vx.parse_turns(text))
+    if not view.strip():
+        return res
+    parts = xcall.call_page(
+        res, text=view, system=SYSTEM_PROMPT,
+        response_format=RESPONSE_FORMAT if _structured_output() else None,
+        parse_content=parse_answer, parse_reasoning=parse_reasoning_channel,
+        cfg=cfg or xcall.settings(), chat=chat, label="exercise extract",
+        density=EXERCISE_DENSITY, caller=CALLER,
+    )  # fmt: skip
+    if parts is None:
+        return res
+    for part in parts:  # 1 part, or several after a split
+        for raw in part.parsed[KIND]:
+            cand, why = normalize_item(raw)
+            if cand is None:
+                res.dropped[f"{KIND}:{why}"] += 1
+                continue
+            cand["page_number"] = page_number
+            cand["answer_source"] = part.answer_source
+            res.candidates.append(cand)
+    xcall.finish_candidates(res)
+    return res
+
+
+def _dedupe(items: list[dict]) -> tuple[list[dict], int]:
+    """One item per (name, evidence): two parts of a split page may return the
+    same exercise from an overlapping Context."""
+    seen: set[tuple] = set()
+    out: list[dict] = []
+    for it in items:
+        key = (vx.exercises.fold(it["name_as_spoken"]), it["evidence"])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(it)
+    return out, len(items) - len(out)
+
+
+def extract_document(
+    pages: list[tuple[int, str]],
+    *,
+    chat: Callable[..., str] | None = None,
+    stop: Callable[[], bool] | None = None,
+    cfg: xcall.CallSettings | None = None,
+) -> dict:
+    """Blocking. Extract + verify every page of one transcript, one model call
+    at a time. Returns the kept items and counts; nothing is stored."""
+    cfg = cfg or xcall.settings()
+    pages = strip_charts_pages(pages)
+    results: list[PageResult] = []
+    page_diag: dict[str, dict] = {}
+    items: list[dict] = []
+    dropped: Counter = Counter()
+    not_assessed: list[int] = []
+    error_kinds: Counter = Counter()
+    sources: Counter = Counter()
+    errors = truncated = 0
+    seconds = 0.0
+    for number, text in pages:
+        if stop and stop():
+            not_assessed.append(number)
+            continue
+        pr = extract_page(text, page_number=number, chat=chat, cfg=cfg)
+        results.append(pr)
+        page_diag[str(number)] = pr.diagnostics()
+        seconds += pr.seconds
+        dropped.update(pr.dropped)
+        truncated += pr.truncated
+        if not pr.assessed:
+            if pr.error is not None:
+                errors += 1
+                error_kinds[pr.error_kind or "other"] += 1
+            not_assessed.append(number)
+            continue
+        if pr.answer_source:
+            sources[pr.answer_source] += 1
+        index = vx.PageIndex(text)
+        for cand in pr.candidates:
+            verdict = vx.verify_item(cand, index=index)
+            dropped.update(verdict.dropped)
+            if verdict.item is not None:
+                items.append(verdict.item)
+    items, dupes = _dedupe(items)
+    if dupes:
+        dropped[f"{KIND}:duplicate"] += dupes
+    return {
+        "items": items, "method": METHOD, "pages": len(pages),
+        "pages_used": len(pages) - len(not_assessed), "pages_not_assessed": not_assessed,
+        "pages_truncated": truncated, "page_errors": errors,
+        "error_kinds": dict(sorted(error_kinds.items())),
+        "answer_sources": dict(sorted(sources.items())),
+        "page_diagnostics": page_diag, "warnings": xcall.warnings(results),
+        "candidates": sum(len(r.candidates) for r in results), "kept": len(items),
+        "dropped": dict(sorted(dropped.items())), "seconds": round(seconds, 1),
+    }  # fmt: skip

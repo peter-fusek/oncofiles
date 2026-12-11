@@ -742,6 +742,7 @@ def call_page(
     split_lines: int | None = None,
     density: DensitySplit | None = None,
     context: tuple[str, ...] | None = None,
+    caller: str | None = None,
 ) -> list[AnswerPart] | None:
     """Blocking. The page's answer as a list of parts (1, or one per chunk
     after a split), or ``None`` when the page is NOT assessed (``res.error``
@@ -772,6 +773,9 @@ def call_page(
     "Context:" before "Text:", and every density chunk carries them in front
     of its own Context lines.
 
+    ``caller`` (#1353) is the ``llm.CALLERS`` code of every call of the page;
+    ``None`` keeps ``call_and_parse``'s label rule (the lab / clinical codes).
+
     The caller verifies every item against the FULL page text and calls
     ``dedupe_split`` on its candidates."""
     from oncofiles import config
@@ -780,6 +784,8 @@ def call_page(
     common = {"system": system, "response_format": response_format,
               "parse_content": parse_content, "parse_reasoning": parse_reasoning,
               "cfg": cfg, "chat": chat, "shape": shape}  # fmt: skip
+    if caller is not None:
+        common["caller"] = caller
     user = f"Page {res.page_number}:\n"
     if context is not None:  # a crop of the page (#1137)
         user = f"Page {res.page_number}, imaging lines only:\n"
