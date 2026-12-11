@@ -2779,7 +2779,7 @@ async def privacy_policy(request: Request) -> HTMLResponse:
             path="/privacy",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
-Consent version 2026-12-10.2</p>
+Consent version 2026-12-12</p>
 
 <p>Oncofiles is operated by <strong>Instarea s.r.o.</strong> ("we", "us").
 This policy describes how Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>)
@@ -2881,7 +2881,10 @@ the local AI model on our own server looks at a few still frames of it and write
 description of the body position, the movement and any equipment next to the video, as a text
 file in your folder. It is not asked to identify anyone and gives no diagnosis. The video is
 never sent to a cloud AI service, never changed, and is only copied to our server for the time
-it takes to read it; no values are extracted from it. The sound is not transcribed.</p>
+it takes to read it; no values are extracted from it. Speech in videos you add is turned into
+text by a speech-recognition model running on our own server; the audio is never sent to an
+outside service, and the text is kept only with that video and is not used as a medical
+record.</p>
 <p>We do <strong>not</strong> use your data for advertising, profiling, or any purpose
 unrelated to managing your medical documents.</p>
 
@@ -3030,7 +3033,7 @@ async def terms_of_service(request: Request) -> HTMLResponse:
             path="/terms",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
-Consent version 2026-12-10.2</p>
+Consent version 2026-12-12</p>
 
 <p>These terms govern your use of Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>),
 operated by <strong>Instarea s.r.o.</strong> ("we", "us").</p>
