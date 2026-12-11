@@ -14,8 +14,12 @@
   ``LOCAL_LLM_API_KEY``, after the same #925 private-host check as every model
   call, within ``LOCAL_ASR_TIMEOUT_S``. The call holds one BACKGROUND slot of
   the ASR model's own lane (``llm_lanes``; ``LLM_MODEL_SLOTS``, default one).
+* **Infra (2026-12-11):** the alias infra sets is ``stt-whisper-turbo``
+  (never hardcoded here); it takes only WAV PCM16 at 16 kHz, at most
+  ``MAX_WAV_BYTES`` per file, one transcription at a time (one lane slot).
 * **Answer:** ``verbose_json`` segments → ``Segment`` (start / end seconds and
-  the text, whitespace collapsed, control characters dropped, bounded). What
+  the text, whitespace collapsed, control characters dropped, bounded); a
+  segment ``hallucinated`` says is one (Whisper on a silent clip) is dropped. What
   was said is never a fact: a video never feeds the extractors
   (``llm_input.video_exclusion``).
 * **Logs:** codes, counts and seconds only; never the text, the URL or the key.
@@ -42,6 +46,13 @@ CALLER = "video_audio"  # llm.CALLERS
 ENDPOINT = "/audio/transcriptions"
 RESPONSE_FORMAT = "verbose_json"
 DEFAULT_TIMEOUT_S = 600.0  # LOCAL_ASR_TIMEOUT_S
+MAX_WAV_BYTES = 64 << 20  # the endpoint's own limit per file (infra, 2026-12-11)
+# Whisper hallucination filter (infra measurement 2026-12-11): on a silent clip
+# it answers one segment with a single word and no_speech_prob 0.0, so that
+# field is never trusted. A segment is dropped when its avg_logprob is below
+# MIN_AVG_LOGPROB or it has at most MAX_DROPPED_WORDS words.
+MIN_AVG_LOGPROB = -0.6
+MAX_DROPPED_WORDS = 2
 MAX_SEGMENTS = 2000
 SEGMENT_MAX_CHARS = 1000
 TEXT_MAX_CHARS = 60_000
@@ -150,11 +161,23 @@ def _language_of(value) -> str | None:
     return value if re.fullmatch(r"[a-z][a-z ._-]{0,19}", value) else None
 
 
+def hallucinated(text: str, avg_logprob=None) -> bool:
+    """True = dropped: at most ``MAX_DROPPED_WORDS`` words, or an
+    ``avg_logprob`` below ``MIN_AVG_LOGPROB``. ``no_speech_prob`` is never read."""
+    if len(text.split()) <= MAX_DROPPED_WORDS:
+        return True
+    if isinstance(avg_logprob, int | float) and not isinstance(avg_logprob, bool):
+        return math.isfinite(avg_logprob) and avg_logprob < MIN_AVG_LOGPROB
+    return False
+
+
 def parse(payload) -> Transcription:
     """The ``verbose_json`` answer as segments. Raises ``ASRError("bad_payload")``
     for anything but a JSON object. Segments without a usable start or text
-    are skipped; without any segment list a non-empty ``text`` is one segment
-    at zero. At most ``MAX_SEGMENTS`` segments and ``TEXT_MAX_CHARS`` characters."""
+    are skipped, and so is every segment ``hallucinated`` says is one; without
+    any segment list a non-empty ``text`` is one segment at zero (the same
+    word rule). At most ``MAX_SEGMENTS`` segments and ``TEXT_MAX_CHARS``
+    characters. No segment left = no speech."""
     if not isinstance(payload, dict):
         raise ASRError("bad_payload")
     out: list[Segment] = []
@@ -167,10 +190,16 @@ def parse(payload) -> Transcription:
             start, text = _seconds(seg.get("start")), clean_text(seg.get("text"))
             if start is None or not text or total + len(text) > TEXT_MAX_CHARS:
                 continue
+            if hallucinated(text, seg.get("avg_logprob")):
+                continue
             end = _seconds(seg.get("end"))
             out.append(Segment(start, end if end is not None and end >= start else None, text))
             total += len(text)
-    elif (text := clean_text(payload.get("text"))) and len(text) <= TEXT_MAX_CHARS:
+    elif (
+        (text := clean_text(payload.get("text")))
+        and len(text) <= TEXT_MAX_CHARS
+        and not hallucinated(text)
+    ):
         out.append(Segment(0.0, None, text))
     return Transcription(out, _language_of(payload.get("language")))
 
@@ -193,6 +222,8 @@ def transcribe(wav: bytes, *, audio_s: float | None = None) -> Transcription:
     model = alias()
     if model is None or not config.LOCAL_LLM_BASE_URL:
         raise ASRError(UNAVAILABLE)
+    if len(wav) > MAX_WAV_BYTES:  # the endpoint refuses it anyway: never sent
+        raise ASRError("audio_too_large")
     try:
         llm.require_private_base_url()  # #925: before anything is built or sent
     except llm.LocalLLMHostRefusedError:

@@ -130,6 +130,7 @@ AUDIO_FAILED = "failed"  # "failed:<code>"
 AUDIO_CALLER = "video_audio"  # llm.CALLERS, task ``asr`` (curated/asr.py)
 AUDIO_RATE = 16_000  # Hz, mono, 16-bit: what speech-to-text models expect
 DEFAULT_AUDIO_MAX_S = 600.0  # CURATED_VIDEO_AUDIO_MAX_S: about 19 MB of WAV
+HARD_AUDIO_MAX_S = 2000.0  # 64 MB of 16 kHz 16-bit mono (the endpoint's limit), less a margin
 DEFAULT_AUDIO_BUDGET_S = 60.0  # CURATED_VIDEO_AUDIO_BUDGET_S, decoding only
 DEFAULT_SILENCE_DBFS = -50.0  # CURATED_VIDEO_AUDIO_SILENCE_DBFS
 AUDIO_WINDOW_S = 0.5  # the loudness window of the silence check
@@ -225,8 +226,9 @@ def _env_float(name: str, default: float, *, positive: bool = True) -> float:
 
 def audio_max_s() -> float:
     """``CURATED_VIDEO_AUDIO_MAX_S`` (runtime env), default ten minutes: only
-    the first part of a longer audio track is transcribed (flagged)."""
-    return _env_float("CURATED_VIDEO_AUDIO_MAX_S", DEFAULT_AUDIO_MAX_S)
+    the first part of a longer audio track is transcribed (flagged). Never
+    above ``HARD_AUDIO_MAX_S`` (the endpoint takes at most 64 MB of WAV)."""
+    return min(_env_float("CURATED_VIDEO_AUDIO_MAX_S", DEFAULT_AUDIO_MAX_S), HARD_AUDIO_MAX_S)
 
 
 def audio_budget_s() -> float:

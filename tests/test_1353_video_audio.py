@@ -424,12 +424,55 @@ def test_an_empty_answer_is_no_speech(litellm, monkeypatch, tmp_path):
 def test_parse_keeps_only_clean_bounded_segments():
     t = asr.parse({"text": " Len text bez segmentov "})
     assert [(s.start, s.end, s.text) for s in t.segments] == [(0.0, None, "Len text bez segmentov")]
-    bad_end = asr.parse({"segments": [{"start": 4.0, "end": 1.0, "text": "x"}]})
+    bad_end = asr.parse({"segments": [{"start": 4.0, "end": 1.0, "text": "raz dva tri"}]})
     assert bad_end.segments[0].end is None
     with pytest.raises(asr.ASRError):
         asr.parse("text")
-    long = asr.parse({"segments": [{"start": 0, "text": "a" * 5000}]})
+    long = asr.parse({"segments": [{"start": 0, "text": "slovo " * 1000}]})
     assert len(long.segments[0].text) == asr.SEGMENT_MAX_CHARS
+
+
+# What Whisper answers for a silent clip (infra measurement 2026-12-11): one
+# segment, one word, no_speech_prob 0.0. It must never become a transcript.
+SILENT_HALLUCINATION = {
+    "task": "transcribe", "language": "sk", "duration": 4.0, "text": " Ďakujem.",
+    "segments": [{"id": 0, "start": 0.0, "end": 2.0, "text": " Ďakujem.",
+                  "avg_logprob": -0.31, "no_speech_prob": 0.0}],
+}  # fmt: skip
+
+
+def test_the_hallucination_filter_constants():
+    assert asr.MIN_AVG_LOGPROB == -0.6 and asr.MAX_DROPPED_WORDS == 2
+
+
+def test_a_silent_clip_hallucination_is_dropped():
+    assert asr.parse(SILENT_HALLUCINATION).segments == []
+    assert asr.parse({"text": "Ďakujem pekne."}).segments == []  # two words, text-only answer
+    kept = asr.parse({"segments": [
+        {"start": 0.0, "text": "Nohy pokrčte v kolenách.", "avg_logprob": -0.59,
+         "no_speech_prob": 0.99},  # no_speech_prob is never read
+        {"start": 3.0, "text": "Ruky položte vedľa tela.", "avg_logprob": -0.61},
+        {"start": 6.0, "text": "Dýchajte pomaly a zhlboka."},  # no avg_logprob: words decide
+    ]})  # fmt: skip
+    assert [s.start for s in kept.segments] == [0.0, 6.0]
+
+
+def test_a_hallucinated_answer_is_no_speech(litellm, monkeypatch, tmp_path):
+    asr_on(monkeypatch)
+    litellm.routes[SPEECH] = (200, SILENT_HALLUCINATION)
+    reading = video.transcribe_audio(*read(encode(tmp_path / "s.mov", seconds=1.5)))
+    assert reading.state == "no_speech_audio" and reading.segments == []
+
+
+def test_a_wav_over_the_endpoint_limit_is_never_sent(litellm, monkeypatch):
+    asr_on(monkeypatch)
+    monkeypatch.setattr(asr, "MAX_WAV_BYTES", 100)
+    with pytest.raises(asr.ASRError) as exc:
+        asr.transcribe(b"R" * 101)
+    assert exc.value.code == "audio_too_large" and posts(litellm) == []
+    monkeypatch.setenv("CURATED_VIDEO_AUDIO_MAX_S", "99999")
+    assert video.audio_max_s() == video.HARD_AUDIO_MAX_S
+    assert video.HARD_AUDIO_MAX_S * 16_000 * 2 < 64 << 20
 
 
 def test_logs_carry_codes_only(litellm, monkeypatch, tmp_path, caplog):
