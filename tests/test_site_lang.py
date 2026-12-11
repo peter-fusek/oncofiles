@@ -16,6 +16,7 @@ import json
 import re
 from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urlencode
 
 import httpx
 import pytest
@@ -271,8 +272,13 @@ async def test_dashboard_on_the_slovak_host_goes_to_the_english_host(monkeypatch
     app = production_http_app(monkeypatch)
     r = await get(app, "zdravomat.sk", "/dashboard")
     assert (r.status_code, r.headers["location"]) == (302, EN_URL + "/dashboard?lang=sk")
+    # #1310: the sign-in step of an MCP OAuth flow stays on the Slovak host
     r = await get(app, "zdravomat.sk", "/dashboard?next=%2Fauthorize")
-    assert r.headers["location"] == EN_URL + "/dashboard?next=%2Fauthorize&lang=sk"
+    assert r.status_code == 200 and '<html lang="sk">' in r.text
+    # anything that is not a safe /authorize next still goes to the English host
+    for bad in ("/demo", "https://evil.example/"):
+        r = await get(app, "zdravomat.sk", "/dashboard?" + urlencode({"next": bad}))
+        assert r.status_code == 302 and r.headers["location"].startswith(EN_URL + "/dashboard?")
 
 
 async def test_dashboard_stays_on_the_english_host_and_honours_lang(monkeypatch, on):

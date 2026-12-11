@@ -17,9 +17,12 @@ While it is on, for a GET/HEAD:
   English site; a Slovak slug is served by its internal route (rewrite, no new
   route exists, so nothing of it is reachable while the feature is off);
 * ``GET /dashboard`` on the Slovak host answers 302 to
-  ``{EN_SITE_URL}/dashboard?lang=sk``: Google sign-in is registered only for
-  oncofiles.com. ``/mcp``, ``/api/*``, ``/oauth/*``, ``/authorize*``,
-  ``/inbound/*`` and every other path outside the table pass untouched;
+  ``{EN_SITE_URL}/dashboard?lang=sk``, except the sign-in step of an MCP
+  OAuth flow (``/dashboard?next=/authorize…``, #1310), which is served there
+  in Slovak so the Zdravomat connector's session cookie is set on its own
+  host (the Google client lists zdravomat.sk as a JS origin). ``/mcp``,
+  ``/api/*``, ``/oauth/*``, ``/authorize*``, ``/inbound/*`` and every other
+  path outside the table pass untouched;
 * every HTML page of the table (and ``/dashboard`` on the English host) is
   rendered server-side in the request's language by :func:`render_page`, the
   Python equivalent of the landing's ``applyLang()``: text of ``data-<l>``
@@ -399,6 +402,20 @@ class Action:
 
 
 PASS = Action("pass")
+
+
+def authorize_sign_in(query: str) -> bool:
+    """``query`` carries exactly one ``next`` that the #898 validator
+    (``server._safe_authorize_next``) accepts: the sign-in step of an MCP
+    OAuth flow (#1310)."""
+    nexts = [v for k, v in parse_qsl(query, keep_blank_values=True) if k == "next"]
+    if len(nexts) != 1:
+        return False
+    from oncofiles.server import _safe_authorize_next  # the one rule, imported on use
+
+    return _safe_authorize_next(nexts[0]) is not None
+
+
 _PATH_SAFE = "/:@!$&'()*+,;=-._~%"
 ASSETS = {
     "/site-lang.js": ("site_lang.js", "application/javascript; charset=utf-8"),
@@ -434,6 +451,11 @@ def resolve(method: str, host: str, path: str, query: str = "") -> Action:
     lang_q = _query_lang(query)
     if site == SK:
         if path == "/dashboard":
+            if authorize_sign_in(query):
+                # #1310: the sign-in step of the Zdravomat connector's OAuth
+                # flow stays on this host, so the session cookie is set here
+                # and the way back to /authorize does not leave it
+                return Action("serve", site, route=path, render=True, mode="app", lang=SK)
             return Action("redirect", site, 302, _with_query(en_base() + path, query, set_lang=SK))
         page = _SK_PATHS.get(path)
         if page is not None:

@@ -408,11 +408,12 @@ def client_name_refusal(client_name: object, redirect_uris) -> str:
        anything else is ``client_name_invalid``. This shuts out confusables
        (a Cyrillic "С" in "Сlaude"), invisible and bidi characters.
     2. A name containing a reserved first-party word (Claude, Anthropic,
-       ChatGPT, OpenAI, Oncofiles; case-insensitive, look-alike digits mapped
-       0→o 1→l 3→e 4→a 5→s, everything but letters removed) is allowed only
-       when every redirect URI of the client is that vendor's exact callback,
-       or when every redirect URI is loopback (the code goes to the user's
-       own machine, e.g. Claude Code). "Oncofiles" is never allowed.
+       ChatGPT, OpenAI, Oncofiles, Zdravomat; case-insensitive, look-alike
+       digits mapped 0→o 1→l 3→e 4→a 5→s, everything but letters removed) is
+       allowed only when every redirect URI of the client is that vendor's
+       exact callback, or when every redirect URI is loopback (the code goes
+       to the user's own machine, e.g. Claude Code). "Oncofiles" and
+       "Zdravomat" are never allowed.
     """
     from oncofiles import config
 

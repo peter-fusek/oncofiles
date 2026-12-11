@@ -6,6 +6,8 @@ Oncofiles is a remote MCP server at:
 https://oncofiles.com/mcp
 ```
 
+The Slovak edition, Zdravomat, is the same server at `https://zdravomat.sk/mcp` ([guide in Slovak](connectors-sk.md)).
+
 Each client signs in with the Google account that is the patient's caregiver in Oncofiles. The connector shows only the user tools: reading documents, lab values, timelines, and your own corrections. Maintenance tools (re-runs, re-OCR, backfills) are not part of the connector.
 
 ## How sign-in works (all clients)
