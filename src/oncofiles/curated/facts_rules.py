@@ -29,8 +29,8 @@ from oncofiles.curated.ocr_markers import strip_charts_pages
 from oncofiles.curated.roman_month import normalise as _rn  # #1168: Roman months
 
 _DT_RE = re.compile(r"(\d{1,2})\.(\d{1,2})\.(\d{4})(?:\s+(\d{1,2}):(\d{2}))?")
-_BORY_ODBER = re.compile(r"Odber:\s*(\d{1,2}\.\d{1,2}\.\d{4}(?:\s+\d{1,2}:\d{2})?)")
-_OKB_ODOBRANE = re.compile(r"Odobran[ée]:\s*(\d{1,2}\.\d{1,2}\.\d{4}(?:\s+\d{1,2}:\d{2})?)")
+_BORY_SAMPLED = re.compile(r"Odber:\s*(\d{1,2}\.\d{1,2}\.\d{4}(?:\s+\d{1,2}:\d{2})?)")
+_OKB_SAMPLED = re.compile(r"Odobran[ée]:\s*(\d{1,2}\.\d{1,2}\.\d{4}(?:\s+\d{1,2}:\d{2})?)")
 _BORY_ITEM = re.compile(
     r"^\s*(?P<label>[^\W\d_][^\[\]{}]{0,60}?)\s*(?:\[(?P<abbr>[^\]]{1,12})\])?\s*"
     r"(?<!\.)\.\.\.(?!\.)\s*"
@@ -446,7 +446,7 @@ def _bory_lines(text: str) -> list[str]:
         if (
             "..." in prev
             and line.strip()
-            and not _BORY_ODBER.search(_rn(line))
+            and not _BORY_SAMPLED.search(_rn(line))
             and (_BORY_OPEN_END.search(prev.rstrip()) or _BORY_CONTINUES.match(line))
         ):
             # inside "[unit" the break is in the middle of the unit: no space
@@ -463,7 +463,7 @@ def parse_bory(pages: list[str], vocab: Vocabulary, *, unreliable: bool = False)
     for page_no, text in enumerate(pages, start=1):
         physical = text.splitlines()
         for line in _bory_lines(text):
-            if m := _BORY_ODBER.search(_rn(line)):
+            if m := _BORY_SAMPLED.search(_rn(line)):
                 when = _iso(m.group(1))
                 continue
             if "..." not in line or _NOT_DATA.match(line):
@@ -507,7 +507,7 @@ def parse_okb(pages: list[str], vocab: Vocabulary, *, unreliable: bool = False) 
             continue
         lines = text.splitlines()
         for idx, line in enumerate(lines):
-            if m := _OKB_ODOBRANE.search(_rn(line)):
+            if m := _OKB_SAMPLED.search(_rn(line)):
                 when = _iso(m.group(1))
             if line.lstrip().startswith("Test") and "Hodnota" in line:
                 in_table = True
@@ -592,7 +592,7 @@ def parse_markdown_table(
         when = None
         cols: list[str] | None = None
         for line in text.splitlines():
-            if m := _OKB_ODOBRANE.search(_rn(line)):
+            if m := _OKB_SAMPLED.search(_rn(line)):
                 when = _iso(m.group(1))
             row = _MD_ROW.match(line)
             if not row:

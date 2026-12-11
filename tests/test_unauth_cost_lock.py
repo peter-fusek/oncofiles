@@ -186,7 +186,7 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     ("/sitemap.xml", "sitemap_xml"): "static XML",
     ("/llms.txt", "llms_txt"): "static text + in-memory tool count",
     ("/llms-sk.txt", "llms_sk_txt"): "static text + in-memory tool count",
-    ("/onkologia", "onkologia_page"): "static HTML",
+    ("/onkologia", "oncology_sk_page"): "static HTML",
     ("/oncology", "oncology_page"): "static HTML",
     ("/navody/ezk", "ezk_guide_sk"): "static HTML (#1248)",
     ("/guides/ezk", "ezk_guide_en"): "static HTML (#1248)",
