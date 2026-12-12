@@ -83,7 +83,7 @@ FIRST_MARKER_MAX_S = 60
 # in ``review_codes``; the dashboard explains each code).
 NO_FOLDER_NOTE = (
     "transcript, but README §2 has no Transcript folder: add the row "
-    "`transcript — prepisy návštev` | `Transcript`, then rename or re-upload the file"
+    "`transcript — prepisy návštev` | `Transcript`; the next run then files it"
 )
 NO_DATE_NOTE = (
     "transcript without a date: put the date in the file name (YYYYMMDD) or on its first line"
