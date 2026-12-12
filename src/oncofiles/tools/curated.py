@@ -45,11 +45,40 @@ from oncofiles.tools._helpers import _caller_email, _get_db, _resolve_patient_id
 
 logger = logging.getLogger(__name__)
 
+# patient_id -> kind -> the patient's last FINISHED job record of that kind
+# that a newer job replaced (#1311). The job registries keep one record per
+# patient, so the automatic stage's clinical job (#1137) used to replace its
+# lab job before anyone could ask for ``auto_lab``. In memory only, like the
+# registries; dropped by ``forget_patient``.
+_job_history: dict[str, dict[str, dict]] = {}
+
+
+class _JobRegistry(dict):
+    """patient_id -> the patient's latest job record (one per patient).
+
+    Replacing a record that is no longer running keeps it in
+    ``_job_history`` under its kind, so ``curated_reocr_status(kind=…)`` can
+    still answer for it. A record that never left ``running`` (a start that
+    was refused and rolled back) is not kept."""
+
+    def __setitem__(self, pid, job) -> None:
+        old = self.get(pid)
+        if isinstance(old, dict) and old is not job and old.get("state") != "running":
+            kind = old.get("kind")
+            if isinstance(kind, str) and kind:
+                _job_history.setdefault(pid, {})[kind] = old
+        super().__setitem__(pid, job)
+
+    def clear(self) -> None:
+        super().clear()
+        _job_history.clear()
+
+
 # patient_id -> {"state": "running", "started": ts, "dry_run": bool, "trigger": str}
 _runs: dict[str, dict] = {}
 # patient_id -> the patient's latest sidecar restore (#806): kind, state, ids,
 # pre_store; only a "running" one blocks or counts in run_active()
-_restoring: dict[str, dict] = {}
+_restoring: dict[str, dict] = _JobRegistry()
 # patient_id -> birth dates (ISO) from the README contract, refreshed by every index
 _readme_births: dict[str, set[str]] = {}
 _lock = asyncio.Lock()
@@ -182,6 +211,42 @@ _NO_WRITE_KINDS = frozenset(
         "chat_scorecard",
     }  # fmt: skip
 )
+
+
+# ── job kinds (#1311): the ONE list of what the registries can hold ─────
+
+# ``_runs`` records carry no kind; ``jobs_active`` reports them as this one.
+CURATED_RUN_KIND = "curated_run"
+# the kinds built at run time: ``f"{family}_retract"`` (``_retract``) and
+# ``f"auto_{stage}"`` (``_auto_job``; equal to ``auto_extract_loop.STAGES``,
+# lock test)
+RETRACT_FAMILIES = ("clinical", "lab")
+AUTO_STAGES = ("lab", "clinical")
+# every kind a ``_reocr_jobs`` record can carry
+REOCR_JOB_KINDS = frozenset(
+    {
+        "reocr",
+        "reread",
+        "reocr_compare",
+        "llm_shadow",
+        "clinical_preview",
+        "clinical_extract",
+        "lab_preview",
+        "lab_extract",
+        "extraction_scorecard",
+        "classify_scorecard",
+        "chat_scorecard",
+        "video_audio",
+        *(f"{family}_retract" for family in RETRACT_FAMILIES),
+        *(f"auto_{stage}" for stage in AUTO_STAGES),
+    }
+)
+# every kind a ``_restoring`` record can carry
+RESTORING_KINDS = frozenset(
+    {"restore", "promote", "confirm_review", "confirm_inbox_review", "fact_review_journal"}
+)
+# what ``curated_reocr_status(kind=…)`` (and so ``ops --status``) accepts
+STATUS_KINDS = REOCR_JOB_KINDS | RESTORING_KINDS | {CURATED_RUN_KIND}
 
 
 def run_active() -> bool:
@@ -339,6 +404,7 @@ def forget_patient(pid: str) -> None:
         _text_reviews,
         _backfill_failures,
         _inflight_pages,
+        _job_history,
     ):
         registry.pop(pid, None)
     for registry in (_runs, _restoring, _reocr_jobs):
@@ -2271,7 +2337,7 @@ async def _index_quietly(db, pid: str) -> bool:
     return True
 
 
-_reocr_jobs: dict[str, dict] = {}
+_reocr_jobs: dict[str, dict] = _JobRegistry()
 
 
 _NOT_OCR = ("application/vnd.google-apps.", "application/vnd.openxmlformats")
@@ -3380,6 +3446,63 @@ async def _status_from_row(db, pid: str, run_row_id: int, kind: str | None) -> d
     return {"state": row.get("status"), "kind": row_kind, "source": "db", "job": row}
 
 
+def _job_view(job: dict) -> dict:
+    return {k: v for k, v in job.items() if k != "task"}
+
+
+def _kept_job(pid: str, kind: str) -> dict | None:
+    """The patient's last finished job of ``kind`` that a newer job replaced."""
+    kept = (_job_history.get(pid) or {}).get(kind)
+    return _job_view(kept) if isinstance(kept, dict) else None
+
+
+def _superseding(job: dict | None) -> dict:
+    """Kind, state and start of the job that replaced a kept one (codes only)."""
+    job = job or {}
+    kind = str(job.get("kind") or "unknown")
+    return {
+        "kind": kind if _STATUS_KIND_RE.match(kind) else "unknown",
+        "state": job.get("state"),
+        "started_at": job.get("started_at"),
+    }
+
+
+def _registry_status(registry: dict, pid: str, kind: str) -> dict:
+    """Status of a kind held by ``registry`` (``_restoring``): the current
+    record when it is of that kind, else the kept one, else ``none`` /
+    ``kind_mismatch`` like a background job (#1311)."""
+    job = registry.get(pid)
+    if job and job.get("kind") == kind:
+        return _job_view(job)
+    kept = _kept_job(pid, kind)
+    if kept is not None:
+        return kept | {"superseded_by": _superseding(job)}
+    if job:
+        return _mismatch(kind, "memory", job, run_row=False)
+    return {"state": "none", "kind": kind}
+
+
+def _curated_run_status(pid: str) -> dict:
+    """The patient's curated run record in codes only (#1311); its report is
+    read with ``curated_folder_status`` (``ops --status run``)."""
+    run = _runs.get(pid)
+    if not run:
+        return {"state": "none", "kind": CURATED_RUN_KIND, "report_tool": "curated_folder_status"}
+    started = run.get("started")
+    return {
+        "state": run.get("state"),
+        "kind": CURATED_RUN_KIND,
+        "dry_run": run.get("dry_run"),
+        "trigger": run.get("trigger"),
+        "started_at": (
+            datetime.fromtimestamp(started, UTC).isoformat()
+            if isinstance(started, int | float)
+            else None
+        ),
+        "report_tool": "curated_folder_status",
+    }
+
+
 async def reocr_status(
     db, pid: str, kind: str | None = None, run_row_id: int | None = None
 ) -> dict:
@@ -3399,7 +3522,15 @@ async def reocr_status(
 
     if run_row_id is not None:
         return await _status_from_row(db, pid, run_row_id, kind)
+    if kind == CURATED_RUN_KIND:
+        return _curated_run_status(pid)
+    if kind in RESTORING_KINDS:
+        return _registry_status(_restoring, pid, kind)
     job = _reocr_jobs.get(pid)
+    if kind is not None and not (job and job.get("kind") == kind):
+        kept = _kept_job(pid, kind)
+        if kept is not None:  # #1311: replaced by a newer job of another kind
+            return kept | {"superseded_by": _superseding(job)}
     if kind is not None and kind in dry_report.KINDS and not (job and job.get("kind") == kind):
         row = await db.get_last_dry_report(patient_id=pid, kind=kind)
         if row is not None:
@@ -6835,7 +6966,11 @@ async def curated_reocr_status(
 
     ``kind`` (e.g. ``reocr``, ``classify_scorecard``; #1067): answer only for a
     job of that kind; another job (in memory or the last re-OCR row) gives
-    ``state: none`` with ``result: kind_mismatch`` and that job's kind.
+    ``state: none`` with ``result: kind_mismatch`` and that job's kind. Every
+    kind in ``STATUS_KINDS`` is accepted (#1311: also the automatic
+    ``auto_lab`` / ``auto_clinical``, the restore / confirm slots and
+    ``curated_run``); a finished job a newer one replaced still answers, with
+    ``superseded_by``. Any other kind: ``unknown kind``.
     A finished dry ``clinical_preview`` / ``lab_preview`` / ``llm_shadow`` job
     survives a deploy as a persisted report (#1240, codes and counts only),
     returned when memory has no job of that kind.
@@ -6846,6 +6981,8 @@ async def curated_reocr_status(
             id is in the job (``run_row_id``) once its report is persisted."""
     if kind is not None and not _STATUS_KIND_RE.match(kind):
         return json.dumps({"error": "invalid kind"})
+    if kind is not None and kind not in STATUS_KINDS:  # #1311: one list of job kinds
+        return json.dumps({"error": "unknown kind", "kinds": sorted(STATUS_KINDS)})
     if run_row_id is not None and (isinstance(run_row_id, bool) or not isinstance(run_row_id, int)
                                    or run_row_id < 1):  # fmt: skip
         return json.dumps({"error": "invalid run_row_id"})
