@@ -2456,6 +2456,18 @@ def _busy(pid: str) -> bool:
     )
 
 
+def _running_job_kind(pid: str) -> str | None:
+    """The kind of the patient's running job (a code: ``curated_run`` or the
+    job's ``kind``), or None when nothing runs. Never a name or an id."""
+    if pid in _runs and _runs[pid].get("state") == "running":
+        return "curated_run"
+    job = _reocr_jobs.get(pid) or {}
+    if job.get("state") == "running":
+        kind = str(job.get("kind") or "unknown")
+        return kind if _STATUS_KIND_RE.match(kind) else "unknown"
+    return None
+
+
 def _public_job(pid: str) -> dict:
     return {k: v for k, v in _reocr_jobs[pid].items() if k != "task"}
 
@@ -3391,7 +3403,16 @@ async def reocr_status(
     if kind is not None and kind in dry_report.KINDS and not (job and job.get("kind") == kind):
         row = await db.get_last_dry_report(patient_id=pid, kind=kind)
         if row is not None:
-            return {"state": row.get("status"), "kind": kind, "source": "db", "job": row}
+            out = {"state": row.get("status"), "kind": kind, "source": "db", "job": row}
+            if job and job.get("state") == "running":
+                # The persisted row is an OLDER finished job; another kind runs
+                # now, so the caller must not read the row as the fresh run.
+                out["stale_hint"] = "different_job_running"
+                running = str(job.get("kind") or "unknown")
+                out["running_now"] = {"kind": running if _STATUS_KIND_RE.match(running)
+                                      else "unknown",
+                                      "started_at": job.get("started_at")}  # fmt: skip
+            return out
     if kind is not None:
         if job and job.get("kind") != kind:
             return _mismatch(kind, "memory", job, run_row=False)
@@ -4039,23 +4060,41 @@ async def curated_llm_extract_preview(
     ids = list(dict.fromkeys(int(i) for i in (document_ids or [])))[:10]
     if not ids:
         return json.dumps({"error": "document_ids is required"})
-    if _reocr_jobs.get(pid, {}).get("state") == "running" or (
-        pid in _runs and _runs[pid].get("state") == "running"
-    ):
-        return json.dumps({"error": "busy: a run, re-OCR, re-read or shadow job is in progress"})
-    docs = [r for r in await db.curated_reocr_candidates(patient_id=pid) if r["id"] in ids]
-    if not docs:
-        return json.dumps({"status": "nothing to do"})
     from oncofiles.curated.llm_extract import EXTRACTOR_VERSION
 
-    _reocr_jobs[pid] = {
+    if running := _running_job_kind(pid):
+        logger.info("llm shadow preview refused: busy kind=%s", running)
+        return json.dumps({"error": f"busy: {running}"})
+    # Reserve the patient's job slot BEFORE any await (no await between the
+    # busy check and this line), so a job starting during the candidates read
+    # sees busy instead of being overwritten; released on every early return.
+    previous = _reocr_jobs.get(pid)
+    _reocr_jobs[pid] = job = {
         "state": "running", "kind": "llm_shadow", "dry_run": True,
         "extractor": EXTRACTOR_VERSION, "started_at": datetime.now(UTC).isoformat(),
         "overrides": _overrides(thinking, sampling, timeout_s, reasoning_marker, parallel_docs,
                                 code_proposals=code_proposals),
         "parallel_docs": llm_extract_call.parallel_docs(parallel_docs),
-        "documents": [{"document_id": d["id"], "category": d.get("category")} for d in docs],
+        "documents": [],
     }  # fmt: skip
+
+    def release() -> None:
+        if _reocr_jobs.get(pid) is not job:
+            return
+        if previous is not None:
+            _reocr_jobs[pid] = previous
+        else:
+            _reocr_jobs.pop(pid, None)
+
+    try:
+        docs = [r for r in await db.curated_reocr_candidates(patient_id=pid) if r["id"] in ids]
+    except Exception:
+        release()
+        raise
+    if not docs:
+        release()
+        return json.dumps({"status": "nothing to do"})
+    job["documents"] = [{"document_id": d["id"], "category": d.get("category")} for d in docs]
     _reocr_jobs[pid]["task"] = asyncio.create_task(
         _llm_shadow_job(db, pid, docs, thinking=thinking, sampling=sampling,
                         timeout_s=timeout_s, reasoning_marker=reasoning_marker,
