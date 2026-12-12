@@ -7158,9 +7158,9 @@
       no_text: ['V súbore sa nenašiel žiadny text.', 'No text was found in the file.'],
       raw_genotype_excluded: ['Surové genetické dáta sa modelu neposielajú; súbor zaraďte ručne.', 'Raw genetic data is never sent to the model; file it by hand.'],
       target_folder_missing: ['Cieľový priečinok pre tento typ chýba.', 'The target folder for this type is missing.'],
-      transcript_no_folder: ['Súbor je prepis návštevy, ale README nemá priečinok Transcript. Doplňte ho do README (časť 2) a súbor premenujte alebo nahrajte znova.', 'The file is a visit transcript, but the README has no Transcript folder. Add it to the README (section 2), then rename or re-upload the file.'],
+      transcript_no_folder: ['Súbor je prepis návštevy, ale README nemá priečinok Transcript. Doplňte ho do README (časť 2); ďalší beh ho potom zaradí sám.', 'The file is a visit transcript, but the README has no Transcript folder. Add it to the README (section 2); the next run then files it.'],
       transcript_no_date: ['Prepis návštevy nemá jednoznačný dátum. Dajte dátum do názvu súboru (RRRRMMDD) alebo na jeho prvý riadok.', 'The visit transcript has no clear date. Put the date in the file name (YYYYMMDD) or on its first line.'],
-      video_no_folder: ['Súbor je video cvičení, ale README nemá priečinok Video. Doplňte ho do README (časť 2) a súbor premenujte alebo nahrajte znova.', 'The file is an exercise video, but the README has no Video folder. Add it to the README (section 2), then rename or re-upload the file.'],
+      video_no_folder: ['Súbor je video cvičení, ale README nemá priečinok Video. Doplňte ho do README (časť 2); ďalší beh ho potom zaradí sám.', 'The file is an exercise video, but the README has no Video folder. Add it to the README (section 2); the next run then files it.'],
       video_no_date: ['Video nemá jednoznačný dátum nahrávania. Dajte dátum do názvu súboru (RRRRMMDD).', 'The video has no clear recording date. Put the date in the file name (YYYYMMDD).'],
       video_too_large: ['Video je príliš veľké na spracovanie. Nahrajte kratšie video alebo menšiu kvalitu.', 'The video is too large to process. Upload a shorter video or a lower quality.'],
       video_unreadable: ['Súbor sa nedá prečítať ako video MP4 / QuickTime.', 'The file cannot be read as an MP4 / QuickTime video.']
