@@ -89,6 +89,11 @@ LOCAL_LLM_MODEL_CLASSIFY: str = os.environ.get("LOCAL_LLM_MODEL_CLASSIFY", "")
 LOCAL_LLM_MODEL_EXTRACT_LAB: str = os.environ.get("LOCAL_LLM_MODEL_EXTRACT_LAB", "")
 LOCAL_LLM_MODEL_EXTRACT_CLINICAL: str = os.environ.get("LOCAL_LLM_MODEL_EXTRACT_CLINICAL", "")
 LOCAL_LLM_MODEL_CHAT: str = os.environ.get("LOCAL_LLM_MODEL_CHAT", "")
+# #1353 phase 5: the LOCAL speech-to-text alias for a curated video's audio
+# (curated/asr.py, LiteLLM's speech-to-text endpoint). Unlike the other tasks an
+# empty value means OFF (never LOCAL_LLM_MODEL, a chat model), and so does an
+# alias the model-list check did not confirm.
+LOCAL_LLM_MODEL_ASR: str = os.environ.get("LOCAL_LLM_MODEL_ASR", "")
 LOCAL_LLM_TIMEOUT_S: float = float(os.environ.get("LOCAL_LLM_TIMEOUT_S", "900"))
 # #925: extra hosts LOCAL_LLM_BASE_URL may point at (comma list, case-insensitive),
 # beyond loopback / RFC1918 / ULA / host.lima.internal / .local .internal .lan.

@@ -856,7 +856,7 @@ async def _mark_patient_curated(patient_id: str, gdrive, folder_id: str) -> bool
     blocked = write_block_reason(gdrive) is not None
     if blocked and patient_id:
         if patient_id not in _curated_patients:
-            logger.info("patient %s: Drive folder is curated — legacy writes disabled", patient_id)
+            logger.info("a patient's Drive folder is curated — legacy writes disabled")
         _curated_patients.add(patient_id)
     return blocked
 
@@ -1142,14 +1142,13 @@ async def _create_patient_clients(
                 # class only (no trace, no URL), never needs_reauth / hard auth.
                 _note_client_unavailable(patient_id, NETWORK_UNAVAILABLE)
                 logger.warning(
-                    "Token refresh for patient %s: %s (%s) — transient, will retry",
-                    patient_id,
+                    "Token refresh: %s (%s) — transient, will retry",
                     NETWORK_UNAVAILABLE,
                     type(exc).__name__,
                 )
                 return None
             _note_client_unavailable(patient_id, "refresh_failed")
-            logger.warning("Token refresh failed for patient %s", patient_id, exc_info=True)
+            logger.warning("Token refresh failed", exc_info=True)
             if _is_refresh_invalid_grant(exc):
                 # #1136: a dead grant (not a network error) also asks for the
                 # reconnect e-mail; the curated path is the only one that

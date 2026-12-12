@@ -198,7 +198,7 @@ class LesionLinksMixin(DatabaseBase):
                 continue
             counts["restored"] += 1
         if counts["restored"]:
-            logger.info("lesion link journal %s: %s", patient_id[:8], counts)
+            logger.info("lesion link journal: %s", counts)
         return counts
 
 

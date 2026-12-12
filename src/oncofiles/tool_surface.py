@@ -174,6 +174,8 @@ OPERATOR_TOOLS: frozenset[str] = frozenset(
         "curated_reread_verify",
         "curated_restore_sidecar",
         "curated_scorecard_report",
+        # #1353: local speech-to-text of filed videos (admin, dry run by default)
+        "curated_video_audio",
         # AI enrichment / backfills (cloud AI is off by default)
         "backfill_activity_log_attribution",
         "backfill_ai_classification",

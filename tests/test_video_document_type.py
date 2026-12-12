@@ -405,8 +405,12 @@ def test_a_bad_answer_is_noted_and_a_down_model_raises(tmp_path, monkeypatch):
         video.describe_frames(fh, video.read_container(fh, path.name), 2)
 
 
-def test_audio_is_phase_two():
-    assert video.transcribe_audio(io.BytesIO(b"")) == (None, "asr_unavailable")
+def test_audio_is_off_without_a_validated_asr_model():
+    """#1353 phase 5: speech-to-text is off until LOCAL_LLM_MODEL_ASR is set and
+    confirmed by the model list (tests/test_1353_video_audio.py covers it on)."""
+    reading = video.transcribe_audio(io.BytesIO(b""))
+    assert reading.state == "asr_unavailable" and reading.segments == []
+    assert reading.engine is None
 
 
 def test_the_temp_file_is_anonymous_under_the_data_dir(tmp_path, monkeypatch):

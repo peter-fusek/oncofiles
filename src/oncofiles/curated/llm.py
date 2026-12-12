@@ -90,6 +90,7 @@ CALLERS = frozenset(
         "chat_scorecard",  # the chat scorecard (#1025)
         "holding_extract",  # ingest transcription of a held trial document (#950)
         "video_frames",  # a keyframe of a rehabilitation / exercise video (curated/video.py)
+        "video_audio",  # a video's own audio, local speech-to-text (curated/asr.py, #1353)
         "other",
     }
 )
@@ -107,8 +108,13 @@ TASKS = (
     "extract_lab",
     "extract_clinical",
     "chat",
+    # #1353: local speech-to-text (curated/asr.py, never ``chat``). The one task
+    # with no fallback: unrouted (env empty, or the alias not confirmed by the
+    # model list) = no transcription at all, never LOCAL_LLM_MODEL.
+    "asr",
 )
 TASK_ENV = {task: f"LOCAL_LLM_MODEL_{task.upper()}" for task in TASKS}
+NO_FALLBACK_TASKS = frozenset({"asr"})
 CALLER_TASKS: dict[str, str | None] = {
     "ocr_ingest": "ocr",
     "ocr_retry": "ocr",
@@ -126,6 +132,7 @@ CALLER_TASKS: dict[str, str | None] = {
     "extract_clinical": "extract_clinical",
     "chat": "chat",
     "chat_scorecard": "chat",  # the scorecard measures what the chat would use
+    "video_audio": "asr",  # only curated/asr.py; off unless routed (NO_FALLBACK_TASKS)
     "other": None,
 }
 
@@ -489,6 +496,13 @@ def configured_routes() -> dict[str, str]:
     out: dict[str, str] = {}
     for task in TASKS:
         alias = str(getattr(config, TASK_ENV[task], "") or "").strip()
+        if alias and alias == config.LOCAL_LLM_MODEL and task in NO_FALLBACK_TASKS:
+            _route_error_once(
+                task, "production_model",
+                "local llm routing (#1162): %s names LOCAL_LLM_MODEL; task=%s stays off",
+                TASK_ENV[task], task,
+            )  # fmt: skip
+            continue
         if not alias or alias == config.LOCAL_LLM_MODEL:
             continue
         if model_override_error(alias, None):
@@ -856,6 +870,8 @@ def chat(
         raise ValueError(f"unknown local-model lane: {lane!r}")
     code = resolve_caller(caller)
     task = CALLER_TASKS.get(code)
+    if task in NO_FALLBACK_TASKS:  # #1353: speech-to-text is never a chat completion
+        raise ValueError(f"caller {code!r} does not send chat completions")
     routed = None  # #1162: the alias the resolver picked (never an explicit model)
     cooled = None  # a routed alias skipped: its task is in the fallback cooldown
     if model is None:
