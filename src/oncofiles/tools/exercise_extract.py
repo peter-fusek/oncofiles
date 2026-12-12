@@ -295,7 +295,7 @@ async def _exercise_job(
             "message": "no birth date known (README contract or patient context): nothing stored",
         })  # fmt: skip
     except Exception as exc:
-        logger.exception("exercise extraction job failed for %s", pid[:8])
+        logger.exception("exercise extraction job failed")
         job.update(state="failed", error=type(exc).__name__, report={"documents": report})
     finally:
         job["finished_at"] = datetime.now(UTC).isoformat()
@@ -427,7 +427,7 @@ async def _start(ctx: Context, document_ids, patient_slug, *, write: bool, repla
             job["pre_store"] = await asyncio.to_thread(make_copy, db, "exercise")
         except Exception as exc:
             reason = str(exc) if isinstance(exc, PreStoreError) else type(exc).__name__
-            logger.error("pre-store copy failed for %s (%s): extraction refused", pid[:8], reason)
+            logger.error("exercise extraction: pre-store copy failed (%s): refused", reason)
             return release(f"refused: pre-store copy failed ({reason}); nothing was written")
     from oncofiles.cloud_guard import local_only
 
