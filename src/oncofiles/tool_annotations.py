@@ -165,6 +165,7 @@ WRITE_TOOLS: frozenset[str] = frozenset(
         "lifecycle_send",  # #1136: sends one e-mail (dry run by default)
         "adoption_digest_send",  # #709: one test digest e-mail (dry run by default)
         "backfill_orphan_prompt_logs",
+        "exercise_video_links",  # #1353: proposed exercise -> video links (dry run first)
         "calendar_auth_enable",
         "compare_labs",
         "consolidate_external_gdrive_files",
