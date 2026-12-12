@@ -43,7 +43,8 @@ from typing import Any
 OPS_PATH = "/ops/mcp"
 
 # --status <kind>: which status tool answers for which job kind.
-_STATUS_TOOL_BY_KIND = {"run": "curated_folder_status"}
+# ``curated_run`` is the kind ``jobs_active`` names a curated run by (#1311)
+_STATUS_TOOL_BY_KIND = {"run": "curated_folder_status", "curated_run": "curated_folder_status"}
 _DEFAULT_STATUS_TOOL = "curated_reocr_status"  # reocr, reread, llm_shadow, clinical_*, compare…
 
 
@@ -68,8 +69,8 @@ def _parser() -> argparse.ArgumentParser:
         metavar="KIND",
         default=None,
         help="poll the status of the patient's last job of KIND "
-        "(run → curated_folder_status; reocr/reread/llm_shadow/clinical_*… → "
-        "curated_reocr_status); needs --patient",
+        "(run or curated_run → curated_folder_status; every other job kind, e.g. "
+        "reocr, auto_lab, auto_clinical, restore → curated_reocr_status); needs --patient",
     )
     p.add_argument(
         "--run-row-id",
