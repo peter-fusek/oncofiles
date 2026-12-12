@@ -68,14 +68,14 @@ def test_read_only_tools_annotated(tools):
     for name in READ_ONLY_TOOLS:
         ann = tools[name].annotations
         assert ann is not None, name
-        assert ann.readOnlyHint is True, name
-        assert ann.destructiveHint is False, name
+        assert ann.read_only_hint is True, name
+        assert ann.destructive_hint is False, name
 
 
 def test_destructive_tools_annotated(tools):
     for name in DESTRUCTIVE_TOOLS:
         ann = tools[name].annotations
-        assert ann is not None and ann.readOnlyHint is False and ann.destructiveHint is True
+        assert ann is not None and ann.read_only_hint is False and ann.destructive_hint is True
 
 
 def test_bulk_export_tools_keep_manual_allow(tools):
@@ -85,13 +85,13 @@ def test_bulk_export_tools_keep_manual_allow(tools):
     # destructiveHint true): never auto-approvable, as before
     for name in EGRESS_TOOLS:
         ann = tools[name].annotations
-        assert ann.readOnlyHint is False and ann.destructiveHint is True, name
+        assert ann.read_only_hint is False and ann.destructive_hint is True, name
 
 
 def test_write_tools_keep_spec_defaults(tools):
     for name in WRITE_TOOLS:
         ann = tools[name].annotations
-        assert ann is None or ann.readOnlyHint is not True, name
+        assert ann is None or ann.read_only_hint is not True, name
 
 
 def test_self_managed_annotations_untouched(tools):
@@ -139,10 +139,10 @@ def test_annotations_reach_the_wire():
             return {t.name: t for t in await client.list_tools()}
 
     wire = asyncio.run(_list())
-    assert wire["list_documents"].annotations.readOnlyHint is True
-    assert wire["query_db"].annotations.readOnlyHint is True
-    assert wire["delete_document"].annotations.destructiveHint is True
+    assert wire["list_documents"].annotations.read_only_hint is True
+    assert wire["query_db"].annotations.read_only_hint is True
+    assert wire["delete_document"].annotations.destructive_hint is True
     export = wire["export_manifest"].annotations  # #1256: spec defaults written out
-    assert export.readOnlyHint is False and export.destructiveHint is True
+    assert export.read_only_hint is False and export.destructive_hint is True
     upload = wire["upload_document"].annotations
-    assert upload is None or upload.readOnlyHint is not True
+    assert upload is None or upload.read_only_hint is not True

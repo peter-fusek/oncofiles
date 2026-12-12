@@ -158,4 +158,4 @@ async def test_registered_read_only():
 
     tools = {t.name: t for t in await mcp.list_tools()}
     ann = tools["curated_scorecard_report"].annotations
-    assert ann.readOnlyHint is True and ann.openWorldHint is False
+    assert ann.read_only_hint is True and ann.open_world_hint is False

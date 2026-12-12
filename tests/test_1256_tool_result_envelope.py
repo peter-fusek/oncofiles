@@ -82,11 +82,11 @@ async def test_override_drops_the_schema_and_keeps_the_text_byte_for_byte():
     our_tool, our_result = await _call(ours, "_demo")
 
     # before: FastMCP's default wraps the string
-    assert plain_tool.outputSchema is not None
+    assert plain_tool.output_schema is not None
     assert plain_result.structured_content == {"result": _demo()}
 
     # after: text only, the same bytes
-    assert our_tool.outputSchema is None
+    assert our_tool.output_schema is None
     assert our_result.structured_content is None
     assert [c.type for c in our_result.content] == ["text"]
     assert our_result.content[0].text == plain_result.content[0].text == _demo()
@@ -113,7 +113,7 @@ async def test_public_mcp_whoami_is_spec_clean(live_server):  # noqa: F811
         result = await c.call_tool("whoami", {}, raise_on_error=False)
 
     assert tools, "expected user tools on /mcp"
-    assert [t.name for t in tools if t.outputSchema is not None] == []
+    assert [t.name for t in tools if t.output_schema is not None] == []
 
     assert not result.is_error
     assert result.structured_content is None

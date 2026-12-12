@@ -9,7 +9,7 @@ import time
 from typing import Any
 
 from fastmcp.server.middleware.middleware import CallNext, Middleware, MiddlewareContext
-from fastmcp.tools.tool import ToolResult
+from fastmcp.tools import ToolResult
 
 from oncofiles.audit_redaction import (
     install_log_redaction,

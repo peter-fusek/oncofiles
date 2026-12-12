@@ -240,4 +240,4 @@ async def test_whoami_registered_read_only():
     patient.register(mcp)
     tool = await mcp.get_tool("whoami")
     assert tool.annotations is not None
-    assert tool.annotations.readOnlyHint is True
+    assert tool.annotations.read_only_hint is True

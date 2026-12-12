@@ -31,13 +31,13 @@ async def test_listed_user_tools_have_title_and_hints(tools):
 async def test_every_tool_states_its_hints(tools):
     for name, t in tools.items():
         a = t.annotations
-        assert a is not None and a.readOnlyHint is not None, name
-        if not a.readOnlyHint:
-            assert a.destructiveHint is not None, name
+        assert a is not None and a.read_only_hint is not None, name
+        if not a.read_only_hint:
+            assert a.destructive_hint is not None, name
 
 
 async def test_folder_status_is_read_only(tools):
     # reads the last run row and the in-memory probe only (#1256 review)
     a = tools["curated_folder_status"].annotations
-    assert a.readOnlyHint is True and a.destructiveHint is False
-    assert a.openWorldHint is False
+    assert a.read_only_hint is True and a.destructive_hint is False
+    assert a.open_world_hint is False

@@ -496,17 +496,17 @@ async def test_tool_annotations():
         return tools[name].annotations
 
     for name in ("search_conversations", "get_conversation", "get_conversation_stats"):
-        assert ann(name).readOnlyHint is True, name
-        assert ann(name).destructiveHint is False, name
+        assert ann(name).read_only_hint is True, name
+        assert ann(name).destructive_hint is False, name
     for name in ("log_conversation", "diary_add", "delete_conversation", "restore_conversation"):
-        assert ann(name).readOnlyHint is False, name
-    assert ann("delete_conversation").destructiveHint is True
+        assert ann(name).read_only_hint is False, name
+    assert ann("delete_conversation").destructive_hint is True
     for name in DIARY_TOOL_NAMES:
-        assert ann(name).openWorldHint is False, name
+        assert ann(name).open_world_hint is False, name
     # A bulk export of the diary is EGRESS: never read-only.
     export = tools["export_manifest"].annotations
-    assert export is None or export.readOnlyHint is not True
-    assert export is None or export.destructiveHint is not False
+    assert export is None or export.read_only_hint is not True
+    assert export is None or export.destructive_hint is not False
 
 
 async def test_diary_tools_are_not_deprecated():

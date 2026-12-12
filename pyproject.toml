@@ -5,7 +5,7 @@ description = "AI-powered medical document management for cancer patients and ca
 license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
-    "fastmcp>=3.1.0",
+    "fastmcp>=4.2.7,<5",
     "anthropic>=0.43.0",
     "pydantic>=2.0",
     "python-dotenv>=1.0.0",

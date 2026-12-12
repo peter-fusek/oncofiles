@@ -418,7 +418,7 @@ def test_registered_as_destructive_and_never_scheduled():
 
     tools = {t.name: t for t in asyncio.run(mcp.list_tools())}
     ann = tools["curated_clinical_retract"].annotations
-    assert ann.readOnlyHint is False and ann.destructiveHint is True
+    assert ann.read_only_hint is False and ann.destructive_hint is True
     # store_document and retract share one removal plan (no duplicated keep logic)
     import inspect
 

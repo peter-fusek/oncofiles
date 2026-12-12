@@ -467,14 +467,13 @@ async def test_server_shutdown_never_leaves_the_sse_flag_set(live_server):
 
 def test_cli_error_line_names_the_mcp_error_code_and_message():
     """#1210: 'request failed: McpError' alone said nothing about the cause."""
-    from mcp.shared.exceptions import McpError
-    from mcp.types import ErrorData
+    from mcp.shared.exceptions import MCPError
 
     from oncofiles.ops import _mcp_error_detail
 
-    exc = McpError(ErrorData(code=408, message="Timed out while waiting\nfor response."))
+    exc = MCPError(code=408, message="Timed out while waiting\nfor response.")
     assert _mcp_error_detail(exc) == " [code 408] Timed out while waiting for response."
-    long = McpError(ErrorData(code=-32603, message="x" * 500))
+    long = MCPError(code=-32603, message="x" * 500)
     assert len(_mcp_error_detail(long)) <= len(" [code -32603] ") + 200
     assert _mcp_error_detail(RuntimeError("boom")) == ""
 

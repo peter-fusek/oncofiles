@@ -4,7 +4,11 @@ The MCP SDK's ``RegistrationHandler`` calls ``await request.json()`` and only
 catches pydantic ``ValidationError``. A body that is not valid JSON therefore
 raises ``json.JSONDecodeError`` and surfaces as ``500 Internal Server Error``
 with a full traceback in the logs — every internet probe of ``/register``
-produced one (checked up to ``mcp`` 1.30.0).
+produced one (checked up to ``mcp`` 1.30.0). Since ``mcp`` 2 the handler
+answers invalid JSON with ``400 invalid_client_metadata`` itself, but it still
+reads a body of any size in full and echoes the JSON parser's message; the
+guard stays for the body cap (413) and a fixed error description (canaries in
+``tests/test_register_guard.py``).
 
 RFC 7591 §3.2.2 says an invalid registration request gets ``400`` with
 ``error = invalid_client_metadata``. This raw-ASGI middleware buffers the

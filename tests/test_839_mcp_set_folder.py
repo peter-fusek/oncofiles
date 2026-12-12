@@ -431,8 +431,8 @@ def test_folder_tools_take_patient_slug_and_keep_their_names():
 async def test_annotations_not_read_only_not_destructive_idempotent():
     tools = {t.name: t for t in await server.mcp.list_tools()}
     ann = tools["gdrive_set_folder"].annotations
-    assert ann.readOnlyHint is False
-    assert ann.destructiveHint is False
-    assert ann.idempotentHint is True
+    assert ann.read_only_hint is False
+    assert ann.destructive_hint is False
+    assert ann.idempotent_hint is True
     doc = tools["gdrive_set_folder"].description
     assert "dashboard wizard" in doc and "PARENT of patient folders is refused" in doc
