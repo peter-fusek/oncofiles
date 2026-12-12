@@ -6,7 +6,8 @@ A reference of the job kinds an operator sees in two places:
 - the `kind` of each entry in the `jobs_active` block of operator `/readiness`.
 
 The code is the source of truth: `src/oncofiles/tools/curated.py`. Every kind
-below is set there. If this page and the code disagree, the code is right and
+below is set there, and `STATUS_KINDS` in that file is the one list of them
+(a test fails when this page or a job record names a kind outside it). If this page and the code disagree, the code is right and
 this page needs a fix.
 
 ## Where a kind shows up
@@ -20,10 +21,16 @@ or null when the record does not say). It never has a patient id, a slug, a
 document id or a file name. The block also has `count` and
 `write_capable_count`. The public `/readiness` answer does not carry it.
 
-`curated_reocr_status` answers for one patient. It reads only `_reocr_jobs`
-and stored `curated_runs` rows of the triggers `reocr`, `reread` and
-`dry_report`. So a kind from `_runs` or `_restoring` is never in its answer:
-such a kind is seen in `jobs_active` only, and only while it runs.
+`curated_reocr_status` answers for one patient and accepts every kind on this
+page (any other kind: `unknown kind`, with the list). A background job kind is
+read from `_reocr_jobs` and stored `curated_runs` rows of the triggers `reocr`,
+`reread` and `dry_report`; a restore / confirm kind from `_restoring`;
+`curated_run` from `_runs` (state, trigger and start only: the report comes
+from `curated_folder_status`). Each registry keeps one record per patient, so
+a finished record that a newer job of another kind replaced is kept per kind
+in memory (#1311): asking for its kind returns it with `superseded_by` (the
+kind, state and start of the job that replaced it). That is how `auto_lab`
+answers after the automatic stage's `auto_clinical` job took its place.
 
 ## How to read the tables
 
@@ -154,7 +161,8 @@ docker exec <app container> python -m oncofiles.ops --status <kind> --patient <s
 - `--status <kind>` needs `--patient <slug>`. No tool name is needed: the CLI
   picks the status tool itself. A tool name given together with `--status` is
   ignored.
-- `--status run` calls `curated_folder_status`. Use it for a curated run.
+- `--status run` (or `curated_run`) calls `curated_folder_status`. Use it for
+  a curated run.
 - Any other kind calls `curated_reocr_status` with that `kind`. The answer is
   then only ever about a job of that kind.
 - `--run-row-id <n>` together with `--status` reads one stored row by id: a dry
@@ -180,14 +188,16 @@ How to read the answer of `--status <kind>`:
   the row's status, for example `ok`, `partial`, `failed` or `interrupted`. A
   stored dry job report also says `"source": "db"`.
 - `"state": "none"`: no job of that kind is known for this patient.
+- A `superseded_by` field: the finished job of that kind, kept in memory
+  after a newer job of another kind replaced it.
 - `"result": "kind_mismatch"`: the patient's latest job is of another kind.
   `found` names that kind, its state and its times, never its report. The CLI
   also prints a note on stderr.
 
-Only the kinds of the "Background jobs" table can answer here. For `restore`,
-`promote`, `confirm_review`, `confirm_inbox_review` and `fact_review_journal`
-the answer is always `none` or `kind_mismatch`: read the result where the
-table says.
+Every kind on this page can answer here. For `restore`, `promote`,
+`confirm_review`, `confirm_inbox_review` and `fact_review_journal` the answer
+is the in-memory record (or `none` / `kind_mismatch`); their full result is
+still where the table says. `--status curated_run` behaves like `--status run`.
 
 To see what runs right now for all patients, read `jobs_active` in the
 operator answer of `/readiness`.
