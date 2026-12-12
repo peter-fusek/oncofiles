@@ -83,6 +83,13 @@ DOC_KEYS = frozenset(
         "crosscheck_pages",
         "value_mismatch",
         "date_mismatch",
+        # #1363: date_mismatch by the LLM fact's own date (counts)
+        "date_mismatch_no_date",
+        "date_mismatch_document_date",
+        "date_mismatch_report_role",
+        "date_mismatch_unparsed",
+        "date_mismatch_unverified_date",
+        "date_mismatch_printed",
         "rule_only",
         "llm_only",
         "llm_no_value",
