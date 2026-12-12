@@ -83,7 +83,10 @@ is the one source, not repeated here.
   `revoked_at`), `device_ingest_tokens` (#1305 Apple Health push token;
   only a keyed hash, nothing deleted, revoke = `revoked_at`),
   `device_source_settings` (#1305 source switch, metric selection, last
-  import counts; disconnect = `enabled = 0`, measurements kept), and the
+  import counts; disconnect = `enabled = 0`, measurements kept),
+  `withings_connections` (#1306 Withings grant, personal use only: tokens
+  AES-GCM sealed, pull checkpoints; disconnect = status + sealed tokens
+  cleared, row and measurements kept), and the
   credentials `oauth_tokens`,
   `patient_tokens`, `mcp_oauth_clients`, `mcp_oauth_tokens`, plus
   `newsletter_subscribers`.

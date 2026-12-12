@@ -171,6 +171,10 @@ TABLES: dict[str, tuple[str, str]] = {
     "public_links": (_A, "public read-only links; token only as keyed hash (#1173)"),
     "device_ingest_tokens": (_A, "device ingest token hashes, Apple Health (#1305)"),
     "device_source_settings": (_A, "device source switch + metric selection (#1305)"),
+    "withings_connections": (
+        _A,
+        "the Withings grant (AES-GCM tokens) and pull checkpoints (#1306, personal use)",
+    ),
     "oauth_tokens": (_A, "Google grant + folder link (credential)"),
     "patient_tokens": (_A, "patient bearer token hashes (credential)"),
     "mcp_oauth_clients": (_A, "registered MCP OAuth apps"),
