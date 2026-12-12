@@ -74,7 +74,10 @@ INDEX_ENGINE = "curated-sidecar"
 #      curated/video.py) is category video, and no fact is ever read from it
 # v35: a row's filename description leaves out an Unknown HospitalName and a
 #      collision suffix (#1256 N4)
-INDEX_VERSION = 35
+# v36: an NOÚ OKB table row reads a power-of-ten unit ("10^9/l", "10*12/l",
+#      "10E 9/l"): WBC / PLT / RBC rows now keep their unit, printed range and
+#      flag instead of leaving the range in the row's rest
+INDEX_VERSION = 36
 TEXT_SOURCE_EXTS = {"md", "txt", "csv", "json"}
 MAX_TEXT_SOURCE_BYTES = 512 * 1024
 _PAGE_RE = re.compile(r"^<!-- page (\d+) -->\s*$", re.M)

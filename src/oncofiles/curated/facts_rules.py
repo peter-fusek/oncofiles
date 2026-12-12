@@ -44,16 +44,25 @@ _BORY_ITEM = re.compile(
 # only stepped over and the flag comes from the printed range alone.
 _BORY_ARROW = {"▲": "▲", "↑": "▲", "^": "▲", "▼": "▼", "↓": "▼"}
 _NUM = r"[<>]?\s*-?\d+(?:[.,]\d+)?"
+# A table unit may start with a digit only in a power-of-ten form ("10^9/l",
+# "10*12/l", "10E 9/l", or "10" with a superscript exponent): an operator or a
+# superscript right after the "10", then the per-volume part. A plain number
+# ("10", "10.70") is never a unit, so a printed range after it stays the range.
+_POW10_UNIT = (
+    r"10(?:\^|\*{1,2}|[eE]\s?)-?\d{1,2}/[^\s\d]\S*"
+    r"|10[⁰¹²³⁴-⁹]+/[^\s\d]\S*"
+)
+_OKB_UNIT = rf"(?:{_POW10_UNIT}|[^\s\d][^\s]*)"
 _OKB_ROW = re.compile(
     # "(?:.*?\S)??" is lazy: a one-letter label ("K") must not swallow the value (#660)
     # the range may follow the value directly: a ratio row prints no unit (#907)
-    rf"^(?P<label>\S(?:.*?\S)??)\s{{2,}}(?P<val>{_NUM})\s+(?P<unit>[^\s\d][^\s]*)?"
+    rf"^(?P<label>\S(?:.*?\S)??)\s{{2,}}(?P<val>{_NUM})\s+(?P<unit>{_OKB_UNIT})?"
     rf"(?:\s*(?P<lo>-?[\d.,]+)\s*-\s*(?P<hi>-?[\d.,]+)|\s*(?P<cmp>[<>]\s*[\d.,]+))?(?P<rest>.*)$"
 )
 # OCR'd sheets sometimes keep one space before the value: accepted only with a
 # unit AND a printed range, so prose never matches (#660).
 _OKB_ROW_LOOSE = re.compile(
-    rf"^(?P<label>[^\W\d_][^\d]*?\S)\s+(?P<val>{_NUM})\s+(?P<unit>[^\s\d][^\s]*)"
+    rf"^(?P<label>[^\W\d_][^\d]*?\S)\s+(?P<val>{_NUM})\s+(?P<unit>{_OKB_UNIT})"
     rf"\s+(?P<lo>-?[\d.,]+)\s*-\s*(?P<hi>-?[\d.,]+)(?P<rest>.*)$"
 )
 _TRAILING_UNSURE = re.compile(r"\s*/?\s*\[\?\]\s*$")
