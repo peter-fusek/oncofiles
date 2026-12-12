@@ -6691,6 +6691,12 @@ async def _chat_question_set(db, pid: str, question_set: str):
         # #1020: q05 / q06 expectations from the patient's own data
         planned = await db.planned_rows(patient_id=pid, from_day=today, limit=1)
         pages = await db.page_texts_like(patient_id=pid, patterns=chs.BLOOD_GROUP_LIKE)
+        # #1353: q15 asks for the exercise program (newest prescription first)
+        exercise_rows = await db.list_exercise_prescriptions(patient_id=pid, limit=50)
+        exercise_doc = next(
+            (r["source_document_id"] for r in exercise_rows if r.get("source_document_id")),
+            None,
+        )
         return chs.build_default(
             catalog,
             institutions,
@@ -6699,6 +6705,7 @@ async def _chat_question_set(db, pid: str, question_set: str):
             today=today,
             planned_ahead=len(planned),
             blood_group_on_record=chs.mentions_blood_group(pages),
+            exercise_document_id=exercise_doc,
         )
     return await asyncio.to_thread(chs.load_file, question_set)
 

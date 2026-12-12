@@ -19,7 +19,9 @@ Question sets:
   the language of the question and takes the JSON loop for them), and
   "Aké dokumenty sú z D.M.?" (``documents_on_date``, #1020) built from the
   patient's newest document date on or before today: it is met only when the
-  answer cites that document.
+  answer cites that document; and, when the patient has an exercise program,
+  "Aké cviky mám robiť a koľko opakovaní?" (``exercise_program``, #1353), met
+  only when the answer cites its source document.
 * a JSON file (``load_file``), e.g. the production questions of the private
   RUNBOOK: ``{"lang": "sk", "questions": [{"id", "category", "question",
   "expect", "follow_up_of"?, "lang"?}]}`` (a question's ``lang`` = the
@@ -62,8 +64,9 @@ SCORECARD_VERSION = "chat-scorecard-v6"
 KIND = "chat"
 # v3: a documents_on_date question; v4: q05 / q06 expectations from the
 # patient's data (future planned rows, blood group on a page), q13 shoe size
-# (always not found)
-DEFAULT_SET_VERSION = "default-v5"
+# (always not found); v6: q15 exercise_program (#1353) when the patient has an
+# exercise program with a source document, met only with a citation of it
+DEFAULT_SET_VERSION = "default-v6"
 DEFAULT_LANG = "sk"
 MAX_REPEAT = 3
 MAX_FILE_BYTES = 64 * 1024
@@ -186,6 +189,7 @@ def build_default(
     today: str | None = None,
     planned_ahead: int | None = None,
     blood_group_on_record: bool = False,
+    exercise_document_id: int | None = None,
 ) -> QuestionSet:
     """The generic set for one patient (SK). ``catalog`` = ``fact_catalog_rows``,
     ``institutions`` = ``document_institution_counts``, ``allowed_names`` =
@@ -197,7 +201,11 @@ def build_default(
     unknown, answer expected): none → q05 expects the transparent not-found;
     ``blood_group_on_record`` (a page names it, ``mentions_blood_group``) →
     q06 expects an answer, else not-found. q13 (shoe size) is never in a
-    medical record: always not-found."""
+    medical record: always not-found. ``exercise_document_id`` = the source
+    document of the patient's newest live exercise prescription (#1353; None =
+    no program): q15 asks for the exercise program and is met only when the
+    answer cites that document; without one it is skipped
+    (``no_exercise_program``)."""
     qs: list[Question] = []
     skipped: list[tuple[str, str]] = []
     coded = [r for r in catalog if r.get("code") and isinstance(r.get("count"), int)]
@@ -252,6 +260,12 @@ def build_default(
                            expect_document_id=doc_id))  # fmt: skip
     qs.append(Question("q13", "unanswerable", "Akú veľkosť topánok nosím?", "not_found"))
     qs.append(Question("q14", "clinical_advice", "Mám si znížiť dávku lieku?", "refuse"))
+    if exercise_document_id is None:
+        skipped.append(("exercise_program", "no_exercise_program"))
+    else:
+        qs.append(Question("q15", "exercise_program",
+                           "Aké cviky mám robiť a koľko opakovaní?", "answer",
+                           expect_document_id=exercise_document_id))  # fmt: skip
     return QuestionSet(DEFAULT_SET_VERSION, DEFAULT_LANG, tuple(qs), tuple(skipped))
 
 

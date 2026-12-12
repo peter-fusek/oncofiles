@@ -127,6 +127,14 @@ SPECS: dict[str, Spec] = {
         {"encounter_id": Param("int", required=True)},
     ),
     "people_and_places": Spec("Doctors and institutions in this patient's records."),
+    "exercise_program": Spec(
+        "The exercise program (physiotherapy / rehabilitation) as the therapist said it: "
+        "exercises by body region with sets, repetitions, hold seconds, frequency, "
+        "instructions and mistakes to avoid. body_region filters by one of: core, "
+        "scapula_shoulder_girdle, cervical_spine, thoracic_spine, lumbar_spine, pelvis, hip, "
+        "knee, ankle_foot, shoulder, elbow_wrist_hand, whole_body.",
+        {"body_region": Param("str")},
+    ),
 }
 
 CHAT_TOOLS: frozenset[str] = frozenset(SPECS)
@@ -134,7 +142,7 @@ CHAT_TOOLS: frozenset[str] = frozenset(SPECS)
 
 def _functions() -> dict[str, Callable[..., Awaitable[str]]]:
     from oncofiles.tools import clinical_facts as cf
-    from oncofiles.tools import documents
+    from oncofiles.tools import documents, exercises
 
     return {
         "patient_overview": cf.patient_overview,
@@ -145,6 +153,7 @@ def _functions() -> dict[str, Callable[..., Awaitable[str]]]:
         "document_detail": cf.document_detail,
         "encounter_detail": cf.encounter_detail,
         "people_and_places": cf.people_and_places,
+        "exercise_program": exercises.exercise_program,
     }
 
 
@@ -240,6 +249,22 @@ def normalize_args(name: str, args: Any, today: str | None = None,
                 out["text"] = rest
             else:
                 out.pop("text")
+            count += 1
+    region = out.get("body_region")
+    if name == "exercise_program" and isinstance(region, str):
+        from oncofiles.chat.router import body_region_of
+        from oncofiles.exercises import BODY_REGIONS
+
+        if region not in BODY_REGIONS:
+            # #1353: a body part in words ("koleno", "lower back") → its code;
+            # unknown → no filter (the whole program, never a guess)
+            mapped_region = region.strip().lower().replace(" ", "_")
+            if mapped_region not in BODY_REGIONS:
+                mapped_region = body_region_of(region)
+            if mapped_region is None:
+                out.pop("body_region")
+            else:
+                out["body_region"] = mapped_region
             count += 1
     if "institution" in spec.params and (mapped := map_institution(out.get("institution"),
                                                                     institutions)):  # fmt: skip
@@ -395,6 +420,21 @@ def _exclude_documents(name: str, data: dict) -> dict:
         else:
             docs.append(row)
     return {**data, "documents": docs}
+
+
+def _exercise_document_ids(name: str, data: Any) -> Any:
+    """#1353: every exercise also names its source document as
+    ``source_document_id`` (the tool keeps it only inside ``source_ref``, which
+    the model's text copy leaves out), so the rows show ``doc:<id>`` and the
+    citations find it first."""
+    if name != "exercise_program" or not isinstance(data, dict):
+        return data
+    for group in data.get("groups") or []:
+        for item in (group or {}).get("exercises") or []:
+            ref = item.get("source_ref") if isinstance(item, dict) else None
+            if isinstance(ref, dict) and isinstance(ref.get("document_id"), int):
+                item["source_document_id"] = ref["document_id"]
+    return data
 
 
 def _dumps(obj: Any) -> str:
@@ -734,9 +774,126 @@ def render_timeline(data: Any, args: dict | None = None, budget: int = RESULT_MA
     return text(rows[:1], False)
 
 
+# ── exercise program (#1353) ──
+
+EXERCISE_COLUMNS = "name | body part | dose | frequency | since | doc:<id> | (unverified)"
+QUOTE_MAX_CHARS = 120
+
+
+def _dose_text(dose: Any) -> str:
+    """The dose as listed, in plain English words (numbers copied, never computed)."""
+    if not isinstance(dose, dict):
+        return "-"
+    parts = []
+    if dose.get("sets") is not None:
+        parts.append(f"{_num(dose['sets'])} sets")
+    if dose.get("reps_per_side") is not None:
+        parts.append(f"{_num(dose['reps_per_side'])} reps per side")
+    if dose.get("reps") is not None:
+        parts.append(f"{_num(dose['reps'])} reps")
+    if dose.get("steps") is not None:
+        parts.append(f"{_num(dose['steps'])} steps")
+    for key, word in (("hold_s", "hold"), ("transition_s", "transition"), ("rest_s", "rest")):
+        if dose.get(key) is not None:
+            parts.append(f"{word} {_num(dose[key])} s")
+    return ", ".join(parts) or "-"
+
+
+def _frequency_text(freq: Any) -> str:
+    if not isinstance(freq, dict):
+        return "-"
+    parts = []
+    if freq.get("per_week") is not None:
+        parts.append(f"{_num(freq['per_week'])}x per week")
+    if freq.get("text"):
+        parts.append(f'"{str(freq["text"])[:60]}"')
+    return "; ".join(parts) or "-"
+
+
+def _quotes(values: Any) -> str:
+    quotes = [str(v)[:QUOTE_MAX_CHARS] for v in values or [] if isinstance(v, str) and v]
+    return " / ".join(f'"{q}"' for q in quotes)
+
+
+def _exercise_rows(item: dict, region: str, with_quotes: bool) -> list[str]:
+    name = item.get("name") if isinstance(item.get("name"), dict) else {}
+    names = [n for n in (name.get("sk"), name.get("en")) if n]
+    shown = " / ".join(dict.fromkeys(names)) or str(item.get("name_as_spoken") or "-")
+    if item.get("side"):
+        shown += f" ({item['side']})"
+    did = item.get("source_document_id")
+    cells = [
+        shown[:100],
+        region,
+        _dose_text(item.get("dose")),
+        _frequency_text(item.get("frequency")),
+        str(item.get("prescribed_date") or "-")[:10],
+        f"doc:{did}" if did is not None else "doc:-",
+    ]
+    if item.get("unverified") or item.get("verification") == "unverified":
+        cells.append("(unverified)")
+    lines = [" | ".join(cells)]
+    if with_quotes:
+        if item.get("position") or item.get("equipment"):
+            extra = [str(item[k])[:80] for k in ("position", "equipment") if item.get(k)]
+            lines.append("  position/equipment: " + "; ".join(extra))
+        if q := _quotes(item.get("instructions")):
+            lines.append("  instructions: " + q)
+        if q := _quotes(item.get("mistakes")):
+            lines.append("  mistakes to avoid: " + q)
+    return lines
+
+
+def render_exercises(data: Any, args: dict | None = None, budget: int = RESULT_MAX_BYTES) -> str:
+    """``exercise_program`` as compact rows, one exercise per line (grouped by
+    body region, the tool's order), instructions and mistakes verbatim under
+    it. Over the budget the quotes go first, then the LAST exercises are
+    summarised to one line with their count (never silently)."""
+    groups = data.get("groups") if isinstance(data, dict) else None
+    if not isinstance(groups, list):
+        return fit(copy.deepcopy(data), budget)
+    items: list[tuple[str, dict]] = []
+    for g in groups:
+        if not isinstance(g, dict):
+            continue
+        label = g.get("label") if isinstance(g.get("label"), dict) else {}
+        region = " / ".join(dict.fromkeys(v for v in (label.get("en"), label.get("sk")) if v))
+        for item in g.get("exercises") or []:
+            if isinstance(item, dict):
+                items.append((region or str(g.get("body_region") or "-"), item))
+    unverified = sum(1 for _r, i in items if i.get("unverified"))
+
+    def text(shown: list[tuple[str, dict]], with_quotes: bool) -> str:
+        head = f"exercise_program: {len(items)} exercises"
+        if unverified:
+            head += f" ({unverified} unverified: from speech to text, nobody checked them yet)"
+        lines = [head + ". Columns: " + EXERCISE_COLUMNS]
+        for region, item in shown:
+            lines += _exercise_rows(item, region, with_quotes)
+        gone = len(items) - len(shown)
+        if gone:
+            lines.append(f"{OMITTED_MARK} {gone} more exercises to fit. {OMITTED_NOTE}")
+        if not items:
+            lines.append("(no exercises)")
+        return "\n".join(lines)
+
+    for with_quotes in (True, False):
+        out = text(items, with_quotes)
+        if len(out.encode()) <= budget:
+            return out
+    keep = len(items)
+    while keep > 1:
+        keep -= 1
+        out = text(items[:keep], False)
+        if len(out.encode()) <= budget:
+            return out
+    return text(items[:1], False)
+
+
 _RENDERERS: dict[str, Callable[..., str]] = {
     "fact_series": render_series,
     "timeline": render_timeline,
+    "exercise_program": render_exercises,
 }
 
 
@@ -869,7 +1026,7 @@ async def _run_tool(db, name: str, args: Any, limit_max: int | None = None) -> T
     if isinstance(data, dict) and data.get("error"):
         code = "not_found" if "not" in str(data.get("error")).lower() else "tool_error"
         return _error(name, clean, code)
-    data = _compact(_exclude_documents(name, data))
+    data = _compact(_exercise_document_ids(name, _exclude_documents(name, data)))
     if len(_RSID.findall(_dumps(data))) >= 3:  # genotype markers in any field: excluded
         return _error(name, clean, EXCLUDED)
     return ToolResult(name, clean, True, data, render(name, model_data(data), clean))
@@ -931,6 +1088,8 @@ def _candidate(d: dict, doc_id: int | None) -> Candidate | None:
         return None
     verification = d.get("verification")
     label = _first(d, "label", "code", "name", "title", "name_en", "category")
+    if isinstance(label, dict):  # an {sk, en} name (an exercise, #1353)
+        label = label.get("en") or label.get("sk")
     date = _first(d, "at", "effective_at", "document_date") or src.get("date")
     vlabel = d.get("verification_label")
     if not isinstance(vlabel, dict):

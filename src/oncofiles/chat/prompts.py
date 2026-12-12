@@ -25,7 +25,8 @@ from oncofiles.chat import language
 # v6: the grounding regeneration changes only the offending sentence, same length;
 # v7: a long document list shows the newest rows only (LIST_PREVIEW_NOTE, #1063);
 # v8: an uncited JSON answer is asked again on a page-text search (TEXT_SEARCH_NOTE, #1071)
-PROMPT_REVISION = "chat-prompts-v8"
+# v9: the exercise program route (EXERCISE_ANSWER_NOTE, #1353)
+PROMPT_REVISION = "chat-prompts-v9"
 ANSWER_MAX_WORDS = 120
 
 DATA_OPEN = "<<<DATA"
@@ -348,6 +349,20 @@ DATE_ANSWER_NOTE = (
     "(neighbouring day; a document is often dated a day after the visit or the sample). "
     "For each asked day name its documents and events with their date and document id, and "
     "say whether the date is exact or a neighbouring day. A day with none: say so."
+)
+
+
+# the exercises route (#1353): the exercise program as the therapist said it
+EXERCISE_ANSWER_NOTE = (
+    "The tool data is the patient's exercise program as the therapist said it at a visit, "
+    "one exercise per line (name, body part, dose, frequency, since, document id). Answer "
+    "about the exercises the question asks for: name each with its body part, its dose "
+    "(sets, repetitions, hold seconds, steps) and how often, copied exactly from its line, "
+    "and the document id like [doc 12]; quote instructions or mistakes to avoid only when "
+    "asked. Call every exercise marked (unverified) unverified: it comes from speech to "
+    "text and nobody has checked it yet. Never recommend, add, drop or change an exercise, "
+    "a dose or a frequency. When the question names a body part or an exercise the data "
+    "does not hold, say so and name the body parts it does hold."
 )
 
 
