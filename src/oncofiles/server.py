@@ -11377,6 +11377,11 @@ integrations.register(mcp)
 outreach.register(mcp)
 exercises.register(mcp)
 
+# #1353: operator tool proposing exercise -> video links (tools/exercise_videos.py)
+from oncofiles.tools import exercise_videos  # noqa: E402
+
+exercise_videos.register(mcp)
+
 # #608: readOnlyHint / destructiveHint from the declarative classification.
 from oncofiles.tool_annotations import ToolAnnotationTransform  # noqa: E402
 

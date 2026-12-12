@@ -230,6 +230,8 @@ OPERATOR_TOOLS: frozenset[str] = frozenset(
         "lifecycle_send",
         # one-off test of the weekly adoption digest (#709)
         "adoption_digest_send",
+        # #1353: propose links from prescribed exercises to the patient's videos
+        "exercise_video_links",
         # deprecated: Oncoteam sunset (#721)
         "add_activity_log",
         "add_research_entry",
