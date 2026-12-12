@@ -650,6 +650,26 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
         ),
     )
 
+    # #1306: Withings pull, personal use only. The loop always runs, but a pass
+    # reads nothing while WITHINGS_ENABLED (and its settings) is off (default)
+    # or no listed patient has connected. Each pull under _sync_semaphore.
+    from oncofiles import withings as _withings
+    from oncofiles.withings import JOB_ID as WITHINGS_PULL_JOB
+    from oncofiles.withings import withings_pull_loop
+
+    if os.environ.get("WITHINGS_ENABLED", "").strip() == "true" and not _withings.enabled():
+        logger.warning(
+            "withings: WITHINGS_ENABLED is true but missing: %s",
+            ", ".join(_withings.missing_settings()),
+        )
+    withings_task, _ = scheduler_singleton.ensure_background_loop(
+        WITHINGS_PULL_JOB,
+        lambda: asyncio.create_task(
+            # literal job name: the #925 lock reads it (== WITHINGS_PULL_JOB, tested)
+            local_only_task("withings_pull", withings_pull_loop)(db, _sync_semaphore)
+        ),
+    )
+
     # #1162: per-task model routing. Each configured LOCAL_LLM_MODEL_<TASK> alias
     # is checked once against the LiteLLM model list (a GET of /models, never a
     # completion, so nothing is warmed up or loaded); until it is confirmed the
@@ -741,6 +761,7 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
             (AUTO_EXTRACT_JOB, auto_extract_task),
             (GMAIL_IMPORT_JOB, gmail_import_task),
             (CALENDAR_IMPORT_JOB, calendar_import_task),
+            (WITHINGS_PULL_JOB, withings_task),
             (signal_channel.JOB_ID, signal_task),
         ):
             if scheduler_singleton.release_background_loop(_name, _task):
@@ -7256,7 +7277,7 @@ async def api_list_patients(request: Request) -> JSONResponse:
         # #1173: active patients shared with the caller read-only (accepted
         # invitations). Never the owner's address; the dashboard shows them
         # read-only like an admin's view.
-        from oncofiles import sharing
+        from oncofiles import sharing, withings
 
         grants = await sharing.viewer_grants(
             db_inst, email, sub_hash=_get_dashboard_sub_hash(request)
@@ -7277,6 +7298,9 @@ async def api_list_patients(request: Request) -> JSONResponse:
                 # server refuses an admin's read-only view of another one).
                 # #1026: and only for a caller the go-live allowlist lists
                 "chat_enabled": chat_dashboard.available_to(email),
+                # #1306: own patients the Withings connector serves (personal
+                # use only; empty while it is off or nobody is listed)
+                "withings_patients": withings.allowed_patient_ids(own),
                 # the account's stored language (the dashboard language on return)
                 "ui_lang": ui_pref["lang"] if ui_pref else None,
                 "ui_lang_source": ui_pref["lang_source"] if ui_pref else None,
@@ -9121,6 +9145,209 @@ async def ingest_apple_health(request: Request) -> Response:
     return JSONResponse(
         {"ok": True, "read": mapped.counts, "items": len(mapped.items), **stored},
         headers={"Cache-Control": "no-store"},
+    )
+
+
+# ── Withings (#1306): personal use only, listed patients only ────────────────
+
+
+def _withings_hidden(request: Request) -> bool:
+    """True while the Withings connector is off (``WITHINGS_ENABLED`` and its
+    settings): the routes raise the app's unknown-path 404 before anything
+    else (env only: no header, no body, no DB), as a disabled chat route does
+    (#1023). A patient not on ``WITHINGS_ALLOWED_PATIENTS`` gets the same 404
+    after the ACL."""
+    from oncofiles import withings
+
+    return not withings.enabled()
+
+
+def _withings_response(result: dict) -> JSONResponse:
+    from oncofiles import withings
+
+    if result.get("ok"):
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    code = str(result.get("code") or "bad_request")
+    return JSONResponse(
+        {"error": code},
+        status_code=withings.STATUS_BY_CODE.get(code, 400),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@mcp.custom_route("/api/withings", methods=["GET"])
+async def api_withings(request: Request) -> JSONResponse:
+    """The Withings card (#1306): connection state and the last pull (counts
+    only). Flag → auth → the #867 ACL → the #921 write refusal (owner only) →
+    the patient allowlist (anyone else: the unknown-path 404). Never a token."""
+    if _withings_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    from oncofiles import withings
+    from oncofiles.hidden_routes import unknown_path
+
+    if not await withings.patient_allowed(db_inst, patient_id):
+        raise unknown_path()
+    try:
+        state = await withings.status(db_inst, patient_id)
+    except Exception:
+        logger.exception("API withings error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse({"available": True, **state}, headers={"Cache-Control": "no-store"})
+
+
+async def _withings_write_target(request: Request):
+    """JSON body, the #867 body ACL, the #921 write refusal, same origin, the
+    patient allowlist. Returns ``(db, patient_id)`` or a refusal response (a
+    patient not on the list raises the unknown-path 404)."""
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(
+        request, db_inst, str(body.get("patient_id") or "")
+    )
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    from oncofiles import withings
+    from oncofiles.hidden_routes import unknown_path
+
+    if not await withings.patient_allowed(db_inst, patient_id):
+        raise unknown_path()
+    return db_inst, patient_id
+
+
+@mcp.custom_route("/api/withings/connect", methods=["POST"])
+async def api_withings_connect(request: Request) -> JSONResponse:
+    """Start the Withings OAuth link (#1306). Body ``{patient_id}``. Answers
+    ``{ok, authorize_url}``; the state is signed, single use, valid ten
+    minutes and bound to THIS dashboard session (the callback checks it)."""
+    if _withings_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _withings_write_target(request)
+    if isinstance(target, Response):
+        return target
+    _db_inst, patient_id = target
+    from oncofiles import withings
+
+    parsed = _parse_session_token(_dashboard_session_token(request))
+    if parsed is None or not parsed[2]:
+        return _withings_response({"ok": False, "code": "session_required"})
+    state = withings.make_state(patient_id, parsed[2])
+    return _withings_response({"ok": True, "authorize_url": withings.authorize_url(state)})
+
+
+@mcp.custom_route("/api/withings/disconnect", methods=["POST"])
+async def api_withings_disconnect(request: Request) -> JSONResponse:
+    """Forget the Withings grant (#1306): status disconnected, the sealed
+    tokens cleared, no further pulls. Stored measurements stay. Body
+    ``{patient_id}``; the owner only."""
+    if _withings_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _withings_write_target(request)
+    if isinstance(target, Response):
+        return target
+    db_inst, patient_id = target
+    from oncofiles import withings
+
+    try:
+        result = await withings.disconnect(
+            db_inst, patient_id=patient_id, email=_get_dashboard_email(request)
+        )
+    except Exception:
+        logger.exception("API withings disconnect error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _withings_response(result)
+
+
+@mcp.custom_route("/oauth/withings/callback", methods=["GET"])
+async def withings_oauth_callback(request: Request) -> Response:
+    """Withings sends the browser back here with ``code`` and ``state`` (#1306).
+
+    A top-level GET, so the ``SameSite=Lax`` session cookie rides along. The
+    state must be valid, unused, unexpired and minted for THIS session; then
+    the #867 ACL, the #921 write refusal and the patient allowlist. Anything
+    wrong is the unknown-path 404. The code (valid 30 s) is exchanged at once
+    and the sealed grant stored; the browser goes back to the dashboard with
+    ``?withings=connected|denied|failed`` (a code only, never a token).
+    """
+    if _withings_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    import hmac as _hmac
+
+    from starlette.responses import RedirectResponse
+
+    from oncofiles import withings
+    from oncofiles.hidden_routes import unknown_path
+
+    payload = withings.verify_state(request.query_params.get("state"))
+    parsed = _parse_session_token(_dashboard_session_token(request))
+    if (
+        payload is None
+        or parsed is None
+        or not parsed[2]
+        or not _hmac.compare_digest(parsed[2], payload["tid"])
+    ):
+        logger.info("withings: callback refused (state)")
+        raise unknown_path()
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    patient_id, acl_err = await _dashboard_body_patient(request, db_inst, payload["pid"])
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    if not await withings.patient_allowed(db_inst, patient_id):
+        raise unknown_path()
+    code = request.query_params.get("code") or ""
+    if request.query_params.get("error") or not code:
+        outcome = "denied"
+    else:
+        try:
+            result = await withings.complete_connect(
+                db_inst, patient_id=patient_id, code=code, email=_get_dashboard_email(request)
+            )
+        except Exception as exc:
+            logger.error("withings: connect failed (%s)", type(exc).__name__)
+            result = "internal"
+        outcome = "connected" if result == "connected" else "failed"
+    return RedirectResponse(
+        f"/dashboard?withings={outcome}", status_code=302, headers={"Cache-Control": "no-store"}
     )
 
 

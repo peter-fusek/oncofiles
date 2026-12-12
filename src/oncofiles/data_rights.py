@@ -160,6 +160,9 @@ REGISTRY: tuple[TableRule, ...] = (
     # the source switch, metric selection and last import counts (exported)
     _direct("device_ingest_tokens", False, "device ingest token hashes (credential)"),
     _direct("device_source_settings", True, "device sources: switch, metrics, last import"),
+    # #1306 Withings (personal use): state, times and pull counts are exported;
+    # the sealed tokens (*_enc) and the caller hash (*_hash) are left out
+    _direct("withings_connections", True, "Withings connection: state, times, pull counts"),
     # chat over Signal (#1032): the number only as keyed hash + AES-GCM, never exported
     _direct("signal_link_codes", False, "one-time Signal link code hashes (credential)"),
     _direct("signal_bindings", True, "connected Signal senders: times and state only"),
