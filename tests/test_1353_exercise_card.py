@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
@@ -363,9 +365,10 @@ async def test_demo_twin_has_the_real_shape(card):
     for group in demo["groups"]:
         assert set(group) == set(real["groups"][0])
         for ex in group["exercises"]:
-            assert set(ex) == set(real_item)
+            # demo rows add English twins of the therapist's words; nothing else
+            assert set(ex) - set(demo_dashboard.EXERCISE_TWIN_KEYS) == set(real_item)
             assert set(ex["dose"]) == set(real_item["dose"])
-            assert set(ex["frequency"]) == set(real_item["frequency"])
+            assert set(ex["frequency"]) - {"text_en"} == set(real_item["frequency"])
             assert set(ex["source_ref"]) == set(real_item["source_ref"])
             assert set(ex["speakable"]) == {"sk", "en"} and ex["speakable"]["sk"]
             assert ex["source_ref"]["dashboard_url"].startswith("https://oncofiles.com/demo#doc=")
@@ -438,3 +441,96 @@ def test_markup_has_both_languages():
     )
     for sk, en in pairs:
         assert f"'{sk}', '{en}'" in block, sk
+
+
+async def test_real_answer_has_no_english_twins(card):
+    """Real rows stay as spoken: the route never adds a ``*_en`` twin."""
+    db, _ = card
+    real = _json(await _get(db, "ex-card-a", email=A_EMAIL))
+    for group in real["groups"]:
+        for ex in group["exercises"]:
+            assert not [k for k in ex if k.endswith("_en")]
+            assert "text_en" not in ex["frequency"]
+
+
+def test_demo_free_text_has_english_twins():
+    demo = demo_dashboard._exercise_program_demo()
+    items = [ex for g in demo["groups"] for ex in g["exercises"]]
+    for ex in items:
+        for key in ("position", "equipment"):
+            if ex[key]:
+                assert ex[f"{key}_en"] and ex[f"{key}_en"] != ex[key], key
+        for key in ("instructions", "mistakes"):
+            if ex[key]:
+                assert len(ex[f"{key}_en"]) == len(ex[key]), key
+                assert all(en != sk for en, sk in zip(ex[f"{key}_en"], ex[key], strict=True))
+        if ex["frequency"]["text"]:
+            assert ex["frequency"]["text_en"] != ex["frequency"]["text"]
+        # read aloud in English uses the English twins, never the Slovak quotes
+        for quote in ex["instructions"] + ex["mistakes"]:
+            assert quote not in ex["speakable"]["en"]
+            assert quote in ex["speakable"]["sk"]
+        for quote in ex["instructions_en"] + ex["mistakes_en"]:
+            assert quote in ex["speakable"]["en"]
+
+
+def test_demo_source_is_cited_by_page_not_by_time():
+    """The demo source is a one-page PDF: a page, never a recording time."""
+    demo = demo_dashboard._exercise_program_demo()
+    for g in demo["groups"]:
+        for ex in g["exercises"]:
+            assert ex["source_ref"]["page"] == 1
+            assert ex["source_ref"]["offset_s"] is None
+
+
+def test_source_chip_names_page_and_recording_time():
+    block = _js_block()
+    start = block.index("function exerciseSourceChip")
+    chip = block[start : block.index("function exerciseEditForm")]
+    assert "' · s. '" in chip and "' · p. '" in chip
+    assert "' · čas '" in chip and "' · at '" in chip
+    # a bare "· 1:00" (no word) is gone
+    assert "' · ' + Math.floor" not in chip
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_source_chip_renders_unambiguous_text():
+    block = _js_block()
+    start = block.index("    // The therapist's words stay")
+    helpers = block[start : block.index("function exerciseEditForm")]
+    script = (
+        "var dashLang = 'en';"
+        "function setI18n(el, sk, en) { el.sk = sk; el.en = en; return el; }"
+        "var document = { createElement: function () { return {"
+        "  setAttribute: function () {}, appendChild: function () {} }; } };"
+        + helpers
+        + "var out = [];"
+        "function chip(ref) { var c = exerciseSourceChip({source_ref: ref}); return [c.sk, c.en]; }"
+        "var label = {sk: 'Prepis návštevy', en: 'Visit transcript'};"
+        "out.push(chip({document_id: 3, label: label, date: '2027-02-11', offset_s: 60}));"
+        "out.push(chip({document_id: 3, label: label, offset_s: 3725}));"
+        "out.push(chip({document_id: 3, label: label, date: '2027-02-11', page: 2}));"
+        "out.push(chip({document_id: 3, label: label, page: 4, offset_s: 47}));"
+        "out.push(chip({document_id: 3, label: label}));"
+        "out.push(exerciseTwin({position: 'kľak', position_en: 'kneeling'}, 'position'));"
+        "out.push(exerciseTwin({position: 'kľak'}, 'position'));"
+        "console.log(JSON.stringify(out));"
+    )
+    res = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+    assert res.returncode == 0, res.stderr
+    out = json.loads(res.stdout)
+    assert out[0] == [
+        "Zdroj: Prepis návštevy · 2027-02-11 · čas 1:00",
+        "Source: Visit transcript · 2027-02-11 · at 1:00",
+    ]
+    assert out[1] == [
+        "Zdroj: Prepis návštevy · čas 1:02:05",
+        "Source: Visit transcript · at 1:02:05",
+    ]
+    assert out[2] == [
+        "Zdroj: Prepis návštevy · 2027-02-11 · s. 2",
+        "Source: Visit transcript · 2027-02-11 · p. 2",
+    ]
+    assert out[3] == ["Zdroj: Prepis návštevy · čas 0:47", "Source: Visit transcript · at 0:47"]
+    assert out[4] == ["Zdroj: Prepis návštevy", "Source: Visit transcript"]
+    assert out[5] == "kneeling" and out[6] == "kľak"

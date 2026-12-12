@@ -940,12 +940,16 @@ def _onboarding_demo() -> dict:
 
 
 # #1353: the invented exercise program. Source = the invented discharge summary
-# (id 7, its follow-up visit).
+# (id 7, its follow-up visit; a one-page PDF, so the source is cited by page,
+# never by a recording time). The free-text fields are the therapist's words in
+# Slovak; demo rows also carry ``*_en`` twins (``EXERCISE_TWIN_KEYS``) that the
+# card shows in English. Real rows stay as spoken and never have them.
 _EXERCISE_SOURCE_DOC = 7
 _EXERCISE_NOTE = (
     "Ukážka: vymyslený program. Oncofiles cviky ani dávky neodporúča.",
     "Demo: an invented program. Oncofiles does not recommend exercises or doses.",
 )
+EXERCISE_TWIN_KEYS = ("position_en", "equipment_en", "instructions_en", "mistakes_en")
 _EXERCISE_ROWS: list[dict] = [
     {
         "id": 901,
@@ -957,12 +961,15 @@ _EXERCISE_ROWS: list[dict] = [
         "body_region": "core",
         "side": "alternating",
         "position": "ležanie na chrbte, kolená hore",
+        "position_en": "lying on the back, knees up",
         "sets": 3,
         "reps_per_side": 10,
         "hold_s": 3.0,
         "frequency_per_week": 3.0,
         "instructions": ["Driek stále pritlačený k podložke", "Pomaly a s výdychom"],
+        "instructions_en": ["Lower back pressed to the mat all the time", "Slowly, breathing out"],
         "mistakes": ["Neprehýbať sa v driekovej chrbtici"],
+        "mistakes_en": ["Do not arch the lower back"],
         "verification": "unverified",
     },
     {
@@ -975,12 +982,15 @@ _EXERCISE_ROWS: list[dict] = [
         "body_region": None,
         "side": "alternating",
         "position": "kľak na štyroch",
+        "position_en": "on all fours",
         "sets": 2,
         "reps_per_side": 8,
         "hold_s": 5.0,
         "frequency_per_week": 3.0,
         "instructions": ["Chrbát rovný ako stôl"],
+        "instructions_en": ["Back flat as a table"],
         "mistakes": ["Nedvíhať nohu príliš vysoko"],
+        "mistakes_en": ["Do not lift the leg too high"],
         "verification": "verified",
     },
     {
@@ -993,11 +1003,15 @@ _EXERCISE_ROWS: list[dict] = [
         "body_region": "hip",
         "side": "both",
         "equipment": "odporová guma nad kolenami",
+        "equipment_en": "resistance band above the knees",
         "sets": 2,
         "steps": 10,
         "frequency_text": "každý druhý deň",
+        "frequency_text_en": "every other day",
         "instructions": ["Kolená mierne pokrčené"],
+        "instructions_en": ["Knees slightly bent"],
         "mistakes": ["Nepribližovať kolená k sebe"],
+        "mistakes_en": ["Do not let the knees come together"],
         "verification": "unverified",
     },
 ]
@@ -1020,21 +1034,22 @@ def _exercise_program_demo() -> dict:
         "sets": None, "reps": None, "reps_per_side": None, "steps": None, "hold_s": None,
         "transition_s": None, "rest_s": None, "frequency_text": None,
         "frequency_per_week": None, "instructions": [], "mistakes": [],
+        "position_en": None, "equipment_en": None, "frequency_text_en": None,
+        "instructions_en": [], "mistakes_en": [],
     }  # fmt: skip
     label = {lang: vocab.label("document_category", "discharge", lang) for lang in ("sk", "en")}
     items = []
     for n, raw in enumerate(_EXERCISE_ROWS):
         row = {**defaults, **raw, "prescribed_date": "2027-02-11"}
-        row["source_offset_s"] = 60.0 * (n + 1)
         region, region_source = exercises.effective_region(row)
         vlabel = verification_label(row["verification"], "demo")
         ref = {key: None for key in source_refs.SOURCE_KEYS}
         ref.update(
             document_id=_EXERCISE_SOURCE_DOC, label=label, category="discharge",
-            date="2027-02-11", date_kind="event", date_precision="day",
+            page=1, date="2027-02-11", date_kind="event", date_precision="day",
             verification=row["verification"], verification_label=vlabel,
             dashboard_url=source_refs.dashboard_url(_EXERCISE_SOURCE_DOC, None, demo=True),
-            offset_s=row["source_offset_s"],
+            offset_s=None,
         )  # fmt: skip
         side = row["side"]
         item = {
@@ -1067,9 +1082,20 @@ def _exercise_program_demo() -> dict:
             "videos": [],
             "transcripts": [],
         }
+        for key in EXERCISE_TWIN_KEYS:
+            if row[key]:
+                item[key] = list(row[key]) if isinstance(row[key], list) else row[key]
+        if row["frequency_text_en"]:
+            item["frequency"]["text_en"] = row["frequency_text_en"]
         speak = {**item, **item["dose"], "frequency_per_week": row["frequency_per_week"],
                  "frequency_text": row["frequency_text"]}  # fmt: skip
-        item["speakable"] = {lang: exercises.speakable(speak, lang) for lang in ("sk", "en")}
+        speak_en = {**speak, "frequency_text": row["frequency_text_en"] or row["frequency_text"]}
+        for key in ("position", "equipment", "instructions", "mistakes"):
+            speak_en[key] = row[key + "_en"] or row[key]
+        item["speakable"] = {
+            "sk": exercises.speakable(speak, "sk"),
+            "en": exercises.speakable(speak_en, "en"),
+        }
         items.append((row, item))
     items.sort(key=lambda pair: exercises.item_order(pair[0]))
     groups: dict = {}
