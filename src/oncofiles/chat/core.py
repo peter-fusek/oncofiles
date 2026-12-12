@@ -445,6 +445,10 @@ async def _frame(db, pid: str) -> Frame:
     )
     for terms in [*vocab.institutions.values(), *vocab.codes.values()]:
         allowed |= router.name_tokens(*terms)
+    # #1353: the patient's own exercises route an exercise question, and their
+    # names ("Dead Bug") are never read as another person's name
+    vocab.exercises = router.exercise_names(await db.list_exercise_prescriptions(patient_id=pid))
+    allowed |= router.name_tokens(*vocab.exercises)
     vocab.allowed_names = allowed
     vocab.doc_days = await db.document_days(patient_id=pid)
     vocab.event_days = await db.timeline_days(patient_id=pid)
@@ -718,6 +722,15 @@ def list_preview(
     return trimmed, len(docs) - len(shown)
 
 
+def exercise_count(result: chat_tools.ToolResult) -> int:
+    """Exercises an ``exercise_program`` result lists (0 for any other result,
+    an error or an empty program)."""
+    if result.name != "exercise_program" or not result.ok or not isinstance(result.data, dict):
+        return 0
+    count = result.data.get("count")
+    return count if isinstance(count, int) and not isinstance(count, bool) else 0
+
+
 async def _router_path(db, frame, plan, question, history, today, stats, emit, answer_lang):
     results: list[chat_tools.ToolResult] = []
     trim = plan.lists_documents and not router.wants_list(question)
@@ -735,6 +748,15 @@ async def _router_path(db, frame, plan, question, history, today, stats, emit, a
             results.append(
                 await _tool(db, "document_detail", {"document_id": doc_id}, stats, emit, frame)
             )
+        if name == "exercise_program" and "body_region" in args and not exercise_count(result):
+            # #1353: nothing for the asked body part: the whole program, so the
+            # answer can say so and name what the program does hold
+            unfiltered = {k: v for k, v in args.items() if k != "body_region"}
+            results.append(await _tool(db, name, unfiltered, stats, emit, frame))
+    if plan.intent == "exercises" and not any(exercise_count(r) for r in results):
+        # #1353: no exercise program in the records: the transparent not-found
+        turn_trace.record("exercises", found=False)
+        return "", results, _no_regenerate, []
     blocks = "\n\n".join(prompts.data_block(r.name, r.args, r.text) for r in results)
     matches = ""
     extra_sources: list[str] = []
@@ -752,6 +774,8 @@ async def _router_path(db, frame, plan, question, history, today, stats, emit, a
     system = prompts.router_system(frame.patient_name, today, answer_lang)
     if matches:
         system += "\n\n" + prompts.DATE_ANSWER_NOTE
+    if plan.intent == "exercises":
+        system += "\n\n" + prompts.EXERCISE_ANSWER_NOTE
     if stats.list_trimmed:
         system += "\n\n" + prompts.list_preview_note(router.LIST_PREVIEW_ROWS)
         turn_trace.record("list_preview", rows_hidden=stats.rows_hidden)
