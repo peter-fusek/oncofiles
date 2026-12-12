@@ -11335,6 +11335,7 @@ from oncofiles.tools import (  # noqa: E402
     db_query,
     documents,
     enhance_tools,
+    exercise_extract,
     exercises,
     export,
     fact_review,
@@ -11376,6 +11377,7 @@ prompt_log.register(mcp)
 integrations.register(mcp)
 outreach.register(mcp)
 exercises.register(mcp)
+exercise_extract.register(mcp)
 
 # #608: readOnlyHint / destructiveHint from the declarative classification.
 from oncofiles.tool_annotations import ToolAnnotationTransform  # noqa: E402

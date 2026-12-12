@@ -360,6 +360,12 @@ CHAT_ENABLED: bool = os.environ.get("CHAT_ENABLED", "false").strip().lower() == 
 LLM_CLINICAL_EXTRACT_DISABLED: bool = (
     os.environ.get("LLM_CLINICAL_EXTRACT_DISABLED", "false").strip().lower() == "true"
 )
+# Exercise programs from visit transcripts (#1353 phase 2): the operator tools
+# curated_exercise_extract_preview / curated_exercise_extract (dry run by
+# default). LLM_EXERCISE_EXTRACT_DISABLED=true is the off-switch for both.
+LLM_EXERCISE_EXTRACT_DISABLED: bool = (
+    os.environ.get("LLM_EXERCISE_EXTRACT_DISABLED", "false").strip().lower() == "true"
+)
 # WRITE path for LLM lab facts (#714 phase 2b for labs, curated_lab_extract with
 # dry_run=false). OFF by default: a real run is refused unless this is "true".
 # Enabling it is a production configuration change decided by the maintainer,

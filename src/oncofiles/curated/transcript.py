@@ -147,6 +147,32 @@ def markers(text: str) -> list[int]:
     return out
 
 
+@dataclass(frozen=True)
+class Marker:
+    """One speaker / timestamp line: its time, the speaker number when the
+    line names one, and the spoken words that follow on the same line (a
+    ``[01:15] words`` line; empty for a ``Speaker 2 00:01:15`` line)."""
+
+    seconds: int
+    speaker: int | None
+    rest: str
+
+
+def parse_marker(line: str) -> Marker | None:
+    """The marker of one line (the shapes ``markers`` counts), else None; a
+    time that is impossible (``00:61``) is no marker. Used by the exercise
+    extractor (#1353) to read a transcript turn by turn."""
+    text = (line or "").strip().lstrip(_BOM).strip()
+    m = _SPEAKER_LINE_RE.match(text) or _STAMP_SPEAKER_LINE_RE.match(text)
+    if m:
+        sec = _seconds(m.group("t"))
+        return None if sec is None else Marker(sec, int(m.group("n")), "")
+    m = _BRACKET_LINE_RE.match(text)
+    if m and (sec := _seconds(m.group("t"))) is not None:
+        return Marker(sec, None, text[m.end() :].strip())
+    return None
+
+
 def canonical_marker(line: str) -> str | None:
     """One spelling for a speaker line whichever way the app wrote it
     (``Speaker 2 00:01:15`` or ``00:01:15 Speaker 2``): ``speaker 2``.

@@ -180,6 +180,7 @@ _NO_WRITE_KINDS = frozenset(
         "reocr_compare",
         "classify_scorecard",
         "chat_scorecard",
+        "exercise_preview",  # #1353: tools.exercise_extract, a dry run
     }  # fmt: skip
 )
 
@@ -4121,7 +4122,7 @@ async def _all_birth_dates(db, pid: str) -> set[str]:
 
         await patient_context.load_from_db(db.db, pid)
     except Exception:
-        logger.warning("llm extract: patient context not loaded for %s", pid)
+        logger.warning("llm extract: patient context not loaded")
     if pid not in _readme_births:
         try:
             from oncofiles.curated import indexer
@@ -4141,7 +4142,7 @@ async def _all_birth_dates(db, pid: str) -> set[str]:
 
                 _readme_births[pid] = set(await asyncio.to_thread(_blocking))
         except Exception:
-            logger.warning("llm extract: README birth dates not read for %s", pid)
+            logger.warning("llm extract: README birth dates not read")
     return set(_birth_dates(pid)) | _readme_births.get(pid, set())
 
 
