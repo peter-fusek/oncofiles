@@ -716,6 +716,69 @@ def _number_shapes(text: str | None) -> list[str]:
     return [_DIGIT.sub("9", m.group(0)) for m in _NUMBER.finditer(text or "")]
 
 
+def _value_mismatch_pairs(
+    rule_side: list[tuple[str, dict]], llm_side: list[tuple[str, dict]]
+) -> list[tuple[dict, dict]]:
+    """The ``value_mismatch`` pairs of ``bucket_facts`` as (rule fact, LLM
+    fact), matched one to one on code and day in list order."""
+    pending: dict[tuple, list[dict]] = {}
+    for b, f in llm_side:
+        if b == "value_mismatch":
+            pending.setdefault((f["code"], (f.get("occurred_at") or "")[:10]), []).append(f)
+    out: list[tuple[dict, dict]] = []
+    for b, r in rule_side:
+        if b != "value_mismatch":
+            continue
+        candidates = pending.get((r["code"], (r.get("occurred_at") or "")[:10])) or []
+        if candidates:
+            out.append((r, candidates.pop(0)))
+    return out
+
+
+# #1364: a value_mismatch pair's LLM value read against the rule facts of
+# the same page. Codes and counts only, never a value.
+VALUE_SHIFT_KEYS = ("value_shift_suspects", "value_shift_none", "value_shift_ambiguous")
+
+
+def value_shift(
+    stored: list[dict], llm_facts: list[dict], *, not_assessed_pages=(), crosscheck_pages=()
+) -> dict:
+    """Value-shift diagnostic (#1364) of ONE document's ``value_mismatch``
+    pairs. For each pair: the rule facts of the SAME page with another code
+    whose canonical value has the LLM value's hash (the pairing's own value
+    rule). Exactly one such code = a suspected row shift (the model, or the
+    parser, took the neighbouring result's value), counted as ``"<LLM
+    code>-><that code>"``; none = ``value_shift_none``; several codes =
+    ``value_shift_ambiguous``. ``stored`` are the document's own rule facts.
+    Counts and code pairs only, never a value; in-memory reports only."""
+    rule_side, llm_side = bucket_facts(
+        stored, llm_facts, not_assessed_pages=not_assessed_pages,
+        crosscheck_pages=crosscheck_pages,
+    )  # fmt: skip
+    skip = {int(p) for p in not_assessed_pages}
+    by_page: dict[int, list[tuple[str, str]]] = {}
+    for r in stored:
+        if _comparable(r) and _page(r) not in skip:
+            by_page.setdefault(_page(r), []).append((r["code"], _row_key(r)[2]))
+    pairs: Counter = Counter()
+    none = ambiguous = 0
+    for _rule, f in _value_mismatch_pairs(rule_side, llm_side):
+        vhash = _row_key(f)[2]
+        codes = {c for c, h in by_page.get(_page(f), ()) if h == vhash and c != f["code"]}
+        if not codes:
+            none += 1
+        elif len(codes) > 1:
+            ambiguous += 1
+        else:
+            pairs[f"{f['code']}->{next(iter(codes))}"] += 1
+    return {
+        "value_shift_suspects": sum(pairs.values()),
+        "value_shift_none": none,
+        "value_shift_ambiguous": ambiguous,
+        "value_shift_pairs": dict(sorted(pairs.items())),
+    }
+
+
 def value_mismatch_masked(
     stored: list[dict],
     llm_facts: list[dict],
@@ -737,20 +800,11 @@ def value_mismatch_masked(
         stored, llm_facts, not_assessed_pages=not_assessed_pages,
         crosscheck_pages=crosscheck_pages,
     )  # fmt: skip
-    rules = [r for b, r in rule_side if b == "value_mismatch"]
-    mine = [f for b, f in llm_side if b == "value_mismatch"]
-    pending: dict[tuple, list[dict]] = {}
-    for f in mine:
-        pending.setdefault((f["code"], (f.get("occurred_at") or "")[:10]), []).append(f)
     ev = rule_evidence or {}
     out: list[dict] = []
     omitted = 0
-    for r in rules:
+    for r, f in _value_mismatch_pairs(rule_side, llm_side):
         day = (r.get("occurred_at") or "")[:10]
-        candidates = pending.get((r["code"], day)) or []
-        if not candidates:
-            continue
-        f = candidates.pop(0)
         if len(out) >= VALUE_MISMATCH_DIAG_MAX:
             omitted += 1
             continue
@@ -1030,6 +1084,45 @@ def bucket_facts(
     return out_rule, out_mine
 
 
+# #1363: ``date_mismatch`` split by the LLM fact's own date, decided in this
+# order. The split counts add up to ``date_mismatch`` (added fields only; the
+# bucket itself is unchanged). Only ``printed`` is a real dating disagreement:
+# the model's own printed, verified date is another day than the rule fact's.
+DATE_MISMATCH_KINDS = (
+    "no_date",  # no date at all (no own date, no document date)
+    "document_date",  # no own date: the document date was kept (date_unknown)
+    "report_role",  # an own date, but a report / visit date on a report
+    "unparsed",  # an own date the verifier could not read
+    "unverified_date",  # an own date not printed / not in its date evidence
+    "printed",  # an own printed date, verified, another day
+)
+DATE_MISMATCH_KEYS = tuple(f"date_mismatch_{k}" for k in DATE_MISMATCH_KINDS)
+
+
+def date_mismatch_kind(fact: dict) -> str:
+    """The ``DATE_MISMATCH_KINDS`` code of one LLM fact (#1363)."""
+    meta = fact.get("metadata") or {}
+    reasons = set(meta.get("unverified_reasons") or ())
+    if not fact.get("occurred_at"):
+        return "no_date"
+    if meta.get("date_source") == "document":
+        return "document_date"
+    if meta.get("date_role") == "report" and "date_unknown" in reasons:
+        return "report_role"
+    if "date_unparsed" in reasons:
+        return "unparsed"
+    if reasons & {"date_not_printed", "date_evidence_mismatch"}:
+        return "unverified_date"
+    return "printed"
+
+
+def date_mismatch_split(llm_side: list[tuple[str, dict]]) -> dict[str, int]:
+    """``{date_mismatch_<kind>: n}`` over the LLM side's ``date_mismatch``
+    facts, every kind present (zero when none); the sum is ``date_mismatch``."""
+    n = Counter(date_mismatch_kind(f) for b, f in llm_side if b == "date_mismatch")
+    return {f"date_mismatch_{k}": n[k] for k in DATE_MISMATCH_KINDS}
+
+
 def _codes(side: list[tuple[str, dict]], bucket: str) -> list[str]:
     return sorted({row["code"] for b, row in side if b == bucket and row.get("code")})
 
@@ -1107,6 +1200,8 @@ def shadow_compare(
         # pairs: one rule fact with one LLM fact (the same count on both sides)
         "value_mismatch": n_rule["value_mismatch"],  # same code and day, another value
         "date_mismatch": n_rule["date_mismatch"],  # same code and value, another / no day
+        # #1363: the same pairs by the LLM fact's own date (sum = date_mismatch)
+        **date_mismatch_split(llm_side),
         "rule_only": n_rule["rule_only"],
         "llm_only": n_llm["llm_only"],
         "llm_no_value": n_llm["llm_no_value"],  # coded, nothing to hash: not comparable

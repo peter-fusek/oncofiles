@@ -296,6 +296,10 @@ async def test_the_preview_reports_masked_items_in_memory(db, monkeypatch, caplo
     assert pairs[0]["code"] == "ALT" and pairs[0]["same_digit_shape"] is True
     assert pairs[0]["rule_unit"] == "µkat/l" and pairs[0]["llm_unit"] == "µkat/l"
     _assert_masked(pairs)
+    # #1364: the pair's LLM value is held by no other rule fact of the page
+    assert doc["value_shift_none"] == 1 and doc["value_shift_pairs"] == {}
+    assert job["report"]["totals"]["value_shift_none"] == 1
+    assert job["report"]["value_shift_pairs"] == {}
     # never stored: no curated_runs row carries the diagnostics
     async with db.db.execute("SELECT report_json FROM curated_runs") as cur:
         for (report,) in await cur.fetchall():
