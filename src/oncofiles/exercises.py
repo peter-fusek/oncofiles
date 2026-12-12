@@ -107,6 +107,11 @@ CORRECTABLE_FIELDS: frozenset[str] = frozenset(
         "prescribed_date",
     }
 )
+# The dose fields the dashboard card's "Edit" form may correct (#1353 card); the
+# rest stays an MCP / later-phase correction.
+DASHBOARD_CORRECTION_FIELDS: frozenset[str] = frozenset(
+    {"sets", "reps", "reps_per_side", "hold_s", "frequency_per_week", "frequency_text"}
+)
 # Everything an insert may carry (a typo is refused, never silently dropped).
 INSERT_FIELDS: frozenset[str] = CORRECTABLE_FIELDS | {
     "source_document_id",
@@ -321,6 +326,16 @@ def check_corrections(corrections: Any) -> dict[str, Any]:
     if unknown:
         raise ExerciseError("not_correctable", unknown[0])
     return check_fields(dict(corrections))
+
+
+def check_dashboard_corrections(corrections: Any) -> dict[str, Any]:
+    """The card's corrections: ``check_corrections`` limited to
+    ``DASHBOARD_CORRECTION_FIELDS`` (another field = ``not_correctable``)."""
+    if isinstance(corrections, Mapping):
+        other = sorted(set(corrections) - DASHBOARD_CORRECTION_FIELDS)
+        if other:
+            raise ExerciseError("not_correctable", other[0])
+    return check_corrections(corrections)
 
 
 def check_source_link(

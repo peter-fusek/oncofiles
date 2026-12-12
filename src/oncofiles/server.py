@@ -10270,6 +10270,136 @@ async def api_onboarding(request: Request) -> JSONResponse:
         return JSONResponse({"error": "internal error"}, status_code=500)
 
 
+@mcp.custom_route("/api/exercise-program", methods=["GET"])
+async def api_exercise_program(request: Request) -> JSONResponse:
+    """The patient's exercise program for the dashboard card (#1353).
+
+    The #867 ACL (``_dashboard_patient_or_refusal``: the caregiver, or an admin
+    / the operator for a named patient; unknown and foreign are the same 404).
+    Not in ``sharing.VIEWER_DASHBOARD_ROUTES``: a read-only viewer does not get
+    it. Body = the ``exercise_program`` tool's answer (``tools.exercises.
+    load_program``: groups by body region, dose, frequency, quotes verbatim,
+    verification, ``source_ref``, ``speakable`` {sk, en}, ``version`` per item).
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    from oncofiles.tools import exercises as exercise_tools
+
+    try:
+        out = await exercise_tools.load_program(db_inst, patient_id)
+        return JSONResponse(out, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        logger.warning("API exercise program failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+
+
+@mcp.custom_route("/api/exercise-program/confirm", methods=["POST"])
+async def api_exercise_program_confirm(request: Request) -> JSONResponse:
+    """The caregiver confirms one exercise "as is" or corrects its dose (#1353).
+
+    Body ``{patient_id, prescription_id, expected_version, corrections?}``.
+    Auth, Origin, ``_dashboard_body_patient`` (#867), then the #921 write
+    refusal (an admin who is not the caregiver and the operator bearer get 403
+    ``read_only``). No ``corrections`` = ``verified``; with them (only
+    ``exercises.DASHBOARD_CORRECTION_FIELDS``, checked like any correction) =
+    ``corrected``. Another stored version = 409 ``conflict`` + ``current_version``;
+    a foreign or unknown id = the one ``_patient_not_found()``. One
+    ``activity_log`` row (ids, codes, keyed caller hash); logs codes only.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(
+        request, db_inst, str(body.get("patient_id") or "")
+    )
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    rid, version = body.get("prescription_id"), body.get("expected_version")
+    if any(isinstance(v, bool) or not isinstance(v, int) or v <= 0 for v in (rid, version)):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    from oncofiles import exercises
+    from oncofiles.models import ActivityLogEntry
+    from oncofiles.secrets_keys import caller_email_hash
+
+    corrections = body.get("corrections")
+    try:
+        if corrections is not None:
+            corrections = exercises.check_dashboard_corrections(corrections)
+    except exercises.ExerciseError as exc:
+        return JSONResponse({"error": exc.code, "field": exc.field}, status_code=400)
+    caller_hash = caller_email_hash(_get_dashboard_email(request) or "") or ""
+    target = "corrected" if corrections is not None else "verified"
+    try:
+        result = await db_inst.set_exercise_verification(
+            rid,
+            patient_id=patient_id,
+            verification=target,
+            agent_user=f"dashboard:{caller_hash[:12]}",
+            corrections=corrections,
+            expected_version=version,
+        )
+    except exercises.ExerciseError as exc:
+        return JSONResponse({"error": exc.code, "field": exc.field}, status_code=400)
+    except Exception as exc:
+        logger.warning("API exercise confirm failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    status = result["status"]
+    if status == "not_found":
+        return _patient_not_found()
+    if status == "conflict":
+        return JSONResponse(
+            {"error": "conflict", "current_version": result["current_version"]},
+            status_code=409,
+            headers={"Cache-Control": "no-store"},
+        )
+    if target == "verified" and status == "corrected":
+        status = "already_corrected"  # a person's correction is not verified over
+    row = result.get("prescription") or {}
+    try:
+        await db_inst.insert_activity_log(
+            ActivityLogEntry(
+                patient_id=patient_id,
+                session_id="dashboard",
+                agent_id="dashboard",
+                tool_name="exercise_confirm",
+                input_summary=json.dumps(
+                    {
+                        "prescription_id": rid,
+                        "fields": sorted(corrections or {}),
+                        "caller_email_hash": caller_hash or None,
+                    }
+                ),
+                output_summary=json.dumps({"status": status, "version": row.get("version")}),
+                caller_email_hash=caller_hash or None,
+            )
+        )
+    except Exception as exc:  # noqa: BLE001 - the audit never changes the answer
+        logger.warning("exercise confirm: audit row failed (%s)", type(exc).__name__)
+    logger.info("exercise confirm: status=%s fields=%d", status, len(corrections or {}))
+    return JSONResponse(
+        {"status": status, "version": row.get("version"), "verification": row.get("verification")},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 # Google's cap for an unverified OAuth client with sensitive/restricted scopes.
 GOOGLE_UNVERIFIED_USER_CAP = 100
 GOOGLE_OAUTH_BASIS = "distinct_link_account_hashes_plus_unaudited_token_rows"

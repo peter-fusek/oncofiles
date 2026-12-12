@@ -268,6 +268,7 @@ class ExercisesMixin:
         agent_user: str,
         corrections: Mapping[str, Any] | None = None,
         note: str | None = None,
+        expected_version: int | None = None,
     ) -> dict:
         """A person's review of one prescription.
 
@@ -284,6 +285,10 @@ class ExercisesMixin:
         ``corrected`` row is not verified again: correct it again instead).
         Each change bumps ``version`` and appends one provenance row
         (``verify`` / ``correct`` / ``manual``, agent role ``verifier``).
+
+        ``expected_version`` (optimistic locking, the dashboard card): when
+        given and the stored row has another version, nothing is written and
+        the status is ``conflict`` with ``current_version``.
         """
         pid = require_patient_id(patient_id)
         if not agent_user:
@@ -293,6 +298,12 @@ class ExercisesMixin:
         current = await self.get_exercise_prescription(prescription_id, patient_id=pid)
         if current is None:
             return {"status": "not_found"}
+        if expected_version is not None and (
+            isinstance(expected_version, bool)
+            or not isinstance(expected_version, int)
+            or expected_version != current["version"]
+        ):
+            return {"status": "conflict", "current_version": current["version"]}
         state = current["verification"]
         metadata = dict(current["metadata"])
         sets: dict[str, Any] = {}
@@ -339,11 +350,18 @@ class ExercisesMixin:
             activity, reason = "correct", "correct: " + ",".join(sorted(changed))
         sets["metadata_json"] = _dumps(metadata)
         assignments = ", ".join(f"{col} = ?" for col in sets)
-        await self.db.execute(
+        cur = await self.db.execute(
             f"UPDATE exercise_prescriptions SET {assignments}, version = version + 1, "
-            f"updated_at = {_NOW} WHERE id = ? AND patient_id = ? AND deleted_at IS NULL",
-            (*sets.values(), prescription_id, pid),
+            f"updated_at = {_NOW} WHERE id = ? AND patient_id = ? AND deleted_at IS NULL "
+            "AND version = ?",
+            (*sets.values(), prescription_id, pid, current["version"]),
         )
+        if cur.rowcount != 1:  # changed since it was read: write nothing more
+            await self.db.rollback()
+            fresh = await self.get_exercise_prescription(prescription_id, patient_id=pid)
+            if fresh is None:
+                return {"status": "not_found"}
+            return {"status": "conflict", "current_version": fresh["version"]}
         if note:
             reason = f"{reason}: {' '.join(str(note).split())[:200]}"
         cur = await self.db.execute(
