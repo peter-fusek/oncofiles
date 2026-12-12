@@ -109,8 +109,27 @@ def _iso(dt: str | None) -> str | None:
     return f"{out}T{int(h):02d}:{mi}" if h else out
 
 
+# Superscript digits of a printed exponent ("10⁹/l", "10¹²/l").
+_SUPERSCRIPT_DIGITS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
+# A power-of-ten count unit in another spelling than the canonical "10^N/…"
+# (#1362), matched on the key (lower case, no spaces): an optional leading
+# multiplication sign ("x10^9/l", "×10^9/l"), then 10, then the exponent after
+# "^", "*", "**" or "e" ("10*9/l", "10**9/l", "10e9/l"), or as superscript
+# digits with or without "^" ("10⁹/l"), then "/" and the rest. ASCII exponent
+# digits need a separator, so "109/l" is never read as 10^9/l.
+_POWER_OF_TEN = re.compile(r"^[x×]?10(?:(?:\^|\*\*|\*|e)(\d{1,2})|\^?([⁰¹²³⁴⁵⁶⁷⁸⁹]{1,2}))(/.+)$")
+
+
 def _unit_key(u: str | None) -> str:
-    return (u or "").lower().replace("µ", "u").replace("μ", "u").replace(" ", "")
+    """The comparison key of a unit: lower case, micro sign as "u", no spaces,
+    and a power-of-ten count unit in its canonical spelling "10^N/…" (#1362).
+    Every other unit is only lower-cased and stripped of spaces."""
+    key = (u or "").lower().replace("µ", "u").replace("μ", "u").replace(" ", "")
+    m = _POWER_OF_TEN.match(key)
+    if m:
+        exponent = m.group(1) or m.group(2).translate(_SUPERSCRIPT_DIGITS)
+        key = f"10^{int(exponent)}{m.group(3)}"
+    return key
 
 
 # fact_codes categories that are never lab values: gene symbols and molecular /

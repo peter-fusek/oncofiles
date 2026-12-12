@@ -53,7 +53,10 @@ _RANGE_KEYS = ("date_precision", "date_range_start", "date_range_end", "date_ran
 
 
 def _unit_key(u: str | None) -> str:
-    return (u or "").lower().replace("µ", "u").replace("μ", "u").replace(" ", "")
+    # The facts model's one unit key (power-of-ten spellings included, #1362).
+    from oncofiles.curated.facts_rules import _unit_key as key
+
+    return key(u)
 
 
 def _flag(value: float | None, lo: float | None, hi: float | None) -> str | None:

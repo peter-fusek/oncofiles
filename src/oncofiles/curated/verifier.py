@@ -110,7 +110,13 @@ from oncofiles.curated.reread_verify import date_printed
 # an underscore of another shape is looked up exactly as before. A printed
 # LOINC no code carries never blocks the label's own mapping (unchanged rule,
 # now pinned by tests). Every other rule is unchanged.
-VERIFIER_VERSION = 9
+# v10 (#1362): power-of-ten units. The shared unit key
+# (``facts_rules._unit_key``) reads "x10^9/l", "10*9/l", "10**9/l", "10E 9/l",
+# "10⁹/l" and "10¹²/l" (any case, a leading "x" / "×") as the canonical
+# "10^N/l", so such a value converts instead of ``unit_unconvertible``. ASCII
+# exponent digits need a separator ("109/l" stays its own unit); every other
+# unit is unchanged.
+VERIFIER_VERSION = 10
 
 # Document categories that ARE lab sheets: their printed report / issue date
 # is the result's date as the lab states it. On every other known category
