@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
-CONSENT_VERSION = "2026-12-10.2"  # #1332: exercise videos (local model describes frames)
+CONSENT_VERSION = "2026-12-12"  # #1353: local speech-to-text of exercise videos
 
 # ``patient_consents.kind`` (migration 097): ``wizard`` = the #857 checkbox,
 # ``by_sending`` = consent by sending documents to welcome@ (#950 phase 2,
