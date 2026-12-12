@@ -3609,6 +3609,23 @@ _SHADOW_DOC_KEYS = (
     "dates_unchecked_no_dob", "facts_from_content", "facts_from_reasoning", "dropped", "seconds",
     "date_shapes_unverified", *DATE_NULL_KEYS,
 )  # fmt: skip
+# #1363: ``date_mismatch`` by the LLM fact's own date (``shadow_compare``
+# counts, sum = date_mismatch); must equal ``llm_extract.DATE_MISMATCH_KEYS``
+_DATE_MISMATCH_KEYS = (
+    "date_mismatch_no_date", "date_mismatch_document_date", "date_mismatch_report_role",
+    "date_mismatch_unparsed", "date_mismatch_unverified_date", "date_mismatch_printed",
+)  # fmt: skip
+# #1364: value-shift counts of the in-memory reports (``llm_extract.value_shift``)
+_VALUE_SHIFT_KEYS = ("value_shift_suspects", "value_shift_none", "value_shift_ambiguous")
+
+
+def _sum_counts(dicts) -> dict[str, int]:
+    """Sum of ``{code: n}`` dicts, sorted by key. Codes and counts only."""
+    out: dict[str, int] = {}
+    for d in dicts:
+        for k, n in (d or {}).items():
+            out[k] = out.get(k, 0) + int(n or 0)
+    return dict(sorted(out.items()))
 
 
 # ── bounded document-level parallelism of the LLM extractors (#773) ──────
@@ -3887,6 +3904,10 @@ def _add_evidence_diag(
     )  # fmt: skip
     entry["value_mismatch_masked"] = pairs
     entry["value_mismatch_masked_omitted"] = omitted
+    # #1364: value-shift suspects of the value_mismatch pairs (codes and counts)
+    entry.update(llm_extract.value_shift(
+        rows, facts, not_assessed_pages=out["pages_not_assessed"], crosscheck_pages=cross,
+    ))  # fmt: skip
 
 
 def _proposal_totals(entries: list[dict]) -> dict:
@@ -3953,11 +3974,11 @@ async def _llm_shadow_job(
             _add_label_review(entry, w)
             _add_evidence_diag(entry, w, stored, evidence, vocab, diag_reasons)  # in memory only
         done = [r for r in report if r.get("result") == "compared"]
-        totals = {k: sum(r[k] for r in done) for k in
+        totals = {k: sum(int(r.get(k) or 0) for r in done) for k in
                   ("rule_facts", "llm_facts", "llm_machine", "agree", "agree_machine",
                    "parser_crosscheck", "value_mismatch", "date_mismatch", "rule_only",
                    "llm_only", "llm_no_value", "llm_uncoded", "pages_used", "pages_truncated",
-                   "dates_unchecked_no_dob")}  # fmt: skip
+                   "dates_unchecked_no_dob", *_DATE_MISMATCH_KEYS, *_VALUE_SHIFT_KEYS)}  # fmt: skip
         totals["pages_not_assessed"] = sum(len(r["pages_not_assessed"]) for r in done)
         if cfg.code_proposals:
             totals["code_proposals"] = _proposal_totals(done)
@@ -3968,7 +3989,11 @@ async def _llm_shadow_job(
             **({"diag_reasons": diag_reasons} if diag_reasons else {}),
             "timing": _timing(started, report, parallel),
             "warnings": llm_extract_call.merge_warnings(done),
-            "totals": totals, "documents": report,
+            "totals": totals,
+            # #1364: code pairs of the value-shift suspects; in memory only
+            # (not a ``dry_report`` top-level key, so never persisted)
+            "value_shift_pairs": _sum_counts(r.get("value_shift_pairs") for r in done),
+            "documents": report,
         })  # fmt: skip
     except Exception as exc:
         logger.exception("llm shadow job failed for %s", pid)
@@ -4994,6 +5019,8 @@ _LAB_SUM_KEYS = (
     "pages_used", "pages_truncated", "dates_unchecked_no_dob", *_LAB_GATE_KEYS,
     # the LLM-only buckets: not comparable, but every bucket is summed (#933)
     "llm_no_value", "llm_uncoded",
+    # #1363: date_mismatch by the LLM fact's own date (sum = date_mismatch)
+    *_DATE_MISMATCH_KEYS,
 )  # fmt: skip
 
 
@@ -6001,6 +6028,9 @@ async def _scorecard_job(
                             "finished_at": prev.get("finished_at")} if prev else None,
             # never a delta or a regression flag across versions (#826)
             **scorecard.compare(prev_report if prev else None, versions, totals),
+            # #1364: code pairs of the value-shift suspects; in memory only
+            # (``scorecard.persisted`` keeps totals, whose counts suffice)
+            "value_shift_pairs": scorecard.value_shift_pairs(cards),
             "documents": cards,
         })  # fmt: skip
     except Exception as exc:
