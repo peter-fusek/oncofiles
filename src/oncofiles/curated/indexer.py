@@ -77,7 +77,10 @@ INDEX_ENGINE = "curated-sidecar"
 # v36: an NOÚ OKB table row reads a power-of-ten unit ("10^9/l", "10*12/l",
 #      "10E 9/l"): WBC / PLT / RBC rows now keep their unit, printed range and
 #      flag instead of leaving the range in the row's rest
-INDEX_VERSION = 36
+# v37: the unit key reads every power-of-ten spelling ("x10^9/l", "10*9/l",
+#      "10E 9/l", "10⁹/l", "10¹²/l") as the canonical "10^N/l" (#1362), so such
+#      WBC / PLT / RBC (and other 10^N/L) facts gain their canonical value
+INDEX_VERSION = 37
 TEXT_SOURCE_EXTS = {"md", "txt", "csv", "json"}
 MAX_TEXT_SOURCE_BYTES = 512 * 1024
 _PAGE_RE = re.compile(r"^<!-- page (\d+) -->\s*$", re.M)
