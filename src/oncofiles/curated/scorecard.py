@@ -84,6 +84,19 @@ _LAB_COUNTS = (
     "rule_facts", "llm_facts", "agree", "agree_machine", "value_mismatch", "date_mismatch",
     "rule_only", "llm_only", "llm_no_value", "llm_uncoded", "parser_crosscheck",
 )  # fmt: skip
+# Added diagnostics, no bucket changes meaning (SCORECARD_VERSION unchanged):
+# #1363 date_mismatch by the LLM fact's own date (sum = date_mismatch; equal
+# to ``llm_extract.DATE_MISMATCH_KEYS``), #1364 value-shift counts of the
+# value_mismatch pairs (``llm_extract.VALUE_SHIFT_KEYS``; present only on the
+# in-memory cards of the shadow path, zero elsewhere).
+_LAB_DATE_SPLIT = (
+    "date_mismatch_no_date", "date_mismatch_document_date", "date_mismatch_report_role",
+    "date_mismatch_unparsed", "date_mismatch_unverified_date", "date_mismatch_printed",
+)  # fmt: skip
+_LAB_VALUE_SHIFT = ("value_shift_suspects", "value_shift_none", "value_shift_ambiguous")
+_LAB_DIAG_COUNTS = (*_LAB_DATE_SPLIT, *_LAB_VALUE_SHIFT)
+# "<LLM code>-><rule code>" of a value-shift suspect
+_SHIFT_PAIR = re.compile(r"[A-Za-z0-9_:.\-]{1,64}->[A-Za-z0-9_:.\-]{1,64}")
 # higher is better / lower is better: a move the wrong way is a regression
 _HIGHER_IS_BETTER = ("stability.pct_stop", "trust.pct_machine", "lab.pct_agree")
 _LOWER_IS_BETTER = (
@@ -264,6 +277,27 @@ def _imaging_totals(cards: list[dict], drops: dict[str, int]) -> dict:
     }
 
 
+def shift_pairs(value) -> dict[str, int]:
+    """``{"<code>-><code>": n}`` (#1364): only well-formed code pairs with a
+    positive count, sorted. Never a value."""
+    if not isinstance(value, dict):
+        return {}
+    out: dict[str, int] = {}
+    for k, n in value.items():
+        if isinstance(k, str) and _SHIFT_PAIR.fullmatch(k) and _num(n) and n > 0:
+            out[k] = int(n)
+    return dict(sorted(out.items()))
+
+
+def value_shift_pairs(cards: list[dict]) -> dict[str, int]:
+    """Sum of the lab cards' ``value_shift_pairs`` (#1364); in memory only."""
+    out: dict[str, int] = {}
+    for c in cards:
+        for k, n in shift_pairs(c.get("value_shift_pairs")).items():
+            out[k] = out.get(k, 0) + n
+    return dict(sorted(out.items()))
+
+
 def lab_card(entry: dict) -> dict:
     """A lab shadow (#714) document entry → counts, reasons, agreement, pages."""
     card = _base(entry, "lab")
@@ -277,7 +311,9 @@ def lab_card(entry: dict) -> dict:
     } if entry.get("result") == "compared" else {}  # fmt: skip
     card["unverified_reasons"] = _code_counts(entry.get("unverified_reasons"))
     card["dropped_reasons"] = drops
-    card["lab"] = {k: int(_num(entry.get(k)) or 0) for k in _LAB_COUNTS}
+    card["lab"] = {k: int(_num(entry.get(k)) or 0) for k in (*_LAB_COUNTS, *_LAB_DIAG_COUNTS)}
+    if "value_shift_pairs" in entry:  # #1364, in memory only: code pairs and counts
+        card["value_shift_pairs"] = shift_pairs(entry.get("value_shift_pairs"))
     if "unmapped_labels" in entry:  # in memory only: ``persisted`` drops the cards
         card["unmapped_labels"] = review_labels(entry.get("unmapped_labels"))
         card["unmapped_labels_omitted"] = int(_num(entry.get("unmapped_labels_omitted")) or 0)
@@ -478,7 +514,7 @@ def totals(cards: list[dict], *, requested: int = 0, missing: int = 0) -> dict:
     labs = [
         c["lab"] for c in cards if c.get("extractor") == "lab" and c.get("result") == "compared"
     ]
-    lab = {k: sum(x[k] for x in labs) for k in _LAB_COUNTS}
+    lab = {k: sum(x.get(k, 0) for x in labs) for k in (*_LAB_COUNTS, *_LAB_DIAG_COUNTS)}
     lab["documents"] = len(labs)
     lab["comparable"] = lab["agree"] + lab["value_mismatch"]
     lab["pct_agree"] = _pct(lab["agree"], lab["comparable"])
