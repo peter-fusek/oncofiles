@@ -85,6 +85,8 @@ USER_TOOLS: frozenset[str] = frozenset(
         "verify_fact",
         # lesion identity across imaging examinations: a person's decision (#1102)
         "confirm_lesion_link",
+        # exercise programs as the therapist prescribed them, read-only (#1353)
+        "exercise_program",
         # outreach CRM: leads + communication history, records only (#1175)
         "outreach_list",
         "outreach_get",
@@ -300,6 +302,7 @@ USER_TOOL_TITLES: dict[str, str] = {
     "document_detail": "Document detail with its values",
     "document_text": "Read a document's text",
     "encounter_detail": "Visit detail",
+    "exercise_program": "Exercise program from the therapist",
     "export_document_package": "Export a document package",
     "export_manifest": "Export the document list",
     "export_patient_summary": "Export a patient summary",

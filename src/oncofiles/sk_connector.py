@@ -227,6 +227,7 @@ USER_TOOL_TITLES_SK: dict[str, str] = {
     "document_detail": "Detail dokumentu s hodnotami",
     "document_text": "Prečítať text dokumentu",
     "encounter_detail": "Detail návštevy",
+    "exercise_program": "Cvičebný program od terapeuta",
     "export_document_package": "Exportovať balík dokumentov",
     "export_manifest": "Exportovať zoznam dokumentov",
     "export_patient_summary": "Exportovať súhrn pacienta",

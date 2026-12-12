@@ -83,6 +83,7 @@ TABLES: dict[str, tuple[str, str]] = {
     ),
     "lab_values": (_R, "legacy cloud lab extraction; read only for patients without coded facts"),
     "fact_codes": (_R, "vocabulary seeded by migrations (git)"),
+    "exercise_codes": (_R, "exercise vocabulary seeded by migrations (git), #1353"),
     # ── read model: other sources ────────────────────────────────────────
     "email_entries": (
         _R,
@@ -139,6 +140,17 @@ TABLES: dict[str, tuple[str, str]] = {
     ),
     "outreach_messages": (_A, "outreach communication history (#1175), append-only"),
     "outreach_events": (_A, "who changed an outreach lead and when (#1175), append-only"),
+    "exercise_prescriptions": (
+        _A,
+        "exercise program items (#1353): what the therapist said, with a person's "
+        "verification / corrections; the transcript extractor (phase 2) and the sidecar "
+        "journal of reviews (phase 3) are not built yet, so the row is the record",
+    ),
+    "exercise_sources": (
+        _A,
+        "documents linked to an exercise (demo video, transcript) with the time range; "
+        "a person's assignment is the record (#1353)",
+    ),
     "clinical_analyses": (_A, "stored analyses written through MCP"),
     "treatment_events": (_A, "legacy user-entered treatment events"),
     "document_references": (_A, "legacy event references to documents"),

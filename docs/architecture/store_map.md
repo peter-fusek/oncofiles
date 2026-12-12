@@ -34,8 +34,8 @@ is the one source, not repeated here.
   chose, as ids, date, a keyed sender hash, counts and filed ids) / `calendar_entries`
   (Calendar, legacy); `encounters` rows with `source = 'calendar'` (copied from the
   caregiver's chosen Google calendars by the `calendar_import` loop, #1317; a
-  cancelled event is marked, never deleted); `fact_codes` (migrations);
-  the FTS tables (triggers).
+  cancelled event is marked, never deleted); `fact_codes` and `exercise_codes`
+  (migrations); the FTS tables (triggers).
 - **Verification and corrections of facts** (`clinical_records.verification`,
   `clinical_record_audit`, `fact_rereads`): for curated facts they are
   **journaled into the Drive sidecar** (front-matter key `fact_review`,
@@ -62,6 +62,10 @@ is the one source, not repeated here.
   re-index / clinical extraction restores it, #1108), `outreach_leads`,
   `outreach_messages`, `outreach_events` (the outreach CRM written through MCP,
   #1175; Oncofiles is its system of record, nothing is deleted),
+  `exercise_prescriptions`, `exercise_sources` (rehab exercise programs as
+  the therapist said them, a person's verification / corrections and the
+  linked demo videos with their time range, #1353; soft delete only; the
+  shared `exercise_codes` vocabulary is listed with the read models above),
   `clinical_analyses`, `treatment_events`,
   `document_references`, `research_entries`, `agent_state`,
   `conversation_entries` (diary, local only, never Drive), `chat_messages`

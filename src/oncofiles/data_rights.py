@@ -185,6 +185,10 @@ REGISTRY: tuple[TableRule, ...] = (
     _direct("auto_extract_state", True, "automatic extraction state per document (codes)"),
     # #1102: a person's confirm / reject of a lesion link across examinations
     _direct("lesion_link_reviews", True, "lesion link decisions (ids and codes)"),
+    # #1353: exercise programs (links before the prescriptions they point at;
+    # both before documents)
+    _direct("exercise_sources", True, "documents linked to an exercise (role, time range)"),
+    _direct("exercise_prescriptions", True, "exercise program items as the therapist said them"),
     # #1175: outreach CRM (history and messages before the leads they point at)
     _direct("outreach_events", True, "outreach change history (actions, field names)"),
     _direct("outreach_messages", True, "outreach communication history"),
@@ -250,6 +254,7 @@ NOT_PATIENT_DATA: dict[str, str] = {
     "organizations": "shared directory of institutions",
     "devices": "shared list of extractor software and device models (no serial numbers)",
     "fact_codes": "shared vocabulary of fact codes",
+    "exercise_codes": "shared vocabulary of exercises (#1353), seeded by migrations",
     "mcp_oauth_clients": "registered MCP OAuth apps",
     "mcp_oauth_tokens": "MCP connector tokens of a Google account, not of a patient",
     "newsletter_subscribers": "waitlist addresses, per e-mail, not per patient",

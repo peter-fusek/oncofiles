@@ -32,6 +32,8 @@ SELF_MANAGED_MODULES = (
     "oncofiles.tools.fact_review",
     # #1175: outreach tools set explicit read / non-destructive write annotations.
     "oncofiles.tools.outreach",
+    # #1353: exercise_program registers with explicit read-only annotations.
+    "oncofiles.tools.exercises",
 )
 
 

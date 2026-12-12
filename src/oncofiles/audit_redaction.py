@@ -143,6 +143,24 @@ ENUM_VALUES: dict[str, frozenset[str]] = {
     ),
     "waiting_on": frozenset({"caregiver", "agent", "response", "trigger", "nobody"}),
     "actor": frozenset({"agent", "dashboard", "chat", "operator"}),
+    # exercise program filter (#1353), mirrored from oncofiles.exercises.BODY_REGIONS
+    # (a test keeps them equal)
+    "body_region": frozenset(
+        {
+            "core",
+            "scapula_shoulder_girdle",
+            "cervical_spine",
+            "thoracic_spine",
+            "lumbar_spine",
+            "pelvis",
+            "hip",
+            "knee",
+            "ankle_foot",
+            "shoulder",
+            "elbow_wrist_hand",
+            "whole_body",
+        }
+    ),
 }
 # expected_version of the outreach tools (#1175) is a counter, safe as an int.
 INT_KEYS = INT_KEYS | {"expected_version"}

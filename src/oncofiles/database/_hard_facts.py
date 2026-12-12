@@ -59,6 +59,8 @@ PATIENT_OWNER_TABLES: dict[str, str] = {
     "document": "documents",
     "encounter": "encounters",
     "practitioner": "practitioners",
+    # #1353: one exercise of a rehab program (store: database/_exercises.py)
+    "exercise_prescription": "exercise_prescriptions",
 }
 # shared reference owner type → table (no patient_id)
 SHARED_OWNER_TABLES: dict[str, str] = {
@@ -112,7 +114,7 @@ def check_identifier_allowed(owner_type: str, system: str, value: str) -> None:
         raise ValueError(f"identifier system {system!r} is not allowed for {owner_type}")
 
 
-PROVENANCE_TARGET_TYPES = frozenset(FACT_ENTITIES) | {"fact", "encounter"}
+PROVENANCE_TARGET_TYPES = frozenset(FACT_ENTITIES) | {"fact", "encounter", "exercise_prescription"}
 # derive: a row assembled from another row's printed evidence (#799: a course from a cycle)
 PROVENANCE_ACTIVITIES = frozenset(
     {"extract", "reread", "verify", "correct", "import", "manual", "derive"}

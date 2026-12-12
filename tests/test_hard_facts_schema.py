@@ -583,6 +583,11 @@ async def _make_owner(db, owner_type: str, doc_id: int) -> str:
         return str(enc_id)
     if owner_type == "practitioner":
         return str(await db.upsert_practitioner(patient_id=pid, surname_token="Synthetic"))
+    if owner_type == "exercise_prescription":  # #1353
+        made = await db.insert_exercise_prescription(
+            {"name_as_spoken": "Synthetic stretch"}, patient_id=pid
+        )
+        return str(made["id"])
     cond = await db.insert_condition(Condition(printed_text="Synthetic"), patient_id=pid)
     course = await db.insert_treatment_course(
         TreatmentCourse(regimen_printed="SYNTH"), patient_id=pid
