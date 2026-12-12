@@ -143,7 +143,7 @@ SILENCE_FLOOR_DBFS = -120.0
 # Review sentences (codes in ``review_codes``; the dashboard explains each).
 NO_FOLDER_NOTE = (
     "video, but README §2 has no Video folder: add the row "
-    f"`{FOLDER}` | `{DOC_TYPE}`, then rename or re-upload the file"
+    f"`{FOLDER}` | `{DOC_TYPE}`; the next run then files it"
 )
 NO_DATE_NOTE = (
     "video without a recording date: put the date in the file name (YYYYMMDD)"
