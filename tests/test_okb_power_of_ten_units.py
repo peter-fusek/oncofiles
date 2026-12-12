@@ -43,8 +43,8 @@ def test_power_of_ten_rows_keep_unit_range_and_flag(vocab, code, unit, lo, hi, f
 
 
 def test_the_other_power_of_ten_spellings_are_read_as_units(vocab):  # noqa: F811
-    """The unit and range are kept; converting these spellings to the canonical
-    unit is vocabulary data (unit_conversions), not part of this change."""
+    """The unit and range are kept as printed, and the unit key reads the
+    spelling as the canonical unit (#1362), so the canonical value is set."""
     swap = {"10^9/l      4.10": "10*9/l      4.10", "10^12/l     3.90": "10E 12/l    3.90"}
     rows = OKB
     for printed, other in swap.items():
@@ -56,6 +56,8 @@ def test_the_other_power_of_ten_spellings_are_read_as_units(vocab):  # noqa: F81
         3.9,
         5.3,
     )
+    assert by["WBC"]["value_canonical"] == by["WBC"]["value_num"] == 12.4
+    assert by["RBC"]["value_canonical"] == by["RBC"]["value_num"] == 5.61
 
 
 def test_other_rows_are_unchanged(vocab):  # noqa: F811
