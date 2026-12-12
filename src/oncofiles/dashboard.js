@@ -76,6 +76,9 @@
       // (the consent step itself only shows its text)
       sourceConsentContinue: 1, saveGmailLabel: 1, stopGmailLabel: 1,
       saveCalendarSelection: 1, stopCalendarSelection: 1,
+      // #1353: confirming and correcting an exercise write (reading aloud is
+      // local to the browser, so speakExercise is NOT here)
+      confirmExercise: 1, saveExerciseCorrection: 1,
       // #1024: sendChat is NOT here: in the demo it answers from the scripted
       // set inside the page (demoSendChat) and never sends anything
       // #1022: deleting and restoring a saved conversation write on the server
@@ -1841,6 +1844,7 @@
       if (path === '/api/invitations') return { invitations: [] };  // #1173: none in the demo
       if (path === '/api/public-links') return d.public_links;  // #1173 slice B: invented links
       if (path === '/api/apple-health') return d.apple_health;  // #1305: invented import state
+      if (path === '/api/exercise-program') return d.exercise_program;  // #1353: invented program
       if (path === '/api/gmail/labels') return d.gmail_labels;  // #1318: invented labels
       if (path === '/api/calendar/calendars') return d.calendar_calendars;  // #1318: invented calendars
       if (path === '/api/inbound-quarantine/preview') {
@@ -6931,6 +6935,414 @@
     // and is in the list the server returned (never for an admin session with
     // no active patient, nor a fresh sign-in before the wizard created one):
     // every such call was an #868 acl_refused row.
+    // ── Exercise program (#1353) ─────────────────────────────────────────
+    // GET /api/exercise-program: the exercise_program tool's answer (groups by
+    // body region, dose, frequency, the therapist's words verbatim,
+    // verification, source_ref, speakable {sk, en}, version). Caregiver and
+    // admin read it; an admin's read-only view gets no write buttons, a viewer
+    // of #1173 gets no card. "Potvrdiť" (armed second click) and "Upraviť"
+    // (dose form) POST /api/exercise-program/confirm with expected_version;
+    // a 409 conflict reloads the program. "Prečítať" uses the browser's own
+    // speechSynthesis with the speakable text of the UI language: nothing is
+    // sent anywhere, so it works in the demo too.
+    var exerciseData = null;
+    var exerciseFor = null;
+    var exerciseArmed = null;     // patient:id armed for confirm
+    var exerciseEditing = null;   // id whose form is open
+    var exerciseSpeaking = null;  // id being read aloud
+    var EXERCISE_DOSE_FIELDS = [
+      ['sets', 'Série', 'Sets', ''],
+      ['reps', 'Opakovania', 'Repetitions', ''],
+      ['reps_per_side', 'Opakovania na stranu', 'Repetitions per side', ''],
+      ['steps', 'Kroky', 'Steps', ''],
+      ['hold_s', 'Výdrž', 'Hold', ' s'],
+      ['transition_s', 'Prechod', 'Transition', ' s'],
+      ['rest_s', 'Oddych', 'Rest', ' s']
+    ];
+    // the fields the server accepts from this form (exercises.DASHBOARD_CORRECTION_FIELDS)
+    var EXERCISE_EDIT_FIELDS = [
+      ['sets', 'Série', 'Sets', 'int'],
+      ['reps', 'Opakovania', 'Repetitions', 'int'],
+      ['reps_per_side', 'Opakovania na stranu', 'Repetitions per side', 'int'],
+      ['hold_s', 'Výdrž (s)', 'Hold (s)', 'num'],
+      ['frequency_per_week', 'Koľkokrát týždenne', 'Times a week', 'num'],
+      ['frequency_text', 'Frekvencia (text)', 'Frequency (text)', 'text']
+    ];
+
+    function exerciseStatus(sk, en) {
+      var el = document.getElementById('exercise-status');
+      if (!el) return;
+      if (!sk) { el.hidden = true; el.textContent = ''; return; }
+      setI18n(el, sk, en);
+      el.hidden = false;
+    }
+
+    function hideExerciseCard() {
+      var card = document.getElementById('exercise-card');
+      if (card) card.hidden = true;
+      exerciseData = null;
+    }
+
+    function exerciseNum(v) {
+      var s = String(v);
+      return dashLang === 'sk' ? s.replace('.', ',') : s;
+    }
+
+    function exerciseSpeechSupported() {
+      return typeof window.speechSynthesis !== 'undefined' &&
+        typeof window.SpeechSynthesisUtterance !== 'undefined';
+    }
+
+    function exerciseFind(id) {
+      var want = Number(id);
+      var found = null;
+      ((exerciseData && exerciseData.groups) || []).forEach(function (g) {
+        (g.exercises || []).forEach(function (ex) { if (ex.id === want) found = ex; });
+      });
+      return found;
+    }
+
+    function exerciseList(cls, titleSk, titleEn, lines) {
+      var box = document.createElement('div');
+      box.className = 'exercise-quotes ' + cls;
+      var h = document.createElement('h4');
+      setI18n(h, titleSk, titleEn);
+      box.appendChild(h);
+      var ul = document.createElement('ul');
+      lines.forEach(function (line) {
+        var li = document.createElement('li');
+        li.textContent = line;  // the therapist's words, verbatim
+        ul.appendChild(li);
+      });
+      box.appendChild(ul);
+      return box;
+    }
+
+    function exerciseButton(sk, en, action) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'copy-btn';
+      b.setAttribute('data-action', action);
+      setI18n(b, sk, en);
+      return b;
+    }
+
+    function exerciseMark(ex) {
+      var wrap = document.createElement('span');
+      wrap.className = 'exercise-verification';
+      var mark = document.createElement('span');
+      var text = document.createElement('span');
+      if (ex.unverified) {
+        mark.className = 'state-mark progress';  // hollow ring: never colour alone
+        var reasons = ex.unverified_reasons || [];
+        if (reasons.indexOf('spoken_transcript') >= 0) setI18n(text, 'z prepisu, neoverené', 'from a transcript, unverified');
+        else if (reasons.indexOf('video_frames') >= 0) setI18n(text, 'z videa, neoverené', 'from a video, unverified');
+        else setI18n(text, 'neoverené', 'unverified');
+      } else {
+        mark.className = 'state-mark ready';
+        var vl = ex.verification_label || {};
+        setI18n(text, vl.sk || 'overené', vl.en || 'verified');
+      }
+      mark.setAttribute('aria-hidden', 'true');
+      wrap.appendChild(mark);
+      wrap.appendChild(text);
+      return wrap;
+    }
+
+    function exerciseSourceChip(ex) {
+      var ref = ex.source_ref || {};
+      if (!ref.document_id) return null;
+      var label = ref.label || {};
+      var when = ref.date ? ' · ' + ref.date : '';
+      var at = '';
+      if (typeof ref.offset_s === 'number') {
+        var s = Math.round(ref.offset_s);
+        at = ' · ' + Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+      }
+      var chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'copy-btn exercise-source';
+      chip.setAttribute('data-action', 'openExerciseSource|' + String(ref.document_id) + '|@this');
+      setI18n(chip, 'Zdroj: ' + (label.sk || 'Dokument') + when + at,
+        'Source: ' + (label.en || 'Document') + when + at);
+      return chip;
+    }
+
+    function exerciseEditForm(ex) {
+      var form = document.createElement('div');
+      form.className = 'exercise-edit';
+      form.id = 'exercise-edit-' + String(ex.id);
+      EXERCISE_EDIT_FIELDS.forEach(function (f) {
+        var label = document.createElement('label');
+        var span = document.createElement('span');
+        setI18n(span, f[1], f[2]);
+        label.appendChild(span);
+        var input = document.createElement('input');
+        input.type = f[3] === 'text' ? 'text' : 'number';
+        if (f[3] === 'int') { input.min = '1'; input.step = '1'; }
+        if (f[3] === 'num') { input.min = '0'; input.step = 'any'; }
+        if (f[3] === 'text') input.maxLength = 200;
+        input.setAttribute('data-field', f[0]);
+        var current = f[0] === 'frequency_per_week' ? (ex.frequency || {}).per_week
+          : f[0] === 'frequency_text' ? (ex.frequency || {}).text : (ex.dose || {})[f[0]];
+        input.value = current == null ? '' : String(current);
+        input.setAttribute('data-initial', input.value);
+        label.appendChild(input);
+        form.appendChild(label);
+      });
+      var actions = document.createElement('div');
+      actions.className = 'exercise-actions';
+      actions.appendChild(exerciseButton('Uložiť', 'Save', 'saveExerciseCorrection|' + String(ex.id) + '|@this'));
+      actions.appendChild(exerciseButton('Zrušiť', 'Cancel', 'cancelExerciseEdit'));
+      form.appendChild(actions);
+      return form;
+    }
+
+    function renderExerciseItem(ex) {
+      var li = document.createElement('li');
+      li.className = 'exercise-item';
+      var head = document.createElement('div');
+      head.className = 'exercise-head';
+      var name = document.createElement('h4');
+      name.className = 'exercise-name';
+      var nm = ex.name || {};
+      setI18n(name, nm.sk || ex.name_as_spoken || '', nm.en || ex.name_as_spoken || '');
+      head.appendChild(name);
+      head.appendChild(exerciseMark(ex));
+      li.appendChild(head);
+
+      var parts = [[], []];
+      if (ex.side_label) { parts[0].push(ex.side_label.sk); parts[1].push(ex.side_label.en); }
+      EXERCISE_DOSE_FIELDS.forEach(function (f) {
+        var v = (ex.dose || {})[f[0]];
+        if (v == null) return;
+        parts[0].push(f[1] + ': ' + exerciseNum(v) + f[3]);
+        parts[1].push(f[2] + ': ' + String(v) + f[3]);
+      });
+      if (parts[0].length) {
+        var dose = document.createElement('p');
+        dose.className = 'exercise-dose';
+        setI18n(dose, parts[0].join(' · '), parts[1].join(' · '));
+        li.appendChild(dose);
+      }
+      var freq = ex.frequency || {};
+      if (freq.text || freq.per_week != null) {
+        var fp = document.createElement('p');
+        fp.className = 'exercise-frequency';
+        var sk = [], en = [];
+        if (freq.per_week != null) { sk.push(exerciseNum(freq.per_week) + '× týždenne'); en.push(String(freq.per_week) + '× a week'); }
+        if (freq.text) { sk.push(freq.text); en.push(freq.text); }
+        setI18n(fp, 'Frekvencia: ' + sk.join(' · '), 'Frequency: ' + en.join(' · '));
+        li.appendChild(fp);
+      }
+      [['position', 'Poloha', 'Position'], ['equipment', 'Pomôcky', 'Equipment']].forEach(function (f) {
+        if (!ex[f[0]]) return;
+        var p = document.createElement('p');
+        p.className = 'exercise-meta';
+        setI18n(p, f[1] + ': ' + ex[f[0]], f[2] + ': ' + ex[f[0]]);
+        li.appendChild(p);
+      });
+      if ((ex.instructions || []).length) li.appendChild(exerciseList('instructions', 'Pokyny', 'Instructions', ex.instructions));
+      if ((ex.mistakes || []).length) li.appendChild(exerciseList('mistakes', 'Chyby, ktorým sa vyhnúť', 'Mistakes to avoid', ex.mistakes));
+
+      var actions = document.createElement('div');
+      actions.className = 'exercise-actions';
+      var chip = exerciseSourceChip(ex);
+      if (chip) actions.appendChild(chip);
+      if (exerciseSpeechSupported()) {
+        var speaking = exerciseSpeaking === ex.id;
+        var read = speaking ? exerciseButton('Zastaviť', 'Stop', 'speakExercise|' + String(ex.id) + '|@this')
+          : exerciseButton('Prečítať', 'Read aloud', 'speakExercise|' + String(ex.id) + '|@this');
+        read.setAttribute('aria-pressed', speaking ? 'true' : 'false');
+        actions.appendChild(read);
+      }
+      if (!isAdminMode) {
+        if (ex.verification === 'unverified' || ex.verification === 'machine') {
+          actions.appendChild(exerciseButton('Potvrdiť', 'Confirm', 'confirmExercise|' + String(ex.id) + '|@this'));
+        }
+        actions.appendChild(exerciseButton('Upraviť', 'Edit', 'editExercise|' + String(ex.id)));
+      }
+      li.appendChild(actions);
+      if (!isAdminMode && exerciseEditing === ex.id) li.appendChild(exerciseEditForm(ex));
+      return li;
+    }
+
+    function renderExerciseProgram(data) {
+      var card = document.getElementById('exercise-card');
+      var box = document.getElementById('exercise-groups');
+      if (!card || !box) return;
+      exerciseData = data;
+      if (!data || !data.count) { card.hidden = true; return; }
+      clearEl(box);
+      (data.groups || []).forEach(function (g) {
+        var group = document.createElement('div');
+        group.className = 'exercise-group';
+        var h = document.createElement('h3');
+        var lab = g.label || {};
+        setI18n(h, lab.sk || '', lab.en || '');
+        group.appendChild(h);
+        var ul = document.createElement('ul');
+        ul.className = 'exercise-list';
+        (g.exercises || []).forEach(function (ex) { ul.appendChild(renderExerciseItem(ex)); });
+        group.appendChild(ul);
+        box.appendChild(group);
+      });
+      card.hidden = false;
+    }
+
+    async function loadExerciseProgram() {
+      if (!document.getElementById('exercise-card')) return;
+      if (isSharedMode || (!DEMO && !currentPatientId)) { hideExerciseCard(); return; }
+      if (exerciseFor !== currentPatientId) {
+        exerciseFor = currentPatientId;
+        exerciseEditing = null;
+        exerciseArmed = null;
+        stopExerciseSpeech();
+        exerciseStatus('', '');
+      }
+      // keep an open form: the 60 s refresh must not wipe what is being typed
+      if (exerciseEditing !== null) return;
+      try {
+        renderExerciseProgram(await apiFetch('/api/exercise-program'));
+      } catch (e) {
+        hideExerciseCard();
+      }
+    }
+
+    function rerenderExercises() { renderExerciseProgram(exerciseData); }
+
+    function openExerciseSource(id, btn) { openDocById(id, null, btn); }
+
+    function stopExerciseSpeech() {
+      exerciseSpeaking = null;
+      if (exerciseSpeechSupported()) window.speechSynthesis.cancel();
+    }
+
+    function speakExercise(id) {
+      if (!exerciseSpeechSupported()) return;
+      var ex = exerciseFind(id);
+      if (!ex) return;
+      var wasThis = exerciseSpeaking === ex.id;
+      stopExerciseSpeech();
+      if (!wasThis) {
+        var text = (ex.speakable || {})[dashLang] || (ex.speakable || {}).en || '';
+        if (text) {
+          var u = new window.SpeechSynthesisUtterance(text);
+          u.lang = dashLang === 'sk' ? 'sk-SK' : 'en-GB';
+          u.onend = u.onerror = function () {
+            if (exerciseSpeaking === ex.id) { exerciseSpeaking = null; rerenderExercises(); }
+          };
+          exerciseSpeaking = ex.id;
+          window.speechSynthesis.speak(u);
+        }
+      }
+      rerenderExercises();
+    }
+
+    async function postExercise(payload) {
+      payload.patient_id = currentPatientId;
+      var resp = await fetch('/api/exercise-program/confirm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (resp.status === 401) { logout(); return null; }
+      var data = null;
+      try { data = await resp.json(); } catch (e) { data = null; }
+      return { ok: resp.ok, status: resp.status, data: data };
+    }
+
+    async function exerciseAfterPost(res, okSk, okEn) {
+      if (!res) return;
+      if (res.status === 409) {
+        exerciseEditing = null;
+        exerciseStatus('Položka sa medzitým zmenila; zobrazuje sa aktuálna verzia.',
+          'The item changed in the meantime; the current version is shown.');
+      } else if (!res.ok) {
+        exerciseStatus('Uloženie sa nepodarilo. Skontrolujte hodnoty.', 'Saving failed. Check the values.');
+        return;
+      } else {
+        exerciseEditing = null;
+        exerciseStatus(okSk, okEn);
+      }
+      await loadExerciseProgram();
+    }
+
+    async function confirmExercise(id, btn) {
+      if (isAdminMode || !currentPatientId) return;
+      var ex = exerciseFind(id);
+      if (!ex) return;
+      var key = currentPatientId + ':' + String(ex.id);
+      if (exerciseArmed !== key) {
+        exerciseArmed = key;
+        if (btn) { btn.classList.add('armed'); setI18n(btn, 'Súhlasí s terapeutom? Kliknite znova', 'Matches the therapist? Click again'); }
+        setTimeout(function () {
+          if (exerciseArmed !== key) return;
+          exerciseArmed = null;
+          if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Potvrdiť', 'Confirm'); }
+        }, 6000);
+        return;
+      }
+      exerciseArmed = null;
+      if (btn) { btn.classList.remove('armed'); btn.disabled = true; }
+      try {
+        var res = await postExercise({ prescription_id: ex.id, expected_version: ex.version });
+        await exerciseAfterPost(res, 'Cvik je potvrdený.', 'The exercise is confirmed.');
+      } catch (e) {
+        exerciseStatus('Potvrdenie sa nepodarilo.', 'Confirming failed.');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    function editExercise(id) {
+      if (isAdminMode) return;
+      exerciseEditing = Number(id);
+      exerciseStatus('', '');
+      rerenderExercises();
+      var form = document.getElementById('exercise-edit-' + String(exerciseEditing));
+      var first = form ? form.querySelector('input') : null;
+      if (first) first.focus();
+    }
+
+    function cancelExerciseEdit() {
+      exerciseEditing = null;
+      rerenderExercises();
+    }
+
+    async function saveExerciseCorrection(id, btn) {
+      if (isAdminMode || !currentPatientId) return;
+      var ex = exerciseFind(id);
+      var form = document.getElementById('exercise-edit-' + String(id));
+      if (!ex || !form) return;
+      var corrections = {};
+      var bad = false;
+      form.querySelectorAll('input[data-field]').forEach(function (input) {
+        var raw = String(input.value || '').trim();
+        if (raw === input.getAttribute('data-initial')) return;
+        var field = input.getAttribute('data-field');
+        if (raw === '') { corrections[field] = null; return; }
+        if (field === 'frequency_text') { corrections[field] = raw; return; }
+        var n = Number(raw.replace(',', '.'));
+        if (!isFinite(n)) { bad = true; return; }
+        corrections[field] = n;
+      });
+      if (bad) { exerciseStatus('Zadajte číslo.', 'Enter a number.'); return; }
+      if (!Object.keys(corrections).length) {
+        exerciseStatus('Nič sa nezmenilo.', 'Nothing changed.');
+        return;
+      }
+      if (btn) btn.disabled = true;
+      try {
+        var res = await postExercise({ prescription_id: ex.id, expected_version: ex.version, corrections: corrections });
+        await exerciseAfterPost(res, 'Úprava je uložená.', 'The correction is saved.');
+      } catch (e) {
+        exerciseStatus('Uloženie sa nepodarilo.', 'Saving failed.');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
     function hasActivePatient() {
       if (DEMO) return true;
       return !!currentPatientId && patientsCache.some(function(p) {
@@ -7015,6 +7427,8 @@
       await loadAppleHealth();
       // #1318: data sources (owner only; hides itself otherwise).
       await loadSources();
+      // #1353: the exercise program (hidden while empty or for a viewer).
+      await loadExerciseProgram();
       // #1023: the chat's suggested questions (once per patient; no model call).
       await loadChat();
       // Budget pill (#442) — fire-and-forget, hides itself when tier is admin/paid_*.

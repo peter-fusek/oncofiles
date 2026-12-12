@@ -95,6 +95,7 @@ def present(row: dict, links: list[dict], docs: dict[int, dict], tokens: set[str
     item = {
         "id": row["id"],
         "fhir_id": row["fhir_id"],
+        "version": row["version"],
         "exercise_code": row["exercise_code"],
         "name": name,
         "name_as_spoken": row["name_as_spoken"],
@@ -165,15 +166,22 @@ async def exercise_program(
     if body_region is not None and body_region not in exercises.BODY_REGIONS:
         return _dump({"error": "unknown_body_region", "allowed": list(exercises.BODY_REGIONS)})
     pid = await _resolve_patient_id(patient_slug, ctx)
-    db = _get_db(ctx)
-    rows = await db.list_exercise_prescriptions(patient_id=pid)
-    links = await db.list_exercise_sources(patient_id=pid, prescription_ids=[r["id"] for r in rows])
+    return _dump(await load_program(_get_db(ctx), pid, body_region=body_region))
+
+
+def assemble(
+    rows: list[dict],
+    links: list[dict],
+    docs: dict[int, dict],
+    tokens: set[str],
+    *,
+    body_region: str | None = None,
+) -> dict:
+    """The program answer from stored rows (pure): the MCP tool and the dashboard
+    route ``GET /api/exercise-program`` both build it here."""
     by_row: dict[int, list[dict]] = {}
     for link in links:
         by_row.setdefault(link["exercise_prescription_id"], []).append(link)
-    doc_ids = {r["source_document_id"] for r in rows} | {link["document_id"] for link in links}
-    docs = await source_refs.document_rows(db, pid, doc_ids)
-    tokens = await source_refs.patient_tokens(db, pid) if docs else set()
     rows = sorted(rows, key=exercises.item_order)
     items = [present(r, by_row.get(r["id"], []), docs, tokens) for r in rows]
     if body_region is not None:
@@ -181,21 +189,29 @@ async def exercise_program(
     groups: dict[str | None, list[dict]] = {}
     for item in items:
         groups.setdefault(item["body_region"], []).append(item)
-    return _dump(
-        {
-            "note": NOTE,
-            "note_sk": NOTE_SK,
-            "body_region": body_region,
-            "count": len(items),
-            "unverified_count": sum(1 for i in items if i["unverified"]),
-            "groups": [
-                {"body_region": region, "label": _region_label(region), "exercises": group}
-                for region, group in sorted(
-                    groups.items(), key=lambda kv: exercises.region_order(kv[0])
-                )
-            ],
-        }
-    )
+    return {
+        "note": NOTE,
+        "note_sk": NOTE_SK,
+        "body_region": body_region,
+        "count": len(items),
+        "unverified_count": sum(1 for i in items if i["unverified"]),
+        "groups": [
+            {"body_region": region, "label": _region_label(region), "exercises": group}
+            for region, group in sorted(
+                groups.items(), key=lambda kv: exercises.region_order(kv[0])
+            )
+        ],
+    }
+
+
+async def load_program(db, pid: str, *, body_region: str | None = None) -> dict:
+    """THIS patient's program (sequential reads, one DB connection)."""
+    rows = await db.list_exercise_prescriptions(patient_id=pid)
+    links = await db.list_exercise_sources(patient_id=pid, prescription_ids=[r["id"] for r in rows])
+    doc_ids = {r["source_document_id"] for r in rows} | {link["document_id"] for link in links}
+    docs = await source_refs.document_rows(db, pid, doc_ids)
+    tokens = await source_refs.patient_tokens(db, pid) if docs else set()
+    return assemble(rows, links, docs, tokens, body_region=body_region)
 
 
 def register(mcp):

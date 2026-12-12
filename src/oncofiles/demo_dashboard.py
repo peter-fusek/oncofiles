@@ -16,6 +16,7 @@ for every API path the dashboard calls an answer of the same shape:
     members    ~ GET /api/members   (#1173, two invented people with access)
     public_links ~ GET /api/public-links   (#1173 slice B, one invented link)
     apple_health ~ GET /api/apple-health   (#1305, invented import state, never a token)
+    exercise_program ~ GET /api/exercise-program   (#1353, an invented program)
     gmail_labels ~ GET /api/gmail/labels   (#1318, invented labels, "Zdravie" chosen)
     calendar_calendars ~ GET /api/calendar/calendars   (#1318, invented calendars)
     chat_suggestions ~ GET /api/chat/suggestions   (#1023, invented questions)
@@ -905,6 +906,162 @@ def _onboarding_demo() -> dict:
     }
 
 
+# #1353: the invented exercise program. Source = the invented discharge summary
+# (id 7, its follow-up visit).
+_EXERCISE_SOURCE_DOC = 7
+_EXERCISE_NOTE = (
+    "Ukážka: vymyslený program. Oncofiles cviky ani dávky neodporúča.",
+    "Demo: an invented program. Oncofiles does not recommend exercises or doses.",
+)
+_EXERCISE_ROWS: list[dict] = [
+    {
+        "id": 901,
+        "exercise_code": "dead_bug",
+        "exercise_name_sk": "Chrobák (dead bug)",
+        "exercise_name_en": "Dead bug",
+        "exercise_default_body_regions": ["core", "lumbar_spine"],
+        "name_as_spoken": "chrobák",
+        "body_region": "core",
+        "side": "alternating",
+        "position": "ležanie na chrbte, kolená hore",
+        "sets": 3,
+        "reps_per_side": 10,
+        "hold_s": 3.0,
+        "frequency_per_week": 3.0,
+        "instructions": ["Driek stále pritlačený k podložke", "Pomaly a s výdychom"],
+        "mistakes": ["Neprehýbať sa v driekovej chrbtici"],
+        "verification": "unverified",
+    },
+    {
+        "id": 902,
+        "exercise_code": "bird_dog",
+        "exercise_name_sk": "Bird dog (opačná ruka a noha v kľaku)",
+        "exercise_name_en": "Bird dog",
+        "exercise_default_body_regions": ["core", "lumbar_spine"],
+        "name_as_spoken": "bird dog",
+        "body_region": None,
+        "side": "alternating",
+        "position": "kľak na štyroch",
+        "sets": 2,
+        "reps_per_side": 8,
+        "hold_s": 5.0,
+        "frequency_per_week": 3.0,
+        "instructions": ["Chrbát rovný ako stôl"],
+        "mistakes": ["Nedvíhať nohu príliš vysoko"],
+        "verification": "verified",
+    },
+    {
+        "id": 903,
+        "exercise_code": "banded_side_step",
+        "exercise_name_sk": "Krok do strany s gumou (monster walk)",
+        "exercise_name_en": "Banded side step (monster walk)",
+        "exercise_default_body_regions": ["hip"],
+        "name_as_spoken": "kroky do strany s gumou",
+        "body_region": "hip",
+        "side": "both",
+        "equipment": "odporová guma nad kolenami",
+        "sets": 2,
+        "steps": 10,
+        "frequency_text": "každý druhý deň",
+        "instructions": ["Kolená mierne pokrčené"],
+        "mistakes": ["Nepribližovať kolená k sebe"],
+        "verification": "unverified",
+    },
+]
+
+
+def _exercise_program_demo() -> dict:
+    """The demo twin of GET /api/exercise-program (invented, 2027).
+
+    Built here from the invented rows with the same rules the real answer uses
+    (``exercises`` speakable / region / order, vocab labels, the demo's own
+    dashboard links), without the store or ``source_refs.build``; a test keeps
+    its shape equal to the real route's (``tests/test_1353_exercise_card.py``).
+    """
+    from oncofiles import exercises, source_refs, vocab
+    from oncofiles.fact_labels import verification_label
+
+    dose_keys = ("sets", "reps", "reps_per_side", "hold_s", "transition_s", "rest_s", "steps")
+    defaults = {
+        "body_region": None, "side": None, "position": None, "equipment": None,
+        "sets": None, "reps": None, "reps_per_side": None, "steps": None, "hold_s": None,
+        "transition_s": None, "rest_s": None, "frequency_text": None,
+        "frequency_per_week": None, "instructions": [], "mistakes": [],
+    }  # fmt: skip
+    label = {lang: vocab.label("document_category", "discharge", lang) for lang in ("sk", "en")}
+    items = []
+    for n, raw in enumerate(_EXERCISE_ROWS):
+        row = {**defaults, **raw, "prescribed_date": "2027-02-11"}
+        row["source_offset_s"] = 60.0 * (n + 1)
+        region, region_source = exercises.effective_region(row)
+        vlabel = verification_label(row["verification"], "demo")
+        ref = {key: None for key in source_refs.SOURCE_KEYS}
+        ref.update(
+            document_id=_EXERCISE_SOURCE_DOC, label=label, category="discharge",
+            date="2027-02-11", date_kind="event", date_precision="day",
+            verification=row["verification"], verification_label=vlabel,
+            dashboard_url=source_refs.dashboard_url(_EXERCISE_SOURCE_DOC, None, demo=True),
+            offset_s=row["source_offset_s"],
+        )  # fmt: skip
+        side = row["side"]
+        item = {
+            "id": row["id"],
+            "fhir_id": f"00000000-0000-4000-8000-00000000090{n + 1}",
+            "version": 1,
+            "exercise_code": row["exercise_code"],
+            "name": {"sk": row["exercise_name_sk"], "en": row["exercise_name_en"]},
+            "name_as_spoken": row["name_as_spoken"],
+            "body_region": region,
+            "body_region_source": region_source,
+            "side": side,
+            "side_label": (
+                {lang: vocab.label("exercise_side", side, lang) for lang in ("sk", "en")}
+                if side
+                else None
+            ),
+            "position": row["position"],
+            "equipment": row["equipment"],
+            "dose": {k: row[k] for k in dose_keys},
+            "frequency": {"text": row["frequency_text"], "per_week": row["frequency_per_week"]},
+            "instructions": list(row["instructions"]),
+            "mistakes": list(row["mistakes"]),
+            "prescribed_date": row["prescribed_date"],
+            "verification": row["verification"],
+            "verification_label": vlabel,
+            "unverified": row["verification"] == "unverified",
+            "unverified_reasons": [],
+            "source_ref": ref,
+            "videos": [],
+            "transcripts": [],
+        }
+        speak = {**item, **item["dose"], "frequency_per_week": row["frequency_per_week"],
+                 "frequency_text": row["frequency_text"]}  # fmt: skip
+        item["speakable"] = {lang: exercises.speakable(speak, lang) for lang in ("sk", "en")}
+        items.append((row, item))
+    items.sort(key=lambda pair: exercises.item_order(pair[0]))
+    groups: dict = {}
+    for _, item in items:
+        groups.setdefault(item["body_region"], []).append(item)
+    shown = [item for _, item in items]
+    return {
+        "note": _EXERCISE_NOTE[1],
+        "note_sk": _EXERCISE_NOTE[0],
+        "body_region": None,
+        "count": len(shown),
+        "unverified_count": sum(1 for i in shown if i["unverified"]),
+        "groups": [
+            {
+                "body_region": region,
+                "label": {lang: vocab.label("body_region", region, lang) for lang in ("sk", "en")},
+                "exercises": group,
+            }
+            for region, group in sorted(
+                groups.items(), key=lambda kv: exercises.region_order(kv[0])
+            )
+        ],
+    }
+
+
 def build(showcase_documents: list[dict], version: str) -> dict:
     """The ``dashboard`` section of ``/api/demo-data``."""
     rows: list[dict] = []
@@ -1081,6 +1238,10 @@ def build(showcase_documents: list[dict], version: str) -> dict:
         # #1305: the demo twin of GET /api/apple-health (invented state, never
         # a token; token, settings, disconnect and upload only explain themselves)
         "apple_health": _apple_health_demo(),
+        # #1353: the demo twin of GET /api/exercise-program (an invented
+        # program; confirming and correcting only explain themselves, reading
+        # aloud works: it is local to the browser)
+        "exercise_program": _exercise_program_demo(),
         # #1318: the demo twins of the data sources card (invented labels and
         # calendars; connecting, saving and stopping only explain themselves)
         "gmail_labels": _gmail_labels_demo(),
