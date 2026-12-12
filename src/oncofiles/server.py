@@ -659,8 +659,8 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
 
     if os.environ.get("WITHINGS_ENABLED", "").strip() == "true" and not _withings.enabled():
         logger.warning(
-            "withings: WITHINGS_ENABLED is true but missing: %s",
-            ", ".join(_withings.missing_settings()),
+            "withings: WITHINGS_ENABLED is true but %d required settings are missing",
+            len(_withings.missing_settings()),
         )
     withings_task, _ = scheduler_singleton.ensure_background_loop(
         WITHINGS_PULL_JOB,
