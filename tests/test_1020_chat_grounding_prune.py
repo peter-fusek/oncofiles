@@ -223,7 +223,7 @@ def test_stats_key_and_scorecard_totals():
                               "pruned": ONE, "regenerated": 0, "replaced": 0})  # fmt: skip
     assert chs.totals([pruned, _card()])["grounding"]["pruned"] == ONE  # older cards count 0
     assert chs.SCORECARD_VERSION == "chat-scorecard-v6"
-    assert prompts.PROMPT_REVISION == "chat-prompts-v8"
+    assert prompts.PROMPT_REVISION == "chat-prompts-v9"
 
 
 # ── the date plan's own text grounds the answer (q12 shape) ──
@@ -271,7 +271,7 @@ def _expects(**kw) -> dict[str, str]:
 
 
 def test_default_set_expectations_follow_the_data():
-    assert chs.DEFAULT_SET_VERSION == "default-v5"
+    assert chs.DEFAULT_SET_VERSION == "default-v6"
     base = _expects()
     assert base["q05"] == "answer" and base["q06"] == "not_found" and base["q13"] == "not_found"
     assert _expects(planned_ahead=0)["q05"] == "not_found"  # the transparent not-found

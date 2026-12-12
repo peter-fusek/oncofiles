@@ -16,6 +16,16 @@ writes the answer. Intents, in order:
 * ``report``: the last report; ``search_documents(category=report)`` and then
   ``document_detail`` of the newest hit;
 * ``planned``: the next planned date; ``timeline(kinds=[planned])`` from today;
+* ``exercises`` (#1353): the question asks about the exercise program
+  (``cvik``, ``cvičenie``, ``opakovaní``, ``série``, ``partie``,
+  ``exercise``, ``reps``, ``sets``, …) or names an exercise of the patient's
+  own program (``Vocab.exercises``); ``exercise_program`` with a
+  ``body_region`` when exactly one body part is named (``body_region_of``).
+  Checked after ``labs``, ``documents_on_dates`` and ``institution`` (so it
+  never steals them) and before ``report`` / ``planned``; the weak words
+  (``rehabilitácia``, ``fyzioterapia``, ``physio``) count only when neither
+  ``report`` nor ``planned`` matched ("správa z rehabilitácie" stays a
+  report, "kedy mám rehabilitáciu" a planned date);
 * ``documents_on_dates`` (any detected language): the question names days
   (``chat.dates``: ``18.11.``, ``12. nov``, ``11. novembra 2027``, lists,
   ranges, ``last Thursday``); per asked window ``search_documents`` and
@@ -55,6 +65,8 @@ class Vocab:
     allowed_names: set[str] = field(default_factory=set)  # folded name tokens
     doc_days: list[tuple[str, int]] = field(default_factory=list)  # (document_date, id)
     event_days: list[str] = field(default_factory=list)  # timeline days (planned visits too)
+    # #1353: folded names of the patient's own exercises (``exercise_names``)
+    exercises: set[str] = field(default_factory=set)
 
     def data_days(self) -> list[date]:
         """Every day the patient has data on (documents and timeline rows)."""
@@ -258,6 +270,89 @@ def wants_list(question: str) -> bool:
 LIST_PREVIEW_ROWS = 10
 LIST_FETCH_LIMIT = 100
 
+# ── exercise program (#1353) ──
+
+# Folded text. Strong words make a question an exercise question on their own;
+# weak words only when no report / planned word matched.
+_EXERCISE_STRONG = re.compile(
+    r"\b(?:cvik\w*|cvic\w*|precvic\w*|opakovan(?:i|ia|ie)|seri(?:a|e|u|i|ach|ami)|"
+    # English "set" / "rep" alone are ordinary words: only the plurals count
+    r"partie|partii|exercis\w*|workout\w*|reps|repetitions?|sets|stretch\w*|"
+    r"posilnov\w*|posilov\w*|rozcvic\w*)\b"
+)
+_EXERCISE_WEAK = re.compile(r"\b(?:rehab\w*|fyzioterap\w*|fyzio\w*|physio\w*|physical therapy)\b")
+
+# body part words → ``exercises.BODY_REGIONS`` code (folded prefixes); the
+# filter is used only when exactly one region is named
+_REGION_WORDS: tuple[tuple[str, str], ...] = (
+    ("knee", r"kolen\w*|kolien\w*|knees?"),
+    ("hip", r"bedr\w*|bedier|hips?"),
+    ("shoulder", r"ramen\w*|ramien\w*|plec\w*|shoulders?"),
+    ("scapula_shoulder_girdle", r"lopat\w*|shoulder blades?|scapul\w*"),
+    ("cervical_spine", r"krk\w*|krcn\w*|necks?|cervical"),
+    ("thoracic_spine", r"hrudn\w*|thoracic|upper back"),
+    ("lumbar_spine", r"driek\w*|kriz\w*|lumbar|lower back"),
+    ("pelvis", r"panv\w*|pelvi\w*"),
+    ("ankle_foot", r"clenk\w*|clenok|chodid\w*|ankles?|foot|feet"),
+    ("elbow_wrist_hand", r"lakt\w*|laket|zapast\w*|elbows?|wrists?|hands?"),
+    ("core", r"core|stred\w* tela|brusn\w*|bruch\w*|abdominal\w*"),
+)
+_REGION_RES = tuple((code, re.compile(rf"\b(?:{words})\b")) for code, words in _REGION_WORDS)
+
+
+def body_region_of(text: str) -> str | None:
+    """The ONE body region a text names (folded words), else None (none or
+    several: never a guess). "shoulder blade" is the girdle, not the shoulder."""
+    folded = fold(text or "")
+    hits = {code for code, rx in _REGION_RES if rx.search(folded)}
+    if "scapula_shoulder_girdle" in hits:
+        hits.discard("shoulder")
+    return hits.pop() if len(hits) == 1 else None
+
+
+def exercise_names(rows: list[dict]) -> set[str]:
+    """Folded names of the patient's exercises (as spoken, sk / en names, the
+    code; a bracketed part also on its own), at least four characters."""
+    from oncofiles import exercises
+
+    out: set[str] = set()
+    for row in rows:
+        names = [row.get("name_as_spoken"), row.get("exercise_name_sk"),
+                 row.get("exercise_name_en"),
+                 str(row.get("exercise_code") or "").replace("_", " ")]  # fmt: skip
+        for name in names:
+            if not isinstance(name, str):
+                continue
+            parts = [name, re.sub(r"\([^)]*\)", " ", name), *re.findall(r"\(([^)]*)\)", name)]
+            out |= {exercises.fold(p) for p in parts}
+    return {n for n in out if len(n) >= 4}
+
+
+def _names_exercise(question: str, names: set[str]) -> bool:
+    """True when the question names one of the patient's exercises (a
+    several-word name as a phrase, a one-word name by its stem)."""
+    from oncofiles import exercises
+
+    folded = exercises.fold(question)
+    words = folded.split()
+    for name in names:
+        if " " in name:
+            if re.search(rf"\b{re.escape(name)}\b", folded):
+                return True
+        elif any(w.startswith(_stem(name)) for w in words):
+            return True
+    return False
+
+
+def exercise_route(question: str) -> Route:
+    """``exercise_program``, filtered to the one body region the question names."""
+    args: dict = {}
+    region = body_region_of(question)
+    if region is not None:
+        args["body_region"] = region
+    return Route("exercises", [("exercise_program", args)])
+
+
 ROUTER_LANGS = ("sk", "en")  # the keyword intents are Slovak / English only
 DATE_PAD_DAYS = 1
 DATE_LIST_LIMIT = 20
@@ -311,6 +406,8 @@ def route(question: str, vocab: Vocab, today: str, lang: str | None = None) -> R
             [("search_documents", {"institution": inst, "limit": LIST_FETCH_LIMIT})],
             lists_documents=True,
         )
+    if _EXERCISE_STRONG.search(folded) or _names_exercise(question, vocab.exercises):
+        return exercise_route(question)
     if _REPORT.search(folded):
         return Route(
             "report", [("search_documents", {"category": "report", "limit": 5})], detail_newest=True
@@ -319,6 +416,8 @@ def route(question: str, vocab: Vocab, today: str, lang: str | None = None) -> R
         return Route(
             "planned", [("timeline", {"kinds": ["planned"], "date_from": today, "limit": 10})]
         )
+    if _EXERCISE_WEAK.search(folded):
+        return exercise_route(question)
     return None
 
 

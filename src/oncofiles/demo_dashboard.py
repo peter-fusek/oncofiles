@@ -192,6 +192,39 @@ CHAT_SCRIPT = [
         ),
         "citations": [],
     },
+    {
+        # #1353: the invented exercise program (the exercise_program demo twin:
+        # dead bug, bird dog, banded side step from the visit of 11 Feb 2027,
+        # source = the invented discharge summary, id 7)
+        "q": "Aké cviky mám robiť a koľko opakovaní?",
+        "q_en": "Which exercises should I do, and how many repetitions?",
+        "status": ["exercise_program"],
+        "text": (
+            "Podľa terapeuta z návštevy 11. 2. 2027 [doc 7]:\n"
+            "- Stred tela: chrobák (dead bug), 3 série po 10 opakovaní na každú stranu, "
+            "výdrž 3 sekundy, 3-krát týždenne (neoverené).\n"
+            "- Stred tela: bird dog, 2 série po 8 opakovaní na každú stranu, výdrž "
+            "5 sekúnd, 3-krát týždenne.\n"
+            "- Bedro: krok do strany s gumou (monster walk), 2 série po 10 krokov, každý "
+            "druhý deň (neoverené).\n"
+            "Neoverené položky pochádzajú z prepisu reči a zatiaľ ich nikto neskontroloval; "
+            "pri pochybnosti sa opýtajte terapeuta."
+        ),
+        "text_en": (
+            "As the therapist said at the visit of 11 Feb 2027 [doc 7]:\n"
+            "- Core: dead bug, 3 sets of 10 repetitions per side, hold 3 seconds, "
+            "3 times a week (unverified).\n"
+            "- Core: bird dog, 2 sets of 8 repetitions per side, hold 5 seconds, "
+            "3 times a week.\n"
+            "- Hip: banded side step (monster walk), 2 sets of 10 steps, every other day "
+            "(unverified).\n"
+            "Unverified items come from speech to text and nobody has checked them yet; "
+            "ask the therapist about any doubt."
+        ),
+        "citations": [
+            _cite(7, "2027-02-11", "Prepúšťacia správa", "Discharge summary", unverified=True)
+        ],
+    },
 ]
 # Free text typed in the demo gets this one fixed answer (the demo has no model).
 CHAT_FREE_TEXT = {

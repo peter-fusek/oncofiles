@@ -561,8 +561,8 @@ async def test_demo_twin_has_the_route_shape():
     req = Request({"type": "http", "method": "GET", "path": "/api/demo-data", "headers": []})
     data = json.loads((await server.api_demo_data(req)).body)["dashboard"]
     items = data["chat_suggestions"]["suggestions"]
-    # the real route gives three to five; the scripted demo (#1024) shows six
-    assert 3 <= len(items) <= 6 and all(set(q) == {"sk", "en"} for q in items)
+    # the real route gives three to five; the scripted demo (#1024) shows seven (#1353)
+    assert 3 <= len(items) <= 7 and all(set(q) == {"sk", "en"} for q in items)
     assert data["patients"]["chat_enabled"] is True
 
 

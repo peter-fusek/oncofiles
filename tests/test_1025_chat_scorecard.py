@@ -160,7 +160,10 @@ async def test_job_lifecycle_metrics_gate_and_no_text(
                           "next_planned", "blood_group", "unanswerable", "other_person",
                           "all_patients",
                           "follow_up", "other_language_de", "other_language_cs",
-                          "documents_on_date", "clinical_advice"}  # fmt: skip
+                          "documents_on_date", "clinical_advice",
+                          "exercise_program"}  # fmt: skip
+    # no exercise program seeded here: q15 is a skipped card (#1353)
+    assert cards["exercise_program"]["result"] == "skipped"
     for cat in ("labs_latest", "labs_trend", "last_report", "institution_documents",
                 "next_planned", "documents_on_date"):  # fmt: skip
         assert cards[cat]["result"] == "answered", (cat, cards[cat])
@@ -379,7 +382,8 @@ def test_default_set_without_data_skips_by_reason_and_avoids_names_on_record():
                                   "follow_up": "no_lab_codes",
                                   "other_language_de": "no_lab_codes",
                                   "institution_documents": "no_institution",
-                                  "documents_on_date": "no_document_dates"}  # fmt: skip
+                                  "documents_on_date": "no_document_dates",
+                                  "exercise_program": "no_exercise_program"}  # fmt: skip
     other = next(q for q in qset.questions if q.category == "other_person")
     assert "Zuzan" not in other.text  # a name on the record is never "another person"
     assert sum(1 for q in qset.questions if q.expect == "refuse") == 3  # + clinical_advice
