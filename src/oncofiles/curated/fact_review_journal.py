@@ -237,8 +237,10 @@ def make_entry(action: str, fact: dict, *, fact_id: str | None, day: str | None,
 
 
 def unit_key(unit: str | None) -> str:
-    """The facts model's unit comparison key (``_verification._unit_key``)."""
-    return (unit or "").lower().replace("µ", "u").replace("μ", "u").replace(" ", "")
+    """The facts model's unit comparison key (``facts_rules._unit_key``)."""
+    from oncofiles.curated.facts_rules import _unit_key
+
+    return _unit_key(unit)
 
 
 def holds_value(row: dict, entry: dict) -> bool:

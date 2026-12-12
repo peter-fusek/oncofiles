@@ -209,7 +209,7 @@ async def test_rule_parser_codes_psa_and_testosterone_lines(db):
 
 
 def test_versions_are_bumped():
-    assert verifier.VERIFIER_VERSION == 9
+    assert verifier.VERIFIER_VERSION >= 9  # 10: power-of-ten units (#1362)
     assert indexer.INDEX_VERSION >= 33  # 34: the Video category (#1332)
 
 
