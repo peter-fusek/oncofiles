@@ -43,6 +43,7 @@ from oncofiles import (
     inbound_loop,
     memory_check_loop,
     oauth_cleanup_loop,
+    withings,
 )
 
 # Human descriptions by job id: (group, name sk, name en, desc sk, desc en).
@@ -276,6 +277,18 @@ CATALOGUE: dict[str, tuple[str, str, str, str, str]] = {
         "(local, no AI); controlled by GMAIL_CALENDAR_ENABLED (off by default) "
         "(runs also with SYNC_ENABLED=false)",
     ),
+    # Lifespan loop (oncofiles.withings), not an APScheduler job (#1306).
+    withings.JOB_ID: (
+        "sync",
+        "Withings (osobné použitie)",
+        "Withings (personal use)",
+        "Stiahne merania z Withings (hmotnosť, tlak, teplota, saturácia, kroky, aktívna "
+        "energia, spánok) pre pacientov vo WITHINGS_ALLOWED_PATIENTS; riadi WITHINGS_ENABLED "
+        "(predvolene vypnuté) (beží aj pri SYNC_ENABLED=false)",
+        "Pulls Withings measurements (weight, blood pressure, temperature, oxygen saturation, "
+        "steps, active energy, sleep) for the patients in WITHINGS_ALLOWED_PATIENTS; "
+        "controlled by WITHINGS_ENABLED (off by default) (runs also with SYNC_ENABLED=false)",
+    ),
     # Lifespan loop (oncofiles.memory_check_loop), not an APScheduler job (#999).
     memory_check_loop.JOB_ID: (
         "infra",
@@ -315,6 +328,7 @@ INTERVAL_LOOPS = {
     **auto_extract_loop.JOBS,
     **gmail_import.JOBS,
     **calendar_import.JOBS,
+    **withings.JOBS,
 }
 BACKGROUND_LOOP_JOBS = {erase_retention.JOB_ID, *INTERVAL_LOOPS}
 

@@ -72,6 +72,8 @@
       // #1305: Apple Health token, settings, disconnect and the export upload write
       createAppleHealthToken: 1, copyAppleHealthToken: 1, disconnectAppleHealth: 1,
       saveAppleHealthSettings: 1, uploadAppleHealthExport: 1, sendAppleHealthExport: 1,
+      // #1306: Withings is never shown in the demo; listed for safety
+      connectWithings: 1, disconnectWithings: 1,
       // #1318: going to Google, saving a label / calendars and stopping write
       // (the consent step itself only shows its text)
       sourceConsentContinue: 1, saveGmailLabel: 1, stopGmailLabel: 1,
@@ -716,6 +718,7 @@
     // DEMO_BLOCKED_ACTIONS.
 
     var chatEnabled = false;
+    var withingsPatientIds = new Set();  // #1306: own patients the server lists
     var chatFor = null;          // patient whose suggestions are shown
     var chatTurns = [];          // [{role, content}] of this page view
     var chatAbort = null;        // AbortController of the running answer
@@ -2537,6 +2540,171 @@
         await loadAppleHealth();
       } catch (e) {
         appleHealthError(null);
+      }
+    }
+
+    // ── #1306: Withings (personal use only) ─────────────────────────────────
+    // Shown only for an own patient that /api/patients lists in
+    // withings_patients (never in the demo or a read-only view). Connect asks
+    // the server for the Withings sign-in URL and goes there; Withings sends
+    // the browser back to /dashboard?withings=connected|denied|failed.
+    // Disconnect arms first.
+    var withingsData = null;
+    var withingsArmed = null;
+    var WITHINGS_RESULT_TEXT = {
+      ok: ['v poriadku', 'OK'],
+      rate_limited: ['Withings žiada počkať, skúsime neskôr', 'Withings asked us to wait, we will try later'],
+      needs_reauth: ['treba znova pripojiť', 'needs reconnecting'],
+      network: ['sieť bola nedostupná, skúsime neskôr', 'the network was unavailable, we will try later'],
+      api_error: ['Withings vrátil chybu, skúsime neskôr', 'Withings returned an error, we will try later'],
+      malformed: ['neočakávaná odpoveď, skúsime neskôr', 'unexpected answer, we will try later'],
+      token_unreadable: ['treba znova pripojiť', 'needs reconnecting'],
+      patient_inactive: ['pacient nie je aktívny', 'the patient is not active'],
+      internal: ['chyba servera, skúsime neskôr', 'server error, we will try later']
+    };
+
+    function withingsStatus(sk, en) {
+      var el = document.getElementById('withings-status');
+      if (!el) return;
+      if (!sk) { el.hidden = true; el.textContent = ''; return; }
+      setI18n(el, sk, en);
+      el.hidden = false;
+    }
+
+    function hideWithingsCard() {
+      var card = document.getElementById('withings-card');
+      if (card) card.hidden = true;
+      withingsData = null;
+    }
+
+    function renderWithings(data) {
+      var card = document.getElementById('withings-card');
+      if (!card) return;
+      if (!data || !data.available) { hideWithingsCard(); return; }
+      withingsData = data;
+      var connected = data.status === 'connected';
+      var connectBtn = document.getElementById('withings-connect-btn');
+      var disconnectBtn = document.getElementById('withings-disconnect-btn');
+      if (connectBtn) {
+        connectBtn.hidden = connected;
+        if (data.status === 'needs_reauth') setI18n(connectBtn, 'Pripojiť znova', 'Connect again');
+        else setI18n(connectBtn, 'Pripojiť Withings', 'Connect Withings');
+      }
+      if (disconnectBtn) disconnectBtn.hidden = !(connected || data.status === 'needs_reauth');
+      var state = document.getElementById('withings-state');
+      if (state) {
+        var sk = [], en = [];
+        if (connected) {
+          sk.push('Pripojené ' + fmtDateTime(data.connected_at));
+          en.push('Connected ' + fmtDateTime(data.connected_at));
+        } else if (data.status === 'needs_reauth') {
+          sk.push('Withings prístup už neplatí, pripojte účet znova');
+          en.push('The Withings access is no longer valid, connect the account again');
+        } else {
+          sk.push('Nepripojené');
+          en.push('Not connected');
+        }
+        if (data.last_pull_at) {
+          var t = WITHINGS_RESULT_TEXT[data.last_pull_result] || WITHINGS_RESULT_TEXT.internal;
+          var lp = data.last_pull || {};
+          var n = (lp.inserted || 0) + (lp.versioned || 0);
+          if (data.last_pull_result === 'ok') {
+            sk.push('posledné stiahnutie ' + fmtDateTime(data.last_pull_at) + ': ' + n + ' nových alebo zmenených hodnôt');
+            en.push('last fetch ' + fmtDateTime(data.last_pull_at) + ': ' + n + ' new or changed values');
+          } else {
+            sk.push('posledné stiahnutie ' + fmtDateTime(data.last_pull_at) + ': ' + t[0]);
+            en.push('last fetch ' + fmtDateTime(data.last_pull_at) + ': ' + t[1]);
+          }
+        } else if (connected) {
+          sk.push('prvé stiahnutie prebehne do niekoľkých minút');
+          en.push('the first fetch runs within a few minutes');
+        }
+        setI18n(state, sk.join(' · '), en.join(' · '));
+      }
+      card.hidden = false;
+    }
+
+    async function loadWithings() {
+      if (!document.getElementById('withings-card')) return;
+      if (DEMO || isAdminMode || !currentPatientId || !withingsPatientIds.has(currentPatientId)) {
+        hideWithingsCard();
+        return;
+      }
+      try {
+        renderWithings(await apiFetch('/api/withings'));
+        noteWithingsReturn();
+      } catch (e) {
+        hideWithingsCard();
+      }
+    }
+
+    function noteWithingsReturn() {
+      // #1306: the callback's ?withings= result, shown once, then dropped from the URL
+      var params = new URLSearchParams(location.search);
+      var result = params.get('withings');
+      if (!result) return;
+      if (result === 'connected') withingsStatus('Withings je pripojené.', 'Withings is connected.');
+      else if (result === 'denied') withingsStatus('Pripojenie ste nepovolili.', 'You did not allow the connection.');
+      else withingsStatus('Pripojenie sa nepodarilo. Skúste to znova.', 'The connection failed. Try again.');
+      params.delete('withings');
+      var rest = params.toString();
+      history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
+    }
+
+    async function postWithings(path) {
+      var resp = await fetch(path, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ patient_id: currentPatientId })
+      });
+      if (resp.status === 401) { logout(); return null; }
+      var data = null;
+      try { data = await resp.json(); } catch (e) { data = null; }
+      if (!resp.ok) {
+        withingsStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
+        return null;
+      }
+      return data;
+    }
+
+    async function connectWithings() {
+      if (!withingsData || isAdminMode || !currentPatientId) return;
+      try {
+        var data = await postWithings('/api/withings/connect');
+        if (!data || typeof data.authorize_url !== 'string') return;
+        if (data.authorize_url.indexOf('https://account.withings.com/') !== 0) return;
+        location.assign(data.authorize_url);
+      } catch (e) {
+        withingsStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
+      }
+    }
+
+    async function disconnectWithings() {
+      if (!withingsData || isAdminMode || !currentPatientId) return;
+      var btn = document.getElementById('withings-disconnect-btn');
+      if (withingsArmed !== currentPatientId) {
+        withingsArmed = currentPatientId;
+        if (btn) {
+          btn.classList.add('armed');
+          setI18n(btn, 'Merania sa prestanú sťahovať. Kliknite znova', 'Measurements stop being fetched. Click again');
+        }
+        setTimeout(function () {
+          if (withingsArmed === null) return;
+          withingsArmed = null;
+          if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Odpojiť', 'Disconnect'); }
+        }, 6000);
+        return;
+      }
+      withingsArmed = null;
+      if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Odpojiť', 'Disconnect'); }
+      try {
+        var data = await postWithings('/api/withings/disconnect');
+        if (!data) return;
+        withingsStatus('Withings je odpojené. Uložené merania zostali.', 'Withings is disconnected. Stored measurements are kept.');
+        await loadWithings();
+      } catch (e) {
+        withingsStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
       }
     }
 
@@ -5140,6 +5308,7 @@
         var isAdmin = data.is_admin || false;
         isGlobalAdmin = isAdmin;
         chatEnabled = !!data.chat_enabled;  // #1023: the server's CHAT_ENABLED
+        withingsPatientIds = new Set(data.withings_patients || []);  // #1306
         applyServerLang(data.ui_lang, data.ui_lang_source);
 
         // Build combined cache (own + shared + admin)
@@ -7013,6 +7182,8 @@
       await loadMembers();
       // #1305: Apple Health (owner only; hides itself otherwise).
       await loadAppleHealth();
+      // #1306: Withings (listed patients only; hides itself otherwise).
+      await loadWithings();
       // #1318: data sources (owner only; hides itself otherwise).
       await loadSources();
       // #1023: the chat's suggested questions (once per patient; no model call).
