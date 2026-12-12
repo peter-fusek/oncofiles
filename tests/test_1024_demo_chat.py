@@ -45,7 +45,7 @@ async def test_demo_payload_has_the_scripted_chat_with_sk_en_twins():
     script = d["chat_script"]
     suggestions = d["chat_suggestions"]["suggestions"]
     answers = script["answers"]
-    assert 5 <= len(suggestions) <= 6
+    assert 5 <= len(suggestions) <= 7  # + the exercise program (#1353)
     assert len(answers) == len(suggestions)  # answers in the order of the suggestions
     for q in suggestions:
         assert set(q) == {"sk", "en"} and q["sk"] and q["en"] and q["sk"] != q["en"]
