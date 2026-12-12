@@ -462,3 +462,26 @@ class ExercisesMixin:
         )
         await self.db.commit()
         return cur.rowcount > 0
+
+    # ── videos of the patient (exercise_video_links, #1353) ───────────
+
+    async def list_exercise_video_texts(self, *, patient_id: str, limit: int = 500) -> list[dict]:
+        """THIS patient's live video documents (category ``video``), newest
+        first: ``id``, ``filename``, ``document_date`` and ``text`` (the stored
+        sidecar page text joined in page order, ``""`` when none)."""
+        pid = _read_scope(patient_id)
+        docs = await self._ex_all(
+            "SELECT id, filename, document_date FROM documents WHERE patient_id = ? "
+            "AND category = 'video' AND deleted_at IS NULL "
+            "ORDER BY document_date DESC, id DESC LIMIT ?",
+            (pid, int(limit)),
+        )
+        for doc in docs:
+            pages = await self._ex_all(
+                "SELECT dp.extracted_text FROM document_pages dp JOIN documents d "
+                "ON d.id = dp.document_id WHERE dp.document_id = ? AND d.patient_id = ? "
+                "ORDER BY dp.page_number",
+                (doc["id"], pid),
+            )
+            doc["text"] = "\n".join(p["extracted_text"] or "" for p in pages)
+        return docs

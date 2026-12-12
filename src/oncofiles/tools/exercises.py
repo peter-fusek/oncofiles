@@ -20,7 +20,7 @@ import json
 
 from fastmcp import Context
 
-from oncofiles import exercises, source_refs, vocab
+from oncofiles import exercise_video_links, exercises, source_refs, vocab
 from oncofiles.tools._helpers import _get_db, _is_admin_caller, _resolve_patient_id
 
 READ = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True,
@@ -65,6 +65,10 @@ def _link(link: dict, docs: dict[int, dict], tokens: set[str]) -> dict | None:
         "offset_s": link["offset_start_s"],
         "offset_end_s": link["offset_end_s"],
         "is_confirmed": bool(link["is_confirmed"]),
+        # a proposed link (e.g. the #1353 name matcher) stays unverified until a
+        # person confirms it; match_reason = the matcher's code, else None
+        "verification": "verified" if link["is_confirmed"] else "unverified",
+        "match_reason": exercise_video_links.reason_of(link.get("created_by")),
         "drive_url": ref["drive_url"],
         "dashboard_url": ref["dashboard_url"],
         "source_ref": ref,
@@ -144,7 +148,8 @@ async def exercise_program(
     verbatim), ``verification`` with ``verification_label`` and ``unverified``,
     ``source_ref`` (the visit transcript with ``offset_s`` = seconds into the
     recording; ``drive_url`` / ``dashboard_url``), ``videos`` (linked demo
-    videos with ``drive_url``, ``dashboard_url`` and the time range) and
+    videos with ``drive_url``, ``dashboard_url``, the time range and
+    ``verification``: a proposed link is unverified until confirmed) and
     ``speakable`` = {sk, en}: a plain script to read aloud.
 
     Oncofiles reports what the therapist said; it never recommends exercises or
