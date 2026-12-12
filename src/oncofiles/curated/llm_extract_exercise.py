@@ -10,9 +10,15 @@ starts; ``curated.verifier_exercise`` (generic, no exercise knowledge) keeps
 or drops each item and field. Oncofiles reports what the therapist said; it
 never recommends exercises or doses, and the prompt says so.
 
-* The model reads one line per turn (``verifier_exercise.model_text``); a
-  long transcript is cut BY LINES (``EXERCISE_DENSITY``, the #826 density
-  split with line units), so a part never separates a time from its words.
+* The model reads one line per turn (``verifier_exercise.model_text``),
+  whatever shape the app exported: a marker alone on its line with the words
+  on the next lines (``00:01:15 Speaker 2`` or a renamed speaker,
+  ``00:01:15 Jana``) or a ``[01:15] words`` line; every word is kept and no
+  time is invented. A long transcript is cut BY LINES (``EXERCISE_DENSITY``,
+  the #826 density split with line units), so a part never separates a time
+  from its words, and each later part carries the previous turns as Context
+  (``tail_context``): an exercise is often named in one turn and dosed in the
+  next ones. The verifier reads the same turns (``PageIndex``).
   Chatter is in the text the model sees; the prompt says to skip it, and
   nothing of it is stored (an item needs an exercise name said near it).
 * The call path is the shared ``curated.llm_extract_call`` (settings,
@@ -45,7 +51,7 @@ from oncofiles.curated.llm_extract import _text
 from oncofiles.curated.llm_extract_call import AnswerError, PageResult
 from oncofiles.curated.ocr_markers import strip_charts_pages
 
-EXTRACTOR_VERSION = "llm-exercise-v1"
+EXTRACTOR_VERSION = "llm-exercise-v2"  # v2: renamed speakers, tail context, example 5
 EXTRACTOR_FAMILY = "llm-exercise"  # prefix of every version: re-extraction scope
 CALLER = "extract_exercise"
 METHOD = "stored_sidecar_text"
@@ -61,7 +67,9 @@ SIDES = ("left", "right", "both", "alternating")
 FIELDS = (*TEXT_FIELDS, "side", *NUMBER_FIELDS, *LIST_FIELDS, "evidence", "offset")
 
 # A long visit is read in parts of whole turns (#826 by-lines density split).
-EXERCISE_DENSITY = xcall.DensitySplit(per_chunk=40, proactive_over=60, max_chunks=8, by_lines=True)
+EXERCISE_DENSITY = xcall.DensitySplit(
+    per_chunk=40, proactive_over=60, max_chunks=8, by_lines=True, tail_context=4
+)
 # An exercise item must name the exercise and quote where it is said.
 REQUIRED = ("name_as_spoken", "evidence", "offset")
 
@@ -142,6 +150,23 @@ _EX4 = "\n".join(
         "[00:00:15] Speaker 1: To je fajn. Kedy sa vidíme nabudúce, v utorok alebo v stredu?",
     ]
 )
+# Speech to text as it really comes: an exercise named in one turn, explained
+# and dosed over several short turns, misheard words, the patient's chatter
+# in between.
+_EX5 = "\n".join(
+    [
+        "[00:14:02] Speaker 1: No a teraz to druhé, ten mostík, čo sme minule nestihli.",
+        "[00:14:07] Speaker 2: Ten s tým zadkom hore?",
+        "[00:14:09] Speaker 1: Hej hej. Ľahnite si na chrbát, nohy pokrčiť, chodidlá na zem.",
+        "[00:14:15] Speaker 2: Takto nejak?",
+        "[00:14:16] Speaker 1: Hej. A teraz s výdychom panvu hore, hore, a tam vydržať tak "
+        "3 sekundy a dole.",
+        "[00:14:24] Speaker 2: A koľko krát to mám?",
+        "[00:14:26] Speaker 1: No tak 12 krát, dve série, ráno aj večer by bolo fajn.",
+        "[00:14:33] Speaker 2: Mne tam ale niečo v kríži tak ťahá.",
+        "[00:14:36] Speaker 1: To je tým, že sa prehýbate v drieku, nechoďte až tak vysoko.",
+    ]
+)
 
 EXAMPLES: list[tuple[str, dict]] = [
     (
@@ -211,11 +236,38 @@ EXAMPLES: list[tuple[str, dict]] = [
         },
     ),
     (_EX4, {KIND: []}),
+    (
+        _EX5,
+        {
+            KIND: [
+                _item(
+                    name_as_spoken="mostík",
+                    exercise_name_proposed="glute bridge",
+                    position="na chrbát",
+                    reps=12,
+                    hold_s=3,
+                    dose_as_spoken="12 krát, dve série",
+                    frequency_spoken="ráno aj večer",
+                    instructions=[
+                        "Ľahnite si na chrbát, nohy pokrčiť, chodidlá na zem.",
+                        "s výdychom panvu hore",
+                    ],
+                    mistakes=["prehýbate v drieku, nechoďte až tak vysoko"],
+                    evidence="vydržať tak 3 sekundy a dole. A koľko krát to mám? No tak 12 krát, "
+                    "dve série",
+                    offset="00:14:16",
+                )
+            ]
+        },
+    ),
 ]
 
 _INSTRUCTIONS = """You copy a physiotherapist's exercise instructions from ONE part of the \
 transcript of a recorded visit (speech to text, Slovak, Czech or English). Every line is one \
-speaker turn: "[hh:mm:ss] Speaker N: words".
+speaker turn: "[hh:mm:ss] Speaker N: words" or "[hh:mm:ss] Name: words". Speech to text \
+mishears words and splits sentences: an exercise is often named in one turn and explained, \
+corrected and dosed over the next short turns, with the patient's questions in between. \
+Collect such turns into ONE item; a loosely or wrongly heard name still counts.
 
 Return ONLY a JSON object {"exercises": [...]}, one item per exercise the therapist prescribes, \
 each with every field below (null or [] when not said):
@@ -233,7 +285,7 @@ said as a word, or anything that is not one number.
 - instructions: the therapist's cues, each a verbatim quote.
 - mistakes: what to avoid, each a verbatim quote.
 - evidence: one verbatim passage of the spoken words holding every number you used (no time, \
-no speaker label).
+no speaker label); it may run over several consecutive turns.
 - offset: the hh:mm:ss of the line where the evidence starts.
 
 Rules:

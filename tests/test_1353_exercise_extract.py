@@ -36,7 +36,7 @@ OTHER_UUID = "00000000-0000-4000-8000-000000013532"
 OTHER_SLUG = "other-exercise-extract"
 DOB = "2027-01-02"  # invented
 DAY = "2027-05-14"  # the invented visit date
-DEAD_BUG, SIDE_STEP, WEIGHT_SHIFT, CHATTER = (page for page, _ in lx.EXAMPLES)
+DEAD_BUG, SIDE_STEP, WEIGHT_SHIFT, CHATTER, BRIDGE = (page for page, _ in lx.EXAMPLES)
 ANSWERS = dict(lx.EXAMPLES)
 _VIEW_LINE = re.compile(r"^\[(?P<time>[^\]]+)\] Speaker (?P<spk>\S+): (?P<text>.*)$")
 
@@ -86,7 +86,7 @@ def _cand(**raw) -> dict:
 
 
 def test_every_worked_example_verifies_without_a_single_drop():
-    assert lx.EXTRACTOR_VERSION == "llm-exercise-v1"
+    assert lx.EXTRACTOR_VERSION == "llm-exercise-v2"
     assert lx.EXTRACTOR_VERSION.startswith(lx.EXTRACTOR_FAMILY)
     assert len(lx.SYSTEM_PROMPT) < lx.MAX_SYSTEM_PROMPT_CHARS
     items = 0
@@ -105,7 +105,7 @@ def test_every_worked_example_verifies_without_a_single_drop():
             assert item["mistakes"] == raw["mistakes"]
             assert item["source_offset_s"] == vx.parse_offset(raw["offset"])
             items += 1
-    assert items == len(["dead bug", "side step", "weight shift"])
+    assert items == len(["dead bug", "side step", "weight shift", "bridge"])
     assert _example_answer(CHATTER) == {"exercises": []}
 
 
@@ -388,7 +388,7 @@ async def test_a_write_stores_unverified_rows_linked_to_their_transcript(env, mo
     for r in rows:
         assert r["verification"] == "unverified"
         assert "spoken_transcript" in r["unverified_reasons"]
-        assert r["extracted_by"] == "llm-exercise-v1/mock-model"
+        assert r["extracted_by"] == "llm-exercise-v2/mock-model"
         assert r["prescribed_date"] == DAY and r["page_number"] == 1
     side = next(r for r in rows if r["exercise_code"] == "banded_side_step")
     assert (side["sets"], side["steps"], side["side"]) == (2, 10, "both")
@@ -434,7 +434,7 @@ async def test_rerun_needs_replace_and_never_touches_a_verified_row(env, monkeyp
     assert next(r for r in live if r["id"] == dead["id"])["verification"] == "verified"
     every = await _rows(db, source_document_id=9001, include_deleted=True)
     gone = [r for r in every if r["deleted_at"]]
-    assert [r["deleted_by"] for r in gone] == ["replace by llm-exercise-v1"]
+    assert [r["deleted_by"] for r in gone] == ["replace by llm-exercise-v2"]
 
 
 async def test_a_page_not_assessed_stores_nothing(env, monkeypatch):

@@ -526,6 +526,10 @@ class DensitySplit:
     proactive_over: int = DENSE_PROACTIVE_SEGMENTS
     max_chunks: int = DENSE_MAX_CHUNKS
     by_lines: bool = False
+    # by lines only (#1353, the exercise extractor's turn lines): the Context
+    # of a part is the last ``tail_context`` lines before it, verbatim, instead
+    # of the earlier dated / heading lines. 0 = the rule above, unchanged.
+    tail_context: int = 0
 
 
 def text_line(line: str) -> bool:
@@ -609,6 +613,7 @@ def split_by_density(
     max_chunks: int = DENSE_MAX_CHUNKS,
     *,
     by_lines: bool = False,
+    tail_context: int = 0,
 ) -> list[DenseChunk] | None:
     """Cut a page into chunks of at most ``per_chunk`` result-like segments,
     only at line boundaries and at separators inside a line. ``None`` when the
@@ -625,7 +630,10 @@ def split_by_density(
     ``by_lines`` (#1104): whole lines are the units and ``text_line`` decides
     which count (a line is never cut); every earlier line that prints a date
     or is a heading (also one that is itself a unit, e.g. "CT staging:
-    <date>") goes into the Context of the parts after it."""
+    <date>") goes into the Context of the parts after it. With
+    ``tail_context`` (by lines only) the Context of a part is instead the
+    last ``tail_context`` non-empty lines before it, verbatim (a transcript's
+    previous turns: an exercise named in one turn and dosed in the next)."""
     lines = (text or "").split("\n")
     if by_lines:
         spans = [[(0, len(line))] for line in lines]
@@ -663,6 +671,17 @@ def split_by_density(
         pieces = [lines[li][us[0][1] : us[-1][2]].strip() for li, us in by_line.items()]
         first_line, first_start = group[0][0], group[0][1]
         context = []
+        if by_lines and tail_context > 0:
+            before = [line.strip() for line in lines[:first_line] if line.strip()]
+            out.append(
+                DenseChunk(
+                    text="\n".join(pieces).strip("\n"),
+                    context=tuple(before[-tail_context:]),
+                    lines=len(by_line),
+                    segments=sum(u[3] for u in group),
+                )
+            )
+            continue
         for j in range(first_line):
             line = lines[j].strip()
             if not line:
@@ -794,8 +813,9 @@ def call_page(
 
     def dense_requests() -> list[_ChunkRequest] | None:
         chunks = split_by_density(
-            text, density.per_chunk, density.max_chunks, by_lines=density.by_lines
-        )
+            text, density.per_chunk, density.max_chunks, by_lines=density.by_lines,
+            tail_context=density.tail_context,
+        )  # fmt: skip
         if chunks is None:
             return None
         if context:
