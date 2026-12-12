@@ -745,7 +745,8 @@ async def test_the_tool_reads_the_audio_and_rewrites_only_the_sidecar(
     job = tool._reocr_jobs[PRIMARY_TEST_UUID]
     assert job["state"] == "done", job
     [entry] = job["report"]["documents"]
-    assert entry == {"document_id": doc.id, "audio_transcript": "asr_unavailable",
+    assert entry == {"document_id": doc.id, "audio_transcript": "done",
+                     "audio_transcript_before": "asr_unavailable",
                      "state": "done", "result": "updated", "segments": 2}  # fmt: skip
     assert d.writes == [("update", f"{FILED}.md")]  # the sidecar only
     assert d.items[src]["content"] == data  # the original is never touched
@@ -779,7 +780,52 @@ async def test_the_tool_writes_nothing_when_the_request_fails(db, litellm, monke
     await tool._reocr_jobs[PRIMARY_TEST_UUID]["task"]
     report = tool._reocr_jobs[PRIMARY_TEST_UUID]["report"]
     assert report["documents"][0]["result"] == "failed" and report["stopped"] == "http_503"
+    # the reading's state, never the pre-run sidecar value (nothing was written)
+    assert report["documents"][0]["audio_transcript"] == "failed:http_503"
+    assert report["documents"][0]["audio_transcript_before"] == "asr_unavailable"
     assert d.writes == [] and "index" not in report
+
+
+async def test_the_report_entry_carries_the_state_written_not_the_old_one(
+    db, litellm, monkeypatch, tmp_path
+):
+    """Production finding: every entry of a real run said ``asr_unavailable``
+    (the candidate's pre-run sidecar value) although the sidecars were
+    rewritten to ``done`` / ``no_speech_audio``."""
+    d = _drive()
+    speech = d.add("IMG_0001.MOV", d.folder[INBOX], encode(tmp_path / "speech.mov", seconds=2.0))
+    quiet = d.add("IMG_0002.MOV", d.folder[INBOX],
+                  encode(tmp_path / "quiet.mov", seconds=2.0, amp=0.0))  # fmt: skip
+    assert _run(d).status == "ok"
+    with (
+        patch("oncofiles.server._create_patient_clients",
+              AsyncMock(return_value=(MagicMock(), None, None, d.root))),
+        patch("oncofiles.curated.drive_ops.DriveOps", lambda _own: d),
+    ):  # fmt: skip
+        await tool.index_patient(db, PRIMARY_TEST_UUID)
+        ids = {}
+        for name, file_id in (("speech", speech), ("quiet", quiet)):
+            doc = await db.get_document_by_gdrive_id(file_id, patient_id=PRIMARY_TEST_UUID)
+            assert doc.category == DocumentCategory.VIDEO
+            ids[doc.id] = name
+        asr_on(monkeypatch)
+        await tool.video_audio_for(db, PRIMARY_TEST_UUID, sorted(ids), dry_run=False)
+        await tool._reocr_jobs[PRIMARY_TEST_UUID]["task"]
+    job = tool._reocr_jobs[PRIMARY_TEST_UUID]
+    assert job["state"] == "done", job
+    by_name = {ids[e["document_id"]]: e for e in job["report"]["documents"]}
+    assert by_name["speech"]["result"] == "updated"
+    assert by_name["speech"]["audio_transcript"] == "done"
+    assert by_name["quiet"]["result"] == "updated"
+    assert by_name["quiet"]["audio_transcript"] == "no_speech_audio"
+    for entry in by_name.values():
+        assert entry["audio_transcript_before"] == "asr_unavailable"
+        assert entry["audio_transcript"] == entry["state"]
+    # the entry equals what the re-indexed sidecar now says
+    for file_id, name in ((speech, "speech"), (quiet, "quiet")):
+        doc = await db.get_document_by_gdrive_id(file_id, patient_id=PRIMARY_TEST_UUID)
+        stored = f'"audio_transcript": "{by_name[name]["audio_transcript"]}"'
+        assert stored in doc.structured_metadata
 
 
 async def test_the_tool_refuses_foreign_or_unsuitable_ids(db, litellm, monkeypatch, filed_env):

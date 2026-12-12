@@ -8080,7 +8080,11 @@ def _video_audio_work(own, docs: list[dict], *, dry_run: bool, today, stop) -> d
     worker thread (no DB).
 
     Per candidate: the sidecar is read and checked (``video_audio.refusal``);
-    a dry run stops there (``would_read``). A real run downloads the video
+    a dry run stops there (``would_read``, ``audio_transcript`` = the
+    sidecar's current value). Once the audio was read, ``audio_transcript``
+    is the reading's state (``done``, ``no_speech_audio``, ``no_audio`` or
+    ``failed:<code>``, the last never written) and ``audio_transcript_before``
+    the sidecar's value before the call. A real run downloads the video
     into an anonymous temp file, reads its audio (``video.transcribe_audio``,
     the frames are never described again) and writes the sidecar once
     (``video_audio.write``: read again first, key-only front matter + the new
@@ -8146,7 +8150,10 @@ def _video_audio_work(own, docs: list[dict], *, dry_run: bool, today, stop) -> d
                             entry.update(result="refused", code="not_a_container")
                             continue
                         reading = video.transcribe_audio(fh, info)
-                    entry["state"] = reading.state
+                    # the entry reports the state this reading produced (what a write
+                    # sets, or failed:<code>), never the pre-run sidecar value
+                    entry["audio_transcript_before"] = entry["audio_transcript"]
+                    entry["audio_transcript"] = entry["state"] = reading.state
                     if (failed := reading.failed_code) is not None:
                         entry.update(result="failed", code=failed)
                         if failed in asr.STOP_CODES:
