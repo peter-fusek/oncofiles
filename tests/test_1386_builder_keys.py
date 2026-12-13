@@ -387,9 +387,11 @@ async def test_end_to_end_scope_audit_401_and_no_key_in_logs(
             {"record_type": "lab", "source": "manual", "param": "X", "value_num": 1.0},
             raise_on_error=False,
         )
-        assert json.loads(_text(write))["error"] == "key_scope_insufficient"
+        err = json.loads(_text(write))["error"]  # #1391 envelope
+        assert write.is_error and err["reason"] == "key_scope_insufficient"
         verify = await c.call_tool("verify_fact", {"fact_id": 1}, raise_on_error=False)
-        assert json.loads(_text(verify))["error"] == "human_approval_required"
+        err = json.loads(_text(verify))["error"]
+        assert verify.is_error and err["reason"] == "human_approval_required"
         other = await c.call_tool(
             "list_documents", {"patient_slug": "keys-b"}, raise_on_error=False
         )
