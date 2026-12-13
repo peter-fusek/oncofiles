@@ -60,6 +60,11 @@ SOURCE_ROLES: tuple[str, ...] = ("transcript", "video")
 # ``set_exercise_verification``.
 WRITE_VERIFICATIONS: tuple[str, ...] = ("machine", "unverified")
 PERSON_VERIFICATIONS: tuple[str, ...] = ("verified", "corrected")
+# The channel of an exercise review for its label (#1388): the only caller of
+# ``set_exercise_verification`` is the person's own dashboard route
+# (``agent_user = dashboard:<hash>``), so a reviewed exercise is "by a person".
+# A future MCP review path must store and pass its own channel instead.
+REVIEWED_BY = "dashboard:"
 # set_exercise_verification targets
 REVIEW_TARGETS: tuple[str, ...] = ("verified", "corrected", "unverified")
 

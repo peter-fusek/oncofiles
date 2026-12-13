@@ -211,13 +211,16 @@ def build(
     verification: str | None = None,
     verification_label: dict | None = None,
     extracted_by: str | None = None,
+    reviewed_by: str | None = None,
     patient_tokens: Iterable[str] = (),
     demo: bool = False,
 ) -> dict:
     """One SourceRef (see the module docstring). ``document`` is the documents
     row (id, title, filename, category, document_date, gdrive_id, file_id,
     structured_metadata; any may be missing). ``date`` without ``date_kind``
-    is a sample date; no ``date`` takes the document date (kind ``document``)."""
+    is a sample date; no ``date`` takes the document date (kind ``document``).
+    ``reviewed_by`` is the fact row's ``updated_by``: the channel of a
+    verified / corrected state (#1388, ``fact_labels.review_channel``)."""
     from oncofiles.fact_labels import verification_label as _vlabel
 
     doc = document or {}
@@ -236,7 +239,7 @@ def build(
         verification, verification_label = spoken, None
     vlabel = verification_label if isinstance(verification_label, dict) else None
     if vlabel is None and verification:
-        vlabel = _vlabel(verification, extracted_by)
+        vlabel = _vlabel(verification, extracted_by, reviewed_by)
     ev = str(evidence)[:EVIDENCE_MAX] if isinstance(evidence, str) and evidence else None
     return {
         "document_id": did,

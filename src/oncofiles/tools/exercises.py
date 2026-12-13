@@ -87,6 +87,7 @@ def present(row: dict, links: list[dict], docs: dict[int, dict], tokens: set[str
         date_kind="event" if row["prescribed_date"] else None,
         verification=row["verification"],
         extracted_by=row["extracted_by"],
+        reviewed_by=exercises.REVIEWED_BY,
         patient_tokens=tokens,
     )
     ref["offset_s"] = row["source_offset_s"]
