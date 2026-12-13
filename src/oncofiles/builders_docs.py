@@ -1,0 +1,295 @@
+# ruff: noqa: E501  (page copy: one Markdown paragraph or list item per line)
+"""Docs page for builders (#1392, epic #1386): ``/docs/builders`` + Zdravomat twin.
+
+A page pair in ``site_lang.PAGES``: ``/docs/builders`` (English, Oncofiles) and
+``/dokumentacia/pre-tvorcov`` (Slovak, Zdravomat), served by two routes in
+``server.py`` with the topic-page shell, plus their Markdown copies at
+``/docs/builders.md`` and ``/dokumentacia/pre-tvorcov.md`` (and committed as
+``docs/builders.md`` / ``docs/builders-sk.md``, checked for drift with the tool
+reference by ``scripts/render_mcp_reference.py --check``).
+
+The Markdown below is the ONE source; :func:`page_html` renders it with a small
+converter (headings, paragraphs, lists, tables, code, bold, links; everything
+escaped), so the HTML and the ``.md`` copy never differ in content.
+
+Rules for the copy (maintainer review before merge): only what is live today
+(no keys for apps, no demo MCP, no price); dated (:data:`UPDATED`); the tool
+count, the limits and the ``HUMAN_ONLY`` list are rendered from the code.
+Not linked from the landing navigation (listed in ``/llms.txt`` and
+``/llms-sk.txt``). Lock tests: ``tests/test_1392_builders_docs.py``.
+"""
+
+from __future__ import annotations
+
+import html
+import re
+
+from oncofiles.human_only import WHERE_TEXT, live_actions
+from oncofiles.mcp_reference import REFERENCE_URL, REPO_ROOT, user_tool_count
+
+UPDATED = "2026-12-13"
+
+EN_PATH = "/docs/builders"
+SK_PATH = "/dokumentacia/pre-tvorcov"
+MD_ROUTES = {"en": EN_PATH + ".md", "sk": SK_PATH + ".md"}
+MD_PATHS = {"en": REPO_ROOT / "docs" / "builders.md", "sk": REPO_ROOT / "docs" / "builders-sk.md"}
+
+CONNECTORS_URL = {
+    "en": "https://github.com/peter-fusek/oncofiles/blob/main/docs/connectors.md",
+    "sk": "https://github.com/peter-fusek/oncofiles/blob/main/docs/connectors-sk.md",
+}
+REPO_URL = "https://github.com/peter-fusek/oncofiles"
+
+TITLE = {
+    "en": "Oncofiles for builders — MCP server for your family's health records",
+    "sk": "Zdravomat pre tvorcov — MCP server pre zdravotné záznamy vašej rodiny",
+}
+
+DESCRIPTION = {
+    "en": (
+        "How to build on Oncofiles today: the MCP address, sign-in options, stable fact "
+        "ids and source references, limits, what an agent may never do, and the "
+        "generated tool reference."
+    ),
+    "sk": (
+        "Ako dnes stavať na Zdravomate: adresa MCP servera, spôsoby prihlásenia, stabilné "
+        "identifikátory hodnôt a odkazy na zdroj, limity, čo agent nikdy nesmie urobiť "
+        "a vygenerovaný zoznam nástrojov."
+    ),
+}
+
+EXTRA_CSS = """
+  .updated { color:var(--text-muted); font-size:0.9rem; margin:-0.5rem 0 1.25rem; }
+  pre { background:var(--surface); border:1px solid var(--border); border-radius:10px;
+    padding:0.75rem 1rem; overflow-x:auto; margin:0 0 1.25rem; font-size:0.9rem; }
+  code { font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:0.92em; }
+  .table-wrap { overflow-x:auto; margin:0 0 1.5rem; }
+  table { width:100%; border-collapse:collapse; font-size:0.95rem; border:1px solid var(--border); }
+  th, td { padding:0.6rem 0.8rem; text-align:left; border-bottom:1px solid var(--border);
+    vertical-align:top; color:var(--text-muted); }
+  th { background:var(--surface); color:var(--text); font-weight:700; }
+  h3 { font-family:'Outfit','DM Sans',sans-serif; font-weight:700; font-size:1.1rem;
+    margin:1.5rem 0 0.5rem; color:var(--text); }
+"""
+
+
+def _limits() -> dict[str, int]:
+    from oncofiles.patient_middleware import _TOOL_RATE_LIMIT
+    from oncofiles.ratelimit import DEFAULT_MCP_CONCURRENCY
+    from oncofiles.tools.clinical_facts import (
+        FEED_DEFAULT_LIMIT,
+        FEED_MAX_BYTES,
+        FEED_MAX_LIMIT,
+    )
+
+    return {
+        "calls_per_min": _TOOL_RATE_LIMIT,
+        "concurrency": DEFAULT_MCP_CONCURRENCY,
+        "feed_default": FEED_DEFAULT_LIMIT,
+        "feed_max": FEED_MAX_LIMIT,
+        "feed_kb": FEED_MAX_BYTES // 1000,
+    }
+
+
+def _human_only_rows(lang: str) -> str:
+    head = (
+        "| Action | Who completes it |\n| --- | --- |"
+        if lang == "en"
+        else "| Úkon | Kto ho urobí |\n| --- | --- |"
+    )
+    rows = [f"| {getattr(a, lang)} | {WHERE_TEXT[a.where][lang]} |" for a in live_actions()]
+    return head + "\n" + "\n".join(rows)
+
+
+def markdown(lang: str) -> str:
+    """The page in Markdown (the ``.md`` copy and the source of the HTML)."""
+    n = user_tool_count()
+    lim = _limits()
+    rows = _human_only_rows(lang)
+    if lang == "sk":
+        text = f"""# Zdravomat pre tvorcov
+
+Aktualizované {UPDATED}
+
+Zdravomat (po anglicky Oncofiles) drží zdravotné záznamy vás a vašej rodiny: dokumenty vo vašom Google Drive a hodnoty z nich, každú s dokumentom a stranou, z ktorej je. Ak si nad nimi chcete postaviť vlastný nástroj, napríklad prehľad v Claude alebo skript, pripájate sa cez MCP server. Táto stránka opisuje len to, čo funguje dnes.
+
+## Adresa MCP servera
+
+- `https://zdravomat.sk/mcp` (Zdravomat, po slovensky)
+- `https://oncofiles.com/mcp` (Oncofiles, po anglicky)
+
+Je to ten istý server s tými istými údajmi a nástrojmi. Prenos je streamable HTTP. Konektor ponúka {n} nástrojov ([zoznam nástrojov]({REFERENCE_URL})); nástroje na údržbu v ňom nie sú. Bez prihlásenia server odpovie len na `tools/list`, takže zoznam nástrojov si viete pozrieť vopred.
+
+## Prihlásenie
+
+- **Claude.ai a ChatGPT:** OAuth. Pridajte vlastný konektor s adresou vyššie a prihláste sa Google účtom, ktorý je opatrovateľom pacienta. Stránka so súhlasom ukáže, ktorá aplikácia žiada o prístup, kam vás vráti a pod akým účtom ste prihlásení. Prijímajú sa len známe návratové adresy (claude.ai, claude.com, chatgpt.com, chat.openai.com).
+- **Claude Code a iné aplikácie na vašom počítači:** OAuth s návratom na lokálnu adresu vo vašom počítači. Príkaz: `claude mcp add --transport http zdravomat https://zdravomat.sk/mcp`, potom v Claude Code `/mcp` a prihlásenie v prehliadači.
+- **Klienty bez OAuth:** prístupový token pacienta. Vytvoríte ho v [prehľade](https://oncofiles.com/dashboard?lang=sk) v okne „Pripojiť AI“ a posielate ako `Authorization: Bearer <token>`. Jeden token platí pre jedného pacienta. Narábajte s ním ako s heslom; ak unikne, napíšte nám a zrušíme ho.
+- **Prístup len na čítanie:** človek, ktorému opatrovateľ dal prístup len na čítanie a povolil mu vlastný AI konektor, môže volať len nástroje označené `viewer`.
+
+Čo si asistent prečíta, ide k jeho poskytovateľovi (napríklad Anthropic alebo OpenAI) pod vaším účtom u neho. Keď zdieľate niečo, čo ste postavili, zdieľajte kód, nikdy nie výsledky do neho vložené.
+
+## Čo čítate
+
+- **Stabilný identifikátor hodnoty.** Každá hodnota má stabilný identifikátor, UUID (`id` v `dashboard_feed`, `fact_id` v `source_ref`). Ostáva rovnaké, keď sa dokument prečíta znova; oprava si ho ponechá a zvýši `version_id`. Ukladajte si tento identifikátor, nie číslo riadka.
+- **Stav overenia.** `verification` je `machine` (hodnota bola overená strojom voči textu svojej strany), `unverified`, `verified` (potvrdil ju človek) alebo `corrected` (opravil ju človek). Pribudnúť môžu aj ďalšie stavy, preto vedľa hodnoty vždy zobrazte `verification_label`. Záznam, ktorý zadal asistent, je označený „zadané asistentom, neoverené“.
+- **Odkaz na zdroj.** `source_ref` pri hodnotách a dokumentoch: `document_id`, `fact_id`, `page`, `evidence` (vytlačený text), `label`, `date` s `date_kind` a `date_precision`, `verification`, `drive_url` (originál v Google Drive pacienta) a `dashboard_url` (dokument v Zdravomate). `drive_url` ukážte ako „Zobraziť originál“, `dashboard_url` ako „Otvoriť v Zdravomate“.
+- **Všetky hodnoty po stranách.** `dashboard_feed` vracia najviac {lim["feed_default"]} hodnôt na stranu (`limit` najviac {lim["feed_max"]}); strana skončí aj pri približne {lim["feed_kb"]} kB. Opakujte s `cursor` = `next_cursor`, kým nie je `null`; `since` vráti len novšie hodnoty. Hodnotu vytlačenú dvakrát dostanete raz, skryté sú v `duplicates`. Referenčný rozsah je vždy taký, aký vytlačilo laboratórium (`ref_source`).
+- **Text dokumentu.** `document_text` vráti uložený text strany, aby ste si hodnotu vedeli overiť.
+
+## Limity
+
+- najviac {lim["calls_per_min"]} volaní nástrojov za minútu na jeden token alebo prihlásenie,
+- najviac {lim["concurrency"]} súbežné požiadavky na jeden prihlásený účet,
+- najviac 500 dokumentov na pacienta,
+- nové dokumenty sa najprv čítajú na našom serveri, čo trvá niekoľko minút na stranu; prehľad ukazuje, čo sa ešte spracúva,
+- Claude.ai si drží vlastnú kópiu zoznamu nástrojov; po zmene ju obnovíte cez Settings → Connectors → Zdravomat → `…` → Refresh tools list.
+
+## Čo agent nikdy nedokončí
+
+Tieto úkony menia, kto sa dostane k záznamom, alebo ich mažú. Žiadny nástroj konektora ich nedokončí:
+
+{rows}
+
+Nástroje, ktoré zapisujú, majú v zozname `read-only: no` a väčšina klientov sa pred nimi pýta. Záznam, ktorý pridá asistent, ostáva neoverený.
+
+## Kedy Zdravomat nie je správna voľba
+
+- **Potrebujete výklad výsledkov.** Zdravomat nestanovuje diagnózy, nenavrhuje liečbu a výsledky nevykladá. Vracia hodnoty tak, ako sú vytlačené, s ich zdrojom.
+- **Potrebujete zdravotnícku pomôcku.** Zdravomat nie je zdravotnícka pomôcka a nenahrádza lekára.
+- **Vaša aplikácia pracuje so záznamami iných ľudí.** Zdravomat je pre vaše vlastné záznamy a záznamy vašej rodiny, ku ktorým sa prihlasuje ich opatrovateľ. Nie je pre ambulancie, klinické štúdie ani služby, ktoré zbierajú pacientov.
+- **Potrebujete REST API.** Rozhraním je MCP; verejné REST API nie je.
+
+## Odkazy
+
+- [Zoznam nástrojov (generovaný z kódu)]({REFERENCE_URL})
+- [Pripojenie AI asistenta]({CONNECTORS_URL["sk"]})
+- [Zdrojový kód (MIT)]({REPO_URL})
+"""
+    else:
+        text = f"""# Oncofiles for builders
+
+Updated {UPDATED}
+
+Oncofiles keeps the health records of you and your family: the documents in your own Google Drive and the values read from them, each with the document and page it came from. If you want to build your own tool on top, for example an overview in Claude or a script, you connect through the MCP server. This page describes only what works today.
+
+## The MCP address
+
+- `https://oncofiles.com/mcp` (Oncofiles, English)
+- `https://zdravomat.sk/mcp` (Zdravomat, Slovak)
+
+It is the same server with the same data and tools. The transport is streamable HTTP. The connector offers {n} tools ([tool reference]({REFERENCE_URL})); maintenance tools are not on it. Without sign-in the server answers only `tools/list`, so you can see the tool list before you connect.
+
+## Signing in
+
+- **Claude.ai and ChatGPT:** OAuth. Add a custom connector with the address above and sign in with the Google account that is the patient's caregiver. A consent page shows which app is asking, where it sends you back and which account you are signed in with. Only known return addresses are accepted (claude.ai, claude.com, chatgpt.com, chat.openai.com).
+- **Claude Code and other apps on your computer:** OAuth with a return to a local address on your computer. Command: `claude mcp add --transport http oncofiles https://oncofiles.com/mcp`, then `/mcp` in Claude Code and sign in in the browser.
+- **Clients without OAuth:** a patient access token. Create it in the [dashboard](https://oncofiles.com/dashboard) under "Connect AI" and send it as `Authorization: Bearer <token>`. One token gives access to one patient. Treat it like a password; if it leaks, write to us and we revoke it.
+- **Read-only access:** a person the caregiver gave read-only access and allowed their own AI connector can call only the tools marked `viewer`.
+
+What your assistant reads goes to its provider (for example Anthropic or OpenAI) under your account there. When you share something you built, share its code, never results pasted into it.
+
+## What you read
+
+- **A stable id per value.** Every value has a stable id, a UUID (`id` in `dashboard_feed`, `fact_id` in `source_ref`). It stays the same when the document is read again; a correction keeps it and raises `version_id`. Store this id, not a row number.
+- **Verification state.** `verification` is `machine` (checked by machine against the text of its page), `unverified`, `verified` (a person confirmed it) or `corrected` (a person corrected it). More states may be added, so always show `verification_label` next to the value. An entry an assistant made is labelled "entered by the assistant, not verified".
+- **Source reference.** `source_ref` on values and documents: `document_id`, `fact_id`, `page`, `evidence` (the printed text), `label`, `date` with `date_kind` and `date_precision`, `verification`, `drive_url` (the original in the patient's Google Drive) and `dashboard_url` (the document in Oncofiles). Show `drive_url` as "View original" and `dashboard_url` as "Open in Oncofiles".
+- **All values in pages.** `dashboard_feed` returns at most {lim["feed_default"]} values per page (`limit` up to {lim["feed_max"]}); a page also ends near {lim["feed_kb"]} kB. Repeat with `cursor` = `next_cursor` until it is `null`; `since` returns only newer values. A value printed twice comes once; the hidden ones are in `duplicates`. A reference range is always one a lab printed (`ref_source`).
+- **Document text.** `document_text` returns the stored text of a page, so you can check a value.
+
+## Limits
+
+- at most {lim["calls_per_min"]} tool calls per minute per token or sign-in,
+- at most {lim["concurrency"]} requests at once per signed-in account,
+- at most 500 documents per patient,
+- new documents are read on our server first, which takes a few minutes per page; the dashboard shows what is still in progress,
+- Claude.ai keeps its own copy of the tool list; after a change, refresh it under Settings → Connectors → Oncofiles → `…` → Refresh tools list.
+
+## What an agent may never complete
+
+These actions change who can reach the records, or remove them. No tool on the connector completes them:
+
+{rows}
+
+Tools that write say `read-only: no` in the reference, and most clients ask before running them. An entry an assistant adds stays unverified.
+
+## When Oncofiles is not the right choice
+
+- **You need results interpreted.** Oncofiles does not diagnose, does not propose treatment and does not interpret results. It returns values as printed, with their source.
+- **You need a medical device.** Oncofiles is not a medical device and does not replace a doctor.
+- **Your app works over other people's records.** Oncofiles is for your own records and your family's, accessed by their caregiver. It is not for clinics, clinical trials or services that collect patients.
+- **You need a REST API.** The interface is MCP; there is no public REST API.
+
+## Links
+
+- [Tool reference (generated from the code)]({REFERENCE_URL})
+- [Connecting an AI assistant]({CONNECTORS_URL["en"]})
+- [Source code (MIT)]({REPO_URL})
+"""
+    return text
+
+
+# ── a small Markdown → HTML converter (the subset used above) ──────────────
+
+_INLINE = re.compile(r"`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\(([^)\s]+)\)")
+
+
+def _inline(text: str) -> str:
+    out, pos = [], 0
+    for m in _INLINE.finditer(text):
+        out.append(html.escape(text[pos : m.start()], quote=False))
+        code, bold, label, url = m.groups()
+        if code is not None:
+            out.append(f"<code>{html.escape(code, quote=False)}</code>")
+        elif bold is not None:
+            out.append(f"<strong>{_inline(bold)}</strong>")
+        else:
+            out.append(f'<a href="{html.escape(url)}">{_inline(label)}</a>')
+        pos = m.end()
+    out.append(html.escape(text[pos:], quote=False))
+    return "".join(out)
+
+
+def _cells(line: str) -> list[str]:
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+def to_html(md: str) -> str:
+    """Render the page Markdown (headings, paragraphs, lists, tables, code)."""
+    out: list[str] = []
+    blocks = re.split(r"\n\s*\n", md.strip())
+    for block in blocks:
+        lines = block.splitlines()
+        first = lines[0]
+        if first.startswith("## "):
+            out.append(f"<h2>{_inline(first[3:])}</h2>")
+        elif first.startswith("# "):
+            out.append(f"<h1>{_inline(first[2:])}</h1>")
+        elif first.startswith("Updated ") or first.startswith("Aktualizované "):
+            out.append(f'<p class="updated">{_inline(first)}</p>')
+        elif first.startswith("- "):
+            items = []
+            for line in lines:
+                if line.startswith("- "):
+                    items.append(line[2:])
+                else:
+                    items[-1] += " " + line.strip()
+            out.append("<ul>" + "".join(f"<li>{_inline(i)}</li>" for i in items) + "</ul>")
+        elif first.startswith("|"):
+            head, body = _cells(lines[0]), [_cells(x) for x in lines[2:]]
+            th = "".join(f"<th>{_inline(c)}</th>" for c in head)
+            trs = "".join(
+                "<tr>" + "".join(f"<td>{_inline(c)}</td>" for c in r) + "</tr>" for r in body
+            )
+            out.append(
+                f'<div class="table-wrap"><table><thead><tr>{th}</tr></thead>'
+                f"<tbody>{trs}</tbody></table></div>"
+            )
+        else:
+            out.append(f"<p>{_inline(' '.join(x.strip() for x in lines))}</p>")
+    return "\n".join(out) + "\n"
+
+
+def page_html(lang: str) -> str:
+    """The page body (inside the topic-page shell)."""
+    return to_html(markdown(lang))

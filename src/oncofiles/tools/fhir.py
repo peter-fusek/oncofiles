@@ -62,7 +62,8 @@ async def fhir_capabilities(ctx: Context) -> str:
     """FHIR R4 CapabilityStatement of the read-only FHIR surface.
 
     Lists the resource types, search parameters per type, code systems
-    (LOINC, UCUM, SNOMED CT, WHO ICD-10, ICD-O-3, ATC, MKCH-10) and how
+    (LOINC, UCUM, SNOMED CT, WHO ICD-10, ICD-O-3, ATC,
+    MKCH-10) and how
     verification is exposed (meta.tag ``urn:oncofiles:verification``, AIAST
     security label on machine-derived data). No patient data. Read-only.
     """
