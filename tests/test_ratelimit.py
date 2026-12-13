@@ -281,8 +281,14 @@ async def test_each_bucket_429_with_retry_after(path, method, burst, json_body):
     assert int(r.headers["retry-after"]) >= 1
     if json_body:
         assert r.headers["content-type"] == "application/json"
-        assert r.json()["error"] == "rate limit exceeded"
-        assert r.json()["retry_after"] == int(r.headers["retry-after"])
+        if path == "/mcp":  # #1391: the MCP error envelope
+            err = r.json()["error"]
+            assert err["code"] == "RATE_LIMITED"
+            assert err["rate_limit"]["retry_after"] == int(r.headers["retry-after"])
+            assert err["correlation_id"] == r.headers["x-request-id"]
+        else:
+            assert r.json()["error"] == "rate limit exceeded"
+            assert r.json()["retry_after"] == int(r.headers["retry-after"])
     else:
         assert r.headers["content-type"].startswith("text/plain")
 
@@ -446,7 +452,8 @@ async def test_413_from_content_length_before_reading():
     async with _client(mw) as c:
         r = await c.post("/mcp", content=b"x" * 1001)
     assert r.status_code == 413
-    assert r.json()["error"] == "request body too large"
+    assert r.json()["error"]["code"] == "REQUEST_TOO_LARGE"  # #1391 envelope on /mcp
+    assert r.json()["error"]["correlation_id"] == r.headers["x-request-id"]
     assert called is False
 
 
@@ -515,7 +522,7 @@ async def test_mcp_concurrency_cap_per_principal():
         third = await c.post("/mcp", headers=alice)
         assert third.status_code == 429
         assert third.headers["retry-after"] == "1"
-        assert third.json()["error"] == "too many concurrent requests"
+        assert third.json()["error"]["code"] == "RATE_LIMITED"  # #1391 envelope
         # another principal is unaffected
         other = asyncio.create_task(c.post("/mcp", headers=_bearer("onco_bob")))
         while entered < 3:

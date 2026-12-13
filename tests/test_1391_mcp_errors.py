@@ -1,0 +1,454 @@
+"""#1391: the MCP error envelope with a correlation id.
+
+* the closed code list: texts for every code, docs/errors.md generated and in step;
+* every literal ``{"error": "<code>"}`` a tool module returns is a known reason;
+* raised errors and returned codes become ``isError`` + the envelope (text ==
+  structuredContent), hostile exception texts never leak;
+* an unknown and a foreign patient slug give the same envelope;
+* ``x-request-id`` on /mcp (incl. the 401, whose OAuth body is unchanged)
+  equals the envelope's correlation_id; other paths get no header;
+* the /mcp rate-limit 429 answers in the envelope with the same id.
+
+Synthetic data only.
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import json
+import pathlib
+import re
+import socket
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from fastmcp.tools.base import ToolResult
+from mcp.types import TextContent
+
+from oncofiles import mcp_errors
+from oncofiles.mcp_errors import (
+    REASONS,
+    SPECS,
+    ErrorCode,
+    ErrorContract,
+    McpError,
+    RequestIdMiddleware,
+    classify,
+)
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SRC = ROOT / "src" / "oncofiles"
+CID = re.compile(r"req_[0-9a-f]{20}")
+OPERATOR_TOKEN = "synthetic-operator-token-1391"
+
+
+# ── the closed list ──────────────────────────────────────────────────────────
+
+
+def test_every_code_has_texts_and_codes_are_upper_snake():
+    assert set(SPECS) == set(ErrorCode)
+    for code in ErrorCode:
+        assert re.fullmatch(r"[A-Z][A-Z0-9_]+", code.value)
+        spec = SPECS[code]
+        assert spec.message and spec.hint and spec.when
+
+
+def test_reasons_are_closed_lowercase_codes():
+    for reason, code in REASONS.items():
+        assert re.fullmatch(r"[a-z][a-z0-9_]{0,48}", reason)
+        assert code in SPECS
+
+
+def test_patient_not_accessible_keeps_the_legacy_prefix():
+    assert SPECS[ErrorCode.PATIENT_NOT_ACCESSIBLE].message.startswith(
+        "Patient not found or access denied"
+    )
+
+
+def test_docs_errors_md_is_generated_and_current():
+    """Regenerate with: uv run python -m oncofiles.mcp_errors --markdown > docs/errors.md"""
+    on_disk = (ROOT / "docs" / "errors.md").read_text()
+    assert on_disk == mcp_errors.render_markdown()
+
+
+def _literal_error_codes(path: pathlib.Path) -> set[str]:
+    tree = ast.parse(path.read_text())
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            for k, v in zip(node.keys, node.values, strict=False):
+                if (
+                    isinstance(k, ast.Constant)
+                    and k.value == "error"
+                    and isinstance(v, ast.Constant)
+                    and isinstance(v.value, str)
+                    and re.fullmatch(r"[a-z][a-z0-9_]*", v.value)
+                ):
+                    found.add(v.value)
+    return found
+
+
+def test_every_literal_code_of_a_tool_module_is_a_known_reason():
+    """A tool that returns {"error": "<code>"} must use a code of REASONS
+    (mcp_errors.py), so the /mcp answer is the envelope with that reason."""
+    modules = sorted((SRC / "tools").glob("*.py")) + [SRC / "onboarding_gate.py"]
+    unknown = {}
+    for path in modules:
+        missing = _literal_error_codes(path) - set(REASONS)
+        if missing:
+            unknown[path.name] = sorted(missing)
+    assert unknown == {}
+
+
+def test_every_outreach_rule_code_is_a_known_reason():
+    text = (SRC / "outreach.py").read_text() + (SRC / "tools" / "outreach.py").read_text()
+    codes = set(re.findall(r'OutreachError\(\s*"([a-z_]+)"', text))
+    assert codes, "expected outreach rule codes"
+    assert codes - set(REASONS) == set()
+
+
+# ── classify: nothing of the exception leaks ─────────────────────────────────
+
+HOSTILE = (
+    "SELECT * FROM patients WHERE patient_id = '00000000-0000-4000-8000-0000000000aa' "
+    "/app/data/oncofiles.db synthetic.person@example.test onco_secret_token_value"
+)
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        RuntimeError(HOSTILE),
+        ValueError(HOSTILE),
+        KeyError(HOSTILE),
+        TypeError(HOSTILE),
+        OSError(HOSTILE),
+    ],
+    ids=["runtime", "value", "key", "type", "os"],
+)
+async def test_hostile_exception_text_never_reaches_the_envelope(exc):
+    result = await _call_contract(_raising(exc))
+    text = result.content[0].text
+    for fragment in ("SELECT", "00000000-0000-4000", "/app/data", "example.test", "onco_secret"):
+        assert fragment not in text
+        assert fragment not in json.dumps(result.structured_content)
+
+
+def test_classify_maps_known_exceptions():
+    import sqlite3
+
+    from fastmcp.exceptions import NotFoundError
+
+    assert classify(NotFoundError("Unknown tool: 'x'")).code is ErrorCode.TOOL_NOT_AVAILABLE
+    assert classify(sqlite3.OperationalError("db locked")).code is ErrorCode.TEMPORARILY_UNAVAILABLE
+    assert classify(ValueError("No patient selected. Use ...")).code is ErrorCode.PATIENT_REQUIRED
+    assert classify(ValueError("'x' requires admin scope.")).code is ErrorCode.NOT_PERMITTED
+    wrapped = RuntimeError("Error calling tool 'x'")
+    wrapped.__cause__ = ValueError("Patient not found or access denied: 'y'.")
+    assert classify(wrapped).code is ErrorCode.PATIENT_NOT_ACCESSIBLE
+    assert classify(RuntimeError("boom")).code is ErrorCode.INTERNAL_ERROR
+
+
+# ── the tool middleware ──────────────────────────────────────────────────────
+
+
+def _ctx(name: str = "search_documents"):
+    return SimpleNamespace(message=SimpleNamespace(name=name, arguments={}), fastmcp_context=None)
+
+
+def _raising(exc: BaseException):
+    async def call_next(_context):
+        raise exc
+
+    return call_next
+
+
+def _returning(text: str):
+    async def call_next(_context):
+        return ToolResult(content=[TextContent(type="text", text=text)])
+
+    return call_next
+
+
+async def _call_contract(call_next, name: str = "search_documents"):
+    return await ErrorContract().on_call_tool(_ctx(name), call_next)
+
+
+def _assert_envelope(result, code: ErrorCode) -> dict:
+    assert result.is_error
+    body = result.structured_content
+    assert json.loads(result.content[0].text) == body
+    assert result.content[0].text == mcp_errors.dumps(body)
+    err = body["error"]
+    assert err["code"] == code.value
+    assert err["message"] == SPECS[code].message
+    assert err["hint"] == SPECS[code].hint
+    assert err["retryable"] is SPECS[code].retryable
+    assert err["docs_url"].endswith("#" + code.value.lower())
+    assert CID.fullmatch(err["correlation_id"])
+    return body
+
+
+async def test_returned_code_moves_into_the_envelope_with_reason_and_extras():
+    result = await _call_contract(_returning('{"error": "conflict", "current_version": 3}'))
+    body = _assert_envelope(result, ErrorCode.VERSION_CONFLICT)
+    assert body["error"]["reason"] == "conflict"
+    assert body["current_version"] == 3
+
+
+async def test_returned_not_found_and_busy():
+    body = _assert_envelope(
+        await _call_contract(_returning('{"error": "not_found", "lead_id": "7"}')),
+        ErrorCode.NOT_FOUND,
+    )
+    assert body["error"]["reason"] == "not_found" and body["lead_id"] == "7"
+    _assert_envelope(await _call_contract(_returning('{"error": "busy"}')), ErrorCode.BUSY)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"results": [], "count": 0}',
+        '{"error": "Free text refusal, not a code"}',
+        '{"error": "some_code_nobody_listed"}',
+        '[{"error": "not_found"}]',
+        "plain text answer",
+    ],
+)
+async def test_other_results_are_unchanged(text):
+    result = await _call_contract(_returning(text))
+    assert not result.is_error
+    assert result.content[0].text == text
+
+
+async def test_mcp_error_raised_by_a_tool_keeps_its_reason():
+    result = await _call_contract(_raising(McpError(ErrorCode.BUSY, reason="busy")))
+    assert _assert_envelope(result, ErrorCode.BUSY)["error"]["reason"] == "busy"
+
+
+async def test_an_outer_correlation_id_is_reused():
+    token = mcp_errors.CORRELATION_ID.set("req_" + "a" * 20)
+    try:
+        result = await _call_contract(_raising(RuntimeError("x")))
+    finally:
+        mcp_errors.CORRELATION_ID.reset(token)
+    assert result.structured_content["error"]["correlation_id"] == "req_" + "a" * 20
+
+
+async def test_error_log_line_carries_codes_and_the_id_only(caplog):
+    caplog.set_level("INFO", logger="oncofiles.mcp_errors")
+    result = await _call_contract(_raising(RuntimeError(HOSTILE)))
+    cid = result.structured_content["error"]["correlation_id"]
+    lines = [r.getMessage() for r in caplog.records if r.name == "oncofiles.mcp_errors"]
+    assert lines and cid in lines[-1] and "code=INTERNAL_ERROR" in lines[-1]
+    assert "SELECT" not in lines[-1] and "example.test" not in lines[-1]
+
+
+# ── unknown vs foreign patient ───────────────────────────────────────────────
+
+
+async def test_unknown_and_foreign_patient_give_the_same_envelope(db):
+    from oncofiles.persistent_oauth import (
+        _verified_caller_email,
+        _verified_caller_is_admin,
+        _verified_patient_id,
+    )
+    from oncofiles.tools._helpers import _resolve_patient_id
+    from tests.conftest import PRIMARY_TEST_UUID
+
+    await db.db.execute(
+        "INSERT INTO patients (patient_id, slug, display_name, caregiver_email) "
+        "VALUES (?, ?, ?, ?)",
+        ("00000000-0000-4000-8000-0000000013a1", "other-1391", "Other Test", "o@example.test"),
+    )
+    await db.db.commit()
+
+    class _Ctx:
+        request_context = SimpleNamespace(lifespan_context={"db": db})
+
+    tokens = [
+        _verified_caller_is_admin.set(False),
+        _verified_caller_email.set("caller@example.test"),
+        _verified_patient_id.set(PRIMARY_TEST_UUID),
+    ]
+    try:
+        bodies = []
+        for slug in ("no-such-patient-1391", "other-1391"):
+
+            async def call_next(_context, slug=slug):
+                await _resolve_patient_id(slug, _Ctx())
+                raise AssertionError("expected a refusal")
+
+            token = mcp_errors.CORRELATION_ID.set("req_" + "b" * 20)
+            try:
+                result = await _call_contract(call_next)
+            finally:
+                mcp_errors.CORRELATION_ID.reset(token)
+            assert result.is_error
+            bodies.append(result.content[0].text)
+    finally:
+        for var, tok in zip(
+            (_verified_caller_is_admin, _verified_caller_email, _verified_patient_id),
+            tokens,
+            strict=True,
+        ):
+            var.reset(tok)
+    assert bodies[0] == bodies[1]
+    assert json.loads(bodies[0])["error"]["code"] == "PATIENT_NOT_ACCESSIBLE"
+    assert "other-1391" not in bodies[0] and "no-such-patient" not in bodies[0]
+
+
+# ── chat adapter ─────────────────────────────────────────────────────────────
+
+
+async def test_chat_adapter_reads_the_envelope(monkeypatch):
+    from oncofiles.chat import tools as chat_tools
+
+    async def tool(_ctx, **_kw):
+        return mcp_errors.dumps(mcp_errors.envelope(ErrorCode.NOT_FOUND, "req_" + "c" * 20))
+
+    async def raising(_ctx, **_kw):
+        raise McpError(ErrorCode.NOT_FOUND, reason="not_found")
+
+    for fn in (tool, raising):
+        monkeypatch.setattr(chat_tools, "_functions", lambda fn=fn: {"patient_overview": fn})
+        result = await chat_tools._run_tool(None, "patient_overview", {})
+        assert not result.ok and result.error == "not_found"
+
+
+# ── HTTP: header, 401, other paths, 429 ──────────────────────────────────────
+
+
+@pytest.fixture
+async def live_server(db, monkeypatch):
+    """The production MCP app with RequestIdMiddleware, served by uvicorn on
+    loopback (the tool call runs through the real streamable-http stack)."""
+    import uvicorn
+    from fastmcp.server.auth.auth import ClientRegistrationOptions
+    from starlette.middleware import Middleware
+
+    from oncofiles import server
+    from oncofiles.persistent_oauth import PersistentOAuthProvider
+
+    monkeypatch.setattr("oncofiles.config.MCP_BEARER_TOKEN", OPERATOR_TOKEN)
+    provider = PersistentOAuthProvider(
+        bearer_token=OPERATOR_TOKEN,
+        base_url="http://127.0.0.1",
+        client_registration_options=ClientRegistrationOptions(enabled=True),
+    )
+    provider.set_db(db)
+
+    @asynccontextmanager
+    async def test_lifespan(_server):
+        yield {"db": db, "files": None, "gdrive": None, "gmail": None, "calendar": None}
+
+    monkeypatch.setattr(server.mcp, "auth", provider)
+    monkeypatch.setattr(server.mcp, "_lifespan", test_lifespan)
+    app = server.mcp.http_app(
+        transport="streamable-http",
+        stateless_http=True,
+        middleware=[Middleware(RequestIdMiddleware)],
+    )
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    srv = uvicorn.Server(uvicorn.Config(app, lifespan="on", log_level="warning"))
+    task = asyncio.create_task(srv.serve(sockets=[sock]))
+    for _ in range(500):
+        if srv.started:
+            break
+        await asyncio.sleep(0.01)
+    assert srv.started
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        srv.should_exit = True
+        await asyncio.wait_for(task, 10)
+        sock.close()
+
+
+_ACCEPT = {"Accept": "application/json, text/event-stream"}
+
+
+def _rpc_result(response: httpx.Response) -> dict:
+    text = response.text
+    if response.headers.get("content-type", "").startswith("text/event-stream"):
+        data = [ln[5:].strip() for ln in text.splitlines() if ln.startswith("data:")]
+        text = data[-1]
+    return json.loads(text)["result"]
+
+
+async def test_header_equals_the_envelope_correlation_id(live_server):
+    body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "query_db", "arguments": {"sql": "SELECT 1"}},
+    }
+    async with httpx.AsyncClient() as http:
+        r = await http.post(
+            f"{live_server}/mcp",
+            json=body,
+            headers={**_ACCEPT, "Authorization": f"Bearer {OPERATOR_TOKEN}"},
+        )
+    assert r.status_code == 200
+    header = r.headers.get("x-request-id")
+    assert header and CID.fullmatch(header)
+    result = _rpc_result(r)
+    assert result["isError"] is True
+    err = result["structuredContent"]["error"]
+    assert err["code"] == "TOOL_NOT_AVAILABLE"
+    assert err["correlation_id"] == header
+    assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
+
+
+async def test_401_keeps_the_oauth_body_and_gains_the_header(live_server):
+    body = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
+    async with httpx.AsyncClient() as http:
+        for auth in ({}, {"Authorization": "Bearer wrong-token-1391"}):
+            r = await http.post(f"{live_server}/mcp", json=body, headers={**_ACCEPT, **auth})
+            assert r.status_code == 401
+            assert "www-authenticate" in r.headers
+            assert CID.fullmatch(r.headers["x-request-id"])
+            assert "correlation_id" not in r.text
+            if auth:
+                assert r.json().get("error") == "invalid_token"
+
+
+async def test_other_paths_get_no_header(live_server):
+    async with httpx.AsyncClient() as http:
+        for path in ("/health", "/ops/mcp", "/mcp/", "/s/" + "x" * 43):
+            r = await http.get(f"{live_server}{path}", follow_redirects=False)
+            assert "x-request-id" not in r.headers, path
+
+
+async def test_rate_limit_429_on_mcp_is_the_envelope_with_the_same_id(monkeypatch):
+    monkeypatch.setenv("RATE_LIMIT_MCP_PER_MIN", "1")
+    monkeypatch.setenv("RATE_LIMIT_MCP_BURST", "1")
+    from oncofiles.ratelimit import RateLimitConfig, RateLimitMiddleware
+
+    async def inner(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}"})
+
+    app = RequestIdMiddleware(RateLimitMiddleware(inner, config=RateLimitConfig.from_env()))
+    transport = httpx.ASGITransport(app=app, client=("203.0.113.9", 40000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as http:
+        statuses = []
+        for _ in range(40):
+            r = await http.post("/mcp", json={}, headers=_ACCEPT)
+            statuses.append(r.status_code)
+            if r.status_code == 429:
+                break
+    assert r.status_code == 429, statuses
+    assert r.headers["retry-after"]
+    header = r.headers["x-request-id"]
+    assert r.headers.get_list("x-request-id") == [header]
+    err = r.json()["error"]
+    assert err["code"] == "RATE_LIMITED" and err["retryable"] is True
+    assert err["correlation_id"] == header
+    assert err["rate_limit"]["retry_after"] == int(r.headers["retry-after"])

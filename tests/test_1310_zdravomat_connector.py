@@ -126,7 +126,8 @@ def _payloads(text: str) -> list[dict]:
 
 
 def _headers(r: httpx.Response) -> list[tuple[str, str]]:
-    return sorted((k, v) for k, v in r.headers.items() if k != "date")
+    # date and the per-request id (#1391, x-request-id on /mcp) differ per call
+    return sorted((k, v) for k, v in r.headers.items() if k not in ("date", "x-request-id"))
 
 
 async def _assert_unchanged(monkeypatch, hosts):

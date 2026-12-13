@@ -35,6 +35,7 @@ from oncofiles import source_refs
 from oncofiles.curated.llm_input import extraction_exclusion
 from oncofiles.fact_labels import FLAG_GENERIC, verification_label
 from oncofiles.facts_timeline import GENERIC_RANGE_TEXT
+from oncofiles.mcp_errors import ErrorCode, McpError
 
 logger = logging.getLogger(__name__)
 
@@ -1020,11 +1021,17 @@ async def _run_tool(db, name: str, args: Any, limit_max: int | None = None) -> T
         data = json.loads(raw)
     except ValueError:  # the resolver's not-accessible text, a bad value
         return _error(name, clean, "not_found")
+    except McpError as exc:  # #1391: a raised contract error
+        missing = exc.code in (ErrorCode.NOT_FOUND, ErrorCode.PATIENT_NOT_ACCESSIBLE)
+        return _error(name, clean, "not_found" if missing else "tool_error")
     except Exception as exc:  # noqa: BLE001 - one tool failing is data, not a crash
         logger.warning("chat: tool %s failed (%s)", name, type(exc).__name__)
         return _error(name, clean, "tool_failed")
     if isinstance(data, dict) and data.get("error"):
-        code = "not_found" if "not" in str(data.get("error")).lower() else "tool_error"
+        err = data.get("error")
+        if isinstance(err, dict):  # #1391: the MCP error envelope (reason, else code)
+            err = err.get("reason") or err.get("code") or ""
+        code = "not_found" if "not" in str(err).lower() else "tool_error"
         return _error(name, clean, code)
     data = _compact(_exercise_document_ids(name, _exclude_documents(name, data)))
     if len(_RSID.findall(_dumps(data))) >= 3:  # genotype markers in any field: excluded

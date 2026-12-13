@@ -2684,6 +2684,11 @@ mcp.add_middleware(discover_middleware())
 mcp.add_middleware(AuditMiddleware())
 mcp.add_middleware(PatientResolutionMiddleware())
 
+# #1391: the error envelope, outermost of the tool middlewares
+from oncofiles.mcp_errors import install as _install_error_contract  # noqa: E402
+
+_install_error_contract(mcp)
+
 
 # ── Landing page ─────────────────────────────────────────────────────────────
 
@@ -12250,6 +12255,7 @@ def main() -> None:
         from starlette.middleware.cors import CORSMiddleware
 
         from oncofiles.api_cache import NoStoreDefaultMiddleware
+        from oncofiles.mcp_errors import RequestIdMiddleware
         from oncofiles.protocol_cors import LoopbackProtocolCORSMiddleware
         from oncofiles.ratelimit import RateLimitMiddleware
         from oncofiles.redirect_location import RelativeRedirectMiddleware
@@ -12299,6 +12305,10 @@ def main() -> None:
                 # it. /health is exempt. The verifier is HMAC-only (no DB) and
                 # silent (log=False), so forged sessions can neither key a
                 # victim's bucket nor flood the logs.
+                # #1391: /mcp only: the correlation id (x-request-id header,
+                # the envelope's correlation_id); outside the rate limiter, so
+                # its 429 carries the same id. Other paths are untouched.
+                Middleware(RequestIdMiddleware),
                 Middleware(RateLimitMiddleware, session_verifier=_quiet_session_verifier),
                 # #478/#898: consent + binding for /authorize. INSIDE the rate
                 # limiter (auth class, incl. /authorize/consent), so its early
