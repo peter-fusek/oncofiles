@@ -96,6 +96,8 @@ ALLOWED_EXTERNAL: dict[str, dict[str, frozenset[str]]] = {
     # every error response without a CSP of its own (unknown-path 404,
     # hidden-route 404s, 401/405/413/429, JSON errors): nothing external
     "error_response": {},
+    # #1386 the play cell (demo MCP): JSON only, nothing external
+    "play_cell": {},
 }
 
 # Paths and the policy the per-route CSP middleware must pick for them.
@@ -121,13 +123,14 @@ DEFAULT_SRC_LITERALS = {
     "server.py": 6,  # incl. the error-response policy
     "atlas_showcase.py": 1,
     "public_links.py": 1,  # #1173 the public link page
+    "play_server.py": 1,  # #1386 the play cell's fixed header
 }
 
 _LOCAL_SCHEMES = {"data:", "blob:", "mediastream:", "filesystem:"}
 
 
 def _policies() -> dict[str, str]:
-    from oncofiles import public_links, server
+    from oncofiles import play_server, public_links, server
     from oncofiles.atlas_showcase import ATLAS_CSP
 
     consent = dict(server._CONSENT_HEADERS)[b"content-security-policy"].decode("latin-1")
@@ -140,6 +143,7 @@ def _policies() -> dict[str, str]:
         "quarantine_preview": server.QUARANTINE_PREVIEW_HEADERS["Content-Security-Policy"],
         "oauth_consent": consent,
         "error_response": server._ERROR_CSP,
+        "play_cell": play_server.PLAY_CSP,
     }
 
 

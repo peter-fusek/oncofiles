@@ -1,0 +1,768 @@
+"""#1386 stage 1: the play cell (anonymous read-only demo MCP).
+
+* ``cells``: the cell switch (unset = production), the boot guard and its one
+  list of forbidden production env names;
+* production is unchanged: ``server.main`` with the env unset runs the
+  production app (and never the play server); anonymous ``initialize`` on the
+  production ``/mcp`` stays 401;
+* the play process over real HTTP (uvicorn on 127.0.0.1, the exact stack
+  ``play_server.main`` serves): anonymous ``initialize`` / ``tools/list`` /
+  ``tools/call``, the production user surface listed, read tools answering from
+  the read-only DB in the fixed patient scope, write tools ``demo_read_only``,
+  operator tools unknown, ``/health`` minimal, any other path 404, own rate
+  limits;
+* the read-only DB: writes fail, a ``-wal`` file or a second patient or a
+  credential row refuses the start;
+* locks: the answered tools read only the DB (AST: no Drive, Files API, model
+  or mail), the play server starts nothing in the background.
+
+Synthetic data only (invented patient, values and dates 2027+).
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import json
+import os
+import socket
+import sqlite3
+from contextlib import asynccontextmanager
+from datetime import date
+from pathlib import Path
+
+import httpx
+import pytest
+
+from oncofiles import cells
+from oncofiles.database import Database
+from oncofiles.sharing import VIEWER_TOOLS
+from oncofiles.tool_annotations import READ_ONLY_TOOLS
+from oncofiles.tool_surface import OPERATOR_TOOLS, USER_TOOLS
+from tests.conftest import PRIMARY_TEST_UUID
+from tests.helpers import make_doc
+
+SRC = Path(__file__).resolve().parent.parent / "src" / "oncofiles"
+DEMO_SLUG = "play-demo-test"
+DEMO_VALUE = 7.31  # invented
+ACCEPT = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+INIT = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "play-test", "version": "0"},
+    },
+}
+
+
+# ── cells: switch + boot guard ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("value", [None, "", "prod", " PROD "])
+def test_unset_or_prod_is_production(value):
+    env = {} if value is None else {cells.CELL_ENV: value}
+    assert cells.current_cell(env) == cells.PROD
+    assert not cells.is_play(env)
+
+
+def test_play_value():
+    assert cells.current_cell({cells.CELL_ENV: "play"}) == cells.PLAY
+
+
+@pytest.mark.parametrize("value", ["demo", "house", "plays", "prod,play"])
+def test_unknown_cell_refuses(value):
+    with pytest.raises(cells.CellConfigError, match="unknown_cell"):
+        cells.current_cell({cells.CELL_ENV: value})
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "MCP_BEARER_TOKEN",
+        "HOLDING_STORE_SECRET",
+        "GOOGLE_OAUTH_CLIENT_SECRET",
+        "GOOGLE_CREDENTIALS_BASE64",
+        "GOOGLE_INTEGRATION_ENABLED",
+        "BREVO_API_KEY",
+        "SMTP_PASSWORD",
+        "SMTP_HOST",
+        "MAIL_FROM",
+        "LOCAL_LLM_BASE_URL",
+        "LOCAL_LLM_API_KEY",
+        "TURSO_DATABASE_URL",
+        "INBOUND_JOBS_SECRET",
+        "INBOUND_GO_LIVE",
+        "DASHBOARD_SESSION_SECRET",
+        "AUDIT_EMAIL_HASH_SECRET",
+        "ANTHROPIC_API_KEY",
+        "DATABASE_PATH",
+        "SIGNAL_NUMBER",
+        "WITHINGS_CLIENT_SECRET",
+        "SOME_FUTURE_TOKEN",
+        "some_lowercase_secret",
+    ],
+)
+def test_forbidden_env_names(name):
+    assert cells.is_forbidden_env_name(name)
+    env = {cells.CELL_ENV: "play", cells.PLAY_DB_ENV: "/x/play.db", name: "synthetic-value"}
+    with pytest.raises(cells.CellConfigError, match="forbidden_env") as exc:
+        cells.boot_guard(env)
+    assert name in str(exc.value)
+    assert "synthetic-value" not in str(exc.value)  # names only, never a value
+
+
+def test_an_empty_forbidden_value_still_refuses():
+    env = {cells.CELL_ENV: "play", cells.PLAY_DB_ENV: "/x/play.db", "MCP_BEARER_TOKEN": ""}
+    with pytest.raises(cells.CellConfigError):
+        cells.boot_guard(env)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "PATH",
+        "HOME",
+        "HOSTNAME",
+        "ONCOFILES_CELL",
+        "PLAY_DB_PATH",
+        "ONCOFILES_GIT_SHA",
+        "ONCOFILES_DATA_DIR",
+        "MCP_HOST",
+        "MCP_PORT",
+        "PORT",
+        "TRUSTED_PROXIES",
+        "LOG_LEVEL",
+        "PLAY_RATE_LIMIT_PER_MIN",
+    ],
+)
+def test_allowed_env_names(name):
+    assert not cells.is_forbidden_env_name(name)
+
+
+def test_every_bearer_derived_secret_is_forbidden():
+    from oncofiles.secrets_keys import BEARER_DERIVED_KEYS
+
+    names = [k.env for k in BEARER_DERIVED_KEYS]
+    assert names
+    for name in names:
+        assert cells.is_forbidden_env_name(name), name
+
+
+def test_boot_guard_needs_play_and_a_db_path():
+    with pytest.raises(cells.CellConfigError, match="not_play"):
+        cells.boot_guard({cells.PLAY_DB_ENV: "/x/play.db"})
+    with pytest.raises(cells.CellConfigError, match="no_play_db"):
+        cells.boot_guard({cells.CELL_ENV: "play"})
+    assert cells.boot_guard({cells.CELL_ENV: "play", cells.PLAY_DB_ENV: "/x/p.db"}) == "/x/p.db"
+
+
+def test_cells_module_is_import_free():
+    tree = ast.parse((SRC / "cells.py").read_text())
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported |= {a.name.split(".")[0] for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            imported.add((node.module or "").split(".")[0])
+    assert imported <= {"__future__", "os", "collections"}
+
+
+# ── production unchanged ─────────────────────────────────────────────────────
+
+
+def _no_play_env(monkeypatch):
+    monkeypatch.delenv(cells.CELL_ENV, raising=False)
+
+
+def test_production_main_is_unchanged_without_the_env(monkeypatch):
+    from oncofiles import play_server, server
+
+    _no_play_env(monkeypatch)
+    ran = {}
+    monkeypatch.setattr(server.mcp, "run", lambda *a, **kw: ran.setdefault("prod", kw))
+    monkeypatch.setattr(play_server, "main", lambda: ran.setdefault("play", True))
+    server.main()
+    assert "prod" in ran and "play" not in ran
+
+
+def test_main_hands_over_to_play(monkeypatch):
+    from oncofiles import play_server, server
+
+    monkeypatch.setenv(cells.CELL_ENV, "play")
+    ran = {}
+    monkeypatch.setattr(server.mcp, "run", lambda *a, **kw: ran.setdefault("prod", kw))
+    monkeypatch.setattr(play_server, "main", lambda: ran.setdefault("play", True))
+    server.main()
+    assert ran == {"play": True}
+
+
+def test_main_refuses_an_unknown_cell(monkeypatch):
+    from oncofiles import server
+
+    monkeypatch.setenv(cells.CELL_ENV, "bogus")
+    ran = {}
+    monkeypatch.setattr(server.mcp, "run", lambda *a, **kw: ran.setdefault("prod", kw))
+    with pytest.raises(SystemExit) as exc:
+        server.main()
+    assert exc.value.code == 2 and not ran
+
+
+def test_play_main_refuses_production_env(monkeypatch, capsys):
+    from oncofiles import play_server
+
+    monkeypatch.setenv(cells.CELL_ENV, "play")
+    monkeypatch.setenv(cells.PLAY_DB_ENV, "/nonexistent/play.db")
+    monkeypatch.setenv("MCP_BEARER_TOKEN", "synthetic-operator-token")
+    with pytest.raises(SystemExit) as exc:
+        play_server.main()
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "MCP_BEARER_TOKEN" in err and "synthetic-operator-token" not in err
+
+
+def test_production_never_registers_the_play_middleware():
+    from oncofiles import server
+
+    names = {type(m).__name__ for m in server.mcp.middleware}
+    assert "PlayCallMiddleware" not in names
+    assert {"AuditMiddleware", "PatientResolutionMiddleware"} <= names
+
+
+async def test_production_anonymous_initialize_stays_401(monkeypatch, db):
+    """The production lock of #1004, re-checked here: only play answers it."""
+    from tests.test_tool_surface import live_server  # noqa: F401  (fixture factory)
+
+    agen = live_server.__wrapped__(db, monkeypatch)
+    url = await agen.__anext__()
+    try:
+        async with httpx.AsyncClient() as http:
+            r = await http.post(f"{url}/mcp", content=json.dumps(INIT), headers=ACCEPT)
+        assert r.status_code == 401
+    finally:
+        with pytest.raises(StopAsyncIteration):
+            await agen.__anext__()
+
+
+# ── read-only DB ─────────────────────────────────────────────────────────────
+
+
+async def _build_play_db(path: Path, *, extra_patient: bool = False, token_row: bool = False):
+    """A migrated file DB with ONE invented patient, a document and two facts."""
+    database = Database(path)
+    await database.connect()
+    await database.migrate()
+    await database.db.execute(
+        "UPDATE patients SET slug = ?, display_name = ? WHERE patient_id = ?",
+        (DEMO_SLUG, "Demo Patient", PRIMARY_TEST_UUID),
+    )
+    await database.db.commit()
+    doc = await database.insert_document(
+        make_doc(
+            file_id="play_test_1",
+            filename="20270305_DemoPatient_DemoLab_Labs_BloodCount.pdf",
+            original_filename="20270305_DemoPatient_DemoLab_Labs_BloodCount.pdf",
+            document_date=date(2027, 3, 5),
+            gdrive_id=None,
+        ),
+        patient_id=PRIMARY_TEST_UUID,
+    )
+    facts = [
+        {
+            "category": "lab",
+            "code": code,
+            "label": code,
+            "value_num": value,
+            "unit": "10^9/L",
+            "value_canonical": value,
+            "unit_canonical": "10^9/L",
+            "occurred_at": "2027-03-05",
+            "page_number": 1,
+            "evidence": f"{code} {value} 10^9/L",
+            "verification": "machine",
+        }
+        for code, value in (("WBC", DEMO_VALUE), ("PLT", 251.0))
+    ]
+    await database.replace_document_facts(
+        patient_id=PRIMARY_TEST_UUID, document_id=doc.id, facts=facts, extracted_by="rule:test"
+    )
+    if extra_patient:
+        await database.db.execute(
+            "INSERT INTO patients (patient_id, slug, display_name) VALUES (?, ?, ?)",
+            ("00000000-0000-4000-8000-0000000000aa", "second-demo", "Second Demo"),
+        )
+    if token_row:
+        await database.db.execute(
+            "INSERT INTO patient_tokens (token_hash, patient_id, label) VALUES (?, ?, ?)",
+            ("0" * 64, PRIMARY_TEST_UUID, "synthetic"),
+        )
+    await database.db.commit()
+    for pragma in ("PRAGMA wal_checkpoint(TRUNCATE)", "PRAGMA journal_mode=DELETE"):
+        async with database.db.execute(pragma) as cur:
+            await cur.fetchall()
+    await database.close()
+    return doc.id
+
+
+@pytest.fixture
+async def play_db(tmp_path):
+    path = tmp_path / "play.db"
+    doc_id = await _build_play_db(path)
+    return path, doc_id
+
+
+async def test_read_only_connection_refuses_writes(play_db):
+    path, _ = play_db
+    database = Database(path)
+    await database.connect_read_only()
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            await database.db.execute("UPDATE patients SET display_name = 'x'")
+        with pytest.raises(sqlite3.OperationalError):
+            await database.db.execute("CREATE TABLE play_probe (x INTEGER)")
+    finally:
+        await database.close()
+    assert not (path.parent / "play.db-wal").exists()
+    assert not (path.parent / "play.db-shm").exists()
+
+
+async def test_read_only_connection_refuses_a_wal_file(play_db):
+    path, _ = play_db
+    (path.parent / "play.db-wal").write_bytes(b"x" * 32)
+    with pytest.raises(RuntimeError, match="wal_present"):
+        await Database(path).connect_read_only()
+
+
+async def test_read_only_connection_refuses_a_missing_file(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        await Database(tmp_path / "missing.db").connect_read_only()
+
+
+@pytest.mark.parametrize(
+    "kw, code",
+    [({"extra_patient": True}, "play_db_patients"), ({"token_row": True}, "play_db_credentials")],
+)
+async def test_verify_play_db_refuses_other_shapes(tmp_path, kw, code):
+    from oncofiles.play_server import verify_play_db
+
+    path = tmp_path / "bad.db"
+    await _build_play_db(path, **kw)
+    database = Database(path)
+    await database.connect_read_only()
+    try:
+        with pytest.raises(cells.CellConfigError, match=code):
+            await verify_play_db(database)
+    finally:
+        await database.close()
+
+
+async def test_verify_play_db_accepts_the_demo(play_db):
+    from oncofiles.play_server import verify_play_db
+
+    database = Database(play_db[0])
+    await database.connect_read_only()
+    try:
+        assert await verify_play_db(database) == PRIMARY_TEST_UUID
+    finally:
+        await database.close()
+
+
+# ── the play process over real HTTP ──────────────────────────────────────────
+
+
+def _play_env(monkeypatch, path: Path, **extra: str) -> None:
+    for name in list(os.environ):
+        if cells.is_forbidden_env_name(name):
+            monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(cells.CELL_ENV, "play")
+    monkeypatch.setenv(cells.PLAY_DB_ENV, str(path))
+    for k, v in extra.items():
+        monkeypatch.setenv(k, v)
+
+
+@asynccontextmanager
+async def _serve(app):
+    import uvicorn
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    srv = uvicorn.Server(uvicorn.Config(app, lifespan="on", log_level="warning"))
+    task = asyncio.create_task(srv.serve(sockets=[sock]))
+    for _ in range(500):
+        if srv.started:
+            break
+        await asyncio.sleep(0.01)
+    assert srv.started, "play test server did not start"
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        srv.should_exit = True
+        await asyncio.wait_for(task, 10)
+        sock.close()
+
+
+@pytest.fixture
+async def play_server_url(play_db, monkeypatch):
+    from oncofiles import play_server
+
+    # roomy buckets: one test makes many calls (the limits have their own test)
+    _play_env(
+        monkeypatch,
+        play_db[0],
+        ONCOFILES_GIT_SHA="abcdef1234567",
+        PLAY_RATE_LIMIT_PER_MIN="6000",
+        PLAY_RATE_LIMIT_BURST="1000",
+    )
+    async with _serve(play_server.build_play_stack()) as url:
+        yield url
+
+
+@asynccontextmanager
+async def _anon_client(url: str):
+    from fastmcp import Client
+    from fastmcp.client.transports import StreamableHttpTransport
+
+    async with Client(StreamableHttpTransport(f"{url}/mcp"), timeout=30) as client:
+        yield client
+
+
+def _text(result) -> str:
+    return " ".join(getattr(x, "text", "") for x in result.content)
+
+
+async def test_anonymous_initialize_and_the_user_surface(play_server_url):
+    async with httpx.AsyncClient() as http:
+        r = await http.post(f"{play_server_url}/mcp", content=json.dumps(INIT), headers=ACCEPT)
+    assert r.status_code == 200
+    payload = r.text.strip()
+    if not payload.startswith("{"):
+        payload = next(ln[5:] for ln in payload.splitlines() if ln.startswith("data:"))
+    assert json.loads(payload)["result"]["serverInfo"]["name"] == "Oncofiles demo"
+    async with _anon_client(play_server_url) as c:
+        tools = await c.list_tools()
+    names = {t.name for t in tools}
+    assert names == set(USER_TOOLS)
+    assert names & OPERATOR_TOOLS == set()
+
+
+async def test_listed_tools_match_production(play_server_url):
+    """The same contract as production's user surface: names, schemas, hints."""
+    from oncofiles import server
+    from oncofiles.tool_surface import with_meta
+
+    prod = {t.name: with_meta(t) for t in await server.mcp.list_tools() if t.name in USER_TOOLS}
+    async with _anon_client(play_server_url) as c:
+        play = {t.name: t for t in await c.list_tools()}
+    assert set(prod) == set(play)
+    for name, tool in play.items():
+        assert tool.inputSchema == prod[name].parameters, name
+        ann, prod_ann = tool.annotations, prod[name].annotations
+        assert ann.readOnlyHint == prod_ann.read_only_hint, name
+        assert ann.destructiveHint == prod_ann.destructive_hint, name
+
+
+async def test_read_tool_answers_from_the_demo_db(play_server_url):
+    async with _anon_client(play_server_url) as c:
+        result = await c.call_tool("fact_series", {"codes": ["WBC"]}, raise_on_error=False)
+        assert not result.is_error, _text(result)
+        assert str(DEMO_VALUE) in _text(result)
+        overview = await c.call_tool("patient_overview", {}, raise_on_error=False)
+        assert not overview.is_error, _text(overview)
+        own = await c.call_tool("patient_overview", {"patient_slug": DEMO_SLUG})
+        assert not own.is_error
+
+
+async def test_any_other_patient_slug_is_not_accessible(play_server_url):
+    async with _anon_client(play_server_url) as c:
+        result = await c.call_tool(
+            "patient_overview", {"patient_slug": "someone-else"}, raise_on_error=False
+        )
+    assert result.is_error
+    assert "Patient not found or access denied" in _text(result)
+
+
+@pytest.mark.parametrize(
+    "tool, args",
+    [
+        ("add_clinical_record", {"record_type": "note", "title": "x"}),
+        ("verify_fact", {"fact_id": 1}),
+        ("upload_document", {"filename": "x.pdf", "content_base64": "eA=="}),
+        ("select_patient", {"patient_id": DEMO_SLUG}),
+        ("view_document", {"file_id": "x"}),
+        ("export_document_package", {}),
+    ],
+)
+async def test_write_and_other_tools_answer_demo_read_only(play_server_url, play_db, tool, args):
+    async with _anon_client(play_server_url) as c:
+        result = await c.call_tool(tool, args, raise_on_error=False)
+    assert result.is_error
+    body = json.loads(_text(result))
+    assert body["error"] == "demo_read_only" and body["tool"] == tool
+
+
+async def test_operator_tool_is_unknown(play_server_url):
+    async with _anon_client(play_server_url) as c:
+        result = await c.call_tool("query_db", {"sql": "SELECT 1"}, raise_on_error=False)
+    assert result.is_error
+    assert "unknown tool" in _text(result).lower() or "not found" in _text(result).lower()
+
+
+async def test_every_answered_tool_without_required_args_runs_read_only(play_server_url):
+    """Each read tool callable without arguments answers without touching
+    anything but the read-only DB (a write would raise 'readonly database')."""
+    async with _anon_client(play_server_url) as c:
+        tools = {t.name: t for t in await c.list_tools()}
+        ran = 0
+        for name in sorted(cells.PLAY_READ_TOOLS):
+            if (tools[name].inputSchema or {}).get("required"):
+                continue
+            result = await c.call_tool(name, {}, raise_on_error=False)
+            text = _text(result).lower()
+            assert "readonly" not in text and "read-only database" not in text, name
+            assert "demo_read_only" not in text, name
+            ran += 1
+    assert ran >= 8
+
+
+async def test_health_is_minimal_and_contract_compatible(play_server_url):
+    async with httpx.AsyncClient() as http:
+        r = await http.get(f"{play_server_url}/health")
+    assert r.status_code == 200
+    assert '"commit":"abcdef1"' in r.text
+    assert '"curated_run_active":false' in r.text
+    body = r.json()
+    assert set(body) == {"status", "version", "cell", "commit", "curated_run_active"}
+    assert body["status"] == "ok" and body["cell"] == "play"
+
+
+@pytest.mark.parametrize(
+    "path", ["/", "/dashboard", "/ops/mcp", "/api/documents", "/q/abc", "/s/abc", "/readiness"]
+)
+async def test_every_other_path_is_404(play_server_url, path):
+    async with httpx.AsyncClient() as http:
+        r = await http.get(f"{play_server_url}{path}")
+        p = await http.post(f"{play_server_url}{path}", content=b"{}")
+    assert r.status_code == 404 and p.status_code == 404
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["cache-control"] == "no-store"
+
+
+async def test_mcp_answers_carry_the_demo_headers(play_server_url):
+    async with httpx.AsyncClient() as http:
+        r = await http.post(f"{play_server_url}/mcp", content=json.dumps(INIT), headers=ACCEPT)
+    assert r.headers["content-security-policy"].startswith("default-src 'none'")
+    assert r.headers["x-robots-tag"] == "noindex, nofollow"
+
+
+async def test_own_anonymous_rate_limit(play_db, monkeypatch):
+    from oncofiles import play_server
+
+    path, _doc_id = play_db
+    _play_env(monkeypatch, path, PLAY_RATE_LIMIT_PER_MIN="1", PLAY_RATE_LIMIT_BURST="2")
+    listing = {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
+    async with _serve(play_server.build_play_stack()) as url, httpx.AsyncClient() as http:
+        codes = [
+            (await http.post(f"{url}/mcp", content=json.dumps(listing), headers=ACCEPT)).status_code
+            for _ in range(4)
+        ]
+        health = [(await http.get(f"{url}/health")).status_code for _ in range(5)]
+    assert codes[:2] == [200, 200] and 429 in codes[2:]
+    assert health == [200] * 5  # /health is never limited
+
+
+def test_play_rate_config_defaults(monkeypatch):
+    from oncofiles import play_server
+    from oncofiles.ratelimit import MCP
+
+    for name in list(os.environ):
+        if name.startswith(("PLAY_RATE_LIMIT_", "RATE_LIMIT_")):
+            monkeypatch.delenv(name, raising=False)
+    cfg = play_server.play_rate_config()
+    mcp_limits = cfg.classes[MCP]
+    assert cfg.enabled and cfg.static_bearer == ""
+    assert mcp_limits.principal.per_minute == play_server.PLAY_MCP_PER_MIN
+    assert mcp_limits.anon_global == mcp_limits.global_
+    assert mcp_limits.max_body_bytes == play_server.PLAY_MCP_MAX_BODY_BYTES
+    assert cfg.mcp_concurrency == play_server.PLAY_MCP_CONCURRENCY
+
+
+async def test_lifespan_refuses_production_env(play_db, monkeypatch):
+    from oncofiles import play_server
+
+    _play_env(monkeypatch, play_db[0], HOLDING_STORE_SECRET="synthetic")
+    with pytest.raises(cells.CellConfigError, match="forbidden_env"):
+        async with play_server.play_lifespan(None):
+            pass
+
+
+async def test_lifespan_holds_only_the_db_and_starts_nothing(play_db, monkeypatch):
+    from oncofiles import play_server, scheduler_singleton
+
+    _play_env(monkeypatch, play_db[0])
+    before = asyncio.all_tasks()
+    async with play_server.play_lifespan(None) as ctx:
+        assert set(ctx) == {"db", "transport", play_server.PLAY_PATIENT_KEY}
+        assert ctx[play_server.PLAY_PATIENT_KEY] == PRIMARY_TEST_UUID
+        assert asyncio.all_tasks() - before == set()
+        status = scheduler_singleton.status()
+        assert not scheduler_singleton.curated_loop_running()
+        assert not status.get("background_loops")
+
+
+def test_play_app_serves_only_mcp_and_health(monkeypatch):
+    from oncofiles import play_server
+
+    app = play_server.build_play_app()
+    assert {getattr(r, "path", None) for r in app.router.routes} == {"/mcp", "/health"}
+
+
+def test_play_mcp_has_no_audit_or_patient_middleware():
+    from oncofiles import play_server
+
+    play = play_server.build_play_mcp()
+    names = {type(m).__name__ for m in play.middleware} - {"DereferenceRefsMiddleware"}
+    assert names == {"PlayCallMiddleware"}
+    assert play.auth is None
+
+
+# ── locks ────────────────────────────────────────────────────────────────────
+
+
+def test_answered_tools_are_read_only_viewer_user_tools():
+    assert cells.PLAY_READ_TOOLS <= USER_TOOLS
+    assert cells.PLAY_READ_TOOLS <= VIEWER_TOOLS
+    assert "select_patient" not in cells.PLAY_READ_TOOLS
+
+
+async def test_answered_tools_carry_read_only_hint():
+    from oncofiles import play_server
+
+    play = play_server.build_play_mcp()
+    tools = {t.name: t for t in await play.list_tools()}
+    for name in cells.PLAY_READ_TOOLS:
+        ann = tools[name].annotations
+        assert name in READ_ONLY_TOOLS or (ann is not None and ann.read_only_hint), name
+
+
+# Names and modules that reach Drive, the Files API, a model, mail or the
+# network. An answered tool, and every function of its module or of
+# tools/_helpers it calls (transitively), must name none of them.
+_FORBIDDEN_NAMES = frozenset(
+    {
+        "_get_gdrive",
+        "_get_files",
+        "_get_gmail_client",
+        "_get_calendar_client",
+        "_get_patient_clients",
+        "_create_patient_clients",
+        "_try_download",
+        "_ensure_ocr_text",
+        "_extract_pdf_text",
+        "extract_text_from_image",
+        "GDriveClient",
+        "FilesClient",
+        "GmailClient",
+        "CalendarClient",
+        "send_mail",
+        "_get_client",
+        "local_only",
+    }
+)
+_FORBIDDEN_MODULES = (
+    "oncofiles.gdrive_client",
+    "oncofiles.files_api",
+    "oncofiles.curated.llm",
+    "oncofiles.mailer",
+    "oncofiles.enhance",
+    "oncofiles.doc_analysis",
+    "oncofiles.ocr",
+    "oncofiles.oauth",
+    "oncofiles.google_service",
+    "oncofiles.gmail_client",
+    "oncofiles.calendar_client",
+    "oncofiles.chat.core",
+    "anthropic",
+    "httpx",
+    "requests",
+    "urllib.request",
+)
+
+
+def _forbidden_module(name: str) -> bool:
+    return any(name == m or name.startswith(m + ".") for m in _FORBIDDEN_MODULES)
+
+
+def _tool_defs() -> dict[str, dict[str, ast.AST]]:
+    out = {}
+    for f in (SRC / "tools").glob("*.py"):
+        tree = ast.parse(f.read_text())
+        out[f.stem] = {
+            n.name: n for n in tree.body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
+        }
+    return out
+
+
+def test_answered_tools_reach_no_drive_files_model_or_mail():
+    mods = _tool_defs()
+    helpers = mods["_helpers"]
+
+    def reach(mod: str, name: str, seen: set) -> None:
+        if (mod, name) in seen:
+            return
+        seen.add((mod, name))
+        for sub in ast.walk(mods[mod][name]):
+            if isinstance(sub, ast.Name):
+                if sub.id in mods[mod] and sub.id != name:
+                    reach(mod, sub.id, seen)
+                elif sub.id in helpers:
+                    reach("_helpers", sub.id, seen)
+
+    problems = []
+    for tool in sorted(cells.PLAY_READ_TOOLS):
+        owners = [m for m, defs in mods.items() if m != "_helpers" and tool in defs]
+        assert len(owners) == 1, tool
+        seen: set = set()
+        reach(owners[0], tool, seen)
+        for mod, name in seen:
+            for sub in ast.walk(mods[mod][name]):
+                hit = None
+                if isinstance(sub, ast.Name) and sub.id in _FORBIDDEN_NAMES:
+                    hit = sub.id
+                elif isinstance(sub, ast.Attribute) and sub.attr in _FORBIDDEN_NAMES:
+                    hit = sub.attr
+                elif isinstance(sub, ast.ImportFrom) and _forbidden_module(sub.module or ""):
+                    hit = sub.module
+                elif isinstance(sub, ast.Import):
+                    hit = next((a.name for a in sub.names if _forbidden_module(a.name)), None)
+                if hit:
+                    problems.append(f"{tool}: {mod}.{name} -> {hit}")
+    assert problems == []
+
+
+def test_play_server_imports_no_background_or_external_client():
+    tree = ast.parse((SRC / "play_server.py").read_text())
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            imported |= {f"{node.module}.{a.name}" for a in node.names} | {node.module or ""}
+    forbidden = (
+        "apscheduler",
+        "oncofiles.scheduler_singleton",
+        "oncofiles.interval_job",
+        "oncofiles.audit_middleware",
+        "oncofiles.patient_middleware.PatientResolutionMiddleware",
+        "oncofiles.persistent_oauth",
+        "oncofiles.server",
+        "oncofiles.gdrive_client",
+        "oncofiles.files_api",
+        "oncofiles.curated.llm",
+        "oncofiles.mailer",
+        "oncofiles.tools.curated.curated_nightly_loop",
+    )
+    assert not [m for m in imported if m.startswith(forbidden)]
