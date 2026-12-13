@@ -77,6 +77,11 @@ _REDACTIONS: list[tuple[re.Pattern, str]] = [
     # well-known token shapes: patient bearer tokens, Google access/refresh
     # tokens, Anthropic/OpenAI-style keys, GitHub tokens
     (re.compile(r"\bonco_[A-Za-z0-9_-]{8,512}"), "[token]"),
+    # Apple Health ingest tokens (#1305: "ah_" + 43 urlsafe chars, #1389); a
+    # long run is required so ordinary words ("ah_well", "yeah_x") stay
+    (re.compile(r"(?<![A-Za-z0-9])ah_[A-Za-z0-9_-]{20,512}"), "[token]"),
+    # planned builder API keys (#1386): ofk_live_… / ofk_test_…
+    (re.compile(r"(?<![A-Za-z0-9])ofk_(?:live|test)_[A-Za-z0-9_-]{8,512}"), "[token]"),
     (re.compile(r"\bya29\.[A-Za-z0-9._-]{10,4096}"), "[token]"),
     (re.compile(r"(?<![A-Za-z0-9])1//[A-Za-z0-9_-]{20,1024}"), "[token]"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{16,512}"), "[token]"),
