@@ -360,19 +360,6 @@
       color: #ffffff;
       border-color: #000059;
     }
-    .share-code-display {
-      background: var(--bg-2);
-      border: 2px solid var(--ink);
-      border-radius: 10px;
-      padding: 1rem;
-      text-align: center;
-      font-family: var(--num);
-      font-weight: 600;
-      font-size: 1.75rem;
-      letter-spacing: 0.3em;
-      color: var(--ink);
-      margin: 1rem 0;
-    }
     .share-field {
       background: var(--bg-2);
       border: 1px solid var(--border);
