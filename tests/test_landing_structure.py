@@ -266,7 +266,7 @@ def test_verification_states_differ_by_shape_not_only_colour():
     assert ".st-unverified::before { background: transparent; border:" in STYLE
     assert ".cd-h { background: #3538cd; border-radius: 0; transform: rotate(45deg); }" in STYLE
     # and every mark has its words next to it
-    for sk in ("overené strojom", "overené človekom", "neoverené"):
+    for sk in ("overené strojom", "potvrdené pri kontrole", "neoverené"):
         assert LANDING.count(sk) >= 4
 
 
@@ -337,7 +337,7 @@ def test_faq_keeps_every_question_of_both_earlier_lists():
         # shown on the page before #849
         "Is the content of my documents sent to a cloud AI?",
         "Where are my documents and data stored?",
-        "What do “machine-verified”, “unverified” and “human-verified” mean?",
+        "What do “machine-verified”, “unverified” and “confirmed in review” mean?",
         "Will Oncofiles delete anything in my Drive?",
         # was "When can I connect my own Google Drive?" until live operation
         "How do I start with my own documents?",

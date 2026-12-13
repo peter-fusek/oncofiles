@@ -3540,7 +3540,7 @@ async def llms_txt(request: Request) -> HTMLResponse:
         f"  (Slovakia). Document content is not sent to a cloud model in background\n"
         f"  processing.\n"
         f"- Every lab value carries its sample date, source document, page and line, and a\n"
-        f"  verification state: machine-verified, unverified or human-verified.\n"
+        f"  verification state: machine-verified, unverified or confirmed in review.\n"
         f"- FHIR R4: read, search and export of a patient's record.\n"
         f"- Several patients per account; a caregiver sees only the patients assigned\n"
         f"  to them.\n"
@@ -3643,7 +3643,7 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
         f"  v EÚ (Slovensko). Obsah dokumentov sa pri spracovaní na pozadí neposiela do\n"
         f"  cloudového modelu.\n"
         f"- Každá laboratórna hodnota má dátum odberu, zdrojový dokument, stranu a riadok\n"
-        f"  a stav overenia: overené strojom, neoverené alebo overené človekom.\n"
+        f"  a stav overenia: overené strojom, neoverené alebo potvrdené pri kontrole.\n"
         f"- FHIR R4 (medzinárodný formát zdravotných záznamov): čítanie, vyhľadávanie\n"
         f"  a export záznamov pacienta.\n"
         f"- Viac pacientov pod jedným účtom; kto sa o pacienta stará, vidí len pacientov,\n"
@@ -3823,7 +3823,7 @@ nedostane žiadnu odpoveď.</li>
 Obsah dokumentov sa pri spracovaní na pozadí neposiela do cloudového modelu.</li>
 <li><strong>Každá hodnota má svoj zdroj.</strong> Dátum odberu, dokument, strana
 a riadok, z ktorého bola prečítaná, a stav overenia: overené strojom, neoverené
-alebo overené človekom.</li>
+alebo potvrdené pri kontrole.</li>
 <li><strong>Pýtate sa vo vlastnom AI asistentovi.</strong> Claude funguje už dnes
 cez MCP (pripojenie AI asistenta k vašim správam); ChatGPT a Gemini CLI
 pripravujeme. Každá odpoveď ukáže svoj zdroj.</li>
@@ -3902,7 +3902,7 @@ gets no reply.</li>
 Document content is not sent to a cloud model in background processing.</li>
 <li><strong>Every value has its source.</strong> The sample date, the document,
 the page and the line it was read from, and a verification state:
-machine-verified, unverified or human-verified.</li>
+machine-verified, unverified or confirmed in review.</li>
 <li><strong>You ask in your own AI assistant.</strong> Claude works today through
 MCP; ChatGPT and Gemini CLI are coming soon. Every answer shows its source.</li>
 <li><strong>Open formats.</strong> FHIR R4 for reading, searching and exporting
@@ -4206,7 +4206,7 @@ gets no reply.</li>
 Document content is not sent to a cloud model in background processing.</li>
 <li><strong>Every value has its source.</strong> The sample date, the document,
 the page and the line it was read from, and a verification state:
-machine-verified, unverified or human-verified.</li>
+machine-verified, unverified or confirmed in review.</li>
 <li><strong>You ask in your own AI assistant.</strong> Claude works today through
 MCP; ChatGPT and Gemini CLI are coming soon. Every answer shows its source.</li>
 <li><strong>Open formats.</strong> FHIR R4 for reading, searching and exporting
@@ -4304,7 +4304,7 @@ nedostane žiadnu odpoveď.</li>
 Obsah dokumentov sa pri spracovaní na pozadí neposiela do cloudového modelu.</li>
 <li><strong>Každá hodnota má svoj zdroj.</strong> Dátum odberu, dokument, strana
 a riadok, z ktorého bola prečítaná, a stav overenia: overené strojom, neoverené
-alebo overené človekom.</li>
+alebo potvrdené pri kontrole.</li>
 <li><strong>Pýtate sa vo vlastnom AI asistentovi.</strong> Claude funguje už dnes
 cez MCP (pripojenie AI asistenta k vašim správam); ChatGPT a Gemini CLI
 pripravujeme. Každá odpoveď ukáže svoj zdroj.</li>
