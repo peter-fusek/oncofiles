@@ -48,6 +48,13 @@ from __future__ import annotations
 import re
 
 from oncofiles import dashboard_inbox, demo_thumbnails
+from oncofiles.demo_data import EXERCISE_NOTE as _EXERCISE_NOTE
+from oncofiles.demo_data import EXERCISE_ROWS as _EXERCISE_ROWS
+from oncofiles.demo_data import EXERCISE_SOURCE_DOC as _EXERCISE_SOURCE_DOC
+from oncofiles.demo_data import EXERCISE_TWIN_KEYS
+from oncofiles.demo_data import EXTRA_DOCUMENTS as _EXTRA
+from oncofiles.demo_data import SHOWCASE_UPLOADED as _SHOWCASE_UPLOADED
+from oncofiles.demo_data import page_texts as _page_texts
 from oncofiles.document_stage import stage_of
 from oncofiles.inbound_email import INBOUND_DOMAIN, TERMS_URL
 
@@ -240,7 +247,6 @@ CHAT_FREE_TEXT = {
 }
 # #1023: the suggested questions, the same shape as GET /api/chat/suggestions.
 CHAT_SUGGESTIONS = [{"sk": e["q"], "en": e["q_en"]} for e in CHAT_SCRIPT]
-_FILE_TOKENS = ("JanaTestova_NemPrikladov", "JaneDoe_ExampleHospital")
 # #1022: two invented saved conversations replaying scripted answers (same
 # shapes as the routes; the demo never stores, deletes or restores anything).
 DEMO_CONVERSATION_ID = "00000000-0000-4000-8000-00000000d1a1"
@@ -383,31 +389,6 @@ def _chat_demo() -> dict:
     }
 
 
-def _line_text(line: dict, en: bool) -> str:
-    cells = line.get("cells_en" if en else "cells") or line.get("cells")
-    if cells:
-        return "    ".join(str(c) for c in cells)
-    return str((line.get("text_en") if en else None) or line.get("text") or "")
-
-
-def _page_texts(doc: dict) -> list[tuple[str, str]]:
-    """(Slovak text, English text) per page of a showcase document."""
-    out = []
-    for page in doc.get("pages") or []:
-        lines = page.get("lines") or []
-        out.append(
-            (
-                "\n".join(_line_text(ln, False) for ln in lines),
-                "\n".join(_line_text(ln, True) for ln in lines),
-            )
-        )
-    return out
-
-
-def _name(date: str, slug: str, en: bool = False) -> str:
-    return f"{date.replace('-', '')}_{_FILE_TOKENS[1 if en else 0]}_{slug}.pdf"
-
-
 # #921: a curated folder names its files by the README standard with hyphens
 # (``curated.naming``: date-Patient-Institution-Type-Doctor-Department[-Subject]),
 # so the dashboard demo shows its "named" rows that way. The legacy underscore
@@ -447,159 +428,6 @@ def _standard_name(name: str, en: bool) -> str:
     return build_filename(fields, m["ext"])
 
 
-# Documents that exist only in the dashboard demo, so that every state is on
-# show: (id, document date, uploaded at, category, file name sk, file name en,
-# summary sk, summary en, [(page sk, page en)], named, filed, attention).
-_EXTRA = [
-    (
-        7,
-        "2027-01-28",
-        "2027-01-30T09:14:00",
-        "discharge_summary",
-        _name("2027-01-28", "DischargeSummary_Surgery"),
-        _name("2027-01-28", "DischargeSummary_Surgery", en=True),
-        "Prepúšťacia správa po plánovanom výkone.",
-        "Discharge summary after a planned procedure.",
-        [
-            (
-                "Nemocnica Príkladov – Chirurgická klinika\nPrepúšťacia správa\n"
-                "Pacientka: Jana Testová (vymyslená)\n"
-                "Prijatá: 24.01.2027   Prepustená: 28.01.2027\n\n"
-                "Priebeh hospitalizácie bez komplikácií.\nKontrola v ambulancii o 14 dní.\n\n"
-                "Vymyslená správa pre ukážku.",
-                "Example Hospital – Department of Surgery\nDischarge summary\n"
-                "Patient: Jane Doe (invented)\nAdmitted: 24 Jan 2027   Discharged: 28 Jan 2027\n\n"
-                "Hospital stay without complications.\nFollow-up at the clinic in 14 days.\n\n"
-                "Invented report for the demo.",
-            )
-        ],
-        True,
-        True,
-        None,
-    ),
-    (
-        8,
-        "2027-01-15",
-        "2027-01-19T15:02:00",
-        "pathology",
-        _name("2027-01-15", "Pathology_Biopsy"),
-        _name("2027-01-15", "Pathology_Biopsy", en=True),
-        "Výsledok histologického vyšetrenia.",
-        "Result of the histology examination.",
-        [
-            (
-                "Nemocnica Príkladov – Ústav patológie\nHistologické vyšetrenie\n"
-                "Pacientka: Jana Testová (vymyslená)\nMateriál prijatý: 12.01.2027\n"
-                "Záver vydaný: 15.01.2027\n\nVymyslený nález pre ukážku.",
-                "Example Hospital – Institute of Pathology\nHistology report\n"
-                "Patient: Jane Doe (invented)\nSpecimen received: 12 Jan 2027\n"
-                "Conclusion issued: 15 Jan 2027\n\nInvented finding for the demo.",
-            )
-        ],
-        True,
-        True,
-        None,
-    ),
-    (
-        9,
-        "2027-04-06",
-        "2027-04-07T08:31:00",
-        "prescription",
-        _name("2027-04-06", "Prescription_Antiemetic"),
-        _name("2027-04-06", "Prescription_Antiemetic", en=True),
-        "Recept na podpornú liečbu.",
-        "Prescription for supportive medication.",
-        [
-            (
-                "Nemocnica Príkladov – Onkologická ambulancia\nLekársky predpis\n"
-                "Pacientka: Jana Testová (vymyslená)\nDátum: 06.04.2027\n\n"
-                "Podporná liečba podľa odporúčania lekára.\n\nVymyslený predpis pre ukážku.",
-                "Example Hospital – Oncology Clinic\nPrescription\n"
-                "Patient: Jane Doe (invented)\nDate: 6 Apr 2027\n\n"
-                "Supportive medication as advised by the physician.\n\n"
-                "Invented prescription for the demo.",
-            )
-        ],
-        True,
-        True,
-        None,
-    ),
-    (
-        10,
-        "2027-04-12",
-        "2027-04-13T18:47:00",
-        "labs",
-        "sken_laboratorium_april.pdf",
-        "scan_lab_april.pdf",
-        "",
-        "",
-        [
-            (
-                "Nemocnica Príkladov – Oddelenie klinickej biochémie\n"
-                "Pacientka: Jana Testová (vymyslená)\nOdber: 12.04.2027 06:35\n\n"
-                "Krvný obraz\nWBC    5,8    ×10⁹/L    4,0–10,0\nHGB    129    g/L    120–160\n"
-                "PLT    236    ×10⁹/L    150–400\n\nVymyslený výsledok pre ukážku.",
-                "Example Hospital – Clinical Biochemistry\n"
-                "Patient: Jane Doe (invented)\nSampled: 12 Apr 2027 06:35\n\n"
-                "Blood count\nWBC    5.8    ×10⁹/L    4.0–10.0\nHGB    129    g/L    120–160\n"
-                "PLT    236    ×10⁹/L    150–400\n\nInvented result for the demo.",
-            )
-        ],
-        False,
-        False,
-        None,
-    ),
-    (
-        11,
-        "2027-04-13",
-        "2027-04-13T19:05:00",
-        "labs",
-        "20270413_JanaTestova_NemPrikladov_Labs_BloodCountPhoto.jpg",
-        "20270413_JaneDoe_ExampleHospital_Labs_BloodCountPhoto.jpg",
-        "Fotografia výsledkov krvného obrazu (mobil).",
-        "Phone photo of blood count results.",
-        [
-            (
-                "Nemocnica Príkladov – Oddelenie klinickej biochémie\nVýsledky vyšetrenia\n"
-                "Pacientka: Jana Testová (vymyslená)\nOdber: 13.04.2027 07:20\n\n"
-                "WBC    6,4    ×10⁹/L    4,0–10,0\nHGB    127    g/L    120–160\n"
-                "PLT    241    ×10⁹/L    150–400\nCRP    3,8    mg/L    < 5,0\n\n"
-                "Vymyslený výsledok pre ukážku.",
-                "Example Hospital – Clinical Biochemistry\nTest results\n"
-                "Patient: Jane Doe (invented)\nSampled: 13 Apr 2027 07:20\n\n"
-                "WBC    6.4    ×10⁹/L    4.0–10.0\nHGB    127    g/L    120–160\n"
-                "PLT    241    ×10⁹/L    150–400\nCRP    3.8    mg/L    < 5.0\n\n"
-                "Invented result for the demo.",
-            )
-        ],
-        True,
-        True,
-        None,
-    ),
-    (
-        12,
-        "2027-04-09",
-        "2027-04-10T12:20:00",
-        "report",
-        "poznamka_z_kontroly.jpg",
-        "note_from_visit.jpg",
-        "",
-        "",
-        [
-            (
-                "Nemocnica Príkladov – Onkologická ambulancia\nKontrola 09.04.2027\n"
-                "Rukou písaná poznámka: [?] ďalšia kontrola o 3 týždne\n\n"
-                "Vymyslená poznámka pre ukážku.",
-                "Example Hospital – Oncology Clinic\nVisit 9 Apr 2027\n"
-                "Handwritten note: [?] next visit in 3 weeks\n\nInvented note for the demo.",
-            )
-        ],
-        False,
-        False,
-        "review_needed",
-    ),
-]
-
 # How the preview of a demo-only document is drawn, when not as a printed page:
 # (style, title sk, title en). The sk/en titles name a page whose text has none.
 _PICTURE = {
@@ -620,17 +448,6 @@ _INBOX = [
         "review": False,
     }
 ]
-
-# Upload times of the six showcase documents (ids 1–6), a day or two after the
-# document date, as if the caregiver scanned them once back home.
-_SHOWCASE_UPLOADED = {
-    1: "T08:05:00",
-    2: "T08:12:00",
-    3: "T17:26:00",
-    4: "T09:40:00",
-    5: "T10:15:00",
-    6: "T16:03:00",
-}
 
 
 def _plus_days(iso_date: str, days: int) -> str:
@@ -937,84 +754,6 @@ def _onboarding_demo() -> dict:
         "total": 5,
         "trial": {"trial": False},
     }
-
-
-# #1353: the invented exercise program. Source = the invented discharge summary
-# (id 7, its follow-up visit; a one-page PDF, so the source is cited by page,
-# never by a recording time). The free-text fields are the therapist's words in
-# Slovak; demo rows also carry ``*_en`` twins (``EXERCISE_TWIN_KEYS``) that the
-# card shows in English. Real rows stay as spoken and never have them.
-_EXERCISE_SOURCE_DOC = 7
-_EXERCISE_NOTE = (
-    "Ukážka: vymyslený program. Oncofiles cviky ani dávky neodporúča.",
-    "Demo: an invented program. Oncofiles does not recommend exercises or doses.",
-)
-EXERCISE_TWIN_KEYS = ("position_en", "equipment_en", "instructions_en", "mistakes_en")
-_EXERCISE_ROWS: list[dict] = [
-    {
-        "id": 901,
-        "exercise_code": "dead_bug",
-        "exercise_name_sk": "Chrobák (dead bug)",
-        "exercise_name_en": "Dead bug",
-        "exercise_default_body_regions": ["core", "lumbar_spine"],
-        "name_as_spoken": "chrobák",
-        "body_region": "core",
-        "side": "alternating",
-        "position": "ležanie na chrbte, kolená hore",
-        "position_en": "lying on the back, knees up",
-        "sets": 3,
-        "reps_per_side": 10,
-        "hold_s": 3.0,
-        "frequency_per_week": 3.0,
-        "instructions": ["Driek stále pritlačený k podložke", "Pomaly a s výdychom"],
-        "instructions_en": ["Lower back pressed to the mat all the time", "Slowly, breathing out"],
-        "mistakes": ["Neprehýbať sa v driekovej chrbtici"],
-        "mistakes_en": ["Do not arch the lower back"],
-        "verification": "unverified",
-    },
-    {
-        "id": 902,
-        "exercise_code": "bird_dog",
-        "exercise_name_sk": "Bird dog (opačná ruka a noha v kľaku)",
-        "exercise_name_en": "Bird dog",
-        "exercise_default_body_regions": ["core", "lumbar_spine"],
-        "name_as_spoken": "bird dog",
-        "body_region": None,
-        "side": "alternating",
-        "position": "kľak na štyroch",
-        "position_en": "on all fours",
-        "sets": 2,
-        "reps_per_side": 8,
-        "hold_s": 5.0,
-        "frequency_per_week": 3.0,
-        "instructions": ["Chrbát rovný ako stôl"],
-        "instructions_en": ["Back flat as a table"],
-        "mistakes": ["Nedvíhať nohu príliš vysoko"],
-        "mistakes_en": ["Do not lift the leg too high"],
-        "verification": "verified",
-    },
-    {
-        "id": 903,
-        "exercise_code": "banded_side_step",
-        "exercise_name_sk": "Krok do strany s gumou (monster walk)",
-        "exercise_name_en": "Banded side step (monster walk)",
-        "exercise_default_body_regions": ["hip"],
-        "name_as_spoken": "kroky do strany s gumou",
-        "body_region": "hip",
-        "side": "both",
-        "equipment": "odporová guma nad kolenami",
-        "equipment_en": "resistance band above the knees",
-        "sets": 2,
-        "steps": 10,
-        "frequency_text": "každý druhý deň",
-        "frequency_text_en": "every other day",
-        "instructions": ["Kolená mierne pokrčené"],
-        "instructions_en": ["Knees slightly bent"],
-        "mistakes": ["Nepribližovať kolená k sebe"],
-        "mistakes_en": ["Do not let the knees come together"],
-        "verification": "unverified",
-    },
-]
 
 
 def _exercise_program_demo() -> dict:
