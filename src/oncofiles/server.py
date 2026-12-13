@@ -11392,8 +11392,11 @@ async def api_redeem_share_link(request: Request) -> JSONResponse:
 
     from oncofiles.connect_guide import share_instructions
 
-    # Determine MCP URL
-    mcp_url = "https://oncofiles.com/mcp"
+    # The connector address of the site asked (#1390, #1310: same server)
+    from oncofiles.sk_connector import host_is_sk
+
+    host_sk = host_is_sk(request.headers.get("host", ""))
+    mcp_url = "https://zdravomat.sk/mcp" if host_sk else "https://oncofiles.com/mcp"
 
     return JSONResponse(
         {

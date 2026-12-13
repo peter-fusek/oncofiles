@@ -60,7 +60,7 @@
     // Actions that write or need an account: in the demo they only explain themselves.
     var DEMO_BLOCKED_ACTIONS = {
       showOnboarding: 1, showGdriveSetup: 1, showGdriveSetupAndToggle: 1, triggerManualSync: 1,
-      generateShareCode: 1, togglePatientArchive: 1, logout: 1, rotateInboundAddress: 1,
+      generateConnectToken: 1, togglePatientArchive: 1, logout: 1, rotateInboundAddress: 1,
       approveQuarantine: 1, rejectQuarantine: 1, restoreQuarantine: 1, confirmReviewAsIs: 1,
       confirmInboxAsIs: 1,
       disconnectDrive: 1, downloadPatientExport: 1,
@@ -6939,11 +6939,12 @@
       }
       wizSetBi(el, sk, en);
       // Populate token for copy in step 4 (step-2 box uses same variable but different element)
+      applyMcpUrl();  // #1390: the address of this site
       var tokenEl = document.getElementById('wiz-token-display-4');
       if (tokenEl && wizardBearerToken) {
         wizSetPlain(tokenEl, wizardBearerToken);  // no data-sk/en: applyDashLang must not overwrite it
       } else if (tokenEl) {
-        wizSetBi(tokenEl, '(vygenerujte cez tlačidlo Zdieľať)', '(generate via Share button)');
+        wizSetBi(tokenEl, '(vygenerujte cez tlačidlo Pripojiť AI)', '(generate via the Connect AI button)');
       }
     }
 
@@ -6976,14 +6977,31 @@
 
     // ── Share modal ─────────────────────────────────────────────────────
 
-    var MCP_URL = 'https://oncofiles.com/mcp';
+    // #1390: the connector address follows the site the page is on: the
+    // Slovak site (Zdravomat, #1310) has its own address for the same server.
+    var MCP_URL_EN = 'https://oncofiles.com/mcp';
+    var MCP_URL_SK = 'https://zdravomat.sk/mcp';
+    var MCP_SK_HOSTS = { 'zdravomat.sk': 1, 'www.zdravomat.sk': 1, 'zdravomat.localhost': 1 };
+
+    function mcpUrlForHost(host) {
+      return MCP_SK_HOSTS[String(host || '').toLowerCase()] ? MCP_URL_SK : MCP_URL_EN;
+    }
+
+    var MCP_URL = mcpUrlForHost(window.location.hostname);
+
+    function applyMcpUrl() {
+      ['share-url', 'wiz-mcp-url'].forEach(function(id) {
+        var el = document.getElementById(id);
+        if (el) el.textContent = MCP_URL;
+      });
+    }
 
     function showShareModal() {
-      document.getElementById('share-code-box').style.display = 'none';
       var genBtn = document.getElementById('share-gen-btn');
       genBtn.disabled = false;
       setI18n(genBtn, 'Vygenerovať token', 'Generate a token');
       setI18n(document.getElementById('share-token'), 'zatiaľ nevygenerovaný', 'not generated yet');
+      applyMcpUrl();
       updateShareInstructions('');
       renderShareConnected();  // #1172: "Connected ✓ (Claude.ai, 4. 12.)" per client
       document.getElementById('share-overlay').classList.add('active');
@@ -7005,45 +7023,31 @@
       });
     }
 
-    async function generateShareCode() {
+    // #1390: the token is shown here, on the device that asked for it, so it
+    // is minted directly (no one-time share code: the page used to redeem the
+    // code itself at once, so the code it showed was already spent).
+    async function generateConnectToken() {
       var btn = document.getElementById('share-gen-btn');
       btn.disabled = true;
       setI18n(btn, 'Generujem…', 'Generating…');
-
       try {
-        var fetchOpts = {
+        var resp = await fetch('/api/patient-tokens', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ patient_id: currentPatientId })
-        };
-        var resp = await fetch('/api/share-link', fetchOpts);
-        // Retry once on 500 (Turso contention during startup)
-        if (resp.status === 500) {
-          await new Promise(function(r){ setTimeout(r, 2000); });
-          resp = await fetch('/api/share-link', fetchOpts);
-        }
+          body: JSON.stringify({ patient_id: currentPatientId, label: 'connect-ai' })
+        });
         var data = await resp.json();
-        if (!resp.ok) {
+        if (!resp.ok || !data.bearer_token) {
           setI18n(btn, 'Nepodarilo sa. Skúsiť znova', 'It did not work. Try again');
           btn.disabled = false;
           return;
         }
-
-        // Show the code
-        document.getElementById('share-code-value').textContent = data.code;
-        document.getElementById('share-code-box').style.display = 'block';
         setI18n(btn, 'Token vygenerovaný', 'Token generated');
-
-        // Now redeem it immediately to get the token for display
-        var redeemResp = await fetch('/api/share-link/' + data.code);
-        if (redeemResp.ok) {
-          var info = await redeemResp.json();
-          var tokenEl = document.getElementById('share-token');
-          tokenEl.removeAttribute('data-sk');
-          tokenEl.removeAttribute('data-en');
-          tokenEl.textContent = info.bearer_token;
-          updateShareInstructions(info.bearer_token);
-        }
+        var tokenEl = document.getElementById('share-token');
+        tokenEl.removeAttribute('data-sk');
+        tokenEl.removeAttribute('data-en');
+        tokenEl.textContent = data.bearer_token;
+        updateShareInstructions(data.bearer_token);
       } catch (e) {
         setI18n(btn, 'Nepodarilo sa. Skúsiť znova', 'It did not work. Try again');
         btn.disabled = false;

@@ -208,9 +208,9 @@ def test_token_can_be_generated_in_dashboard():
     base = Path(__file__).parent.parent / "src" / "oncofiles"
     html = (base / "dashboard.html").read_text()
     js = (base / "dashboard.js").read_text()
-    assert 'id="share-gen-btn" data-action="generateShareCode"' in html
-    assert "async function generateShareCode()" in js
-    assert "fetch('/api/share-link', fetchOpts)" in js
+    assert 'id="share-gen-btn" data-action="generateConnectToken"' in html
+    assert "async function generateConnectToken()" in js
+    assert "fetch('/api/patient-tokens'" in js
     assert "regenerateToken" not in html + js
 
 
