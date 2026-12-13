@@ -62,7 +62,7 @@ Reasons: `label_not_found`, `no_candidate`, `no_matching_documents`, `no_matchin
 
 An argument does not match the input schema or a format the tool checks. `param` names the parameter when it is known; `reason` names the rule.
 
-Reasons: `bad_request`, `birth_date_field`, `birth_date_text`, `birth_number`, `clinical_value`, `duplicate`, `empty_body`, `empty_query`, `expected_version_required`, `external_id_taken`, `invalid`, `invalid_input`, `invalid_items`, `invalid_json`, `invalid_request`, `invalid_value`, `missing_field`, `private_contact`, `question_file_invalid`, `too_long`, `too_many`, `unknown_body_region`, `unknown_field`
+Reasons: `bad_request`, `birth_date_field`, `birth_date_text`, `birth_number`, `clinical_value`, `duplicate`, `empty_body`, `empty_query`, `expected_version_required`, `external_id_taken`, `invalid`, `invalid_input`, `invalid_items`, `invalid_json`, `invalid_request`, `invalid_since`, `invalid_value`, `missing_field`, `private_contact`, `question_file_invalid`, `too_long`, `too_many`, `unknown_body_region`, `unknown_field`
 
 ### VERSION_CONFLICT
 
@@ -74,7 +74,7 @@ Reasons: `conflict`
 
 The action needs a state the item does not have (for example a document that is not waiting for review).
 
-Reasons: `hard_check`, `no_sidecar`, `not_in_review`
+Reasons: `hard_check`, `no_sidecar`, `not_in_review`, `use_correct_fact`
 
 ### NOT_PERMITTED
 
@@ -86,9 +86,13 @@ Reasons: `drive_upload_refused`, `forbidden`, `legacy_sync_admin_only`, `onboard
 
 Reserved for builder API keys with scopes (#1386). *Reserved: not returned yet.*
 
+Reasons: `key_scope_insufficient`
+
 ### HUMAN_APPROVAL_REQUIRED
 
 Reserved for later write tools whose result a person confirms. *Reserved: not returned yet.*
+
+Reasons: `human_approval_required`
 
 ### NOT_CONNECTED
 
@@ -100,13 +104,13 @@ Reasons: `drive_not_connected`, `needs_reauth`, `not_curated`
 
 A runtime switch of the server turns the feature off.
 
-Reasons: `source_disabled`
+Reasons: `feature_disabled`, `source_disabled`
 
 ### TOOL_NOT_AVAILABLE
 
 The tool name is unknown, retired, or not served on this endpoint.
 
-Reasons: `deprecated`
+Reasons: `demo_read_only`, `deprecated`
 
 ### NOT_AVAILABLE_FOR_PATIENT_KIND
 

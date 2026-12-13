@@ -254,9 +254,14 @@ assert set(SPECS) == set(ErrorCode)  # noqa: S101 - every code has its texts
 # a tool module returns a literal code that is not listed.
 REASONS: dict[str, ErrorCode] = {
     # not found (an unknown and a foreign id answer the same)
+    "demo_read_only": E.TOOL_NOT_AVAILABLE,
+    "feature_disabled": E.FEATURE_DISABLED,
+    "human_approval_required": E.HUMAN_APPROVAL_REQUIRED,
+    "key_scope_insufficient": E.SCOPE_INSUFFICIENT,
     "not_found": E.NOT_FOUND,
     "record_not_found": E.NOT_FOUND,
     "label_not_found": E.NOT_FOUND,
+    "use_correct_fact": E.PRECONDITION_FAILED,
     "wrong_patient": E.NOT_FOUND,
     "unknown_calendar": E.NOT_FOUND,
     "unknown_lead": E.NOT_FOUND,
@@ -270,6 +275,7 @@ REASONS: dict[str, ErrorCode] = {
     "invalid_items": E.INVALID_PARAMETER,
     "invalid_json": E.INVALID_PARAMETER,
     "invalid_request": E.INVALID_PARAMETER,
+    "invalid_since": E.INVALID_PARAMETER,
     "invalid_value": E.INVALID_PARAMETER,
     "bad_request": E.INVALID_PARAMETER,
     "empty_query": E.INVALID_PARAMETER,
