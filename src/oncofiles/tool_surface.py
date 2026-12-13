@@ -98,6 +98,13 @@ USER_TOOLS: frozenset[str] = frozenset(
         "outreach_add_message",
         "outreach_set_stage",
         "outreach_import",
+        # artifact registry: builders' artifacts per patient (#1408; hidden
+        # while ARTIFACT_REGISTRY_ENABLED is off, FEATURE_GATED_TOOLS)
+        "artifact_register",
+        "artifact_list",
+        "artifact_get",
+        "artifact_add_version",
+        "artifact_archive",
         # clinical records
         "add_clinical_record",
         "add_clinical_record_note",
@@ -285,6 +292,32 @@ def visible_on_user_surface(name: str) -> bool:
     return name in USER_TOOLS
 
 
+def _artifact_registry_enabled() -> bool:
+    from oncofiles.artifacts import enabled
+
+    return enabled()
+
+
+# Tools behind a runtime feature switch: while the switch is off they are
+# hidden on EVERY surface (``tools/list`` and ``get_tool``, so a call is
+# "unknown tool"), and the tools refuse by themselves too (#1408).
+FEATURE_GATED_TOOLS: dict[str, Callable[[], bool]] = {
+    name: _artifact_registry_enabled
+    for name in (
+        "artifact_register",
+        "artifact_list",
+        "artifact_get",
+        "artifact_add_version",
+        "artifact_archive",
+    )
+}
+
+
+def feature_hidden(name: str) -> bool:
+    gate = FEATURE_GATED_TOOLS.get(name)
+    return gate is not None and not gate()
+
+
 # ── titles and hints for the connector directories (#1256) ────────────────────
 # Every user tool gets a human title, and every tool an explicit behaviour hint.
 # A tool that set no hints of its own (the write and bulk-export tools, on
@@ -293,6 +326,11 @@ def visible_on_user_surface(name: str) -> bool:
 # they keep asking for a manual Allow. A new user tool needs a title here
 # (tests/test_1256_tool_titles.py).
 USER_TOOL_TITLES: dict[str, str] = {
+    "artifact_add_version": "Record a new artifact version",
+    "artifact_archive": "Archive an artifact",
+    "artifact_get": "Get a registered artifact",
+    "artifact_list": "List my apps and artifacts",
+    "artifact_register": "Register an artifact",
     "add_clinical_record": "Add a clinical record",
     "add_clinical_record_note": "Add a note to a clinical record",
     "add_treatment_event": "Add a treatment event",
@@ -428,16 +466,18 @@ def with_meta(tool):
 
 
 class ToolSurfaceTransform(Transform):
-    """Hide operator (and unclassified) tools from every non-ops request."""
+    """Hide operator (and unclassified) tools from every non-ops request, and
+    feature-gated tools from every request while their switch is off."""
 
     async def list_tools(self, tools: Sequence) -> Sequence:
+        tools = [t for t in tools if not feature_hidden(t.name)]
         if ops_surface_active():
             return [with_meta(t) for t in tools]
         return [with_meta(t) for t in tools if visible_on_user_surface(t.name)]
 
     async def get_tool(self, name, call_next, *, version=None):
         tool = await call_next(name, version=version)
-        if tool is None:
+        if tool is None or feature_hidden(tool.name):
             return None
         if ops_surface_active() or visible_on_user_surface(tool.name):
             return with_meta(tool)

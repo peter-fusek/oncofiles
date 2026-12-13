@@ -211,6 +211,11 @@ def discover_middleware():
 # Twins of tool_surface.USER_TOOL_TITLES, shown only on the Zdravomat host.
 
 USER_TOOL_TITLES_SK: dict[str, str] = {
+    "artifact_add_version": "Zaznamenať novú verziu aplikácie",
+    "artifact_archive": "Archivovať aplikáciu",
+    "artifact_get": "Zaregistrovaná aplikácia",
+    "artifact_list": "Moje aplikácie a artefakty",
+    "artifact_register": "Zaregistrovať aplikáciu",
     "add_clinical_record": "Pridať klinický záznam",
     "add_clinical_record_note": "Pridať poznámku ku klinickému záznamu",
     "add_treatment_event": "Pridať udalosť liečby",

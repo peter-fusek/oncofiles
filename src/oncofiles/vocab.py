@@ -479,6 +479,8 @@ _SPECS: dict[str, _Spec] = {
     "body_region": _from("oncofiles.exercises", "BODY_REGIONS"),
     "exercise_side": _from("oncofiles.exercises", "SIDES"),
     "exercise_source_role": _from("oncofiles.exercises", "SOURCE_ROLES"),
+    # artifact registry (#1408)
+    "artifact_status": _from("oncofiles.artifacts", "STATUSES"),
 }
 
 # (table, column) → domain. Every enum-like column is here, in
@@ -603,6 +605,8 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("exercise_prescriptions", "body_region"): "body_region",
     ("exercise_prescriptions", "side"): "exercise_side",
     ("exercise_sources", "role"): "exercise_source_role",
+    ("artifacts", "status"): "artifact_status",
+    ("artifacts", "client_kind"): "mcp_client_kind",
 }
 
 # Codes used as keys into a reference table or an external code system that this
@@ -1128,6 +1132,10 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "same_segment_label": ("Rovnaký segment", "Same segment label"),
         "overlapping_segment": ("Prekrývajúce sa segmenty", "Overlapping segments"),
         "adjacent_segment": ("Susedný segment", "Adjacent segment"),
+    },
+    "artifact_status": {
+        "active": ("Aktívna", "Active"),
+        "archived": ("Archivovaná", "Archived"),
     },
     "outreach_stage": {
         "candidate": ("Kandidát", "Candidate"),

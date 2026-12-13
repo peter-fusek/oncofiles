@@ -10431,6 +10431,85 @@ async def api_onboarding(request: Request) -> JSONResponse:
         return JSONResponse({"error": "internal error"}, status_code=500)
 
 
+# ── Artifact registry (#1408): the builder's apps and artifacts per patient ──
+
+
+@mcp.custom_route("/api/artifacts", methods=["GET"])
+async def api_artifacts(request: Request) -> JSONResponse:
+    """The patient's registered artifacts for the dashboard list (#1408).
+
+    The #867 ACL (``_dashboard_patient_or_refusal``: the caregiver, or an admin
+    / the operator for a named patient; unknown and foreign are the same 404).
+    Not in ``sharing.VIEWER_DASHBOARD_ROUTES``: a read-only viewer does not get
+    it. ``{"enabled": false}`` while ``ARTIFACT_REGISTRY_ENABLED`` is off. Never
+    a source text or a caller hash: title, link, client kind, version, dates.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    from oncofiles import artifacts
+
+    if not artifacts.enabled():
+        return JSONResponse({"enabled": False}, headers={"Cache-Control": "no-store"})
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        rows = await db_inst.artifacts_list(patient_id=patient_id, limit=artifacts.LIST_MAX)
+    except Exception as exc:
+        logger.warning("API artifacts failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    items = [artifacts.artifact_view(r, last_version_at=r.get("last_version_at")) for r in rows]
+    return JSONResponse(
+        {"enabled": True, "artifacts": items}, headers={"Cache-Control": "no-store"}
+    )
+
+
+@mcp.custom_route("/api/artifacts/archive", methods=["POST"])
+async def api_artifacts_archive(request: Request) -> JSONResponse:
+    """Archive one registered artifact (#1408, soft delete). Owner only.
+
+    Body ``{patient_id, artifact_id}``. Auth, body ACL (#867), the #921 write
+    refusal (an admin who is not the caregiver and the operator bearer get 403
+    ``read_only``), same-origin. A foreign or unknown id is the one
+    ``_patient_not_found()``; an archived one answers ``already_archived``.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _members_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient, body = target
+    from oncofiles import artifacts
+
+    if not artifacts.enabled():
+        return JSONResponse({"error": "feature_disabled"}, status_code=404)
+    patient_id = patient.patient_id
+    ref = artifacts.artifact_uuid(body.get("artifact_id"))
+    if ref is None:
+        return _patient_not_found()
+    try:
+        row = await db_inst.artifact_by_uuid(patient_id=patient_id, artifact_uuid=ref)
+        if row is None:
+            return _patient_not_found()
+        email = _get_dashboard_email(request)
+        from oncofiles.secrets_keys import caller_email_hash
+
+        who = f"user:{caller_email_hash(email) or 'unkeyed'}" if email else "dashboard"
+        changed = await db_inst.artifact_set_archived(
+            patient_id=patient_id, artifact_id=row["id"], archived_by_hash=who
+        )
+    except Exception as exc:
+        logger.warning("API artifacts archive failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse(
+        {"ok": True, "status": "archived" if changed else "already_archived"},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @mcp.custom_route("/api/exercise-program", methods=["GET"])
 async def api_exercise_program(request: Request) -> JSONResponse:
     """The patient's exercise program for the dashboard card (#1353).
@@ -11679,6 +11758,11 @@ visit_brief.register(mcp)
 from oncofiles.tools import exercise_videos  # noqa: E402
 
 exercise_videos.register(mcp)
+
+# #1408: the artifact registry (tools/artifacts.py; hidden while ARTIFACT_REGISTRY_ENABLED is off)
+from oncofiles.tools import artifacts as artifact_tools  # noqa: E402
+
+artifact_tools.register(mcp)
 
 # #608: readOnlyHint / destructiveHint from the declarative classification.
 from oncofiles.tool_annotations import ToolAnnotationTransform  # noqa: E402

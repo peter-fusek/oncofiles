@@ -196,6 +196,10 @@ REGISTRY: tuple[TableRule, ...] = (
     _direct("outreach_events", True, "outreach change history (actions, field names)"),
     _direct("outreach_messages", True, "outreach communication history"),
     _direct("outreach_leads", True, "outreach leads (institutions and people contacted)"),
+    # #1408: the artifact registry (versions before the artifacts they point at);
+    # the source text of each version is exported decrypted
+    _direct("artifact_versions", True, "artifact versions (source decrypted)", decoder="artifact"),
+    _direct("artifacts", True, "registered artifacts (title, link, client, fact ids)"),
     _direct("treatment_events", True, "treatment events"),
     _direct("document_references", True, "event references to documents"),
     _direct("calendar_entries", True, "calendar entries"),
@@ -357,10 +361,17 @@ def _chat_trace_decoder(row: dict, patient_id: str) -> dict:
     return chat_trace.export_row(row, patient_id)
 
 
+def _artifact_decoder(row: dict, patient_id: str) -> dict:
+    from oncofiles import artifacts
+
+    return artifacts.export_row(row, patient_id)
+
+
 # decoder name -> (raw columns it reads, function(row, patient_id) -> exported row)
 _DECODERS = {
     "chat": (("conversation_id", "row_uuid", "body_enc"), _chat_decoder),
     "chat_trace": (("trace_uuid", "trace_enc"), _chat_trace_decoder),
+    "artifact": (("row_uuid", "source_enc"), _artifact_decoder),
 }
 
 

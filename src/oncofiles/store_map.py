@@ -140,6 +140,15 @@ TABLES: dict[str, tuple[str, str]] = {
     ),
     "outreach_messages": (_A, "outreach communication history (#1175), append-only"),
     "outreach_events": (_A, "who changed an outreach lead and when (#1175), append-only"),
+    "artifacts": (
+        _A,
+        "builders' artifacts registered per patient through MCP (#1408): title, link, "
+        "client kind, fact ids shown; soft delete (archived) only",
+    ),
+    "artifact_versions": (
+        _A,
+        "append-only artifact versions (#1408); the optional source text AES-GCM sealed",
+    ),
     "exercise_prescriptions": (
         _A,
         "exercise program items (#1353): what the therapist said, with a person's "
