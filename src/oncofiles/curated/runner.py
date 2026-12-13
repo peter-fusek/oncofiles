@@ -1432,9 +1432,8 @@ class Runner:
                 sidecar = self._existing_sidecar(tree, folder, item)
                 self._quarantine(tree, contract, folder, item, sidecar, survivor, match=match)
                 continue
-            if (
-                _is_text_source(item)
-                and text_review_key(item.id, item.modified, item.name) in self.opts.reviewed_text
+            if _is_text_source(item) and text_review_parked(
+                self.opts.reviewed_text, item, self._contract
             ):
                 self.report.awaiting_review.append(label)
                 continue
@@ -1604,14 +1603,8 @@ class Runner:
         sentence (video, transcript) and the contract read by this run has
         that folder now. Any other reason keeps the file parked."""
         contract = self._contract
-        if contract is None:
-            return False
-        no_folder = {
-            "video_no_folder": video_mod.DOC_TYPE,
-            "transcript_no_folder": transcript_mod.DOC_TYPE,
-        }
-        types = [no_folder.get(review_codes.code_of(r)) for r in reasons]
-        return all(t is not None and contract.folder_for(t) for t in types)
+        needs = folder_hold_types(reasons)
+        return contract is not None and needs is not None and _has_folders(contract, needs)
 
     def _export_stamp_requeue(self, reasons: list[str], sidecar_text: str, item: Item) -> bool:
         """A held inbox sidecar whose ONLY reason is the no-date sentence, that
@@ -2926,13 +2919,64 @@ class Probe:
     inbox: list[InboxEntry] | None = None
 
 
-def text_review_key(file_id, modified, name) -> tuple:
+# #1331: review codes whose ONLY precondition is a README §2 property (the
+# contract has no folder for that DocumentType). A held file with nothing but
+# these reasons is work again as soon as the README gains the folder.
+FOLDER_HOLD_CODES = {
+    "video_no_folder": video_mod.DOC_TYPE,
+    "transcript_no_folder": transcript_mod.DOC_TYPE,
+}
+
+
+def folder_hold_types(reasons) -> frozenset[str] | None:
+    """The DocumentTypes whose missing README §2 folder held a file, when EVERY
+    review reason is such a folder hold; None when any other reason (or none)
+    is present, so that file stays parked by its other reasons."""
+    if isinstance(reasons, str):
+        reasons = [reasons]
+    if not isinstance(reasons, list) or not reasons:
+        return None
+    types = [FOLDER_HOLD_CODES.get(review_codes.code_of(r)) for r in reasons]
+    if any(t is None for t in types):
+        return None
+    return frozenset(types)
+
+
+def _has_folders(contract: Contract, doc_types) -> bool:
+    return all(contract.folder_for(t) for t in doc_types)
+
+
+def text_review_key(file_id, modified, name, needs_folders=None) -> tuple:
     """What "this text source already went to review" is keyed on: the Drive
     id, its ``modifiedTime`` AND its name. A rename is the person's answer to
     a review (the transcript note asks for the date in the file name) and
     Drive does not change ``modifiedTime`` on a rename, so without the name
-    a renamed file was never looked at again."""
-    return (file_id, modified, nfc(name or ""))
+    a renamed file was never looked at again.
+
+    A hold that depends only on the README contract (``folder_hold_types``,
+    #1331) adds a fourth element, the sorted DocumentTypes it waits for:
+    ``text_review_parked`` lifts it once the README has those folders."""
+    key = (file_id, modified, nfc(name or ""))
+    if needs_folders:
+        return (*key, tuple(sorted(needs_folders)))
+    return key
+
+
+def text_review_parked(reviewed: frozenset, item: Item, contract: Contract | None) -> bool:
+    """True when this text source waits for a person: an earlier run held it
+    (same id, ``modifiedTime`` and name) for a reason the file must change to
+    lift, or only for a missing README §2 folder that the CURRENT contract
+    still lacks (#1331: a README that gained the folder re-queues the file,
+    any other README change does not)."""
+    key = text_review_key(item.id, item.modified, item.name)
+    if key in reviewed:
+        return True
+    return any(
+        len(held) == 4
+        and held[:3] == key
+        and (contract is None or not _has_folders(contract, held[3]))
+        for held in reviewed
+    )
 
 
 # how a duplicate was recognised (``Runner._quarantine``)
@@ -3020,10 +3064,7 @@ def probe(
     filed = r._filed_hashes(tree, contract)
     for folder, item in r._candidates(tree, contract):
         side_id, codes = None, ()
-        if (
-            _is_text_source(item)
-            and text_review_key(item.id, item.modified, item.name) in reviewed_text
-        ):
+        if _is_text_source(item) and text_review_parked(reviewed_text, item, contract):
             review = True
         else:
             side = r._existing_sidecar(tree, folder, item)
