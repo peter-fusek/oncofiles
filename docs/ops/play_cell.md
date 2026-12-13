@@ -6,8 +6,11 @@ started with `ONCOFILES_CELL=play`; production is unchanged.
 
 ## What runs
 
-- A **second container of the same image** as production (same GHCR tag), start command `oncofiles-play`
-  (or `oncofiles-mcp` with `ONCOFILES_CELL=play`: it hands over before anything starts).
+- Its **own Coolify application** (one container, its own `.env` and deploy token; never a service of the
+  production app, whose `.env` every container would share) running the **same image** as production (same GHCR
+  tag). Start command (the DB is built at every start, infra review of #1411):
+  `python -m oncofiles.demo_seed --db /run/play/play.db --replace && exec oncofiles-play`
+  with `/run/play` on a tmpfs. `--replace` builds `play.db.building` and moves it atomically onto the target.
 - Host `demo.oncofiles.com`, path `/mcp` (streamable HTTP) and `/health`. Every other path answers 404.
   Its own host on purpose: on `oncofiles.com` it would receive the dashboard session cookie and sit under the
   production OAuth discovery, and production must keep answering 401 to an anonymous `initialize`.
@@ -32,8 +35,9 @@ present: `MCP_BEARER_TOKEN`, `HOLDING_STORE_SECRET`, `DATABASE_PATH`, any `GOOGL
 
 ## The demo DB
 
-- Built by `python -m oncofiles.demo_seed --db <path>` (deterministic, invented patient, #1393), either in CI and
-  baked into the image, or mounted **read-only**. The process opens it `mode=ro&immutable=1` + `query_only`.
+- Built at start by `python -m oncofiles.demo_seed --db /run/play/play.db --replace` (deterministic, invented
+  patient, #1393; a few seconds; leaves no `-wal` / `-shm`). No baked file, no mount, no volume. The process then
+  opens it `mode=ro&immutable=1` + `query_only`.
 - At start it must hold exactly one active patient and no row in any credential / grant table, and no non-empty
   `-wal` file next to it; otherwise the process does not start.
 - No volume with data, no backup needed: it is rebuilt from code.
@@ -43,16 +47,20 @@ present: `MCP_BEARER_TOKEN`, `HOLDING_STORE_SECRET`, `DATABASE_PATH`, any `GOOGL
 - Internal network of its own, reachable only from the proxy. **No outbound egress**: from inside the container
   `oncofiles.com`, the production container, `host.lima.internal`, the LiteLLM / LM Studio host, the Coolify API
   and the internet must all fail (acceptance check).
-- Read-only root filesystem, a small tmpfs for `ONCOFILES_DATA_DIR`.
+- Own network `net-oncofiles-play` with the proxy attached; a host firewall rule drops every NEW connection from
+  that subnet (only ESTABLISHED replies pass).
+- Hardening: non-root user, read-only root filesystem, all capabilities dropped, no-new-privileges, a pids limit,
+  tmpfs (about 64 MB) for `/run/play` and `ONCOFILES_DATA_DIR`.
 - Resource limits to measure: start with about 0.5 CPU and 384 MB, then adjust from real numbers.
 - No `.well-known/oauth-*` routes exist on this host (no auth provider).
 
-## Probes
+## Probes and monitoring
 
 - Coolify health check: `GET /health` (no DB, compact JSON with `"commit"` and `"curated_run_active":false`).
 - An **external scheduled probe** (outside the home network, e.g. a scheduled GitHub Actions run): an anonymous
   `initialize`, then `tools/call patient_overview` (or `fact_series`) must return a known invented value of the
   seed; on failure it opens an issue.
+- An uptime monitor on `/health` (the standing rule for every public project).
 - A separate deploy job with its own kill switch, never blocking the production deploy; its smoke test is the
   same probe.
 
