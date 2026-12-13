@@ -7175,16 +7175,24 @@
       return found;
     }
 
-    function exerciseList(cls, titleSk, titleEn, lines) {
+    // The therapist's words stay as spoken; only demo rows carry an English twin
+    // (`<field>_en`, see loc()), shown when the UI is English.
+    function exerciseTwin(obj, key) {
+      var en = obj && obj[key + '_en'];
+      return en == null || en === '' ? (obj ? obj[key] : null) : en;
+    }
+
+    function exerciseList(cls, titleSk, titleEn, lines, linesEn) {
       var box = document.createElement('div');
       box.className = 'exercise-quotes ' + cls;
       var h = document.createElement('h4');
       setI18n(h, titleSk, titleEn);
       box.appendChild(h);
       var ul = document.createElement('ul');
-      lines.forEach(function (line) {
+      var twins = Array.isArray(linesEn) && linesEn.length === lines.length ? linesEn : lines;
+      lines.forEach(function (line, i) {
         var li = document.createElement('li');
-        li.textContent = line;  // the therapist's words, verbatim
+        setI18n(li, line, twins[i]);  // the therapist's words, verbatim
         ul.appendChild(li);
       });
       box.appendChild(ul);
@@ -7222,22 +7230,35 @@
       return wrap;
     }
 
+    // Time into the source recording (transcript or video), m:ss or h:mm:ss.
+    function exerciseClock(seconds) {
+      var s = Math.max(0, Math.round(seconds));
+      var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = String(s % 60).padStart(2, '0');
+      return h ? h + ':' + String(m).padStart(2, '0') + ':' + r : m + ':' + r;
+    }
+
+    // Source chip: label · date · where in the source. A page is "s. N" / "p. N"
+    // (as the chat citation chips); a recording time is "čas m:ss" / "at m:ss".
     function exerciseSourceChip(ex) {
       var ref = ex.source_ref || {};
       if (!ref.document_id) return null;
       var label = ref.label || {};
       var when = ref.date ? ' · ' + ref.date : '';
-      var at = '';
+      var atSk = '', atEn = '';
       if (typeof ref.offset_s === 'number') {
-        var s = Math.round(ref.offset_s);
-        at = ' · ' + Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+        var clock = exerciseClock(ref.offset_s);
+        atSk = ' · čas ' + clock;
+        atEn = ' · at ' + clock;
+      } else if (Number(ref.page) > 0) {
+        atSk = ' · s. ' + Number(ref.page);
+        atEn = ' · p. ' + Number(ref.page);
       }
       var chip = document.createElement('button');
       chip.type = 'button';
       chip.className = 'copy-btn exercise-source';
       chip.setAttribute('data-action', 'openExerciseSource|' + String(ref.document_id) + '|@this');
-      setI18n(chip, 'Zdroj: ' + (label.sk || 'Dokument') + when + at,
-        'Source: ' + (label.en || 'Document') + when + at);
+      setI18n(chip, 'Zdroj: ' + (label.sk || 'Dokument') + when + atSk,
+        'Source: ' + (label.en || 'Document') + when + atEn);
       return chip;
     }
 
@@ -7304,7 +7325,7 @@
         fp.className = 'exercise-frequency';
         var sk = [], en = [];
         if (freq.per_week != null) { sk.push(exerciseNum(freq.per_week) + '× týždenne'); en.push(String(freq.per_week) + '× a week'); }
-        if (freq.text) { sk.push(freq.text); en.push(freq.text); }
+        if (freq.text) { sk.push(freq.text); en.push(exerciseTwin(freq, 'text')); }
         setI18n(fp, 'Frekvencia: ' + sk.join(' · '), 'Frequency: ' + en.join(' · '));
         li.appendChild(fp);
       }
@@ -7312,11 +7333,11 @@
         if (!ex[f[0]]) return;
         var p = document.createElement('p');
         p.className = 'exercise-meta';
-        setI18n(p, f[1] + ': ' + ex[f[0]], f[2] + ': ' + ex[f[0]]);
+        setI18n(p, f[1] + ': ' + ex[f[0]], f[2] + ': ' + exerciseTwin(ex, f[0]));
         li.appendChild(p);
       });
-      if ((ex.instructions || []).length) li.appendChild(exerciseList('instructions', 'Pokyny', 'Instructions', ex.instructions));
-      if ((ex.mistakes || []).length) li.appendChild(exerciseList('mistakes', 'Chyby, ktorým sa vyhnúť', 'Mistakes to avoid', ex.mistakes));
+      if ((ex.instructions || []).length) li.appendChild(exerciseList('instructions', 'Pokyny', 'Instructions', ex.instructions, ex.instructions_en));
+      if ((ex.mistakes || []).length) li.appendChild(exerciseList('mistakes', 'Chyby, ktorým sa vyhnúť', 'Mistakes to avoid', ex.mistakes, ex.mistakes_en));
 
       var actions = document.createElement('div');
       actions.className = 'exercise-actions';
