@@ -4,28 +4,28 @@
 -- caregiver_email set to the email(s) of users who should see them.
 -- Supports comma-separated emails for multiple caregivers.
 
--- q1b (Erika): Peter is caregiver via both emails
+-- q1b: the maintainer is caregiver via both addresses
 UPDATE patients
-SET caregiver_email = 'peterfusek1980@gmail.com,peter.fusek@instarea.sk'
+SET caregiver_email = 'caregiver-a@example.test,caregiver-b@example.test'
 WHERE slug = 'q1b'
   AND EXISTS (SELECT 1 FROM patients WHERE slug = 'q1b');
 
--- e5g (Peter F.): Peter's own patient
+-- e5g: the maintainer's own patient
 UPDATE patients
-SET caregiver_email = 'peterfusek1980@gmail.com,peter.fusek@instarea.sk'
+SET caregiver_email = 'caregiver-a@example.test,caregiver-b@example.test'
 WHERE slug = 'e5g'
   AND EXISTS (SELECT 1 FROM patients WHERE slug = 'e5g');
 
--- peter-fusek-2 (archived): Peter's old patient
+-- peter-fusek-2 (archived): the maintainer's old patient
 UPDATE patients
-SET caregiver_email = 'peterfusek1980@gmail.com,peter.fusek@instarea.sk'
+SET caregiver_email = 'caregiver-a@example.test,caregiver-b@example.test'
 WHERE slug = 'peter-fusek-2'
   AND EXISTS (SELECT 1 FROM patients WHERE slug = 'peter-fusek-2');
 
--- test-patient: Peter only (for testing)
+-- test-patient: first address only (for testing)
 UPDATE patients
-SET caregiver_email = 'peterfusek1980@gmail.com'
+SET caregiver_email = 'caregiver-a@example.test'
 WHERE slug = 'test-patient'
   AND EXISTS (SELECT 1 FROM patients WHERE slug = 'test-patient');
 
--- nora-antalova: already correct (nora.antalova@gmail.com), no change needed
+-- nora-antalova: already correct, no change needed

@@ -3,7 +3,7 @@
 -- Context: post-#478 the MCP OAuth auth path returned the no-access sentinel
 -- in multi-patient deployments because the token had no caller identity —
 -- FastMCP's InMemoryOAuthProvider issues tokens without knowing who the
--- end-user is. That closed the cross-patient leak Michal Gašparík reported
+-- end-user is. That closed the cross-patient leak an external user reported
 -- 2026-04-24 but also broke the default-patient UX for legit users.
 --
 -- Proper fix: capture the Google account email from the user's dashboard
