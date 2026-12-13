@@ -20,8 +20,6 @@ No tool on this list completes these actions. A person does them:
 | Create an access token for a client without sign-in | a person, signed in, in the dashboard |
 | Revoke an access token | the maintainer, on the person's request |
 | Create or revoke a device import key | a person, signed in, in the dashboard |
-| Invite someone, change or end their access, or accept an invitation | a person, signed in, in the dashboard |
-| Create, renew or revoke a read-only link | a person, signed in, in the dashboard |
 | Connect a Google Drive folder | a person, signed in, in the dashboard |
 | Disconnect Google Drive | a person, signed in, in the dashboard |
 | Erase a patient's data | the maintainer, on the person's request |

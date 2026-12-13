@@ -16,14 +16,13 @@ Je to ten istý server s tými istými údajmi a nástrojmi. Prenos je streamabl
 - **Claude.ai a ChatGPT:** OAuth. Pridajte vlastný konektor s adresou vyššie a prihláste sa Google účtom, ktorý je opatrovateľom pacienta. Stránka so súhlasom ukáže, ktorá aplikácia žiada o prístup, kam vás vráti a pod akým účtom ste prihlásení. Prijímajú sa len známe návratové adresy (claude.ai, claude.com, chatgpt.com, chat.openai.com).
 - **Claude Code a iné aplikácie na vašom počítači:** OAuth s návratom na lokálnu adresu vo vašom počítači. Príkaz: `claude mcp add --transport http zdravomat https://zdravomat.sk/mcp`, potom v Claude Code `/mcp` a prihlásenie v prehliadači.
 - **Klienty bez OAuth:** prístupový token pacienta. Vytvoríte ho v [prehľade](https://oncofiles.com/dashboard?lang=sk) v okne „Pripojiť AI“ a posielate ako `Authorization: Bearer <token>`. Jeden token platí pre jedného pacienta. Narábajte s ním ako s heslom; ak unikne, napíšte nám a zrušíme ho.
-- **Prístup len na čítanie:** človek, ktorému opatrovateľ dal prístup len na čítanie a povolil mu vlastný AI konektor, môže volať len nástroje označené `viewer`.
 
 Čo si asistent prečíta, ide k jeho poskytovateľovi (napríklad Anthropic alebo OpenAI) pod vaším účtom u neho. Keď zdieľate niečo, čo ste postavili, zdieľajte kód, nikdy nie výsledky do neho vložené.
 
 ## Čo čítate
 
 - **Stabilný identifikátor hodnoty.** Každá hodnota má stabilný identifikátor, UUID (`id` v `dashboard_feed`, `fact_id` v `source_ref`). Ostáva rovnaké, keď sa dokument prečíta znova; oprava si ho ponechá a zvýši `version_id`. Ukladajte si tento identifikátor, nie číslo riadka.
-- **Stav overenia.** `verification` je `machine` (hodnota bola overená strojom voči textu svojej strany), `unverified`, `verified` (potvrdil ju človek) alebo `corrected` (opravil ju človek). Pribudnúť môžu aj ďalšie stavy, preto vedľa hodnoty vždy zobrazte `verification_label`. Záznam, ktorý zadal asistent, je označený „zadané asistentom, neoverené“.
+- **Stav overenia.** `verification` je `machine` (hodnota bola overená strojom voči textu svojej strany), `unverified`, `verified` (potvrdená pri kontrole, priamo alebo cez vášho AI asistenta) alebo `corrected` (opravená pri kontrole, priamo alebo cez vášho AI asistenta). Pribudnúť môžu aj ďalšie stavy, preto vedľa hodnoty vždy zobrazte `verification_label`. Záznam, ktorý zadal asistent, je označený „zadané asistentom, neoverené“.
 - **Odkaz na zdroj.** `source_ref` pri hodnotách a dokumentoch: `document_id`, `fact_id`, `page`, `evidence` (vytlačený text), `label`, `date` s `date_kind` a `date_precision`, `verification`, `drive_url` (originál v Google Drive pacienta) a `dashboard_url` (dokument v Zdravomate). `drive_url` ukážte ako „Zobraziť originál“, `dashboard_url` ako „Otvoriť v Zdravomate“.
 - **Všetky hodnoty po stranách.** `dashboard_feed` vracia najviac 1000 hodnôt na stranu (`limit` najviac 2000); strana skončí aj pri približne 140 kB. Opakujte s `cursor` = `next_cursor`, kým nie je `null`; `since` vráti len novšie hodnoty. Hodnotu vytlačenú dvakrát dostanete raz, skryté sú v `duplicates`. Referenčný rozsah je vždy taký, aký vytlačilo laboratórium (`ref_source`).
 - **Text dokumentu.** `document_text` vráti uložený text strany, aby ste si hodnotu vedeli overiť.
@@ -45,8 +44,6 @@ Tieto úkony menia, kto sa dostane k záznamom, alebo ich mažú. Žiadny nástr
 | Vytvoriť prístupový token pre klienta bez prihlásenia | človek, prihlásený, v prehľade |
 | Zrušiť prístupový token | správca služby, na žiadosť človeka |
 | Vytvoriť alebo zrušiť kľúč na import zo zariadenia | človek, prihlásený, v prehľade |
-| Pozvať niekoho, zmeniť alebo ukončiť jeho prístup, prijať pozvánku | človek, prihlásený, v prehľade |
-| Vytvoriť, predĺžiť alebo zrušiť odkaz len na čítanie | človek, prihlásený, v prehľade |
 | Pripojiť priečinok na Google Drive | človek, prihlásený, v prehľade |
 | Odpojiť Google Drive | človek, prihlásený, v prehľade |
 | Vymazať údaje pacienta | správca služby, na žiadosť človeka |

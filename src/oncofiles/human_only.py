@@ -94,6 +94,7 @@ HUMAN_ONLY: tuple[HumanOnlyAction, ...] = (
             "oncofiles.sharing.renew_access",
             "oncofiles.sharing.decide",
         ),
+        live=False,  # off in production until the feature switch is set
     ),
     HumanOnlyAction(
         "public_link",
@@ -110,6 +111,7 @@ HUMAN_ONLY: tuple[HumanOnlyAction, ...] = (
             "oncofiles.public_links.renew",
             "oncofiles.public_links.revoke",
         ),
+        live=False,  # off in production until the feature switch is set
     ),
     HumanOnlyAction(
         "drive_connect",
