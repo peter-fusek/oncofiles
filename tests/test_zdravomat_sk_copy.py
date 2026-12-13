@@ -148,7 +148,7 @@ async def test_llms_sk_describes_zdravomat_and_its_origin():
         "lokálny model na našom serveri",
         "Zadarmo do 500 dokumentov na pacienta",
         "Nenahrádza lekára",
-        "overené strojom, neoverené alebo overené človekom",
+        "overené strojom, neoverené alebo potvrdené pri kontrole",
         "vymyslenou pacientkou",
     ):
         assert claim in text, claim
