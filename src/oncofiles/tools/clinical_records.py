@@ -24,7 +24,7 @@ import json
 
 from fastmcp import Context
 
-from oncofiles.fact_labels import method_of
+from oncofiles.fact_labels import method_of, untrusted_actor
 from oncofiles.models import (
     ClinicalAnalysis,
     ClinicalRecord,
@@ -118,7 +118,7 @@ async def add_clinical_record(
         source=source,
         session_id=session_id,
         caller_identity=caller_identity,
-        created_by=created_by,
+        created_by=untrusted_actor(created_by),
         verification="unverified",
         extracted_by=extracted_by,
     )
@@ -375,7 +375,7 @@ async def update_clinical_record(
         record_id,
         updates,
         patient_id=pid,
-        changed_by=changed_by,
+        changed_by=untrusted_actor(changed_by),
         source=source,
         session_id=session_id,
         caller_identity=caller_identity,

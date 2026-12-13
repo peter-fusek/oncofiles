@@ -205,3 +205,47 @@ async def test_old_and_new_journal_entries_restore(db):
         label = fact_labels.verification_label(r["verification"], r["extracted_by"],
                                                r["updated_by"])  # fmt: skip
         assert label["en"] == "confirmed via an AI assistant"
+
+
+@pytest.mark.parametrize(
+    ("given", "stored"),
+    [
+        ("dashboard:abc", "caller:dashboard:abc"),
+        ("journal:dash-abc", "caller:journal:dash-abc"),
+        ("assistant:claude:x", "caller:assistant:claude:x"),
+        ("local", "caller:local"),
+        ("someone@example.test", "someone@example.test"),
+        (None, None),
+    ],
+)
+def test_untrusted_actor_cannot_claim_a_channel(given, stored):
+    assert fact_labels.untrusted_actor(given) == stored
+    if stored is not None and stored.startswith("caller:"):
+        assert fact_labels.review_channel(stored) is None
+
+
+async def test_update_tool_changed_by_cannot_claim_a_person(db, caller):
+    from oncofiles.tools import clinical_records as cr
+
+    out = json.loads(
+        await cr.add_clinical_record(
+            _Ctx(db),
+            record_type="lab",
+            param="Invented",
+            value_num=4.2,
+            unit="g/L",
+            occurred_at="2027-03-04",
+            source="mcp",
+            created_by="dashboard:forged",
+        )
+    )
+    rid = out["id"]
+    await cr.update_clinical_record(
+        _Ctx(db), record_id=rid, value_num=4.3, source="mcp", changed_by="dashboard:forged"
+    )
+    async with db.db.execute(
+        "SELECT created_by, updated_by FROM clinical_records WHERE id = ?", (rid,)
+    ) as cur:
+        row = dict(await cur.fetchone())
+    for value in row.values():
+        assert fact_labels.review_channel(value) != fact_labels.CHANNEL_PERSON

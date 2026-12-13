@@ -143,6 +143,24 @@ _ASSISTANT_PREFIXES = ("assistant:", "user:", "mcp-bearer:")
 JOURNAL_PERSON_PREFIX = "dash-"
 
 
+# every prefix ``review_channel`` gives a meaning; a caller-supplied actor
+# string must never start with one (security review of #1388)
+RESERVED_ACTOR_PREFIXES = ("dashboard:", "journal:", *_ASSISTANT_PREFIXES)
+
+
+def untrusted_actor(value: str | None) -> str | None:
+    """A free actor string a tool caller supplied (``created_by`` /
+    ``changed_by``), made unable to claim a review channel: a value that
+    starts with a reserved prefix, or is ``local``, is stored as
+    ``caller:<value>``, which ``review_channel`` reads as unknown."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if text == "local" or text.startswith(RESERVED_ACTOR_PREFIXES):
+        return f"caller:{text}"
+    return text
+
+
 def review_channel(reviewed_by: str | None) -> str | None:
     """``assistant`` | ``person`` | None (unknown) for a fact row's
     ``updated_by`` (the agent of its last review). A row restored from the
