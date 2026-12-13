@@ -21,7 +21,7 @@ from oncofiles.curated import llm_extract_exercise as lx
 from oncofiles.curated import transcript
 from oncofiles.curated import verifier_exercise as vx
 
-BRIDGE_PAGE, BRIDGE_ANSWER = lx.EXAMPLES[-1]
+BRIDGE_PAGE, BRIDGE_ANSWER = lx.EXAMPLES[4]  # the glute bridge (example 5)
 _VIEW_LINE = re.compile(r"^\[(?P<time>[^\]]+)\] (?P<who>[^:]+): (?P<text>.*)$")
 
 
