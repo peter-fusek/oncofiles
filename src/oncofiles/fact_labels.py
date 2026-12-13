@@ -20,6 +20,11 @@ Visits imported from the caregiver's chosen Google calendars (#1317,
 ``extracted_by = "calendar"``) have ``method = "calendar"`` and, while
 unverified, their own label: typed by a person into a calendar, never read from
 a document.
+
+Facts an AI assistant entered through ``add_clinical_record`` (#1387,
+``extracted_by = assistant:<client kind>``) have ``method = "assistant"`` and,
+unless a person verified or corrected them, their own label: entered by the
+assistant, never checked against a document (never "machine-verified").
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ import unicodedata
 from collections.abc import Callable, Hashable
 
 from oncofiles.database._facts import (
+    ASSISTANT_FAMILY,
     DEVICE_FAMILY,
     LLM_CLINICAL_FAMILY,
     LLM_FAMILIES,
@@ -41,6 +47,7 @@ LLM_LAB_METHOD = LLM_LAB_FAMILY
 # measured by a device (#1304, ``device_store``): ``extracted_by = device:<source>``
 DEVICE_METHOD = "device"
 CALENDAR_METHOD = "calendar"  # == database._calendar_sources.CALENDAR_EXTRACTED_BY
+ASSISTANT_METHOD = "assistant"  # ``add_clinical_record`` (#1387)
 DEDUPE_ISSUE = "#730"
 LLM_NOTE = (
     "Rows with method 'llm-clinical' were read by the local model: the verifier only "
@@ -60,6 +67,8 @@ _LABELS = {
                        "sk": "prečítané modelom, text neoverený"},
     "calendar_unverified": {"en": "from your calendar, not verified",
                             "sk": "z vášho kalendára, neoverené"},
+    "assistant_unverified": {"en": "entered by the assistant, not verified",
+                             "sk": "zadané asistentom, neoverené"},
     "verified": {"en": "verified by a person", "sk": "overené človekom"},
     "corrected": {"en": "corrected by a person", "sk": "opravené človekom"},
     "device": {"en": "measured by a device", "sk": "namerané zariadením"},
@@ -79,6 +88,11 @@ def is_device(extracted_by: str | None) -> bool:
     return str(extracted_by or "").startswith(DEVICE_FAMILY)
 
 
+def is_assistant(extracted_by: str | None) -> bool:
+    """Entered by an AI assistant through a user tool (#1387)."""
+    return str(extracted_by or "").startswith(ASSISTANT_FAMILY)
+
+
 def device_source(extracted_by: str | None) -> str | None:
     """The connector a device fact came from (``device:<source>`` → ``<source>``)."""
     return str(extracted_by)[len(DEVICE_FAMILY) :] or None if is_device(extracted_by) else None
@@ -86,11 +100,13 @@ def device_source(extracted_by: str | None) -> str | None:
 
 def method_of(extracted_by: str | None) -> str | None:
     """``llm-clinical`` | ``llm-lab`` | ``device`` | ``rule`` (rule parsers,
-    re-reads) | ``calendar`` (a chosen Google calendar, #1317) | None (manual /
-    legacy)."""
+    re-reads) | ``calendar`` (a chosen Google calendar, #1317) | ``assistant``
+    (``add_clinical_record``, #1387) | None (manual / legacy)."""
     eb = str(extracted_by or "")
     if eb.startswith(DEVICE_FAMILY):
         return DEVICE_METHOD
+    if eb.startswith(ASSISTANT_FAMILY):
+        return ASSISTANT_METHOD
     if eb.startswith(LLM_LAB_FAMILY):
         return LLM_LAB_METHOD
     if eb.startswith(LLM_CLINICAL_FAMILY):
@@ -105,6 +121,9 @@ def verification_label(verification: str | None, extracted_by: str | None) -> di
     if not verification:
         return None
     llm = is_llm(extracted_by)
+    if is_assistant(extracted_by) and verification in ("machine", "unverified"):
+        # never checked against a document: not even a stray 'machine' says so
+        return dict(_LABELS["assistant_unverified"])
     if verification == "machine":
         return dict(_LABELS["llm" if llm else "machine"])
     if verification == "unverified":

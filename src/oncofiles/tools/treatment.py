@@ -9,10 +9,12 @@ from fastmcp import Context
 from oncofiles.fact_labels import LLM_NOTE, group_llm, norm
 from oncofiles.models import TreatmentEvent, TreatmentEventQuery
 from oncofiles.tools._helpers import (
+    _assistant_actor,
     _clamp_limit,
     _get_db,
     _parse_date,
     _resolve_patient_id,
+    _with_actor_marks,
 )
 
 # event types for which the document-extracted courses / cycles / doses are listed
@@ -60,6 +62,10 @@ async def add_treatment_event(
 ) -> str:
     """Record a treatment milestone (chemo cycle, surgery, scan result, etc.).
 
+    The event is marked in its metadata as entered by the assistant
+    (``authored_by``, ``client_kind`` from the verified connection, #1387); it
+    has no source document and no verification state.
+
     Args:
         event_date: Date of the event (YYYY-MM-DD).
         event_type: Type of event (e.g. chemo, surgery, scan, consult, side_effect).
@@ -74,12 +80,13 @@ async def add_treatment_event(
         return json.dumps({"error": str(e)})
     db = _get_db(ctx)
     pid = await _resolve_patient_id(patient_slug, ctx)
+    _, marks = _assistant_actor(ctx)
     event = TreatmentEvent(
         event_date=parsed_event_date,
         event_type=event_type,
         title=title,
         notes=notes,
-        metadata=metadata,
+        metadata=_with_actor_marks(metadata, marks),
     )
     saved = await db.insert_treatment_event(event, patient_id=pid)
     return json.dumps(

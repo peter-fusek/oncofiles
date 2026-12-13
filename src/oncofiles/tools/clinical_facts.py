@@ -26,6 +26,7 @@ from oncofiles.fact_labels import (
     device_marks,
     flag_source,
     group_llm,
+    is_assistant,
     is_device,
     is_llm,
     label_row,
@@ -199,10 +200,11 @@ def _feed_fact(
 
 def _llm_marks(r: dict) -> dict:
     """``method`` and ``verification_label`` for a row an LLM writer family
-    wrote (``llm-clinical``, ``llm-lab``) or a device measured (#1304, also
-    ``device_source`` and ``device``); empty for rule / manual rows."""
+    wrote (``llm-clinical``, ``llm-lab``), a device measured (#1304, also
+    ``device_source`` and ``device``) or an assistant entered (#1387); empty
+    for rule / manual rows."""
     eb = r.get("extracted_by")
-    if not (is_llm(eb) or is_device(eb)):
+    if not (is_llm(eb) or is_device(eb) or is_assistant(eb)):
         return {}
     labelled = label_row({"verification": r.get("verification"), "extracted_by": eb})
     return {

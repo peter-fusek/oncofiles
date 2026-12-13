@@ -54,13 +54,21 @@ LLM_FAMILIES = (LLM_CLINICAL_FAMILY, LLM_LAB_FAMILY)
 # never sees them (it works per document), and corroboration, date-conflict
 # checks and the unverified metric leave them out like the LLM families.
 DEVICE_FAMILY = "device:"
+# extracted_by prefix of facts an AI assistant entered through the user tool
+# ``add_clinical_record`` (#1387): ``assistant:<client kind>`` (the kind from the
+# verified token, ``persistent_oauth.caller_client_kind``). Stored unverified;
+# no rule writer owns them, so the rule re-extraction never deletes them and
+# corroboration, date-conflict checks and the unverified metric (re-OCR
+# selection) never see them.
+ASSISTANT_FAMILY = "assistant:"
 
 
 def not_llm_sql(column: str = "extracted_by") -> str:
     """SQL condition: a row of the rule parsers (or manual / legacy), not of an
-    LLM writer family nor a device (#1304)."""
+    LLM writer family, a device (#1304) nor the assistant (#1387)."""
     return " AND ".join(
-        f"COALESCE({column}, '') NOT LIKE '{f}%'" for f in (*LLM_FAMILIES, DEVICE_FAMILY)
+        f"COALESCE({column}, '') NOT LIKE '{f}%'"
+        for f in (*LLM_FAMILIES, DEVICE_FAMILY, ASSISTANT_FAMILY)
     )
 
 
