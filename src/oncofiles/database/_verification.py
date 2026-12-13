@@ -123,6 +123,23 @@ class FactVerificationMixin:
             (fact_ref, patient_id),
         )
 
+    async def clinical_record_review_state(
+        self, record_id: int, *, patient_id: str
+    ) -> tuple[str | None, str | None] | None:
+        """``(verification, extracted_by)`` of a row of ``patient_id`` (deleted
+        rows included), or None. Read by ``update_clinical_record`` (#1395) to
+        decide whether a value change must go through ``correct_fact``."""
+        if not patient_id:
+            raise ValueError("patient_id is required")
+        row = await self._vr_one(
+            "SELECT verification, extracted_by FROM clinical_records "
+            "WHERE id = ? AND patient_id = ?",
+            (record_id, patient_id),
+        )
+        if row is None:
+            return None
+        return row.get("verification"), row.get("extracted_by")
+
     async def _vr_audit(
         self,
         record_id: int,
