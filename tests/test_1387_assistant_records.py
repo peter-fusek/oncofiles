@@ -162,8 +162,13 @@ def test_labels_never_say_machine_for_an_assistant_row():
         label = verification_label(state, "assistant:claude")
         assert label != MACHINE_LABEL
         assert label["en"] == "entered by the assistant, not verified"
-    # a person's review still reads as such
-    assert verification_label("verified", "assistant:claude")["en"] == "verified by a person"
+    # a review keeps its own label (#1388: neutral without a known channel,
+    # "by a person" only for the dashboard channel)
+    assert verification_label("verified", "assistant:claude")["en"] == "confirmed in a review"
+    assert (
+        verification_label("verified", "assistant:claude", "dashboard:abc")["en"]
+        == "verified by a person"
+    )
 
 
 async def _coded_row(db: Database, **kw) -> int:
