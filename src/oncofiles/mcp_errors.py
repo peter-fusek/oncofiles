@@ -254,6 +254,7 @@ assert set(SPECS) == set(ErrorCode)  # noqa: S101 - every code has its texts
 # a tool module returns a literal code that is not listed.
 REASONS: dict[str, ErrorCode] = {
     # not found (an unknown and a foreign id answer the same)
+    "archived": E.PRECONDITION_FAILED,
     "demo_read_only": E.TOOL_NOT_AVAILABLE,
     "feature_disabled": E.FEATURE_DISABLED,
     "human_approval_required": E.HUMAN_APPROVAL_REQUIRED,

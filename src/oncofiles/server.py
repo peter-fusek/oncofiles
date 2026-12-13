@@ -2804,7 +2804,7 @@ async def privacy_policy(request: Request) -> HTMLResponse:
             path="/privacy",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
-Consent version 2026-12-12</p>
+Consent version 2026-12-14</p>
 
 <p>Oncofiles is operated by <strong>Instarea s.r.o.</strong> ("we", "us").
 This policy describes how Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>)
@@ -2910,6 +2910,15 @@ it takes to read it; no values are extracted from it. Speech in videos you add i
 text by a speech-recognition model running on our own server; the audio is never sent to an
 outside service, and the text is kept only with that video and is not used as a medical
 record.</p>
+
+<h3 id="apps-and-artifacts">Apps and artifacts you build</h3>
+<p>If you build your own tool with an AI assistant over your records (for example a Claude
+artifact, a small app or a script) and register it through your connection, Oncofiles keeps a
+list of it for the patient: its title, its link, which kind of AI client registered it, the IDs
+of the values it shows and its versions. If you also store the tool's source code, it is kept
+encrypted on our server. Registering a tool gives it no access: what it can read always depends
+on your own sign-in. You can archive an entry at any time; it is included in your data export
+and erased with the patient's data.</p>
 <p>We do <strong>not</strong> use your data for advertising, profiling, or any purpose
 unrelated to managing your medical documents.</p>
 
@@ -3058,7 +3067,7 @@ async def terms_of_service(request: Request) -> HTMLResponse:
             path="/terms",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
-Consent version 2026-12-12</p>
+Consent version 2026-12-14</p>
 
 <p>These terms govern your use of Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>),
 operated by <strong>Instarea s.r.o.</strong> ("we", "us").</p>
