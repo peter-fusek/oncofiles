@@ -463,10 +463,22 @@ def actor(value: Any, *, is_admin: bool) -> str:
     return label
 
 
+def channel_of(agent: str | None) -> str | None:
+    """The verified channel of a stored agent (#1414): ``assistant`` |
+    ``person`` | None, by ``fact_labels.review_channel`` (the #1388 rule; the
+    older ``user:`` / ``mcp-bearer:`` / ``local`` values, all written by the
+    MCP tools, read as ``assistant``). The declared ``actor`` label never
+    counts."""
+    from oncofiles.fact_labels import review_channel  # local: avoids an import cycle
+
+    return review_channel(agent)
+
+
 def lead_view(row: dict) -> dict:
     """A stored lead as tools return it. An unverified contact is never an address."""
     out = {k: row.get(k) for k in ("id", *LEAD_COLUMNS, "version", "created_at",
                                    "updated_at", "updated_via")}  # fmt: skip
+    out["updated_channel"] = channel_of(row.get("updated_by"))
     refs = out.pop("record_refs_json", None)
     out["record_refs"] = json.loads(refs) if refs else None
     if out.get("contact_status") != "verified":
@@ -476,5 +488,15 @@ def lead_view(row: dict) -> dict:
 
 
 def message_view(row: dict) -> dict:
-    return {k: row.get(k) for k in ("id", "lead_id", *MESSAGE_COLUMNS, "created_at",
-                                    "created_via")}  # fmt: skip
+    out = {k: row.get(k) for k in ("id", "lead_id", *MESSAGE_COLUMNS, "created_at",
+                                   "created_via")}  # fmt: skip
+    out["created_channel"] = channel_of(row.get("created_by"))
+    return out
+
+
+def event_view(row: dict) -> dict:
+    """One ``outreach_events`` row as tools return it: the verified
+    ``channel`` instead of the stored agent value (never returned)."""
+    out = {k: v for k, v in row.items() if k != "actor_hash"}
+    out["channel"] = channel_of(row.get("actor_hash"))
+    return out

@@ -23,7 +23,9 @@ by re-extraction (``replace_document_facts``) and count in statistics.
   activity_log row carries ``actor: via_assistant`` + ``client_kind``, the
   Drive journal ``by`` is ``asst-…`` and the label says "via an AI assistant"
   (``fact_labels.review_channel``), never "by a person". The DB
-  ``verification`` values stay ``verified`` / ``corrected``.
+  ``verification`` values stay ``verified`` / ``corrected``. The same agent is
+  recorded by ``confirm_lesion_link`` (``lesion_link_reviews.decided_by``,
+  journal ``by`` ``asst-…``) and the outreach tools (#1414).
 * #1052: for a fact on a curated mirror row the review is also journaled into
   the source document's Drive sidecar (front-matter key ``fact_review``,
   ``curated/fact_review_journal.py``) through the ``fact_review_outbox``; the
@@ -410,7 +412,7 @@ async def confirm_lesion_link(
                 later_key=link.later.key, earlier_fact_uuid=link.earlier.fact_id,
                 later_fact_uuid=link.later.fact_id, earlier_document_id=link.earlier.document_id,
                 later_document_id=link.later.document_id, decision=decision,
-                proposed_as=link.rule, match_reason=link.match_reason, decided_by=_agent_user(),
+                proposed_as=link.rule, match_reason=link.match_reason, decided_by=_review_agent(),
                 supersede_ids=[i for i in link.review_ids if i is not None],
             )  # fmt: skip
         except ValueError as exc:
@@ -419,7 +421,7 @@ async def confirm_lesion_link(
                        status="error", started=started)  # fmt: skip
             return json.dumps({"error": "invalid_input", "link_id": link_id})
         status = decision
-        drive_journal = await _journal_lesion(db, pid, review_id, _agent_user())
+        drive_journal = await _journal_lesion(db, pid, review_id, _review_agent())
         resolved = await resolved_now()
         link = resolved.by_id.get(link.link_id, link)
     track = resolved.track_of.get(link.later.row_id)
