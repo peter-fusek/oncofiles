@@ -482,5 +482,5 @@ async def test_upload_document_cloud_off_drive_failure_stores_nothing(db: Databa
             )
         )
 
-    assert "nothing was stored" in result["error"]
+    assert result == {"error": "drive_failed"}
     assert await db.count_documents(patient_id=PRIMARY_TEST_UUID) == before

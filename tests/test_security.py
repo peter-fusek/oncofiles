@@ -201,8 +201,9 @@ def test_upload_error_no_leak():
     from oncofiles.tools.documents import upload_document
 
     source = inspect.getsource(upload_document)
-    # #606: users have no access to server logs, so the text never sends them there
-    assert "contact the maintainer" in source
+    # #606: users have no access to server logs, so the text never sends them there;
+    # #1415: the answer is the closed code (the envelope's hint says what to do)
+    assert '{"error": "upload_failed"}' in source
     assert "logs" not in source.lower().replace("logger", "")
     assert 'f"Files API upload failed: {e}"' not in source
 

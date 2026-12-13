@@ -103,6 +103,84 @@ def test_every_literal_code_of_a_tool_module_is_a_known_reason():
     assert unknown == {}
 
 
+# #1415: tool modules whose {"error": ...} values are still free sentences,
+# f-strings or str(exc). Converted modules return only a REASONS code. This
+# allowlist may only shrink.
+UNCONVERTED_MODULES = {
+    "_helpers.py",
+    "activity.py",
+    "clinical.py",
+    "clinical_facts.py",
+    "conversations.py",
+    "curated.py",
+    "db_query.py",
+    "enhance_tools.py",
+    "exercise_extract.py",
+    "exercise_videos.py",
+    "hygiene.py",
+    "lab_trends.py",
+    "naming.py",
+    "prompt_log.py",
+}
+# A non-literal value allowed in a converted module: (module, expression).
+# Each maps through a table whose values are checked below.
+_COMPUTED_CODES = {("gdrive.py", "_FOLDER_REFUSALS.get(kind, 'internal')")}
+
+
+def _free_text_errors(path: pathlib.Path) -> list[str]:
+    """Every "error" value (dict literal or ``x["error"] = ...``) that is not a
+    literal code of REASONS."""
+    tree = ast.parse(path.read_text())
+    values: list[ast.expr] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            values += [
+                v
+                for k, v in zip(node.keys, node.values, strict=False)
+                if isinstance(k, ast.Constant) and k.value == "error"
+            ]
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if (
+                    isinstance(target, ast.Subscript)
+                    and isinstance(target.slice, ast.Constant)
+                    and target.slice.value == "error"
+                ):
+                    values.append(node.value)
+    bad = []
+    for v in values:
+        if isinstance(v, ast.Constant) and v.value in REASONS:
+            continue
+        if (path.name, ast.unparse(v)) in _COMPUTED_CODES:
+            continue
+        bad.append(f"{path.name}:{v.lineno}: {ast.unparse(v)[:80]}")
+    return bad
+
+
+def test_converted_modules_return_only_reason_codes():
+    modules = sorted((SRC / "tools").glob("*.py"))
+    names = {p.name for p in modules}
+    assert names >= UNCONVERTED_MODULES, "stale entry: the allowlist may only shrink"
+    bad = [
+        line for p in modules if p.name not in UNCONVERTED_MODULES for line in _free_text_errors(p)
+    ]
+    assert bad == []
+
+
+def test_unconverted_modules_still_have_free_text():
+    """An entry whose module is clean must leave the allowlist."""
+    clean = sorted(
+        name for name in UNCONVERTED_MODULES if not _free_text_errors(SRC / "tools" / name)
+    )
+    assert clean == []
+
+
+def test_folder_refusal_table_holds_reason_codes():
+    from oncofiles.tools import gdrive
+
+    assert set(gdrive._FOLDER_REFUSALS.values()) | {"internal"} <= set(REASONS)
+
+
 def test_every_outreach_rule_code_is_a_known_reason():
     text = (SRC / "outreach.py").read_text() + (SRC / "tools" / "outreach.py").read_text()
     codes = set(re.findall(r'OutreachError\(\s*"([a-z_]+)"', text))
@@ -452,3 +530,52 @@ async def test_rate_limit_429_on_mcp_is_the_envelope_with_the_same_id(monkeypatc
     assert err["code"] == "RATE_LIMITED" and err["retryable"] is True
     assert err["correlation_id"] == header
     assert err["rate_limit"]["retry_after"] == int(r.headers["retry-after"])
+
+
+# ── #1415: converted free-text returns ───────────────────────────────────────
+
+
+async def test_token_exchange_failure_answers_a_code_never_the_exception_text(db, monkeypatch):
+    """gdrive_auth_callback used to return f"Token exchange failed: {e}"."""
+    from unittest.mock import MagicMock
+
+    from oncofiles import oauth, onboarding_gate
+    from oncofiles.tools import gdrive
+
+    secret = "synthetic-secret-in-exception-1415"
+
+    def boom(_code):
+        raise RuntimeError(secret)
+
+    async def admitted(_db, _pid):
+        return None
+
+    monkeypatch.setattr(gdrive, "GOOGLE_OAUTH_CLIENT_ID", "synthetic-client-id")
+    monkeypatch.setattr(oauth, "exchange_code", boom)
+    monkeypatch.setattr(onboarding_gate, "mcp_google_connect_refusal", admitted)
+    ctx = MagicMock()
+    ctx.request_context.lifespan_context = {"db": db}
+    text = await gdrive.gdrive_auth_callback(ctx, code="synthetic-code")
+    assert json.loads(text) == {"error": "token_exchange_failed"}
+    assert secret not in text
+    body = _assert_envelope(
+        await _call_contract(_returning(text), "gdrive_auth_callback"),
+        ErrorCode.INVALID_PARAMETER,
+    )
+    assert body["error"]["reason"] == "token_exchange_failed"
+    assert secret not in json.dumps(body)
+
+
+async def test_converted_not_found_reaches_mcp_as_the_envelope(db):
+    from unittest.mock import MagicMock
+
+    from oncofiles.tools import treatment
+
+    ctx = MagicMock()
+    ctx.request_context.lifespan_context = {"db": db}
+    text = await treatment.get_treatment_event(ctx, event_id=987654)
+    assert json.loads(text) == {"error": "not_found"}
+    body = _assert_envelope(
+        await _call_contract(_returning(text), "get_treatment_event"), ErrorCode.NOT_FOUND
+    )
+    assert "987654" not in json.dumps(body)
