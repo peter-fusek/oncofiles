@@ -219,6 +219,7 @@ def patient_default_violations(s: dict[str, Table]) -> dict[str, str]:
 # column name -> what it identifies outside our tables (any table).
 EXTERNAL_ID_NAMES: dict[str, str] = {
     "fhir_id": "public UUID of a row (rule 1 identity column)",
+    "key_id": "public id of a builder key, part of the key itself (#1386)",
     "session_id": "MCP / chat session id sent by the client",
     "conversation_id": "chat conversation UUID chosen by the chat core (#1022); "
     "the rows of one conversation share it, there is no conversations table",

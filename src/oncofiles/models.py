@@ -309,6 +309,8 @@ class ActivityLogEntry(BaseModel):
     client_kind: str = ""
     result: str = ""
     channel: str = ""
+    # #1386: the public id of the builder key a call was made with (never the key)
+    key_id: str | None = None
     created_at: datetime | None = None
 
 

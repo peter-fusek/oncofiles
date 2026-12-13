@@ -15,6 +15,7 @@ for every API path the dashboard calls an answer of the same shape:
     onboarding ~ GET /api/onboarding   (#1172, invented progress: 4/5, Claude.ai connected)
     members    ~ GET /api/members   (#1173, two invented people with access)
     public_links ~ GET /api/public-links   (#1173 slice B, one invented link)
+    builder_keys ~ GET /api/builder-keys   (#1386, one invented key + legacy token)
     apple_health ~ GET /api/apple-health   (#1305, invented import state, never a token)
     exercise_program ~ GET /api/exercise-program   (#1353, an invented program)
     gmail_labels ~ GET /api/gmail/labels   (#1318, invented labels, "Zdravie" chosen)
@@ -1044,6 +1045,36 @@ def build(showcase_documents: list[dict], version: str) -> dict:
         # calendars; connecting, saving and stopping only explain themselves)
         "gmail_labels": _gmail_labels_demo(),
         "calendar_calendars": _calendar_calendars_demo(),
+        # #1386: the demo twin of GET /api/builder-keys (one invented key and
+        # one invented legacy token, never a secret; creating and revoking only
+        # explain themselves)
+        "builder_keys": {
+            "enabled": True,
+            "available": True,
+            "scopes": ["read"],
+            "expiry_days": [7, 30, 90],
+            "default_expiry_days": 30,
+            "keys": [
+                {
+                    "key_id": "demokey2k7qx",
+                    "label": "skript na notebooku (ukážka)",
+                    "scope": "read",
+                    "status": "active",
+                    "created_at": "2027-02-10T09:00:00Z",
+                    "expires_at": "2027-03-12T09:00:00Z",
+                    "last_used_at": "2027-02-12T07:30:00Z",
+                    "revoked_at": None,
+                }
+            ],
+            "legacy_tokens": [
+                {
+                    "id": 1,
+                    "label": "",
+                    "created_at": "2027-01-20T10:00:00Z",
+                    "status": "active",
+                }
+            ],
+        },
         # #1173 slice B: the demo twin of GET /api/public-links (one invented
         # link, never a token; creating and revoking only explain themselves)
         "public_links": {

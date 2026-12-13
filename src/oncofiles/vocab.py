@@ -385,6 +385,7 @@ _SPECS: dict[str, _Spec] = {
             "dashboard_session",
             "signal",
             "scorecard",
+            "builder_key",
         ),
         "persistent_oauth.caller_auth_method; chat.core.turn_identity (chat_turn rows, #709)",
     ),
@@ -457,6 +458,8 @@ _SPECS: dict[str, _Spec] = {
     "device_import_code": _from("oncofiles.database._device_sources", "IMPORT_CODES"),
     "calendar_sync_result": _from("oncofiles.database._calendar_sources", "SYNC_RESULTS"),
     "withings_status": _from("oncofiles.database._withings", "WITHINGS_STATUSES"),
+    "builder_key_kind": _from("oncofiles.builder_keys", "KINDS"),
+    "builder_key_scope": _from("oncofiles.builder_keys", "SCOPES"),
     "withings_pull_result": _from("oncofiles.database._withings", "WITHINGS_PULL_RESULTS"),
     "patient_member_role": _from("oncofiles.database._members", "MEMBER_ROLES"),
     "patient_member_status": _from("oncofiles.database._members", "MEMBER_STATUSES"),
@@ -554,6 +557,8 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("device_source_settings", "import_code"): "device_import_code",
     ("calendar_sources", "last_result"): "calendar_sync_result",
     ("withings_connections", "status"): "withings_status",
+    ("patient_tokens", "key_kind"): "builder_key_kind",
+    ("patient_tokens", "scope"): "builder_key_scope",
     ("withings_connections", "last_pull_result"): "withings_pull_result",
     ("newsletter_subscribers", "status"): "newsletter_status",
     ("oauth_tokens", "provider"): "oauth_provider",
@@ -988,6 +993,7 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "dashboard_session": ("Prihlásenie do dashboardu", "Dashboard sign-in"),
         "signal": ("Signal", "Signal"),
         "scorecard": ("Hodnotenie chatu (na pozadí)", "Chat scorecard (background)"),
+        "builder_key": ("Kľúč aplikácie", "Builder key"),
     },
     "mcp_client_kind": {
         "claude": ("Claude", "Claude"),
@@ -1252,6 +1258,13 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "done": ("Hotovo", "Done"),
         "failed": ("Nepodarilo sa", "Failed"),
         "interrupted": ("Prerušené reštartom", "Interrupted by a restart"),
+    },
+    "builder_key_kind": {
+        "live": ("Ostrý kľúč", "Live key"),
+        "test": ("Testovací kľúč", "Test key"),
+    },
+    "builder_key_scope": {
+        "read": ("Len na čítanie", "Read only"),
     },
     "withings_status": {
         "connected": ("Pripojené", "Connected"),

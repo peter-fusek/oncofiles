@@ -55,6 +55,20 @@ def viewer_tool_allowed() -> bool:
     return _current_tool_name.get() in VIEWER_TOOLS
 
 
+def builder_key_refusal(tool: str | None = None) -> str | None:
+    """#1386: the refusal code for the current call under a builder key, or
+    None (no key, or the tool is in the key's scope). ``tool`` defaults to the
+    current tool; an empty tool name is refused (fail closed)."""
+    from oncofiles import builder_keys
+    from oncofiles.persistent_oauth import builder_key_for_caller
+
+    key = builder_key_for_caller()
+    if key is None:
+        return None
+    name = _current_tool_name.get() if tool is None else tool
+    return builder_keys.tool_refusal(key, name or "")
+
+
 def _caller_bucket() -> str | None:
     """``caller:<keyed hash prefix>`` of the OAuth-bound account, else None."""
     try:
@@ -130,6 +144,21 @@ class PatientResolutionMiddleware(Middleware):
         except Exception:
             logger.warning("Patient resolution failed, defaulting to empty", exc_info=True)
 
+        # #1386: one bucket per builder key (never the patient's or another key's)
+        key_refusal = None
+        message = getattr(context, "message", None)
+        called_tool = str(getattr(message, "name", "") or "")
+        try:
+            from oncofiles.persistent_oauth import builder_key_for_caller
+
+            builder_key = builder_key_for_caller()
+            if builder_key is not None:
+                token_key = f"key:{builder_key.key_id}"
+                key_refusal = builder_key_refusal(called_tool)
+        except Exception:
+            logger.warning("builder key gate failed, refusing the call", exc_info=True)
+            key_refusal = "key_scope_insufficient"
+
         # Rate limit: prevent token abuse / credit depletion (#147)
         now = time.time()
         if token_key not in _tool_call_times:
@@ -148,11 +177,17 @@ class PatientResolutionMiddleware(Middleware):
             )
         _tool_call_times[token_key].append(now)
 
+        # #1386: a builder key outside its scope, or any review tool: refused
+        # before the tool runs (nothing is read or written).
+        if key_refusal is not None:
+            from oncofiles import builder_keys
+
+            logger.info("builder key call refused: %s", key_refusal)
+            return ToolResult(content=builder_keys.refusal_payload(key_refusal))
+
         # #1173: the bound patient is one the caller may only VIEW → only the
         # read-only viewer tools get it; any other tool sees no patient (the
         # sentinel), so a write tool can never act on it through the binding.
-        message = getattr(context, "message", None)
-        called_tool = str(getattr(message, "name", "") or "")
         viewer_member = None
         try:
             from oncofiles.constants import NO_PATIENT_ACCESS_SENTINEL

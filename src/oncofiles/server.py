@@ -8593,6 +8593,166 @@ async def api_public_links_revoke(request: Request) -> JSONResponse:
     return _public_links_response(result)
 
 
+# ── Builder keys (#1386 stage 1): the "Apps and keys" panel, owner only ──
+
+
+def _builder_keys_hidden(request: Request) -> bool:
+    """True while ``BUILDER_KEYS_ENABLED`` is off: the panel routes raise the
+    app's unknown-path 404 before anything else (env only: no header, no body,
+    no DB), as a disabled chat route does (#1023)."""
+    from oncofiles import builder_keys
+
+    return not builder_keys.enabled()
+
+
+def _builder_keys_response(result: dict) -> JSONResponse:
+    from oncofiles import builder_keys
+
+    if result.get("ok"):
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    code = str(result.get("code") or "bad_request")
+    return JSONResponse(
+        {"error": code},
+        status_code=builder_keys.STATUS_BY_CODE.get(code, 400),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@mcp.custom_route("/api/builder-keys", methods=["GET"])
+async def api_builder_keys(request: Request) -> JSONResponse:
+    """The patient's builder keys and legacy ``onco_*`` tokens (#1386); never a
+    key or a hash. Owner only (the #867 ACL, then the #921 write refusal:
+    an admin's read-only view and the operator bearer get 403 ``read_only``).
+    """
+    if _builder_keys_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    from oncofiles import builder_keys
+
+    try:
+        keys = await builder_keys.list_keys(db_inst, patient_id)
+        legacy = await builder_keys.list_legacy(db_inst, patient_id)
+    except Exception:
+        logger.exception("API builder-keys error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse(
+        {
+            "enabled": True,
+            "available": builder_keys.available(),
+            "keys": keys,
+            "legacy_tokens": legacy,
+            "scopes": list(builder_keys.SCOPES),
+            "expiry_days": list(builder_keys.EXPIRY_DAYS),
+            "default_expiry_days": builder_keys.DEFAULT_EXPIRY_DAYS,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@mcp.custom_route("/api/builder-keys/create", methods=["POST"])
+async def api_builder_keys_create(request: Request) -> JSONResponse:
+    """Create a builder key (#1386). Owner only. Body ``{patient_id, label,
+    scope: "read", expiry_days: 7|30|90}``. The answer is the only place the
+    key exists in clear (``no-store``)."""
+    if _builder_keys_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _members_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient, body = target
+    from oncofiles import builder_keys
+
+    try:
+        result = await builder_keys.create(
+            db_inst,
+            patient=patient,
+            owner_email=_get_dashboard_email(request),
+            expiry_days=body.get("expiry_days", builder_keys.DEFAULT_EXPIRY_DAYS),
+            scope=body.get("scope", builder_keys.SCOPE_READ),
+            label=body.get("label"),
+        )
+    except Exception:
+        logger.exception("API builder-keys create error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _builder_keys_response(result)
+
+
+@mcp.custom_route("/api/builder-keys/revoke", methods=["POST"])
+async def api_builder_keys_revoke(request: Request) -> JSONResponse:
+    """Revoke a builder key at once (#1386; soft). Owner only. Body
+    ``{patient_id, key_id}``."""
+    if _builder_keys_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _members_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient, body = target
+    from oncofiles import builder_keys
+
+    try:
+        result = await builder_keys.revoke(
+            db_inst,
+            patient=patient,
+            owner_email=_get_dashboard_email(request),
+            key_id=body.get("key_id"),
+        )
+    except Exception:
+        logger.exception("API builder-keys revoke error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _builder_keys_response(result)
+
+
+@mcp.custom_route("/api/builder-keys/revoke-legacy", methods=["POST"])
+async def api_builder_keys_revoke_legacy(request: Request) -> JSONResponse:
+    """Revoke one legacy ``onco_*`` token of the patient (#1386; soft,
+    ``is_active = 0``). Owner only. Body ``{patient_id, token_id}``."""
+    if _builder_keys_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _members_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient, body = target
+    from oncofiles import builder_keys
+
+    try:
+        result = await builder_keys.revoke_legacy(
+            db_inst,
+            patient=patient,
+            owner_email=_get_dashboard_email(request),
+            token_id=body.get("token_id"),
+        )
+    except Exception:
+        logger.exception("API builder-keys revoke-legacy error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _builder_keys_response(result)
+
+
 # ── Apple Health (#1305): ingest token, settings, export upload, phone push ──
 
 
