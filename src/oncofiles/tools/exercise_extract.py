@@ -6,7 +6,7 @@ model (``curated.llm_extract_exercise``), verify every item
 (``curated.verifier_exercise``) and, on a real write, store them through the
 phase 1 store (``db.insert_exercise_prescription``, ``link_exercise_source``)
 as ``unverified`` / ``spoken_transcript`` rows with ``extracted_by =
-llm-exercise-v2/<model>``.
+llm-exercise-v3/<model>``.
 
 The same bar as the clinical extractor (``tools.curated._start_clinical``):
 
@@ -26,6 +26,12 @@ The same bar as the clinical extractor (``tools.curated._start_clinical``):
   caller hash; never a value or a quote);
 * only ``transcript`` documents are read; any other category is skipped
   (``not_a_transcript``); a document with a page not assessed stores nothing.
+
+Dry-run A/B overrides (``thinking``, ``reasoning_marker``, ``timeout_s``,
+``model``): validated by ``llm_extract_call.validate_overrides``, refused on a
+real write (``refuse_overrides_on_write``), a ``model`` must be in the LiteLLM
+model list (``llm.model_refusal``, fail closed), and the effective values are
+echoed in the report ``settings`` (+ ``overrides``: only what the job set).
 
 Re-running a document: with ``replace=false`` a document that already has
 live ``llm-exercise*`` rows this extractor may replace is skipped
@@ -240,14 +246,27 @@ def _totals(report: list[dict]) -> dict:
 
 
 async def _exercise_job(
-    db, pid: str, docs: list[dict], skipped: list[dict], *, write: bool, replace: bool
+    db,
+    pid: str,
+    docs: list[dict],
+    skipped: list[dict],
+    *,
+    write: bool,
+    replace: bool,
+    overrides: dict | None = None,
 ) -> None:
     from oncofiles import config
     from oncofiles.curated import llm, llm_extract_call, verifier, verifier_exercise
     from oncofiles.curated.llm_extract_exercise import EXTRACTOR_VERSION
 
     started = time.monotonic()
-    cfg = llm_extract_call.settings()
+    overrides = {k: v for k, v in (overrides or {}).items() if v is not None}
+    if write and overrides:  # the tool refused already; never a write with overrides
+        raise ValueError("overrides are allowed only on a dry run")
+    cfg = llm_extract_call.settings(
+        overrides.get("thinking"), None, overrides.get("timeout_s"),
+        overrides.get("reasoning_marker"), model=overrides.get("model"),
+    )  # fmt: skip
     job = cur._reocr_jobs[pid]
     report: list[dict] = list(skipped)
     try:
@@ -284,7 +303,7 @@ async def _exercise_job(
         job.update(state="done", report={
             "dry_run": not write, "extractor": EXTRACTOR_VERSION,
             "verifier": verifier_exercise.VERIFIER_VERSION, "dob_known": bool(births),
-            "settings": cfg.report(), "replace": replace,
+            "settings": {**cfg.report(), "overrides": overrides}, "replace": replace,
             "timing": cur._timing(started, report, 1),
             "warnings": llm_extract_call.merge_warnings(report),
             "totals": _totals(report), "documents": report,
@@ -347,7 +366,18 @@ async def _audit_write(db, pid: str, job: dict) -> None:
         logger.exception("could not write the activity_log row for an exercise extraction")
 
 
-async def _start(ctx: Context, document_ids, patient_slug, *, write: bool, replace: bool) -> str:
+async def _start(
+    ctx: Context,
+    document_ids,
+    patient_slug,
+    *,
+    write: bool,
+    replace: bool,
+    thinking: str | None = None,
+    reasoning_marker: str | None = None,
+    timeout_s: int | None = None,
+    model: str | None = None,
+) -> str:
     from oncofiles import config
     from oncofiles.curated import llm
     from oncofiles.curated.llm_extract_exercise import EXTRACTOR_VERSION
@@ -360,12 +390,25 @@ async def _start(ctx: Context, document_ids, patient_slug, *, write: bool, repla
         return json.dumps({"error": str(exc)})
     if not isinstance(replace, bool):
         return json.dumps({"error": "replace must be true or false"})
+    from oncofiles.curated import llm_extract_call
+
+    try:  # dry-run A/B only: a write never takes an override
+        llm_extract_call.refuse_overrides_on_write(
+            write=write, thinking=thinking, reasoning_marker=reasoning_marker,
+            timeout_s=timeout_s, model=model,
+        )  # fmt: skip
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)})
+    overrides = {"thinking": thinking, "reasoning_marker": reasoning_marker,
+                 "timeout_s": timeout_s, "model": model}  # fmt: skip
     if config.LLM_EXERCISE_EXTRACT_DISABLED:
         return json.dumps({"error": "disabled by LLM_EXERCISE_EXTRACT_DISABLED=true"})
     if not llm.configured():
         return json.dumps({"error": "local model not configured (LOCAL_LLM_BASE_URL/MODEL)"})
     if not (patient_slug or "").strip():
         return json.dumps({"error": "patient_slug is required"})
+    if refusal := await cur._model_override_refusal(model):
+        return json.dumps(refusal)
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
     try:
@@ -434,13 +477,21 @@ async def _start(ctx: Context, document_ids, patient_slug, *, write: bool, repla
     # The task copies the current context: the WHOLE job runs local-only.
     with local_only("curated exercise extraction"):
         job["task"] = asyncio.create_task(
-            _exercise_job(db, pid, docs, skipped, write=write, replace=replace)
+            _exercise_job(
+                db, pid, docs, skipped, write=write, replace=replace, overrides=overrides
+            )  # fmt: skip
         )
     return json.dumps({k: v for k, v in job.items() if k != "task"}, ensure_ascii=False)
 
 
 async def curated_exercise_extract_preview(
-    ctx: Context, document_ids: list[int], patient_slug: str | None = None
+    ctx: Context,
+    document_ids: list[int],
+    patient_slug: str | None = None,
+    thinking: str | None = None,
+    reasoning_marker: str | None = None,
+    timeout_s: int | None = None,
+    model: str | None = None,
 ) -> str:
     """DRY RUN (admin): which exercises the LOCAL model reads from visit
     transcripts (#1353), checked by a generic verifier. Writes NOTHING.
@@ -451,8 +502,17 @@ async def curated_exercise_extract_preview(
     that map to an exercise code; never a quote or a value. Explicit
     ``document_ids`` (max 10), ``patient_slug`` required. Runs in the
     background; poll curated_reocr_status (kind ``exercise_preview``).
+
+    Per-job A/B overrides on the same document (null = the configured
+    production setting): ``thinking`` "on" / "off", ``reasoning_marker``
+    "on" / "off", ``timeout_s`` (30-900), ``model`` (a LiteLLM alias of this
+    key's model list). Echoed in the report ``settings``. Each page lists per
+    model call (``parts``) the items it returned, its completion tokens and
+    its finish reason, so an empty answer is visible part by part.
     """
-    return await _start(ctx, document_ids, patient_slug, write=False, replace=False)
+    return await _start(ctx, document_ids, patient_slug, write=False, replace=False,
+                        thinking=thinking, reasoning_marker=reasoning_marker,
+                        timeout_s=timeout_s, model=model)  # fmt: skip
 
 
 async def curated_exercise_extract(
@@ -461,6 +521,10 @@ async def curated_exercise_extract(
     patient_slug: str | None = None,
     dry_run: bool = True,
     replace: bool = False,
+    thinking: str | None = None,
+    reasoning_marker: str | None = None,
+    timeout_s: int | None = None,
+    model: str | None = None,
 ) -> str:
     """Extract exercise programs from visit transcripts with the LOCAL model
     and store them (admin, #1353).
@@ -478,9 +542,13 @@ async def curated_exercise_extract(
     unverified / machine rows soft-deleted; verified or corrected rows are
     never touched. Explicit ``document_ids`` (max 10), ``patient_slug``
     required. Runs in the background; poll curated_reocr_status (kind
-    ``exercise_extract``).
+    ``exercise_extract``). ``thinking`` / ``reasoning_marker`` /
+    ``timeout_s`` / ``model``: dry-run A/B overrides as on the preview,
+    refused with dry_run=false.
     """
-    return await _start(ctx, document_ids, patient_slug, write=not dry_run, replace=replace)
+    return await _start(ctx, document_ids, patient_slug, write=not dry_run, replace=replace,
+                        thinking=thinking, reasoning_marker=reasoning_marker,
+                        timeout_s=timeout_s, model=model)  # fmt: skip
 
 
 def register(mcp):

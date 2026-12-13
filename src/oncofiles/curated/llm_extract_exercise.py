@@ -42,6 +42,7 @@ import json
 import re
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass, field
 
 from oncofiles import cloud_guard
 from oncofiles.curated import llm
@@ -51,7 +52,8 @@ from oncofiles.curated.llm_extract import _text
 from oncofiles.curated.llm_extract_call import AnswerError, PageResult
 from oncofiles.curated.ocr_markers import strip_charts_pages
 
-EXTRACTOR_VERSION = "llm-exercise-v2"  # v2: renamed speakers, tail context, example 5
+EXTRACTOR_VERSION = "llm-exercise-v3"  # v3: speakers not labelled by role, example 6
+# v2: renamed speakers, tail context, example 5
 EXTRACTOR_FAMILY = "llm-exercise"  # prefix of every version: re-extraction scope
 CALLER = "extract_exercise"
 METHOD = "stored_sidecar_text"
@@ -167,6 +169,19 @@ _EX5 = "\n".join(
         "[00:14:36] Speaker 1: To je tým, že sa prehýbate v drieku, nechoďte až tak vysoko.",
     ]
 )
+# Speakers are not labelled by role: the patient is a NAMED speaker who names
+# and asks for the exercise; "Speaker 2" demonstrates and doses it, "Speaker 3"
+# adds a correction.
+_EX6 = "\n".join(
+    [
+        "[00:21:05] Marek: Môžeme ešte ten bočný plank, čo som doma skúšal?",
+        "[00:21:09] Speaker 2: Jasné, bočný plank. Ľahni si na bok, opri sa o lakeť.",
+        "[00:21:16] Marek: Takto?",
+        "[00:21:18] Speaker 2: Hej, a panvu hore. 10 sekúnd držíme, 5 sekúnd pauza, 3x na obe "
+        "strany, dve série.",
+        "[00:21:31] Speaker 3: A nepadaj s bokom dole.",
+    ]
+)
 
 EXAMPLES: list[tuple[str, dict]] = [
     (
@@ -260,14 +275,40 @@ EXAMPLES: list[tuple[str, dict]] = [
             ]
         },
     ),
+    (
+        _EX6,
+        {
+            KIND: [
+                _item(
+                    name_as_spoken="bočný plank",
+                    exercise_name_proposed="side plank",
+                    position="na bok",
+                    side="both",
+                    hold_s=10,
+                    rest_s=5,
+                    reps_per_side=3,
+                    dose_as_spoken="3x na obe strany, dve série",
+                    instructions=["Ľahni si na bok, opri sa o lakeť.", "a panvu hore."],
+                    mistakes=["nepadaj s bokom dole"],
+                    evidence="10 sekúnd držíme, 5 sekúnd pauza, 3x na obe strany, dve série.",
+                    offset="00:21:18",
+                )
+            ]
+        },
+    ),
 ]
 
 _INSTRUCTIONS = """You copy a physiotherapist's exercise instructions from ONE part of the \
 transcript of a recorded visit (speech to text, Slovak, Czech or English). Every line is one \
-speaker turn: "[hh:mm:ss] Speaker N: words" or "[hh:mm:ss] Name: words". Speech to text \
-mishears words and splits sentences: an exercise is often named in one turn and explained, \
+speaker turn: "[hh:mm:ss] Speaker N: words" or "[hh:mm:ss] Name: words". Speakers are NOT \
+labelled by role: the therapist is whoever demonstrates, instructs, counts or doses; the patient \
+may be a named speaker who also names or asks for an exercise ("Can we do the bridge now?"). \
+An exercise the patient names or asks for counts when a therapist then leads or doses it. \
+Speech to text mishears words and splits sentences: an exercise is often named in one \
+turn and explained, \
 corrected and dosed over the next short turns, with the patient's questions in between. \
-Collect such turns into ONE item; a loosely or wrongly heard name still counts.
+Collect such turns from the whole conversation around it into ONE item; a loosely or wrongly \
+heard name still counts.
 
 Return ONLY a JSON object {"exercises": [...]}, one item per exercise the therapist prescribes, \
 each with every field below (null or [] when not said):
@@ -292,7 +333,7 @@ Rules:
 1. Copy, never compute, convert or translate: never turn minutes into seconds or a range into \
 one number, never add a number nobody said.
 2. Skip conversation unrelated to exercises (greetings, weekend, scheduling, payment, \
-symptoms). Skip what the patient says unless the therapist prescribes it.
+symptoms). Skip an exercise only mentioned that nobody then leads, explains or doses.
 3. Never recommend, rank or add an exercise or a dose.
 4. Context lines only help: never take an item, a quote or evidence from them.
 5. A part without a prescribed exercise gives {"exercises": []}.
@@ -310,8 +351,9 @@ def _build_prompt() -> str:
 
 SYSTEM_PROMPT = _build_prompt()
 # Prompt-size guard (as the clinical extractor's, tested): with the answer
-# budget and a part of a page this stays well inside a 32k context.
-MAX_SYSTEM_PROMPT_CHARS = 8_000
+# budget and a part of a page this stays well inside a 32k context
+# (``llm_extract_clinical.CONTEXT_TOKENS``; v3 raised it for example 6).
+MAX_SYSTEM_PROMPT_CHARS = 9_000
 
 
 # ── answer parsing and normalisation ─────────────────────────────────────
@@ -410,18 +452,25 @@ def _structured_output() -> bool:
 # ── extraction ───────────────────────────────────────────────────────────
 
 
+@dataclass
+class ExercisePageResult(PageResult):
+    """A page result with one diagnostics entry per model call (``parts``)."""
+
+    parts: list[dict] = field(default_factory=list)
+
+
 def extract_page(
     text: str,
     *,
     page_number: int,
     chat: Callable[..., str] | None = None,
     cfg: xcall.CallSettings | None = None,
-) -> PageResult:
+) -> ExercisePageResult:
     """Blocking. Candidate items of one transcript page (not yet verified).
     ``text`` is the stored page text; the model reads it turn by turn."""
     if not cloud_guard.local_only_job():
         raise cloud_guard.CloudForbiddenError("llm_extract_exercise must run inside local_only()")
-    res = PageResult(page_number=page_number)
+    res = ExercisePageResult(page_number=page_number)
     view = vx.model_text(vx.parse_turns(text))
     if not view.strip():
         return res
@@ -432,6 +481,7 @@ def extract_page(
         cfg=cfg or xcall.settings(), chat=chat, label="exercise extract",
         density=EXERCISE_DENSITY, caller=CALLER,
     )  # fmt: skip
+    _note_parts(res, parts, called=True)
     if parts is None:
         return res
     for part in parts:  # 1 part, or several after a split
@@ -445,6 +495,27 @@ def extract_page(
             res.candidates.append(cand)
     xcall.finish_candidates(res)
     return res
+
+
+def _note_parts(res: PageResult, parts: list | None, called: bool) -> None:
+    """Per model call that read text of the page (each split part, else the
+    one page call): ``items_returned`` (raw items of its answer; None when
+    the call was not assessed), its completion tokens and finish reason, so
+    an empty answer shows part by part. Counts and codes only."""
+    counts = [len(p.parsed[KIND]) for p in parts or []]
+    if res.split:
+        res.parts = [
+            {
+                "items_returned": counts[i] if i < len(counts) else None,
+                "completion_tokens": c.get("completion_tokens"),
+                "finish": c.get("finish_reason"),
+            }  # fmt: skip
+            for i, c in enumerate(res.split_chunks)
+        ]
+    elif called:
+        res.parts = [{"items_returned": counts[0] if counts else None,
+                      "completion_tokens": res.completion_tokens,
+                      "finish": res.finish_reason}]  # fmt: skip
 
 
 def _dedupe(items: list[dict]) -> tuple[list[dict], int]:
@@ -487,7 +558,7 @@ def extract_document(
             continue
         pr = extract_page(text, page_number=number, chat=chat, cfg=cfg)
         results.append(pr)
-        page_diag[str(number)] = pr.diagnostics()
+        page_diag[str(number)] = {**pr.diagnostics(), "parts": list(pr.parts)}
         seconds += pr.seconds
         dropped.update(pr.dropped)
         truncated += pr.truncated

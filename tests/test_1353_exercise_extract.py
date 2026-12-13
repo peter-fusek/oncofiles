@@ -36,17 +36,23 @@ OTHER_UUID = "00000000-0000-4000-8000-000000013532"
 OTHER_SLUG = "other-exercise-extract"
 DOB = "2027-01-02"  # invented
 DAY = "2027-05-14"  # the invented visit date
-DEAD_BUG, SIDE_STEP, WEIGHT_SHIFT, CHATTER, BRIDGE = (page for page, _ in lx.EXAMPLES)
+DEAD_BUG, SIDE_STEP, WEIGHT_SHIFT, CHATTER, BRIDGE, SIDE_PLANK = (p for p, _ in lx.EXAMPLES)
 ANSWERS = dict(lx.EXAMPLES)
 _VIEW_LINE = re.compile(r"^\[(?P<time>[^\]]+)\] Speaker (?P<spk>\S+): (?P<text>.*)$")
+_NAMED_LINE = re.compile(r"^\[(?P<time>[^\]]+)\] (?P<name>[A-Z][a-z]+): (?P<text>.*)$")
 
 
 def stored(view: str) -> str:
-    """A worked-example page in the shape a recording app exports it."""
+    """A worked-example page in the shape a recording app exports it: a
+    numbered speaker's marker line, or a time and a renamed speaker."""
     out = []
     for line in view.split("\n"):
-        m = _VIEW_LINE.match(line)
-        out += [f"Speaker {m['spk']} {m['time']}", m["text"]] if m else [line]
+        if m := _VIEW_LINE.match(line):
+            out += [f"Speaker {m['spk']} {m['time']}", m["text"]]
+        elif m := _NAMED_LINE.match(line):
+            out += [f"{m['time']} {m['name']}", m["text"]]
+        else:
+            out.append(line)
     return "\n".join(out)
 
 
@@ -86,7 +92,7 @@ def _cand(**raw) -> dict:
 
 
 def test_every_worked_example_verifies_without_a_single_drop():
-    assert lx.EXTRACTOR_VERSION == "llm-exercise-v2"
+    assert lx.EXTRACTOR_VERSION == "llm-exercise-v3"
     assert lx.EXTRACTOR_VERSION.startswith(lx.EXTRACTOR_FAMILY)
     assert len(lx.SYSTEM_PROMPT) < lx.MAX_SYSTEM_PROMPT_CHARS
     items = 0
@@ -98,15 +104,39 @@ def test_every_worked_example_verifies_without_a_single_drop():
             verdict = vx.verify_item(_cand(**raw), index=index)
             assert verdict.item is not None and not verdict.dropped, verdict.dropped
             item = verdict.item
-            for field in ("sets", "reps", "steps", "hold_s", "transition_s"):
+            for field in ("sets", "reps", "reps_per_side", "steps", "hold_s", "transition_s",
+                          "rest_s"):  # fmt: skip
                 if raw.get(field) is not None:
                     assert item[field] == raw[field], field
             assert item["instructions"] == raw["instructions"]
             assert item["mistakes"] == raw["mistakes"]
             assert item["source_offset_s"] == vx.parse_offset(raw["offset"])
             items += 1
-    assert items == len(["dead bug", "side step", "weight shift", "bridge"])
+    assert items == len(["dead bug", "side step", "weight shift", "bridge", "side plank"])
     assert _example_answer(CHATTER) == {"exercises": []}
+
+
+def test_prompt_and_context_size_guard():
+    from oncofiles.curated import llm_extract_clinical as lc
+
+    assert len(lx.SYSTEM_PROMPT) < lx.MAX_SYSTEM_PROMPT_CHARS
+    cap = lx.MAX_SYSTEM_PROMPT_CHARS / lc.CHARS_PER_TOKEN
+    assert cap + config.LLM_EXTRACT_ANSWER_BUDGET + lc.PAGE_TOKEN_ALLOWANCE < lc.CONTEXT_TOKENS
+
+
+def test_speakers_are_not_labelled_by_role():
+    """v3: the prompt never assumes a therapist label and keeps "never recommend"."""
+    assert "NOT labelled by role" in lx.SYSTEM_PROMPT
+    assert "Skip what the patient says" not in lx.SYSTEM_PROMPT
+    assert "Never recommend, rank or add an exercise or a dose." in lx.SYSTEM_PROMPT
+    # example 6: a NAMED patient asks for the exercise, "Speaker 2" doses it
+    lines = SIDE_PLANK.split("\n")
+    assert _NAMED_LINE.match(lines[0]) and "bočný plank" in lines[0]
+    (item,) = ANSWERS[SIDE_PLANK]["exercises"]
+    turn = next(line for line in lines if item["offset"] in line)
+    assert "Speaker 2:" in turn
+    turns = vx.parse_turns(stored(SIDE_PLANK))
+    assert turns[0].label == "Marek" and turns[0].speaker is None
 
 
 def test_examples_are_invented_dialogue_without_dates():
@@ -388,7 +418,7 @@ async def test_a_write_stores_unverified_rows_linked_to_their_transcript(env, mo
     for r in rows:
         assert r["verification"] == "unverified"
         assert "spoken_transcript" in r["unverified_reasons"]
-        assert r["extracted_by"] == "llm-exercise-v2/mock-model"
+        assert r["extracted_by"] == "llm-exercise-v3/mock-model"
         assert r["prescribed_date"] == DAY and r["page_number"] == 1
     side = next(r for r in rows if r["exercise_code"] == "banded_side_step")
     assert (side["sets"], side["steps"], side["side"]) == (2, 10, "both")
@@ -434,7 +464,7 @@ async def test_rerun_needs_replace_and_never_touches_a_verified_row(env, monkeyp
     assert next(r for r in live if r["id"] == dead["id"])["verification"] == "verified"
     every = await _rows(db, source_document_id=9001, include_deleted=True)
     gone = [r for r in every if r["deleted_at"]]
-    assert [r["deleted_by"] for r in gone] == ["replace by llm-exercise-v2"]
+    assert [r["deleted_by"] for r in gone] == ["replace by llm-exercise-v3"]
 
 
 async def test_a_page_not_assessed_stores_nothing(env, monkeypatch):
@@ -493,3 +523,124 @@ def test_operator_surface_and_prestore_kind():
         assert name in tool_surface.OPERATOR_TOOLS and name not in tool_surface.USER_TOOLS
     assert "exercise" in pre_store.JOBS
     assert pre_store.NAME_RE.fullmatch("oncofiles-20270101T000000000000Z-exercise.db")
+
+
+# ── dry-run A/B overrides and per-part diagnostics (llm-exercise-v3) ────
+
+
+def _counting_chat(system, user, info=None, **kw):
+    """The example answers, with completion tokens like a real server."""
+    answer = _split_chat(system, user, info=info, **kw)
+    if info is not None:
+        info["completion_tokens"] = 7
+    return answer
+
+
+def test_part_diagnostics_of_an_unsplit_page():
+    with local_only("test"):
+        out = lx.extract_document([(1, stored(DEAD_BUG))], chat=_counting_chat)
+    parts = out["page_diagnostics"]["1"]["parts"]
+    assert parts == [{"items_returned": 1, "completion_tokens": 7, "finish": "stop"}]
+
+
+def test_part_diagnostics_show_each_empty_part_of_a_split_page():
+    turns = 60  # more than the proactive split's line count, all before the example
+    filler = [f"[{vx.hms(m * 20)}] Speaker 2: Dobre." for m in range(turns)]
+    page = "\n".join([*filler, SIDE_PLANK])
+    with local_only("test"):
+        out = lx.extract_document([(1, stored(page))], chat=_counting_chat)
+    diag = out["page_diagnostics"]["1"]
+    assert diag["split"] is True and diag["split_trigger"] == "proactive"
+    parts = diag["parts"]
+    assert len(parts) == diag["chunk_count"] > 1
+    assert all(p["finish"] == "stop" and p["completion_tokens"] == 7 for p in parts)
+    *empty, last = [p["items_returned"] for p in parts]
+    assert not any(empty) and last
+    dumped = json.dumps(diag, ensure_ascii=False)
+    assert "plank" not in dumped and "Marek" not in dumped  # counts and codes only
+
+
+async def test_preview_overrides_are_echoed_and_sent(env, monkeypatch):
+    seen: list[str] = []
+
+    async def allowed(model):
+        seen.append(model)
+        return None
+
+    monkeypatch.setattr(cur, "_model_override_refusal", allowed)
+    monkeypatch.setattr(llm, "chat", _split_chat)
+    out = json.loads(
+        await tool.curated_exercise_extract_preview(
+            env["ctx"],
+            [9002],
+            env["slug"],
+            thinking="on",
+            reasoning_marker="off",
+            timeout_s=120,
+            model="bench-model",
+        )  # fmt: skip
+    )
+    assert out["kind"] == "exercise_preview", out
+    await asyncio.wait_for(cur._reocr_jobs[PRIMARY_TEST_UUID]["task"], 10)
+    job = cur._reocr_jobs[PRIMARY_TEST_UUID]
+    assert job["state"] == "done", job
+    settings = job["report"]["settings"]
+    assert settings["thinking"] == "on" and settings["reasoning_marker"] == "off"
+    assert settings["timeout_s"] == 120 and settings["model"] == "bench-model"
+    assert settings["overrides"] == {
+        "thinking": "on", "reasoning_marker": "off", "timeout_s": 120, "model": "bench-model",
+    }  # fmt: skip
+    assert seen == ["bench-model"]
+    assert calls and all(kw["model"] == "bench-model" and kw["thinking"] is True for kw in calls)
+    assert all(kw["timeout"] == 120 and kw["reasoning_marker"] is False for kw in calls)
+    (doc,) = job["report"]["documents"]
+    (page_diag,) = doc["page_diagnostics"].values()
+    (part,) = page_diag["parts"]
+    assert part["items_returned"] == len(ANSWERS[WEIGHT_SHIFT]["exercises"])
+
+
+async def test_no_override_keeps_the_production_settings(env, monkeypatch):
+    monkeypatch.setattr(llm, "chat", _split_chat)
+    await tool.curated_exercise_extract_preview(env["ctx"], [9002], env["slug"])
+    await asyncio.wait_for(cur._reocr_jobs[PRIMARY_TEST_UUID]["task"], 10)
+    job = cur._reocr_jobs[PRIMARY_TEST_UUID]
+    assert job["report"]["settings"]["overrides"] == {}
+    assert calls and all("model" not in kw for kw in calls)
+
+
+@pytest.mark.parametrize(
+    "override",
+    [{"thinking": "on"}, {"reasoning_marker": "off"}, {"timeout_s": 60}, {"model": "bench-model"}],
+)
+async def test_overrides_are_refused_on_a_write(env, override):
+    out = json.loads(
+        await tool.curated_exercise_extract(
+            env["ctx"], [9002], env["slug"], dry_run=False, **override
+        )
+    )
+    assert "only on a dry run" in out["error"]
+    assert PRIMARY_TEST_UUID not in cur._reocr_jobs and env["copies"] == []
+    assert await _rows(env["db"]) == []
+
+
+@pytest.mark.parametrize(
+    "override",
+    [{"thinking": "maybe"}, {"reasoning_marker": "yes"}, {"timeout_s": 5}, {"timeout_s": True},
+     {"model": "bad model id!"}],
+)  # fmt: skip
+async def test_invalid_overrides_are_refused(env, override):
+    out = json.loads(
+        await tool.curated_exercise_extract_preview(env["ctx"], [9002], env["slug"], **override)
+    )
+    assert "error" in out and PRIMARY_TEST_UUID not in cur._reocr_jobs
+
+
+async def test_a_model_not_in_the_litellm_list_is_refused(env, monkeypatch):
+    monkeypatch.setattr(llm, "model_refusal", lambda model: "model_not_allowed")
+    out = json.loads(
+        await tool.curated_exercise_extract(
+            env["ctx"], [9002], env["slug"], dry_run=True, model="bench-model"
+        )
+    )
+    assert out["error"] == "model_not_allowed"
+    assert PRIMARY_TEST_UUID not in cur._reocr_jobs
