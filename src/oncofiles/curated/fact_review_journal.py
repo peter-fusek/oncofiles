@@ -27,6 +27,10 @@ entry per fact::
 * ``at``: UTC time of the review (newer wins in a conflict);
 * ``by``: a keyed caller hash prefix (``secrets_keys.caller_email_hash``) or
   the credential kind (``operator``, ``patient``, ``local``), never an e-mail.
+  Since #1388 the channel is in front: ``asst-<hash prefix | credential>`` for
+  a review an AI assistant made through an MCP tool for the person,
+  ``dash-<hash prefix>`` for the person's own dashboard action; an entry
+  without a prefix (written before) came from the MCP tools too.
 
 **Lesion link decisions (#1108).** A second front-matter line, key
 ``lesion_link_review``, holds a person's confirm / reject decisions on lesion
@@ -133,15 +137,27 @@ def normalise_at(value) -> str | None:
     return None
 
 
+def _hash_token(rest: str) -> str:
+    """The first twelve hex characters of a keyed hash, else ``unkeyed``."""
+    token = re.sub(r"[^0-9a-f]", "", rest.lower())[:12] if rest != "unkeyed" else ""
+    return token or "unkeyed"
+
+
 def by_of(agent_user: str | None) -> str:
     """The ``by`` field: a keyed hash prefix or the credential kind, never an e-mail."""
     agent = (agent_user or "").strip()
     kind, _, rest = agent.partition(":")
     if kind == "user":  # "user:<keyed hash>" (or "user:unkeyed" without a key)
-        token = re.sub(r"[^0-9a-f]", "", rest.lower())[:12] if rest != "unkeyed" else ""
-        return token or "unkeyed"
+        return _hash_token(rest)
     if kind == "mcp-bearer" and rest in ("operator", "patient"):
         return rest
+    if kind == "assistant":  # #1388: "assistant:<client kind>:<keyed hash | credential>"
+        who = rest.partition(":")[2]
+        if who in ("operator", "patient", "local"):
+            return f"asst-{who}"
+        return f"asst-{_hash_token(who)}"
+    if kind == "dashboard":  # "dashboard:<keyed hash>" (the person's own action)
+        return f"dash-{_hash_token(rest)}"
     if kind == "journal" and _BY_RE.match(rest or ""):
         return rest
     return "local" if agent in ("", "local") else "unknown"

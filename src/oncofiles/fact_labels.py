@@ -25,6 +25,15 @@ Facts an AI assistant entered through ``add_clinical_record`` (#1387,
 ``extracted_by = assistant:<client kind>``) have ``method = "assistant"`` and,
 unless a person verified or corrected them, their own label: entered by the
 assistant, never checked against a document (never "machine-verified").
+
+Who reviewed a ``verified`` / ``corrected`` fact (#1388): the label names the
+channel when the row says it (``review_channel`` of its ``updated_by``). A
+review made through an MCP tool (Claude.ai, ChatGPT, Claude Code, …) is made
+by an AI assistant acting for the signed-in person, so it is labelled "via an
+AI assistant", never "by a person"; only a person's own dashboard action
+(``dashboard:<hash>``) is "by a person". Without a known channel (a reader
+that does not select ``updated_by``) the label is neutral ("confirmed in a
+review"). The DB ``verification`` values are unchanged.
 """
 
 from __future__ import annotations
@@ -69,8 +78,14 @@ _LABELS = {
                             "sk": "z vášho kalendára, neoverené"},
     "assistant_unverified": {"en": "entered by the assistant, not verified",
                              "sk": "zadané asistentom, neoverené"},
-    "verified": {"en": "verified by a person", "sk": "overené človekom"},
-    "corrected": {"en": "corrected by a person", "sk": "opravené človekom"},
+    "verified": {"en": "confirmed in a review", "sk": "potvrdené pri kontrole"},
+    "corrected": {"en": "corrected in a review", "sk": "opravené pri kontrole"},
+    "verified_person": {"en": "verified by a person", "sk": "overené človekom"},
+    "corrected_person": {"en": "corrected by a person", "sk": "opravené človekom"},
+    "verified_assistant": {"en": "confirmed via an AI assistant",
+                           "sk": "potvrdené cez AI asistenta"},
+    "corrected_assistant": {"en": "corrected via an AI assistant",
+                            "sk": "opravené cez AI asistenta"},
     "device": {"en": "measured by a device", "sk": "namerané zariadením"},
 }  # fmt: skip
 # device values count like machine-verified ones (#1304): read from the device
@@ -116,10 +131,53 @@ def method_of(extracted_by: str | None) -> str | None:
     return "rule" if eb.startswith("rule") else None
 
 
-def verification_label(verification: str | None, extracted_by: str | None) -> dict | None:
-    """``{"en": …, "sk": …}`` for a verification state; LLM rows get their own."""
+# Review channels (#1388): who stood behind a verify / correct.
+CHANNEL_ASSISTANT = "assistant"  # an AI assistant through an MCP tool, for the person
+CHANNEL_PERSON = "person"  # the person's own dashboard action
+REVIEW_CHANNELS = (CHANNEL_ASSISTANT, CHANNEL_PERSON)
+# agent_user prefixes of the MCP review tools: ``assistant:`` since #1388; the
+# older ``user:`` / ``mcp-bearer:`` / ``local`` values were written by the same
+# MCP tools (the only review path then), so they are assistant reviews too
+_ASSISTANT_PREFIXES = ("assistant:", "user:", "mcp-bearer:")
+# journal entries' ``by`` (fact_review_journal.by_of): ``dash-…`` = dashboard
+JOURNAL_PERSON_PREFIX = "dash-"
+
+
+def review_channel(reviewed_by: str | None) -> str | None:
+    """``assistant`` | ``person`` | None (unknown) for a fact row's
+    ``updated_by`` (the agent of its last review). A row restored from the
+    Drive journal (``journal:<by>``) keeps the channel of the entry: ``dash-…``
+    is a person, every other journal ``by`` (``asst-…`` and the older hash or
+    credential values, all written by the MCP tools) an assistant."""
+    agent = str(reviewed_by or "").strip()
+    if not agent:
+        return None
+    if agent.startswith("dashboard:"):
+        return CHANNEL_PERSON
+    if agent.startswith("journal:"):
+        by = agent[len("journal:") :]
+        if not by:
+            return None
+        return CHANNEL_PERSON if by.startswith(JOURNAL_PERSON_PREFIX) else CHANNEL_ASSISTANT
+    if agent.startswith(_ASSISTANT_PREFIXES) or agent == "local":
+        return CHANNEL_ASSISTANT
+    return None
+
+
+def verification_label(
+    verification: str | None, extracted_by: str | None, reviewed_by: str | None = None
+) -> dict | None:
+    """``{"en": …, "sk": …}`` for a verification state; LLM rows get their own.
+
+    ``reviewed_by`` (the row's ``updated_by``) names the channel of a
+    ``verified`` / ``corrected`` state (#1388, :func:`review_channel`); None
+    gives the neutral label, never "by a person"."""
     if not verification:
         return None
+    if verification in ("verified", "corrected"):
+        channel = review_channel(reviewed_by)
+        key = f"{verification}_{channel}" if channel else verification
+        return dict(_LABELS[key])
     llm = is_llm(extracted_by)
     if is_assistant(extracted_by) and verification in ("machine", "unverified"):
         # never checked against a document: not even a stray 'machine' says so
@@ -162,7 +220,9 @@ def label_row(row: dict, *, verification_key: str = "verification") -> dict:
     """Add ``method`` and ``verification_label`` (from ``extracted_by``)."""
     eb = row.get("extracted_by")
     row["method"] = method_of(eb)
-    row["verification_label"] = verification_label(row.get(verification_key), eb)
+    row["verification_label"] = verification_label(
+        row.get(verification_key), eb, row.get("updated_by")
+    )
     return row
 
 
@@ -241,6 +301,8 @@ def group_llm(
         item["sources"].append(source)
         if _RANK.get(row.get("verification"), 3) < _RANK.get(item.get("verification"), 3):
             item["verification"] = row.get("verification")
+            if "updated_by" in row or "updated_by" in item:  # the channel of that review
+                item["updated_by"] = row.get("updated_by")
     for item in groups.values():
         item["per_document"] = False
         label_row(item)

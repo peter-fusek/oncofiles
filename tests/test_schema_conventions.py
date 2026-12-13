@@ -623,7 +623,7 @@ def test_vocab_reuses_existing_constants():
     assert vocab.codes("document_category") == {c.value for c in DocumentCategory}
     assert vocab.codes("provenance_activity") == PROVENANCE_ACTIVITIES
     assert vocab.codes("treatment_cycle_status") == set(CYCLE_STATUSES)
-    assert vocab.label("verification", "verified", "en") == "verified by a person"
+    assert vocab.label("verification", "verified", "en") == "confirmed in a review"  # #1388
     assert [r for r in vocab.rows() if r[:2] == ("verification", "machine")]
 
 

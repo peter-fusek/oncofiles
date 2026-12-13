@@ -15,6 +15,15 @@ by re-extraction (``replace_document_facts``) and count in statistics.
   normalised email, #590/#604), never the plaintext email; callers without an
   email are recorded by their kind of credential (``mcp-bearer:operator``,
   ``mcp-bearer:patient``, ``local``).
+* #1388: the three review tools record the CHANNEL truthfully. Through MCP the
+  call is made by an AI assistant acting for the signed-in person, so their
+  agent is ``assistant:<client kind>:<keyed email hash | credential kind>``
+  (``_review_agent``; client kind = ``persistent_oauth.caller_client_kind``:
+  claude | chatgpt | loopback | bearer | stdio | other, else ``unknown``), the
+  activity_log row carries ``actor: via_assistant`` + ``client_kind``, the
+  Drive journal ``by`` is ``asst-…`` and the label says "via an AI assistant"
+  (``fact_labels.review_channel``), never "by a person". The DB
+  ``verification`` values stay ``verified`` / ``corrected``.
 * #1052: for a fact on a curated mirror row the review is also journaled into
   the source document's Drive sidecar (front-matter key ``fact_review``,
   ``curated/fact_review_journal.py``) through the ``fact_review_outbox``; the
@@ -75,6 +84,34 @@ def _agent_user() -> str:
     return "local"
 
 
+# activity_log ``actor`` of the review tools (#1388): an MCP call is made by an
+# AI assistant on the signed-in person's behalf
+ACTOR_VIA_ASSISTANT = "via_assistant"
+_CLIENT_KINDS = ("claude", "chatgpt", "loopback", "bearer", "stdio", "other")  # usage.CLIENT_KINDS
+
+
+def _client_kind() -> str:
+    """The verified MCP client kind of this call (a code), else ``unknown``."""
+    try:
+        from oncofiles.persistent_oauth import caller_client_kind
+
+        kind = caller_client_kind()
+    except Exception:
+        kind = ""
+    return kind if kind in _CLIENT_KINDS else "unknown"
+
+
+def _review_agent() -> str:
+    """The agent of a verify / unverify / correct made through MCP (#1388):
+    ``assistant:<client kind>:<who>``, ``<who>`` = the keyed email hash or the
+    credential kind of ``_agent_user`` (operator / patient / local, or
+    ``unkeyed``). Never a plaintext email."""
+    kind, _, who = _agent_user().partition(":")
+    if kind == "local" and not who:
+        who = "local"
+    return f"assistant:{_client_kind()}:{who or 'unknown'}"
+
+
 def _session_id(ctx: Context) -> str:
     try:
         return str(ctx.session_id or "") or "fact-review"
@@ -82,8 +119,12 @@ def _session_id(ctx: Context) -> str:
         return "fact-review"
 
 
-async def _log(ctx, db, *, pid, tool, inputs, outputs, status, started) -> None:
-    """One activity_log row per call; ids and statuses only."""
+async def _log(ctx, db, *, pid, tool, inputs, outputs, status, started, channel=None) -> None:
+    """One activity_log row per call; ids and statuses only. ``channel``
+    (#1388): ``{"actor": "via_assistant", "client_kind": <code>}`` for the
+    review tools, added to the output summary (codes only)."""
+    if channel:
+        outputs = {**outputs, **channel}
     entry = ActivityLogEntry(
         patient_id=pid or SYSTEM_NO_PATIENT,
         session_id=_session_id(ctx),
@@ -110,18 +151,19 @@ async def _run(ctx, tool: str, fact_id, patient_slug, action) -> str:
     started = time.monotonic()
     db = _get_db(ctx)
     inputs = {"fact_id": fact_id}
+    channel = {"actor": ACTOR_VIA_ASSISTANT, "client_kind": _client_kind()}
     try:
         pid = await _resolve_patient_id(patient_slug, ctx)
     except ValueError:
         await _log(ctx, db, pid="", tool=tool, inputs=inputs, outputs={}, status="denied",
-                   started=started)  # fmt: skip
+                   started=started, channel=channel)  # fmt: skip
         raise
-    agent = _agent_user()
+    agent = _review_agent()
     try:
         result = await action(db, pid, agent)
     except ValueError as exc:
         await _log(ctx, db, pid=pid, tool=tool, inputs=inputs, outputs={"error": "invalid"},
-                   status="error", started=started)  # fmt: skip
+                   status="error", started=started, channel=channel)  # fmt: skip
         return json.dumps({"error": "invalid_input", "detail": str(exc), "fact_id": fact_id})
     status = result["status"]
     fact = result.get("fact")
@@ -137,7 +179,8 @@ async def _run(ctx, tool: str, fact_id, patient_slug, action) -> str:
     if result.get("drive_journal_reason"):
         outputs["drive_journal_reason"] = result["drive_journal_reason"]
     await _log(ctx, db, pid=pid, tool=tool, inputs=inputs, outputs=outputs,
-               status="ok" if status != "not_found" else "not_found", started=started)  # fmt: skip
+               status="ok" if status != "not_found" else "not_found", started=started,
+               channel=channel)  # fmt: skip
     if status == "not_found":
         return json.dumps({"error": "not_found", "fact_id": fact_id})
     out = {"status": status, "fact": _fact_view(fact)}

@@ -36,6 +36,12 @@ _LINK_TABLES = {
     "conversation": ("conversation_entries", "id"),
 }
 PROTECTED_VERIFICATION = fact_identity.PROTECTED  # ("verified", "corrected")
+# #1388: who last reviewed a fact (``fact_labels.review_channel``), for the
+# verification label; fact_series_v has no such column, so it is read per row
+_REVIEWED_BY_SQL = (
+    "(SELECT c.updated_by FROM clinical_records c "
+    "WHERE c.id = s.id AND c.patient_id = s.patient_id) AS updated_by"
+)
 EXTRACT_SOURCE = "curated-extract"
 # extracted_by prefix of the LLM extractor of the non-lab kinds (#726). Its
 # biomarker / lesion rows in clinical_records belong to that extractor: the
@@ -785,7 +791,8 @@ class FactsMixin:
     ) -> list[dict]:
         sql = (
             "SELECT s.*, d.title AS source_title, d.document_date AS source_date, "
-            "d.source_url, COALESCE(o.code, d.institution) AS institution FROM fact_series_v s "
+            "d.source_url, COALESCE(o.code, d.institution) AS institution, "
+            f"{_REVIEWED_BY_SQL} FROM fact_series_v s "
             "LEFT JOIN documents d ON d.id = s.source_document_id AND d.patient_id = s.patient_id "
             "LEFT JOIN organizations o ON o.id = d.organization_id "
             f"WHERE s.patient_id = ? AND s.code IN ({','.join('?' * len(codes))})"
@@ -868,8 +875,8 @@ class FactsMixin:
 
     async def facts_of_document(self, *, patient_id: str, document_id: int) -> list[dict]:
         async with self.db.execute(
-            "SELECT * FROM fact_series_v WHERE patient_id = ? AND source_document_id = ? "
-            "ORDER BY page_number, id",
+            f"SELECT s.*, {_REVIEWED_BY_SQL} FROM fact_series_v s "
+            "WHERE s.patient_id = ? AND s.source_document_id = ? ORDER BY s.page_number, s.id",
             (patient_id, document_id),
         ) as cur:
             return _rows(await cur.fetchall())
@@ -1048,7 +1055,7 @@ class FactsMixin:
             "SELECT s.id, s.code, s.category, s.label_original, s.effective_at, s.value_num, "
             "s.value_text, s.unit, s.value_canonical, s.unit_canonical, s.ref_range_low, "
             "s.ref_range_high, s.flag, s.verification, s.source_document_id, s.page_number, "
-            "s.metadata_json, f.fhir_id, f.extracted_by, "
+            "s.metadata_json, f.fhir_id, f.extracted_by, f.updated_by, "
             "COALESCE(o.code, d.institution) AS institution FROM fact_series_v s "
             "JOIN clinical_records f ON f.id = s.id AND f.patient_id = s.patient_id "
             "LEFT JOIN documents d ON d.id = s.source_document_id AND d.patient_id = s.patient_id "

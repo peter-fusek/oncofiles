@@ -206,7 +206,10 @@ def _llm_marks(r: dict) -> dict:
     eb = r.get("extracted_by")
     if not (is_llm(eb) or is_device(eb) or is_assistant(eb)):
         return {}
-    labelled = label_row({"verification": r.get("verification"), "extracted_by": eb})
+    labelled = label_row(
+        {"verification": r.get("verification"), "extracted_by": eb,
+         "updated_by": r.get("updated_by")}
+    )  # fmt: skip
     return {
         "method": labelled["method"],
         "verification_label": labelled["verification_label"],
@@ -285,6 +288,7 @@ def _source_ref(row: dict, docs: dict, tokens=(), fact_ids: dict | None = None) 
         date_precision="range" if ranged else None,
         verification=row.get("verification"),
         extracted_by=row.get("extracted_by"),
+        reviewed_by=row.get("updated_by"),
         patient_tokens=tokens,
     )
     return ref
