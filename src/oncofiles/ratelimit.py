@@ -839,7 +839,24 @@ class RateLimitMiddleware:
             )
             return
         headers = []
-        if route_class in _JSON_CLASSES:
+        if scope is not None and scope.get("path") == "/mcp":
+            # #1391: /mcp answers its refusals in the MCP error envelope, with
+            # the request's correlation id (x-request-id; RequestIdMiddleware
+            # set it outside this layer, else a fresh one)
+            from oncofiles import mcp_errors
+
+            cid = mcp_errors.current_correlation_id()
+            if status == 429:
+                body = mcp_errors.http_body(
+                    mcp_errors.ErrorCode.RATE_LIMITED,
+                    cid,
+                    rate_limit={"retry_after": int(retry_after or 1)},
+                )
+            else:
+                body = mcp_errors.http_body(mcp_errors.ErrorCode.REQUEST_TOO_LARGE, cid)
+            headers.append((b"content-type", b"application/json"))
+            headers.append((mcp_errors.REQUEST_ID_HEADER.encode(), cid.encode()))
+        elif route_class in _JSON_CLASSES:
             payload = {"error": message}
             if retry_after is not None:
                 payload["retry_after"] = retry_after
@@ -932,7 +949,7 @@ class RateLimitMiddleware:
                     self.config.mcp_concurrency,
                     kind,
                 )
-                await self._reject(send, 429, "too many concurrent requests", route_class, 1)
+                await self._reject(send, 429, "too many concurrent requests", route_class, 1, scope)
                 return
             self._inflight[key] = self._inflight.get(key, 0) + 1
             slot_key = key
