@@ -24,13 +24,19 @@ import json
 
 from fastmcp import Context
 
+from oncofiles.fact_labels import method_of
 from oncofiles.models import (
     ClinicalAnalysis,
     ClinicalRecord,
     ClinicalRecordNote,
     ClinicalRecordQuery,
 )
-from oncofiles.tools._helpers import _get_db, _resolve_patient_id
+from oncofiles.tools._helpers import (
+    _assistant_actor,
+    _get_db,
+    _resolve_patient_id,
+    _with_actor_marks,
+)
 
 
 async def add_clinical_record(
@@ -60,6 +66,12 @@ async def add_clinical_record(
     findings, medications, procedures, etc. Every insert generates a matching
     audit row so the caregiver can see who recorded what and when.
 
+    A record added here is stored as ``unverified`` with
+    ``method = "assistant"`` (entered by the assistant, not checked against a
+    document) until a person verifies it with ``verify_fact``. Who entered it
+    is taken from the verified connection, not from ``source``,
+    ``created_by`` or ``caller_identity``, which are kept as given.
+
     Args:
         record_type: 'lab' | 'finding' | 'medication' | 'treatment_event' |
             'biomarker' | 'condition' | 'procedure' | 'imaging' | 'pathology' |
@@ -87,6 +99,9 @@ async def add_clinical_record(
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
+    # #1387: never the column default 'machine'; the actor comes from the
+    # verified request, the free parameters below cannot change either
+    extracted_by, marks = _assistant_actor(ctx)
     record = ClinicalRecord(
         patient_id=pid,
         record_type=record_type,
@@ -99,11 +114,13 @@ async def add_clinical_record(
         status=status,
         ref_range_low=ref_range_low,
         ref_range_high=ref_range_high,
-        metadata_json=metadata_json,
+        metadata_json=_with_actor_marks(metadata_json, marks),
         source=source,
         session_id=session_id,
         caller_identity=caller_identity,
         created_by=created_by,
+        verification="unverified",
+        extracted_by=extracted_by,
     )
     stored = await db.insert_clinical_record(record, reason=reason)
     return json.dumps(
@@ -113,6 +130,8 @@ async def add_clinical_record(
             "patient_slug": patient_slug or "current",
             "record_type": stored.record_type,
             "param": stored.param,
+            "verification": stored.verification,
+            "method": method_of(stored.extracted_by),
             "created_at": stored.created_at,
         },
         ensure_ascii=False,

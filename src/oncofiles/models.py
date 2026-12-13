@@ -548,6 +548,10 @@ class ClinicalRecord(BaseModel):
     )
     session_id: str | None = None
     caller_identity: str | None = None
+    # facts model (#603): None on insert = "unverified" (#1387); the
+    # ``add_clinical_record`` tool sets ``extracted_by = assistant:<client kind>``
+    verification: str | None = None
+    extracted_by: str | None = None
     created_at: str | None = None
     created_by: str | None = None
     updated_at: str | None = None

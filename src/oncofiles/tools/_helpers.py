@@ -453,6 +453,41 @@ def _cloud_ai_disabled_response() -> str | None:
     return json.dumps({"error": reason, "kind": "CloudAIDisabledError"})
 
 
+def _assistant_actor(ctx: Context) -> tuple[str, dict]:
+    """Who entered a row through a user write tool (#1387), from the VERIFIED
+    request context, never from a tool parameter: ``(extracted_by, marks)``
+    with ``extracted_by = assistant:<client kind>`` and
+    ``marks = {"authored_by": "assistant", "client_kind": <kind>}``. The kind is
+    ``persistent_oauth.caller_client_kind`` (a code of ``usage.CLIENT_KINDS``:
+    from the token verified for this call), ``unknown`` when none applies."""
+    from oncofiles.database._facts import ASSISTANT_FAMILY
+    from oncofiles.persistent_oauth import caller_client_kind
+
+    transport = ""
+    try:
+        lifespan = ctx.request_context.lifespan_context
+        transport = lifespan.get("transport", "") if isinstance(lifespan, dict) else ""
+    except Exception:  # no request context (in-process call): no transport
+        transport = ""
+    kind = caller_client_kind(transport) or "unknown"
+    return f"{ASSISTANT_FAMILY}{kind}", {"authored_by": "assistant", "client_kind": kind}
+
+
+def _with_actor_marks(metadata_json: str | None, marks: dict) -> str:
+    """The caller's metadata JSON with the actor ``marks`` (#1387) set on top:
+    a JSON object keeps its keys (a caller value under a mark key is
+    overwritten), anything else is kept under ``caller_metadata``."""
+    meta: dict = {}
+    if metadata_json not in (None, ""):
+        try:
+            parsed = json.loads(metadata_json)
+        except (TypeError, ValueError):
+            parsed = metadata_json
+        meta = dict(parsed) if isinstance(parsed, dict) else {"caller_metadata": parsed}
+    meta.update(marks)
+    return json.dumps(meta, ensure_ascii=False)
+
+
 def _get_db(ctx: Context) -> Database:
     return ctx.request_context.lifespan_context["db"]
 
