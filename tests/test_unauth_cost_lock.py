@@ -119,7 +119,8 @@ AUTH_GATES = {"_check_dashboard_auth", "_require_admin", "_check_bearer"}
 # a disabled chat route must not reveal itself with a 401). The only argument
 # allowed is the bare name ``request``. Nothing else may sit in that ``if``.
 # #1316: ``_gmail_hidden`` reads only GMAIL_CALENDAR_ENABLED (no header either).
-FEATURE_OFF_CHECKS = {"_chat_hidden", "_gmail_hidden"}
+# #1306: ``_withings_hidden`` reads only the WITHINGS_* env and HOLDING_STORE_SECRET.
+FEATURE_OFF_CHECKS = {"_chat_hidden", "_gmail_hidden", "_withings_hidden"}
 
 # ── allowlists (may only shrink) ─────────────────────────────────────────
 

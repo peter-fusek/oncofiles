@@ -46,6 +46,7 @@ from ._public_links import PublicLinksMixin
 from ._trials import TrialsMixin
 from ._usage import UsageDailyMixin
 from ._verification import FactVerificationMixin
+from ._withings import WithingsMixin
 
 
 class Database(
@@ -57,6 +58,7 @@ class Database(
     FactVerificationMixin,
     DeviceFactsMixin,
     DeviceSourcesMixin,
+    WithingsMixin,
     FactReviewMixin,
     AutoExtractMixin,
     LesionLinksMixin,

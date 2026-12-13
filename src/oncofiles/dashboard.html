@@ -313,6 +313,23 @@
  <p id="ah-status" class="inbound-status" role="status" hidden></p>
  </section>
 
+ <!-- #1306: Withings (personal use only: shown only for patients the server lists; never in the demo) -->
+ <!--app-only-->
+ <section class="panel withings-card" id="withings-card" hidden aria-labelledby="withings-title">
+ <div class="section-head">
+ <h2 id="withings-title" data-sk="Withings" data-en="Withings">Withings</h2>
+ </div>
+ <p class="section-lead" data-sk="Merania z vášho účtu Withings (hmotnosť, tlak, teplota, saturácia, kroky, aktívna energia, spánok) sa sťahujú niekoľkokrát denne a uložia ako merania zariadenia, nie ako dokumenty. Uložené merania zostanú, aj keď účet odpojíte." data-en="Measurements from your Withings account (weight, blood pressure, temperature, oxygen saturation, steps, active energy, sleep) are fetched a few times a day and stored as device measurements, not as documents. Stored measurements stay when you disconnect the account.">Merania z vášho účtu Withings (hmotnosť, tlak, teplota, saturácia, kroky, aktívna energia, spánok) sa sťahujú niekoľkokrát denne a uložia ako merania zariadenia, nie ako dokumenty. Uložené merania zostanú, aj keď účet odpojíte.</p>
+ <p id="withings-state" class="inbound-terms" role="status"></p>
+ <div class="inbound-actions">
+ <button type="button" class="copy-btn" id="withings-connect-btn" data-action="connectWithings" data-sk="Pripojiť Withings" data-en="Connect Withings">Pripojiť Withings</button>
+ <button type="button" class="copy-btn" id="withings-disconnect-btn" data-action="disconnectWithings" data-sk="Odpojiť" data-en="Disconnect">Odpojiť</button>
+ </div>
+ <p class="inbound-terms" data-sk="Prístup aplikácie môžete zrušiť aj vo svojom účte Withings." data-en="You can also remove the app's access in your Withings account.">Prístup aplikácie môžete zrušiť aj vo svojom účte Withings.</p>
+ <p id="withings-status" class="inbound-status" role="status" hidden></p>
+ </section>
+ <!--/app-only-->
+
  <!-- #950 quarantine: attachments from other senders waiting for the caregiver's approval (hidden while nothing waits) -->
  <section class="panel quarantine-card" id="quarantine-card" hidden aria-labelledby="quarantine-title">
  <div class="section-head">

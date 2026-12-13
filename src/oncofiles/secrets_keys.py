@@ -617,3 +617,21 @@ _DEVICE_INGEST_TOKEN_PURPOSE = b"oncofiles.device_ingest_token.v1"
 def device_ingest_token_key() -> bytes:
     """HMAC key of ``device_ingest_tokens.token_hash``."""
     return hmac.new(holding_store_key(), _DEVICE_INGEST_TOKEN_PURPOSE, hashlib.sha256).digest()
+
+
+# #1306 Withings connector (personal use only): the OAuth state is signed and
+# the Withings tokens are sealed with keys derived from the MANDATORY
+# ``HOLDING_STORE_SECRET`` (never from the bearer, so not a BEARER_DERIVED_KEYS
+# entry), each with its own purpose string. Unset = the connector is off.
+_WITHINGS_STATE_PURPOSE = b"oncofiles.withings.oauth_state.v1"
+_WITHINGS_TOKEN_PURPOSE = b"oncofiles.withings.token_enc.v1"
+
+
+def withings_state_key() -> bytes:
+    """HMAC key of the Withings OAuth ``state`` (single use, short-lived)."""
+    return hmac.new(holding_store_key(), _WITHINGS_STATE_PURPOSE, hashlib.sha256).digest()
+
+
+def withings_token_key() -> bytes:
+    """32-byte AES-GCM key of ``withings_connections.tokens_enc``."""
+    return hmac.new(holding_store_key(), _WITHINGS_TOKEN_PURPOSE, hashlib.sha256).digest()
