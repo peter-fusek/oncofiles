@@ -59,8 +59,20 @@ def _make_record(patient_id: str = PRIMARY_TEST_UUID, **overrides) -> ClinicalRe
 # ── update_clinical_record ─────────────────────────────────────────────
 
 
+async def _assistant_row(db: Database, **overrides) -> ClinicalRecord:
+    """An assistant-entered, unverified row (#1387 shape): a plain update."""
+    stored = await db.insert_clinical_record(_make_record(**overrides))
+    await db.db.execute(
+        "UPDATE clinical_records SET verification = 'unverified', "
+        "extracted_by = 'assistant:unknown' WHERE id = ?",
+        (stored.id,),
+    )
+    await db.db.commit()
+    return stored
+
+
 async def test_update_changes_field_and_emits_audit(db: Database):
-    stored = await db.insert_clinical_record(_make_record())
+    stored = await _assistant_row(db)
     result = json.loads(
         await update_clinical_record(
             _ctx(db),

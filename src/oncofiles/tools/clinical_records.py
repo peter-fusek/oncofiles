@@ -284,6 +284,29 @@ async def list_clinical_record_notes(
 
 # ── Phase 2 tools (#450) ────────────────────────────────────────────────
 
+# #1395: fields that change what a fact says. On a document or reviewed fact
+# they are never edited in place: a value / unit / date change goes through
+# ``correct_fact`` (old version kept, audit + provenance, #1052 Drive journal),
+# the rest (label, type, source, range, metadata) stays as extracted.
+FACT_CONTENT_FIELDS = frozenset({
+    "record_type", "param", "value_num", "value_text", "unit", "occurred_at",
+    "source_document_id", "ref_range_low", "ref_range_high", "metadata_json",
+})  # fmt: skip
+CORRECTABLE_FIELDS = ("value_num", "value_text", "unit", "occurred_at")
+_ASSISTANT_PREFIX = "assistant:"  # #1387 assistant-entered rows
+
+
+def needs_correction_path(verification: str | None, extracted_by: str | None) -> bool:
+    """True when the row is a facts-model fact whose content may change only
+    through ``correct_fact``: any row a verifier or a person vouched for
+    (machine / verified / corrected), and any extractor-written row. An
+    assistant-entered row (``extracted_by`` = ``assistant:…``, #1387) that is
+    still unverified stays a plain update; an update never changes the
+    verification, so it never becomes machine or verified this way."""
+    if verification in ("machine", "verified", "corrected"):
+        return True
+    return bool(extracted_by) and not str(extracted_by).startswith(_ASSISTANT_PREFIX)
+
 
 async def update_clinical_record(
     ctx: Context,
@@ -313,6 +336,12 @@ async def update_clinical_record(
     inspect who changed what and why. Fields not passed (left as None) are
     untouched; pass an explicit value to clear a field is not supported here
     — use the DB layer if you need that edge case.
+
+    Facts read from a document or already checked (verification machine /
+    verified / corrected, or written by an extractor) are not edited in place
+    (#1395): changing their value, unit or date answers ``use_correct_fact``;
+    call ``correct_fact`` instead, which keeps the original version. Only
+    ``status`` can be updated on them here.
 
     Args:
         record_id: Target clinical record id.
@@ -370,6 +399,25 @@ async def update_clinical_record(
         return json.dumps(
             {"status": "no_change", "id": record_id, "reason": "no updatable fields provided"}
         )
+
+    content = sorted(FACT_CONTENT_FIELDS & updates.keys())
+    if content:
+        state = await db.clinical_record_review_state(record_id, patient_id=pid)
+        if state is not None and needs_correction_path(*state):
+            return json.dumps(
+                {
+                    "error": "use_correct_fact",
+                    "id": record_id,
+                    "fields": content,
+                    "correct_fact_fields": [f for f in CORRECTABLE_FIELDS if f in content],
+                    "detail": (
+                        "This is a fact from a document or one already checked; its "
+                        "value, unit or date changes only through correct_fact (the "
+                        "original is kept). Its label, type, source, reference range "
+                        "and metadata are not editable. Only status can be updated here."
+                    ),
+                }
+            )
 
     after = await db.update_clinical_record(
         record_id,
