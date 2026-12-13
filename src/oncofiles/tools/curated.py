@@ -238,6 +238,8 @@ REOCR_JOB_KINDS = frozenset(
         "classify_scorecard",
         "chat_scorecard",
         "video_audio",
+        "exercise_preview",
+        "exercise_extract",
         *(f"{family}_retract" for family in RETRACT_FAMILIES),
         *(f"auto_{stage}" for stage in AUTO_STAGES),
     }

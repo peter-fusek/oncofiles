@@ -84,6 +84,8 @@ registry keeps only the patient's latest record, so the next job replaces it.
 | `classify_scorecard` | `curated_classify_scorecard` | dry | no | no | Same as `extraction_scorecard` |
 | `chat_scorecard` | `curated_chat_scorecard` | dry | no | no | Same as `extraction_scorecard` |
 | `video_audio` | `curated_video_audio` with `dry_run=false` (refused while local speech-to-text is off) | write-capable | yes | yes | `curated_reocr_status` while the record is in memory (no `curated_runs` row). One `activity_log` row when it ends |
+| `exercise_preview` | `curated_exercise_extract_preview`; `curated_exercise_extract` with `dry_run=true` | dry | no | no | `curated_reocr_status`, in memory only. Nothing is stored |
+| `exercise_extract` | `curated_exercise_extract` with `dry_run=false` | write-capable | yes | yes | `curated_reocr_status` while the record is in memory. One `activity_log` row when it ends |
 
 A retract with `dry_run=true` registers no job. It answers at once and has no
 kind. The same holds for `curated_video_audio` with `dry_run=true`: it reads
