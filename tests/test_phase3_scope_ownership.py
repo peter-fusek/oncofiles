@@ -337,9 +337,9 @@ async def test_get_patient_context_blocks_non_caregiver_slug(db: Database):
     # Populate PHI for the victim so we can prove it's NOT leaked.
     patient_context._contexts[victim.patient_id] = {
         "name": "Victim Patient",
-        "date_of_birth": "1980-05-06",
+        "date_of_birth": "2027-05-06",
         "sex": "male",
-        "surgeries": [{"date": "1998-06-25", "procedure": "appendectomy"}],
+        "surgeries": [{"date": "2027-06-25", "procedure": "appendectomy"}],
     }
 
     _verified_caller_is_admin.set(False)
@@ -361,8 +361,8 @@ async def test_get_patient_context_blocks_non_caregiver_slug(db: Database):
     assert "sex" not in result
     # Sensitive values must not appear anywhere in the payload.
     assert "Victim Patient" not in raw
-    assert "1980-05-06" not in raw
-    assert "1998-06-25" not in raw
+    assert "2027-05-06" not in raw
+    assert "2027-06-25" not in raw
 
 
 async def test_get_patient_context_admin_sees_full_context(db: Database):
@@ -374,7 +374,7 @@ async def test_get_patient_context_admin_sees_full_context(db: Database):
     await db.insert_patient(victim)
     patient_context._contexts[victim.patient_id] = {
         "name": "Admin Target",
-        "date_of_birth": "1980-05-06",
+        "date_of_birth": "2027-05-06",
     }
 
     _verified_caller_is_admin.set(True)
@@ -385,7 +385,7 @@ async def test_get_patient_context_admin_sees_full_context(db: Database):
 
     result = json.loads(await get_patient_context(ctx, patient_slug="admin-target"))
     assert result.get("name") == "Admin Target"
-    assert result.get("date_of_birth") == "1980-05-06"
+    assert result.get("date_of_birth") == "2027-05-06"
     _verified_caller_is_admin.set(False)
 
 
