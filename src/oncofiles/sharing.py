@@ -138,6 +138,7 @@ VIEWER_TOOLS: frozenset[str] = frozenset(
         "search_notes",
         "select_patient",
         "timeline",
+        "visit_brief",
         "whoami",
     }
 )

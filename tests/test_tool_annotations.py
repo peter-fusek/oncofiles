@@ -36,6 +36,8 @@ SELF_MANAGED_MODULES = (
     "oncofiles.tools.exercises",
     # #1353: the operator exercise extraction tools set their own annotations.
     "oncofiles.tools.exercise_extract",
+    # #1258: visit_brief registers with explicit read-only annotations.
+    "oncofiles.tools.visit_brief",
 )
 
 

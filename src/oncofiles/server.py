@@ -11710,6 +11710,7 @@ from oncofiles.tools import (  # noqa: E402
     prompt_log,
     research,
     treatment,
+    visit_brief,
 )
 
 documents.register(mcp)
@@ -11738,6 +11739,7 @@ integrations.register(mcp)
 outreach.register(mcp)
 exercises.register(mcp)
 exercise_extract.register(mcp)
+visit_brief.register(mcp)
 
 # #1353: operator tool proposing exercise -> video links (tools/exercise_videos.py)
 from oncofiles.tools import exercise_videos  # noqa: E402

@@ -964,6 +964,44 @@ class FactsMixin:
         ) as cur:
             return [(str(r["document_date"])[:10], r["id"]) for r in _rows(await cur.fetchall())]
 
+    async def visit_brief_documents(self, *, patient_id: str, window_start: str) -> list[dict]:
+        """Visible documents of one patient dated on or after ``window_start``
+        or received (``created_at``) on or after it, newest first (#1258), with
+        the columns ``source_refs.build`` reads."""
+        from oncofiles.database._documents import HOLDING_VISIBLE_SQL
+
+        async with self.db.execute(
+            "SELECT id, title, filename, category, document_date, created_at, gdrive_id, "
+            "file_id, structured_metadata FROM documents WHERE patient_id = ? "
+            f"AND deleted_at IS NULL AND {HOLDING_VISIBLE_SQL} "
+            "AND (document_date >= ? OR created_at >= ?) "
+            "ORDER BY COALESCE(document_date, substr(created_at, 1, 10)) DESC, id DESC",
+            (patient_id, window_start, window_start),
+        ) as cur:
+            return _rows(await cur.fetchall())
+
+    async def curated_review_documents(self, *, patient_id: str) -> list[dict]:
+        """One patient's live curated rows held for a person's review (the
+        dashboard's ``review_needed``, decided by ``document_stage``), newest
+        first, with the columns ``source_refs.build`` reads (#1258)."""
+        from oncofiles import document_stage
+
+        async with self.db.execute(
+            "SELECT id, title, filename, category, document_date, gdrive_id, file_id, "
+            "structured_metadata FROM documents WHERE patient_id = ? AND deleted_at IS NULL "
+            "AND file_id LIKE 'gdrive:%' ORDER BY document_date DESC, id DESC",
+            (patient_id,),
+        ) as cur:
+            rows = _rows(await cur.fetchall())
+        return [
+            r
+            for r in rows
+            if document_stage.attention_reason(
+                file_id=r["file_id"], structured_metadata=r["structured_metadata"]
+            )
+            == document_stage.REASON_REVIEW_NEEDED
+        ]
+
     async def timeline_days(self, *, patient_id: str) -> list[str]:
         """The distinct days of one patient's ``timeline_v`` rows (documents,
         visits incl. planned ones, treatments, facts), oldest first: the
