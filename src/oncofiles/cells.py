@@ -180,6 +180,7 @@ PLAY_READ_TOOLS: frozenset[str] = frozenset(
         "search_documents",
         "search_notes",
         "timeline",
+        "visit_brief",
     }
 )
 

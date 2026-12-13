@@ -95,6 +95,7 @@ _TOOL_MODULES = (
     "outreach",
     "exercises",
     "exercise_extract",
+    "visit_brief",
     "exercise_videos",
 )
 

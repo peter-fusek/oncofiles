@@ -766,3 +766,28 @@ def test_play_server_imports_no_background_or_external_client():
         "oncofiles.tools.curated.curated_nightly_loop",
     )
     assert not [m for m in imported if m.startswith(forbidden)]
+
+
+def test_play_registers_every_tool_module_production_registers():
+    """A new production tool module must also be registered by the play
+    server, or the play surface drifts from production's (CI caught it once)."""
+    import ast
+    from pathlib import Path
+
+    from oncofiles import play_server
+
+    tree = ast.parse((Path(play_server.__file__).parent / "server.py").read_text())
+    registered = {
+        node.func.value.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "register"
+        and isinstance(node.func.value, ast.Name)
+        and node.args
+        and isinstance(node.args[0], ast.Name)
+        and node.args[0].id == "mcp"
+    }
+    assert registered <= set(play_server._TOOL_MODULES), sorted(
+        registered - set(play_server._TOOL_MODULES)
+    )
