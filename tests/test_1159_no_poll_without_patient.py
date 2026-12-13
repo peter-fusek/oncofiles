@@ -55,6 +55,7 @@ _STUBS = [
     "loadWithings",
     "loadSources",
     "loadExerciseProgram",
+    "loadArtifacts",
     "loadChat",
     "updateBudgetPill",
     "updateAdminArea",
@@ -106,7 +107,7 @@ def test_no_patient_selected_calls_no_patient_route():
     assert res["fetched"] == []
     for fn in ("loadInboundAddress", "loadOnboarding", "loadQuarantine", "loadMembers",
                "loadBuilderKeys", "loadAppleHealth", "loadWithings", "loadSources",
-               "loadExerciseProgram", "loadChat",
+               "loadExerciseProgram", "loadArtifacts", "loadChat",
                "updateBudgetPill", "loadPatients"):  # fmt: skip
         assert fn not in res["calls"]
     assert "tableMessage" in res["calls"]  # the empty state is shown instead
