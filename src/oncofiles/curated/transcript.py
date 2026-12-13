@@ -99,6 +99,16 @@ _SPEAKER_LINE_RE = re.compile(rf"^Speaker\s+(?P<n>\d{{1,3}})\s+{_STAMP}$", re.I)
 _BRACKET_LINE_RE = re.compile(rf"^\[{_STAMP}\]")
 # some recording apps export the time first: ``00:01:15 Speaker 2``
 _STAMP_SPEAKER_LINE_RE = re.compile(rf"^{_STAMP}\s+Speaker\s+(?P<n>\d{{1,3}})$", re.I)
+# ... and a speaker the person renamed in the app: ``00:01:15 Jana Nováková``
+# alone on its line (#1353): a full ``h:mm:ss`` time, then one to four
+# capitalised words and nothing else. Read only by the exercise extractor
+# (``parse_marker(named=True)``); transcript detection and ``text_twin`` do
+# not count it.
+_NAME_WORD = r"[^\W\d_][^\W\d_.'-]*(?:[.'-][^\W\d_]+)*\.?"
+_STAMP_NAME_LINE_RE = re.compile(
+    rf"^(?P<t>\d{{1,2}}:\d{{2}}:\d{{2}})[^\S\n]+(?P<label>{_NAME_WORD}(?:[^\S\n]+{_NAME_WORD}){{0,3}})$"
+)
+NAME_LABEL_MAX_CHARS = 40
 _NAME_COMPACT_RE = re.compile(r"(?<!\d)(\d{4})(\d{2})(\d{2})(?!\d)")
 _NAME_DASHED_RE = re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)")
 # A recording app's export name: two digits, a dash or dot, two digits, then a
@@ -156,17 +166,32 @@ class Marker:
     seconds: int
     speaker: int | None
     rest: str
+    label: str | None = None  # a renamed speaker (``named=True`` only)
 
 
-def parse_marker(line: str) -> Marker | None:
+def parse_marker(line: str, *, named: bool = False) -> Marker | None:
     """The marker of one line (the shapes ``markers`` counts), else None; a
     time that is impossible (``00:61``) is no marker. Used by the exercise
-    extractor (#1353) to read a transcript turn by turn."""
+    extractor (#1353) to read a transcript turn by turn. ``named`` also reads
+    a time followed by a renamed speaker alone on the line (``00:01:15 Jana``;
+    ``label``, no speaker number): every word capitalised, at most four, the
+    time with hours. Spoken words rarely look like that; the reader also
+    requires the time not to go back."""
     text = (line or "").strip().lstrip(_BOM).strip()
     m = _SPEAKER_LINE_RE.match(text) or _STAMP_SPEAKER_LINE_RE.match(text)
     if m:
         sec = _seconds(m.group("t"))
         return None if sec is None else Marker(sec, int(m.group("n")), "")
+    if named:
+        m = _STAMP_NAME_LINE_RE.match(text)
+        label = m.group("label") if m else ""
+        if (
+            m
+            and len(label) <= NAME_LABEL_MAX_CHARS
+            and all(w[0].isupper() for w in label.split())
+            and (sec := _seconds(m.group("t"))) is not None
+        ):
+            return Marker(sec, None, "", label=label)
     m = _BRACKET_LINE_RE.match(text)
     if m and (sec := _seconds(m.group("t"))) is not None:
         return Marker(sec, None, text[m.end() :].strip())

@@ -6,7 +6,7 @@ model (``curated.llm_extract_exercise``), verify every item
 (``curated.verifier_exercise``) and, on a real write, store them through the
 phase 1 store (``db.insert_exercise_prescription``, ``link_exercise_source``)
 as ``unverified`` / ``spoken_transcript`` rows with ``extracted_by =
-llm-exercise-v1/<model>``.
+llm-exercise-v2/<model>``.
 
 The same bar as the clinical extractor (``tools.curated._start_clinical``):
 

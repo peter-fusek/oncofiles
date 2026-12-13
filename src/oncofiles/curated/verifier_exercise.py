@@ -6,11 +6,13 @@ answer is kept. No layout knowledge, no exercise knowledge: only "is it said
 in the transcript, where, and is every number inside the quote".
 
 The transcript is read turn by turn (``parse_turns``): a speaker / timestamp
-line (``curated.transcript.parse_marker``) opens a turn, the lines after it
-are its words. The model sees one line per turn (``[hh:mm:ss] Speaker N:
-words``, ``model_text``); quotes are checked against the spoken words only
-(``PageIndex.speech``), so a quote that copies a time or a speaker label
-still matches once those are removed (``clean_quote``).
+line (``curated.transcript.parse_marker``, also a time followed by a speaker
+the person renamed in the app, ``00:01:15 Jana``) opens a turn, the lines
+after it are its words. The model sees one line per turn (``[hh:mm:ss]
+Speaker N: words`` or ``[hh:mm:ss] Jana: words``, ``model_text``); quotes are
+checked against the spoken words only (``PageIndex.speech``), so a quote that
+copies a time or a speaker label still matches once those are removed
+(``clean_quote``). Every word is kept; no time is ever invented.
 
 An item is DROPPED (counted per reason, never stored) when:
 
@@ -53,7 +55,7 @@ from oncofiles import exercises, vocab
 from oncofiles.curated import transcript
 from oncofiles.curated.verifier import evidence_match, ws
 
-VERIFIER_VERSION = 1
+VERIFIER_VERSION = 2  # 2: renamed speakers open a turn (#1353)
 # The offset names the turn where the evidence starts, or one shortly before
 # it (the turn that introduced the exercise).
 OFFSET_MAX_LEAD_S = 120
@@ -87,12 +89,16 @@ SIDE_WORDS: dict[str, tuple[str, ...]] = {
     "alternating": ("strieda", "altern"),
 }
 
+# A renamed speaker's label in a quote: one to four capitalised words and a
+# colon right after a bracketed time (the model's view), or alone after a
+# full time (the stored line).
+_LABEL_WORDS = r"[^\W\d_a-z][\w.'-]*(?:[^\S\n]+[^\W\d_a-z][\w.'-]*){0,3}"
 _MARKER_IN_QUOTE = re.compile(
-    r"\[\s*\d{1,2}:\d{2}(?::\d{2})?\s*\]\s*(?:Speaker\s+\d{1,3}\s*:)?"
-    r"|Speaker\s+\d{1,3}\s+\d{1,2}:\d{2}(?::\d{2})?"
-    r"|\d{1,2}:\d{2}(?::\d{2})?\s+Speaker\s+\d{1,3}"
-    r"|(?<!\w)Speaker\s+\d{1,3}\s*:",
-    re.I,
+    rf"\[\s*\d{{1,2}}:\d{{2}}(?::\d{{2}})?\s*\]\s*(?:(?i:speaker)\s+\d{{1,3}}\s*:|{_LABEL_WORDS}:)?"
+    rf"|\d{{1,2}}:\d{{2}}:\d{{2}}[^\S\n]+{_LABEL_WORDS}[^\S\n]*(?=\n|$)"
+    r"|(?i:speaker)\s+\d{1,3}\s+\d{1,2}:\d{2}(?::\d{2})?"
+    r"|\d{1,2}:\d{2}(?::\d{2})?\s+(?i:speaker)\s+\d{1,3}"
+    r"|(?<!\w)(?i:speaker)\s+\d{1,3}\s*:",
 )
 _SPEAKER_PREFIX = re.compile(r"Speaker\s+(\d{1,3})\s*:\s*", re.I)
 _NUMBER = re.compile(r"(?<![\d.,])\d+(?:[.,]\d+)?(?![\d])")
@@ -107,29 +113,36 @@ class Turn:
     seconds: int | None  # None: lines before the first marker (a title)
     speaker: int | None
     text: str  # the spoken words, whitespace-normalised (``verifier.ws``)
+    label: str | None = None  # a renamed speaker ("Jana"), never with ``speaker``
 
 
 def parse_turns(page_text: str) -> list[Turn]:
-    """The turns of one page; turns without words are left out."""
+    """The turns of one page; turns without words are left out. A renamed
+    speaker's line (``00:01:15 Jana``) opens a turn only when its time does
+    not go back (else it is spoken words of the turn before)."""
     turns: list[Turn] = []
-    cur: tuple[int | None, int | None, list[str]] | None = None
+    cur: tuple[int | None, int | None, str | None, list[str]] | None = None
+    last_s = -1
     for line in (page_text or "").split("\n"):
-        marker = transcript.parse_marker(line)
+        marker = transcript.parse_marker(line, named=True)
+        if marker is not None and marker.label is not None and marker.seconds < last_s:
+            marker = None
         if marker is not None:
             if cur is not None:
-                turns.append(Turn(cur[0], cur[1], ws(" ".join(cur[2]))))
+                turns.append(Turn(cur[0], cur[1], ws(" ".join(cur[3])), cur[2]))
             speaker, rest = marker.speaker, marker.rest
             labelled = _SPEAKER_PREFIX.match(rest) if speaker is None else None
             if labelled:  # "[00:01:15] Speaker 2: words" (``model_text``'s own shape)
                 speaker, rest = int(labelled.group(1)), rest[labelled.end() :]
-            cur = (marker.seconds, speaker, [rest] if rest else [])
+            cur = (marker.seconds, speaker, marker.label, [rest] if rest else [])
+            last_s = max(last_s, marker.seconds)
             continue
         if cur is None:
-            cur = (None, None, [])
+            cur = (None, None, None, [])
         if line.strip():
-            cur[2].append(line)
+            cur[3].append(line)
     if cur is not None:
-        turns.append(Turn(cur[0], cur[1], ws(" ".join(cur[2]))))
+        turns.append(Turn(cur[0], cur[1], ws(" ".join(cur[3])), cur[2]))
     return [t for t in turns if t.text]
 
 
@@ -141,14 +154,17 @@ def hms(seconds: int) -> str:
 
 def model_text(turns: list[Turn]) -> str:
     """What the model reads: one line per turn, ``[hh:mm:ss] Speaker N: words``
-    (a line before the first marker as it is). A density split then never
-    separates a time from its words."""
+    or ``[hh:mm:ss] Jana: words`` for a renamed speaker (a line before the
+    first marker as it is). A density split then never separates a time from
+    its words, whatever line shape the app exported."""
     lines = []
     for t in turns:
         if t.seconds is None:
             lines.append(t.text)
         elif t.speaker is not None:
             lines.append(f"[{hms(t.seconds)}] Speaker {t.speaker}: {t.text}")
+        elif t.label is not None:
+            lines.append(f"[{hms(t.seconds)}] {t.label}: {t.text}")
         else:
             lines.append(f"[{hms(t.seconds)}] {t.text}")
     return "\n".join(lines)
