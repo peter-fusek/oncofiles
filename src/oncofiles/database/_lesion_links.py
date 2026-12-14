@@ -29,7 +29,8 @@ class LesionLinksMixin(DatabaseBase):
         async with self.db.execute(
             "SELECT id, link_uuid, earlier_key, later_key, earlier_fact_uuid, later_fact_uuid, "
             "earlier_document_id, later_document_id, decision, proposed_as, match_reason, "
-            "created_at FROM lesion_link_reviews WHERE patient_id = ? AND deleted_at IS NULL "
+            "decided_by, created_at FROM lesion_link_reviews WHERE patient_id = ? "
+            "AND deleted_at IS NULL "
             "ORDER BY id",
             (patient_id,),
         ) as cur:

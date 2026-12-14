@@ -23,8 +23,11 @@ place it lives (tables of migration 121, rules in ``oncofiles.outreach``).
   cloud model, and the audit middleware keeps only ids, codes and booleans of
   these calls (``OUTREACH_AUDIT_SAFE_ARGS``), never their free text.
 * **Audit.** Every write leaves an ``outreach_events`` row: action, the
-  caller's ``actor`` label (agent | dashboard | chat | operator), a keyed
-  caller hash (never an e-mail), the lead's version and the changed field NAMES.
+  caller's ``actor`` label (agent | dashboard | chat | operator), the verified
+  agent (``assistant:<client kind>:<keyed hash | credential>``, never an
+  e-mail; #1414), the lead's version and the changed field NAMES. Reads show
+  the verified channel (``channel`` / ``updated_channel`` =
+  ``fact_labels.review_channel``), never the declared label.
 """
 
 from __future__ import annotations
@@ -83,9 +86,13 @@ async def _patient(ctx: Context, patient_slug: str | None) -> str:
 
 
 def _who() -> str:
-    from oncofiles.tools.fact_review import _agent_user
+    """The verified agent of this call (#1414): through MCP an AI assistant
+    acting for the signed-in person, the same value the fact review tools
+    record (``fact_review._review_agent``). The ``actor`` label is the
+    caller's own declaration and never a channel."""
+    from oncofiles.tools.fact_review import _review_agent
 
-    return _agent_user()
+    return _review_agent()
 
 
 async def _find_lead(db, pid: str, lead_id: Any) -> dict | None:
@@ -202,7 +209,7 @@ async def outreach_get(ctx: Context, lead_id: int | str, patient_slug: str | Non
         {
             "lead": rules.lead_view(lead),
             "messages": [rules.message_view(m) for m in messages],
-            "history": events,
+            "history": [rules.event_view(e) for e in events],
         }
     )
 
