@@ -162,6 +162,8 @@ PAGES: tuple[Page, ...] = (
     Page("eu", "/eu", "/slovensko", route_sk="/sk", legacy=("/sk",), priority="0.8"),
     # #1248: records from EZK (npz.sk) by hand, print to PDF, hand over
     Page("ezk_guide", "/guides/ezk", "/navody/ezk", priority="0.6"),
+    # #1392: docs for builders (MCP), not linked from the landing navigation
+    Page("builders_docs", "/docs/builders", "/dokumentacia/pre-tvorcov", priority="0.5"),
     Page(
         "movement_atlas_use_case",
         "/use-cases/movement-atlas",

@@ -3482,6 +3482,15 @@ async def sitemap_xml(request: Request) -> HTMLResponse:
             "</url>\n"
             for loc in ("/navody/ezk", "/guides/ezk")
         )
+        + "".join(
+            f"  <url><loc>https://oncofiles.com{loc}</loc><lastmod>{today}</lastmod>"
+            "<priority>0.5</priority><changefreq>monthly</changefreq>"
+            '<xhtml:link rel="alternate" hreflang="sk" '
+            'href="https://oncofiles.com/dokumentacia/pre-tvorcov"/>'
+            '<xhtml:link rel="alternate" hreflang="en" href="https://oncofiles.com/docs/builders"/>'
+            "</url>\n"
+            for loc in ("/dokumentacia/pre-tvorcov", "/docs/builders")
+        )
         + f"  <url><loc>https://oncofiles.com/eu</loc><lastmod>{today}</lastmod>"
         "<priority>0.8</priority><changefreq>monthly</changefreq>"
         '<xhtml:link rel="alternate" hreflang="en" href="https://oncofiles.com/eu"/>'
@@ -3517,8 +3526,10 @@ async def sitemap_xml(request: Request) -> HTMLResponse:
 async def llms_txt(request: Request) -> HTMLResponse:
     """LLM-readable site description following the llms.txt standard."""
     from oncofiles.connect_guide import llms_lines
+    from oncofiles.mcp_reference import REFERENCE_URL, user_tool_count
 
-    tools_count = _count_tools()
+    # #1392: the tools the public connector lists, never the operator surface
+    tools_count = user_tool_count()
     guide = "".join(line + "\n" for line in llms_lines("en"))
     return HTMLResponse(
         f"# Oncofiles\n"
@@ -3588,6 +3599,9 @@ async def llms_txt(request: Request) -> HTMLResponse:
         f"- Homepage: https://oncofiles.com\n"
         f"- Demo with an invented patient: https://oncofiles.com/demo\n"
         f"- Topic page: https://oncofiles.com/oncology\n"
+        f"- For builders (MCP): https://oncofiles.com/docs/builders"
+        f" (Markdown: https://oncofiles.com/docs/builders.md)\n"
+        f"- MCP tool reference: {REFERENCE_URL}\n"
         f"- Sign in: https://oncofiles.com/dashboard\n"
         f"- Slovak version: https://oncofiles.com/llms-sk.txt\n"
         f"- Health: https://oncofiles.com/health\n"
@@ -3604,8 +3618,9 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
     2026-12-03); this file says only what the Slovak landing says.
     """
     from oncofiles.connect_guide import llms_lines
+    from oncofiles.mcp_reference import REFERENCE_URL, user_tool_count
 
-    tools_count = _count_tools()
+    tools_count = user_tool_count()
     guide = "".join(line + "\n" for line in llms_lines("sk"))
     return HTMLResponse(
         f"# Zdravomat\n"
@@ -3697,6 +3712,9 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
         f"- Ukážka s vymyslenou pacientkou: https://zdravomat.sk/demo\n"
         f"- Ochrana osobných údajov: https://zdravomat.sk/ochrana-sukromia\n"
         f"- Podmienky používania: https://zdravomat.sk/podmienky\n"
+        f"- Pre tvorcov (MCP): https://zdravomat.sk/dokumentacia/pre-tvorcov"
+        f" (Markdown: https://zdravomat.sk/dokumentacia/pre-tvorcov.md)\n"
+        f"- Zoznam nástrojov MCP: {REFERENCE_URL}\n"
         f"- Oncofiles (tá istá služba po anglicky): https://oncofiles.com\n"
         f"- Anglická verzia tohto súboru: https://oncofiles.com/llms.txt\n"
         f"- GitHub: https://github.com/peter-fusek/oncofiles\n",
@@ -3985,6 +4003,56 @@ async def ezk_guide_sk(request: Request) -> HTMLResponse:
 async def ezk_guide_en(request: Request) -> HTMLResponse:
     """EN guide: records from EZK into Oncofiles (#1248)."""
     return HTMLResponse(_ezk_guide_html("en"))
+
+
+# ── Docs for builders (#1392): /docs/builders (EN) + /dokumentacia/pre-tvorcov ──
+
+
+def _builders_docs_html(lang: str) -> str:
+    from oncofiles import builders_docs
+
+    other = "en" if lang == "sk" else "sk"
+    path = {"sk": builders_docs.SK_PATH, "en": builders_docs.EN_PATH}
+    page = _topic_page_html(
+        lang=lang,
+        title=builders_docs.TITLE[lang],
+        description=builders_docs.DESCRIPTION[lang],
+        canonical=f"https://oncofiles.com{path[lang]}",
+        alt_hreflang=other,
+        alt_href=f"https://oncofiles.com{path[other]}",
+        body_html=builders_docs.page_html(lang),
+    )
+    return page.replace("</head>", f"<style>{builders_docs.EXTRA_CSS}</style></head>", 1)
+
+
+@mcp.custom_route("/docs/builders", methods=["GET"])
+async def builders_docs_en(request: Request) -> HTMLResponse:
+    """EN docs page for builders: the MCP server as it is live today (#1392)."""
+    return HTMLResponse(_builders_docs_html("en"))
+
+
+@mcp.custom_route("/dokumentacia/pre-tvorcov", methods=["GET"])
+async def builders_docs_sk(request: Request) -> HTMLResponse:
+    """Slovak twin of /docs/builders (Zdravomat, #1392)."""
+    return HTMLResponse(_builders_docs_html("sk"))
+
+
+def _builders_docs_md(lang: str) -> Response:
+    from oncofiles import builders_docs
+
+    return Response(builders_docs.markdown(lang), media_type="text/markdown; charset=utf-8")
+
+
+@mcp.custom_route("/docs/builders.md", methods=["GET"])
+async def builders_docs_en_md(request: Request) -> Response:
+    """Markdown copy of /docs/builders (#1392)."""
+    return _builders_docs_md("en")
+
+
+@mcp.custom_route("/dokumentacia/pre-tvorcov.md", methods=["GET"])
+async def builders_docs_sk_md(request: Request) -> Response:
+    """Markdown copy of /dokumentacia/pre-tvorcov (#1392)."""
+    return _builders_docs_md("sk")
 
 
 # ── EU positioning pages: /eu (EN) + /sk (SK with press angles) ──────────────
@@ -12207,11 +12275,9 @@ async def _server_error_response(request, exc):
     """Starlette's own 500 body, with the error headers (#1281). The exception
     is still logged and re-raised by ServerErrorMiddleware as before; nothing
     of it goes into the answer."""
-    from starlette.responses import PlainTextResponse
+    from starlette.responses import Response
 
-    return PlainTextResponse(
-        "Internal Server Error", status_code=500, headers=_SERVER_ERROR_HEADERS
-    )
+    return Response("Internal Server Error", status_code=500, headers=_SERVER_ERROR_HEADERS)
 
 
 def _coop_for_path(path: str, query: str) -> str | None:

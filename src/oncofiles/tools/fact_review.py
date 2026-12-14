@@ -146,8 +146,13 @@ def _fact_view(row: dict | None) -> dict | None:
     return None if row is None else {k: row.get(k) for k in _FACT_KEYS}
 
 
-async def _run(ctx, tool: str, fact_id, patient_slug, action) -> str:
-    """Resolve the patient, run ``action(db, pid, agent)``, log the call."""
+async def _run(ctx, tool: str, fact_id, patient_slug, action, *, human_only=False) -> str:
+    """Resolve the patient, run ``action(db, pid, agent)``, log the call.
+
+    ``human_only`` (verify / correct, #1392): a fact an assistant entered
+    (``fact_labels.is_assistant``) is never confirmed or corrected through an
+    assistant; the answer is ``human_approval_required`` and nothing changes.
+    """
     started = time.monotonic()
     db = _get_db(ctx)
     inputs = {"fact_id": fact_id}
@@ -158,6 +163,25 @@ async def _run(ctx, tool: str, fact_id, patient_slug, action) -> str:
         await _log(ctx, db, pid="", tool=tool, inputs=inputs, outputs={}, status="denied",
                    started=started, channel=channel)  # fmt: skip
         raise
+    if human_only:
+        from oncofiles.fact_labels import is_assistant
+        from oncofiles.human_only import HUMAN_APPROVAL_REQUIRED
+
+        target = await db.find_reviewable_fact(fact_id, patient_id=pid)
+        if target is not None and is_assistant(target.get("extracted_by")):
+            await _log(ctx, db, pid=pid, tool=tool, inputs=inputs,
+                       outputs={"error": HUMAN_APPROVAL_REQUIRED}, status="denied",
+                       started=started, channel=channel)  # fmt: skip
+            return json.dumps(
+                {
+                    "error": HUMAN_APPROVAL_REQUIRED,
+                    "fact_id": fact_id,
+                    "detail": (
+                        "An assistant entered this record. An assistant cannot confirm or "
+                        "correct it; it stays marked as entered by the assistant, not verified."
+                    ),
+                }
+            )
     agent = _review_agent()
     try:
         result = await action(db, pid, agent)
@@ -239,7 +263,9 @@ async def verify_fact(
     Use after a person checked the value against the original (``document_detail``
     or ``view_document`` shows the source page and the evidence line). Verified
     facts are kept on re-extraction and count in statistics. A corrected fact is
-    already human-entered and is left as is.
+    already human-entered and is left as is. A fact an assistant entered
+    (``method`` assistant) is never verified through an assistant: the answer
+    is ``human_approval_required`` and nothing changes.
 
     Args:
         fact_id: The fact's integer id (``id`` in fact_series / document_detail),
@@ -251,7 +277,7 @@ async def verify_fact(
     async def action(db, pid, agent):
         return await db.verify_fact(fact_id, patient_id=pid, agent_user=agent, note=note)
 
-    return await _run(ctx, "verify_fact", fact_id, patient_slug, action)
+    return await _run(ctx, "verify_fact", fact_id, patient_slug, action, human_only=True)
 
 
 async def unverify_fact(
@@ -292,7 +318,9 @@ async def correct_fact(
     The old version is soft-deleted (kept in the audit trail) and a new version
     is created with verification='corrected', the next version_id, the same
     stable id and the same source document, page and evidence line. Give
-    ``value_num`` OR ``value_text`` (or neither, to fix only unit/date).
+    ``value_num`` OR ``value_text`` (or neither, to fix only unit/date). A fact
+    an assistant entered (``method`` assistant) is never corrected through an
+    assistant: the answer is ``human_approval_required`` and nothing changes.
 
     Args:
         fact_id: The fact's integer id or its stable ``fhir_id``.
@@ -310,7 +338,7 @@ async def correct_fact(
             value_text=value_text, unit=unit, occurred_at=occurred_at,
         )  # fmt: skip
 
-    return await _run(ctx, "correct_fact", fact_id, patient_slug, action)
+    return await _run(ctx, "correct_fact", fact_id, patient_slug, action, human_only=True)
 
 
 async def confirm_lesion_link(
