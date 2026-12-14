@@ -11,6 +11,7 @@ from ._adoption import AdoptionMixin
 from ._analytics import AnalyticsMixin
 from ._auto_extract import AutoExtractMixin
 from ._base import DatabaseBase
+from ._builder_keys import BuilderKeysMixin
 from ._calendar import CalendarMixin
 from ._calendar_sources import CalendarSourcesMixin
 from ._chat import ChatHistoryMixin
@@ -85,6 +86,7 @@ class Database(
     LifecycleMailMixin,
     PatientMembersMixin,
     PublicLinksMixin,
+    BuilderKeysMixin,
     ChatHistoryMixin,
     ChatTraceMixin,
     OcrCacheMixin,

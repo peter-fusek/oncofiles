@@ -123,6 +123,11 @@ def _get_patient_id(*, required: bool = True) -> str:
 
         if pid in viewer_grants_for_caller() and not viewer_tool_allowed():
             pid = NO_PATIENT_ACCESS_SENTINEL
+        # #1386 second layer: a builder key outside its scope gets no patient.
+        from oncofiles.patient_middleware import builder_key_refusal
+
+        if builder_key_refusal() is not None:
+            pid = NO_PATIENT_ACCESS_SENTINEL
     if pid == NO_PATIENT_ACCESS_SENTINEL:
         if required:
             # Caller authenticated (OAuth or bearer) but we couldn't bind
@@ -222,6 +227,13 @@ async def _resolve_patient_id(
 
     if not patient_slug:
         return _get_patient_id(required=required)
+
+    # #1386 second layer (the patient middleware is the first): a builder key
+    # outside its scope resolves no patient (the same not-accessible error).
+    from oncofiles.patient_middleware import builder_key_refusal
+
+    if builder_key_refusal() is not None:
+        raise ValueError(_patient_not_accessible_message(patient_slug))
 
     db = _get_db(ctx)
     patient = await db.get_patient_by_slug(patient_slug)

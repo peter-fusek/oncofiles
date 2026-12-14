@@ -78,7 +78,7 @@ server sees is the first acceptance check.
   secret, read-only DB baked in, fixed-patient scope, anonymous `initialize` allowed there only, its own rate limits,
   no outbound network, an external scheduled probe. Write tools stay listed and answer `DEMO_READ_ONLY`, so an artifact
   built on the demo moves to real data unchanged (only URL and auth change).
-- **Builder keys**: a new family `ofk_live_` / `ofk_test_` with a checksum (stored in the `patient_tokens` table,
+- **Builder keys** (built behind `BUILDER_KEYS_ENABLED`, migration 132, `builder_keys.py`): a new family `ofk_live_` / `ofk_test_` with a checksum (stored in the `patient_tokens` table,
   keyed HMAC at rest, key id, scope, expiry at most 90 days, `last_used_at`, soft revoke, creator hash), scope `read` =
   the viewer tool set (later `propose`; no key ever approves), one rate bucket per key, key id in `activity_log`. Minted
   only in the dashboard, shown once. `onco_*` tokens are frozen as legacy: listed with Revoke, none minted.

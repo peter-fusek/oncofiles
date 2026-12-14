@@ -635,3 +635,38 @@ def withings_state_key() -> bytes:
 def withings_token_key() -> bytes:
     """32-byte AES-GCM key of ``withings_connections.tokens_enc``."""
     return hmac.new(holding_store_key(), _WITHINGS_TOKEN_PURPOSE, hashlib.sha256).digest()
+
+
+# #1386 builder keys (ofk_live_ / ofk_test_): only a keyed HMAC of the key is
+# stored (``patient_tokens.token_hash``). Source, in this order:
+#   1. ``BUILDER_KEY_SECRET`` = ``hex:<64 hex>`` → those raw 32 bytes ARE the
+#      HMAC key (pin: infra copies the CURRENT derived key there, so rotating
+#      ``HOLDING_STORE_SECRET`` never silently revokes every key, #1221 rule);
+#   2. ``BUILDER_KEY_SECRET`` = any other string → stretched with the purpose;
+#   3. unset → derived from the MANDATORY ``HOLDING_STORE_SECRET`` with its own
+#      purpose string. Never from the bearer, so not a BEARER_DERIVED_KEYS entry.
+# Neither set → ``HoldingStoreSecretMissingError``: no key is created and no key
+# is accepted (fail closed). Rotating the key revokes every builder key at once.
+BUILDER_KEY_SECRET_ENV = "BUILDER_KEY_SECRET"
+_BUILDER_KEY_HASH_PURPOSE = b"oncofiles.builder_key_hash.v1"
+
+
+def builder_key_secret_set() -> bool:
+    """True when a builder key hash key can be built (dedicated env or the holding secret)."""
+    return bool(os.environ.get(BUILDER_KEY_SECRET_ENV, "")) or holding_store_secret_set()
+
+
+def derived_builder_key_hash_key() -> bytes:
+    """The key derived from ``HOLDING_STORE_SECRET``, ignoring ``BUILDER_KEY_SECRET``
+    (what a pinned value must equal)."""
+    return hmac.new(holding_store_key(), _BUILDER_KEY_HASH_PURPOSE, hashlib.sha256).digest()
+
+
+def builder_key_hash_key() -> bytes:
+    """HMAC key of ``patient_tokens.token_hash`` for builder keys (#1386)."""
+    override = os.environ.get(BUILDER_KEY_SECRET_ENV, "")
+    if override.startswith(PINNED_KEY_PREFIX):
+        return _decode_pinned(override)
+    if override:
+        return hmac.new(override.encode(), _BUILDER_KEY_HASH_PURPOSE, hashlib.sha256).digest()
+    return derived_builder_key_hash_key()

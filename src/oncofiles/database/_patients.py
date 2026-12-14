@@ -280,7 +280,8 @@ class PatientsMixin:
         async with self.db.execute(
             """SELECT pt.patient_id FROM patient_tokens pt
                JOIN patients p ON p.patient_id = pt.patient_id
-               WHERE pt.token_hash = ? AND pt.is_active = 1 AND p.is_active = 1""",
+               WHERE pt.token_hash = ? AND pt.key_id IS NULL
+                 AND pt.is_active = 1 AND p.is_active = 1""",
             (token_hash,),
         ) as cursor:
             row = await cursor.fetchone()

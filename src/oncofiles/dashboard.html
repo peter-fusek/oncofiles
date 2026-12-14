@@ -395,6 +395,38 @@
  </div>
  </section>
 
+ <!-- #1386: Apps and keys (owner only; hidden while the server has builder keys off) -->
+ <section class="panel members-card" id="keys-card" hidden aria-labelledby="keys-title">
+ <div class="section-head">
+ <h2 id="keys-title" data-sk="Aplikácie a kľúče" data-en="Apps and keys">Aplikácie a kľúče</h2>
+ </div>
+ <p class="section-lead" data-sk="Kľúč aplikácie dovolí vášmu vlastnému skriptu alebo aplikácii (napríklad Claude Code) čítať záznamy tohto pacienta cez MCP, len na čítanie. Kľúč nikdy nič nepotvrdí ani nezmení. Kto ho má, môže záznamy čítať: nevkladajte ho do zdieľaného artefaktu ani do kódu na internete." data-en="A builder key lets your own script or app (for example Claude Code) read this patient's records over MCP, read-only. A key never confirms or changes anything. Whoever has it can read the records: never put it into a shared artifact or into code on the internet.">Kľúč aplikácie dovolí vášmu vlastnému skriptu alebo aplikácii (napríklad Claude Code) čítať záznamy tohto pacienta cez MCP, len na čítanie. Kľúč nikdy nič nepotvrdí ani nezmení. Kto ho má, môže záznamy čítať: nevkladajte ho do zdieľaného artefaktu ani do kódu na internete.</p>
+ <div class="members-invite">
+ <label for="key-label" class="sr-only" data-sk="Označenie kľúča" data-en="Label of the key">Označenie kľúča</label>
+ <input type="text" id="key-label" class="members-email" autocomplete="off" maxlength="40" placeholder="skript na notebooku" data-sk-placeholder="skript na notebooku" data-en-placeholder="laptop script">
+ <label for="key-expiry" class="sr-only" data-sk="Platnosť" data-en="Valid for">Platnosť</label>
+ <select id="key-expiry" class="members-lang">
+ <option value="7" data-sk="7 dní" data-en="7 days">7 dní</option>
+ <option value="30" selected data-sk="30 dní" data-en="30 days">30 dní</option>
+ <option value="90" data-sk="90 dní" data-en="90 days">90 dní</option>
+ </select>
+ <button type="button" class="copy-btn" id="key-create-btn" data-action="createBuilderKey" data-sk="Vytvoriť kľúč (len na čítanie)" data-en="Create key (read-only)">Vytvoriť kľúč (len na čítanie)</button>
+ </div>
+ <p class="inbound-terms" data-sk="Kľúč platí najviac 90 dní a len pre tohto pacienta." data-en="A key works for at most 90 days and only for this patient.">Kľúč platí najviac 90 dní a len pre tohto pacienta.</p>
+ <div id="key-new" class="inbound-row" hidden>
+ <code id="key-new-value" class="inbound-address"></code>
+ <div class="inbound-actions"><button type="button" class="copy-btn" data-action="copyBuilderKey" data-sk="Kopírovať" data-en="Copy">Kopírovať</button></div>
+ </div>
+ <p id="key-new-note" class="inbound-terms" hidden data-sk="Kľúč sa zobrazí len teraz; uložený je len jeho odtlačok." data-en="The key is shown only now; only its fingerprint is stored.">Kľúč sa zobrazí len teraz; uložený je len jeho odtlačok.</p>
+ <div id="keys-list" class="members-list"></div>
+ <div id="legacy-tokens-block" class="links-block" hidden>
+ <h3 data-sk="Staršie tokeny" data-en="Older tokens">Staršie tokeny</h3>
+ <p class="section-lead" data-sk="Tokeny onco_ zo staršieho okna Pripojiť AI. Fungujú ďalej, nové sa už nevytvárajú. Token, ktorý nepoužívate, zrušte." data-en="onco_ tokens from the older Connect AI dialog. They keep working, no new ones are created. Revoke a token you do not use.">Tokeny onco_ zo staršieho okna Pripojiť AI. Fungujú ďalej, nové sa už nevytvárajú. Token, ktorý nepoužívate, zrušte.</p>
+ <div id="legacy-tokens-list" class="members-list"></div>
+ </div>
+ <p id="keys-status" class="inbound-status" role="status" hidden></p>
+ </section>
+
  <!-- Documents -->
  <section class="docs-section" aria-labelledby="docs-title">
  <div class="section-head">

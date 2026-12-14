@@ -69,6 +69,8 @@
       // #1217 / #1219: the AI-connector switch and the renewal write too
       toggleMemberAi: 1, renewMember: 1,
       createPublicLink: 1, revokePublicLink: 1, copyPublicLink: 1, renewPublicLink: 1,
+      // #1386: builder keys and the legacy tokens write on the server
+      createBuilderKey: 1, copyBuilderKey: 1, revokeBuilderKey: 1, revokeLegacyToken: 1,
       // #1305: Apple Health token, settings, disconnect and the export upload write
       createAppleHealthToken: 1, copyAppleHealthToken: 1, disconnectAppleHealth: 1,
       saveAppleHealthSettings: 1, uploadAppleHealthExport: 1, sendAppleHealthExport: 1,
@@ -1846,6 +1848,7 @@
       if (path === '/api/members') return d.members;  // #1173: invented people with access
       if (path === '/api/invitations') return { invitations: [] };  // #1173: none in the demo
       if (path === '/api/public-links') return d.public_links;  // #1173 slice B: invented links
+      if (path === '/api/builder-keys') return d.builder_keys;  // #1386: invented keys, never a secret
       if (path === '/api/apple-health') return d.apple_health;  // #1305: invented import state
       if (path === '/api/exercise-program') return d.exercise_program;  // #1353: invented program
       if (path === '/api/gmail/labels') return d.gmail_labels;  // #1318: invented labels
@@ -3293,6 +3296,209 @@
         if (btn) btn.disabled = false;
       }
     }
+
+    // ── #1386: apps and keys (builder keys + legacy onco_ tokens, owner only) ──
+    var keysArmed = null;
+    var newBuilderKey = '';
+    var KEY_STATUS_TEXT = {
+      active: ['Platný', 'Active'],
+      expired: ['Vypršal', 'Expired'],
+      revoked: ['Zrušený', 'Revoked']
+    };
+    var KEY_ERROR_TEXT = {
+      invalid_expiry: ['Vyberte platnosť 7, 30 alebo 90 dní.', 'Choose 7, 30 or 90 days.'],
+      invalid_scope: ['Kľúč môže byť len na čítanie.', 'A key can only be read-only.'],
+      invalid_label: ['Označenie môže mať najviac 40 znakov.', 'The label can have at most 40 characters.'],
+      too_many_keys: ['Priveľa platných kľúčov; najprv niektorý zrušte.', 'Too many active keys; revoke one first.'],
+      daily_limit: ['Dnes ste vytvorili priveľa kľúčov. Skúste to zajtra.', 'You created too many keys today. Try again tomorrow.'],
+      builder_keys_unavailable: ['Kľúče sú teraz vypnuté.', 'Keys are switched off right now.']
+    };
+
+    function keysStatus(sk, en) {
+      var el = document.getElementById('keys-status');
+      if (!el) return;
+      if (!sk) { el.hidden = true; el.textContent = ''; return; }
+      setI18n(el, sk, en);
+      el.hidden = false;
+    }
+
+    function hideKeysCard() {
+      var card = document.getElementById('keys-card');
+      if (card) card.hidden = true;
+    }
+
+    function keyRevokeButton(action, id) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'copy-btn';
+      btn.setAttribute('data-action', action + '|' + String(id) + '|@this');
+      setI18n(btn, 'Zrušiť', 'Revoke');
+      return btn;
+    }
+
+    function renderBuilderKeys(data) {
+      var card = document.getElementById('keys-card');
+      var list = document.getElementById('keys-list');
+      var legacyBlock = document.getElementById('legacy-tokens-block');
+      var legacyList = document.getElementById('legacy-tokens-list');
+      if (!card || !list) return;
+      if (!data || !data.enabled || isAdminMode || isSharedMode) { hideKeysCard(); return; }
+      clearEl(list);
+      var keys = data.keys || [];
+      if (!keys.length) {
+        var empty = document.createElement('p');
+        empty.className = 'members-empty';
+        setI18n(empty, 'Zatiaľ žiadny kľúč.', 'No key yet.');
+        list.appendChild(empty);
+      }
+      keys.forEach(function (k) {
+        var row = document.createElement('div');
+        row.className = 'members-row';
+        var name = document.createElement('span');
+        name.className = 'members-email-cell';
+        name.textContent = (k.label || '–') + ' · ' + String(k.key_id || '');
+        row.appendChild(name);
+        var st = document.createElement('span');
+        st.className = 'members-state';
+        var label = KEY_STATUS_TEXT[k.status] || [String(k.status || ''), String(k.status || '')];
+        var until = memberDay(k.expires_at);
+        setI18n(st, label[0] + ' · len na čítanie · do ' + until, label[1] + ' · read-only · until ' + until);
+        row.appendChild(st);
+        var times = document.createElement('span');
+        times.className = 'members-times';
+        setI18n(times,
+          'Vytvorený: ' + memberDay(k.created_at) + ' · Naposledy: ' + memberDay(k.last_used_at),
+          'Created: ' + memberDay(k.created_at) + ' · Last used: ' + memberDay(k.last_used_at));
+        row.appendChild(times);
+        var actions = document.createElement('span');
+        actions.className = 'members-actions';
+        if (k.status === 'active') actions.appendChild(keyRevokeButton('revokeBuilderKey', k.key_id));
+        row.appendChild(actions);
+        list.appendChild(row);
+      });
+      var legacy = data.legacy_tokens || [];
+      if (legacyBlock && legacyList) {
+        clearEl(legacyList);
+        legacy.forEach(function (t) {
+          var row = document.createElement('div');
+          row.className = 'members-row';
+          var name = document.createElement('span');
+          name.className = 'members-email-cell';
+          setI18n(name, t.label || 'Token bez označenia', t.label || 'Token without a label');
+          row.appendChild(name);
+          var st = document.createElement('span');
+          st.className = 'members-state';
+          var lab = KEY_STATUS_TEXT[t.status] || [String(t.status || ''), String(t.status || '')];
+          setI18n(st, lab[0] + ' · bez platnosti · vytvorený ' + memberDay(t.created_at),
+            lab[1] + ' · no expiry · created ' + memberDay(t.created_at));
+          row.appendChild(st);
+          var actions = document.createElement('span');
+          actions.className = 'members-actions';
+          if (t.status === 'active') actions.appendChild(keyRevokeButton('revokeLegacyToken', t.id));
+          row.appendChild(actions);
+          legacyList.appendChild(row);
+        });
+        legacyBlock.hidden = !legacy.length;
+      }
+      card.hidden = false;
+    }
+
+    async function loadBuilderKeys() {
+      if (!document.getElementById('keys-card')) return;
+      if (isAdminMode || isSharedMode || (!DEMO && !currentPatientId)) { hideKeysCard(); return; }
+      try {
+        renderBuilderKeys(await apiFetch('/api/builder-keys'));
+      } catch (e) {
+        hideKeysCard();
+      }
+    }
+
+    async function postKeys(path, payload) {
+      payload.patient_id = currentPatientId;
+      var resp = await fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (resp.status === 401) { logout(); return null; }
+      var data = null;
+      try { data = await resp.json(); } catch (e) { data = null; }
+      return { ok: resp.ok, data: data };
+    }
+
+    async function createBuilderKey() {
+      if (isAdminMode || !currentPatientId) return;
+      var sel = document.getElementById('key-expiry');
+      var labelEl = document.getElementById('key-label');
+      keysStatus('', '');
+      try {
+        var res = await postKeys('/api/builder-keys/create', {
+          scope: 'read',
+          expiry_days: parseInt(sel ? sel.value : '30', 10),
+          label: labelEl ? String(labelEl.value || '').trim() : ''
+        });
+        if (!res) return;
+        if (!res.ok) {
+          var e = KEY_ERROR_TEXT[(res.data && res.data.error) || ''];
+          if (e) keysStatus(e[0], e[1]);
+          else keysStatus('Kľúč sa nepodarilo vytvoriť.', 'The key could not be created.');
+          return;
+        }
+        newBuilderKey = (res.data && res.data.key) || '';
+        var box = document.getElementById('key-new');
+        var valEl = document.getElementById('key-new-value');
+        var note = document.getElementById('key-new-note');
+        if (valEl) valEl.textContent = newBuilderKey;
+        if (box) box.hidden = !newBuilderKey;
+        if (note) note.hidden = !newBuilderKey;
+        if (labelEl) labelEl.value = '';
+        await loadBuilderKeys();
+      } catch (e) {
+        keysStatus('Kľúč sa nepodarilo vytvoriť.', 'The key could not be created.');
+      }
+    }
+
+    function copyBuilderKey() {
+      if (!newBuilderKey || !navigator.clipboard) return;
+      navigator.clipboard.writeText(newBuilderKey).then(function () {
+        keysStatus('Kľúč je skopírovaný.', 'The key is copied.');
+      }, function () {});
+    }
+
+    async function revokeKeyLike(kind, id, btn) {
+      if (isAdminMode || !currentPatientId) return;
+      var armKey = currentPatientId + ':' + kind + ':' + id;
+      if (keysArmed !== armKey) {
+        keysArmed = armKey;
+        if (btn) { btn.classList.add('armed'); setI18n(btn, 'Prestane platiť hneď. Kliknite znova', 'Stops at once. Click again'); }
+        setTimeout(function () {
+          if (keysArmed !== armKey) return;
+          keysArmed = null;
+          if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Zrušiť', 'Revoke'); }
+        }, 6000);
+        return;
+      }
+      keysArmed = null;
+      if (btn) { btn.classList.remove('armed'); btn.disabled = true; }
+      try {
+        var res = kind === 'legacy'
+          ? await postKeys('/api/builder-keys/revoke-legacy', { token_id: parseInt(id, 10) })
+          : await postKeys('/api/builder-keys/revoke', { key_id: String(id) });
+        if (!res) return;
+        if (!res.ok) { keysStatus('Nepodarilo sa to zrušiť.', 'That could not be revoked.'); return; }
+        keysStatus('Zrušené.', 'Revoked.');
+        await loadBuilderKeys();
+      } catch (e) {
+        keysStatus('Nepodarilo sa to zrušiť.', 'That could not be revoked.');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function revokeBuilderKey(id, btn) { await revokeKeyLike('key', id, btn); }
+
+    async function revokeLegacyToken(id, btn) { await revokeKeyLike('legacy', id, btn); }
+
 
     // #856 data rights: the export ZIP (caregiver, or an admin for the selected
     // patient; the one export button, in the docs toolbar) and the caregiver's
@@ -5403,7 +5609,7 @@
       if (exportBtn) exportBtn.hidden = isSharedMode;
       var dataRights = document.getElementById('data-rights-card');
       if (dataRights) dataRights.hidden = isSharedMode;
-      if (isAdminMode) { hideMembersCard(); hideLinksBlock(); hideSourcesCard(); }
+      if (isAdminMode) { hideMembersCard(); hideLinksBlock(); hideSourcesCard(); hideKeysCard(); }
       // Disable modify controls in admin mode
       var archiveBtn = document.getElementById('archive-patient-btn');
       if (archiveBtn) archiveBtn.style.display = isAdminMode ? 'none' : '';
@@ -7617,6 +7823,8 @@
       await loadQuarantine();
       // #1173: people with read-only access (owner only; hides itself otherwise).
       await loadMembers();
+      // #1386: apps and keys (owner only; hides itself otherwise).
+      await loadBuilderKeys();
       // #1305: Apple Health (owner only; hides itself otherwise).
       await loadAppleHealth();
       // #1306: Withings (listed patients only; hides itself otherwise).
