@@ -441,7 +441,7 @@ async def create(
         {"key_id": key_id, "scope": scope, "expiry_days": expiry_days, "row_id": row_id},
         key_id,
     )
-    logger.info("builder_keys: created patient=%s", pid[:4])
+    logger.info("builder_keys: created")
     return {
         "ok": True,
         "key": key,
@@ -499,7 +499,7 @@ async def revoke(db, *, patient, owner_email: str | None, key_id) -> dict:
     _last_used_noted.pop(key_id, None)
     _count("revoked")
     await _audit(db, pid, "revoke", owner_email, {"key_id": key_id}, key_id)
-    logger.info("builder_keys: revoked patient=%s", pid[:4])
+    logger.info("builder_keys: revoked")
     return {"ok": True, "key_id": key_id}
 
 
@@ -517,5 +517,5 @@ async def revoke_legacy(db, *, patient, owner_email: str | None, token_id) -> di
         return {"ok": True, "token_id": token_id, "already": True}
     _count("legacy_revoked")
     await _audit(db, pid, "revoke_legacy", owner_email, {"token_id": token_id}, None)
-    logger.info("builder_keys: legacy revoked patient=%s", pid[:4])
+    logger.info("builder_keys: legacy revoked")
     return {"ok": True, "token_id": token_id}
