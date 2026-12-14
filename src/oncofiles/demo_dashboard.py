@@ -18,6 +18,7 @@ for every API path the dashboard calls an answer of the same shape:
     builder_keys ~ GET /api/builder-keys   (#1386, one invented key + legacy token)
     apple_health ~ GET /api/apple-health   (#1305, invented import state, never a token)
     exercise_program ~ GET /api/exercise-program   (#1353, an invented program)
+    artifacts  ~ GET /api/artifacts   (#1408, two invented registered artifacts)
     gmail_labels ~ GET /api/gmail/labels   (#1318, invented labels, "Zdravie" chosen)
     calendar_calendars ~ GET /api/calendar/calendars   (#1318, invented calendars)
     chat_suggestions ~ GET /api/chat/suggestions   (#1023, invented questions)
@@ -757,6 +758,42 @@ def _onboarding_demo() -> dict:
     }
 
 
+def _artifacts_demo() -> dict:
+    """#1408: two invented artifacts of the demo patient (the GET
+    /api/artifacts answer shape, ``artifacts.artifact_view``)."""
+    return {
+        "enabled": True,
+        "artifacts": [
+            {
+                "artifact_id": "abcdabcd-dcba-abcd-dcba-abcdabcdabca",
+                "title": "Prehľad markerov (ukážka)",
+                "url": "https://example.com/demo-artifact/markers",
+                "client_kind": "claude",
+                "fact_ids": [],
+                "status": "active",
+                "version": 3,
+                "created_at": "2027-02-02T10:00:00Z",
+                "updated_at": "2027-02-14T18:30:00Z",
+                "archived_at": None,
+                "last_version_at": "2027-02-14T18:30:00Z",
+            },
+            {
+                "artifact_id": "abcdabcd-dcba-abcd-dcba-abcdabcdabcb",
+                "title": "Denník cvičení (ukážka)",
+                "url": None,
+                "client_kind": "loopback",
+                "fact_ids": [],
+                "status": "active",
+                "version": 1,
+                "created_at": "2027-02-09T07:45:00Z",
+                "updated_at": "2027-02-09T07:45:00Z",
+                "archived_at": None,
+                "last_version_at": "2027-02-09T07:45:00Z",
+            },
+        ],
+    }
+
+
 def _exercise_program_demo() -> dict:
     """The demo twin of GET /api/exercise-program (invented, 2027).
 
@@ -1041,6 +1078,9 @@ def build(showcase_documents: list[dict], version: str) -> dict:
         # program; confirming and correcting only explain themselves, reading
         # aloud works: it is local to the browser)
         "exercise_program": _exercise_program_demo(),
+        # #1408: the demo twin of GET /api/artifacts (two invented artifacts
+        # built over the demo patient; archiving only explains itself)
+        "artifacts": _artifacts_demo(),
         # #1318: the demo twins of the data sources card (invented labels and
         # calendars; connecting, saving and stopping only explain themselves)
         "gmail_labels": _gmail_labels_demo(),

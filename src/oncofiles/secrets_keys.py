@@ -670,3 +670,16 @@ def builder_key_hash_key() -> bytes:
     if override:
         return hmac.new(override.encode(), _BUILDER_KEY_HASH_PURPOSE, hashlib.sha256).digest()
     return derived_builder_key_hash_key()
+
+
+# #1408 artifact registry (epic #1386): the optional source text of an
+# artifact version is sealed AES-GCM with a key derived from the MANDATORY
+# ``HOLDING_STORE_SECRET`` (never from the bearer, so not a BEARER_DERIVED_KEYS
+# entry) with its own purpose string. Unset = a version without source can
+# still be recorded; a source is refused (fail closed, never stored in clear).
+_ARTIFACT_SOURCE_PURPOSE = b"oncofiles.artifact_source.v1"
+
+
+def artifact_source_key() -> bytes:
+    """32-byte AES-GCM key of ``artifact_versions.source_enc``."""
+    return hmac.new(holding_store_key(), _ARTIFACT_SOURCE_PURPOSE, hashlib.sha256).digest()

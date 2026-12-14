@@ -710,6 +710,14 @@
     .members-ai label { font-size: 0.875rem; }
     .members-ai-note { flex-basis: 100%; margin: 0; font-size: 0.8125rem; color: var(--ink-2); max-width: 46rem; }
     /* #1353: the exercise program (unverified = hollow ring + text, never colour alone) */
+    /* #1408: the builder's registered apps and artifacts */
+    .artifacts-card[hidden] { display: none; }
+    .artifacts-card { margin-top: 1.25rem; }
+    .artifacts-list { list-style: none; margin: 0; padding: 0; }
+    .artifacts-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; padding: 0.6rem 0; border-top: 1px solid var(--rule); }
+    .artifacts-row:first-child { border-top: none; }
+    .artifacts-title { flex: 1 1 14rem; font-weight: 600; overflow-wrap: anywhere; }
+    .artifacts-meta { color: var(--ink-2); font-size: 0.875rem; }
     .exercise-card[hidden] { display: none; }
     .exercise-card { margin-top: 1.25rem; border-left: 4px solid var(--turq); }
     .exercise-group + .exercise-group { margin-top: 1rem; }

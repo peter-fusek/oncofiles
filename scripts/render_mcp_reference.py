@@ -18,6 +18,13 @@ import sys
 
 
 def main(argv: list[str] | None = None) -> int:
+    # The reference documents the full user surface: a tool behind a runtime
+    # switch (tool_surface.FEATURE_GATED_TOOLS, e.g. the artifact registry) is
+    # listed as when its switch is on, so the output never depends on the shell
+    # env of whoever runs the script (the tests run with the switches on too).
+    import os
+
+    os.environ["ARTIFACT_REGISTRY_ENABLED"] = "true"
     from oncofiles import builders_docs, mcp_reference
 
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])

@@ -9,6 +9,7 @@ from ._access_log import DashboardAccessLogMixin
 from ._account_prefs import AccountPrefsMixin
 from ._adoption import AdoptionMixin
 from ._analytics import AnalyticsMixin
+from ._artifacts import ArtifactsMixin
 from ._auto_extract import AutoExtractMixin
 from ._base import DatabaseBase
 from ._builder_keys import BuilderKeysMixin
@@ -64,6 +65,7 @@ class Database(
     AutoExtractMixin,
     LesionLinksMixin,
     OutreachMixin,
+    ArtifactsMixin,
     ExercisesMixin,
     HardFactsMixin,
     HardExtractMixin,

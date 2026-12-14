@@ -74,7 +74,7 @@ Reasons: `conflict`
 
 The action needs a state the item does not have (for example a document that is not waiting for review).
 
-Reasons: `hard_check`, `no_sidecar`, `not_in_review`, `use_correct_fact`
+Reasons: `archived`, `hard_check`, `no_sidecar`, `not_in_review`, `use_correct_fact`
 
 ### NOT_PERMITTED
 

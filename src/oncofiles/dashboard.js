@@ -83,6 +83,8 @@
       // #1353: confirming and correcting an exercise write (reading aloud is
       // local to the browser, so speakExercise is NOT here)
       confirmExercise: 1, saveExerciseCorrection: 1,
+      // #1408: archiving a registered artifact writes
+      archiveArtifact: 1,
       // #1024: sendChat is NOT here: in the demo it answers from the scripted
       // set inside the page (demoSendChat) and never sends anything
       // #1022: deleting and restoring a saved conversation write on the server
@@ -1851,6 +1853,7 @@
       if (path === '/api/builder-keys') return d.builder_keys;  // #1386: invented keys, never a secret
       if (path === '/api/apple-health') return d.apple_health;  // #1305: invented import state
       if (path === '/api/exercise-program') return d.exercise_program;  // #1353: invented program
+      if (path === '/api/artifacts') return d.artifacts;  // #1408: invented registered artifacts
       if (path === '/api/gmail/labels') return d.gmail_labels;  // #1318: invented labels
       if (path === '/api/calendar/calendars') return d.calendar_calendars;  // #1318: invented calendars
       if (path === '/api/inbound-quarantine/preview') {
@@ -6064,7 +6067,7 @@
 
     // #857: version of the privacy + terms text the consent checkbox refers to.
     // Must equal oncofiles.patient_consent.CONSENT_VERSION (a test keeps them equal).
-    var CONSENT_VERSION = '2026-12-12';  // #1353: video speech-to-text
+    var CONSENT_VERSION = '2026-12-14';  // #1408: artifact registry
 
     async function wizardStep1Submit() {
       var btn = document.getElementById('wiz-create-btn');
@@ -7611,6 +7614,116 @@
 
     function rerenderExercises() { renderExerciseProgram(exerciseData); }
 
+    // ── Apps and artifacts (#1408) ────────────────────────────────────────
+    // GET /api/artifacts: the builder's registered artifacts ({"enabled": false}
+    // while ARTIFACT_REGISTRY_ENABLED is off). Read-only list; archiving is the
+    // one write (POST /api/artifacts/archive, armed second click, owner only).
+    var artifactsArmed = null;
+
+    var ARTIFACT_CLIENT_TEXT = {
+      claude: ['Claude', 'Claude'],
+      chatgpt: ['ChatGPT', 'ChatGPT'],
+      loopback: ['Aplikácia na počítači', 'App on this computer'],
+      bearer: ['Token', 'Bearer token'],
+      stdio: ['Lokálne', 'Local'],
+      other: ['Iný klient', 'Other client']
+    };
+
+    function artifactsStatus(sk, en) {
+      var el = document.getElementById('artifacts-status');
+      if (!el) return;
+      if (!sk && !en) { el.hidden = true; el.textContent = ''; return; }
+      setI18n(el, sk, en);
+      el.hidden = false;
+    }
+
+    function hideArtifactsCard() {
+      var card = document.getElementById('artifacts-card');
+      if (card) card.hidden = true;
+    }
+
+    function renderArtifacts(data) {
+      var card = document.getElementById('artifacts-card');
+      var list = document.getElementById('artifacts-list');
+      if (!card || !list) return;
+      var items = (data && data.enabled && data.artifacts) || [];
+      if (!items.length) { card.hidden = true; return; }
+      clearEl(list);
+      items.forEach(function (a) {
+        var li = document.createElement('li');
+        li.className = 'artifacts-row';
+        var name = document.createElement('span');
+        name.className = 'artifacts-title';
+        var link = String(a.url || '');
+        if (/^https:\/\//.test(link)) {
+          var anchor = document.createElement('a');
+          anchor.href = link;
+          anchor.target = '_blank';
+          anchor.rel = 'noopener noreferrer';
+          anchor.textContent = String(a.title || '');
+          name.appendChild(anchor);
+        } else {
+          name.textContent = String(a.title || '');
+        }
+        li.appendChild(name);
+        var meta = document.createElement('span');
+        meta.className = 'artifacts-meta';
+        var client = ARTIFACT_CLIENT_TEXT[a.client_kind] || ARTIFACT_CLIENT_TEXT.other;
+        var day = fmtDate(a.last_version_at || a.updated_at);
+        var v = String(a.version || 1);
+        setI18n(meta, client[0] + ' · verzia ' + v + ' · ' + day, client[1] + ' · version ' + v + ' · ' + day);
+        li.appendChild(meta);
+        if (!isAdminMode && a.status === 'active') {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'copy-btn';
+          btn.setAttribute('data-action', 'archiveArtifact|' + String(a.artifact_id) + '|@this');
+          setI18n(btn, 'Archivovať', 'Archive');
+          li.appendChild(btn);
+        }
+        list.appendChild(li);
+      });
+      card.hidden = false;
+    }
+
+    async function loadArtifacts() {
+      if (!document.getElementById('artifacts-card')) return;
+      if (isSharedMode || (!DEMO && !currentPatientId)) { hideArtifactsCard(); return; }
+      try {
+        renderArtifacts(await apiFetch('/api/artifacts'));
+      } catch (e) {
+        hideArtifactsCard();
+      }
+    }
+
+    async function archiveArtifact(id, btn) {
+      if (isAdminMode || !currentPatientId) return;
+      var key = currentPatientId + ':' + String(id);
+      if (artifactsArmed !== key) {
+        artifactsArmed = key;
+        if (btn) { btn.classList.add('armed'); setI18n(btn, 'Archivovať? Kliknite znova', 'Archive? Click again'); }
+        setTimeout(function () {
+          if (artifactsArmed !== key) return;
+          artifactsArmed = null;
+          if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Archivovať', 'Archive'); }
+        }, 6000);
+        return;
+      }
+      artifactsArmed = null;
+      if (btn) { btn.classList.remove('armed'); btn.disabled = true; }
+      try {
+        var res = await postMembers('/api/artifacts/archive', { artifact_id: String(id) });
+        if (!res) return;
+        if (!res.ok) { artifactsStatus('Archivovanie sa nepodarilo.', 'Archiving failed.'); return; }
+        artifactsStatus('Archivované.', 'Archived.');
+        await loadArtifacts();
+      } catch (e) {
+        artifactsStatus('Archivovanie sa nepodarilo.', 'Archiving failed.');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
     function openExerciseSource(id, btn) { openDocById(id, null, btn); }
 
     function stopExerciseSpeech() {
@@ -7833,6 +7946,8 @@
       await loadSources();
       // #1353: the exercise program (hidden while empty or for a viewer).
       await loadExerciseProgram();
+      // #1408: the registered apps and artifacts (hidden while off, empty or for a viewer).
+      await loadArtifacts();
       // #1023: the chat's suggested questions (once per patient; no model call).
       await loadChat();
       // Budget pill (#442) — fire-and-forget, hides itself when tier is admin/paid_*.

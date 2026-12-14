@@ -25,6 +25,26 @@ def _no_network_session():
     network_guard.uninstall()
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _feature_gated_tools_on():
+    """Feature-gated MCP tools (``tool_surface.FEATURE_GATED_TOOLS``, #1408)
+    are listed in tests by default, so the surface locks (every tool
+    classified, user list == USER_TOOLS) see them. Their switched-off
+    behaviour (hidden, refused) is locked in ``tests/test_1408_artifact_registry.py``
+    with ``monkeypatch.delenv``. Session scope: set before module fixtures."""
+    import os
+
+    from oncofiles.artifacts import ENABLED_ENV
+
+    old = os.environ.get(ENABLED_ENV)
+    os.environ[ENABLED_ENV] = "true"
+    yield
+    if old is None:
+        os.environ.pop(ENABLED_ENV, None)
+    else:
+        os.environ[ENABLED_ENV] = old
+
+
 @pytest.fixture(autouse=True)
 def _no_network():
     """Fail the test that tried to reach the network, even when the code under

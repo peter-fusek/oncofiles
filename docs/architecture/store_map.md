@@ -62,6 +62,9 @@ is the one source, not repeated here.
   re-index / clinical extraction restores it, #1108), `outreach_leads`,
   `outreach_messages`, `outreach_events` (the outreach CRM written through MCP,
   #1175; Oncofiles is its system of record, nothing is deleted),
+  `artifacts`, `artifact_versions` (the artifact registry, #1408: builders'
+  artifacts per patient written through MCP, versions append-only, source
+  text AES-GCM sealed, archive = status; nothing is deleted),
   `exercise_prescriptions`, `exercise_sources` (rehab exercise programs as
   the therapist said them, a person's verification / corrections and the
   linked demo videos with their time range, #1353; soft delete only; the

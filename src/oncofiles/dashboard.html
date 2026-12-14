@@ -512,6 +512,16 @@
  <p id="exercise-status" class="inbound-status" role="status" hidden></p>
  </section>
 
+ <!-- #1408: the builder's registered apps and artifacts (hidden while off or empty) -->
+ <section class="panel artifacts-card" id="artifacts-card" hidden aria-labelledby="artifacts-title">
+ <div class="section-head">
+ <h2 id="artifacts-title" data-sk="Vaše aplikácie a artefakty" data-en="Your apps and artifacts">Vaše aplikácie a artefakty</h2>
+ </div>
+ <p class="section-lead" data-sk="Nástroje, ktoré ste si s AI postavili nad týmito záznamami a zaregistrovali cez pripojenie. Prístup im dáva vždy vaše prihlásenie, nie tento zoznam." data-en="Tools you built with AI over these records and registered through your connection. Access always comes from your sign-in, never from this list.">Nástroje, ktoré ste si s AI postavili nad týmito záznamami a zaregistrovali cez pripojenie. Prístup im dáva vždy vaše prihlásenie, nie tento zoznam.</p>
+ <ul id="artifacts-list" class="artifacts-list"></ul>
+ <p id="artifacts-status" class="inbound-status" role="status" hidden></p>
+ </section>
+
  <!-- One event log (replaces Recent Syncs, the reconciliation panel and the manifest status) -->
  <section class="panel activity" id="activity-section" aria-labelledby="activity-title">
  <div class="section-head">
