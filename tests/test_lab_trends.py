@@ -243,7 +243,7 @@ async def test_store_lab_values_invalid_json(db: Database):
 
     result = json.loads(await store_lab_values(ctx, doc.id, "2026-02-27", "not json"))
     assert "error" in result
-    assert "Invalid JSON" in result["error"]
+    assert result["error"] == "invalid_json"
 
 
 async def test_store_lab_values_empty_array(db: Database):
@@ -258,7 +258,7 @@ async def test_store_lab_values_empty_array(db: Database):
 
     result = json.loads(await store_lab_values(ctx, doc.id, "2026-02-27", "[]"))
     assert "error" in result
-    assert "No valid lab values" in result["error"]
+    assert result["error"] == "invalid_items"
 
 
 async def test_store_lab_values_not_array(db: Database):
@@ -273,7 +273,7 @@ async def test_store_lab_values_not_array(db: Database):
 
     result = json.loads(await store_lab_values(ctx, doc.id, "2026-02-27", '{"parameter": "WBC"}'))
     assert "error" in result
-    assert "JSON array" in result["error"]
+    assert result["error"] == "invalid_json"
 
 
 async def test_store_lab_values_duplicate_document_upsert(db: Database):

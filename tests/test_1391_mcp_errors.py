@@ -107,24 +107,19 @@ def test_every_literal_code_of_a_tool_module_is_a_known_reason():
 # f-strings or str(exc). Converted modules return only a REASONS code. This
 # allowlist may only shrink.
 UNCONVERTED_MODULES = {
-    "_helpers.py",
-    "activity.py",
-    "clinical.py",
-    "clinical_facts.py",
-    "conversations.py",
     "curated.py",
-    "db_query.py",
-    "enhance_tools.py",
-    "exercise_extract.py",
-    "exercise_videos.py",
-    "hygiene.py",
-    "lab_trends.py",
-    "naming.py",
-    "prompt_log.py",
 }
 # A non-literal value allowed in a converted module: (module, expression).
-# Each maps through a table whose values are checked below.
-_COMPUTED_CODES = {("gdrive.py", "_FOLDER_REFUSALS.get(kind, 'internal')")}
+# Each maps through a table or helper whose values are checked below.
+_COMPUTED_CODES = {
+    ("gdrive.py", "_FOLDER_REFUSALS.get(kind, 'internal')"),
+    ("_helpers.py", "category"),  # _safe_error: every call passes a code
+    ("conversations.py", "code"),  # _error: every call passes a code
+    ("hygiene.py", "code"),  # _audit_error: an AUDIT_* code
+    ("hygiene.py", "_audit_drive_error_code(exc)"),
+    ("hygiene.py", "abort.code"),  # _RepairListingError carries an AUDIT_* code
+    ("hygiene.py", "AUDIT_PERMISSION_DENIED"),
+}
 
 
 def _free_text_errors(path: pathlib.Path) -> list[str]:
@@ -179,6 +174,58 @@ def test_folder_refusal_table_holds_reason_codes():
     from oncofiles.tools import gdrive
 
     assert set(gdrive._FOLDER_REFUSALS.values()) | {"internal"} <= set(REASONS)
+
+
+def _literal_args(path: pathlib.Path, func: str, index: int) -> list[object]:
+    """The argument at ``index`` of every call of ``func`` in ``path``
+    (``None`` when it is not given, the unparsed source when not a literal)."""
+    out: list[object] = []
+    for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            if name != func:
+                continue
+            if len(node.args) <= index:
+                out.append(None)
+            elif isinstance(node.args[index], ast.Constant):
+                out.append(node.args[index].value)
+            else:
+                out.append(ast.unparse(node.args[index]))
+    return out
+
+
+def test_safe_error_callers_pass_reason_codes():
+    from oncofiles.tools._helpers import _safe_error
+
+    default = json.loads(json.dumps(_safe_error(RuntimeError("x"))))["error"]
+    assert default in REASONS
+    calls = [a for p in sorted(SRC.rglob("*.py")) for a in _literal_args(p, "_safe_error", 1)]
+    assert calls, "expected callers"
+    assert [a for a in calls if a is not None and a not in REASONS] == []
+
+
+def test_diary_error_helper_callers_pass_reason_codes():
+    calls = _literal_args(SRC / "tools" / "conversations.py", "_error", 0)
+    assert calls, "expected callers"
+    assert [a for a in calls if a not in REASONS] == []
+
+
+def test_hygiene_audit_codes_are_reason_codes():
+    from oncofiles.tools import hygiene
+
+    codes = {v for k, v in vars(hygiene).items() if k.startswith("AUDIT_") and isinstance(v, str)}
+    assert codes and codes <= set(REASONS)
+    assert set(hygiene._AUDIT_ERROR_TEXT) == codes
+
+
+def test_query_db_rejection_rules_are_closed():
+    from oncofiles.tools import db_query
+
+    text = (SRC / "tools" / "db_query.py").read_text()
+    returned = set(re.findall(r'_rejected\("([a-z_]+)"\)', text))
+    returned |= set(re.findall(r'^\s+return "([a-z_]+)"$', text, re.MULTILINE))
+    returned.discard("patient_slug_required")
+    assert returned and returned <= db_query.QUERY_RULES
 
 
 def test_every_outreach_rule_code_is_a_known_reason():

@@ -450,7 +450,7 @@ async def test_query_db_tool_end_to_end(two_db):
             leaked = json.loads(await query_db(ctx, "SELECT patient_id FROM documents"))
             assert {r["patient_id"] for r in leaked["rows"]} == {PID_A}
             denied = json.loads(await query_db(ctx, "SELECT * FROM main.documents"))
-            assert "Denied by the database engine" in denied["error"]
+            assert denied == {"error": "query_rejected", "rule": "engine_denied"}
 
 
 # ── Function allow-list exclusions ─────────────────────────────────────
@@ -613,7 +613,7 @@ async def test_step_budget_message_through_tool(big_db, monkeypatch):
                 f"AND c.patient_id = '{PID_A}' AND d.patient_id = '{PID_A}'",
             )
         )
-    assert "Query stopped" in out["error"]
+    assert out == {"error": "query_rejected", "rule": "too_many_steps"}
 
 
 # ── Seeded fuzz: joins, CTEs, sub-queries, UNIONs ──────────────────────
@@ -785,9 +785,9 @@ async def test_stored_value_over_limit_returns_clear_error(two_db):
                 f"SELECT extracted_text FROM document_pages WHERE patient_id = '{PID_A}'",
             )
         )
-        assert "exceeds" in out["error"]
+        assert out == {"error": "query_rejected", "rule": "value_too_big"}
         many = ", ".join(f"id AS c{i}" for i in range(MAX_RESULT_COLUMNS + 1))
         out = json.loads(
             await query_db(ctx, f"SELECT {many} FROM documents WHERE patient_id = '{PID_A}'")
         )
-        assert "Too many result columns" in out["error"]
+        assert out == {"error": "query_rejected", "rule": "too_many_columns"}

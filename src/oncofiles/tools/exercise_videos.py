@@ -155,10 +155,10 @@ async def exercise_video_links(ctx: Context, patient_slug: str, dry_run: bool = 
     """
     try:
         _require_admin_or_raise(TOOL)
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
     if not (patient_slug or "").strip():
-        return json.dumps({"error": "patient_slug is required"})
+        return json.dumps({"error": "patient_slug_required"})
     pid = await _resolve_patient_id(patient_slug, ctx)
     out = await link_videos_for(
         _get_db(ctx), pid, dry_run=bool(dry_run), caller_hash=caller_email_hash(_caller_email())

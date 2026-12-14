@@ -309,9 +309,14 @@ async def test_query_db_foreign_slug_error_equals_unknown(pdb):
     _as(email=OWN_EMAIL, bound=OWN_UUID, method="oauth")
     ctx = _Ctx(pdb)
     sql = "SELECT COUNT(*) AS n FROM schema_migrations"
-    unknown = json.loads(await query_db(ctx, sql, patient_slug=UNKNOWN_SLUG))["error"]
-    foreign = json.loads(await query_db(ctx, sql, patient_slug=FOREIGN_SLUG))["error"]
-    assert unknown.replace(UNKNOWN_SLUG, "X") == foreign.replace(FOREIGN_SLUG, "X")
+    # #1415: the ACL refusal is raised (the envelope keeps its prefix)
+    with pytest.raises(ValueError) as unknown:
+        await query_db(ctx, sql, patient_slug=UNKNOWN_SLUG)
+    with pytest.raises(ValueError) as foreign:
+        await query_db(ctx, sql, patient_slug=FOREIGN_SLUG)
+    assert str(unknown.value).replace(UNKNOWN_SLUG, "X") == str(foreign.value).replace(
+        FOREIGN_SLUG, "X"
+    )
 
 
 @pytest.mark.parametrize(

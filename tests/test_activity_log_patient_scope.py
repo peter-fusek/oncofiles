@@ -194,8 +194,7 @@ async def test_backfill_orphan_prompt_logs_rejects_non_admin(db: Database):
     _verified_caller_is_admin.set(False)
     ctx = _mock_ctx(db)
     result = json.loads(await backfill_orphan_prompt_logs(ctx))
-    assert "error" in result
-    assert "admin scope" in result["error"]
+    assert result["error"] == "forbidden"  # #1415: a code
 
 
 async def test_backfill_orphan_prompt_logs_allows_admin(db: Database):

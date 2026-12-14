@@ -192,7 +192,7 @@ async def _rows(db, table: str) -> int:
 
 async def test_tool_needs_admin_and_a_slug(env):
     out = json.loads(await linker.exercise_video_links(env.ctx, patient_slug=env.a_slug))
-    assert "requires admin" in out["error"]
+    assert out["error"] == "forbidden"
 
 
 async def test_dry_run_writes_nothing_and_a_real_run_links_once(env, admin):

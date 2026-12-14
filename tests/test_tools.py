@@ -475,7 +475,7 @@ async def test_log_conversation_invalid_document_ids(db: Database):
     result = json.loads(
         await log_conversation(ctx, title="Test", content="Test content", document_ids="abc,xyz")
     )
-    assert "Invalid document_ids" in result["error"]
+    assert result["error"] == "invalid_input"
 
 
 async def test_search_conversations(db: Database):
