@@ -25,7 +25,9 @@ never recommends exercises or doses, and the prompt says so.
   reasoning-channel fallback, truncation, diagnostics), caller code
   ``extract_exercise`` (the clinical extractor's model, ``llm.CALLER_TASKS``).
 * The worked examples are invented Slovak dialogue (no dates); a test checks
-  that every example item verifies.
+  that every example item verifies. The answer is the JSON object only (v4);
+  evidence is one verbatim passage or up to four verbatim pieces of nearby
+  turns joined by " ... " (``verifier_exercise.split_pieces``).
 * A truncated, empty or unparseable answer leaves the page NOT assessed;
   the write path stores nothing for such a document.
 * Everything kept is ``unverified``: speech to text is never a printed record
@@ -52,7 +54,8 @@ from oncofiles.curated.llm_extract import _text
 from oncofiles.curated.llm_extract_call import AnswerError, PageResult
 from oncofiles.curated.ocr_markers import strip_charts_pages
 
-EXTRACTOR_VERSION = "llm-exercise-v3"  # v3: speakers not labelled by role, example 6
+EXTRACTOR_VERSION = "llm-exercise-v4"  # v4: JSON only, evidence pieces " ... ", example 7
+# v3: speakers not labelled by role, example 6
 # v2: renamed speakers, tail context, example 5
 EXTRACTOR_FAMILY = "llm-exercise"  # prefix of every version: re-extraction scope
 CALLER = "extract_exercise"
@@ -183,6 +186,19 @@ _EX6 = "\n".join(
     ]
 )
 
+# Evidence of verbatim pieces joined by " ... ": the name, the hold and the
+# dose are said in different turns, with the patient's chatter between them.
+_EX7 = "\n".join(
+    [
+        "[00:26:02] Speaker 1: Posledné bude drep pri stene, oprite sa chrbtom o stenu.",
+        "[00:26:08] Speaker 2: A nohy kam?",
+        "[00:26:10] Speaker 1: Nohy na šírku ramien, kúsok od steny.",
+        "[00:26:15] Speaker 2: Včera ma bolelo koleno, keď som išiel po schodoch.",
+        "[00:26:20] Speaker 1: To prejde. Pri drepe vydržte dole 20 sekúnd, potom hore.",
+        "[00:26:27] Speaker 1: Spravte 5 opakovaní, 3x týždenne.",
+    ]
+)
+
 EXAMPLES: list[tuple[str, dict]] = [
     (
         _EX1,
@@ -296,6 +312,28 @@ EXAMPLES: list[tuple[str, dict]] = [
             ]
         },
     ),
+    (
+        _EX7,
+        {
+            KIND: [
+                _item(
+                    name_as_spoken="drep pri stene",
+                    exercise_name_proposed="wall sit",
+                    reps=5,
+                    hold_s=20,
+                    frequency_per_week=3,
+                    frequency_spoken="3x týždenne",
+                    instructions=[
+                        "oprite sa chrbtom o stenu",
+                        "Nohy na šírku ramien, kúsok od steny.",
+                    ],
+                    evidence="Posledné bude drep pri stene, oprite sa chrbtom o stenu. ... vydržte "
+                    "dole 20 sekúnd, potom hore. ... Spravte 5 opakovaní, 3x týždenne.",
+                    offset="00:26:02",
+                )
+            ]
+        },
+    ),
 ]
 
 _INSTRUCTIONS = """You copy a physiotherapist's exercise instructions from ONE part of the \
@@ -310,8 +348,9 @@ corrected and dosed over the next short turns, with the patient's questions in b
 Collect such turns from the whole conversation around it into ONE item; a loosely or wrongly \
 heard name still counts.
 
-Return ONLY a JSON object {"exercises": [...]}, one item per exercise the therapist prescribes, \
-each with every field below (null or [] when not said):
+Answer with JSON only: the answer is ONLY the JSON object {"exercises": [...]}, with no text, \
+analysis, reasoning steps or markdown before or after it. One item per exercise the therapist \
+prescribes, each with every field below (null or [] when not said):
 - name_as_spoken: the exercise's name as said, copied verbatim.
 - exercise_name_proposed: a short generic English name of the exercise (e.g. "dead bug"), or null.
 - body_region_spoken: the body region as said ("koleno", "lopatky"), copied, or null.
@@ -325,9 +364,11 @@ said as a word, or anything that is not one number.
 - frequency_spoken: how often, copied as said ("každý deň"), or null.
 - instructions: the therapist's cues, each a verbatim quote.
 - mistakes: what to avoid, each a verbatim quote.
-- evidence: one verbatim passage of the spoken words holding every number you used (no time, \
-no speaker label); it may run over several consecutive turns.
-- offset: the hh:mm:ss of the line where the evidence starts.
+- evidence: the spoken words holding every number you used, copied exactly (no time, no speaker \
+label): either ONE verbatim passage (it may run over several consecutive turns), or up to 4 \
+verbatim pieces of nearby turns, in the order said, joined by " ... "; each piece at least 12 \
+characters. Never shorten, reword or summarise a piece.
+- offset: the hh:mm:ss of the line where the evidence (its first piece) starts.
 
 Rules:
 1. Copy, never compute, convert or translate: never turn minutes into seconds or a range into \
@@ -337,6 +378,7 @@ symptoms). Skip an exercise only mentioned that nobody then leads, explains or d
 3. Never recommend, rank or add an exercise or a dose.
 4. Context lines only help: never take an item, a quote or evidence from them.
 5. A part without a prescribed exercise gives {"exercises": []}.
+6. JSON only: never write an analysis, a list of steps or any text outside the JSON object.
 """
 
 
@@ -352,8 +394,9 @@ def _build_prompt() -> str:
 SYSTEM_PROMPT = _build_prompt()
 # Prompt-size guard (as the clinical extractor's, tested): with the answer
 # budget and a part of a page this stays well inside a 32k context
-# (``llm_extract_clinical.CONTEXT_TOKENS``; v3 raised it for example 6).
-MAX_SYSTEM_PROMPT_CHARS = 9_000
+# (``llm_extract_clinical.CONTEXT_TOKENS``; v3 raised it for example 6,
+# v4 for example 7 and the evidence-pieces rule).
+MAX_SYSTEM_PROMPT_CHARS = 10_500
 
 
 # ── answer parsing and normalisation ─────────────────────────────────────
