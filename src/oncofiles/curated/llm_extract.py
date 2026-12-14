@@ -278,16 +278,21 @@ def _text(v) -> str | None:
     return None
 
 
-def _json_values(text: str):
-    """Every top-level JSON object/list decodable in ``text`` (fenced blocks
-    first). A decoded value is skipped as a whole, so a list nested inside
-    another object (``{"results": []}``) is never taken for the facts list."""
+def _json_spans(text: str):
+    """``(value, inside_broken)`` for every top-level JSON object/list
+    decodable in ``text`` (fenced blocks first). A decoded value is skipped
+    as a whole, so a list nested inside another object (``{"results": []}``)
+    is never taken for the facts list. ``inside_broken`` is True when the
+    value starts inside an earlier ``{`` / ``[`` that did not decode and is
+    not closed before it (more openers than closers in between): a piece of
+    an unterminated answer, e.g. the ``instructions`` list of a cut item."""
     text = llm.strip_think(text or "")
     blobs = [m.group(1) for m in re.finditer(r"```(?:json)?\s*(.*?)```", text, re.S)]
     blobs.append(text)
     decoder = json.JSONDecoder()
     for blob in blobs:
         i = 0
+        broken: list[int] = []  # starts of values that did not decode
         while i < len(blob):
             if blob[i] not in "{[":
                 i += 1
@@ -295,30 +300,53 @@ def _json_values(text: str):
             try:
                 obj, end = decoder.raw_decode(blob, i)
             except ValueError:
+                broken.append(i)
                 i += 1
                 continue
-            yield obj
+            yield obj, any(_unclosed(blob[j:i]) for j in broken)
             i = end
 
 
-def parse_answer(text: str) -> list:
-    """The raw ``facts`` list from a model answer.
+def _unclosed(segment: str) -> bool:
+    opens = segment.count("{") + segment.count("[")
+    return opens > segment.count("}") + segment.count("]")
 
-    Tolerates reasoning blocks, ```json fences, text before/after the JSON and
-    a bare top-level list. Raises ``AnswerError`` with kind ``empty`` (blank
-    answer), ``json_decode`` (no JSON at all) or ``schema_shape`` (JSON, but
-    no ``facts`` list)."""
+
+def _json_values(text: str):
+    """Every top-level JSON object/list decodable in ``text`` (``_json_spans``)."""
+    for obj, _ in _json_spans(text):
+        yield obj
+
+
+def parse_answer(text: str, key: str = "facts", *, whole_only: bool = False) -> list:
+    """The raw item list (``key``: ``facts`` for labs) from a model answer.
+
+    Tolerates reasoning blocks, ```json fences, text before/after the JSON, a
+    second JSON value after the first and a bare top-level list. The first
+    top-level value that is an object with a ``key`` list, or a list, wins.
+    Raises ``AnswerError`` with kind ``empty`` (blank answer), ``json_decode``
+    (no JSON at all) or ``schema_shape`` (JSON, but no ``key`` list).
+
+    ``whole_only`` (the exercise extractor, #1353) never takes a value that
+    sits inside an unterminated one (``_json_spans``): a piece of a broken
+    answer is ``json_decode``, the page is not assessed. The lab call keeps
+    the default (its verdicts unchanged)."""
     if not llm.strip_think(text or "").strip():
         raise AnswerError("empty", "local LLM answer is empty")
-    found = False
-    for obj in _json_values(text):
+    found = partial = False
+    for obj, inside_broken in _json_spans(text):
+        if whole_only and inside_broken:
+            partial = True
+            continue
         found = True
-        if isinstance(obj, dict) and isinstance(obj.get("facts"), list):
-            return obj["facts"]
+        if isinstance(obj, dict) and isinstance(obj.get(key), list):
+            return obj[key]
         if isinstance(obj, list):
             return obj
     if found:
-        raise AnswerError("schema_shape", "local LLM answer JSON has no facts list")
+        raise AnswerError("schema_shape", f"local LLM answer JSON has no {key} list")
+    if partial:
+        raise AnswerError("json_decode", "local LLM answer JSON is unterminated")
     raise AnswerError("json_decode", "local LLM answer has no JSON")
 
 

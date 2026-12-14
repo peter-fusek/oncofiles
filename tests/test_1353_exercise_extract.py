@@ -540,7 +540,10 @@ def test_part_diagnostics_of_an_unsplit_page():
     with local_only("test"):
         out = lx.extract_document([(1, stored(DEAD_BUG))], chat=_counting_chat)
     parts = out["page_diagnostics"]["1"]["parts"]
-    assert parts == [{"items_returned": 1, "completion_tokens": 7, "finish": "stop"}]
+    (part,) = parts
+    shape = part.pop("answer")  # the masked answer shape (test_1353_exercise_answer_shape)
+    assert part == {"items_returned": 1, "completion_tokens": 7, "finish": "stop"}
+    assert shape["field"] == "content" and shape["top_level"] == "object"
 
 
 def test_part_diagnostics_show_each_empty_part_of_a_split_page():

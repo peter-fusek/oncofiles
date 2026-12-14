@@ -39,13 +39,13 @@ normalisation: it is stored in ``extracted_by``.
 from __future__ import annotations
 
 import json
-import re
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from oncofiles import cloud_guard
 from oncofiles.curated import llm
+from oncofiles.curated import llm_extract as lx
 from oncofiles.curated import llm_extract_call as xcall
 from oncofiles.curated import verifier_exercise as vx
 from oncofiles.curated.llm_extract import _text
@@ -360,23 +360,37 @@ MAX_SYSTEM_PROMPT_CHARS = 9_000
 
 
 def parse_answer(text: str) -> dict:
-    """The exercise list of a model answer. Tolerates reasoning blocks,
-    ```json fences and text around the JSON. Raises ``AnswerError`` when none."""
-    text = llm.strip_think(text or "")
-    blobs = [m.group(1) for m in re.finditer(r"```(?:json)?\s*(.*?)```", text, re.S)]
-    blobs.append(text)
-    decoder = json.JSONDecoder()
-    for blob in blobs:
-        for i, ch in enumerate(blob):
-            if ch != "{":
-                continue
-            try:
-                obj, _ = decoder.raw_decode(blob[i:])
-            except ValueError:
-                continue
-            if isinstance(obj, dict) and isinstance(obj.get(KIND), list):
-                return {KIND: obj[KIND]}
-    raise AnswerError("no_json", "local LLM answer has no exercises JSON")
+    """The exercise list of a model answer, through the lab extractor's
+    shared parser (``llm_extract.parse_answer``, #1353): reasoning blocks,
+    ```json fences, text around the JSON, a second JSON value and a bare
+    top-level list of items are accepted; a value inside a broken or
+    unterminated one is never read (``whole_only``). Raises ``AnswerError``
+    (``empty`` | ``json_decode`` | ``schema_shape``) when there is no
+    exercise list."""
+    return {KIND: lx.parse_answer(text, key=KIND, whole_only=True)}
+
+
+# Words that stay readable in a masked answer: the schema's keys, the side
+# codes and JSON literals. Never a word of the transcript.
+KNOWN_WORDS = frozenset(
+    w.lower()
+    for w in (KIND, "null", "true", "false", *SIDES, *(p for f in FIELDS for p in f.split("_")))
+    if w
+)
+
+
+def answer_shape(raw: str, field_used: str) -> dict:
+    """The masked shape of a raw answer (``llm_extract.answer_shape``: field,
+    length, think tags, fences, top-level value, first ``MASK_CHARS`` masked)
+    plus the masked END of a long answer and the number of top-level JSON
+    values, so a rejected answer can be read without its words or digits.
+    In-memory report only: never logged, never persisted."""
+    out = lx.answer_shape(raw, KNOWN_WORDS, field_used=field_used)
+    text = raw or ""
+    out["json_values"] = sum(1 for _ in lx._json_values(text))
+    if len(text) > lx.MASK_CHARS:
+        out["masked_tail"] = lx.mask(text[-lx.MASK_CHARS :], KNOWN_WORDS)
+    return out
 
 
 def parse_reasoning_channel(text: str) -> dict:
@@ -478,7 +492,7 @@ def extract_page(
         res, text=view, system=SYSTEM_PROMPT,
         response_format=RESPONSE_FORMAT if _structured_output() else None,
         parse_content=parse_answer, parse_reasoning=parse_reasoning_channel,
-        cfg=cfg or xcall.settings(), chat=chat, label="exercise extract",
+        cfg=cfg or xcall.settings(), chat=chat, shape=answer_shape, label="exercise extract",
         density=EXERCISE_DENSITY, caller=CALLER,
     )  # fmt: skip
     _note_parts(res, parts, called=True)
@@ -500,22 +514,34 @@ def extract_page(
 def _note_parts(res: PageResult, parts: list | None, called: bool) -> None:
     """Per model call that read text of the page (each split part, else the
     one page call): ``items_returned`` (raw items of its answer; None when
-    the call was not assessed), its completion tokens and finish reason, so
-    an empty answer shows part by part. Counts and codes only."""
+    the call was not assessed), its completion tokens, finish reason, error
+    kind and the masked answer shape (``answer``, see ``answer_shape``), so
+    an empty or rejected answer shows part by part. Counts, codes and masked
+    text only; in the in-memory job report, never logged or persisted."""
     counts = [len(p.parsed[KIND]) for p in parts or []]
     if res.split:
-        res.parts = [
-            {
+        out = []
+        for i, c in enumerate(res.split_chunks):
+            part = {
                 "items_returned": counts[i] if i < len(counts) else None,
                 "completion_tokens": c.get("completion_tokens"),
                 "finish": c.get("finish_reason"),
             }  # fmt: skip
-            for i, c in enumerate(res.split_chunks)
-        ]
+            if c.get("error_kind"):
+                part["error_kind"] = c["error_kind"]
+            if i < len(res.split_answers) and res.split_answers[i]:
+                part["answer"] = res.split_answers[i]
+            out.append(part)
+        res.parts = out
     elif called:
-        res.parts = [{"items_returned": counts[0] if counts else None,
-                      "completion_tokens": res.completion_tokens,
-                      "finish": res.finish_reason}]  # fmt: skip
+        part = {"items_returned": counts[0] if counts else None,
+                "completion_tokens": res.completion_tokens,
+                "finish": res.finish_reason}  # fmt: skip
+        if res.error_kind:
+            part["error_kind"] = res.error_kind
+        if res.answer:
+            part["answer"] = res.answer
+        res.parts = [part]
 
 
 def _dedupe(items: list[dict]) -> tuple[list[dict], int]:
@@ -558,7 +584,9 @@ def extract_document(
             continue
         pr = extract_page(text, page_number=number, chat=chat, cfg=cfg)
         results.append(pr)
-        page_diag[str(number)] = {**pr.diagnostics(), "parts": list(pr.parts)}
+        diag = pr.diagnostics()
+        diag.pop("answer", None)  # the masked answer shape lives per part only
+        page_diag[str(number)] = {**diag, "parts": list(pr.parts)}
         seconds += pr.seconds
         dropped.update(pr.dropped)
         truncated += pr.truncated
