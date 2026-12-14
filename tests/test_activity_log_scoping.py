@@ -111,8 +111,7 @@ async def test_qa_analysis_denies_non_admin(db: Database, non_admin):
     out = json.loads(raw)
 
     assert set(out) == {"error"}
-    assert "requires admin scope" in out["error"]
-    assert "'qa_analysis'" in out["error"]
+    assert out["error"] == "forbidden"  # #1415: a code
     assert "synthetic_other_patient_tool" not in raw
 
 

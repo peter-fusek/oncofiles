@@ -73,8 +73,7 @@ async def _run(db: Database, sql: str, **kw) -> dict:
 async def test_admin_without_slug_unfiltered_count_rejected(two_patients, as_admin):
     """The exact battery call."""
     result = await _run(two_patients, "SELECT COUNT(*) FROM documents")
-    assert "error" in result
-    assert "patient_slug" in result["error"]
+    assert result == {"error": "patient_slug_required"}
 
 
 async def test_admin_without_slug_cannot_use_bound_patient_pid(two_patients, as_admin):
@@ -83,8 +82,7 @@ async def test_admin_without_slug_cannot_use_bound_patient_pid(two_patients, as_
         two_patients,
         f"SELECT COUNT(*) AS n FROM documents WHERE patient_id = '{PRIMARY_TEST_UUID}'",
     )
-    assert "error" in result, result
-    assert "patient_slug" in result["error"]
+    assert result == {"error": "patient_slug_required"}, result
 
 
 async def test_admin_without_slug_cannot_read_other_patient(two_patients, as_admin):
@@ -155,10 +153,10 @@ async def test_caregiver_cannot_read_other_patient(two_patients, as_caregiver):
 
 
 async def test_caregiver_cannot_slug_into_other_patient(two_patients, as_caregiver):
-    result = await _run(
-        two_patients,
-        f"SELECT COUNT(*) AS n FROM documents WHERE patient_id = '{BOB_UUID}'",
-        patient_slug=BOB_SLUG,
-    )
-    assert "error" in result
-    assert "access denied" in result["error"]
+    # #1415: the ACL refusal is raised (the envelope keeps its prefix)
+    with pytest.raises(ValueError, match="access denied"):
+        await _run(
+            two_patients,
+            f"SELECT COUNT(*) AS n FROM documents WHERE patient_id = '{BOB_UUID}'",
+            patient_slug=BOB_SLUG,
+        )

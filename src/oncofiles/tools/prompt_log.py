@@ -28,7 +28,7 @@ async def get_prompt_log_entry(
     pid = await _resolve_patient_id(patient_slug, ctx)
     entry = await db.get_prompt_log(entry_id, patient_id=pid)
     if not entry:
-        return json.dumps({"error": f"Prompt log entry not found: {entry_id}"})
+        return json.dumps({"error": "not_found"})
 
     return json.dumps(
         {
@@ -157,8 +157,8 @@ async def backfill_orphan_prompt_logs(
 
     try:
         _require_admin_or_raise("backfill_orphan_prompt_logs")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
 
     db = _get_db(ctx)
 

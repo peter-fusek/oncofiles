@@ -66,7 +66,7 @@ Reasons: `label_not_found`, `no_candidate`, `no_matching_documents`, `no_matchin
 
 An argument does not match the input schema or a format the tool checks. `param` names the parameter when it is known; `reason` names the rule.
 
-Reasons: `bad_request`, `birth_date_field`, `birth_date_text`, `birth_number`, `clinical_value`, `duplicate`, `empty_body`, `empty_query`, `expected_version_required`, `external_id_taken`, `file_too_large`, `folder_owner_unknown`, `invalid`, `invalid_base64`, `invalid_category`, `invalid_date`, `invalid_folder_id`, `invalid_input`, `invalid_items`, `invalid_json`, `invalid_request`, `invalid_since`, `invalid_value`, `missing_field`, `not_a_folder`, `private_contact`, `question_file_invalid`, `token_exchange_failed`, `too_long`, `too_many`, `unknown_body_region`, `unknown_field`
+Reasons: `bad_request`, `birth_date_field`, `birth_date_text`, `birth_number`, `clinical_value`, `duplicate`, `empty_body`, `empty_query`, `expected_version_required`, `external_id_taken`, `file_too_large`, `folder_owner_unknown`, `invalid`, `invalid_base64`, `invalid_category`, `invalid_date`, `invalid_folder_id`, `invalid_input`, `invalid_items`, `invalid_json`, `invalid_request`, `invalid_since`, `invalid_value`, `missing_field`, `not_a_folder`, `override_on_write`, `private_contact`, `query_rejected`, `question_file_invalid`, `token_exchange_failed`, `too_long`, `too_many`, `unknown_body_region`, `unknown_field`
 
 ### VERSION_CONFLICT
 
@@ -78,13 +78,13 @@ Reasons: `conflict`
 
 The action needs a state the item does not have (for example a document that is not waiting for review).
 
-Reasons: `already_assigned`, `archived`, `container_folder`, `hard_check`, `no_sidecar`, `not_in_review`, `not_in_trash`, `use_correct_fact`
+Reasons: `already_assigned`, `archived`, `container_folder`, `hard_check`, `no_birth_date`, `no_other_folder`, `no_sidecar`, `no_text`, `not_in_review`, `not_in_trash`, `use_correct_fact`
 
 ### NOT_PERMITTED
 
 The action needs another role (admin, the patient's caregiver), or onboarding is not open for this account.
 
-Reasons: `drive_upload_refused`, `folder_not_accessible`, `forbidden`, `google_link_refused`, `legacy_sync_admin_only`, `onboarding_closed`, `read_only`, `session_required`, `unauthorized`
+Reasons: `drive_upload_refused`, `folder_not_accessible`, `forbidden`, `google_link_refused`, `legacy_sync_admin_only`, `onboarding_closed`, `permission_denied`, `read_only`, `session_required`, `unauthorized`
 
 ### SCOPE_INSUFFICIENT
 
@@ -102,13 +102,13 @@ Reasons: `human_approval_required`
 
 Google Drive, Gmail or Calendar is not connected for the patient, needs a new sign-in, or the folder is not a curated patient folder.
 
-Reasons: `drive_not_connected`, `needs_reauth`, `no_sync_folder`, `not_curated`
+Reasons: `auth_failed`, `drive_not_connected`, `folder_not_found`, `needs_reauth`, `no_sync_folder`, `not_curated`
 
 ### FEATURE_DISABLED
 
 A runtime switch of the server turns the feature off.
 
-Reasons: `feature_disabled`, `oauth_not_configured`, `source_disabled`
+Reasons: `cloud_ai_disabled`, `feature_disabled`, `local_model_not_configured`, `oauth_not_configured`, `source_disabled`
 
 ### TOOL_NOT_AVAILABLE
 
@@ -158,10 +158,10 @@ Reasons: `body_too_large`
 
 The database, Google or the network did not answer in time.
 
-Reasons: `drive_failed`, `google_failed`, `network_unavailable`, `upload_failed`
+Reasons: `clinical_trials_failed`, `download_failed`, `drive_error`, `drive_failed`, `google_failed`, `network_unavailable`, `query_timeout`, `upload_failed`
 
 ### INTERNAL_ERROR
 
 Anything else. The cause is never returned to the caller; the maintainer finds it in the server log by the correlation id.
 
-Reasons: `internal`, `lab_fetch_failed`, `query_db_execution_failed`, `store_failed`, `sync_failed`
+Reasons: `internal`, `lab_fetch_failed`, `pre_store_failed`, `query_db_execution_failed`, `store_failed`, `sync_failed`

@@ -150,7 +150,9 @@ def _entry(w: cur._DocWork) -> tuple[dict, dict | None]:
     if w.stopped:
         return cur._stopping_entry(w.d), None
     if w.error is not None or w.out is None:
-        return {**w.entry, "result": "failed", "error": w.error or "no_result"}, None
+        # #1415: a reason code; the exception class (or no_result) stays in ``kind``.
+        return {**w.entry, "result": "failed", "error": "internal",
+                "kind": w.error or "no_result"}, None  # fmt: skip
     return {**w.entry, **{k: w.out[k] for k in _ENTRY_KEYS}, "result": "previewed"}, w.out
 
 
@@ -388,10 +390,10 @@ async def _start(
 
     try:
         _require_admin_or_raise("curated_exercise_extract")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
     if not isinstance(replace, bool):
-        return json.dumps({"error": "replace must be true or false"})
+        return json.dumps({"error": "invalid_value"})
     from oncofiles.curated import llm_extract_call
 
     try:  # dry-run A/B only: a write never takes an override
@@ -399,16 +401,18 @@ async def _start(
             write=write, thinking=thinking, reasoning_marker=reasoning_marker,
             timeout_s=timeout_s, model=model,
         )  # fmt: skip
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        if write and any(v is not None for v in (thinking, reasoning_marker, timeout_s, model)):
+            return json.dumps({"error": "override_on_write"})
+        return json.dumps({"error": "invalid_value"})
     overrides = {"thinking": thinking, "reasoning_marker": reasoning_marker,
                  "timeout_s": timeout_s, "model": model}  # fmt: skip
     if config.LLM_EXERCISE_EXTRACT_DISABLED:
-        return json.dumps({"error": "disabled by LLM_EXERCISE_EXTRACT_DISABLED=true"})
+        return json.dumps({"error": "feature_disabled"})
     if not llm.configured():
-        return json.dumps({"error": "local model not configured (LOCAL_LLM_BASE_URL/MODEL)"})
+        return json.dumps({"error": "local_model_not_configured"})
     if not (patient_slug or "").strip():
-        return json.dumps({"error": "patient_slug is required"})
+        return json.dumps({"error": "patient_slug_required"})
     if refusal := await cur._model_override_refusal(model):
         return json.dumps(refusal)
     pid = await _resolve_patient_id(patient_slug, ctx)
@@ -416,12 +420,11 @@ async def _start(
     try:
         ids = list(dict.fromkeys(int(i) for i in (document_ids or [])))
     except (TypeError, ValueError):
-        return json.dumps({"error": "document_ids must be integers"})
+        return json.dumps({"error": "invalid_value"})
     if not ids:
-        return json.dumps({"error": "document_ids is required"})
-    if len(ids) > EXERCISE_MAX_DOCS:
-        return json.dumps({"error": f"too many documents: at most {EXERCISE_MAX_DOCS} explicit "
-                           f"document_ids per call, got {len(ids)}"})  # fmt: skip
+        return json.dumps({"error": "missing_field"})
+    if len(ids) > EXERCISE_MAX_DOCS:  # at most EXERCISE_MAX_DOCS explicit ids per call
+        return json.dumps({"error": "too_many"})
     rows = {r["id"]: r for r in await db.curated_reocr_candidates(patient_id=pid)}
     docs, skipped = [], []
     for i in ids:  # a foreign or unknown id looks the same: not found
@@ -444,8 +447,8 @@ async def _start(
         )
 
     if busy():
-        return json.dumps({"error": "busy: a curated run, index, re-OCR, re-read or "
-                           "extraction is in progress for this patient"})  # fmt: skip
+        # a curated run, index, re-OCR, re-read or extraction of this patient
+        return json.dumps({"error": "busy"})
     previous = cur._reocr_jobs.get(pid)
     cur._reocr_jobs[pid] = job = {
         "state": "running", "kind": KIND_WRITE if write else KIND_PREVIEW,
@@ -455,17 +458,17 @@ async def _start(
         "documents": [{"document_id": d["id"], "category": d.get("category")} for d in docs],
     }  # fmt: skip
 
-    def release(error: str) -> str:
+    def release() -> None:
         if previous is not None:
             cur._reocr_jobs[pid] = previous
         else:
             cur._reocr_jobs.pop(pid, None)
-        return json.dumps({"error": error})
 
     if write:
         if not await cur._all_birth_dates(db, pid):
-            return release("no birth date known for this patient (README contract or patient "
-                           "context): refusing to store")  # fmt: skip
+            # no birth date in the README contract or the patient context
+            release()
+            return json.dumps({"error": "no_birth_date"})
         from oncofiles.pre_store import PreStoreError, make_copy
 
         try:
@@ -473,7 +476,8 @@ async def _start(
         except Exception as exc:
             reason = str(exc) if isinstance(exc, PreStoreError) else type(exc).__name__
             logger.error("exercise extraction: pre-store copy failed (%s): refused", reason)
-            return release(f"refused: pre-store copy failed ({reason}); nothing was written")
+            release()  # nothing was written
+            return json.dumps({"error": "pre_store_failed"})
     from oncofiles.cloud_guard import local_only
 
     # The task copies the current context: the WHOLE job runs local-only.

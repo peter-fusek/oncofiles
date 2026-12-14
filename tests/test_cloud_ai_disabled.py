@@ -123,7 +123,7 @@ async def test_upload_document_refuses_and_stores_nothing(db: Database, no_key):
         await upload_document(_ctx(db, files), content=content, filename="20270101_Synth.pdf")
     )
 
-    assert result["error"] == CLOUD_AI_DISABLED_MESSAGE
+    assert result["error"] == "cloud_ai_disabled"  # #1415: a code
     assert await db.count_documents(patient_id=PRIMARY_TEST_UUID) == before
     files.upload.assert_not_called()
 
@@ -168,7 +168,7 @@ async def test_ai_tools_return_clear_message(db: Database, no_key, tool_name, kw
 
     tool = getattr(enhance_tools, tool_name)
     result = json.loads(await tool(_ctx(db, MagicMock()), **kwargs))
-    assert result["error"] == CLOUD_AI_DISABLED_MESSAGE
+    assert result["error"] == "cloud_ai_disabled"  # #1415: a code
 
 
 # ── CLOUD_AI_ENABLED: off by default, the key alone never enables it ─────────
@@ -283,7 +283,6 @@ def test_files_client_upload_works_when_flag_on(flag_on_with_key):
 async def test_upload_document_refuses_when_flag_off_and_stores_nothing(
     db: Database, flag_off_with_key
 ):
-    from oncofiles.cloud_guard import CLOUD_AI_FLAG_OFF_MESSAGE
     from oncofiles.tools.documents import upload_document
 
     files = MagicMock()
@@ -295,7 +294,7 @@ async def test_upload_document_refuses_when_flag_off_and_stores_nothing(
     )
 
     # #777: no Drive connected for the patient → still refused, nothing stored
-    assert result["error"] == CLOUD_AI_FLAG_OFF_MESSAGE
+    assert result["error"] == "cloud_ai_disabled"  # #1415: a code
     assert result["kind"] == "CloudAIDisabledError"
     assert "Google Drive" in result["detail"]
     assert await db.count_documents(patient_id=PRIMARY_TEST_UUID) == before

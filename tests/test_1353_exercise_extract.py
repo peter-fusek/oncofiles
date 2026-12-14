@@ -618,23 +618,23 @@ async def test_only_transcripts_and_only_this_patient(env):
 async def test_refusals(env, monkeypatch):
     ctx, slug = env["ctx"], env["slug"]
     out = json.loads(await tool.curated_exercise_extract(ctx, [9001], None))
-    assert out["error"] == "patient_slug is required"
+    assert out["error"] == "patient_slug_required"
     out = json.loads(await tool.curated_exercise_extract(ctx, list(range(1, 12)), slug))
-    assert out["error"].startswith("too many documents")
+    assert out["error"] == "too_many"
     monkeypatch.setattr(config, "LLM_EXERCISE_EXTRACT_DISABLED", True)
     out = json.loads(await tool.curated_exercise_extract_preview(ctx, [9001], slug))
-    assert "LLM_EXERCISE_EXTRACT_DISABLED" in out["error"]
+    assert out["error"] == "feature_disabled"
     monkeypatch.setattr(config, "LLM_EXERCISE_EXTRACT_DISABLED", False)
     token = _verified_caller_is_admin.set(False)
     try:
         out = json.loads(await tool.curated_exercise_extract(ctx, [9001], slug, dry_run=False))
     finally:
         _verified_caller_is_admin.reset(token)
-    assert "requires admin scope" in out["error"]
+    assert out["error"] == "forbidden"
     monkeypatch.setattr(cur, "_readme_births", {})
     monkeypatch.setattr(cur, "_birth_dates", lambda pid: set())
     out = json.loads(await tool.curated_exercise_extract(ctx, [9001], slug, dry_run=False))
-    assert out["error"].startswith("no birth date known")
+    assert out["error"] == "no_birth_date"
     assert PRIMARY_TEST_UUID not in cur._reocr_jobs and env["copies"] == []
 
 
@@ -741,7 +741,7 @@ async def test_overrides_are_refused_on_a_write(env, override):
             env["ctx"], [9002], env["slug"], dry_run=False, **override
         )
     )
-    assert "only on a dry run" in out["error"]
+    assert out["error"] == "override_on_write"
     assert PRIMARY_TEST_UUID not in cur._reocr_jobs and env["copies"] == []
     assert await _rows(env["db"]) == []
 

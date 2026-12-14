@@ -428,7 +428,7 @@ def _check_ownership_or_admin(
     return None
 
 
-def _safe_error(exc: BaseException, category: str = "internal_error") -> dict[str, str]:
+def _safe_error(exc: BaseException, category: str = "internal") -> dict[str, str]:
     """Build a sanitized error payload for MCP tool responses (#489).
 
     Replaces `{"error": str(exc)}` patterns. Raw exception messages can
@@ -436,8 +436,8 @@ def _safe_error(exc: BaseException, category: str = "internal_error") -> dict[st
     or stack-frame fragments — per Felix Vítek's oncoteam#438 Bug 2 analysis
     and our parallel scan.
 
-    Returns a two-key dict: a stable `error` category (safe to match against
-    in clients) and the exception class name for debugging. Always logs the
+    Returns a two-key dict: a stable `error` category (a code of
+    ``mcp_errors.REASONS``, #1415) and the exception class name for debugging. Always logs the
     full exception server-side with stack trace.
 
     Usage:
@@ -454,15 +454,15 @@ def _cloud_ai_disabled_response() -> str | None:
     """JSON error for tools that need the Anthropic cloud, or None when it is available.
 
     #618: with CLOUD_AI_ENABLED off (the default) or without ANTHROPIC_API_KEY
-    these tools refuse up front with a clear message instead of failing per
-    document (or storing unprocessed data).
+    these tools refuse up front instead of failing per document (or storing
+    unprocessed data). #1415: the answer is the code ``cloud_ai_disabled``;
+    the reason sentence stays on the server.
     """
     from oncofiles.cloud_guard import cloud_ai_disabled_reason
 
-    reason = cloud_ai_disabled_reason()
-    if reason is None:
+    if cloud_ai_disabled_reason() is None:
         return None
-    return json.dumps({"error": reason, "kind": "CloudAIDisabledError"})
+    return json.dumps({"error": "cloud_ai_disabled", "kind": "CloudAIDisabledError"})
 
 
 def _assistant_actor(ctx: Context) -> tuple[str, dict]:

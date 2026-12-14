@@ -139,8 +139,8 @@ async def store_lab_values(
     """
     try:
         parsed_date = _parse_date(lab_date)
-    except ValueError as e:
-        return json.dumps({"error": str(e)})
+    except ValueError:
+        return json.dumps({"error": "invalid_date"})
 
     db = _get_db(ctx)
     from oncofiles.tools._helpers import _resolve_patient_id
@@ -149,10 +149,10 @@ async def store_lab_values(
 
     # Patient isolation: verify caller owns this document
     if not await db.check_document_ownership(document_id, pid):
-        return json.dumps({"error": f"Document not found: {document_id}"})
+        return json.dumps({"error": "not_found"})
     doc = await db.get_document(document_id, patient_id=pid)
     if not doc:
-        return json.dumps({"error": f"Document not found: {document_id}"})
+        return json.dumps({"error": "not_found"})
 
     # Dedup check 1: document already has stored values
     existing = await db.get_lab_snapshot(document_id, patient_id=pid)
@@ -170,11 +170,11 @@ async def store_lab_values(
 
     try:
         raw_values = json.loads(values)
-    except json.JSONDecodeError as e:
-        return json.dumps({"error": f"Invalid JSON: {e}"})
+    except json.JSONDecodeError:
+        return json.dumps({"error": "invalid_json"})
 
     if not isinstance(raw_values, list):
-        return json.dumps({"error": "values must be a JSON array"})
+        return json.dumps({"error": "invalid_json"})
 
     lab_values = []
     for item in raw_values:
@@ -194,7 +194,7 @@ async def store_lab_values(
         )
 
     if not lab_values:
-        return json.dumps({"error": "No valid lab values found in input"})
+        return json.dumps({"error": "invalid_items"})
 
     # Dedup check 2: same date collision from another document
     date_collision = None
@@ -252,11 +252,13 @@ async def get_lab_trends(
         include_unverified: Facts model only — also list unverified values, apart
             (``unverified``) and labelled; they never enter trends or comparisons.
     """
-    try:
-        db = _get_db(ctx)
-        from oncofiles.tools._helpers import _resolve_patient_id
+    db = _get_db(ctx)
+    from oncofiles.tools._helpers import _resolve_patient_id
 
-        pid = await _resolve_patient_id(patient_slug, ctx)
+    # #1415: the ACL refusal is raised (the envelope keeps its prefix);
+    # only a bad date is answered here, as a code.
+    pid = await _resolve_patient_id(patient_slug, ctx)
+    try:
         _parse_date(date_from)
         _parse_date(date_to)
         facts = await _FactLabs.for_patient(db, pid)
@@ -272,8 +274,8 @@ async def get_lab_trends(
             patient_id=pid,
         )
         values = await db.get_lab_trends(query)
-    except ValueError as e:
-        return json.dumps({"error": str(e)})
+    except ValueError:
+        return json.dumps({"error": "invalid_date"})
 
     # Batch-fetch gdrive_urls for all source documents (single query)
     doc_ids = {v.document_id for v in values}
@@ -875,13 +877,13 @@ async def get_lab_time_series(
     pid = await _resolve_patient_id(patient_slug, ctx)
     param_list = [p.strip() for p in parameters.split(",") if p.strip()]
     if not param_list:
-        return json.dumps({"error": "No parameters specified"})
+        return json.dumps({"error": "missing_field"})
 
     try:
         parsed_from = _parse_date(date_from)
         parsed_to = _parse_date(date_to)
-    except ValueError as e:
-        return json.dumps({"error": str(e)})
+    except ValueError:
+        return json.dumps({"error": "invalid_date"})
 
     facts = await _FactLabs.for_patient(db, pid)
     if facts is not None:
@@ -996,8 +998,8 @@ async def compare_lab_panels(
     try:
         _parse_date(date_a)
         _parse_date(date_b)
-    except ValueError as e:
-        return json.dumps({"error": str(e)})
+    except ValueError:
+        return json.dumps({"error": "invalid_date"})
 
     facts = await _FactLabs.for_patient(db, pid)
     if facts is not None:

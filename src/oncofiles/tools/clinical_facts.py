@@ -1284,7 +1284,7 @@ async def document_text(
                       "pages": []})  # fmt: skip
     if page is not None:
         if not isinstance(page, int) or isinstance(page, bool) or page < 1:
-            return _dump({"error": "page must be a positive integer"})
+            return _dump({"error": "invalid_value"})
         pages = [(n, t) for n, t in pages if n == page]
     out, total = [], 0
     for n, text in pages:

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 
 from fastmcp import Context
 
 from oncofiles.models import ResearchEntry
 from oncofiles.tools._helpers import _get_db, _resolve_patient_id
+
+logger = logging.getLogger(__name__)
 
 
 async def fetch_clinical_trials(
@@ -45,8 +48,9 @@ async def fetch_clinical_trials(
             phase=phase,
             page_size=min(max(limit, 1), 100),
         )
-    except Exception as e:
-        return json.dumps({"error": f"ClinicalTrials.gov API error: {e}"})
+    except Exception as e:  # noqa: BLE001 - #1415: a code, the class name in the log only
+        logger.warning("fetch_clinical_trials: ClinicalTrials.gov failed (%s)", type(e).__name__)
+        return json.dumps({"error": "clinical_trials_failed"})
 
     db = _get_db(ctx)
     pid = await _resolve_patient_id(patient_slug, ctx)

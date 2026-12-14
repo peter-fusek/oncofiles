@@ -108,8 +108,8 @@ async def rename_documents_to_standard(
     if en_descriptions:
         try:
             desc_map = {int(k): v for k, v in json.loads(en_descriptions).items()}
-        except (json.JSONDecodeError, ValueError) as e:
-            return json.dumps({"error": f"Invalid en_descriptions JSON: {e}"})
+        except (json.JSONDecodeError, ValueError, AttributeError):
+            return json.dumps({"error": "invalid_json"})
 
     pid = await _resolve_patient_id(patient_slug, ctx)
     docs = await db.list_documents(limit=DOC_QUERY_LIMIT, patient_id=pid)
@@ -202,9 +202,7 @@ async def rename_documents_to_standard(
             await asyncio.wait_for(_sync_lock.acquire(), timeout=30)
             lock_acquired = True
         except TimeoutError:
-            return json.dumps(
-                {"error": "Could not acquire sync lock — sync in progress. Try later."}
-            )
+            return json.dumps({"error": "busy"})
 
         await ctx.info(f"Renaming {len(renames)} documents to standard format...")
 

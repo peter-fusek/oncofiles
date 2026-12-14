@@ -199,35 +199,67 @@ _ALLOWED_ACTIONS_NO_CHECK = frozenset({sqlite3.SQLITE_SELECT, sqlite3.SQLITE_REC
 ENFORCEMENT_ENGINE = "engine"  # authorizer + temp views + AST check
 
 
+# #1415: why a query was refused, the ``rule`` next to ``{"error":
+# "query_rejected"}`` (a closed set; the limits are the module constants
+# MAX_RESULT_COLUMNS, MAX_VALUE_BYTES, MAX_VM_STEPS, QUERY_TIMEOUT_S).
+QUERY_RULES = frozenset(
+    {
+        "empty",
+        "parse_error",
+        "select_only",
+        "cte_not_allowed",
+        "union_not_allowed",
+        "statement_not_allowed",
+        "no_table",
+        "schema_qualified_table",
+        "system_table",
+        "table_not_allowed",
+        "table_admin_only",
+        "patient_filter_required",
+        "engine_denied",
+        "too_many_columns",
+        "value_too_big",
+        "too_many_steps",
+    }
+)
+
+
+def _rejected(rule: str) -> str:
+    """A refused query: the reason code plus the rule it broke."""
+    assert rule in QUERY_RULES  # noqa: S101 - closed set
+    return json.dumps({"error": "query_rejected", "rule": rule})
+
+
 def _validate_query(sql: str, caller_pid: str, *, is_admin: bool = False) -> str | None:
     """Validate a SQL query against the hardening contract.
 
     ``is_admin`` defaults to False so any caller that forgets to pass it is
     denied the admin-only tables (fail closed, #541).
 
-    Returns None on success or an error string on rejection.
+    Returns None on success or the rule code of ``QUERY_RULES`` it broke
+    (#1415: a closed code, never parser or SQL text).
     """
     sql_stripped = sql.strip()
     if not sql_stripped:
-        return "Empty query."
+        return "empty"
 
     # Parse with sqlglot (SQLite dialect; prod uses Turso/libsql which is SQLite-compatible).
     try:
         tree = sqlglot.parse_one(sql_stripped, dialect="sqlite")
-    except ParseError as exc:
-        return f"SQL parse error: {exc}"
+    except ParseError:
+        return "parse_error"
     if tree is None:
-        return "Empty parse tree."
+        return "parse_error"
 
     # Must be a SELECT-shaped top-level statement (Select, Union would have been caught below).
     if not isinstance(tree, (exp.Select, exp.Subquery)):
-        return "Only SELECT queries are allowed."
+        return "select_only"
 
     # Reject CTEs and UNIONs — they complicate the filter proof without real use in this codebase.
     if tree.find(exp.With) is not None:
-        return "CTEs (WITH clauses) are not allowed."
+        return "cte_not_allowed"
     if tree.find(exp.Union) is not None:
-        return "UNION queries are not allowed."
+        return "union_not_allowed"
 
     # Reject any mutation nodes (defense-in-depth; parse should prevent them for SELECT-only trees).
     for forbidden in (
@@ -242,29 +274,26 @@ def _validate_query(sql: str, caller_pid: str, *, is_admin: bool = False) -> str
         exp.TruncateTable,
     ):
         if tree.find(forbidden) is not None:
-            return f"{forbidden.__name__} statements are not allowed."
+            return "statement_not_allowed"
 
     # Collect all table references (sqlglot walks into sub-queries automatically).
     tables = list(tree.find_all(exp.Table))
     if not tables:
-        return "No table references found."
+        return "no_table"
 
     patient_scoped_refs: list[exp.Table] = []
     for t in tables:
         name = t.name.lower()
         # Reject schema-qualified references (e.g., `main.sqlite_master`, `temp.foo`).
         if t.db:
-            return f"Schema-qualified table references not allowed: {t.db}.{name}"
+            return "schema_qualified_table"
         # Reject pragma_* virtual tables.
         if name.startswith("pragma_") or name.startswith("sqlite_"):
-            return f"Access to system table {name!r} is not allowed."
+            return "system_table"
         if name not in ALLOWED_TABLES:
-            return (
-                f"Table {name!r} is not in the query_db allow-list. "
-                f"Allowed: {sorted(ALLOWED_TABLES)}"
-            )
+            return "table_not_allowed"
         if name in ALLOWED_TABLES_ADMIN_ONLY and not is_admin:
-            return f"Table {name!r} is admin-only (#541)."
+            return "table_admin_only"
         if name in ALLOWED_TABLES_PATIENT_SCOPED:
             patient_scoped_refs.append(t)
 
@@ -274,11 +303,7 @@ def _validate_query(sql: str, caller_pid: str, *, is_admin: bool = False) -> str
     # pass patient_slug= explicitly.
     if patient_scoped_refs:
         if not caller_pid:
-            return (
-                "Patient-scoped tables require an authorized patient. "
-                "Pass patient_slug=<slug> or authenticate as a caregiver. "
-                "No implicit admin scope for patient-scoped reads."
-            )
+            return "patient_slug_required"
         # #590: the equality must constrain EVERY patient-scoped table
         # reference, as a top-level AND conjunct of the SELECT that owns it.
         # The old check accepted one `patient_id = '<pid>'` anywhere in the
@@ -287,14 +312,11 @@ def _validate_query(sql: str, caller_pid: str, *, is_admin: bool = False) -> str
         # sub-query could still enumerate other patients' patient_ids.
         for t in patient_scoped_refs:
             if not _table_ref_is_pid_filtered(t, caller_pid):
-                return (
-                    "Patient-scoped tables require literal equality "
-                    f"WHERE patient_id = '{caller_pid}' on every reference "
-                    f"(table {t.name.lower()!r}, alias {t.alias_or_name!r}), as a top-level "
-                    "AND condition. OR, LIKE, IN, IS NOT NULL, GROUP BY, RIGHT/FULL "
-                    "joins, unfiltered joins/sub-queries and non-matching literals "
-                    "are rejected."
-                )
+                # Literal equality WHERE patient_id = '<caller pid>' on every
+                # reference, as a top-level AND condition. OR, LIKE, IN, IS
+                # NOT NULL, GROUP BY, RIGHT/FULL joins, unfiltered joins /
+                # sub-queries and non-matching literals are rejected.
+                return "patient_filter_required"
 
     return None
 
@@ -418,15 +440,15 @@ async def query_db(
     if is_admin and not patient_slug:
         caller_pid = ""
     else:
-        try:
-            caller_pid = await _resolve_patient_id(patient_slug, ctx, required=False)
-        except ValueError as exc:
-            return json.dumps({"error": f"patient lookup failed: {exc}"})
+        # #1415: the ACL refusal is raised (the envelope keeps its prefix).
+        caller_pid = await _resolve_patient_id(patient_slug, ctx, required=False)
 
     # Validate (second layer since #738; the engine enforces the same contract).
-    err = _validate_query(sql, caller_pid, is_admin=is_admin)
-    if err is not None:
-        return json.dumps({"error": err})
+    rule = _validate_query(sql, caller_pid, is_admin=is_admin)
+    if rule == "patient_slug_required":
+        return json.dumps({"error": "patient_slug_required"})
+    if rule is not None:
+        return _rejected(rule)
 
     # Enforce row limit.
     row_limit = min(max(1, limit), MAX_ROWS)
@@ -444,33 +466,22 @@ async def query_db(
         )
         return result
     except TimeoutError:
-        return json.dumps({"error": f"Query timed out after {QUERY_TIMEOUT_S}s"})
+        return json.dumps({"error": "query_timeout"})
     except sqlite3.DatabaseError as exc:
+        # #1415: the engine's text only picks the rule; it is never returned.
         msg = str(exc)
         if "not authorized" in msg or "prohibited" in msg:
-            # SQLite's own text names the denied action/table, never row data.
-            return json.dumps({"error": f"Denied by the database engine (#738): {msg}"})
+            return _rejected("engine_denied")
         if "too many columns" in msg:
-            return json.dumps(
-                {"error": f"Too many result columns; the limit is {MAX_RESULT_COLUMNS} (#738)"}
-            )
+            return _rejected("too_many_columns")
         if "too big" in msg:
-            return json.dumps(
-                {
-                    "error": f"A value exceeds {MAX_VALUE_BYTES:,} bytes; select "
-                    "substr(...) or length(...) instead (#738)"
-                }
-            )
+            # select substr(...) or length(...) instead
+            return _rejected("value_too_big")
         if "interrupted" in msg:
-            return json.dumps(
-                {
-                    "error": f"Query stopped: over {MAX_VM_STEPS:,} SQLite steps "
-                    f"or {QUERY_TIMEOUT_S}s (#738)"
-                }
-            )
+            return _rejected("too_many_steps")
         return json.dumps(_safe_error(exc, "query_db_execution_failed"))
-    except TooManyColumnsError as exc:
-        return json.dumps({"error": f"{exc} (#738)"})
+    except TooManyColumnsError:
+        return _rejected("too_many_columns")
     except Exception as exc:
         return json.dumps(_safe_error(exc, "query_db_execution_failed"))
 
