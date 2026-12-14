@@ -33,7 +33,7 @@ async def gdrive_auth_url(ctx: Context) -> str:
     from oncofiles.oauth import get_auth_url
 
     if not GOOGLE_OAUTH_CLIENT_ID:
-        return json.dumps({"error": "GOOGLE_OAUTH_CLIENT_ID not configured"})
+        return json.dumps({"error": "oauth_not_configured"})
 
     pid = _get_patient_id()
     # #852: a first Google link needs a caller the onboarding gate admits.
@@ -63,13 +63,13 @@ async def gdrive_auth_callback(ctx: Context, code: str) -> str:
     from oncofiles.oauth import exchange_code, mcp_principal
 
     if not GOOGLE_OAUTH_CLIENT_ID:
-        return json.dumps({"error": "GOOGLE_OAUTH_CLIENT_ID not configured"})
+        return json.dumps({"error": "oauth_not_configured"})
 
     pid = _get_patient_id()
     db = _get_db(ctx)
     patient = await db.get_patient(pid)
     if patient is None:
-        return json.dumps({"error": "patient not found"})
+        return json.dumps({"error": "patient_not_accessible"})
     # #852: same onboarding gate as gdrive_auth_url / /oauth/authorize.
     refused = await onboarding_gate.mcp_google_connect_refusal(db, pid)
     if refused:
@@ -77,8 +77,9 @@ async def gdrive_auth_callback(ctx: Context, code: str) -> str:
 
     try:
         tokens = exchange_code(code)
-    except Exception as e:
-        return json.dumps({"error": f"Token exchange failed: {e}"})
+    except Exception as exc:  # noqa: BLE001 - the code is answered, the cause logged by type
+        logger.warning("gdrive_auth_callback: token exchange failed (%s)", type(exc).__name__)
+        return json.dumps({"error": "token_exchange_failed"})
 
     # #591: same overwrite guard + audit row as /oauth/callback.
     principal = mcp_principal()
@@ -93,7 +94,7 @@ async def gdrive_auth_callback(ctx: Context, code: str) -> str:
         source="gdrive_auth_callback",
     )
     if not stored:
-        return json.dumps({"error": f"Google account not linked: {reason}"})
+        return json.dumps({"error": "google_link_refused"})
     msg = "Google Drive connected. Use gdrive_set_folder to pick a sync folder."
     return json.dumps({"status": "ok", "message": msg})
 
@@ -138,25 +139,41 @@ async def _gdrive_for_patient(ctx: Context, pid: str):
     return None
 
 
-_ADMIN_NEEDS_SLUG = (
-    "Admin callers must pass patient_slug=<slug>; there is no implicit admin patient scope."
-)
+# #1415: a refused folder link (drive_folder_link.FolderLinkOutcome.kind) as a
+# closed code. The REST payload's sentences (one quotes the Drive exception)
+# never reach an MCP answer; only the container refusal's counts and codes
+# stay next to the code.
+_FOLDER_REFUSALS = {
+    "no_token": "drive_not_connected",
+    "not_found": "not_found",
+    "not_a_folder": "not_a_folder",
+    "no_access": "folder_not_accessible",
+    "invalid_parent": "invalid_folder_id",
+    "curated_parent": "container_folder",
+    "container_folder": "container_folder",
+}
+_CONTAINER_KEYS = ("code", "reason", "confirmable", "subfolder_count", "curated_children")
+
+
+def _folder_refusal(kind: str, payload: dict) -> str:
+    body: dict = {"error": _FOLDER_REFUSALS.get(kind, "internal")}
+    if kind == "container_folder":
+        body.update({k: payload[k] for k in _CONTAINER_KEYS if k in payload})
+    return json.dumps(body)
 
 
 async def _folder_tool_patient(ctx: Context, patient_slug: str | None) -> tuple[str, str | None]:
     """Resolve the patient of a folder tool: ``(patient_id, error_json)`` (#839).
 
     An admin must name the patient (a folder set on "whichever patient is
-    current" is the bug this closes); everyone else goes through the ACL gate.
+    current" is the bug this closes); everyone else goes through the ACL gate,
+    whose refusal is raised (#1415: the error envelope keeps its prefix).
     """
     from oncofiles.tools._helpers import _is_admin_caller, _resolve_patient_id
 
     if _is_admin_caller() and not patient_slug:
-        return "", json.dumps({"error": _ADMIN_NEEDS_SLUG})
-    try:
-        return await _resolve_patient_id(patient_slug, ctx), None
-    except ValueError as exc:
-        return "", json.dumps({"error": str(exc)})
+        return "", json.dumps({"error": "patient_slug_required"})
+    return await _resolve_patient_id(patient_slug, ctx), None
 
 
 async def gdrive_set_folder(
@@ -202,7 +219,7 @@ async def gdrive_set_folder(
 
     parsed = parse_drive_folder_ref((folder_id or "").strip())
     if not parsed:
-        return json.dumps({"error": "folder_id must be a Google Drive folder link or id"})
+        return json.dumps({"error": "invalid_folder_id"})
 
     db = _get_db(ctx)
     try:
@@ -218,13 +235,11 @@ async def gdrive_set_folder(
         )
     except Exception:
         logger.exception("gdrive_set_folder failed")
-        return json.dumps({"error": "internal error; check gdrive_auth_status before trying again"})
+        return json.dumps({"error": "internal"})
 
-    result = dict(outcome.payload)
-    if outcome.kind == "no_token":
-        result["error"] = "No OAuth tokens found. Connect Google Drive first."
     if not outcome.ok:
-        return json.dumps(result)
+        return _folder_refusal(outcome.kind, outcome.payload)
+    result = dict(outcome.payload)
 
     result["patient_id"] = pid
     if outcome.kind == "dry_run":
@@ -283,12 +298,11 @@ async def gdrive_sync(
     gdrive = await _get_gdrive(ctx)
     patient_id = _get_patient_id()
     if not gdrive:
-        msg = "GDrive client not configured. Use gdrive_auth_url to connect."
-        return json.dumps({"error": msg})
+        return json.dumps({"error": "drive_not_connected"})
 
     folder_id = _get_sync_folder_id(ctx)
     if not folder_id:
-        return json.dumps({"error": "No sync folder set. Use gdrive_set_folder to pick one."})
+        return json.dumps({"error": "no_sync_folder"})
 
     # Dry run executes inline (fast)
     if dry_run:
@@ -305,7 +319,7 @@ async def gdrive_sync(
             )
         except Exception:
             logger.exception("gdrive_sync dry_run failed")
-            return json.dumps({"error": "Sync dry run failed — check server logs"})
+            return json.dumps({"error": "sync_failed"})
         return json.dumps(stats)
 
     # Check if already running
@@ -389,11 +403,11 @@ async def sync_from_gdrive(
     gdrive = await _get_gdrive(ctx)
     patient_id = _get_patient_id()
     if not gdrive:
-        return json.dumps({"error": "GDrive client not configured"})
+        return json.dumps({"error": "drive_not_connected"})
 
     folder_id = _get_sync_folder_id(ctx)
     if not folder_id:
-        return json.dumps({"error": "No sync folder set"})
+        return json.dumps({"error": "no_sync_folder"})
 
     stats = await _sync_from_gdrive(
         db,
@@ -436,11 +450,11 @@ async def sync_to_gdrive(
     gdrive = await _get_gdrive(ctx)
     patient_id = _get_patient_id()
     if not gdrive:
-        return json.dumps({"error": "GDrive client not configured"})
+        return json.dumps({"error": "drive_not_connected"})
 
     folder_id = _get_sync_folder_id(ctx)
     if not folder_id:
-        return json.dumps({"error": "No sync folder set"})
+        return json.dumps({"error": "no_sync_folder"})
 
     stats = await _sync_to_gdrive(
         db,
@@ -473,18 +487,18 @@ async def gdrive_fix_permissions(
     db = _get_db(ctx)
     gdrive = await _get_gdrive(ctx)
     if not gdrive:
-        return json.dumps({"error": "GDrive client not configured."})
+        return json.dumps({"error": "drive_not_connected"})
 
     folder_id = _get_sync_folder_id(ctx)
     if not folder_id:
-        return json.dumps({"error": "No sync folder set."})
+        return json.dumps({"error": "no_sync_folder"})
 
     # Resolve email
     target_email = email
     if not target_email:
         target_email = await asyncio.to_thread(gdrive.get_folder_owner, folder_id)
     if not target_email:
-        return json.dumps({"error": "Could not detect folder owner. Pass email explicitly."})
+        return json.dumps({"error": "folder_owner_unknown"})
 
     # Store owner_email for future auto-sharing
     pid = _get_patient_id()
@@ -544,19 +558,18 @@ async def setup_gdrive(ctx: Context, root_folder_id: str, patient_slug: str | No
 
     gdrive = await _gdrive_for_patient(ctx, pid)
     if not gdrive:
-        msg = "GDrive client not configured. Use gdrive_auth_url to connect."
-        return json.dumps({"error": msg})
+        return json.dumps({"error": "drive_not_connected"})
 
     parsed = parse_drive_folder_ref((root_folder_id or "").strip())
     if not parsed:
-        return json.dumps({"error": "root_folder_id must be a Google Drive folder link or id"})
+        return json.dumps({"error": "invalid_folder_id"})
     root_folder_id = parsed
 
     # #839: same isolation guard as connecting a folder, before any write.
     overview = await asyncio.to_thread(folder_overview, gdrive, root_folder_id)
     refusal = container_refusal(overview)
     if refusal:
-        return json.dumps(refusal)
+        return _folder_refusal("container_folder", refusal)
     if overview["curated"] or write_block_reason(gdrive):
         return json.dumps(
             {
@@ -637,16 +650,8 @@ async def export_manifest(ctx: Context, patient_slug: str | None = None) -> str:
     # Falling back to the middleware-bound/default patient would export
     # "whichever patient happens to be current".
     if _is_admin_caller() and not patient_slug:
-        return json.dumps(
-            {
-                "error": "Admin callers must pass patient_slug=<slug> to export a "
-                "manifest; there is no implicit admin patient scope."
-            }
-        )
-    try:
-        pid = await _resolve_patient_id(patient_slug, ctx)
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+        return json.dumps({"error": "patient_slug_required"})
+    pid = await _resolve_patient_id(patient_slug, ctx)  # #1415: an ACL refusal is raised
     manifest = await _export_manifest(db, patient_id=pid)
     return render_manifest_json(manifest)
 

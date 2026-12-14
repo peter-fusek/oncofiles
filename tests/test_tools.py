@@ -635,7 +635,7 @@ async def test_upload_document_files_api_error(db: Database):
     content = base64.b64encode(b"fake pdf content").decode()
     result = json.loads(await upload_document(ctx, content=content, filename="test.pdf"))
     assert "error" in result
-    assert "Files API upload failed" in result["error"]
+    assert result["error"] == "upload_failed"
 
 
 # ── extract_all_metadata ──────────────────────────────────────────────────
@@ -753,7 +753,7 @@ async def test_update_document_category_invalid(db: Database):
 
     result = json.loads(await update_document_category(ctx, doc_id=doc.id, category="bogus"))
     assert "error" in result
-    assert "Invalid category" in result["error"]
+    assert result["error"] == "invalid_category"
 
 
 async def test_update_document_category_not_found(db: Database):
@@ -761,4 +761,4 @@ async def test_update_document_category_not_found(db: Database):
     ctx = _mock_ctx(db)
     result = json.loads(await update_document_category(ctx, doc_id=9999, category="reference"))
     assert "error" in result
-    assert "not found" in result["error"]
+    assert result["error"] == "not_found"

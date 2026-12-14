@@ -139,7 +139,7 @@ async def test_token_tools_reject_non_admin(db: Database):
 
     listed = json.loads(await patient_tools.list_patient_tokens(_ctx(db), slug))
     revoked = json.loads(await patient_tools.revoke_patient_tokens(_ctx(db), slug, dry_run=False))
-    assert "admin scope" in listed["error"] and "admin scope" in revoked["error"]
+    assert listed["error"] == "forbidden" and revoked["error"] == "forbidden"
     assert await db.resolve_patient_from_token(token) == PRIMARY_TEST_UUID
 
 
@@ -151,8 +151,8 @@ async def test_token_tools_require_patient_slug(db: Database):
         revoked = json.loads(
             await patient_tools.revoke_patient_tokens(_ctx(db), slug, dry_run=False)
         )
-        assert listed == {"error": "patient_slug is required"}
-        assert revoked == {"error": "patient_slug is required"}
+        assert listed == {"error": "patient_slug_required"}
+        assert revoked == {"error": "patient_slug_required"}
     assert await db.resolve_patient_from_token(token) == PRIMARY_TEST_UUID
     for fn in (patient_tools.list_patient_tokens, patient_tools.revoke_patient_tokens):
         param = inspect.signature(fn).parameters["patient_slug"]

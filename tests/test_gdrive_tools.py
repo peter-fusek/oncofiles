@@ -49,7 +49,7 @@ async def test_gdrive_set_folder_no_token(db: Database):
     ctx = _mock_ctx(db)
     result = json.loads(await gdrive_set_folder(ctx, folder_id="test_folder_123"))
     assert "error" in result
-    assert "No OAuth tokens" in result["error"]
+    assert result["error"] == "drive_not_connected"
 
 
 # ── gdrive_sync no client ──────────────────────────────────────────────────
@@ -60,7 +60,7 @@ async def test_gdrive_sync_no_client(db: Database):
     ctx = _mock_ctx(db, gdrive=None)
     result = json.loads(await gdrive_sync(ctx))
     assert "error" in result
-    assert "not configured" in result["error"]
+    assert result["error"] == "drive_not_connected"
 
 
 @patch("oncofiles.tools.gdrive.GOOGLE_DRIVE_FOLDER_ID", "")
@@ -69,7 +69,7 @@ async def test_gdrive_sync_no_folder(db: Database):
     ctx = _mock_ctx(db, gdrive=mock_gdrive, folder_id="")
     result = json.loads(await gdrive_sync(ctx))
     assert "error" in result
-    assert "No sync folder" in result["error"]
+    assert result["error"] == "no_sync_folder"
 
 
 # ── sync_from_gdrive / sync_to_gdrive error paths ─────────────────────────
@@ -95,7 +95,7 @@ async def test_sync_from_gdrive_no_folder(db: Database):
     ctx = _mock_ctx(db, gdrive=mock_gdrive, folder_id="")
     result = json.loads(await sync_from_gdrive(ctx))
     assert "error" in result
-    assert "No sync folder" in result["error"]
+    assert result["error"] == "no_sync_folder"
 
 
 # ── gdrive_sync dry_run success path ──────────────────────────────────────
@@ -145,7 +145,7 @@ async def test_setup_gdrive_no_client(db: Database):
     ctx = _mock_ctx(db, gdrive=None)
     result = json.loads(await setup_gdrive(ctx, root_folder_id=ROOT_ID))
     assert "error" in result
-    assert "not configured" in result["error"]
+    assert result["error"] == "drive_not_connected"
 
 
 async def test_setup_gdrive_creates_all_folders(db: Database):

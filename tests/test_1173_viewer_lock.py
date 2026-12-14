@@ -409,6 +409,9 @@ _REFUSALS = (
     "No patient access resolved",
     "integration is not enabled",
     "GOOGLE_OAUTH_CLIENT_ID not configured",
+    # #1415: the converted modules answer a closed code instead of a sentence
+    '"error": "feature_disabled"',
+    '"error": "oauth_not_configured"',
 )
 
 

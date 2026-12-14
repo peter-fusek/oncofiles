@@ -76,7 +76,7 @@ def _assert_refused(raw: str, service: str) -> None:
     data = json.loads(raw)
     assert data["status"] == "disabled"
     assert data["service"] == service
-    assert data["error"] == GMAIL_CALENDAR_DISABLED_MESSAGE
+    assert data["error"] == "feature_disabled"
     assert "auth_url" not in data
     assert "googleapis.com/auth" not in raw
 

@@ -167,16 +167,15 @@ async def _run(ctx, tool: str, fact_id, patient_slug, action, *, human_only=Fals
         raise
     if human_only:
         from oncofiles.fact_labels import is_assistant
-        from oncofiles.human_only import HUMAN_APPROVAL_REQUIRED
 
         target = await db.find_reviewable_fact(fact_id, patient_id=pid)
         if target is not None and is_assistant(target.get("extracted_by")):
             await _log(ctx, db, pid=pid, tool=tool, inputs=inputs,
-                       outputs={"error": HUMAN_APPROVAL_REQUIRED}, status="denied",
+                       outputs={"error": "human_approval_required"}, status="denied",
                        started=started, channel=channel)  # fmt: skip
             return json.dumps(
                 {
-                    "error": HUMAN_APPROVAL_REQUIRED,
+                    "error": "human_approval_required",  # human_only.HUMAN_APPROVAL_REQUIRED
                     "fact_id": fact_id,
                     "detail": (
                         "An assistant entered this record. An assistant cannot confirm or "

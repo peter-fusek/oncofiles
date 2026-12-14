@@ -91,11 +91,11 @@ async def update_patient_context(
     """
     try:
         updates = json.loads(updates_json)
-    except json.JSONDecodeError as e:
-        return json.dumps({"error": f"Invalid JSON: {e}"})
+    except json.JSONDecodeError:
+        return json.dumps({"error": "invalid_json"})
 
     if not isinstance(updates, dict):
-        return json.dumps({"error": "updates_json must be a JSON object"})
+        return json.dumps({"error": "invalid_json"})
 
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
@@ -202,7 +202,7 @@ async def select_patient(
         patient_slug: Patient slug or UUID (e.g. 'jana-testova', 'test-patient').
     """
     from oncofiles.persistent_oauth import _email_matches_caregiver, _verified_patient_id
-    from oncofiles.tools._helpers import _caller_email, _patient_not_accessible_message
+    from oncofiles.tools._helpers import _caller_email
 
     db = _get_db(ctx)
 
@@ -214,11 +214,11 @@ async def select_patient(
             target = p
             break
     if target is None:
-        return json.dumps({"error": _patient_not_accessible_message(patient_slug)})
+        return json.dumps({"error": "patient_not_accessible"})
     try:
         await _resolve_patient_id(target.slug, ctx)
     except ValueError:
-        return json.dumps({"error": _patient_not_accessible_message(patient_slug)})
+        return json.dumps({"error": "patient_not_accessible"})
 
     # Persist the selection under the caller's own OAuth email, and only when
     # that email is a caregiver of the target: `_resolve_oauth_patient` ignores
@@ -362,10 +362,10 @@ async def list_patient_tokens(ctx: Context, patient_slug: str) -> str:
 
     try:
         _require_admin_or_raise("list_patient_tokens")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
     if not (patient_slug or "").strip():
-        return json.dumps({"error": "patient_slug is required"})
+        return json.dumps({"error": "patient_slug_required"})
     pid = await _resolve_patient_id(patient_slug.strip(), ctx)
     tokens = await _get_db(ctx).list_patient_tokens(patient_id=pid)
     return json.dumps(
@@ -407,10 +407,10 @@ async def revoke_patient_tokens(
 
     try:
         _require_admin_or_raise("revoke_patient_tokens")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
     if not (patient_slug or "").strip():
-        return json.dumps({"error": "patient_slug is required"})
+        return json.dumps({"error": "patient_slug_required"})
     slug = patient_slug.strip()
     pid = await _resolve_patient_id(slug, ctx)
     db = _get_db(ctx)
@@ -477,10 +477,10 @@ async def lifecycle_send(
 
     try:
         _require_admin_or_raise("lifecycle_send")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
     if not (patient_slug or "").strip():
-        return json.dumps({"error": "patient_slug is required"})
+        return json.dumps({"error": "patient_slug_required"})
     slug = patient_slug.strip()
     pid = await _resolve_patient_id(slug, ctx)
     db = _get_db(ctx)
@@ -530,8 +530,8 @@ async def adoption_digest_send(ctx: Context, dry_run: bool = True) -> str:
 
     try:
         _require_admin_or_raise("adoption_digest_send")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
     db = _get_db(ctx)
     out = await adoption_digest.send_test(db, dry_run=bool(dry_run))
     out["dry_run"] = bool(dry_run)
@@ -585,11 +585,11 @@ async def erase_patient(
 
     try:
         _require_admin_or_raise("erase_patient")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
     slug = (patient_slug or "").strip()
     if not slug:
-        return json.dumps({"error": "patient_slug is required"})
+        return json.dumps({"error": "patient_slug_required"})
     db = _get_db(ctx)
     patient = await db.get_patient_by_slug(slug, active_only=False)
     if patient is None:
