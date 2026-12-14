@@ -788,6 +788,15 @@ def test_play_registers_every_tool_module_production_registers():
         and isinstance(node.args[0], ast.Name)
         and node.args[0].id == "mcp"
     }
+    # ``from oncofiles.tools import artifacts as artifact_tools``: the module name
+    aliases = {
+        a.asname: a.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == "oncofiles.tools"
+        for a in node.names
+        if a.asname
+    }
+    registered = {aliases.get(name, name) for name in registered}
     assert registered <= set(play_server._TOOL_MODULES), sorted(
         registered - set(play_server._TOOL_MODULES)
     )

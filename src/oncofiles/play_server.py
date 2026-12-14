@@ -97,6 +97,7 @@ _TOOL_MODULES = (
     "exercise_extract",
     "visit_brief",
     "exercise_videos",
+    "artifacts",
 )
 
 
