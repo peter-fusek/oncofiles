@@ -2,8 +2,10 @@
 
 Maintainer decision 2026-12-04 (#709): raw ``activity_log`` rows are deleted
 180 days after they were written; the daily usage rollups (``usage_daily``)
-are kept 13 months. ``database._adoption`` runs these statements for the
-``adoption_retention`` loop (``oncofiles.adoption_retention``), and
+are kept 13 months, and so are the local-model usage rollups
+(``llm_usage_daily`` and ``llm_usage_system_daily``, #1423).
+``database._adoption`` runs these statements for the ``adoption_retention``
+loop (``oncofiles.adoption_retention``), and
 ``oncofiles.job_dryrun adoption_retention`` counts the SAME rows on a
 read-only copy of the production DB, so the counts cannot drift.
 
@@ -31,6 +33,9 @@ CHUNK_ROWS = 500
 ACTIVITY_WHERE = "created_at < ?"
 # Step 2: daily rollups past 13 months (param: the usage cutoff, an ISO date).
 USAGE_WHERE = "usage_date < ?"
+# Step 3 (#1423): the local-model usage rollups, same 13 months, same predicate.
+LLM_USAGE_TABLES = ("llm_usage_daily", "llm_usage_system_daily")
+LLM_USAGE_WHERE = "usage_date < ?"
 
 # Status / poll tools: most of the volume, no person behind them (#709 snapshot).
 POLL_TOOLS = ("curated_reocr_status", "curated_folder_status")
@@ -89,4 +94,20 @@ def delete_usage_sql() -> str:
     return (
         "DELETE FROM usage_daily WHERE id IN "
         f"(SELECT id FROM usage_daily WHERE {USAGE_WHERE} ORDER BY id LIMIT ?)"
+    )
+
+
+def delete_llm_usage_sql(table: str) -> str:
+    """One chunk of step 3 for one of ``LLM_USAGE_TABLES`` (params: usage
+    cutoff, chunk). Only those two names are accepted (no caller text)."""
+    if table not in LLM_USAGE_TABLES:
+        raise ValueError("not an llm usage table")
+    if table == "llm_usage_daily":
+        return (
+            "DELETE FROM llm_usage_daily WHERE id IN "
+            f"(SELECT id FROM llm_usage_daily WHERE {LLM_USAGE_WHERE} ORDER BY id LIMIT ?)"
+        )
+    return (
+        "DELETE FROM llm_usage_system_daily WHERE id IN "
+        f"(SELECT id FROM llm_usage_system_daily WHERE {LLM_USAGE_WHERE} ORDER BY id LIMIT ?)"
     )

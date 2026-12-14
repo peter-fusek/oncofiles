@@ -1874,6 +1874,12 @@
       }
       if (path === '/api/chat/trace') return d.chat_trace;  // #1049: an invented trace
       if (path === '/api/admin/adoption') return d.adoption;  // #709: invented counts
+      if (path === '/api/admin/llm-usage') {
+        // #1423: invented counts, one view per period and grouping
+        var lq = new URL(url, location.origin).searchParams;
+        var lu = d.llm_usage || {};
+        return lu[(lq.get('days') || '30') + ':' + (lq.get('group') || 'caller')] || lu['30:caller'];
+      }
       if (path === '/api/admin/chat') return d.chat_monitor;  // #1026: invented counts
       if (path === '/api/patient-budget') return { show_pill: false };
       if (path.indexOf('/api/doc-detail/') === 0) {
@@ -5772,11 +5778,6 @@
       if (note) note.hidden = true;
       var act = document.getElementById('activity-rows');
       if (act) clearEl(act);
-      // Admin panels show per-patient numbers too
-      ['cost-leaderboard-body', 'prompt-log-rows', 'prompt-stats'].forEach(function(id) {
-        var el = document.getElementById(id);
-        if (el) clearEl(el);
-      });
     }
 
     function updatePatientDiagnosis() {
@@ -9823,13 +9824,9 @@
           return;
         }
         if (key === 'ai') {
-          // sequential: one DB connection on the server
-          var analytics = await apiFetch('/api/usage-analytics');
-          if (analytics) renderAnalytics(analytics);
-          var leaderboard = await apiFetch('/api/cost-leaderboard?days=30&limit=50');
-          if (leaderboard) renderCostLeaderboard(leaderboard);
-          var prompts = await apiFetch('/api/prompt-log?limit=50');
-          if (prompts) renderPromptLog(prompts);
+          // #1423: local-model usage (the old cloud AI cost panel is gone;
+          // the cloud line comes in the same answer, only when it has rows)
+          await loadLlmUsage();
         }
       } catch (e) {
         console.warn('Admin panel failed to load:', key, e);
@@ -10101,411 +10098,257 @@
       el.textContent = new Date().toLocaleTimeString();
     }
 
-    function renderPromptLog(data) {
-      var statsEl = document.getElementById('prompt-stats');
-      var rowsEl = document.getElementById('prompt-log-rows');
-      clearEl(statsEl);
-      clearEl(rowsEl);
+    // ── Local model usage (#1423, admin only) ───────────────────────────
+    // Counts only: calls, tokens and model seconds per day, model, job and
+    // patient, from GET /api/admin/llm-usage. Built with createElement /
+    // textContent only; the bars are decorative (aria-hidden) next to the tables.
+    var llmUsageDays = 30;
+    var llmUsageGroup = 'caller';
+    var LLM_CALLER_LABELS = {
+      ocr_ingest: ['Prepis strany (OCR)', 'Page transcription (OCR)'],
+      ocr_retry: ['Opakovaný prepis strany', 'Page retry'],
+      orientation: ['Otočenie strany', 'Page orientation'],
+      orientation_probe: ['Skúšobné čítanie otočenia', 'Orientation probe'],
+      reocr_pass: ['Opätovné čítanie', 'Re-OCR pass'],
+      reocr_tile: ['Opätovné čítanie polovice', 'Re-OCR half page'],
+      reocr_check: ['Kontrolné čítanie', 'Check reading'],
+      reocr_retry: ['Opakované čítanie re-OCR', 'Re-OCR retry'],
+      classify: ['Zatriedenie dokumentu', 'Classification'],
+      extract_lab: ['Laboratórne hodnoty', 'Lab extraction'],
+      extract_lab_code: ['Návrh laboratórneho kódu', 'Lab code proposal'],
+      extract_clinical: ['Klinické údaje', 'Clinical extraction'],
+      extract_exercise: ['Cvičenia', 'Exercise extraction'],
+      chat: ['Chat', 'Chat'],
+      chat_scorecard: ['Hodnotenie chatu', 'Chat scorecard'],
+      holding_extract: ['Prepis skúšobného účtu', 'Trial transcription'],
+      video_frames: ['Snímky videa', 'Video keyframes'],
+      video_audio: ['Zvuk videa', 'Video audio'],
+      other: ['Iné', 'Other']
+    };
+    var LLM_LANE_LABELS = {
+      interactive: ['Interaktívny', 'Interactive'],
+      background: ['Na pozadí', 'Background']
+    };
+    var LLM_SERIES_CLASSES = ['s0', 's1', 's2', 's3', 's4', 's5', 's6', 's7', 's8'];
 
-      // Stats cards
-      var stats = data.stats || {};
-      var totalCalls = 0;
-      var totalIn = 0;
-      var totalOut = 0;
-      Object.keys(stats).forEach(function(ct) {
-        var s = stats[ct];
-        totalCalls += s.count || 0;
-        totalIn += s.total_input_tokens || 0;
-        totalOut += s.total_output_tokens || 0;
-      });
+    function llmUsageUrl() {
+      return '/api/admin/llm-usage?days=' + llmUsageDays + '&group=' + llmUsageGroup;
+    }
 
-      var statItems = [
-        { label: 'Total Calls', value: totalCalls },
-        { label: 'Input Tokens', value: totalIn.toLocaleString() },
-        { label: 'Output Tokens', value: totalOut.toLocaleString() },
-      ];
-      statItems.forEach(function(si) {
-        var card = document.createElement('span');
-        card.style.cssText = 'font-size:0.75rem;color:var(--text-muted)';
-        var val = document.createElement('strong');
-        val.style.color = 'var(--accent)';
-        val.textContent = si.value;
-        card.appendChild(val);
-        card.appendChild(document.createTextNode(' ' + si.label));
-        statsEl.appendChild(card);
-      });
+    async function loadLlmUsage() {
+      var data = await apiFetch(llmUsageUrl());
+      if (data) renderLlmUsage(data);
+    }
 
-      // Entry rows
-      var entries = data.entries || [];
-      if (entries.length === 0) {
-        var empty = document.createElement('div');
-        empty.style.cssText = 'padding:0.5rem 0;color:var(--text-muted);font-size:0.8125rem';
-        empty.textContent = 'No prompt log entries yet';
-        rowsEl.appendChild(empty);
-        return;
-      }
-
-      entries.forEach(function(e) {
-        var row = document.createElement('div');
-        row.className = 'sync-row';
-        row.style.cursor = 'pointer';
-
-        var time = document.createElement('span');
-        time.className = 'sync-time';
-        var ts = e.created_at || '';
-        if (ts && !ts.endsWith('Z') && !ts.includes('+')) ts += 'Z';
-        time.textContent = ts ? new Date(ts).toLocaleString() : '-';
-        row.appendChild(time);
-
-        var type = document.createElement('span');
-        type.style.cssText = 'width:120px;flex-shrink:0;font-size:0.75rem';
-        type.textContent = e.call_type || '-';
-        row.appendChild(type);
-
-        var tokens = document.createElement('span');
-        tokens.style.cssText = 'width:80px;flex-shrink:0;font-size:0.75rem;color:var(--text-muted)';
-        tokens.textContent = (e.input_tokens || 0) + '/' + (e.output_tokens || 0) + 't';
-        row.appendChild(tokens);
-
-        var dur = document.createElement('span');
-        dur.className = 'sync-dur';
-        dur.textContent = e.duration_ms ? e.duration_ms + 'ms' : '-';
-        row.appendChild(dur);
-
-        var summary = document.createElement('span');
-        summary.style.cssText = 'flex:1;font-size:0.75rem;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
-        summary.textContent = e.result_summary || '';
-        row.appendChild(summary);
-
-        if (e.status === 'error') {
-          var err = document.createElement('span');
-          err.style.cssText = 'color:var(--red);font-size:0.75rem';
-          err.textContent = 'ERR';
-          row.appendChild(err);
-        }
-
-        row.onclick = (function(entry) { return function() {
-          var existing = this.nextElementSibling;
-          if (existing && existing.className === 'prompt-detail') {
-            existing.remove();
-            return;
-          }
-          var detail = document.createElement('div');
-          detail.className = 'prompt-detail';
-          detail.style.cssText = 'padding:0.75rem;background:rgba(20,184,166,0.05);border-radius:0.375rem;margin:0.25rem 0 0.5rem;font-size:0.75rem;white-space:pre-wrap;word-break:break-all;max-height:300px;overflow-y:auto';
-          var content = '';
-          if (entry.call_type) content += 'Type: ' + entry.call_type + '\n';
-          if (entry.model) content += 'Model: ' + entry.model + '\n';
-          if (entry.document_id) content += 'Document: #' + entry.document_id + '\n';
-          content += 'Tokens: ' + (entry.input_tokens||0) + ' in / ' + (entry.output_tokens||0) + ' out\n';
-          if (entry.duration_ms) content += 'Duration: ' + entry.duration_ms + 'ms\n';
-          if (entry.system_prompt) content += '\n--- System Prompt ---\n' + entry.system_prompt;
-          if (entry.user_prompt) content += '\n--- Input ---\n' + entry.user_prompt;
-          content += '\n--- Result ---\n' + (entry.result_summary || 'N/A');
-          detail.textContent = content;
-          this.parentNode.insertBefore(detail, this.nextSibling);
-        }; })(e);
-
-        rowsEl.appendChild(row);
+    function llmUsagePills(attr, value) {
+      document.querySelectorAll('[' + attr + ']').forEach(function (b) {
+        var on = b.getAttribute(attr) === String(value);
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
       });
     }
 
-    // ── Analytics renderer ─────────────────────────────────────────────
-
-    function renderAnalytics(data) {
-      var p = data.prompts || {};
-      var t = data.tools || {};
-      var pipe = data.pipeline || {};
-      var lat = data.latency || {};
-
-      // Show explicit timeframe
-      var days = data.days || 30;
-      var endDate = new Date();
-      var startDate = new Date(endDate - days * 86400000);
-      var lang = dashLang || 'sk';
-      var tfEl = document.getElementById('ana-timeframe');
-      if (tfEl) {
-        var fmt = function(d) { return d.toLocaleDateString(lang === 'sk' ? 'sk-SK' : 'en-US', {month:'short', day:'numeric'}); };
-        // #482: label reflects the actual scope the server applied. Regular
-        // users only ever see their own patient's stats; the old static
-        // "všetci pacienti" label leaked the false impression they were
-        // seeing aggregated cross-patient data.
-        var scope = data.scope || 'all_patients';
-        var scopeLabel;
-        if (scope === 'all_patients') {
-          scopeLabel = lang === 'sk' ? ' dní, všetci pacienti)' : ' days, all patients)';
-        } else {
-          scopeLabel = lang === 'sk' ? ' dní, tento pacient)' : ' days, this patient)';
-        }
-        tfEl.textContent = (lang === 'sk' ? 'Obdobie: ' : 'Period: ') + fmt(startDate) + ' – ' + fmt(endDate) + ' (' + days + scopeLabel;
-      }
-
-      // Mini-cards
-      document.getElementById('ana-calls').textContent = p.total_calls || 0;
-      var totalTok = ((p.total_input_tokens || 0) + (p.total_output_tokens || 0)) / 1000;
-      document.getElementById('ana-tokens').textContent = totalTok < 10 ? totalTok.toFixed(1) : Math.round(totalTok);
-      document.getElementById('ana-cost').textContent = '$' + (p.estimated_cost_usd || 0).toFixed(2);
-      var errPct = ((p.error_rate || 0) * 100).toFixed(1) + '%';
-      document.getElementById('ana-errors').textContent = errPct;
-      var errCard = document.getElementById('ana-error-card');
-      errCard.className = 'card' + (p.error_rate > 0.05 ? ' danger' : p.error_rate > 0 ? ' warning' : '');
-
-      // Top tools bar chart
-      var toolsEl = document.getElementById('ana-top-tools');
-      clearEl(toolsEl);
-      var tools = (t.top_tools || []).slice(0, 8);
-      var maxCount = tools.length > 0 ? tools[0].count : 1;
-      tools.forEach(function(tt) {
-        var row = document.createElement('div');
-        row.style.cssText = 'display:flex;align-items:center;gap:0.5rem;margin-bottom:0.25rem';
-        var name = document.createElement('span');
-        name.style.cssText = 'width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:0.75rem;color:var(--text-muted)';
-        var toolNames = {
-          'search_documents': 'Search Docs',
-          'get_patient_context': 'Patient Context',
-          'analyze_labs': 'Lab Analysis',
-          'search_conversations': 'Search Notes',
-          'get_lab_trends': 'Lab Trends',
-          'compare_labs': 'Lab Compare',
-          'view_document': 'View Document',
-          'store_lab_values': 'Store Labs',
-          'search_research_entries': 'Research Search',
-          'get_clinical_protocol': 'Protocol',
-        };
-        name.textContent = toolNames[tt.tool] || tt.tool;
-        row.appendChild(name);
-        var barWrap = document.createElement('div');
-        barWrap.style.cssText = 'flex:1;height:14px;background:var(--border);border-radius:3px;overflow:hidden';
-        var bar = document.createElement('div');
-        bar.style.cssText = 'height:100%;background:var(--accent);border-radius:3px;width:' + Math.round(tt.count / maxCount * 100) + '%';
-        barWrap.appendChild(bar);
-        row.appendChild(barWrap);
-        var cnt = document.createElement('span');
-        cnt.style.cssText = 'font-size:0.75rem;color:var(--text-muted);width:40px;text-align:right';
-        cnt.textContent = tt.count;
-        row.appendChild(cnt);
-        row.style.cursor = 'pointer';
-        row.title = 'Click for details';
-        row.onclick = (function(tool) { return function() {
-          var existing = this.nextElementSibling;
-          if (existing && existing.className === 'tool-detail') {
-            existing.remove(); return;
-          }
-          var detail = document.createElement('div');
-          detail.className = 'tool-detail';
-          detail.style.cssText = 'padding:0.5rem;background:rgba(20,184,166,0.05);border-radius:4px;margin:0.25rem 0;font-size:0.7rem;color:var(--text-muted)';
-          detail.textContent = 'Tool: ' + tool.tool
-            + '\nTotal calls: ' + tool.count
-            + (tool.avg_duration_ms ? '\nAvg latency: ' + tool.avg_duration_ms + 'ms' : '')
-            + (tool.error_count ? '\nErrors: ' + tool.error_count : '\nErrors: 0')
-            + (tool.last_called ? '\nLast called: ' + new Date(tool.last_called).toLocaleString() : '');
-          this.parentNode.insertBefore(detail, this.nextSibling);
-        }; })(tt);
-        toolsEl.appendChild(row);
-      });
-      if (tools.length === 0) {
-        toolsEl.textContent = 'No data';
-        toolsEl.style.color = 'var(--text-muted)';
-      }
-
-      // Pipeline stats
-      var pipeEl = document.getElementById('ana-pipeline');
-      clearEl(pipeEl);
-      var pipeItems = [
-        ['Syncs', pipe.total_syncs, null],
-        ['Success', pipe.successful_syncs, 'var(--green)'],
-        ['Failed', pipe.failed_syncs, pipe.failed_syncs > 0 ? 'var(--red)' : null],
-        ['Imported', pipe.total_docs_imported, null],
-        ['Enhanced', pipe.docs_enhanced, 'var(--green)'],
-        ['Pending', pipe.docs_pending, pipe.docs_pending > 0 ? 'var(--amber)' : null],
-        ['Avg sync', (pipe.avg_sync_duration_s || 0).toFixed(1) + 's', null],
-      ];
-      pipeItems.forEach(function(it) {
-        var row = document.createElement('div');
-        row.style.cssText = 'display:flex;justify-content:space-between;padding:0.125rem 0;font-size:0.8125rem;cursor:pointer';
-        row.title = 'Click for details';
-        var lbl = document.createElement('span');
-        lbl.style.color = 'var(--text-muted)';
-        lbl.textContent = it[0];
-        row.appendChild(lbl);
-        var val = document.createElement('span');
-        if (it[2]) val.style.color = it[2];
-        val.textContent = it[1];
-        row.appendChild(val);
-        row.onclick = (function(label, value) { return function() {
-          var existing = this.nextElementSibling;
-          if (existing && existing.className === 'pipe-detail') {
-            existing.remove(); return;
-          }
-          var detail = document.createElement('div');
-          detail.className = 'pipe-detail';
-          detail.style.cssText = 'padding:0.375rem;background:rgba(20,184,166,0.05);border-radius:4px;margin:0.125rem 0;font-size:0.7rem;color:var(--text-muted)';
-          var info = label + ': ' + value;
-          if (label === 'Syncs') info += '\nTotal sync cycles run in the last 30 days.';
-          if (label === 'Failed') info += '\nSync cycles that encountered errors.';
-          if (label === 'Enhanced') info += '\nDocuments processed by AI metadata extraction.';
-          if (label === 'Avg sync') info += '\nAverage duration of a full sync cycle.';
-          detail.textContent = info;
-          this.parentNode.insertBefore(detail, this.nextSibling);
-        }; })(it[0], it[1]);
-        pipeEl.appendChild(row);
-      });
-
-      // Latency (handles both p50/p95 and p50_ms/p95_ms formats)
-      var latEl = document.getElementById('ana-latency');
-      clearEl(latEl);
-      function fmtLat(l) {
-        if (!l) return '— / —';
-        var p50 = l.p50_ms || l.p50 || 0;
-        var p95 = l.p95_ms || l.p95 || 0;
-        return (p50 / 1000).toFixed(1) + 's / ' + (p95 / 1000).toFixed(1) + 's';
-      }
-      var byType = lat.by_type || {};
-      Object.keys(byType).forEach(function(ct) {
-        var row = document.createElement('div');
-        row.style.cssText = 'display:flex;justify-content:space-between;padding:0.125rem 0;font-size:0.8125rem';
-        var lbl = document.createElement('span');
-        lbl.style.color = 'var(--text-muted)';
-        lbl.textContent = ct;
-        row.appendChild(lbl);
-        var val = document.createElement('span');
-        val.textContent = fmtLat(byType[ct]);
-        row.appendChild(val);
-        latEl.appendChild(row);
-      });
-      var overall = lat._overall || lat.overall;
-      if (overall) {
-        var ov = document.createElement('div');
-        ov.style.cssText = 'display:flex;justify-content:space-between;padding:0.25rem 0 0;font-size:0.8125rem;border-top:1px solid var(--border);margin-top:0.25rem';
-        var lbl = document.createElement('span');
-        lbl.style.cssText = 'color:var(--text);font-weight:600';
-        lbl.textContent = 'Overall';
-        ov.appendChild(lbl);
-        var val = document.createElement('span');
-        val.style.fontWeight = '600';
-        val.textContent = fmtLat(overall);
-        ov.appendChild(val);
-        latEl.appendChild(ov);
-      }
-      if (Object.keys(lat).length === 0) {
-        latEl.textContent = 'No data';
-        latEl.style.color = 'var(--text-muted)';
-      }
+    function setLlmUsageDays(days) {
+      var n = parseInt(days, 10);
+      llmUsageDays = n === 90 ? 90 : 30;
+      llmUsagePills('data-llm-days', llmUsageDays);
+      loadLlmUsage();
     }
 
-    // ── Cost leaderboard renderer (#411 Part A — admin only) ─────────────
+    function setLlmUsageGroup(group) {
+      llmUsageGroup = ['caller', 'model', 'patient'].indexOf(group) >= 0 ? group : 'caller';
+      llmUsagePills('data-llm-group', llmUsageGroup);
+      loadLlmUsage();
+    }
 
-    function renderCostLeaderboard(data) {
-      var section = document.getElementById('cost-leaderboard-section');
-      var body = document.getElementById('cost-leaderboard-body');
-      if (!section || !body) return;
-      // Hide the whole widget for non-admin callers — the endpoint also
-      // 403s in that case, but we don't even fetch it then.
-      if (!isGlobalAdmin) {
-        section.style.display = 'none';
+    function fmtCount(n) {
+      n = Number(n) || 0;
+      if (n >= 1e6) return (Math.round(n / 1e5) / 10) + ' M';
+      if (n >= 1e4) return Math.round(n / 1e3) + ' K';
+      return String(n);
+    }
+
+    /** [sk, en] label of one series / table key in the current grouping. */
+    function llmKeyLabel(group, key) {
+      if (key === '_other') return ['ostatné', 'other'];
+      if (group === 'caller') return LLM_CALLER_LABELS[key] || [key, key];
+      if (group === 'lane') return LLM_LANE_LABELS[key] || [key, key];
+      if (group === 'patient' && key === 'system') return ['bez pacienta (systém)', 'no patient (system)'];
+      return [key, key];
+    }
+
+    function renderLlmUsage(data) {
+      var totalsEl = document.getElementById('llm-usage-totals');
+      var cloudEl = document.getElementById('llm-usage-cloud');
+      var chart = document.getElementById('llm-usage-chart');
+      var tables = document.getElementById('llm-usage-tables');
+      if (!totalsEl || !chart || !tables || !data) return;
+      var t = data.totals || {};
+      var tok = (t.prompt_tokens || 0) + (t.completion_tokens || 0);
+      setI18n(totalsEl,
+        'Posledných ' + data.days + ' dní (' + data.since + ' – ' + data.until + '): ' +
+          fmtCount(t.calls) + ' volaní, ' + fmtCount(tok) + ' tokenov (vstup ' +
+          fmtCount(t.prompt_tokens) + ', výstup ' + fmtCount(t.completion_tokens) +
+          ', z toho uvažovanie ' + fmtCount(t.reasoning_tokens) + '), ' +
+          Math.round(t.model_seconds || 0) + ' s modelu.',
+        'Last ' + data.days + ' days (' + data.since + ' – ' + data.until + '): ' +
+          fmtCount(t.calls) + ' calls, ' + fmtCount(tok) + ' tokens (input ' +
+          fmtCount(t.prompt_tokens) + ', output ' + fmtCount(t.completion_tokens) +
+          ', of it reasoning ' + fmtCount(t.reasoning_tokens) + '), ' +
+          Math.round(t.model_seconds || 0) + ' model seconds.');
+      var cloud = data.cloud || {};
+      if (cloudEl) {
+        cloudEl.hidden = !cloud.show;
+        if (cloud.show) {
+          setI18n(cloudEl,
+            'Cloudové AI' + (cloud.enabled ? '' : ' (vypnuté)') + ': ' + (cloud.calls || 0) +
+              ' volaní, ' + fmtCount((cloud.input_tokens || 0) + (cloud.output_tokens || 0)) +
+              ' tokenov, $' + Number(cloud.cost_usd || 0).toFixed(2) + '.',
+            'Cloud AI' + (cloud.enabled ? '' : ' (off)') + ': ' + (cloud.calls || 0) +
+              ' calls, ' + fmtCount((cloud.input_tokens || 0) + (cloud.output_tokens || 0)) +
+              ' tokens, $' + Number(cloud.cost_usd || 0).toFixed(2) + '.');
+        }
+      }
+      renderLlmUsageChart(chart, data);
+      clearEl(tables);
+      renderLlmUsageTable(tables, data.by_model || [], 'model_alias', 'model', ['Model', 'Model']);
+      renderLlmUsageTable(tables, data.by_caller || [], 'caller_code', 'caller', ['Úloha', 'Job']);
+      renderLlmUsageTable(tables, data.by_patient || [], null, 'patient', ['Pacient', 'Patient']);
+    }
+
+    function renderLlmUsageChart(chart, data) {
+      clearEl(chart);
+      var s = data.series || {};
+      var keys = s.keys || [];
+      var days = s.days || [];
+      var tokens = s.tokens || {};
+      if (!keys.length) {
+        var none = document.createElement('p');
+        none.className = 'curated-ops-meta';
+        setI18n(none, 'V tomto období žiadne volania.', 'No calls in this period.');
+        chart.appendChild(none);
         return;
       }
-      section.style.display = 'block';
-      clearEl(body);
-
-      var rows = (data && data.leaderboard) || [];
-      if (rows.length === 0) {
-        body.textContent = (dashLang === 'sk' ? 'Žiadne dáta' : 'No data');
-        body.style.color = 'var(--text-muted)';
-        return;
-      }
-
-      // Header row — XSS-safe DOM construction (#469 dashboard guard).
-      var header = document.createElement('div');
-      header.style.cssText =
-        'display:grid;grid-template-columns:2fr 1fr 1fr 1fr 1fr;gap:0.5rem;' +
-        'padding:0.25rem 0.5rem;font-size:0.7rem;color:var(--text-muted);' +
-        'text-transform:uppercase;letter-spacing:0.04em;border-bottom:1px solid var(--border)';
-      ['Patient', 'Calls', 'Tokens (K)', 'Cost USD', 'Top tool'].forEach(function (label) {
-        var col = document.createElement('span');
-        col.textContent = label;
-        header.appendChild(col);
+      var max = 1;
+      days.forEach(function (d, i) {
+        var sum = 0;
+        keys.forEach(function (k) { sum += (tokens[k] || [])[i] || 0; });
+        if (sum > max) max = sum;
       });
-      body.appendChild(header);
+      var bars = document.createElement('div');
+      bars.className = 'llm-usage-bars';
+      bars.setAttribute('aria-hidden', 'true');
+      days.forEach(function (d, i) {
+        var col = document.createElement('div');
+        col.className = 'llm-usage-day';
+        var sum = 0;
+        var parts = [];
+        keys.forEach(function (k, j) {
+          var v = (tokens[k] || [])[i] || 0;
+          if (!v) return;
+          sum += v;
+          var seg = document.createElement('span');
+          seg.className = 'llm-usage-seg ' + LLM_SERIES_CLASSES[j % LLM_SERIES_CLASSES.length];
+          seg.style.height = (v / max * 100) + '%';
+          col.appendChild(seg);
+          var l = llmKeyLabel(data.group, k);
+          parts.push((dashLang === 'en' ? l[1] : l[0]) + ' ' + fmtCount(v));
+        });
+        col.title = d + ': ' + fmtCount(sum) + (parts.length ? ' (' + parts.join(', ') + ')' : '');
+        bars.appendChild(col);
+      });
+      chart.appendChild(bars);
+      var legend = document.createElement('div');
+      legend.className = 'llm-usage-legend';
+      keys.forEach(function (k, j) {
+        var item = document.createElement('span');
+        item.className = 'llm-usage-legend-item';
+        var sw = document.createElement('span');
+        sw.className = 'llm-usage-swatch ' + LLM_SERIES_CLASSES[j % LLM_SERIES_CLASSES.length];
+        sw.setAttribute('aria-hidden', 'true');
+        item.appendChild(sw);
+        var l = llmKeyLabel(data.group, k);
+        var text = document.createElement('span');
+        setI18n(text, l[0], l[1]);
+        item.appendChild(text);
+        legend.appendChild(item);
+      });
+      var axis = document.createElement('span');
+      axis.className = 'curated-ops-meta';
+      setI18n(axis, 'Tokeny za deň (vstup + výstup).', 'Tokens per day (input + output).');
+      legend.appendChild(axis);
+      chart.appendChild(legend);
+    }
 
-      var maxCost = Math.max.apply(null, rows.map(function (r) { return r.total_cost_usd || 0; }));
+    function renderLlmUsageTable(parent, rows, keyField, group, title) {
+      var head = document.createElement('div');
+      head.className = 'section-label';
+      setI18n(head, title[0], title[1]);
+      parent.appendChild(head);
+      if (!rows.length) {
+        var none = document.createElement('p');
+        none.className = 'curated-ops-meta';
+        setI18n(none, 'Žiadne údaje.', 'No data.');
+        parent.appendChild(none);
+        return;
+      }
+      var wrap = document.createElement('div');
+      wrap.className = 'adoption-wrap';
+      wrap.setAttribute('tabindex', '0');
+      wrap.setAttribute('role', 'region');
+      wrap.setAttribute('aria-label', title[dashLang === 'en' ? 1 : 0]);
+      var table = document.createElement('table');
+      table.className = 'adoption-table llm-usage-table';
+      var tr = document.createElement('tr');
+      [title, ['Volania', 'Calls'], ['Vstup', 'Input'], ['Výstup', 'Output'],
+       ['Uvažovanie', 'Reasoning'], ['Sekundy modelu', 'Model seconds']].forEach(function (h) {
+        var th = document.createElement('th');
+        th.scope = 'col';
+        setI18n(th, h[0], h[1]);
+        tr.appendChild(th);
+      });
+      var thead = document.createElement('thead');
+      thead.appendChild(tr);
+      table.appendChild(thead);
+      var tbody = document.createElement('tbody');
       rows.forEach(function (r) {
-        var row = document.createElement('div');
-        row.style.cssText =
-          'display:grid;grid-template-columns:2fr 1fr 1fr 1fr 1fr;gap:0.5rem;' +
-          'padding:0.375rem 0.5rem;font-size:0.8125rem;border-bottom:1px solid var(--border);' +
-          'cursor:pointer';
-        // Drill-in: clicking a row switches the dropdown to that patient.
-        // Skip the `__system_no_patient__` sentinel and any other __-prefixed
-        // sentinel — it's not a real caregiver patient and switchPatient()
-        // would 404 on the dropdown.
-        var pid = r.patient_id;
-        var isSentinel = !pid || String(pid).indexOf('__') === 0;
-        if (!isSentinel) {
-          row.title = (dashLang === 'sk' ? 'Klikni pre detail' : 'Click to drill in');
-          row.onclick = (function (clickedPid) { return function () { switchPatient(clickedPid); }; })(pid);
+        var row = document.createElement('tr');
+        var name = document.createElement('td');
+        if (group === 'patient') {
+          if (r.system) {
+            var l = llmKeyLabel('patient', 'system');
+            setI18n(name, l[0], l[1]);
+          } else {
+            var nm = document.createElement('div');
+            nm.className = 'adoption-name';
+            nm.textContent = r.display_name || r.slug || '–';
+            name.appendChild(nm);
+            var meta = document.createElement('div');
+            meta.className = 'curated-ops-meta';
+            meta.textContent = r.slug || '';
+            name.appendChild(meta);
+          }
         } else {
-          row.style.cursor = 'default';
-          row.style.color = 'var(--text-muted)';
+          var lk = llmKeyLabel(group, r[keyField]);
+          setI18n(name, lk[0], lk[1]);
+          if (group === 'caller') name.title = r[keyField];
         }
-
-        var name = document.createElement('span');
-        name.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
-        name.textContent = r.display_name || r.slug || r.patient_id || '?';
         row.appendChild(name);
-
-        var calls = document.createElement('span');
-        calls.textContent = (r.total_calls || 0).toLocaleString();
-        row.appendChild(calls);
-
-        var tokens = document.createElement('span');
-        var tokTotal = ((r.total_input_tokens || 0) + (r.total_output_tokens || 0)) / 1000;
-        tokens.textContent = tokTotal < 10 ? tokTotal.toFixed(1) : Math.round(tokTotal).toLocaleString();
-        row.appendChild(tokens);
-
-        // Cost cell — bar + value, anomaly-flag color when >2x median (rough proxy).
-        var costWrap = document.createElement('span');
-        costWrap.style.cssText = 'display:flex;align-items:center;gap:0.375rem';
-        var barWrap = document.createElement('span');
-        barWrap.style.cssText = 'flex:1;height:10px;background:var(--border);border-radius:2px;overflow:hidden;display:inline-block';
-        var bar = document.createElement('span');
-        var pct = maxCost > 0 ? Math.round((r.total_cost_usd || 0) / maxCost * 100) : 0;
-        var costColor = (r.total_cost_usd || 0) > 5 ? 'var(--red)' : (r.total_cost_usd || 0) > 1 ? 'var(--amber)' : 'var(--accent)';
-        bar.style.cssText = 'display:block;height:100%;width:' + pct + '%;background:' + costColor + ';border-radius:2px';
-        barWrap.appendChild(bar);
-        costWrap.appendChild(barWrap);
-        var costVal = document.createElement('span');
-        costVal.style.cssText = 'min-width:60px;text-align:right;font-variant-numeric:tabular-nums';
-        costVal.textContent = '$' + (r.total_cost_usd || 0).toFixed(2);
-        costWrap.appendChild(costVal);
-        row.appendChild(costWrap);
-
-        var top = document.createElement('span');
-        top.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-muted);font-size:0.75rem';
-        top.textContent = r.top_call_type || '—';
-        row.appendChild(top);
-
-        body.appendChild(row);
+        [r.calls, r.prompt_tokens, r.completion_tokens, r.reasoning_tokens].forEach(function (v) {
+          var td = document.createElement('td');
+          td.className = 'num';
+          td.textContent = fmtCount(v);
+          row.appendChild(td);
+        });
+        var sec = document.createElement('td');
+        sec.className = 'num';
+        sec.textContent = String(Math.round(r.model_seconds || 0));
+        row.appendChild(sec);
+        tbody.appendChild(row);
       });
-
-      // Total footer
-      var footer = document.createElement('div');
-      footer.style.cssText =
-        'display:grid;grid-template-columns:2fr 1fr 1fr 1fr 1fr;gap:0.5rem;' +
-        'padding:0.5rem 0.5rem 0;margin-top:0.25rem;font-size:0.8125rem;font-weight:600;' +
-        'border-top:1px solid var(--border)';
-      var totalLabel = document.createElement('span');
-      totalLabel.textContent = (dashLang === 'sk' ? 'Spolu' : 'Total') +
-        ' (' + (data.patient_count || rows.length) + ' patients, ' + (data.days || 30) + 'd)';
-      footer.appendChild(totalLabel);
-      footer.appendChild(document.createElement('span'));
-      footer.appendChild(document.createElement('span'));
-      var totalCost = document.createElement('span');
-      totalCost.style.cssText = 'text-align:right;font-variant-numeric:tabular-nums';
-      totalCost.textContent = '$' + (data.total_cost_usd || 0).toFixed(2);
-      footer.appendChild(totalCost);
-      footer.appendChild(document.createElement('span'));
-      body.appendChild(footer);
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      parent.appendChild(wrap);
     }
 
     // ── Event Listeners ──────────────────────────────────────────────────

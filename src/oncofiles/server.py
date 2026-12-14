@@ -670,6 +670,21 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
         ),
     )
 
+    # #1423: the local-model usage counters (in memory, filled by every
+    # curated.llm.chat call) are upserted into llm_usage_daily every 5 min on
+    # the event loop (the single DB connection) and once more at shutdown.
+    from oncofiles import llm_usage
+    from oncofiles.llm_usage import JOB_ID as LLM_USAGE_FLUSH_JOB
+    from oncofiles.llm_usage import llm_usage_flush_loop
+
+    llm_usage_task, _ = scheduler_singleton.ensure_background_loop(
+        LLM_USAGE_FLUSH_JOB,
+        lambda: asyncio.create_task(
+            # literal job name: the #925 lock reads it (== LLM_USAGE_FLUSH_JOB, tested)
+            local_only_task("llm_usage_flush", llm_usage_flush_loop)(db)
+        ),
+    )
+
     # #1162: per-task model routing. Each configured LOCAL_LLM_MODEL_<TASK> alias
     # is checked once against the LiteLLM model list (a GET of /models, never a
     # completion, so nothing is warmed up or loaded); until it is confirmed the
@@ -762,10 +777,16 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
             (GMAIL_IMPORT_JOB, gmail_import_task),
             (CALENDAR_IMPORT_JOB, calendar_import_task),
             (WITHINGS_PULL_JOB, withings_task),
+            (LLM_USAGE_FLUSH_JOB, llm_usage_task),
             (signal_channel.JOB_ID, signal_task),
         ):
             if scheduler_singleton.release_background_loop(_name, _task):
                 _task.cancel()
+        try:
+            # #1423: the last counters before the DB closes (never blocks shutdown)
+            await llm_usage.flush(db)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("llm usage: shutdown flush failed (%s)", type(exc).__name__)
         if scheduler and scheduler_singleton.release_scheduler(scheduler):
             scheduler.shutdown(wait=False)
             logger.info("Sync scheduler stopped")
@@ -4692,6 +4713,11 @@ async def readiness(request: Request) -> JSONResponse:
 
         result["llm_config"] = llm_config.status()
         result["llm_gateway_refusals"] = llm_config.gateway_refusals()
+        # #1423: local-model calls and tokens today (in memory since process
+        # start, counts only) and the flush counters.
+        from oncofiles import llm_usage as _llm_usage
+
+        result["llm_usage"] = _llm_usage.today_status()
         # #1026: chat turns per day, refusals, grounding failures, not-found
         # reasons, errors by code, p50/p95 seconds and the grounding alert;
         # in memory since process start, codes and counts only (never text).
@@ -10723,6 +10749,34 @@ async def api_admin_adoption(request: Request) -> JSONResponse:
         )
     except Exception as exc:
         logger.warning("API admin adoption failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+
+@mcp.custom_route("/api/admin/llm-usage", methods=["GET"])
+async def api_admin_llm_usage(request: Request) -> JSONResponse:
+    """#1423 local-model usage (admin only): calls, tokens and model seconds
+    per day, model, caller and patient, counts only.
+
+    ``?days=30|90`` (default 30), ``?group=caller|model|patient`` (the daily
+    series' grouping, default caller). Patients by display name and slug, as
+    in the #709 adoption view. Built by ``llm_usage_view.overview``:
+    sequential, window-bounded queries. ``Cache-Control: no-store``.
+    """
+    err = _require_admin(request)
+    if err:
+        return err
+    from oncofiles import llm_usage_view
+
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        data = await llm_usage_view.overview(
+            db_inst,
+            days=llm_usage_view.clamp_days(request.query_params.get("days")),
+            group=llm_usage_view.clamp_group(request.query_params.get("group")),
+        )
+    except Exception as exc:
+        logger.warning("API admin llm usage failed (%s)", type(exc).__name__)
         return JSONResponse({"error": "internal error"}, status_code=500)
     return JSONResponse(data, headers={"Cache-Control": "no-store"})
 

@@ -36,6 +36,7 @@ from ._inbound_jobs import InboundJobsMixin
 from ._inbound_quarantine import InboundQuarantineMixin
 from ._lesion_links import LesionLinksMixin
 from ._lifecycle_mail import LifecycleMailMixin
+from ._llm_usage import LlmUsageMixin
 from ._members import PatientMembersMixin
 from ._ocr_cache import OcrCacheMixin
 from ._onboarding import OnboardingEventsMixin
@@ -93,6 +94,7 @@ class Database(
     ChatTraceMixin,
     OcrCacheMixin,
     UsageDailyMixin,
+    LlmUsageMixin,
     AdoptionMixin,
     AccountPrefsMixin,
     DatabaseBase,
