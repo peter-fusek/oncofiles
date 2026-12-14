@@ -54,6 +54,7 @@ backup = [
 
 [project.scripts]
 oncofiles-mcp = "oncofiles.server:main"
+oncofiles-play = "oncofiles.play_server:main"
 
 [build-system]
 requires = ["hatchling"]

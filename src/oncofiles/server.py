@@ -12567,6 +12567,21 @@ def _csp_for_path(path: str) -> str:
 
 
 def main() -> None:
+    # #1386: ONCOFILES_CELL=play starts the anonymous read-only demo instead
+    # (play_server, its own FastMCP instance; nothing of this module starts).
+    # Unset / "prod" = production, unchanged; any other value refuses to start.
+    from oncofiles import cells
+
+    try:
+        cell = cells.current_cell()
+    except cells.CellConfigError as exc:
+        print(f"oncofiles: {exc}", file=sys.stderr)
+        raise SystemExit(2) from None
+    if cell == cells.PLAY:
+        from oncofiles.play_server import main as play_main
+
+        play_main()
+        return
     if MCP_TRANSPORT == "stdio":
         mcp.run()
     else:

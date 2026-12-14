@@ -347,3 +347,18 @@ def test_importing_the_seed_loads_no_client():
         [sys.executable, "-c", code], capture_output=True, text=True, check=True, timeout=120
     )
     assert json.loads(out.stdout.strip().splitlines()[-1]) == []
+
+
+async def test_replace_builds_again_onto_the_same_path(tmp_path):
+    """#1411 review: the play cell builds the DB at every start; --replace
+    gives the same content again (the .dump, as the determinism test: the raw
+    SQLite file header may differ between builds) and leaves no build or WAL
+    file behind."""
+    from oncofiles import demo_seed
+
+    target = tmp_path / "play.db"
+    await demo_seed.build_replacing(target)
+    first = _dump(target)
+    await demo_seed.build_replacing(target)
+    assert _dump(target) == first
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["play.db"]  # no build or WAL file left
