@@ -312,6 +312,9 @@ class PageResult:
     split_first_call: dict | None = None  # the truncated whole-page call
     split_chunks: list[dict] = field(default_factory=list)  # one per chunk CALLED
     split_duplicates_removed: int = 0
+    # masked answer shape of each chunk called (#1353), only with a ``shape``
+    # callback; in memory, never part of diagnostics(): the caller decides
+    split_answers: list[dict | None] = field(default_factory=list)
     # context-loss check of the split (#773): candidates and those without a date
     items: int = 0
     date_null_items: int = 0
@@ -888,6 +891,7 @@ def _call_chunks(
             cr, user=chunk.user, label=f"{label} (chunk {i}/{len(chunks)})", **common
         )
         called.append(cr)
+        res.split_answers.append(cr.answer)
         res.split_chunks.append(_call_diag(cr, lines=chunk.lines, segments=chunk.segments))
         if parsed is None:
             failed = cr  # the page stays not assessed: the next chunk is not called
