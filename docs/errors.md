@@ -78,7 +78,7 @@ Reasons: `conflict`
 
 The action needs a state the item does not have (for example a document that is not waiting for review).
 
-Reasons: `already_assigned`, `container_folder`, `hard_check`, `no_sidecar`, `not_in_review`, `not_in_trash`, `use_correct_fact`
+Reasons: `already_assigned`, `archived`, `container_folder`, `hard_check`, `no_sidecar`, `not_in_review`, `not_in_trash`, `use_correct_fact`
 
 ### NOT_PERMITTED
 
