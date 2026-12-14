@@ -96,6 +96,8 @@ def _prescription(item: dict, *, document_id: int, day: str | None, extracted_by
     }
     if item.get("dropped_fields"):
         metadata["dropped_fields"] = item["dropped_fields"]
+    if (item.get("evidence_pieces") or 1) > 1:  # evidence of verbatim pieces (verifier v3)
+        metadata["evidence_pieces"] = item["evidence_pieces"]
     reasons = ["llm_reasoning_channel"] if item.get("answer_source") == "reasoning" else []
     keep = (
         "name_as_spoken", "body_region", "side", "position", "equipment", "sets", "reps",
