@@ -351,14 +351,14 @@ def test_importing_the_seed_loads_no_client():
 
 async def test_replace_builds_again_onto_the_same_path(tmp_path):
     """#1411 review: the play cell builds the DB at every start; --replace
-    gives the same file again and leaves no build or WAL file behind."""
-    import hashlib
-
+    gives the same content again (the .dump, as the determinism test: the raw
+    SQLite file header may differ between builds) and leaves no build or WAL
+    file behind."""
     from oncofiles import demo_seed
 
     target = tmp_path / "play.db"
     await demo_seed.build_replacing(target)
-    first = hashlib.sha256(target.read_bytes()).hexdigest()
+    first = _dump(target)
     await demo_seed.build_replacing(target)
-    assert hashlib.sha256(target.read_bytes()).hexdigest() == first
+    assert _dump(target) == first
     assert sorted(p.name for p in tmp_path.iterdir()) == ["play.db"]  # no build or WAL file left
