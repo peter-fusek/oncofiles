@@ -969,7 +969,198 @@ def _reauth(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
     )
 
 
+# ── "what's next" nudges (maintainer request 2026-12-15) ───────────────────
+# One short mail per missing onboarding step, each at most once per patient;
+# when to send which is ``lifecycle_nudges.choose`` (no mail while the step is
+# done). The examples are generic questions, never this patient's data.
+
+_ASK_EXAMPLES = {
+    "sk": (
+        "Aké výsledky mám z poslednej kontroly a z ktorej správy sú?",
+        "Ktoré hodnoty boli mimo rozsahu?",
+        "Kedy mám ďalšiu plánovanú návštevu?",
+    ),
+    "en": (
+        "What results do I have from my last check-up, and from which report?",
+        "Which values were out of range?",
+        "When is my next planned visit?",
+    ),
+}
+
+
+def _nudge_drive(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
+    if lang == "sk":
+        return (
+            "Zdravomat: ešte chýba priečinok na Google Drive",
+            "Dokumenty ukladáme len do vášho priečinka na Google Drive.",
+            [
+                _p("Dobrý deň,"),
+                _p(
+                    "váš účet v Zdravomate je pripravený, ale ešte nemá priečinok na Google "
+                    "Drive. Dokumenty ukladáme len doň, nikam inam, takže bez neho ich nemáme kam "
+                    "dať."
+                ),
+                _p(
+                    "Pripojenie trvá minútu: prihláste sa cez Google účtom ",
+                    Code(c.recipient),
+                    ", kliknite hore na Drive a vyberte priečinok alebo vytvorte nový.",
+                ),
+                _button("Pripojiť Google Drive", ln.dashboard),
+                _p(
+                    "Ak teraz nechcete, tento e-mail pokojne ignorujte. Ďalšiu pripomienku "
+                    "k tomu už nepošleme."
+                ),
+            ],
+        )
+    return (
+        "Oncofiles: your Google Drive folder is still missing",
+        "Documents are stored only in your own Google Drive folder.",
+        [
+            _p("Hello,"),
+            _p(
+                "your Oncofiles account is ready, but it has no Google Drive folder yet. "
+                "Documents are stored only there, nowhere else, so without it there is nowhere "
+                "to put them."
+            ),
+            _p(
+                "Connecting takes a minute: sign in with Google with your account ",
+                Code(c.recipient),
+                ", click Drive at the top and choose a folder or create a new one.",
+            ),
+            _button("Connect Google Drive", ln.dashboard),
+            _p("If not now, just ignore this e-mail. We will not remind you about it again."),
+        ],
+    )
+
+
+def _nudge_documents(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
+    if lang == "sk":
+        ways: list = [
+            ["Vložte súbory do priečinka 00-inbox vo vašom priečinku na Google Drive."],
+            ["Nahrajte ich v prehľade tlačidlom Pridať dokumenty."],
+        ]
+        if c.document_address:
+            ways.append(
+                ["Pošlite ich e-mailom ako prílohu na adresu ", Code(c.document_address), "."]
+            )
+        return (
+            "Zdravomat: priečinok čaká na prvé dokumenty",
+            "Stačí vložiť prvú správu, zvyšok spravíme my.",
+            [
+                _p("Dobrý deň,"),
+                _p(
+                    "priečinok na Google Drive je pripojený, ale zatiaľ v ňom nemáme žiadny "
+                    "dokument. Prvé dokumenty môžete dať do Zdravomatu tromi spôsobmi:"
+                ),
+                _ul(*ways),
+                _p(
+                    "Stačí fotka alebo sken. Zdravomat ho prečíta, pomenuje a zaradí; jedna "
+                    "strana trvá niekoľko minút. Keď budú dokumenty pripravené, napíšeme vám."
+                ),
+                _button("Otvoriť Zdravomat", ln.dashboard),
+            ],
+        )
+    ways = [
+        ["Put files into the 00-inbox folder in your Google Drive folder."],
+        ["Upload them in the dashboard with Add documents."],
+    ]
+    if c.document_address:
+        ways.append(["Send them by e-mail as attachments to ", Code(c.document_address), "."])
+    return (
+        "Oncofiles: your folder is waiting for the first documents",
+        "Add the first report; we do the rest.",
+        [
+            _p("Hello,"),
+            _p(
+                "your Google Drive folder is connected, but it has no documents yet. You can "
+                "add the first ones in three ways:"
+            ),
+            _ul(*ways),
+            _p(
+                "A photo or a scan is enough. Oncofiles reads, names and files it; a page takes "
+                "a few minutes. We will write to you when the documents are ready."
+            ),
+            _button("Open Oncofiles", ln.dashboard),
+        ],
+    )
+
+
+def _nudge_ask(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
+    examples = [[q] for q in _ASK_EXAMPLES["sk" if lang == "sk" else "en"]]
+    if lang == "sk":
+        where: list = []
+        if c.chat:
+            where.append(
+                _p(
+                    "Pýtajte sa priamo v prehľade v časti Chat. Odpovede sú len "
+                    "z vašich dokumentov a pri každej vidíte zdroj."
+                )
+            )
+        where.append(
+            _p(
+                "Alebo pripojte Zdravomat ku Claude alebo ChatGPT ako konektor s adresou ",
+                Code(ln.mcp),
+                ". ",
+                A("Návod krok za krokom", ln.setup),
+                ".",
+            )
+        )
+        return (
+            "Zdravomat: vaše dokumenty sú pripravené, spýtajte sa na ne",
+            "Pýtajte sa vlastnými slovami, odpoveď ukáže aj zdroj.",
+            [
+                _p("Dobrý deň,"),
+                _p(
+                    "vaše dokumenty sú spracované. Teraz sa na ne môžete pýtať vlastnými "
+                    "slovami, napríklad:"
+                ),
+                _ul(*examples),
+                *where,
+                _button("Otvoriť Zdravomat", ln.dashboard),
+                _p("Zdravomat nenahrádza lekára. Pomôže vám pripraviť sa na rozhovor s ním."),
+            ],
+        )
+    where = []
+    if c.chat:
+        where.append(
+            _p(
+                "Ask right in the dashboard, in the Chat section. Answers come only from "
+                "your documents, each with its source."
+            )
+        )
+    where.append(
+        _p(
+            "Or connect Oncofiles to Claude or ChatGPT as a connector with the address ",
+            Code(ln.mcp),
+            ". ",
+            A("Step-by-step guide", ln.setup),
+            ".",
+        )
+    )
+    return (
+        "Oncofiles: your documents are ready, ask about them",
+        "Ask in your own words; every answer shows its source.",
+        [
+            _p("Hello,"),
+            _p(
+                "your documents have been processed. You can now ask about them in your own "
+                "words, for example:"
+            ),
+            _ul(*examples),
+            *where,
+            _button("Open Oncofiles", ln.dashboard),
+            _p("Oncofiles does not replace a doctor. It helps you prepare for the conversation."),
+        ],
+    )
+
+
+NUDGE_KINDS = ("nudge_drive", "nudge_documents", "nudge_ask")
+
+
 _BUILDERS = {
+    "nudge_drive": _nudge_drive,
+    "nudge_documents": _nudge_documents,
+    "nudge_ask": _nudge_ask,
     "welcome": _welcome,
     "first_ready": _first_ready,
     "digest": _digest,
@@ -1422,6 +1613,31 @@ async def send_welcome(db, patient_id: str) -> str:
     except Exception as exc:  # noqa: BLE001 - never into the caller
         _count("error")
         logger.warning("lifecycle mail: welcome failed (%s)", type(exc).__name__)
+        return "error"
+
+
+async def send_nudge(db, patient_id: str, kind: str) -> str:
+    """One "what's next" mail (``NUDGE_KINDS``), once per patient and kind.
+    The caller (``lifecycle_nudges``) decides which one is due. Never raises."""
+    try:
+        if kind not in NUDGE_KINDS:
+            return "unknown_kind"
+        target = await _eligible(db, patient_id)
+        if target is None:
+            return "not_eligible"
+        if await db.get_trial(patient_id=patient_id) is not None:
+            return "trial_skipped"  # trials get the welcome@ / trial mails
+        ctx = MailContext(
+            recipient=target.to,
+            document_address=(
+                await _document_address(db, patient_id) if kind == "nudge_documents" else None
+            ),
+            chat=_chat_for(target.to),
+        )
+        return await _send(db, target, kind, ctx, window_s=None)
+    except Exception as exc:  # noqa: BLE001 - never into the caller
+        _count("error")
+        logger.warning("lifecycle mail: %s failed (%s)", kind, type(exc).__name__)
         return "error"
 
 

@@ -1342,6 +1342,9 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "digest": ("Prehľad spracovania", "Processing digest"),
         "attention": ("Dokumenty na kontrolu", "Documents to review"),
         "reauth": ("Znova pripojiť Google Drive", "Reconnect Google Drive"),
+        "nudge_drive": ("Pripomienka: pripojiť Drive", "Reminder: connect Drive"),
+        "nudge_documents": ("Pripomienka: prvé dokumenty", "Reminder: first documents"),
+        "nudge_ask": ("Pripomienka: spýtať sa", "Reminder: ask a question"),
     },
     "patient_member_role": {
         "viewer": ("Len na čítanie", "Read-only"),
