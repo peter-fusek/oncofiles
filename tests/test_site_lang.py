@@ -687,7 +687,7 @@ def test_rendering_adds_no_inline_handler(on, which):
     for site in (SK, EN):
         html = _landing(site) if which == "landing" else _demo(site)
         assert not re.search(
-            r"\son[a-z]+\s*=", re.sub(r"<script.*?</script>", "", html, flags=re.S)
+            r"\son[a-z]+\s*=", re.sub(r"<script\b.*?</script\s*>", "", html, flags=re.S | re.I)
         )
         assert '<script src="/site-lang.js"></script>' in html
 
