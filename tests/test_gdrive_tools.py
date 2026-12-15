@@ -14,6 +14,7 @@ from oncofiles.tools.gdrive import (
     sync_from_gdrive,
     sync_to_gdrive,
 )
+from tests.helpers import PRIMARY_TEST_UUID
 
 
 def _mock_ctx(
@@ -28,6 +29,7 @@ def _mock_ctx(
         "files": files or MagicMock(),
         "gdrive": gdrive,
         "oauth_folder_id": folder_id,
+        "primary_patient_id": PRIMARY_TEST_UUID,  # the clients' owner
     }
     return ctx
 
