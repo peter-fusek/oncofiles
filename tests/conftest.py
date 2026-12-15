@@ -1,6 +1,13 @@
 """Shared test fixtures."""
 
-import pytest
+import os
+
+# FastMCP's startup banner asks PyPI for a newer version once its local cache
+# is older than a few hours; tests that run ``server.main()`` then hit the
+# network guard (and only on the day the cache expired). Off for every test.
+os.environ["FASTMCP_CHECK_FOR_UPDATES"] = "off"
+
+import pytest  # noqa: E402
 
 from oncofiles.database import Database
 from oncofiles.patient_middleware import _current_patient_id
