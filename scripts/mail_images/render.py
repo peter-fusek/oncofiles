@@ -14,7 +14,8 @@ dashboard sign-in, or the dashboard chat of ``/demo`` answering its first
 scripted question; all of them show the INVENTED demo patient only, never a
 real document. One JPEG per step and language, drawn at twice the size the mail
 shows (``SCALE``: 1040 px wide for a 520 px slot, sharp on high-density screens),
-at most ~1280 px tall, quality ``QUALITY``; ``mail_assets.MAIL_IMAGES`` is the allowlist that serves them.
+at most ~1280 px tall, quality ``QUALITY``; ``mail_assets.MAIL_IMAGES`` is the
+allowlist that serves them.
 """
 
 from __future__ import annotations
