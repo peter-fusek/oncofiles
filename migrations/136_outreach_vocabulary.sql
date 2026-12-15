@@ -11,7 +11,10 @@
 -- row with an explicit column list, drop, rename, indexes, foreign keys on).
 -- outreach_events keeps its rows; its references name the tables, which exist
 -- again under the same names. Nothing is deleted: every row is copied with
--- its id. Small tables (the CRM of one caregiver), so one transaction is fine.
+-- its id (explicit `id` in both column lists, so outreach_messages.lead_id and
+-- outreach_events.lead_id / message_id keep pointing at the same rows; the
+-- AUTOINCREMENT sequence of the new table starts above the copied max). The
+-- originals have no triggers; their five indexes are recreated below. Small tables (the CRM of one caregiver), so one transaction is fine.
 PRAGMA foreign_keys = OFF;
 
 BEGIN;
@@ -67,8 +70,8 @@ CREATE TABLE outreach_leads_v136 (
     updated_by            TEXT    NOT NULL,
     updated_via           TEXT    NOT NULL CHECK (updated_via IN ('agent', 'dashboard', 'chat', 'operator'))
 );
-INSERT INTO outreach_leads_v136 (patient_id, external_id, institution, person, person_role, lead_type, country, city, distance_km, stage, close_reason, waiting_on, match_score, score_diagnosis, score_molecular, score_evidence, score_availability, score_contact, why_fits, addressee_motivation, ask, channel, contact, contact_source, contact_source_url, contact_verified_date, contact_status, trigger_type, trigger_ref, trigger_text, next_step, next_step_date, draft_subject, draft_text, draft_lang, note, record_refs_json, added_date, stage_at, version, created_at, updated_at, updated_by, updated_via)
-    SELECT patient_id, external_id, institution, person, person_role, lead_type, country, city, distance_km, stage, close_reason, waiting_on, match_score, score_diagnosis, score_molecular, score_evidence, score_availability, score_contact, why_fits, addressee_motivation, ask, channel, contact, contact_source, contact_source_url, contact_verified_date, contact_status, trigger_type, trigger_ref, trigger_text, next_step, next_step_date, draft_subject, draft_text, draft_lang, note, record_refs_json, added_date, stage_at, version, created_at, updated_at, updated_by, updated_via FROM outreach_leads;
+INSERT INTO outreach_leads_v136 (id, patient_id, external_id, institution, person, person_role, lead_type, country, city, distance_km, stage, close_reason, waiting_on, match_score, score_diagnosis, score_molecular, score_evidence, score_availability, score_contact, why_fits, addressee_motivation, ask, channel, contact, contact_source, contact_source_url, contact_verified_date, contact_status, trigger_type, trigger_ref, trigger_text, next_step, next_step_date, draft_subject, draft_text, draft_lang, note, record_refs_json, added_date, stage_at, version, created_at, updated_at, updated_by, updated_via)
+    SELECT id, patient_id, external_id, institution, person, person_role, lead_type, country, city, distance_km, stage, close_reason, waiting_on, match_score, score_diagnosis, score_molecular, score_evidence, score_availability, score_contact, why_fits, addressee_motivation, ask, channel, contact, contact_source, contact_source_url, contact_verified_date, contact_status, trigger_type, trigger_ref, trigger_text, next_step, next_step_date, draft_subject, draft_text, draft_lang, note, record_refs_json, added_date, stage_at, version, created_at, updated_at, updated_by, updated_via FROM outreach_leads;
 
 CREATE TABLE outreach_messages_v136 (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -91,13 +94,24 @@ CREATE TABLE outreach_messages_v136 (
     created_by       TEXT    NOT NULL,
     created_via      TEXT    NOT NULL CHECK (created_via IN ('agent', 'dashboard', 'chat', 'operator'))
 );
-INSERT INTO outreach_messages_v136 (patient_id, lead_id, external_id, message_date, direction, channel, sender, recipient, subject, summary, source_account, thread_url, thread_id, gmail_message_id, created_at, created_by, created_via)
-    SELECT patient_id, lead_id, external_id, message_date, direction, channel, sender, recipient, subject, summary, source_account, thread_url, thread_id, gmail_message_id, created_at, created_by, created_via FROM outreach_messages;
+INSERT INTO outreach_messages_v136 (id, patient_id, lead_id, external_id, message_date, direction, channel, sender, recipient, subject, summary, source_account, thread_url, thread_id, gmail_message_id, created_at, created_by, created_via)
+    SELECT id, patient_id, lead_id, external_id, message_date, direction, channel, sender, recipient, subject, summary, source_account, thread_url, thread_id, gmail_message_id, created_at, created_by, created_via FROM outreach_messages;
+
+-- keep each AUTOINCREMENT counter at least where it was (a dropped table loses
+-- its sqlite_sequence row; the copy alone would only carry max(id))
+CREATE TEMP TABLE outreach_seq_v136 AS
+    SELECT name, seq FROM sqlite_sequence WHERE name IN ('outreach_leads', 'outreach_messages');
 
 DROP TABLE outreach_messages;
 DROP TABLE outreach_leads;
 ALTER TABLE outreach_leads_v136 RENAME TO outreach_leads;
 ALTER TABLE outreach_messages_v136 RENAME TO outreach_messages;
+
+UPDATE sqlite_sequence
+    SET seq = MAX(seq, COALESCE(
+        (SELECT o.seq FROM temp.outreach_seq_v136 o WHERE o.name = sqlite_sequence.name), 0))
+    WHERE name IN ('outreach_leads', 'outreach_messages');
+DROP TABLE temp.outreach_seq_v136;
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_outreach_leads_external
     ON outreach_leads(patient_id, external_id) WHERE external_id IS NOT NULL;
