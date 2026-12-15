@@ -1585,9 +1585,13 @@ given. A version mismatch answers ``{"error": "conflict", "current_version": n}`
 - Who may call: caregiver
 
 ```text
-Everything the dashboard needs in one call: every lead with its last
-message, counts by stage (every stage, zeros included) and how many open
-leads are due today.
+Everything the dashboard needs in one call: every lead (all its fields,
+the draft_subject / draft_text included) with its full communication
+history (``messages``, oldest first; at most the newest
+``SUMMARY_MESSAGES_PER_LEAD`` per lead, ``messages_omitted`` counts the
+rest) and its ``last_message``, counts by stage (every stage, zeros
+included) and how many open leads are due today. The change history of a
+lead (who changed what) is in ``outreach_get``.
 ```
 
 | Parameter | Type | Required | Default | Description |
@@ -1613,14 +1617,16 @@ the lead is updated: pass ``expected_version`` = the lead's current
 Only the fields present in ``lead`` change; ``null`` clears one. The
 accepted fields are listed in the ``lead`` parameter.
 
-A contact counts as verified only with contact_source_url AND
-contact_verified_date; otherwise it is stored as ``needs_verification`` and
+A contact counts as verified only with contact_verified_date AND a source:
+contact_source_url (a public page) or contact_source_gmail_message_id (the
+Gmail id of the received e-mail the contact came from); otherwise it is stored as
+``needs_verification`` and
 returned as ``contact_unverified``, never as an address.
 ```
 
 | Parameter | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `lead` | object | yes |  | The fields to set; work contacts only. Accepted: external_id (O-xx), institution, person, person_role, lead_type (trial_site \| sponsor \| manufacturer \| expert \| home_centre), country, city, distance_km, stage, close_reason (required for stage closed), waiting_on (caregiver \| agent \| response \| trigger \| nobody), match_score (0-100), score_diagnosis (0-30), score_molecular (0-25), score_evidence (0-20), score_availability (0-15), score_contact (0-10), why_fits, addressee_motivation, ask, channel (email \| phone \| web_form \| letter \| in_person \| video_call \| other), contact, contact_source, contact_source_url, contact_verified_date, trigger_type (study \| signal \| state), trigger_ref, trigger_text, next_step, next_step_date, draft_subject, draft_text, draft_lang, note, added_date, record_refs ({"document_ids": [...], "fact_codes": [...]}). |
+| `lead` | object | yes |  | The fields to set; work contacts only. Accepted: external_id (O-xx), institution, person, person_role, lead_type (trial_site \| sponsor \| manufacturer \| expert \| home_centre \| second_opinion \| tumor_board), country, city, distance_km, stage, close_reason (required for stage closed), waiting_on (caregiver \| agent \| response \| trigger \| nobody), match_score (0-100), score_diagnosis (0-30), score_molecular (0-25), score_evidence (0-20), score_availability (0-15), score_contact (0-10), why_fits, addressee_motivation, ask, channel (email \| phone \| web_form \| letter \| in_person \| video_call \| linkedin \| other), contact, contact_source, contact_source_url, contact_source_gmail_message_id, contact_verified_date, trigger_type (study \| signal \| state), trigger_ref, trigger_text, next_step, next_step_date, draft_subject, draft_text, draft_lang, note, added_date, record_refs ({"document_ids": [...], "fact_codes": [...]}). |
 | `lead_id` | integer or string or null | no | `null` | The lead to update (id or external id); omit to create. |
 | `expected_version` | integer or null | no | `null` | Required for an update: the version you read. |
 | `actor` | string | no | `"agent"` | Who acts: agent \| dashboard \| chat \| operator (admin only). |
