@@ -7334,6 +7334,43 @@ def _parse_new_patient_context_fields(body: dict) -> tuple[dict, str | None]:
     return fields, None
 
 
+_patient_create_lock = asyncio.Lock()
+
+
+async def _patient_cap_refusal(db_inst, session_email, creator_is_admin) -> JSONResponse | None:
+    """Security review 2026-12-15: a non-admin account may create at most
+    ``MAX_PATIENTS_PER_ACCOUNT`` patients, ``MAX_PATIENTS_PER_ACCOUNT_DAY`` per
+    24 h. Without it one account could create patients by the thousand, each
+    sending a welcome and an admin note (Brevo's daily quota is shared by
+    every mail) and each bringing its own page budget on the shared model.
+    Call under ``_patient_create_lock``, right before the insert."""
+    if creator_is_admin or not session_email:
+        return None
+    from datetime import UTC, datetime, timedelta
+
+    from oncofiles.secrets_keys import caller_email_hash
+
+    ch = caller_email_hash(session_email)
+    if not ch:
+        return None
+    day_ago = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    total = await db_inst.count_patients_created_by(caller_hash=ch)
+    today = await db_inst.count_patients_created_by(caller_hash=ch, since=day_ago)
+    if total < MAX_PATIENTS_PER_ACCOUNT and today < MAX_PATIENTS_PER_ACCOUNT_DAY:
+        return None
+    logger.info("patient create: account cap reached (total=%d day=%d)", total, today)
+    return JSONResponse(
+        {
+            "error": "patient_limit_reached",
+            "error_sk": "Dosiahli ste počet pacientov pre jeden účet. "
+            "Napíšte nám, ak potrebujete viac.",
+            "error_en": "You have reached the number of patients for one "
+            "account. Write to us if you need more.",
+        },
+        status_code=429,
+    )
+
+
 @mcp.custom_route("/api/patients", methods=["POST"])
 async def api_create_patient(request: Request) -> JSONResponse:
     """Create a new patient. Requires bearer or dashboard session auth.
@@ -7444,29 +7481,6 @@ async def api_create_patient(request: Request) -> JSONResponse:
                 status_code=400,
             )
         caregiver_email = requested or session_email
-        # Security review 2026-12-15: a per-account creation cap. Without it one
-        # account could create patients by the thousand, each sending a welcome
-        # and an admin note (Brevo's daily quota is shared by every mail) and
-        # each bringing its own page budget on the shared local model.
-        if not creator_is_admin and session_email:
-            from datetime import UTC, datetime, timedelta
-
-            ch = caller_email_hash(session_email)
-            day_ago = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-            total = await db_inst.count_patients_created_by(caller_hash=ch)
-            today = await db_inst.count_patients_created_by(caller_hash=ch, since=day_ago)
-            if total >= MAX_PATIENTS_PER_ACCOUNT or today >= MAX_PATIENTS_PER_ACCOUNT_DAY:
-                logger.info("patient create: account cap reached (total=%d day=%d)", total, today)
-                return JSONResponse(
-                    {
-                        "error": "patient_limit_reached",
-                        "error_sk": "Dosiahli ste počet pacientov pre jeden účet. "
-                        "Napíšte nám, ak potrebujete viac.",
-                        "error_en": "You have reached the number of patients for one "
-                        "account. Write to us if you need more.",
-                    },
-                    status_code=429,
-                )
         # Account language (maintainer request 2026-12-05): the caller's
         # account gets its initial guess if it has none; the patient's
         # language follows its first caregiver's explicit account choice.
@@ -7493,12 +7507,18 @@ async def api_create_patient(request: Request) -> JSONResponse:
         # The consent is the signed-in caller's: hash the session e-mail (None
         # for the operator's static bearer, which has no e-mail).
         _caller, caller_is_admin = _dashboard_caller(request)
-        created = await db_inst.insert_patient(
-            patient,
-            consent_version=patient_consent.CONSENT_VERSION,
-            consent_caller_hash=caller_email_hash(_get_dashboard_email(request) or ""),
-            consent_by_admin=caller_is_admin,
-        )
+        # Security review 2026-12-15: the per-account cap is checked and the
+        # patient inserted under one lock (no check-then-insert race).
+        async with _patient_create_lock:
+            cap = await _patient_cap_refusal(db_inst, session_email, creator_is_admin)
+            if cap is not None:
+                return cap
+            created = await db_inst.insert_patient(
+                patient,
+                consent_version=patient_consent.CONSENT_VERSION,
+                consent_caller_hash=caller_email_hash(_get_dashboard_email(request) or ""),
+                consent_by_admin=caller_is_admin,
+            )
         # No bearer token is minted here (#824): tokens are opt-in via
         # /api/patient-tokens. NB: `created.patient_id` is the UUID; the
         # request-body `patient_id` is the slug.

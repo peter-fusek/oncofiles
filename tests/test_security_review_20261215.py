@@ -192,3 +192,27 @@ def test_lifespan_google_clients_only_for_their_own_patient(monkeypatch):
     assert _helpers._lifespan_fallback(ctx, "gdrive") is None
     monkeypatch.setattr(_helpers, "_get_patient_id", lambda required=False: "pid-primary")
     assert _helpers._lifespan_fallback(ctx, "gdrive") == "primary-client"
+
+
+def test_apple_health_tag_cap_ignores_gt_inside_attribute_values(monkeypatch):
+    import io
+
+    from oncofiles import apple_health
+
+    monkeypatch.setattr(apple_health, "MAX_XML_TOKEN_BYTES", 64)
+    monkeypatch.setattr(apple_health, "CHUNK", 16)
+    big = b'<HealthData><Record value="' + b"a>" * 100 + b'"/></HealthData>'
+    with pytest.raises(apple_health.ExportError) as exc:
+        list(apple_health._read_chunks(io.BytesIO(big), 10_000))
+    assert exc.value.args[0] == "xml_token_too_large"
+    ok = b"<HealthData>" + b'<Record value="x"/>' * 50 + b"</HealthData>"
+    assert b"".join(apple_health._read_chunks(io.BytesIO(ok), 10_000)) == ok
+
+
+@pytest.mark.usefixtures("api")
+async def test_concurrent_creations_never_pass_the_cap(db, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr("oncofiles.config.MCP_BEARER_TOKEN", "synthetic-bearer-sec")
+    results = await asyncio.gather(*(_create(db, f"synth-sec-race{n}") for n in range(6)))
+    assert sum(1 for status, _ in results if status == 201) == server.MAX_PATIENTS_PER_ACCOUNT_DAY

@@ -1111,13 +1111,16 @@ def parse_xml_chunks(chunks: Iterable[bytes], codes: frozenset[str]) -> ExportAg
 
 # security review 2026-12-15: expat buffers a whole start tag before calling
 # the handler, so one gigantic attribute / name would sit in memory whole. A
-# real export never has a markup run (from one '>' to the next) this long.
+# start tag cannot contain '<' (not even inside a quoted attribute value: XML
+# forbids it), so the bytes since the last '<' bound the tag being buffered;
+# '>' is NOT used (it may appear inside attribute values). A real export never
+# has a run this long without a '<' (no large text nodes).
 MAX_XML_TOKEN_BYTES = 1024 * 1024
 
 
 def _read_chunks(fh, limit: int) -> Iterator[bytes]:
     read = 0
-    since_gt = 0  # bytes since the last '>' (an unclosed tag or text run)
+    since_lt = 0  # bytes since the last '<' (the tag being buffered)
     while True:
         chunk = fh.read(CHUNK)
         if not chunk:
@@ -1125,9 +1128,9 @@ def _read_chunks(fh, limit: int) -> Iterator[bytes]:
         read += len(chunk)
         if read > limit:
             raise ExportError("xml_too_large")
-        last = chunk.rfind(b">")
-        since_gt = since_gt + len(chunk) if last < 0 else len(chunk) - last - 1
-        if since_gt > MAX_XML_TOKEN_BYTES:
+        last = chunk.rfind(b"<")
+        since_lt = since_lt + len(chunk) if last < 0 else len(chunk) - last - 1
+        if since_lt > MAX_XML_TOKEN_BYTES:
             raise ExportError("xml_token_too_large")
         yield chunk
 
