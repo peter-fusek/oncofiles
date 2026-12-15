@@ -2178,7 +2178,7 @@ last 90 days). Planned items printed more than once are shown once
 | --- | --- | --- | --- | --- |
 | `since` | string or null | no | `null` | Optional ISO date YYYY-MM-DD; defaults to the most recent past visit, else 90 days back. |
 | `patient_slug` | string or null | no | `null` | Optional patient slug; defaults to the connection's patient. Admins must pass it. |
-| `institution` | string or null | no | `null` | Optional place to anchor on instead of the last visit of any kind, e.g. the oncology clinic or department as printed ("Klinika klinickej onkológie") or its token; matched without case or diacritics. Ignored when ``since`` is given. No match: the default anchor and ``institution_match: none``. |
+| `institution` | string or null | no | `null` | Optional place to anchor on instead of the last visit of any kind, e.g. the oncology clinic or department as printed ("Klinika klinickej onkologie") or its token; matched without case or diacritics. Ignored when ``since`` is given. No match: the default anchor and ``institution_match: none``. |
 
 ## whoami
 

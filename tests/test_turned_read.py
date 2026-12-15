@@ -372,3 +372,13 @@ def test_an_echoed_reasoning_marker_is_never_a_turned_reading(monkeypatch):
 def test_strip_think_drops_an_echoed_reasoning_marker():
     assert llm.strip_think(f"{llm.REASONING_OFF_MARKER}\nText strany") == "Text strany"
     assert llm.strip_think(f"Riadok {llm.REASONING_OFF_MARKER}") == "Riadok"
+
+
+def test_a_turned_reading_holding_the_marker_is_refused_even_with_text(monkeypatch):
+    # (a) a reading that carries the echoed marker is never trusted, whatever
+    # else it holds; the upright page stays as it was.
+    tainted = f"{REGION}\n{llm.REASONING_OFF_MARKER}\n{MARGIN}"
+    read, _ = _reader(monkeypatch, {90: tainted, 270: tainted, 180: tainted})
+    answer = f"{MAIN}\n{REGION}"
+    out = turned_read.read_turned(b"page", answer, read)
+    assert not out.read and out.text == answer

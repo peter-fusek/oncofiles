@@ -569,7 +569,7 @@ async def visit_brief(
             patient. Admins must pass it.
         institution: Optional place to anchor on instead of the last visit
             of any kind, e.g. the oncology clinic or department as printed
-            ("Klinika klinickej onkológie") or its token; matched without
+            ("Klinika klinickej onkologie") or its token; matched without
             case or diacritics. Ignored when ``since`` is given. No match:
             the default anchor and ``institution_match: none``.
     """

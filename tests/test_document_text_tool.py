@@ -162,3 +162,23 @@ def test_a_stored_reasoning_marker_and_its_empty_block_are_dropped_on_read():
     assert out.startswith("Správa") and out.endswith("Záver")
     kept = "[turned text]\nPoznámka\n[/turned text]"
     assert cf._strip_control_markers(kept) == kept
+    assert cf._strip_control_markers("Bez značky") == "Bez značky"
+
+
+async def test_document_text_drops_the_marker_on_the_pages_that_hold_it(db, lab_env):  # noqa: F811
+    # Production shape (2026-12-15): the marker once on each page with a turned
+    # block (pages 2 and 4), nowhere else; the empty wrapper goes with it.
+    from oncofiles.curated.llm import REASONING_OFF_MARKER
+
+    did = await _doc_id(db, lab_env)
+    block = f"[turned text]\n{REASONING_OFF_MARKER}\n[/turned text]"
+    pages = range(2, 5)
+    for n in pages:
+        text = f"Strana {n}\n{block}\nKoniec" if n % 2 == 0 else f"Strana {n}"
+        await db.save_ocr_page(did, n, text, "curated-sidecar")
+    out = json.loads(await cf.document_text(_Ctx(db), document_id=did))
+    by_page = {p["page"]: p["text"] for p in out["pages"]}
+    for n in (2, 4):
+        assert REASONING_OFF_MARKER not in by_page[n] and "[turned text]" not in by_page[n]
+        assert by_page[n].startswith(f"Strana {n}") and by_page[n].endswith("Koniec")
+    assert by_page[3] == "Strana 3"

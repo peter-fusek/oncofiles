@@ -1263,18 +1263,20 @@ def _mask_identifiers(text: str) -> str:
     return _POSTCODE_TOWN.sub("[ADDRESS]", out)
 
 
-# Our own model control token and a turned-text block left empty by it are
-# never page text (stripped at the source since 2026-12-15; older pages are
-# cleaned on read).
-_EMPTY_TURNED = re.compile(r"\[turned text\]\s*\[/turned text\]")
+# A model control token (the ``[[name:value]]`` shape of
+# ``llm.REASONING_OFF_MARKER``) and a turned-text block left empty by it are
+# never page text: stripped at the source since 2026-12-15, older stored pages
+# are cleaned on read. Matched by shape so this read path never imports the
+# model client (#815 lock) and the literal stays in llm.py.
+_CONTROL_TOKEN = re.compile(r"[ \t]*\[\[[a-z_]+:[a-z_]+\]\][ \t]*")
+_EMPTY_TURNED = re.compile(r"\[turned text\]\s*\[/turned text\]\n?")
 
 
 def _strip_control_markers(text: str) -> str:
-    from oncofiles.curated.llm import REASONING_OFF_MARKER
-
-    if REASONING_OFF_MARKER not in (text or ""):
-        return text or ""
-    return _EMPTY_TURNED.sub("", text.replace(REASONING_OFF_MARKER, ""))
+    out = _CONTROL_TOKEN.sub("", text or "")
+    if out == (text or ""):
+        return out
+    return _EMPTY_TURNED.sub("", out)
 
 
 async def document_text(

@@ -111,6 +111,8 @@ def new_lines(turned: str | None, known: list[str]) -> list[str]:
 
 def _candidate(reading: str | None, known: list[str], upright_chars: int) -> list[str]:
     """The lines one turned reading adds, or [] when a guard refuses it."""
+    if llm.REASONING_OFF_MARKER in (reading or ""):
+        return []  # the model echoed its system message: nothing of it is a reading
     if upright_chars >= FENCE_MIN_UPRIGHT_CHARS and not ocr_markers.has_rotated_region(reading):
         return []  # it read the sideways rest of the page too: nothing is trusted
     lines = new_lines(reading, known)
