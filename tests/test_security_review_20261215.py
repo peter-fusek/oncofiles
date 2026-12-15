@@ -236,3 +236,13 @@ def test_lifespan_clients_with_no_primary_patient_serve_nobody(monkeypatch):
     ctx = SimpleNamespace(request_context=SimpleNamespace(lifespan_context=lifespan))
     monkeypatch.setattr(_helpers, "_get_patient_id", lambda required=False: "pid-any")
     assert _helpers._lifespan_fallback(ctx, "gdrive") is None
+
+
+def test_lifespan_clients_without_an_owner_serve_no_patient(monkeypatch):
+    from oncofiles.tools import _helpers
+
+    ctx = SimpleNamespace(request_context=SimpleNamespace(lifespan_context={"gdrive": "c"}))
+    monkeypatch.setattr(_helpers, "_get_patient_id", lambda required=False: "pid-any")
+    assert _helpers._lifespan_fallback(ctx, "gdrive") is None
+    monkeypatch.setattr(_helpers, "_get_patient_id", lambda required=False: None)
+    assert _helpers._lifespan_fallback(ctx, "gdrive") == "c"  # no patient: operator / stdio

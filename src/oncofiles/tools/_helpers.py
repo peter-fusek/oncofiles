@@ -517,10 +517,9 @@ def _lifespan_fallback(ctx: Context, key: str):
     if not isinstance(lifespan, dict):
         return None
     pid = _get_patient_id(required=False)
-    # The server's lifespan always records the owner (empty when there is no
-    # primary patient, so then nobody gets the clients); a context without
-    # the key (an in-process caller) keeps the old single-patient behaviour.
-    if "primary_patient_id" in lifespan and pid and pid != lifespan["primary_patient_id"]:
+    # Fail closed: with a resolved patient the clients go only to the patient
+    # the lifespan names as their owner (none named = nobody).
+    if pid and pid != lifespan.get("primary_patient_id"):
         return None
     return lifespan.get(key)
 

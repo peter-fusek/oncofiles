@@ -43,7 +43,12 @@ BOB_OLD_FOLDER = "idBobStary00000001"
 class _StubCtx:
     class _Req:
         def __init__(self, db, gdrive=None):
-            self.lifespan_context = {"db": db, "gdrive": gdrive}
+            # the lifespan clients belong to the primary patient (security review)
+            self.lifespan_context = {
+                "db": db,
+                "gdrive": gdrive,
+                "primary_patient_id": PRIMARY_TEST_UUID,
+            }
 
     def __init__(self, db, gdrive=None):
         self.request_context = self._Req(db, gdrive)
