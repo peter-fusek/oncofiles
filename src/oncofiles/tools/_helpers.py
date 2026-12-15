@@ -514,9 +514,13 @@ def _lifespan_fallback(ctx: Context, key: str):
     clients gets None ("not connected"), never another patient's Google
     identity. Without a resolved patient (stdio / operator) it is kept."""
     lifespan = ctx.request_context.lifespan_context
+    if not isinstance(lifespan, dict):
+        return None
     pid = _get_patient_id(required=False)
-    owner = lifespan.get("primary_patient_id") if isinstance(lifespan, dict) else None
-    if pid and pid != owner:
+    # The server's lifespan always records the owner (empty when there is no
+    # primary patient, so then nobody gets the clients); a context without
+    # the key (an in-process caller) keeps the old single-patient behaviour.
+    if "primary_patient_id" in lifespan and pid and pid != lifespan["primary_patient_id"]:
         return None
     return lifespan.get(key)
 

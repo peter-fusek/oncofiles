@@ -227,3 +227,12 @@ async def test_concurrent_creations_never_pass_the_cap(db, monkeypatch):
     monkeypatch.setattr("oncofiles.config.MCP_BEARER_TOKEN", "synthetic-bearer-sec")
     results = await asyncio.gather(*(_create(db, f"synth-sec-race{n}") for n in range(6)))
     assert sum(1 for status, _ in results if status == 201) == server.MAX_PATIENTS_PER_ACCOUNT_DAY
+
+
+def test_lifespan_clients_with_no_primary_patient_serve_nobody(monkeypatch):
+    from oncofiles.tools import _helpers
+
+    lifespan = {"gdrive": "client", "primary_patient_id": ""}
+    ctx = SimpleNamespace(request_context=SimpleNamespace(lifespan_context=lifespan))
+    monkeypatch.setattr(_helpers, "_get_patient_id", lambda required=False: "pid-any")
+    assert _helpers._lifespan_fallback(ctx, "gdrive") is None

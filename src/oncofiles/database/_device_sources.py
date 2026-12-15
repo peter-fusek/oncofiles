@@ -32,6 +32,7 @@ IMPORT_CODES = (
     "zip_ratio",
     "xml_too_large",
     "xml_malformed",
+    "xml_token_too_large",
     "not_an_apple_health_export",
     "entity_declaration",
 )
