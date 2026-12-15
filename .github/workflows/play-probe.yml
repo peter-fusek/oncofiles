@@ -1,0 +1,85 @@
+# External probe of the play cell (demo.oncofiles.com, #1411, docs/ops/play_cell.md).
+# From outside the home network: an anonymous `initialize`, then
+# `tools/call patient_overview` must return a known invented value of the seed
+# (demo_data / demo_seed: hemoglobin 127.0 g/L sampled 2027-04-13).
+# On failure it opens one issue (or comments on the open one); it never touches
+# production and needs no secret.
+name: Play cell probe
+
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: play-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Probe initialize and patient_overview
+        id: probe
+        env:
+          URL: https://demo.oncofiles.com/mcp
+        run: |
+          set -euo pipefail
+          post() {
+            curl -sS --fail-with-body -m 30 \
+              -H 'Content-Type: application/json' \
+              -H 'Accept: application/json, text/event-stream' \
+              -H 'MCP-Protocol-Version: 2025-06-18' \
+              "$URL" -d "$1"
+          }
+          post '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"play-probe","version":"1"}}}' > init.txt
+          post '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"patient_overview","arguments":{}}}' > call.txt
+          python3 - <<'PY'
+          import json
+
+          def message(path):
+              for line in open(path, encoding="utf-8"):
+                  line = line.strip()
+                  if line.startswith("data:"):
+                      line = line[5:].strip()
+                  if line.startswith("{"):
+                      return json.loads(line)
+              raise SystemExit(f"{path}: no JSON-RPC message")
+
+          init = message("init.txt")
+          assert init["result"]["serverInfo"]["name"], "initialize without serverInfo"
+          call = message("call.txt")["result"]
+          assert not call.get("isError"), "patient_overview answered an error"
+          overview = json.loads(call["content"][0]["text"])
+          hits = [
+              v for v in overview.get("latest_key_values") or []
+              if v.get("code") == "HGB" and v.get("value") == 127.0
+              and str(v.get("at", "")).startswith("2027-04-13")
+          ]
+          assert hits, "known seed value (HGB 127.0 on 2027-04-13) not found"
+          print("play cell ok")
+          PY
+
+      - name: Open or update the failure issue
+        if: failure() && steps.probe.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="Play cell probe failing (demo.oncofiles.com)"
+          number=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" \
+            --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" -R "$GITHUB_REPOSITORY" --body "Still failing: $RUN_URL"
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "$(printf '%s\n\n%s\n%s' \
+              "The scheduled external probe of the play cell failed: $RUN_URL" \
+              "It checks an anonymous initialize and a known invented seed value from patient_overview (docs/ops/play_cell.md)." \
+              "Close this issue once the probe passes again.")"
+          fi
