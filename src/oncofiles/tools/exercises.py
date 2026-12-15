@@ -98,10 +98,7 @@ async def exercises_of_document(db, pid: str, document_id: int) -> list[dict]:
         out.append(
             {
                 "id": row["id"],
-                "name": {
-                    "sk": row["exercise_name_sk"] or row["name_as_spoken"],
-                    "en": row["exercise_name_en"] or row["name_as_spoken"],
-                },
+                "name": exercises.display_name(row),
                 "role": role,
                 "offset_s": offset,
                 "is_confirmed": confirmed,
@@ -137,10 +134,7 @@ def present(row: dict, links: list[dict], docs: dict[int, dict], tokens: set[str
     ref["offset_s"] = row["source_offset_s"]
     verification = ref["verification"] or row["verification"]
     region, region_source = exercises.effective_region(row)
-    name = {
-        "sk": row["exercise_name_sk"] or row["name_as_spoken"],
-        "en": row["exercise_name_en"] or row["name_as_spoken"],
-    }
+    name = exercises.display_name(row)
     item = {
         "id": row["id"],
         "fhir_id": row["fhir_id"],

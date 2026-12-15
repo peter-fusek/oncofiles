@@ -54,7 +54,9 @@ from oncofiles.curated.llm_extract import _text
 from oncofiles.curated.llm_extract_call import AnswerError, PageResult
 from oncofiles.curated.ocr_markers import strip_charts_pages
 
-EXTRACTOR_VERSION = "llm-exercise-v4"  # v4: JSON only, evidence pieces " ... ", example 7
+EXTRACTOR_VERSION = "llm-exercise-v5"  # v5: an exercise shown but never named
+# (name_as_spoken null + exercise_name_proposed, kept unverified name_not_spoken)
+# v4: JSON only, evidence pieces " ... ", example 7
 # v3: speakers not labelled by role, example 6
 # v2: renamed speakers, tail context, example 5
 EXTRACTOR_FAMILY = "llm-exercise"  # prefix of every version: re-extraction scope
@@ -75,8 +77,9 @@ FIELDS = (*TEXT_FIELDS, "side", *NUMBER_FIELDS, *LIST_FIELDS, "evidence", "offse
 EXERCISE_DENSITY = xcall.DensitySplit(
     per_chunk=40, proactive_over=60, max_chunks=8, by_lines=True, tail_context=4
 )
-# An exercise item must name the exercise and quote where it is said.
-REQUIRED = ("name_as_spoken", "evidence", "offset")
+# An exercise item must quote where it is said; its name is the name as
+# spoken, else (v5) the model's generic proposal for an exercise nobody named.
+REQUIRED = ("evidence", "offset")
 
 
 def _schema() -> dict:
@@ -351,8 +354,9 @@ heard name still counts.
 Answer with JSON only: the answer is ONLY the JSON object {"exercises": [...]}, with no text, \
 analysis, reasoning steps or markdown before or after it. One item per exercise the therapist \
 prescribes, each with every field below (null or [] when not said):
-- name_as_spoken: the exercise's name as said, copied verbatim.
-- exercise_name_proposed: a short generic English name of the exercise (e.g. "dead bug"), or null.
+- name_as_spoken: the exercise's name as said, copied verbatim; null when nobody names it.
+- exercise_name_proposed: a short generic English name of the exercise (e.g. "dead bug"); \
+required when name_as_spoken is null.
 - body_region_spoken: the body region as said ("koleno", "lopatky"), copied, or null.
 - position, equipment: as said, copied, or null.
 - side: "left", "right", "both" or "alternating", only when a side is said; else null.
@@ -379,6 +383,9 @@ symptoms). Skip an exercise only mentioned that nobody then leads, explains or d
 4. Context lines only help: never take an item, a quote or evidence from them.
 5. A part without a prescribed exercise gives {"exercises": []}.
 6. JSON only: never write an analysis, a list of steps or any text outside the JSON object.
+7. An exercise the therapist shows, corrects or doses without ever naming it ("lie on your back, \
+feet on the ball, now lift ...") is still ONE item: name_as_spoken null, exercise_name_proposed \
+a generic name of what is described.
 """
 
 
@@ -493,7 +500,7 @@ def normalize_item(raw) -> tuple[dict | None, str | None]:
     item["offset_s"] = vx.parse_offset(_text(raw.get("offset")))
     if not item["evidence"]:
         return None, "no_evidence"
-    if not item["name_as_spoken"]:
+    if not item["name_as_spoken"] and not item["exercise_name_proposed"]:
         return None, "missing_required"
     if item["offset_s"] is None:
         return None, "bad_offset"

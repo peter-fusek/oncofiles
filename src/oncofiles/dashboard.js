@@ -7532,6 +7532,14 @@
       head.appendChild(name);
       head.appendChild(exerciseMark(ex));
       li.appendChild(head);
+      if ((ex.unverified_reasons || []).indexOf('name_not_spoken') !== -1) {
+        // #1353 v5: shown or dosed in the visit, but nobody said its name
+        var unnamed = document.createElement('p');
+        unnamed.className = 'exercise-meta';
+        setI18n(unnamed, 'Názov nebol vyslovený, toto je všeobecný návrh. Over ho s terapeutom.',
+          'Nobody said its name; this is a generic suggestion. Check it with the therapist.');
+        li.appendChild(unnamed);
+      }
 
       var parts = [[], []];
       if (ex.side_label) { parts[0].push(ex.side_label.sk); parts[1].push(ex.side_label.en); }

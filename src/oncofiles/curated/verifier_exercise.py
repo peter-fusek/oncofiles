@@ -63,7 +63,8 @@ from oncofiles import exercises, vocab
 from oncofiles.curated import transcript
 from oncofiles.curated.verifier import evidence_match, ws
 
-VERIFIER_VERSION = 3  # 3: evidence of verbatim pieces joined by " ... " (#1353)
+VERIFIER_VERSION = 4  # 4: an unnamed exercise with a generic proposal (#1353 v5)
+# 3: evidence of verbatim pieces joined by " ... " (#1353)
 # 2: renamed speakers open a turn
 # The offset names the turn where the evidence starts, or one shortly before
 # it (the turn that introduced the exercise).
@@ -417,16 +418,27 @@ def verify_item(cand: dict, *, index: PageIndex) -> Verdict:
         return Verdict(None, Counter({why: 1}))
     _first, last = ok[0]
     near = index.window(max(0, offset - NAME_NEAR_S), last)
-    name, code = _check_field("name_as_spoken", cand.get("name_as_spoken"))
-    if code or not name:
-        return Verdict(None, Counter({"name_too_long": 1}))
-    folded = exercises.fold(name)
-    if not folded or (
-        not any(f" {folded} " in _words(p) for p in pieces) and f" {folded} " not in near
-    ):
-        return Verdict(None, Counter({"name_not_spoken": 1}))
+    raw_name = cand.get("name_as_spoken")
+    name_unspoken = False
+    if raw_name:
+        name, code = _check_field("name_as_spoken", raw_name)
+        if code or not name:
+            return Verdict(None, Counter({"name_too_long": 1}))
+        folded = exercises.fold(name)
+        if not folded or (
+            not any(f" {folded} " in _words(p) for p in pieces) and f" {folded} " not in near
+        ):
+            return Verdict(None, Counter({"name_not_spoken": 1}))
+    else:
+        # v5: shown or dosed but never named: kept only with a generic
+        # proposal, always unverified (``exercises.NAME_NOT_SPOKEN``)
+        proposed_name, code = _check_field("name_as_spoken", cand.get("exercise_name_proposed"))
+        if code or not proposed_name:
+            return Verdict(None, Counter({"unnamed_without_proposal": 1}))
+        name, name_unspoken = None, True
 
     item: dict = {"name_as_spoken": name, "evidence": evidence, "source_offset_s": float(offset)}
+    item["name_unspoken"] = name_unspoken
     item["evidence_pieces"] = len(pieces)
     numbers = set().union(*(_numbers(p) for p in pieces))
     for field in NUMBER_FIELDS:
@@ -495,4 +507,11 @@ def verify_item(cand: dict, *, index: PageIndex) -> Verdict:
     item["page_number"] = cand.get("page_number")
     item["answer_source"] = cand.get("answer_source")
     item["dropped_fields"] = sorted(dropped)
+    if name_unspoken and not (
+        item["instructions"] or item.get("position") or item.get("equipment")
+    ):
+        # an unnamed item must show a demonstration that was said: a cue
+        # quoted on the page, or a position / equipment spoken near it.
+        # Chatter with a number in it never becomes an exercise.
+        return Verdict(None, Counter({"unnamed_without_demonstration": 1}))
     return Verdict(item, dropped)

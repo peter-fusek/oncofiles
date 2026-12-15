@@ -86,7 +86,9 @@ def _key(row: dict) -> str:
     """What makes two rows the same exercise: its code, else its folded name."""
     from oncofiles import exercises
 
-    return row.get("exercise_code") or exercises.fold(row.get("name_as_spoken"))
+    return row.get("exercise_code") or exercises.fold(
+        row.get("name_as_spoken") or (row.get("metadata") or {}).get("exercise_name_proposed")
+    )
 
 
 def _prescription(item: dict, *, document_id: int, day: str | None, extracted_by: str) -> dict:
@@ -99,6 +101,10 @@ def _prescription(item: dict, *, document_id: int, day: str | None, extracted_by
     if (item.get("evidence_pieces") or 1) > 1:  # evidence of verbatim pieces (verifier v3)
         metadata["evidence_pieces"] = item["evidence_pieces"]
     reasons = ["llm_reasoning_channel"] if item.get("answer_source") == "reasoning" else []
+    if item.get("name_unspoken"):  # v5: the name shown is the model's generic proposal
+        from oncofiles.exercises import NAME_NOT_SPOKEN
+
+        reasons.append(NAME_NOT_SPOKEN)
     keep = (
         "name_as_spoken", "body_region", "side", "position", "equipment", "sets", "reps",
         "reps_per_side", "steps", "hold_s", "transition_s", "rest_s", "frequency_text",
