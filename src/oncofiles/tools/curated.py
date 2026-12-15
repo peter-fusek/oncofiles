@@ -38,6 +38,7 @@ from datetime import UTC, datetime, timedelta
 
 from fastmcp import Context
 
+from oncofiles import llm_usage
 from oncofiles.curated.llm_extract_call import DATE_NULL_KEYS
 from oncofiles.network_errors import NETWORK_UNAVAILABLE
 from oncofiles.secrets_keys import caller_email_hash
@@ -667,7 +668,7 @@ async def _execute_locked(db, pid: str, gdrive, folder_id: str, opts, *, trigger
     dashboard runs, continuous mode and the nightly sweep."""
     from oncofiles.cloud_guard import local_only
 
-    with local_only("curated run"):
+    with local_only("curated run"), llm_usage.patient_scope(pid):  # #1423 attribution
         return await _execute_locked_zone(db, pid, gdrive, folder_id, opts, trigger=trigger)
 
 
@@ -2491,7 +2492,7 @@ async def _reocr_job(
             def _blocking():
                 own = gdrive.dedicated_copy()
                 try:
-                    with local_only("curated re-OCR"):
+                    with local_only("curated re-OCR"), llm_usage.patient_scope(pid):
                         kwargs = dict(dry_run=dry_run, passes=passes, now=datetime.now(UTC),
                                       stop=_stopping.is_set, reader=reread_isolated,
                                       rss_limit_mb=config.REOCR_RSS_LIMIT_MB)  # fmt: skip
@@ -2592,7 +2593,8 @@ async def _launch(db, pid: str, job: dict, factory, *, dry_run: bool, busy: str)
             reason = str(exc) if isinstance(exc, PreStoreError) else type(exc).__name__
             logger.error("pre-store copy failed for %s (%s): job refused", pid[:8], reason)
             return {"error": f"refused: pre-store copy failed ({reason}); nothing was written"}
-    job["task"] = asyncio.create_task(factory())
+    with llm_usage.patient_scope(pid):  # #1423: the task inherits the attribution
+        job["task"] = asyncio.create_task(factory())
     return _public_job(pid)
 
 
@@ -2939,7 +2941,10 @@ async def _reread_job(
                 def _blocking(d=d, old=old):
                     own = gdrive.dedicated_copy()
                     try:
-                        with local_only("curated verify-only re-read"):
+                        with (
+                            local_only("curated verify-only re-read"),
+                            llm_usage.patient_scope(pid),
+                        ):
                             return _reread_one(
                                 DriveOps(own), d, old, vocab, fingerprint=fingerprint and dry_run
                             )
@@ -3164,7 +3169,7 @@ async def _reocr_compare_job(
             def _blocking(d=d):
                 own = gdrive.dedicated_copy()
                 try:
-                    with local_only("curated re-OCR compare"):
+                    with local_only("curated re-OCR compare"), llm_usage.patient_scope(pid):
                         return reocr_compare.compare_one(
                             DriveOps(own), d, vocab, parallel=1, model=model,
                             **({"reasoning_marker": reasoning_marker == "on"}
@@ -4261,12 +4266,13 @@ async def curated_llm_extract_preview(
         release()
         return json.dumps({"status": "nothing to do"})
     job["documents"] = [{"document_id": d["id"], "category": d.get("category")} for d in docs]
-    _reocr_jobs[pid]["task"] = asyncio.create_task(
-        _llm_shadow_job(db, pid, docs, thinking=thinking, sampling=sampling,
-                        timeout_s=timeout_s, reasoning_marker=reasoning_marker,
-                        parallel_docs=parallel_docs, code_proposals=code_proposals,
-                        diag_reasons=diag_reasons)
-    )  # fmt: skip
+    with llm_usage.patient_scope(pid):  # #1423 attribution
+        _reocr_jobs[pid]["task"] = asyncio.create_task(
+            _llm_shadow_job(db, pid, docs, thinking=thinking, sampling=sampling,
+                            timeout_s=timeout_s, reasoning_marker=reasoning_marker,
+                            parallel_docs=parallel_docs, code_proposals=code_proposals,
+                            diag_reasons=diag_reasons)
+        )  # fmt: skip
     return json.dumps(
         {k: v for k, v in _reocr_jobs[pid].items() if k != "task"}, ensure_ascii=False
     )
@@ -4805,7 +4811,7 @@ async def _start_clinical(
 
     # The task copies the current context: the WHOLE job (DB writes included,
     # not only the model calls) runs local-only.
-    with local_only("curated clinical extraction"):
+    with local_only("curated clinical extraction"), llm_usage.patient_scope(pid):
         _reocr_jobs[pid]["task"] = asyncio.create_task(
             _clinical_job(
                 db,
@@ -5515,7 +5521,7 @@ async def _auto_job(db, pid: str, docs: list[dict], stage: str, *, pre_store: st
         "caller_email_hash": None, "pre_store": pre_store, "parallel_docs": parallel,
         "documents": [{"document_id": d["id"], "category": d.get("category")} for d in docs],
     }  # fmt: skip
-    with local_only("curated auto extraction"):
+    with local_only("curated auto extraction"), llm_usage.patient_scope(pid):
         if stage == "lab":
             await _lab_job(db, pid, docs, write=True, auto=True, auto_parallel=parallel)
         else:
@@ -5966,7 +5972,10 @@ async def curated_lab_extract(
     from oncofiles.cloud_guard import local_only
 
     # the WHOLE job (DB writes included, not only the model calls) runs local-only
-    with local_only("curated LLM lab write" if write else "curated LLM lab preview"):
+    with (
+        local_only("curated LLM lab write" if write else "curated LLM lab preview"),
+        llm_usage.patient_scope(pid),
+    ):
         job["task"] = asyncio.create_task(
             _lab_job(
                 db, pid, docs, write=write, thinking=thinking, sampling=sampling,
@@ -6366,7 +6375,7 @@ async def curated_extraction_scorecard(
     from oncofiles.cloud_guard import local_only
 
     # The task copies the current context: the WHOLE job runs local-only.
-    with local_only("curated extraction scorecard"):
+    with local_only("curated extraction scorecard"), llm_usage.patient_scope(pid):
         job["task"] = asyncio.create_task(
             _scorecard_job(
                 db, pid, clinical_docs, lab_docs, row_id=row_id, label=label,
@@ -6689,7 +6698,7 @@ async def curated_classify_scorecard(
     job["run_row_id"] = row_id
     from oncofiles.cloud_guard import local_only
 
-    with local_only("curated classification scorecard"):
+    with local_only("curated classification scorecard"), llm_usage.patient_scope(pid):
         job["task"] = asyncio.create_task(
             _classify_scorecard_job(
                 db, pid, docs, row_id=row_id, label=label, compare_to_label=compare_to_label,
@@ -6993,7 +7002,7 @@ async def curated_chat_scorecard(
     job["run_row_id"] = row_id
     from oncofiles.cloud_guard import local_only
 
-    with local_only("curated chat scorecard"):
+    with local_only("curated chat scorecard"), llm_usage.patient_scope(pid):
         job["task"] = asyncio.create_task(
             _chat_scorecard_job(
                 db, pid, qset, row_id=row_id, label=label, compare_to_label=compare_to_label,

@@ -1334,6 +1334,10 @@ def reread_isolated(
         logger.warning("re-OCR child failed for doc %s", doc_ref, exc_info=True)
         return Reread([], "none", "-", error=f"worker: {type(exc).__name__}")
     peak = out.pop("peak_rss_mb", None)
+    # #1423: the child's model calls count here, for the parent's patient scope
+    from oncofiles import llm_usage
+
+    llm_usage.merge_rows(out.pop("llm_usage", None))
     logger.info("re-OCR child for doc %s: peak RSS %s MB", doc_ref, peak)  # sizing #667
     return Reread(**out)
 

@@ -169,13 +169,11 @@ def test_refresh_does_not_load_admin_data():
     assert "updateAdminArea();" in refresh
     panel = _function("loadAdminPanel")
     assert "if (!isGlobalAdmin) return;" in panel
-    for path in (
-        "/api/schedules",
-        "/api/usage-analytics",
-        "/api/prompt-log",
-        "/api/cost-leaderboard",
-    ):
+    for path in ("/api/schedules", "/api/admin/adoption"):
         assert path in panel, path
+    # #1423: the local-model usage panel loads through loadLlmUsage on first open
+    assert "await loadLlmUsage();" in panel
+    assert "/api/admin/llm-usage" in _function("llmUsageUrl")
 
 
 def test_admin_area_is_hidden_until_an_admin_signs_in():

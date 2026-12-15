@@ -212,6 +212,14 @@ TABLES: dict[str, tuple[str, str]] = {
         "daily usage counters per patient and signal (#709): codes and counts, kept 13 months",
     ),
     "prompt_log": (_O, "cloud-AI call telemetry, 90-day retention"),
+    "llm_usage_daily": (
+        _O,
+        "local-model calls and token counts per patient, day, model and caller (#1423), 13 months",
+    ),
+    "llm_usage_system_daily": (
+        _O,
+        "local-model calls and token counts of no patient (#1423), 13 months",
+    ),
     "dashboard_access_log": (_O, "dashboard access audit, 90-day retention (#868)"),
     "patient_selection": (_O, "UI state: last selected patient"),
     "session_revocations": (_O, "dashboard logout denylist"),

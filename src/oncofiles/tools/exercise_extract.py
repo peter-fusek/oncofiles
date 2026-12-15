@@ -478,10 +478,12 @@ async def _start(
             logger.error("exercise extraction: pre-store copy failed (%s): refused", reason)
             release()  # nothing was written
             return json.dumps({"error": "pre_store_failed"})
+    from oncofiles import llm_usage
     from oncofiles.cloud_guard import local_only
 
-    # The task copies the current context: the WHOLE job runs local-only.
-    with local_only("curated exercise extraction"):
+    # The task copies the current context: the WHOLE job runs local-only
+    # (and its model calls count for this patient, #1423).
+    with local_only("curated exercise extraction"), llm_usage.patient_scope(pid):
         job["task"] = asyncio.create_task(
             _exercise_job(
                 db, pid, docs, skipped, write=write, replace=replace, overrides=overrides

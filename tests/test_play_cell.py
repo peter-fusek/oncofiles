@@ -182,7 +182,7 @@ def test_production_main_is_unchanged_without_the_env(monkeypatch):
 
     _no_play_env(monkeypatch)
     ran = {}
-    monkeypatch.setattr(server.mcp, "run", lambda *a, **kw: ran.setdefault("prod", kw))
+    monkeypatch.setattr(type(server.mcp), "run", lambda *a, **kw: ran.setdefault("prod", kw))
     monkeypatch.setattr(play_server, "main", lambda: ran.setdefault("play", True))
     server.main()
     assert "prod" in ran and "play" not in ran
@@ -193,7 +193,7 @@ def test_main_hands_over_to_play(monkeypatch):
 
     monkeypatch.setenv(cells.CELL_ENV, "play")
     ran = {}
-    monkeypatch.setattr(server.mcp, "run", lambda *a, **kw: ran.setdefault("prod", kw))
+    monkeypatch.setattr(type(server.mcp), "run", lambda *a, **kw: ran.setdefault("prod", kw))
     monkeypatch.setattr(play_server, "main", lambda: ran.setdefault("play", True))
     server.main()
     assert ran == {"play": True}
@@ -204,7 +204,7 @@ def test_main_refuses_an_unknown_cell(monkeypatch):
 
     monkeypatch.setenv(cells.CELL_ENV, "bogus")
     ran = {}
-    monkeypatch.setattr(server.mcp, "run", lambda *a, **kw: ran.setdefault("prod", kw))
+    monkeypatch.setattr(type(server.mcp), "run", lambda *a, **kw: ran.setdefault("prod", kw))
     with pytest.raises(SystemExit) as exc:
         server.main()
     assert exc.value.code == 2 and not ran

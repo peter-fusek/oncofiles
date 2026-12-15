@@ -247,6 +247,8 @@ REGISTRY: tuple[TableRule, ...] = (
     ),
     # #709: daily usage counters (signal codes and counts only)
     _direct("usage_daily", True, "daily usage counts of the dashboard and e-mail (codes)"),
+    # #1423: local-model calls and token counts per day, model and caller (codes)
+    _direct("llm_usage_daily", True, "daily local-model call and token counts (codes)"),
     _direct("patient_selection", False, "which patient an account last selected (UI state)"),
     _direct("patient_tokens", False, "bearer token hashes (credential)"),
     _direct("oauth_tokens", False, "Google access / refresh token (credential)"),
@@ -265,6 +267,7 @@ NOT_PATIENT_DATA: dict[str, str] = {
     "mcp_oauth_clients": "registered MCP OAuth apps",
     "mcp_oauth_tokens": "MCP connector tokens of a Google account, not of a patient",
     "newsletter_subscribers": "waitlist addresses, per e-mail, not per patient",
+    "llm_usage_system_daily": "local-model call counts that belong to no patient (#1423)",
     "session_revocations": "dashboard logout denylist",
     "account_preferences": "language of an account, keyed hash of its address, no patient",
     "signal_sender_limits": "per-sender Signal throttle counters, keyed phone hash, no patient",

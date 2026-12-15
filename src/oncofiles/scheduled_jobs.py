@@ -41,6 +41,7 @@ from oncofiles import (
     gmail_import,
     holding_loops,
     inbound_loop,
+    llm_usage,
     memory_check_loop,
     oauth_cleanup_loop,
     withings,
@@ -111,6 +112,16 @@ CATALOGUE: dict[str, tuple[str, str, str, str, str]] = {
         "Tier transition",
         "Po 30 dňoch presunie pacientov z onboarding tarify na bežnú",
         "Move patients from the onboarding tier to free after 30 days",
+    ),
+    # Lifespan loop (oncofiles.llm_usage), not an APScheduler job (#1423).
+    llm_usage.JOB_ID: (
+        "infra",
+        "Zápis využitia lokálneho modelu",
+        "Local model usage flush",
+        "Počty volaní a tokenov lokálneho modelu z pamäte do databázy, každých 5 minút "
+        "(beží aj pri SYNC_ENABLED=false)",
+        "Write the local model's call and token counts from memory to the database every "
+        "5 minutes (runs also with SYNC_ENABLED=false)",
     ),
     # Lifespan loop (oncofiles.oauth_cleanup_loop), not an APScheduler job (#999).
     oauth_cleanup_loop.JOB_ID: (
@@ -329,6 +340,7 @@ INTERVAL_LOOPS = {
     **gmail_import.JOBS,
     **calendar_import.JOBS,
     **withings.JOBS,
+    **llm_usage.JOBS,
 }
 BACKGROUND_LOOP_JOBS = {erase_retention.JOB_ID, *INTERVAL_LOOPS}
 

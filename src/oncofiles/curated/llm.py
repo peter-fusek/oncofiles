@@ -32,7 +32,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from oncofiles import cloud_guard, config
+from oncofiles import cloud_guard, config, llm_usage
 from oncofiles.curated import llm_config, llm_lanes
 
 logger = logging.getLogger(__name__)
@@ -982,6 +982,10 @@ def chat(
     finally:
         if own:
             http.close()
+    # #1423: every request that got an answer counts in the local-model usage
+    # (model sent, caller code, lane, tokens when the answer has them, seconds
+    # without the lane wait). Never raises, never touches the request.
+    _record_usage(resp, payload, code, lane, time.monotonic() - t0 - waited[0])
     if cooled is not None:
         llm_lanes.note_routed_cooldown(cooled)
         if info is not None:
@@ -1031,6 +1035,29 @@ def chat(
             f"local LLM answer truncated: reasoning used the whole budget ({max_tokens} tokens)"
         )
     return strip_think(content if isinstance(content, str) else json.dumps(content))
+
+
+def _record_usage(resp, payload: dict, caller: str, lane: str, seconds: float) -> None:
+    """#1423: count one answered request in ``llm_usage`` (counts and codes only)."""
+    try:
+        try:
+            usage = resp.json().get("usage") or {}
+        except (ValueError, AttributeError):
+            usage = {}
+        if not isinstance(usage, dict):
+            usage = {}
+        details = usage.get("completion_tokens_details") or {}
+        llm_usage.record(
+            model=payload.get("model"),
+            caller=caller,
+            lane=lane,
+            prompt_tokens=usage.get("prompt_tokens"),
+            completion_tokens=usage.get("completion_tokens"),
+            reasoning_tokens=details.get("reasoning_tokens") if isinstance(details, dict) else None,
+            seconds=seconds,
+        )
+    except Exception:  # noqa: BLE001 - usage telemetry never breaks a model call
+        pass
 
 
 def _is_overflow(resp) -> bool:
