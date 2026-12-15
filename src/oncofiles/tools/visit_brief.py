@@ -17,6 +17,18 @@ visit in ``timeline_v`` (an encounter before today; planned and cancelled
 ones never count), else ``DEFAULT_WINDOW_DAYS`` back. After a visit the
 window starts the day after it (that day's results were at the visit);
 otherwise it starts on ``since`` itself. ``window_start`` says which day.
+With ``institution`` (and no ``since``) the anchor is the most recent past
+visit whose place matches it (``since_source: last_visit_institution``): the
+encounter's organisation / department code or name, its source document's
+institution token or its title, compared folded (case and diacritics
+dropped, CamelCase split) by whole text or by every significant word's
+stem. No match: the default anchor, ``institution_match: none``. The default
+anchor deliberately stays the most recent visit of any kind (no generic
+signal tells a rehabilitation visit from a clinic visit).
+
+Planned items printed more than once (the same day, kind and text from
+repeated pages or several documents) are shown once
+(``planned.duplicates_hidden``).
 
 Bounded: every section is capped and says how many items it left out
 (``omitted``). Read-only (SELECTs only). Patient scope through
@@ -27,6 +39,8 @@ Bounded: every section is capped and says how many items it left out
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from datetime import UTC, date, datetime, timedelta
 
 from fastmcp import Context
@@ -64,6 +78,11 @@ _PLANNED_FETCH = 200
 SINCE_ARGUMENT = "argument"
 SINCE_LAST_VISIT = "last_visit"
 SINCE_DEFAULT = "default_window"
+SINCE_LAST_VISIT_INSTITUTION = "last_visit_institution"
+INSTITUTION_MAX_CHARS = 120
+STEM_LETTERS = 5  # a word's stem: its first letters (Slovak declension)
+MIN_WORD_LETTERS = 3  # shorter words of the argument are ignored (unless all are short)
+_PAST_VISITS_FETCH = 200
 
 GENERIC_FLAG_NOTE = {
     "en": "Flag against a generic reference range; the lab printed none for this value.",
@@ -101,9 +120,24 @@ def _unverified(verification: str | None) -> bool:
     return verification == "unverified"
 
 
-async def _resolve_since(db, pid: str, since: str | None, today: date) -> dict | None:
+def _after_visit(visit: dict, source: str) -> dict | None:
+    day = _parse_day(visit["at"])
+    if day is None:
+        return None
+    return {
+        "since": day.isoformat(),
+        "since_source": source,
+        "window_start": (day + timedelta(days=1)).isoformat(),
+        "last_visit": visit,
+    }
+
+
+async def _resolve_since(
+    db, pid: str, since: str | None, today: date, institution: str | None = None
+) -> dict | None:
     """``{since, since_source, window_start, last_visit}``; None for an
-    unreadable ``since``."""
+    unreadable ``since``. With ``institution`` also ``institution_match``
+    (``matched`` | ``none``)."""
     if since is not None:
         day = _parse_day(since)
         if day is None:
@@ -111,6 +145,15 @@ async def _resolve_since(db, pid: str, since: str | None, today: date) -> dict |
         return {"since": day.isoformat(), "since_source": SINCE_ARGUMENT,
                 "window_start": day.isoformat(), "last_visit": None}  # fmt: skip
     yesterday = (today - timedelta(days=1)).isoformat()
+    if institution:
+        rows = await db.past_visit_rows(patient_id=pid, before=yesterday, limit=_PAST_VISITS_FETCH)
+        for row in rows:
+            if place_matches(institution, row) and (
+                found := _after_visit(row, SINCE_LAST_VISIT_INSTITUTION)
+            ):
+                return {**found, "institution_match": "matched"}
+        found = await _resolve_since(db, pid, None, today)
+        return {**found, "institution_match": "none"}
     visits = await db.timeline_rows(patient_id=pid, date_to=yesterday, kinds=["encounter"], limit=1)
     day = _parse_day(visits[0]["at"]) if visits else None
     if day is not None:
@@ -123,6 +166,40 @@ async def _resolve_since(db, pid: str, since: str | None, today: date) -> dict |
     start = (today - timedelta(days=DEFAULT_WINDOW_DAYS)).isoformat()
     return {"since": start, "since_source": SINCE_DEFAULT, "window_start": start,
             "last_visit": None}  # fmt: skip
+
+
+_WORD = re.compile(r"[^\W\d_]+|\d+")
+
+
+def fold(text) -> str:
+    """CamelCase split, diacritics and case dropped, punctuation as spaces."""
+    raw = str(text or "")
+    split = "".join(
+        " " + c if i and c.isupper() and raw[i - 1].islower() else c for i, c in enumerate(raw)
+    )
+    norm = unicodedata.normalize("NFKD", split)
+    plain = "".join(c for c in norm if not unicodedata.combining(c)).lower()
+    return " ".join(_WORD.findall(plain))
+
+
+def _stems(words: list[str]) -> set[str]:
+    return {w[:STEM_LETTERS] for w in words}
+
+
+def place_matches(query: str, row: dict) -> bool:
+    """Whether one past visit's place words match ``query`` (folded)."""
+    q = fold(query)
+    if not q:
+        return False
+    fields = [row.get(k) for k in ("org_code", "org_name", "dept_code", "dept_name",
+                                   "doc_institution", "title", "location")]  # fmt: skip
+    folded = [fold(f) for f in fields if f]
+    if any(q == f or f" {q} " in f" {f} " for f in folded):
+        return True
+    words = q.split()
+    significant = [w for w in words if len(w) >= MIN_WORD_LETTERS] or words
+    have = _stems(" ".join(folded).split())
+    return all(w[:STEM_LETTERS] in have for w in significant)
 
 
 def _category_label(category: str | None) -> dict:
@@ -241,10 +318,48 @@ def _labs(rows: list[dict], window_start: str) -> tuple[list[tuple[str, list, di
     return out, len(out)
 
 
-async def build_brief(db, pid: str, *, since: str | None = None, today: date | None = None) -> dict:
+def planned_key(r: dict) -> tuple:
+    """What makes two planned rows the same item: day (or month), kind and
+    text, folded; never the source document or page."""
+    return (
+        str(r.get("at") or "")[:10],
+        r.get("entity"),
+        fold(r.get("title")),
+        fold(r.get("value")),
+        fold(r.get("detail")),
+    )
+
+
+def dedupe_planned(rows: list[dict]) -> tuple[list[dict], int]:
+    """Planned rows with repeats dropped (first kept, order unchanged) and the
+    number dropped."""
+    seen: set[tuple] = set()
+    out = []
+    for r in rows:
+        key = planned_key(r)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(r)
+    return out, len(rows) - len(out)
+
+
+async def build_brief(
+    db,
+    pid: str,
+    *,
+    since: str | None = None,
+    today: date | None = None,
+    institution: str | None = None,
+) -> dict:
     """The brief of one patient (``pid`` already ACL-resolved)."""
     today = today or _today()
-    window = await _resolve_since(db, pid, since, today)
+    if institution is not None:
+        institution = str(institution).strip()
+        if len(institution) > INSTITUTION_MAX_CHARS:
+            return {"error": "invalid_value", "param": "institution"}
+        institution = institution or None
+    window = await _resolve_since(db, pid, since, today, institution)
     if window is None:
         return {"error": "invalid_since", "expected": "YYYY-MM-DD"}
     start = window["window_start"]
@@ -273,9 +388,10 @@ async def build_brief(db, pid: str, *, since: str | None = None, today: date | N
                              reverse=True)  # fmt: skip
     else:
         ranking = None
-    planned = await db.planned_rows(
+    planned_fetched = await db.planned_rows(
         patient_id=pid, from_day=today.isoformat(), limit=_PLANNED_FETCH
     )
+    planned, planned_duplicates = dedupe_planned(planned_fetched)
     review = await db.curated_review_documents(patient_id=pid)
 
     fact_rows = [r for _, after, prev in shown_labs
@@ -374,7 +490,7 @@ async def build_brief(db, pid: str, *, since: str | None = None, today: date | N
     unverified = sum(1 for g in labs for p in g["values"] if p["unverified"])
     unverified += sum(1 for i in imaging if i["unverified"])
     unverified += sum(1 for i in planned_items if i["unverified"])
-    return {
+    out = {
         "today": today.isoformat(),
         "since": window["since"],
         "since_source": window["since_source"],
@@ -397,7 +513,8 @@ async def build_brief(db, pid: str, *, since: str | None = None, today: date | N
             "items": planned_items,
             "count": len(planned),
             "omitted": max(0, len(planned) - PLANNED_MAX),
-            "more_not_counted": len(planned) >= _PLANNED_FETCH,
+            "duplicates_hidden": planned_duplicates,
+            "more_not_counted": len(planned_fetched) >= _PLANNED_FETCH,
         },
         "needs_review": {
             "items": review_items,
@@ -409,12 +526,16 @@ async def build_brief(db, pid: str, *, since: str | None = None, today: date | N
         "note": NOTE,
         "note_sk": NOTE_SK,
     }
+    if "institution_match" in window:
+        out["institution_match"] = window["institution_match"]
+    return out
 
 
 async def visit_brief(
     ctx: Context,
     since: str | None = None,
     patient_slug: str | None = None,
+    institution: str | None = None,
 ) -> str:
     """What is new since the last visit: one brief to read before a doctor's visit.
 
@@ -435,21 +556,29 @@ async def visit_brief(
     Never add judgement or trend words to these values. ``unverified=true``
     items are unverified: say so. Every section is capped and says how many
     items it left out (``omitted``). ``since_source``: ``argument``,
-    ``last_visit`` (the most recent past visit; ``window_start`` is the day
-    after it) or ``default_window`` (the last 90 days). Read-only.
+    ``last_visit`` (the most recent past visit of any kind; ``window_start``
+    is the day after it), ``last_visit_institution`` (the most recent past
+    visit of the place named by ``institution``) or ``default_window`` (the
+    last 90 days). Planned items printed more than once are shown once
+    (``planned.duplicates_hidden``). Read-only.
 
     Args:
         since: Optional ISO date YYYY-MM-DD; defaults to the most recent past
             visit, else 90 days back.
         patient_slug: Optional patient slug; defaults to the connection's
             patient. Admins must pass it.
+        institution: Optional place to anchor on instead of the last visit
+            of any kind, e.g. the oncology clinic or department as printed
+            ("Klinika klinickej onkológie") or its token; matched without
+            case or diacritics. Ignored when ``since`` is given. No match:
+            the default anchor and ``institution_match: none``.
     """
     if _is_admin_caller() and not patient_slug:
         raise ValueError(
             "Admin callers must pass patient_slug=<slug>; there is no implicit admin patient scope."
         )
     pid = await _resolve_patient_id(patient_slug, ctx)
-    return _dump(await build_brief(_get_db(ctx), pid, since=since))
+    return _dump(await build_brief(_get_db(ctx), pid, since=since, institution=institution))
 
 
 def register(mcp):

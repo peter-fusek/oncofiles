@@ -117,3 +117,48 @@ def _registered():
 
     cf.register(_M())
     return seen
+
+
+# ── birth date, address and control markers (artifact feedback 2026-12-15) ──
+
+
+@pytest.mark.parametrize(
+    ("printed", "hidden", "kept"),
+    [
+        ("Pacientka Jana Testová, nar. 12.3.2027, poisťovňa 25", "12.3.2027", "poisťovňa 25"),
+        ("Dátum narodenia: 2027-03-12", "2027-03-12", "Dátum narodenia"),
+        ("DOB: 12/03/2027", "12/03/2027", "DOB"),
+        ("born 3 June 2027", "3 June 2027", "born"),
+        ("Bydlisko: Lipová 12, 811 01 Bratislava 1\nDiagnóza C18", "Lipová", "Diagnóza C18"),
+        ("Trvalý pobyt Horná 7, Senec", "Horná 7", "Trvalý pobyt"),
+        ("Kontakt: Hlavná 5, 040 01 Košice, tel.", "040 01", "tel."),
+    ],
+)
+def test_birth_date_and_address_are_masked(printed, hidden, kept):
+    out = cf._mask_identifiers(printed)
+    assert hidden not in out and kept in out
+    assert "[DOB]" in out or "[ADDRESS]" in out
+
+
+@pytest.mark.parametrize(
+    "printed",
+    [
+        "Hgb 120 g/l, PLT 245 10^9/l, CEA 4,3 ug/l",
+        "Kontrola 12.3.2027 o 10:00, odber 2027-03-10",
+        "Adresa pracoviska: Nemocničná 3",
+        "CA 19-9 2037 kU/l",
+    ],
+)
+def test_clinical_text_and_other_dates_stay(printed):
+    assert cf._mask_identifiers(printed) == printed
+
+
+def test_a_stored_reasoning_marker_and_its_empty_block_are_dropped_on_read():
+    from oncofiles.curated.llm import REASONING_OFF_MARKER
+
+    page = f"Správa\n[turned text]\n{REASONING_OFF_MARKER}\n[/turned text]\nZáver"
+    out = cf._strip_control_markers(page)
+    assert REASONING_OFF_MARKER not in out and "[turned text]" not in out
+    assert out.startswith("Správa") and out.endswith("Záver")
+    kept = "[turned text]\nPoznámka\n[/turned text]"
+    assert cf._strip_control_markers(kept) == kept

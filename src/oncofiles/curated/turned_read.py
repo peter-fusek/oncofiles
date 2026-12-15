@@ -43,7 +43,7 @@ import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from oncofiles.curated import ocr_markers, orientation
+from oncofiles.curated import llm, ocr_markers, orientation
 
 SIDEWAYS = (90, 270)
 UPSIDE_DOWN = 180
@@ -80,6 +80,8 @@ def _own_text(reading: str | None) -> str:
     if text.lower().startswith("[handwritten]"):
         text = text.split("\n", 1)[1] if "\n" in text else ""
     text = ocr_markers.strip_charts(text).replace(ocr_markers.CHART_PLACEHOLDER, "")
+    # a model echo of our own control token is never page text (2026-12-15)
+    text = text.replace(llm.REASONING_OFF_MARKER, "")
     return ocr_markers.strip_rotation_markers(text)
 
 
