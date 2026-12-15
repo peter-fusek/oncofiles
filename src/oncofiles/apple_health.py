@@ -1097,10 +1097,30 @@ def parse_xml_chunks(chunks: Iterable[bytes], codes: frozenset[str]) -> ExportAg
         if name == "Record":
             agg.record(attrs)
 
-    parser.StartElementHandler = start
+    # the byte offset of expat's latest event (any token it finished)
+    last_event = [0]
+
+    def seen(*_args) -> None:
+        last_event[0] = parser.CurrentByteIndex
+
+    def start_and_mark(name: str, attrs: dict) -> None:
+        seen()
+        start(name, attrs)
+
+    parser.StartElementHandler = start_and_mark
+    parser.EndElementHandler = seen
+    parser.CharacterDataHandler = seen
+    parser.CommentHandler = seen
+    parser.ProcessingInstructionHandler = seen
+    parser.StartCdataSectionHandler = seen
+    parser.EndCdataSectionHandler = seen
+    fed = 0
     try:
         for chunk in chunks:
             parser.Parse(chunk, False)
+            fed += len(chunk)
+            if fed - last_event[0] > MAX_XML_TOKEN_BYTES:
+                raise ExportError("xml_token_too_large")
         parser.Parse(b"", True)
     except pyexpat.ExpatError as exc:
         raise ExportError("xml_malformed") from exc
@@ -1109,18 +1129,15 @@ def parse_xml_chunks(chunks: Iterable[bytes], codes: frozenset[str]) -> ExportAg
     return agg
 
 
-# security review 2026-12-15: expat buffers a whole start tag before calling
-# the handler, so one gigantic attribute / name would sit in memory whole. A
-# start tag cannot contain '<' (not even inside a quoted attribute value: XML
-# forbids it), so the bytes since the last '<' bound the tag being buffered;
-# '>' is NOT used (it may appear inside attribute values). A real export never
-# has a run this long without a '<' (no large text nodes).
+# security review 2026-12-15: expat buffers a whole token (a start tag with
+# its attributes, a comment, a processing instruction) before it calls a
+# handler, so one gigantic token would sit in memory whole. ``parse_xml_chunks``
+# refuses once more than this many bytes were fed since expat's last event.
 MAX_XML_TOKEN_BYTES = 1024 * 1024
 
 
 def _read_chunks(fh, limit: int) -> Iterator[bytes]:
     read = 0
-    since_lt = 0  # bytes since the last '<' (the tag being buffered)
     while True:
         chunk = fh.read(CHUNK)
         if not chunk:
@@ -1128,10 +1145,6 @@ def _read_chunks(fh, limit: int) -> Iterator[bytes]:
         read += len(chunk)
         if read > limit:
             raise ExportError("xml_too_large")
-        last = chunk.rfind(b"<")
-        since_lt = since_lt + len(chunk) if last < 0 else len(chunk) - last - 1
-        if since_lt > MAX_XML_TOKEN_BYTES:
-            raise ExportError("xml_token_too_large")
         yield chunk
 
 

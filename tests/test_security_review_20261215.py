@@ -194,19 +194,30 @@ def test_lifespan_google_clients_only_for_their_own_patient(monkeypatch):
     assert _helpers._lifespan_fallback(ctx, "gdrive") == "primary-client"
 
 
-def test_apple_health_tag_cap_ignores_gt_inside_attribute_values(monkeypatch):
-    import io
-
+@pytest.mark.parametrize(
+    "token",
+    [b'<Record value="' + b"a>" * 400 + b'"/>',  # '>' inside an attribute value
+     b"<!--" + b"<x>" * 400 + b"-->",  # '<' and '>' inside a comment
+     b"<?pi " + b"<y>" * 400 + b"?>"],  # a processing instruction
+)  # fmt: skip
+def test_apple_health_refuses_one_gigantic_token(monkeypatch, token):
     from oncofiles import apple_health
 
-    monkeypatch.setattr(apple_health, "MAX_XML_TOKEN_BYTES", 64)
-    monkeypatch.setattr(apple_health, "CHUNK", 16)
-    big = b'<HealthData><Record value="' + b"a>" * 100 + b'"/></HealthData>'
+    monkeypatch.setattr(apple_health, "MAX_XML_TOKEN_BYTES", 256)
+    chunks = [b"<HealthData>"] + [token[i : i + 64] for i in range(0, len(token), 64)]
+    chunks.append(b"</HealthData>")
     with pytest.raises(apple_health.ExportError) as exc:
-        list(apple_health._read_chunks(io.BytesIO(big), 10_000))
+        apple_health.parse_xml_chunks(chunks, frozenset())
     assert exc.value.args[0] == "xml_token_too_large"
-    ok = b"<HealthData>" + b'<Record value="x"/>' * 50 + b"</HealthData>"
-    assert b"".join(apple_health._read_chunks(io.BytesIO(ok), 10_000)) == ok
+
+
+def test_apple_health_many_small_tokens_are_fine(monkeypatch):
+    from oncofiles import apple_health
+
+    monkeypatch.setattr(apple_health, "MAX_XML_TOKEN_BYTES", 256)
+    body = b"<HealthData>" + b'<Record type="x" value="1"/>' * 200 + b"</HealthData>"
+    chunks = [body[i : i + 64] for i in range(0, len(body), 64)]
+    apple_health.parse_xml_chunks(chunks, frozenset())
 
 
 @pytest.mark.usefixtures("api")
