@@ -7428,6 +7428,11 @@ async def api_create_patient(request: Request) -> JSONResponse:
         await lifecycle_mail.record_verified_recipient(
             db_inst, created.patient_id, _get_dashboard_email(request)
         )
+        # #1136 follow-up (maintainer request 2026-12-15): the welcome goes
+        # right after creation too, not only after a Drive folder is connected
+        # (a new user who never connects one heard nothing). Once per patient:
+        # the later folder connect does not send a second one.
+        lifecycle_mail.kick_welcome(db_inst, created.patient_id)
 
         # Onboarding signal T0 (#468): record event row + fire-and-forget admin email.
         # Both calls are best-effort and must NEVER fail patient creation.
