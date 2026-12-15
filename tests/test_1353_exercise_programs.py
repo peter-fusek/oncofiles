@@ -737,3 +737,15 @@ async def test_exercises_of_document_names_source_and_linked_video(env):
     assert await exercises_of_document(db, PRIMARY_TEST_UUID, env.labs) == []
     # another patient sees nothing of this patient's program
     assert await exercises_of_document(db, OTHER_UUID, env.transcript) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "code"),
+    [
+        ("banded lateral steps", "banded_side_step"),
+        ("lateral bridge hold", "side_plank"),
+        ("side bridge", "side_plank"),
+    ],
+)
+async def test_migration_135_aliases(db: Database, name, code):
+    assert await db.match_exercise_code(name) == code
