@@ -389,7 +389,8 @@ def _js_block() -> str:
 
 
 ACTIONS = ("confirmExercise", "saveExerciseCorrection", "editExercise", "cancelExerciseEdit",
-           "speakExercise", "openExerciseSource", "showExercise")  # fmt: skip
+           "speakExercise", "openExerciseSource", "showExercise", "openExerciseLink",
+           "saveExerciseLink", "cancelExerciseLink", "unlinkExerciseVideo")  # fmt: skip
 
 
 def test_script_uses_no_innerhtml_and_every_action_exists():
@@ -412,6 +413,7 @@ def test_writes_are_blocked_in_the_demo_and_reading_aloud_is_local():
         )
     ]
     assert "confirmExercise: 1" in blocked and "saveExerciseCorrection: 1" in blocked
+    assert "saveExerciseLink: 1" in blocked and "unlinkExerciseVideo: 1" in blocked
     assert "speakExercise: 1" not in blocked
     block = _js_block()
     assert "speechSynthesis" in block and "'sk-SK'" in block and "'en-GB'" in block
@@ -571,3 +573,63 @@ def test_card_renders_video_chips_and_a_document_back_link():
     assert "li.id = 'exercise-' + String(ex.id)" in js
     assert "(ex.videos || []).forEach" in js
     assert "buildExerciseBackLinks(data)" in js and "'showExercise|'" in js
+
+
+# ── linking a video to an exercise by hand ─────────────────────────────────
+
+
+async def _link(db, body, **who):
+    with _caller(**who):
+        return await server.api_exercise_program_link(_request(db, body=body))
+
+
+async def _video(db, patient_id=A_UUID, n=1):
+    doc = await db.insert_document(
+        make_doc(
+            file_id=f"gdrive:synthExerciseVideo000{n}",
+            gdrive_id=f"synthExerciseVideo000{n}",
+            filename=f"20270304_Synthetic_Unknown_Video_Exercises{n}.mov",
+            document_date=date(2027, 3, 4),
+            category=DocumentCategory.VIDEO,
+            mime_type="video/quicktime",
+        ),
+        patient_id=patient_id,
+    )
+    return doc.id
+
+
+async def test_caregiver_links_and_unlinks_a_video(card):
+    db, item = card
+    vid = await _video(db)
+    body = {"patient_id": "ex-card-a", "prescription_id": item["id"], "document_id": vid}
+    resp = await _link(db, body, email=A_EMAIL)
+    assert resp.status_code == 200 and _json(resp) == {"status": "linked"}
+    (link,) = await db.list_exercise_sources(patient_id=A_UUID, role="video")
+    assert link["document_id"] == vid and link["is_confirmed"] == 1
+    program = _json(await _get(db, "ex-card-a", email=A_EMAIL))
+    (ex,) = program["groups"][0]["exercises"]
+    assert [v["document_id"] for v in ex["videos"]] == [vid]
+    resp = await _link(db, {**body, "unlink": True}, email=A_EMAIL)
+    assert _json(resp) == {"status": "unlinked"}
+    assert await db.list_exercise_sources(patient_id=A_UUID, role="video") == []
+
+
+async def test_link_refuses_foreign_ids_other_categories_and_read_only_callers(card):
+    db, item = card
+    foreign_video = await _video(db, patient_id=B_UUID, n=2)
+    body = {"patient_id": "ex-card-a", "prescription_id": item["id"], "document_id": foreign_video}
+    assert (await _link(db, body, email=A_EMAIL)).status_code == 404
+    lab = await db.insert_document(
+        make_doc(file_id="gdrive:synthExerciseLab0001", gdrive_id="synthExerciseLab0001",
+                 filename="20270304_Synthetic_Unknown_Labs_Blood.pdf",
+                 category=DocumentCategory.LABS),
+        patient_id=A_UUID,
+    )  # fmt: skip
+    resp = await _link(db, {**body, "document_id": lab.id}, email=A_EMAIL)
+    assert resp.status_code == 400
+    own = await _video(db, n=3)
+    resp = await _link(db, {**body, "document_id": own}, email=ADMIN_EMAIL, admin=True)
+    assert resp.status_code == 403
+    resp = await _link(db, {**body, "document_id": own}, email=B_EMAIL)
+    assert resp.status_code == 404
+    assert await db.list_exercise_sources(patient_id=A_UUID, role="video") == []

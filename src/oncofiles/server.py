@@ -10607,6 +10607,105 @@ async def api_exercise_program(request: Request) -> JSONResponse:
         return JSONResponse({"error": "internal error"}, status_code=500)
 
 
+@mcp.custom_route("/api/exercise-program/link", methods=["POST"])
+async def api_exercise_program_link(request: Request) -> JSONResponse:
+    """The caregiver links one of the patient's videos (or transcripts) to an
+    exercise by hand, or confirms a proposed link (#1353, maintainer request
+    2026-12-15: the name matcher found no link for the visit's videos).
+
+    Body ``{patient_id, prescription_id, document_id, unlink?}``. The same
+    guards as the confirm route (auth, Origin, ``_dashboard_body_patient``,
+    write refusal). The role follows the document's category (``video`` |
+    ``transcript``); any other document is 400 ``role_does_not_match_document``.
+    A link made here is confirmed. ``unlink: true`` soft-deletes the live link
+    of that exercise and document. A foreign or unknown id is the one
+    ``_patient_not_found()``. One ``activity_log`` row; logs codes only.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(
+        request, db_inst, str(body.get("patient_id") or "")
+    )
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    rid, did = body.get("prescription_id"), body.get("document_id")
+    if any(isinstance(v, bool) or not isinstance(v, int) or v <= 0 for v in (rid, did)):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    unlink = body.get("unlink") is True
+    from oncofiles.exercises import ExerciseError
+    from oncofiles.models import ActivityLogEntry
+    from oncofiles.secrets_keys import caller_email_hash
+
+    try:
+        if await db_inst.get_exercise_prescription(rid, patient_id=patient_id) is None:
+            return _patient_not_found()
+        doc = await db_inst.get_document(did, patient_id=patient_id)
+        if doc is None or doc.deleted_at is not None:
+            return _patient_not_found()
+        category = doc.category.value if doc.category else "other"
+        if category not in ("video", "transcript"):
+            return JSONResponse({"error": "role_does_not_match_document"}, status_code=400)
+        if unlink:
+            links = await db_inst.list_exercise_sources(
+                patient_id=patient_id, prescription_ids=[rid], role=category
+            )
+            removed = 0
+            for link in links:
+                if link["document_id"] == did:
+                    removed += await db_inst.unlink_exercise_source(
+                        link["id"], patient_id=patient_id, deleted_by="dashboard"
+                    )
+            status = "unlinked" if removed else "not_linked"
+        else:
+            await db_inst.link_exercise_source(
+                rid,
+                did,
+                patient_id=patient_id,
+                role=category,
+                is_confirmed=True,
+                created_by="dashboard",
+            )
+            status = "linked"
+    except ExerciseError as exc:
+        return JSONResponse({"error": exc.code}, status_code=400)
+    except Exception as exc:
+        logger.warning("API exercise link failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    caller_hash = caller_email_hash(_get_dashboard_email(request) or "")
+    try:
+        await db_inst.insert_activity_log(
+            ActivityLogEntry(
+                patient_id=patient_id,
+                session_id="dashboard",
+                agent_id="dashboard",
+                tool_name="exercise_link",
+                input_summary=json.dumps(
+                    {"prescription_id": rid, "document_id": did, "role": category}
+                ),
+                output_summary=json.dumps({"status": status}),
+                caller_email_hash=caller_hash or None,
+            )
+        )
+    except Exception as exc:  # noqa: BLE001 - the audit never changes the answer
+        logger.warning("exercise link: audit row failed (%s)", type(exc).__name__)
+    logger.info("exercise link: status=%s role=%s", status, category)
+    return JSONResponse({"status": status}, headers={"Cache-Control": "no-store"})
+
+
 @mcp.custom_route("/api/exercise-program/confirm", methods=["POST"])
 async def api_exercise_program_confirm(request: Request) -> JSONResponse:
     """The caregiver confirms one exercise "as is" or corrects its dose (#1353).
