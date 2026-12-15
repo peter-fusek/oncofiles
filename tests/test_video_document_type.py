@@ -8,6 +8,7 @@ binary fixture is copied from anywhere.
 from __future__ import annotations
 
 import ast
+import asyncio
 import io
 import json
 import struct
@@ -782,7 +783,8 @@ def test_auto_extract_skips_video():
     assert "video" not in auto_extract_loop.LAB_CATEGORIES
 
 
-def test_no_preview_is_fetched_for_a_video():
+def test_a_video_preview_is_only_drive_s_own_thumbnail():
+    """A video gets Drive's own frame as its preview; never a download."""
     doc = MagicMock(
         structured_metadata=None,
         category=DocumentCategory.VIDEO,
@@ -790,7 +792,25 @@ def test_no_preview_is_fetched_for_a_video():
         filename=FILED,
         original_filename="IMG_0001.MOV",
     )
-    assert doc_thumbnails.excluded(doc)
+    assert not doc_thumbnails.excluded(doc)
+    assert "video/mp4" not in doc_thumbnails.FALLBACK_MIMES
+    assert "video/quicktime" not in doc_thumbnails.FALLBACK_MIMES
+
+
+async def test_a_video_without_a_drive_thumbnail_is_never_downloaded():
+    gdrive = MagicMock()
+    gdrive.get_thumbnail.return_value = {
+        "mime": "video/quicktime",
+        "size": 900_000_000,
+        "trashed": False,
+        "has_thumbnail": False,
+        "image": None,
+        "image_state": "none",
+    }
+    loop = asyncio.get_running_loop()
+    out = await doc_thumbnails._fetch_one(gdrive, "abc123DEF456ghi", "s", loop.time() + 5)
+    assert out.image is None and out.reason == "no_preview"
+    gdrive.download_capped.assert_not_called()
 
 
 def test_caller_code_routes_to_the_ocr_task():

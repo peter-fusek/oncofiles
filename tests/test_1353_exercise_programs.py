@@ -717,3 +717,23 @@ def test_the_store_never_deletes_a_row():
 
     text = Path(store.__file__).read_text(encoding="utf-8")
     assert "DELETE FROM" not in text.upper()
+
+
+# ── back-links from a document to its exercises ───────────────────────────
+
+
+async def test_exercises_of_document_names_source_and_linked_video(env):
+    from oncofiles.tools.exercises import exercises_of_document
+
+    db = env.db
+    row = await db.insert_exercise_prescription(_dead_bug(env), patient_id=PRIMARY_TEST_UUID)
+    await db.link_exercise_source(row["id"], env.video, patient_id=PRIMARY_TEST_UUID,
+                                  role="video", offset_start_s=4.0)  # fmt: skip
+    src = await exercises_of_document(db, PRIMARY_TEST_UUID, env.transcript)
+    assert [(e["id"], e["role"], e["offset_s"]) for e in src] == [(row["id"], "source", 120.5)]
+    vid = await exercises_of_document(db, PRIMARY_TEST_UUID, env.video)
+    assert [(e["id"], e["role"], e["is_confirmed"]) for e in vid] == [(row["id"], "video", False)]
+    assert vid[0]["name"]["sk"]
+    assert await exercises_of_document(db, PRIMARY_TEST_UUID, env.labs) == []
+    # another patient sees nothing of this patient's program
+    assert await exercises_of_document(db, OTHER_UUID, env.transcript) == []

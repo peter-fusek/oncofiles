@@ -243,7 +243,7 @@ def excluded(doc) -> bool:
     """True for a row that is never loaded for a preview: what the extraction
     exclusion rule refuses (raw genotype data, ``exclude_extract: true``) and
     any raw text / CSV / TSV / VCF export, whose picture would be its content."""
-    from oncofiles.curated.llm_input import extraction_exclusion, is_raw_export, video_exclusion
+    from oncofiles.curated.llm_input import extraction_exclusion, is_raw_export
 
     meta: Any = doc.structured_metadata
     if meta:
@@ -258,9 +258,10 @@ def excluded(doc) -> bool:
             "category": category,
             "structured_metadata": meta,
         }
-        # a video: no Drive thumbnail fetch, no 1 GiB download to render a frame;
-        # the dashboard shows its film-strip mark
-        if extraction_exclusion(row) or is_raw_export(row) or video_exclusion(row):
+        # A video is NOT excluded: its preview is Drive's own thumbnail (a
+        # frame Drive made), never a download, because a video mime type is not
+        # in FALLBACK_MIMES; without a Drive thumbnail the film-strip mark stays.
+        if extraction_exclusion(row) or is_raw_export(row):
             return True
     return False
 

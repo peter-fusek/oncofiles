@@ -6343,6 +6343,19 @@ async def api_activity(request: Request) -> JSONResponse:
         return JSONResponse({"error": "internal error"}, status_code=500)
 
 
+async def _not_a_viewer(request: Request, db, patient_id: str) -> bool:
+    """True unless the caller reached ``patient_id`` only as a #1173 read-only
+    viewer: the operator bearer, an admin and the patient's caregiver pass."""
+    email = _get_dashboard_email(request)
+    if email is None or _is_admin_email(email):
+        return True
+    try:
+        patient = await db.get_patient(patient_id)
+    except Exception:
+        return False
+    return patient is not None and _email_matches_caregiver(email, patient.caregiver_email)
+
+
 @mcp.custom_route("/api/doc-detail/{doc_id}", methods=["GET"])
 async def api_doc_detail(request: Request) -> JSONResponse:
     """Document detail with OCR pages and structured metadata."""
@@ -6411,6 +6424,21 @@ async def api_doc_detail(request: Request) -> JSONResponse:
             for p in page_rows
         ]
 
+        # #1353: the exercises this transcript / video backs, for a link back
+        # to the exercise card. The caregiver (or an admin / the operator) only:
+        # the card is not a read-only viewer's (VIEWER_DASHBOARD_ROUTES).
+        from oncofiles.tools import exercises as exercise_tools
+
+        exercise_links: list[dict] = []
+        category = doc.category.value if doc.category else "other"
+        if category in exercise_tools.EXERCISE_DOCUMENT_CATEGORIES and await _not_a_viewer(
+            request, db, patient_id
+        ):
+            try:
+                exercise_links = await exercise_tools.exercises_of_document(db, patient_id, doc_id)
+            except Exception as exc:
+                logger.warning("doc-detail: exercise links failed (%s)", type(exc).__name__)
+
         await _note_dashboard_usage(request, db, patient_id, "doc_detail_open")  # #709
         return JSONResponse(
             {
@@ -6434,6 +6462,7 @@ async def api_doc_detail(request: Request) -> JSONResponse:
                 "ai_tags": ai_tags,
                 "structured_metadata": structured_metadata,
                 "pages": pages,
+                "exercises": exercise_links,
             }
         )
     except Exception:
