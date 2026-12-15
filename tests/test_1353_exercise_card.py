@@ -389,7 +389,7 @@ def _js_block() -> str:
 
 
 ACTIONS = ("confirmExercise", "saveExerciseCorrection", "editExercise", "cancelExerciseEdit",
-           "speakExercise", "openExerciseSource")  # fmt: skip
+           "speakExercise", "openExerciseSource", "showExercise")  # fmt: skip
 
 
 def test_script_uses_no_innerhtml_and_every_action_exists():
@@ -534,3 +534,40 @@ def test_source_chip_renders_unambiguous_text():
     assert out[3] == ["Zdroj: Prepis návštevy · čas 0:47", "Source: Visit transcript · at 0:47"]
     assert out[4] == ["Zdroj: Prepis návštevy", "Source: Visit transcript"]
     assert out[5] == "kneeling" and out[6] == "kľak"
+
+
+# ── a transcript / video detail links back to its exercises ───────────────
+
+
+async def _detail(db, doc_id, patient_id, **who):
+    request = _request(db, patient_id)
+    request.path_params = {"doc_id": str(doc_id)}
+    with _caller(**who):
+        return await server.api_doc_detail(request)
+
+
+async def test_doc_detail_lists_the_exercises_the_document_backs(card):
+    db, item = card
+    out = _json(await _detail(db, item["source_document_id"], "ex-card-a", email=A_EMAIL))
+    assert [(e["id"], e["role"], e["offset_s"]) for e in out["exercises"]] == [
+        (item["id"], "source", 90.0)
+    ]
+    foreign = await _detail(db, item["source_document_id"], "ex-card-b", email=B_EMAIL)
+    assert foreign.status_code == 404
+
+
+async def test_a_read_only_viewer_gets_no_exercise_links(card):
+    db, _ = card
+    with _caller(email="viewer-ex@example.test"):
+        assert not await server._not_a_viewer(_request(db), db, A_UUID)
+    with _caller(email=A_EMAIL):
+        assert await server._not_a_viewer(_request(db), db, A_UUID)
+    with _caller(email=None, bearer=True):
+        assert await server._not_a_viewer(_request(db), db, A_UUID)
+
+
+def test_card_renders_video_chips_and_a_document_back_link():
+    js = (SRC / "dashboard.js").read_text()
+    assert "li.id = 'exercise-' + String(ex.id)" in js
+    assert "(ex.videos || []).forEach" in js
+    assert "buildExerciseBackLinks(data)" in js and "'showExercise|'" in js

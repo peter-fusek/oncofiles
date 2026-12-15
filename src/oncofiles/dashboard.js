@@ -7502,9 +7502,27 @@
       return form;
     }
 
+    /** A linked video / transcript of an exercise: opens that document (#1353). */
+    function exerciseLinkChip(link, kindSk, kindEn) {
+      var ref = link.source_ref || {};
+      var id = link.document_id || ref.document_id;
+      if (!id) return null;
+      var when = ref.date ? ' · ' + ref.date : '';
+      var at = typeof link.offset_s === 'number' ? exerciseClock(link.offset_s) : '';
+      var chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'copy-btn exercise-source exercise-link-' + (link.is_confirmed ? 'confirmed' : 'proposed');
+      chip.setAttribute('data-action', 'openExerciseSource|' + String(id) + '|@this');
+      setI18n(chip,
+        kindSk + when + (at ? ' · čas ' + at : '') + (link.is_confirmed ? '' : ' (návrh)'),
+        kindEn + when + (at ? ' · at ' + at : '') + (link.is_confirmed ? '' : ' (proposed)'));
+      return chip;
+    }
+
     function renderExerciseItem(ex) {
       var li = document.createElement('li');
       li.className = 'exercise-item';
+      li.id = 'exercise-' + String(ex.id);  // target of a document's back-link
       var head = document.createElement('div');
       head.className = 'exercise-head';
       var name = document.createElement('h4');
@@ -7553,6 +7571,15 @@
       actions.className = 'exercise-actions';
       var chip = exerciseSourceChip(ex);
       if (chip) actions.appendChild(chip);
+      (ex.videos || []).forEach(function (v) {
+        var c = exerciseLinkChip(v, 'Video', 'Video');
+        if (c) actions.appendChild(c);
+      });
+      (ex.transcripts || []).forEach(function (t) {
+        if ((ex.source_ref || {}).document_id === t.document_id) return;  // already the source chip
+        var c = exerciseLinkChip(t, 'Prepis', 'Transcript');
+        if (c) actions.appendChild(c);
+      });
       if (exerciseSpeechSupported()) {
         var speaking = exerciseSpeaking === ex.id;
         var read = speaking ? exerciseButton('Zastaviť', 'Stop', 'speakExercise|' + String(ex.id) + '|@this')
@@ -7726,6 +7753,40 @@
     }
 
     function openExerciseSource(id, btn) { openDocById(id, null, btn); }
+
+    /** From a document's detail to its exercise in the card (#1353 back-link). */
+    function showExercise(id) {
+      var li = document.getElementById('exercise-' + String(id));
+      if (!li) return;
+      if (quickLook.id !== null) closeQuickLook();
+      li.scrollIntoView({ block: 'center', behavior: demoReducedMotion() ? 'auto' : 'smooth' });
+      li.classList.add('exercise-flash');
+      setTimeout(function () { li.classList.remove('exercise-flash'); }, 2000);
+    }
+
+    /** The "In the exercise program" box of a transcript / video detail. */
+    function buildExerciseBackLinks(data) {
+      var list = (data && data.exercises) || [];
+      if (!list.length || isSharedMode) return null;
+      var box = document.createElement('div');
+      box.className = 'doc-exercises';
+      var h = document.createElement('p');
+      h.className = 'doc-exercises-title';
+      setI18n(h, 'V cvičebnom programe', 'In the exercise program');
+      box.appendChild(h);
+      list.forEach(function (ex) {
+        var nm = ex.name || {};
+        var at = typeof ex.offset_s === 'number' ? exerciseClock(ex.offset_s) : '';
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'copy-btn';
+        b.setAttribute('data-action', 'showExercise|' + String(ex.id));
+        setI18n(b, (nm.sk || '') + (at ? ' · čas ' + at : '') + (ex.is_confirmed ? '' : ' (návrh)'),
+          (nm.en || nm.sk || '') + (at ? ' · at ' + at : '') + (ex.is_confirmed ? '' : ' (proposed)'));
+        box.appendChild(b);
+      });
+      return box;
+    }
 
     function stopExerciseSpeech() {
       exerciseSpeaking = null;
@@ -8839,6 +8900,8 @@
       panel.appendChild(buildStepList(doc, data));
       var confirmBox = buildConfirmReview(doc);
       if (confirmBox) panel.appendChild(confirmBox);
+      var exBox = buildExerciseBackLinks(data);
+      if (exBox) panel.appendChild(exBox);
       var cols = document.createElement('div');
       cols.className = 'doc-detail-cols';
       panel.appendChild(cols);
@@ -9283,6 +9346,7 @@
       var box = document.createElement('span');
       box.className = 'doc-thumb';
       box.setAttribute('data-thumb-id', String(d.id));
+      if (fileKind(d).kind === 'video') box.classList.add('is-video');  // a play mark over its frame
       var entry = hasPreview(d) ? thumbCache.get(thumbKey(d.id, 's')) : null;  // inbox: the mark for good
       if (entry) {
         box.appendChild(thumbImg(entry, d));

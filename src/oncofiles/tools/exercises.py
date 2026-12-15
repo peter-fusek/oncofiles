@@ -75,6 +75,50 @@ def _link(link: dict, docs: dict[int, dict], tokens: set[str]) -> dict | None:
     }
 
 
+EXERCISE_DOCUMENT_CATEGORIES = frozenset({"transcript", "video"})
+
+
+async def exercises_of_document(db, pid: str, document_id: int) -> list[dict]:
+    """The live exercises a document of THIS patient backs (#1353 back-link):
+    the exercise's own source (``role`` ``source``) or a linked video /
+    transcript (``role`` ``video`` | ``transcript``, ``is_confirmed``). Ids,
+    names and the time offset only; reads two patient-scoped lists."""
+    rows = await db.list_exercise_prescriptions(patient_id=pid)
+    if not rows:
+        return []
+    by_id = {r["id"]: r for r in rows}
+    links = await db.list_exercise_sources(patient_id=pid, prescription_ids=list(by_id))
+    out: list[dict] = []
+    seen: set[int] = set()
+
+    def add(row: dict, role: str, offset, confirmed: bool) -> None:
+        if row["id"] in seen:
+            return
+        seen.add(row["id"])
+        out.append(
+            {
+                "id": row["id"],
+                "name": {
+                    "sk": row["exercise_name_sk"] or row["name_as_spoken"],
+                    "en": row["exercise_name_en"] or row["name_as_spoken"],
+                },
+                "role": role,
+                "offset_s": offset,
+                "is_confirmed": confirmed,
+                "verification": row["verification"],
+            }
+        )
+
+    for row in rows:
+        if row["source_document_id"] == document_id:
+            add(row, "source", row["source_offset_s"], True)
+    for link in links:
+        row = by_id.get(link["exercise_prescription_id"])
+        if row is not None and link["document_id"] == document_id:
+            add(row, link["role"], link["offset_start_s"], bool(link["is_confirmed"]))
+    return out
+
+
 def present(row: dict, links: list[dict], docs: dict[int, dict], tokens: set[str]) -> dict:
     """One exercise as the tool shows it (pure apart from vocab labels)."""
     did = row["source_document_id"]
