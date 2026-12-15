@@ -148,7 +148,11 @@ def tmp_dir():
 def new_import_file():
     import tempfile
 
-    return tempfile.TemporaryFile(dir=tmp_dir())
+    from oncofiles.disk_space import ensure_free
+
+    path = tmp_dir()
+    ensure_free(path)  # security review 2026-12-15: never fill the DB's volume
+    return tempfile.TemporaryFile(dir=path)
 
 
 def new_import_ref() -> str:
@@ -1105,8 +1109,15 @@ def parse_xml_chunks(chunks: Iterable[bytes], codes: frozenset[str]) -> ExportAg
     return agg
 
 
+# security review 2026-12-15: expat buffers a whole start tag before calling
+# the handler, so one gigantic attribute / name would sit in memory whole. A
+# real export never has a markup run (from one '>' to the next) this long.
+MAX_XML_TOKEN_BYTES = 1024 * 1024
+
+
 def _read_chunks(fh, limit: int) -> Iterator[bytes]:
     read = 0
+    since_gt = 0  # bytes since the last '>' (an unclosed tag or text run)
     while True:
         chunk = fh.read(CHUNK)
         if not chunk:
@@ -1114,6 +1125,10 @@ def _read_chunks(fh, limit: int) -> Iterator[bytes]:
         read += len(chunk)
         if read > limit:
             raise ExportError("xml_too_large")
+        last = chunk.rfind(b">")
+        since_gt = since_gt + len(chunk) if last < 0 else len(chunk) - last - 1
+        if since_gt > MAX_XML_TOKEN_BYTES:
+            raise ExportError("xml_token_too_large")
         yield chunk
 
 
