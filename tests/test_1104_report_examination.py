@@ -363,6 +363,10 @@ async def test_the_report_is_the_result_of_the_examination_it_quotes(db):
     assert [d["document_id"] for d in exam["documents"]["result"]] == [DOC_RAD]
     assert (exam["date"], exam["region"]) == (EXAM_DAY, "hrudnika brucha panvy")
     assert overview["rows_without_examination"] == 0
+    # Every lesion / finding / conclusion carries its own day and date source.
+    rows = exam["lesions"] + exam["organ_status"] + exam["conclusion"]
+    assert rows and all(r["date"] == EXAM_DAY for r in rows)
+    assert all(r["date_source"] == "examination" for r in rows)
 
 
 async def test_a_rerun_replaces_the_examination_row(db):
