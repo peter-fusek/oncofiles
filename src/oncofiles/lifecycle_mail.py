@@ -336,6 +336,10 @@ class MailContext:
     # #1172: the patient's next undone onboarding step (``onboarding.STEPS``
     # code) or None; the welcome names it in one line
     next_step: str | None = None
+    # False for a welcome sent right after the patient was created, before any
+    # Drive folder is linked: the mail then asks to connect one first (the
+    # inbox, the upload and documents by e-mail all file into that folder)
+    drive_connected: bool = True
 
 
 @dataclass(frozen=True)
@@ -593,6 +597,19 @@ def _welcome(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
                     f"dokumenty počkajú šifrované najviac {TRIAL_DAYS} dní."
                 )
             )
+        elif not c.drive_connected:
+            blocks.append(
+                _p(
+                    "Najprv v prehľade pripojte svoj priečinok na Google Drive (tlačidlo Drive "
+                    "hore). Dokumenty ukladáme len doň. Potom súbory vložte do jeho priečinka "
+                    "00-inbox, nahrajte ich v prehľade"
+                    + (
+                        " alebo ich pošlite e-mailom na adresu vyššie."
+                        if c.document_address
+                        else "."
+                    )
+                )
+            )
         else:
             blocks.append(
                 _p(
@@ -694,6 +711,15 @@ def _welcome(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
                 "Once you connect your own Google Drive in the dashboard, you can also put files "
                 "into its 00-inbox folder or upload them in the dashboard. Until then your "
                 f"documents wait with us, encrypted, for at most {TRIAL_DAYS} days."
+            )
+        )
+    elif not c.drive_connected:
+        blocks.append(
+            _p(
+                "First connect your Google Drive folder in the dashboard (the Drive button at "
+                "the top). Documents are stored only there. Then put files into its 00-inbox "
+                "folder, upload them in the dashboard"
+                + (" or send them by e-mail to the address above." if c.document_address else ".")
             )
         )
     else:
@@ -1334,6 +1360,16 @@ async def _send(db, target: _Target, kind: str, ctx: MailContext, *, window_s: i
     return "sent"
 
 
+async def _drive_connected(db, patient_id: str) -> bool:
+    """True when a Drive folder is linked (unknown counts as linked: the
+    mail then says what it always said)."""
+    try:
+        token = await db.get_oauth_token(patient_id)
+    except Exception:  # noqa: BLE001
+        return True
+    return bool(token is not None and token.gdrive_folder_id)
+
+
 async def _document_address(db, patient_id: str) -> str | None:
     """The patient's private document address (created v1 when missing, never
     rotated), or None while inbound mail is off."""
@@ -1380,6 +1416,7 @@ async def send_welcome(db, patient_id: str) -> str:
             chat=_chat_for(target.to),
             # #1172: the same next step as the dashboard's "First steps" card
             next_step=await onboarding.next_step(db, patient_id),
+            drive_connected=await _drive_connected(db, patient_id),
         )
         return await _send(db, target, "welcome", ctx, window_s=None)
     except Exception as exc:  # noqa: BLE001 - never into the caller
