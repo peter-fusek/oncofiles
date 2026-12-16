@@ -27,8 +27,8 @@ INVITE_WORDS = ("invitation", "pozvan", "pozvánk")
 def _visible_text(html: str) -> str:
     """The text a flattening reader sees: no script/style blocks, no comments,
     no tags (so no attributes)."""
-    html = re.sub(r"<script\b.*?</script\s*>", " ", html, flags=re.S | re.I)
-    html = re.sub(r"<style\b.*?</style\s*>", " ", html, flags=re.S | re.I)
+    html = re.sub(r"<script\b.*?</script\b[^>]*>", " ", html, flags=re.S | re.I)
+    html = re.sub(r"<style\b.*?</style\b[^>]*>", " ", html, flags=re.S | re.I)
     html = re.sub(r"<!--.*?--!?>", " ", html, flags=re.S)
     return re.sub(r"<[^>]*>", " ", html)
 

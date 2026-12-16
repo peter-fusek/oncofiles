@@ -298,9 +298,10 @@ def asset_loads(name: str, text: str) -> list[tuple[str, str]]:
             kind = _link_kind(rel.group(1)) if rel else None
             if href and kind:
                 found.append((kind, href.group(1)))
-        for m in re.finditer(r"<style\b[^>]*>(.*?)</style\s*>", text, re.I | re.S):
+        for m in re.finditer(r"<style\b[^>]*>(.*?)</style\b[^>]*>", text, re.I | re.S):
             found += asset_loads("inline.css", m.group(1))
-        for m in re.finditer(r"<script\b(?![^>]*\bsrc=)[^>]*>(.*?)</script\s*>", text, re.I | re.S):
+        inline_js = r"<script\b(?![^>]*\bsrc=)[^>]*>(.*?)</script\b[^>]*>"
+        for m in re.finditer(inline_js, text, re.I | re.S):
             found += asset_loads("inline.js", m.group(1))
     elif name.endswith(".css"):
         for kind, pat in _CSS_PATTERNS:
