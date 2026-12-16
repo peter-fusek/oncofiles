@@ -135,7 +135,9 @@ async def _gdrive_for_patient(ctx: Context, pid: str):
     if clients:
         return clients[0]
     if pid == _get_patient_id(required=False):
-        return ctx.request_context.lifespan_context.get("gdrive")
+        from oncofiles.tools._helpers import _lifespan_fallback
+
+        return _lifespan_fallback(ctx, "gdrive")
     return None
 
 

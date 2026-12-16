@@ -90,6 +90,8 @@ _REDACTIONS: list[tuple[re.Pattern, str]] = [
     # and the #1173 public read-only link /s/<token> (the token IS the
     # credential), wherever a logger prints a path
     (re.compile(r"/([qs])/[A-Za-z0-9_-]{8,512}"), r"/\1/[redacted]"),
+    # a one-time share code (/api/share-link/<code>) redeems an access token
+    (re.compile(r"/api/share-link/[A-Za-z0-9_-]{4,128}"), "/api/share-link/[redacted]"),
 ]
 
 # At a cut, a value must never appear without its line context (a cut between
@@ -177,6 +179,7 @@ def attach_redaction(handler: logging.Handler) -> None:
         handler.addFilter(RedactFilter())
 
 
+_SHARE_CODE_PATH = re.compile(r"/api/share-link/[A-Za-z0-9_-]+")
 _QLINK_PATH = re.compile(r"(^|/)q/[^?#\s\"]*")
 _SLINK_PATH = re.compile(r"(^|/)s/[^?#\s\"]*")
 _QUERY = re.compile(r"\?[^\s\"]*")
@@ -188,6 +191,8 @@ def mask_request_path(path: str) -> str:
     masked; the path itself is kept."""
     path = _QUERY.sub("?[redacted]", path)
     path = _SLINK_PATH.sub(lambda m: m.group(1) + "s/[redacted]", path)
+    # security review 2026-12-15: a share code redeems an access token
+    path = _SHARE_CODE_PATH.sub("/api/share-link/[redacted]", path)
     return _QLINK_PATH.sub(lambda m: m.group(1) + "q/[redacted]", path)
 
 

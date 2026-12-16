@@ -148,7 +148,11 @@ def tmp_dir():
 def new_import_file():
     import tempfile
 
-    return tempfile.TemporaryFile(dir=tmp_dir())
+    from oncofiles.disk_space import ensure_free
+
+    path = tmp_dir()
+    ensure_free(path)  # security review 2026-12-15: never fill the DB's volume
+    return tempfile.TemporaryFile(dir=path)
 
 
 def new_import_ref() -> str:
@@ -1093,16 +1097,43 @@ def parse_xml_chunks(chunks: Iterable[bytes], codes: frozenset[str]) -> ExportAg
         if name == "Record":
             agg.record(attrs)
 
-    parser.StartElementHandler = start
+    # the byte offset of expat's latest event (any token it finished)
+    last_event = [0]
+
+    def seen(*_args) -> None:
+        last_event[0] = parser.CurrentByteIndex
+
+    def start_and_mark(name: str, attrs: dict) -> None:
+        seen()
+        start(name, attrs)
+
+    parser.StartElementHandler = start_and_mark
+    parser.EndElementHandler = seen
+    parser.CharacterDataHandler = seen
+    parser.CommentHandler = seen
+    parser.ProcessingInstructionHandler = seen
+    parser.StartCdataSectionHandler = seen
+    parser.EndCdataSectionHandler = seen
+    fed = 0
     try:
         for chunk in chunks:
             parser.Parse(chunk, False)
+            fed += len(chunk)
+            if fed - last_event[0] > MAX_XML_TOKEN_BYTES:
+                raise ExportError("xml_token_too_large")
         parser.Parse(b"", True)
     except pyexpat.ExpatError as exc:
         raise ExportError("xml_malformed") from exc
     if not seen_root:
         raise ExportError("not_an_apple_health_export")
     return agg
+
+
+# security review 2026-12-15: expat buffers a whole token (a start tag with
+# its attributes, a comment, a processing instruction) before it calls a
+# handler, so one gigantic token would sit in memory whole. ``parse_xml_chunks``
+# refuses once more than this many bytes were fed since expat's last event.
+MAX_XML_TOKEN_BYTES = 1024 * 1024
 
 
 def _read_chunks(fh, limit: int) -> Iterator[bytes]:

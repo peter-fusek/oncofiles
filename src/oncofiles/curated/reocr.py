@@ -122,6 +122,10 @@ from oncofiles.curated import (
 
 logger = logging.getLogger(__name__)
 
+# A re-OCR / re-read child is killed after this many seconds (security review
+# 2026-12-15): several pages x three model calls stay far below it.
+CHILD_TIMEOUT_S = 3 * 60 * 60
+
 LOCAL_ENGINE_KEYS = ("qwen", "local", "google-export", "utf-8", "pymupdf")
 REOCR_BUDGET = 16_000
 _NUM = re.compile(r"\d+(?:[.,]\d+)?")
@@ -1324,12 +1328,19 @@ def reread_isolated(
                 capture_output=True,
                 env=reocr_child.child_env(),
                 check=False,
+                # security review 2026-12-15: a hung render in the child must
+                # not hold the patient lock and the model slots for ever;
+                # subprocess.run kills the child at the deadline
+                timeout=CHILD_TIMEOUT_S,
             )
         if proc.returncode != 0:
             tail = proc.stderr.decode("utf-8", errors="replace").strip().splitlines()[-1:]
             logger.warning("re-OCR child failed for doc %s: %s", doc_ref, tail)
             return Reread([], "none", "-", error=f"worker: exit {proc.returncode}")
         out = _json.loads(proc.stdout)
+    except subprocess.TimeoutExpired:
+        logger.warning("re-OCR child for doc %s: timeout after %ss", doc_ref, CHILD_TIMEOUT_S)
+        return Reread([], "none", "-", error="worker: timeout")
     except Exception as exc:  # spawn failure, bad JSON, …
         logger.warning("re-OCR child failed for doc %s", doc_ref, exc_info=True)
         return Reread([], "none", "-", error=f"worker: {type(exc).__name__}")
