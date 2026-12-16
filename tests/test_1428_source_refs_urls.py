@@ -27,7 +27,7 @@ _VALID_DRIVE_ID = "Abc123_-XYZsynthetic"
         ),
         # bare valid gdrive_id → Drive link (file_id absent)
         (_VALID_DRIVE_ID, None, f"https://drive.google.com/file/d/{_VALID_DRIVE_ID}/view"),
-        # bare valid gdrive_id wins over holding: file_id (holding: is rejected first)
+        # a holding: file_id is never a Drive link, even with a valid gdrive_id
         (_VALID_DRIVE_ID, "holding:synthetic-held-copy", None),
         # holding: in file_id → always None, even with a valid gdrive_id
         (None, "holding:abc123def456", None),
