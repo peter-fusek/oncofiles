@@ -100,6 +100,17 @@ CATEGORY_ALIASES: dict[str, str] = {
     "ancestry": "ancestry",
     "povod": "ancestry",
     "predkovia": "ancestry",
+    # the first provider's URL category slugs (folded), as seen in a capture
+    "medications": "drug_response",
+    "intolerances": "health_risk",
+    "health other": "health_risk",
+    "heart and blood vessels": "health_risk",
+    "mental and neurological health": "health_risk",
+    "oncology": "health_risk",
+    "beauty": "traits",
+    "sport predispositions": "wellness",
+    "nutrition and health": "wellness",
+    "vitamins and minerals": "wellness",
 }
 
 # ── caps (security review: bounded parse in a worker thread) ─────────────

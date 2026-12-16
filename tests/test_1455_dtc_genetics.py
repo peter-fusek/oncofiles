@@ -578,3 +578,17 @@ def test_rate_limiter_has_its_own_body_cap():
     assert "/api/genetics/import" in ratelimit.GENETICS_IMPORT_PATHS
     cfg = ratelimit.RateLimitConfig.from_env()
     assert cfg.genetics_import_max_body_bytes == dtc_genetics.UPLOAD_MAX_BYTES
+
+
+def test_first_provider_url_category_slugs_map_to_categories():
+    from oncofiles import dtc_genetics as dg
+
+    expect = {
+        "carrier-status/x": "carrier_status", "medications": "drug_response",
+        "intolerances": "health_risk", "health-other/y": "health_risk",
+        "heart-and-blood-vessels": "health_risk", "mental-and-neurological-health/z": "health_risk",
+        "oncology": "health_risk", "beauty/w": "traits", "sport-predispositions": "wellness",
+        "nutrition-and-health": "wellness", "vitamins-and-minerals": "wellness",
+    }  # fmt: skip
+    for path, category in expect.items():
+        assert dg.category_for(path) == category, path
