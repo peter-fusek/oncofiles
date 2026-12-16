@@ -121,7 +121,14 @@ AUTH_GATES = {"_check_dashboard_auth", "_require_admin", "_check_bearer"}
 # #1316: ``_gmail_hidden`` reads only GMAIL_CALENDAR_ENABLED (no header either).
 # #1306: ``_withings_hidden`` reads only the WITHINGS_* env and HOLDING_STORE_SECRET.
 # #1386: ``_builder_keys_hidden`` reads only BUILDER_KEYS_ENABLED.
-FEATURE_OFF_CHECKS = {"_chat_hidden", "_gmail_hidden", "_withings_hidden", "_builder_keys_hidden"}
+# #1455: ``_dtc_genetics_hidden`` reads only DTC_GENETICS_ENABLED and HOLDING_STORE_SECRET.
+FEATURE_OFF_CHECKS = {
+    "_chat_hidden",
+    "_gmail_hidden",
+    "_withings_hidden",
+    "_builder_keys_hidden",
+    "_dtc_genetics_hidden",
+}
 
 # ── allowlists (may only shrink) ─────────────────────────────────────────
 
