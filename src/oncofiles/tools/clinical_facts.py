@@ -831,7 +831,9 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
 
     ``diagnoses_and_markers`` lists conditions (printed text, code, stage) and
     biomarker / genomic results, each with its verification, document and
-    page. ``latest_device_values`` is the newest value per code a device
+    page (a biomarker: the newest per code; a genetic variant: one row per
+    distinct printed result, so two variants of one gene both show).
+    ``latest_device_values`` is the newest value per code a device
     measured (``method: device``, ``device_source``, ``device``; #1304).
     Every row says how it was obtained (``method``, ``verification_label``):
     ``llm-clinical`` rows were read by the local model and only their text was
@@ -904,7 +906,13 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
     )
     newest: dict = {}  # rows come newest first per code / label: keep the first
     for m in markers:
-        newest.setdefault((m["kind"], m["code"] or norm(m["label"])), m)
+        marker_key = (m["kind"], m["code"] or norm(m["label"]))
+        if m["kind"] == "genetic_variant":
+            # two variants of one gene, or a tumour variant and a later result of
+            # another specimen ("no deletion" from bone marrow), are different
+            # results: one row each, never the newest per gene (q1b audit 2026-12-16)
+            marker_key = (*marker_key, norm(m["value"]))
+        newest.setdefault(marker_key, m)
     today = datetime.now(UTC).date().isoformat()
     upcoming = group_llm(
         await db.planned_rows(patient_id=pid, from_day=today, limit=5), _timeline_key,
