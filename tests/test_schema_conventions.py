@@ -233,6 +233,7 @@ EXTERNAL_ID_NAMES: dict[str, str] = {
     "google_event_id": "Google Calendar event id",
     "google_calendar_id": "Google Calendar calendar id (#1317 chosen calendars)",
     "gmail_message_id": "Gmail message id",
+    "contact_source_gmail_message_id": "Gmail id of the received e-mail a contact came from",
     "gmail_label_id": "Gmail label id (#1316: the one label the caregiver chose)",
     "thread_id": "Gmail thread id",
     "external_id": "id in an external source (PubMed PMID, NCT number)",

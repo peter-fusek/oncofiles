@@ -22,7 +22,10 @@ from ._tenant import require_patient_id
 
 logger = logging.getLogger(__name__)
 
-LIFECYCLE_MAIL_KINDS = ("welcome", "first_ready", "digest", "attention", "reauth")
+LIFECYCLE_MAIL_KINDS = (
+    "welcome", "first_ready", "digest", "attention", "reauth",
+    "nudge_drive", "nudge_documents", "nudge_ask",
+)  # fmt: skip
 _NOW = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
 # Real curated runs only (the same filter as the dashboard activity log).
 _NOT_RUNS = "trigger NOT IN ('reocr', 'reread', 'clinical', 'scorecard', 'lab', 'dry_report')"

@@ -193,7 +193,7 @@ def _verify(vocab, cand, page=RAD, category="imaging", report_date=REPORT_DAY, b
 
 
 def test_an_imaging_document_asks_for_its_examination():
-    assert lx.EXTRACTOR_VERSION == "llm-clinical-v19" and vc.CLINICAL_VERIFIER_VERSION == 14
+    assert lx.EXTRACTOR_VERSION == "llm-clinical-v19" and vc.CLINICAL_VERIFIER_VERSION == 15
     assert lx.profile_for("oncology", "imaging") == lx.IMAGING_REPORT
     # v16: the page request asks for the imaging kinds, the examination is its
     # own request on the head of page one (never split with a long page)
@@ -363,6 +363,10 @@ async def test_the_report_is_the_result_of_the_examination_it_quotes(db):
     assert [d["document_id"] for d in exam["documents"]["result"]] == [DOC_RAD]
     assert (exam["date"], exam["region"]) == (EXAM_DAY, "hrudnika brucha panvy")
     assert overview["rows_without_examination"] == 0
+    # Every lesion / finding / conclusion carries its own day and date source.
+    rows = exam["lesions"] + exam["organ_status"] + exam["conclusion"]
+    assert rows and all(r["date"] == EXAM_DAY for r in rows)
+    assert all(r["date_source"] == "examination" for r in rows)
 
 
 async def test_a_rerun_replaces_the_examination_row(db):
