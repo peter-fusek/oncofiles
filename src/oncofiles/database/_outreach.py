@@ -124,14 +124,17 @@ class OutreachMixin(DatabaseBase):
                 return dict(row)
         return None
 
-    async def outreach_last_messages(self, *, patient_id: str) -> dict[int, dict]:
-        """lead id -> its latest message (by date, then id)."""
+    async def outreach_messages_by_lead(self, *, patient_id: str) -> dict[int, list[dict]]:
+        """lead id -> every message of that lead, oldest first (by date, then id)."""
         async with self.db.execute(
             f"{_MESSAGE_SELECT} WHERE patient_id = ? ORDER BY lead_id, message_date, id",
             (patient_id,),
         ) as cur:
             rows = [dict(r) for r in await cur.fetchall()]
-        return {r["lead_id"]: r for r in rows}
+        out: dict[int, list[dict]] = {}
+        for r in rows:
+            out.setdefault(r["lead_id"], []).append(r)
+        return out
 
     async def outreach_events(self, *, patient_id: str, lead_id: int) -> list[dict]:
         async with self.db.execute(

@@ -22,7 +22,8 @@ Rules enforced here, pure (no I/O):
   2026-12-06: some doctors use one for work). A personal
   mobile number cannot be told from a work one generically, so the tool
   descriptions tell the agent "work contacts only".
-* **An unverified contact** (no source URL or no verified date) is stored with
+* **An unverified contact** (no verified date, or neither a source URL nor
+  the Gmail id of the received e-mail it came from) is stored with
   ``contact_status = needs_verification`` and never returned as an address.
 
 Every refusal is an :class:`OutreachError` carrying a code and the field name
@@ -48,7 +49,15 @@ STAGES: tuple[str, ...] = (
 )
 CLOSED = "closed"
 WAITING_ON: tuple[str, ...] = ("caregiver", "agent", "response", "trigger", "nobody")
-LEAD_TYPES: tuple[str, ...] = ("trial_site", "sponsor", "manufacturer", "expert", "home_centre")
+LEAD_TYPES: tuple[str, ...] = (
+    "trial_site",
+    "sponsor",
+    "manufacturer",
+    "expert",
+    "home_centre",
+    "second_opinion",
+    "tumor_board",
+)
 CHANNELS: tuple[str, ...] = (
     "email",
     "phone",
@@ -56,6 +65,7 @@ CHANNELS: tuple[str, ...] = (
     "letter",
     "in_person",
     "video_call",
+    "linkedin",
     "other",
 )
 CONTACT_STATUSES: tuple[str, ...] = ("verified", "needs_verification")
@@ -77,6 +87,7 @@ MAX_REF_CODES = 50
 IMPORT_MAX_LEADS = 200
 IMPORT_MAX_MESSAGES = 1_000
 LIST_MAX = 500
+SUMMARY_MESSAGES_PER_LEAD = 200  # outreach_summary: newest messages kept per lead
 
 SCORE_COMPONENTS: dict[str, int] = {
     "score_diagnosis": 30,
@@ -108,14 +119,14 @@ LEAD_FIELDS: frozenset[str] = frozenset(
     {
         *LEAD_SHORT, *LEAD_TEXT, *LEAD_URLS, *LEAD_DATES, *LEAD_ENUMS, *SCORE_COMPONENTS,
         "external_id", "distance_km", "match_score", "draft_text", "record_refs",
-        "contact_private", "stage_at",
+        "contact_private", "stage_at", "contact_source_gmail_message_id",
     }
 )  # fmt: skip
 # Stored columns of a lead (what the DB helpers write).
 LEAD_COLUMNS: tuple[str, ...] = (
     "external_id", *LEAD_SHORT, *LEAD_TEXT, *LEAD_URLS, *LEAD_DATES, *LEAD_ENUMS,
     *SCORE_COMPONENTS, "distance_km", "match_score", "draft_text", "record_refs_json",
-    "contact_status", "stage_at",
+    "contact_status", "stage_at", "contact_source_gmail_message_id",
 )  # fmt: skip
 
 MESSAGE_SHORT = ("sender", "recipient", "subject", "source_account", "thread_id",
@@ -301,6 +312,15 @@ def external_id(field: str, value: Any) -> str | None:
     return value.strip()
 
 
+def gmail_id(field: str, value: Any) -> str | None:
+    """A Gmail message / thread id, or None for an empty value."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or not _GMAIL_ID_RE.fullmatch(value.strip()):
+        raise OutreachError("invalid_value", field, "a Gmail id")
+    return value.strip()
+
+
 def record_refs(value: Any) -> dict | None:
     """``{"document_ids": [int], "fact_codes": ["CODE"]}`` (both optional), or None."""
     if value is None:
@@ -329,11 +349,19 @@ def record_refs(value: Any) -> dict | None:
     return {"document_ids": sorted(set(ids)), "fact_codes": sorted(set(codes))}
 
 
-def contact_status(contact: str | None, source_url: str | None, verified: str | None) -> str | None:
-    """``verified`` only with a contact, a source URL and a verified date."""
+def contact_status(
+    contact: str | None,
+    source_url: str | None,
+    verified: str | None,
+    source_gmail_id: str | None = None,
+) -> str | None:
+    """``verified`` only with a contact, a verified date and a source: a public
+    source URL or the Gmail message id of the received e-mail the contact came
+    from (caregiver feedback 2026-12-15). Like the URL, the id is a pointer the
+    caller vouches for; it is validated as a Gmail id, not fetched."""
     if not contact:
         return None
-    return "verified" if source_url and verified else NEEDS_VERIFICATION
+    return "verified" if (source_url or source_gmail_id) and verified else NEEDS_VERIFICATION
 
 
 def contact_warnings(values: dict) -> list[str]:
@@ -393,6 +421,10 @@ def validate_lead(data: dict, *, partial: bool) -> dict:
         out["record_refs_json"] = record_refs(data["record_refs"])
     if "stage_at" in data:
         out["stage_at"] = parse_instant("stage_at", data["stage_at"])
+    if "contact_source_gmail_message_id" in data:
+        out["contact_source_gmail_message_id"] = gmail_id(
+            "contact_source_gmail_message_id", data["contact_source_gmail_message_id"]
+        )
     # maintainer decision 2026-12-06: a doctor may use a consumer webmail
     # address for work, so it is accepted; the tools answer a warning
     # (``contact_warnings``) and the agent says so to the caregiver
@@ -417,7 +449,10 @@ def finish_lead(current: dict | None, changes: dict) -> dict:
     if not (merged.get("institution") or merged.get("person")):
         raise OutreachError("missing_field", "institution")
     status = contact_status(
-        merged.get("contact"), merged.get("contact_source_url"), merged.get("contact_verified_date")
+        merged.get("contact"),
+        merged.get("contact_source_url"),
+        merged.get("contact_verified_date"),
+        merged.get("contact_source_gmail_message_id"),
     )
     if current is None or status != current.get("contact_status"):
         changes["contact_status"] = status
@@ -433,11 +468,9 @@ def validate_message(data: dict) -> dict:
         if f in data:
             out[f] = _text(f, data[f], SHORT_MAX)
     for f in ("thread_id", "gmail_message_id"):
-        value = data.get(f)
-        if value not in (None, ""):
-            if not isinstance(value, str) or not _GMAIL_ID_RE.fullmatch(value.strip()):
-                raise OutreachError("invalid_value", f, "a Gmail id")
-            out[f] = value.strip()
+        value = gmail_id(f, data.get(f))
+        if value:
+            out[f] = value
     if "summary" in data:
         out["summary"] = _text("summary", data["summary"], TEXT_MAX)
     if "thread_url" in data:
