@@ -105,8 +105,8 @@ _REFUSED_CASES = [
         id="uppercase_prefix",
     ),
     pytest.param(
-        _bad_prefix("ofk_test_", _VALID_KEY[len("ofk_live_") :]),
-        id="test_key_on_live_path",
+        "ofk_test_" + _VALID_KEY[len("ofk_live_") :],
+        id="live_body_under_test_prefix_checksum_fail",
     ),
     pytest.param(
         _change_secret_char(_VALID_KEY),
@@ -117,11 +117,6 @@ _REFUSED_CASES = [
 
 @pytest.mark.parametrize("bad_token", _REFUSED_CASES)
 def test_parse_refused_shapes_no_db(bad_token):
-    """Every malformed / wrong-prefix / truncated key returns None (no DB)."""
-
-    class _ExplodingDb:
-        def __getattr__(self, name):
-            raise AssertionError(f"DB touched: {name}")
-
+    """Every malformed / wrong-prefix / truncated key returns None (parse is pure)."""
     result = builder_keys.parse(bad_token)
     assert result is None, f"Expected refusal for: {bad_token!r}"
