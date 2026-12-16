@@ -36,12 +36,6 @@ def _normalise_cases() -> list[tuple[str, str]]:
         (_NFC + "\n\n", _normalise(_NFC)),
         # Runs of spaces/tabs collapse to one space
         (f"{_NFC.replace(' ', '   ').replace(',', ',  ')}", _normalise(_NFC)),
-        # Case changes DO matter (different output)
-        (_NFC.upper(), _normalise(_NFC.upper())),  # different expected
-        # Punctuation changes DO matter (different output)
-        (f"{_NFC[:-1]}!", _normalise(_NFC[:-1] + "!")),  # different expected
-        # Word changes DO matter (different output)
-        (f"{_NFC.replace('dnes', 'zajtra')}", _normalise(_NFC.replace("dnes", "zajtra"))),
     ]
 
 
@@ -49,6 +43,24 @@ def _normalise_cases() -> list[tuple[str, str]]:
 def test_normalise_table(inp: str, expected: str):
     """Table-driven normalise edge cases."""
     assert text_twin.normalise(inp) == expected
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [_NFC.upper(), _NFC[:-1] + "!", _NFC.replace("dnes", "zajtra")],
+    ids=["case", "punctuation", "word"],
+)
+def test_normalise_keeps_content_changes(changed: str):
+    """Case, punctuation and words are content: they change the normalised text."""
+    assert text_twin.normalise(changed) != text_twin.normalise(_NFC)
+
+
+def test_normalise_both_marker_spellings_are_equal():
+    """Both spellings of one speaker line, with differently rounded times, are one text."""
+    a = "Speaker 1 0:01:02\nDobrý deň"
+    b = "0:01:03 Speaker 1\nDobrý deň"
+    assert text_twin.normalise(a) == text_twin.normalise(b)
+    assert text_twin.normalise(a) != text_twin.normalise("Speaker 2 0:01:02\nDobrý deň")
 
 
 def test_normalise_none_input():
@@ -153,7 +165,7 @@ def _size_close_cases() -> list[tuple[int, int, bool]]:
         (460, 500, True),
         # Within tolerance (10% or 64 bytes, whichever is larger)
         (1000, 950, True),  # 5% diff
-        (1000, 936, True),  # exactly 10% = 100 bytes; max(64, 100) = 100
+        (1000, 936, True),  # 64-byte diff, inside the 100-byte (10 %) tolerance
         (1000, 900, True),  # exactly at boundary: diff=100 = tolerance
         (1000, 899, False),  # just outside: diff=101 > tolerance
         (1000, 1064, True),  # +6.4%
