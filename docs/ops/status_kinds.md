@@ -168,8 +168,9 @@ docker exec <app container> python -m oncofiles.ops --status <kind> --patient <s
 - Any other kind calls `curated_reocr_status` with that `kind`. The answer is
   then only ever about a job of that kind.
 - `--run-row-id <n>` together with `--status` reads one stored row by id: a dry
-  job report or a `reocr` / `reread` row. The id is the `run_row_id` of a job
-  whose report was stored.
+  job report, a `reocr` / `reread` row, or a clinical / lab write row (read as
+  `clinical_extract` / `lab_extract`). The id is the `run_row_id` of a job
+  whose report was stored; write jobs carry it too.
 - A kind is lower-case letters, digits and underscores, starts with a letter
   and has at most forty characters. Anything else is answered with
   `invalid kind`.

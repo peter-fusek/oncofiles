@@ -614,8 +614,10 @@ what the page prints.
 Returns ``document`` (id, filename, date, category, ``gdrive_url``,
 ``dashboard_url``), ``page_count`` and ``pages`` = [{page, text, chars,
 truncated}]. Long pages are cut (``truncated``). Birth-number-like
-identifiers are masked as ``[ID]``. Raw genetic data exports are never
-returned (``excluded``). Read-only; the original opens via ``gdrive_url``.
+identifiers are masked as ``[ID]``, a date of birth as ``[DOB]`` and an
+address of residence (and any postcode with its town) as ``[ADDRESS]``.
+Raw genetic data exports are never returned (``excluded``). Read-only; the
+original opens via ``gdrive_url``.
 ```
 
 | Parameter | Type | Required | Default | Description |
@@ -1287,7 +1289,8 @@ examinations: identity printed or confirmed by a person; it can change,
 never store it), ``candidate_same_as`` with ``match_reason`` /
 ``match_confidence`` (only possibly the same: never state it as the same)
 and ``lesion_links`` (each ``link_id`` for confirm_lesion_link). Every row
-has its document, page, ``fact_id`` and verification. Read-only.
+has its document, page, ``fact_id``, verification, ``date`` and
+``date_source`` (examination, printed, document, ...). Read-only.
 ```
 
 | Parameter | Type | Required | Default | Description |
@@ -2165,14 +2168,18 @@ date, verification, ``dashboard_url`` = "Open in Oncofiles", ``drive_url`` =
 Never add judgement or trend words to these values. ``unverified=true``
 items are unverified: say so. Every section is capped and says how many
 items it left out (``omitted``). ``since_source``: ``argument``,
-``last_visit`` (the most recent past visit; ``window_start`` is the day
-after it) or ``default_window`` (the last 90 days). Read-only.
+``last_visit`` (the most recent past visit of any kind; ``window_start``
+is the day after it), ``last_visit_institution`` (the most recent past
+visit of the place named by ``institution``) or ``default_window`` (the
+last 90 days). Planned items printed more than once are shown once
+(``planned.duplicates_hidden``). Read-only.
 ```
 
 | Parameter | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `since` | string or null | no | `null` | Optional ISO date YYYY-MM-DD; defaults to the most recent past visit, else 90 days back. |
 | `patient_slug` | string or null | no | `null` | Optional patient slug; defaults to the connection's patient. Admins must pass it. |
+| `institution` | string or null | no | `null` | Optional place to anchor on instead of the last visit of any kind, e.g. the oncology clinic or department as printed ("Klinika klinickej onkologie") or its token; matched without case or diacritics. Ignored when ``since`` is given. No match: the default anchor and ``institution_match: none``. |
 
 ## whoami
 

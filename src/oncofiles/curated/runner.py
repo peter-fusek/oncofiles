@@ -54,6 +54,7 @@ from oncofiles.curated.contract import (
     ROOT_STATE_FILES,
     Contract,
     ContractError,
+    family_digest,
     folder_key,
     nfc,
     parse_contract,
@@ -1050,6 +1051,9 @@ class Runner:
         # held no-date sidecars whose kept text shows a list export's stamp:
         # re-classified once from the kept text (``_export_stamp_requeue``)
         self._export_requeue: set[str] = set()
+        # held only for naming another person, and the README family line has
+        # changed since: re-classified once from the kept text (no OCR)
+        self._family_requeue: set[str] = set()
         self._docs_base: int | None = None  # documents counted against the cap
         self._new_docs = 0  # documents this run sent to OCR (#855)
         self._orphan_ids: set[str] = set()  # #1222: inbox sidecars without source
@@ -1447,7 +1451,9 @@ class Runner:
                 override = self._override_for(side_text, item)
             kept = (
                 side_text
-                if override is None and sidecar is not None and item.id in self._export_requeue
+                if override is None
+                and sidecar is not None
+                and (item.id in self._export_requeue or item.id in self._family_requeue)
                 else None
             )
             # an override (or a kept text) reads no file and runs no OCR: only
@@ -1590,6 +1596,9 @@ class Runner:
             return False  # read before the turned read existed: read the region now
         if self._export_stamp_requeue(reasons, full, item):
             return False  # a list export held for "no date": file it by its stamp now
+        if self._family_changed(reasons, text):
+            self._family_requeue.add(item.id)
+            return False  # held for naming a relative: the README family line changed
         if reasons and all(_is_technical(r) for r in reasons):
             m = re.search(r"^technical_attempts:\s*(\d+)", text, re.M)
             attempts = int(m.group(1)) if m else 1
@@ -1605,6 +1614,18 @@ class Runner:
         contract = self._contract
         needs = folder_hold_types(reasons)
         return contract is not None and needs is not None and _has_folders(contract, needs)
+
+    def _family_changed(self, reasons: list[str], sidecar_text: str) -> bool:
+        """True when EVERY review reason is "names another person" and the
+        README family line read by this run differs from the one the sidecar
+        was judged against (``FAMILY_DIGEST_KEY``; absent = no family line).
+        Any other reason, or an unchanged family line, keeps the file parked."""
+        contract = self._contract
+        if contract is None or not family_hold(reasons):
+            return False
+        m = re.search(rf'^{FAMILY_DIGEST_KEY}:\s*"?([0-9a-f]+)', sidecar_text, re.M)
+        held = m.group(1) if m else family_digest(frozenset())
+        return held != family_digest(contract.family_names)
 
     def _export_stamp_requeue(self, reasons: list[str], sidecar_text: str, item: Item) -> bool:
         """A held inbox sidecar whose ONLY reason is the no-date sentence, that
@@ -1766,10 +1787,12 @@ class Runner:
             ex = _override_extraction(override.sidecar_text)
             logger.info("curated %s: review override used for one document", self.run_id)
         elif kept_text is not None:
-            # a list export held for "no date" (``_export_stamp_requeue``): its
+            # a list export held for "no date" (``_export_stamp_requeue``) or a
+            # document held for naming a relative (``_family_changed``): its
             # kept sidecar text is classified again, nothing is read or OCR'd
             ex = _override_extraction(kept_text)
-            logger.info("curated %s: export stamp requeue for one document", self.run_id)
+            kind = "family names" if item.id in self._family_requeue else "export stamp"
+            logger.info("curated %s: %s requeue for one document", self.run_id, kind)
         elif item.size > extract_mod.MAX_FILE_BYTES:  # never download it
             limit = extract_mod.MAX_FILE_BYTES >> 20
             ex = extract_mod.Extraction("", "none", 0, "-", error=f"file larger than {limit} MB")
@@ -1885,8 +1908,11 @@ class Runner:
         if kept_text is not None:
             # the kept reading's OCR keys stay; a second miss parks the file for good
             extra = {**(extra or {}), **_kept_front_keys(kept_text)}
-            if review:
+            if review and item.id in self._export_requeue:
                 extra[EXPORT_STAMP_TRIED_KEY] = True
+        if review and family_hold((cls.reasons if cls else []) + ([note] if note else [])):
+            # the family line this hold was judged against: a changed line re-queues it
+            extra = {**(extra or {}), FAMILY_DIGEST_KEY: family_digest(contract.family_names)}
         text = render_sidecar(
             source_name=new_name,
             contract=contract,
@@ -1940,7 +1966,9 @@ class Runner:
 
         marks = {"review_override": True, "override_dropped": override.dropped} if override else {}
         if kept_text is not None:
-            marks["requeued"] = "export_stamp"
+            marks["requeued"] = (
+                "family_names" if item.id in self._family_requeue else "export_stamp"
+            )
         if cls is not None and cls.date_kind == classify_mod.DATE_KIND_EXPORTED:
             marks["date_source"] = "export_stamp"  # a list export dated by its print stamp
             if not review:
@@ -2053,6 +2081,13 @@ class Runner:
                     # Lets later runs skip it until the file changes or is
                     # renamed (no sidecar); the name is ``source`` above.
                     "text_source": {"id": item.id, "modified": item.modified},
+                    # held only for naming another person: the family line it
+                    # was judged against (``text_review_parked``)
+                    **(
+                        {"family_digest": family_digest(self._contract.family_names)}
+                        if family_hold(reasons)
+                        else {}
+                    ),
                 }
             )
             return
@@ -2942,11 +2977,28 @@ def folder_hold_types(reasons) -> frozenset[str] | None:
     return frozenset(types)
 
 
+# A file held ONLY because it names another person with the patient's surname
+# (``classify.other_person_named``) is work again once the README family line
+# (``Contract.family_names``) changes: the maintainer may have listed them.
+FAMILY_HOLD_CODE = "other_person"
+FAMILY_DIGEST_KEY = "family_digest"  # sidecar front matter of such a hold
+FAMILY_TAG = "@family"  # fourth element of a ``text_review_key`` for such a hold
+
+
+def family_hold(reasons) -> bool:
+    """True when every review reason (at least one) is "names another person"."""
+    if isinstance(reasons, str):
+        reasons = [reasons]
+    if not isinstance(reasons, list) or not reasons:
+        return False
+    return all(review_codes.code_of(r) == FAMILY_HOLD_CODE for r in reasons)
+
+
 def _has_folders(contract: Contract, doc_types) -> bool:
     return all(contract.folder_for(t) for t in doc_types)
 
 
-def text_review_key(file_id, modified, name, needs_folders=None) -> tuple:
+def text_review_key(file_id, modified, name, needs_folders=None, family_digest_held=None) -> tuple:
     """What "this text source already went to review" is keyed on: the Drive
     id, its ``modifiedTime`` AND its name. A rename is the person's answer to
     a review (the transcript note asks for the date in the file name) and
@@ -2955,11 +3007,26 @@ def text_review_key(file_id, modified, name, needs_folders=None) -> tuple:
 
     A hold that depends only on the README contract (``folder_hold_types``,
     #1331) adds a fourth element, the sorted DocumentTypes it waits for:
-    ``text_review_parked`` lifts it once the README has those folders."""
+    ``text_review_parked`` lifts it once the README has those folders.
+
+    A hold only for naming another person (``family_hold``) adds
+    ``(FAMILY_TAG, <digest of the README family line it was judged against>)``:
+    ``text_review_parked`` lifts it once the CURRENT family line differs."""
     key = (file_id, modified, nfc(name or ""))
     if needs_folders:
         return (*key, tuple(sorted(needs_folders)))
+    if family_digest_held is not None:
+        return (*key, (FAMILY_TAG, family_digest_held))
     return key
+
+
+def _hold_lifted(condition: tuple, contract: Contract | None) -> bool:
+    """Whether the README-dependent condition of a parked text source holds no more."""
+    if contract is None:
+        return False
+    if condition and condition[0] == FAMILY_TAG:
+        return condition[1] != family_digest(contract.family_names)
+    return _has_folders(contract, condition)
 
 
 def text_review_parked(reviewed: frozenset, item: Item, contract: Contract | None) -> bool:
@@ -2967,14 +3034,13 @@ def text_review_parked(reviewed: frozenset, item: Item, contract: Contract | Non
     (same id, ``modifiedTime`` and name) for a reason the file must change to
     lift, or only for a missing README §2 folder that the CURRENT contract
     still lacks (#1331: a README that gained the folder re-queues the file,
-    any other README change does not)."""
+    any other README change does not), or only for naming another person
+    while the README family line is the one it was judged against."""
     key = text_review_key(item.id, item.modified, item.name)
     if key in reviewed:
         return True
     return any(
-        len(held) == 4
-        and held[:3] == key
-        and (contract is None or not _has_folders(contract, held[3]))
+        len(held) == 4 and held[:3] == key and not _hold_lifted(held[3], contract)
         for held in reviewed
     )
 
