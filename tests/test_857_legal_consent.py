@@ -63,7 +63,7 @@ def api(monkeypatch):
     monkeypatch.setattr(
         server, "_check_bearer", lambda req: server.JSONResponse({}, status_code=401)
     )
-    monkeypatch.setattr(server, "_check_rate_limit", lambda label: None)
+    monkeypatch.setattr(server, "_check_rate_limit", lambda label, **_kw: None)
     monkeypatch.setattr(server, "_get_dashboard_email", lambda req: CALLER)
 
 
@@ -142,7 +142,7 @@ async def test_operator_must_pass_consent_too(db: Database, monkeypatch):
     monkeypatch.setattr("oncofiles.config.MCP_BEARER_TOKEN", "synthetic-bearer-857")
     monkeypatch.setattr(server, "_check_dashboard_auth", lambda req: None)
     monkeypatch.setattr(server, "_check_bearer", lambda req: None)  # operator
-    monkeypatch.setattr(server, "_check_rate_limit", lambda label: None)
+    monkeypatch.setattr(server, "_check_rate_limit", lambda label, **_kw: None)
 
     async def _no_notify(**_kwargs):
         return None
@@ -168,7 +168,9 @@ async def test_operator_must_pass_consent_too(db: Database, monkeypatch):
 
 @pytest.mark.usefixtures("api")
 async def test_consent_row_holds_version_time_and_keyed_hash_never_the_email(db: Database):
-    status, data = await _post(db, _body(caregiver_email="other.carer.857@example.test"))
+    # security review 2026-12-15: a non-admin can only name themself, so the
+    # caregiver defaults to the caller; the row still holds the CALLER's hash
+    status, data = await _post(db, _body())
     assert status == 201
     pid = data["patient"]["patient_id"]
 

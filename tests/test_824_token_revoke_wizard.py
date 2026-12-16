@@ -257,7 +257,7 @@ def open_api(monkeypatch):
 
     monkeypatch.setattr(server, "_notify_admin_onboarding_event", _no_notify)
     monkeypatch.setattr(server, "_check_dashboard_auth", lambda req: None)
-    monkeypatch.setattr(server, "_check_rate_limit", lambda label: None)
+    monkeypatch.setattr(server, "_check_rate_limit", lambda label, **_kw: None)
     monkeypatch.setattr(server, "_get_dashboard_email", lambda req: "caregiver.824@example.com")
 
 

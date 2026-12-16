@@ -5929,6 +5929,10 @@
       document.getElementById('wiz-dob').value = '';
       document.getElementById('wiz-diagnosis').value = '';
       document.getElementById('wiz-email').value = '';
+      // Security review 2026-12-15: only an admin may name another caregiver
+      // (the server refuses it for everyone else); the field is hidden then.
+      var emailField = document.getElementById('wiz-email').closest('.wizard-field');
+      if (emailField) emailField.hidden = !isGlobalAdmin;
       // #1136: the language of the patient's e-mails starts as the UI language.
       document.getElementById('wiz-lang').value = dashLang === 'en' ? 'en' : 'sk';
       document.getElementById('wiz-consent').checked = false;  // #857: consent is per patient

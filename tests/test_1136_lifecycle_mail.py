@@ -279,7 +279,7 @@ def api(monkeypatch):
     monkeypatch.setattr(
         server, "_check_bearer", lambda req: server.JSONResponse({}, status_code=401)
     )
-    monkeypatch.setattr(server, "_check_rate_limit", lambda label: None)
+    monkeypatch.setattr(server, "_check_rate_limit", lambda label, **_kw: None)
     monkeypatch.setattr(server, "_get_dashboard_email", lambda req: CARER)
 
 
@@ -486,10 +486,10 @@ async def test_create_patient_verifies_only_the_signed_in_caregiver(db):
     assert await db.get_lifecycle_recipient_hash(patient_id=pid) == (
         lifecycle_mail.recipient_hash(CARER)
     )
+    # security review 2026-12-15: a non-admin may not name someone else at all
     status, body = await _create(db, "synth1136-other", caregiver_email="victim1136@example.com")
-    assert status == 201
-    pid = body["patient"]["patient_id"]
-    assert await db.get_lifecycle_recipient_hash(patient_id=pid) is None
+    assert status == 400 and body["error"] == "caregiver_email_must_be_you"
+    assert await db.get_patient_by_slug("synth1136-other") is None
 
 
 # ── welcome ──────────────────────────────────────────────────────────────
