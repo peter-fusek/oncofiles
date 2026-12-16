@@ -286,3 +286,63 @@ async def test_sections_are_capped_with_omitted_counts(seeded, monkeypatch):
     [hgb] = labs["codes"]
     assert hgb["code"] == "HGB" and hgb["values_omitted"] == 1
     assert hgb["values"][0]["value"] == 99.0  # newest first
+
+
+# ── anchor on one place, planned repeats (artifact feedback 2026-12-15) ──
+
+
+async def _place_visit(db, day, key, *, org, dept=None, title="Kontrola"):
+    org_id = await db.upsert_organization(org)
+    dept_id = await db.upsert_department(org_id, dept) if dept else None
+    await db.upsert_encounter(
+        patient_id=A, natural_key=key, start_at=day, kind="visit", title=title,
+        organization_id=org_id, department_id=dept_id, practitioner_id=None,
+    )  # fmt: skip
+    await db.db.commit()
+
+
+async def test_institution_anchors_on_that_places_last_visit(seeded):
+    await _place_visit(seeded, "2031-06-01", "vb-onc", org="Lucnica",
+                       dept="KlinikaKlinickejOnkologie")  # fmt: skip
+    await _place_visit(seeded, "2031-06-15", "vb-rehab", org="Lipova",
+                       dept="Rehabilitacia", title="Rehabilitácia")  # fmt: skip
+    default = await _call(seeded)
+    assert default["since"] == "2031-06-15" and "institution_match" not in default
+    out = await _call(seeded, institution="Klinika klinickej onkológie")
+    assert out["since_source"] == "last_visit_institution"
+    assert out["since"] == "2031-06-01" and out["window_start"] == "2031-06-02"
+    assert out["institution_match"] == "matched"
+    # the token, another case, the organisation
+    for q in ("klinikaklinickejonkologie", "LUCNICA", "onkológia klinika"):
+        assert (await _call(seeded, institution=q))["since"] == "2031-06-01", q
+
+
+async def test_institution_without_a_match_keeps_the_default(seeded):
+    out = await _call(seeded, institution="Kardiologia")
+    assert out["since_source"] == "last_visit" and out["since"] == "2031-05-20"
+    assert out["institution_match"] == "none"
+
+
+async def test_since_wins_over_institution_and_a_long_value_is_refused(seeded):
+    out = await _call(seeded, since="2031-04-01", institution="Lucnica")
+    assert out["since_source"] == "argument"
+    assert (await _call(seeded, institution="x" * 500))["error"] == "invalid_value"
+
+
+async def test_planned_repeats_are_shown_once(seeded):
+    for key in ("vb-dup-1", "vb-dup-2"):
+        await _encounter(seeded, A, "2031-07-15", "planned", key, "Kontrolne CT")
+    await _encounter(seeded, A, "2031-07-15", "planned", "vb-dup-3", "Kontrola u onkologa")
+    await seeded.db.commit()
+    out = await _call(seeded)
+    titles = [i["title"] for i in out["planned"]["items"]]
+    assert titles.count("Kontrolne CT") == 1 and titles.count("Kontrola u onkologa") == 1
+    assert out["planned"]["duplicates_hidden"] == 2
+
+
+def test_place_matching_is_folded_and_stem_based():
+    row = {"dept_code": "KlinikaKlinickejOnkologie", "org_name": "Nemocnica Lučnica"}
+    assert vb.place_matches("klinika klinickej onkologie", row)
+    assert vb.place_matches("nemocnica lucnica", row)
+    assert not vb.place_matches("rehabilitácia", row)
+    assert not vb.place_matches("", row)
