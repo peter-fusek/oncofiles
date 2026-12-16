@@ -7165,7 +7165,7 @@ async def api_list_patients(request: Request) -> JSONResponse:
         # #1173: active patients shared with the caller read-only (accepted
         # invitations). Never the owner's address; the dashboard shows them
         # read-only like an admin's view.
-        from oncofiles import sharing, withings
+        from oncofiles import dtc_genetics, sharing, withings
 
         grants = await sharing.viewer_grants(
             db_inst, email, sub_hash=_get_dashboard_sub_hash(request)
@@ -7189,6 +7189,9 @@ async def api_list_patients(request: Request) -> JSONResponse:
                 # #1306: own patients the Withings connector serves (personal
                 # use only; empty while it is off or nobody is listed)
                 "withings_patients": withings.allowed_patient_ids(own),
+                # #1459: own patients the DTC genetics card serves (personal
+                # use only; empty while it is off or nobody is listed)
+                "genetics_patients": dtc_genetics.allowed_patient_ids(own),
                 # the account's stored language (the dashboard language on return)
                 "ui_lang": ui_pref["lang"] if ui_pref else None,
                 "ui_lang_source": ui_pref["lang_source"] if ui_pref else None,
@@ -9304,9 +9307,13 @@ def _dtc_genetics_response(result: dict) -> JSONResponse:
 @mcp.custom_route("/api/genetics", methods=["GET"])
 async def api_genetics(request: Request) -> JSONResponse:
     """The DTC genetics overview (#1455): counts per category and status and
-    the last snapshot. Flag → auth → the #867 ACL → the #921 write refusal
-    (owner only) → the patient allowlist (anyone else: the unknown-path 404).
-    Never a title, a provider code, an rsID or a genotype."""
+    the last snapshot, plus (#1459) the card's ``items`` (the
+    ``genetic_predispositions`` tool's fields: printed title and status, codes,
+    capture dates, new / changed flags) with ``note`` / ``note_sk``. Flag →
+    auth → the #867 ACL → the #921 write refusal (so the items reach only the
+    patient's own caregiver; an admin's read-only view and the operator get
+    403) → the patient allowlist (anyone else: the unknown-path 404). Never
+    the sealed capture, an rsID or a genotype."""
     if _dtc_genetics_hidden(request):
         from oncofiles.hidden_routes import unknown_path
 
@@ -9328,10 +9335,14 @@ async def api_genetics(request: Request) -> JSONResponse:
         raise unknown_path()
     try:
         state = await dtc_genetics.overview(db_inst, patient_id)
+        card = await dtc_genetics.items(db_inst, patient_id)
     except Exception:
         logger.exception("API genetics error")
         return JSONResponse({"error": "internal error"}, status_code=500)
-    return JSONResponse({"available": True, **state}, headers={"Cache-Control": "no-store"})
+    return JSONResponse(
+        {"available": True, **state, **dtc_genetics.card_payload(card)},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @mcp.custom_route("/api/genetics/import", methods=["POST"])
@@ -12153,6 +12164,7 @@ from oncofiles.tools import (  # noqa: E402
     fact_review,
     fhir,
     gdrive,
+    genetics,
     hygiene,
     integrations,
     lab_trends,
@@ -12192,6 +12204,7 @@ outreach.register(mcp)
 exercises.register(mcp)
 exercise_extract.register(mcp)
 visit_brief.register(mcp)
+genetics.register(mcp)
 
 # #1353: operator tool proposing exercise -> video links (tools/exercise_videos.py)
 from oncofiles.tools import exercise_videos  # noqa: E402

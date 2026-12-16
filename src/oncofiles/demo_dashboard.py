@@ -18,6 +18,7 @@ for every API path the dashboard calls an answer of the same shape:
     builder_keys ~ GET /api/builder-keys   (#1386, one invented key + legacy token)
     apple_health ~ GET /api/apple-health   (#1305, invented import state, never a token)
     exercise_program ~ GET /api/exercise-program   (#1353, an invented program)
+    genetics   ~ GET /api/genetics   (#1459, invented consumer DNA test results)
     artifacts  ~ GET /api/artifacts   (#1408, two invented registered artifacts)
     gmail_labels ~ GET /api/gmail/labels   (#1318, invented labels, "Zdravie" chosen)
     calendar_calendars ~ GET /api/calendar/calendars   (#1318, invented calendars)
@@ -669,6 +670,75 @@ def _llm_usage_demo() -> dict:
     }
 
 
+def _genetics_item(code, title, status, status_printed, category, first, last, *, new=False,
+                   changed=False) -> dict:  # fmt: skip
+    labels = {
+        "variant_found": {"sk": "Variant nájdený", "en": "Variant found"},
+        "variant_not_found": {"sk": "Variant nenájdený", "en": "Variant not found"},
+        "other": {"sk": "Iný výsledok", "en": "Other result"},
+    }
+    return {
+        "provider": "dnaera",
+        "provider_code": code,
+        "title_printed": title,
+        "status": status,
+        "status_printed": status_printed,
+        "status_label": labels[status],
+        "category": category,
+        "first_seen": first,
+        "last_seen": last,
+        "new_since_last_import": new,
+        "changed_since_last_import": changed,
+        "missing_in_last_import": False,
+    }
+
+
+def _genetics_demo() -> dict:
+    """The demo twin of ``GET /api/genetics`` (#1459): invented provider
+    codes (TST_*), invented titles, dates in 2027. Built without the store
+    (``/api/demo-data`` stays DB-free); a test keeps its shape equal to the
+    real route's."""
+    first, last = "2027-02-10", "2027-05-20"
+    items = [
+        _genetics_item("TST_ALPHA", "Invented alpha predisposition", "variant_not_found",
+                       "Variant not found", "health_risk", first, last),
+        _genetics_item("TST_BETA", "Invented beta predisposition", "variant_found",
+                       "Variant found", "health_risk", last, last, new=True),
+        _genetics_item("TST_GAMMA", "Invented gamma carrier marker", "variant_not_found",
+                       "Variant not found", "carrier_status", first, last),
+        _genetics_item("TST_DELTA", "Invented delta drug response", "other",
+                       "Typical response", "drug_response", first, last, changed=True),
+        _genetics_item("TST_EPSILON", "Invented epsilon trait", "variant_found",
+                       "Variant found", "traits", first, last),
+    ]  # fmt: skip
+    by_status = {"variant_found": 0, "variant_not_found": 0, "other": 0}
+    by_category: dict[str, dict[str, int]] = {}
+    for item in items:
+        by_status[item["status"]] += 1
+        bucket = by_category.setdefault(item["category"], dict.fromkeys(by_status, 0))
+        bucket[item["status"]] += 1
+    return {
+        "available": True,
+        "results": len(items),
+        "by_status": by_status,
+        "by_category": by_category,
+        "snapshots": 2,
+        "last_snapshot": {
+            "provider": "dnaera",
+            "captured_at": "2027-05-20T09:00:00Z",
+            "imported_at": "2027-05-21T08:30:00Z",
+            "result_count": len(items),
+        },
+        "items": items,
+        "note": "Consumer DNA test result: a predisposition, not a diagnosis. "
+        "Discuss with a doctor.",
+        "note_sk": "Výsledok spotrebiteľského DNA testu: predispozícia, nie diagnóza. "
+        "Poraďte sa s lekárom.",
+        "new_count": 1,
+        "changed_count": 1,
+    }
+
+
 def _apple_health_demo() -> dict:
     """The demo twin of GET /api/apple-health (#1305): invented, dated 2027."""
     from oncofiles.apple_health import GROUPS
@@ -1121,6 +1191,9 @@ def build(showcase_documents: list[dict], version: str) -> dict:
         # program; confirming and correcting only explain themselves, reading
         # aloud works: it is local to the browser)
         "exercise_program": _exercise_program_demo(),
+        # #1459: the demo twin of GET /api/genetics (invented results; the
+        # card is read-only, so nothing to block)
+        "genetics": _genetics_demo(),
         # #1408: the demo twin of GET /api/artifacts (two invented artifacts
         # built over the demo patient; archiving only explains itself)
         "artifacts": _artifacts_demo(),

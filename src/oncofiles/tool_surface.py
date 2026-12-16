@@ -89,6 +89,8 @@ USER_TOOLS: frozenset[str] = frozenset(
         "exercise_program",
         # what is new since the last visit, facts only (#1258)
         "visit_brief",
+        # consumer DNA test results, read-only, personal use behind a switch (#1458)
+        "genetic_predispositions",
         # outreach CRM: leads + communication history, records only (#1175)
         "outreach_list",
         "outreach_get",
@@ -350,6 +352,7 @@ USER_TOOL_TITLES: dict[str, str] = {
     "encounter_detail": "Visit detail",
     "exercise_program": "Exercise program from the therapist",
     "visit_brief": "What is new since the last visit",
+    "genetic_predispositions": "Consumer DNA test results",
     "export_document_package": "Export a document package",
     "export_manifest": "Export the document list",
     "export_patient_summary": "Export a patient summary",

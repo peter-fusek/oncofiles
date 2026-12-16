@@ -1853,6 +1853,7 @@
       if (path === '/api/builder-keys') return d.builder_keys;  // #1386: invented keys, never a secret
       if (path === '/api/apple-health') return d.apple_health;  // #1305: invented import state
       if (path === '/api/exercise-program') return d.exercise_program;  // #1353: invented program
+      if (path === '/api/genetics') return d.genetics;  // #1459: invented DNA test results
       if (path === '/api/artifacts') return d.artifacts;  // #1408: invented registered artifacts
       if (path === '/api/gmail/labels') return d.gmail_labels;  // #1318: invented labels
       if (path === '/api/calendar/calendars') return d.calendar_calendars;  // #1318: invented calendars
@@ -5528,6 +5529,7 @@
         isGlobalAdmin = isAdmin;
         chatEnabled = !!data.chat_enabled;  // #1023: the server's CHAT_ENABLED
         withingsPatientIds = new Set(data.withings_patients || []);  // #1306
+        geneticsPatientIds = new Set(data.genetics_patients || []);  // #1459
         applyServerLang(data.ui_lang, data.ui_lang_source);
 
         // Build combined cache (own + shared + admin)
@@ -7665,6 +7667,153 @@
 
     function rerenderExercises() { renderExerciseProgram(exerciseData); }
 
+    // ── Consumer DNA test results (#1459, personal use only) ──────────────
+    // GET /api/genetics (owner only; asked only for ids in /api/patients
+    // genetics_patients, never in an admin's read-only view or for a viewer):
+    // items = the genetic_predispositions tool's fields (printed title and
+    // status, category, capture dates, new / changed since the last import).
+    // Status by shape, never colour alone: variant found = filled disc, not
+    // found = hollow ring, other = dash. Groups collapse through the
+    // dispatcher (toggleGeneticsGroup). No import button here (operator side).
+    var geneticsPatientIds = new Set();
+    var geneticsData = null;
+    var geneticsCollapsed = {};
+    var GENETICS_CATEGORY_TEXT = {
+      health_risk: ['Zdravotné predispozície', 'Health predispositions'],
+      carrier_status: ['Nosičstvo', 'Carrier status'],
+      drug_response: ['Reakcia na lieky', 'Drug response'],
+      traits: ['Vlastnosti', 'Traits'],
+      wellness: ['Životný štýl', 'Wellness'],
+      ancestry: ['Pôvod', 'Ancestry'],
+      other: ['Iné', 'Other']
+    };
+    var GENETICS_CATEGORY_ORDER = ['health_risk', 'carrier_status', 'drug_response', 'traits', 'wellness', 'ancestry', 'other'];
+    var GENETICS_STATUS_MARK = { variant_found: 'found', variant_not_found: 'not-found', other: 'other' };
+    var GENETICS_STATUS_TEXT = {
+      variant_found: ['Variant nájdený', 'Variant found'],
+      variant_not_found: ['Variant nenájdený', 'Variant not found'],
+      other: ['Iný výsledok', 'Other result']
+    };
+
+    function hideGeneticsCard() {
+      var card = document.getElementById('genetics-card');
+      if (card) card.hidden = true;
+      geneticsData = null;
+    }
+
+    function geneticsBadge(kind, sk, en) {
+      var b = document.createElement('span');
+      b.className = 'genetics-badge ' + kind;
+      setI18n(b, sk, en);
+      return b;
+    }
+
+    function renderGeneticsItem(item) {
+      var li = document.createElement('li');
+      li.className = 'genetics-item';
+      var mark = document.createElement('span');
+      mark.className = 'genetics-mark ' + (GENETICS_STATUS_MARK[item.status] || 'other');
+      mark.setAttribute('aria-hidden', 'true');
+      li.appendChild(mark);
+      var title = document.createElement('span');
+      title.className = 'genetics-title';
+      if (item.title_printed) title.textContent = item.title_printed;
+      else setI18n(title, 'Bez názvu (' + item.provider_code + ')', 'No title (' + item.provider_code + ')');
+      li.appendChild(title);
+      var status = document.createElement('span');
+      status.className = 'genetics-status';
+      var st = GENETICS_STATUS_TEXT[item.status] || GENETICS_STATUS_TEXT.other;
+      if (item.status === 'other' && item.status_printed) status.textContent = item.status_printed;
+      else setI18n(status, st[0], st[1]);
+      li.appendChild(status);
+      if (item.new_since_last_import) li.appendChild(geneticsBadge('new', 'Nové', 'New'));
+      if (item.changed_since_last_import) li.appendChild(geneticsBadge('changed', 'Zmenené', 'Changed'));
+      var dates = document.createElement('span');
+      dates.className = 'genetics-dates';
+      var first = fmtDate(item.first_seen);
+      var last = fmtDate(item.last_seen);
+      if (item.missing_in_last_import) {
+        setI18n(dates, 'naposledy v správe z ' + last + ', v novšej chýba', 'last in the report of ' + last + ', missing in a newer one');
+      } else if (first === last) {
+        setI18n(dates, 'v správe od ' + first, 'in the report since ' + first);
+      } else {
+        setI18n(dates, 'od ' + first + ', naposledy ' + last, 'since ' + first + ', last ' + last);
+      }
+      li.appendChild(dates);
+      return li;
+    }
+
+    function renderGenetics(data) {
+      var card = document.getElementById('genetics-card');
+      var box = document.getElementById('genetics-groups');
+      if (!card || !box) return;
+      if (!data || !data.available || !(data.items || []).length) { hideGeneticsCard(); return; }
+      geneticsData = data;
+      var meta = document.getElementById('genetics-meta');
+      if (meta) {
+        var last = data.last_snapshot || {};
+        var sk = 'Posledný import: ' + fmtDate(last.imported_at) + ' (správa z ' + fmtDate(last.captured_at) + ')';
+        var en = 'Last import: ' + fmtDate(last.imported_at) + ' (report of ' + fmtDate(last.captured_at) + ')';
+        if (data.new_count) { sk += ' · nové: ' + data.new_count; en += ' · new: ' + data.new_count; }
+        if (data.changed_count) { sk += ' · zmenené: ' + data.changed_count; en += ' · changed: ' + data.changed_count; }
+        setI18n(meta, sk, en);
+      }
+      var groups = {};
+      (data.items || []).forEach(function (item) {
+        var cat = GENETICS_CATEGORY_TEXT[item.category] ? item.category : 'other';
+        (groups[cat] = groups[cat] || []).push(item);
+      });
+      clearEl(box);
+      GENETICS_CATEGORY_ORDER.forEach(function (cat) {
+        var list = groups[cat];
+        if (!list) return;
+        var collapsed = !!geneticsCollapsed[cat];
+        var group = document.createElement('div');
+        group.className = 'genetics-group';
+        var toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'genetics-group-toggle';
+        toggle.setAttribute('data-action', 'toggleGeneticsGroup|' + cat);
+        toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        toggle.setAttribute('aria-controls', 'genetics-list-' + cat);
+        var label = document.createElement('span');
+        var lab = GENETICS_CATEGORY_TEXT[cat];
+        setI18n(label, lab[0], lab[1]);
+        toggle.appendChild(label);
+        var count = document.createElement('span');
+        count.className = 'genetics-count';
+        count.textContent = '(' + list.length + ')';
+        toggle.appendChild(count);
+        group.appendChild(toggle);
+        var ul = document.createElement('ul');
+        ul.className = 'genetics-list';
+        ul.id = 'genetics-list-' + cat;
+        ul.hidden = collapsed;
+        list.forEach(function (item) { ul.appendChild(renderGeneticsItem(item)); });
+        group.appendChild(ul);
+        box.appendChild(group);
+      });
+      card.hidden = false;
+    }
+
+    function toggleGeneticsGroup(cat) {
+      geneticsCollapsed[cat] = !geneticsCollapsed[cat];
+      renderGenetics(geneticsData);
+    }
+
+    async function loadGenetics() {
+      if (!document.getElementById('genetics-card')) return;
+      if (!DEMO && (isAdminMode || isSharedMode || !currentPatientId || !geneticsPatientIds.has(currentPatientId))) {
+        hideGeneticsCard();
+        return;
+      }
+      try {
+        renderGenetics(await apiFetch('/api/genetics'));
+      } catch (e) {
+        hideGeneticsCard();
+      }
+    }
+
     // ── Apps and artifacts (#1408) ────────────────────────────────────────
     // GET /api/artifacts: the builder's registered artifacts ({"enabled": false}
     // while ARTIFACT_REGISTRY_ENABLED is off). Read-only list; archiving is the
@@ -8121,6 +8270,8 @@
       await loadSources();
       // #1353: the exercise program (hidden while empty or for a viewer).
       await loadExerciseProgram();
+      // #1459: consumer DNA test results (listed patients, owner only; hides itself otherwise).
+      await loadGenetics();
       // #1408: the registered apps and artifacts (hidden while off, empty or for a viewer).
       await loadArtifacts();
       // #1023: the chat's suggested questions (once per patient; no model call).
