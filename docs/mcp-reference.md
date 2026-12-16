@@ -1289,7 +1289,8 @@ examinations: identity printed or confirmed by a person; it can change,
 never store it), ``candidate_same_as`` with ``match_reason`` /
 ``match_confidence`` (only possibly the same: never state it as the same)
 and ``lesion_links`` (each ``link_id`` for confirm_lesion_link). Every row
-has its document, page, ``fact_id`` and verification. Read-only.
+has its document, page, ``fact_id``, verification, ``date`` and
+``date_source`` (examination, printed, document, ...). Read-only.
 ```
 
 | Parameter | Type | Required | Default | Description |
