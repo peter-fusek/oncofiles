@@ -592,3 +592,39 @@ def test_first_provider_url_category_slugs_map_to_categories():
     }  # fmt: skip
     for path, category in expect.items():
         assert dg.category_for(path) == category, path
+
+
+# ── operator import (the container's tmpfs handoff) ─────────────────────
+
+
+class _OpsCtx:
+    def __init__(self, db):
+        self.request_context = type("R", (), {"lifespan_context": {"db": db}})()
+
+
+async def test_operator_import_reads_only_the_handoff_dir(gdb, tmp_path, monkeypatch, admin_scope):
+    from oncofiles.tools import patient as tp
+
+    monkeypatch.setattr(tp, "DTC_IMPORT_DIR", str(tmp_path))
+    monkeypatch.setattr("oncofiles.tools._helpers._require_admin_or_raise", lambda _n: None)
+    (tmp_path / "capture.json").write_bytes(_capture())
+    ctx = _OpsCtx(gdb)
+
+    dry = json.loads(await tp.dtc_genetics_import(ctx, "dtc-a", "capture.json"))
+    assert dry["dry_run"] is True and dry["results"] == len(json.loads(_capture())["results"])
+    assert await _rows(gdb, "genetic_predispositions") == []  # a dry run stores nothing
+
+    real = json.loads(await tp.dtc_genetics_import(ctx, "dtc-a", "capture.json", dry_run=False))
+    assert real["dry_run"] is False and real.get("ok") is True
+    assert await _rows(gdb, "genetic_test_snapshots")
+
+    for bad in ("../capture.json", "/etc/passwd", ".hidden", ""):
+        out = json.loads(await tp.dtc_genetics_import(ctx, "dtc-a", bad))
+        assert out["error"] in {"bad_file_name"}, bad
+    missing = json.loads(await tp.dtc_genetics_import(ctx, "dtc-a", "nope.json"))
+    assert missing["error"] == "file_not_found"
+    other = json.loads(await tp.dtc_genetics_import(ctx, "dtc-b", "capture.json"))
+    assert other["error"] == "patient_not_allowed"
+    (tmp_path / "broken.json").write_bytes(b'{"a": 1, "a": 2}')
+    broken = json.loads(await tp.dtc_genetics_import(ctx, "dtc-a", "broken.json"))
+    assert broken == {"error": "invalid_capture", "capture_error": "duplicate_key"}
