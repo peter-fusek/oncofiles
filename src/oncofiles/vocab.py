@@ -1189,6 +1189,8 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "manufacturer": ("Výrobca", "Manufacturer"),
         "expert": ("Odborník", "Expert"),
         "home_centre": ("Domovské centrum", "Home centre"),
+        "second_opinion": ("Druhý názor", "Second opinion"),
+        "tumor_board": ("Onkologická komisia (tumor board)", "Tumour board"),
     },
     "outreach_channel": {
         "email": ("E-mail", "E-mail"),
@@ -1197,6 +1199,7 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "letter": ("List", "Letter"),
         "in_person": ("Osobne", "In person"),
         "video_call": ("Videohovor", "Video call"),
+        "linkedin": ("LinkedIn", "LinkedIn"),
         "other": ("Iné", "Other"),
     },
     "outreach_contact_status": {
@@ -1339,6 +1342,9 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "digest": ("Prehľad spracovania", "Processing digest"),
         "attention": ("Dokumenty na kontrolu", "Documents to review"),
         "reauth": ("Znova pripojiť Google Drive", "Reconnect Google Drive"),
+        "nudge_drive": ("Pripomienka: pripojiť Drive", "Reminder: connect Drive"),
+        "nudge_documents": ("Pripomienka: prvé dokumenty", "Reminder: first documents"),
+        "nudge_ask": ("Pripomienka: spýtať sa", "Reminder: ask a question"),
     },
     "patient_member_role": {
         "viewer": ("Len na čítanie", "Read-only"),

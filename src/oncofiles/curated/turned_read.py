@@ -43,7 +43,7 @@ import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from oncofiles.curated import ocr_markers, orientation
+from oncofiles.curated import llm, ocr_markers, orientation
 
 SIDEWAYS = (90, 270)
 UPSIDE_DOWN = 180
@@ -80,6 +80,8 @@ def _own_text(reading: str | None) -> str:
     if text.lower().startswith("[handwritten]"):
         text = text.split("\n", 1)[1] if "\n" in text else ""
     text = ocr_markers.strip_charts(text).replace(ocr_markers.CHART_PLACEHOLDER, "")
+    # a model echo of our own control token is never page text (2026-12-15)
+    text = text.replace(llm.REASONING_OFF_MARKER, "")
     return ocr_markers.strip_rotation_markers(text)
 
 
@@ -109,6 +111,8 @@ def new_lines(turned: str | None, known: list[str]) -> list[str]:
 
 def _candidate(reading: str | None, known: list[str], upright_chars: int) -> list[str]:
     """The lines one turned reading adds, or [] when a guard refuses it."""
+    if llm.REASONING_OFF_MARKER in (reading or ""):
+        return []  # the model echoed its system message: nothing of it is a reading
     if upright_chars >= FENCE_MIN_UPRIGHT_CHARS and not ocr_markers.has_rotated_region(reading):
         return []  # it read the sideways rest of the page too: nothing is trusted
     lines = new_lines(reading, known)

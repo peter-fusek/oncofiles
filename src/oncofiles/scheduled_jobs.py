@@ -41,6 +41,7 @@ from oncofiles import (
     gmail_import,
     holding_loops,
     inbound_loop,
+    lifecycle_nudges,
     llm_usage,
     memory_check_loop,
     oauth_cleanup_loop,
@@ -262,6 +263,18 @@ CATALOGUE: dict[str, tuple[str, str, str, str, str]] = {
         "Jednorazový import z Drive po štarte servera",
         "One-off Drive import after the server starts",
     ),
+    # Lifespan loop (oncofiles.lifecycle_nudges), maintainer request 2026-12-15.
+    lifecycle_nudges.JOB_ID: (
+        "infra",
+        "Pripomienky ďalšieho kroku",
+        "Next-step reminders",
+        "Jeden krátky e-mail na chýbajúci krok (pripojiť Drive, prvé dokumenty, prvá otázka), "
+        "každý najviac raz; riadi LIFECYCLE_NUDGES_ENABLED (predvolene vypnuté) "
+        "(beží aj pri SYNC_ENABLED=false)",
+        "One short e-mail per missing step (connect Drive, first documents, first question), "
+        "each at most once; controlled by LIFECYCLE_NUDGES_ENABLED (off by default) "
+        "(runs regardless of SYNC_ENABLED)",
+    ),
     # Lifespan loop (oncofiles.gmail_import), not an APScheduler job (#1316); it
     # replaced the retired gmail_sync / gmail_startup_sync jobs.
     gmail_import.JOB_ID: (
@@ -341,6 +354,7 @@ INTERVAL_LOOPS = {
     **calendar_import.JOBS,
     **withings.JOBS,
     **llm_usage.JOBS,
+    **lifecycle_nudges.JOBS,
 }
 BACKGROUND_LOOP_JOBS = {erase_retention.JOB_ID, *INTERVAL_LOOPS}
 
