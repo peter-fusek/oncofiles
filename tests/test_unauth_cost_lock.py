@@ -34,6 +34,7 @@ from __future__ import annotations
 import ast
 from collections import defaultdict
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 
@@ -1126,7 +1127,7 @@ async def test_oauth_authorize_allows_caregiver_cookie(http_mode, db, monkeypatc
     )
     resp = await server.oauth_authorize(req)
     assert resp.status_code in (302, 307), resp.status_code
-    assert "accounts.google.com" in resp.headers["location"]
+    assert urlparse(resp.headers["location"]).hostname == "accounts.google.com"
 
 
 async def test_logout_never_revokes_a_forged_token(http_mode, db):
