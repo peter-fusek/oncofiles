@@ -423,16 +423,25 @@ TEXT_REVIEW_SEED_RUNS = 30
 
 
 def _remember_text_reviews(pid: str, report: dict | None) -> None:
-    from oncofiles.curated.runner import folder_hold_types, text_review_key
+    from oncofiles.curated.contract import family_digest
+    from oncofiles.curated.runner import family_hold, folder_hold_types, text_review_key
 
     for d in (report or {}).get("documents", []):
         ts = d.get("text_source")
         if d.get("result") == "review_needed" and ts:
+            # a hold only for naming another person keys on the family line it
+            # was judged against; a report written before the line existed had none
+            held_family = (
+                str(d.get("family_digest") or family_digest(frozenset()))
+                if family_hold(d.get("reasons"))
+                else None
+            )
             key = text_review_key(
                 ts.get("id"),
                 ts.get("modified"),
                 d.get("source"),
                 needs_folders=folder_hold_types(d.get("reasons")),
+                family_digest_held=held_family,
             )
             _text_reviews.setdefault(pid, set()).add(key)
 
