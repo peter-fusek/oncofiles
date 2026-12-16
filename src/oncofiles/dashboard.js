@@ -193,6 +193,29 @@
       setDashLang(dashLang === 'sk' ? 'en' : 'sk');
     }
 
+    // data-html i18n strings (sign-in legal line, bug paste zone) hold text and
+    // same-site links only. They are parsed in an inert document and rebuilt node
+    // by node: text as text, <a> only with a site-relative href, anything else as
+    // its text. No markup from an attribute is ever assigned as HTML (CodeQL
+    // js/xss-through-dom).
+    function renderI18nHtml(el, text) {
+      var doc = new DOMParser().parseFromString('<body>' + text + '</body>', 'text/html');
+      while (el.firstChild) el.removeChild(el.firstChild);
+      Array.prototype.forEach.call(doc.body.childNodes, function(node) {
+        if (node.nodeType === 1 && node.tagName === 'A') {
+          var href = node.getAttribute('href') || '';
+          if (href.charAt(0) === '/' && href.charAt(1) !== '/' && href.indexOf('\\') === -1) {
+            var a = document.createElement('a');
+            a.setAttribute('href', href);
+            a.textContent = node.textContent;
+            el.appendChild(a);
+            return;
+          }
+        }
+        el.appendChild(document.createTextNode(node.textContent));
+      });
+    }
+
     function applyDashLang() {
       document.documentElement.lang = dashLang;
       var skBtn = document.getElementById('lang-btn-sk');
@@ -207,7 +230,7 @@
         var text = dashLang === 'sk' ? el.getAttribute('data-sk')
           : el.getAttribute('data-en');
         if (el.hasAttribute('data-html')) {
-          el.innerHTML = text;  // safe: only hardcoded i18n strings, no user input
+          renderI18nHtml(el, text);
         } else {
           el.textContent = text;
         }
@@ -385,7 +408,9 @@
           applyServerLang(data.ui_lang, data.ui_lang_source);
           // #898: the session cookie is set now; finish the connector's OAuth flow.
           var back = safeAuthorizeNext(authorizeNext);
-          if (back) { window.location.replace(back); return; }
+          // The target is always this site's /authorize: a constant path plus the
+          // validated query string (CodeQL js/client-side-unvalidated-url-redirection).
+          if (back) { window.location.replace('/authorize' + back.slice('/authorize'.length)); return; }
           showDashboard();
         })
         .catch(function(e) {
