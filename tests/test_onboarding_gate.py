@@ -28,6 +28,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+from urllib.parse import urlparse
 
 import pytest
 
@@ -544,7 +545,7 @@ async def test_oauth_authorize_existing_link_may_reconsent(http, gate, db):
     )
     resp = await http.oauth_authorize(req)
     assert resp.status_code in (302, 307), resp.body
-    assert "accounts.google.com" in resp.headers["location"]
+    assert urlparse(resp.headers["location"]).hostname == "accounts.google.com"
 
 
 @pytest.mark.parametrize(("mode", "email"), [("invite", INVITED), ("open", CARER)])
