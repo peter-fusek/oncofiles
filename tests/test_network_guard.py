@@ -96,6 +96,7 @@ def test_what_counts_as_loopback():
 def test_tls_connect_is_refused(expect_blocked):
     """An HTTPS client ends in ``SSLSocket.connect`` → ``socket.socket.connect``."""
     ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     raw = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     tls = ctx.wrap_socket(raw, server_hostname=OUTSIDE_NAME, do_handshake_on_connect=False)
     with tls, pytest.raises(NetworkAccessBlockedError):

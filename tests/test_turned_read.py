@@ -353,3 +353,32 @@ def test_a_reocr_rewrite_drops_the_keys_of_the_earlier_reading():
     rr = reocr.Reread([MAIN], "vision2", "m")
     new = reocr.rewrite_sidecar(old, rr, previous_engine="", now=datetime(2031, 1, 2, tzinfo=UTC))
     assert "turned_tried_pages" not in new and "turned_read_pages" not in new
+
+
+# ── a model echo of our control token is never page text (2026-12-15) ─────
+
+
+def test_an_echoed_reasoning_marker_is_never_a_turned_reading(monkeypatch):
+    # A turned page with nothing to read: the model echoed the last line of its
+    # system message. Before the fix it passed both guards and was stored.
+    echo = f"{REGION}\n{llm.REASONING_OFF_MARKER}"
+    read, _ = _reader(monkeypatch, {90: echo, 270: echo, 180: echo})
+    answer = f"{MAIN}\n{REGION}"
+    out = turned_read.read_turned(b"page", answer, read)
+    assert not out.read and out.text == answer
+    assert llm.REASONING_OFF_MARKER not in out.text
+
+
+def test_strip_think_drops_an_echoed_reasoning_marker():
+    assert llm.strip_think(f"{llm.REASONING_OFF_MARKER}\nText strany") == "Text strany"
+    assert llm.strip_think(f"Riadok {llm.REASONING_OFF_MARKER}") == "Riadok"
+
+
+def test_a_turned_reading_holding_the_marker_is_refused_even_with_text(monkeypatch):
+    # (a) a reading that carries the echoed marker is never trusted, whatever
+    # else it holds; the upright page stays as it was.
+    tainted = f"{REGION}\n{llm.REASONING_OFF_MARKER}\n{MARGIN}"
+    read, _ = _reader(monkeypatch, {90: tainted, 270: tainted, 180: tainted})
+    answer = f"{MAIN}\n{REGION}"
+    out = turned_read.read_turned(b"page", answer, read)
+    assert not out.read and out.text == answer
