@@ -243,6 +243,30 @@ def _clean(value: str | None) -> str:
 
 # An ID-like digit run (accession / record / barcode numbers) in a subject (#919).
 _ID_RUN_RE = re.compile(r"\d{6,}")
+# A calendar year, optionally with the month word just before it, in a
+# subject (feedback 2026-12-15: a heard "chemo control November 2025" became
+# ``ChemoControlNov2025`` on a document of another month and year). The
+# document's date lives in the date field; a subject never repeats or
+# contradicts it. Month words are matched as CamelCase words after ``camel``
+# (folded): English names and abbreviations, Slovak and Czech names in their
+# nominative and genitive forms.
+_SUBJECT_MONTHS = sorted(
+    (
+        "January", "February", "March", "April", "May", "June", "July", "August",
+        "September", "October", "November", "December",
+        "Jan", "Feb", "Mar", "Apr", "Jun", "Jul", "Aug", "Sep", "Sept", "Oct", "Nov", "Dec",
+        "Januar", "Januara", "Februar", "Februara", "Marec", "Marca", "Aprila", "Maj", "Maja",
+        "Juna", "Jula", "Augusta", "Septembra", "Oktober", "Oktobra", "Novembra", "Decembra",
+        "Leden", "Ledna", "Unor", "Unora", "Brezen", "Brezna", "Duben", "Dubna", "Kveten",
+        "Kvetna", "Cerven", "Cervna", "Cervenec", "Cervence", "Srpen", "Srpna", "Zari",
+        "Rijen", "Rijna", "Listopad", "Listopadu", "Prosinec", "Prosince",
+    ),
+    key=len,
+    reverse=True,
+)  # fmt: skip
+_SUBJECT_YEAR_RE = re.compile(
+    r"(?:(?:" + "|".join(_SUBJECT_MONTHS) + r")|(?<!\d))(?:19|20)\d{2}(?!\d)"
+)
 
 
 def subject_token(value: str | None) -> str | None:
@@ -253,6 +277,8 @@ def subject_token(value: str | None) -> str | None:
 
     * free text → one CamelCase ASCII token (``camel``);
     * an ID-like digit run (six or more digits) is dropped wherever it stands;
+    * a calendar year (19xx / 20xx), with a month word right before it, is
+      dropped: the date belongs to the date field, never to the subject;
     * a leading digit run is dropped (``2. cyklus`` → ``Cyklus``), so an
       all-digit subject (``12``, ``2027``) leaves nothing and is omitted;
     * at most ``SUBJECT_MAX`` characters; ``Unknown`` or empty → None.
@@ -263,6 +289,7 @@ def subject_token(value: str | None) -> str | None:
     if token == UNKNOWN:
         return None
     token = _ID_RUN_RE.sub("", token)
+    token = _SUBJECT_YEAR_RE.sub("", token)
     token = re.sub(r"^\d+", "", token)[:SUBJECT_MAX]
     if not token or token == UNKNOWN:
         return None
