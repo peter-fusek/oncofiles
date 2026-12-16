@@ -3434,6 +3434,8 @@ async def curated_reocr_compare(
 _STATUS_KIND_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 # kinds whose DB row (curated_runs.trigger) the status may fall back to (#667)
 _DB_STATUS_KINDS = ("reocr", "reread")
+# Write jobs persist under a short trigger; read by id with the job kind (q1b ops 2026-12-16).
+_WRITE_ROW_KINDS = {"clinical": "clinical_extract", "lab": "lab_extract"}
 
 
 def _mismatch(kind: str, source: str, other: dict, *, run_row: bool) -> dict:
@@ -3453,17 +3455,20 @@ def _mismatch(kind: str, source: str, other: dict, *, run_row: bool) -> dict:
 async def _status_from_row(db, pid: str, run_row_id: int, kind: str | None) -> dict:
     """One persisted job row by id (#1240): a dry job report (``dry_report``)
     or a re-OCR / re-read row of this patient; any other row, a foreign or
-    unknown id, or another kind is ``state: none`` / ``not_found``."""
+    unknown id, or another kind is ``state: none`` / ``not_found``. A clinical
+    or lab WRITE job row reads as its job kind (``clinical_extract`` /
+    ``lab_extract``), so an older batch is readable after a restart."""
     from oncofiles.curated import dry_report
 
     row = await db.get_curated_run(int(run_row_id), patient_id=pid)
     trigger = (row or {}).get("trigger")
-    row_kind = (
-        ((row or {}).get("report") or {}).get("kind") if trigger == dry_report.TRIGGER else trigger
-    )
+    if trigger == dry_report.TRIGGER:
+        row_kind = ((row or {}).get("report") or {}).get("kind")
+    else:
+        row_kind = _WRITE_ROW_KINDS.get(trigger, trigger)
     if (
         row is None
-        or trigger not in (dry_report.TRIGGER, *_DB_STATUS_KINDS)
+        or trigger not in (dry_report.TRIGGER, *_DB_STATUS_KINDS, *_WRITE_ROW_KINDS)
         or (kind is not None and row_kind != kind)
     ):
         return {"state": "none", "kind": kind, "run_row_id": run_row_id, "result": "not_found"}
@@ -4535,6 +4540,8 @@ async def _clinical_job(
         if write
         else None
     )
+    if row_id is not None:
+        job["run_row_id"] = row_id  # read an older batch by id
     report: list[dict] = []
     births: set[str] = set()
     try:
@@ -5288,6 +5295,8 @@ async def _lab_job(
     row_id = (
         await db.insert_curated_run(patient_id=pid, dry_run=False, trigger="lab") if write else None
     )
+    if row_id is not None:
+        job["run_row_id"] = row_id  # read an older batch by id
     report: list[dict] = []
     births: set[str] = set()
     try:
