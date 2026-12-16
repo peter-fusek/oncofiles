@@ -1558,6 +1558,13 @@ def _exam_fact(r: dict, ids: dict) -> dict:
     out: dict = {"fact_id": ids.get(r["id"]), "document_id": r.get("source_document_id")}
     if r.get("page_number") is not None:
         out["page"] = r["page_number"]
+    # The fact's own day and where it came from (examination | printed |
+    # document | ...), so a reader can tell an examination-dated size from
+    # one that only borrowed its document's date. Absent when unknown.
+    if r.get("effective_at"):
+        out["date"] = r["effective_at"]
+    if date_source := _meta(r).get("date_source"):
+        out["date_source"] = date_source
     out["verification"] = r.get("verification")
     out.update(_llm_marks(r))
     return out
@@ -1633,7 +1640,8 @@ async def imaging_overview(ctx: Context, patient_slug: str | None = None) -> str
     never store it), ``candidate_same_as`` with ``match_reason`` /
     ``match_confidence`` (only possibly the same: never state it as the same)
     and ``lesion_links`` (each ``link_id`` for confirm_lesion_link). Every row
-    has its document, page, ``fact_id`` and verification. Read-only.
+    has its document, page, ``fact_id``, verification, ``date`` and
+    ``date_source`` (examination, printed, document, ...). Read-only.
 
     Args:
         patient_slug: Optional patient slug; defaults to the connection's
