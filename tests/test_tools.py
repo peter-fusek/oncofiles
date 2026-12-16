@@ -55,7 +55,13 @@ def _mock_ctx(
         files = MagicMock()
         files.download.return_value = b"fake-file-bytes"
     ctx = MagicMock()
-    ctx.request_context.lifespan_context = {"db": db, "files": files, "gdrive": gdrive}
+    ctx.request_context.lifespan_context = {
+        "db": db,
+        "files": files,
+        "gdrive": gdrive,
+        # the lifespan clients belong to the primary patient (security review)
+        "primary_patient_id": PRIMARY_TEST_UUID,
+    }
     return ctx
 
 

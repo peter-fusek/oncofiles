@@ -189,7 +189,7 @@ async def test_api_create_patient_inserts_t0_event_and_fires_notifier(db, monkey
 
     # Bypass the dashboard auth + rate-limit gates (out of scope for this test).
     monkeypatch.setattr(server, "_check_dashboard_auth", lambda req: None)
-    monkeypatch.setattr(server, "_check_rate_limit", lambda label: None)
+    monkeypatch.setattr(server, "_check_rate_limit", lambda label, **_kw: None)
     monkeypatch.setattr(server, "_get_dashboard_email", lambda req: "caregiver@example.com")
 
     request = _make_request(
