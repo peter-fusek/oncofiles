@@ -91,6 +91,10 @@ _share_codes: dict[str, dict] = {}
 
 # Rate limiter: {endpoint_key: [timestamp, ...]}
 _rate_limits: dict[str, list[float]] = {}
+# Security review 2026-12-15: patients one non-admin account may create
+# (in total, archived included, and within 24 h).
+MAX_PATIENTS_PER_ACCOUNT = 5
+MAX_PATIENTS_PER_ACCOUNT_DAY = 3
 _RATE_WINDOW = 60  # 1 minute window
 _RATE_LIMITS = {
     "share-link": 5,  # max 5 share codes per minute
@@ -105,7 +109,7 @@ _RATE_LIMITS = {
 
 
 def _check_rate_limit(key: str, *, request: Request | None = None) -> JSONResponse | None:
-    """Check rate limit for a given key. Per-IP for share-redeem, global otherwise.
+    """Check rate limit for a given key, per client IP when ``request`` is given.
 
     The bucket holds the timestamps of allowed requests within the rolling
     window. Each call: filter out expired timestamps, then either 429 (bucket
@@ -117,10 +121,19 @@ def _check_rate_limit(key: str, *, request: Request | None = None) -> JSONRespon
     every code path so the next call sees the count.
     """
     limit = _RATE_LIMITS.get(key, 60)
-    # Per-IP scoping for brute-force-sensitive endpoints
+    # Security review 2026-12-15: every bucket is per client IP (the real
+    # client behind Traefik, ``chat_dashboard.client_ip`` = the trusted-proxy
+    # rule), so ten anonymous requests a minute can no longer lock every
+    # Google sign-in, patient creation or OAuth start for all users. A call
+    # without a request keeps the old global bucket.
     rate_key = key
-    if request and key == "share-redeem":
-        client_ip = request.client.host if request.client else "unknown"
+    if request is not None:
+        from oncofiles import chat_dashboard
+
+        try:
+            client_ip = chat_dashboard.client_ip(request.scope)
+        except Exception:  # noqa: BLE001 - an unreadable peer shares one bucket
+            client_ip = "unknown"
         rate_key = f"{key}:{client_ip}"
     now = time.time()
     bucket = [t for t in _rate_limits.get(rate_key, []) if now - t < _RATE_WINDOW]
@@ -746,6 +759,9 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
             "db": db,
             "files": files,
             "gdrive": gdrive,
+            # security review 2026-12-15: whose Google grant the clients above
+            # hold; the tool helpers fall back to them only for this patient
+            "primary_patient_id": _primary_uuid,
             "oauth_folder_id": oauth_folder_id,
             "gdrive_folder_id": _get_sync_folder_id_from(oauth_folder_id),
             "started_at": started_at,
@@ -4995,9 +5011,9 @@ async def status(request: Request) -> JSONResponse:
                     google_services["drive"] = SCOPE_DRIVE in scopes
                     google_services["gmail"] = SCOPE_GMAIL in scopes
                     google_services["calendar"] = SCOPE_CALENDAR in scopes
-                    google_services["folder_id"] = (
-                        oauth_token.gdrive_folder_id or lifespan_ctx.get("gdrive_folder_id") or None
-                    )
+                    # security review 2026-12-15: never the primary patient's
+                    # folder id for another patient without a folder yet
+                    google_services["folder_id"] = oauth_token.gdrive_folder_id or None
                     google_services["folder_name"] = oauth_token.gdrive_folder_name
                     google_services["owner_email"] = oauth_token.owner_email
             except Exception:
@@ -6055,7 +6071,7 @@ async def dashboard_verify(request: Request) -> JSONResponse:
     ``oncofiles_session`` cookie (#529: the token is never in the body), or
     400/401/500.
     """
-    rate_err = _check_rate_limit("dashboard-verify")
+    rate_err = _check_rate_limit("dashboard-verify", request=request)
     if rate_err:
         return rate_err
 
@@ -6864,6 +6880,35 @@ async def api_cost_leaderboard(request: Request) -> JSONResponse:
         return JSONResponse({"error": "internal error"}, status_code=500)
 
 
+BUG_REPORTS_PER_DAY = 5
+_bug_reports: dict[str, list[float]] = {}
+
+
+def _bug_report_allowed(reporter: str) -> bool:
+    """At most ``BUG_REPORTS_PER_DAY`` reports per account in 24 h (memory)."""
+    from oncofiles.secrets_keys import caller_email_hash
+
+    key = caller_email_hash(reporter) or reporter
+    now = time.time()
+    recent = [t for t in _bug_reports.get(key, []) if now - t < 86_400]
+    if len(recent) >= BUG_REPORTS_PER_DAY:
+        _bug_reports[key] = recent
+        return False
+    recent.append(now)
+    _bug_reports[key] = recent
+    return True
+
+
+def _bug_text(value, limit: int) -> str:
+    """User text for an issue body, inert: backticks (which would close the
+    code fence), @-mentions, #-references and markdown images/links are
+    neutralised; control characters dropped; cut to ``limit``."""
+    text = "".join(c for c in str(value) if c in "\n\t" or c.isprintable())
+    text = text.replace("`", "\u02cb").replace("@", "@\u200b").replace("#", "#\u200b")
+    text = text.replace("![", "!\u200b[").replace("](", "]\u200b(")
+    return text[:limit]
+
+
 @mcp.custom_route("/api/bug-report", methods=["POST"])
 async def api_bug_report(request: Request) -> JSONResponse:
     """File a dashboard bug report as an issue in a **private** repository.
@@ -6886,13 +6931,18 @@ async def api_bug_report(request: Request) -> JSONResponse:
         return JSONResponse({"error": "bug reports are not configured"}, status_code=503)
 
     try:
+        # Security review 2026-12-15: a small daily cap per account, so one
+        # account cannot spam the private repo with the maintainer's token.
+        reporter = _get_dashboard_email(request) or "operator"
+        if not _bug_report_allowed(reporter):
+            return JSONResponse({"error": "bug_report_limit"}, status_code=429)
         body = await request.json()
-        title = str(body.get("title", "Dashboard bug report"))[:120]
-        description = str(body.get("description", ""))[:1000]
-        page_path = urlsplit(str(body.get("page_url", ""))).path[:200]  # no query / fragment
-        page_section = str(body.get("page_section", ""))[:80]
-        user_agent = str(body.get("user_agent", ""))[:100]
-        console_errors = str(body.get("console_errors", ""))[:1000]
+        title = _bug_text(body.get("title", "Dashboard bug report"), 120)
+        description = _bug_text(body.get("description", ""), 1000)
+        page_path = _bug_text(urlsplit(str(body.get("page_url", ""))).path, 200)
+        page_section = _bug_text(body.get("page_section", ""), 80)
+        user_agent = _bug_text(body.get("user_agent", ""), 100)
+        console_errors = _bug_text(body.get("console_errors", ""), 1000)
         # Deliberately ignored: body["screenshot"], body["page_state"] (patient data).
 
         def _esc(s: str) -> str:
@@ -7284,6 +7334,43 @@ def _parse_new_patient_context_fields(body: dict) -> tuple[dict, str | None]:
     return fields, None
 
 
+_patient_create_lock = asyncio.Lock()
+
+
+async def _patient_cap_refusal(db_inst, session_email, creator_is_admin) -> JSONResponse | None:
+    """Security review 2026-12-15: a non-admin account may create at most
+    ``MAX_PATIENTS_PER_ACCOUNT`` patients, ``MAX_PATIENTS_PER_ACCOUNT_DAY`` per
+    24 h. Without it one account could create patients by the thousand, each
+    sending a welcome and an admin note (Brevo's daily quota is shared by
+    every mail) and each bringing its own page budget on the shared model.
+    Call under ``_patient_create_lock``, right before the insert."""
+    if creator_is_admin or not session_email:
+        return None
+    from datetime import UTC, datetime, timedelta
+
+    from oncofiles.secrets_keys import caller_email_hash
+
+    ch = caller_email_hash(session_email)
+    if not ch:
+        return None
+    day_ago = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    total = await db_inst.count_patients_created_by(caller_hash=ch)
+    today = await db_inst.count_patients_created_by(caller_hash=ch, since=day_ago)
+    if total < MAX_PATIENTS_PER_ACCOUNT and today < MAX_PATIENTS_PER_ACCOUNT_DAY:
+        return None
+    logger.info("patient create: account cap reached (total=%d day=%d)", total, today)
+    return JSONResponse(
+        {
+            "error": "patient_limit_reached",
+            "error_sk": "Dosiahli ste počet pacientov pre jeden účet. "
+            "Napíšte nám, ak potrebujete viac.",
+            "error_en": "You have reached the number of patients for one "
+            "account. Write to us if you need more.",
+        },
+        status_code=429,
+    )
+
+
 @mcp.custom_route("/api/patients", methods=["POST"])
 async def api_create_patient(request: Request) -> JSONResponse:
     """Create a new patient. Requires bearer or dashboard session auth.
@@ -7316,7 +7403,7 @@ async def api_create_patient(request: Request) -> JSONResponse:
     gate_err = _dashboard_onboarding_refusal(request, "create_patient")
     if gate_err:
         return gate_err
-    rate_err = _check_rate_limit("patients")
+    rate_err = _check_rate_limit("patients", request=request)
     if rate_err:
         return rate_err
     try:
@@ -7367,8 +7454,33 @@ async def api_create_patient(request: Request) -> JSONResponse:
                 {"error": f"Patient '{patient_id}' already exists"}, status_code=409
             )
 
-        # Default caregiver_email to the signed-in user so they can see the patient
-        caregiver_email = body.get("caregiver_email") or _get_dashboard_email(request)
+        # Default caregiver_email to the signed-in user so they can see the patient.
+        # Security review 2026-12-15: a non-admin may name ONLY themself. Any
+        # other address would make that person a caregiver without their
+        # consent (their welcome@ mail handed into this patient, quarantine
+        # notices sent to them, this patient shown as theirs). Further
+        # caregivers need a verify-and-accept invitation (#1173 role reserved).
+        session_email = _get_dashboard_email(request)
+        _who, creator_is_admin = _dashboard_caller(request)
+        requested = str(body.get("caregiver_email") or "").strip()
+        if (
+            not creator_is_admin
+            and requested
+            and not (
+                session_email
+                and "," not in requested
+                and _email_matches_caregiver(session_email, requested)
+            )
+        ):
+            return JSONResponse(
+                {
+                    "error": "caregiver_email_must_be_you",
+                    "error_sk": "Ako opatrovateľa môžete zadať len svoju vlastnú adresu.",
+                    "error_en": "You can only name your own address as the caregiver.",
+                },
+                status_code=400,
+            )
+        caregiver_email = requested or session_email
         # Account language (maintainer request 2026-12-05): the caller's
         # account gets its initial guess if it has none; the patient's
         # language follows its first caregiver's explicit account choice.
@@ -7395,12 +7507,18 @@ async def api_create_patient(request: Request) -> JSONResponse:
         # The consent is the signed-in caller's: hash the session e-mail (None
         # for the operator's static bearer, which has no e-mail).
         _caller, caller_is_admin = _dashboard_caller(request)
-        created = await db_inst.insert_patient(
-            patient,
-            consent_version=patient_consent.CONSENT_VERSION,
-            consent_caller_hash=caller_email_hash(_get_dashboard_email(request) or ""),
-            consent_by_admin=caller_is_admin,
-        )
+        # Security review 2026-12-15: the per-account cap is checked and the
+        # patient inserted under one lock (no check-then-insert race).
+        async with _patient_create_lock:
+            cap = await _patient_cap_refusal(db_inst, session_email, creator_is_admin)
+            if cap is not None:
+                return cap
+            created = await db_inst.insert_patient(
+                patient,
+                consent_version=patient_consent.CONSENT_VERSION,
+                consent_caller_hash=caller_email_hash(_get_dashboard_email(request) or ""),
+                consent_by_admin=caller_is_admin,
+            )
         # No bearer token is minted here (#824): tokens are opt-in via
         # /api/patient-tokens. NB: `created.patient_id` is the UUID; the
         # request-body `patient_id` is the slug.
@@ -7543,7 +7661,7 @@ async def api_create_patient_token(request: Request) -> JSONResponse:
     err = _check_dashboard_auth(request)
     if err:
         return err
-    rate_err = _check_rate_limit("patient-tokens")
+    rate_err = _check_rate_limit("patient-tokens", request=request)
     if rate_err:
         return rate_err
     try:
@@ -9026,7 +9144,11 @@ async def api_apple_health_import(request: Request) -> JSONResponse:
         return _apple_health_response({"ok": False, "code": "import_running"})
     if not apple_health.claim_import_slot(patient_id):
         return busy
-    fh = apple_health.new_import_file()
+    try:
+        fh = apple_health.new_import_file()
+    except OSError:  # security review 2026-12-15: the data volume is low
+        apple_health.release_import_slot(patient_id)
+        return JSONResponse({"error": "storage_low"}, status_code=507)
     handed_over = False
     try:
         size = 0
@@ -10607,6 +10729,105 @@ async def api_exercise_program(request: Request) -> JSONResponse:
         return JSONResponse({"error": "internal error"}, status_code=500)
 
 
+@mcp.custom_route("/api/exercise-program/link", methods=["POST"])
+async def api_exercise_program_link(request: Request) -> JSONResponse:
+    """The caregiver links one of the patient's videos (or transcripts) to an
+    exercise by hand, or confirms a proposed link (#1353, maintainer request
+    2026-12-15: the name matcher found no link for the visit's videos).
+
+    Body ``{patient_id, prescription_id, document_id, unlink?}``. The same
+    guards as the confirm route (auth, Origin, ``_dashboard_body_patient``,
+    write refusal). The role follows the document's category (``video`` |
+    ``transcript``); any other document is 400 ``role_does_not_match_document``.
+    A link made here is confirmed. ``unlink: true`` soft-deletes the live link
+    of that exercise and document. A foreign or unknown id is the one
+    ``_patient_not_found()``. One ``activity_log`` row; logs codes only.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(
+        request, db_inst, str(body.get("patient_id") or "")
+    )
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    rid, did = body.get("prescription_id"), body.get("document_id")
+    if any(isinstance(v, bool) or not isinstance(v, int) or v <= 0 for v in (rid, did)):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    unlink = body.get("unlink") is True
+    from oncofiles.exercises import ExerciseError
+    from oncofiles.models import ActivityLogEntry
+    from oncofiles.secrets_keys import caller_email_hash
+
+    try:
+        if await db_inst.get_exercise_prescription(rid, patient_id=patient_id) is None:
+            return _patient_not_found()
+        doc = await db_inst.get_document(did, patient_id=patient_id)
+        if doc is None or doc.deleted_at is not None:
+            return _patient_not_found()
+        category = doc.category.value if doc.category else "other"
+        if category not in ("video", "transcript"):
+            return JSONResponse({"error": "role_does_not_match_document"}, status_code=400)
+        if unlink:
+            links = await db_inst.list_exercise_sources(
+                patient_id=patient_id, prescription_ids=[rid], role=category
+            )
+            removed = 0
+            for link in links:
+                if link["document_id"] == did:
+                    removed += await db_inst.unlink_exercise_source(
+                        link["id"], patient_id=patient_id, deleted_by="dashboard"
+                    )
+            status = "unlinked" if removed else "not_linked"
+        else:
+            await db_inst.link_exercise_source(
+                rid,
+                did,
+                patient_id=patient_id,
+                role=category,
+                is_confirmed=True,
+                created_by="dashboard",
+            )
+            status = "linked"
+    except ExerciseError as exc:
+        return JSONResponse({"error": exc.code}, status_code=400)
+    except Exception as exc:
+        logger.warning("API exercise link failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    caller_hash = caller_email_hash(_get_dashboard_email(request) or "")
+    try:
+        await db_inst.insert_activity_log(
+            ActivityLogEntry(
+                patient_id=patient_id,
+                session_id="dashboard",
+                agent_id="dashboard",
+                tool_name="exercise_link",
+                input_summary=json.dumps(
+                    {"prescription_id": rid, "document_id": did, "role": category}
+                ),
+                output_summary=json.dumps({"status": status}),
+                caller_email_hash=caller_hash or None,
+            )
+        )
+    except Exception as exc:  # noqa: BLE001 - the audit never changes the answer
+        logger.warning("exercise link: audit row failed (%s)", type(exc).__name__)
+    logger.info("exercise link: status=%s role=%s", status, category)
+    return JSONResponse({"status": status}, headers={"Cache-Control": "no-store"})
+
+
 @mcp.custom_route("/api/exercise-program/confirm", methods=["POST"])
 async def api_exercise_program_confirm(request: Request) -> JSONResponse:
     """The caregiver confirms one exercise "as is" or corrects its dose (#1353).
@@ -11421,7 +11642,7 @@ async def api_create_share_link(request: Request) -> JSONResponse:
     err = _check_dashboard_auth(request)
     if err:
         return err
-    rate_err = _check_rate_limit("share-link")
+    rate_err = _check_rate_limit("share-link", request=request)
     if rate_err:
         return rate_err
 
@@ -11533,7 +11754,7 @@ async def oauth_authorize(request: Request) -> JSONResponse:
         get_auth_url_for_scopes,
     )
 
-    rate_err = _check_rate_limit("oauth-authorize")
+    rate_err = _check_rate_limit("oauth-authorize", request=request)
     if rate_err:
         return rate_err
 
@@ -11654,7 +11875,7 @@ async def oauth_callback(request: Request) -> JSONResponse:
     )
     from oncofiles.oauth import exchange_code, verify_link_state
 
-    rate_err = _check_rate_limit("oauth-callback")
+    rate_err = _check_rate_limit("oauth-callback", request=request)
     if rate_err:
         return rate_err
 

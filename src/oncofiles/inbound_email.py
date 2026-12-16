@@ -1174,6 +1174,11 @@ def _brevo_fetcher(token: str, api_key: str, limit: int):
     async def fetch() -> bytes | None:
         import httpx
 
+        # security review 2026-12-15: checked again here, not only at parse
+        # time (a token with "../" would be normalised by httpx into another
+        # Brevo API path, sent with our api-key)
+        if not _DOWNLOAD_TOKEN_RE.match(token or ""):
+            return None
         url = BREVO_ATTACHMENT_URL.format(token=token)
         try:
             async with (

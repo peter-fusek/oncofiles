@@ -1285,6 +1285,7 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "zip_encrypted": ("ZIP je zašifrovaný", "Encrypted ZIP"),
         "zip_ratio": ("Podozrivo vysoká kompresia", "Suspicious compression ratio"),
         "xml_too_large": ("export.xml je príliš veľký", "export.xml too large"),
+        "xml_token_too_large": ("Príliš dlhý prvok v XML", "An XML element is too long"),
         "xml_malformed": ("Poškodené XML", "Malformed XML"),
         "not_an_apple_health_export": (
             "Nie je export z Apple Zdravia",

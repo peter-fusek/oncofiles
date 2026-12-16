@@ -82,7 +82,7 @@
       saveCalendarSelection: 1, stopCalendarSelection: 1,
       // #1353: confirming and correcting an exercise write (reading aloud is
       // local to the browser, so speakExercise is NOT here)
-      confirmExercise: 1, saveExerciseCorrection: 1,
+      confirmExercise: 1, saveExerciseCorrection: 1, saveExerciseLink: 1, unlinkExerciseVideo: 1,
       // #1408: archiving a registered artifact writes
       archiveArtifact: 1,
       // #1024: sendChat is NOT here: in the demo it answers from the scripted
@@ -5929,6 +5929,10 @@
       document.getElementById('wiz-dob').value = '';
       document.getElementById('wiz-diagnosis').value = '';
       document.getElementById('wiz-email').value = '';
+      // Security review 2026-12-15: only an admin may name another caregiver
+      // (the server refuses it for everyone else); the field is hidden then.
+      var emailField = document.getElementById('wiz-email').closest('.wizard-field');
+      if (emailField) emailField.hidden = !isGlobalAdmin;
       // #1136: the language of the patient's e-mails starts as the UI language.
       document.getElementById('wiz-lang').value = dashLang === 'en' ? 'en' : 'sk';
       document.getElementById('wiz-consent').checked = false;  // #857: consent is per patient
@@ -7332,6 +7336,7 @@
     var exerciseFor = null;
     var exerciseArmed = null;     // patient:id armed for confirm
     var exerciseEditing = null;   // id whose form is open
+    var exerciseLinking = null;   // id whose "link a video" picker is open
     var exerciseSpeaking = null;  // id being read aloud
     var EXERCISE_DOSE_FIELDS = [
       ['sets', 'Série', 'Sets', ''],
@@ -7581,7 +7586,13 @@
       if (chip) actions.appendChild(chip);
       (ex.videos || []).forEach(function (v) {
         var c = exerciseLinkChip(v, 'Video', 'Video');
-        if (c) actions.appendChild(c);
+        if (!c) return;
+        actions.appendChild(c);
+        if (!isAdminMode) {
+          var un = exerciseButton('Odpojiť', 'Unlink', 'unlinkExerciseVideo|' + String(ex.id) + '|' + String(v.document_id));
+          un.classList.add('exercise-unlink');
+          actions.appendChild(un);
+        }
       });
       (ex.transcripts || []).forEach(function (t) {
         if ((ex.source_ref || {}).document_id === t.document_id) return;  // already the source chip
@@ -7600,8 +7611,12 @@
           actions.appendChild(exerciseButton('Potvrdiť', 'Confirm', 'confirmExercise|' + String(ex.id) + '|@this'));
         }
         actions.appendChild(exerciseButton('Upraviť', 'Edit', 'editExercise|' + String(ex.id)));
+        if (exerciseVideoDocs().length) {
+          actions.appendChild(exerciseButton('Pripojiť video', 'Link a video', 'openExerciseLink|' + String(ex.id)));
+        }
       }
       li.appendChild(actions);
+      if (!isAdminMode && exerciseLinking === ex.id) li.appendChild(exerciseLinkForm(ex));
       if (!isAdminMode && exerciseEditing === ex.id) li.appendChild(exerciseEditForm(ex));
       return li;
     }
@@ -7820,6 +7835,96 @@
         }
       }
       rerenderExercises();
+    }
+
+    /** The patient's videos in the document list, newest first (#1353 manual links). */
+    function exerciseVideoDocs() {
+      return (docsData || []).filter(function (d) { return d && d.category === 'video' && /^\d+$/.test(String(d.id)); })
+        .slice().sort(function (a, b) { return String(b.document_date || '').localeCompare(String(a.document_date || '')); });
+    }
+
+    function exerciseLinkForm(ex) {
+      var form = document.createElement('div');
+      form.className = 'exercise-edit';
+      form.id = 'exercise-link-' + String(ex.id);
+      var label = document.createElement('label');
+      var span = document.createElement('span');
+      setI18n(span, 'Video', 'Video');
+      label.appendChild(span);
+      var sel = document.createElement('select');
+      sel.id = 'exercise-link-select-' + String(ex.id);
+      var linked = {};
+      (ex.videos || []).forEach(function (v) { linked[String(v.document_id)] = true; });
+      exerciseVideoDocs().forEach(function (d) {
+        if (linked[String(d.id)]) return;
+        var o = document.createElement('option');
+        o.value = String(d.id);
+        o.textContent = (d.document_date || '') + ' · ' + String(d.filename || '').slice(0, 60);
+        sel.appendChild(o);
+      });
+      label.appendChild(sel);
+      form.appendChild(label);
+      form.appendChild(exerciseButton('Pripojiť', 'Link', 'saveExerciseLink|' + String(ex.id) + '|@this'));
+      form.appendChild(exerciseButton('Zrušiť', 'Cancel', 'cancelExerciseLink'));
+      return form;
+    }
+
+    function openExerciseLink(id) {
+      if (isAdminMode) return;
+      exerciseLinking = Number(id);
+      exerciseStatus('', '');
+      rerenderExercises();
+      var sel = document.getElementById('exercise-link-select-' + String(exerciseLinking));
+      if (sel) sel.focus();
+    }
+
+    function cancelExerciseLink() {
+      exerciseLinking = null;
+      rerenderExercises();
+    }
+
+    async function postExerciseLink(payload) {
+      payload.patient_id = currentPatientId;
+      var resp = await fetch('/api/exercise-program/link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (resp.status === 401) { logout(); return null; }
+      return { ok: resp.ok, status: resp.status };
+    }
+
+    async function saveExerciseLink(id, btn) {
+      if (isAdminMode || !currentPatientId) return;
+      var sel = document.getElementById('exercise-link-select-' + String(id));
+      var docId = sel ? Number(sel.value) : 0;
+      if (!docId) { exerciseStatus('Vyberte video.', 'Choose a video.'); return; }
+      if (btn) btn.disabled = true;
+      try {
+        var res = await postExerciseLink({ prescription_id: Number(id), document_id: docId });
+        if (!res) return;
+        if (!res.ok) { exerciseStatus('Pripojenie sa nepodarilo.', 'Linking failed.'); return; }
+        exerciseLinking = null;
+        exerciseStatus('Video je pripojené k cviku.', 'The video is linked to the exercise.');
+        await loadExerciseProgram();
+      } catch (e) {
+        exerciseStatus('Pripojenie sa nepodarilo.', 'Linking failed.');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function unlinkExerciseVideo(id, docId) {
+      if (isAdminMode || !currentPatientId) return;
+      try {
+        var res = await postExerciseLink({ prescription_id: Number(id), document_id: Number(docId), unlink: true });
+        if (!res) return;
+        if (!res.ok) { exerciseStatus('Odpojenie sa nepodarilo.', 'Unlinking failed.'); return; }
+        exerciseStatus('Video je odpojené.', 'The video is unlinked.');
+        await loadExerciseProgram();
+      } catch (e) {
+        exerciseStatus('Odpojenie sa nepodarilo.', 'Unlinking failed.');
+      }
     }
 
     async function postExercise(payload) {

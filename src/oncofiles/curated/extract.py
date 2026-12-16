@@ -811,6 +811,12 @@ def extract(
         if ext in IMAGE_EXTS:
             if reason := llm_input.pre_extraction_exclusion(name, mime_type):
                 return _excluded(reason, 1)
+            # security review 2026-12-15: a decompression bomb (a small file
+            # declaring a huge canvas) is never decoded; unknown size = refused
+            from oncofiles import image_header
+
+            if image_header.too_large(content):
+                return Extraction("", "none", 1, "-", error="image_too_large: not decoded")
             png, hint = _prepare_image(content, ext)
             return _vision_extraction([png], 1, [hint])
     except llm.LocalLLMError as exc:
