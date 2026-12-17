@@ -317,6 +317,25 @@ def _image_pixels(data: bytes, mime: str) -> int | None:
 
 
 def render_first_page(data: bytes, mime: str, width_px: int) -> bytes | None:
+    """``render_first_page_inprocess`` in the ``pdf_child`` process (security
+    review 2026-12-15: a crafted page never freezes the server); None on any
+    refusal, timeout or limit. In-process only with ``PDF_RENDER_ISOLATION=off``."""
+    import base64
+
+    from oncofiles.curated import pdf_child
+
+    if not pdf_child.enabled():
+        return render_first_page_inprocess(data, mime, width_px)
+    try:
+        out = pdf_child.run("thumb", data, mime=mime, width=int(width_px))
+    except pdf_child.IsolatedRenderError as exc:
+        logger.info("thumbnail: isolated render refused (%s)", exc.code)
+        return None
+    jpeg = out.get("jpeg")
+    return base64.b64decode(jpeg) if jpeg else None
+
+
+def render_first_page_inprocess(data: bytes, mime: str, width_px: int) -> bytes | None:
     """Page 1 of a PDF (or the photo) as a JPEG about ``width_px`` wide, or
     None. Local PyMuPDF only; a photo over ``FALLBACK_MAX_PIXELS``, an
     encrypted PDF or anything unreadable gives None."""
