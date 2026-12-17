@@ -648,6 +648,19 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
         ),
     )
 
+    # Next-step reminder e-mails (maintainer request 2026-12-15); a pass reads
+    # nothing while LIFECYCLE_NUDGES_ENABLED is off (default). One per process.
+    from oncofiles.lifecycle_nudges import JOB_ID as LIFECYCLE_NUDGES_JOB
+    from oncofiles.lifecycle_nudges import lifecycle_nudges_loop
+
+    lifecycle_nudges_task, _ = scheduler_singleton.ensure_background_loop(
+        LIFECYCLE_NUDGES_JOB,
+        lambda: asyncio.create_task(
+            # literal job name: the #925 lock reads it (== LIFECYCLE_NUDGES_JOB, tested)
+            local_only_task("lifecycle_nudges", lifecycle_nudges_loop)(db, _sync_semaphore)
+        ),
+    )
+
     # #1317: Google Calendar as a visit source (the caregiver's chosen calendars
     # -> encounters, syncToken, local only). The loop always runs, but a pass
     # reads nothing while GMAIL_CALENDAR_ENABLED is off (default). It is the only
@@ -791,6 +804,7 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
             (MEMORY_CHECK_JOB, memory_check_task),
             (AUTO_EXTRACT_JOB, auto_extract_task),
             (GMAIL_IMPORT_JOB, gmail_import_task),
+            (LIFECYCLE_NUDGES_JOB, lifecycle_nudges_task),
             (CALENDAR_IMPORT_JOB, calendar_import_task),
             (WITHINGS_PULL_JOB, withings_task),
             (LLM_USAGE_FLUSH_JOB, llm_usage_task),
