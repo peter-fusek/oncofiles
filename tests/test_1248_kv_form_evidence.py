@@ -211,7 +211,7 @@ def test_the_clinical_default_of_evidence_match_is_unchanged():
 
 
 def test_the_prompt_teaches_the_form():
-    assert llm_extract.EXTRACTOR_VERSION == "llm-extract-v12"
+    assert llm_extract.EXTRACTOR_VERSION == "llm-extract-v13"
     assert "one field per line" in llm_extract.SYSTEM_PROMPT
     forms = [facts for _t, page, facts in llm_extract.EXAMPLES if "LOINC:" in page]
     assert len(forms) == 1

@@ -1703,7 +1703,9 @@ last visits, upcoming planned dates.
 
 ``diagnoses_and_markers`` lists conditions (printed text, code, stage) and
 biomarker / genomic results, each with its verification, document and
-page. ``latest_device_values`` is the newest value per code a device
+page (a biomarker: the newest per code; a genetic variant: one row per
+distinct printed result, so two variants of one gene both show).
+``latest_device_values`` is the newest value per code a device
 measured (``method: device``, ``device_source``, ``device``; #1304).
 Every row says how it was obtained (``method``, ``verification_label``):
 ``llm-clinical`` rows were read by the local model and only their text was

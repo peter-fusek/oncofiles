@@ -475,7 +475,7 @@ def classify(
     subject = subject_token(_text(raw, "subject"))
     if subject and subject not in known:
         flags.append(f"new Subject value {subject!r} (not in README)")
-    other = other_person_named(contract.patient_display, text)
+    other = other_person_named(contract.patient_display, text, contract.family_names)
     if other:
         reasons.append(f"document names another person ({other}), not {contract.patient_display}")
     fields = NameFields(
