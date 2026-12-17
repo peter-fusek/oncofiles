@@ -565,6 +565,8 @@ class DenseChunk:
     # a result-like segment (a sampling line with a sample number) and their
     # label prefix prints no date
     context_dropped_dated_result: int = 0
+    # such lines whose dated piece (``dated_head``) went into Context instead
+    context_dated_head: int = 0
 
 
 def result_like(segment: str) -> bool:
@@ -697,7 +699,7 @@ def split_by_density(
                 )
             )
             continue
-        dropped_long = dropped_long_multi = dropped_dated_result = 0
+        dropped_long = dropped_long_multi = dropped_dated_result = dated_heads = 0
         for j in range(first_line):
             line = lines[j].strip()
             if not line:
@@ -715,6 +717,9 @@ def split_by_density(
                         dropped_long_multi += _multi_date(line)
             elif prefixes[j] and _PRINTED_DATE.search(prefixes[j]):
                 context.append(prefixes[j] + ":")
+            elif head := dated_head(line):
+                context.append(head)  # #1426: the date of a sampling line
+                dated_heads += 1
             elif _PRINTED_DATE.search(line):
                 dropped_dated_result += 1
         if first_start > 0 and prefixes[first_line]:
@@ -733,9 +738,42 @@ def split_by_density(
                 context_dropped_long_multi_date=dropped_long_multi,
                 context_cut=cut,
                 context_dropped_dated_result=dropped_dated_result,
+                context_dated_head=dated_heads,
             )
         )
     return out
+
+
+_DATED_HEAD_MAX_WORDS = 4  # label words kept in front of the date
+
+
+def dated_head(line: str) -> str | None:
+    """The dated piece of a line that also holds a result-like segment
+    (#1426: "Odobraté 3.5.2027 07:40 vzorka 4417", whose sample number made
+    the whole line a result line, so later chunks lost the page's date): the
+    LAST printed date with a clock time right after it, and up to
+    ``_DATED_HEAD_MAX_WORDS`` words before it that hold no digit. Generic
+    shapes only (dates, times, digits), no label words. None when the line
+    prints no date or the piece would be result-like or too long."""
+    matches = list(_PRINTED_DATE.finditer(line))
+    if not matches:
+        return None
+    last = matches[-1]
+    end = last.end()
+    clock = re.match(r"\s*,?\s*(\d{1,2}:\d{2}(?::\d{2})?)(?!\d)", line[end:])
+    if clock:
+        end += clock.end()
+    words = line[: last.start()].split()
+    kept: list[str] = []
+    for word in reversed(words):
+        if len(kept) == _DATED_HEAD_MAX_WORDS or any(c.isdigit() for c in word):
+            break
+        kept.insert(0, word)
+    head = " ".join([*kept, line[last.start() : end].strip()]).strip()
+    probe = " ".join([*kept, last.group(0)])  # the clock time is no result
+    if not head or len(head) > _CONTEXT_MAX_CHARS or result_like(probe):
+        return None
+    return head
 
 
 def _multi_date(line: str) -> bool:
@@ -770,6 +808,7 @@ def context_diag(chunk: DenseChunk) -> dict:
         "context_dropped_long_multi_date": chunk.context_dropped_long_multi_date,
         "context_cut": chunk.context_cut,
         "context_dropped_dated_result": chunk.context_dropped_dated_result,
+        "context_dated_head": chunk.context_dated_head,
     }
 
 
