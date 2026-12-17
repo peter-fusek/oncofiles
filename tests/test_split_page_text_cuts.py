@@ -117,35 +117,43 @@ def test_cut_on_line_boundary(text: str, description: str) -> None:
     """
     result = split_page_text(text)
     assert result is not None, f"expected a split for {description!r}"
-    _chunk1, chunk2 = result
-    # The first line of chunk2 must appear as a complete line in the original.
-    assert chunk2.split("\n")[0] in text, f"cut falls inside a line for {description!r}"
+    chunk1, _chunk2 = result
+    lines = text.split("\n")
+    k = len(chunk1.split("\n"))
+    assert chunk1 == "\n".join(lines[:k]), f"cut falls inside a line for {description!r}"
 
 
 # ── blank-line preference near middle ─────────────────────────────────────
+# Lines of equal length; the blank line sits inside the 30-70 % window but
+# NOT at the exact middle, so the plain closest-to-middle boundary differs
+# from the preferred cut right after the blank line.
+
+_ROW = "Výsledok riadok 2027"
+
+
+def _page_with_blank_at(index: int, count: int = 10) -> str:
+    lines = [f"{_ROW} {i}" for i in range(count)]
+    lines.insert(index, "")
+    return "\n".join(lines)
+
 
 _BLANK_PREFERENCE_CASES = (
-    # Has a blank line near the middle → should cut after it
-    ("A\nB\n\nC\nD", "blank near middle"),
-    ("1\n2\n3\n\n5\n6", "blank in second half"),
+    (4, "blank before the middle"),
+    (6, "blank after the middle"),
 )
 
 
-@pytest.mark.parametrize("text,description", _BLANK_PREFERENCE_CASES)
-def test_blank_line_near_middle_prefered(text: str, description: str) -> None:
-    """A blank line near the middle is preferred over a plain line boundary.
-
-    The source code prefers cuts where ``not filled[i - 1]`` (the line before
-    the cut is blank).  When no preferred cut exists, it falls back to the
-    closest-to-middle line boundary.
-
-    This case exposes real behaviour: for very short texts the preferred
-    window (30-70 % of total characters) may not contain a blank line, so
-    the fallback is used instead.  Marked xfail until the window logic is
-    revisited (#773).
-    """
+@pytest.mark.parametrize("blank_index,description", _BLANK_PREFERENCE_CASES)
+def test_blank_line_near_middle_preferred(blank_index: int, description: str) -> None:
+    """The cut falls right after a blank line in the 30-70 % window, even
+    when another line boundary is closer to the middle."""
+    text = _page_with_blank_at(blank_index)
+    lines = text.split("\n")
     result = split_page_text(text)
     assert result is not None, f"expected a split for {description!r}"
+    chunk1, chunk2 = result
+    assert chunk1 == "\n".join(lines[: blank_index + 1]), description
+    assert chunk2 == "\n".join(lines[blank_index + 1 :]), description
 
 
 # ── heading starts second chunk near middle ───────────────────────────────
@@ -194,7 +202,7 @@ _SLOVAK_PAGE = (
     "Oddelenie laboratórnej medicíny\n"
     "\n"
     "Dátum odberu: 12.3.2027\n"
-    "Pacient: Ján Novák\n"
+    "Pacient: Testová Jana\n"
     "\n"
     "Biochémia:\n"
     "Glukóza (nalačno): 5,2 mmol/l  3,9-6,1\n"
@@ -228,7 +236,7 @@ _SLOVAK_PAGE = (
     "Horčík: 0,82 mmol/l  0,70-1,00\n"
     "\n"
     "Záver: Všetky hodnoty v normálnych rozmedziach.\n"
-    "Lekár: MUDr. Eva Kováčová\n"
+    "Lekár: MUDr. Vymyslená Eva\n"
 )
 
 
@@ -248,9 +256,10 @@ def test_slovak_lab_page_40_lines() -> None:
         "rejoin invariant failed for the Slovak page"
     )
 
-    # The cut does not fall inside a line: chunk2 starts with a complete
-    # original line.
-    assert chunk2.split("\n")[0] in _SLOVAK_PAGE, "cut falls inside a line on the Slovak page"
+    # The cut does not fall inside a line: chunk1 is exactly the first k lines.
+    lines = _SLOVAK_PAGE.split("\n")
+    k = len(chunk1.split("\n"))
+    assert chunk1 == "\n".join(lines[:k]), "cut falls inside a line on the Slovak page"
 
     # The Slovak page has 40 lines; verify the count
     line_count = len(_SLOVAK_PAGE.split("\n"))
