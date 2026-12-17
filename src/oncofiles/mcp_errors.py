@@ -257,6 +257,10 @@ REASONS: dict[str, ErrorCode] = {
     "archived": E.PRECONDITION_FAILED,
     "demo_read_only": E.TOOL_NOT_AVAILABLE,
     "feature_disabled": E.FEATURE_DISABLED,
+    "patient_not_allowed": E.FEATURE_DISABLED,  # #1456: patient not on the allowlist
+    "file_not_found": E.NOT_FOUND,  # #1456: operator import file missing
+    "bad_file_name": E.INVALID_PARAMETER,  # #1456: not a plain file name
+    "invalid_capture": E.INVALID_PARAMETER,  # #1456: a DTC capture file refused
     "human_approval_required": E.HUMAN_APPROVAL_REQUIRED,
     "key_scope_insufficient": E.SCOPE_INSUFFICIENT,
     "not_found": E.NOT_FOUND,
