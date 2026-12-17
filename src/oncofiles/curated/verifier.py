@@ -944,6 +944,10 @@ def vocab_check(
     return row, value_canonical, reasons
 
 
+# the source reason of a recorded visit (``curated.transcript.SOURCE_REASON``)
+SPOKEN_REASON = "spoken_transcript"
+
+
 def verify(  # noqa: PLR0912, PLR0915
     cand: dict,
     *,
@@ -1008,6 +1012,10 @@ def verify(  # noqa: PLR0912, PLR0915
         reasons.append(REASONING_CHANNEL_REASON)
 
     numeric = bool(_NUMERIC.fullmatch(value))
+    if numeric and source_reason == SPOKEN_REASON and "value_not_in_evidence" in reasons:
+        # a value said in words or as a range ("štyri celé dva", "okolo päť")
+        # is never turned into a number (#1495): the model's reading stays text
+        numeric = False
     value_num = _num(value) if numeric else None
 
     # date
