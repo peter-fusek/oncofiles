@@ -683,3 +683,17 @@ _ARTIFACT_SOURCE_PURPOSE = b"oncofiles.artifact_source.v1"
 def artifact_source_key() -> bytes:
     """32-byte AES-GCM key of ``artifact_versions.source_enc``."""
     return hmac.new(holding_store_key(), _ARTIFACT_SOURCE_PURPOSE, hashlib.sha256).digest()
+
+
+# #1455 / #1456 direct-to-consumer genetics (personal use): the whole uploaded
+# capture (rsIDs and genotypes included, maintainer decision 2026-12-16) is kept
+# only AES-GCM sealed in ``genetic_test_snapshots.payload_enc``. The key derives
+# from the MANDATORY ``HOLDING_STORE_SECRET`` (never from the bearer, so not a
+# BEARER_DERIVED_KEYS entry) with its own purpose string. Unset = the import is
+# off (fail closed, nothing is ever stored in clear).
+_DTC_GENETICS_PAYLOAD_PURPOSE = b"oncofiles.dtc_genetics.payload_enc.v1"
+
+
+def dtc_genetics_payload_key() -> bytes:
+    """32-byte AES-GCM key of ``genetic_test_snapshots.payload_enc``."""
+    return hmac.new(holding_store_key(), _DTC_GENETICS_PAYLOAD_PURPOSE, hashlib.sha256).digest()

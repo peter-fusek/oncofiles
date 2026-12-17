@@ -169,6 +169,10 @@ DEFAULT_CHAT_MAX_BODY_BYTES = 32 * 1024
 DEVICE_IMPORT_PATHS = frozenset({"/api/apple-health/import"})
 DEFAULT_DEVICE_IMPORT_MAX_BODY_BYTES = 512 * 1024 * 1024
 DEFAULT_INGEST_MAX_BODY_BYTES = 10 * 1024 * 1024
+# #1456 the DTC genetics capture (one JSON of the provider's result pages): its
+# own body limit; the route reads it under the same cap again.
+GENETICS_IMPORT_PATHS = frozenset({"/api/genetics/import"})
+DEFAULT_GENETICS_IMPORT_MAX_BODY_BYTES = 32 * 1024 * 1024
 # 0 = the middleware does not size-check /inbound/*: each route answers 404
 # while its adapter is off and only then caps the body itself (infra review),
 # so a disabled route never answers 413.
@@ -395,6 +399,7 @@ class RateLimitConfig:
     upload_max_body_bytes: int = DEFAULT_UPLOAD_MAX_BODY_BYTES
     chat_max_body_bytes: int = DEFAULT_CHAT_MAX_BODY_BYTES
     device_import_max_body_bytes: int = DEFAULT_DEVICE_IMPORT_MAX_BODY_BYTES
+    genetics_import_max_body_bytes: int = DEFAULT_GENETICS_IMPORT_MAX_BODY_BYTES
 
     @classmethod
     def from_env(cls, static_bearer: str = "") -> RateLimitConfig:
@@ -444,6 +449,12 @@ class RateLimitConfig:
                 _env_num(
                     "RATE_LIMIT_DEVICE_IMPORT_MAX_BODY_BYTES",
                     DEFAULT_DEVICE_IMPORT_MAX_BODY_BYTES,
+                )
+            ),
+            genetics_import_max_body_bytes=int(
+                _env_num(
+                    "RATE_LIMIT_GENETICS_IMPORT_MAX_BODY_BYTES",
+                    DEFAULT_GENETICS_IMPORT_MAX_BODY_BYTES,
                 )
             ),
         )
@@ -890,6 +901,8 @@ class RateLimitMiddleware:
             max_body = self.config.chat_max_body_bytes
         elif path in DEVICE_IMPORT_PATHS:
             max_body = self.config.device_import_max_body_bytes
+        elif path in GENETICS_IMPORT_PATHS:
+            max_body = self.config.genetics_import_max_body_bytes
 
         # 1. Body size from Content-Length — before reading anything.
         if max_body > 0:

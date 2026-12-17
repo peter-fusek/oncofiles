@@ -553,6 +553,19 @@ def _words_in(value: str, evidence: str) -> bool:
     )
 
 
+def field_in_evidence(
+    kind: str, field: str, value: str, evidence: str, *, ev_low: str | None = None
+) -> bool:
+    """The token rule of ``verify_item`` for ONE returned field: ``value``
+    (whitespace-normalised) occurs inside ``evidence`` (already read with
+    table syntax as whitespace, ``verifier.table_ws``), word by word for a
+    ``WORD_FIELDS`` field, else as a case-insensitive substring. Shared with
+    the masked preview diagnostics, so they report exactly this verdict."""
+    if (kind, field) in WORD_FIELDS:
+        return _words_in(value, evidence)
+    return value.lower() in (evidence.lower() if ev_low is None else ev_low)
+
+
 def _label_blanks(label: str | None) -> tuple[str, ...]:
     """What to blank before looking for a size: the whole label and each of
     its words holding a digit ("S8"), so a segment never yields a size."""
@@ -1324,12 +1337,7 @@ def verify_item(  # noqa: PLR0912, PLR0915
         value = ws(fields.get(field))
         if not value:
             continue
-        found = (
-            _words_in(value, evidence)
-            if (kind, field) in WORD_FIELDS
-            else (value.lower() in ev_low)
-        )
-        if not found:
+        if not field_in_evidence(kind, field, value, evidence, ev_low=ev_low):
             reasons.append(f"{_short(field)}_not_in_evidence")
     if "[?]" in evidence:
         reasons.append("ocr_uncertain")
