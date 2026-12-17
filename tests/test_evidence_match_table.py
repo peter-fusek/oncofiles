@@ -18,9 +18,6 @@ from oncofiles.curated import verifier
 
 # ── synthetic pages used across tests ───────────────────────────────────────
 
-
-# ── synthetic pages used across tests ───────────────────────────────────────
-
 _SIMPLE_PAGE = "\n".join([
     "Odber: 12.3.2027",
     "",
@@ -44,7 +41,7 @@ _WRAPPED_PAGE = "\n".join(
         "| Hemoglobín (venózna",
         "krv) | 135 | g/l |",
     ]
-)  # fmt: split
+)  # fmt: skip
 
 _KV_PAGE = "\n".join([
     "Diagnóza: rakovina prsného tkaniva",
@@ -80,6 +77,12 @@ _NUMBER_BOUNDARY_PAGE2 = "\n".join([
 
 _NO_TABLE_PAGE = "Odber: 12.3.2027\nGlukóza je 5.2 mmol/l"
 
+_BR_PAGE = "\n".join([
+    "| Parameter | Výsledok | Jednotka |",
+    "|---|---|---|",
+    "| Hemoglobín<br>(venózna krv) | 135 | g/l |",
+])  # fmt: skip
+
 # ── parameterized boundary table: (evidence, page_text, kv, expected) ───────
 
 _MATCH_CASES = [
@@ -98,8 +101,8 @@ _MATCH_CASES = [
     ("", _TABLE_PAGE, False, None),
     # 7. None: evidence not on page at all
     ("Neznámy parameter 999", _TABLE_PAGE, False, None),
-    # 8. table_row: <br> treated as whitespace (wrapped cell)
-    ("Hemoglobín (venózna krv) 135 g/l", _WRAPPED_PAGE, False, "table_row"),
+    # 8. table_row: <br> inside a cell treated as whitespace
+    ("Hemoglobín (venózna krv) 135 g/l", _BR_PAGE, False, "table_row"),
     # 9. exact match: evidence WITH pipes normalises to a string with pipes,
     #    which matches the page line (pipes remain in both after ws())
     ("| Hemoglobín (venózna krv) | 135 | g/l |", _WRAPPED_PAGE, False, "exact"),
@@ -241,22 +244,27 @@ def test_table_ws_is_idempotent():
         assert verifier.table_ws(verifier.table_ws(s)) == verifier.table_ws(s), (s,)
 
 
+def _ws(text: str) -> str:
+    return " ".join(text.split())
+
+
 def test_exact_never_weaker_than_table_row():
-    """When evidence_match returns 'exact', the table_path also succeeds:
-    if exact matches, then either exact or table_row is returned on the
-    table path (kv=False)."""
+    """When the whitespace-normalised evidence is printed verbatim inside one
+    line of the page, on word boundaries, the result is ``exact``, never
+    ``table_row``."""
     samples = [
-        ("Glukóza 5.2 mmol/l", _SIMPLE_PAGE),
-        ("Glukóza   5.2   mmol/l", _SIMPLE_PAGE),
         ("Glukóza je 5.2 mmol/l", _NO_TABLE_PAGE),
-        ("HGB 135 g/l", _TABLE_PAGE),
+        ("Glukóza   je  5.2 mmol/l", _NO_TABLE_PAGE),
+        ("| Glukóza | 5.2 | mmol/l |", _TABLE_PAGE),
+        ("| HGB | 135 | g/l | 120 - 160 |", _TABLE_PAGE),
+        ("Odber: 12.3.2027", _SIMPLE_PAGE),
     ]
     for evidence, page_text in samples:
-        exact_result = verifier.evidence_match(evidence, page_text, kv=False)
-        if exact_result == "exact":
-            # The table path must also find it (either as exact or table_row)
-            table_result = verifier.evidence_match(evidence, page_text, kv=False)
-            assert table_result in ("exact", "table_row"), (evidence, page_text, exact_result)
+        quote = _ws(evidence)
+        assert any(
+            f" {quote} " in f" {_ws(line)} " for line in page_text.split("\n")
+        ), ("sample must be printed verbatim", evidence)
+        assert verifier.evidence_match(evidence, page_text, kv=False) == "exact", evidence
 
 
 def test_kv_false_never_returns_kv_block():
