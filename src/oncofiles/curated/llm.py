@@ -172,6 +172,10 @@ _NO_THINK_ECHO_RE = re.compile(r"[ \t]*/no_think\b")
 # that rule it does nothing. Sent only behind LLM_REASONING_MARKER (or the
 # extractors' explicit per-call dry-run override) and only with thinking=False.
 REASONING_OFF_MARKER = "[[reasoning:off]]"
+# A model that has nothing to read (e.g. a turned OCR page, 2026-12-15) may
+# echo this last line of its system message as its answer; it is our control
+# token, never content, so ``strip_think`` drops it like the /no_think echo.
+_MARKER_ECHO_RE = re.compile(r"[ \t]*" + re.escape(REASONING_OFF_MARKER) + r"[ \t]*")
 
 # Room for the model's reasoning *plus* the answer. Measured 2026-11-07 on
 # qwen3.8-27b-mlx: ~2400 reasoning tokens for one classification.
@@ -719,11 +723,12 @@ def strip_think(text: str) -> str:
     """Remove reasoning from a model answer: ``<think>…</think>`` blocks
     (including the empty one Qwen emits under ``/no_think``), anything before
     a stray ``</think>`` whose opening tag the template ate, and a literal
-    ``/no_think`` echoed by the model (#689)."""
+    ``/no_think`` (#689) or ``REASONING_OFF_MARKER`` echoed by the model."""
     text = _THINK_RE.sub("", text or "")
     if "</think>" in text:  # opening tag eaten by the template
         text = text.split("</think>", 1)[1]
     text = _NO_THINK_ECHO_RE.sub("", text)
+    text = _MARKER_ECHO_RE.sub("", text)
     return text.strip()
 
 

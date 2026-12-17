@@ -7,6 +7,9 @@ that are structurally stable are parsed strictly:
 * the §2 folder table: rows ``| `<folder name>` | `<DocumentType>` | … |`` or
   ``| `<folder name>` | — | … |`` for utility folders
 * birth dates on lines mentioning DOB / birth / narodenia (never a doc date)
+* an optional ``**Family (not the patient):** Given Surname; …`` line (or
+  ``**Rodina (nie pacient):**``) before §2: relatives who may appear in the
+  patient's documents without being "another person" (``family_names``)
 
 Everything in §3 (institutions, departments, doctors) is kept as raw text and
 handed to the classifier as context, plus a lenient token set used to snap
@@ -18,6 +21,7 @@ explains itself is a successful run (README §1b, lesson 10).
 
 from __future__ import annotations
 
+import hashlib
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -54,6 +58,15 @@ _BIRTH_KEYWORD_RE = re.compile(r"is the birthdate|\bDOB\b|Date of birth|Dátum n
 _DMY_RE = re.compile(r"\b(\d{2})\.(\d{2})\.(\d{4})\b")
 _ISO_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
 _TOKEN_RE = re.compile(r"`([A-Z][A-Za-z0-9]+)`|^\s*([A-Z][A-Za-z0-9]+)\b", re.M)
+_FAMILY_RE = re.compile(
+    r"\*\*\s*(?:Family \(not the patient\)(?:\s*/\s*Rodina \(nie pacient\))?"
+    r"|Rodina \(nie pacient\))\s*:\s*\*\*"
+    r"[ \t]*(?P<names>[^\n]*)",
+    re.I,
+)
+_FAMILY_WORD_RE = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
+MAX_FAMILY_NAMES = 10
+FAMILY_NAME_WORDS = (2, 4)  # a name is a given name + surname, at most four words
 
 
 @dataclass(frozen=True)
@@ -67,6 +80,8 @@ class Contract:
     known_tokens: frozenset[str] = field(default_factory=frozenset)
     birth_dates: frozenset[str] = field(default_factory=frozenset)  # YYYYMMDD
     readme_text: str = ""  # full contract, handed to the classifier verbatim
+    # folded "given surname" of relatives listed as not the patient (optional line)
+    family_names: frozenset[str] = field(default_factory=frozenset)
 
     @property
     def doc_types(self) -> dict[str, str]:
@@ -125,6 +140,42 @@ def _birth_dates(text: str) -> set[str]:
     return out
 
 
+def fold_name(value: str) -> str:
+    """Folded (no diacritics, lower case) with whitespace runs collapsed."""
+    plain = "".join(
+        c for c in unicodedata.normalize("NFD", value or "") if unicodedata.category(c) != "Mn"
+    )
+    return re.sub(r"\s+", " ", plain).strip().lower()
+
+
+def _family_names(text: str) -> frozenset[str]:
+    """Names on the optional ``**Family (not the patient):**`` line before §2,
+    folded, separated by ``;``. A malformed entry (not 2-4 words of letters) is
+    ignored, never an error; at most ``MAX_FAMILY_NAMES`` are kept."""
+    heads = [h for h in _SECTION_RE.finditer(text) if h.group("title").startswith("2.")]
+    head = text[: heads[0].start()] if heads else text
+    out: list[str] = []
+    for m in _FAMILY_RE.finditer(head):
+        for entry in m.group("names").split(";"):
+            raw = entry.strip().strip("`*_").strip()
+            words = raw.split()
+            if not FAMILY_NAME_WORDS[0] <= len(words) <= FAMILY_NAME_WORDS[1]:
+                continue
+            if not all(_FAMILY_WORD_RE.fullmatch(w) for w in words):
+                continue
+            name = fold_name(raw)
+            if name not in out and len(out) < MAX_FAMILY_NAMES:
+                out.append(name)
+    return frozenset(out)
+
+
+def family_digest(names) -> str:
+    """Short digest of a family-name set: the parking key of a file held only
+    because it names another person (``runner.text_review_key``)."""
+    joined = "\n".join(sorted(names or ()))
+    return hashlib.sha256(joined.encode()).hexdigest()[:16]
+
+
 def parse_contract(readme_text: str) -> Contract:
     text = nfc(readme_text)
     pm = _PATIENT_RE.search(text)
@@ -163,6 +214,7 @@ def parse_contract(readme_text: str) -> Contract:
         known_tokens=frozenset(tokens),
         birth_dates=frozenset(_birth_dates(text)),
         readme_text=text,
+        family_names=_family_names(text),
     )
     # The utility folders are mandatory — touching their properties validates them.
     _ = (contract.inbox, contract.logs, contract.duplicates)

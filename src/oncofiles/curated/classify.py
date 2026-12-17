@@ -688,10 +688,58 @@ def _fold(s: str) -> str:
     ).lower()
 
 
-def other_person_named(patient_display: str, text: str) -> str | None:
+# Endings of a folded Slovak feminine surname after its stem (Nováková,
+# Novákovej, Novákovou); a family entry only matches a mention of its own gender.
+_FEMININE_SURNAME_ENDINGS = ("ova", "ovej", "ovou")
+# Declension endings of a given name (Ján → Jána, Jánovi, Jánom).
+_GIVEN_ENDINGS = ("a", "ovi", "om", "e", "u", "y", "i", "ou", "ej")
+
+
+def _surname_stem(folded: str) -> str:
+    return folded[:-3] if folded.endswith("ova") else folded
+
+
+def _is_feminine_form(surname: str, stem: str) -> bool:
+    return surname[len(stem) :] in _FEMININE_SURNAME_ENDINGS
+
+
+def _family_member(given: str, surname: str, family) -> bool:
+    """True when the folded (given, surname as printed) pair is a listed relative
+    (README ``**Family (not the patient):**``, ``Contract.family_names``): the
+    given name equal or declined, the surname a form of the entry's surname of
+    the same gender (a husband listed never covers a woman of the family)."""
+    for entry in family or ():
+        words = entry.split()
+        for i, sur in enumerate(words):
+            stem = _surname_stem(sur)
+            if len(stem) < 3 or not surname.startswith(stem):
+                continue
+            if _is_feminine_form(surname, stem) != sur.endswith("ova"):
+                continue
+            for g in words[:i] + words[i + 1 :]:
+                if _given_form(given, g):
+                    return True
+    return False
+
+
+def _given_form(given: str, entry: str) -> bool:
+    """``given`` (folded, as in the text) is ``entry`` or a declined form of it,
+    also with a fleeting ``e`` (Peter → Petra, Petrom)."""
+    stems = {entry}
+    if len(entry) >= 4 and entry[-2] == "e":
+        stems.add(entry[:-2] + entry[-1])
+    return given == entry or any(
+        given.startswith(s) and given[len(s) :] in _GIVEN_ENDINGS for s in stems
+    )
+
+
+def other_person_named(patient_display: str, text: str, family=frozenset()) -> str | None:
     """Name of a different person sharing the patient's surname, if the text names one
     and never names the patient (#578: a son's dermatology report and a husband's
     membership invoice were filed under the patient). Deterministic, no model.
+
+    ``family`` (``Contract.family_names``, the README's optional family line):
+    a listed relative is not "another person"; the scan goes on for others.
     """
     parts = patient_display.split()
     if len(parts) < 2 or not text:
@@ -713,6 +761,8 @@ def other_person_named(patient_display: str, text: str) -> str | None:
     for m in pattern.finditer(folded):
         other, sur = (m.group(1), m.group(2)) if m.group(1) else (m.group(4), m.group(3))
         if other not in _NOT_GIVEN_NAMES and not other.startswith(stem):
+            if _family_member(other, sur, family):
+                continue
             start = m.start()
             return text[start : m.end()].strip()
     return None
@@ -1221,7 +1271,7 @@ def validate(
     other = (
         None
         if doc_type in CAREGIVER_DOC_TYPES
-        else other_person_named(contract.patient_display, text)
+        else other_person_named(contract.patient_display, text, contract.family_names)
     )
     if other:
         reasons.append(f"document names another person ({other}), not {contract.patient_display}")
