@@ -9,6 +9,8 @@ Everything here is invented (2027+, invented codes).
 
 from __future__ import annotations
 
+import pytest
+
 from oncofiles.curated import verifier
 
 # ── kv_field tests (at least 15 rows) ─────────────────────────────────────
@@ -29,8 +31,8 @@ def test_kv_field_key_containing_pipe_gives_none():
     assert verifier.kv_field("Hemoglobín | RBC: 135") is None
 
 
-def test_kv_field_second_colon_before_value_gives_none():
-    """A key containing a second ``:`` before the value is rejected."""
+def test_kv_field_second_colon_splits_at_the_first():
+    """A second ``:`` stays in the value: the key ends at the first colon."""
     assert verifier.kv_field("Hemoglobín: 135 g/l") == ("Hemoglobín", "135 g/l")
     # The regex is non-greedy: ``Hemoglobin`` is the key, ``in: 135`` is the value
     assert verifier.kv_field("Hemoglobin:in: 135") == ("Hemoglobin", "in: 135")
@@ -113,8 +115,7 @@ def test_kv_field_key_with_non_ascii():
 
 
 def test_kv_field_key_with_brackets():
-    """A key containing brackets is rejected (bracket ``[`` is not in ``[^:|]`` but
-    the regex allows it — check actual behaviour)."""
+    """A key containing brackets is accepted as printed."""
     result = verifier.kv_field("Hemoglobín [HGB]: 135 g/l")
     # The regex ``[^:|]{1,40}?`` allows brackets; the key is "Hemoglobín [HGB]"
     assert result == ("Hemoglobín [HGB]", "135 g/l")
@@ -137,8 +138,8 @@ def test_kv_block_finds_two_whole_lines():
     assert len(result) == 2
 
 
-def test_kv_block_lines_in_between_are_ignored():
-    """Lines in between may be left out."""
+def test_kv_block_blank_line_between_quoted_lines_gives_none():
+    """A blank line between the quoted lines ends the block."""
     page = _page(
         [
             "Názov: Faktor K",
@@ -202,30 +203,17 @@ def test_kv_block_non_key_value_line_breaks_the_block():
     assert result is None
 
 
-def test_kv_block_same_key_twice_gives_none():
-    """The same key twice gives ``None`` when both are within the matched block."""
-    page = _page(
-        [
-            "Názov: Faktor K",
-            "Výsledok: 0,99 ug/l",
-        ]
+@pytest.mark.parametrize("second_key", ["Názov", "názov"])
+def test_kv_block_same_key_twice_ends_the_block(second_key):
+    """A key seen before (also in another case) starts a second record: a quote
+    reaching past it is None, the same quote without it is found."""
+    evidence = "Názov: Faktor K\nJednotka: ug/l"
+    with_dupe = _page(
+        ["Názov: Faktor K", "Výsledok: 0,99", f"{second_key}: Faktor Q", "Jednotka: ug/l"]
     )
-    evidence = "Názov: Faktor K\nVýsledok: 0,99 ug/l"
-    result = verifier.kv_block(evidence, page)
-    assert result is not None  # only matched lines checked; extra line beyond ignored
-
-
-def test_kv_block_same_key_twice_within_evidence():
-    """When the evidence itself contains a duplicate key, returns ``None``."""
-    page = _page(
-        [
-            "Názov: Faktor K",
-            "Výsledok: 0,99 ug/l",
-        ]
-    )
-    evidence = "Názov: Faktor K\nVýsledok: 0,99 ug/l\nNázov: Faktor Q"
-    result = verifier.kv_block(evidence, page)
-    assert result is None  # duplicate key within evidence itself
+    without = _page(["Názov: Faktor K", "Výsledok: 0,99", "Kód: FKQ", "Jednotka: ug/l"])
+    assert verifier.kv_block(evidence, with_dupe) is None
+    assert verifier.kv_block(evidence, without) is not None
 
 
 def test_kv_block_single_line_gives_none():
@@ -275,29 +263,3 @@ def test_kv_block_with_date_value():
     evidence = "Dátum uvoľnenia: 3.5.2027 14:11:55\nVýsledok: 0,99 ug/l"
     result = verifier.kv_block(evidence, page)
     assert result is not None
-
-
-def test_kv_block_case_insensitive_key_dupe():
-    """Duplicate keys are detected case-insensitively when within the matched block."""
-    page = _page(
-        [
-            "Názov: Faktor K",
-            "Výsledok: 0,99 ug/l",
-        ]
-    )
-    evidence = "Názov: Faktor K\nVýsledok: 0,99 ug/l"
-    result = verifier.kv_block(evidence, page)
-    assert result is not None  # only matched lines checked; extra line beyond ignored
-
-
-def test_kv_block_case_insensitive_key_dupe_within_evidence():
-    """When the evidence itself contains a casefold duplicate, returns ``None``."""
-    page = _page(
-        [
-            "Názov: Faktor K",
-            "Výsledok: 0,99 ug/l",
-        ]
-    )
-    evidence = "Názov: Faktor K\nVýsledok: 0,99 ug/l\nnázov: Faktor Q"
-    result = verifier.kv_block(evidence, page)
-    assert result is None  # duplicate key (casefold) within evidence itself
