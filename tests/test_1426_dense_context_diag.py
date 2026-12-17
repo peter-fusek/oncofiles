@@ -3,6 +3,8 @@
 Counts only; the request a chunk sends is unchanged. Invented data, 2027.
 """
 
+import pytest
+
 from oncofiles.curated import llm_extract_call as lec
 
 
@@ -60,8 +62,10 @@ def test_dated_line_with_a_result_like_segment_is_counted():
     text = "\n".join(["Odobraté 3.5.2027 07:40 vzorka 4417", *rows])
     chunks = lec.split_by_density(text)
     later = chunks[1]
-    assert not any("3.5.2027" in c for c in later.context)
-    assert lec.context_diag(later)["context_dropped_dated_result"] == 1
+    assert "Odobraté 3.5.2027 07:40" in later.context
+    diag = lec.context_diag(later)
+    assert diag["context_dated_head"] == 1
+    assert diag["context_dropped_dated_result"] == 0
 
 
 def test_short_date_line_without_result_is_not_counted_as_dropped():
@@ -69,3 +73,26 @@ def test_short_date_line_without_result_is_not_counted_as_dropped():
     diag = lec.context_diag(chunks[1])
     assert diag["context_dropped_dated_result"] == 0
     assert diag["context_lines"] >= 1
+
+
+@pytest.mark.parametrize(
+    ("line", "head"),
+    [
+        ("Odobraté 3.5.2027 07:40 vzorka 4417", "Odobraté 3.5.2027 07:40"),
+        ("Odobraté: 3.5.2027 07:40:15 č. 4417", "Odobraté: 3.5.2027 07:40:15"),
+        ("Vzorka 4417 prijatá 4.5.2027", "prijatá 4.5.2027"),
+        ("Odber 2027-05-03 číslo 99", "Odber 2027-05-03"),
+        ("Prijaté 3.5.2027 08:10 Odobraté 4.5.2027 07:40 id 77", "Odobraté 4.5.2027 07:40"),
+        ("HGB 135 g/l", None),
+        ("", None),
+    ],
+)
+def test_dated_head(line, head):
+    assert lec.dated_head(line) == head
+
+
+def test_result_rows_never_become_context():
+    rows = [f"HGB{i} {120 + i} g/l; PLT{i} {200 + i} G/l" for i in range(20)]
+    chunks = lec.split_by_density("\n".join(["Odobraté 3.5.2027 07:40 vzorka 4417", *rows]))
+    for chunk in chunks[1:]:
+        assert all(not lec.result_like(c) for c in chunk.context), chunk.context
