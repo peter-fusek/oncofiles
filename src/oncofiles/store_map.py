@@ -149,6 +149,20 @@ TABLES: dict[str, tuple[str, str]] = {
         _A,
         "append-only artifact versions (#1408); the optional source text AES-GCM sealed",
     ),
+    "genetic_test_snapshots": (
+        _A,
+        "imported DTC genetics captures (#1455, personal use): the whole capture "
+        "AES-GCM sealed (rsIDs and genotypes only there), never read by a model",
+    ),
+    "genetic_predispositions": (
+        _A,
+        "DTC genetics results as the provider printed them (title, status), one live "
+        "row per provider code (#1455)",
+    ),
+    "genetic_predisposition_history": (
+        _A,
+        "DTC genetics changes per imported capture (#1455), append-only",
+    ),
     "exercise_prescriptions": (
         _A,
         "exercise program items (#1353): what the therapist said, with a person's "

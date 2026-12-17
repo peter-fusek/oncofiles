@@ -116,7 +116,14 @@ from oncofiles.curated.reread_verify import date_printed
 # "10^N/l", so such a value converts instead of ``unit_unconvertible``. ASCII
 # exponent digits need a separator ("109/l" stays its own unit); every other
 # unit is unchanged.
-VERIFIER_VERSION = 10
+# v11 (#1426): multi-day / multi-column tables. When the evidence is one row
+# of a table (a markdown row, or a line of whitespace-separated cells) and a
+# header line above it in the same table prints two or more dates, each a
+# whole cell, side by side, the value must sit in the row cell at the index of the item's
+# date in that header (``column_check``), else ``column_mismatch``. Any
+# ambiguity (cell counts differ, no such header, a date printed twice, the
+# evidence on several lines) adds no reason. Every other rule is unchanged.
+VERIFIER_VERSION = 11
 
 # Document categories that ARE lab sheets: their printed report / issue date
 # is the result's date as the lab states it. On every other known category
@@ -266,6 +273,7 @@ REASONS = (
     "llm_reasoning_channel",  # parsed from reasoning_content: never machine
     "ref_not_on_page",  # a key/value block's reference range is not printed (#1248)
     "loinc_mismatch",  # the printed LOINC names another code than the label (#1248)
+    "column_mismatch",  # a multi-day table: the value is not in its date's column (#1426)
 )
 
 _NUMERIC = re.compile(r"-?\d+(?:[.,]\d+)?")
@@ -452,6 +460,94 @@ def evidence_match(evidence: str | None, page_text: str | None, *, kv: bool = Fa
     if kv and kv_block(evidence, page_text):
         return "kv_block"
     return None
+
+
+# Multi-day / multi-column tables (#1426). A table prints one column per
+# sampling day: a header line holds the dates, each a whole cell, and each row
+# holds one value per date. Generic shape only (cells and dates), never a
+# layout: cells are "|"-separated on a markdown row, else separated by a tab
+# or by two or more spaces, counted the same way on the row and the header.
+COLUMN_HEADER_MAX_LINES_UP = 40  # how far above the row its header is looked for
+_WS_CELLS = re.compile(r"\t+|\s{2,}")
+_NUMERIC_CELL = re.compile(r"^(?:<=|>=|<|>)?\s*-?\d+(?:[.,]\d+)?(?:\s*(?:HH|LL|H|L|[↑↓▲▼*]+))?$")
+
+
+def _pipe_cells(line: str) -> list[str] | None:
+    """The cells of a markdown table row, or None (not a row, or a rule line)."""
+    s = line.strip()
+    if not s.startswith("|") or _RULE_LINE.match(s):
+        return None
+    body = s[1:-1] if s.endswith("|") and len(s) > 1 else s[1:]
+    return [ws(_BR.sub(" ", c)) for c in body.split("|")]
+
+
+def _ws_cells(line: str) -> list[str]:
+    return [c for c in _WS_CELLS.split(line.strip()) if c]
+
+
+def _cell_day(cell: str) -> str | None:
+    """The ISO day of a cell that is a whole printed date (time allowed)."""
+    when = parse_printed_date(undecorate_date(cell), seconds=True)
+    return when[:10] if when else None
+
+
+def _header_days(cells: list[str]) -> list[tuple[int, str]]:
+    return [(k, d) for k, c in enumerate(cells) if (d := _cell_day(c))]
+
+
+def column_check(evidence: str | None, value: str | None, day: str | None,
+                 page_text: str | None) -> bool | None:  # fmt: skip
+    """Is ``value`` in the column of ``day`` (#1426)? True / False when the
+    evidence is ONE row of a table whose header line (above it, in the same
+    table) prints two or more distinct dates as whole, adjacent cells and has
+    as many cells as the row; None (no opinion) for anything else: not a table row,
+    no such header, the evidence on several lines, cell counts that differ, a
+    date printed twice in the header. A day that is none of the header's
+    dates is False: the row's values belong to its column dates."""
+    needle = table_ws(evidence)
+    if not needle or not value or not day:
+        return None
+    lines = (page_text or "").split("\n")
+    hits = [i for i, line in enumerate(lines) if _bounded_in(needle, table_ws(line))]
+    if len(hits) != 1:
+        return None
+    row_at = hits[0]
+    pipe = _pipe_cells(lines[row_at])
+    if pipe is not None:
+        cells = pipe
+    else:
+        cells = _ws_cells(lines[row_at])
+        if len(cells) < 3 or sum(bool(_NUMERIC_CELL.match(c)) for c in cells) < 2:
+            return None
+    if len(_header_days(cells)) >= 2:
+        return None  # the evidence is a header line itself
+    header: list[str] | None = None
+    for j in range(row_at - 1, max(-1, row_at - 1 - COLUMN_HEADER_MAX_LINES_UP), -1):
+        line = lines[j]
+        if pipe is not None:
+            if _RULE_LINE.match(line.strip()) and line.strip():
+                continue
+            above = _pipe_cells(line)
+            if above is None:
+                break  # the table ended: its header is not above
+        else:
+            if line.strip().startswith("|"):
+                break
+            above = _ws_cells(line)
+        if len(_header_days(above)) >= 2:
+            header = above
+            break
+    if header is None or len(header) != len(cells):
+        return None
+    days = _header_days(header)
+    if len({d for _, d in days}) != len(days):
+        return None
+    if [k for k, _ in days] != list(range(days[0][0], days[0][0] + len(days))):
+        return None  # date cells apart ("Odber | 3.5. | Prijaté | 4.5."): no day columns
+    column = next((k for k, d in days if d == day[:10]), None)
+    if column is None:
+        return False
+    return bool(_value_pattern(value, ellipsis_blocks=True).search(cells[column]))
 
 
 # Decoration of a model's date answer that carries no meaning (#826): the
@@ -918,6 +1014,7 @@ def verify(  # noqa: PLR0912, PLR0915
     printed = cand.get("date_as_printed")
     date_meta: dict = {}
     range_key = None
+    column_ok = None
     n_before = len(reasons)
     if printed:
         date_source = "printed"
@@ -957,6 +1054,10 @@ def verify(  # noqa: PLR0912, PLR0915
             printed, cand.get("date_evidence"), page_text, day=when, range_key=range_key
         ):
             reasons.append("date_evidence_mismatch")
+        if matched in ("exact", "table_row") and date_source == "printed" and when:
+            column_ok = column_check(cand.get("evidence"), value, when, page_text)
+            if column_ok is False:
+                reasons.append("column_mismatch")  # another day's column (#1426)
         if cand.get("date_role") == "report" and is_report_category(document_category):
             reasons.append("date_unknown")  # a report / visit date, not the draw date
     else:
@@ -1002,6 +1103,8 @@ def verify(  # noqa: PLR0912, PLR0915
     meta: dict = {"verifier": VERIFIER_VERSION, "date_source": date_source,
                   "answer_source": cand.get("answer_source") or "content"}  # fmt: skip
     meta.update(date_meta)
+    if column_ok:
+        meta["column_checked"] = True  # a multi-day table row, its date's column (#1426)
     if matched in ("table_row", "kv_block"):  # counted: not found as one plain quote
         meta["evidence_match"] = matched
     if (

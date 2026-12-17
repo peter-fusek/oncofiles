@@ -9287,6 +9287,127 @@ async def ingest_apple_health(request: Request) -> Response:
     )
 
 
+# ── DTC genetics (#1455, #1456): personal use only, listed patients only ────
+
+
+def _dtc_genetics_hidden(request: Request) -> bool:
+    """True while the DTC genetics import is off (``DTC_GENETICS_ENABLED`` and
+    ``HOLDING_STORE_SECRET``): the routes raise the app's unknown-path 404
+    before anything else (env only: no header, no body, no DB), like the
+    Withings routes (#1306). A patient not on ``DTC_GENETICS_ALLOWED_PATIENTS``
+    gets the same 404 after the ACL."""
+    from oncofiles import dtc_genetics
+
+    return not dtc_genetics.enabled()
+
+
+def _dtc_genetics_response(result: dict) -> JSONResponse:
+    from oncofiles import dtc_genetics
+
+    if result.get("ok"):
+        body = {k: v for k, v in result.items() if k != "ok"}
+        return JSONResponse({"ok": True, **body}, headers={"Cache-Control": "no-store"})
+    code = str(result.get("code") or "bad_request")
+    return JSONResponse(
+        {"error": code},
+        status_code=dtc_genetics.STATUS_BY_CODE.get(code, 400),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@mcp.custom_route("/api/genetics", methods=["GET"])
+async def api_genetics(request: Request) -> JSONResponse:
+    """The DTC genetics overview (#1455): counts per category and status and
+    the last snapshot. Flag → auth → the #867 ACL → the #921 write refusal
+    (owner only) → the patient allowlist (anyone else: the unknown-path 404).
+    Never a title, a provider code, an rsID or a genotype."""
+    if _dtc_genetics_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    from oncofiles import dtc_genetics
+    from oncofiles.hidden_routes import unknown_path
+
+    if not await dtc_genetics.patient_allowed(db_inst, patient_id):
+        raise unknown_path()
+    try:
+        state = await dtc_genetics.overview(db_inst, patient_id)
+    except Exception:
+        logger.exception("API genetics error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse({"available": True, **state}, headers={"Cache-Control": "no-store"})
+
+
+@mcp.custom_route("/api/genetics/import", methods=["POST"])
+async def api_genetics_import(request: Request) -> JSONResponse:
+    """Import one DTC genetics capture (#1456, ``oncofiles.dtc_capture.v1``,
+    raw JSON body, ``?patient_id=``). Caregiver only: the #867 body ACL, the
+    #921 write refusal, same origin, the patient allowlist. The body is read
+    under ``dtc_genetics.UPLOAD_MAX_BYTES`` (413) within
+    ``READ_DEADLINE_S`` (408); the rate limiter caps the declared body first
+    (``RATE_LIMIT_GENETICS_IMPORT_MAX_BODY_BYTES``). Parsed deterministically
+    in a worker thread (no model), stored AES-GCM sealed; the answer carries
+    codes and counts only."""
+    if _dtc_genetics_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    raw_patient_id = str(request.query_params.get("patient_id") or "").strip()
+    if not raw_patient_id:
+        return JSONResponse({"error": "patient_id required"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(request, db_inst, raw_patient_id)
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    from oncofiles import dtc_genetics
+    from oncofiles.hidden_routes import unknown_path
+
+    if not await dtc_genetics.patient_allowed(db_inst, patient_id):
+        raise unknown_path()
+    if _declared_too_large(request, dtc_genetics.UPLOAD_MAX_BYTES):
+        return JSONResponse({"error": "body_too_large"}, status_code=413)
+    chunks: list[bytes] = []
+    size = 0
+    try:
+        async with asyncio.timeout(dtc_genetics.READ_DEADLINE_S):
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > dtc_genetics.UPLOAD_MAX_BYTES:
+                    return JSONResponse({"error": "body_too_large"}, status_code=413)
+                chunks.append(chunk)
+    except TimeoutError:
+        return JSONResponse({"error": "request timeout"}, status_code=408)
+    if size == 0:
+        return JSONResponse({"error": "empty_body"}, status_code=400)
+    try:
+        result = await dtc_genetics.import_capture(
+            db_inst, patient_id, b"".join(chunks), email=_get_dashboard_email(request)
+        )
+    except Exception:
+        logger.exception("API genetics import error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _dtc_genetics_response(result)
+
+
 # ── Withings (#1306): personal use only, listed patients only ────────────────
 
 
