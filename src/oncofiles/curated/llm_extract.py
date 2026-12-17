@@ -64,7 +64,10 @@ from oncofiles.curated.ocr_markers import strip_charts_pages
 # v13 (#1426): multi-day tables (one column per sampling day): rule 10 and a
 # worked example; one item per row and date column, the value from that
 # column, "date_evidence" = that column's printed header date.
-EXTRACTOR_VERSION = "llm-extract-v13"
+# v14 (#1426): a density chunk's Context also carries the dated piece of a
+# sampling line that holds a result-like segment (a sample number), so later
+# chunks keep the page's date (``llm_extract_call.dated_head``).
+EXTRACTOR_VERSION = "llm-extract-v14"
 
 # Density split of the lab extractor (#826); the constants live with the splitter.
 DENSITY = xcall.DensitySplit()
