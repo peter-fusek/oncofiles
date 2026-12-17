@@ -261,9 +261,10 @@ def test_exact_never_weaker_than_table_row():
     ]
     for evidence, page_text in samples:
         quote = _ws(evidence)
-        assert any(
-            f" {quote} " in f" {_ws(line)} " for line in page_text.split("\n")
-        ), ("sample must be printed verbatim", evidence)
+        assert any(f" {quote} " in f" {_ws(line)} " for line in page_text.split("\n")), (
+            "sample must be printed verbatim",
+            evidence,
+        )
         assert verifier.evidence_match(evidence, page_text, kv=False) == "exact", evidence
 
 
