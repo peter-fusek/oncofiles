@@ -53,3 +53,19 @@ def test_cut_context_lines_are_counted():
     last = chunks[-1]
     assert len(last.context) == 8
     assert lec.context_diag(last)["context_cut"] > 0
+
+
+def test_dated_line_with_a_result_like_segment_is_counted():
+    rows = [f"HGB{i} {120 + i} g/l; PLT{i} {200 + i} G/l" for i in range(20)]
+    text = "\n".join(["Odobraté 3.5.2027 07:40 vzorka 4417", *rows])
+    chunks = lec.split_by_density(text)
+    later = chunks[1]
+    assert not any("3.5.2027" in c for c in later.context)
+    assert lec.context_diag(later)["context_dropped_dated_result"] == 1
+
+
+def test_short_date_line_without_result_is_not_counted_as_dropped():
+    chunks = lec.split_by_density(_page("Odobraté: 3.5.2027 07:40"))
+    diag = lec.context_diag(chunks[1])
+    assert diag["context_dropped_dated_result"] == 0
+    assert diag["context_lines"] >= 1

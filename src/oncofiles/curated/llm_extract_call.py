@@ -561,6 +561,10 @@ class DenseChunk:
     context_dropped_long: int = 0
     context_dropped_long_multi_date: int = 0
     context_cut: int = 0
+    # earlier lines printing a date that were left out because they also hold
+    # a result-like segment (a sampling line with a sample number) and their
+    # label prefix prints no date
+    context_dropped_dated_result: int = 0
 
 
 def result_like(segment: str) -> bool:
@@ -693,7 +697,7 @@ def split_by_density(
                 )
             )
             continue
-        dropped_long = dropped_long_multi = 0
+        dropped_long = dropped_long_multi = dropped_dated_result = 0
         for j in range(first_line):
             line = lines[j].strip()
             if not line:
@@ -711,6 +715,8 @@ def split_by_density(
                         dropped_long_multi += _multi_date(line)
             elif prefixes[j] and _PRINTED_DATE.search(prefixes[j]):
                 context.append(prefixes[j] + ":")
+            elif _PRINTED_DATE.search(line):
+                dropped_dated_result += 1
         if first_start > 0 and prefixes[first_line]:
             context.append(prefixes[first_line] + ":")
         cut = max(0, len(context) - _CONTEXT_MAX_LINES)
@@ -726,6 +732,7 @@ def split_by_density(
                 context_dropped_long=dropped_long,
                 context_dropped_long_multi_date=dropped_long_multi,
                 context_cut=cut,
+                context_dropped_dated_result=dropped_dated_result,
             )
         )
     return out
@@ -762,6 +769,7 @@ def context_diag(chunk: DenseChunk) -> dict:
         "context_dropped_long": chunk.context_dropped_long,
         "context_dropped_long_multi_date": chunk.context_dropped_long_multi_date,
         "context_cut": chunk.context_cut,
+        "context_dropped_dated_result": chunk.context_dropped_dated_result,
     }
 
 
