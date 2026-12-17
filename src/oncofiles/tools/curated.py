@@ -424,7 +424,12 @@ TEXT_REVIEW_SEED_RUNS = 30
 
 def _remember_text_reviews(pid: str, report: dict | None) -> None:
     from oncofiles.curated.contract import family_digest
-    from oncofiles.curated.runner import family_hold, folder_hold_types, text_review_key
+    from oncofiles.curated.runner import (
+        date_hold,
+        family_hold,
+        folder_hold_types,
+        text_review_key,
+    )
 
     for d in (report or {}).get("documents", []):
         ts = d.get("text_source")
@@ -442,6 +447,8 @@ def _remember_text_reviews(pid: str, report: dict | None) -> None:
                 d.get("source"),
                 needs_folders=folder_hold_types(d.get("reasons")),
                 family_digest_held=held_family,
+                # a report written before the date rule versions had none: version 1
+                date_rule_held=(d.get("date_rule") or 1) if date_hold(d.get("reasons")) else None,
             )
             _text_reviews.setdefault(pid, set()).add(key)
 
