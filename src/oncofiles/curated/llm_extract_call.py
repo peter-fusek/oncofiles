@@ -553,6 +553,14 @@ class DenseChunk:
     context: tuple[str, ...]  # earlier date / heading lines and label prefixes
     lines: int
     segments: int  # result-like segments in ``text``
+    # Context diagnostics, counts only (#1426): context lines holding two or
+    # more printed dates (a multi-day table header), date / heading lines left
+    # out for being longer than ``_CONTEXT_MAX_CHARS`` (and how many of those
+    # held two or more dates), lines cut by ``_CONTEXT_MAX_LINES``.
+    context_multi_date: int = 0
+    context_dropped_long: int = 0
+    context_dropped_long_multi_date: int = 0
+    context_cut: int = 0
 
 
 def result_like(segment: str) -> bool:
@@ -685,21 +693,27 @@ def split_by_density(
                 )
             )
             continue
+        dropped_long = dropped_long_multi = 0
         for j in range(first_line):
             line = lines[j].strip()
             if not line:
                 continue
             if not has_result[j] or by_lines:  # by lines: a dated block heading is a unit
-                if len(line) <= _CONTEXT_MAX_CHARS and (
+                if (
                     _PRINTED_DATE.search(line)
                     or _is_heading(line)
                     or (by_lines and _SLASH_DATE.search(line))
                 ):
-                    context.append(line)
+                    if len(line) <= _CONTEXT_MAX_CHARS:
+                        context.append(line)
+                    else:
+                        dropped_long += 1
+                        dropped_long_multi += _multi_date(line)
             elif prefixes[j] and _PRINTED_DATE.search(prefixes[j]):
                 context.append(prefixes[j] + ":")
         if first_start > 0 and prefixes[first_line]:
             context.append(prefixes[first_line] + ":")
+        cut = max(0, len(context) - _CONTEXT_MAX_LINES)
         if len(context) > _CONTEXT_MAX_LINES:
             context = context[:3] + context[-(_CONTEXT_MAX_LINES - 3) :]
         out.append(
@@ -708,9 +722,18 @@ def split_by_density(
                 context=tuple(context),
                 lines=len(by_line),
                 segments=sum(u[3] for u in group),
+                context_multi_date=sum(_multi_date(c) for c in context),
+                context_dropped_long=dropped_long,
+                context_dropped_long_multi_date=dropped_long_multi,
+                context_cut=cut,
             )
         )
     return out
+
+
+def _multi_date(line: str) -> bool:
+    """Two or more distinct printed dates on one line (a multi-day header)."""
+    return len({m.group(0).replace(" ", "") for m in _PRINTED_DATE.finditer(line)}) >= 2
 
 
 def dense_chunk_user(page_number: int, index: int, count: int, chunk: DenseChunk) -> str:
@@ -729,6 +752,17 @@ class AnswerPart:
 
     parsed: Any
     answer_source: str | None
+
+
+def context_diag(chunk: DenseChunk) -> dict:
+    """Counts only (#1426): what the chunk's Context carried and left out."""
+    return {
+        "context_lines": len(chunk.context),
+        "context_multi_date": chunk.context_multi_date,
+        "context_dropped_long": chunk.context_dropped_long,
+        "context_dropped_long_multi_date": chunk.context_dropped_long_multi_date,
+        "context_cut": chunk.context_cut,
+    }
 
 
 def _call_diag(r: PageResult, lines: int | None = None, segments: int | None = None) -> dict:
@@ -826,7 +860,12 @@ def call_page(
                 replace(c, context=tuple(dict.fromkeys((*context, *c.context)))) for c in chunks
             ]
         return [
-            _ChunkRequest(dense_chunk_user(res.page_number, i, len(chunks), c), c.lines, c.segments)
+            _ChunkRequest(
+                dense_chunk_user(res.page_number, i, len(chunks), c),
+                c.lines,
+                c.segments,
+                context_diag(c),
+            )
             for i, c in enumerate(chunks, 1)
         ]
 
@@ -870,6 +909,7 @@ class _ChunkRequest:
     user: str  # the whole user message of the chunk call
     lines: int
     segments: int | None = None  # density chunks only
+    context: dict | None = None  # density chunks only: ``context_diag`` counts
 
 
 def _call_chunks(
@@ -892,7 +932,10 @@ def _call_chunks(
         )
         called.append(cr)
         res.split_answers.append(cr.answer)
-        res.split_chunks.append(_call_diag(cr, lines=chunk.lines, segments=chunk.segments))
+        diag = _call_diag(cr, lines=chunk.lines, segments=chunk.segments)
+        if chunk.context is not None:
+            diag.update(chunk.context)
+        res.split_chunks.append(diag)
         if parsed is None:
             failed = cr  # the page stays not assessed: the next chunk is not called
             break
