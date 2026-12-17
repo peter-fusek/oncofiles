@@ -34,6 +34,7 @@ from __future__ import annotations
 import ast
 from collections import defaultdict
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 
@@ -121,7 +122,14 @@ AUTH_GATES = {"_check_dashboard_auth", "_require_admin", "_check_bearer"}
 # #1316: ``_gmail_hidden`` reads only GMAIL_CALENDAR_ENABLED (no header either).
 # #1306: ``_withings_hidden`` reads only the WITHINGS_* env and HOLDING_STORE_SECRET.
 # #1386: ``_builder_keys_hidden`` reads only BUILDER_KEYS_ENABLED.
-FEATURE_OFF_CHECKS = {"_chat_hidden", "_gmail_hidden", "_withings_hidden", "_builder_keys_hidden"}
+# #1455: ``_dtc_genetics_hidden`` reads only DTC_GENETICS_ENABLED and HOLDING_STORE_SECRET.
+FEATURE_OFF_CHECKS = {
+    "_chat_hidden",
+    "_gmail_hidden",
+    "_withings_hidden",
+    "_builder_keys_hidden",
+    "_dtc_genetics_hidden",
+}
 
 # ── allowlists (may only shrink) ─────────────────────────────────────────
 
@@ -1126,7 +1134,7 @@ async def test_oauth_authorize_allows_caregiver_cookie(http_mode, db, monkeypatc
     )
     resp = await server.oauth_authorize(req)
     assert resp.status_code in (302, 307), resp.status_code
-    assert "accounts.google.com" in resp.headers["location"]
+    assert urlparse(resp.headers["location"]).hostname == "accounts.google.com"
 
 
 async def test_logout_never_revokes_a_forged_token(http_mode, db):

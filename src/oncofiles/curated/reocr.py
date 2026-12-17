@@ -106,7 +106,7 @@ import re
 import time
 from collections.abc import Collection
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import UTC, date, datetime
 
 from oncofiles import config
 from oncofiles.curated import extract as extract_mod
@@ -1464,11 +1464,67 @@ def word_overlap(old_text: str, new_text: str) -> float | None:
     return round(len(old & _words(new_text)) / len(old), 3)
 
 
+LOST_DATE_SHAPES_TOP = 5
+LOST_DATE_SHAPE_MAX = 20
+
+
+def date_shape(token: str) -> str:
+    """Masked shape of a printed token (#831 diagnostic): every digit becomes
+    ``9``, every letter ``a``, punctuation and spaces stay, at most
+    ``LOST_DATE_SHAPE_MAX`` characters. Never the value."""
+    out = "".join("9" if c.isdigit() else "a" if c.isalpha() else c for c in token)
+    return out[:LOST_DATE_SHAPE_MAX]
+
+
+def date_key_plausible(key: str, *, today: date | None = None) -> bool:
+    """Is a ``_date_key`` a real calendar day with a four-digit year between
+    1900 and next year? A two-digit year or an impossible day is not."""
+    try:
+        d, m, y = key.split(".")
+        if len(y) != 4:
+            return False
+        day = date(int(y), int(m), int(d))
+    except ValueError:
+        return False
+    top = (today or datetime.now(UTC).date()).year + 1
+    return 1900 <= day.year <= top
+
+
+def lost_date_profile(old_text: str, new_text: str, *, today: date | None = None) -> dict:
+    """What the dates the new text no longer has look like (#831): a top-5
+    histogram of their masked shapes and how many parse to a plausible day.
+    One entry per lost date (as ``missing_dates`` counts them), the shape of
+    its first printing in the old text. Shapes and counts only."""
+    _, new_dates = _tokens(new_text)
+    body = roman_month.normalise(_body(old_text))
+    first: dict[str, str] = {}
+    for m in _DATE_TOKEN.finditer(body):
+        first.setdefault(_date_key(m.group(0)), m.group(0))
+    shapes: dict[str, int] = {}
+    plausible = implausible = 0
+    for key, printed in first.items():
+        if key in new_dates:
+            continue
+        shape = date_shape(printed)
+        shapes[shape] = shapes.get(shape, 0) + 1
+        if date_key_plausible(key, today=today):
+            plausible += 1
+        else:
+            implausible += 1
+    top = sorted(shapes.items(), key=lambda kv: (-kv[1], kv[0]))[:LOST_DATE_SHAPES_TOP]
+    return {
+        "lost_date_shapes": dict(top),
+        "lost_dates_plausible": plausible,
+        "lost_dates_implausible": implausible,
+    }
+
+
 def token_loss(old_text: str, new_text: str) -> dict:
     """Generic loss check: how many printed numbers and dates of the old text
     the new one no longer has (sets, front matter and page markers ignored),
-    the character counts and the word overlap (#806).
-    Counts only, never the tokens themselves."""
+    the character counts and the word overlap (#806), plus the masked shapes
+    of the lost dates (#831, diagnostic only, never part of a decision).
+    Counts and shapes only, never the tokens themselves."""
     old_nums, old_dates = _tokens(old_text)
     new_nums, new_dates = _tokens(new_text)
     return {
@@ -1477,6 +1533,7 @@ def token_loss(old_text: str, new_text: str) -> dict:
         "old_chars": _chars(old_text),
         "new_chars": _chars(new_text),
         "word_overlap": word_overlap(old_text, new_text),
+        **lost_date_profile(old_text, new_text),
     }
 
 
@@ -1702,6 +1759,11 @@ class DocResult:
     # generic loss guard: counts and page numbers only, never tokens
     missing_numbers: int = 0
     missing_dates: int = 0
+    # #831 diagnostic: masked shapes of the lost dates (digits 9, letters a; top 5)
+    # and how many parse to a plausible day; never a value, never a decision input
+    lost_date_shapes: dict[str, int] = field(default_factory=dict)
+    lost_dates_plausible: int = 0
+    lost_dates_implausible: int = 0
     near_empty_pages: list[int] = field(default_factory=list)
     old_chars: int = 0
     new_chars: int = 0
@@ -2000,6 +2062,9 @@ def run_reocr(
             res.missing_numbers, res.missing_dates = loss["missing_numbers"], loss["missing_dates"]
             res.old_chars, res.new_chars = loss["old_chars"], loss["new_chars"]
             res.word_overlap = loss["word_overlap"]
+            res.lost_date_shapes = loss["lost_date_shapes"]
+            res.lost_dates_plausible = loss["lost_dates_plausible"]
+            res.lost_dates_implausible = loss["lost_dates_implausible"]
             res.page_ink = list(getattr(rr, "page_ink", None) or [])
             res.page_text_layer = list(getattr(rr, "page_text_layer", None) or [])
             res.retried_pages = list(getattr(rr, "retried_pages", None) or [])
@@ -2252,6 +2317,9 @@ def evaluate_candidate(
         "missing_numbers": loss["missing_numbers"], "missing_dates": loss["missing_dates"],
         "old_chars": loss["old_chars"], "new_chars": loss["new_chars"],
         "word_overlap": loss["word_overlap"], "near_empty_pages": empty,
+        "lost_date_shapes": loss["lost_date_shapes"],
+        "lost_dates_plausible": loss["lost_dates_plausible"],
+        "lost_dates_implausible": loss["lost_dates_implausible"],
     }  # fmt: skip
 
 
