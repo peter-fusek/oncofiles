@@ -62,9 +62,10 @@ is the one source, not repeated here.
   re-index / clinical extraction restores it, #1108), `outreach_leads`,
   `outreach_messages`, `outreach_events` (the outreach CRM written through MCP,
   #1175; Oncofiles is its system of record, nothing is deleted),
-  `agent_rules`, `doctor_questions`, `care_events` (the care workspace, #1496:
-  the agent rules a caregiver writes for this patient's assistant, the
-  caregiver's questions for the doctor with their answers, and the change
+  `agent_rules`, `doctor_questions`, `care_options`, `care_runs`, `care_events`
+  (the care workspace, #1496: the agent rules a caregiver writes for this
+  patient's assistant, the caregiver's questions for the doctor with their
+  answers, the care options considered with the searches that found them, and the change
   history of every care workspace item, written through MCP; archived, never
   deleted; the questions' text is never a fact source),
   `artifacts`, `artifact_versions` (the artifact registry, #1408: builders'

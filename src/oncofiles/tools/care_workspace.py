@@ -40,10 +40,11 @@ READ = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True,
         "openWorldHint": False}  # fmt: skip
 WRITE = {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}
 
-CARE_READ_TOOLS = frozenset({"agent_rules", "doctor_questions_summary"})
+CARE_READ_TOOLS = frozenset({"agent_rules", "doctor_questions_summary", "care_options_summary"})
 CARE_WRITE_TOOLS = frozenset(
     {"agent_rules_import", "agent_rules_upsert", "doctor_questions_import",
-     "doctor_questions_upsert"}
+     "doctor_questions_upsert", "care_options_import", "care_options_upsert",
+     "care_runs_import", "care_runs_upsert"}
 )  # fmt: skip
 
 
@@ -75,11 +76,22 @@ class _Area:
 
 
 RULES = _Area("agent_rules", rules.validate_rule, rules.finish_rule, "rule")
+RUNS = _Area("care_runs", rules.validate_run, rules.finish_run, "run")
+OPTIONS = _Area("care_options", rules.validate_option, rules.finish_option, "option")
 QUESTIONS = _Area("doctor_questions", rules.validate_question, rules.finish_question,
                   "question")  # fmt: skip
 
 
+async def _run_externals(db, pid: str) -> dict[int, str]:
+    rows = await db.care_rows(area="care_runs", patient_id=pid, limit=rules.LIST_MAX)
+    return {r["id"]: r["external_id"] for r in rows}
+
+
 async def _view(db, pid: str, area: _Area, row: dict) -> dict:
+    if area is RUNS:
+        return rules.run_view(row)
+    if area is OPTIONS:
+        return rules.option_view(row, await _run_externals(db, pid))
     if area is QUESTIONS:
         refs = rules.refs_of(row) or {}
         labels = await db.care_fact_labels(patient_id=pid, fact_ids=refs.get("fact_ids") or [])
@@ -88,6 +100,13 @@ async def _view(db, pid: str, area: _Area, row: dict) -> dict:
 
 
 async def _check_refs(db, pid: str, values: dict) -> None:
+    run = values.get("run_id")
+    if isinstance(run, str):  # a care option's run: its external id -> this patient's run
+        found = await db.care_ids_by_external(area="care_runs", patient_id=pid,
+                                              external_ids=[run])  # fmt: skip
+        if run not in found:
+            raise CareError("not_found", "run")
+        values["run_id"] = found[run]
     refs = values.get("record_refs_json")
     if not refs:
         return
@@ -352,10 +371,134 @@ async def doctor_questions_import(
     return await _import(ctx, QUESTIONS, items, dry_run, actor, patient_slug)
 
 
+# ── area three: care options + search runs ───────────────────────────────
+
+
+async def care_options_summary(
+    ctx: Context, include_archived: bool = False, patient_slug: str | None = None
+) -> str:
+    """The care options considered for this patient (studies, drugs, tests),
+    grouped by verdict (recommended, watch, unsuitable; archived on request),
+    and the search runs that found them, newest first. These are the
+    caregiver's and the agent's notes, not medical advice: say so, and point
+    to each option's own source. Read-only.
+
+    Args:
+        include_archived: Also list archived options and runs (with their reason).
+        patient_slug: The patient (required for an admin caller).
+    """
+    db = _get_db(ctx)
+    pid = await _patient(ctx, patient_slug)
+    externals = await _run_externals(db, pid)
+    options = await db.care_rows(
+        area="care_options", patient_id=pid,
+        statuses=None if include_archived else rules.LIVE_VERDICTS, limit=rules.LIST_MAX,
+    )  # fmt: skip
+    runs = await db.care_rows(
+        area="care_runs", patient_id=pid,
+        statuses=None if include_archived else ("active",), limit=rules.LIST_MAX,
+    )  # fmt: skip
+    by_verdict: dict[str, list[dict]] = {}
+    for row in options:
+        by_verdict.setdefault(row["verdict"], []).append(rules.option_view(row, externals))
+    return _out({"options": by_verdict, "count": len(options),
+                 "runs": [rules.run_view(r) for r in runs]})  # fmt: skip
+
+
+async def care_options_upsert(
+    ctx: Context,
+    item: dict,
+    expected_version: int | None = None,
+    actor: str = "agent",
+    patient_slug: str | None = None,
+) -> str:
+    """Create or update one care option (a study, drug or test considered for
+    this patient), by its ``external_id``. Same mechanics as
+    ``agent_rules_upsert`` (``expected_version``, ``conflict``, archive instead
+    of delete). Write rule: ``recommended`` / ``watch`` only for phase_class
+    phase3 | standard | registered; an ``early`` option only ``archived`` with
+    an ``archive_reason`` (else ``verdict_not_allowed``).
+
+    Args:
+        item: external_id ([a-z0-9._-], 1-64), kind (study | drug | test),
+            title, identifier (e.g. an NCT number), phase_class (phase3 |
+            standard | registered | early | other), verdict (recommended |
+            watch | unsuitable | archived), verdict_reason, archive_reason,
+            source_url, note, run (the external id of the search run that
+            found it), order. Never a birth number or a date of birth.
+        expected_version: Required for an update: the version you read.
+        actor: Who acts: agent | dashboard | chat.
+        patient_slug: The patient (required for an admin caller).
+    """
+    return await _upsert(ctx, OPTIONS, item, expected_version, actor, patient_slug)
+
+
+async def care_options_import(
+    ctx: Context,
+    items: list[dict],
+    dry_run: bool = True,
+    actor: str = "agent",
+    patient_slug: str | None = None,
+) -> str:
+    """Import this patient's care options (a one-off move from a dashboard
+    file). All or nothing, idempotent, ``dry_run`` by default; each item as in
+    ``care_options_upsert``. Import the search runs first (``care_runs_import``)
+    when the options name them.
+
+    Args:
+        items: At most 500 options.
+        dry_run: Report only (default); false writes.
+        actor: Who acts: agent | dashboard | chat.
+        patient_slug: The patient (required for an admin caller).
+    """
+    return await _import(ctx, OPTIONS, items, dry_run, actor, patient_slug)
+
+
+async def care_runs_upsert(
+    ctx: Context,
+    item: dict,
+    expected_version: int | None = None,
+    actor: str = "agent",
+    patient_slug: str | None = None,
+) -> str:
+    """Create or update one search run for this patient's care options, by its
+    ``external_id`` (same mechanics as ``agent_rules_upsert``).
+
+    Args:
+        item: external_id ([a-z0-9._-], 1-64), run_date (ISO date), scope,
+            query, sources, summary, status (active | archived), archive_reason.
+        expected_version: Required for an update: the version you read.
+        actor: Who acts: agent | dashboard | chat.
+        patient_slug: The patient (required for an admin caller).
+    """
+    return await _upsert(ctx, RUNS, item, expected_version, actor, patient_slug)
+
+
+async def care_runs_import(
+    ctx: Context,
+    items: list[dict],
+    dry_run: bool = True,
+    actor: str = "agent",
+    patient_slug: str | None = None,
+) -> str:
+    """Import this patient's search runs (all or nothing, idempotent,
+    ``dry_run`` by default); each item as in ``care_runs_upsert``.
+
+    Args:
+        items: At most 500 runs.
+        dry_run: Report only (default); false writes.
+        actor: Who acts: agent | dashboard | chat.
+        patient_slug: The patient (required for an admin caller).
+    """
+    return await _import(ctx, RUNS, items, dry_run, actor, patient_slug)
+
+
 def register(mcp):
-    for fn in (agent_rules, doctor_questions_summary):
+    for fn in (agent_rules, doctor_questions_summary, care_options_summary):
         mcp.tool(annotations=READ)(fn)
-    for fn in (agent_rules_upsert, doctor_questions_upsert):
+    for fn in (agent_rules_upsert, doctor_questions_upsert, care_options_upsert,
+               care_runs_upsert):  # fmt: skip
         mcp.tool(annotations={**WRITE, "idempotentHint": False})(fn)
-    for fn in (agent_rules_import, doctor_questions_import):
+    for fn in (agent_rules_import, doctor_questions_import, care_options_import,
+               care_runs_import):  # fmt: skip
         mcp.tool(annotations={**WRITE, "idempotentHint": True})(fn)

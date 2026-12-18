@@ -27,6 +27,12 @@ text (the patient's own notes, never sent anywhere); each should point to its
 source through ``record_refs`` (this patient's document ids and stable fact
 ids), and the read output shows each reference's verification label. The text
 is never a fact source: no extractor, indexer or chat reads it.
+
+Area three, care options and search runs: the studies, drugs and tests
+considered for the patient (kind, phase class, verdict and why) and the
+search runs that found them. Write rule: ``recommended`` or ``watch`` only for
+a ``phase3`` / ``standard`` / ``registered`` option; an ``early`` option only
+``archived`` with a reason (``verdict_not_allowed``).
 """
 
 from __future__ import annotations
@@ -55,7 +61,7 @@ ORDER_MAX = 100_000
 ACTORS = ("agent", "dashboard", "chat")
 STATUSES = ("active", "archived")
 EVENT_ACTIONS = ("created", "updated", "archived")
-AREAS = ("agent_rules", "doctor_questions")  # each area code IS its table name
+AREAS = ("agent_rules", "doctor_questions", "care_runs", "care_options")  # code = table
 
 _EXTERNAL_ID_RE = re.compile(r"[a-z0-9._-]{1,64}")
 
@@ -316,12 +322,167 @@ def question_view(row: dict, labels: dict[str, dict] | None = None) -> dict:
     return out
 
 
+# ── area three: care options + search runs ───────────────────────────────
+
+OPTION_KINDS = ("study", "drug", "test")
+PHASE_CLASSES = ("phase3", "standard", "registered", "early", "other")
+VERDICTS = ("recommended", "watch", "unsuitable", "archived")
+POSITIVE_VERDICTS = ("recommended", "watch")
+POSITIVE_PHASES = ("phase3", "standard", "registered")
+LIVE_VERDICTS = ("recommended", "watch", "unsuitable")
+
+RUN_FIELDS: dict[str, str] = {
+    "external_id": "external_id",
+    "run_date": "run_date",
+    "scope": "scope",
+    "query": "query_text",
+    "sources": "sources_text",
+    "summary": "summary_text",
+    "status": "status",
+    "archive_reason": "archive_reason",
+}
+RUN_COLUMNS = tuple(RUN_FIELDS.values())
+OPTION_FIELDS: dict[str, str] = {
+    "external_id": "external_id",
+    "kind": "kind",
+    "title": "title",
+    "identifier": "identifier",
+    "phase_class": "phase_class",
+    "verdict": "verdict",
+    "verdict_reason": "verdict_reason",
+    "archive_reason": "archive_reason",
+    "source_url": "source_url",
+    "note": "note",
+    "run": "run_id",
+    "order": "sort_order",
+}
+OPTION_COLUMNS = tuple(OPTION_FIELDS.values())
+
+
+def url(field: str, value: Any) -> str | None:
+    out = text(field, value, URL_MAX)
+    if out is not None and not re.fullmatch(r"https?://\S+", out):
+        raise CareError("invalid_value", field, "http(s) URL expected")
+    return out
+
+
+def _validate(data: Any, fields: dict[str, str], values: dict, *, partial: bool) -> dict:
+    if not isinstance(data, dict):
+        raise CareError("invalid_value", "item", "object expected")
+    check_field_names(data, frozenset(fields))
+    out: dict[str, Any] = {"external_id": external_id(data.get("external_id"))}
+    given = set(data)
+    for field, column in fields.items():
+        if column == "external_id" or (partial and field not in given):
+            continue
+        out[column] = values[column](data.get(field))
+    return out
+
+
+def validate_run(data: Any, *, partial: bool) -> dict:
+    out = _validate(data, RUN_FIELDS, {
+        "run_date": lambda v: parse_day("run_date", v),
+        "scope": lambda v: text("scope", v, SHORT_MAX),
+        "query_text": lambda v: text("query", v, TEXT_MAX),
+        "sources_text": lambda v: text("sources", v, TEXT_MAX),
+        "summary_text": lambda v: text("summary", v, LONG_TEXT_MAX),
+        "status": lambda v: enum("status", v, STATUSES),
+        "archive_reason": lambda v: text("archive_reason", v, TEXT_MAX),
+    }, partial=partial)  # fmt: skip
+    if not partial:
+        out["status"] = out.get("status") or "active"
+    return out
+
+
+def finish_run(current: dict | None, changes: dict) -> dict:
+    merged = {**(current or {}), **changes}
+    if merged.get("status") == "archived" and not merged.get("archive_reason"):
+        raise CareError("missing_field", "archive_reason")
+    if merged.get("status") == "active" and merged.get("archive_reason"):
+        changes = {**changes, "archive_reason": None}
+    return changes
+
+
+def validate_option(data: Any, *, partial: bool) -> dict:
+    """``run`` is the external id of a stored search run (resolved to its id
+    by the caller)."""
+    out = _validate(data, OPTION_FIELDS, {
+        "kind": lambda v: enum("kind", v, OPTION_KINDS),
+        "title": lambda v: text("title", v, SHORT_MAX),
+        "identifier": lambda v: text("identifier", v, SHORT_MAX),
+        "phase_class": lambda v: enum("phase_class", v, PHASE_CLASSES),
+        "verdict": lambda v: enum("verdict", v, VERDICTS),
+        "verdict_reason": lambda v: text("verdict_reason", v, TEXT_MAX),
+        "archive_reason": lambda v: text("archive_reason", v, TEXT_MAX),
+        "source_url": lambda v: url("source_url", v),
+        "note": lambda v: text("note", v, LONG_TEXT_MAX),
+        "run_id": lambda v: None if v is None else external_id(v, "run"),
+        "sort_order": lambda v: order("order", v),
+    }, partial=partial)  # fmt: skip
+    if not partial:
+        for column, field in (("kind", "kind"), ("title", "title"), ("verdict", "verdict")):
+            if not out.get(column):
+                raise CareError("missing_field", field)
+    return out
+
+
+def finish_option(current: dict | None, changes: dict) -> dict:
+    """The write rule: recommended / watch only with phase3 | standard |
+    registered; an early option only archived, with a reason."""
+    merged = {**(current or {}), **changes}
+    for column, field in (("kind", "kind"), ("title", "title"), ("verdict", "verdict")):
+        if not merged.get(column):
+            raise CareError("missing_field", field)
+    verdict, phase = merged.get("verdict"), merged.get("phase_class")
+    if verdict in POSITIVE_VERDICTS and phase not in POSITIVE_PHASES:
+        raise CareError("verdict_not_allowed", "verdict",
+                        f"{verdict} needs phase_class {' | '.join(POSITIVE_PHASES)}")  # fmt: skip
+    if phase == "early" and verdict != "archived":
+        raise CareError("verdict_not_allowed", "verdict", "an early option is only archived")
+    if verdict == "archived" and not merged.get("archive_reason"):
+        raise CareError("missing_field", "archive_reason")
+    if verdict != "archived" and merged.get("archive_reason"):
+        changes = {**changes, "archive_reason": None}
+    return changes
+
+
+def _common_view(row: dict) -> dict:
+    return {"version": row.get("version"), "created_at": row.get("created_at"),
+            "updated_at": row.get("updated_at"), "updated_via": row.get("updated_via"),
+            "updated_channel": channel_of(row.get("updated_by"))}  # fmt: skip
+
+
+def run_view(row: dict) -> dict:
+    out = {"id": row["id"]}
+    out.update({field: row.get(column) for field, column in RUN_FIELDS.items()})
+    out.update(_common_view(row))
+    return out
+
+
+def option_view(row: dict, run_external: dict[int, str] | None = None) -> dict:
+    out = {"id": row["id"]}
+    out.update({field: row.get(column) for field, column in OPTION_FIELDS.items()
+                if column != "run_id"})  # fmt: skip
+    out["run"] = (run_external or {}).get(row.get("run_id")) if row.get("run_id") else None
+    out.update(_common_view(row))
+    return out
+
+
 # per area: its columns and its fixed read order (never from the caller)
 AREA_COLUMNS: dict[str, tuple[str, ...]] = {
     "agent_rules": RULE_COLUMNS,
     "doctor_questions": QUESTION_COLUMNS,
+    "care_runs": RUN_COLUMNS,
+    "care_options": OPTION_COLUMNS,
 }
+# per area: the column holding its status (care options: the verdict)
+AREA_STATUS: dict[str, str] = {
+    "agent_rules": "status", "doctor_questions": "status", "care_runs": "status",
+    "care_options": "verdict",
+}  # fmt: skip
 AREA_ORDER: dict[str, str] = {
     "agent_rules": "COALESCE(section, ''), COALESCE(sort_order, 0), id",
     "doctor_questions": "COALESCE(sort_order, 0), id",
+    "care_runs": "COALESCE(run_date, '') DESC, id DESC",
+    "care_options": "COALESCE(sort_order, 0), id",
 }

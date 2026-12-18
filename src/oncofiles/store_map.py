@@ -135,6 +135,8 @@ TABLES: dict[str, tuple[str, str]] = {
     ),
     "agent_rules": (_A, "care workspace (#1496): how an assistant works with this record"),
     "doctor_questions": (_A, "care workspace (#1496): the caregiver's questions for the doctor"),
+    "care_options": (_A, "care workspace (#1496): studies, drugs and tests considered"),
+    "care_runs": (_A, "care workspace (#1496): the searches that found the care options"),
     "care_events": (_A, "who changed a care workspace item and when (#1496), append-only"),
     "outreach_leads": (
         _A,

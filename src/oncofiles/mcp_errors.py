@@ -314,6 +314,7 @@ REASONS: dict[str, ErrorCode] = {
     "query_rejected": E.INVALID_PARAMETER,
     # state
     "conflict": E.VERSION_CONFLICT,
+    "verdict_not_allowed": E.INVALID_PARAMETER,  # #1496: a care option's verdict rule
     "not_in_review": E.PRECONDITION_FAILED,
     "no_sidecar": E.PRECONDITION_FAILED,
     "hard_check": E.PRECONDITION_FAILED,
