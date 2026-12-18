@@ -1844,6 +1844,7 @@ class Runner:
                 ex.text,
                 doc_date=transcript.doc_date,
                 year_from_file_time=transcript.year_from_file_time,
+                day_from_file_time=transcript.day_from_file_time,
             )
         elif cls is None and raw is not None:
             cls = classify_mod.validate(
@@ -2086,6 +2087,12 @@ class Runner:
                     **(
                         {"family_digest": family_digest(self._contract.family_names)}
                         if family_hold(reasons)
+                        else {}
+                    ),
+                    # held only for its date: the date rule version it was judged by
+                    **(
+                        {"date_rule": transcript_mod.DATE_RULE_VERSION}
+                        if date_hold(reasons)
                         else {}
                     ),
                 }
@@ -2983,6 +2990,20 @@ def folder_hold_types(reasons) -> frozenset[str] | None:
 FAMILY_HOLD_CODE = "other_person"
 FAMILY_DIGEST_KEY = "family_digest"  # sidecar front matter of such a hold
 FAMILY_TAG = "@family"  # fourth element of a ``text_review_key`` for such a hold
+# A text source held ONLY for its date (none found, in the future, implausible)
+# is read again once the transcript date rules change
+# (``transcript.DATE_RULE_VERSION``); fourth element ``(DATE_TAG, version)``.
+DATE_HOLD_CODES = frozenset({"transcript_no_date", "future_date", "implausible_date"})
+DATE_TAG = "@date"
+
+
+def date_hold(reasons) -> bool:
+    """True when every review reason (at least one) is a date reason above."""
+    if isinstance(reasons, str):
+        reasons = [reasons]
+    if not isinstance(reasons, list) or not reasons:
+        return False
+    return all(review_codes.code_of(r) in DATE_HOLD_CODES for r in reasons)
 
 
 def family_hold(reasons) -> bool:
@@ -2998,7 +3019,9 @@ def _has_folders(contract: Contract, doc_types) -> bool:
     return all(contract.folder_for(t) for t in doc_types)
 
 
-def text_review_key(file_id, modified, name, needs_folders=None, family_digest_held=None) -> tuple:
+def text_review_key(
+    file_id, modified, name, needs_folders=None, family_digest_held=None, date_rule_held=None
+) -> tuple:
     """What "this text source already went to review" is keyed on: the Drive
     id, its ``modifiedTime`` AND its name. A rename is the person's answer to
     a review (the transcript note asks for the date in the file name) and
@@ -3017,6 +3040,8 @@ def text_review_key(file_id, modified, name, needs_folders=None, family_digest_h
         return (*key, tuple(sorted(needs_folders)))
     if family_digest_held is not None:
         return (*key, (FAMILY_TAG, family_digest_held))
+    if date_rule_held is not None:
+        return (*key, (DATE_TAG, str(date_rule_held)))
     return key
 
 
@@ -3026,6 +3051,8 @@ def _hold_lifted(condition: tuple, contract: Contract | None) -> bool:
         return False
     if condition and condition[0] == FAMILY_TAG:
         return condition[1] != family_digest(contract.family_names)
+    if condition and condition[0] == DATE_TAG:
+        return condition[1] != str(transcript_mod.DATE_RULE_VERSION)
     return _has_folders(contract, condition)
 
 
