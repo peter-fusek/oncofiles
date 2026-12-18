@@ -128,3 +128,54 @@ async def test_a_visit_report_never_takes_a_header_date(db):
     out = await _extract(db, "report", REPORT_DAY)
     for item in out["items"]:
         assert item["derived"].get("heading_rescue") != "report_header_date"
+
+
+# Verifier 17: the header did not settle the date (several days, or none);
+# the report date printed on exactly one line of the page dates the examination.
+SIGNED = "Popísal: vymyslený lekár, 11.06.2031"
+TWO_DAYS = PAGE.replace("Klinické údaje: stav po operácii",
+                        "Klinické údaje: operácia 03.05.2031")  # fmt: skip
+
+
+def test_the_report_date_on_one_line_settles_a_header_with_several_days():
+    page = TWO_DAYS.replace("Vyšetrenie zo dňa 10.06.2031 09:15",
+                            "Vyšetrenie zo dňa 11.06.2031 09:15")  # fmt: skip
+    assert vc.report_header_date(_fields(), page, document_date=REPORT_DAY) == {
+        "date_evidence": "Vyšetrenie zo dňa 11.06.2031 09:15",
+        "exam_date_as_printed": "11.06.2031",
+        "rescue": "report_date_line",
+    }
+
+
+def test_the_report_date_printed_below_dates_a_header_without_any_day():
+    page = PAGE.replace("Vyšetrenie zo dňa 10.06.2031 09:15", "Vyšetrenie") + "\n" + SIGNED
+    alt = vc.report_header_date(_fields(), page, document_date=REPORT_DAY)
+    assert alt == {"date_evidence": SIGNED, "exam_date_as_printed": "11.06.2031",
+                   "rescue": "report_date_line"}  # fmt: skip
+
+
+def test_the_report_date_is_never_taken_when_printed_twice_or_nowhere():
+    no_day = PAGE.replace("Vyšetrenie zo dňa 10.06.2031 09:15", "Vyšetrenie")
+    twice = no_day + "\n" + SIGNED + "\nVytlačené 11.06.2031"
+    assert vc.report_header_date(_fields(), twice, document_date=REPORT_DAY) is None
+    assert vc.report_header_date(_fields(), TWO_DAYS, document_date=REPORT_DAY) is None
+    assert vc.report_header_date(_fields(), no_day, document_date=REPORT_DAY) is None
+
+
+async def test_the_report_examination_is_anchored_by_its_printed_report_date(db, monkeypatch):
+    page = PAGE.replace("Vyšetrenie zo dňa 10.06.2031 09:15", "Vyšetrenie") + "\n" + SIGNED
+    monkeypatch.setitem(ANSWERS, page, ANSWERS[PAGE])
+    vocab = Vocabulary.from_rows(await db.fact_code_vocabulary())
+    with local_only("test"):
+        out = lx.extract_document(
+            [(1, page)], vocab=vocab, report_date=REPORT_DAY, birth_dates={DOB},
+            chat=chat, document_category="imaging",
+        )  # fmt: skip
+    (exam,) = [i for i in out["items"] if i["kind"] == "examinations"]
+    assert exam["verification"] == "machine", exam["reasons"]
+    assert exam["dates"]["date"]["iso"] == REPORT_DAY
+    assert exam["derived"]["heading_rescue"] == "report_date_line"
+    others = [i for i in out["items"] if i["kind"] in lx.EXAM_KINDS]
+    assert others and all(
+        i["derived"].get("examination") == exam["derived"]["examination"] for i in others
+    )

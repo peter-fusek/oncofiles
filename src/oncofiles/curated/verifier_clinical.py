@@ -151,7 +151,7 @@ from oncofiles.curated.verifier import (
 # said inside the evidence (or a birth date) is not kept; no document date is
 # lent; a relative time said as words (``when_as_spoken``) stays undated with
 # ``date_missing``; every item keeps ``spoken_transcript``
-CLINICAL_VERIFIER_VERSION = 16
+CLINICAL_VERIFIER_VERSION = 17
 
 # answer key -> fields whose (non-empty) value must occur inside the evidence
 TOKEN_FIELDS: dict[str, tuple[str, ...]] = {
@@ -694,6 +694,7 @@ HEADING_NEXT_LINE_MAX = 40
 RESCUE_CODES = (
     "picked", "date_from_line_above", "no_modality", "no_line", "ambiguous_dates",
     "checks_failed", "document_date", "bullet_header", "report_header_date",
+    "report_date_line",
 )  # fmt: skip
 # a "- " bullet block under a dated modality header line (#1158): the header
 # is short, prints exactly one day and names a modality once its date is out
@@ -1090,7 +1091,10 @@ def report_header_date(
     when every line ABOVE the first line holding the examination name prints
     exactly one full day, on exactly one line, and that day lies within
     ``REPORT_LAG_DAYS`` on or before the report date. Two dates above, none,
-    a date after the report, no report date: None. Generic shapes only."""
+    a date after the report, no report date: None. Generic shapes only.
+    Verifier 17: when the header holds no date or several days, the report
+    date itself, printed on exactly one line of the page (``_report_date_line``,
+    rescue code ``report_date_line``)."""
     from oncofiles.curated import imaging_exam
 
     exam = ws(fields.get("exam_as_printed"))
@@ -1102,12 +1106,26 @@ def report_header_date(
     if first is None or _day_dates(lines[first], page, document_date):
         return None  # no heading, or it prints its own date (heading_fields' case)
     found = [(x, d) for x in lines[:first] if x for d in _day_dates(x, page, document_date)]
-    if len({iso for _, (iso, _p) in found}) != 1 or len({x for x, _ in found}) != 1:
+    if len({iso for _, (iso, _p) in found}) == 1 and len({x for x, _ in found}) == 1:
+        line, (iso, printed) = found[0]
+        if _own_examination({"iso": iso}, document_date):
+            return {"date_evidence": line, "exam_date_as_printed": printed}
         return None
-    line, (iso, printed) = found[0]
-    if not _own_examination({"iso": iso}, document_date):
+    return _report_date_line(lines, page, document_date)
+
+
+def _report_date_line(lines: list[str], page: str, document_date: str) -> dict | None:
+    """Verifier 17: the report's own date, when it is printed on the page on
+    exactly ONE line (the header's dates did not settle it: none, or several
+    days). The examination of a radiology report is then dated by that printed
+    report date. Never a date printed nowhere; two lines printing it: None."""
+    want = str(document_date)[:10]
+    hits = [(x, p) for x in lines if x for iso, p in _day_dates(x, page, document_date)
+            if iso == want]  # fmt: skip
+    if len({x for x, _ in hits}) != 1:
         return None
-    return {"date_evidence": line, "exam_date_as_printed": printed}
+    line, printed = hits[0]
+    return {"date_evidence": line, "exam_date_as_printed": printed, "rescue": "report_date_line"}
 
 
 def _report_examination(fields, evidence, page, births, reasons, derived, dates,
@@ -1126,6 +1144,7 @@ def _report_examination(fields, evidence, page, births, reasons, derived, dates,
         and (category or "") in REPORT_CATEGORIES
     ):
         alt = report_header_date(fields, page_text, document_date=report_date)
+        rescue = (alt or {}).pop("rescue", "report_header_date")
         if alt:
             own: list[str] = []
             found: dict = {}
@@ -1134,7 +1153,7 @@ def _report_examination(fields, evidence, page, births, reasons, derived, dates,
             if not own and found.get("exam_date"):
                 fields.update(alt)
                 derived.update(found, date_evidence_from="report_header",
-                               heading_rescue="report_header_date")  # fmt: skip
+                               heading_rescue=rescue)  # fmt: skip
     exam_date = derived.get("exam_date")
     if exam_date:
         dates["date"] = {"iso": exam_date["iso"], "precision": exam_date["precision"],

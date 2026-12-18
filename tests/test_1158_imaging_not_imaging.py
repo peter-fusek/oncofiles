@@ -119,7 +119,7 @@ async def _extract(db, pages, *, category="discharge", answers=None):
 
 def test_versions_are_bumped():
     assert lx.EXTRACTOR_VERSION == "llm-clinical-v22"
-    assert vc.CLINICAL_VERIFIER_VERSION == 16
+    assert vc.CLINICAL_VERIFIER_VERSION == 17
 
 
 # ── dates ────────────────────────────────────────────────────────────────
