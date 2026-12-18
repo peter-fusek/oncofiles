@@ -200,6 +200,16 @@ REGISTRY: tuple[TableRule, ...] = (
     # the source text of each version is exported decrypted
     _direct("artifact_versions", True, "artifact versions (source decrypted)", decoder="artifact"),
     _direct("artifacts", True, "registered artifacts (title, link, client, fact ids)"),
+    # #1455: direct-to-consumer genetics (history before the results, results
+    # before the snapshots they point at); the sealed capture is exported decrypted
+    _direct("genetic_predisposition_history", True, "DTC genetics: changes per import"),
+    _direct("genetic_predispositions", True, "DTC genetics: results as printed"),
+    _direct(
+        "genetic_test_snapshots",
+        True,
+        "DTC genetics: imported captures (payload decrypted)",
+        decoder="dtc_genetics",
+    ),
     _direct("treatment_events", True, "treatment events"),
     _direct("document_references", True, "event references to documents"),
     _direct("calendar_entries", True, "calendar entries"),
@@ -247,6 +257,8 @@ REGISTRY: tuple[TableRule, ...] = (
     ),
     # #709: daily usage counters (signal codes and counts only)
     _direct("usage_daily", True, "daily usage counts of the dashboard and e-mail (codes)"),
+    # #1423: local-model calls and token counts per day, model and caller (codes)
+    _direct("llm_usage_daily", True, "daily local-model call and token counts (codes)"),
     _direct("patient_selection", False, "which patient an account last selected (UI state)"),
     _direct("patient_tokens", False, "bearer token hashes (credential)"),
     _direct("oauth_tokens", False, "Google access / refresh token (credential)"),
@@ -265,6 +277,7 @@ NOT_PATIENT_DATA: dict[str, str] = {
     "mcp_oauth_clients": "registered MCP OAuth apps",
     "mcp_oauth_tokens": "MCP connector tokens of a Google account, not of a patient",
     "newsletter_subscribers": "waitlist addresses, per e-mail, not per patient",
+    "llm_usage_system_daily": "local-model call counts that belong to no patient (#1423)",
     "session_revocations": "dashboard logout denylist",
     "account_preferences": "language of an account, keyed hash of its address, no patient",
     "signal_sender_limits": "per-sender Signal throttle counters, keyed phone hash, no patient",
@@ -361,6 +374,12 @@ def _chat_trace_decoder(row: dict, patient_id: str) -> dict:
     return chat_trace.export_row(row, patient_id)
 
 
+def _dtc_genetics_decoder(row: dict, patient_id: str) -> dict:
+    from oncofiles import dtc_genetics
+
+    return dtc_genetics.export_row(row, patient_id)
+
+
 def _artifact_decoder(row: dict, patient_id: str) -> dict:
     from oncofiles import artifacts
 
@@ -372,6 +391,7 @@ _DECODERS = {
     "chat": (("conversation_id", "row_uuid", "body_enc"), _chat_decoder),
     "chat_trace": (("trace_uuid", "trace_enc"), _chat_trace_decoder),
     "artifact": (("row_uuid", "source_enc"), _artifact_decoder),
+    "dtc_genetics": (("row_uuid", "payload_enc"), _dtc_genetics_decoder),
 }
 
 

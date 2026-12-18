@@ -614,8 +614,10 @@ what the page prints.
 Returns ``document`` (id, filename, date, category, ``gdrive_url``,
 ``dashboard_url``), ``page_count`` and ``pages`` = [{page, text, chars,
 truncated}]. Long pages are cut (``truncated``). Birth-number-like
-identifiers are masked as ``[ID]``. Raw genetic data exports are never
-returned (``excluded``). Read-only; the original opens via ``gdrive_url``.
+identifiers are masked as ``[ID]``, a date of birth as ``[DOB]`` and an
+address of residence (and any postcode with its town) as ``[ADDRESS]``.
+Raw genetic data exports are never returned (``excluded``). Read-only; the
+original opens via ``gdrive_url``.
 ```
 
 | Parameter | Type | Required | Default | Description |
@@ -1287,7 +1289,8 @@ examinations: identity printed or confirmed by a person; it can change,
 never store it), ``candidate_same_as`` with ``match_reason`` /
 ``match_confidence`` (only possibly the same: never state it as the same)
 and ``lesion_links`` (each ``link_id`` for confirm_lesion_link). Every row
-has its document, page, ``fact_id`` and verification. Read-only.
+has its document, page, ``fact_id``, verification, ``date`` and
+``date_source`` (examination, printed, document, ...). Read-only.
 ```
 
 | Parameter | Type | Required | Default | Description |
@@ -1585,9 +1588,13 @@ given. A version mismatch answers ``{"error": "conflict", "current_version": n}`
 - Who may call: caregiver
 
 ```text
-Everything the dashboard needs in one call: every lead with its last
-message, counts by stage (every stage, zeros included) and how many open
-leads are due today.
+Everything the dashboard needs in one call: every lead (all its fields,
+the draft_subject / draft_text included) with its full communication
+history (``messages``, oldest first; at most the newest
+``SUMMARY_MESSAGES_PER_LEAD`` per lead, ``messages_omitted`` counts the
+rest) and its ``last_message``, counts by stage (every stage, zeros
+included) and how many open leads are due today. The change history of a
+lead (who changed what) is in ``outreach_get``.
 ```
 
 | Parameter | Type | Required | Default | Description |
@@ -1613,14 +1620,16 @@ the lead is updated: pass ``expected_version`` = the lead's current
 Only the fields present in ``lead`` change; ``null`` clears one. The
 accepted fields are listed in the ``lead`` parameter.
 
-A contact counts as verified only with contact_source_url AND
-contact_verified_date; otherwise it is stored as ``needs_verification`` and
+A contact counts as verified only with contact_verified_date AND a source:
+contact_source_url (a public page) or contact_source_gmail_message_id (the
+Gmail id of the received e-mail the contact came from); otherwise it is stored as
+``needs_verification`` and
 returned as ``contact_unverified``, never as an address.
 ```
 
 | Parameter | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `lead` | object | yes |  | The fields to set; work contacts only. Accepted: external_id (O-xx), institution, person, person_role, lead_type (trial_site \| sponsor \| manufacturer \| expert \| home_centre), country, city, distance_km, stage, close_reason (required for stage closed), waiting_on (caregiver \| agent \| response \| trigger \| nobody), match_score (0-100), score_diagnosis (0-30), score_molecular (0-25), score_evidence (0-20), score_availability (0-15), score_contact (0-10), why_fits, addressee_motivation, ask, channel (email \| phone \| web_form \| letter \| in_person \| video_call \| other), contact, contact_source, contact_source_url, contact_verified_date, trigger_type (study \| signal \| state), trigger_ref, trigger_text, next_step, next_step_date, draft_subject, draft_text, draft_lang, note, added_date, record_refs ({"document_ids": [...], "fact_codes": [...]}). |
+| `lead` | object | yes |  | The fields to set; work contacts only. Accepted: external_id (O-xx), institution, person, person_role, lead_type (trial_site \| sponsor \| manufacturer \| expert \| home_centre \| second_opinion \| tumor_board), country, city, distance_km, stage, close_reason (required for stage closed), waiting_on (caregiver \| agent \| response \| trigger \| nobody), match_score (0-100), score_diagnosis (0-30), score_molecular (0-25), score_evidence (0-20), score_availability (0-15), score_contact (0-10), why_fits, addressee_motivation, ask, channel (email \| phone \| web_form \| letter \| in_person \| video_call \| linkedin \| other), contact, contact_source, contact_source_url, contact_source_gmail_message_id, contact_verified_date, trigger_type (study \| signal \| state), trigger_ref, trigger_text, next_step, next_step_date, draft_subject, draft_text, draft_lang, note, added_date, record_refs ({"document_ids": [...], "fact_codes": [...]}). |
 | `lead_id` | integer or string or null | no | `null` | The lead to update (id or external id); omit to create. |
 | `expected_version` | integer or null | no | `null` | Required for an update: the version you read. |
 | `actor` | string | no | `"agent"` | Who acts: agent \| dashboard \| chat \| operator (admin only). |
@@ -1665,7 +1674,9 @@ last visits, upcoming planned dates.
 
 ``diagnoses_and_markers`` lists conditions (printed text, code, stage) and
 biomarker / genomic results, each with its verification, document and
-page. ``latest_device_values`` is the newest value per code a device
+page (a biomarker: the newest per code; a genetic variant: one row per
+distinct printed result, so two variants of one gene both show).
+``latest_device_values`` is the newest value per code a device
 measured (``method: device``, ``device_source``, ``device``; #1304).
 Every row says how it was obtained (``method``, ``verification_label``):
 ``llm-clinical`` rows were read by the local model and only their text was
@@ -2159,14 +2170,18 @@ date, verification, ``dashboard_url`` = "Open in Oncofiles", ``drive_url`` =
 Never add judgement or trend words to these values. ``unverified=true``
 items are unverified: say so. Every section is capped and says how many
 items it left out (``omitted``). ``since_source``: ``argument``,
-``last_visit`` (the most recent past visit; ``window_start`` is the day
-after it) or ``default_window`` (the last 90 days). Read-only.
+``last_visit`` (the most recent past visit of any kind; ``window_start``
+is the day after it), ``last_visit_institution`` (the most recent past
+visit of the place named by ``institution``) or ``default_window`` (the
+last 90 days). Planned items printed more than once are shown once
+(``planned.duplicates_hidden``). Read-only.
 ```
 
 | Parameter | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `since` | string or null | no | `null` | Optional ISO date YYYY-MM-DD; defaults to the most recent past visit, else 90 days back. |
 | `patient_slug` | string or null | no | `null` | Optional patient slug; defaults to the connection's patient. Admins must pass it. |
+| `institution` | string or null | no | `null` | Optional place to anchor on instead of the last visit of any kind, e.g. the oncology clinic or department as printed ("Klinika klinickej onkologie") or its token; matched without case or diacritics. Ignored when ``since`` is given. No match: the default anchor and ``institution_match: none``. |
 
 ## whoami
 

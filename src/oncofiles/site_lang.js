@@ -60,6 +60,9 @@
   try { params = new URLSearchParams(location.search); } catch (e) { /* old browser */ }
   var urlLang = params ? params.get('lang') : null;
   var alt = root.getAttribute('data-site-alt');
+  // Only an http(s) URL is ever followed (the server writes the other site's
+  // address here); anything else, e.g. a javascript: URL, is ignored.
+  if (alt && !/^https?:\/\/[^\/\\]/i.test(alt)) alt = null;
 
   if (site === 'en') {
     if (urlLang === 'en') {

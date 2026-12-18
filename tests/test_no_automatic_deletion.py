@@ -97,6 +97,15 @@ SQL_DELETE_ALLOWLIST: dict[tuple[str, str], str] = {
         "deleted after 13 months (counts only), reached only from "
         "adoption_retention_iteration (ADOPTION_RETENTION_MODE, default off)"
     ),
+    ("adoption_sql.py", "llm_usage_daily"): (
+        "adoption_retention: #1423, the #709 13-month rule (maintainer decision 2026-12-04) for "
+        "the local-model usage rollups (counts only), reached only from "
+        "adoption_retention_iteration (ADOPTION_RETENTION_MODE, default off)"
+    ),
+    ("adoption_sql.py", "llm_usage_system_daily"): (
+        "adoption_retention: #1423, the #709 13-month rule for the local-model usage rollups of "
+        "no patient (counts only), reached only from adoption_retention_iteration"
+    ),
     ("database/_operational.py", "oauth_tokens"): (
         "delete_oauth_tokens: the caregiver's Drive disconnect (#856): removes the stored "
         "Google token of one patient (credential cleanup), Drive files untouched"
@@ -421,6 +430,7 @@ FORBIDDEN_IN_JOBS = (
         # #709: the adoption retention (allowlisted below for its loop only)
         "delete_expired_activity_log",
         "delete_expired_usage_daily",
+        "delete_expired_llm_usage",  # #1423, same loop and rule
     }
 )
 
@@ -485,6 +495,11 @@ JOB_REACHABLE_ALLOWLIST: dict[tuple[str, str, str], str] = {
         "adoption_retention_iteration",
         "delete_expired_usage_daily",
     ): ADOPTION_RETENTION_REASON,
+    (
+        "adoption_retention.py",
+        "adoption_retention_iteration",
+        "delete_expired_llm_usage",
+    ): ADOPTION_RETENTION_REASON + " (#1423: also the local-model usage rollups, 13 months)",
     (
         "curated/clinical_store.py",
         "_soft_delete_planned",

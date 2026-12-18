@@ -10,7 +10,8 @@ by the raw file bytes (header may carry ``parallel``,
 ``second_pass_pages``, ``purpose``, ``routes`` (#1162: the parent's validated
 per-task model routes, only when a task is routed) and, for the dry compare
 only, ``model``, ``reasoning_marker``, ``ocr_prompt`` and ``second_pass_model``);
-stdout = one JSON object (the ``Reread`` fields plus ``peak_rss_mb``).
+stdout = one JSON object (the ``Reread`` fields plus ``peak_rss_mb`` and
+``llm_usage``, the child's local-model usage rows for the parent, #1423).
 ``--probe`` instead reports what the child can see, for tests.
 """
 
@@ -104,7 +105,11 @@ def main() -> int:
                         model=header.get("model") or None,
                         reasoning_marker=_marker(header.get("reasoning_marker")),
                         doc_ref=header.get("doc_ref"), **extra)  # fmt: skip
-            out = {**asdict(rr), "peak_rss_mb": round(_peak_rss_mb(), 1)}
+            from oncofiles import llm_usage
+
+            out = {**asdict(rr), "peak_rss_mb": round(_peak_rss_mb(), 1),
+                   # #1423: this process's model calls, folded in by the parent
+                   "llm_usage": llm_usage.export_rows()}  # fmt: skip
     sys.stdout.write(json.dumps(out, ensure_ascii=False))
     sys.stdout.flush()
     return 0

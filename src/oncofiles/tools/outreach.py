@@ -236,9 +236,13 @@ async def outreach_due(
 
 
 async def outreach_summary(ctx: Context, patient_slug: str | None = None) -> str:
-    """Everything the dashboard needs in one call: every lead with its last
-    message, counts by stage (every stage, zeros included) and how many open
-    leads are due today.
+    """Everything the dashboard needs in one call: every lead (all its fields,
+    the draft_subject / draft_text included) with its full communication
+    history (``messages``, oldest first; at most the newest
+    ``SUMMARY_MESSAGES_PER_LEAD`` per lead, ``messages_omitted`` counts the
+    rest) and its ``last_message``, counts by stage (every stage, zeros
+    included) and how many open leads are due today. The change history of a
+    lead (who changed what) is in ``outreach_get``.
 
     Args:
         patient_slug: The patient (required for an admin caller).
@@ -246,14 +250,17 @@ async def outreach_summary(ctx: Context, patient_slug: str | None = None) -> str
     db = _get_db(ctx)
     pid = await _patient(ctx, patient_slug)
     rows = await db.outreach_leads(patient_id=pid, limit=rules.LIST_MAX)
-    last = await db.outreach_last_messages(patient_id=pid)
+    by_lead = await db.outreach_messages_by_lead(patient_id=pid)
     counts = await db.outreach_stage_counts(patient_id=pid)
     today = _now_day()
     leads = []
     for r in rows:
         view = rules.lead_view(r)
-        msg = last.get(r["id"])
-        view["last_message"] = rules.message_view(msg) if msg else None
+        msgs = by_lead.get(r["id"], [])
+        kept = msgs[-rules.SUMMARY_MESSAGES_PER_LEAD :]
+        view["messages"] = [rules.message_view(m) for m in kept]
+        view["messages_omitted"] = len(msgs) - len(kept)
+        view["last_message"] = view["messages"][-1] if kept else None
         leads.append(view)
     due = sum(
         1 for r in rows
@@ -292,22 +299,26 @@ async def outreach_upsert_lead(
     Only the fields present in ``lead`` change; ``null`` clears one. The
     accepted fields are listed in the ``lead`` parameter.
 
-    A contact counts as verified only with contact_source_url AND
-    contact_verified_date; otherwise it is stored as ``needs_verification`` and
+    A contact counts as verified only with contact_verified_date AND a source:
+    contact_source_url (a public page) or contact_source_gmail_message_id (the
+    Gmail id of the received e-mail the contact came from); otherwise it is stored as
+    ``needs_verification`` and
     returned as ``contact_unverified``, never as an address.
 
     Args:
         lead: The fields to set; work contacts only. Accepted: external_id
             (O-xx), institution, person, person_role, lead_type (trial_site |
-            sponsor | manufacturer | expert | home_centre), country, city,
+            sponsor | manufacturer | expert | home_centre | second_opinion |
+            tumor_board), country, city,
             distance_km, stage, close_reason (required for stage closed),
             waiting_on (caregiver | agent | response | trigger | nobody),
             match_score (0-100), score_diagnosis (0-30), score_molecular
             (0-25), score_evidence (0-20), score_availability (0-15),
             score_contact (0-10), why_fits, addressee_motivation, ask, channel
             (email | phone | web_form | letter | in_person | video_call |
-            other), contact, contact_source, contact_source_url,
-            contact_verified_date, trigger_type (study | signal | state),
+            linkedin | other), contact, contact_source, contact_source_url,
+            contact_source_gmail_message_id, contact_verified_date,
+            trigger_type (study | signal | state),
             trigger_ref, trigger_text, next_step, next_step_date,
             draft_subject, draft_text, draft_lang, note, added_date,
             record_refs ({"document_ids": [...], "fact_codes": [...]}).

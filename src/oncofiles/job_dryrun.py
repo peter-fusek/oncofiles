@@ -675,7 +675,24 @@ def dry_adoption_retention(conn: sqlite3.Connection, *, now: datetime, **_opts) 
             f"SELECT COUNT(*) FROM usage_daily WHERE {q.USAGE_WHERE}",
             (q.usage_cutoff(now),),
         )
+    # #1423: the local-model usage rollups (None on a copy before migration 134)
+    llm_usage: dict[str, int | None] = {}
+    for table in q.LLM_USAGE_TABLES:
+        has = _count(
+            conn, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        )
+        llm_usage[table] = (
+            _count(
+                conn,
+                f"SELECT COUNT(*) FROM {table} WHERE {q.LLM_USAGE_WHERE}",
+                (q.usage_cutoff(now),),
+            )
+            if has
+            else None
+        )
     return {
+        "would_delete_llm_usage": llm_usage["llm_usage_daily"],
+        "would_delete_llm_usage_system": llm_usage["llm_usage_system_daily"],
         "activity_keep_days": q.ACTIVITY_KEEP_DAYS,
         "usage_keep_months": q.USAGE_KEEP_MONTHS,
         "activity_cutoff": q.activity_cutoff(now),

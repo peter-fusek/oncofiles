@@ -107,7 +107,14 @@ async def test_create_patient_rejects_malformed_caregiver(db, crafted):
 
 
 @pytest.mark.usefixtures("api")
-async def test_create_patient_keeps_multi_caregiver_lists(db):
+async def test_create_patient_multi_caregiver_lists_only_for_an_admin(db, monkeypatch):
+    # security review 2026-12-15: a non-admin may name only themself; an
+    # admin (or the operator) may still create a multi-caregiver patient
+    status, body = await _create(
+        db, "synth1136-multi", caregiver_email=f"{CARER}, second1136@example.com"
+    )
+    assert status == 400 and body["error"] == "caregiver_email_must_be_you"
+    monkeypatch.setattr(server, "_dashboard_caller", lambda req: (CARER, True))
     status, _ = await _create(
         db, "synth1136-multi", caregiver_email=f"{CARER}, second1136@example.com"
     )

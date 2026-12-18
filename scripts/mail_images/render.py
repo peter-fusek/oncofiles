@@ -12,8 +12,10 @@ a development name of ``site_lang``), the English ones from ``127.0.0.1``, so
 each shows its own brand. Every picture is a crop of the landing page or the
 dashboard sign-in, or the dashboard chat of ``/demo`` answering its first
 scripted question; all of them show the INVENTED demo patient only, never a
-real document. One JPEG per step and language, 520 px wide, at most ~640 px tall,
-compressed; ``mail_assets.MAIL_IMAGES`` is the allowlist that serves them.
+real document. One JPEG per step and language, drawn at twice the size the mail
+shows (``SCALE``: 1040 px wide for a 520 px slot, sharp on high-density screens),
+at most ~1280 px tall, quality ``QUALITY``; ``mail_assets.MAIL_IMAGES`` is the
+allowlist that serves them.
 """
 
 from __future__ import annotations
@@ -35,6 +37,8 @@ SHOTS = (
     ("step-chat", "/demo", "#chat-card", 600, ("#chat-convs", ".chat-trace-toggle")),
 )
 WIDTH = 520
+SCALE = 2  # device pixels per CSS pixel: retina-sharp pictures
+QUALITY = 82
 
 
 def main() -> None:
@@ -51,7 +55,7 @@ def main() -> None:
         for lang, base in hosts.items():
             ctx = browser.new_context(
                 viewport={"width": WIDTH, "height": 1600},
-                device_scale_factor=1,
+                device_scale_factor=SCALE,
                 reduced_motion="reduce",
                 bypass_csp=True,  # the injected style below (render only)
                 locale="sk-SK" if lang == "sk" else "en-GB",
@@ -67,7 +71,10 @@ def main() -> None:
                     if path in ("/dashboard", "/demo")
                     else base + path
                 )
-                page.goto(url, wait_until="networkidle")
+                # the dashboard keeps polling and loads Google's sign-in script: wait for
+                # the load event plus a moment, not for an idle network
+                page.goto(url, wait_until="load")
+                page.wait_for_timeout(1500)
                 if path == "/demo":
                     # ask the first suggested question: the demo answers from its
                     # scripted set in the page (reduced motion: at once), no request
@@ -114,7 +121,7 @@ def main() -> None:
                 }
                 target = out / f"{stem}-{lang}.jpg"
                 page.screenshot(
-                    path=str(target), type="jpeg", quality=70, clip=clip, animations="disabled"
+                    path=str(target), type="jpeg", quality=QUALITY, clip=clip, animations="disabled"
                 )
                 print(target.name, target.stat().st_size)
             ctx.close()

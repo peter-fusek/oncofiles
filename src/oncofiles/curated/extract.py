@@ -27,6 +27,7 @@ Anything else is reported as unsupported so the file stays in the inbox.
 
 from __future__ import annotations
 
+import base64
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -707,6 +708,56 @@ def _render_image(content: bytes, ext: str) -> bytes:
         return _pixmap_png(doc[0])
 
 
+def _hint_of(value):
+    return None if not value else orientation.Hint(int(value[0]), str(value[1]), int(value[2]))
+
+
+def _pdf_layer(content: bytes):
+    """The PDF's text layer, or an error ``Extraction``. Security review
+    2026-12-15: every MuPDF call runs in the ``pdf_child`` process (timeout +
+    memory limit), never in the server's process, unless
+    ``PDF_RENDER_ISOLATION=off`` (tests, rollback)."""
+    from oncofiles.curated import pdf_child
+
+    if not pdf_child.enabled():
+        return pdf_text_layer(content)
+    try:
+        out = pdf_child.run("layer", content)
+    except pdf_child.IsolatedRenderError as exc:
+        logger.warning("extract: isolated PDF read refused (%s)", exc.code)
+        return Extraction("", "none", 0, "pymupdf", error=f"pdf_render_{exc.code}")
+    return PdfTextLayer(list(out.get("pages") or []), bool(out.get("born_digital")))
+
+
+def _pdf_render(content: bytes):
+    """(pages, hints, blanks) of a PDF the model must read, or an error
+    ``Extraction``; called only after the exclusion check (#931 / #815)."""
+    from oncofiles.curated import pdf_child
+
+    if not pdf_child.enabled():
+        pages = _render_pdf_pages(content)
+        return (pages, _pdf_hints(content), _pdf_blanks(content)) if pages else ([], [], [])
+    try:
+        out = pdf_child.run("render", content)
+    except pdf_child.IsolatedRenderError as exc:
+        logger.warning("extract: isolated PDF render refused (%s)", exc.code)
+        return Extraction("", "none", 0, "pymupdf", error=f"pdf_render_{exc.code}")
+    pages = [base64.b64decode(p) for p in out.get("pngs") or []]
+    hints = [_hint_of(h) for h in out.get("hints") or []]
+    return pages, hints, list(out.get("blanks") or [])
+
+
+def _prepare_image(content: bytes, ext: str):
+    """(png, hint) of an image, rendered in the ``pdf_child`` process."""
+    from oncofiles.curated import pdf_child
+
+    if not pdf_child.enabled():
+        png = _render_image(content, ext)
+        return png, _image_hint(content, ext, png)
+    out = pdf_child.run("image", content, ext=ext)
+    return base64.b64decode(out["png"]), _hint_of(out.get("hint"))
+
+
 def _excluded(reason: str, pages: int) -> Extraction:
     """A file the model must never read (#815 rule, checked before OCR, #931):
     no text, no model call; the runner leaves it for review."""
@@ -731,7 +782,9 @@ def extract(
         if ext in TEXT_EXTS:
             return Extraction(content.decode("utf-8", errors="replace"), "plain", 1, "utf-8")
         if ext == "pdf":
-            layer = pdf_text_layer(content)  # local, no model
+            layer = _pdf_layer(content)  # local, no model (in the pdf_child)
+            if isinstance(layer, Extraction):
+                return layer
             text, n = layer.text, len(layer.pages)
             # #931 / #815: raw genotype data never reaches the model, neither
             # as a vision read nor as the classification text of a layer
@@ -742,7 +795,10 @@ def extract(
             # #931: a scanner's OCR layer is never taken as the text; the scan
             # is vision-read and the engine recorded is the local model.
             ignored = not layer.born_digital and layer.chars >= min_text_chars
-            pages = _render_pdf_pages(content)
+            rendered = _pdf_render(content)
+            if isinstance(rendered, Extraction):
+                return rendered
+            pages, hints, blanks = rendered
             if not pages:
                 return Extraction(
                     text,
@@ -751,14 +807,18 @@ def extract(
                     "pymupdf",
                     error=f"{n} pages exceed vision limit {MAX_VISION_PAGES}",
                 )
-            return _vision_extraction(
-                pages, n, _pdf_hints(content), layer_ignored=ignored, blanks=_pdf_blanks(content)
-            )
+            return _vision_extraction(pages, n, hints, layer_ignored=ignored, blanks=blanks)
         if ext in IMAGE_EXTS:
             if reason := llm_input.pre_extraction_exclusion(name, mime_type):
                 return _excluded(reason, 1)
-            png = _render_image(content, ext)
-            return _vision_extraction([png], 1, [_image_hint(content, ext, png)])
+            # security review 2026-12-15: a decompression bomb (a small file
+            # declaring a huge canvas) is never decoded; unknown size = refused
+            from oncofiles import image_header
+
+            if image_header.too_large(content):
+                return Extraction("", "none", 1, "-", error="image_too_large: not decoded")
+            png, hint = _prepare_image(content, ext)
+            return _vision_extraction([png], 1, [hint])
     except llm.LocalLLMError as exc:
         return Extraction("", "none", 0, llm.model_id(), error=str(exc), llm_failure=exc.failure)
     except Exception as exc:  # corrupt file, unsupported image codec, …

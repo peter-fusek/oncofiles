@@ -65,6 +65,11 @@ is the one source, not repeated here.
   `artifacts`, `artifact_versions` (the artifact registry, #1408: builders'
   artifacts per patient written through MCP, versions append-only, source
   text AES-GCM sealed, archive = status; nothing is deleted),
+  `genetic_test_snapshots`, `genetic_predispositions`,
+  `genetic_predisposition_history` (direct-to-consumer genetics, #1455 / #1456,
+  personal use only: each imported capture AES-GCM sealed whole, rsIDs and
+  genotypes only inside it, never read by a model; results as printed, one
+  live row per provider code; history append-only; nothing is deleted),
   `exercise_prescriptions`, `exercise_sources` (rehab exercise programs as
   the therapist said them, a person's verification / corrections and the
   linked demo videos with their time range, #1353; soft delete only; the
@@ -105,7 +110,9 @@ is the one source, not repeated here.
   `lifecycle_mail_log` (lifecycle e-mail throttle
   state per patient and kind, #1136), `curated_runs`, `sync_history`,
   `onboarding_events`, `activity_log` (raw rows 180 days, #709 retention job), `usage_daily`
-  (daily usage counters per patient and signal, 13 months, #709), `prompt_log` (90 days),
+  (daily usage counters per patient and signal, 13 months, #709), `llm_usage_daily` /
+  `llm_usage_system_daily` (local-model calls and tokens per day, model, caller and patient /
+  of no patient, 13 months, #1423), `prompt_log` (90 days),
   `dashboard_access_log` (90 days, #868), `patient_selection`,
   `session_revocations`, `signal_sender_limits`, `schema_migrations`,
   `ocr_cache_entries` (#1137: encrypted OCR readings kept from the curated

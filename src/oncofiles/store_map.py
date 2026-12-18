@@ -149,6 +149,20 @@ TABLES: dict[str, tuple[str, str]] = {
         _A,
         "append-only artifact versions (#1408); the optional source text AES-GCM sealed",
     ),
+    "genetic_test_snapshots": (
+        _A,
+        "imported DTC genetics captures (#1455, personal use): the whole capture "
+        "AES-GCM sealed (rsIDs and genotypes only there), never read by a model",
+    ),
+    "genetic_predispositions": (
+        _A,
+        "DTC genetics results as the provider printed them (title, status), one live "
+        "row per provider code (#1455)",
+    ),
+    "genetic_predisposition_history": (
+        _A,
+        "DTC genetics changes per imported capture (#1455), append-only",
+    ),
     "exercise_prescriptions": (
         _A,
         "exercise program items (#1353): what the therapist said, with a person's "
@@ -212,6 +226,14 @@ TABLES: dict[str, tuple[str, str]] = {
         "daily usage counters per patient and signal (#709): codes and counts, kept 13 months",
     ),
     "prompt_log": (_O, "cloud-AI call telemetry, 90-day retention"),
+    "llm_usage_daily": (
+        _O,
+        "local-model calls and token counts per patient, day, model and caller (#1423), 13 months",
+    ),
+    "llm_usage_system_daily": (
+        _O,
+        "local-model calls and token counts of no patient (#1423), 13 months",
+    ),
     "dashboard_access_log": (_O, "dashboard access audit, 90-day retention (#868)"),
     "patient_selection": (_O, "UI state: last selected patient"),
     "session_revocations": (_O, "dashboard logout denylist"),

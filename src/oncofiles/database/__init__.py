@@ -24,6 +24,7 @@ from ._curated import CuratedMixin
 from ._device_facts import DeviceFactsMixin
 from ._device_sources import DeviceSourcesMixin
 from ._documents import DocumentMixin
+from ._dtc_genetics import DtcGeneticsMixin
 from ._exercises import ExercisesMixin
 from ._fact_review import FactReviewMixin
 from ._facts import FactsMixin
@@ -36,6 +37,7 @@ from ._inbound_jobs import InboundJobsMixin
 from ._inbound_quarantine import InboundQuarantineMixin
 from ._lesion_links import LesionLinksMixin
 from ._lifecycle_mail import LifecycleMailMixin
+from ._llm_usage import LlmUsageMixin
 from ._members import PatientMembersMixin
 from ._ocr_cache import OcrCacheMixin
 from ._onboarding import OnboardingEventsMixin
@@ -61,6 +63,7 @@ class Database(
     DeviceFactsMixin,
     DeviceSourcesMixin,
     WithingsMixin,
+    DtcGeneticsMixin,
     FactReviewMixin,
     AutoExtractMixin,
     LesionLinksMixin,
@@ -93,6 +96,7 @@ class Database(
     ChatTraceMixin,
     OcrCacheMixin,
     UsageDailyMixin,
+    LlmUsageMixin,
     AdoptionMixin,
     AccountPrefsMixin,
     DatabaseBase,

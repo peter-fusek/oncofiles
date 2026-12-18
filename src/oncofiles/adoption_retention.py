@@ -2,7 +2,9 @@
 
 Maintainer decision 2026-12-04 (#709): raw ``activity_log`` rows are deleted
 180 days after they were written, and the daily usage rollups
-(``usage_daily``) after 13 months. Both are hard deletes in chunks of at most
+(``usage_daily``) after 13 months; since #1423 also the local-model usage
+rollups (``llm_usage_daily``, ``llm_usage_system_daily``) after 13 months.
+All are hard deletes in chunks of at most
 ``adoption_sql.CHUNK_ROWS`` rows, committed per chunk; predicates and
 statements: ``oncofiles.adoption_sql`` (shared with ``job_dryrun
 adoption_retention``). Nothing else is touched: no document, fact or patient
@@ -65,8 +67,11 @@ def summarize(c: dict[str, int]) -> dict[str, int]:
     return {
         "activity_deleted": c.get("activity_deleted", 0),
         "usage_deleted": c.get("usage_deleted", 0),
+        "llm_usage_deleted": c.get("llm_usage_deleted", 0),
         "would_delete_activity": c.get("would_delete_activity", 0),
         "would_delete_usage": c.get("would_delete_usage", 0),
+        "would_delete_llm_usage": c.get("would_delete_llm_usage", 0)
+        + c.get("would_delete_llm_usage_system", 0),
     }
 
 
@@ -107,8 +112,19 @@ async def adoption_retention_iteration(
             return {"mode_report": 1, **counts}
         activity = await db.delete_expired_activity_log(activity_cutoff=act_cut)
         usage = await db.delete_expired_usage_daily(usage_cutoff=use_cut)
-    logger.info("Adoption retention: deleted %d activity rows, %d usage rows", activity, usage)
-    return {"mode_on": 1, "activity_deleted": activity, "usage_deleted": usage}
+        llm = await db.delete_expired_llm_usage(usage_cutoff=use_cut)  # #1423
+    logger.info(
+        "Adoption retention: deleted %d activity rows, %d usage rows, %d llm usage rows",
+        activity,
+        usage,
+        llm,
+    )
+    return {
+        "mode_on": 1,
+        "activity_deleted": activity,
+        "usage_deleted": usage,
+        "llm_usage_deleted": llm,
+    }
 
 
 async def adoption_retention_loop(

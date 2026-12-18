@@ -964,6 +964,34 @@ class FactsMixin:
         ) as cur:
             return [(str(r["document_date"])[:10], r["id"]) for r in _rows(await cur.fetchall())]
 
+    async def past_visit_rows(
+        self, *, patient_id: str, before: str, limit: int = 200
+    ) -> list[dict]:
+        """Past ``encounter`` rows of ``timeline_v`` (planned and cancelled ones
+        never count) on or before ``before``, newest first, each with the words
+        that name its place: ``org_code``, ``org_name``, ``dept_code``,
+        ``dept_name`` (same-patient encounter, shared organisation and
+        department rows) and ``doc_institution`` (its source document's
+        institution) (#1258 follow-up: the last visit of one department)."""
+        sql = (
+            f"SELECT t.*, {TIMELINE_ENCOUNTER_COLUMNS}, "
+            "o.code AS org_code, o.name AS org_name, dp.code AS dept_code, "
+            "dp.name AS dept_name, doc.institution AS doc_institution "
+            "FROM timeline_v t "
+            f"{TIMELINE_ENCOUNTER_JOIN} "
+            "LEFT JOIN organizations o ON o.id = enc.organization_id "
+            "LEFT JOIN departments dp ON dp.id = enc.department_id "
+            "LEFT JOIN documents doc ON doc.id = t.source_document_id "
+            "AND doc.patient_id = t.patient_id "
+            "WHERE t.patient_id = ? AND t.kind = 'encounter' AND t.at IS NOT NULL "
+            f"AND t.at <= ? AND {NOT_CANCELLED_SQL} ORDER BY t.at DESC LIMIT ?"
+        )
+        async with self.db.execute(sql, (patient_id, before + "~", limit)) as cur:
+            rows = _rows(await cur.fetchall())
+        for r in rows:
+            calendar_extras(r)
+        return rows
+
     async def visit_brief_documents(self, *, patient_id: str, window_start: str) -> list[dict]:
         """Visible documents of one patient dated on or after ``window_start``
         or received (``created_at``) on or after it, newest first (#1258), with

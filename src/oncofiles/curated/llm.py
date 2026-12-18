@@ -32,7 +32,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from oncofiles import cloud_guard, config
+from oncofiles import cloud_guard, config, llm_usage
 from oncofiles.curated import llm_config, llm_lanes
 
 logger = logging.getLogger(__name__)
@@ -172,6 +172,10 @@ _NO_THINK_ECHO_RE = re.compile(r"[ \t]*/no_think\b")
 # that rule it does nothing. Sent only behind LLM_REASONING_MARKER (or the
 # extractors' explicit per-call dry-run override) and only with thinking=False.
 REASONING_OFF_MARKER = "[[reasoning:off]]"
+# A model that has nothing to read (e.g. a turned OCR page, 2026-12-15) may
+# echo this last line of its system message as its answer; it is our control
+# token, never content, so ``strip_think`` drops it like the /no_think echo.
+_MARKER_ECHO_RE = re.compile(r"[ \t]*" + re.escape(REASONING_OFF_MARKER) + r"[ \t]*")
 
 # Room for the model's reasoning *plus* the answer. Measured 2026-11-07 on
 # qwen3.8-27b-mlx: ~2400 reasoning tokens for one classification.
@@ -719,11 +723,12 @@ def strip_think(text: str) -> str:
     """Remove reasoning from a model answer: ``<think>…</think>`` blocks
     (including the empty one Qwen emits under ``/no_think``), anything before
     a stray ``</think>`` whose opening tag the template ate, and a literal
-    ``/no_think`` echoed by the model (#689)."""
+    ``/no_think`` (#689) or ``REASONING_OFF_MARKER`` echoed by the model."""
     text = _THINK_RE.sub("", text or "")
     if "</think>" in text:  # opening tag eaten by the template
         text = text.split("</think>", 1)[1]
     text = _NO_THINK_ECHO_RE.sub("", text)
+    text = _MARKER_ECHO_RE.sub("", text)
     return text.strip()
 
 
@@ -982,6 +987,10 @@ def chat(
     finally:
         if own:
             http.close()
+    # #1423: every request that got an answer counts in the local-model usage
+    # (model sent, caller code, lane, tokens when the answer has them, seconds
+    # without the lane wait). Never raises, never touches the request.
+    _record_usage(resp, payload, code, lane, time.monotonic() - t0 - waited[0])
     if cooled is not None:
         llm_lanes.note_routed_cooldown(cooled)
         if info is not None:
@@ -1031,6 +1040,29 @@ def chat(
             f"local LLM answer truncated: reasoning used the whole budget ({max_tokens} tokens)"
         )
     return strip_think(content if isinstance(content, str) else json.dumps(content))
+
+
+def _record_usage(resp, payload: dict, caller: str, lane: str, seconds: float) -> None:
+    """#1423: count one answered request in ``llm_usage`` (counts and codes only)."""
+    try:
+        try:
+            usage = resp.json().get("usage") or {}
+        except (ValueError, AttributeError):
+            usage = {}
+        if not isinstance(usage, dict):
+            usage = {}
+        details = usage.get("completion_tokens_details") or {}
+        llm_usage.record(
+            model=payload.get("model"),
+            caller=caller,
+            lane=lane,
+            prompt_tokens=usage.get("prompt_tokens"),
+            completion_tokens=usage.get("completion_tokens"),
+            reasoning_tokens=details.get("reasoning_tokens") if isinstance(details, dict) else None,
+            seconds=seconds,
+        )
+    except Exception:  # noqa: BLE001 - usage telemetry never breaks a model call
+        pass
 
 
 def _is_overflow(resp) -> bool:

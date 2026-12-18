@@ -222,6 +222,23 @@ def _code(name: str, value: Any, allowed: tuple[str, ...]) -> str | None:
     return value
 
 
+# #1353 v5: the exercise was shown or dosed but nobody said its name; the
+# displayed name is the extractor's generic proposal (``metadata``).
+NAME_NOT_SPOKEN = "name_not_spoken"
+
+
+def display_name(row: Mapping[str, Any]) -> dict[str, str | None]:
+    """{sk, en} name of a stored row: the exercise code's names, else the name
+    as spoken, else the extractor's generic proposal (an unnamed exercise)."""
+    meta = row.get("metadata") if isinstance(row.get("metadata"), Mapping) else {}
+    proposed = meta.get("exercise_name_proposed") if isinstance(meta, Mapping) else None
+    spoken = row.get("name_as_spoken") or proposed
+    return {
+        "sk": row.get("exercise_name_sk") or spoken,
+        "en": row.get("exercise_name_en") or spoken,
+    }
+
+
 def reason_codes(value: Any) -> list[str]:
     """Validated, de-duplicated reason codes (snake_case, at most ``MAX_REASONS``)."""
     if value is None:
@@ -284,8 +301,19 @@ def check_prescription(item: Mapping[str, Any], *, source_category: str | None) 
         raise ExerciseError("unknown_field", unknown[0])
     fields = {k: item.get(k) for k in CORRECTABLE_FIELDS}
     out = check_fields(fields)
+    reasons_in = item.get("unverified_reasons")
     if not out.get("name_as_spoken") and not out.get("exercise_code"):
-        raise ExerciseError("name_or_code_required", "name_as_spoken")
+        # #1353 v5: an exercise shown or dosed but never named keeps the
+        # model's generic name, only as unverified with NAME_NOT_SPOKEN
+        meta_in = item.get("metadata")
+        proposed = meta_in.get("exercise_name_proposed") if isinstance(meta_in, Mapping) else None
+        if not (
+            isinstance(proposed, str)
+            and proposed.strip()
+            and isinstance(reasons_in, list | tuple)
+            and NAME_NOT_SPOKEN in reasons_in
+        ):
+            raise ExerciseError("name_or_code_required", "name_as_spoken")
     verification = item.get("verification") or "unverified"
     if verification not in WRITE_VERIFICATIONS:
         raise ExerciseError("verification_not_writable", "verification")

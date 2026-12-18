@@ -94,7 +94,7 @@ def _cand(**raw) -> dict:
 
 
 def test_every_worked_example_verifies_without_a_single_drop():
-    assert lx.EXTRACTOR_VERSION == "llm-exercise-v4"
+    assert lx.EXTRACTOR_VERSION == "llm-exercise-v5"
     assert lx.EXTRACTOR_VERSION.startswith(lx.EXTRACTOR_FAMILY)
     assert len(lx.SYSTEM_PROMPT) < lx.MAX_SYSTEM_PROMPT_CHARS
     items = 0
@@ -273,7 +273,7 @@ def _wall_sit(**raw) -> vx.Verdict:
 
 
 def test_prompt_says_json_only_and_describes_pieces():
-    assert vx.VERIFIER_VERSION == 3
+    assert vx.VERIFIER_VERSION == 4
     assert "JSON only" in lx.SYSTEM_PROMPT
     assert "no text" in lx.SYSTEM_PROMPT and '" ... "' in lx.SYSTEM_PROMPT
     assert any(" ... " in it["evidence"] for _, a in lx.EXAMPLES for it in a["exercises"])
@@ -538,7 +538,7 @@ async def test_a_write_stores_unverified_rows_linked_to_their_transcript(env, mo
     for r in rows:
         assert r["verification"] == "unverified"
         assert "spoken_transcript" in r["unverified_reasons"]
-        assert r["extracted_by"] == "llm-exercise-v4/mock-model"
+        assert r["extracted_by"] == "llm-exercise-v5/mock-model"
         assert r["prescribed_date"] == DAY and r["page_number"] == 1
     side = next(r for r in rows if r["exercise_code"] == "banded_side_step")
     assert (side["sets"], side["steps"], side["side"]) == (2, 10, "both")
@@ -584,7 +584,7 @@ async def test_rerun_needs_replace_and_never_touches_a_verified_row(env, monkeyp
     assert next(r for r in live if r["id"] == dead["id"])["verification"] == "verified"
     every = await _rows(db, source_document_id=9001, include_deleted=True)
     gone = [r for r in every if r["deleted_at"]]
-    assert [r["deleted_by"] for r in gone] == ["replace by llm-exercise-v4"]
+    assert [r["deleted_by"] for r in gone] == ["replace by llm-exercise-v5"]
 
 
 async def test_a_page_not_assessed_stores_nothing(env, monkeypatch):
@@ -767,3 +767,77 @@ async def test_a_model_not_in_the_litellm_list_is_refused(env, monkeypatch):
     )
     assert out["error"] == "model_not_allowed"
     assert PRIMARY_TEST_UUID not in cur._reocr_jobs
+
+
+# ── llm-exercise-v5: an exercise shown or dosed but never named ───────────
+
+UNNAMED = (
+    "[00:05:02] Speaker 1: Ľahnite si na chrbát, nohy dajte na loptu.\n"
+    "[00:05:09] Speaker 1: Teraz zdvihnite panvu a vydržte, potom pomaly dole.\n"
+    "[00:05:20] Speaker 2: Koľkokrát?\n"
+    "[00:05:22] Speaker 1: Spravte to 10 krát, dvakrát denne."
+)
+
+
+def _unnamed(**over) -> dict:
+    raw = {
+        "name_as_spoken": None,
+        "exercise_name_proposed": "bridge on ball",
+        "position": "na chrbát",
+        "instructions": ["Teraz zdvihnite panvu a vydržte, potom pomaly dole."],
+        "reps": 10,
+        "evidence": "Spravte to 10 krát, dvakrát denne.",
+        "offset": "00:05:22",
+    }
+    raw.update(over)
+    return raw
+
+
+def test_an_unnamed_demonstrated_exercise_is_kept_with_its_proposal():
+    verdict = vx.verify_item(_cand(**_unnamed()), index=_index(UNNAMED))
+    assert verdict.item is not None, verdict.dropped
+    assert verdict.item["name_as_spoken"] is None and verdict.item["name_unspoken"] is True
+    assert verdict.item["exercise_name_proposed"] == "bridge on ball"
+    assert verdict.item["reps"] == 10
+
+
+def test_an_unnamed_item_without_a_proposal_is_dropped():
+    assert lx.normalize_item({**lx._item(), **_unnamed(exercise_name_proposed=None)}) == (
+        None,
+        "missing_required",
+    )
+
+
+def test_unnamed_chatter_never_becomes_an_exercise():
+    raw = {"name_as_spoken": None, "exercise_name_proposed": "squat", "sets": 3,
+           "evidence": "3 dni sme hrabali lístie", "offset": "00:00:07"}  # fmt: skip
+    verdict = vx.verify_item(_cand(**raw), index=_index(CHATTER))
+    assert verdict.item is None
+    assert verdict.dropped == {"unnamed_without_demonstration": 1}
+
+
+def test_a_named_exercise_still_needs_its_name_spoken():
+    raw = dict(_first(SIDE_STEP), name_as_spoken="výpady vpred")
+    assert vx.verify_item(_cand(**raw), index=_index(SIDE_STEP)).dropped == {"name_not_spoken": 1}
+
+
+def test_the_store_keeps_an_unnamed_item_only_as_name_not_spoken():
+    from oncofiles import exercises
+    from oncofiles.tools.exercise_extract import _prescription
+
+    verdict = vx.verify_item(_cand(**_unnamed()), index=_index(UNNAMED))
+    row = _prescription(verdict.item, document_id=1, day="2027-03-04", extracted_by="x")
+    assert row["unverified_reasons"] == [exercises.NAME_NOT_SPOKEN]
+    assert row["metadata"]["exercise_name_proposed"] == "bridge on ball"
+    checked = exercises.check_prescription(row, source_category="transcript")
+    assert checked["verification"] == "unverified"
+    bare = {**row, "unverified_reasons": []}
+    with pytest.raises(exercises.ExerciseError):
+        exercises.check_prescription(bare, source_category="transcript")
+    shown = exercises.display_name({"name_as_spoken": None, "metadata": row["metadata"]})
+    assert shown == {"sk": "bridge on ball", "en": "bridge on ball"}
+
+
+def test_the_prompt_asks_for_unnamed_exercises():
+    assert "name_as_spoken null, exercise_name_proposed" in lx.SYSTEM_PROMPT
+    assert len(lx.SYSTEM_PROMPT) <= lx.MAX_SYSTEM_PROMPT_CHARS

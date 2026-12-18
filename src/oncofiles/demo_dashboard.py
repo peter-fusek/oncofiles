@@ -628,6 +628,47 @@ def _adoption_demo() -> dict:
     }
 
 
+def _llm_usage_demo() -> dict:
+    """The demo twin of GET /api/admin/llm-usage (#1423): invented counts,
+    dated 2031, built by the real aggregation (``llm_usage_view.build``) for
+    every period and grouping (key ``"<days>:<group>"``)."""
+    from datetime import date, timedelta
+
+    from oncofiles import llm_usage_view as v
+
+    today = date(2031, 3, 10)
+    labels = {PATIENT_ID: {"slug": "jana-testova", "display_name": "Jana Testová"}}
+    plan = (  # caller, model, lane, patient, calls on a busy day, prompt / completion per call
+        ("ocr_ingest", "ocr-demo", "background", PATIENT_ID, 24, 1800, 700),
+        ("classify", "local-demo", "background", PATIENT_ID, 6, 2400, 300),
+        ("extract_lab", "local-demo", "background", PATIENT_ID, 8, 3100, 900),
+        ("extract_clinical", "local-demo", "background", PATIENT_ID, 5, 3600, 1200),
+        ("chat", "local-demo", "interactive", PATIENT_ID, 4, 5200, 400),
+        ("orientation", "ocr-demo", "background", None, 2, 600, 20),
+    )
+    rows = []
+    for i in range(max(v.DAYS)):
+        day = today - timedelta(days=i)
+        busy = 1 + (i * 7) % 5  # 1..5: an invented weekly rhythm
+        for caller, model, lane, pid, calls, prompt, completion in plan:
+            n = calls * busy // 5
+            if not n:
+                continue
+            rows.append({
+                "usage_date": day.isoformat(), "model_alias": model, "caller_code": caller,
+                "lane": lane, "patient_id": pid, "call_count": n, "prompt_tokens": n * prompt,
+                "completion_tokens": n * completion, "reasoning_tokens": n * completion // 4,
+                "model_seconds": n * 4.5,
+            })  # fmt: skip
+    cloud = {"enabled": False, "show": False, "calls": 0, "input_tokens": 0,
+             "output_tokens": 0, "cost_usd": 0.0}  # fmt: skip
+    return {
+        f"{days}:{group}": v.build(rows, labels, days=days, group=group, today=today, cloud=cloud)
+        for days in v.DAYS
+        for group in v.GROUPS
+    }
+
+
 def _apple_health_demo() -> dict:
     """The demo twin of GET /api/apple-health (#1305): invented, dated 2027."""
     from oncofiles.apple_health import GROUPS
@@ -1028,6 +1069,8 @@ def build(showcase_documents: list[dict], version: str) -> dict:
         **_chat_demo(),
         # #709: the demo twin of GET /api/admin/adoption (invented counts)
         "adoption": _adoption_demo(),
+        # #1423: the demo twin of GET /api/admin/llm-usage (invented counts)
+        "llm_usage": _llm_usage_demo(),
         # #1026: the demo twin of GET /api/admin/chat (invented counts)
         "chat_monitor": _chat_monitor_demo(),
         "status": {
