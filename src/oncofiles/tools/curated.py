@@ -3992,6 +3992,59 @@ async def _lab_shadow_work(
     return await _doc_work(db, pid, d, make)
 
 
+_TRANSCRIPT_CATEGORY = "transcript"  # ``curated.transcript.CATEGORY``
+
+
+def _span(meta: dict, occurred_at) -> tuple[str, str] | None:
+    """(first day, last day) of a fact: a printed range is its whole window
+    (#826), else its own day; None without a day."""
+    lo, hi = meta.get("date_range_start"), meta.get("date_range_end")
+    day = str(occurred_at or "")[:10]
+    if lo and hi:
+        return str(lo)[:10], str(hi)[:10]
+    if day:
+        return day, day
+    return None
+
+
+def printed_duplicates(facts: list[dict], stored, document_id: int) -> int:
+    """How many coded lab facts a visit transcript yields that a printed value
+    would hide at read time (``_dedupe`` reason ``printed_preferred``, #1495):
+    another document holds a value of the same code that was not spoken, on a
+    day of the spoken fact's span. ``stored`` = the patient's rule / manual
+    facts (``fact_verification_rows``). Counts only; nothing is compared by
+    value (a printed value wins whatever the numbers)."""
+    from oncofiles.curated import transcript
+
+    def meta_of(r) -> dict:
+        m = r.get("metadata")
+        if isinstance(m, dict):
+            return m
+        try:
+            return json.loads(r.get("metadata_json") or "{}") or {}
+        except ValueError:
+            return {}
+
+    printed: dict[str, list[tuple[str, str]]] = {}
+    for r in stored:
+        if r["source_document_id"] == document_id or not r.get("code"):
+            continue
+        m = meta_of(r)
+        if transcript.SOURCE_REASON in (m.get("unverified_reasons") or ()):
+            continue
+        span = _span(m, r.get("occurred_at"))
+        if span:
+            printed.setdefault(r["code"], []).append(span)
+    n = 0
+    for f in facts:
+        span = _span(meta_of(f), f.get("occurred_at"))
+        if not f.get("code") or span is None:
+            continue
+        if any(lo <= span[1] and span[0] <= hi for lo, hi in printed.get(f["code"], ())):
+            n += 1
+    return n
+
+
 def _lab_shadow_entry(w: _DocWork, stored) -> dict:
     """Phase 3 of ONE lab shadow document: extractor + generic verifier output
     compared with the stored rule facts (``stored`` = the patient's
@@ -4019,9 +4072,13 @@ def _lab_shadow_entry(w: _DocWork, stored) -> dict:
     # #814: counts only here (this entry may be persisted by the lab write job);
     # the review list rides only in ``_add_label_review``
     proposals = llm_code_proposals.counts(out.get("code_proposals"))
+    spoken = {}
+    if str(d.get("category") or "") == _TRANSCRIPT_CATEGORY:  # #1495: counts only
+        spoken = {"printed_duplicates": printed_duplicates(out["facts"], stored, d["id"])}
     return {
         **w.entry, "result": "compared", **{k: out[k] for k in _SHADOW_DOC_KEYS},
         **({"code_proposals": proposals} if proposals is not None else {}),
+        **spoken,
         **llm_extract.shadow_compare(
             rows, out["facts"], not_assessed_pages=out["pages_not_assessed"],
             crosscheck_pages=cross,

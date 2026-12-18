@@ -108,27 +108,19 @@ def test_the_table_example_quotes_whole_rows_and_one_variant_form():
 # ── part 2: specimen and method codes (#1447) ───────────────────────────
 
 
-def test_specimen_and_method_read_into_codes():
-    cases = {
-        "nádorové tkanivo (FFPE)": "tumour_tissue", "kostná dreň": "bone_marrow",
-        "kostnej drene": "bone_marrow", "periférna krv": "peripheral_blood",
-        "kostné metastázy": "tumour_tissue", "drenáž": "other", "moč": "other",
-    }  # fmt: skip
-    for printed, code in cases.items():
-        assert vc.specimen_code(printed) == code, printed
-    assert vc.specimen_code(None) is None and vc.specimen_code("  ") is None
-    methods = {
-        "NGS panel": "ngs",
-        "real-time PCR": "pcr",
-        "FISH": "fish",
-        "klasická cytogenetika": "cytogenetics",
-        "IHC": "ihc",
-        "Sanger": "other",
-    }
-    for printed, code in methods.items():
-        assert vc.method_code(printed) == code, printed
-    assert set(vc.SPECIMENS) >= set(cases.values())
-    assert set(vc.METHODS) >= set(methods.values())
+def test_codes_are_the_models_and_kept_only_with_their_printed_words():
+    """Verifier 19 (maintainer direction 2026-12-18): no word lists in code; the
+    local model returns the specimen / method code, the verifier keeps it only
+    when the printed words it stands for passed."""
+    assert vc.sample_codes({"specimen_as_printed": "kostná dreň", "specimen": "bone_marrow",
+                            "method_as_printed": "FISH", "method": "fish"}) == (
+        "bone_marrow", "fish")  # fmt: skip
+    # a code without printed words, or an unknown code: nothing
+    assert vc.sample_codes({"specimen": "tumour_tissue", "method": "ngs"}) == (None, None)
+    unknown = {"specimen_as_printed": "x", "specimen": "saliva",
+               "method_as_printed": "y", "method": "sanger"}  # fmt: skip
+    assert vc.sample_codes(unknown) == (None, None)
+    assert not hasattr(vc, "specimen_code") and not hasattr(vc, "printed_form")
 
 
 def test_specimen_from_the_heading_line_is_verified_and_coded():
@@ -137,6 +129,7 @@ def test_specimen_from_the_heading_line_is_verified_and_coded():
         "kind": "biomarkers", "page_number": 1, "marker_as_printed": "KRAS",
         "variant_as_printed": "c.35G>T", "result_as_printed": "patogénny variant",
         "method_as_printed": "NGS", "specimen_as_printed": "nádorové tkanivo (FFPE)",
+        "specimen": "tumour_tissue", "method": "ngs",
         "method_evidence": "Metóda: NGS panel, materiál: nádorové tkanivo (FFPE)",
         "evidence": ROW,
     }  # fmt: skip
@@ -147,9 +140,27 @@ def test_specimen_from_the_heading_line_is_verified_and_coded():
     assert item["derived"]["method"] == "ngs"
 
 
-def test_a_specimen_printed_nowhere_near_is_not_verified():
+def test_a_specimen_printed_nowhere_near_is_dropped_not_a_reason():
+    """Verifier 19 (production dry preview 2026-12-18): a specimen printed in
+    a header line apart from the row and the method line made the whole result
+    unverified. Now the field is dropped and the result still verifies."""
     item = _verify(specimen_as_printed="kostná dreň")
-    assert "specimen_not_in_evidence" in item["reasons"]
+    assert item["verification"] == "machine", item["reasons"]
+    assert item["fields"]["specimen_as_printed"] is None
+    assert item["derived"]["specimen"] is None
+    assert item["derived"]["dropped_fields"] == ["specimen_not_in_evidence"]
+
+
+def test_a_missing_method_line_used_only_for_the_specimen_is_no_reason():
+    item = _verify(method_as_printed=None, specimen_as_printed="kostná dreň",
+                   method_evidence="Materiál: kostná dreň, odber 2031")  # fmt: skip
+    assert item["verification"] == "machine", item["reasons"]
+    assert "method_evidence_not_found" not in item["reasons"]
+
+
+def test_a_method_not_found_still_fails_the_result():
+    item = _verify(method_evidence="Metóda: PCR")
+    assert {"method_not_in_evidence", "method_evidence_not_found"} <= set(item["reasons"])
 
 
 def test_results_of_two_specimens_have_different_union_keys():
@@ -189,3 +200,8 @@ def test_read_side_marks_and_overview_order():
     rows = [{"specimen": "bone_marrow"}, {}, {"specimen": "tumour_tissue"}]
     ordered = sorted(rows, key=lambda m: cf.SPECIMEN_ORDER.get(m.get("specimen"), 2))
     assert ordered[0]["specimen"] == "tumour_tissue" and ordered[-1]["specimen"] == "bone_marrow"
+
+
+def test_a_classification_from_another_line_still_fails():
+    item = _verify(result_as_printed="klinicky významný variant tier IA")
+    assert "result_not_in_evidence" in item["reasons"]
