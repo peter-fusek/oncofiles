@@ -1,6 +1,13 @@
 """Shared test fixtures."""
 
-import pytest
+import os
+
+# FastMCP's startup banner asks PyPI for a newer version once its local cache
+# is older than a few hours; tests that run ``server.main()`` then hit the
+# network guard (and only on the day the cache expired). Off for every test.
+os.environ["FASTMCP_CHECK_FOR_UPDATES"] = "off"
+
+import pytest  # noqa: E402
 
 from oncofiles.database import Database
 from oncofiles.patient_middleware import _current_patient_id
@@ -43,6 +50,24 @@ def _feature_gated_tools_on():
         os.environ.pop(ENABLED_ENV, None)
     else:
         os.environ[ENABLED_ENV] = old
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _pdf_render_in_process():
+    """Tests render PDFs / images in-process (``PDF_RENDER_ISOLATION=off``), so
+    their monkeypatches of ``extract`` / ``doc_thumbnails`` reach the render;
+    ``tests/test_pdf_child.py`` turns the child on and locks it."""
+    import os
+
+    from oncofiles.curated.pdf_child import ISOLATION_ENV
+
+    old = os.environ.get(ISOLATION_ENV)
+    os.environ[ISOLATION_ENV] = "off"
+    yield
+    if old is None:
+        os.environ.pop(ISOLATION_ENV, None)
+    else:
+        os.environ[ISOLATION_ENV] = old
 
 
 @pytest.fixture(autouse=True)

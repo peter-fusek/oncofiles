@@ -508,12 +508,28 @@ def _get_files(ctx: Context) -> FilesClient:
     return ctx.request_context.lifespan_context["files"]
 
 
+def _lifespan_fallback(ctx: Context, key: str):
+    """The lifespan Google client ``key``, but ONLY for the patient whose grant
+    it holds (security review 2026-12-15): any other patient without its own
+    clients gets None ("not connected"), never another patient's Google
+    identity. Without a resolved patient (stdio / operator) it is kept."""
+    lifespan = ctx.request_context.lifespan_context
+    if not isinstance(lifespan, dict):
+        return None
+    pid = _get_patient_id(required=False)
+    # Fail closed: with a resolved patient the clients go only to the patient
+    # the lifespan names as their owner (none named = nobody).
+    if pid and pid != lifespan.get("primary_patient_id"):
+        return None
+    return lifespan.get(key)
+
+
 async def _get_gdrive(ctx: Context) -> GDriveClient | None:
     """Get GDrive client for the current patient (per-patient isolation)."""
     clients = await _get_patient_clients(ctx)
     if clients:
         return clients[0]
-    return ctx.request_context.lifespan_context.get("gdrive")
+    return _lifespan_fallback(ctx, "gdrive")
 
 
 async def _get_gmail_client(ctx: Context):
@@ -521,7 +537,7 @@ async def _get_gmail_client(ctx: Context):
     clients = await _get_patient_clients(ctx)
     if clients:
         return clients[1]
-    return ctx.request_context.lifespan_context.get("gmail_client")
+    return _lifespan_fallback(ctx, "gmail_client")
 
 
 async def _get_calendar_client(ctx: Context):
@@ -529,7 +545,7 @@ async def _get_calendar_client(ctx: Context):
     clients = await _get_patient_clients(ctx)
     if clients:
         return clients[2]
-    return ctx.request_context.lifespan_context.get("calendar_client")
+    return _lifespan_fallback(ctx, "calendar_client")
 
 
 async def _get_patient_clients(ctx: Context) -> tuple | None:

@@ -656,48 +656,22 @@
  </div>
 
  <div class="admin-panel">
- <button type="button" class="admin-head" data-action="toggleAdminPanel|ai|@this" aria-expanded="false" aria-controls="admin-body-ai"><span class="chevron" aria-hidden="true"></span><span data-sk="Cloudové AI volania a náklady" data-en="Cloud AI calls and cost">Cloudové AI volania a náklady</span></button>
+ <button type="button" class="admin-head" data-action="toggleAdminPanel|ai|@this" aria-expanded="false" aria-controls="admin-body-ai"><span class="chevron" aria-hidden="true"></span><span data-sk="Využitie lokálneho modelu" data-en="Local model usage">Využitie lokálneho modelu</span></button>
  <div class="admin-body" id="admin-body-ai" hidden>
- <p class="section-lead" data-sk="Cloudové AI je predvolene vypnuté; dokumenty číta lokálny model na našom serveri. Tieto čísla sa týkajú len volaní, ktoré niekto výslovne spustil." data-en="Cloud AI is off by default; documents are read by the local model on our own server. These numbers cover only calls someone started explicitly.">Cloudové AI je predvolene vypnuté; dokumenty číta lokálny model na našom serveri. Tieto čísla sa týkajú len volaní, ktoré niekto výslovne spustil.</p>
- <div id="analytics-section">
- <div style="font-size:0.75rem;color:var(--text-muted);margin-bottom:0.5rem" id="ana-timeframe"></div>
- <div class="cards" id="analytics-cards" style="grid-template-columns:repeat(4,1fr);margin-bottom:1rem">
- <div class="card" title="OCR + document enhancement + email/calendar classification (all patients)"><div class="value" id="ana-calls">-</div><div class="label" data-sk="AI volania" data-en="AI Calls">AI Calls</div></div>
- <div class="card" title="Total input + output tokens sent to Claude Haiku"><div class="value" id="ana-tokens">-</div><div class="label" data-sk="Tokeny (K)" data-en="Tokens (K)">Tokeny (K)</div></div>
- <div class="card" title="Estimated cost based on Claude Haiku pricing (all patients)"><div class="value" id="ana-cost">-</div><div class="label" data-sk="Cena USD" data-en="Cost USD">Cena USD</div></div>
- <div class="card" id="ana-error-card" title="Percentage of AI calls that returned errors"><div class="value" id="ana-errors">-</div><div class="label" data-sk="Chybovosť" data-en="Error Rate">Chybovosť</div></div>
+ <p class="section-lead" data-sk="Volania lokálneho modelu na našom serveri podľa dňa, modelu, úlohy a pacienta. Len počty: volania, tokeny a sekundy modelu, nikdy text dokumentu ani otázky. Dnešné čísla, ktoré ešte neboli zapísané, sú zarátané z pamäte servera." data-en="Calls of the local model on our own server per day, model, job and patient. Counts only: calls, tokens and model seconds, never the text of a document or a question. Today's numbers not yet written are counted from server memory.">Volania lokálneho modelu na našom serveri podľa dňa, modelu, úlohy a pacienta. Len počty: volania, tokeny a sekundy modelu, nikdy text dokumentu ani otázky. Dnešné čísla, ktoré ešte neboli zapísané, sú zarátané z pamäte servera.</p>
+ <div class="llm-usage-controls">
+ <span class="llm-usage-control-label" data-sk="Obdobie:" data-en="Period:">Obdobie:</span>
+ <button type="button" class="pill active" data-llm-days="30" aria-pressed="true" data-action="setLlmUsageDays|30" data-sk="30 dní" data-en="30 days">30 dní</button>
+ <button type="button" class="pill" data-llm-days="90" aria-pressed="false" data-action="setLlmUsageDays|90" data-sk="90 dní" data-en="90 days">90 dní</button>
+ <span class="llm-usage-control-label" data-sk="Skupina:" data-en="Group:">Skupina:</span>
+ <button type="button" class="pill active" data-llm-group="caller" aria-pressed="true" data-action="setLlmUsageGroup|caller" data-sk="Úloha" data-en="Job">Úloha</button>
+ <button type="button" class="pill" data-llm-group="model" aria-pressed="false" data-action="setLlmUsageGroup|model" data-sk="Model" data-en="Model">Model</button>
+ <button type="button" class="pill" data-llm-group="patient" aria-pressed="false" data-action="setLlmUsageGroup|patient" data-sk="Pacient" data-en="Patient">Pacient</button>
  </div>
- <div style="display:flex;gap:1rem;flex-wrap:wrap;margin-bottom:1rem">
- <div style="flex:1;min-width:280px">
- <div class="section-label" data-sk="Top nástroje" data-en="Top Tools">Top nástroje</div>
- <div id="ana-top-tools" style="font-size:0.8125rem"></div>
- </div>
- <div style="flex:1;min-width:280px">
- <div class="section-label" data-sk="Pipeline" data-en="Pipeline">Pipeline</div>
- <div id="ana-pipeline" style="font-size:0.8125rem"></div>
- </div>
- <div style="flex:1;min-width:280px">
- <div class="section-label" data-sk="Latencia (p50 / p95)" data-en="Latency (p50 / p95)">Latencia (p50 / p95)</div>
- <div id="ana-latency" style="font-size:0.8125rem"></div>
- </div>
- </div>
-
- <!-- Per-patient cost leaderboard (#411 Part A — admin only) -->
- <div id="cost-leaderboard-section" style="display:none;margin-top:1.25rem;padding-top:1rem;border-top:1px solid var(--border)">
- <div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;margin-bottom:0.5rem">
- <div class="section-label">
- <span data-sk="Náklady podľa pacienta" data-en="Cost by Patient">Cost by Patient</span>
- </div>
- <div style="font-size:0.7rem;color:var(--text-muted)" data-sk="Klikni na riadok pre detail" data-en="Click a row to drill in">Click a row to drill in</div>
- </div>
- <div id="cost-leaderboard-body" style="font-size:0.8125rem"></div>
- </div>
- </div>
- <div id="prompt-log-section">
- <div class="section-label" data-sk="Posledné volania (vybraný pacient)" data-en="Latest calls (selected patient)">Posledné volania (vybraný pacient)</div>
- <div id="prompt-stats" style="display:flex;gap:1rem;flex-wrap:wrap;margin-bottom:0.75rem"></div>
- <div id="prompt-log-rows"><div style="padding:0.5rem 0;color:var(--text-muted);font-size:0.8125rem">Loading...</div></div>
- </div>
+ <p class="curated-ops-note" id="llm-usage-totals"></p>
+ <p class="curated-ops-note" id="llm-usage-cloud" hidden></p>
+ <div id="llm-usage-chart"></div>
+ <div id="llm-usage-tables" class="curated-ops-report"></div>
  </div>
  </div>
  </section>

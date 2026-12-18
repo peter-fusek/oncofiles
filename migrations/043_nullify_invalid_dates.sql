@@ -8,16 +8,14 @@ SET document_date = NULL,
 WHERE document_date IS NOT NULL
   AND date(document_date) IS NULL;
 
--- Also fix any invalid dates in treatment_events, conversations, and lab_values
+-- Also fix any invalid dates in treatment_events and lab_values.
+-- (A statement for a `conversations` table was removed 2026-12-15: no schema
+-- ever had that table, so it only logged "no such table" on every fresh DB.
+-- Databases that already applied 043 never run it again.)
 UPDATE treatment_events
 SET event_date = NULL
 WHERE event_date IS NOT NULL
   AND date(event_date) IS NULL;
-
-UPDATE conversations
-SET entry_date = NULL
-WHERE entry_date IS NOT NULL
-  AND date(entry_date) IS NULL;
 
 UPDATE lab_values
 SET lab_date = NULL

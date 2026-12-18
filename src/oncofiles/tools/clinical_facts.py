@@ -831,7 +831,9 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
 
     ``diagnoses_and_markers`` lists conditions (printed text, code, stage) and
     biomarker / genomic results, each with its verification, document and
-    page. ``latest_device_values`` is the newest value per code a device
+    page (a biomarker: the newest per code; a genetic variant: one row per
+    distinct printed result, so two variants of one gene both show).
+    ``latest_device_values`` is the newest value per code a device
     measured (``method: device``, ``device_source``, ``device``; #1304).
     Every row says how it was obtained (``method``, ``verification_label``):
     ``llm-clinical`` rows were read by the local model and only their text was
@@ -904,7 +906,13 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
     )
     newest: dict = {}  # rows come newest first per code / label: keep the first
     for m in markers:
-        newest.setdefault((m["kind"], m["code"] or norm(m["label"])), m)
+        marker_key = (m["kind"], m["code"] or norm(m["label"]))
+        if m["kind"] == "genetic_variant":
+            # two variants of one gene, or a tumour variant and a later result of
+            # another specimen ("no deletion" from bone marrow), are different
+            # results: one row each, never the newest per gene (q1b audit 2026-12-16)
+            marker_key = (*marker_key, norm(m["value"]))
+        newest.setdefault(marker_key, m)
     today = datetime.now(UTC).date().isoformat()
     upcoming = group_llm(
         await db.planned_rows(patient_id=pid, from_day=today, limit=5), _timeline_key,
@@ -1230,8 +1238,53 @@ TEXT_TOTAL_MAX_CHARS = 60_000
 _BIRTH_NUMBER = re.compile(r"(?<!\d)\d{6}\s?/?\s?\d{3,4}(?!\d)")
 
 
+# A date of birth (a date right after a birth word, ``[DOB]``) and an address
+# of residence (the value after an address label, and a Slovak / Czech postcode
+# with its town and the street before it, ``[ADDRESS]``) are never returned
+# either (artifact feedback 2026-12-15). Generic shapes only, no layout rules;
+# when unsure, mask (an institution's printed address may be masked too).
+_DATE = (
+    r"(?:\d{1,2}\s*[./]\s*\d{1,2}\s*[./]\s*\d{2,4}"
+    r"|\d{4}-\d{2}-\d{2}"
+    r"|\d{1,2}\.?\s+[^\W\d_]{3,}\.?\s+\d{4})"
+)
+_DOB = re.compile(
+    r"(?i)(\b(?:d[aá]tum\s+narod\w*|datum\s+naroz\w*|narod\w*|nar\.|"
+    r"date\s+of\s+birth|d\.?o\.?b\.?|born|geb\.?|geboren)"
+    r"\s*(?:dňa|dna|on|am)?\s*[:,]?\s*)" + _DATE
+)
+_ADDRESS_LABEL = re.compile(
+    r"(?im)(\b(?:trval[éeý]\s+(?:bydlisko|pobyt|bydliště)|bydlisko|bydliště|"
+    r"adresa(?!\s+(?:pracovisk|zariaden|ambulanc|nemocnic|lekár|lekar|klinik))|"
+    r"address|anschrift|wohnort)\b\s*[:\-]?[ \t]*)([^\n]{3,})"
+)
+_POSTCODE_TOWN = re.compile(
+    r"(?:[^\W\d_][\w.\-]*(?:[ \t][\w.\-]+){0,2}[ \t]\d+[a-zA-Z]?(?:/\d+[a-zA-Z]?)?,[ \t]*)?"
+    r"\b\d{3}[ \t]?\d{2}[ \t]+[A-ZÁ-Ž][^\W\d_]+(?:[ \t]+(?:\d{1,2}\b|[A-ZÁ-Ž][^\W\d_]+))?"
+)
+
+
 def _mask_identifiers(text: str) -> str:
-    return _BIRTH_NUMBER.sub("[ID]", text or "")
+    out = _BIRTH_NUMBER.sub("[ID]", text or "")
+    out = _DOB.sub(lambda m: m.group(1) + "[DOB]", out)
+    out = _ADDRESS_LABEL.sub(lambda m: m.group(1) + "[ADDRESS]", out)
+    return _POSTCODE_TOWN.sub("[ADDRESS]", out)
+
+
+# A model control token (the ``[[name:value]]`` shape of
+# ``llm.REASONING_OFF_MARKER``) and a turned-text block left empty by it are
+# never page text: stripped at the source since 2026-12-15, older stored pages
+# are cleaned on read. Matched by shape so this read path never imports the
+# model client (#815 lock) and the literal stays in llm.py.
+_CONTROL_TOKEN = re.compile(r"[ \t]*\[\[[a-z_]+:[a-z_]+\]\][ \t]*")
+_EMPTY_TURNED = re.compile(r"\[turned text\]\s*\[/turned text\]\n?")
+
+
+def _strip_control_markers(text: str) -> str:
+    out = _CONTROL_TOKEN.sub("", text or "")
+    if out == (text or ""):
+        return out
+    return _EMPTY_TURNED.sub("", out)
 
 
 async def document_text(
@@ -1244,8 +1297,10 @@ async def document_text(
     Returns ``document`` (id, filename, date, category, ``gdrive_url``,
     ``dashboard_url``), ``page_count`` and ``pages`` = [{page, text, chars,
     truncated}]. Long pages are cut (``truncated``). Birth-number-like
-    identifiers are masked as ``[ID]``. Raw genetic data exports are never
-    returned (``excluded``). Read-only; the original opens via ``gdrive_url``.
+    identifiers are masked as ``[ID]``, a date of birth as ``[DOB]`` and an
+    address of residence (and any postcode with its town) as ``[ADDRESS]``.
+    Raw genetic data exports are never returned (``excluded``). Read-only; the
+    original opens via ``gdrive_url``.
 
     Args:
         document_id: The document id (integer), e.g. from list_documents or
@@ -1288,7 +1343,7 @@ async def document_text(
         pages = [(n, t) for n, t in pages if n == page]
     out, total = [], 0
     for n, text in pages:
-        text = _mask_identifiers(text)
+        text = _mask_identifiers(_strip_control_markers(text))
         room = max(0, min(TEXT_PAGE_MAX_CHARS, TEXT_TOTAL_MAX_CHARS - total))
         shown = text[:room]
         total += len(shown)
@@ -1511,6 +1566,13 @@ def _exam_fact(r: dict, ids: dict) -> dict:
     out: dict = {"fact_id": ids.get(r["id"]), "document_id": r.get("source_document_id")}
     if r.get("page_number") is not None:
         out["page"] = r["page_number"]
+    # The fact's own day and where it came from (examination | printed |
+    # document | ...), so a reader can tell an examination-dated size from
+    # one that only borrowed its document's date. Absent when unknown.
+    if r.get("effective_at"):
+        out["date"] = r["effective_at"]
+    if date_source := _meta(r).get("date_source"):
+        out["date_source"] = date_source
     out["verification"] = r.get("verification")
     out.update(_llm_marks(r))
     return out
@@ -1586,7 +1648,8 @@ async def imaging_overview(ctx: Context, patient_slug: str | None = None) -> str
     never store it), ``candidate_same_as`` with ``match_reason`` /
     ``match_confidence`` (only possibly the same: never state it as the same)
     and ``lesion_links`` (each ``link_id`` for confirm_lesion_link). Every row
-    has its document, page, ``fact_id`` and verification. Read-only.
+    has its document, page, ``fact_id``, verification, ``date`` and
+    ``date_source`` (examination, printed, document, ...). Read-only.
 
     Args:
         patient_slug: Optional patient slug; defaults to the connection's

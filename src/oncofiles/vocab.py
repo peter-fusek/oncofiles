@@ -393,6 +393,8 @@ _SPECS: dict[str, _Spec] = {
     "chat_turn_result": _from("oncofiles.usage", "CHAT_TURN_RESULTS"),
     "chat_turn_channel": _from("oncofiles.usage", "CHAT_TURN_CHANNELS"),
     "usage_signal": _from("oncofiles.usage", "SIGNALS"),
+    "llm_caller": _from("oncofiles.curated.llm", "CALLERS"),
+    "llm_lane": _from("oncofiles.curated.llm_lanes", "LANES"),
     "tool_call_status": _here(("ok", "error"), "audit_middleware.py"),
     "prompt_call_type": _from("oncofiles.models", "PromptCallType", _values),
     "prompt_status": _here(
@@ -481,6 +483,11 @@ _SPECS: dict[str, _Spec] = {
     "exercise_source_role": _from("oncofiles.exercises", "SOURCE_ROLES"),
     # artifact registry (#1408)
     "artifact_status": _from("oncofiles.artifacts", "STATUSES"),
+    # direct-to-consumer genetics (#1455, personal use)
+    "dtc_provider": _from("oncofiles.dtc_genetics", "PROVIDERS"),
+    "dtc_status": _from("oncofiles.dtc_genetics", "STATUSES"),
+    "dtc_category": _from("oncofiles.dtc_genetics", "CATEGORIES"),
+    "dtc_history_change": _from("oncofiles.database._dtc_genetics", "HISTORY_CHANGES"),
 }
 
 # (table, column) → domain. Every enum-like column is here, in
@@ -543,6 +550,10 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("activity_log", "result"): "chat_turn_result",
     ("activity_log", "channel"): "chat_turn_channel",
     ("usage_daily", "signal"): "usage_signal",
+    ("llm_usage_daily", "caller_code"): "llm_caller",
+    ("llm_usage_daily", "lane"): "llm_lane",
+    ("llm_usage_system_daily", "caller_code"): "llm_caller",
+    ("llm_usage_system_daily", "lane"): "llm_lane",
     ("activity_log", "status"): "tool_call_status",
     ("prompt_log", "call_type"): "prompt_call_type",
     ("prompt_log", "status"): "prompt_status",
@@ -607,11 +618,18 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("exercise_sources", "role"): "exercise_source_role",
     ("artifacts", "status"): "artifact_status",
     ("artifacts", "client_kind"): "mcp_client_kind",
+    ("genetic_test_snapshots", "provider"): "dtc_provider",
+    ("genetic_predispositions", "provider"): "dtc_provider",
+    ("genetic_predispositions", "status"): "dtc_status",
+    ("genetic_predispositions", "category"): "dtc_category",
+    ("genetic_predisposition_history", "change"): "dtc_history_change",
 }
 
 # Codes used as keys into a reference table or an external code system that this
 # registry does not enumerate (rule 4: fine when stable and controlled).
 REFERENCE_CODE_COLUMNS: dict[tuple[str, str], str] = {
+    ("genetic_predispositions", "provider_code"): "the DTC provider's own result code "
+    "(#1455; upper-case letters, digits, underscores), an open set per provider",
     ("fact_codes", "code"): "primary key of the fact-code reference table (seeded by migrations)",
     ("clinical_records", "code"): "fact_codes.code (no FK yet; legacy, see conventions doc)",
     ("codings", "code"): "a code in the system named by codings.system (ICD-10, LOINC, HGVS …)",
@@ -1027,6 +1045,31 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "chat_turn": ("Otázka v chate", "Chat question"),
         "inbound_mail_filed": ("Zaradený e-mail s dokumentmi", "E-mail with documents filed"),
     },
+    "llm_caller": {
+        "ocr_ingest": ("Prepis strany (OCR)", "Page transcription (OCR)"),
+        "ocr_retry": ("Opakovaný prepis takmer prázdnej strany", "Retry of a near-empty page"),
+        "orientation": ("Otázka na otočenie strany", "Page orientation question"),
+        "orientation_probe": ("Skúšobné čítanie otočenia", "Orientation probe reading"),
+        "reocr_pass": ("Opätovné čítanie strany", "Re-OCR pass"),
+        "reocr_tile": ("Opätovné čítanie polovice strany", "Re-OCR half page"),
+        "reocr_check": ("Kontrolné čítanie druhým modelom", "Check reading by a second model"),
+        "reocr_retry": ("Opakované čítanie pri re-OCR", "Re-OCR retry"),
+        "classify": ("Zatriedenie dokumentu", "Document classification"),
+        "extract_lab": ("Extrakcia laboratórnych hodnôt", "Lab value extraction"),
+        "extract_lab_code": ("Návrh kódu laboratórnej položky", "Lab code proposal"),
+        "extract_clinical": ("Extrakcia klinických údajov", "Clinical extraction"),
+        "extract_exercise": ("Extrakcia cvičení", "Exercise extraction"),
+        "chat": ("Chat", "Chat"),
+        "chat_scorecard": ("Hodnotenie chatu", "Chat scorecard"),
+        "holding_extract": ("Prepis dokumentu skúšobného účtu", "Trial document transcription"),
+        "video_frames": ("Snímky videa", "Video keyframes"),
+        "video_audio": ("Zvuk videa (prepis reči)", "Video audio (speech to text)"),
+        "other": ("Iné", "Other"),
+    },
+    "llm_lane": {
+        "interactive": ("Interaktívny (človek čaká)", "Interactive (a person waits)"),
+        "background": ("Na pozadí", "Background"),
+    },
     "tool_call_status": {"ok": ("OK", "OK"), "error": ("Chyba", "Error")},
     "prompt_call_type": {
         "ocr": ("OCR", "OCR"),
@@ -1137,6 +1180,27 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "active": ("Aktívna", "Active"),
         "archived": ("Archivovaná", "Archived"),
     },
+    "dtc_provider": {"dnaera": ("DNAera", "DNAera")},
+    "dtc_status": {
+        "variant_found": ("Variant nájdený", "Variant found"),
+        "variant_not_found": ("Variant nenájdený", "Variant not found"),
+        "other": ("Iný výsledok", "Other result"),
+    },
+    "dtc_category": {
+        "health_risk": ("Zdravotné predispozície", "Health predispositions"),
+        "carrier_status": ("Nosičstvo", "Carrier status"),
+        "drug_response": ("Reakcia na lieky", "Drug response"),
+        "traits": ("Vlastnosti", "Traits"),
+        "wellness": ("Životný štýl", "Wellness"),
+        "ancestry": ("Pôvod", "Ancestry"),
+        "other": ("Iné", "Other"),
+    },
+    "dtc_history_change": {
+        "new": ("Nový", "New"),
+        "changed": ("Zmenený", "Changed"),
+        "unchanged": ("Bez zmeny", "Unchanged"),
+        "missing": ("Chýba v novom importe", "Missing in the new import"),
+    },
     "outreach_stage": {
         "candidate": ("Kandidát", "Candidate"),
         "proposed": ("Návrh na schválenie", "Proposed for approval"),
@@ -1158,6 +1222,8 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "manufacturer": ("Výrobca", "Manufacturer"),
         "expert": ("Odborník", "Expert"),
         "home_centre": ("Domovské centrum", "Home centre"),
+        "second_opinion": ("Druhý názor", "Second opinion"),
+        "tumor_board": ("Onkologická komisia (tumor board)", "Tumour board"),
     },
     "outreach_channel": {
         "email": ("E-mail", "E-mail"),
@@ -1166,6 +1232,7 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "letter": ("List", "Letter"),
         "in_person": ("Osobne", "In person"),
         "video_call": ("Videohovor", "Video call"),
+        "linkedin": ("LinkedIn", "LinkedIn"),
         "other": ("Iné", "Other"),
     },
     "outreach_contact_status": {
@@ -1254,6 +1321,7 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "zip_encrypted": ("ZIP je zašifrovaný", "Encrypted ZIP"),
         "zip_ratio": ("Podozrivo vysoká kompresia", "Suspicious compression ratio"),
         "xml_too_large": ("export.xml je príliš veľký", "export.xml too large"),
+        "xml_token_too_large": ("Príliš dlhý prvok v XML", "An XML element is too long"),
         "xml_malformed": ("Poškodené XML", "Malformed XML"),
         "not_an_apple_health_export": (
             "Nie je export z Apple Zdravia",
@@ -1307,6 +1375,9 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "digest": ("Prehľad spracovania", "Processing digest"),
         "attention": ("Dokumenty na kontrolu", "Documents to review"),
         "reauth": ("Znova pripojiť Google Drive", "Reconnect Google Drive"),
+        "nudge_drive": ("Pripomienka: pripojiť Drive", "Reminder: connect Drive"),
+        "nudge_documents": ("Pripomienka: prvé dokumenty", "Reminder: first documents"),
+        "nudge_ask": ("Pripomienka: spýtať sa", "Reminder: ask a question"),
     },
     "patient_member_role": {
         "viewer": ("Len na čítanie", "Read-only"),

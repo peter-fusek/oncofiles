@@ -240,6 +240,7 @@ OPERATOR_TOOLS: frozenset[str] = frozenset(
         "erase_patient",
         # one-off lifecycle e-mail to one named patient (#1136)
         "lifecycle_send",
+        "dtc_genetics_import",
         # one-off test of the weekly adoption digest (#709)
         "adoption_digest_send",
         # #1353: propose links from prescribed exercises to the patient's videos

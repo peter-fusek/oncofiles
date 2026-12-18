@@ -26,6 +26,13 @@ class AdoptionMixin:
         for key, table, where, cut in (
             ("would_delete_activity", "activity_log", q.ACTIVITY_WHERE, activity_cutoff),
             ("would_delete_usage", "usage_daily", q.USAGE_WHERE, usage_cutoff),
+            ("would_delete_llm_usage", "llm_usage_daily", q.LLM_USAGE_WHERE, usage_cutoff),
+            (
+                "would_delete_llm_usage_system",
+                "llm_usage_system_daily",
+                q.LLM_USAGE_WHERE,
+                usage_cutoff,
+            ),
         ):
             async with self.db.execute(
                 f"SELECT COUNT(*) FROM {table} WHERE {where}", (cut,)
@@ -51,6 +58,14 @@ class AdoptionMixin:
     async def delete_expired_usage_daily(self, *, usage_cutoff: str) -> int:
         """#709: daily usage rollups older than 13 months, in chunks; returns the count."""
         return await self._delete_chunks(q.delete_usage_sql(), usage_cutoff)
+
+    async def delete_expired_llm_usage(self, *, usage_cutoff: str) -> int:
+        """#1423: local-model usage rollups older than 13 months (both tables),
+        in chunks; returns the count."""
+        total = 0
+        for table in q.LLM_USAGE_TABLES:
+            total += await self._delete_chunks(q.delete_llm_usage_sql(table), usage_cutoff)
+        return total
 
     # ── overview reads (admin only; counts, codes, ids of patients) ─────
 
