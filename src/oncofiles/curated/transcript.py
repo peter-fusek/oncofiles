@@ -14,9 +14,9 @@ visit: plain UTF-8 text exported by a recording app, lines like
 * **Date**: ONLY from the file name (``YYYYMMDD`` or ``YYYY-MM-DD`` anywhere
   in it) or from the first non-empty line of the text (any form with a
   four-digit year that ``classify.date_in_text`` accepts, e.g.
-  ``Dátum: 2. 12. 2031`` or ``Date: 2031-12-02``). Never the file's modified
-  or created time, never guessed. No date, several dates, or a name and a
-  first line that disagree: the file waits in the inbox (``NO_DATE_NOTE``).
+  ``Dátum: 2. 12. 2031`` or ``Date: 2031-12-02``), never guessed. Several
+  dates, or a name and a first line that disagree: the file waits in the
+  inbox. No date at all: the rules below, else it waits (``NO_DATE_NOTE``).
   **One exception (maintainer request 2026-12-08):** recording apps name an
   export with month and day only (``12-02 Title.txt``). When the name STARTS
   with such a pair and nothing else gives a date, the year comes from the
@@ -26,6 +26,16 @@ visit: plain UTF-8 text exported by a recording app, lines like
   (``name_month_day``). Two fitting readings, a day outside the window or a
   file without a time: no date, as before. The classification then carries
   ``MONTH_DAY_FLAG``. Off-switch ``CURATED_TRANSCRIPT_NAME_MONTH_DAY=false``.
+  The same rule reads a recorder's export stamp anywhere in the name, a
+  month-day pair followed by a clock time (``… 12-16 18_32_10 …``,
+  ``name_stamp_day``), exactly one such stamp (2026-12-17).
+  **Last resort (maintainer decision 2026-12-17, "deň nahrávky"):** nothing
+  above gives a date → the day of the file's own Drive time in
+  Europe/Bratislava, never later than today, flagged ``FILE_DAY_FLAG``.
+  Off-switch ``CURATED_TRANSCRIPT_FILE_DAY=false``.
+  A name date glued to a further digit group (``5530-10-12-16``: a house
+  number before a recorder's month-day) or with a year outside
+  ``NAME_YEARS`` is no name date at all, so it never blocks the rules above.
   The date then passes the usual checks (a real calendar day, not in the
   future, not before 1900, not the README birth date; age alone is no
   reason since #1137), with the sentences ``classify.validate`` uses.
@@ -109,8 +119,26 @@ _STAMP_NAME_LINE_RE = re.compile(
     rf"^(?P<t>\d{{1,2}}:\d{{2}}:\d{{2}})[^\S\n]+(?P<label>{_NAME_WORD}(?:[^\S\n]+{_NAME_WORD}){{0,3}})$"
 )
 NAME_LABEL_MAX_CHARS = 40
-_NAME_COMPACT_RE = re.compile(r"(?<!\d)(\d{4})(\d{2})(\d{2})(?!\d)")
-_NAME_DASHED_RE = re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)")
+_NAME_COMPACT_RE = re.compile(r"(?<!\d)(?<!\d[-.])(\d{4})(\d{2})(\d{2})(?!\d)(?![-.]\d)")
+_NAME_DASHED_RE = re.compile(r"(?<!\d)(?<!\d[-.])(\d{4})-(\d{2})-(\d{2})(?!\d)(?![-.]\d)")
+# A first-line date keeps the plain pattern (``first_line_dates``).
+_LINE_DASHED_RE = re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)")
+# The years a file-name date may carry; anything else is a number, not a date.
+NAME_YEARS = range(1900, 2100)
+# A recorder's export stamp: month-day, then a clock time (``12-16 18_32_10``,
+# ``12.16 18-32``), anywhere in the name; the time must be a real time.
+_NAME_STAMP_RE = re.compile(
+    r"(?<!\d)(\d{2})[-.](\d{2})[ _](\d{2})[-_.:](\d{2})(?:[-_.:](\d{2}))?(?![\d])"
+)
+FILE_DAY_FLAG = (
+    "no date in the file name or on the first line: the day of the recording was "
+    "taken from the file's own time"
+)
+FILE_DAY_ZONE = "Europe/Bratislava"
+# Bumped when the date rules above find a date in more files: a text source
+# held only for a missing or bad date under an older version is read again
+# once (``runner.date_hold``, ``text_review_parked``). 2 = 2026-12-17.
+DATE_RULE_VERSION = 2
 # A recording app's export name: two digits, a dash or dot, two digits, then a
 # space or underscore, at the very start ("12-02 Title"). Never part of a
 # longer date ("12-02-2031", "2031-12-02").
@@ -246,7 +274,7 @@ def filename_dates(name: str) -> set[str]:
     found: set[str] = set()
     for rx in (_NAME_COMPACT_RE, _NAME_DASHED_RE):
         for m in rx.finditer(stem):
-            if iso := _day(*m.groups()):
+            if int(m.group(1)) in NAME_YEARS and (iso := _day(*m.groups())):
                 found.add(iso)
     return found
 
@@ -263,7 +291,7 @@ def first_line_dates(text: str) -> set[str]:
     """Real calendar days printed on the first non-empty line, in a form
     ``classify.date_in_text`` accepts (four-digit year)."""
     line = first_line(text)
-    candidates = {_day(y, m, d) for y, m, d in _NAME_DASHED_RE.findall(line)}
+    candidates = {_day(y, m, d) for y, m, d in _LINE_DASHED_RE.findall(line)}
     candidates |= {_day(y, m, d) for d, m, y in _LINE_DMY_RE.findall(line)}
     return {iso for iso in candidates if iso and date_in_text(iso, line)}
 
@@ -302,7 +330,28 @@ def name_month_day(name: str, not_after: date | None) -> str | None:
     m = _NAME_MD_RE.match(name or "")
     if not m or not_after is None:
         return None
-    a, b = m.groups()
+    return _month_day_reading(*m.groups(), not_after)
+
+
+def name_stamp_day(name: str, not_after: date | None) -> str | None:
+    """The one day a recorder's export stamp in the name can mean (month-day
+    followed by a clock time, anywhere in the name), read like
+    ``name_month_day``. Several stamps, an impossible time, or no single
+    fitting reading: None."""
+    if not_after is None:
+        return None
+    stem = name.rsplit(".", 1)[0] if "." in (name or "") else (name or "")
+    stamps = []
+    for m in _NAME_STAMP_RE.finditer(stem):
+        hh, mm, ss = int(m.group(3)), int(m.group(4)), int(m.group(5) or 0)
+        if hh < 24 and mm < 60 and ss < 60:
+            stamps.append(m.group(1, 2))
+    if len(stamps) != 1:
+        return None
+    return _month_day_reading(*stamps[0], not_after)
+
+
+def _month_day_reading(a: str, b: str, not_after: date) -> str | None:
     earliest = not_after - timedelta(days=NAME_MD_MAX_AGE_DAYS)
     found: set[str] = set()
     for month, day in ((a, b), (b, a)):
@@ -313,6 +362,21 @@ def name_month_day(name: str, not_after: date | None) -> str | None:
                     found.add(iso)
                 break  # the latest such day; an earlier year is never tried
     return next(iter(found)) if len(found) == 1 else None
+
+
+def file_day(modified: str | None, today: date) -> str | None:
+    """The calendar day of the file's own Drive time in ``FILE_DAY_ZONE``,
+    never later than ``today``; None without a readable time."""
+    from zoneinfo import ZoneInfo
+
+    try:
+        when = datetime.fromisoformat((modified or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        return None
+    day = when.astimezone(ZoneInfo(FILE_DAY_ZONE)).date()
+    return day.isoformat() if day <= today else None
 
 
 def date_problem(iso: str, contract: Contract, today: date) -> str | None:
@@ -337,6 +401,8 @@ class Assessment:
     reasons: tuple[str, ...]  # non-empty: the file waits in the inbox
     # the name gave month and day only; the year is from the file's own time
     year_from_file_time: bool = False
+    # the date is the file's own day (no date anywhere else, FILE_DAY_FLAG)
+    day_from_file_time: bool = False
 
 
 def assess(
@@ -354,12 +420,16 @@ def assess(
     if not has_folder:
         reasons.append(NO_FOLDER_NOTE)
     iso, why = transcript_date(name, text)
-    inferred = False
+    inferred = from_file = False
     if iso is None and why == NO_DATE_NOTE and config.TRANSCRIPT_NAME_MONTH_DAY:
-        file_day = _file_day(modified)
-        if file_day is not None:
-            iso = name_month_day(name, min(file_day, today))
+        mod_day = _file_day(modified)
+        if mod_day is not None:
+            not_after = min(mod_day, today)
+            iso = name_month_day(name, not_after) or name_stamp_day(name, not_after)
             inferred = iso is not None
+    if iso is None and why == NO_DATE_NOTE and config.TRANSCRIPT_FILE_DAY:
+        iso = file_day(modified, today)
+        from_file = iso is not None
     if iso is None:
         reasons.append(why)
     elif bad := date_problem(iso, contract, today):
@@ -370,6 +440,7 @@ def assess(
         iso,
         tuple(reasons),
         year_from_file_time=inferred and iso is not None,
+        day_from_file_time=from_file and iso is not None,
     )
 
 
@@ -432,6 +503,7 @@ def classify(
     *,
     doc_date: str,
     year_from_file_time: bool = False,
+    day_from_file_time: bool = False,
 ) -> Classification:
     """The classification of a dated transcript in a README with the folder.
 
@@ -445,6 +517,8 @@ def classify(
     raw = raw if isinstance(raw, dict) else {}
     reasons: list[str] = []
     flags: list[str] = [MONTH_DAY_FLAG] if year_from_file_time else []
+    if day_from_file_time:
+        flags.append(FILE_DAY_FLAG)
     known = contract.known_tokens
 
     def readme_token(label: str, token: str) -> str:

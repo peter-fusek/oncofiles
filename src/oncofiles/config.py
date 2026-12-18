@@ -166,6 +166,14 @@ OCR_STAMP_MARKER: bool = os.environ.get("LOCAL_LLM_OCR_STAMP_MARKER", "").strip(
 TRANSCRIPT_NAME_MONTH_DAY: bool = (
     os.environ.get("CURATED_TRANSCRIPT_NAME_MONTH_DAY", "true").strip().lower() != "false"
 )
+# A visit transcript with no date in its name or first line takes the day of
+# the recording as its file's own Drive time shows it, in Europe/Bratislava
+# (maintainer decision 2026-12-17: "deň nahrávky"), flagged, never later than
+# today. Default on; only the exact value ``false`` turns it off (such a file
+# then waits with ``transcript_no_date``).
+TRANSCRIPT_FILE_DAY: bool = (
+    os.environ.get("CURATED_TRANSCRIPT_FILE_DAY", "true").strip().lower() != "false"
+)
 # A rotated region is read with the page turned (maintainer request 2026-12-08,
 # curated/turned_read.py): an ingest page whose reading holds ``[rotated region]``
 # is read again turned by 90 / 270 (and 180) degrees by the same local model, and
