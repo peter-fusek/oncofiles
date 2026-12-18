@@ -40,11 +40,14 @@ READ = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True,
         "openWorldHint": False}  # fmt: skip
 WRITE = {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}
 
-CARE_READ_TOOLS = frozenset({"agent_rules", "doctor_questions_summary", "care_options_summary"})
+CARE_READ_TOOLS = frozenset(
+    {"agent_rules", "doctor_questions_summary", "care_options_summary", "care_signals_summary"}
+)
 CARE_WRITE_TOOLS = frozenset(
     {"agent_rules_import", "agent_rules_upsert", "doctor_questions_import",
      "doctor_questions_upsert", "care_options_import", "care_options_upsert",
-     "care_runs_import", "care_runs_upsert"}
+     "care_runs_import", "care_runs_upsert", "care_signals_import", "care_signals_upsert",
+     "care_sources_import", "care_sources_upsert"}
 )  # fmt: skip
 
 
@@ -78,18 +81,28 @@ class _Area:
 RULES = _Area("agent_rules", rules.validate_rule, rules.finish_rule, "rule")
 RUNS = _Area("care_runs", rules.validate_run, rules.finish_run, "run")
 OPTIONS = _Area("care_options", rules.validate_option, rules.finish_option, "option")
+SOURCES = _Area("care_sources", rules.validate_source, rules.finish_source, "source")
+SIGNALS = _Area("care_signals", rules.validate_signal, rules.finish_signal, "signal")
 QUESTIONS = _Area("doctor_questions", rules.validate_question, rules.finish_question,
                   "question")  # fmt: skip
 
 
-async def _run_externals(db, pid: str) -> dict[int, str]:
-    rows = await db.care_rows(area="care_runs", patient_id=pid, limit=rules.LIST_MAX)
+async def _externals(db, pid: str, area: str) -> dict[int, str]:
+    rows = await db.care_rows(area=area, patient_id=pid, limit=rules.LIST_MAX)
     return {r["id"]: r["external_id"] for r in rows}
+
+
+async def _run_externals(db, pid: str) -> dict[int, str]:
+    return await _externals(db, pid, "care_runs")
 
 
 async def _view(db, pid: str, area: _Area, row: dict) -> dict:
     if area is RUNS:
         return rules.run_view(row)
+    if area is SOURCES:
+        return rules.source_view(row)
+    if area is SIGNALS:
+        return rules.signal_view(row, await _externals(db, pid, "care_sources"))
     if area is OPTIONS:
         return rules.option_view(row, await _run_externals(db, pid))
     if area is QUESTIONS:
@@ -100,13 +113,15 @@ async def _view(db, pid: str, area: _Area, row: dict) -> dict:
 
 
 async def _check_refs(db, pid: str, values: dict) -> None:
-    run = values.get("run_id")
-    if isinstance(run, str):  # a care option's run: its external id -> this patient's run
-        found = await db.care_ids_by_external(area="care_runs", patient_id=pid,
-                                              external_ids=[run])  # fmt: skip
-        if run not in found:
-            raise CareError("not_found", "run")
-        values["run_id"] = found[run]
+    # an option's run / a signal's source: its external id -> this patient's row id
+    for column, area, field in (("run_id", "care_runs", "run"),
+                                ("source_id", "care_sources", "source")):  # fmt: skip
+        ref = values.get(column)
+        if isinstance(ref, str):
+            found = await db.care_ids_by_external(area=area, patient_id=pid, external_ids=[ref])
+            if ref not in found:
+                raise CareError("not_found", field)
+            values[column] = found[ref]
     refs = values.get("record_refs_json")
     if not refs:
         return
@@ -493,12 +508,128 @@ async def care_runs_import(
     return await _import(ctx, RUNS, items, dry_run, actor, patient_slug)
 
 
+# ── area four: signals + sources ─────────────────────────────────────────
+
+
+async def care_signals_summary(
+    ctx: Context, include_archived: bool = False, patient_slug: str | None = None
+) -> str:
+    """The signals noted for this patient (a news item, a study update or a
+    publication that may matter), newest first, grouped by verdict (fits,
+    does_not_fit; archived on request), and the sources watched for them. The
+    caregiver's and the agent's notes, not medical advice: point to each
+    signal's own source. Read-only.
+
+    Args:
+        include_archived: Also list archived signals and sources.
+        patient_slug: The patient (required for an admin caller).
+    """
+    db = _get_db(ctx)
+    pid = await _patient(ctx, patient_slug)
+    externals = await _externals(db, pid, "care_sources")
+    signals = await db.care_rows(
+        area="care_signals", patient_id=pid,
+        statuses=None if include_archived else rules.LIVE_SIGNAL_VERDICTS, limit=rules.LIST_MAX,
+    )  # fmt: skip
+    sources = await db.care_rows(
+        area="care_sources", patient_id=pid,
+        statuses=None if include_archived else ("active",), limit=rules.LIST_MAX,
+    )  # fmt: skip
+    by_verdict: dict[str, list[dict]] = {}
+    for row in signals:
+        by_verdict.setdefault(row["verdict"], []).append(rules.signal_view(row, externals))
+    return _out({"signals": by_verdict, "count": len(signals),
+                 "sources": [rules.source_view(r) for r in sources]})  # fmt: skip
+
+
+async def care_signals_upsert(
+    ctx: Context,
+    item: dict,
+    expected_version: int | None = None,
+    actor: str = "agent",
+    patient_slug: str | None = None,
+) -> str:
+    """Create or update one signal for this patient, by its ``external_id``
+    (same mechanics as ``agent_rules_upsert``; archive instead of delete).
+
+    Args:
+        item: external_id ([a-z0-9._-], 1-64), title, summary, signal_date
+            (ISO date), url, source (the external id of a watched source),
+            verdict (fits | does_not_fit | archived), verdict_reason,
+            archive_reason. Never a birth number or a date of birth.
+        expected_version: Required for an update: the version you read.
+        actor: Who acts: agent | dashboard | chat.
+        patient_slug: The patient (required for an admin caller).
+    """
+    return await _upsert(ctx, SIGNALS, item, expected_version, actor, patient_slug)
+
+
+async def care_signals_import(
+    ctx: Context,
+    items: list[dict],
+    dry_run: bool = True,
+    actor: str = "agent",
+    patient_slug: str | None = None,
+) -> str:
+    """Import this patient's signals (all or nothing, idempotent, ``dry_run``
+    by default); each item as in ``care_signals_upsert``. Import the sources
+    first (``care_sources_import``) when the signals name them.
+
+    Args:
+        items: At most 500 signals.
+        dry_run: Report only (default); false writes.
+        actor: Who acts: agent | dashboard | chat.
+        patient_slug: The patient (required for an admin caller).
+    """
+    return await _import(ctx, SIGNALS, items, dry_run, actor, patient_slug)
+
+
+async def care_sources_upsert(
+    ctx: Context,
+    item: dict,
+    expected_version: int | None = None,
+    actor: str = "agent",
+    patient_slug: str | None = None,
+) -> str:
+    """Create or update one watched source for this patient's signals, by its
+    ``external_id`` (same mechanics as ``agent_rules_upsert``).
+
+    Args:
+        item: external_id ([a-z0-9._-], 1-64), name, url, scope, note,
+            last_checked (ISO date), status (active | archived), archive_reason.
+        expected_version: Required for an update: the version you read.
+        actor: Who acts: agent | dashboard | chat.
+        patient_slug: The patient (required for an admin caller).
+    """
+    return await _upsert(ctx, SOURCES, item, expected_version, actor, patient_slug)
+
+
+async def care_sources_import(
+    ctx: Context,
+    items: list[dict],
+    dry_run: bool = True,
+    actor: str = "agent",
+    patient_slug: str | None = None,
+) -> str:
+    """Import this patient's watched sources (all or nothing, idempotent,
+    ``dry_run`` by default); each item as in ``care_sources_upsert``.
+
+    Args:
+        items: At most 500 sources.
+        dry_run: Report only (default); false writes.
+        actor: Who acts: agent | dashboard | chat.
+        patient_slug: The patient (required for an admin caller).
+    """
+    return await _import(ctx, SOURCES, items, dry_run, actor, patient_slug)
+
+
 def register(mcp):
-    for fn in (agent_rules, doctor_questions_summary, care_options_summary):
+    for fn in (agent_rules, doctor_questions_summary, care_options_summary,
+               care_signals_summary):  # fmt: skip
         mcp.tool(annotations=READ)(fn)
     for fn in (agent_rules_upsert, doctor_questions_upsert, care_options_upsert,
-               care_runs_upsert):  # fmt: skip
+               care_runs_upsert, care_signals_upsert, care_sources_upsert):  # fmt: skip
         mcp.tool(annotations={**WRITE, "idempotentHint": False})(fn)
     for fn in (agent_rules_import, doctor_questions_import, care_options_import,
-               care_runs_import):  # fmt: skip
+               care_runs_import, care_signals_import, care_sources_import):  # fmt: skip
         mcp.tool(annotations={**WRITE, "idempotentHint": True})(fn)

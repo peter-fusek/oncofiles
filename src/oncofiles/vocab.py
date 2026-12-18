@@ -475,6 +475,7 @@ _SPECS: dict[str, _Spec] = {
     "care_option_kind": _from("oncofiles.care_workspace", "OPTION_KINDS"),
     "care_phase_class": _from("oncofiles.care_workspace", "PHASE_CLASSES"),
     "care_verdict": _from("oncofiles.care_workspace", "VERDICTS"),
+    "care_signal_verdict": _from("oncofiles.care_workspace", "SIGNAL_VERDICTS"),
     # outreach CRM (#1175)
     "outreach_stage": _from("oncofiles.outreach", "STAGES"),
     "outreach_waiting_on": _from("oncofiles.outreach", "WAITING_ON"),
@@ -616,6 +617,10 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("care_options", "verdict"): "care_verdict",
     ("care_options", "updated_via"): "care_actor",
     ("care_runs", "status"): "care_item_status",
+    ("care_sources", "status"): "care_item_status",
+    ("care_sources", "updated_via"): "care_actor",
+    ("care_signals", "verdict"): "care_signal_verdict",
+    ("care_signals", "updated_via"): "care_actor",
     ("care_runs", "updated_via"): "care_actor",
     ("doctor_questions", "updated_via"): "care_actor",
     ("care_events", "area"): "care_area",
@@ -1237,6 +1242,13 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "doctor_questions": ("Otázky pre lekára", "Questions for the doctor"),
         "care_options": ("Možnosti liečby", "Care options"),
         "care_runs": ("Vyhľadávania možností", "Care option searches"),
+        "care_signals": ("Signály", "Signals"),
+        "care_sources": ("Sledované zdroje", "Watched sources"),
+    },
+    "care_signal_verdict": {
+        "fits": ("Hodí sa", "Fits"),
+        "does_not_fit": ("Nehodí sa", "Does not fit"),
+        "archived": ("Archivované", "Archived"),
     },
     "care_option_kind": {
         "study": ("Klinická štúdia", "Clinical study"),

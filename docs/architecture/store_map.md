@@ -65,7 +65,9 @@ is the one source, not repeated here.
   `agent_rules`, `doctor_questions`, `care_options`, `care_runs`, `care_events`
   (the care workspace, #1496: the agent rules a caregiver writes for this
   patient's assistant, the caregiver's questions for the doctor with their
-  answers, the care options considered with the searches that found them, and the change
+  answers, the care options considered with the searches that found them, the
+  signals noted with the sources watched for them (`care_signals`,
+  `care_sources`), and the change
   history of every care workspace item, written through MCP; archived, never
   deleted; the questions' text is never a fact source),
   `artifacts`, `artifact_versions` (the artifact registry, #1408: builders'

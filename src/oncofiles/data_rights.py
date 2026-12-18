@@ -198,6 +198,8 @@ REGISTRY: tuple[TableRule, ...] = (
     _direct("doctor_questions", True, "the caregiver's questions for the doctor and answers"),
     _direct("care_options", True, "care options considered (studies, drugs, tests)"),
     _direct("care_runs", True, "the searches that found the care options"),
+    _direct("care_signals", True, "signals noted for the patient (news, study updates)"),
+    _direct("care_sources", True, "the sources watched for signals"),
     # #1175: outreach CRM (history and messages before the leads they point at)
     _direct("outreach_events", True, "outreach change history (actions, field names)"),
     _direct("outreach_messages", True, "outreach communication history"),

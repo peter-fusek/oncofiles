@@ -33,6 +33,10 @@ considered for the patient (kind, phase class, verdict and why) and the
 search runs that found them. Write rule: ``recommended`` or ``watch`` only for
 a ``phase3`` / ``standard`` / ``registered`` option; an ``early`` option only
 ``archived`` with a reason (``verdict_not_allowed``).
+
+Area four, signals and sources: a news item, a study update or a publication
+that may matter for the patient (verdict fits | does_not_fit | archived), and
+the sources watched for them.
 """
 
 from __future__ import annotations
@@ -61,7 +65,10 @@ ORDER_MAX = 100_000
 ACTORS = ("agent", "dashboard", "chat")
 STATUSES = ("active", "archived")
 EVENT_ACTIONS = ("created", "updated", "archived")
-AREAS = ("agent_rules", "doctor_questions", "care_runs", "care_options")  # code = table
+AREAS = (
+    "agent_rules", "doctor_questions", "care_runs", "care_options", "care_sources",
+    "care_signals",
+)  # each area code IS its table name  # fmt: skip
 
 _EXTERNAL_ID_RE = re.compile(r"[a-z0-9._-]{1,64}")
 
@@ -468,21 +475,109 @@ def option_view(row: dict, run_external: dict[int, str] | None = None) -> dict:
     return out
 
 
+# ── area four: signals + sources ─────────────────────────────────────────
+
+SIGNAL_VERDICTS = ("fits", "does_not_fit", "archived")
+LIVE_SIGNAL_VERDICTS = ("fits", "does_not_fit")
+SOURCE_FIELDS: dict[str, str] = {
+    "external_id": "external_id", "name": "name", "url": "url", "scope": "scope",
+    "note": "note", "last_checked": "last_checked_date", "status": "status",
+    "archive_reason": "archive_reason",
+}  # fmt: skip
+SOURCE_COLUMNS = tuple(SOURCE_FIELDS.values())
+SIGNAL_FIELDS: dict[str, str] = {
+    "external_id": "external_id", "title": "title", "summary": "summary_text",
+    "signal_date": "signal_date", "url": "url", "source": "source_id",
+    "verdict": "verdict", "verdict_reason": "verdict_reason",
+    "archive_reason": "archive_reason",
+}  # fmt: skip
+SIGNAL_COLUMNS = tuple(SIGNAL_FIELDS.values())
+
+
+def validate_source(data: Any, *, partial: bool) -> dict:
+    out = _validate(data, SOURCE_FIELDS, {
+        "name": lambda v: text("name", v, SHORT_MAX),
+        "url": lambda v: url("url", v),
+        "scope": lambda v: text("scope", v, SHORT_MAX),
+        "note": lambda v: text("note", v, TEXT_MAX),
+        "last_checked_date": lambda v: parse_day("last_checked", v),
+        "status": lambda v: enum("status", v, STATUSES),
+        "archive_reason": lambda v: text("archive_reason", v, TEXT_MAX),
+    }, partial=partial)  # fmt: skip
+    if not partial:
+        out["status"] = out.get("status") or "active"
+    return out
+
+
+def finish_source(current: dict | None, changes: dict) -> dict:
+    merged = {**(current or {}), **changes}
+    if not merged.get("name"):
+        raise CareError("missing_field", "name")
+    return finish_run(current, changes)  # the same archive rule
+
+
+def validate_signal(data: Any, *, partial: bool) -> dict:
+    """``source`` is the external id of a stored source (resolved by the caller)."""
+    return _validate(data, SIGNAL_FIELDS, {
+        "title": lambda v: text("title", v, SHORT_MAX),
+        "summary_text": lambda v: text("summary", v, LONG_TEXT_MAX),
+        "signal_date": lambda v: parse_day("signal_date", v),
+        "url": lambda v: url("url", v),
+        "source_id": lambda v: None if v is None else external_id(v, "source"),
+        "verdict": lambda v: enum("verdict", v, SIGNAL_VERDICTS),
+        "verdict_reason": lambda v: text("verdict_reason", v, TEXT_MAX),
+        "archive_reason": lambda v: text("archive_reason", v, TEXT_MAX),
+    }, partial=partial)  # fmt: skip
+
+
+def finish_signal(current: dict | None, changes: dict) -> dict:
+    merged = {**(current or {}), **changes}
+    for column in ("title", "verdict"):
+        if not merged.get(column):
+            raise CareError("missing_field", column)
+    if merged.get("verdict") == "archived" and not merged.get("archive_reason"):
+        raise CareError("missing_field", "archive_reason")
+    if merged.get("verdict") != "archived" and merged.get("archive_reason"):
+        changes = {**changes, "archive_reason": None}
+    return changes
+
+
+def source_view(row: dict) -> dict:
+    out = {"id": row["id"]}
+    out.update({field: row.get(column) for field, column in SOURCE_FIELDS.items()})
+    out.update(_common_view(row))
+    return out
+
+
+def signal_view(row: dict, source_external: dict[int, str] | None = None) -> dict:
+    out = {"id": row["id"]}
+    out.update({field: row.get(column) for field, column in SIGNAL_FIELDS.items()
+                if column != "source_id"})  # fmt: skip
+    out["source"] = (source_external or {}).get(row.get("source_id")) if row.get(
+        "source_id") else None  # fmt: skip
+    out.update(_common_view(row))
+    return out
+
+
 # per area: its columns and its fixed read order (never from the caller)
 AREA_COLUMNS: dict[str, tuple[str, ...]] = {
     "agent_rules": RULE_COLUMNS,
     "doctor_questions": QUESTION_COLUMNS,
     "care_runs": RUN_COLUMNS,
     "care_options": OPTION_COLUMNS,
+    "care_sources": SOURCE_COLUMNS,
+    "care_signals": SIGNAL_COLUMNS,
 }
 # per area: the column holding its status (care options: the verdict)
 AREA_STATUS: dict[str, str] = {
     "agent_rules": "status", "doctor_questions": "status", "care_runs": "status",
-    "care_options": "verdict",
+    "care_options": "verdict", "care_sources": "status", "care_signals": "verdict",
 }  # fmt: skip
 AREA_ORDER: dict[str, str] = {
     "agent_rules": "COALESCE(section, ''), COALESCE(sort_order, 0), id",
     "doctor_questions": "COALESCE(sort_order, 0), id",
     "care_runs": "COALESCE(run_date, '') DESC, id DESC",
     "care_options": "COALESCE(sort_order, 0), id",
+    "care_sources": "name, id",
+    "care_signals": "COALESCE(signal_date, '') DESC, id DESC",
 }
