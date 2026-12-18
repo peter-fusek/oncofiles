@@ -42,6 +42,8 @@ SELF_MANAGED_MODULES = (
     "oncofiles.tools.artifacts",
     # #1458: genetic_predispositions registers with explicit read-only annotations.
     "oncofiles.tools.genetics",
+    # #1496: the care workspace tools set explicit read / non-destructive write annotations.
+    "oncofiles.tools.care_workspace",
 )
 
 
