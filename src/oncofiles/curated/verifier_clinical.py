@@ -77,6 +77,14 @@ is dropped (``drop_not_imaging``, counted as ``not_imaging_examination``).
 A "- " bullet naming no examination takes the dated modality header line
 directly above its bullet block (``bullet_header``). Day/month/year dates
 with slashes read like dotted ones; a two-digit year only when anchored.
+
+A visit transcript (#1473, ``verify_spoken_item``) is held to the same rules
+on the spoken words: the evidence (times and speaker labels the model copied
+removed) must be said as one verbatim passage or as up to four verbatim
+pieces of nearby turns (the #1353 exercise rule, ``verifier_exercise.
+spoken_evidence``), else the item is dropped; a date is kept only when said
+inside the evidence; no document date is ever lent; every item stays
+``unverified`` with ``spoken_transcript``.
 """
 
 from __future__ import annotations
@@ -135,7 +143,15 @@ from oncofiles.curated.verifier import (
 # 14: a date printed with a Roman-numeral month ("21.XI.2031", "XI.2031") reads
 # exactly like its numeric month (``roman_month``): parsed, found on the page
 # and in the evidence, and blanked as a date, never read as a number (#1168)
-CLINICAL_VERIFIER_VERSION = 15
+# 16: visit transcripts (#1473, ``verify_spoken_item``): the evidence is
+# matched against the spoken words only (times and speaker labels the model
+# copied are removed first), one verbatim passage or up to four verbatim
+# pieces of nearby turns joined by " ... " (the #1353 exercise rule); an item
+# whose evidence is not said that way is dropped, never stored; a date not
+# said inside the evidence (or a birth date) is not kept; no document date is
+# lent; a relative time said as words (``when_as_spoken``) stays undated with
+# ``date_missing``; every item keeps ``spoken_transcript``
+CLINICAL_VERIFIER_VERSION = 16
 
 # answer key -> fields whose (non-empty) value must occur inside the evidence
 TOKEN_FIELDS: dict[str, tuple[str, ...]] = {
@@ -144,14 +160,14 @@ TOKEN_FIELDS: dict[str, tuple[str, ...]] = {
         "marker_as_printed", "variant_as_printed", "result_as_printed", "method_as_printed",
     ),
     "treatment_courses": ("regimen_as_printed", "line_as_printed", "intent_as_printed"),
-    "cycles": ("regimen_as_printed", "cycle_as_printed", "reason_as_printed"),
+    "cycles": ("regimen_as_printed", "cycle_as_printed", "reason_as_printed", "when_as_spoken"),
     "medications": ("drug_as_printed", "unit_as_printed", "route_as_printed", "cycle_as_printed"),
     "procedures": ("description_as_printed",),
     "lesions": (
         "lesion_as_printed", "unit_as_printed", "description_as_printed", "compared_to",
         "organ_as_printed", "side_as_printed", "segment_as_printed",
     ),
-    "planned": ("description_as_printed",),
+    "planned": ("description_as_printed", "when_as_spoken"),
     "vaccinations": ("vaccine_as_printed", "dose_as_printed"),
     "allergies": ("text_as_printed", "substance_as_printed", "reaction_as_printed"),
     "screenings": ("test_as_printed", "result_as_printed"),
@@ -211,7 +227,8 @@ REASONS = (
     "date_not_printed",  # not on the page at all
     "date_not_in_evidence",  # on the page, but not inside the item's evidence
     "date_missing",  # lesion / biomarker / finding / conclusion without a printed date, and
-    # no document date or a document of another category (a restated value, #1095)
+    # no document date or a document of another category (a restated value, #1095);
+    # also a transcript item whose time was said only relatively (#1473)
     "birth_date",
     # #1104: the examination of a lesion / finding / conclusion
     "date_evidence_not_found",  # the date evidence line is not on the page
@@ -236,6 +253,8 @@ REASONS = (
     "cowork_ocr",
     "spoken_transcript",  # a visit transcript (speech to text), never machine
 )
+# a transcript date with one of these reasons is not kept (#1473)
+SPOKEN_DATE_FAILS = frozenset({"date_not_printed", "date_not_in_evidence", "birth_date"})
 BIOMARKER_CATEGORIES = ("genetic_variant", "biomarker")
 LESION_MM_MAX = 1000.0  # a lesion size above 1 m is a misread, never a measurement
 SIZE_UNITS_MM = {"mm": 1, "cm": 10}  # printed length unit -> exact factor to mm
@@ -1282,6 +1301,7 @@ def verify_item(  # noqa: PLR0912, PLR0915
     birth_dates=(),
     source_reason: str | None = None,
     document_category: str | None = None,
+    spoken: bool = False,
 ) -> dict:
     """One candidate of any non-lab kind → one verified item:
     ``{"kind", "page_number", "evidence", "verification", "reasons", "fields",
@@ -1289,7 +1309,12 @@ def verify_item(  # noqa: PLR0912, PLR0915
     whitespace-normalised); ``derived`` holds what is computed from them
     deterministically (codes, numbers, units, parsed stage parts).
     ``document_category`` decides whether an undated value may take
-    ``report_date`` (``DOCUMENT_DATE_CATEGORIES``, #1095)."""
+    ``report_date`` (``DOCUMENT_DATE_CATEGORIES``, #1095).
+    ``spoken`` (#1473, ``verify_spoken_item`` only): the caller already found
+    the evidence in the spoken words (``page_text``), so the page match is not
+    repeated (evidence of pieces joined by " ... " is no substring), and a
+    date that is not said inside the evidence, or is a birth date, is not
+    kept at all (its reason stays)."""
     kind = cand["kind"]
     fields = {
         k: v
@@ -1305,7 +1330,7 @@ def verify_item(  # noqa: PLR0912, PLR0915
     page = ws(page_text)
     births = _birth_isos(birth_dates)
 
-    matched = _lab_verifier.evidence_match(cand.get("evidence"), page_text)
+    matched = "spoken" if spoken else _lab_verifier.evidence_match(cand.get("evidence"), page_text)
     if not matched:
         reasons.append("evidence_not_found")
     for field in TOKEN_FIELDS[kind]:
@@ -1326,13 +1351,19 @@ def verify_item(  # noqa: PLR0912, PLR0915
     dates: dict[str, dict] = {}
     for field in DATE_FIELDS[kind]:
         if fields.get(field):
+            before = len(reasons)
             d = _check_date(fields[field], evidence=evidence, page=page, births=births,
                             reasons=reasons, document_date=report_date)  # fmt: skip
+            if spoken and SPOKEN_DATE_FAILS.intersection(reasons[before:]):
+                d = None  # a transcript keeps only a date said inside its evidence (#1473)
             if d:
                 dates[_short(field)] = d
 
+    if fields.get("when_as_spoken") and not dates:  # a relative time is never a day (#1473)
+        reasons.append("date_missing")
+
     derived: dict = {}
-    if matched == "table_row":  # counted: found only once table syntax was whitespace (#812)
+    if matched in ("table_row", "spoken"):  # table syntax as whitespace (#812), spoken (#1473)
         derived["evidence_match"] = matched
     if kind == "diagnoses":
         code = ws(fields.get("code_as_printed")).upper().replace(" ", "")
@@ -1436,3 +1467,44 @@ def verify_item(  # noqa: PLR0912, PLR0915
         "dates": dates,
         "derived": derived,
     }
+
+
+# ── visit transcripts (#1473) ────────────────────────────────────────────
+
+
+def verify_spoken_item(
+    cand: dict,
+    *,
+    index,
+    vocab,
+    birth_dates=(),
+    source_reason: str | None = None,
+    document_category: str | None = None,
+) -> tuple[dict | None, str | None]:
+    """One candidate of a visit transcript → ``(verified item, None)`` or
+    ``(None, drop reason)``. ``index`` is the page's
+    ``verifier_exercise.PageIndex``. The evidence (times and speaker labels
+    removed, ``clean_quote``) must be said as one verbatim passage or as up
+    to ``MAX_EVIDENCE_PIECES`` verbatim pieces of nearby turns
+    (``spoken_evidence``, the #1353 rule); else the item is dropped (a
+    paraphrase never reaches the store). Then the printed-document rules of
+    ``verify_item`` run on the spoken words: every returned token inside the
+    evidence, numbers whole, dates said inside the evidence and no birth
+    date. No document date is ever lent (``report_date`` is not passed), and
+    ``spoken_transcript`` is always among the reasons, so nothing is machine."""
+    from oncofiles.curated import transcript
+    from oncofiles.curated import verifier_exercise as vx
+
+    spoken, why = vx.spoken_evidence(index, vx.clean_quote(cand.get("evidence")))
+    if spoken is None:
+        return None, why
+    item = verify_item(
+        {**cand, "evidence": spoken.evidence}, page_text=index.speech, vocab=vocab,
+        birth_dates=birth_dates, source_reason=source_reason or transcript.SOURCE_REASON,
+        document_category=document_category, spoken=True,
+    )  # fmt: skip
+    if transcript.SOURCE_REASON not in item["reasons"]:
+        item["reasons"].append(transcript.SOURCE_REASON)
+        item["verification"] = "unverified"
+    item["derived"]["evidence_pieces"] = len(spoken.pieces)
+    return item, None
