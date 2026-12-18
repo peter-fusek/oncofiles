@@ -71,6 +71,16 @@ EXTRACTOR_VERSION = "llm-extract-v14"
 
 # Density split of the lab extractor (#826); the constants live with the splitter.
 DENSITY = xcall.DensitySplit()
+# A visit transcript (#1495): the model reads one line per speaker turn
+# ("[hh:mm:ss] Speaker N: words", ``verifier_exercise.model_text``), split by
+# whole turns with the previous turns as Context, like the clinical transcript
+# request (#1473). The prompt is unchanged; the evidence is matched on the
+# spoken words only (``verifier_exercise.spoken_evidence``), one verbatim
+# passage: a quote that is not said that way is dropped, never stored.
+TRANSCRIPT_DENSITY = xcall.DensitySplit(
+    per_chunk=40, proactive_over=60, max_chunks=8, by_lines=True, tail_context=4
+)
+SPOKEN_DROP_PREFIX = "spoken:"
 
 DATE_ROLES = ("sample", "report", "other")
 _COMPARATORS = ("<=", ">=", "<", ">")
@@ -883,23 +893,33 @@ def extract_page(
     chat: Callable[..., str] | None = None,
     known: frozenset[str] | None = None,
     cfg: xcall.CallSettings | None = None,
+    spoken: bool = False,
 ) -> PageResult:
     """Blocking. Candidate facts of one page (not yet verified), plus
     diagnostics of the model answer (masked shape, error kind, token counts).
-    ``cfg`` (from ``llm_extract_call.settings``) defaults to the env settings."""
+    ``cfg`` (from ``llm_extract_call.settings``) defaults to the env settings.
+    ``spoken`` (#1495): the page is a visit transcript, sent as turn lines."""
     if not cloud_guard.local_only_job():
         raise cloud_guard.CloudForbiddenError("llm_extract must run inside local_only()")
     res = PageResult(page_number=page_number)
     if not (text or "").strip():
         return res
     known = known if known is not None else known_words()
+    density = DENSITY
+    if spoken:  # one line per turn, split by whole turns (#1495)
+        from oncofiles.curated import verifier_exercise as vx
+
+        text = vx.model_text(vx.parse_turns(text))
+        density = TRANSCRIPT_DENSITY
+        if not text.strip():
+            return res
     parts = xcall.call_page(
         res, text=text, system=SYSTEM_PROMPT,
         response_format=RESPONSE_FORMAT if _structured_output() else None,
         parse_content=parse_answer, parse_reasoning=parse_reasoning_channel,
         cfg=cfg or xcall.settings(), chat=chat,
         shape=lambda raw, used: answer_shape(raw, known, field_used=used), label="llm extract",
-        density=DENSITY,
+        density=density,
     )  # fmt: skip
     if parts is None:
         return res
@@ -916,6 +936,23 @@ def extract_page(
     if res.answer:
         res.answer = {k: v for k, v in res.answer.items() if k != "masked"}  # shape only
     return res
+
+
+def spoken_candidate(cand: dict, index) -> tuple[dict | None, str | None]:
+    """A lab candidate of a visit transcript (#1495) with its evidence cleaned
+    (times and speaker labels the model copied removed) when that quote is
+    SAID as one verbatim passage of the spoken words (``index``: the page's
+    ``verifier_exercise.PageIndex``); else ``(None, reason)``. A quote of
+    several pieces is not accepted here (``evidence_pieces``): the lab prompt
+    asks for one passage, and the lab verifier matches one passage."""
+    from oncofiles.curated import verifier_exercise as vx
+
+    found, why = vx.spoken_evidence(index, vx.clean_quote(cand.get("evidence")))
+    if found is None:
+        return None, why
+    if len(found.pieces) > 1:
+        return None, "evidence_pieces"
+    return {**cand, "evidence": found.evidence}, None
 
 
 def extract_document(
@@ -935,10 +972,12 @@ def extract_document(
     LM Studio slot). Returns verified fact dicts (``facts_rules`` shape) and
     counts; nothing is stored. ``document_category`` goes to the verifier
     (a report date on a report is no draw date, #933)."""
-    from oncofiles.curated import verifier
+    from oncofiles.curated import transcript, verifier
+    from oncofiles.curated import verifier_exercise as vx
 
     cfg = cfg or xcall.settings()
     known = known_words(vocab)
+    spoken = str(document_category or "") == transcript.CATEGORY  # #1495
     results: list[PageResult] = []
     pages = strip_charts_pages(pages)  # #609: chart blocks are never data
     text_of = dict(pages)
@@ -955,7 +994,7 @@ def extract_document(
         if stop and stop():
             not_assessed.append(number)
             continue
-        pr = extract_page(text, page_number=number, chat=chat, known=known, cfg=cfg)
+        pr = extract_page(text, page_number=number, chat=chat, known=known, cfg=cfg, spoken=spoken)
         results.append(pr)
         page_diag[str(number)] = pr.diagnostics()
         seconds += pr.seconds
@@ -966,15 +1005,23 @@ def extract_document(
             errors += pr.error is not None
             not_assessed.append(number)
             continue
+        page_text = text_of[number]
+        index = vx.PageIndex(page_text) if spoken else None
         for cand in pr.candidates:
+            if index is not None:
+                cand, why = spoken_candidate(cand, index)
+                if cand is None:
+                    dropped[f"{SPOKEN_DROP_PREFIX}{why}"] += 1
+                    continue
+                page_text = index.speech
             fact = verifier.verify(
-                cand, page_text=text_of[number], vocab=vocab, report_date=report_date,
+                cand, page_text=page_text, vocab=vocab, report_date=report_date,
                 birth_dates=birth_dates,
                 source_reason=verifier.reason_for_page(source_reason, source_reason_pages, number),
                 document_category=document_category,
             )  # fmt: skip
             facts.append(fact)
-            shapes.append(evidence_shape(cand.get("evidence"), text_of[number], known))
+            shapes.append(evidence_shape(cand.get("evidence"), page_text, known))
             if DATE_SHAPE_REASONS.intersection(fact["metadata"].get("unverified_reasons") or ()):
                 date_shapes[date_shape(cand.get("date_as_printed"))] += 1
     proposals = None
