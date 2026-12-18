@@ -47,7 +47,7 @@ from dataclasses import dataclass
 from functools import partial
 
 from oncofiles import cloud_guard
-from oncofiles.curated import llm
+from oncofiles.curated import llm, verifier_clinical
 from oncofiles.curated import llm_extract_call as xcall
 from oncofiles.curated.llm_extract import _text
 from oncofiles.curated.llm_extract_call import AnswerError, PageResult
@@ -194,13 +194,21 @@ CLINICAL_V23 = "llm-clinical-v23"
 # v23 with it; the imaging, examination and transcript requests are unchanged.
 CLINICAL_V24 = "llm-clinical-v24"
 CLINICAL_V25 = "llm-clinical-v25"
+# v26 / v27 (#1447 follow-up, production dry preview 2026-12-18): the result
+# rule says "result_as_printed" holds only words inside the item's evidence (a
+# tier or classification printed on another line stays out). v26 is v24 with
+# that sentence, v27 is v25 with it; only the oncology and general requests.
+# They also ask the "specimen" / "method" codes (the model reads the printed
+# words into a code; no word lists in code, maintainer direction 2026-12-18).
+CLINICAL_V26 = "llm-clinical-v26"
+CLINICAL_V27 = "llm-clinical-v27"
 IMAGING_CROP_DEFAULT = os.environ.get("LLM_CLINICAL_IMAGING_CROP", "").strip().lower() == "true"
 
 
 def extractor_version(imaging_crop: bool) -> str:
     """The version of the request with or without the v21 imaging crop (both
     with the v22 transcript request, #1473, and the v24 biomarker rules, #1447)."""
-    return CLINICAL_V25 if imaging_crop else CLINICAL_V24
+    return CLINICAL_V27 if imaging_crop else CLINICAL_V26
 
 
 EXTRACTOR_VERSION = extractor_version(IMAGING_CROP_DEFAULT)
@@ -302,8 +310,8 @@ PROFILE_EXTRA_FIELDS: dict[str, dict[str, tuple[str, ...]]] = {
     # #1447: the specimen a biomarker was measured on, and the printed line
     # naming its method / specimen when it stands apart from the result (a
     # method heading above a result table)
-    ONCOLOGY: {"biomarkers": ("specimen_as_printed", "method_evidence")},
-    GENERAL: {"biomarkers": ("specimen_as_printed", "method_evidence")},
+    ONCOLOGY: {"biomarkers": ("specimen_as_printed", "specimen", "method", "method_evidence")},
+    GENERAL: {"biomarkers": ("specimen_as_printed", "specimen", "method", "method_evidence")},
     TRANSCRIPT: {"cycles": ("when_as_spoken",), "planned": ("when_as_spoken",)},
 }
 # what the examination request reads (#1104 v17): a whole page (front matter
@@ -667,6 +675,9 @@ ENUMS: dict[tuple[str, str], tuple[str, ...]] = {
     ("planned", "what"): ("cycle", "imaging", "visit", "other"),
     ("findings", "presence"): ("present", "absent"),
     **{(kind, "context"): CONTEXTS for kind in EXAM_KINDS},
+    # #1447 v26: the model reads the printed specimen / method into a code
+    ("biomarkers", "specimen"): verifier_clinical.SPECIMENS,
+    ("biomarkers", "method"): verifier_clinical.METHODS,
 }
 # an unknown enum value becomes this (None: left empty)
 ENUM_FALLBACK = {("procedures", "type"): "other", ("planned", "what"): "other"}
@@ -918,7 +929,7 @@ EXAMPLES: list[tuple[str, dict]] = [
             _item("biomarkers", marker_as_printed="NRAS", result_as_printed="wild-type",
                   evidence=_EX1_LINES[3]),
             _item("biomarkers", marker_as_printed="MSI", result_as_printed="MSS",
-                  method_as_printed="PCR", evidence=_EX1_LINES[3]),
+                  method_as_printed="PCR", method="pcr", evidence=_EX1_LINES[3]),
         ],
         treatment_courses=[
             _item("treatment_courses", regimen_as_printed="mFOLFOX6", line_as_printed="1. línia",
@@ -991,7 +1002,7 @@ EXAMPLES: list[tuple[str, dict]] = [
         ],
         biomarkers=[
             _item("biomarkers", marker_as_printed="MMR", result_as_printed="pMMR",
-                  method_as_printed="IHC", evidence=_EX3_LINES[4]),
+                  method_as_printed="IHC", method="ihc", evidence=_EX3_LINES[4]),
             _item("biomarkers", marker_as_printed="HER2", result_as_printed="negatívny",
                   evidence=_EX3_LINES[4]),
         ],
@@ -1173,11 +1184,13 @@ EXAMPLES: list[tuple[str, dict]] = [
     (_EX13, _answer(
         biomarkers=[
             _item("biomarkers", marker_as_printed="KRAS", variant_as_printed="c.34G>A",
-                  result_as_printed="patogénny variant", method_as_printed="NGS",
-                  specimen_as_printed="nádorové tkanivo (FFPE)", method_evidence=_EX13_LINES[1],
+                  result_as_printed="patogénny variant", method_as_printed="NGS", method="ngs",
+                  specimen_as_printed="nádorové tkanivo (FFPE)", specimen="tumour_tissue",
+                  method_evidence=_EX13_LINES[1],
                   evidence=_EX13_LINES[4]),
             _item("biomarkers", marker_as_printed="BRAF", result_as_printed="variant nezistený",
-                  method_as_printed="NGS", specimen_as_printed="nádorové tkanivo (FFPE)",
+                  method_as_printed="NGS", method="ngs",
+                  specimen_as_printed="nádorové tkanivo (FFPE)", specimen="tumour_tissue",
                   method_evidence=_EX13_LINES[1], evidence=_EX13_LINES[5]),
         ],
     )),
@@ -1341,7 +1354,9 @@ the main tumour, "metastasis" for a secondary site, else "other"), "site_as_prin
 - biomarkers (tissue or genetic tests): "marker_as_printed" (gene or marker such as KRAS, NRAS, \
 BRAF, MSI, MMR, HER2, PD-L1), "variant_as_printed" (e.g. HGVS), "result_as_printed" (mutácia, \
 wild-type, negatívny, MSS, pMMR, ...), "method_as_printed" (PCR, NGS, IHC, ...), \
-"specimen_as_printed" (nádorové tkanivo, kostná dreň, krv, ...), "method_evidence" (the \
+"specimen_as_printed" (nádorové tkanivo, kostná dreň, krv, ...), "specimen" (its code: \
+tumour_tissue, bone_marrow, peripheral_blood or other), "method" (the code of \
+"method_as_printed": ngs, pcr, fish, cytogenetics, ihc or other), "method_evidence" (the \
 printed line naming the method or specimen when outside the evidence, e.g. a table heading; \
 else null), "date_as_printed".
 - treatment_courses: "regimen_as_printed" (each regimen once), "line_as_printed", \
@@ -1372,7 +1387,9 @@ its cycles is mentioned.
 6. A result table (example 6): a biomarker's evidence is its WHOLE row as printed, every cell \
 with its "|"; "variant_as_printed" is ONE printed form (cDNA, else protein), never several. An \
 evidence is one passage: never join two with " ... ".
-7. Copy result and diagnosis words exactly as printed, inflection included, never a base form.
+7. Copy result and diagnosis words exactly as printed, inflection included, never a base form. \
+"result_as_printed" holds only words inside the item's evidence; a tier or classification \
+printed on another line stays out.
 8. A page without such facts gives seven empty lists.
 """
 
@@ -1527,7 +1544,9 @@ allergic to), "reaction_as_printed", "date_as_printed".
 variant, tumour marker): "marker_as_printed" (gene or marker such as CYP2C19, HFE, CFTR, APOE, \
 Faktor V Leiden), "variant_as_printed" (e.g. HGVS or star alleles), "result_as_printed" \
 (heterozygot, negatívny, intermediárny metabolizátor, ...), "method_as_printed", \
-"specimen_as_printed" (nádorové tkanivo, kostná dreň, krv, ...), "method_evidence" (the \
+"specimen_as_printed" (nádorové tkanivo, kostná dreň, krv, ...), "specimen" (its code: \
+tumour_tissue, bone_marrow, peripheral_blood or other), "method" (the code of \
+"method_as_printed": ngs, pcr, fish, cytogenetics, ihc or other), "method_evidence" (the \
 printed line naming the method or specimen when outside the evidence, e.g. a table heading; \
 else null), "date_as_printed".
 - medications: "drug_as_printed", "dose_as_printed" (the number only), "unit_as_printed" \
@@ -1554,7 +1573,9 @@ item's evidence (more than two lines from the value) stays null.
 5. A result table: the evidence of a biomarker is its WHOLE row as printed, every cell with its \
 "|"; "variant_as_printed" is ONE printed form, never several joined. An evidence is one \
 passage: never join two with " ... ".
-6. Copy result and diagnosis words exactly as printed, inflection included, never a base form.
+6. Copy result and diagnosis words exactly as printed, inflection included, never a base form. \
+"result_as_printed" holds only words inside the item's evidence; a tier or classification \
+printed on another line stays out.
 7. A page without such facts gives eight empty lists.
 """
 
@@ -1791,7 +1812,9 @@ EXAMPLES_BY_PROFILE = {
 # LLM_EXTRACT_ANSWER_BUDGET (4k) and a 10k-token page leaves room in a 32k context.
 # v19 (#1158): 13.5k with the not-imaging example; ~4.2k tokens still leaves
 # the answer budget and a 10k-token page well inside 32k (tested)
-MAX_SYSTEM_PROMPT_CHARS = 13_500
+# #1447 v26: 14.5k with the result rule and the specimen / method codes; ~4.5k
+# tokens still leaves the answer budget and a 10k-token page well inside 32k (tested)
+MAX_SYSTEM_PROMPT_CHARS = 14_500
 CHARS_PER_TOKEN = 3.2
 CONTEXT_TOKENS = 32_768
 PAGE_TOKEN_ALLOWANCE = 10_000
