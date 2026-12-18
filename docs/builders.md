@@ -9,7 +9,7 @@ Oncofiles keeps the health records of you and your family: the documents in your
 - `https://oncofiles.com/mcp` (Oncofiles, English)
 - `https://zdravomat.sk/mcp` (Zdravomat, Slovak)
 
-It is the same server with the same data and tools. The transport is streamable HTTP. The connector offers 90 tools ([tool reference](https://github.com/peter-fusek/oncofiles/blob/main/docs/mcp-reference.md)); maintenance tools are not on it. Without sign-in the server answers only `tools/list`, so you can see the tool list before you connect.
+It is the same server with the same data and tools. The transport is streamable HTTP. The connector offers 96 tools ([tool reference](https://github.com/peter-fusek/oncofiles/blob/main/docs/mcp-reference.md)); maintenance tools are not on it. Without sign-in the server answers only `tools/list`, so you can see the tool list before you connect.
 
 ## Signing in
 
