@@ -265,7 +265,8 @@ async def test_report_items_take_the_one_examination_of_the_report(db):
     assert lung["date_evidence_from"] == "page_heading" and lung["heading_rescue"] == "picked"
     assert out["imaging"]["linked_to_report_examination"] == 3
     once = len("x")
-    expected = {**dict.fromkeys(("sent", "answered", "verified", "page"), once), "reason": "ok"}
+    expected = {**dict.fromkeys(("sent", "answered", "verified", "page"), once), "reason": "ok",
+                "pages": [{"page": once, "answered": once, "reason": "ok"}]}  # fmt: skip
     assert out["imaging"]["exam_request"] == expected
     assert out["imaging"]["heading_rescue"] == {"tried": 1, "picked": 1,
                                                 "reasons": {"picked": 1}}  # fmt: skip
