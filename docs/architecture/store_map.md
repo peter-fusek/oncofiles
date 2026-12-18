@@ -65,6 +65,11 @@ is the one source, not repeated here.
   `artifacts`, `artifact_versions` (the artifact registry, #1408: builders'
   artifacts per patient written through MCP, versions append-only, source
   text AES-GCM sealed, archive = status; nothing is deleted),
+  `genetic_test_snapshots`, `genetic_predispositions`,
+  `genetic_predisposition_history` (direct-to-consumer genetics, #1455 / #1456,
+  personal use only: each imported capture AES-GCM sealed whole, rsIDs and
+  genotypes only inside it, never read by a model; results as printed, one
+  live row per provider code; history append-only; nothing is deleted),
   `exercise_prescriptions`, `exercise_sources` (rehab exercise programs as
   the therapist said them, a person's verification / corrections and the
   linked demo videos with their time range, #1353; soft delete only; the

@@ -61,7 +61,13 @@ from oncofiles.curated.ocr_markers import strip_charts_pages
 # v12 (#1248): key/value forms (one field per line): rule 9 and a worked
 # example; the evidence is the block of field lines from the test name to the
 # result, the reference range comes from a minimum / maximum table.
-EXTRACTOR_VERSION = "llm-extract-v12"
+# v13 (#1426): multi-day tables (one column per sampling day): rule 10 and a
+# worked example; one item per row and date column, the value from that
+# column, "date_evidence" = that column's printed header date.
+# v14 (#1426): a density chunk's Context also carries the dated piece of a
+# sampling line that holds a result-like segment (a sample number), so later
+# chunks keep the page's date (``llm_extract_call.dated_head``).
+EXTRACTOR_VERSION = "llm-extract-v14"
 
 # Density split of the lab extractor (#826); the constants live with the splitter.
 DENSITY = xcall.DensitySplit()
@@ -164,6 +170,11 @@ line with the result, copied line by line, never more than eight lines and never
 an empty line or into the next test. "date_evidence" is the line with the date. A \
 reference range printed as a small table with a minimum and a maximum row is given as \
 "<minimum> - <maximum>" with the two numbers exactly as printed.
+10. A table whose header row prints several dates, one column per sampling day: give \
+one item per row AND per date column. Its "value" is the value in THAT column of the \
+row, its "date_as_printed" is that column's header date, and its "date_evidence" is \
+that header date exactly as printed. The evidence is the whole row. Never give a value \
+the date of another column, and never the document date.
 """
 
 
@@ -251,6 +262,16 @@ EXAMPLES: tuple[tuple[str, str, list[dict]], ...] = (
                   "Výsledok: 0,99 ug/l",
                   unit="ug/l", ref="0 - 4", date="17. 3. 2027 14:11:55", role="report",
                   date_evidence="Dátum a čas uvoľnenia výsledku: 17. 3. 2027 14:11:55")],
+    ),
+    (
+        "Page (a table with one column per sampling day; one item per row and date "
+        "column, each dated by its column's header date):",
+        "Biochémia\n| Vyšetrenie | 3.5.2027 | 4.5.2027 | Jednotka |\n|---|---|---|---|\n"
+        "| Faktor T | 4,1 | 4,6 | mmol/l |",
+        [_example("Faktor T", "4,1", "| Faktor T | 4,1 | 4,6 | mmol/l |", unit="mmol/l",
+                  date="3.5.2027", role="sample", date_evidence="3.5.2027"),
+         _example("Faktor T", "4,6", "| Faktor T | 4,1 | 4,6 | mmol/l |", unit="mmol/l",
+                  date="4.5.2027", role="sample", date_evidence="4.5.2027")],
     ),
 )  # fmt: skip
 

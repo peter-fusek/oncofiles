@@ -1640,6 +1640,80 @@ def extract_page(
     return res
 
 
+# Masked per-item diagnostics of the clinical DRY preview (the clinical twin
+# of the lab's ``unverified_items_masked``): why an item stayed unverified,
+# field by field, without a single value or patient word. IN-MEMORY preview
+# report only: never in ``dry_report.DOC_KEYS``, never in a write job's
+# report, never logged. Every text goes through ``llm_extract.mask``.
+
+
+def clinical_known_words(vocab=None) -> frozenset[str]:
+    """``llm_extract.known_words`` (JSON keys + the lab vocabulary) plus the
+    gene / marker side of the vocabulary (codes and aliases): public symbols,
+    never patient data."""
+    from oncofiles.curated import llm_extract
+
+    words = set(llm_extract.known_words(vocab))
+    for row in getattr(vocab, "biomarker_by_code", {}).values():
+        for t in [row.get("code") or "", *(row.get("aliases") or [])]:
+            words.update(llm_extract._fold(w).lower() for w in llm_extract._WORD.findall(str(t)))
+    return frozenset(words)
+
+
+def unverified_items_masked(
+    items: list[dict], pages: list[tuple[int, str]], known: frozenset[str]
+) -> tuple[list[dict], int, dict[str, int]]:
+    """(entries, omitted, omitted by reason) for ONE document's verified items:
+    every item that is not ``machine`` with its page, kind, reason codes, per
+    returned ``verifier_clinical.TOKEN_FIELDS`` field (non-empty only) the
+    field name, its masked value and ``in_evidence`` (the verifier's own rule,
+    ``verifier_clinical.field_in_evidence``), plus ``evidence_masked`` and
+    ``evidence_located`` (``verifier.evidence_match`` on the chart-stripped
+    page). At most ``llm_extract.UNVERIFIED_DIAG_MAX`` entries, interleaved
+    per reason (``llm_extract._round_robin``); the rest counted in total and
+    per reason (``none`` = no reason). Pure."""
+    from oncofiles.curated import llm_extract, verifier_clinical
+    from oncofiles.curated import verifier as lab_verifier
+
+    text_of = dict(strip_charts_pages(pages))
+    entries: list[dict] = []
+    for it in items:
+        if it.get("verification") == "machine":
+            continue
+        kind = it.get("kind")
+        raw_evidence = it.get("evidence") or ""
+        evidence = lab_verifier.table_ws(raw_evidence)
+        fields = it.get("fields") or {}
+        shown = []
+        for name in verifier_clinical.TOKEN_FIELDS.get(kind, ()):
+            value = verifier_clinical.ws(fields.get(name))
+            if not value:
+                continue
+            shown.append({
+                "field": name,
+                "masked": llm_extract.masked_evidence(value, known),
+                "in_evidence": verifier_clinical.field_in_evidence(kind, name, value, evidence),
+            })  # fmt: skip
+        page = it.get("page_number")
+        entries.append({
+            "page": page,
+            "kind": kind,
+            "reasons": list(it.get("reasons") or []),
+            "fields": shown,
+            "evidence_masked": llm_extract.masked_evidence(raw_evidence, known),
+            "evidence_located": bool(
+                lab_verifier.evidence_match(raw_evidence, text_of.get(page) or "")
+            ),
+        })  # fmt: skip
+    ordered = llm_extract._round_robin(entries)
+    cap = llm_extract.UNVERIFIED_DIAG_MAX
+    out, dropped = ordered[:cap], ordered[cap:]
+    by_reason: Counter = Counter()
+    for it in dropped:
+        by_reason.update(it["reasons"] or ["none"])
+    return out, len(dropped), dict(sorted(by_reason.items()))
+
+
 def summarize(
     items: list[dict], kinds: tuple[str, ...] = PROFILE_KINDS[ONCOLOGY]
 ) -> tuple[dict, dict]:

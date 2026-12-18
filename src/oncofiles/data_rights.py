@@ -200,6 +200,16 @@ REGISTRY: tuple[TableRule, ...] = (
     # the source text of each version is exported decrypted
     _direct("artifact_versions", True, "artifact versions (source decrypted)", decoder="artifact"),
     _direct("artifacts", True, "registered artifacts (title, link, client, fact ids)"),
+    # #1455: direct-to-consumer genetics (history before the results, results
+    # before the snapshots they point at); the sealed capture is exported decrypted
+    _direct("genetic_predisposition_history", True, "DTC genetics: changes per import"),
+    _direct("genetic_predispositions", True, "DTC genetics: results as printed"),
+    _direct(
+        "genetic_test_snapshots",
+        True,
+        "DTC genetics: imported captures (payload decrypted)",
+        decoder="dtc_genetics",
+    ),
     _direct("treatment_events", True, "treatment events"),
     _direct("document_references", True, "event references to documents"),
     _direct("calendar_entries", True, "calendar entries"),
@@ -364,6 +374,12 @@ def _chat_trace_decoder(row: dict, patient_id: str) -> dict:
     return chat_trace.export_row(row, patient_id)
 
 
+def _dtc_genetics_decoder(row: dict, patient_id: str) -> dict:
+    from oncofiles import dtc_genetics
+
+    return dtc_genetics.export_row(row, patient_id)
+
+
 def _artifact_decoder(row: dict, patient_id: str) -> dict:
     from oncofiles import artifacts
 
@@ -375,6 +391,7 @@ _DECODERS = {
     "chat": (("conversation_id", "row_uuid", "body_enc"), _chat_decoder),
     "chat_trace": (("trace_uuid", "trace_enc"), _chat_trace_decoder),
     "artifact": (("row_uuid", "source_enc"), _artifact_decoder),
+    "dtc_genetics": (("row_uuid", "payload_enc"), _dtc_genetics_decoder),
 }
 
 

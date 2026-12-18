@@ -483,6 +483,11 @@ _SPECS: dict[str, _Spec] = {
     "exercise_source_role": _from("oncofiles.exercises", "SOURCE_ROLES"),
     # artifact registry (#1408)
     "artifact_status": _from("oncofiles.artifacts", "STATUSES"),
+    # direct-to-consumer genetics (#1455, personal use)
+    "dtc_provider": _from("oncofiles.dtc_genetics", "PROVIDERS"),
+    "dtc_status": _from("oncofiles.dtc_genetics", "STATUSES"),
+    "dtc_category": _from("oncofiles.dtc_genetics", "CATEGORIES"),
+    "dtc_history_change": _from("oncofiles.database._dtc_genetics", "HISTORY_CHANGES"),
 }
 
 # (table, column) → domain. Every enum-like column is here, in
@@ -613,11 +618,18 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("exercise_sources", "role"): "exercise_source_role",
     ("artifacts", "status"): "artifact_status",
     ("artifacts", "client_kind"): "mcp_client_kind",
+    ("genetic_test_snapshots", "provider"): "dtc_provider",
+    ("genetic_predispositions", "provider"): "dtc_provider",
+    ("genetic_predispositions", "status"): "dtc_status",
+    ("genetic_predispositions", "category"): "dtc_category",
+    ("genetic_predisposition_history", "change"): "dtc_history_change",
 }
 
 # Codes used as keys into a reference table or an external code system that this
 # registry does not enumerate (rule 4: fine when stable and controlled).
 REFERENCE_CODE_COLUMNS: dict[tuple[str, str], str] = {
+    ("genetic_predispositions", "provider_code"): "the DTC provider's own result code "
+    "(#1455; upper-case letters, digits, underscores), an open set per provider",
     ("fact_codes", "code"): "primary key of the fact-code reference table (seeded by migrations)",
     ("clinical_records", "code"): "fact_codes.code (no FK yet; legacy, see conventions doc)",
     ("codings", "code"): "a code in the system named by codings.system (ICD-10, LOINC, HGVS …)",
@@ -1167,6 +1179,27 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
     "artifact_status": {
         "active": ("Aktívna", "Active"),
         "archived": ("Archivovaná", "Archived"),
+    },
+    "dtc_provider": {"dnaera": ("DNAera", "DNAera")},
+    "dtc_status": {
+        "variant_found": ("Variant nájdený", "Variant found"),
+        "variant_not_found": ("Variant nenájdený", "Variant not found"),
+        "other": ("Iný výsledok", "Other result"),
+    },
+    "dtc_category": {
+        "health_risk": ("Zdravotné predispozície", "Health predispositions"),
+        "carrier_status": ("Nosičstvo", "Carrier status"),
+        "drug_response": ("Reakcia na lieky", "Drug response"),
+        "traits": ("Vlastnosti", "Traits"),
+        "wellness": ("Životný štýl", "Wellness"),
+        "ancestry": ("Pôvod", "Ancestry"),
+        "other": ("Iné", "Other"),
+    },
+    "dtc_history_change": {
+        "new": ("Nový", "New"),
+        "changed": ("Zmenený", "Changed"),
+        "unchanged": ("Bez zmeny", "Unchanged"),
+        "missing": ("Chýba v novom importe", "Missing in the new import"),
     },
     "outreach_stage": {
         "candidate": ("Kandidát", "Candidate"),

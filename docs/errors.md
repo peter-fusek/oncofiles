@@ -60,13 +60,13 @@ Reasons: `patient_slug_required`
 
 An id or name that is not an item of the patient: unknown, deleted, or of another patient. The answer is the same in every case.
 
-Reasons: `label_not_found`, `no_candidate`, `no_matching_documents`, `no_matching_questions`, `not_found`, `record_not_found`, `unknown_calendar`, `unknown_document`, `unknown_lead`, `wrong_patient`
+Reasons: `file_not_found`, `label_not_found`, `no_candidate`, `no_matching_documents`, `no_matching_questions`, `not_found`, `record_not_found`, `unknown_calendar`, `unknown_document`, `unknown_lead`, `wrong_patient`
 
 ### INVALID_PARAMETER
 
 An argument does not match the input schema or a format the tool checks. `param` names the parameter when it is known; `reason` names the rule.
 
-Reasons: `bad_request`, `birth_date_field`, `birth_date_text`, `birth_number`, `clinical_value`, `duplicate`, `empty_body`, `empty_query`, `expected_version_required`, `external_id_taken`, `file_too_large`, `folder_owner_unknown`, `invalid`, `invalid_base64`, `invalid_category`, `invalid_date`, `invalid_folder_id`, `invalid_input`, `invalid_items`, `invalid_json`, `invalid_request`, `invalid_since`, `invalid_value`, `missing_field`, `not_a_folder`, `override_on_write`, `private_contact`, `query_rejected`, `question_file_invalid`, `token_exchange_failed`, `too_long`, `too_many`, `unknown_body_region`, `unknown_field`
+Reasons: `bad_file_name`, `bad_request`, `birth_date_field`, `birth_date_text`, `birth_number`, `clinical_value`, `duplicate`, `empty_body`, `empty_query`, `expected_version_required`, `external_id_taken`, `file_too_large`, `folder_owner_unknown`, `invalid`, `invalid_base64`, `invalid_capture`, `invalid_category`, `invalid_date`, `invalid_folder_id`, `invalid_input`, `invalid_items`, `invalid_json`, `invalid_request`, `invalid_since`, `invalid_value`, `missing_field`, `not_a_folder`, `override_on_write`, `private_contact`, `query_rejected`, `question_file_invalid`, `token_exchange_failed`, `too_long`, `too_many`, `unknown_body_region`, `unknown_field`
 
 ### VERSION_CONFLICT
 
@@ -108,7 +108,7 @@ Reasons: `auth_failed`, `drive_not_connected`, `folder_not_found`, `needs_reauth
 
 A runtime switch of the server turns the feature off.
 
-Reasons: `cloud_ai_disabled`, `feature_disabled`, `local_model_not_configured`, `oauth_not_configured`, `source_disabled`
+Reasons: `cloud_ai_disabled`, `feature_disabled`, `local_model_not_configured`, `oauth_not_configured`, `patient_not_allowed`, `source_disabled`
 
 ### TOOL_NOT_AVAILABLE
 

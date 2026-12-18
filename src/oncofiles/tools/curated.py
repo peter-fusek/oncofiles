@@ -4569,6 +4569,18 @@ async def _clinical_job(
                         report.append(entry)
                         w.consumed.set()
                         continue
+                    if not write:
+                        # masked per-item diagnostics: in-memory preview report
+                        # only (not in dry_report.DOC_KEYS), never logged, never
+                        # in a write job's report
+                        masked, omitted, by_reason = lx.unverified_items_masked(
+                            out.get("items") or [], w.pages, lx.clinical_known_words(vocab)
+                        )
+                        entry.update(
+                            unverified_items_masked=masked,
+                            unverified_items_masked_omitted=omitted,
+                            unverified_items_masked_omitted_by_reason=by_reason,
+                        )
                     day = _lendable_day(
                         d.get("structured_metadata"), str(d.get("document_date") or "")[:10] or None
                     )
