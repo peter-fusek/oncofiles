@@ -134,6 +134,7 @@ TABLES: dict[str, tuple[str, str]] = {
         "(lesion_link_review, #1108) and restored on re-index; DB only otherwise",
     ),
     "agent_rules": (_A, "care workspace (#1496): how an assistant works with this record"),
+    "doctor_questions": (_A, "care workspace (#1496): the caregiver's questions for the doctor"),
     "care_events": (_A, "who changed a care workspace item and when (#1496), append-only"),
     "outreach_leads": (
         _A,

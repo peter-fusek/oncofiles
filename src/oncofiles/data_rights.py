@@ -195,6 +195,7 @@ REGISTRY: tuple[TableRule, ...] = (
     # #1496: care workspace (the change history before the items it points at)
     _direct("care_events", True, "care workspace change history (actions, field names)"),
     _direct("agent_rules", True, "agent rules written for this patient's assistant"),
+    _direct("doctor_questions", True, "the caregiver's questions for the doctor and answers"),
     # #1175: outreach CRM (history and messages before the leads they point at)
     _direct("outreach_events", True, "outreach change history (actions, field names)"),
     _direct("outreach_messages", True, "outreach communication history"),

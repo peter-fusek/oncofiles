@@ -471,6 +471,7 @@ _SPECS: dict[str, _Spec] = {
     "care_actor": _from("oncofiles.care_workspace", "ACTORS"),
     "care_area": _from("oncofiles.care_workspace", "AREAS"),
     "care_event_action": _from("oncofiles.care_workspace", "EVENT_ACTIONS"),
+    "care_question_status": _from("oncofiles.care_workspace", "QUESTION_STATUSES"),
     # outreach CRM (#1175)
     "outreach_stage": _from("oncofiles.outreach", "STAGES"),
     "outreach_waiting_on": _from("oncofiles.outreach", "WAITING_ON"),
@@ -606,6 +607,8 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("patient_members", "mail_lang"): "language",
     ("agent_rules", "status"): "care_item_status",
     ("agent_rules", "updated_via"): "care_actor",
+    ("doctor_questions", "status"): "care_question_status",
+    ("doctor_questions", "updated_via"): "care_actor",
     ("care_events", "area"): "care_area",
     ("care_events", "action"): "care_event_action",
     ("care_events", "actor"): "care_actor",
@@ -1222,6 +1225,13 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
     },
     "care_area": {
         "agent_rules": ("Pravidlá pre asistenta", "Agent rules"),
+        "doctor_questions": ("Otázky pre lekára", "Questions for the doctor"),
+    },
+    "care_question_status": {
+        "open": ("Otvorená", "Open"),
+        "partly_answered": ("Čiastočne zodpovedaná", "Partly answered"),
+        "answered": ("Zodpovedaná", "Answered"),
+        "archived": ("Archivovaná", "Archived"),
     },
     "care_event_action": {
         "created": ("Vytvorené", "Created"),

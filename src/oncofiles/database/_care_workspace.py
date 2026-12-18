@@ -1,12 +1,14 @@
-"""Care workspace storage (#1496, migration 138): agent rules for now.
+"""Care workspace storage (#1496, migrations 138-139): one table per area,
+the same helpers for every area.
 
 Only already validated rows move here (``oncofiles.care_workspace`` validates,
 ``tools/care_workspace.py`` resolves the patient through the ACL gate). Every
 helper takes a keyword-only ``patient_id`` and filters on it in SQL; an item of
-another patient is simply not found. Nothing is ever deleted (#734): an item is
-archived. Every write leaves one ``care_events`` row (area, action, actor
-label, verified agent, the item's version, the NAMES of the changed fields) in
-the same transaction.
+another patient is simply not found. Table and column names come only from
+``care_workspace.AREA_COLUMNS`` (never from the caller). Nothing is ever
+deleted (#734): an item is archived. Every write leaves one ``care_events``
+row (area, action, actor label, verified agent, the item's version, the NAMES
+of the changed fields) in the same transaction.
 """
 
 from __future__ import annotations
@@ -14,47 +16,71 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from oncofiles.care_workspace import AREAS, RULE_COLUMNS
+from oncofiles.care_workspace import AREA_COLUMNS, AREA_ORDER, AREAS
 
 from ._base import DatabaseBase
 from ._tenant import require_patient_id
 
 _NOW = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
-_RULE_SELECT = (
-    "SELECT id, patient_id, "
-    + ", ".join(RULE_COLUMNS)
-    + ", version, created_at, updated_at, updated_by, updated_via FROM agent_rules"
-)
 
 
-def _check(values: dict) -> None:
-    if set(values) - set(RULE_COLUMNS):  # never an identifier from the caller in SQL
-        raise ValueError("unknown agent rule column")
+def _table(area: str) -> tuple[str, tuple[str, ...]]:
+    if area not in AREAS:
+        raise ValueError("unknown care workspace area")
+    return area, AREA_COLUMNS[area]  # the area code IS its table name
+
+
+def _select(area: str) -> str:
+    table, columns = _table(area)
+    return (
+        f"SELECT id, patient_id, {', '.join(columns)}, version, created_at, updated_at, "
+        f"updated_by, updated_via FROM {table}"
+    )
+
+
+def _check(area: str, values: dict) -> None:
+    if set(values) - set(_table(area)[1]):  # never an identifier from the caller in SQL
+        raise ValueError("unknown care workspace column")
+
+
+def _dump(values: dict) -> dict:
+    out = dict(values)
+    for key, value in out.items():
+        if key.endswith("_json") and isinstance(value, dict | list):
+            out[key] = json.dumps(value, sort_keys=True)
+    return out
 
 
 class CareWorkspaceMixin(DatabaseBase):
     # ── reads ───────────────────────────────────────────────────────────
 
-    async def agent_rules_rows(
-        self, *, patient_id: str, include_archived: bool = False, limit: int = 500
-    ) -> list[dict]:
-        sql = f"{_RULE_SELECT} WHERE patient_id = ?"
-        if not include_archived:
-            sql += " AND status = 'active'"
-        sql += " ORDER BY COALESCE(section, ''), COALESCE(sort_order, 0), id LIMIT ?"
-        async with self.db.execute(sql, (patient_id, int(limit))) as cur:
+    async def care_rows(
+        self, *, area: str, patient_id: str, statuses: tuple[str, ...] | None = None,
+        limit: int = 500,
+    ) -> list[dict]:  # fmt: skip
+        sql = f"{_select(area)} WHERE patient_id = ?"
+        params: list[Any] = [patient_id]
+        if statuses:
+            sql += f" AND status IN ({','.join('?' * len(statuses))})"
+            params += list(statuses)
+        sql += f" ORDER BY {AREA_ORDER[area]} LIMIT ?"
+        params.append(int(limit))
+        async with self.db.execute(sql, params) as cur:
             return [dict(r) for r in await cur.fetchall()]
 
-    async def agent_rule_by_external(self, *, patient_id: str, external_id: str) -> dict | None:
+    async def care_by_external(
+        self, *, area: str, patient_id: str, external_id: str
+    ) -> dict | None:
         async with self.db.execute(
-            f"{_RULE_SELECT} WHERE patient_id = ? AND external_id = ?", (patient_id, external_id)
+            f"{_select(area)} WHERE patient_id = ? AND external_id = ?", (patient_id, external_id)
         ) as cur:
             row = await cur.fetchone()
         return dict(row) if row else None
 
-    async def agent_rule_external_ids(self, *, patient_id: str) -> set[str]:
+    async def care_external_ids(self, *, area: str, patient_id: str) -> set[str]:
+        table, _ = _table(area)
         async with self.db.execute(
-            "SELECT external_id FROM agent_rules WHERE patient_id = ?", (patient_id,)
+            f"SELECT external_id FROM {table} WHERE patient_id = ?", (patient_id,)
         ) as cur:
             return {r["external_id"] for r in await cur.fetchall()}
 
@@ -76,8 +102,7 @@ class CareWorkspaceMixin(DatabaseBase):
         self, *, patient_id: str, area: str, item_id: int, action: str, actor: str,
         actor_hash: str, version: int | None, fields: list[str] | tuple = (),
     ) -> None:  # fmt: skip
-        if area not in AREAS:
-            raise ValueError("unknown care workspace area")
+        _table(area)
         await self.db.execute(
             "INSERT INTO care_events (patient_id, area, item_id, action, actor, actor_hash, "
             "version, fields_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -85,54 +110,58 @@ class CareWorkspaceMixin(DatabaseBase):
              json.dumps(sorted(fields))),
         )  # fmt: skip
 
-    async def _insert_agent_rule(
-        self, *, patient_id: str, values: dict, actor: str, actor_hash: str
+    async def _care_insert(
+        self, *, area: str, patient_id: str, values: dict, actor: str, actor_hash: str
     ) -> int:
         require_patient_id(patient_id)
-        _check(values)
-        cols = list(values)
+        table, _ = _table(area)
+        _check(area, values)
+        row = _dump(values)
+        cols = list(row)
         cur = await self.db.execute(
-            f"INSERT INTO agent_rules (patient_id, {', '.join(cols)}, updated_by, updated_via) "
+            f"INSERT INTO {table} (patient_id, {', '.join(cols)}, updated_by, updated_via) "
             f"VALUES (?, {', '.join('?' * len(cols))}, ?, ?)",
-            (patient_id, *values.values(), actor_hash, actor),
+            (patient_id, *row.values(), actor_hash, actor),
         )
-        rule_id = cur.lastrowid
+        item_id = cur.lastrowid
         await self._care_event(
-            patient_id=patient_id, area="agent_rules", item_id=rule_id, action="created",
-            actor=actor, actor_hash=actor_hash, version=1,
-            fields=[c for c, v in values.items() if v is not None],
+            patient_id=patient_id, area=area, item_id=item_id, action="created", actor=actor,
+            actor_hash=actor_hash, version=1, fields=[c for c, v in row.items() if v is not None],
         )  # fmt: skip
-        return rule_id
+        return item_id
 
-    async def insert_agent_rule(
-        self, *, patient_id: str, values: dict, actor: str, actor_hash: str
+    async def care_insert(
+        self, *, area: str, patient_id: str, values: dict, actor: str, actor_hash: str
     ) -> int:
         try:
-            rule_id = await self._insert_agent_rule(
-                patient_id=patient_id, values=values, actor=actor, actor_hash=actor_hash
-            )
+            item_id = await self._care_insert(
+                area=area, patient_id=patient_id, values=values, actor=actor,
+                actor_hash=actor_hash,
+            )  # fmt: skip
             await self.db.commit()
         except Exception:
             await self.db.rollback()
             raise
-        return rule_id
+        return item_id
 
-    async def update_agent_rule(
-        self, *, patient_id: str, rule_id: int, expected_version: int, values: dict,
+    async def care_update(
+        self, *, area: str, patient_id: str, item_id: int, expected_version: int, values: dict,
         actor: str, actor_hash: str, action: str = "updated",
     ) -> int | None:  # fmt: skip
         """Apply ``values`` when the stored version is ``expected_version``.
         Returns the new version, or None on a mismatch (nothing written)."""
         require_patient_id(patient_id)
-        _check(values)
-        sets = [f"{c} = ?" for c in values]
+        table, _ = _table(area)
+        _check(area, values)
+        row = _dump(values)
+        sets = [f"{c} = ?" for c in row]
         sets += ["version = version + 1", f"updated_at = {_NOW}", "updated_by = ?",
                  "updated_via = ?"]  # fmt: skip
-        params: list[Any] = [*values.values(), actor_hash, actor, patient_id, int(rule_id),
+        params: list[Any] = [*row.values(), actor_hash, actor, patient_id, int(item_id),
                              int(expected_version)]  # fmt: skip
         try:
             cur = await self.db.execute(
-                f"UPDATE agent_rules SET {', '.join(sets)} "
+                f"UPDATE {table} SET {', '.join(sets)} "
                 "WHERE patient_id = ? AND id = ? AND version = ?",
                 params,
             )
@@ -141,8 +170,8 @@ class CareWorkspaceMixin(DatabaseBase):
                 return None
             new_version = int(expected_version) + 1
             await self._care_event(
-                patient_id=patient_id, area="agent_rules", item_id=int(rule_id), action=action,
-                actor=actor, actor_hash=actor_hash, version=new_version, fields=list(values),
+                patient_id=patient_id, area=area, item_id=int(item_id), action=action,
+                actor=actor, actor_hash=actor_hash, version=new_version, fields=list(row),
             )  # fmt: skip
             await self.db.commit()
         except Exception:
@@ -150,18 +179,37 @@ class CareWorkspaceMixin(DatabaseBase):
             raise
         return new_version
 
-    async def import_agent_rules(
-        self, *, patient_id: str, rules: list[dict], actor: str, actor_hash: str
+    async def care_import(
+        self, *, area: str, patient_id: str, items: list[dict], actor: str, actor_hash: str
     ) -> list[int]:
-        """Insert every rule in ONE transaction; any failure rolls all back."""
+        """Insert every item in ONE transaction; any failure rolls all back."""
         ids: list[int] = []
         try:
-            for values in rules:
-                ids.append(await self._insert_agent_rule(
-                    patient_id=patient_id, values=values, actor=actor, actor_hash=actor_hash
+            for values in items:
+                ids.append(await self._care_insert(
+                    area=area, patient_id=patient_id, values=values, actor=actor,
+                    actor_hash=actor_hash,
                 ))  # fmt: skip
             await self.db.commit()
         except Exception:
             await self.db.rollback()
             raise
         return ids
+
+    async def care_fact_labels(self, *, patient_id: str, fact_ids: list[str]) -> dict[str, dict]:
+        """fact id -> its verification, extracted_by and updated_by (live facts of
+        THIS patient with a stored stable id), for the verification label of a
+        reference (#1496 doctor questions)."""
+        wanted = sorted(set(fact_ids))
+        out: dict[str, dict] = {}
+        for start in range(0, len(wanted), 500):
+            chunk = wanted[start : start + 500]
+            async with self.db.execute(
+                "SELECT fhir_id, verification, extracted_by, updated_by FROM clinical_records "
+                f"WHERE patient_id = ? AND deleted_at IS NULL AND fhir_id IN "
+                f"({','.join('?' * len(chunk))})",
+                (patient_id, *chunk),
+            ) as cur:
+                for r in await cur.fetchall():
+                    out[r["fhir_id"]] = dict(r)
+        return out
