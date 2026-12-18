@@ -466,6 +466,11 @@ _SPECS: dict[str, _Spec] = {
     "patient_member_role": _from("oncofiles.database._members", "MEMBER_ROLES"),
     "patient_member_status": _from("oncofiles.database._members", "MEMBER_STATUSES"),
     "patient_member_mail_kind": _from("oncofiles.database._members", "MEMBER_MAIL_KINDS"),
+    # care workspace (#1496)
+    "care_item_status": _from("oncofiles.care_workspace", "STATUSES"),
+    "care_actor": _from("oncofiles.care_workspace", "ACTORS"),
+    "care_area": _from("oncofiles.care_workspace", "AREAS"),
+    "care_event_action": _from("oncofiles.care_workspace", "EVENT_ACTIONS"),
     # outreach CRM (#1175)
     "outreach_stage": _from("oncofiles.outreach", "STAGES"),
     "outreach_waiting_on": _from("oncofiles.outreach", "WAITING_ON"),
@@ -599,6 +604,11 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("patient_members", "status"): "patient_member_status",
     ("patient_member_mails", "kind"): "patient_member_mail_kind",
     ("patient_members", "mail_lang"): "language",
+    ("agent_rules", "status"): "care_item_status",
+    ("agent_rules", "updated_via"): "care_actor",
+    ("care_events", "area"): "care_area",
+    ("care_events", "action"): "care_event_action",
+    ("care_events", "actor"): "care_actor",
     ("outreach_leads", "stage"): "outreach_stage",
     ("outreach_leads", "waiting_on"): "outreach_waiting_on",
     ("outreach_leads", "lead_type"): "outreach_lead_type",
@@ -1200,6 +1210,23 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "changed": ("Zmenený", "Changed"),
         "unchanged": ("Bez zmeny", "Unchanged"),
         "missing": ("Chýba v novom importe", "Missing in the new import"),
+    },
+    "care_item_status": {
+        "active": ("Platné", "Active"),
+        "archived": ("Archivované", "Archived"),
+    },
+    "care_actor": {
+        "agent": ("Asistent", "Assistant"),
+        "dashboard": ("Dashboard", "Dashboard"),
+        "chat": ("Chat", "Chat"),
+    },
+    "care_area": {
+        "agent_rules": ("Pravidlá pre asistenta", "Agent rules"),
+    },
+    "care_event_action": {
+        "created": ("Vytvorené", "Created"),
+        "updated": ("Upravené", "Updated"),
+        "archived": ("Archivované", "Archived"),
     },
     "outreach_stage": {
         "candidate": ("Kandidát", "Candidate"),

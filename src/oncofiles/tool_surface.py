@@ -91,6 +91,10 @@ USER_TOOLS: frozenset[str] = frozenset(
         "visit_brief",
         # consumer DNA test results, read-only, personal use behind a switch (#1458)
         "genetic_predispositions",
+        # care workspace (#1496): agent rules
+        "agent_rules",
+        "agent_rules_import",
+        "agent_rules_upsert",
         # outreach CRM: leads + communication history, records only (#1175)
         "outreach_list",
         "outreach_get",
@@ -388,6 +392,9 @@ USER_TOOL_TITLES: dict[str, str] = {
     "list_patients": "List my patients",
     "list_trash": "List the trash",
     "log_conversation": "Save a session to the diary",
+    "agent_rules": "Agent rules for this patient",
+    "agent_rules_import": "Import agent rules",
+    "agent_rules_upsert": "Add or update an agent rule",
     "outreach_add_message": "Record an outreach message",
     "outreach_due": "Outreach leads due for action",
     "outreach_get": "Get an outreach lead",

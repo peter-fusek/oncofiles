@@ -133,6 +133,8 @@ TABLES: dict[str, tuple[str, str]] = {
         "(#1102); journaled into the later lesion's curated sidecar "
         "(lesion_link_review, #1108) and restored on re-index; DB only otherwise",
     ),
+    "agent_rules": (_A, "care workspace (#1496): how an assistant works with this record"),
+    "care_events": (_A, "who changed a care workspace item and when (#1496), append-only"),
     "outreach_leads": (
         _A,
         "outreach CRM leads (#1175): institutions and people contacted about trials, "
