@@ -253,7 +253,7 @@ def test_without_context_the_shared_call_path_sends_the_same_request():
 
 
 def test_the_extractor_version_is_bumped_and_the_prompts_are_unchanged():
-    assert lx.extractor_version(True) == lx.CLINICAL_V27 == "llm-clinical-v27"  # #1473
+    assert lx.extractor_version(True) == lx.CLINICAL_V29 == "llm-clinical-v29"  # #1473
     for profile in (lx.ONCOLOGY, lx.GENERAL, lx.IMAGING, lx.IMAGING_REPORT, lx.EXAMINATION):
         assert "imaging lines only" not in lx.SYSTEM_PROMPTS[profile]
 

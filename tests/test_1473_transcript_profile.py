@@ -81,9 +81,9 @@ def test_the_transcript_request_is_locked_and_reads_turn_lines():
     assert "when_as_spoken" in prompt
     assert lx.SYSTEM_PROMPTS[lx.TRANSCRIPT] is prompt
     assert "lesions" not in lx.PROFILE_KINDS[lx.TRANSCRIPT]
-    assert lx.extractor_version(False) == lx.CLINICAL_V26 == "llm-clinical-v26"
-    assert lx.extractor_version(True) == lx.CLINICAL_V27 == "llm-clinical-v27"
-    assert lx.EXTRACTOR_VERSION == lx.CLINICAL_V26  # tests run without the crop env
+    assert lx.extractor_version(False) == lx.CLINICAL_V28 == "llm-clinical-v28"
+    assert lx.extractor_version(True) == lx.CLINICAL_V29 == "llm-clinical-v29"
+    assert lx.EXTRACTOR_VERSION == lx.CLINICAL_V28  # tests run without the crop env
 
 
 def test_only_the_transcript_request_asks_for_a_relative_time():
