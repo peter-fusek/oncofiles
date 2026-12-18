@@ -61,17 +61,21 @@ SRC = Path(__file__).parent.parent / "src" / "oncofiles"
 # "specimen_as_printed", "method_evidence", the table-row / one-variant / verbatim-result rules, the
 # NGS table example; v14 oncology "dpkknnhj..." / "hjjchlch...", v11 general
 # "gickebmd..." / "gapfpnbc...").
+# v26 (#1447 follow-up) added the result-words-inside-the-evidence sentence to
+# the oncology and general requests (v24 prompts "gadbjcao..." / "jodnpfkc...";
+# v26 also asks the specimen / method codes, so the response formats changed too;
+# v24 formats "eppplben..." / "kaafbael...").
 _HEX = str.maketrans("0123456789", "ghijklmnop")
-V24_PROMPT_SHA256 = "gadbjcaopmakfdoefilkkhhdhagkpdijjhpnhlbadncelhchcmkohdgpkkhakbed"
-V24_RESPONSE_FORMAT_SHA256 = "eppplbeninkhobpbajlopdifldijjlnmjpimfbanpebahplgleookcnlecjhgnpi"
+V26_PROMPT_SHA256 = "aeebfomgoldcbafihmfmkgjgniklbdfkbgeifgdhpafpdflcpcafnabcfedanifi"
+V26_RESPONSE_FORMAT_SHA256 = "kpjblfodlmgafjlobbnljnoclclhnbleafndffileajnhjmeajjblmdbklgglhid"
 V19_IMAGING_PROMPT_SHA256 = "hkbgchpfimhkiohhjpoibodlmboapekgdhlnadbldbbebeephmcppejdjdgneioi"
 V14_IMAGING_FORMAT_SHA256 = "bhjnlidpepephmbjnafidccmgbcnjjhjaolebhilnphfglhoidclneaeaajbpkol"
 V19_REPORT_PROMPT_SHA256 = "homkomflaobipbjlipjcmecdpkbkkonkbghancdblophoimollcnaclbnbjejpcf"
 V16_REPORT_FORMAT_SHA256 = "bhjnlidpepephmbjnafidccmgbcnjjhjaolebhilnphfglhoidclneaeaajbpkol"
 V18_EXAM_PROMPT_SHA256 = "gfncobdjeahkdphbmjadcgnohochkmkmmddnfpghcaphlhhakjblojbeldbdamjf"
 V16_EXAM_FORMAT_SHA256 = "njjiehbifijmfpejinancahpoboaihgfcifjmkaomeebnjmabecejnamamkpjjmf"
-V24_GENERAL_PROMPT_SHA256 = "jodnpfkcmhmdipbdfmlammomphnnelhghnjpdfpkcoenbeckjkiljejfijgkabhe"
-V24_GENERAL_FORMAT_SHA256 = "kaafbaelnlogfcdkepfmoppbiampebdagnlifcgdjapokbpeiblkcmicdcloielc"
+V26_GENERAL_PROMPT_SHA256 = "bjekmmladpipncigjmjpfnpdelibmofaeabbdfcnfffnbplogkialbgeopcncomp"
+V26_GENERAL_FORMAT_SHA256 = "aclncbamfbhemaplbnnpliieampcfhibonfiofmdomlhkbhgnlobgfablccbnhbh"
 
 
 def _digest(data: bytes) -> str:
@@ -182,7 +186,7 @@ def local_model(monkeypatch):
 
 
 def test_requests_are_locked_oncology_imaging_v14_general_v11():
-    assert lx.EXTRACTOR_VERSION == "llm-clinical-v24"
+    assert lx.EXTRACTOR_VERSION == "llm-clinical-v26"
     exam = lx.EXAMINATION_SYSTEM_PROMPT
     assert _digest(exam.encode()) == V18_EXAM_PROMPT_SHA256
     exam_fmt = json.dumps(lx.RESPONSE_FORMATS[lx.EXAMINATION], sort_keys=True).encode()
@@ -191,15 +195,15 @@ def test_requests_are_locked_oncology_imaging_v14_general_v11():
     assert _digest(report.encode()) == V19_REPORT_PROMPT_SHA256
     report_fmt = json.dumps(lx.RESPONSE_FORMATS[lx.IMAGING_REPORT], sort_keys=True).encode()
     assert _digest(report_fmt) == V16_REPORT_FORMAT_SHA256
-    assert _digest(lx.SYSTEM_PROMPT.encode()) == V24_PROMPT_SHA256
+    assert _digest(lx.SYSTEM_PROMPT.encode()) == V26_PROMPT_SHA256
     fmt = json.dumps(lx.RESPONSE_FORMAT, sort_keys=True).encode()
-    assert _digest(fmt) == V24_RESPONSE_FORMAT_SHA256
+    assert _digest(fmt) == V26_RESPONSE_FORMAT_SHA256
     assert _digest(lx.IMAGING_SYSTEM_PROMPT.encode()) == V19_IMAGING_PROMPT_SHA256
     imaging_fmt = json.dumps(lx.RESPONSE_FORMATS[lx.IMAGING], sort_keys=True).encode()
     assert _digest(imaging_fmt) == V14_IMAGING_FORMAT_SHA256
-    assert _digest(lx.GENERAL_SYSTEM_PROMPT.encode()) == V24_GENERAL_PROMPT_SHA256
+    assert _digest(lx.GENERAL_SYSTEM_PROMPT.encode()) == V26_GENERAL_PROMPT_SHA256
     general_fmt = json.dumps(lx.RESPONSE_FORMATS[lx.GENERAL], sort_keys=True).encode()
-    assert _digest(general_fmt) == V24_GENERAL_FORMAT_SHA256
+    assert _digest(general_fmt) == V26_GENERAL_FORMAT_SHA256
     assert lx.SYSTEM_PROMPTS[lx.ONCOLOGY] is lx.SYSTEM_PROMPT
     assert not set(NEW_KINDS) & set(lx.PROFILE_KINDS[lx.ONCOLOGY])
     assert set(NEW_KINDS) <= set(lx.PROFILE_KINDS[lx.GENERAL])
