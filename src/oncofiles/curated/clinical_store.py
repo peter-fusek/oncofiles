@@ -192,15 +192,31 @@ def _cond_key(code, text) -> tuple:
     return ("condition", c or _fold(text))
 
 
-def _record_key(code, param, day, text=None) -> tuple:
+def _record_key(code, param, day, text=None, sample=None) -> tuple:
     """(code, day); a lesion or finding also by its site (a finding without a
     site by its text), an uncoded marker by its label; a conclusion is one per
-    document and day (#1095)."""
+    document and day (#1095). ``sample`` (#1447): a biomarker's (specimen,
+    method) codes, so a result of another specimen or method is another key
+    and never replaces it."""
     if code == FINDING_CODE:
         site = _fold(param) or _fold(text)
     else:
         site = _fold(param) if not code or code == LESION_CODE else ""
-    return ("record", code or "", site, _day(day))
+    key = ("record", code or "", site, _day(day))
+    return (*key, *sample) if sample else key
+
+
+BIOMARKER_RECORD_TYPES = frozenset({"genetic_variant", "biomarker"})
+
+
+def _sample(r: dict) -> tuple[str, str] | None:
+    """(specimen, method) codes of a stored or new biomarker record (#1447),
+    None for any other record. Empty codes when not printed (rows stored
+    before #1447 have none)."""
+    if r.get("record_type") not in BIOMARKER_RECORD_TYPES:
+        return None
+    meta = r.get("metadata") if isinstance(r.get("metadata"), dict) else _metadata(r)
+    return (meta.get("specimen") or "", meta.get("method") or "")
 
 
 def _metadata(r: dict) -> dict:
@@ -230,7 +246,7 @@ UNION_KEYS = {
         "procedure", r["kind"], _day(r.get("performed_at")), _fold(r["printed_text"]),
     ),
     "record": lambda r: _record_key(
-        r.get("code"), r.get("param"), r.get("occurred_at"), r.get("value_text")
+        r.get("code"), r.get("param"), r.get("occurred_at"), r.get("value_text"), _sample(r)
     ),
     "encounter": lambda r: ("encounter", r["kind"], _day(r.get("start_at"))),
 }  # fmt: skip
@@ -293,7 +309,8 @@ def _item_keys(it: dict) -> list[tuple]:
     if kind == "conclusions":
         return [_record_key(CONCLUSION_CODE, None, _iso(it)), *_exam_keys(it)]
     if kind == "biomarkers":
-        return [_record_key(d.get("code"), f.get("marker_as_printed"), _iso(it))]
+        sample = (d.get("specimen") or "", d.get("method") or "")
+        return [_record_key(d.get("code"), f.get("marker_as_printed"), _iso(it), sample=sample)]
     if kind == "planned":
         day = _iso(it)
         if not day:
@@ -1179,7 +1196,10 @@ async def store_document(  # noqa: PLR0912, PLR0915
             "effective_precision": (it["dates"].get("date") or {}).get("precision"),
             "verification": it["verification"],
         }  # fmt: skip
-        record["metadata"] = json.loads(_meta(it, date_source=d.get("date_source")))
+        record["metadata"] = json.loads(_meta(
+            it, date_source=d.get("date_source"), specimen=d.get("specimen"),
+            method=d.get("method"), method_evidence_from=d.get("method_evidence_from"),
+        ))  # fmt: skip
         rid, new = await put_record("biomarkers", record, it)
         if new:
             for variant in dict.fromkeys(_HGVS.findall(f.get("variant_as_printed") or "")):

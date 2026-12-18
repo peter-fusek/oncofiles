@@ -185,13 +185,22 @@ CLINICAL_V19 = "llm-clinical-v19"
 CLINICAL_V21 = "llm-clinical-v21"
 CLINICAL_V22 = "llm-clinical-v22"
 CLINICAL_V23 = "llm-clinical-v23"
+# v24 / v25 (#1447): the oncology and general requests ask a biomarker's
+# "specimen_as_printed" and "method_evidence" (the printed line naming its
+# method / specimen, e.g. the method
+# heading above a result table) and say that a table row is quoted whole, a
+# variant is one printed form and a result is copied with its inflection;
+# worked example 6 is an NGS result table. v24 is v22 with that change, v25 is
+# v23 with it; the imaging, examination and transcript requests are unchanged.
+CLINICAL_V24 = "llm-clinical-v24"
+CLINICAL_V25 = "llm-clinical-v25"
 IMAGING_CROP_DEFAULT = os.environ.get("LLM_CLINICAL_IMAGING_CROP", "").strip().lower() == "true"
 
 
 def extractor_version(imaging_crop: bool) -> str:
     """The version of the request with or without the v21 imaging crop (both
-    with the v22 transcript request, #1473)."""
-    return CLINICAL_V23 if imaging_crop else CLINICAL_V22
+    with the v22 transcript request, #1473, and the v24 biomarker rules, #1447)."""
+    return CLINICAL_V25 if imaging_crop else CLINICAL_V24
 
 
 EXTRACTOR_VERSION = extractor_version(IMAGING_CROP_DEFAULT)
@@ -290,6 +299,11 @@ PROFILE_KINDS: dict[str, tuple[str, ...]] = {
 # fields only one request asks for (#1473): a transcript says a time relatively
 # ("o dva týždne"); it is copied as said and never turned into a day
 PROFILE_EXTRA_FIELDS: dict[str, dict[str, tuple[str, ...]]] = {
+    # #1447: the specimen a biomarker was measured on, and the printed line
+    # naming its method / specimen when it stands apart from the result (a
+    # method heading above a result table)
+    ONCOLOGY: {"biomarkers": ("specimen_as_printed", "method_evidence")},
+    GENERAL: {"biomarkers": ("specimen_as_printed", "method_evidence")},
     TRANSCRIPT: {"cycles": ("when_as_spoken",), "planned": ("when_as_spoken",)},
 }
 # what the examination request reads (#1104 v17): a whole page (front matter
@@ -721,13 +735,15 @@ def _response_format(kinds: tuple[str, ...], profile: str | None = None) -> dict
     }  # fmt: skip
 
 
-SCHEMA = _schema(PROFILE_KINDS[ONCOLOGY])
-RESPONSE_FORMAT = _response_format(PROFILE_KINDS[ONCOLOGY])
+SCHEMA = _schema(PROFILE_KINDS[ONCOLOGY], ONCOLOGY)
+RESPONSE_FORMAT = _response_format(PROFILE_KINDS[ONCOLOGY], ONCOLOGY)
 RESPONSE_FORMATS = {p: _response_format(kinds, p) for p, kinds in PROFILE_KINDS.items()}
 
 
 def _item(kind: str, **values) -> dict:
-    return {**dict.fromkeys(KINDS[kind]), **values}
+    """A worked-example item of a printed document (the oncology and general
+    requests add the same fields, ``PROFILE_EXTRA_FIELDS``)."""
+    return {**dict.fromkeys(fields_of(kind, ONCOLOGY)), **values}
 
 
 _EXAMPLE_KINDS = (*ONCOLOGY_DOCUMENT_KINDS, "examinations")
@@ -788,6 +804,17 @@ _EX5 = "\n".join([
 ])  # fmt: skip
 _EX5_LINES = _EX5.splitlines()
 _EX6 = "Pacientka bez ťažkostí, kontrola o 3 mesiace."
+# #1447: a result table under its method heading: each row is one result,
+# quoted whole; the method comes from the heading line (method_evidence)
+_EX13 = "\n".join([
+    "Molekulovo-genetické vyšetrenie nádorového tkaniva",
+    "Metóda: NGS panel, materiál: nádorové tkanivo (FFPE)",
+    "| Gén | Variant | Proteín | VAF | Hodnotenie |",
+    "|---|---|---|---|---|",
+    "| KRAS | c.34G>A | p.G12S | 31 % | patogénny variant |",
+    "| BRAF | - | - | - | variant nezistený |",
+])  # fmt: skip
+_EX13_LINES = _EX13.splitlines()
 # #1104: a visit report quoting a CT block: the heading names the examination
 # and its date, the findings stand lines below it (context quoted_examination)
 _EX7 = "\n".join([
@@ -1143,6 +1170,17 @@ EXAMPLES: list[tuple[str, dict]] = [
                   presence="absent", **_EX12_CT, evidence=_EX12_LINES[6]),
         ],
     )),
+    (_EX13, _answer(
+        biomarkers=[
+            _item("biomarkers", marker_as_printed="KRAS", variant_as_printed="c.34G>A",
+                  result_as_printed="patogénny variant", method_as_printed="NGS",
+                  specimen_as_printed="nádorové tkanivo (FFPE)", method_evidence=_EX13_LINES[1],
+                  evidence=_EX13_LINES[4]),
+            _item("biomarkers", marker_as_printed="BRAF", result_as_printed="variant nezistený",
+                  method_as_printed="NGS", specimen_as_printed="nádorové tkanivo (FFPE)",
+                  method_evidence=_EX13_LINES[1], evidence=_EX13_LINES[5]),
+        ],
+    )),
 ]  # fmt: skip
 
 # Worked examples of the general profile (#815). Invented data only, years
@@ -1303,7 +1341,9 @@ the main tumour, "metastasis" for a secondary site, else "other"), "site_as_prin
 - biomarkers (tissue or genetic tests): "marker_as_printed" (gene or marker such as KRAS, NRAS, \
 BRAF, MSI, MMR, HER2, PD-L1), "variant_as_printed" (e.g. HGVS), "result_as_printed" (mutácia, \
 wild-type, negatívny, MSS, pMMR, ...), "method_as_printed" (PCR, NGS, IHC, ...), \
-"date_as_printed".
+"specimen_as_printed" (nádorové tkanivo, kostná dreň, krv, ...), "method_evidence" (the \
+printed line naming the method or specimen when outside the evidence, e.g. a table heading; \
+else null), "date_as_printed".
 - treatment_courses: "regimen_as_printed" (each regimen once), "line_as_printed", \
 "intent_as_printed", "start_date_as_printed", "end_date_as_printed".
 - cycles: "regimen_as_printed", "cycle_as_printed" (e.g. "5. cyklus", "C3"), \
@@ -1329,7 +1369,11 @@ imaging findings (read separately), birth dates, names, identifiers, addresses a
 4. A postponed cycle with its new date goes to "cycles" only, not to "planned".
 5. A regimen named on the page is listed once in "treatment_courses", also when only one of \
 its cycles is mentioned.
-6. A page without such facts gives seven empty lists.
+6. A result table (example 6): a biomarker's evidence is its WHOLE row as printed, every cell \
+with its "|"; "variant_as_printed" is ONE printed form (cDNA, else protein), never several. An \
+evidence is one passage: never join two with " ... ".
+7. Copy result and diagnosis words exactly as printed, inflection included, never a base form.
+8. A page without such facts gives seven empty lists.
 """
 
 # The imaging request (#1104 v14): lesions, findings, conclusions and the
@@ -1483,7 +1527,9 @@ allergic to), "reaction_as_printed", "date_as_printed".
 variant, tumour marker): "marker_as_printed" (gene or marker such as CYP2C19, HFE, CFTR, APOE, \
 Faktor V Leiden), "variant_as_printed" (e.g. HGVS or star alleles), "result_as_printed" \
 (heterozygot, negatívny, intermediárny metabolizátor, ...), "method_as_printed", \
-"date_as_printed".
+"specimen_as_printed" (nádorové tkanivo, kostná dreň, krv, ...), "method_evidence" (the \
+printed line naming the method or specimen when outside the evidence, e.g. a table heading; \
+else null), "date_as_printed".
 - medications: "drug_as_printed", "dose_as_printed" (the number only), "unit_as_printed" \
 (mg, mg/kg, ...), "route_as_printed" (i.v., p.o., ...), "start_date_as_printed", \
 "end_date_as_printed", "status" ("administered", "prescribed" or "mentioned"), \
@@ -1505,7 +1551,11 @@ item's evidence (more than two lines from the value) stays null.
 3. Skip laboratory values, birth dates, names, identifiers, addresses and phone numbers.
 4. A vaccination goes to "vaccinations" only and a screening or preventive examination to \
 "screenings" only, never also to "procedures". A future date goes to "planned" only.
-5. A page without such facts gives eight empty lists.
+5. A result table: the evidence of a biomarker is its WHOLE row as printed, every cell with its \
+"|"; "variant_as_printed" is ONE printed form, never several joined. An evidence is one \
+passage: never join two with " ... ".
+6. Copy result and diagnosis words exactly as printed, inflection included, never a base form.
+7. A page without such facts gives eight empty lists.
 """
 
 
@@ -1705,7 +1755,7 @@ def _for(profile: str, pages: tuple[str, ...], *, omit_null: bool = False):
 
 # Which example pages each request shows (v14, #1104): the imaging pages never
 # reach the oncology prompt and the other way round, so both stay small.
-ONCOLOGY_EXAMPLES = _for(ONCOLOGY, (_EX1, _EX2, _EX3, _EX4, _EX5, _EX6))
+ONCOLOGY_EXAMPLES = _for(ONCOLOGY, (_EX1, _EX2, _EX3, _EX4, _EX5, _EX13, _EX6))
 IMAGING_EXAMPLES = _for(IMAGING, (_EX2, _EX5, _EX7, _EX8, _EX10, _EX12, _EX6), omit_null=True)
 IMAGING_REPORT_EXAMPLES = _for(IMAGING_REPORT, (_EX11, _EX2, _EX8, _EX6), omit_null=True)
 EXAMINATION_EXAMPLES = _for(EXAMINATION, (_EX11, _EX2, _EX6), omit_null=True)
