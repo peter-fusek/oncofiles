@@ -65,6 +65,9 @@ SRC = Path(__file__).parent.parent / "src" / "oncofiles"
 # the oncology and general requests (v24 prompts "gadbjcao..." / "jodnpfkc...";
 # v26 also asks the specimen / method codes, so the response formats changed too;
 # v24 formats "eppplben..." / "kaafbael...").
+# v28 changed the examination request on purpose: a request date above the
+# heading is never the examination date, the finding line's date below it is
+# (worked example 3; v18 examination prompt "gfncobdj...").
 _HEX = str.maketrans("0123456789", "ghijklmnop")
 V26_PROMPT_SHA256 = "aeebfomgoldcbafihmfmkgjgniklbdfkbgeifgdhpafpdflcpcafnabcfedanifi"
 V26_RESPONSE_FORMAT_SHA256 = "kpjblfodlmgafjlobbnljnoclclhnbleafndffileajnhjmeajjblmdbklgglhid"
@@ -72,7 +75,7 @@ V19_IMAGING_PROMPT_SHA256 = "hkbgchpfimhkiohhjpoibodlmboapekgdhlnadbldbbebeephmc
 V14_IMAGING_FORMAT_SHA256 = "bhjnlidpepephmbjnafidccmgbcnjjhjaolebhilnphfglhoidclneaeaajbpkol"
 V19_REPORT_PROMPT_SHA256 = "homkomflaobipbjlipjcmecdpkbkkonkbghancdblophoimollcnaclbnbjejpcf"
 V16_REPORT_FORMAT_SHA256 = "bhjnlidpepephmbjnafidccmgbcnjjhjaolebhilnphfglhoidclneaeaajbpkol"
-V18_EXAM_PROMPT_SHA256 = "gfncobdjeahkdphbmjadcgnohochkmkmmddnfpghcaphlhhakjblojbeldbdamjf"
+V28_EXAM_PROMPT_SHA256 = "nbejfmpnabcgaehjojndefkmcdpkfnoaegchipomfjcnbfgipkmbcogbbcheacjn"
 V16_EXAM_FORMAT_SHA256 = "njjiehbifijmfpejinancahpoboaihgfcifjmkaomeebnjmabecejnamamkpjjmf"
 V26_GENERAL_PROMPT_SHA256 = "bjekmmladpipncigjmjpfnpdelibmofaeabbdfcnfffnbplogkialbgeopcncomp"
 V26_GENERAL_FORMAT_SHA256 = "aclncbamfbhemaplbnnpliieampcfhibonfiofmdomlhkbhgnlobgfablccbnhbh"
@@ -186,9 +189,9 @@ def local_model(monkeypatch):
 
 
 def test_requests_are_locked_oncology_imaging_v14_general_v11():
-    assert lx.EXTRACTOR_VERSION == "llm-clinical-v26"
+    assert lx.EXTRACTOR_VERSION == "llm-clinical-v28"
     exam = lx.EXAMINATION_SYSTEM_PROMPT
-    assert _digest(exam.encode()) == V18_EXAM_PROMPT_SHA256
+    assert _digest(exam.encode()) == V28_EXAM_PROMPT_SHA256
     exam_fmt = json.dumps(lx.RESPONSE_FORMATS[lx.EXAMINATION], sort_keys=True).encode()
     assert _digest(exam_fmt) == V16_EXAM_FORMAT_SHA256
     report = lx.IMAGING_REPORT_SYSTEM_PROMPT
@@ -249,6 +252,7 @@ ONCOLOGY_CATEGORY = {
     lx._EX9: "imaging",
     lx._EX10: "referral",  # #1104: a request restating history
     lx._EX11: "imaging",  # #1104 v15: a radiology report naming its examination in the header
+    lx._EX14: "imaging",  # a request date above, the finding date below the heading
     lx._EX12: "discharge",  # #1158: physical examination, endoscopy, a slash-dated CT block
     lx._EX13: "genetics",  # #1447: an NGS result table under its method heading
 }
