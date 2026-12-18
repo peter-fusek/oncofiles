@@ -2335,10 +2335,8 @@ date, verification, ``dashboard_url`` = "Open in Oncofiles", ``drive_url`` =
 * ``imaging_conclusions``: radiologists' conclusions as printed;
 * ``planned``: planned dates from today on;
 * ``needs_review``: documents still waiting for a person's review;
-* ``my_questions``: the caregiver's open questions for the doctor (with
-  the verification label of each fact they point to; the caregiver's own
-  notes, never a verified fact); empty for a person the record is shared
-  with read-only.
+* ``my_questions``: the caregiver's open doctor questions (own notes,
+  not facts); empty for a read-only share.
 
 Never add judgement or trend words to these values. ``unverified=true``
 items are unverified: say so. Every section is capped and says how many
