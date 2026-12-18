@@ -631,6 +631,21 @@ def head_of(text: str) -> str:
     return body[: cut if cut > 0 else HEAD_MAX_CHARS]
 
 
+def exam_page_diag(number: int, items: list[dict], *, ok: bool = False) -> dict:
+    """One examination request's page in the preview diagnostics (codes and
+    counts only): how many items it answered, why the first holds no
+    verified examination (``exam_request_code``) and, when the verifier tried
+    to date it from the report's header or report date, why that took
+    nothing (``report_date_rescue``)."""
+    reason = "ok" if ok else exam_request_code(items)
+    out: dict = {"page": number, "answered": len(items), "reason": reason}
+    if items:
+        why = (items[0].get("derived") or {}).get("report_date_rescue")
+        if why:
+            out["report_date_rescue"] = why
+    return out
+
+
 def exam_request_code(items: list[dict]) -> str:
     """Why an examination request's verified items hold no examination of
     the report (#1104 v17 preview diagnostics; codes only)."""
@@ -2204,6 +2219,8 @@ def extract_document(
                 if not it["reasons"] and it["derived"].get("examination")
                 and it["derived"].get("context") == verifier_clinical.THIS
             ]  # fmt: skip
+            page_entry = exam_page_diag(number, found, ok=bool(good))
+            exam_request.setdefault("pages", []).append(page_entry)
             if good:
                 items.extend(found)
                 above = any(

@@ -265,9 +265,18 @@ def run_active() -> bool:
             j.get("state") == "running" and j.get("kind") not in _NO_WRITE_KINDS
             for j in _reocr_jobs.values()
         )
-        # a sidecar restore (#806) writes Drive and re-indexes
-        or any(j.get("state") == "running" for j in _restoring.values())
+        # a sidecar restore (#806) writes Drive and re-indexes; a DRY restore
+        # or promote only reads (a deploy may cut it, CI never waits for it)
+        or any(_restoring_writes(j) for j in _restoring.values())
     )
+
+
+def _restoring_writes(job: dict) -> bool:
+    """A running ``_restoring`` entry that may write: every kind but a dry
+    restore / promote, which only reads Drive (2026-12-18: hours of promote
+    dry runs held /health curated_run_active after a deploy). The patient's
+    own slot and lock still keep a dry call from overlapping a real write."""
+    return job.get("state") == "running" and not job.get("dry_run")
 
 
 JOB_ACTIVE_KEYS = ("kind", "started_at", "writes", "docs")
@@ -320,7 +329,8 @@ def jobs_active() -> dict:
                 {
                     "kind": kind,
                     "started_at": started if isinstance(started, str) else None,
-                    "writes": kind not in dry_kinds,
+                    "writes": kind not in dry_kinds
+                    and (registry is not _restoring or _restoring_writes(job)),
                     "docs": _job_docs(job),
                 }
             )
