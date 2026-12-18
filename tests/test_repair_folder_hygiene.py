@@ -198,5 +198,4 @@ async def test_repair_errors_when_no_gdrive_folder(db: Database):
     ctx = _mock_ctx(db, MagicMock())
     raw = await repair_gdrive_folder_hygiene(ctx, dry_run=True)
     result = json.loads(raw)
-    assert "error" in result
-    assert "gdrive_set_folder" in result["error"]
+    assert result["error"] == "no_sync_folder"  # #1415: a code

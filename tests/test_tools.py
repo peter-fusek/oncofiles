@@ -55,7 +55,13 @@ def _mock_ctx(
         files = MagicMock()
         files.download.return_value = b"fake-file-bytes"
     ctx = MagicMock()
-    ctx.request_context.lifespan_context = {"db": db, "files": files, "gdrive": gdrive}
+    ctx.request_context.lifespan_context = {
+        "db": db,
+        "files": files,
+        "gdrive": gdrive,
+        # the lifespan clients belong to the primary patient (security review)
+        "primary_patient_id": PRIMARY_TEST_UUID,
+    }
     return ctx
 
 
@@ -475,7 +481,7 @@ async def test_log_conversation_invalid_document_ids(db: Database):
     result = json.loads(
         await log_conversation(ctx, title="Test", content="Test content", document_ids="abc,xyz")
     )
-    assert "Invalid document_ids" in result["error"]
+    assert result["error"] == "invalid_input"
 
 
 async def test_search_conversations(db: Database):
@@ -635,7 +641,7 @@ async def test_upload_document_files_api_error(db: Database):
     content = base64.b64encode(b"fake pdf content").decode()
     result = json.loads(await upload_document(ctx, content=content, filename="test.pdf"))
     assert "error" in result
-    assert "Files API upload failed" in result["error"]
+    assert result["error"] == "upload_failed"
 
 
 # ── extract_all_metadata ──────────────────────────────────────────────────
@@ -753,7 +759,7 @@ async def test_update_document_category_invalid(db: Database):
 
     result = json.loads(await update_document_category(ctx, doc_id=doc.id, category="bogus"))
     assert "error" in result
-    assert "Invalid category" in result["error"]
+    assert result["error"] == "invalid_category"
 
 
 async def test_update_document_category_not_found(db: Database):
@@ -761,4 +767,4 @@ async def test_update_document_category_not_found(db: Database):
     ctx = _mock_ctx(db)
     result = json.loads(await update_document_category(ctx, doc_id=9999, category="reference"))
     assert "error" in result
-    assert "not found" in result["error"]
+    assert result["error"] == "not_found"

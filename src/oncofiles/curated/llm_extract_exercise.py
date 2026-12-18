@@ -25,7 +25,9 @@ never recommends exercises or doses, and the prompt says so.
   reasoning-channel fallback, truncation, diagnostics), caller code
   ``extract_exercise`` (the clinical extractor's model, ``llm.CALLER_TASKS``).
 * The worked examples are invented Slovak dialogue (no dates); a test checks
-  that every example item verifies.
+  that every example item verifies. The answer is the JSON object only (v4);
+  evidence is one verbatim passage or up to four verbatim pieces of nearby
+  turns joined by " ... " (``verifier_exercise.split_pieces``).
 * A truncated, empty or unparseable answer leaves the page NOT assessed;
   the write path stores nothing for such a document.
 * Everything kept is ``unverified``: speech to text is never a printed record
@@ -39,20 +41,23 @@ normalisation: it is stored in ``extracted_by``.
 from __future__ import annotations
 
 import json
-import re
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from oncofiles import cloud_guard
 from oncofiles.curated import llm
+from oncofiles.curated import llm_extract as lx
 from oncofiles.curated import llm_extract_call as xcall
 from oncofiles.curated import verifier_exercise as vx
 from oncofiles.curated.llm_extract import _text
 from oncofiles.curated.llm_extract_call import AnswerError, PageResult
 from oncofiles.curated.ocr_markers import strip_charts_pages
 
-EXTRACTOR_VERSION = "llm-exercise-v3"  # v3: speakers not labelled by role, example 6
+EXTRACTOR_VERSION = "llm-exercise-v5"  # v5: an exercise shown but never named
+# (name_as_spoken null + exercise_name_proposed, kept unverified name_not_spoken)
+# v4: JSON only, evidence pieces " ... ", example 7
+# v3: speakers not labelled by role, example 6
 # v2: renamed speakers, tail context, example 5
 EXTRACTOR_FAMILY = "llm-exercise"  # prefix of every version: re-extraction scope
 CALLER = "extract_exercise"
@@ -72,8 +77,9 @@ FIELDS = (*TEXT_FIELDS, "side", *NUMBER_FIELDS, *LIST_FIELDS, "evidence", "offse
 EXERCISE_DENSITY = xcall.DensitySplit(
     per_chunk=40, proactive_over=60, max_chunks=8, by_lines=True, tail_context=4
 )
-# An exercise item must name the exercise and quote where it is said.
-REQUIRED = ("name_as_spoken", "evidence", "offset")
+# An exercise item must quote where it is said; its name is the name as
+# spoken, else (v5) the model's generic proposal for an exercise nobody named.
+REQUIRED = ("evidence", "offset")
 
 
 def _schema() -> dict:
@@ -180,6 +186,19 @@ _EX6 = "\n".join(
         "[00:21:18] Speaker 2: Hej, a panvu hore. 10 sekúnd držíme, 5 sekúnd pauza, 3x na obe "
         "strany, dve série.",
         "[00:21:31] Speaker 3: A nepadaj s bokom dole.",
+    ]
+)
+
+# Evidence of verbatim pieces joined by " ... ": the name, the hold and the
+# dose are said in different turns, with the patient's chatter between them.
+_EX7 = "\n".join(
+    [
+        "[00:26:02] Speaker 1: Posledné bude drep pri stene, oprite sa chrbtom o stenu.",
+        "[00:26:08] Speaker 2: A nohy kam?",
+        "[00:26:10] Speaker 1: Nohy na šírku ramien, kúsok od steny.",
+        "[00:26:15] Speaker 2: Včera ma bolelo koleno, keď som išiel po schodoch.",
+        "[00:26:20] Speaker 1: To prejde. Pri drepe vydržte dole 20 sekúnd, potom hore.",
+        "[00:26:27] Speaker 1: Spravte 5 opakovaní, 3x týždenne.",
     ]
 )
 
@@ -296,6 +315,28 @@ EXAMPLES: list[tuple[str, dict]] = [
             ]
         },
     ),
+    (
+        _EX7,
+        {
+            KIND: [
+                _item(
+                    name_as_spoken="drep pri stene",
+                    exercise_name_proposed="wall sit",
+                    reps=5,
+                    hold_s=20,
+                    frequency_per_week=3,
+                    frequency_spoken="3x týždenne",
+                    instructions=[
+                        "oprite sa chrbtom o stenu",
+                        "Nohy na šírku ramien, kúsok od steny.",
+                    ],
+                    evidence="Posledné bude drep pri stene, oprite sa chrbtom o stenu. ... vydržte "
+                    "dole 20 sekúnd, potom hore. ... Spravte 5 opakovaní, 3x týždenne.",
+                    offset="00:26:02",
+                )
+            ]
+        },
+    ),
 ]
 
 _INSTRUCTIONS = """You copy a physiotherapist's exercise instructions from ONE part of the \
@@ -310,10 +351,12 @@ corrected and dosed over the next short turns, with the patient's questions in b
 Collect such turns from the whole conversation around it into ONE item; a loosely or wrongly \
 heard name still counts.
 
-Return ONLY a JSON object {"exercises": [...]}, one item per exercise the therapist prescribes, \
-each with every field below (null or [] when not said):
-- name_as_spoken: the exercise's name as said, copied verbatim.
-- exercise_name_proposed: a short generic English name of the exercise (e.g. "dead bug"), or null.
+Answer with JSON only: the answer is ONLY the JSON object {"exercises": [...]}, with no text, \
+analysis, reasoning steps or markdown before or after it. One item per exercise the therapist \
+prescribes, each with every field below (null or [] when not said):
+- name_as_spoken: the exercise's name as said, copied verbatim; null when nobody names it.
+- exercise_name_proposed: a short generic English name of the exercise (e.g. "dead bug"); \
+required when name_as_spoken is null.
 - body_region_spoken: the body region as said ("koleno", "lopatky"), copied, or null.
 - position, equipment: as said, copied, or null.
 - side: "left", "right", "both" or "alternating", only when a side is said; else null.
@@ -325,9 +368,11 @@ said as a word, or anything that is not one number.
 - frequency_spoken: how often, copied as said ("každý deň"), or null.
 - instructions: the therapist's cues, each a verbatim quote.
 - mistakes: what to avoid, each a verbatim quote.
-- evidence: one verbatim passage of the spoken words holding every number you used (no time, \
-no speaker label); it may run over several consecutive turns.
-- offset: the hh:mm:ss of the line where the evidence starts.
+- evidence: the spoken words holding every number you used, copied exactly (no time, no speaker \
+label): either ONE verbatim passage (it may run over several consecutive turns), or up to 4 \
+verbatim pieces of nearby turns, in the order said, joined by " ... "; each piece at least 12 \
+characters. Never shorten, reword or summarise a piece.
+- offset: the hh:mm:ss of the line where the evidence (its first piece) starts.
 
 Rules:
 1. Copy, never compute, convert or translate: never turn minutes into seconds or a range into \
@@ -337,6 +382,10 @@ symptoms). Skip an exercise only mentioned that nobody then leads, explains or d
 3. Never recommend, rank or add an exercise or a dose.
 4. Context lines only help: never take an item, a quote or evidence from them.
 5. A part without a prescribed exercise gives {"exercises": []}.
+6. JSON only: never write an analysis, a list of steps or any text outside the JSON object.
+7. An exercise the therapist shows, corrects or doses without ever naming it ("lie on your back, \
+feet on the ball, now lift ...") is still ONE item: name_as_spoken null, exercise_name_proposed \
+a generic name of what is described.
 """
 
 
@@ -352,31 +401,46 @@ def _build_prompt() -> str:
 SYSTEM_PROMPT = _build_prompt()
 # Prompt-size guard (as the clinical extractor's, tested): with the answer
 # budget and a part of a page this stays well inside a 32k context
-# (``llm_extract_clinical.CONTEXT_TOKENS``; v3 raised it for example 6).
-MAX_SYSTEM_PROMPT_CHARS = 9_000
+# (``llm_extract_clinical.CONTEXT_TOKENS``; v3 raised it for example 6,
+# v4 for example 7 and the evidence-pieces rule).
+MAX_SYSTEM_PROMPT_CHARS = 10_500
 
 
 # ── answer parsing and normalisation ─────────────────────────────────────
 
 
 def parse_answer(text: str) -> dict:
-    """The exercise list of a model answer. Tolerates reasoning blocks,
-    ```json fences and text around the JSON. Raises ``AnswerError`` when none."""
-    text = llm.strip_think(text or "")
-    blobs = [m.group(1) for m in re.finditer(r"```(?:json)?\s*(.*?)```", text, re.S)]
-    blobs.append(text)
-    decoder = json.JSONDecoder()
-    for blob in blobs:
-        for i, ch in enumerate(blob):
-            if ch != "{":
-                continue
-            try:
-                obj, _ = decoder.raw_decode(blob[i:])
-            except ValueError:
-                continue
-            if isinstance(obj, dict) and isinstance(obj.get(KIND), list):
-                return {KIND: obj[KIND]}
-    raise AnswerError("no_json", "local LLM answer has no exercises JSON")
+    """The exercise list of a model answer, through the lab extractor's
+    shared parser (``llm_extract.parse_answer``, #1353): reasoning blocks,
+    ```json fences, text around the JSON, a second JSON value and a bare
+    top-level list of items are accepted; a value inside a broken or
+    unterminated one is never read (``whole_only``). Raises ``AnswerError``
+    (``empty`` | ``json_decode`` | ``schema_shape``) when there is no
+    exercise list."""
+    return {KIND: lx.parse_answer(text, key=KIND, whole_only=True)}
+
+
+# Words that stay readable in a masked answer: the schema's keys, the side
+# codes and JSON literals. Never a word of the transcript.
+KNOWN_WORDS = frozenset(
+    w.lower()
+    for w in (KIND, "null", "true", "false", *SIDES, *(p for f in FIELDS for p in f.split("_")))
+    if w
+)
+
+
+def answer_shape(raw: str, field_used: str) -> dict:
+    """The masked shape of a raw answer (``llm_extract.answer_shape``: field,
+    length, think tags, fences, top-level value, first ``MASK_CHARS`` masked)
+    plus the masked END of a long answer and the number of top-level JSON
+    values, so a rejected answer can be read without its words or digits.
+    In-memory report only: never logged, never persisted."""
+    out = lx.answer_shape(raw, KNOWN_WORDS, field_used=field_used)
+    text = raw or ""
+    out["json_values"] = sum(1 for _ in lx._json_values(text))
+    if len(text) > lx.MASK_CHARS:
+        out["masked_tail"] = lx.mask(text[-lx.MASK_CHARS :], KNOWN_WORDS)
+    return out
 
 
 def parse_reasoning_channel(text: str) -> dict:
@@ -436,7 +500,7 @@ def normalize_item(raw) -> tuple[dict | None, str | None]:
     item["offset_s"] = vx.parse_offset(_text(raw.get("offset")))
     if not item["evidence"]:
         return None, "no_evidence"
-    if not item["name_as_spoken"]:
+    if not item["name_as_spoken"] and not item["exercise_name_proposed"]:
         return None, "missing_required"
     if item["offset_s"] is None:
         return None, "bad_offset"
@@ -478,7 +542,7 @@ def extract_page(
         res, text=view, system=SYSTEM_PROMPT,
         response_format=RESPONSE_FORMAT if _structured_output() else None,
         parse_content=parse_answer, parse_reasoning=parse_reasoning_channel,
-        cfg=cfg or xcall.settings(), chat=chat, label="exercise extract",
+        cfg=cfg or xcall.settings(), chat=chat, shape=answer_shape, label="exercise extract",
         density=EXERCISE_DENSITY, caller=CALLER,
     )  # fmt: skip
     _note_parts(res, parts, called=True)
@@ -500,22 +564,34 @@ def extract_page(
 def _note_parts(res: PageResult, parts: list | None, called: bool) -> None:
     """Per model call that read text of the page (each split part, else the
     one page call): ``items_returned`` (raw items of its answer; None when
-    the call was not assessed), its completion tokens and finish reason, so
-    an empty answer shows part by part. Counts and codes only."""
+    the call was not assessed), its completion tokens, finish reason, error
+    kind and the masked answer shape (``answer``, see ``answer_shape``), so
+    an empty or rejected answer shows part by part. Counts, codes and masked
+    text only; in the in-memory job report, never logged or persisted."""
     counts = [len(p.parsed[KIND]) for p in parts or []]
     if res.split:
-        res.parts = [
-            {
+        out = []
+        for i, c in enumerate(res.split_chunks):
+            part = {
                 "items_returned": counts[i] if i < len(counts) else None,
                 "completion_tokens": c.get("completion_tokens"),
                 "finish": c.get("finish_reason"),
             }  # fmt: skip
-            for i, c in enumerate(res.split_chunks)
-        ]
+            if c.get("error_kind"):
+                part["error_kind"] = c["error_kind"]
+            if i < len(res.split_answers) and res.split_answers[i]:
+                part["answer"] = res.split_answers[i]
+            out.append(part)
+        res.parts = out
     elif called:
-        res.parts = [{"items_returned": counts[0] if counts else None,
-                      "completion_tokens": res.completion_tokens,
-                      "finish": res.finish_reason}]  # fmt: skip
+        part = {"items_returned": counts[0] if counts else None,
+                "completion_tokens": res.completion_tokens,
+                "finish": res.finish_reason}  # fmt: skip
+        if res.error_kind:
+            part["error_kind"] = res.error_kind
+        if res.answer:
+            part["answer"] = res.answer
+        res.parts = [part]
 
 
 def _dedupe(items: list[dict]) -> tuple[list[dict], int]:
@@ -558,7 +634,9 @@ def extract_document(
             continue
         pr = extract_page(text, page_number=number, chat=chat, cfg=cfg)
         results.append(pr)
-        page_diag[str(number)] = {**pr.diagnostics(), "parts": list(pr.parts)}
+        diag = pr.diagnostics()
+        diag.pop("answer", None)  # the masked answer shape lives per part only
+        page_diag[str(number)] = {**diag, "parts": list(pr.parts)}
         seconds += pr.seconds
         dropped.update(pr.dropped)
         truncated += pr.truncated

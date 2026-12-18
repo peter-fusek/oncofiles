@@ -91,11 +91,11 @@ async def update_patient_context(
     """
     try:
         updates = json.loads(updates_json)
-    except json.JSONDecodeError as e:
-        return json.dumps({"error": f"Invalid JSON: {e}"})
+    except json.JSONDecodeError:
+        return json.dumps({"error": "invalid_json"})
 
     if not isinstance(updates, dict):
-        return json.dumps({"error": "updates_json must be a JSON object"})
+        return json.dumps({"error": "invalid_json"})
 
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
@@ -202,7 +202,7 @@ async def select_patient(
         patient_slug: Patient slug or UUID (e.g. 'jana-testova', 'test-patient').
     """
     from oncofiles.persistent_oauth import _email_matches_caregiver, _verified_patient_id
-    from oncofiles.tools._helpers import _caller_email, _patient_not_accessible_message
+    from oncofiles.tools._helpers import _caller_email
 
     db = _get_db(ctx)
 
@@ -214,11 +214,11 @@ async def select_patient(
             target = p
             break
     if target is None:
-        return json.dumps({"error": _patient_not_accessible_message(patient_slug)})
+        return json.dumps({"error": "patient_not_accessible"})
     try:
         await _resolve_patient_id(target.slug, ctx)
     except ValueError:
-        return json.dumps({"error": _patient_not_accessible_message(patient_slug)})
+        return json.dumps({"error": "patient_not_accessible"})
 
     # Persist the selection under the caller's own OAuth email, and only when
     # that email is a caregiver of the target: `_resolve_oauth_patient` ignores
@@ -362,10 +362,10 @@ async def list_patient_tokens(ctx: Context, patient_slug: str) -> str:
 
     try:
         _require_admin_or_raise("list_patient_tokens")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
     if not (patient_slug or "").strip():
-        return json.dumps({"error": "patient_slug is required"})
+        return json.dumps({"error": "patient_slug_required"})
     pid = await _resolve_patient_id(patient_slug.strip(), ctx)
     tokens = await _get_db(ctx).list_patient_tokens(patient_id=pid)
     return json.dumps(
@@ -407,10 +407,10 @@ async def revoke_patient_tokens(
 
     try:
         _require_admin_or_raise("revoke_patient_tokens")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
     if not (patient_slug or "").strip():
-        return json.dumps({"error": "patient_slug is required"})
+        return json.dumps({"error": "patient_slug_required"})
     slug = patient_slug.strip()
     pid = await _resolve_patient_id(slug, ctx)
     db = _get_db(ctx)
@@ -477,10 +477,10 @@ async def lifecycle_send(
 
     try:
         _require_admin_or_raise("lifecycle_send")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
     if not (patient_slug or "").strip():
-        return json.dumps({"error": "patient_slug is required"})
+        return json.dumps({"error": "patient_slug_required"})
     slug = patient_slug.strip()
     pid = await _resolve_patient_id(slug, ctx)
     db = _get_db(ctx)
@@ -510,6 +510,70 @@ async def lifecycle_send(
     return json.dumps(out, ensure_ascii=False)
 
 
+# A capture handed over by infra for the operator import: only this directory,
+# which is the container's tmpfs (gone on restart, never on the data volume).
+DTC_IMPORT_DIR = "/tmp/dtc-import"
+
+
+async def dtc_genetics_import(
+    ctx: Context, patient_slug: str, file_name: str, dry_run: bool = True
+) -> str:
+    """Import one DTC genetics capture file for a listed patient (admin, operator, #1456).
+
+    The capture (format ``oncofiles.dtc_capture.v1``) is read from
+    ``/tmp/dtc-import/<file_name>`` inside the container (infra copies it
+    there; tmpfs, gone on restart). The same switch and allowlist as the
+    dashboard route apply. A dry run (default) parses and returns counts only;
+    a real run stores the sealed snapshot and its diff exactly like the route
+    and leaves one activity_log row. Never a model call; nothing is deleted.
+
+    Args:
+        patient_slug: Required. The patient's slug (must be on the allowlist).
+        file_name: A plain file name inside the import directory.
+        dry_run: True (default) parses only; False imports.
+    """
+    import asyncio
+    from pathlib import Path
+
+    from oncofiles import dtc_genetics
+    from oncofiles.tools._helpers import _caller_email, _require_admin_or_raise
+
+    try:
+        _require_admin_or_raise("dtc_genetics_import")
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
+    if not dtc_genetics.enabled():
+        return json.dumps({"error": "feature_disabled"})
+    slug = (patient_slug or "").strip()
+    name = (file_name or "").strip()
+    if not slug:
+        return json.dumps({"error": "patient_slug_required"})
+    if not name or name != Path(name).name or name.startswith("."):
+        return json.dumps({"error": "bad_file_name"})
+    pid = await _resolve_patient_id(slug, ctx)
+    db = _get_db(ctx)
+    if not await dtc_genetics.patient_allowed(db, pid):
+        return json.dumps({"error": "patient_not_allowed"})
+    path = Path(DTC_IMPORT_DIR) / name
+    if path.is_symlink() or not path.is_file():
+        return json.dumps({"error": "file_not_found"})
+    if path.stat().st_size > dtc_genetics.UPLOAD_MAX_BYTES:
+        return json.dumps({"error": "body_too_large"})
+    raw = await asyncio.to_thread(path.read_bytes)
+    if dry_run:
+        try:
+            parsed = await asyncio.to_thread(dtc_genetics.parse_capture, raw)
+        except dtc_genetics.CaptureError as exc:
+            return json.dumps({"error": "invalid_capture", "capture_error": exc.code})
+        return json.dumps(
+            {"dry_run": True, "patient_slug": slug, "provider": parsed.provider,
+             "results": len(parsed.results), "parse": parsed.counts},
+            default=str,
+        )  # fmt: skip
+    out = await dtc_genetics.import_capture(db, pid, raw, email=_caller_email())
+    return json.dumps({"dry_run": False, "patient_slug": slug, **out}, default=str)
+
+
 async def adoption_digest_send(ctx: Context, dry_run: bool = True) -> str:
     """Send this week's adoption digest NOW to NOTIFY_TO_EMAIL (admin, operator, #709).
 
@@ -530,8 +594,8 @@ async def adoption_digest_send(ctx: Context, dry_run: bool = True) -> str:
 
     try:
         _require_admin_or_raise("adoption_digest_send")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
     db = _get_db(ctx)
     out = await adoption_digest.send_test(db, dry_run=bool(dry_run))
     out["dry_run"] = bool(dry_run)
@@ -585,11 +649,11 @@ async def erase_patient(
 
     try:
         _require_admin_or_raise("erase_patient")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
     slug = (patient_slug or "").strip()
     if not slug:
-        return json.dumps({"error": "patient_slug is required"})
+        return json.dumps({"error": "patient_slug_required"})
     db = _get_db(ctx)
     patient = await db.get_patient_by_slug(slug, active_only=False)
     if patient is None:
@@ -614,5 +678,6 @@ def register(mcp):
     mcp.tool(annotations=READ_ONLY)(list_patient_tokens)
     mcp.tool()(revoke_patient_tokens)
     mcp.tool()(lifecycle_send)
+    mcp.tool()(dtc_genetics_import)
     mcp.tool()(adoption_digest_send)
     mcp.tool()(erase_patient)

@@ -30,6 +30,7 @@ def _mock_ctx(
         "files": MagicMock(),
         "gdrive": gdrive,
         "oauth_folder_id": folder_id,
+        "primary_patient_id": PRIMARY_TEST_UUID,  # the clients' owner
     }
     return ctx
 

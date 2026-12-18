@@ -76,12 +76,11 @@ def test_requests_use_the_auth_header_helper():
 
 def test_no_new_inner_html_sinks():
     # dynamic DOM is built with createElement + textContent (XSS guard); the only
-    # innerHTML uses are the esc() safety net and the hard-coded i18n strings
+    # innerHTML use is the esc() safety net; data-html i18n strings are rebuilt
+    # node by node by renderI18nHtml (CodeQL js/xss-through-dom)
     lines = [ln.strip() for ln in JS.splitlines() if "innerHTML" in ln]
-    assert lines == [
-        "return d.innerHTML;",
-        "el.innerHTML = text;  // safe: only hardcoded i18n strings, no user input",
-    ]
+    assert lines == ["return d.innerHTML;"]
+    assert "function renderI18nHtml(el, text)" in JS
 
 
 # ── the document list ────────────────────────────────────────────────────
@@ -169,13 +168,11 @@ def test_refresh_does_not_load_admin_data():
     assert "updateAdminArea();" in refresh
     panel = _function("loadAdminPanel")
     assert "if (!isGlobalAdmin) return;" in panel
-    for path in (
-        "/api/schedules",
-        "/api/usage-analytics",
-        "/api/prompt-log",
-        "/api/cost-leaderboard",
-    ):
+    for path in ("/api/schedules", "/api/admin/adoption"):
         assert path in panel, path
+    # #1423: the local-model usage panel loads through loadLlmUsage on first open
+    assert "await loadLlmUsage();" in panel
+    assert "/api/admin/llm-usage" in _function("llmUsageUrl")
 
 
 def test_admin_area_is_hidden_until_an_admin_signs_in():

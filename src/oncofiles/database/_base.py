@@ -30,6 +30,27 @@ class DatabaseBase:
         await self._db.execute("PRAGMA journal_mode=WAL")
         await self._db.execute("PRAGMA foreign_keys=ON")
 
+    async def connect_read_only(self) -> None:
+        """Open the file strictly read-only (#1386 play cell), creating no file.
+
+        ``mode=ro&immutable=1`` (no ``-shm`` / ``-wal`` side files, works on a
+        read-only filesystem) plus ``PRAGMA query_only``, so every write
+        statement fails. A database with a non-empty ``-wal`` file next to it is
+        refused: ``immutable`` would ignore the pages still in the WAL (write
+        the file with a checkpoint, e.g. ``sqlite3 <db> ".backup <copy>"``).
+        Production never calls this; it keeps ``connect``."""
+        from urllib.parse import quote
+
+        p = Path(self.path).resolve()
+        if not p.is_file():
+            raise FileNotFoundError("no database file at the configured path")
+        wal = p.with_name(p.name + "-wal")
+        if wal.exists() and wal.stat().st_size > 0:
+            raise RuntimeError("the database has an unchecked -wal file (code: wal_present)")
+        self._db = await aiosqlite.connect(f"file:{quote(str(p))}?mode=ro&immutable=1", uri=True)
+        self._db.row_factory = aiosqlite.Row
+        await self._db.execute("PRAGMA query_only = 1")
+
     async def close(self) -> None:
         if self._db:
             await self._db.close()

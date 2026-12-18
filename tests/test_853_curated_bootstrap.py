@@ -1050,7 +1050,7 @@ async def test_create_patient_stores_the_display_name_in_the_context(db: Databas
 
     monkeypatch.setattr(server, "_notify_admin_onboarding_event", _no_notify)
     monkeypatch.setattr(server, "_check_dashboard_auth", lambda req: None)
-    monkeypatch.setattr(server, "_check_rate_limit", lambda label: None)
+    monkeypatch.setattr(server, "_check_rate_limit", lambda label, **_kw: None)
     monkeypatch.setattr(server, "_get_dashboard_email", lambda req: "caregiver.853@example.test")
     req = MagicMock()
     req.headers = {}

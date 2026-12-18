@@ -38,6 +38,12 @@ SELF_MANAGED_MODULES = (
     "oncofiles.tools.exercise_extract",
     # #1258: visit_brief registers with explicit read-only annotations.
     "oncofiles.tools.visit_brief",
+    # #1408: the artifact registry tools set explicit read / write annotations.
+    "oncofiles.tools.artifacts",
+    # #1458: genetic_predispositions registers with explicit read-only annotations.
+    "oncofiles.tools.genetics",
+    # #1496: the care workspace tools set explicit read / non-destructive write annotations.
+    "oncofiles.tools.care_workspace",
 )
 
 

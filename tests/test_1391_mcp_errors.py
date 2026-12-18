@@ -103,6 +103,131 @@ def test_every_literal_code_of_a_tool_module_is_a_known_reason():
     assert unknown == {}
 
 
+# #1415: tool modules whose {"error": ...} values are still free sentences,
+# f-strings or str(exc). Converted modules return only a REASONS code. This
+# allowlist may only shrink.
+UNCONVERTED_MODULES = {
+    "curated.py",
+}
+# A non-literal value allowed in a converted module: (module, expression).
+# Each maps through a table or helper whose values are checked below.
+_COMPUTED_CODES = {
+    ("gdrive.py", "_FOLDER_REFUSALS.get(kind, 'internal')"),
+    ("_helpers.py", "category"),  # _safe_error: every call passes a code
+    ("conversations.py", "code"),  # _error: every call passes a code
+    ("hygiene.py", "code"),  # _audit_error: an AUDIT_* code
+    ("hygiene.py", "_audit_drive_error_code(exc)"),
+    ("hygiene.py", "abort.code"),  # _RepairListingError carries an AUDIT_* code
+    ("hygiene.py", "AUDIT_PERMISSION_DENIED"),
+}
+
+
+def _free_text_errors(path: pathlib.Path) -> list[str]:
+    """Every "error" value (dict literal or ``x["error"] = ...``) that is not a
+    literal code of REASONS."""
+    tree = ast.parse(path.read_text())
+    values: list[ast.expr] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            values += [
+                v
+                for k, v in zip(node.keys, node.values, strict=False)
+                if isinstance(k, ast.Constant) and k.value == "error"
+            ]
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if (
+                    isinstance(target, ast.Subscript)
+                    and isinstance(target.slice, ast.Constant)
+                    and target.slice.value == "error"
+                ):
+                    values.append(node.value)
+    bad = []
+    for v in values:
+        if isinstance(v, ast.Constant) and v.value in REASONS:
+            continue
+        if (path.name, ast.unparse(v)) in _COMPUTED_CODES:
+            continue
+        bad.append(f"{path.name}:{v.lineno}: {ast.unparse(v)[:80]}")
+    return bad
+
+
+def test_converted_modules_return_only_reason_codes():
+    modules = sorted((SRC / "tools").glob("*.py"))
+    names = {p.name for p in modules}
+    assert names >= UNCONVERTED_MODULES, "stale entry: the allowlist may only shrink"
+    bad = [
+        line for p in modules if p.name not in UNCONVERTED_MODULES for line in _free_text_errors(p)
+    ]
+    assert bad == []
+
+
+def test_unconverted_modules_still_have_free_text():
+    """An entry whose module is clean must leave the allowlist."""
+    clean = sorted(
+        name for name in UNCONVERTED_MODULES if not _free_text_errors(SRC / "tools" / name)
+    )
+    assert clean == []
+
+
+def test_folder_refusal_table_holds_reason_codes():
+    from oncofiles.tools import gdrive
+
+    assert set(gdrive._FOLDER_REFUSALS.values()) | {"internal"} <= set(REASONS)
+
+
+def _literal_args(path: pathlib.Path, func: str, index: int) -> list[object]:
+    """The argument at ``index`` of every call of ``func`` in ``path``
+    (``None`` when it is not given, the unparsed source when not a literal)."""
+    out: list[object] = []
+    for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            if name != func:
+                continue
+            if len(node.args) <= index:
+                out.append(None)
+            elif isinstance(node.args[index], ast.Constant):
+                out.append(node.args[index].value)
+            else:
+                out.append(ast.unparse(node.args[index]))
+    return out
+
+
+def test_safe_error_callers_pass_reason_codes():
+    from oncofiles.tools._helpers import _safe_error
+
+    default = json.loads(json.dumps(_safe_error(RuntimeError("x"))))["error"]
+    assert default in REASONS
+    calls = [a for p in sorted(SRC.rglob("*.py")) for a in _literal_args(p, "_safe_error", 1)]
+    assert calls, "expected callers"
+    assert [a for a in calls if a is not None and a not in REASONS] == []
+
+
+def test_diary_error_helper_callers_pass_reason_codes():
+    calls = _literal_args(SRC / "tools" / "conversations.py", "_error", 0)
+    assert calls, "expected callers"
+    assert [a for a in calls if a not in REASONS] == []
+
+
+def test_hygiene_audit_codes_are_reason_codes():
+    from oncofiles.tools import hygiene
+
+    codes = {v for k, v in vars(hygiene).items() if k.startswith("AUDIT_") and isinstance(v, str)}
+    assert codes and codes <= set(REASONS)
+    assert set(hygiene._AUDIT_ERROR_TEXT) == codes
+
+
+def test_query_db_rejection_rules_are_closed():
+    from oncofiles.tools import db_query
+
+    text = (SRC / "tools" / "db_query.py").read_text()
+    returned = set(re.findall(r'_rejected\("([a-z_]+)"\)', text))
+    returned |= set(re.findall(r'^\s+return "([a-z_]+)"$', text, re.MULTILINE))
+    returned.discard("patient_slug_required")
+    assert returned and returned <= db_query.QUERY_RULES
+
+
 def test_every_outreach_rule_code_is_a_known_reason():
     text = (SRC / "outreach.py").read_text() + (SRC / "tools" / "outreach.py").read_text()
     codes = set(re.findall(r'OutreachError\(\s*"([a-z_]+)"', text))
@@ -452,3 +577,52 @@ async def test_rate_limit_429_on_mcp_is_the_envelope_with_the_same_id(monkeypatc
     assert err["code"] == "RATE_LIMITED" and err["retryable"] is True
     assert err["correlation_id"] == header
     assert err["rate_limit"]["retry_after"] == int(r.headers["retry-after"])
+
+
+# ── #1415: converted free-text returns ───────────────────────────────────────
+
+
+async def test_token_exchange_failure_answers_a_code_never_the_exception_text(db, monkeypatch):
+    """gdrive_auth_callback used to return f"Token exchange failed: {e}"."""
+    from unittest.mock import MagicMock
+
+    from oncofiles import oauth, onboarding_gate
+    from oncofiles.tools import gdrive
+
+    secret = "synthetic-secret-in-exception-1415"
+
+    def boom(_code):
+        raise RuntimeError(secret)
+
+    async def admitted(_db, _pid):
+        return None
+
+    monkeypatch.setattr(gdrive, "GOOGLE_OAUTH_CLIENT_ID", "synthetic-client-id")
+    monkeypatch.setattr(oauth, "exchange_code", boom)
+    monkeypatch.setattr(onboarding_gate, "mcp_google_connect_refusal", admitted)
+    ctx = MagicMock()
+    ctx.request_context.lifespan_context = {"db": db}
+    text = await gdrive.gdrive_auth_callback(ctx, code="synthetic-code")
+    assert json.loads(text) == {"error": "token_exchange_failed"}
+    assert secret not in text
+    body = _assert_envelope(
+        await _call_contract(_returning(text), "gdrive_auth_callback"),
+        ErrorCode.INVALID_PARAMETER,
+    )
+    assert body["error"]["reason"] == "token_exchange_failed"
+    assert secret not in json.dumps(body)
+
+
+async def test_converted_not_found_reaches_mcp_as_the_envelope(db):
+    from unittest.mock import MagicMock
+
+    from oncofiles.tools import treatment
+
+    ctx = MagicMock()
+    ctx.request_context.lifespan_context = {"db": db}
+    text = await treatment.get_treatment_event(ctx, event_id=987654)
+    assert json.loads(text) == {"error": "not_found"}
+    body = _assert_envelope(
+        await _call_contract(_returning(text), "get_treatment_event"), ErrorCode.NOT_FOUND
+    )
+    assert "987654" not in json.dumps(body)

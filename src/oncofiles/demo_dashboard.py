@@ -15,8 +15,11 @@ for every API path the dashboard calls an answer of the same shape:
     onboarding ~ GET /api/onboarding   (#1172, invented progress: 4/5, Claude.ai connected)
     members    ~ GET /api/members   (#1173, two invented people with access)
     public_links ~ GET /api/public-links   (#1173 slice B, one invented link)
+    builder_keys ~ GET /api/builder-keys   (#1386, one invented key + legacy token)
     apple_health ~ GET /api/apple-health   (#1305, invented import state, never a token)
     exercise_program ~ GET /api/exercise-program   (#1353, an invented program)
+    genetics   ~ GET /api/genetics   (#1459, invented consumer DNA test results)
+    artifacts  ~ GET /api/artifacts   (#1408, two invented registered artifacts)
     gmail_labels ~ GET /api/gmail/labels   (#1318, invented labels, "Zdravie" chosen)
     calendar_calendars ~ GET /api/calendar/calendars   (#1318, invented calendars)
     chat_suggestions ~ GET /api/chat/suggestions   (#1023, invented questions)
@@ -626,6 +629,116 @@ def _adoption_demo() -> dict:
     }
 
 
+def _llm_usage_demo() -> dict:
+    """The demo twin of GET /api/admin/llm-usage (#1423): invented counts,
+    dated 2031, built by the real aggregation (``llm_usage_view.build``) for
+    every period and grouping (key ``"<days>:<group>"``)."""
+    from datetime import date, timedelta
+
+    from oncofiles import llm_usage_view as v
+
+    today = date(2031, 3, 10)
+    labels = {PATIENT_ID: {"slug": "jana-testova", "display_name": "Jana Testová"}}
+    plan = (  # caller, model, lane, patient, calls on a busy day, prompt / completion per call
+        ("ocr_ingest", "ocr-demo", "background", PATIENT_ID, 24, 1800, 700),
+        ("classify", "local-demo", "background", PATIENT_ID, 6, 2400, 300),
+        ("extract_lab", "local-demo", "background", PATIENT_ID, 8, 3100, 900),
+        ("extract_clinical", "local-demo", "background", PATIENT_ID, 5, 3600, 1200),
+        ("chat", "local-demo", "interactive", PATIENT_ID, 4, 5200, 400),
+        ("orientation", "ocr-demo", "background", None, 2, 600, 20),
+    )
+    rows = []
+    for i in range(max(v.DAYS)):
+        day = today - timedelta(days=i)
+        busy = 1 + (i * 7) % 5  # 1..5: an invented weekly rhythm
+        for caller, model, lane, pid, calls, prompt, completion in plan:
+            n = calls * busy // 5
+            if not n:
+                continue
+            rows.append({
+                "usage_date": day.isoformat(), "model_alias": model, "caller_code": caller,
+                "lane": lane, "patient_id": pid, "call_count": n, "prompt_tokens": n * prompt,
+                "completion_tokens": n * completion, "reasoning_tokens": n * completion // 4,
+                "model_seconds": n * 4.5,
+            })  # fmt: skip
+    cloud = {"enabled": False, "show": False, "calls": 0, "input_tokens": 0,
+             "output_tokens": 0, "cost_usd": 0.0}  # fmt: skip
+    return {
+        f"{days}:{group}": v.build(rows, labels, days=days, group=group, today=today, cloud=cloud)
+        for days in v.DAYS
+        for group in v.GROUPS
+    }
+
+
+def _genetics_item(code, title, status, status_printed, category, first, last, *, new=False,
+                   changed=False) -> dict:  # fmt: skip
+    labels = {
+        "variant_found": {"sk": "Variant nájdený", "en": "Variant found"},
+        "variant_not_found": {"sk": "Variant nenájdený", "en": "Variant not found"},
+        "other": {"sk": "Iný výsledok", "en": "Other result"},
+    }
+    return {
+        "provider": "dnaera",
+        "provider_code": code,
+        "title_printed": title,
+        "status": status,
+        "status_printed": status_printed,
+        "status_label": labels[status],
+        "category": category,
+        "first_seen": first,
+        "last_seen": last,
+        "new_since_last_import": new,
+        "changed_since_last_import": changed,
+        "missing_in_last_import": False,
+    }
+
+
+def _genetics_demo() -> dict:
+    """The demo twin of ``GET /api/genetics`` (#1459): invented provider
+    codes (TST_*), invented titles, dates in 2027. Built without the store
+    (``/api/demo-data`` stays DB-free); a test keeps its shape equal to the
+    real route's."""
+    first, last = "2027-02-10", "2027-05-20"
+    items = [
+        _genetics_item("TST_ALPHA", "Invented alpha predisposition", "variant_not_found",
+                       "Variant not found", "health_risk", first, last),
+        _genetics_item("TST_BETA", "Invented beta predisposition", "variant_found",
+                       "Variant found", "health_risk", last, last, new=True),
+        _genetics_item("TST_GAMMA", "Invented gamma carrier marker", "variant_not_found",
+                       "Variant not found", "carrier_status", first, last),
+        _genetics_item("TST_DELTA", "Invented delta drug response", "other",
+                       "Typical response", "drug_response", first, last, changed=True),
+        _genetics_item("TST_EPSILON", "Invented epsilon trait", "variant_found",
+                       "Variant found", "traits", first, last),
+    ]  # fmt: skip
+    by_status = {"variant_found": 0, "variant_not_found": 0, "other": 0}
+    by_category: dict[str, dict[str, int]] = {}
+    for item in items:
+        by_status[item["status"]] += 1
+        bucket = by_category.setdefault(item["category"], dict.fromkeys(by_status, 0))
+        bucket[item["status"]] += 1
+    return {
+        "available": True,
+        "results": len(items),
+        "by_status": by_status,
+        "by_category": by_category,
+        "snapshots": 2,
+        "last_snapshot": {
+            "provider": "dnaera",
+            "captured_at": "2027-05-20T09:00:00Z",
+            "imported_at": "2027-05-21T08:30:00Z",
+            "result_count": len(items),
+        },
+        "items": items,
+        "note": "Consumer DNA test result: a predisposition, not a diagnosis. "
+        "Discuss with a doctor.",
+        "note_sk": "Výsledok spotrebiteľského DNA testu: predispozícia, nie diagnóza. "
+        "Poraďte sa s lekárom.",
+        "new_count": 1,
+        "changed_count": 1,
+    }
+
+
 def _apple_health_demo() -> dict:
     """The demo twin of GET /api/apple-health (#1305): invented, dated 2027."""
     from oncofiles.apple_health import GROUPS
@@ -753,6 +866,42 @@ def _onboarding_demo() -> dict:
         "done_count": 4,
         "total": 5,
         "trial": {"trial": False},
+    }
+
+
+def _artifacts_demo() -> dict:
+    """#1408: two invented artifacts of the demo patient (the GET
+    /api/artifacts answer shape, ``artifacts.artifact_view``)."""
+    return {
+        "enabled": True,
+        "artifacts": [
+            {
+                "artifact_id": "abcdabcd-dcba-abcd-dcba-abcdabcdabca",
+                "title": "Prehľad markerov (ukážka)",
+                "url": "https://example.com/demo-artifact/markers",
+                "client_kind": "claude",
+                "fact_ids": [],
+                "status": "active",
+                "version": 3,
+                "created_at": "2027-02-02T10:00:00Z",
+                "updated_at": "2027-02-14T18:30:00Z",
+                "archived_at": None,
+                "last_version_at": "2027-02-14T18:30:00Z",
+            },
+            {
+                "artifact_id": "abcdabcd-dcba-abcd-dcba-abcdabcdabcb",
+                "title": "Denník cvičení (ukážka)",
+                "url": None,
+                "client_kind": "loopback",
+                "fact_ids": [],
+                "status": "active",
+                "version": 1,
+                "created_at": "2027-02-09T07:45:00Z",
+                "updated_at": "2027-02-09T07:45:00Z",
+                "archived_at": None,
+                "last_version_at": "2027-02-09T07:45:00Z",
+            },
+        ],
     }
 
 
@@ -990,6 +1139,8 @@ def build(showcase_documents: list[dict], version: str) -> dict:
         **_chat_demo(),
         # #709: the demo twin of GET /api/admin/adoption (invented counts)
         "adoption": _adoption_demo(),
+        # #1423: the demo twin of GET /api/admin/llm-usage (invented counts)
+        "llm_usage": _llm_usage_demo(),
         # #1026: the demo twin of GET /api/admin/chat (invented counts)
         "chat_monitor": _chat_monitor_demo(),
         "status": {
@@ -1040,10 +1191,46 @@ def build(showcase_documents: list[dict], version: str) -> dict:
         # program; confirming and correcting only explain themselves, reading
         # aloud works: it is local to the browser)
         "exercise_program": _exercise_program_demo(),
+        # #1459: the demo twin of GET /api/genetics (invented results; the
+        # card is read-only, so nothing to block)
+        "genetics": _genetics_demo(),
+        # #1408: the demo twin of GET /api/artifacts (two invented artifacts
+        # built over the demo patient; archiving only explains itself)
+        "artifacts": _artifacts_demo(),
         # #1318: the demo twins of the data sources card (invented labels and
         # calendars; connecting, saving and stopping only explain themselves)
         "gmail_labels": _gmail_labels_demo(),
         "calendar_calendars": _calendar_calendars_demo(),
+        # #1386: the demo twin of GET /api/builder-keys (one invented key and
+        # one invented legacy token, never a secret; creating and revoking only
+        # explain themselves)
+        "builder_keys": {
+            "enabled": True,
+            "available": True,
+            "scopes": ["read"],
+            "expiry_days": [7, 30, 90],
+            "default_expiry_days": 30,
+            "keys": [
+                {
+                    "key_id": "demokey2k7qx",
+                    "label": "skript na notebooku (ukážka)",
+                    "scope": "read",
+                    "status": "active",
+                    "created_at": "2027-02-10T09:00:00Z",
+                    "expires_at": "2027-03-12T09:00:00Z",
+                    "last_used_at": "2027-02-12T07:30:00Z",
+                    "revoked_at": None,
+                }
+            ],
+            "legacy_tokens": [
+                {
+                    "id": 1,
+                    "label": "",
+                    "created_at": "2027-01-20T10:00:00Z",
+                    "status": "active",
+                }
+            ],
+        },
         # #1173 slice B: the demo twin of GET /api/public-links (one invented
         # link, never a token; creating and revoking only explain themselves)
         "public_links": {

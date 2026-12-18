@@ -37,7 +37,7 @@ Oncofiles supports multiple patients on a single instance. Each patient gets:
 
 ## Features
 
-- **76 MCP tools** across 14 modules for comprehensive medical data management
+- **96 MCP tools on the public connector** ([generated reference](docs/mcp-reference.md)); maintenance tools run only on the operator endpoint
 - **14 document categories** — labs, pathology, imaging, genetics, surgery, consultation, prescriptions, and more
 - **Lab value tracking** — values with sample date and source document, trends over time
 - **Google Drive sync** — bidirectional sync with automatic OCR companion files
@@ -145,7 +145,7 @@ Live instance: [oncofiles.com](https://oncofiles.com)
 src/oncofiles/
 ├── server.py           # FastMCP server, auth, routes, scheduler
 ├── database/           # Mixin-based DB layer (local SQLite, aiosqlite)
-├── tools/              # 14 tool modules (76 tools)
+├── tools/              # MCP tool modules (user tools: docs/mcp-reference.md)
 │   ├── documents.py    # CRUD, search, view, versioning
 │   ├── lab_trends.py   # Lab values, trends, safety checks
 │   ├── clinical.py     # Treatment events, research log

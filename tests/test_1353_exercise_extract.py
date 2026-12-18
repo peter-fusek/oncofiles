@@ -36,7 +36,9 @@ OTHER_UUID = "00000000-0000-4000-8000-000000013532"
 OTHER_SLUG = "other-exercise-extract"
 DOB = "2027-01-02"  # invented
 DAY = "2027-05-14"  # the invented visit date
-DEAD_BUG, SIDE_STEP, WEIGHT_SHIFT, CHATTER, BRIDGE, SIDE_PLANK = (p for p, _ in lx.EXAMPLES)
+DEAD_BUG, SIDE_STEP, WEIGHT_SHIFT, CHATTER, BRIDGE, SIDE_PLANK, WALL_SIT = (
+    p for p, _ in lx.EXAMPLES
+)
 ANSWERS = dict(lx.EXAMPLES)
 _VIEW_LINE = re.compile(r"^\[(?P<time>[^\]]+)\] Speaker (?P<spk>\S+): (?P<text>.*)$")
 _NAMED_LINE = re.compile(r"^\[(?P<time>[^\]]+)\] (?P<name>[A-Z][a-z]+): (?P<text>.*)$")
@@ -92,7 +94,7 @@ def _cand(**raw) -> dict:
 
 
 def test_every_worked_example_verifies_without_a_single_drop():
-    assert lx.EXTRACTOR_VERSION == "llm-exercise-v3"
+    assert lx.EXTRACTOR_VERSION == "llm-exercise-v5"
     assert lx.EXTRACTOR_VERSION.startswith(lx.EXTRACTOR_FAMILY)
     assert len(lx.SYSTEM_PROMPT) < lx.MAX_SYSTEM_PROMPT_CHARS
     items = 0
@@ -112,7 +114,9 @@ def test_every_worked_example_verifies_without_a_single_drop():
             assert item["mistakes"] == raw["mistakes"]
             assert item["source_offset_s"] == vx.parse_offset(raw["offset"])
             items += 1
-    assert items == len(["dead bug", "side step", "weight shift", "bridge", "side plank"])
+    assert items == len(
+        ["dead bug", "side step", "weight shift", "bridge", "side plank", "wall sit"]
+    )
     assert _example_answer(CHATTER) == {"exercises": []}
 
 
@@ -255,6 +259,122 @@ def test_parse_marker_reads_every_transcript_shape():
 
 
 # ── the call path ───────────────────────────────────────────────────────
+
+
+# ── llm-exercise-v4: JSON only, evidence of verbatim pieces (verifier v3) ──
+
+PIECE_A = "Posledné bude drep pri stene, oprite sa chrbtom o stenu."
+PIECE_B = "vydržte dole 20 sekúnd, potom hore."
+PIECE_C = "Spravte 5 opakovaní, 3x týždenne."
+
+
+def _wall_sit(**raw) -> vx.Verdict:
+    return vx.verify_item(_cand(**dict(_first(WALL_SIT), **raw)), index=_index(WALL_SIT))
+
+
+def test_prompt_says_json_only_and_describes_pieces():
+    assert vx.VERIFIER_VERSION == 4
+    assert "JSON only" in lx.SYSTEM_PROMPT
+    assert "no text" in lx.SYSTEM_PROMPT and '" ... "' in lx.SYSTEM_PROMPT
+    assert any(" ... " in it["evidence"] for _, a in lx.EXAMPLES for it in a["exercises"])
+
+
+def test_evidence_of_pieces_is_accepted_and_counted():
+    verdict = _wall_sit()
+    assert verdict.item is not None and not verdict.dropped
+    item = verdict.item
+    assert item["evidence_pieces"] == 3
+    assert item["evidence"] == f"{PIECE_A} ... {PIECE_B} ... {PIECE_C}"
+    assert item["reps"] == 5
+    assert item["hold_s"] == 20
+    assert item["frequency_per_week"] == 3
+    assert item["source_offset_s"] == vx.parse_offset("00:26:02")
+    row = tool._prescription(item, document_id=1, day=DAY, extracted_by="x")
+    assert row["metadata"]["evidence_pieces"] == 3
+
+
+def test_one_passage_counts_one_piece_and_stores_no_key():
+    item = vx.verify_item(_cand(**_first(SIDE_STEP)), index=_index(SIDE_STEP)).item
+    assert item["evidence_pieces"] == 1
+    row = tool._prescription(item, document_id=1, day=DAY, extracted_by="x")
+    assert "evidence_pieces" not in row["metadata"]
+
+
+def test_a_plain_ellipsis_and_copied_labels_still_split():
+    evidence = f"[00:26:02] Speaker 1: {PIECE_A}...{PIECE_B}… Speaker 1: {PIECE_C}"
+    verdict = _wall_sit(evidence=evidence)
+    assert verdict.item is not None and verdict.item["evidence_pieces"] == 3
+
+
+@pytest.mark.parametrize(
+    ("evidence", "reason"),
+    [
+        (f"{PIECE_B} ... {PIECE_A} ... {PIECE_C}", "evidence_not_on_page"),  # out of order
+        (f"{PIECE_A} ... vydržte dole 30 sekúnd, potom hore.", "evidence_not_on_page"),
+        (f"{PIECE_A} ... drep si dajte 5-krát do týždňa", "evidence_not_on_page"),  # paraphrase
+        (f"{PIECE_A} ... 20 sekúnd ... {PIECE_C}", "evidence_piece_too_short"),
+        (
+            " ... ".join([PIECE_A, "A nohy kam?", PIECE_B, PIECE_C, PIECE_C]),
+            "evidence_too_many_pieces",
+        ),
+    ],
+)
+def test_refused_piece_evidence(evidence, reason):
+    assert _wall_sit(evidence=evidence).dropped == {reason: 1}
+
+
+def test_pieces_outside_the_window_are_refused():
+    start = vx.parse_offset("00:26:03")
+    filler = "\n".join(
+        f"[{vx.hms(start + k)}] Speaker 2: Ešte jedna otázka k tomu." for k in range(14)
+    )
+    lines = WALL_SIT.split("\n")
+    page = "\n".join([lines[0], filler, *(ln.replace("00:26:", "00:27:") for ln in lines[1:])])
+    index = _index(page)
+    raw = dict(_first(WALL_SIT))
+    assert vx.verify_item(_cand(**raw), index=index).dropped == {"evidence_not_on_page": 1}
+    # the same pieces within the window pass on the original page
+    assert vx.verify_item(_cand(**raw), index=_index(WALL_SIT)).item is not None
+
+
+def test_a_number_outside_the_pieces_is_dropped():
+    # 3 is said in the page (``3x týždenne``) but only the first two pieces are quoted
+    verdict = _wall_sit(evidence=f"{PIECE_A} ... {PIECE_B}")
+    assert verdict.item is not None and verdict.item["evidence_pieces"] == 2
+    assert verdict.item["hold_s"] == 20
+    assert verdict.item["reps"] is None and verdict.item["frequency_per_week"] is None
+    assert verdict.dropped == {"reps:not_in_evidence": 1, "frequency_per_week:not_in_evidence": 1}
+
+
+def test_a_number_across_a_separator_is_never_joined():
+    # "sekúnd...5" must not read as a number glued to the dots
+    verdict = _wall_sit(evidence=f"{PIECE_B}...{PIECE_C}", offset="00:26:20")
+    assert verdict.item is not None
+    assert (verdict.item["hold_s"], verdict.item["reps"]) == (20, 5)
+
+
+@pytest.mark.parametrize("offset", ["00:26:10", "00:26:20"])
+def test_the_offset_of_pieces_is_the_first_piece_turn(offset):
+    # a later turn than the first piece's; and one passage may be introduced
+    # by an earlier turn, pieces may not
+    assert _wall_sit(offset=offset).dropped == {"offset_after_evidence": 1}
+    page_text = "[00:25:58] Speaker 1: Teraz ešte jedno.\n" + WALL_SIT
+    raw = dict(_first(WALL_SIT), offset="00:25:58")
+    assert vx.verify_item(_cand(**raw), index=_index(page_text)).dropped == {"offset_too_early": 1}
+
+
+def test_a_long_reasoning_answer_with_a_fenced_object_still_parses():
+    """The production shape (prose, a numbered list quoting times, then a
+    fenced JSON object) is still read by the shared parser; v4 asks for JSON
+    only so it should not appear."""
+    item = json.dumps(_first(WALL_SIT), ensure_ascii=False)
+    raw = (
+        'Analýza:\n1. [00:26:02] meno\n2. [00:26:20] dávka\n```json\n{"exercises": ['
+        + item
+        + "]}\n```"
+    )
+    parsed = lx.parse_answer(raw)
+    assert len(parsed["exercises"]) == 1
 
 
 def test_caller_code_routes_to_the_clinical_extractor_model():
@@ -418,7 +538,7 @@ async def test_a_write_stores_unverified_rows_linked_to_their_transcript(env, mo
     for r in rows:
         assert r["verification"] == "unverified"
         assert "spoken_transcript" in r["unverified_reasons"]
-        assert r["extracted_by"] == "llm-exercise-v3/mock-model"
+        assert r["extracted_by"] == "llm-exercise-v5/mock-model"
         assert r["prescribed_date"] == DAY and r["page_number"] == 1
     side = next(r for r in rows if r["exercise_code"] == "banded_side_step")
     assert (side["sets"], side["steps"], side["side"]) == (2, 10, "both")
@@ -464,7 +584,7 @@ async def test_rerun_needs_replace_and_never_touches_a_verified_row(env, monkeyp
     assert next(r for r in live if r["id"] == dead["id"])["verification"] == "verified"
     every = await _rows(db, source_document_id=9001, include_deleted=True)
     gone = [r for r in every if r["deleted_at"]]
-    assert [r["deleted_by"] for r in gone] == ["replace by llm-exercise-v3"]
+    assert [r["deleted_by"] for r in gone] == ["replace by llm-exercise-v5"]
 
 
 async def test_a_page_not_assessed_stores_nothing(env, monkeypatch):
@@ -498,23 +618,23 @@ async def test_only_transcripts_and_only_this_patient(env):
 async def test_refusals(env, monkeypatch):
     ctx, slug = env["ctx"], env["slug"]
     out = json.loads(await tool.curated_exercise_extract(ctx, [9001], None))
-    assert out["error"] == "patient_slug is required"
+    assert out["error"] == "patient_slug_required"
     out = json.loads(await tool.curated_exercise_extract(ctx, list(range(1, 12)), slug))
-    assert out["error"].startswith("too many documents")
+    assert out["error"] == "too_many"
     monkeypatch.setattr(config, "LLM_EXERCISE_EXTRACT_DISABLED", True)
     out = json.loads(await tool.curated_exercise_extract_preview(ctx, [9001], slug))
-    assert "LLM_EXERCISE_EXTRACT_DISABLED" in out["error"]
+    assert out["error"] == "feature_disabled"
     monkeypatch.setattr(config, "LLM_EXERCISE_EXTRACT_DISABLED", False)
     token = _verified_caller_is_admin.set(False)
     try:
         out = json.loads(await tool.curated_exercise_extract(ctx, [9001], slug, dry_run=False))
     finally:
         _verified_caller_is_admin.reset(token)
-    assert "requires admin scope" in out["error"]
+    assert out["error"] == "forbidden"
     monkeypatch.setattr(cur, "_readme_births", {})
     monkeypatch.setattr(cur, "_birth_dates", lambda pid: set())
     out = json.loads(await tool.curated_exercise_extract(ctx, [9001], slug, dry_run=False))
-    assert out["error"].startswith("no birth date known")
+    assert out["error"] == "no_birth_date"
     assert PRIMARY_TEST_UUID not in cur._reocr_jobs and env["copies"] == []
 
 
@@ -540,7 +660,10 @@ def test_part_diagnostics_of_an_unsplit_page():
     with local_only("test"):
         out = lx.extract_document([(1, stored(DEAD_BUG))], chat=_counting_chat)
     parts = out["page_diagnostics"]["1"]["parts"]
-    assert parts == [{"items_returned": 1, "completion_tokens": 7, "finish": "stop"}]
+    (part,) = parts
+    shape = part.pop("answer")  # the masked answer shape (test_1353_exercise_answer_shape)
+    assert part == {"items_returned": 1, "completion_tokens": 7, "finish": "stop"}
+    assert shape["field"] == "content" and shape["top_level"] == "object"
 
 
 def test_part_diagnostics_show_each_empty_part_of_a_split_page():
@@ -618,7 +741,7 @@ async def test_overrides_are_refused_on_a_write(env, override):
             env["ctx"], [9002], env["slug"], dry_run=False, **override
         )
     )
-    assert "only on a dry run" in out["error"]
+    assert out["error"] == "override_on_write"
     assert PRIMARY_TEST_UUID not in cur._reocr_jobs and env["copies"] == []
     assert await _rows(env["db"]) == []
 
@@ -644,3 +767,77 @@ async def test_a_model_not_in_the_litellm_list_is_refused(env, monkeypatch):
     )
     assert out["error"] == "model_not_allowed"
     assert PRIMARY_TEST_UUID not in cur._reocr_jobs
+
+
+# ── llm-exercise-v5: an exercise shown or dosed but never named ───────────
+
+UNNAMED = (
+    "[00:05:02] Speaker 1: Ľahnite si na chrbát, nohy dajte na loptu.\n"
+    "[00:05:09] Speaker 1: Teraz zdvihnite panvu a vydržte, potom pomaly dole.\n"
+    "[00:05:20] Speaker 2: Koľkokrát?\n"
+    "[00:05:22] Speaker 1: Spravte to 10 krát, dvakrát denne."
+)
+
+
+def _unnamed(**over) -> dict:
+    raw = {
+        "name_as_spoken": None,
+        "exercise_name_proposed": "bridge on ball",
+        "position": "na chrbát",
+        "instructions": ["Teraz zdvihnite panvu a vydržte, potom pomaly dole."],
+        "reps": 10,
+        "evidence": "Spravte to 10 krát, dvakrát denne.",
+        "offset": "00:05:22",
+    }
+    raw.update(over)
+    return raw
+
+
+def test_an_unnamed_demonstrated_exercise_is_kept_with_its_proposal():
+    verdict = vx.verify_item(_cand(**_unnamed()), index=_index(UNNAMED))
+    assert verdict.item is not None, verdict.dropped
+    assert verdict.item["name_as_spoken"] is None and verdict.item["name_unspoken"] is True
+    assert verdict.item["exercise_name_proposed"] == "bridge on ball"
+    assert verdict.item["reps"] == 10
+
+
+def test_an_unnamed_item_without_a_proposal_is_dropped():
+    assert lx.normalize_item({**lx._item(), **_unnamed(exercise_name_proposed=None)}) == (
+        None,
+        "missing_required",
+    )
+
+
+def test_unnamed_chatter_never_becomes_an_exercise():
+    raw = {"name_as_spoken": None, "exercise_name_proposed": "squat", "sets": 3,
+           "evidence": "3 dni sme hrabali lístie", "offset": "00:00:07"}  # fmt: skip
+    verdict = vx.verify_item(_cand(**raw), index=_index(CHATTER))
+    assert verdict.item is None
+    assert verdict.dropped == {"unnamed_without_demonstration": 1}
+
+
+def test_a_named_exercise_still_needs_its_name_spoken():
+    raw = dict(_first(SIDE_STEP), name_as_spoken="výpady vpred")
+    assert vx.verify_item(_cand(**raw), index=_index(SIDE_STEP)).dropped == {"name_not_spoken": 1}
+
+
+def test_the_store_keeps_an_unnamed_item_only_as_name_not_spoken():
+    from oncofiles import exercises
+    from oncofiles.tools.exercise_extract import _prescription
+
+    verdict = vx.verify_item(_cand(**_unnamed()), index=_index(UNNAMED))
+    row = _prescription(verdict.item, document_id=1, day="2027-03-04", extracted_by="x")
+    assert row["unverified_reasons"] == [exercises.NAME_NOT_SPOKEN]
+    assert row["metadata"]["exercise_name_proposed"] == "bridge on ball"
+    checked = exercises.check_prescription(row, source_category="transcript")
+    assert checked["verification"] == "unverified"
+    bare = {**row, "unverified_reasons": []}
+    with pytest.raises(exercises.ExerciseError):
+        exercises.check_prescription(bare, source_category="transcript")
+    shown = exercises.display_name({"name_as_spoken": None, "metadata": row["metadata"]})
+    assert shown == {"sk": "bridge on ball", "en": "bridge on ball"}
+
+
+def test_the_prompt_asks_for_unnamed_exercises():
+    assert "name_as_spoken null, exercise_name_proposed" in lx.SYSTEM_PROMPT
+    assert len(lx.SYSTEM_PROMPT) <= lx.MAX_SYSTEM_PROMPT_CHARS

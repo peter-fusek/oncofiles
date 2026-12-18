@@ -82,11 +82,11 @@ async def reconcile_gdrive(
         return refused
     gdrive = await _get_gdrive(ctx)
     if not gdrive:
-        return json.dumps({"error": "GDrive client not configured"})
+        return json.dumps({"error": "drive_not_connected"})
 
     folder_id = _get_sync_folder_id(ctx)
     if not folder_id:
-        return json.dumps({"error": "No sync folder set"})
+        return json.dumps({"error": "no_sync_folder"})
 
     report: dict = {
         "unknown_folders": [],
@@ -665,8 +665,8 @@ async def qa_analysis(
 
     try:
         _require_admin_or_raise("qa_analysis")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
 
     db = _get_db(ctx)
 
@@ -1827,9 +1827,8 @@ async def audit_gdrive_folder_hygiene(
     if not token or not token.gdrive_folder_id:
         return json.dumps(
             {
-                "error": (
-                    "No GDrive folder configured for this patient. Call gdrive_set_folder first."
-                ),
+                # no Drive folder for this patient: call gdrive_set_folder first
+                "error": "no_sync_folder",
                 "patient_id": pid,
             }
         )
@@ -2050,9 +2049,8 @@ async def repair_gdrive_folder_hygiene(
     if not token or not token.gdrive_folder_id:
         return json.dumps(
             {
-                "error": (
-                    "No GDrive folder configured for this patient. Call gdrive_set_folder first."
-                ),
+                # no Drive folder for this patient: call gdrive_set_folder first
+                "error": "no_sync_folder",
                 "patient_id": pid,
             }
         )
@@ -2337,7 +2335,7 @@ async def repair_gdrive_folder_hygiene(
                         "moved_to_other": False,
                     }
                     if not other_folder_id:
-                        entry["error"] = "no 'other' category folder under root — skipped"
+                        entry["error"] = "no_other_folder"  # no 'other' category folder under root
                         report["orphans_fixed"].append(entry)
                         continue
                     if dry_run:
@@ -2425,10 +2423,8 @@ async def consolidate_external_gdrive_files(
     if not clients:
         return json.dumps(
             {
-                "error": (
-                    "No GDrive client for this patient. Caregiver must connect "
-                    "GDrive via the dashboard first."
-                ),
+                # the caregiver connects Google Drive in the dashboard first
+                "error": "drive_not_connected",
                 "patient_id": pid,
             }
         )
@@ -2436,7 +2432,7 @@ async def consolidate_external_gdrive_files(
     if gdrive is None or not root_folder_id:
         return json.dumps(
             {
-                "error": "GDrive folder not configured for this patient",
+                "error": "no_sync_folder",
                 "patient_id": pid,
             }
         )
@@ -2475,7 +2471,9 @@ async def consolidate_external_gdrive_files(
             # match on the known markers so the caller can see "permission vs
             # something-else" without parsing error codes.
             if "insufficientFilePermissions" in msg or "forbidden" in msg.lower():
-                entry["error"] = msg
+                # #1415: a code and the class, never the exception text
+                entry["error"] = AUDIT_PERMISSION_DENIED
+                entry["error_type"] = type(exc).__name__
                 skipped_permissions.append(entry)
                 logger.info(
                     "consolidate_external: doc %d (gdrive_id=%s) — 403, caregiver "
@@ -2484,13 +2482,14 @@ async def consolidate_external_gdrive_files(
                     gdrive_id,
                 )
             else:
-                entry["error"] = msg
+                entry["error"] = _audit_drive_error_code(exc)
+                entry["error_type"] = type(exc).__name__
                 failed.append(entry)
                 logger.warning(
                     "consolidate_external: doc %d (gdrive_id=%s) move failed: %s",
                     doc_id,
                     gdrive_id,
-                    msg,
+                    type(exc).__name__,
                 )
             continue
         try:

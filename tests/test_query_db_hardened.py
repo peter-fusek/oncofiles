@@ -47,7 +47,7 @@ OTHER_PID = "ffffffff-ffff-4fff-8fff-ffffffffffff"
 def test_denied_tables(sql):
     err = _validate_query(sql, CALLER_PID)
     assert err is not None
-    assert "allow-list" in err or "not allowed" in err
+    assert err == "table_not_allowed"
 
 
 @pytest.mark.parametrize(
@@ -63,7 +63,7 @@ def test_denied_tables(sql):
 def test_system_table_denied(sql):
     err = _validate_query(sql, CALLER_PID)
     assert err is not None
-    assert "system table" in err.lower() or "not in the query_db allow-list" in err
+    assert err in ("system_table", "table_not_allowed")
 
 
 def test_schema_qualified_table_denied():
@@ -106,7 +106,7 @@ def test_cte_rejected():
         CALLER_PID,
     )
     assert err is not None
-    assert "CTE" in err or "not in the query_db allow-list" in err
+    assert err in ("cte_not_allowed", "table_not_allowed")
 
 
 def test_cte_hiding_denied_table_rejected():
@@ -169,7 +169,7 @@ def test_admin_only_table_denied_for_non_admin(table):
     """#541: system-wide tables are admin-only; the default is fail-closed."""
     err = _validate_query(f"SELECT * FROM {table}", CALLER_PID)
     assert err is not None
-    assert table in err and "admin-only" in err
+    assert err == "table_admin_only"
 
 
 @pytest.mark.parametrize("table", sorted(ALLOWED_TABLES_ADMIN_ONLY))
@@ -181,7 +181,7 @@ def test_admin_only_table_allowed_for_admin(table):
 def test_admin_flag_does_not_bypass_patient_scope_filter():
     """Admin still needs the literal patient_id equality on patient-scoped tables."""
     err = _validate_query("SELECT * FROM documents", CALLER_PID, is_admin=True)
-    assert err is not None and "patient_id" in err
+    assert err == "patient_filter_required"
 
 
 # ── No implicit admin scope ──────────────────────────────────────────
@@ -194,7 +194,7 @@ def test_empty_pid_cannot_read_patient_scoped_table():
         "",  # empty pid
     )
     assert err is not None
-    assert "authorized patient" in err or "implicit admin" in err
+    assert err == "patient_slug_required"
 
 
 def test_empty_pid_admin_can_read_admin_only_table():

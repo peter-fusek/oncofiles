@@ -211,6 +211,11 @@ def discover_middleware():
 # Twins of tool_surface.USER_TOOL_TITLES, shown only on the Zdravomat host.
 
 USER_TOOL_TITLES_SK: dict[str, str] = {
+    "artifact_add_version": "Zaznamenať novú verziu aplikácie",
+    "artifact_archive": "Archivovať aplikáciu",
+    "artifact_get": "Zaregistrovaná aplikácia",
+    "artifact_list": "Moje aplikácie a artefakty",
+    "artifact_register": "Zaregistrovať aplikáciu",
     "add_clinical_record": "Pridať klinický záznam",
     "add_clinical_record_note": "Pridať poznámku ku klinickému záznamu",
     "add_treatment_event": "Pridať udalosť liečby",
@@ -229,6 +234,7 @@ USER_TOOL_TITLES_SK: dict[str, str] = {
     "encounter_detail": "Detail návštevy",
     "exercise_program": "Cvičebný program od terapeuta",
     "visit_brief": "Čo je nové od poslednej návštevy",
+    "genetic_predispositions": "Výsledky spotrebiteľského DNA testu",
     "export_document_package": "Exportovať balík dokumentov",
     "export_manifest": "Exportovať zoznam dokumentov",
     "export_patient_summary": "Exportovať súhrn pacienta",
@@ -264,6 +270,12 @@ USER_TOOL_TITLES_SK: dict[str, str] = {
     "list_patients": "Moji pacienti",
     "list_trash": "Obsah koša",
     "log_conversation": "Uložiť reláciu do denníka",
+    "agent_rules": "Pravidlá pre asistenta",
+    "agent_rules_import": "Importovať pravidlá pre asistenta",
+    "agent_rules_upsert": "Pridať alebo upraviť pravidlo pre asistenta",
+    "doctor_questions_import": "Importovať otázky pre lekára",
+    "doctor_questions_summary": "Otázky pre lekára",
+    "doctor_questions_upsert": "Pridať alebo upraviť otázku pre lekára",
     "outreach_add_message": "Zaznamenať oslovenie",
     "outreach_due": "Kontakty na oslovenie",
     "outreach_get": "Kontakt na oslovenie",

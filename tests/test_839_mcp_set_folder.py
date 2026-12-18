@@ -43,7 +43,12 @@ BOB_OLD_FOLDER = "idBobStary00000001"
 class _StubCtx:
     class _Req:
         def __init__(self, db, gdrive=None):
-            self.lifespan_context = {"db": db, "gdrive": gdrive}
+            # the lifespan clients belong to the primary patient (security review)
+            self.lifespan_context = {
+                "db": db,
+                "gdrive": gdrive,
+                "primary_patient_id": PRIMARY_TEST_UUID,
+            }
 
     def __init__(self, db, gdrive=None):
         self.request_context = self._Req(db, gdrive)
@@ -115,7 +120,7 @@ async def test_admin_must_name_the_patient(two, monkeypatch):
     _verified_caller_is_admin.set(True)
     for dry_run in (True, False):
         out = await _call(two, folder_id=VOLNY, dry_run=dry_run)
-        assert "must pass patient_slug" in out["error"]
+        assert out["error"] == "patient_slug_required"
     assert files.list_queries == []  # refused before any Drive call
     assert await _folder(two, PRIMARY_TEST_UUID) == JANA_OLD_FOLDER
     assert await _folder(two, BOB_UUID) == BOB_OLD_FOLDER
@@ -124,8 +129,8 @@ async def test_admin_must_name_the_patient(two, monkeypatch):
 async def test_non_admin_bound_to_another_patient_is_denied(two, monkeypatch):
     """The db fixture binds the caller to Jana; Bob's slug must not resolve."""
     client, files = _use(monkeypatch)
-    out = await _call(two, folder_id=VOLNY, patient_slug=BOB_SLUG, dry_run=False)
-    assert "access denied" in out["error"]
+    with pytest.raises(ValueError, match="access denied"):  # #1415: raised, not returned
+        await _call(two, folder_id=VOLNY, patient_slug=BOB_SLUG, dry_run=False)
     assert files.list_queries == []
     assert await _folder(two, BOB_UUID) == BOB_OLD_FOLDER
 
@@ -239,7 +244,7 @@ async def test_parent_of_curated_folders_is_refused(two, monkeypatch):
     assert out["code"] == "container_folder" and out["reason"] == "curated_children"
     assert out["confirmable"] is False
     assert out["curated_children"] == 1 and out["subfolder_count"] == 3
-    assert "other patients" in out["error"]
+    assert out["error"] == "container_folder"
 
 
 async def test_failed_check_is_refused(two, monkeypatch):
@@ -255,17 +260,17 @@ async def test_more_children_than_the_limit_is_refused(two, monkeypatch):
 
 async def test_a_file_id_is_refused(two, monkeypatch):
     out = await _refused(two, monkeypatch, SUBOR)
-    assert "not a folder" in out["error"]
+    assert out["error"] == "not_a_folder"
 
 
 async def test_garbage_and_missing_token(two, monkeypatch, db):
     client, files = _use(monkeypatch)
     out = await _call(two, folder_id="not a link", patient_slug=JANA_SLUG, dry_run=False)
-    assert "folder link or id" in out["error"] and files.list_queries == []
+    assert out["error"] == "invalid_folder_id" and files.list_queries == []
     await db.db.execute("DELETE FROM oauth_tokens WHERE patient_id = ?", (PRIMARY_TEST_UUID,))
     await db.db.commit()
     out = await _call(two, folder_id=VOLNY, patient_slug=JANA_SLUG, dry_run=False)
-    assert "No OAuth tokens" in out["error"]
+    assert out["error"] == "drive_not_connected"
 
 
 async def test_refusal_bodies_are_the_rest_bodies(two, monkeypatch):
@@ -282,7 +287,10 @@ async def test_refusal_bodies_are_the_rest_bodies(two, monkeypatch):
     monkeypatch.setattr(server, "_require_body_patient_access", AsyncMock(return_value=None))
     resp = await server.api_gdrive_set_folder(req)
     assert resp.status_code == 409
-    assert json.loads(resp.body) == mcp_out
+    rest = json.loads(resp.body)
+    # #1415: the MCP answer has the closed code instead of the REST sentence
+    assert mcp_out.pop("error") == "container_folder" and rest.pop("error")
+    assert rest == mcp_out
 
 
 # ── accepted folders ─────────────────────────────────────────────────
@@ -339,14 +347,14 @@ async def test_setup_gdrive_admin_must_name_the_patient(two, monkeypatch):
     client, files = _client()
     _verified_caller_is_admin.set(True)
     out = await _setup(two, client, root_folder_id=VOLNY)
-    assert "must pass patient_slug" in out["error"]
+    assert out["error"] == "patient_slug_required"
     _no_drive_writes(client, files)
 
 
 async def test_setup_gdrive_denies_a_foreign_slug(two):
     client, files = _client()
-    out = await _setup(two, client, root_folder_id=VOLNY, patient_slug=BOB_SLUG)
-    assert "access denied" in out["error"]
+    with pytest.raises(ValueError, match="access denied"):  # #1415: raised, not returned
+        await _setup(two, client, root_folder_id=VOLNY, patient_slug=BOB_SLUG)
     _no_drive_writes(client, files)
 
 
@@ -356,7 +364,7 @@ async def test_setup_gdrive_never_borrows_the_bound_patients_client(two):
     client, files = _client()
     _verified_caller_is_admin.set(True)
     out = await _setup(two, client, root_folder_id=VOLNY, patient_slug=BOB_SLUG)
-    assert "not configured" in out["error"]
+    assert out["error"] == "drive_not_connected"
     assert files.list_queries == []
     _no_drive_writes(client, files)
 

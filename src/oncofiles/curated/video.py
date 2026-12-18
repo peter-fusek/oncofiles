@@ -311,6 +311,9 @@ def temp_file():
     path = Path(config.DATA_DIR) / TMP_DIR_NAME
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(path, 0o700)
+    from oncofiles.disk_space import ensure_free
+
+    ensure_free(path)  # security review 2026-12-15: never fill the DB's volume
     return tempfile.TemporaryFile(dir=path)
 
 

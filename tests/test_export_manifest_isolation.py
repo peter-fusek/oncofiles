@@ -95,9 +95,8 @@ async def test_caregiver_gets_only_own_patient(two_patients, as_caregiver):
 
 
 async def test_caregiver_cannot_slug_into_other_patient(two_patients, as_caregiver):
-    out = json.loads(await export_manifest(_ctx(two_patients), patient_slug=BOB_SLUG))
-    assert "access denied" in out["error"]
-    assert "documents" not in out
+    with pytest.raises(ValueError, match="access denied"):  # #1415: raised, not returned
+        await export_manifest(_ctx(two_patients), patient_slug=BOB_SLUG)
 
 
 async def test_admin_with_slug_gets_that_patient(two_patients, as_admin):
@@ -191,5 +190,5 @@ async def test_sync_drive_backup_manifest_is_patient_scoped(two_patients):
 
 
 async def test_unknown_slug_is_an_error(two_patients, as_admin):
-    out = json.loads(await export_manifest(_ctx(two_patients), patient_slug="no-such-patient"))
-    assert "error" in out
+    with pytest.raises(ValueError, match="access denied"):  # #1415: raised, not returned
+        await export_manifest(_ctx(two_patients), patient_slug="no-such-patient")

@@ -635,3 +635,65 @@ def withings_state_key() -> bytes:
 def withings_token_key() -> bytes:
     """32-byte AES-GCM key of ``withings_connections.tokens_enc``."""
     return hmac.new(holding_store_key(), _WITHINGS_TOKEN_PURPOSE, hashlib.sha256).digest()
+
+
+# #1386 builder keys (ofk_live_ / ofk_test_): only a keyed HMAC of the key is
+# stored (``patient_tokens.token_hash``). Source, in this order:
+#   1. ``BUILDER_KEY_SECRET`` = ``hex:<64 hex>`` → those raw 32 bytes ARE the
+#      HMAC key (pin: infra copies the CURRENT derived key there, so rotating
+#      ``HOLDING_STORE_SECRET`` never silently revokes every key, #1221 rule);
+#   2. ``BUILDER_KEY_SECRET`` = any other string → stretched with the purpose;
+#   3. unset → derived from the MANDATORY ``HOLDING_STORE_SECRET`` with its own
+#      purpose string. Never from the bearer, so not a BEARER_DERIVED_KEYS entry.
+# Neither set → ``HoldingStoreSecretMissingError``: no key is created and no key
+# is accepted (fail closed). Rotating the key revokes every builder key at once.
+BUILDER_KEY_SECRET_ENV = "BUILDER_KEY_SECRET"
+_BUILDER_KEY_HASH_PURPOSE = b"oncofiles.builder_key_hash.v1"
+
+
+def builder_key_secret_set() -> bool:
+    """True when a builder key hash key can be built (dedicated env or the holding secret)."""
+    return bool(os.environ.get(BUILDER_KEY_SECRET_ENV, "")) or holding_store_secret_set()
+
+
+def derived_builder_key_hash_key() -> bytes:
+    """The key derived from ``HOLDING_STORE_SECRET``, ignoring ``BUILDER_KEY_SECRET``
+    (what a pinned value must equal)."""
+    return hmac.new(holding_store_key(), _BUILDER_KEY_HASH_PURPOSE, hashlib.sha256).digest()
+
+
+def builder_key_hash_key() -> bytes:
+    """HMAC key of ``patient_tokens.token_hash`` for builder keys (#1386)."""
+    override = os.environ.get(BUILDER_KEY_SECRET_ENV, "")
+    if override.startswith(PINNED_KEY_PREFIX):
+        return _decode_pinned(override)
+    if override:
+        return hmac.new(override.encode(), _BUILDER_KEY_HASH_PURPOSE, hashlib.sha256).digest()
+    return derived_builder_key_hash_key()
+
+
+# #1408 artifact registry (epic #1386): the optional source text of an
+# artifact version is sealed AES-GCM with a key derived from the MANDATORY
+# ``HOLDING_STORE_SECRET`` (never from the bearer, so not a BEARER_DERIVED_KEYS
+# entry) with its own purpose string. Unset = a version without source can
+# still be recorded; a source is refused (fail closed, never stored in clear).
+_ARTIFACT_SOURCE_PURPOSE = b"oncofiles.artifact_source.v1"
+
+
+def artifact_source_key() -> bytes:
+    """32-byte AES-GCM key of ``artifact_versions.source_enc``."""
+    return hmac.new(holding_store_key(), _ARTIFACT_SOURCE_PURPOSE, hashlib.sha256).digest()
+
+
+# #1455 / #1456 direct-to-consumer genetics (personal use): the whole uploaded
+# capture (rsIDs and genotypes included, maintainer decision 2026-12-16) is kept
+# only AES-GCM sealed in ``genetic_test_snapshots.payload_enc``. The key derives
+# from the MANDATORY ``HOLDING_STORE_SECRET`` (never from the bearer, so not a
+# BEARER_DERIVED_KEYS entry) with its own purpose string. Unset = the import is
+# off (fail closed, nothing is ever stored in clear).
+_DTC_GENETICS_PAYLOAD_PURPOSE = b"oncofiles.dtc_genetics.payload_enc.v1"
+
+
+def dtc_genetics_payload_key() -> bytes:
+    """32-byte AES-GCM key of ``genetic_test_snapshots.payload_enc``."""
+    return hmac.new(holding_store_key(), _DTC_GENETICS_PAYLOAD_PURPOSE, hashlib.sha256).digest()

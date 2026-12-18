@@ -201,8 +201,9 @@ def test_upload_error_no_leak():
     from oncofiles.tools.documents import upload_document
 
     source = inspect.getsource(upload_document)
-    # #606: users have no access to server logs, so the text never sends them there
-    assert "contact the maintainer" in source
+    # #606: users have no access to server logs, so the text never sends them there;
+    # #1415: the answer is the closed code (the envelope's hint says what to do)
+    assert '{"error": "upload_failed"}' in source
     assert "logs" not in source.lower().replace("logger", "")
     assert 'f"Files API upload failed: {e}"' not in source
 
@@ -258,7 +259,7 @@ def test_rate_limit_in_dashboard_verify():
     from oncofiles.server import dashboard_verify
 
     source = inspect.getsource(dashboard_verify)
-    assert '_check_rate_limit("dashboard-verify")' in source
+    assert '_check_rate_limit("dashboard-verify", request=request)' in source
 
 
 def test_rate_limit_in_oauth_endpoints():
@@ -268,10 +269,10 @@ def test_rate_limit_in_oauth_endpoints():
     from oncofiles.server import oauth_authorize, oauth_callback
 
     auth_src = inspect.getsource(oauth_authorize)
-    assert '_check_rate_limit("oauth-authorize")' in auth_src
+    assert '_check_rate_limit("oauth-authorize", request=request)' in auth_src
 
     cb_src = inspect.getsource(oauth_callback)
-    assert '_check_rate_limit("oauth-callback")' in cb_src
+    assert '_check_rate_limit("oauth-callback", request=request)' in cb_src
 
 
 # ── #519: rate limiter actually engages ────────────────────────────
@@ -317,6 +318,8 @@ def test_rate_limit_per_ip_for_share_redeem():
     def _req(ip: str):
         r = MagicMock()
         r.client.host = ip
+        # security review 2026-12-15: buckets read the ASGI scope's peer
+        r.scope = {"type": "http", "client": (ip, 1234), "headers": []}
         return r
 
     for ip in ("1.1.1.1", "2.2.2.2"):

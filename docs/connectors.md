@@ -52,7 +52,7 @@ Developers who run their own copy locally (stdio) can use the config in the READ
 
 ## Clients without OAuth
 
-The dashboard can create a patient token on request (**Connect AI** dialog). It is meant for a client that only supports a bearer token. A token gives access to that one patient. Treat it like a password. If it leaks, ask the maintainer to revoke it.
+The dashboard can create a patient token on request (**Connect AI** dialog). It is meant for a client that only supports a bearer token. A token gives access to that one patient. Treat it like a password. These `onco_` tokens are legacy: they keep working, and where the **Apps and keys** panel is switched on you can see and revoke them there. The panel creates read-only builder keys (`ofk_live_…`) instead: one patient, at most 90 days, shown once, revocable at any time.
 
 ## Troubleshooting
 

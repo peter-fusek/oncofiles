@@ -25,12 +25,12 @@ _NOW = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
 _LEAD_SELECT = (
     "SELECT id, patient_id, "
     + ", ".join(LEAD_COLUMNS)
-    + ", version, created_at, updated_at, updated_via FROM outreach_leads"
+    + ", version, created_at, updated_at, updated_via, updated_by FROM outreach_leads"
 )
 _MESSAGE_SELECT = (
     "SELECT id, lead_id, "
     + ", ".join(MESSAGE_COLUMNS)
-    + ", created_at, created_via FROM outreach_messages"
+    + ", created_at, created_via, created_by FROM outreach_messages"
 )
 
 
@@ -124,18 +124,22 @@ class OutreachMixin(DatabaseBase):
                 return dict(row)
         return None
 
-    async def outreach_last_messages(self, *, patient_id: str) -> dict[int, dict]:
-        """lead id -> its latest message (by date, then id)."""
+    async def outreach_messages_by_lead(self, *, patient_id: str) -> dict[int, list[dict]]:
+        """lead id -> every message of that lead, oldest first (by date, then id)."""
         async with self.db.execute(
             f"{_MESSAGE_SELECT} WHERE patient_id = ? ORDER BY lead_id, message_date, id",
             (patient_id,),
         ) as cur:
             rows = [dict(r) for r in await cur.fetchall()]
-        return {r["lead_id"]: r for r in rows}
+        out: dict[int, list[dict]] = {}
+        for r in rows:
+            out.setdefault(r["lead_id"], []).append(r)
+        return out
 
     async def outreach_events(self, *, patient_id: str, lead_id: int) -> list[dict]:
         async with self.db.execute(
-            "SELECT id, lead_id, message_id, action, actor, version, fields_json, created_at "
+            "SELECT id, lead_id, message_id, action, actor, actor_hash, version, fields_json, "
+            "created_at "
             "FROM outreach_events WHERE patient_id = ? AND lead_id = ? ORDER BY id",
             (patient_id, int(lead_id)),
         ) as cur:

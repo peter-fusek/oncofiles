@@ -96,21 +96,27 @@ def clean_diary_text(value: str | None) -> str:
     return _CONTROL_RE.sub("", value.replace("\r\n", "\n").replace("\r", "\n"))
 
 
-def _error(message: str, code: str = "invalid") -> str:
-    return json.dumps({"error": message, "code": code})
+def _error(code: str = "invalid") -> str:
+    """A refusal as a closed reason code of ``mcp_errors.REASONS`` (#1415)."""
+    return json.dumps({"error": code})
 
 
 def _not_found(entry_id: int) -> str:
-    return _error(f"Diary entry not found: {entry_id}", "not_found")
+    return _error("not_found")
+
+
+class _SlugRequiredError(ValueError):
+    """An admin called a diary tool without ``patient_slug``."""
 
 
 async def _diary_patient(ctx: Context, patient_slug: str | None) -> str:
-    """Resolve the diary's patient. Admins must name one (no global diary)."""
+    """Resolve the diary's patient. Admins must name one (no global diary).
+
+    #1415: the ACL refusal of ``_resolve_patient_id`` is raised (the envelope
+    keeps its prefix); only the missing slug is answered by the tools, as a code.
+    """
     if _is_admin_caller() and not patient_slug:
-        raise ValueError(
-            "Admin callers must pass patient_slug=<slug>: the session diary is "
-            "per patient and has no implicit admin scope."
-        )
+        raise _SlugRequiredError("patient_slug_required")
     return await _resolve_patient_id(patient_slug, ctx)
 
 
@@ -246,34 +252,29 @@ async def log_conversation(
     db = _get_db(ctx)
     try:
         pid = await _diary_patient(ctx, patient_slug)
+    except _SlugRequiredError:
+        return _error("patient_slug_required")
+    try:
         parsed_date = _parse_date(entry_date) or date.today()
         parsed_tags = _parse_tags(tags)
         parsed_doc_ids = _parse_document_ids(document_ids)
-    except ValueError as e:
-        return _error(str(e))
+    except ValueError:
+        return _error("invalid_input")
 
     if participant not in DIARY_PARTICIPANTS:
-        return _error(
-            f"Invalid participant {participant!r}. Use one of: {', '.join(DIARY_PARTICIPANTS)}."
-        )
+        return _error("invalid_value")
     if entry_type not in DIARY_ENTRY_TYPES:
-        return _error(
-            f"Invalid entry_type {entry_type!r}. Use one of: {', '.join(DIARY_ENTRY_TYPES)}."
-        )
+        return _error("invalid_value")
 
     clean_title = clean_diary_text(title).strip()
     clean_content = clean_diary_text(content).strip()
     if not clean_title or not clean_content:
-        return _error("title and content must not be empty.")
+        return _error("invalid_input")
     if len(clean_title) > DIARY_MAX_TITLE_CHARS:
-        return _error(f"title is longer than {DIARY_MAX_TITLE_CHARS} characters.", "too_large")
+        return _error("too_long")
     size = len(clean_content.encode("utf-8"))
     if size > DIARY_MAX_CONTENT_BYTES:
-        return _error(
-            f"content is {size} bytes; the limit is {DIARY_MAX_CONTENT_BYTES} bytes per entry. "
-            "Split it into several entries or summarise it.",
-            "too_large",
-        )
+        return _error("too_long")
 
     if parsed_doc_ids:
         owned = await db.get_documents_by_ids(set(parsed_doc_ids), patient_id=pid)
@@ -282,14 +283,10 @@ async def log_conversation(
         ]
         if missing:
             # Same answer for "another patient's" and "does not exist" (#499).
-            return _error(f"Document(s) not found for this patient: {missing}", "not_found")
+            return _error("not_found")
 
     if await _entries_today(db, pid) >= DIARY_MAX_ENTRIES_PER_DAY:
-        return _error(
-            f"Daily limit reached: at most {DIARY_MAX_ENTRIES_PER_DAY} diary entries per "
-            "patient per day. Summarise into fewer entries or continue tomorrow.",
-            "rate_limited",
-        )
+        return _error("daily_limit")
 
     entry = ConversationEntry(
         entry_date=parsed_date,
@@ -378,8 +375,8 @@ async def delete_conversation(
     db = _get_db(ctx)
     try:
         pid = await _diary_patient(ctx, patient_slug)
-    except ValueError as e:
-        return _error(str(e))
+    except _SlugRequiredError:
+        return _error("patient_slug_required")
     actor = _caller_email() or "mcp"
     if not await db.delete_conversation_entry(entry_id, patient_id=pid, deleted_by=actor):
         return _not_found(entry_id)
@@ -406,12 +403,12 @@ async def restore_conversation(
     db = _get_db(ctx)
     try:
         pid = await _diary_patient(ctx, patient_slug)
-    except ValueError as e:
-        return _error(str(e))
+    except _SlugRequiredError:
+        return _error("patient_slug_required")
     actor = _caller_email() or "mcp"
     restored = await db.restore_conversation_entry(entry_id, patient_id=pid, restored_by=actor)
     if restored is None:
-        return _error(f"Diary entry {entry_id} is not in the trash.", "not_found")
+        return _error("not_found")
     return json.dumps(
         {
             "restored": True,
@@ -460,6 +457,9 @@ async def search_conversations(
     db = _get_db(ctx)
     try:
         pid = await _diary_patient(ctx, patient_slug)
+    except _SlugRequiredError:
+        return _error("patient_slug_required")
+    try:
         parsed_tags = [t.strip() for t in tags.split(",") if t.strip()] if tags else None
         page = max(1, min(int(limit), DIARY_SEARCH_MAX_LIMIT))
         skip = max(0, min(int(offset), DIARY_SEARCH_MAX_OFFSET))
@@ -474,8 +474,8 @@ async def search_conversations(
             limit=page + 1,
             offset=skip,
         )
-    except (ValueError, TypeError) as e:
-        return _error(str(e))
+    except (ValueError, TypeError):
+        return _error("invalid_input")
     async with query_slot("search_conversations"):
         entries = await db.search_conversation_entries(query, patient_id=pid)
     update_peak_rss()
@@ -516,8 +516,8 @@ async def get_conversation(ctx: Context, entry_id: int, patient_slug: str | None
     db = _get_db(ctx)
     try:
         pid = await _diary_patient(ctx, patient_slug)
-    except ValueError as e:
-        return _error(str(e))
+    except _SlugRequiredError:
+        return _error("patient_slug_required")
     # The SQL filter on patient_id is the isolation boundary (#499): a foreign
     # or deleted id is simply "not found".
     entry = await db.get_conversation_entry(entry_id, patient_id=pid)
@@ -582,8 +582,8 @@ async def get_journey_timeline(
     try:
         parsed_from = _parse_date(date_from)
         parsed_to = _parse_date(date_to)
-    except ValueError as e:
-        return json.dumps({"error": str(e)})
+    except ValueError:
+        return json.dumps({"error": "invalid_date"})
     db = _get_db(ctx)
     patient_id = await _resolve_patient_id(patient_slug, ctx)
     limit = min(limit, 500)
@@ -867,14 +867,14 @@ async def get_conversation_stats(
         parsed_from = _parse_date(date_from)
         parsed_to = _parse_date(date_to)
         top_tags_limit = max(1, min(int(top_tags_limit or 20), 100))
-    except (ValueError, TypeError) as e:
-        return _error(str(e))
+    except (ValueError, TypeError):
+        return _error("invalid_input")
 
     db = _get_db(ctx)
     try:
         pid = await _diary_patient(ctx, patient_slug)
-    except ValueError as e:
-        return _error(str(e))
+    except _SlugRequiredError:
+        return _error("patient_slug_required")
 
     conds = ["patient_id = ?", "deleted_at IS NULL"]
     params: list[str] = [pid]

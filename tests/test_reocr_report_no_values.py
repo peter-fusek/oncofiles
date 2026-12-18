@@ -93,6 +93,9 @@ COUNT_KEYS = {
     "unverified_facts", "backup", "lost_codes", "lost_count",
     # #806: rounded floats and page numbers
     "word_overlap", "page_ink", "blank_pages", "retried_pages",
+    # #831: counts, and a {masked shape: count} map whose keys are checked to hold
+    # no digit but 9 and no letter but a (test_report_job_and_log_carry_no_values)
+    "lost_dates_plausible", "lost_dates_implausible", "lost_date_shapes",
 }  # fmt: skip
 
 _DMY = r"\b(?P<d>\d\d?)\.\s?(?P<m>\d\d?)\.\s?(?P<y>\d{4})\b"
@@ -232,6 +235,12 @@ async def test_report_job_and_log_carry_no_values(db, vocab, caplog, dry_run):
         assert {"word_overlap", "page_ink", "page_text_layer", "blank_pages",
                 "retried_pages"} <= set(d)  # fmt: skip
         assert any(p.get("retry") and p.get("thinking") == "off" for p in d["llm_passes"])
+        # #831: lost-date shapes are masks, never values: no digit but 9, no letter but a
+        for shape in d["lost_date_shapes"]:
+            assert not re.search(r"[0-8]|[^\W\d_a]", shape), shape
+        assert isinstance(d["lost_dates_plausible"], int)
+        assert isinstance(d["lost_dates_implausible"], int)
+    assert by_name["SynthKontrolaBeta.pdf"].lost_date_shapes == {"dd.dd.dddd".replace("d", "9"): 1}
     assert _leaks(_LOG_COUNTS.sub(" ", logged), sensitive) == []
 
 

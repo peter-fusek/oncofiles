@@ -141,7 +141,7 @@ def test_verifier_converts_every_spelling(vocab, label, code, value, unit):  # n
     assert fact["code"] == code
     assert fact["value_canonical"] == fact["value_num"] == float(value)
     assert fact["verification"] == "machine", reasons
-    assert fact["metadata"]["verifier"] == verifier.VERIFIER_VERSION == 10
+    assert fact["metadata"]["verifier"] == verifier.VERIFIER_VERSION >= 10  # 11: #1426
 
 
 def test_verifier_other_units_still_unconvertible(vocab):  # noqa: F811

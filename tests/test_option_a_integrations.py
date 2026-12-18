@@ -280,11 +280,10 @@ async def test_search_emails_non_admin_foreign_slug_denied(db: Database):
     tok_email = _verified_caller_email.set("jana-caregiver@example.com")
     ctx = _StubCtx(db)
     try:
-        result = json.loads(await integrations.search_emails(ctx, patient_slug=SECOND_SLUG))
-        # The error key carries the ACL-gate denial message; no email payload.
-        assert "error" in result
-        assert "access denied" in result["error"].lower()
-        assert "emails" not in result
+        # #1415: the ACL-gate denial is raised (the MCP envelope keeps its
+        # prefix); no email payload is ever returned.
+        with pytest.raises(ValueError, match="access denied"):
+            await integrations.search_emails(ctx, patient_slug=SECOND_SLUG)
     finally:
         _verified_caller_is_admin.reset(tok_admin)
         _verified_patient_id.reset(tok_pid)

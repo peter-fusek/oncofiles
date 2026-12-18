@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import re
 import sqlite3
 import uuid
@@ -408,15 +409,33 @@ async def build(path: str | Path) -> dict:
     return counts
 
 
+async def build_replacing(path: str | Path) -> dict:
+    """The play cell's start (#1411 review): build a fresh copy under a new
+    ``<path>.building-<random>`` name and atomically move it onto ``path``, so a
+    restart inside one container gives the same file again. Nothing is
+    deleted (#734): the target is replaced by ``os.replace``, and an
+    interrupted build only leaves its own uniquely named file on the tmpfs."""
+    target = Path(path)
+    staging = target.with_name(f"{target.name}.building-{uuid.uuid4().hex[:12]}")
+    counts = await build(staging)
+    os.replace(staging, target)
+    return counts
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m oncofiles.demo_seed",
         description="Build the deterministic play database of the invented demo patient.",
     )
     parser.add_argument("--db", required=True, help="path of the NEW SQLite file to create")
+    parser.add_argument(
+        "--replace",
+        action="store_true",
+        help="build next to the target and atomically replace it (play cell entrypoint)",
+    )
     args = parser.parse_args(argv)
     try:
-        counts = asyncio.run(build(args.db))
+        counts = asyncio.run(build_replacing(args.db) if args.replace else build(args.db))
     except FileExistsError as exc:
         parser.error(str(exc))
     print(" ".join(f"{k}={v}" for k, v in sorted(counts.items())))

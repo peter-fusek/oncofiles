@@ -89,6 +89,15 @@ USER_TOOLS: frozenset[str] = frozenset(
         "exercise_program",
         # what is new since the last visit, facts only (#1258)
         "visit_brief",
+        # consumer DNA test results, read-only, personal use behind a switch (#1458)
+        "genetic_predispositions",
+        # care workspace (#1496): agent rules
+        "agent_rules",
+        "agent_rules_import",
+        "agent_rules_upsert",
+        "doctor_questions_import",
+        "doctor_questions_summary",
+        "doctor_questions_upsert",
         # outreach CRM: leads + communication history, records only (#1175)
         "outreach_list",
         "outreach_get",
@@ -98,6 +107,13 @@ USER_TOOLS: frozenset[str] = frozenset(
         "outreach_add_message",
         "outreach_set_stage",
         "outreach_import",
+        # artifact registry: builders' artifacts per patient (#1408; hidden
+        # while ARTIFACT_REGISTRY_ENABLED is off, FEATURE_GATED_TOOLS)
+        "artifact_register",
+        "artifact_list",
+        "artifact_get",
+        "artifact_add_version",
+        "artifact_archive",
         # clinical records
         "add_clinical_record",
         "add_clinical_record_note",
@@ -233,6 +249,7 @@ OPERATOR_TOOLS: frozenset[str] = frozenset(
         "erase_patient",
         # one-off lifecycle e-mail to one named patient (#1136)
         "lifecycle_send",
+        "dtc_genetics_import",
         # one-off test of the weekly adoption digest (#709)
         "adoption_digest_send",
         # #1353: propose links from prescribed exercises to the patient's videos
@@ -285,6 +302,32 @@ def visible_on_user_surface(name: str) -> bool:
     return name in USER_TOOLS
 
 
+def _artifact_registry_enabled() -> bool:
+    from oncofiles.artifacts import enabled
+
+    return enabled()
+
+
+# Tools behind a runtime feature switch: while the switch is off they are
+# hidden on EVERY surface (``tools/list`` and ``get_tool``, so a call is
+# "unknown tool"), and the tools refuse by themselves too (#1408).
+FEATURE_GATED_TOOLS: dict[str, Callable[[], bool]] = {
+    name: _artifact_registry_enabled
+    for name in (
+        "artifact_register",
+        "artifact_list",
+        "artifact_get",
+        "artifact_add_version",
+        "artifact_archive",
+    )
+}
+
+
+def feature_hidden(name: str) -> bool:
+    gate = FEATURE_GATED_TOOLS.get(name)
+    return gate is not None and not gate()
+
+
 # ── titles and hints for the connector directories (#1256) ────────────────────
 # Every user tool gets a human title, and every tool an explicit behaviour hint.
 # A tool that set no hints of its own (the write and bulk-export tools, on
@@ -293,6 +336,11 @@ def visible_on_user_surface(name: str) -> bool:
 # they keep asking for a manual Allow. A new user tool needs a title here
 # (tests/test_1256_tool_titles.py).
 USER_TOOL_TITLES: dict[str, str] = {
+    "artifact_add_version": "Record a new artifact version",
+    "artifact_archive": "Archive an artifact",
+    "artifact_get": "Get a registered artifact",
+    "artifact_list": "List my apps and artifacts",
+    "artifact_register": "Register an artifact",
     "add_clinical_record": "Add a clinical record",
     "add_clinical_record_note": "Add a note to a clinical record",
     "add_treatment_event": "Add a treatment event",
@@ -311,6 +359,7 @@ USER_TOOL_TITLES: dict[str, str] = {
     "encounter_detail": "Visit detail",
     "exercise_program": "Exercise program from the therapist",
     "visit_brief": "What is new since the last visit",
+    "genetic_predispositions": "Consumer DNA test results",
     "export_document_package": "Export a document package",
     "export_manifest": "Export the document list",
     "export_patient_summary": "Export a patient summary",
@@ -346,6 +395,12 @@ USER_TOOL_TITLES: dict[str, str] = {
     "list_patients": "List my patients",
     "list_trash": "List the trash",
     "log_conversation": "Save a session to the diary",
+    "agent_rules": "Agent rules for this patient",
+    "agent_rules_import": "Import agent rules",
+    "agent_rules_upsert": "Add or update an agent rule",
+    "doctor_questions_import": "Import questions for the doctor",
+    "doctor_questions_summary": "Questions for the doctor",
+    "doctor_questions_upsert": "Add or update a question for the doctor",
     "outreach_add_message": "Record an outreach message",
     "outreach_due": "Outreach leads due for action",
     "outreach_get": "Get an outreach lead",
@@ -428,16 +483,18 @@ def with_meta(tool):
 
 
 class ToolSurfaceTransform(Transform):
-    """Hide operator (and unclassified) tools from every non-ops request."""
+    """Hide operator (and unclassified) tools from every non-ops request, and
+    feature-gated tools from every request while their switch is off."""
 
     async def list_tools(self, tools: Sequence) -> Sequence:
+        tools = [t for t in tools if not feature_hidden(t.name)]
         if ops_surface_active():
             return [with_meta(t) for t in tools]
         return [with_meta(t) for t in tools if visible_on_user_surface(t.name)]
 
     async def get_tool(self, name, call_next, *, version=None):
         tool = await call_next(name, version=version)
-        if tool is None:
+        if tool is None or feature_hidden(tool.name):
             return None
         if ops_surface_active() or visible_on_user_surface(tool.name):
             return with_meta(tool)

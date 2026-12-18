@@ -23,7 +23,9 @@ by re-extraction (``replace_document_facts``) and count in statistics.
   activity_log row carries ``actor: via_assistant`` + ``client_kind``, the
   Drive journal ``by`` is ``asst-…`` and the label says "via an AI assistant"
   (``fact_labels.review_channel``), never "by a person". The DB
-  ``verification`` values stay ``verified`` / ``corrected``.
+  ``verification`` values stay ``verified`` / ``corrected``. The same agent is
+  recorded by ``confirm_lesion_link`` (``lesion_link_reviews.decided_by``,
+  journal ``by`` ``asst-…``) and the outreach tools (#1414).
 * #1052: for a fact on a curated mirror row the review is also journaled into
   the source document's Drive sidecar (front-matter key ``fact_review``,
   ``curated/fact_review_journal.py``) through the ``fact_review_outbox``; the
@@ -146,8 +148,13 @@ def _fact_view(row: dict | None) -> dict | None:
     return None if row is None else {k: row.get(k) for k in _FACT_KEYS}
 
 
-async def _run(ctx, tool: str, fact_id, patient_slug, action) -> str:
-    """Resolve the patient, run ``action(db, pid, agent)``, log the call."""
+async def _run(ctx, tool: str, fact_id, patient_slug, action, *, human_only=False) -> str:
+    """Resolve the patient, run ``action(db, pid, agent)``, log the call.
+
+    ``human_only`` (verify / correct, #1392): a fact an assistant entered
+    (``fact_labels.is_assistant``) is never confirmed or corrected through an
+    assistant; the answer is ``human_approval_required`` and nothing changes.
+    """
     started = time.monotonic()
     db = _get_db(ctx)
     inputs = {"fact_id": fact_id}
@@ -158,6 +165,24 @@ async def _run(ctx, tool: str, fact_id, patient_slug, action) -> str:
         await _log(ctx, db, pid="", tool=tool, inputs=inputs, outputs={}, status="denied",
                    started=started, channel=channel)  # fmt: skip
         raise
+    if human_only:
+        from oncofiles.fact_labels import is_assistant
+
+        target = await db.find_reviewable_fact(fact_id, patient_id=pid)
+        if target is not None and is_assistant(target.get("extracted_by")):
+            await _log(ctx, db, pid=pid, tool=tool, inputs=inputs,
+                       outputs={"error": "human_approval_required"}, status="denied",
+                       started=started, channel=channel)  # fmt: skip
+            return json.dumps(
+                {
+                    "error": "human_approval_required",  # human_only.HUMAN_APPROVAL_REQUIRED
+                    "fact_id": fact_id,
+                    "detail": (
+                        "An assistant entered this record. An assistant cannot confirm or "
+                        "correct it; it stays marked as entered by the assistant, not verified."
+                    ),
+                }
+            )
     agent = _review_agent()
     try:
         result = await action(db, pid, agent)
@@ -239,7 +264,9 @@ async def verify_fact(
     Use after a person checked the value against the original (``document_detail``
     or ``view_document`` shows the source page and the evidence line). Verified
     facts are kept on re-extraction and count in statistics. A corrected fact is
-    already human-entered and is left as is.
+    already human-entered and is left as is. A fact an assistant entered
+    (``method`` assistant) is never verified through an assistant: the answer
+    is ``human_approval_required`` and nothing changes.
 
     Args:
         fact_id: The fact's integer id (``id`` in fact_series / document_detail),
@@ -251,7 +278,7 @@ async def verify_fact(
     async def action(db, pid, agent):
         return await db.verify_fact(fact_id, patient_id=pid, agent_user=agent, note=note)
 
-    return await _run(ctx, "verify_fact", fact_id, patient_slug, action)
+    return await _run(ctx, "verify_fact", fact_id, patient_slug, action, human_only=True)
 
 
 async def unverify_fact(
@@ -292,7 +319,9 @@ async def correct_fact(
     The old version is soft-deleted (kept in the audit trail) and a new version
     is created with verification='corrected', the next version_id, the same
     stable id and the same source document, page and evidence line. Give
-    ``value_num`` OR ``value_text`` (or neither, to fix only unit/date).
+    ``value_num`` OR ``value_text`` (or neither, to fix only unit/date). A fact
+    an assistant entered (``method`` assistant) is never corrected through an
+    assistant: the answer is ``human_approval_required`` and nothing changes.
 
     Args:
         fact_id: The fact's integer id or its stable ``fhir_id``.
@@ -310,7 +339,7 @@ async def correct_fact(
             value_text=value_text, unit=unit, occurred_at=occurred_at,
         )  # fmt: skip
 
-    return await _run(ctx, "correct_fact", fact_id, patient_slug, action)
+    return await _run(ctx, "correct_fact", fact_id, patient_slug, action, human_only=True)
 
 
 async def confirm_lesion_link(
@@ -382,7 +411,7 @@ async def confirm_lesion_link(
                 later_key=link.later.key, earlier_fact_uuid=link.earlier.fact_id,
                 later_fact_uuid=link.later.fact_id, earlier_document_id=link.earlier.document_id,
                 later_document_id=link.later.document_id, decision=decision,
-                proposed_as=link.rule, match_reason=link.match_reason, decided_by=_agent_user(),
+                proposed_as=link.rule, match_reason=link.match_reason, decided_by=_review_agent(),
                 supersede_ids=[i for i in link.review_ids if i is not None],
             )  # fmt: skip
         except ValueError as exc:
@@ -391,7 +420,7 @@ async def confirm_lesion_link(
                        status="error", started=started)  # fmt: skip
             return json.dumps({"error": "invalid_input", "link_id": link_id})
         status = decision
-        drive_journal = await _journal_lesion(db, pid, review_id, _agent_user())
+        drive_journal = await _journal_lesion(db, pid, review_id, _review_agent())
         resolved = await resolved_now()
         link = resolved.by_id.get(link.link_id, link)
     track = resolved.track_of.get(link.later.row_id)

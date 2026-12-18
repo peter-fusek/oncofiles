@@ -22,7 +22,7 @@ from starlette.testclient import TestClient
 from oncofiles import lifecycle_mail, mail_assets, server
 
 IMG = re.compile(r'<img src="([^"]+)" width="(\d+)" alt="([^"]*)"')
-MAX_TOTAL_BYTES = 300_000
+MAX_TOTAL_BYTES = 600_000  # five pictures at twice the shown size (retina)
 
 
 @pytest.fixture(autouse=True)

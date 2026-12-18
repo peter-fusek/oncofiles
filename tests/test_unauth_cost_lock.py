@@ -34,6 +34,7 @@ from __future__ import annotations
 import ast
 from collections import defaultdict
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 
@@ -120,7 +121,15 @@ AUTH_GATES = {"_check_dashboard_auth", "_require_admin", "_check_bearer"}
 # allowed is the bare name ``request``. Nothing else may sit in that ``if``.
 # #1316: ``_gmail_hidden`` reads only GMAIL_CALENDAR_ENABLED (no header either).
 # #1306: ``_withings_hidden`` reads only the WITHINGS_* env and HOLDING_STORE_SECRET.
-FEATURE_OFF_CHECKS = {"_chat_hidden", "_gmail_hidden", "_withings_hidden"}
+# #1386: ``_builder_keys_hidden`` reads only BUILDER_KEYS_ENABLED.
+# #1455: ``_dtc_genetics_hidden`` reads only DTC_GENETICS_ENABLED and HOLDING_STORE_SECRET.
+FEATURE_OFF_CHECKS = {
+    "_chat_hidden",
+    "_gmail_hidden",
+    "_withings_hidden",
+    "_builder_keys_hidden",
+    "_dtc_genetics_hidden",
+}
 
 # ── allowlists (may only shrink) ─────────────────────────────────────────
 
@@ -191,6 +200,10 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     ("/oncology", "oncology_page"): "static HTML",
     ("/navody/ezk", "ezk_guide_sk"): "static HTML (#1248)",
     ("/guides/ezk", "ezk_guide_en"): "static HTML (#1248)",
+    ("/docs/builders", "builders_docs_en"): "static HTML from constants (#1392)",
+    ("/dokumentacia/pre-tvorcov", "builders_docs_sk"): "static HTML from constants (#1392)",
+    ("/docs/builders.md", "builders_docs_en_md"): "static Markdown from constants (#1392)",
+    ("/dokumentacia/pre-tvorcov.md", "builders_docs_sk_md"): "static Markdown (#1392)",
     ("/eu", "eu_page"): "static HTML",
     ("/sk", "sk_page"): "static HTML",
     ("/manifest.json", "manifest_json"): "static JSON",
@@ -1121,7 +1134,7 @@ async def test_oauth_authorize_allows_caregiver_cookie(http_mode, db, monkeypatc
     )
     resp = await server.oauth_authorize(req)
     assert resp.status_code in (302, 307), resp.status_code
-    assert "accounts.google.com" in resp.headers["location"]
+    assert urlparse(resp.headers["location"]).hostname == "accounts.google.com"
 
 
 async def test_logout_never_revokes_a_forged_token(http_mode, db):

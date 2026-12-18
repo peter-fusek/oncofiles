@@ -160,6 +160,19 @@ def viewer_grants_for_caller() -> dict[str, int]:
     return dict(_verified_viewer_grants.get())
 
 
+# #1386: the builder key (``ofk_live_``) of the current request, set by
+# verify_token; None for every other auth path. Carries the key id, the one
+# patient and the scope, never the key.
+_verified_builder_key: contextvars.ContextVar[object | None] = contextvars.ContextVar(
+    "verified_builder_key", default=None
+)
+
+
+def builder_key_for_caller():
+    """The current request's ``builder_keys.BuilderKey``, or None."""
+    return _verified_builder_key.get()
+
+
 # #709: which MCP client the verified token belongs to (a code of
 # ``usage.CLIENT_KINDS``), set by verify_token: ``bearer`` for the static and
 # the onco_ patient tokens, for an OAuth token derived from the client's
@@ -525,6 +538,24 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         _verified_auth_method.set("")
         _verified_client_kind.set("")
         _verified_viewer_grants.set(())
+        _verified_builder_key.set(None)
+
+        # 0. Builder keys (#1386): anything in the ofk_ family takes this path
+        # only; every refusal (bad shape or checksum, test key, unknown,
+        # revoked, expired, former caregiver, switch off) is None = one 401.
+        from oncofiles import builder_keys
+
+        if builder_keys.looks_like_builder_key(token):
+            if not self._db:
+                return None
+            key = await builder_keys.authenticate(self._db, token)
+            if key is None:
+                return None
+            _verified_patient_id.set(key.patient_id)
+            _verified_auth_method.set("builder_key")
+            _verified_client_kind.set("bearer")
+            _verified_builder_key.set(key)
+            return AccessToken(token=token, client_id=f"key:{key.key_id}", scopes=[])
 
         # 1. Static bearer token (Claude Desktop, dev) — implicit admin scope
         if self._bearer_token and hmac.compare_digest(token.encode(), self._bearer_token.encode()):

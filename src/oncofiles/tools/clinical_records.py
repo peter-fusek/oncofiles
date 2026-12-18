@@ -80,7 +80,7 @@ async def add_clinical_record(
             'mcp-claude', 'mcp-chatgpt', 'import-*'. Shapes the audit trail.
         param: Parameter name — 'CEA', 'KRAS', 'Oxaliplatin', 'BRCA1'.
         value_num: Numeric value (labs, doses, sizes).
-        value_text: Text value ('wild-type', 'G12S', 'pT3N1M0').
+        value_text: Text value ('wild-type', 'G12S', 'positive').
         unit: Unit string — 'ng/mL', 'mg/m2', 'mm'.
         status: Clinical status — 'active' | 'resolved' | 'suspected' | 'confirmed' |
             'normal' | 'abnormal' | 'high' | 'low'.

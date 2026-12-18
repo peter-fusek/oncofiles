@@ -254,8 +254,13 @@ assert set(SPECS) == set(ErrorCode)  # noqa: S101 - every code has its texts
 # a tool module returns a literal code that is not listed.
 REASONS: dict[str, ErrorCode] = {
     # not found (an unknown and a foreign id answer the same)
+    "archived": E.PRECONDITION_FAILED,
     "demo_read_only": E.TOOL_NOT_AVAILABLE,
     "feature_disabled": E.FEATURE_DISABLED,
+    "patient_not_allowed": E.FEATURE_DISABLED,  # #1456: patient not on the allowlist
+    "file_not_found": E.NOT_FOUND,  # #1456: operator import file missing
+    "bad_file_name": E.INVALID_PARAMETER,  # #1456: not a plain file name
+    "invalid_capture": E.INVALID_PARAMETER,  # #1456: a DTC capture file refused
     "human_approval_required": E.HUMAN_APPROVAL_REQUIRED,
     "key_scope_insufficient": E.SCOPE_INSUFFICIENT,
     "not_found": E.NOT_FOUND,
@@ -269,6 +274,9 @@ REASONS: dict[str, ErrorCode] = {
     "no_matching_documents": E.NOT_FOUND,
     "no_matching_questions": E.NOT_FOUND,
     "no_candidate": E.NOT_FOUND,
+    # patient (#1415: the codes of the converted free-text returns)
+    "patient_not_accessible": E.PATIENT_NOT_ACCESSIBLE,
+    "patient_slug_required": E.PATIENT_REQUIRED,
     # invalid input
     "invalid": E.INVALID_PARAMETER,
     "invalid_input": E.INVALID_PARAMETER,
@@ -294,11 +302,27 @@ REASONS: dict[str, ErrorCode] = {
     "birth_number": E.INVALID_PARAMETER,
     "private_contact": E.INVALID_PARAMETER,
     "clinical_value": E.INVALID_PARAMETER,
+    "invalid_base64": E.INVALID_PARAMETER,
+    "invalid_category": E.INVALID_PARAMETER,
+    "invalid_date": E.INVALID_PARAMETER,
+    "invalid_folder_id": E.INVALID_PARAMETER,
+    "not_a_folder": E.INVALID_PARAMETER,
+    "file_too_large": E.INVALID_PARAMETER,
+    "token_exchange_failed": E.INVALID_PARAMETER,
+    "folder_owner_unknown": E.INVALID_PARAMETER,
+    "override_on_write": E.INVALID_PARAMETER,
+    "query_rejected": E.INVALID_PARAMETER,
     # state
     "conflict": E.VERSION_CONFLICT,
     "not_in_review": E.PRECONDITION_FAILED,
     "no_sidecar": E.PRECONDITION_FAILED,
     "hard_check": E.PRECONDITION_FAILED,
+    "not_in_trash": E.PRECONDITION_FAILED,
+    "already_assigned": E.PRECONDITION_FAILED,
+    "container_folder": E.PRECONDITION_FAILED,
+    "no_text": E.PRECONDITION_FAILED,
+    "no_birth_date": E.PRECONDITION_FAILED,
+    "no_other_folder": E.PRECONDITION_FAILED,
     "busy": E.BUSY,
     "export_busy": E.BUSY,
     "stopping": E.BUSY,
@@ -310,14 +334,24 @@ REASONS: dict[str, ErrorCode] = {
     "onboarding_closed": E.NOT_PERMITTED,
     "legacy_sync_admin_only": E.NOT_PERMITTED,
     "drive_upload_refused": E.NOT_PERMITTED,
+    "google_link_refused": E.NOT_PERMITTED,
+    "folder_not_accessible": E.NOT_PERMITTED,
+    "permission_denied": E.NOT_PERMITTED,
     # connections and switches
     "drive_not_connected": E.NOT_CONNECTED,
     "needs_reauth": E.NOT_CONNECTED,
     "not_curated": E.NOT_CONNECTED,
+    "no_sync_folder": E.NOT_CONNECTED,
+    "auth_failed": E.NOT_CONNECTED,
+    "folder_not_found": E.NOT_CONNECTED,
     "source_disabled": E.FEATURE_DISABLED,
+    "oauth_not_configured": E.FEATURE_DISABLED,
+    "cloud_ai_disabled": E.FEATURE_DISABLED,
+    "local_model_not_configured": E.FEATURE_DISABLED,
     "deprecated": E.TOOL_NOT_AVAILABLE,
     # limits and content
     "daily_limit": E.QUOTA_EXCEEDED,
+    "document_limit": E.QUOTA_EXCEEDED,
     "raw_genotype_excluded": E.CONTENT_EXCLUDED,
     "rate_limited": E.RATE_LIMITED,
     "body_too_large": E.REQUEST_TOO_LARGE,
@@ -325,10 +359,17 @@ REASONS: dict[str, ErrorCode] = {
     "drive_failed": E.TEMPORARILY_UNAVAILABLE,
     "google_failed": E.TEMPORARILY_UNAVAILABLE,
     "network_unavailable": E.TEMPORARILY_UNAVAILABLE,
+    "upload_failed": E.TEMPORARILY_UNAVAILABLE,
+    "download_failed": E.TEMPORARILY_UNAVAILABLE,
+    "drive_error": E.TEMPORARILY_UNAVAILABLE,
+    "clinical_trials_failed": E.TEMPORARILY_UNAVAILABLE,
+    "query_timeout": E.TEMPORARILY_UNAVAILABLE,
     "store_failed": E.INTERNAL_ERROR,
     "internal": E.INTERNAL_ERROR,
+    "sync_failed": E.INTERNAL_ERROR,
     "lab_fetch_failed": E.INTERNAL_ERROR,
     "query_db_execution_failed": E.INTERNAL_ERROR,
+    "pre_store_failed": E.INTERNAL_ERROR,
 }
 
 _REASON_SHAPE = re.compile(r"[a-z][a-z0-9_]{0,48}")

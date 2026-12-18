@@ -123,6 +123,11 @@ def _get_patient_id(*, required: bool = True) -> str:
 
         if pid in viewer_grants_for_caller() and not viewer_tool_allowed():
             pid = NO_PATIENT_ACCESS_SENTINEL
+        # #1386 second layer: a builder key outside its scope gets no patient.
+        from oncofiles.patient_middleware import builder_key_refusal
+
+        if builder_key_refusal() is not None:
+            pid = NO_PATIENT_ACCESS_SENTINEL
     if pid == NO_PATIENT_ACCESS_SENTINEL:
         if required:
             # Caller authenticated (OAuth or bearer) but we couldn't bind
@@ -222,6 +227,13 @@ async def _resolve_patient_id(
 
     if not patient_slug:
         return _get_patient_id(required=required)
+
+    # #1386 second layer (the patient middleware is the first): a builder key
+    # outside its scope resolves no patient (the same not-accessible error).
+    from oncofiles.patient_middleware import builder_key_refusal
+
+    if builder_key_refusal() is not None:
+        raise ValueError(_patient_not_accessible_message(patient_slug))
 
     db = _get_db(ctx)
     patient = await db.get_patient_by_slug(patient_slug)
@@ -416,7 +428,7 @@ def _check_ownership_or_admin(
     return None
 
 
-def _safe_error(exc: BaseException, category: str = "internal_error") -> dict[str, str]:
+def _safe_error(exc: BaseException, category: str = "internal") -> dict[str, str]:
     """Build a sanitized error payload for MCP tool responses (#489).
 
     Replaces `{"error": str(exc)}` patterns. Raw exception messages can
@@ -424,8 +436,8 @@ def _safe_error(exc: BaseException, category: str = "internal_error") -> dict[st
     or stack-frame fragments — per Felix Vítek's oncoteam#438 Bug 2 analysis
     and our parallel scan.
 
-    Returns a two-key dict: a stable `error` category (safe to match against
-    in clients) and the exception class name for debugging. Always logs the
+    Returns a two-key dict: a stable `error` category (a code of
+    ``mcp_errors.REASONS``, #1415) and the exception class name for debugging. Always logs the
     full exception server-side with stack trace.
 
     Usage:
@@ -442,15 +454,15 @@ def _cloud_ai_disabled_response() -> str | None:
     """JSON error for tools that need the Anthropic cloud, or None when it is available.
 
     #618: with CLOUD_AI_ENABLED off (the default) or without ANTHROPIC_API_KEY
-    these tools refuse up front with a clear message instead of failing per
-    document (or storing unprocessed data).
+    these tools refuse up front instead of failing per document (or storing
+    unprocessed data). #1415: the answer is the code ``cloud_ai_disabled``;
+    the reason sentence stays on the server.
     """
     from oncofiles.cloud_guard import cloud_ai_disabled_reason
 
-    reason = cloud_ai_disabled_reason()
-    if reason is None:
+    if cloud_ai_disabled_reason() is None:
         return None
-    return json.dumps({"error": reason, "kind": "CloudAIDisabledError"})
+    return json.dumps({"error": "cloud_ai_disabled", "kind": "CloudAIDisabledError"})
 
 
 def _assistant_actor(ctx: Context) -> tuple[str, dict]:
@@ -496,12 +508,28 @@ def _get_files(ctx: Context) -> FilesClient:
     return ctx.request_context.lifespan_context["files"]
 
 
+def _lifespan_fallback(ctx: Context, key: str):
+    """The lifespan Google client ``key``, but ONLY for the patient whose grant
+    it holds (security review 2026-12-15): any other patient without its own
+    clients gets None ("not connected"), never another patient's Google
+    identity. Without a resolved patient (stdio / operator) it is kept."""
+    lifespan = ctx.request_context.lifespan_context
+    if not isinstance(lifespan, dict):
+        return None
+    pid = _get_patient_id(required=False)
+    # Fail closed: with a resolved patient the clients go only to the patient
+    # the lifespan names as their owner (none named = nobody).
+    if pid and pid != lifespan.get("primary_patient_id"):
+        return None
+    return lifespan.get(key)
+
+
 async def _get_gdrive(ctx: Context) -> GDriveClient | None:
     """Get GDrive client for the current patient (per-patient isolation)."""
     clients = await _get_patient_clients(ctx)
     if clients:
         return clients[0]
-    return ctx.request_context.lifespan_context.get("gdrive")
+    return _lifespan_fallback(ctx, "gdrive")
 
 
 async def _get_gmail_client(ctx: Context):
@@ -509,7 +537,7 @@ async def _get_gmail_client(ctx: Context):
     clients = await _get_patient_clients(ctx)
     if clients:
         return clients[1]
-    return ctx.request_context.lifespan_context.get("gmail_client")
+    return _lifespan_fallback(ctx, "gmail_client")
 
 
 async def _get_calendar_client(ctx: Context):
@@ -517,7 +545,7 @@ async def _get_calendar_client(ctx: Context):
     clients = await _get_patient_clients(ctx)
     if clients:
         return clients[2]
-    return ctx.request_context.lifespan_context.get("calendar_client")
+    return _lifespan_fallback(ctx, "calendar_client")
 
 
 async def _get_patient_clients(ctx: Context) -> tuple | None:

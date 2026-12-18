@@ -395,6 +395,38 @@
  </div>
  </section>
 
+ <!-- #1386: Apps and keys (owner only; hidden while the server has builder keys off) -->
+ <section class="panel members-card" id="keys-card" hidden aria-labelledby="keys-title">
+ <div class="section-head">
+ <h2 id="keys-title" data-sk="Aplikácie a kľúče" data-en="Apps and keys">Aplikácie a kľúče</h2>
+ </div>
+ <p class="section-lead" data-sk="Kľúč aplikácie dovolí vášmu vlastnému skriptu alebo aplikácii (napríklad Claude Code) čítať záznamy tohto pacienta cez MCP, len na čítanie. Kľúč nikdy nič nepotvrdí ani nezmení. Kto ho má, môže záznamy čítať: nevkladajte ho do zdieľaného artefaktu ani do kódu na internete." data-en="A builder key lets your own script or app (for example Claude Code) read this patient's records over MCP, read-only. A key never confirms or changes anything. Whoever has it can read the records: never put it into a shared artifact or into code on the internet.">Kľúč aplikácie dovolí vášmu vlastnému skriptu alebo aplikácii (napríklad Claude Code) čítať záznamy tohto pacienta cez MCP, len na čítanie. Kľúč nikdy nič nepotvrdí ani nezmení. Kto ho má, môže záznamy čítať: nevkladajte ho do zdieľaného artefaktu ani do kódu na internete.</p>
+ <div class="members-invite">
+ <label for="key-label" class="sr-only" data-sk="Označenie kľúča" data-en="Label of the key">Označenie kľúča</label>
+ <input type="text" id="key-label" class="members-email" autocomplete="off" maxlength="40" placeholder="skript na notebooku" data-sk-placeholder="skript na notebooku" data-en-placeholder="laptop script">
+ <label for="key-expiry" class="sr-only" data-sk="Platnosť" data-en="Valid for">Platnosť</label>
+ <select id="key-expiry" class="members-lang">
+ <option value="7" data-sk="7 dní" data-en="7 days">7 dní</option>
+ <option value="30" selected data-sk="30 dní" data-en="30 days">30 dní</option>
+ <option value="90" data-sk="90 dní" data-en="90 days">90 dní</option>
+ </select>
+ <button type="button" class="copy-btn" id="key-create-btn" data-action="createBuilderKey" data-sk="Vytvoriť kľúč (len na čítanie)" data-en="Create key (read-only)">Vytvoriť kľúč (len na čítanie)</button>
+ </div>
+ <p class="inbound-terms" data-sk="Kľúč platí najviac 90 dní a len pre tohto pacienta." data-en="A key works for at most 90 days and only for this patient.">Kľúč platí najviac 90 dní a len pre tohto pacienta.</p>
+ <div id="key-new" class="inbound-row" hidden>
+ <code id="key-new-value" class="inbound-address"></code>
+ <div class="inbound-actions"><button type="button" class="copy-btn" data-action="copyBuilderKey" data-sk="Kopírovať" data-en="Copy">Kopírovať</button></div>
+ </div>
+ <p id="key-new-note" class="inbound-terms" hidden data-sk="Kľúč sa zobrazí len teraz; uložený je len jeho odtlačok." data-en="The key is shown only now; only its fingerprint is stored.">Kľúč sa zobrazí len teraz; uložený je len jeho odtlačok.</p>
+ <div id="keys-list" class="members-list"></div>
+ <div id="legacy-tokens-block" class="links-block" hidden>
+ <h3 data-sk="Staršie tokeny" data-en="Older tokens">Staršie tokeny</h3>
+ <p class="section-lead" data-sk="Tokeny onco_ zo staršieho okna Pripojiť AI. Fungujú ďalej, nové sa už nevytvárajú. Token, ktorý nepoužívate, zrušte." data-en="onco_ tokens from the older Connect AI dialog. They keep working, no new ones are created. Revoke a token you do not use.">Tokeny onco_ zo staršieho okna Pripojiť AI. Fungujú ďalej, nové sa už nevytvárajú. Token, ktorý nepoužívate, zrušte.</p>
+ <div id="legacy-tokens-list" class="members-list"></div>
+ </div>
+ <p id="keys-status" class="inbound-status" role="status" hidden></p>
+ </section>
+
  <!-- Documents -->
  <section class="docs-section" aria-labelledby="docs-title">
  <div class="section-head">
@@ -478,6 +510,27 @@
  <p class="section-lead" data-sk="Cviky, ako ich terapeut uviedol. Oncofiles cviky ani dávky neodporúča; pri pochybnosti sa opýtajte terapeuta. Neoverené položky skontrolujte a potvrďte alebo upravte." data-en="The exercises as the therapist gave them. Oncofiles does not recommend exercises or doses; ask the therapist about any doubt. Check unverified items, then confirm or edit them.">Cviky, ako ich terapeut uviedol. Oncofiles cviky ani dávky neodporúča; pri pochybnosti sa opýtajte terapeuta. Neoverené položky skontrolujte a potvrďte alebo upravte.</p>
  <div id="exercise-groups" class="exercise-groups"></div>
  <p id="exercise-status" class="inbound-status" role="status" hidden></p>
+ </section>
+
+ <!-- #1459: consumer DNA test results (personal use only; owner only, hidden while off or empty) -->
+ <section class="panel genetics-card" id="genetics-card" hidden aria-labelledby="genetics-title">
+ <div class="section-head">
+ <h2 id="genetics-title" data-sk="Spotrebiteľský DNA test" data-en="Consumer DNA test">Spotrebiteľský DNA test</h2>
+ </div>
+ <p class="section-lead genetics-note" id="genetics-note" data-sk="Výsledok spotrebiteľského DNA testu: predispozícia, nie diagnóza. Poraďte sa s lekárom." data-en="Consumer DNA test result: a predisposition, not a diagnosis. Discuss with a doctor.">Výsledok spotrebiteľského DNA testu: predispozícia, nie diagnóza. Poraďte sa s lekárom.</p>
+ <p class="genetics-meta" id="genetics-meta"></p>
+ <p class="genetics-legend"><span class="genetics-mark found" aria-hidden="true"></span><span data-sk="variant nájdený" data-en="variant found">variant nájdený</span> <span class="genetics-mark not-found" aria-hidden="true"></span><span data-sk="variant nenájdený" data-en="variant not found">variant nenájdený</span> <span class="genetics-mark other" aria-hidden="true"></span><span data-sk="iný výsledok" data-en="other result">iný výsledok</span></p>
+ <div id="genetics-groups" class="genetics-groups"></div>
+ </section>
+
+ <!-- #1408: the builder's registered apps and artifacts (hidden while off or empty) -->
+ <section class="panel artifacts-card" id="artifacts-card" hidden aria-labelledby="artifacts-title">
+ <div class="section-head">
+ <h2 id="artifacts-title" data-sk="Vaše aplikácie a artefakty" data-en="Your apps and artifacts">Vaše aplikácie a artefakty</h2>
+ </div>
+ <p class="section-lead" data-sk="Nástroje, ktoré ste si s AI postavili nad týmito záznamami a zaregistrovali cez pripojenie. Prístup im dáva vždy vaše prihlásenie, nie tento zoznam." data-en="Tools you built with AI over these records and registered through your connection. Access always comes from your sign-in, never from this list.">Nástroje, ktoré ste si s AI postavili nad týmito záznamami a zaregistrovali cez pripojenie. Prístup im dáva vždy vaše prihlásenie, nie tento zoznam.</p>
+ <ul id="artifacts-list" class="artifacts-list"></ul>
+ <p id="artifacts-status" class="inbound-status" role="status" hidden></p>
  </section>
 
  <!-- One event log (replaces Recent Syncs, the reconciliation panel and the manifest status) -->
@@ -614,48 +667,22 @@
  </div>
 
  <div class="admin-panel">
- <button type="button" class="admin-head" data-action="toggleAdminPanel|ai|@this" aria-expanded="false" aria-controls="admin-body-ai"><span class="chevron" aria-hidden="true"></span><span data-sk="Cloudové AI volania a náklady" data-en="Cloud AI calls and cost">Cloudové AI volania a náklady</span></button>
+ <button type="button" class="admin-head" data-action="toggleAdminPanel|ai|@this" aria-expanded="false" aria-controls="admin-body-ai"><span class="chevron" aria-hidden="true"></span><span data-sk="Využitie lokálneho modelu" data-en="Local model usage">Využitie lokálneho modelu</span></button>
  <div class="admin-body" id="admin-body-ai" hidden>
- <p class="section-lead" data-sk="Cloudové AI je predvolene vypnuté; dokumenty číta lokálny model na našom serveri. Tieto čísla sa týkajú len volaní, ktoré niekto výslovne spustil." data-en="Cloud AI is off by default; documents are read by the local model on our own server. These numbers cover only calls someone started explicitly.">Cloudové AI je predvolene vypnuté; dokumenty číta lokálny model na našom serveri. Tieto čísla sa týkajú len volaní, ktoré niekto výslovne spustil.</p>
- <div id="analytics-section">
- <div style="font-size:0.75rem;color:var(--text-muted);margin-bottom:0.5rem" id="ana-timeframe"></div>
- <div class="cards" id="analytics-cards" style="grid-template-columns:repeat(4,1fr);margin-bottom:1rem">
- <div class="card" title="OCR + document enhancement + email/calendar classification (all patients)"><div class="value" id="ana-calls">-</div><div class="label" data-sk="AI volania" data-en="AI Calls">AI Calls</div></div>
- <div class="card" title="Total input + output tokens sent to Claude Haiku"><div class="value" id="ana-tokens">-</div><div class="label" data-sk="Tokeny (K)" data-en="Tokens (K)">Tokeny (K)</div></div>
- <div class="card" title="Estimated cost based on Claude Haiku pricing (all patients)"><div class="value" id="ana-cost">-</div><div class="label" data-sk="Cena USD" data-en="Cost USD">Cena USD</div></div>
- <div class="card" id="ana-error-card" title="Percentage of AI calls that returned errors"><div class="value" id="ana-errors">-</div><div class="label" data-sk="Chybovosť" data-en="Error Rate">Chybovosť</div></div>
+ <p class="section-lead" data-sk="Volania lokálneho modelu na našom serveri podľa dňa, modelu, úlohy a pacienta. Len počty: volania, tokeny a sekundy modelu, nikdy text dokumentu ani otázky. Dnešné čísla, ktoré ešte neboli zapísané, sú zarátané z pamäte servera." data-en="Calls of the local model on our own server per day, model, job and patient. Counts only: calls, tokens and model seconds, never the text of a document or a question. Today's numbers not yet written are counted from server memory.">Volania lokálneho modelu na našom serveri podľa dňa, modelu, úlohy a pacienta. Len počty: volania, tokeny a sekundy modelu, nikdy text dokumentu ani otázky. Dnešné čísla, ktoré ešte neboli zapísané, sú zarátané z pamäte servera.</p>
+ <div class="llm-usage-controls">
+ <span class="llm-usage-control-label" data-sk="Obdobie:" data-en="Period:">Obdobie:</span>
+ <button type="button" class="pill active" data-llm-days="30" aria-pressed="true" data-action="setLlmUsageDays|30" data-sk="30 dní" data-en="30 days">30 dní</button>
+ <button type="button" class="pill" data-llm-days="90" aria-pressed="false" data-action="setLlmUsageDays|90" data-sk="90 dní" data-en="90 days">90 dní</button>
+ <span class="llm-usage-control-label" data-sk="Skupina:" data-en="Group:">Skupina:</span>
+ <button type="button" class="pill active" data-llm-group="caller" aria-pressed="true" data-action="setLlmUsageGroup|caller" data-sk="Úloha" data-en="Job">Úloha</button>
+ <button type="button" class="pill" data-llm-group="model" aria-pressed="false" data-action="setLlmUsageGroup|model" data-sk="Model" data-en="Model">Model</button>
+ <button type="button" class="pill" data-llm-group="patient" aria-pressed="false" data-action="setLlmUsageGroup|patient" data-sk="Pacient" data-en="Patient">Pacient</button>
  </div>
- <div style="display:flex;gap:1rem;flex-wrap:wrap;margin-bottom:1rem">
- <div style="flex:1;min-width:280px">
- <div class="section-label" data-sk="Top nástroje" data-en="Top Tools">Top nástroje</div>
- <div id="ana-top-tools" style="font-size:0.8125rem"></div>
- </div>
- <div style="flex:1;min-width:280px">
- <div class="section-label" data-sk="Pipeline" data-en="Pipeline">Pipeline</div>
- <div id="ana-pipeline" style="font-size:0.8125rem"></div>
- </div>
- <div style="flex:1;min-width:280px">
- <div class="section-label" data-sk="Latencia (p50 / p95)" data-en="Latency (p50 / p95)">Latencia (p50 / p95)</div>
- <div id="ana-latency" style="font-size:0.8125rem"></div>
- </div>
- </div>
-
- <!-- Per-patient cost leaderboard (#411 Part A — admin only) -->
- <div id="cost-leaderboard-section" style="display:none;margin-top:1.25rem;padding-top:1rem;border-top:1px solid var(--border)">
- <div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;margin-bottom:0.5rem">
- <div class="section-label">
- <span data-sk="Náklady podľa pacienta" data-en="Cost by Patient">Cost by Patient</span>
- </div>
- <div style="font-size:0.7rem;color:var(--text-muted)" data-sk="Klikni na riadok pre detail" data-en="Click a row to drill in">Click a row to drill in</div>
- </div>
- <div id="cost-leaderboard-body" style="font-size:0.8125rem"></div>
- </div>
- </div>
- <div id="prompt-log-section">
- <div class="section-label" data-sk="Posledné volania (vybraný pacient)" data-en="Latest calls (selected patient)">Posledné volania (vybraný pacient)</div>
- <div id="prompt-stats" style="display:flex;gap:1rem;flex-wrap:wrap;margin-bottom:0.75rem"></div>
- <div id="prompt-log-rows"><div style="padding:0.5rem 0;color:var(--text-muted);font-size:0.8125rem">Loading...</div></div>
- </div>
+ <p class="curated-ops-note" id="llm-usage-totals"></p>
+ <p class="curated-ops-note" id="llm-usage-cloud" hidden></p>
+ <div id="llm-usage-chart"></div>
+ <div id="llm-usage-tables" class="curated-ops-report"></div>
  </div>
  </div>
  </section>

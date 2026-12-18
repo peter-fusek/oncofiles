@@ -18,6 +18,14 @@ An item is DROPPED (counted per reason, never stored) when:
 
 * its evidence is not on the page (``verifier.evidence_match``) or cannot be
   located in the turns (``evidence_not_on_page`` / ``evidence_not_located``);
+  evidence of up to ``MAX_EVIDENCE_PIECES`` verbatim pieces joined by " ... "
+  (``split_pieces``) is accepted only when every piece is on the page, the
+  pieces are said in that order and all lie within ``MAX_PIECE_TURNS`` turns
+  of the first piece's turn (else ``evidence_not_on_page``), each piece holds
+  at least ``MIN_PIECE_CHARS`` characters (``evidence_piece_too_short``) and
+  the offset is exactly the first piece's turn; numbers, the dose phrase and
+  the name inside the evidence are then read from the pieces only (never
+  across a "..."). A paraphrase is never accepted;
 * its ``offset`` is not the time of a speaker line (``offset_not_a_turn``),
   is after the turn where the evidence starts (``offset_after_evidence``) or
   more than ``OFFSET_MAX_LEAD_S`` before it (``offset_too_early``);
@@ -55,13 +63,21 @@ from oncofiles import exercises, vocab
 from oncofiles.curated import transcript
 from oncofiles.curated.verifier import evidence_match, ws
 
-VERIFIER_VERSION = 2  # 2: renamed speakers open a turn (#1353)
+VERIFIER_VERSION = 4  # 4: an unnamed exercise with a generic proposal (#1353 v5)
+# 3: evidence of verbatim pieces joined by " ... " (#1353)
+# 2: renamed speakers open a turn
 # The offset names the turn where the evidence starts, or one shortly before
 # it (the turn that introduced the exercise).
 OFFSET_MAX_LEAD_S = 120
 # The name may be said this long before the offset (an exercise is named,
 # then explained).
 NAME_NEAR_S = 60
+# Evidence of several verbatim pieces joined by " ... " (v3): at most this
+# many pieces, each at least this long, all within this many turns of the
+# first piece's turn.
+MAX_EVIDENCE_PIECES = 4
+MIN_PIECE_CHARS = 12
+MAX_PIECE_TURNS = 12
 
 INT_FIELDS = tuple(exercises.INT_BOUNDS)  # sets, reps, reps_per_side, steps
 SECONDS_FIELDS = tuple(exercises.SECONDS_BOUNDS)  # hold_s, transition_s, rest_s
@@ -73,6 +89,8 @@ ITEM_DROP_REASONS = (
     "evidence_not_on_page",
     "evidence_not_located",
     "evidence_too_long",
+    "evidence_too_many_pieces",
+    "evidence_piece_too_short",
     "offset_not_a_turn",
     "offset_after_evidence",
     "offset_too_early",
@@ -102,6 +120,7 @@ _MARKER_IN_QUOTE = re.compile(
 )
 _SPEAKER_PREFIX = re.compile(r"Speaker\s+(\d{1,3})\s*:\s*", re.I)
 _NUMBER = re.compile(r"(?<![\d.,])\d+(?:[.,]\d+)?(?![\d])")
+_PIECE_SEPARATOR = re.compile(r"\s*(?:\.{3,}|\u2026)\s*")
 _OFFSET = re.compile(r"^\s*\[?\s*(\d{1,2}:\d{2}(?::\d{2})?)\s*\]?\s*$")
 
 
@@ -261,6 +280,69 @@ class PageIndex:
         return _words(" ".join(parts))
 
 
+def split_pieces(evidence: str) -> list[str]:
+    """The pieces of an evidence joined by " ... " (or an ellipsis); empty
+    pieces (a leading or trailing "...") are left out."""
+    return [p for p in (ws(x) for x in _PIECE_SEPARATOR.split(evidence or "")) if p]
+
+
+def locate_pieces(index: PageIndex, pieces: list[str]) -> tuple[int, int] | None:
+    """(first turn of the first piece, last turn of the last piece) when
+    every piece is on the page, the pieces are said in this order (each
+    after the previous one ends) and all lie within ``MAX_PIECE_TURNS`` turns
+    of the first piece's turn; else None. For each place of the first piece
+    the earliest later place of every next piece is taken (the tightest
+    window from that start)."""
+    if not pieces or not all(index.on_page(p) for p in pieces):
+        return None
+    positions = [_bounded_positions(p, index.flat) for p in pieces]
+    for start in positions[0]:
+        end = start + len(pieces[0])
+        for piece, places in zip(pieces[1:], positions[1:], strict=True):
+            nxt = next((i for i in places if i >= end), None)
+            if nxt is None:
+                break
+            end = nxt + len(piece)
+        else:
+            first, last = index._turn_at(start), index._turn_at(end - 1)
+            if last - first <= MAX_PIECE_TURNS:
+                return first, last
+    return None
+
+
+@dataclass(frozen=True)
+class SpokenEvidence:
+    evidence: str  # the cleaned quote; pieces joined by " ... "
+    pieces: list[str]  # one passage, or the verbatim pieces
+    places: list[tuple[int, int]]  # (first turn, last turn) of each place it is said
+
+
+def spoken_evidence(index: PageIndex, evidence: str) -> tuple[SpokenEvidence | None, str | None]:
+    """Where a cleaned quote (``clean_quote``) is said: one verbatim passage
+    of the spoken words, or up to ``MAX_EVIDENCE_PIECES`` verbatim pieces of
+    nearby turns joined by " ... " (``split_pieces`` / ``locate_pieces``).
+    ``(None, reason)`` when it is not: ``evidence_not_on_page`` (a paraphrase
+    included), ``evidence_not_located``, ``evidence_too_many_pieces`` or
+    ``evidence_piece_too_short``. Shared by the exercise verifier and the
+    clinical verifier's transcript path (#1473)."""
+    if index.on_page(evidence):
+        places = index.locate(evidence)
+        if not places:
+            return None, "evidence_not_located"
+        return SpokenEvidence(evidence, [evidence], places), None
+    pieces = split_pieces(evidence)
+    if len(pieces) < 2:
+        return None, "evidence_not_on_page"
+    if len(pieces) > MAX_EVIDENCE_PIECES:
+        return None, "evidence_too_many_pieces"
+    if any(len(p) < MIN_PIECE_CHARS for p in pieces):
+        return None, "evidence_piece_too_short"
+    span = locate_pieces(index, pieces)
+    if span is None:
+        return None, "evidence_not_on_page"
+    return SpokenEvidence(" ... ".join(pieces), pieces, [span]), None
+
+
 # ── the field rules ──────────────────────────────────────────────────────
 
 
@@ -323,19 +405,19 @@ class Verdict:
 
 def verify_item(cand: dict, *, index: PageIndex) -> Verdict:
     """Keep or drop one candidate (see the module docstring). The kept item
-    holds only the store's fields plus ``dose_as_spoken``,
+    holds only the store's fields plus ``evidence_pieces`` (1 for one
+    passage), ``dose_as_spoken``,
     ``exercise_name_proposed``, ``page_number``, ``answer_source`` and
     ``dropped_fields``."""
     dropped: Counter = Counter()
     evidence = clean_quote(cand.get("evidence"))
     if len(evidence) > exercises.MAX_EVIDENCE:
         return Verdict(None, Counter({"evidence_too_long": 1}))
-    if not index.on_page(evidence):
-        return Verdict(None, Counter({"evidence_not_on_page": 1}))
-    places = index.locate(evidence)
-    if not places:
-        return Verdict(None, Counter({"evidence_not_located": 1}))
     offset = cand.get("offset_s")
+    spoken, why = spoken_evidence(index, evidence)
+    if spoken is None:
+        return Verdict(None, Counter({why: 1}))
+    evidence, pieces, places = spoken.evidence, spoken.pieces, spoken.places
     if offset not in index.times:
         return Verdict(None, Counter({"offset_not_a_turn": 1}))
     ok: list[tuple[int, int]] = []
@@ -344,7 +426,10 @@ def verify_item(cand: dict, *, index: PageIndex) -> Verdict:
         start = index.start_time(first)
         if start is None or offset > start:
             continue
-        if start - offset > OFFSET_MAX_LEAD_S:
+        # one passage: the offset may name the turn that introduced it;
+        # pieces: the offset is the first piece's own turn.
+        lead = OFFSET_MAX_LEAD_S if len(pieces) == 1 else 0
+        if start - offset > lead:
             why = "offset_too_early"
             continue
         ok.append((first, last))
@@ -352,16 +437,29 @@ def verify_item(cand: dict, *, index: PageIndex) -> Verdict:
         return Verdict(None, Counter({why: 1}))
     _first, last = ok[0]
     near = index.window(max(0, offset - NAME_NEAR_S), last)
-    ev_words = _words(evidence)
-    name, code = _check_field("name_as_spoken", cand.get("name_as_spoken"))
-    if code or not name:
-        return Verdict(None, Counter({"name_too_long": 1}))
-    folded = exercises.fold(name)
-    if not folded or (f" {folded} " not in ev_words and f" {folded} " not in near):
-        return Verdict(None, Counter({"name_not_spoken": 1}))
+    raw_name = cand.get("name_as_spoken")
+    name_unspoken = False
+    if raw_name:
+        name, code = _check_field("name_as_spoken", raw_name)
+        if code or not name:
+            return Verdict(None, Counter({"name_too_long": 1}))
+        folded = exercises.fold(name)
+        if not folded or (
+            not any(f" {folded} " in _words(p) for p in pieces) and f" {folded} " not in near
+        ):
+            return Verdict(None, Counter({"name_not_spoken": 1}))
+    else:
+        # v5: shown or dosed but never named: kept only with a generic
+        # proposal, always unverified (``exercises.NAME_NOT_SPOKEN``)
+        proposed_name, code = _check_field("name_as_spoken", cand.get("exercise_name_proposed"))
+        if code or not proposed_name:
+            return Verdict(None, Counter({"unnamed_without_proposal": 1}))
+        name, name_unspoken = None, True
 
     item: dict = {"name_as_spoken": name, "evidence": evidence, "source_offset_s": float(offset)}
-    numbers = _numbers(evidence)
+    item["name_unspoken"] = name_unspoken
+    item["evidence_pieces"] = len(pieces)
+    numbers = set().union(*(_numbers(p) for p in pieces))
     for field in NUMBER_FIELDS:
         value = cand.get(field)
         if value is None:
@@ -404,7 +502,7 @@ def verify_item(cand: dict, *, index: PageIndex) -> Verdict:
     if code:
         dropped[f"frequency_text:{code}"] += 1
     dose = clean_quote(cand.get("dose_as_spoken")) or None
-    if dose is not None and not _bounded_positions(dose, evidence):
+    if dose is not None and not any(_bounded_positions(dose, p) for p in pieces):
         dropped["dose_as_spoken:not_in_evidence"] += 1
         dose = None
     item["dose_as_spoken"] = dose[: exercises.MAX_TEXT] if dose else None
@@ -428,4 +526,11 @@ def verify_item(cand: dict, *, index: PageIndex) -> Verdict:
     item["page_number"] = cand.get("page_number")
     item["answer_source"] = cand.get("answer_source")
     item["dropped_fields"] = sorted(dropped)
+    if name_unspoken and not (
+        item["instructions"] or item.get("position") or item.get("equipment")
+    ):
+        # an unnamed item must show a demonstration that was said: a cue
+        # quoted on the page, or a position / equipment spoken near it.
+        # Chatter with a number in it never becomes an exercise.
+        return Verdict(None, Counter({"unnamed_without_demonstration": 1}))
     return Verdict(item, dropped)
