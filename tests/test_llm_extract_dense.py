@@ -377,7 +377,7 @@ def test_worked_examples_quote_segments_and_every_one_verifies_as_machine():
 
 def test_the_prompt_asks_for_the_segment_and_explains_context_lines():
     prompt = llm_extract.SYSTEM_PROMPT
-    assert llm_extract.EXTRACTOR_VERSION == "llm-extract-v14"
+    assert llm_extract.EXTRACTOR_VERSION == "llm-extract-v15"
     assert "never the whole line" in prompt and "evidence line" not in prompt
     assert '"Context:"' in prompt and "never return a result from a Context line" in prompt
     assert prompt.count("Example ") == len(llm_extract.EXAMPLES) == 9

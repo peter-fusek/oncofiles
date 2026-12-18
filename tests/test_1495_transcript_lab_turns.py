@@ -105,3 +105,56 @@ def test_printed_duplicates_counts_spoken_values_a_printed_value_hides():
     assert not tc.printed_duplicates(spoken, stored[len(both_prints) :], document_id=this_doc)
     # the transcript's own stored rows never count
     assert not tc.printed_duplicates(spoken, stored[:1], document_id=first_print)
+
+
+# ── v15: the transcript request ─────────────────────────────────────────
+
+
+def test_a_transcript_gets_its_own_request_and_a_printed_page_does_not():
+    systems: dict[str, str] = {}
+
+    def chat(system, user, info=None, **kw):
+        systems["x"] = system
+        if info is not None:
+            info["finish_reason"] = "stop"
+        return json.dumps({"facts": []})
+
+    with local_only("test"):
+        llm_extract.extract_document([(1, RAW)], vocab=VOCAB, report_date=VISIT, chat=chat,
+                                     document_category="transcript")  # fmt: skip
+        assert systems["x"] == llm_extract.TRANSCRIPT_SYSTEM_PROMPT
+        llm_extract.extract_document([(1, "CEA 4,2 ug/L")], vocab=VOCAB, report_date=VISIT,
+                                     chat=chat, document_category="labs")  # fmt: skip
+        assert systems["x"] == llm_extract.SYSTEM_PROMPT
+    assert "Speaker" not in llm_extract.SYSTEM_PROMPT
+
+
+def test_every_transcript_example_is_said_and_stays_unverified():
+    """The worked examples teach what the spoken path accepts: each evidence is
+    said verbatim, and each fact is unverified (spoken) with no other check
+    failing except the missing sample day; a value in words stays text."""
+    from oncofiles.curated import verifier
+    from oncofiles.curated import verifier_exercise as vx
+
+    vocab = Vocabulary.from_rows([
+        {"code": "CEA", "category": "tumor_marker", "unit_canonical": "ug/L",
+         "aliases": ["CEA"], "unit_conversions": {}},
+        {"code": "CA19_9", "category": "tumor_marker", "unit_canonical": "kU/L",
+         "aliases": ["CA 19-9"], "unit_conversions": {}},
+    ])  # fmt: skip
+    for _title, page, facts in llm_extract.TRANSCRIPT_EXAMPLES:
+        index = vx.PageIndex(page)
+        for raw in facts:
+            cand, why = llm_extract.normalize_item(raw)
+            assert why is None
+            spoken, why = llm_extract.spoken_candidate(cand, index)
+            assert why is None, raw["evidence"]
+            fact = verifier.verify({**spoken, "page_number": 1}, page_text=index.speech,
+                                   vocab=vocab, report_date=VISIT,
+                                   source_reason="spoken_transcript",
+                                   document_category="transcript")  # fmt: skip
+            reasons = set(fact["metadata"]["unverified_reasons"])
+            assert fact["verification"] == "unverified"
+            assert reasons <= {"spoken_transcript", "date_unknown"}, reasons
+            if not any(ch.isdigit() for ch in raw["value"]):
+                assert fact["value_num"] is None and fact["value_text"] == raw["value"]
