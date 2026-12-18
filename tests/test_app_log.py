@@ -418,3 +418,63 @@ def test_end_to_end_split_prefix_and_value_leaves_no_fragment(where, total, pref
     cut = _cut_positions(total)[where]
     out = app_log.redact(_with_split_at(cut, total, prefix, newlines))
     assert "Qz" not in out and "Synthetic" not in out, where
+
+
+# #1389: Apple Health ingest tokens and the planned builder keys
+AH_TOKEN = "ah_" + "SyntheticIngestTokenQz0123456789abcdefghijk"  # 43 chars after ah_
+OFK_KEYS = ("ofk_live_SyntheticBuilderKeyAbc123", "ofk_test_Synthetic-Builder_Key9")
+
+
+def test_ah_token_has_the_ingest_shape():
+    from oncofiles import apple_health
+
+    assert apple_health._TOKEN_RE.match(AH_TOKEN)
+
+
+@pytest.mark.parametrize("secret", [AH_TOKEN, *OFK_KEYS])
+def test_ingest_and_builder_tokens_masked_in_a_message(secret):
+    out = app_log.redact(f"ingest refused for {secret} (code=unknown)")
+    assert secret not in out and "Synthetic" not in out
+    assert out == "ingest refused for [token] (code=unknown)"
+    # inside a path and after a quote too
+    assert "Synthetic" not in app_log.redact(f"POST /ingest/{secret} 404")
+    assert "Synthetic" not in app_log.redact(f"value='{secret}'")
+
+
+def test_ingest_and_builder_tokens_masked_inside_a_traceback(monkeypatch, tmp_path):
+    h = _file_handler(monkeypatch, tmp_path)
+    log = logging.getLogger("test_app_log.redact_1389")
+    log.propagate = False
+    log.addHandler(h)
+    try:
+        try:
+            raise ValueError(f"bad ingest token {AH_TOKEN} key {OFK_KEYS[0]} {OFK_KEYS[1]}")
+        except ValueError:
+            log.exception("ingest failed")
+    finally:
+        log.removeHandler(h)
+        h.close()
+    text = (tmp_path / "logs" / "oncofiles.log").read_text()
+    assert "Synthetic" not in text
+    assert "ValueError" in text and text.count("[token]") >= 3
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "ah_well that is fine",
+        "yeah_right and ahead_of_time",
+        "metric heart_rate unsupported; ah_ prefix only",
+        "ofk_other_SyntheticValue stays",
+        "Yeah_SyntheticIngestTokenQz0123456789abcdefghijk",
+    ],
+)
+def test_ordinary_ah_words_are_not_mangled(line):
+    assert app_log.redact(line) == line
+
+
+def test_new_token_patterns_are_fast_on_their_worst_case():
+    for case in ("ah_" * 10_000, "ah_" + "-" * 30_000, "ofk_live_" * 4_000):
+        t0 = time.perf_counter()
+        app_log._redact_all(case)
+        assert time.perf_counter() - t0 < 0.5, case[:20]

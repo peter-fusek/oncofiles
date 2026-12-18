@@ -123,20 +123,80 @@ def caller_email_hash(email: str, bearer: str | None = None) -> str | None:
 
 
 _INBOUND_ADDRESS_PURPOSE = b"oncofiles.inbound_address.v1"
+INBOUND_ADDRESS_SECRET_ENV = "INBOUND_ADDRESS_SECRET"
+MCP_CONSENT_SECRET_ENV = "MCP_CONSENT_SECRET"
+# #1221: ``hex:`` + 64 hex chars = the raw 32 key bytes, so infra can pin the
+# CURRENT bearer-derived key and keep every address (and stored hash) stable.
+PINNED_KEY_PREFIX = "hex:"
+_PINNED_KEY_BYTES = 32
+_FINGERPRINT_PURPOSE = b"oncofiles.key_fingerprint.v1"
+FINGERPRINT_CHARS = 12
+
+
+class PinnedKeyFormatError(RuntimeError):
+    """A ``hex:`` secret value is not exactly 64 hex characters (#1221)."""
+
+
+def _decode_pinned(value: str) -> bytes:
+    body = value[len(PINNED_KEY_PREFIX) :].strip()
+    try:
+        raw = bytes.fromhex(body)
+    except ValueError:
+        # from None: never chain an exception that could quote the value
+        raise PinnedKeyFormatError("pinned key is not hex") from None
+    if len(raw) != _PINNED_KEY_BYTES:
+        raise PinnedKeyFormatError("pinned key must be 32 bytes")
+    return raw
+
+
+def override_key_bytes(value: str) -> bytes:
+    """Key bytes of a dedicated secret value: ``hex:<64 hex>`` → those raw
+    bytes; any other non-empty string → its UTF-8 bytes (the original rule)."""
+    if value.startswith(PINNED_KEY_PREFIX):
+        return _decode_pinned(value)
+    return value.encode()
+
+
+def key_fingerprint(key: bytes) -> str:
+    """Short keyed digest of a key (first ``FINGERPRINT_CHARS`` hex chars of
+    ``HMAC(key, purpose)``): lets two keys be compared without printing either."""
+    return hmac.new(key, _FINGERPRINT_PURPOSE, hashlib.sha256).hexdigest()[:FINGERPRINT_CHARS]
+
+
+def inbound_address_override_set() -> bool:
+    return bool(os.environ.get(INBOUND_ADDRESS_SECRET_ENV, ""))
+
+
+def inbound_address_override_pinned() -> bool:
+    return os.environ.get(INBOUND_ADDRESS_SECRET_ENV, "").startswith(PINNED_KEY_PREFIX)
+
+
+def mcp_consent_override_set() -> bool:
+    return bool(os.environ.get(MCP_CONSENT_SECRET_ENV, ""))
+
+
+def derived_inbound_address_key(bearer: str | None = None) -> bytes:
+    """The bearer-derived address key, ignoring ``INBOUND_ADDRESS_SECRET``
+    (what a pinned value must equal; used only by the check, #1221)."""
+    return _derive(_INBOUND_ADDRESS_PURPOSE, bearer)
 
 
 def inbound_address_key(bearer: str | None = None) -> bytes:
     """Key for the patient document e-mail address token (#950).
 
-    ``token = base32(HMAC(key, f"{patient_id}:{version}"))[:10]``; the DB keeps
+    ``token = base32(HMAC(key, f"{patient_id}:{version}"))[:6]``; the DB keeps
     only a keyed hash of it. Override with ``INBOUND_ADDRESS_SECRET`` so the
     addresses survive a rotation of ``MCP_BEARER_TOKEN`` (the derived key
-    changes with it, and with it every patient's address).
+    changes with it, and with it every patient's address). To move an existing
+    deployment without changing any address, set it to ``hex:`` + the current
+    derived key (#1221, ``python -m oncofiles.inbound_secret_check``). A
+    malformed ``hex:`` value raises ``PinnedKeyFormatError``, never a silent
+    fallback to the bearer.
     """
-    override = os.environ.get("INBOUND_ADDRESS_SECRET", "")
+    override = os.environ.get(INBOUND_ADDRESS_SECRET_ENV, "")
     if override:
-        return override.encode()
-    return _derive(_INBOUND_ADDRESS_PURPOSE, bearer)
+        return override_key_bytes(override)
+    return derived_inbound_address_key(bearer)
 
 
 _INBOUND_TOKEN_HASH_PURPOSE = b"oncofiles.inbound_token_hash.v1"
@@ -400,3 +460,240 @@ def account_pref_hash(canonical: str, bearer: str | None = None) -> str | None:
         return None
     key = hmac.new(base, _ACCOUNT_PREF_PURPOSE, hashlib.sha256).digest()
     return hmac.new(key, canonical.encode(), hashlib.sha256).hexdigest()
+
+
+_GMAIL_SENDER_PURPOSE = b"oncofiles.gmail_import.sender.v1"
+
+
+def gmail_sender_hash(canonical: str, bearer: str | None = None) -> str | None:
+    """Keyed hash of the CANONICAL From address of a Gmail message imported by
+    the label source (``email_entries.sender_hash``, #1316).
+
+    Same derivation as ``account_pref_hash`` (the audit e-mail hash key, so
+    ``AUDIT_EMAIL_HASH_SECRET`` keeps it stable across a bearer rotation) with
+    its own purpose string: never equal to a caller hash or an account key.
+    None when there is no address or no key; the address is never stored.
+    """
+    canonical = (canonical or "").strip()
+    if not canonical:
+        return None
+    try:
+        base = audit_email_hash_key(bearer)
+    except RuntimeError:
+        return None
+    key = hmac.new(base, _GMAIL_SENDER_PURPOSE, hashlib.sha256).digest()
+    return hmac.new(key, canonical.encode(), hashlib.sha256).hexdigest()
+
+
+class BearerDerivedKey:
+    """#1221: a key that falls back to ``MCP_BEARER_TOKEN`` while its dedicated
+    env is unset. ``stored`` = values derived from it are kept (DB rows, visible
+    addresses), so a bearer rotation with the env unset silently breaks them;
+    the others sign only short-lived things (a rotation signs people out or
+    voids an open OAuth / consent page). ``pinnable`` = the env also takes
+    ``hex:<64 hex>`` (raw key bytes). Reporting only: each key's own function
+    above stays the rule (a test keeps ``effective`` equal to it)."""
+
+    __slots__ = ("name", "env", "purpose", "stored", "pinnable")
+
+    def __init__(self, name: str, env: str, purpose: bytes, *, stored: bool, pinnable: bool):
+        self.name, self.env, self.purpose = name, env, purpose
+        self.stored, self.pinnable = stored, pinnable
+
+    def override_set(self) -> bool:
+        return bool(os.environ.get(self.env, ""))
+
+    def pinned(self) -> bool:
+        return self.pinnable and os.environ.get(self.env, "").startswith(PINNED_KEY_PREFIX)
+
+    def value_bytes(self, value: str) -> bytes:
+        """Key bytes of an env value under this key's own rule."""
+        return override_key_bytes(value) if self.pinnable else value.encode()
+
+    def derived(self, bearer: str | None = None) -> bytes:
+        return _derive(self.purpose, bearer)
+
+    def effective(self, bearer: str | None = None) -> bytes:
+        value = os.environ.get(self.env, "")
+        return self.value_bytes(value) if value else self.derived(bearer)
+
+
+# The bearer may rotate only once every env here is set (the stored ones with
+# the CURRENT key: a pin for the address key, the value already in use for the
+# audit key).
+BEARER_DERIVED_KEYS: tuple[BearerDerivedKey, ...] = (
+    BearerDerivedKey(
+        "inbound_address",
+        INBOUND_ADDRESS_SECRET_ENV,
+        _INBOUND_ADDRESS_PURPOSE,
+        stored=True,
+        pinnable=True,
+    ),
+    BearerDerivedKey(
+        "audit_email_hash",
+        "AUDIT_EMAIL_HASH_SECRET",
+        _AUDIT_EMAIL_PURPOSE,
+        stored=True,
+        pinnable=False,
+    ),
+    BearerDerivedKey(
+        "dashboard_session",
+        "DASHBOARD_SESSION_SECRET",
+        _DASHBOARD_SESSION_PURPOSE,
+        stored=False,
+        pinnable=False,
+    ),
+    BearerDerivedKey(
+        "oauth_state", "OAUTH_STATE_SECRET", _OAUTH_STATE_PURPOSE, stored=False, pinnable=False
+    ),
+    BearerDerivedKey(
+        "mcp_consent", MCP_CONSENT_SECRET_ENV, _MCP_CONSENT_PURPOSE, stored=False, pinnable=False
+    ),
+)
+BEARER_DERIVED_BY_NAME = {k.name: k for k in BEARER_DERIVED_KEYS}
+
+
+def bearer_derived_flags() -> dict[str, bool]:
+    """Booleans only: ``<name>_secret_set`` per key,
+    ``inbound_address_secret_pinned`` and ``bearer_rotation_ready`` (every env set)."""
+    flags = {f"{k.name}_secret_set": k.override_set() for k in BEARER_DERIVED_KEYS}
+    flags["inbound_address_secret_pinned"] = inbound_address_override_pinned()
+    flags["bearer_rotation_ready"] = all(k.override_set() for k in BEARER_DERIVED_KEYS)
+    return flags
+
+
+# #1173 sharing (read-only invitations): the invited address is stored only as
+# a keyed hash of its canonical form (the lookup key) and AES-GCM (resend, the
+# owner's list). Both keys derive from the MANDATORY ``HOLDING_STORE_SECRET``
+# (never from the bearer), each with its own purpose string. Unset →
+# ``HoldingStoreSecretMissingError``: no invitation is created and no viewer
+# grant is found (fail closed).
+_MEMBER_EMAIL_HASH_PURPOSE = b"oncofiles.sharing.member_email_hash.v1"
+_MEMBER_EMAIL_ENC_PURPOSE = b"oncofiles.sharing.member_email_enc.v1"
+
+
+def member_email_hash_key() -> bytes:
+    """HMAC key of ``patient_members.email_hash`` (canonical invited address)."""
+    return hmac.new(holding_store_key(), _MEMBER_EMAIL_HASH_PURPOSE, hashlib.sha256).digest()
+
+
+def member_email_key() -> bytes:
+    """32-byte AES-GCM key of ``patient_members.email_enc``."""
+    return hmac.new(holding_store_key(), _MEMBER_EMAIL_ENC_PURPOSE, hashlib.sha256).digest()
+
+
+# #1219: the Google account (ID token ``sub``) that accepted a read-only
+# invitation is stored only as a keyed hash, with its own purpose string, from
+# the same mandatory ``HOLDING_STORE_SECRET``. The same hash travels in the
+# dashboard session token and on the MCP OAuth token row, so a later use of
+# the grant by another Google account with the same address finds nothing.
+_MEMBER_GOOGLE_SUB_PURPOSE = b"oncofiles.sharing.member_google_sub.v1"
+
+
+def member_google_sub_key() -> bytes:
+    """HMAC key of ``patient_members.google_sub_hash`` (Google ID token sub)."""
+    return hmac.new(holding_store_key(), _MEMBER_GOOGLE_SUB_PURPOSE, hashlib.sha256).digest()
+
+
+# #1173 slice B: public read-only links /s/<token>. Only a keyed HMAC of the
+# 256-bit token is stored; the key derives from the MANDATORY
+# ``HOLDING_STORE_SECRET`` with its own purpose string (unset = no link).
+_PUBLIC_LINK_TOKEN_PURPOSE = b"oncofiles.sharing.public_link_token.v1"
+
+
+def public_link_token_key() -> bytes:
+    """HMAC key of ``public_links.token_hash``."""
+    return hmac.new(holding_store_key(), _PUBLIC_LINK_TOKEN_PURPOSE, hashlib.sha256).digest()
+
+
+# #1305 device connectors (Apple Health first): the per-patient ingest token a
+# phone pushes with. Only a keyed HMAC is stored; the key derives from the
+# MANDATORY ``HOLDING_STORE_SECRET`` (never from the bearer, never the MCP
+# patient token's) with its own purpose string. Unset = no token is created
+# and no push is accepted (fail closed).
+_DEVICE_INGEST_TOKEN_PURPOSE = b"oncofiles.device_ingest_token.v1"
+
+
+def device_ingest_token_key() -> bytes:
+    """HMAC key of ``device_ingest_tokens.token_hash``."""
+    return hmac.new(holding_store_key(), _DEVICE_INGEST_TOKEN_PURPOSE, hashlib.sha256).digest()
+
+
+# #1306 Withings connector (personal use only): the OAuth state is signed and
+# the Withings tokens are sealed with keys derived from the MANDATORY
+# ``HOLDING_STORE_SECRET`` (never from the bearer, so not a BEARER_DERIVED_KEYS
+# entry), each with its own purpose string. Unset = the connector is off.
+_WITHINGS_STATE_PURPOSE = b"oncofiles.withings.oauth_state.v1"
+_WITHINGS_TOKEN_PURPOSE = b"oncofiles.withings.token_enc.v1"
+
+
+def withings_state_key() -> bytes:
+    """HMAC key of the Withings OAuth ``state`` (single use, short-lived)."""
+    return hmac.new(holding_store_key(), _WITHINGS_STATE_PURPOSE, hashlib.sha256).digest()
+
+
+def withings_token_key() -> bytes:
+    """32-byte AES-GCM key of ``withings_connections.tokens_enc``."""
+    return hmac.new(holding_store_key(), _WITHINGS_TOKEN_PURPOSE, hashlib.sha256).digest()
+
+
+# #1386 builder keys (ofk_live_ / ofk_test_): only a keyed HMAC of the key is
+# stored (``patient_tokens.token_hash``). Source, in this order:
+#   1. ``BUILDER_KEY_SECRET`` = ``hex:<64 hex>`` → those raw 32 bytes ARE the
+#      HMAC key (pin: infra copies the CURRENT derived key there, so rotating
+#      ``HOLDING_STORE_SECRET`` never silently revokes every key, #1221 rule);
+#   2. ``BUILDER_KEY_SECRET`` = any other string → stretched with the purpose;
+#   3. unset → derived from the MANDATORY ``HOLDING_STORE_SECRET`` with its own
+#      purpose string. Never from the bearer, so not a BEARER_DERIVED_KEYS entry.
+# Neither set → ``HoldingStoreSecretMissingError``: no key is created and no key
+# is accepted (fail closed). Rotating the key revokes every builder key at once.
+BUILDER_KEY_SECRET_ENV = "BUILDER_KEY_SECRET"
+_BUILDER_KEY_HASH_PURPOSE = b"oncofiles.builder_key_hash.v1"
+
+
+def builder_key_secret_set() -> bool:
+    """True when a builder key hash key can be built (dedicated env or the holding secret)."""
+    return bool(os.environ.get(BUILDER_KEY_SECRET_ENV, "")) or holding_store_secret_set()
+
+
+def derived_builder_key_hash_key() -> bytes:
+    """The key derived from ``HOLDING_STORE_SECRET``, ignoring ``BUILDER_KEY_SECRET``
+    (what a pinned value must equal)."""
+    return hmac.new(holding_store_key(), _BUILDER_KEY_HASH_PURPOSE, hashlib.sha256).digest()
+
+
+def builder_key_hash_key() -> bytes:
+    """HMAC key of ``patient_tokens.token_hash`` for builder keys (#1386)."""
+    override = os.environ.get(BUILDER_KEY_SECRET_ENV, "")
+    if override.startswith(PINNED_KEY_PREFIX):
+        return _decode_pinned(override)
+    if override:
+        return hmac.new(override.encode(), _BUILDER_KEY_HASH_PURPOSE, hashlib.sha256).digest()
+    return derived_builder_key_hash_key()
+
+
+# #1408 artifact registry (epic #1386): the optional source text of an
+# artifact version is sealed AES-GCM with a key derived from the MANDATORY
+# ``HOLDING_STORE_SECRET`` (never from the bearer, so not a BEARER_DERIVED_KEYS
+# entry) with its own purpose string. Unset = a version without source can
+# still be recorded; a source is refused (fail closed, never stored in clear).
+_ARTIFACT_SOURCE_PURPOSE = b"oncofiles.artifact_source.v1"
+
+
+def artifact_source_key() -> bytes:
+    """32-byte AES-GCM key of ``artifact_versions.source_enc``."""
+    return hmac.new(holding_store_key(), _ARTIFACT_SOURCE_PURPOSE, hashlib.sha256).digest()
+
+
+# #1455 / #1456 direct-to-consumer genetics (personal use): the whole uploaded
+# capture (rsIDs and genotypes included, maintainer decision 2026-12-16) is kept
+# only AES-GCM sealed in ``genetic_test_snapshots.payload_enc``. The key derives
+# from the MANDATORY ``HOLDING_STORE_SECRET`` (never from the bearer, so not a
+# BEARER_DERIVED_KEYS entry) with its own purpose string. Unset = the import is
+# off (fail closed, nothing is ever stored in clear).
+_DTC_GENETICS_PAYLOAD_PURPOSE = b"oncofiles.dtc_genetics.payload_enc.v1"
+
+
+def dtc_genetics_payload_key() -> bytes:
+    """32-byte AES-GCM key of ``genetic_test_snapshots.payload_enc``."""
+    return hmac.new(holding_store_key(), _DTC_GENETICS_PAYLOAD_PURPOSE, hashlib.sha256).digest()

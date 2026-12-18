@@ -128,6 +128,19 @@
  <div id="admin-readonly-banner" class="notice notice-warn" role="status" style="display:none">
  <span data-sk="Admin prístup (len na čítanie) — nemôžete upravovať údaje tohto pacienta" data-en="Admin access (read-only) — you cannot modify this patient's data">Admin prístup (len na čítanie) — nemôžete upravovať údaje tohto pacienta</span>
  </div>
+ <!-- #1173: sharing offers for the signed-in account (accept / decline; hidden while none) -->
+ <section class="panel members-card" id="offers-card" hidden aria-labelledby="offers-title">
+ <div class="section-head">
+ <h2 id="offers-title" data-sk="Niekto s vami zdieľa záznamy" data-en="Someone shares records with you">Niekto s vami zdieľa záznamy</h2>
+ </div>
+ <p class="section-lead" data-sk="Opatrovateľ vám ponúka prístup len na čítanie. Nič sa nezmení, kým ho neprijmete." data-en="A caregiver offers you read-only access. Nothing changes until you accept.">Opatrovateľ vám ponúka prístup len na čítanie. Nič sa nezmení, kým ho neprijmete.</p>
+ <div id="offers-list" class="members-list"></div>
+ <p id="offers-status" class="inbound-status" role="status" hidden></p>
+ </section>
+ <!-- #1173: a patient shared with the signed-in person read-only -->
+ <div id="shared-readonly-banner" class="notice notice-info" role="status" style="display:none">
+ <span data-sk="Zdieľané s vami len na čítanie: dokumenty a údaje môžete prezerať, nie meniť." data-en="Shared with you read-only: you can view the documents and data, not change them.">Zdieľané s vami len na čítanie: dokumenty a údaje môžete prezerať, nie meniť.</span>
+ </div>
  <div id="germline-banner" class="notice notice-err" style="display:none">
  <div style="display:flex;align-items:baseline;gap:0.6rem;flex-wrap:wrap">
  <strong class="notice-title" data-sk="Dedičná genetika:" data-en="Hereditary genetics:">Dedičná genetika:</strong>
@@ -234,6 +247,89 @@
  <p id="inbound-status" class="inbound-status" role="status" hidden></p>
  </section>
 
+ <!-- #1318: data sources (Drive, Gmail, Calendar; the patient's own caregiver only) -->
+ <section class="panel sources-card" id="sources-card" hidden aria-labelledby="sources-title">
+ <div class="section-head">
+ <h2 id="sources-title" data-sk="Zdroje dát" data-en="Data sources">Zdroje dát</h2>
+ <button type="button" class="copy-btn" id="sources-reload-btn" data-action="loadSources" data-sk="Obnoviť" data-en="Refresh">Obnoviť</button>
+ </div>
+ <p class="section-lead" data-sk="Odkiaľ Oncofiles berie vaše dokumenty a návštevy. Gmail a Kalendár čítame len v rozsahu, ktorý si tu vyberiete, a všetko spracúvame na našom serveri bez cloudovej AI." data-en="Where Oncofiles takes your documents and visits from. Gmail and Calendar are read only as far as you choose here, and everything is processed on our server without a cloud AI.">Odkiaľ Oncofiles berie vaše dokumenty a návštevy. Gmail a Kalendár čítame len v rozsahu, ktorý si tu vyberiete, a všetko spracúvame na našom serveri bez cloudovej AI.</p>
+ <ul id="sources-list" class="sources-list"></ul>
+ <div id="sources-consent" class="sources-consent" role="group" aria-labelledby="sources-consent-title" hidden>
+ <h3 id="sources-consent-title" class="sources-consent-title" data-sk="Skôr než vás pošleme na Google" data-en="Before we send you to Google">Skôr než vás pošleme na Google</h3>
+ <p id="sources-consent-text" class="sources-consent-text"></p>
+ <p id="sources-consent-google" class="inbound-terms"></p>
+ <div class="members-ai">
+ <input type="checkbox" id="sources-consent-check" data-change="sourceConsentChecked|@this">
+ <label for="sources-consent-check" data-sk="Súhlasím, aby Oncofiles čítal tento zdroj takto." data-en="I agree that Oncofiles reads this source this way.">Súhlasím, aby Oncofiles čítal tento zdroj takto.</label>
+ </div>
+ <div class="inbound-actions">
+ <button type="button" class="btn-primary btn-small" id="sources-consent-go" data-action="sourceConsentContinue" disabled data-sk="Pokračovať na Google" data-en="Continue to Google">Pokračovať na Google</button>
+ <button type="button" class="copy-btn" data-action="sourceConsentCancel" data-sk="Zrušiť" data-en="Cancel">Zrušiť</button>
+ </div>
+ </div>
+ <p class="inbound-terms" data-sk="Ak čítanie zastavíte, dokumenty a návštevy, ktoré už sú v Oncofiles, zostanú. Ak ich chcete vymazať, napíšte nám. Prístup aplikácie zrušíte aj v nastaveniach svojho účtu Google." data-en="If you stop reading, the documents and visits already in Oncofiles stay. If you want them deleted, write to us. You can also remove the app's access in your Google Account settings.">Ak čítanie zastavíte, dokumenty a návštevy, ktoré už sú v Oncofiles, zostanú. Ak ich chcete vymazať, napíšte nám. Prístup aplikácie zrušíte aj v nastaveniach svojho účtu Google.</p>
+ <p id="sources-status" class="inbound-status" role="status" hidden></p>
+ </section>
+
+ <!-- #1305: Apple Health (the caregiver only; hidden until the server enables it) -->
+ <section class="panel apple-health-card" id="apple-health-card" hidden aria-labelledby="apple-health-title">
+ <div class="section-head">
+ <h2 id="apple-health-title" data-sk="Apple Health" data-en="Apple Health">Apple Health</h2>
+ </div>
+ <p class="section-lead" data-sk="Hodnoty z iPhonu a hodiniek (hmotnosť, tlak, teplota, pokojový pulz, HRV, saturácia, kroky, aktívna energia, spánok) sa uložia ako merania zariadenia, po dňoch, nie ako dokumenty. Nič z toho nejde do Google Drive ani do cloudovej AI. Uložené merania zostanú, aj keď zdroj odpojíte." data-en="Values from an iPhone and a watch (weight, blood pressure, temperature, resting heart rate, HRV, oxygen saturation, steps, active energy, sleep) are stored as device measurements, per day, not as documents. None of it goes to Google Drive or to a cloud AI. Stored measurements stay when you disconnect the source.">Hodnoty z iPhonu a hodiniek (hmotnosť, tlak, teplota, pokojový pulz, HRV, saturácia, kroky, aktívna energia, spánok) sa uložia ako merania zariadenia, po dňoch, nie ako dokumenty. Nič z toho nejde do Google Drive ani do cloudovej AI. Uložené merania zostanú, aj keď zdroj odpojíte.</p>
+ <p id="ah-state" class="inbound-terms" role="status"></p>
+ <div class="members-ai">
+ <input type="checkbox" id="ah-enabled" data-change="saveAppleHealthSettings">
+ <label for="ah-enabled" data-sk="Prijímať údaje z Apple Health" data-en="Accept data from Apple Health">Prijímať údaje z Apple Health</label>
+ </div>
+ <fieldset class="ah-metrics">
+ <legend data-sk="Ktoré hodnoty ukladať" data-en="Which values to store">Ktoré hodnoty ukladať</legend>
+ <div id="ah-metrics" class="ah-metric-list"></div>
+ </fieldset>
+ <div class="inbound-actions">
+ <button type="button" class="copy-btn" id="ah-token-btn" data-action="createAppleHealthToken" data-sk="Vytvoriť token pre telefón" data-en="Create a token for the phone">Vytvoriť token pre telefón</button>
+ <button type="button" class="copy-btn" id="ah-upload-btn" data-action="uploadAppleHealthExport" data-sk="Nahrať export z Apple Zdravia" data-en="Upload the Apple Health export">Nahrať export z Apple Zdravia</button>
+ <button type="button" class="copy-btn" id="ah-disconnect-btn" data-action="disconnectAppleHealth" data-sk="Odpojiť" data-en="Disconnect">Odpojiť</button>
+ <input type="file" id="ah-file" accept=".zip,.xml,application/zip,text/xml,application/xml" hidden data-change="sendAppleHealthExport|@this">
+ </div>
+ <div id="ah-token-new" class="inbound-row" hidden>
+ <code id="ah-token-value" class="inbound-address"></code>
+ <div class="inbound-actions"><button type="button" class="copy-btn" data-action="copyAppleHealthToken" data-sk="Kopírovať" data-en="Copy">Kopírovať</button></div>
+ </div>
+ <p id="ah-token-note" class="inbound-terms" hidden data-sk="Token sa zobrazí len teraz; uložený je len jeho odtlačok. Nový token zruší predchádzajúci." data-en="The token is shown only now; only its fingerprint is stored. A new token cancels the previous one.">Token sa zobrazí len teraz; uložený je len jeho odtlačok. Nový token zruší predchádzajúci.</p>
+ <details class="ah-setup">
+ <summary data-sk="Ako nastaviť posielanie z telefónu (Health Auto Export)" data-en="How to set up sending from the phone (Health Auto Export)">Ako nastaviť posielanie z telefónu (Health Auto Export)</summary>
+ <ol class="ah-steps">
+ <li data-sk="V App Store si nainštalujte aplikáciu Health Auto Export a povoľte jej čítať údaje z aplikácie Zdravie." data-en="Install the Health Auto Export app from the App Store and let it read data from the Health app.">V App Store si nainštalujte aplikáciu Health Auto Export a povoľte jej čítať údaje z aplikácie Zdravie.</li>
+ <li data-sk="Tu kliknite na „Vytvoriť token pre telefón“ a token skopírujte." data-en="Click “Create a token for the phone” here and copy the token.">Tu kliknite na „Vytvoriť token pre telefón“ a token skopírujte.</li>
+ <li data-sk="V Health Auto Export pridajte automatizáciu typu REST API s formátom JSON. Ako URL zadajte adresu nižšie a pridajte hlavičku Authorization s hodnotou Bearer, medzerou a tokenom." data-en="In Health Auto Export add an automation of type REST API with the JSON format. Enter the address below as the URL and add the header Authorization with the value Bearer, a space and the token.">V Health Auto Export pridajte automatizáciu typu REST API s formátom JSON. Ako URL zadajte adresu nižšie a pridajte hlavičku Authorization s hodnotou Bearer, medzerou a tokenom.</li>
+ <li data-sk="Vyberte metriky kroky, aktívna energia, krvný tlak a spánok, zoskupenie po dňoch a obdobie s celými dňami (napríklad posledných 7 dní)." data-en="Choose the metrics step count, active energy, blood pressure and sleep, grouping by day and a period of whole days (for example the last 7 days).">Vyberte metriky kroky, aktívna energia, krvný tlak a spánok, zoskupenie po dňoch a obdobie s celými dňami (napríklad posledných 7 dní).</li>
+ <li data-sk="Hmotnosť, teplotu, pokojový pulz, HRV a saturáciu nahrajte exportom: v aplikácii Zdravie ťuknite na svoj profil, zvoľte Exportovať všetky zdravotné údaje a súbor export.zip nahrajte tu." data-en="Upload weight, temperature, resting heart rate, HRV and oxygen saturation with the export: in the Health app tap your profile, choose Export All Health Data and upload the export.zip file here.">Hmotnosť, teplotu, pokojový pulz, HRV a saturáciu nahrajte exportom: v aplikácii Zdravie ťuknite na svoj profil, zvoľte Exportovať všetky zdravotné údaje a súbor export.zip nahrajte tu.</li>
+ </ol>
+ <div class="inbound-row"><code id="ah-url" class="inbound-address"></code></div>
+ <p class="inbound-terms" data-sk="Health Auto Export je aplikácia tretej strany; s Oncofiles nemá nič spoločné. Údaje posiela priamo z vášho telefónu na náš server." data-en="Health Auto Export is a third-party app, not part of Oncofiles. It sends the data straight from your phone to our server.">Health Auto Export je aplikácia tretej strany; s Oncofiles nemá nič spoločné. Údaje posiela priamo z vášho telefónu na náš server.</p>
+ </details>
+ <p id="ah-status" class="inbound-status" role="status" hidden></p>
+ </section>
+
+ <!-- #1306: Withings (personal use only: shown only for patients the server lists; never in the demo) -->
+ <!--app-only-->
+ <section class="panel withings-card" id="withings-card" hidden aria-labelledby="withings-title">
+ <div class="section-head">
+ <h2 id="withings-title" data-sk="Withings" data-en="Withings">Withings</h2>
+ </div>
+ <p class="section-lead" data-sk="Merania z vášho účtu Withings (hmotnosť, tlak, teplota, saturácia, kroky, aktívna energia, spánok) sa sťahujú niekoľkokrát denne a uložia ako merania zariadenia, nie ako dokumenty. Uložené merania zostanú, aj keď účet odpojíte." data-en="Measurements from your Withings account (weight, blood pressure, temperature, oxygen saturation, steps, active energy, sleep) are fetched a few times a day and stored as device measurements, not as documents. Stored measurements stay when you disconnect the account.">Merania z vášho účtu Withings (hmotnosť, tlak, teplota, saturácia, kroky, aktívna energia, spánok) sa sťahujú niekoľkokrát denne a uložia ako merania zariadenia, nie ako dokumenty. Uložené merania zostanú, aj keď účet odpojíte.</p>
+ <p id="withings-state" class="inbound-terms" role="status"></p>
+ <div class="inbound-actions">
+ <button type="button" class="copy-btn" id="withings-connect-btn" data-action="connectWithings" data-sk="Pripojiť Withings" data-en="Connect Withings">Pripojiť Withings</button>
+ <button type="button" class="copy-btn" id="withings-disconnect-btn" data-action="disconnectWithings" data-sk="Odpojiť" data-en="Disconnect">Odpojiť</button>
+ </div>
+ <p class="inbound-terms" data-sk="Prístup aplikácie môžete zrušiť aj vo svojom účte Withings." data-en="You can also remove the app's access in your Withings account.">Prístup aplikácie môžete zrušiť aj vo svojom účte Withings.</p>
+ <p id="withings-status" class="inbound-status" role="status" hidden></p>
+ </section>
+ <!--/app-only-->
+
  <!-- #950 quarantine: attachments from other senders waiting for the caregiver's approval (hidden while nothing waits) -->
  <section class="panel quarantine-card" id="quarantine-card" hidden aria-labelledby="quarantine-title">
  <div class="section-head">
@@ -248,6 +344,87 @@
  <p class="section-lead" data-sk="Tieto prílohy prišli na adresu pre dokumenty z inej adresy, než je vaša. Kým ich neschválite, nič sa s nimi nedeje. Ak odosielateľa nepoznáte, odmietnite ich." data-en="These attachments came to the document address from an address other than yours. Nothing happens to them until you approve them. If you do not know the sender, reject them.">Tieto prílohy prišli na adresu pre dokumenty z inej adresy, než je vaša. Kým ich neschválite, nič sa s nimi nedeje. Ak odosielateľa nepoznáte, odmietnite ich.</p>
  <div id="quarantine-list" class="quarantine-list"></div>
  <p id="quarantine-status" class="inbound-status" role="status" hidden></p>
+ </section>
+
+ <!-- #1173: people with read-only access (the caregiver only; hidden while sharing is off) -->
+ <section class="panel members-card" id="members-card" hidden aria-labelledby="members-title">
+ <div class="section-head">
+ <h2 id="members-title" data-sk="Ľudia s prístupom" data-en="People with access">Ľudia s prístupom</h2>
+ </div>
+ <p class="section-lead" data-sk="Pridajte lekára alebo člena rodiny, aby mohol záznamy prezerať, len na čítanie. Dostane e-mail bez mena pacienta; prístup sa začne, keď sa prihlási cez Google s touto adresou. Prístup môžete kedykoľvek zrušiť." data-en="Add a doctor or a family member to view the records, read-only. They get an e-mail without the patient's name; access starts when they sign in with Google using that address. You can revoke the access at any time.">Pridajte lekára alebo člena rodiny, aby mohol záznamy prezerať, len na čítanie. Dostane e-mail bez mena pacienta; prístup sa začne, keď sa prihlási cez Google s touto adresou. Prístup môžete kedykoľvek zrušiť.</p>
+ <div class="members-invite">
+ <label for="member-email" class="sr-only" data-sk="E-mail osoby" data-en="E-mail of the person">E-mail osoby</label>
+ <input type="email" id="member-email" class="members-email" autocomplete="off" placeholder="meno@example.com" data-sk-placeholder="meno@example.com" data-en-placeholder="name@example.com" maxlength="254">
+ <label for="member-lang" class="sr-only" data-sk="Jazyk e-mailu" data-en="Language of the e-mail">Jazyk e-mailu</label>
+ <select id="member-lang" class="members-lang">
+ <option value="sk">Slovensky</option>
+ <option value="en">English</option>
+ </select>
+ <button type="button" class="copy-btn" id="member-invite-btn" data-action="inviteMember" data-sk="Pridať (len na čítanie)" data-en="Add (read-only)">Pridať (len na čítanie)</button>
+ </div>
+ <!-- #1217: the viewer's own AI assistant over MCP, off unless the owner allows it -->
+ <div class="members-ai">
+ <input type="checkbox" id="member-ai-connector">
+ <label for="member-ai-connector" data-sk="Povoliť aj pripojenie vlastného AI asistenta (Claude, ChatGPT)" data-en="Also allow connecting their own AI assistant (Claude, ChatGPT)">Povoliť aj pripojenie vlastného AI asistenta (Claude, ChatGPT)</label>
+ <p class="members-ai-note" id="member-ai-note" data-sk="Bez tohto povolenia vidí táto osoba záznamy len v Oncofiles. S ním si môže pripojiť vlastného AI asistenta a text dokumentov potom odchádza do jej AI účtu (nie do vášho), kde platia pravidlá toho poskytovateľa. Môžete to kedykoľvek vypnúť." data-en="Without this, the person sees the records only in Oncofiles. With it, they can connect their own AI assistant, and the text of the documents then goes to their AI account (not yours), under that provider's rules. You can switch it off at any time.">Bez tohto povolenia vidí táto osoba záznamy len v Oncofiles. S ním si môže pripojiť vlastného AI asistenta a text dokumentov potom odchádza do jej AI účtu (nie do vášho), kde platia pravidlá toho poskytovateľa. Môžete to kedykoľvek vypnúť.</p>
+ </div>
+ <div id="members-list" class="members-list"></div>
+ <p id="members-status" class="inbound-status" role="status" hidden></p>
+ <!-- #1173 slice B: public read-only links (hidden while the server has them off) -->
+ <div id="links-block" class="links-block" hidden>
+ <h3 data-sk="Odkazy len na čítanie" data-en="Read-only links">Odkazy len na čítanie</h3>
+ <p class="section-lead" data-sk="Odkaz ukáže zoznam dokumentov, časovú os a posledné hodnoty bez prihlásenia. Kto ho má, môže záznamy čítať: zdieľajte ho len s ľuďmi, ktorým dôverujete. Môžete ho kedykoľvek zrušiť." data-en="A link shows the document list, the timeline and the latest values without signing in. Whoever has it can read the records: share it only with people you trust. You can revoke it at any time.">Odkaz ukáže zoznam dokumentov, časovú os a posledné hodnoty bez prihlásenia. Kto ho má, môže záznamy čítať: zdieľajte ho len s ľuďmi, ktorým dôverujete. Môžete ho kedykoľvek zrušiť.</p>
+ <div class="members-invite">
+ <label for="link-label" class="sr-only" data-sk="Označenie odkazu" data-en="Label of the link">Označenie odkazu</label>
+ <input type="text" id="link-label" class="members-email" autocomplete="off" maxlength="40" placeholder="onkológ" data-sk-placeholder="onkológ" data-en-placeholder="oncologist">
+ <label for="link-expiry" class="sr-only" data-sk="Platnosť" data-en="Valid for">Platnosť</label>
+ <select id="link-expiry" class="members-lang">
+ <option value="7" data-sk="7 dní" data-en="7 days">7 dní</option>
+ <option value="30" data-sk="30 dní" data-en="30 days">30 dní</option>
+ <option value="90" data-sk="90 dní" data-en="90 days">90 dní</option>
+ </select>
+ <button type="button" class="copy-btn" id="link-create-btn" data-action="createPublicLink" data-sk="Vytvoriť odkaz" data-en="Create link">Vytvoriť odkaz</button>
+ </div>
+ <p class="inbound-terms" data-sk="Odkaz platí najviac 90 dní. Platný odkaz môžete predĺžiť." data-en="A link works for at most 90 days. You can renew a link that is still valid.">Odkaz platí najviac 90 dní. Platný odkaz môžete predĺžiť.</p>
+ <div id="link-new" class="inbound-row" hidden>
+ <code id="link-new-url" class="inbound-address"></code>
+ <div class="inbound-actions"><button type="button" class="copy-btn" data-action="copyPublicLink" data-sk="Kopírovať" data-en="Copy">Kopírovať</button></div>
+ </div>
+ <p id="link-new-note" class="inbound-terms" hidden data-sk="Odkaz sa zobrazí len teraz; uložený je len jeho odtlačok." data-en="The link is shown only now; only its fingerprint is stored.">Odkaz sa zobrazí len teraz; uložený je len jeho odtlačok.</p>
+ <div id="links-list" class="members-list"></div>
+ </div>
+ </section>
+
+ <!-- #1386: Apps and keys (owner only; hidden while the server has builder keys off) -->
+ <section class="panel members-card" id="keys-card" hidden aria-labelledby="keys-title">
+ <div class="section-head">
+ <h2 id="keys-title" data-sk="Aplikácie a kľúče" data-en="Apps and keys">Aplikácie a kľúče</h2>
+ </div>
+ <p class="section-lead" data-sk="Kľúč aplikácie dovolí vášmu vlastnému skriptu alebo aplikácii (napríklad Claude Code) čítať záznamy tohto pacienta cez MCP, len na čítanie. Kľúč nikdy nič nepotvrdí ani nezmení. Kto ho má, môže záznamy čítať: nevkladajte ho do zdieľaného artefaktu ani do kódu na internete." data-en="A builder key lets your own script or app (for example Claude Code) read this patient's records over MCP, read-only. A key never confirms or changes anything. Whoever has it can read the records: never put it into a shared artifact or into code on the internet.">Kľúč aplikácie dovolí vášmu vlastnému skriptu alebo aplikácii (napríklad Claude Code) čítať záznamy tohto pacienta cez MCP, len na čítanie. Kľúč nikdy nič nepotvrdí ani nezmení. Kto ho má, môže záznamy čítať: nevkladajte ho do zdieľaného artefaktu ani do kódu na internete.</p>
+ <div class="members-invite">
+ <label for="key-label" class="sr-only" data-sk="Označenie kľúča" data-en="Label of the key">Označenie kľúča</label>
+ <input type="text" id="key-label" class="members-email" autocomplete="off" maxlength="40" placeholder="skript na notebooku" data-sk-placeholder="skript na notebooku" data-en-placeholder="laptop script">
+ <label for="key-expiry" class="sr-only" data-sk="Platnosť" data-en="Valid for">Platnosť</label>
+ <select id="key-expiry" class="members-lang">
+ <option value="7" data-sk="7 dní" data-en="7 days">7 dní</option>
+ <option value="30" selected data-sk="30 dní" data-en="30 days">30 dní</option>
+ <option value="90" data-sk="90 dní" data-en="90 days">90 dní</option>
+ </select>
+ <button type="button" class="copy-btn" id="key-create-btn" data-action="createBuilderKey" data-sk="Vytvoriť kľúč (len na čítanie)" data-en="Create key (read-only)">Vytvoriť kľúč (len na čítanie)</button>
+ </div>
+ <p class="inbound-terms" data-sk="Kľúč platí najviac 90 dní a len pre tohto pacienta." data-en="A key works for at most 90 days and only for this patient.">Kľúč platí najviac 90 dní a len pre tohto pacienta.</p>
+ <div id="key-new" class="inbound-row" hidden>
+ <code id="key-new-value" class="inbound-address"></code>
+ <div class="inbound-actions"><button type="button" class="copy-btn" data-action="copyBuilderKey" data-sk="Kopírovať" data-en="Copy">Kopírovať</button></div>
+ </div>
+ <p id="key-new-note" class="inbound-terms" hidden data-sk="Kľúč sa zobrazí len teraz; uložený je len jeho odtlačok." data-en="The key is shown only now; only its fingerprint is stored.">Kľúč sa zobrazí len teraz; uložený je len jeho odtlačok.</p>
+ <div id="keys-list" class="members-list"></div>
+ <div id="legacy-tokens-block" class="links-block" hidden>
+ <h3 data-sk="Staršie tokeny" data-en="Older tokens">Staršie tokeny</h3>
+ <p class="section-lead" data-sk="Tokeny onco_ zo staršieho okna Pripojiť AI. Fungujú ďalej, nové sa už nevytvárajú. Token, ktorý nepoužívate, zrušte." data-en="onco_ tokens from the older Connect AI dialog. They keep working, no new ones are created. Revoke a token you do not use.">Tokeny onco_ zo staršieho okna Pripojiť AI. Fungujú ďalej, nové sa už nevytvárajú. Token, ktorý nepoužívate, zrušte.</p>
+ <div id="legacy-tokens-list" class="members-list"></div>
+ </div>
+ <p id="keys-status" class="inbound-status" role="status" hidden></p>
  </section>
 
  <!-- Documents -->
@@ -323,6 +500,37 @@
  </div>
  <ul class="doc-grid" id="doc-grid"><li class="grid-empty" data-sk="Načítavam…" data-en="Loading…">Načítavam…</li></ul>
  </div>
+ </section>
+
+ <!-- #1353: the exercise program as the therapist said it (hidden while empty) -->
+ <section class="panel exercise-card" id="exercise-card" hidden aria-labelledby="exercise-title">
+ <div class="section-head">
+ <h2 id="exercise-title" data-sk="Cvičebný program" data-en="Exercise program">Cvičebný program</h2>
+ </div>
+ <p class="section-lead" data-sk="Cviky, ako ich terapeut uviedol. Oncofiles cviky ani dávky neodporúča; pri pochybnosti sa opýtajte terapeuta. Neoverené položky skontrolujte a potvrďte alebo upravte." data-en="The exercises as the therapist gave them. Oncofiles does not recommend exercises or doses; ask the therapist about any doubt. Check unverified items, then confirm or edit them.">Cviky, ako ich terapeut uviedol. Oncofiles cviky ani dávky neodporúča; pri pochybnosti sa opýtajte terapeuta. Neoverené položky skontrolujte a potvrďte alebo upravte.</p>
+ <div id="exercise-groups" class="exercise-groups"></div>
+ <p id="exercise-status" class="inbound-status" role="status" hidden></p>
+ </section>
+
+ <!-- #1459: consumer DNA test results (personal use only; owner only, hidden while off or empty) -->
+ <section class="panel genetics-card" id="genetics-card" hidden aria-labelledby="genetics-title">
+ <div class="section-head">
+ <h2 id="genetics-title" data-sk="Spotrebiteľský DNA test" data-en="Consumer DNA test">Spotrebiteľský DNA test</h2>
+ </div>
+ <p class="section-lead genetics-note" id="genetics-note" data-sk="Výsledok spotrebiteľského DNA testu: predispozícia, nie diagnóza. Poraďte sa s lekárom." data-en="Consumer DNA test result: a predisposition, not a diagnosis. Discuss with a doctor.">Výsledok spotrebiteľského DNA testu: predispozícia, nie diagnóza. Poraďte sa s lekárom.</p>
+ <p class="genetics-meta" id="genetics-meta"></p>
+ <p class="genetics-legend"><span class="genetics-mark found" aria-hidden="true"></span><span data-sk="variant nájdený" data-en="variant found">variant nájdený</span> <span class="genetics-mark not-found" aria-hidden="true"></span><span data-sk="variant nenájdený" data-en="variant not found">variant nenájdený</span> <span class="genetics-mark other" aria-hidden="true"></span><span data-sk="iný výsledok" data-en="other result">iný výsledok</span></p>
+ <div id="genetics-groups" class="genetics-groups"></div>
+ </section>
+
+ <!-- #1408: the builder's registered apps and artifacts (hidden while off or empty) -->
+ <section class="panel artifacts-card" id="artifacts-card" hidden aria-labelledby="artifacts-title">
+ <div class="section-head">
+ <h2 id="artifacts-title" data-sk="Vaše aplikácie a artefakty" data-en="Your apps and artifacts">Vaše aplikácie a artefakty</h2>
+ </div>
+ <p class="section-lead" data-sk="Nástroje, ktoré ste si s AI postavili nad týmito záznamami a zaregistrovali cez pripojenie. Prístup im dáva vždy vaše prihlásenie, nie tento zoznam." data-en="Tools you built with AI over these records and registered through your connection. Access always comes from your sign-in, never from this list.">Nástroje, ktoré ste si s AI postavili nad týmito záznamami a zaregistrovali cez pripojenie. Prístup im dáva vždy vaše prihlásenie, nie tento zoznam.</p>
+ <ul id="artifacts-list" class="artifacts-list"></ul>
+ <p id="artifacts-status" class="inbound-status" role="status" hidden></p>
  </section>
 
  <!-- One event log (replaces Recent Syncs, the reconciliation panel and the manifest status) -->
@@ -442,6 +650,15 @@
  </div>
 
  <div class="admin-panel">
+ <button type="button" class="admin-head" data-action="toggleAdminPanel|chat|@this" aria-expanded="false" aria-controls="admin-body-chat"><span class="chevron" aria-hidden="true"></span><span data-sk="Chat: prevádzka a kvalita" data-en="Chat: operation and quality">Chat: prevádzka a kvalita</span></button>
+ <div class="admin-body" id="admin-body-chat" hidden>
+ <p class="section-lead" data-sk="Otázky v chate od ľudí (dashboard a Signal, bez hodnotenia kvality na pozadí): počty za deň, odmietnutia, zásahy kontroly zdrojov, dôvody „nenašlo sa“, chyby podľa kódu a trvanie. Len počty a kódy, nikdy otázka, odpoveď ani pacient. Údaje sú v pamäti servera a po reštarte sa začínajú od nuly." data-en="Chat questions from people (dashboard and Signal, not the background scorecard): counts per day, refusals, grounding guard repairs, not-found reasons, errors by code and duration. Counts and codes only, never a question, an answer or a patient. Kept in server memory; a restart starts from zero.">Otázky v chate od ľudí (dashboard a Signal, bez hodnotenia kvality na pozadí): počty za deň, odmietnutia, zásahy kontroly zdrojov, dôvody „nenašlo sa“, chyby podľa kódu a trvanie. Len počty a kódy, nikdy otázka, odpoveď ani pacient. Údaje sú v pamäti servera a po reštarte sa začínajú od nuly.</p>
+ <p class="curated-ops-note" id="chat-monitor-alert"></p>
+ <div id="chat-monitor-body" class="curated-ops-report"></div>
+ </div>
+ </div>
+
+ <div class="admin-panel">
  <button type="button" class="admin-head" data-action="toggleAdminPanel|oauth|@this" aria-expanded="false" aria-controls="admin-body-oauth"><span class="chevron" aria-hidden="true"></span><span data-sk="Používatelia Google OAuth (limit neovereného klienta)" data-en="Google OAuth users (unverified client cap)">Používatelia Google OAuth (limit neovereného klienta)</span></button>
  <div class="admin-body" id="admin-body-oauth" hidden>
  <p class="section-lead" data-sk="Google pustí neoverený OAuth klient s prístupom k Drive najviac 100 účtom. Počítajú sa rôzne Google účty, ktoré kedy dokončili prepojenie (aj neskôr odpojené), plus staršie prepojenia bez záznamu účtu (každé ako jeden). Prihlásenie do dashboardu sa nepočíta. Len počty, nikdy adresa." data-en="Google allows an unverified OAuth client with Drive access at most 100 accounts. Counted: distinct Google accounts that ever completed a link (also ones unlinked later), plus older links without an account record (one each). Dashboard sign-in does not count. Counts only, never an address.">Google pustí neoverený OAuth klient s prístupom k Drive najviac 100 účtom. Počítajú sa rôzne Google účty, ktoré kedy dokončili prepojenie (aj neskôr odpojené), plus staršie prepojenia bez záznamu účtu (každé ako jeden). Prihlásenie do dashboardu sa nepočíta. Len počty, nikdy adresa.</p>
@@ -450,48 +667,22 @@
  </div>
 
  <div class="admin-panel">
- <button type="button" class="admin-head" data-action="toggleAdminPanel|ai|@this" aria-expanded="false" aria-controls="admin-body-ai"><span class="chevron" aria-hidden="true"></span><span data-sk="Cloudové AI volania a náklady" data-en="Cloud AI calls and cost">Cloudové AI volania a náklady</span></button>
+ <button type="button" class="admin-head" data-action="toggleAdminPanel|ai|@this" aria-expanded="false" aria-controls="admin-body-ai"><span class="chevron" aria-hidden="true"></span><span data-sk="Využitie lokálneho modelu" data-en="Local model usage">Využitie lokálneho modelu</span></button>
  <div class="admin-body" id="admin-body-ai" hidden>
- <p class="section-lead" data-sk="Cloudové AI je predvolene vypnuté; dokumenty číta lokálny model na našom serveri. Tieto čísla sa týkajú len volaní, ktoré niekto výslovne spustil." data-en="Cloud AI is off by default; documents are read by the local model on our own server. These numbers cover only calls someone started explicitly.">Cloudové AI je predvolene vypnuté; dokumenty číta lokálny model na našom serveri. Tieto čísla sa týkajú len volaní, ktoré niekto výslovne spustil.</p>
- <div id="analytics-section">
- <div style="font-size:0.75rem;color:var(--text-muted);margin-bottom:0.5rem" id="ana-timeframe"></div>
- <div class="cards" id="analytics-cards" style="grid-template-columns:repeat(4,1fr);margin-bottom:1rem">
- <div class="card" title="OCR + document enhancement + email/calendar classification (all patients)"><div class="value" id="ana-calls">-</div><div class="label" data-sk="AI volania" data-en="AI Calls">AI Calls</div></div>
- <div class="card" title="Total input + output tokens sent to Claude Haiku"><div class="value" id="ana-tokens">-</div><div class="label" data-sk="Tokeny (K)" data-en="Tokens (K)">Tokeny (K)</div></div>
- <div class="card" title="Estimated cost based on Claude Haiku pricing (all patients)"><div class="value" id="ana-cost">-</div><div class="label" data-sk="Cena USD" data-en="Cost USD">Cena USD</div></div>
- <div class="card" id="ana-error-card" title="Percentage of AI calls that returned errors"><div class="value" id="ana-errors">-</div><div class="label" data-sk="Chybovosť" data-en="Error Rate">Chybovosť</div></div>
+ <p class="section-lead" data-sk="Volania lokálneho modelu na našom serveri podľa dňa, modelu, úlohy a pacienta. Len počty: volania, tokeny a sekundy modelu, nikdy text dokumentu ani otázky. Dnešné čísla, ktoré ešte neboli zapísané, sú zarátané z pamäte servera." data-en="Calls of the local model on our own server per day, model, job and patient. Counts only: calls, tokens and model seconds, never the text of a document or a question. Today's numbers not yet written are counted from server memory.">Volania lokálneho modelu na našom serveri podľa dňa, modelu, úlohy a pacienta. Len počty: volania, tokeny a sekundy modelu, nikdy text dokumentu ani otázky. Dnešné čísla, ktoré ešte neboli zapísané, sú zarátané z pamäte servera.</p>
+ <div class="llm-usage-controls">
+ <span class="llm-usage-control-label" data-sk="Obdobie:" data-en="Period:">Obdobie:</span>
+ <button type="button" class="pill active" data-llm-days="30" aria-pressed="true" data-action="setLlmUsageDays|30" data-sk="30 dní" data-en="30 days">30 dní</button>
+ <button type="button" class="pill" data-llm-days="90" aria-pressed="false" data-action="setLlmUsageDays|90" data-sk="90 dní" data-en="90 days">90 dní</button>
+ <span class="llm-usage-control-label" data-sk="Skupina:" data-en="Group:">Skupina:</span>
+ <button type="button" class="pill active" data-llm-group="caller" aria-pressed="true" data-action="setLlmUsageGroup|caller" data-sk="Úloha" data-en="Job">Úloha</button>
+ <button type="button" class="pill" data-llm-group="model" aria-pressed="false" data-action="setLlmUsageGroup|model" data-sk="Model" data-en="Model">Model</button>
+ <button type="button" class="pill" data-llm-group="patient" aria-pressed="false" data-action="setLlmUsageGroup|patient" data-sk="Pacient" data-en="Patient">Pacient</button>
  </div>
- <div style="display:flex;gap:1rem;flex-wrap:wrap;margin-bottom:1rem">
- <div style="flex:1;min-width:280px">
- <div class="section-label" data-sk="Top nástroje" data-en="Top Tools">Top nástroje</div>
- <div id="ana-top-tools" style="font-size:0.8125rem"></div>
- </div>
- <div style="flex:1;min-width:280px">
- <div class="section-label" data-sk="Pipeline" data-en="Pipeline">Pipeline</div>
- <div id="ana-pipeline" style="font-size:0.8125rem"></div>
- </div>
- <div style="flex:1;min-width:280px">
- <div class="section-label" data-sk="Latencia (p50 / p95)" data-en="Latency (p50 / p95)">Latencia (p50 / p95)</div>
- <div id="ana-latency" style="font-size:0.8125rem"></div>
- </div>
- </div>
-
- <!-- Per-patient cost leaderboard (#411 Part A — admin only) -->
- <div id="cost-leaderboard-section" style="display:none;margin-top:1.25rem;padding-top:1rem;border-top:1px solid var(--border)">
- <div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;margin-bottom:0.5rem">
- <div class="section-label">
- <span data-sk="Náklady podľa pacienta" data-en="Cost by Patient">Cost by Patient</span>
- </div>
- <div style="font-size:0.7rem;color:var(--text-muted)" data-sk="Klikni na riadok pre detail" data-en="Click a row to drill in">Click a row to drill in</div>
- </div>
- <div id="cost-leaderboard-body" style="font-size:0.8125rem"></div>
- </div>
- </div>
- <div id="prompt-log-section">
- <div class="section-label" data-sk="Posledné volania (vybraný pacient)" data-en="Latest calls (selected patient)">Posledné volania (vybraný pacient)</div>
- <div id="prompt-stats" style="display:flex;gap:1rem;flex-wrap:wrap;margin-bottom:0.75rem"></div>
- <div id="prompt-log-rows"><div style="padding:0.5rem 0;color:var(--text-muted);font-size:0.8125rem">Loading...</div></div>
- </div>
+ <p class="curated-ops-note" id="llm-usage-totals"></p>
+ <p class="curated-ops-note" id="llm-usage-cloud" hidden></p>
+ <div id="llm-usage-chart"></div>
+ <div id="llm-usage-tables" class="curated-ops-report"></div>
  </div>
  </div>
  </section>
@@ -866,11 +1057,7 @@
  <div class="share-field">
  <span id="share-token" style="font-size:0.6875rem"></span>
  </div>
- <button class="wizard-btn-secondary" id="share-gen-btn" data-action="generateShareCode" data-sk="Vygenerovať token" data-en="Generate a token">Vygenerovať token</button>
- <div id="share-code-box" style="display:none">
- <div class="share-code-display" id="share-code-value"></div>
- <p class="share-note" style="text-align:center" data-sk="Jednorazový kód na prenos tokenu: platí 10 minút a dá sa použiť raz." data-en="One-time code to hand the token over: valid for 10 minutes, usable once.">Jednorazový kód na prenos tokenu: platí 10 minút a dá sa použiť raz.</p>
- </div>
+ <button class="wizard-btn-secondary" id="share-gen-btn" data-action="generateConnectToken" data-sk="Vygenerovať token" data-en="Generate a token">Vygenerovať token</button>
  </div>
 
  <div class="wizard-actions" style="justify-content:flex-end">

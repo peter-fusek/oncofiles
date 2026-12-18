@@ -145,6 +145,33 @@ _verified_auth_method: contextvars.ContextVar[str] = contextvars.ContextVar(
     "verified_auth_method", default=""
 )
 
+# #1173: the patients the OAuth-bound account may only VIEW (accepted
+# read-only invitations, never a patient it is a caregiver of), as
+# ``((patient_id, member_id), ...)``. Set in verify_token; read by the
+# patient middleware and ``_resolve_patient_id``, which grant such a patient
+# only to the tools in ``sharing.VIEWER_TOOLS``. Empty for every other caller.
+_verified_viewer_grants: contextvars.ContextVar[tuple[tuple[str, int], ...]] = (
+    contextvars.ContextVar("verified_viewer_grants", default=())
+)
+
+
+def viewer_grants_for_caller() -> dict[str, int]:
+    """``{patient_id: member_id}`` of the current caller's read-only grants."""
+    return dict(_verified_viewer_grants.get())
+
+
+# #1386: the builder key (``ofk_live_``) of the current request, set by
+# verify_token; None for every other auth path. Carries the key id, the one
+# patient and the scope, never the key.
+_verified_builder_key: contextvars.ContextVar[object | None] = contextvars.ContextVar(
+    "verified_builder_key", default=None
+)
+
+
+def builder_key_for_caller():
+    """The current request's ``builder_keys.BuilderKey``, or None."""
+    return _verified_builder_key.get()
+
 
 # #709: which MCP client the verified token belongs to (a code of
 # ``usage.CLIENT_KINDS``), set by verify_token: ``bearer`` for the static and
@@ -220,6 +247,10 @@ class ConsentedBinding:
     client_id: str
     code_challenge: str
     redirect_uri: str  # normalised with normalize_redirect_uri
+    # #1219: keyed Google-sub hash of the consenting dashboard session (None
+    # when it carried none); persisted as mcp_oauth_tokens.user_sub_hash and
+    # required by a read-only viewer grant over MCP.
+    sub_hash: str | None = None
 
 
 _consented_binding: contextvars.ContextVar[ConsentedBinding | None] = contextvars.ContextVar(
@@ -241,7 +272,14 @@ def normalize_redirect_uri(uri: object) -> str:
 
 
 @contextlib.contextmanager
-def consented_binding(email: str, client_id: str, code_challenge: str, redirect_uri: str):
+def consented_binding(
+    email: str,
+    client_id: str,
+    code_challenge: str,
+    redirect_uri: str,
+    *,
+    sub_hash: str | None = None,
+):
     """Mark the current request as consented by ``email`` for this exact tuple."""
     token = _consented_binding.set(
         ConsentedBinding(
@@ -249,6 +287,7 @@ def consented_binding(email: str, client_id: str, code_challenge: str, redirect_
             client_id=client_id,
             code_challenge=code_challenge,
             redirect_uri=normalize_redirect_uri(redirect_uri),
+            sub_hash=sub_hash,
         )
     )
     try:
@@ -382,11 +421,12 @@ def client_name_refusal(client_name: object, redirect_uris) -> str:
        anything else is ``client_name_invalid``. This shuts out confusables
        (a Cyrillic "С" in "Сlaude"), invisible and bidi characters.
     2. A name containing a reserved first-party word (Claude, Anthropic,
-       ChatGPT, OpenAI, Oncofiles; case-insensitive, look-alike digits mapped
-       0→o 1→l 3→e 4→a 5→s, everything but letters removed) is allowed only
-       when every redirect URI of the client is that vendor's exact callback,
-       or when every redirect URI is loopback (the code goes to the user's
-       own machine, e.g. Claude Code). "Oncofiles" is never allowed.
+       ChatGPT, OpenAI, Oncofiles, Zdravomat; case-insensitive, look-alike
+       digits mapped 0→o 1→l 3→e 4→a 5→s, everything but letters removed) is
+       allowed only when every redirect URI of the client is that vendor's
+       exact callback, or when every redirect URI is loopback (the code goes
+       to the user's own machine, e.g. Claude Code). "Oncofiles" and
+       "Zdravomat" are never allowed.
     """
     from oncofiles import config
 
@@ -497,6 +537,25 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         _verified_caller_email.set("")
         _verified_auth_method.set("")
         _verified_client_kind.set("")
+        _verified_viewer_grants.set(())
+        _verified_builder_key.set(None)
+
+        # 0. Builder keys (#1386): anything in the ofk_ family takes this path
+        # only; every refusal (bad shape or checksum, test key, unknown,
+        # revoked, expired, former caregiver, switch off) is None = one 401.
+        from oncofiles import builder_keys
+
+        if builder_keys.looks_like_builder_key(token):
+            if not self._db:
+                return None
+            key = await builder_keys.authenticate(self._db, token)
+            if key is None:
+                return None
+            _verified_patient_id.set(key.patient_id)
+            _verified_auth_method.set("builder_key")
+            _verified_client_kind.set("bearer")
+            _verified_builder_key.set(key)
+            return AccessToken(token=token, client_id=f"key:{key.key_id}", scopes=[])
 
         # 1. Static bearer token (Claude Desktop, dev) — implicit admin scope
         if self._bearer_token and hmac.compare_digest(token.encode(), self._bearer_token.encode()):
@@ -544,6 +603,19 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                     admin_emails_lower = {e.lower() for e in DASHBOARD_ADMIN_EMAILS}
                     if email_lower in admin_emails_lower:
                         _verified_caller_is_admin.set(True)
+                    # #1173: read-only grants of this account (fail closed: {}
+                    # while sharing is off or on any error). #1217: only grants
+                    # whose owner allowed the AI connector (for_mcp). #1219:
+                    # only with the Google-sub hash bound at consent.
+                    from oncofiles import sharing
+
+                    grants = await sharing.viewer_grants(
+                        self._db,
+                        bound_email,
+                        sub_hash=await self._read_user_sub_hash_by_digest(token_digest(token)),
+                        for_mcp=True,
+                    )
+                    _verified_viewer_grants.set(tuple(sorted(grants.items())))
                 pid = await self._resolve_oauth_patient(user_email=bound_email)
                 if pid:
                     _verified_patient_id.set(pid)
@@ -607,16 +679,22 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
             logger.warning("list_patients failed during OAuth resolve", exc_info=True)
             return NO_PATIENT_ACCESS_SENTINEL
 
+        # #1173: a patient shared read-only is NEVER an implicit default: it
+        # resolves only when explicitly selected (select_patient) or passed as
+        # patient_slug. It never changes a caregiver's own default.
+        viewed = viewer_grants_for_caller()
         matches = [p for p in patients if _email_matches_caregiver(user_email, p.caregiver_email)]
         if len(matches) == 1:
             return matches[0].patient_id
-        if len(matches) > 1:
+        sel = None
+        if len(matches) > 1 or viewed:
             try:
                 sel = await self._db.get_patient_selection(user_email)
             except Exception:
                 logger.debug("get_patient_selection failed", exc_info=True)
                 sel = None
-            if sel and any(p.patient_id == sel for p in matches):
+        if len(matches) > 1:
+            if sel and (any(p.patient_id == sel for p in matches) or sel in viewed):
                 return sel
             logger.info(
                 "OAuth caller %s matches %d patients but no stored selection — "
@@ -625,6 +703,8 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                 len(matches),
             )
             return NO_PATIENT_ACCESS_SENTINEL
+        if sel and sel in viewed and any(p.patient_id == sel for p in patients):
+            return sel  # a viewer-only account that selected a shared patient
         # No caregiver match — email has no patient access
         logger.info(
             "OAuth caller %s has no caregiver match in active patients — sentinel",
@@ -963,6 +1043,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         # see a patient in a multi-patient deployment.
         binding = pop_binding_for_code(authorization_code.code)
         user_email = None
+        user_sub_hash = None
         if binding is not None:
             if (
                 binding.client_id == authorization_code.client_id
@@ -971,6 +1052,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                 and binding.redirect_uri == normalize_redirect_uri(authorization_code.redirect_uri)
             ):
                 user_email = binding.email
+                user_sub_hash = binding.sub_hash
             else:
                 logger.info("MCP OAuth code exchange refused: code=binding_tuple_mismatch")
                 raise TokenError("invalid_grant", UNBOUND_REFUSAL_MESSAGE)
@@ -983,6 +1065,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
             token_digest(result.access_token),
             token_digest(result.refresh_token) if result.refresh_token else None,
             user_email=user_email,
+            user_sub_hash=user_sub_hash if user_email else None,
         )
         return result
 
@@ -1014,6 +1097,9 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         if not old_email and not unbound_tokens_allowed():
             logger.info("MCP OAuth refresh refused: code=unbound_refresh_token")
             raise TokenError("invalid_grant", UNBOUND_REFUSAL_MESSAGE)
+        # #1219: the Google-sub binding travels with the email (strict, so a DB
+        # error never silently drops it from the rotated pair).
+        old_sub_hash = await self._read_user_sub_hash_by_digest(old_refresh, strict=True)
 
         # Rotation: the old pair is revoked when the new pair is issued.
         self._revoke_internal(refresh_token_str=old_refresh)
@@ -1024,6 +1110,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
             token_digest(result.access_token),
             token_digest(result.refresh_token) if result.refresh_token else None,
             user_email=old_email,
+            user_sub_hash=old_sub_hash if old_email else None,
         )
         return result
 
@@ -1064,6 +1151,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         refresh_key: str | None,
         *,
         user_email: str | None = None,
+        user_sub_hash: str | None = None,
     ) -> None:
         """Write the pair's rows; both keys are ``token_digest`` values."""
         if not self._db:
@@ -1075,8 +1163,8 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                     """
                     INSERT OR REPLACE INTO mcp_oauth_tokens
                         (token, token_type, client_id, scopes_json, expires_at,
-                         linked_token, user_email)
-                    VALUES (?, 'access', ?, ?, ?, ?, ?)
+                         linked_token, user_email, user_sub_hash)
+                    VALUES (?, 'access', ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         access_key,
@@ -1085,6 +1173,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                         access_obj.expires_at,
                         refresh_key,
                         user_email,
+                        user_sub_hash,
                     ),
                 )
 
@@ -1095,8 +1184,8 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                         """
                         INSERT OR REPLACE INTO mcp_oauth_tokens
                             (token, token_type, client_id, scopes_json, expires_at,
-                             linked_token, user_email)
-                        VALUES (?, 'refresh', ?, ?, ?, ?, ?)
+                             linked_token, user_email, user_sub_hash)
+                        VALUES (?, 'refresh', ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             refresh_key,
@@ -1105,6 +1194,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                             refresh_obj.expires_at,
                             access_key,
                             user_email,
+                            user_sub_hash,
                         ),
                     )
 
@@ -1147,6 +1237,35 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                 )
                 raise OAuthStoreUnavailableError("token store unavailable") from exc
             logger.debug("user_email lookup failed for token", exc_info=True)
+            return None
+
+    async def _read_user_sub_hash_by_digest(
+        self, key: str | None, *, strict: bool = False
+    ) -> str | None:
+        """The keyed Google-sub hash bound to a persisted MCP token row (#1219).
+
+        None for a missing row, a row without one, or (unless ``strict``) a DB
+        error: no sub hash means no viewer grant, never another one.
+        """
+        if not self._db or not key:
+            return None
+        try:
+            async with self._db.db.execute(
+                "SELECT user_sub_hash FROM mcp_oauth_tokens WHERE token = ?",
+                (key,),
+            ) as cursor:
+                row = await cursor.fetchone()
+                if not row:
+                    return None
+                return row["user_sub_hash"] if isinstance(row, dict) else row[0]
+        except Exception as exc:
+            if strict:
+                logger.warning(
+                    "MCP OAuth token store unavailable: code=sub_hash_lookup_failed (%s)",
+                    type(exc).__name__,
+                )
+                raise OAuthStoreUnavailableError("token store unavailable") from exc
+            logger.debug("user_sub_hash lookup failed for token", exc_info=True)
             return None
 
     async def _delete_tokens(self, access_key: str | None, refresh_key: str | None) -> None:

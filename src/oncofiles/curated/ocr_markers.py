@@ -12,7 +12,11 @@ therefore asks for two markers:
   ``llm_input.load_for_llm``, which also feeds the verifiers). An unclosed
   block runs to the end of the page (fails closed).
 * ``[rotated region]`` — a part of the page printed sideways or upside down
-  relative to the rest; the model does not read it. The page goes to review.
+  relative to the rest; the model does not read it. Ingest then reads the
+  page turned (``turned_read``) and puts what it finds there into a
+  ``[turned text]`` … ``[/turned text]`` block (ordinary text for every
+  reader); a region nothing could be read from keeps the marker and the page
+  goes to review.
 
 Pure functions, no model and no I/O.
 """
@@ -83,3 +87,19 @@ def has_rotated_region(text: str | None) -> bool:
 
 def has_rotated_stamp(text: str | None) -> bool:
     return bool(_ROTATED_STAMP_RE.search(text or ""))
+
+
+def count_rotated_regions(text: str | None) -> int:
+    return len(_ROTATED_REGION_RE.findall(text or ""))
+
+
+def strip_rotation_markers(text: str | None) -> str:
+    """``text`` without ``[rotated region]`` / ``[rotated stamp]`` markers."""
+    return _ROTATED_STAMP_RE.sub("", _ROTATED_REGION_RE.sub("", text or ""))
+
+
+def replace_rotated_regions(text: str | None, block: str) -> str:
+    """``text`` with its FIRST ``[rotated region]`` marker replaced by
+    ``block`` and every other one dropped (``turned_read``)."""
+    first = _ROTATED_REGION_RE.sub(lambda _m: block, text or "", count=1)
+    return _ROTATED_REGION_RE.sub("", first)

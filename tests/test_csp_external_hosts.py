@@ -87,10 +87,17 @@ ALLOWED_EXTERNAL: dict[str, dict[str, frozenset[str]]] = {
     "atlas": {},
     # /q/<token> (#950)
     "quarantine_page": {},
+    # #1173 public read-only link page /s/<token>: nothing external
+    "public_link_page": {},
     # /api/inbound-quarantine/preview (#976)
     "quarantine_preview": {},
     # /authorize consent page (#898)
     "oauth_consent": {},
+    # every error response without a CSP of its own (unknown-path 404,
+    # hidden-route 404s, 401/405/413/429, JSON errors): nothing external
+    "error_response": {},
+    # #1386 the play cell (demo MCP): JSON only, nothing external
+    "play_cell": {},
 }
 
 # Paths and the policy the per-route CSP middleware must pick for them.
@@ -112,13 +119,18 @@ ROUTE_POLICY = {
 
 # Every literal CSP in src/ (count of "default-src" per file). A new CSP
 # anywhere must be added to `_policies()` and to ALLOWED_EXTERNAL.
-DEFAULT_SRC_LITERALS = {"server.py": 5, "atlas_showcase.py": 1}
+DEFAULT_SRC_LITERALS = {
+    "server.py": 6,  # incl. the error-response policy
+    "atlas_showcase.py": 1,
+    "public_links.py": 1,  # #1173 the public link page
+    "play_server.py": 1,  # #1386 the play cell's fixed header
+}
 
 _LOCAL_SCHEMES = {"data:", "blob:", "mediastream:", "filesystem:"}
 
 
 def _policies() -> dict[str, str]:
-    from oncofiles import server
+    from oncofiles import play_server, public_links, server
     from oncofiles.atlas_showcase import ATLAS_CSP
 
     consent = dict(server._CONSENT_HEADERS)[b"content-security-policy"].decode("latin-1")
@@ -127,8 +139,11 @@ def _policies() -> dict[str, str]:
         "dashboard": server._STRICT_DASHBOARD_CSP,
         "atlas": ATLAS_CSP,
         "quarantine_page": server._QUARANTINE_PAGE_CSP,
+        "public_link_page": public_links.PAGE_CSP,
         "quarantine_preview": server.QUARANTINE_PREVIEW_HEADERS["Content-Security-Policy"],
         "oauth_consent": consent,
+        "error_response": server._ERROR_CSP,
+        "play_cell": play_server.PLAY_CSP,
     }
 
 
@@ -283,9 +298,10 @@ def asset_loads(name: str, text: str) -> list[tuple[str, str]]:
             kind = _link_kind(rel.group(1)) if rel else None
             if href and kind:
                 found.append((kind, href.group(1)))
-        for m in re.finditer(r"<style\b[^>]*>(.*?)</style>", text, re.I | re.S):
+        for m in re.finditer(r"<style\b[^>]*>(.*?)</style\b[^>]*>", text, re.I | re.S):
             found += asset_loads("inline.css", m.group(1))
-        for m in re.finditer(r"<script\b(?![^>]*\bsrc=)[^>]*>(.*?)</script>", text, re.I | re.S):
+        inline_js = r"<script\b(?![^>]*\bsrc=)[^>]*>(.*?)</script\b[^>]*>"
+        for m in re.finditer(inline_js, text, re.I | re.S):
             found += asset_loads("inline.js", m.group(1))
     elif name.endswith(".css"):
         for kind, pat in _CSS_PATTERNS:

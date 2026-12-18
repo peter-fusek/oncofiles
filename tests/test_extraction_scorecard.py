@@ -21,7 +21,7 @@ from oncofiles.curated import llm, llm_extract
 from oncofiles.curated import llm_extract_clinical as lx
 from oncofiles.curated import scorecard as sc
 from oncofiles.tools import curated as tool
-from tests.helpers import PRIMARY_TEST_UUID
+from tests.helpers import PRIMARY_TEST_UUID, request_page
 from tests.test_llm_extract import PAGE as LAB_PAGE
 from tests.test_llm_extract import model_answer as lab_answer
 
@@ -59,7 +59,7 @@ def chat(system, user, info=None, **kw):
     if system == llm_extract.SYSTEM_PROMPT:
         return lab_answer()
     assert system in lx.SYSTEM_PROMPTS.values()
-    return json.dumps(ANSWERS[user.split("\n", 1)[1]], ensure_ascii=False)
+    return json.dumps(ANSWERS[request_page(user, ANSWERS)], ensure_ascii=False)
 
 
 async def _doc(db, doc_id, pages, category):
@@ -155,6 +155,13 @@ def _assert_counts_only(report):
             labels = card.pop("unmapped_labels")
             assert sc.review_labels(labels) == labels
             card.pop("unmapped_labels_omitted", None)
+        # the masked evidence diagnostics: in memory only, re-checked by
+        # ``sc.masked_items`` (lab vocabulary words stay readable there)
+        for key in ("unverified_items_masked", "value_mismatch_masked"):
+            if isinstance(card, dict) and key in card:
+                items = card.pop(key)
+                assert sc.masked_items(items) == items
+                card.pop(f"{key}_omitted", None)
     for path, key, value in _walk(report):
         assert key not in FORBIDDEN_KEYS, f"{path}.{key}"
         if isinstance(value, str) and key not in _TIMING_KEYS:

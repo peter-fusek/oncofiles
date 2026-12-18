@@ -90,15 +90,15 @@ async def upload_document(
     disabled = _cloud_ai_disabled_response()
 
     if len(content) > MAX_UPLOAD_SIZE * 4 // 3 + 4:
-        return json.dumps({"error": "File exceeds 100 MB limit."})
+        return json.dumps({"error": "file_too_large"})
 
     try:
         file_bytes = base64.b64decode(content)
     except binascii.Error:
-        return json.dumps({"error": "Invalid base64 content. Ensure the file is properly encoded."})
+        return json.dumps({"error": "invalid_base64"})
 
     if len(file_bytes) > MAX_UPLOAD_SIZE:
-        return json.dumps({"error": "File exceeds 100 MB limit."})
+        return json.dumps({"error": "file_too_large"})
 
     # #508: sanitize at the upload boundary so DB rows, GDrive uploads, and the
     # parser all see the safe value. Never trust caller-supplied path-like
@@ -119,8 +119,7 @@ async def upload_document(
     if doc_count >= MAX_DOCUMENTS_PER_PATIENT:
         return json.dumps(
             {
-                "error": f"Document limit reached ({MAX_DOCUMENTS_PER_PATIENT} files). "
-                "Contact support to increase your limit.",
+                "error": "document_limit",
                 "current_count": doc_count,
                 "limit": MAX_DOCUMENTS_PER_PATIENT,
             }
@@ -142,12 +141,7 @@ async def upload_document(
             metadata = files.upload(io.BytesIO(file_bytes), filename, mime_type)
         except Exception:
             logger.exception("Files API upload failed for %s", name_len(filename))
-            return json.dumps(
-                {
-                    "error": "Files API upload failed. Try again later; "
-                    "if it keeps failing, contact the maintainer."
-                }
-            )
+            return json.dumps({"error": "upload_failed"})
         file_id = metadata.id
         stored_mime, stored_size = metadata.mime_type, metadata.size_bytes
 
@@ -238,6 +232,7 @@ async def _upload_drive_only(
     *,
     patient_id: str,
     disabled: str,
+    failure_kind: list[str] | None = None,
 ):
     """Put the bytes of ``upload_document`` into Drive while cloud AI is off (#777).
 
@@ -247,6 +242,9 @@ async def _upload_drive_only(
     ``(gdrive, uploaded)``, or a JSON error string when nothing was stored: no
     Drive connected, or the upload failed (a curated folder is write-blocked).
     ``info``: an async progress callback (the MCP ``ctx.info``) or None.
+    ``failure_kind``: when given, a failed upload appends the exception class
+    name to it (the dashboard's per-file code); the JSON never carries it
+    (#1415: a tool answer holds a closed code only).
     """
     from oncofiles.server import _create_patient_clients
 
@@ -279,14 +277,13 @@ async def _upload_drive_only(
         )
     except Exception as exc:
         logger.warning(
-            "upload_document: Drive-only upload failed for %s (patient %s) — %s",
+            "upload_document: Drive-only upload failed for %s — %s",
             name_len(filename),
-            patient_id,
             type(exc).__name__,
         )
-        return json.dumps(
-            {"error": "Google Drive upload failed; nothing was stored.", "kind": type(exc).__name__}
-        )
+        if failure_kind is not None:
+            failure_kind.append(type(exc).__name__)
+        return json.dumps({"error": "drive_failed"})
     return gdrive, uploaded
 
 
@@ -357,12 +354,20 @@ async def store_drive_only_upload(
     ``{"status": "failed", "code"}``; logs carry sizes and a name length only.
     """
     refused = json.dumps({"error": "drive_upload_refused"})
+    kinds: list[str] = []
     drive = await _upload_drive_only(
-        None, db, file_bytes, filename, mime_type, patient_id=patient_id, disabled=refused
+        None,
+        db,
+        file_bytes,
+        filename,
+        mime_type,
+        patient_id=patient_id,
+        disabled=refused,
+        failure_kind=kinds,
     )
     if isinstance(drive, str):
         err = json.loads(drive)
-        code = "no_drive" if "detail" in err else str(err.get("kind") or "drive_upload_failed")
+        code = "no_drive" if "detail" in err else (kinds[0] if kinds else "drive_upload_failed")
         return {"status": "failed", "code": code}
     parsed = parse_filename(filename, patient_id=patient_id)
     doc = await _insert_upload_row(
@@ -394,11 +399,37 @@ async def list_documents(
         patient_slug: Optional — explicit patient slug (e.g. 'jana-testova'). Required
             in stateless HTTP contexts (Claude.ai connector, ChatGPT) where
             select_patient() state does not persist across tool calls (#429).
+
+    Returns ``documents`` plus paging fields: ``total`` is the number of
+    documents RETURNED in this answer (kept for compatibility, not the
+    patient's total); ``total_matches`` is how many documents the patient has
+    in all; ``has_more`` says whether more exist after this page and
+    ``next_offset`` is the ``offset`` for the next page (null when none).
     """
     db = _get_db(ctx)
     pid = await _resolve_patient_id(patient_slug, ctx)
     docs = await db.list_documents(limit=limit, offset=offset, patient_id=pid)
-    return json.dumps({"documents": [_doc_to_dict(d) for d in docs], "total": len(docs)})
+    total_matches = await db.count_documents(patient_id=pid)
+    return json.dumps(
+        {
+            "documents": [_doc_to_dict(d) for d in docs],
+            "total": len(docs),
+            **page_info(offset, limit, total_matches),
+        }
+    )
+
+
+def page_info(offset: int, limit: int, total_matches: int) -> dict:
+    """Paging fields of a list answer (#1256 N1): ``total_matches`` (every
+    match before limit / offset), ``has_more`` and ``next_offset`` (the offset
+    of the next page, None when this page reaches the end)."""
+    end = max(0, offset) + max(0, limit)
+    has_more = limit > 0 and end < total_matches
+    return {
+        "total_matches": total_matches,
+        "has_more": has_more,
+        "next_offset": end if has_more else None,
+    }
 
 
 async def search_documents(
@@ -427,11 +458,13 @@ async def search_documents(
         category: Filter by category (labs, report, imaging,
                   pathology, genetics, surgery, surgical_report, prescription,
                   referral, discharge, discharge_summary, chemo_sheet,
-                  vaccination, dental, preventive, transcript, other).
+                  vaccination, dental, preventive, transcript, video, other).
         date_from: Filter from this date (YYYY-MM-DD).
         date_to: Filter to this date (YYYY-MM-DD).
         limit: Maximum results to return (max 200).
         offset: Skip this many results (for pagination).
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient.
         match_event_dates: Optional, default false (the date filters match the
             document date only, as before). When true and a date filter is
             given, documents whose facts were sampled or whose visits took
@@ -444,35 +477,64 @@ async def search_documents(
 
     Every row has ``gdrive_url`` ("View original"), ``dashboard_url`` ("Open
     in Oncofiles") and ``source_ref`` (the channel-independent source reference).
+
+    Paging fields: ``total`` is the number of rows RETURNED in this answer
+    (kept for compatibility, not the number of matches); ``total_matches`` is
+    the number of documents the search matches before ``limit`` / ``offset``;
+    ``has_more`` says whether more matches follow and ``next_offset`` is the
+    ``offset`` of the next page (null when none). With ``match_event_dates``
+    the paging fields count the document-date matches only: rows added by an
+    event date are not in ``total_matches`` (``paging_note`` says so).
     """
     from oncofiles.memory import query_slot
 
+    db = _get_db(ctx)
     try:
-        db = _get_db(ctx)
+        category_value = DocumentCategory(category) if category else None
+    except ValueError:
+        return json.dumps({"error": "invalid_category"})
+    try:
+        parsed_from, parsed_to = _parse_date(date_from), _parse_date(date_to)
+    except ValueError:
+        return json.dumps({"error": "invalid_date"})
+    try:
         query = SearchQuery(
             text=text,
             institution=institution,
-            category=DocumentCategory(category) if category else None,
-            date_from=_parse_date(date_from),
-            date_to=_parse_date(date_to),
+            category=category_value,
+            date_from=parsed_from,
+            date_to=parsed_to,
             limit=_clamp_limit(limit),
             offset=max(0, offset),
         )
-        pid = await _resolve_patient_id(patient_slug, ctx)
-        async with query_slot("search_documents"):
-            docs = await db.search_documents(query, patient_id=pid)
-        from oncofiles.memory import update_peak_rss
+    except ValueError:  # a pydantic ValidationError of the query model
+        return json.dumps({"error": "invalid_input"})
+    # #1415: the ACL refusal is raised; the envelope keeps its prefix.
+    pid = await _resolve_patient_id(patient_slug, ctx)
+    async with query_slot("search_documents"):
+        docs = await db.search_documents(query, patient_id=pid)
+    from oncofiles.memory import update_peak_rss
 
-        update_peak_rss()
-        rows = [_doc_to_dict(d) for d in docs]
-        if text and rows:
-            await _add_page_matches(db, pid, docs, rows, text.split())
-        if match_event_dates and (date_from or date_to) and not text and offset == 0:
-            rows = await _with_event_dates(db, pid, query, rows)
-        await _add_sources(db, pid, rows)
-        return json.dumps({"documents": rows, "total": len(rows)})
-    except ValueError as e:
-        return json.dumps({"error": str(e)})
+    update_peak_rss()
+    rows = [_doc_to_dict(d) for d in docs]
+    if text and rows:
+        await _add_page_matches(db, pid, docs, rows, text.split())
+    if match_event_dates and (date_from or date_to) and not text and offset == 0:
+        rows = await _with_event_dates(db, pid, query, rows)
+    await _add_sources(db, pid, rows)
+    async with query_slot("search_documents"):
+        total_matches = await db.count_search_documents(query, patient_id=pid)
+    result = {
+        "documents": rows,
+        "total": len(rows),
+        **page_info(query.offset, query.limit, total_matches),
+    }
+    if any(r.get("matched_on") == "event_date" for r in rows):
+        result["paging_note"] = (
+            "total_matches, has_more and next_offset count documents matched "
+            "on their document date only; rows matched on an event date are extra"
+        )
+    return json.dumps(result)
 
 
 # #1061: a hit on page text says which page matched and shows a short snippet
@@ -661,7 +723,7 @@ async def get_document(ctx: Context, file_id: str, patient_slug: str | None = No
     pid = await _resolve_patient_id(patient_slug, ctx)
     doc = await db.get_document_by_file_id(file_id, patient_id=pid)
     if not doc:
-        return json.dumps({"error": f"Document not found: {file_id}"})
+        return json.dumps({"error": "not_found"})
     return json.dumps(
         {
             "id": doc.id,
@@ -692,7 +754,7 @@ async def get_document_by_id(ctx: Context, doc_id: int, patient_slug: str | None
     pid = await _resolve_patient_id(patient_slug, ctx)
     doc = await _get_doc_owned(db, doc_id, pid=pid)
     if not doc:
-        return json.dumps({"error": f"Document not found: {doc_id}"})
+        return json.dumps({"error": "not_found"})
     return json.dumps(
         {
             "id": doc.id,
@@ -858,7 +920,7 @@ async def get_document_versions(ctx: Context, doc_id: int, patient_slug: str | N
     pid = await _resolve_patient_id(patient_slug, ctx)
     doc = await _get_doc_owned(db, doc_id, pid=pid)
     if not doc:
-        return json.dumps({"error": f"Document not found: {doc_id}"})
+        return json.dumps({"error": "not_found"})
 
     chain = await db.get_document_version_chain(doc_id, patient_id=pid)
     return json.dumps(
@@ -926,7 +988,7 @@ async def get_related_documents(ctx: Context, doc_id: int, patient_slug: str | N
     pid = await _resolve_patient_id(patient_slug, ctx)
     doc = await _get_doc_owned(db, doc_id, pid=pid)
     if not doc:
-        return json.dumps({"error": f"Document not found: {doc_id}"})
+        return json.dumps({"error": "not_found"})
 
     # Both helpers are patient-scoped (#516/#517) — even if a stray cross-
     # reference row points to another patient's doc, the join-and-filter
@@ -1020,7 +1082,7 @@ async def get_document_group(ctx: Context, group_id: str, patient_slug: str | No
         if d.id and await db.check_document_ownership(d.id, pid):
             docs.append(d)
     if not docs:
-        return json.dumps({"error": f"No documents found for group: {group_id}"})
+        return json.dumps({"error": "not_found"})
     return json.dumps(
         {
             "group_id": group_id,
@@ -1042,7 +1104,7 @@ async def update_document_category(
         category: New category (labs, report, imaging,
                   pathology, genetics, surgery, surgical_report, prescription,
                   referral, discharge, discharge_summary, chemo_sheet,
-                  vaccination, dental, preventive, transcript,
+                  vaccination, dental, preventive, transcript, video,
                   reference, advocate, other).
         patient_slug: Optional — explicit patient slug (#429).
     """
@@ -1050,13 +1112,13 @@ async def update_document_category(
         valid_category = DocumentCategory(category)
     except ValueError:
         valid_values = [c.value for c in DocumentCategory]
-        return json.dumps({"error": f"Invalid category '{category}'. Valid: {valid_values}"})
+        return json.dumps({"error": "invalid_category", "valid_categories": valid_values})
 
     db = _get_db(ctx)
     pid = await _resolve_patient_id(patient_slug, ctx)
     doc = await _get_doc_owned(db, doc_id, pid=pid)
     if not doc:
-        return json.dumps({"error": f"Document not found: {doc_id}"})
+        return json.dumps({"error": "not_found"})
 
     old_category = doc.category.value
     await db.update_document_category(doc_id, valid_category.value)
@@ -1113,15 +1175,15 @@ async def reassign_document(ctx: Context, doc_id: int, target_patient_slug: str)
 
     try:
         _require_admin_or_raise("reassign_document")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
 
     db = _get_db(ctx)
 
     # Resolve target patient up front so we can scope the lookup correctly.
     target_pid = await db.resolve_patient_id(target_patient_slug)
     if not target_pid:
-        return json.dumps({"error": f"Patient not found: {target_patient_slug}"})
+        return json.dumps({"error": "patient_not_accessible"})
 
     # Look up the document's CURRENT patient via raw SQL — get_document is
     # patient-scoped (#499/#516) and reassign is the one tool that legitimately
@@ -1131,24 +1193,24 @@ async def reassign_document(ctx: Context, doc_id: int, target_patient_slug: str)
     old_pid_row = await db.db.execute("SELECT patient_id FROM documents WHERE id = ?", (doc_id,))
     old_row = await old_pid_row.fetchone()
     if not old_row:
-        return json.dumps({"error": f"Document not found: {doc_id}"})
+        return json.dumps({"error": "not_found"})
     old_pid = old_row["patient_id"]
 
     if old_pid == target_pid:
-        return json.dumps({"error": "Document already belongs to this patient"})
+        return json.dumps({"error": "already_assigned"})
 
     # Now fetch the full doc using the resolved old_pid so we have the row.
     doc = await db.get_document(doc_id, patient_id=old_pid)
     if not doc:
-        return json.dumps({"error": f"Document not found: {doc_id}"})
+        return json.dumps({"error": "not_found"})
 
     # Reassign (#791: the target must name a real tenant, never a legacy default)
     from oncofiles.database._tenant import require_patient_id
 
     try:
         require_patient_id(target_pid)
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "invalid_input"})
     await db.db.execute(
         "UPDATE documents SET patient_id = ? WHERE id = ?",
         (target_pid, doc_id),
@@ -1190,8 +1252,8 @@ async def audit_patient_isolation(ctx: Context) -> str:
 
     try:
         _require_admin_or_raise("audit_patient_isolation")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
 
     db = _get_db(ctx)
     patients = await db.list_patients(active_only=True)

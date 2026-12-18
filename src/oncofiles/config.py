@@ -89,6 +89,11 @@ LOCAL_LLM_MODEL_CLASSIFY: str = os.environ.get("LOCAL_LLM_MODEL_CLASSIFY", "")
 LOCAL_LLM_MODEL_EXTRACT_LAB: str = os.environ.get("LOCAL_LLM_MODEL_EXTRACT_LAB", "")
 LOCAL_LLM_MODEL_EXTRACT_CLINICAL: str = os.environ.get("LOCAL_LLM_MODEL_EXTRACT_CLINICAL", "")
 LOCAL_LLM_MODEL_CHAT: str = os.environ.get("LOCAL_LLM_MODEL_CHAT", "")
+# #1353 phase 5: the LOCAL speech-to-text alias for a curated video's audio
+# (curated/asr.py, LiteLLM's speech-to-text endpoint). Unlike the other tasks an
+# empty value means OFF (never LOCAL_LLM_MODEL, a chat model), and so does an
+# alias the model-list check did not confirm.
+LOCAL_LLM_MODEL_ASR: str = os.environ.get("LOCAL_LLM_MODEL_ASR", "")
 LOCAL_LLM_TIMEOUT_S: float = float(os.environ.get("LOCAL_LLM_TIMEOUT_S", "900"))
 # #925: extra hosts LOCAL_LLM_BASE_URL may point at (comma list, case-insensitive),
 # beyond loopback / RFC1918 / ULA / host.lima.internal / .local .internal .lan.
@@ -152,6 +157,32 @@ OCR_ORIENTATION: str = os.environ.get("LOCAL_LLM_OCR_ORIENTATION", "prefilter").
 # env, default off (the OCR request is byte-identical); only the exact value
 # ``true`` turns it on. The ``LOCAL_LLM_`` prefix reaches the re-OCR child.
 OCR_STAMP_MARKER: bool = os.environ.get("LOCAL_LLM_OCR_STAMP_MARKER", "").strip().lower() == "true"
+# Visit transcripts named by a recording app with month and day only
+# ("12-02 Title.txt"): the year is taken from the file's own time, but only
+# when exactly one reading of the two numbers falls within the last
+# ``transcript.NAME_MD_MAX_AGE_DAYS`` days before it (maintainer request
+# 2026-12-08, curated/transcript.py). Default on; only the exact value
+# ``false`` turns it off (such a file then waits with ``transcript_no_date``).
+TRANSCRIPT_NAME_MONTH_DAY: bool = (
+    os.environ.get("CURATED_TRANSCRIPT_NAME_MONTH_DAY", "true").strip().lower() != "false"
+)
+# A visit transcript with no date in its name or first line takes the day of
+# the recording as its file's own Drive time shows it, in Europe/Bratislava
+# (maintainer decision 2026-12-17: "deň nahrávky"), flagged, never later than
+# today. Default on; only the exact value ``false`` turns it off (such a file
+# then waits with ``transcript_no_date``).
+TRANSCRIPT_FILE_DAY: bool = (
+    os.environ.get("CURATED_TRANSCRIPT_FILE_DAY", "true").strip().lower() != "false"
+)
+# A rotated region is read with the page turned (maintainer request 2026-12-08,
+# curated/turned_read.py): an ingest page whose reading holds ``[rotated region]``
+# is read again turned by 90 / 270 (and 180) degrees by the same local model, and
+# the new text goes into a ``[turned text]`` block instead of a review. Default
+# on; only the exact value ``false`` turns it off (then every request and
+# sidecar is the ocr-v6 one). Only pages that would go to review are read again.
+OCR_TURNED_READ: bool = (
+    os.environ.get("LOCAL_LLM_OCR_TURNED_READ", "true").strip().lower() != "false"
+)
 # Stricter handwriting rule (#1096): the OCR prompt says that only a page whose
 # MAIN text is handwritten is '[handwritten]' (a signature, initials, a short
 # note or a stamp never count; typewriter / monospace is print), and a long,
@@ -284,6 +315,17 @@ LLM_EXTRACT_SPLIT_LINES: int = int(os.environ.get("LLM_EXTRACT_SPLIT_LINES", "0"
 LLM_REASONING_MARKER: bool = (
     os.environ.get("LLM_REASONING_MARKER", "false").strip().lower() == "true"
 )
+# #1137: per-caller telemetry through the LiteLLM proxy. When "true", every
+# llm.chat request body gets ``"metadata": {"tags": ["caller:<code>",
+# "lane:<lane>"]}`` (codes from llm.CALLERS and llm_lanes.LANES only; never a
+# patient id, text or count). LiteLLM consumes ``metadata`` into its SpendLogs
+# and does not forward it to the backend. The app cannot tell reliably whether
+# LOCAL_LLM_BASE_URL is LiteLLM or LM Studio, so the default is OFF
+# (byte-identical request); infra sets it to "true" once LOCAL_LLM_BASE_URL
+# points at LiteLLM. Only the exact value "true" turns it on.
+LOCAL_LLM_SEND_CALLER_TAGS: bool = (
+    os.environ.get("LOCAL_LLM_SEND_CALLER_TAGS", "false").strip().lower() == "true"
+)
 # Extractor-path default for the #770 marker (#773). Read ONLY by
 # curated/llm_extract_call.py (both LLM extractors, previews AND writes), which
 # passes it explicitly to every llm.chat call. Default ON: LM Studio ignores
@@ -325,6 +367,12 @@ CHAT_ENABLED: bool = os.environ.get("CHAT_ENABLED", "false").strip().lower() == 
 # LLM_CLINICAL_EXTRACT_DISABLED=true is the off-switch for both.
 LLM_CLINICAL_EXTRACT_DISABLED: bool = (
     os.environ.get("LLM_CLINICAL_EXTRACT_DISABLED", "false").strip().lower() == "true"
+)
+# Exercise programs from visit transcripts (#1353 phase 2): the operator tools
+# curated_exercise_extract_preview / curated_exercise_extract (dry run by
+# default). LLM_EXERCISE_EXTRACT_DISABLED=true is the off-switch for both.
+LLM_EXERCISE_EXTRACT_DISABLED: bool = (
+    os.environ.get("LLM_EXERCISE_EXTRACT_DISABLED", "false").strip().lower() == "true"
 )
 # WRITE path for LLM lab facts (#714 phase 2b for labs, curated_lab_extract with
 # dry_run=false). OFF by default: a real run is refused unless this is "true".
@@ -415,7 +463,7 @@ MCP_OAUTH_EXTRA_REDIRECT_URIS: tuple[str, ...] = tuple(
 )
 # First-party names a client_name may contain only when ALL its redirect URIs
 # are that vendor's exact callbacks (anti-impersonation on the consent page).
-# "oncofiles" belongs to no client.
+# "oncofiles" and "zdravomat" (its Slovak brand, #1310) belong to no client.
 MCP_OAUTH_RESERVED_CLIENT_NAMES: dict[str, tuple[str, ...]] = {
     "claude": (
         "https://claude.ai/api/mcp/auth_callback",
@@ -434,6 +482,7 @@ MCP_OAUTH_RESERVED_CLIENT_NAMES: dict[str, tuple[str, ...]] = {
         "https://chat.openai.com/connector_platform_oauth_redirect",
     ),
     "oncofiles": (),
+    "zdravomat": (),
 }
 
 # Sync scheduler (v1.0)

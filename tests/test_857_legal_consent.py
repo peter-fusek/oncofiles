@@ -63,7 +63,7 @@ def api(monkeypatch):
     monkeypatch.setattr(
         server, "_check_bearer", lambda req: server.JSONResponse({}, status_code=401)
     )
-    monkeypatch.setattr(server, "_check_rate_limit", lambda label: None)
+    monkeypatch.setattr(server, "_check_rate_limit", lambda label, **_kw: None)
     monkeypatch.setattr(server, "_get_dashboard_email", lambda req: CALLER)
 
 
@@ -105,7 +105,7 @@ async def _consent_rows(db: Database) -> list[dict]:
 
 
 def test_consent_version_is_the_approved_one():
-    assert CONSENT_VERSION == "2026-12-04.2"  # #709: usage statistics sentence
+    assert CONSENT_VERSION == "2026-12-14"  # #1408: artifact registry
 
 
 @pytest.mark.usefixtures("api")
@@ -142,7 +142,7 @@ async def test_operator_must_pass_consent_too(db: Database, monkeypatch):
     monkeypatch.setattr("oncofiles.config.MCP_BEARER_TOKEN", "synthetic-bearer-857")
     monkeypatch.setattr(server, "_check_dashboard_auth", lambda req: None)
     monkeypatch.setattr(server, "_check_bearer", lambda req: None)  # operator
-    monkeypatch.setattr(server, "_check_rate_limit", lambda label: None)
+    monkeypatch.setattr(server, "_check_rate_limit", lambda label, **_kw: None)
 
     async def _no_notify(**_kwargs):
         return None
@@ -168,7 +168,9 @@ async def test_operator_must_pass_consent_too(db: Database, monkeypatch):
 
 @pytest.mark.usefixtures("api")
 async def test_consent_row_holds_version_time_and_keyed_hash_never_the_email(db: Database):
-    status, data = await _post(db, _body(caregiver_email="other.carer.857@example.test"))
+    # security review 2026-12-15: a non-admin can only name themself, so the
+    # caregiver defaults to the caller; the row still holds the CALLER's hash
+    status, data = await _post(db, _body())
     assert status == 201
     pid = data["patient"]["patient_id"]
 
@@ -290,7 +292,7 @@ async def test_privacy_matches_the_pipeline():
     assert "whole Google" in html and "only the folder you choose" in html
     assert "hasn't verified this app" in html and "at most 100" in html
     # consent record, access log, rights
-    assert "Consent version 2026-12-04" in html
+    assert "Consent version 2026-12-14" in html
     assert "keyed hash of your\ne-mail address" in html or "keyed hash of your e-mail" in html
     assert "GDPR Art. 9(2)(a)" in html
     assert "within 30 days" in html
@@ -324,7 +326,7 @@ async def test_privacy_numbers_match_the_code():
 
 async def test_terms_record_consent_and_manual_rights():
     html = await _text(server.terms_of_service)
-    assert "Consent version 2026-12-04" in html
+    assert "Consent version 2026-12-14" in html
     assert "legal guardian" in html
     assert "within 30 days" in html
     # #1110 (maintainer decision 2026-12-03): onboarding is open
@@ -374,8 +376,8 @@ async def test_terms_and_privacy_state_consent_by_sending():
     assert "odosielateľ nedostane žiadnu odpoveď" in privacy_sk
     # #950 (maintainer decision 2026-11-27): seven days to decide
     assert "for at most 7 days" in flat and "najviac 7 dní" in privacy_sk
-    assert "Consent version 2026-12-04" in terms and "Consent version 2026-12-04" in privacy
-    assert "Verzia súhlasu 2026-12-04" in terms_sk and "Verzia súhlasu 2026-12-04" in privacy_sk
+    assert "Consent version 2026-12-14" in terms and "Consent version 2026-12-14" in privacy
+    assert "Verzia súhlasu 2026-12-14" in terms_sk and "Verzia súhlasu 2026-12-14" in privacy_sk
 
 
 async def test_privacy_states_backup_restore_after_an_unclaimed_trial():
@@ -426,7 +428,7 @@ async def test_slovak_privacy_matches_the_pipeline():
 
 async def test_slovak_terms_record_consent_and_manual_rights():
     html = _flat(await _text(server.terms_of_service_sk))
-    assert "Verzia súhlasu 2026-12-04" in html
+    assert "Verzia súhlasu 2026-12-14" in html
     assert "zákonný zástupca" in html
     assert "do 30 dní" in html
     assert "Ktokoľvek s účtom Google sa môže prihlásiť, vytvoriť pacienta" in html  # #1110

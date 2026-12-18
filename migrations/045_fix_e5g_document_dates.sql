@@ -1,5 +1,5 @@
 -- Migration 045: Fix e5g document dates incorrectly set to 2026-04-05 (bulk upload date)
--- Fix for #262: ~40 Peter Fusek (e5g) docs have document_date='2026-04-05', which is
+-- Fix for #262: ~40 e5g docs have document_date='2026-04-05', which is
 -- the GDrive scan/import date. The actual medical dates are in
 -- structured_metadata.dates_mentioned, extracted by AI enhancement, but
 -- backfill_document_fields uses COALESCE so it never overwrote the already-set wrong value.

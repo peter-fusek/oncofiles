@@ -85,6 +85,35 @@ USER_TOOLS: frozenset[str] = frozenset(
         "verify_fact",
         # lesion identity across imaging examinations: a person's decision (#1102)
         "confirm_lesion_link",
+        # exercise programs as the therapist prescribed them, read-only (#1353)
+        "exercise_program",
+        # what is new since the last visit, facts only (#1258)
+        "visit_brief",
+        # consumer DNA test results, read-only, personal use behind a switch (#1458)
+        "genetic_predispositions",
+        # care workspace (#1496): agent rules
+        "agent_rules",
+        "agent_rules_import",
+        "agent_rules_upsert",
+        "doctor_questions_import",
+        "doctor_questions_summary",
+        "doctor_questions_upsert",
+        # outreach CRM: leads + communication history, records only (#1175)
+        "outreach_list",
+        "outreach_get",
+        "outreach_due",
+        "outreach_summary",
+        "outreach_upsert_lead",
+        "outreach_add_message",
+        "outreach_set_stage",
+        "outreach_import",
+        # artifact registry: builders' artifacts per patient (#1408; hidden
+        # while ARTIFACT_REGISTRY_ENABLED is off, FEATURE_GATED_TOOLS)
+        "artifact_register",
+        "artifact_list",
+        "artifact_get",
+        "artifact_add_version",
+        "artifact_archive",
         # clinical records
         "add_clinical_record",
         "add_clinical_record_note",
@@ -150,7 +179,12 @@ OPERATOR_TOOLS: frozenset[str] = frozenset(
         "curated_clinical_extract_preview",
         "curated_clinical_retract",
         "curated_extraction_scorecard",
+        # #1353: exercise programs from visit transcripts (tools.exercise_extract)
+        "curated_exercise_extract",
+        "curated_exercise_extract_preview",
         "curated_fact_review_backfill",
+        # #1137: admin requeue / old-document backfill of the automatic extraction
+        "auto_extract_requeue",
         "curated_folder_run",
         "curated_index",
         "curated_lab_extract",
@@ -162,6 +196,9 @@ OPERATOR_TOOLS: frozenset[str] = frozenset(
         "curated_reocr_status",
         "curated_reread_verify",
         "curated_restore_sidecar",
+        "curated_scorecard_report",
+        # #1353: local speech-to-text of filed videos (admin, dry run by default)
+        "curated_video_audio",
         # AI enrichment / backfills (cloud AI is off by default)
         "backfill_activity_log_attribution",
         "backfill_ai_classification",
@@ -212,8 +249,11 @@ OPERATOR_TOOLS: frozenset[str] = frozenset(
         "erase_patient",
         # one-off lifecycle e-mail to one named patient (#1136)
         "lifecycle_send",
+        "dtc_genetics_import",
         # one-off test of the weekly adoption digest (#709)
         "adoption_digest_send",
+        # #1353: propose links from prescribed exercises to the patient's videos
+        "exercise_video_links",
         # deprecated: Oncoteam sunset (#721)
         "add_activity_log",
         "add_research_entry",
@@ -262,18 +302,202 @@ def visible_on_user_surface(name: str) -> bool:
     return name in USER_TOOLS
 
 
+def _artifact_registry_enabled() -> bool:
+    from oncofiles.artifacts import enabled
+
+    return enabled()
+
+
+# Tools behind a runtime feature switch: while the switch is off they are
+# hidden on EVERY surface (``tools/list`` and ``get_tool``, so a call is
+# "unknown tool"), and the tools refuse by themselves too (#1408).
+FEATURE_GATED_TOOLS: dict[str, Callable[[], bool]] = {
+    name: _artifact_registry_enabled
+    for name in (
+        "artifact_register",
+        "artifact_list",
+        "artifact_get",
+        "artifact_add_version",
+        "artifact_archive",
+    )
+}
+
+
+def feature_hidden(name: str) -> bool:
+    gate = FEATURE_GATED_TOOLS.get(name)
+    return gate is not None and not gate()
+
+
+# ── titles and hints for the connector directories (#1256) ────────────────────
+# Every user tool gets a human title, and every tool an explicit behaviour hint.
+# A tool that set no hints of its own (the write and bulk-export tools, on
+# purpose since #608) gets the MCP spec defaults written out
+# (readOnlyHint=false, destructiveHint=true): what clients assumed anyway, so
+# they keep asking for a manual Allow. A new user tool needs a title here
+# (tests/test_1256_tool_titles.py).
+USER_TOOL_TITLES: dict[str, str] = {
+    "artifact_add_version": "Record a new artifact version",
+    "artifact_archive": "Archive an artifact",
+    "artifact_get": "Get a registered artifact",
+    "artifact_list": "List my apps and artifacts",
+    "artifact_register": "Register an artifact",
+    "add_clinical_record": "Add a clinical record",
+    "add_clinical_record_note": "Add a note to a clinical record",
+    "add_treatment_event": "Add a treatment event",
+    "calendar_auth_enable": "Connect Google Calendar",
+    "confirm_lesion_link": "Confirm or reject a lesion link",
+    "correct_fact": "Correct a value",
+    "curated_folder_status": "Folder processing status",
+    "dashboard_feed": "Dashboard feed of values",
+    "delete_clinical_record": "Delete a clinical record",
+    "delete_conversation": "Delete a diary entry",
+    "delete_document": "Move a document to the trash",
+    "delete_treatment_event": "Delete a treatment event",
+    "diary_add": "Add a diary entry",
+    "document_detail": "Document detail with its values",
+    "document_text": "Read a document's text",
+    "encounter_detail": "Visit detail",
+    "exercise_program": "Exercise program from the therapist",
+    "visit_brief": "What is new since the last visit",
+    "genetic_predispositions": "Consumer DNA test results",
+    "export_document_package": "Export a document package",
+    "export_manifest": "Export the document list",
+    "export_patient_summary": "Export a patient summary",
+    "fact_catalog": "List recorded values",
+    "fact_series": "Values over time",
+    "fhir_capabilities": "FHIR capabilities",
+    "fhir_read": "Read a FHIR resource",
+    "fhir_search": "Search FHIR resources",
+    "gdrive_auth_callback": "Finish connecting Google Drive",
+    "gdrive_auth_status": "Google Drive connection status",
+    "gdrive_auth_url": "Connect Google Drive",
+    "get_calendar_event": "Get a calendar event",
+    "get_clinical_record": "Get a clinical record",
+    "get_conversation": "Get a diary entry",
+    "get_conversation_stats": "Diary statistics",
+    "get_document": "Get a document by name",
+    "get_document_by_id": "Get a document",
+    "get_document_group": "Get the parts of a document",
+    "get_document_versions": "Document versions",
+    "get_email": "Get an e-mail",
+    "get_journey_timeline": "Care timeline",
+    "get_patient_context": "Patient profile",
+    "get_preventive_care_status": "Preventive checks found in the records",
+    "get_record_audit": "Change history of a record",
+    "get_related_documents": "Related documents",
+    "get_treatment_event": "Get a treatment event",
+    "gmail_auth_enable": "Connect Gmail",
+    "imaging_overview": "Imaging examinations overview",
+    "integration_status": "Connected services",
+    "list_clinical_record_notes": "List notes of a clinical record",
+    "list_clinical_records": "List clinical records",
+    "list_documents": "List documents",
+    "list_patients": "List my patients",
+    "list_trash": "List the trash",
+    "log_conversation": "Save a session to the diary",
+    "agent_rules": "Agent rules for this patient",
+    "agent_rules_import": "Import agent rules",
+    "agent_rules_upsert": "Add or update an agent rule",
+    "doctor_questions_import": "Import questions for the doctor",
+    "doctor_questions_summary": "Questions for the doctor",
+    "doctor_questions_upsert": "Add or update a question for the doctor",
+    "outreach_add_message": "Record an outreach message",
+    "outreach_due": "Outreach leads due for action",
+    "outreach_get": "Get an outreach lead",
+    "outreach_import": "Import outreach leads",
+    "outreach_list": "List outreach leads",
+    "outreach_set_stage": "Change an outreach lead's stage",
+    "outreach_summary": "Outreach summary",
+    "outreach_upsert_lead": "Add or update an outreach lead",
+    "patient_everything": "All records of the patient (FHIR)",
+    "patient_overview": "Patient overview",
+    "people_and_places": "Doctors and institutions",
+    "restore_clinical_record": "Restore a clinical record",
+    "restore_conversation": "Restore a diary entry",
+    "restore_document": "Restore a document from the trash",
+    "restore_treatment_event": "Restore a treatment event",
+    "search_calendar_events": "Search calendar events",
+    "search_conversations": "Search the diary",
+    "search_documents": "Search documents",
+    "search_emails": "Search e-mails",
+    "search_notes": "Search notes",
+    "select_patient": "Choose the patient",
+    "timeline": "Timeline of events",
+    "unverify_fact": "Mark a value as unverified",
+    "update_clinical_record": "Update a clinical record",
+    "update_document_category": "Change a document's category",
+    "update_patient_context": "Update the patient profile",
+    "update_treatment_event": "Update a treatment event",
+    "upload_document": "Upload a document",
+    "verify_fact": "Mark a value as verified",
+    "view_document": "View a document",
+    "whoami": "Who am I",
+}  # fmt: skip
+
+
+# User tools that reach a service outside our server on the user's behalf
+# (openWorldHint=true, #1256). Every other user tool touches only our own server
+# and the patient's own stored data (openWorldHint=false). A module that set the
+# hint itself keeps it; tests/test_1256_open_world_and_params.py checks both.
+OPEN_WORLD_USER_TOOLS: frozenset[str] = frozenset(
+    {
+        "gdrive_auth_url",  # starts a Google sign-in for Drive
+        "gdrive_auth_callback",  # exchanges the code with Google's token endpoint
+        "gmail_auth_enable",  # starts a Google sign-in for Gmail
+        "calendar_auth_enable",  # starts a Google sign-in for Calendar
+        "view_document",  # downloads the original from the patient's Drive / Files API
+        "upload_document",  # writes the file into the patient's Google Drive
+        "update_document_category",  # moves the file in the patient's Google Drive
+        "delete_document",  # deletes the Anthropic Files API copy
+    }
+)
+
+
+def with_meta(tool):
+    """The tool as clients see it: a title (user tools) and explicit hints."""
+    from mcp.types import ToolAnnotations
+
+    from oncofiles.sk_connector import tool_title
+
+    # #1310: the Slovak twin on the Zdravomat host, else the English title
+    title = tool_title(tool.name, USER_TOOL_TITLES.get(tool.name))
+    current = tool.annotations
+    update: dict = {}
+    # mcp v2 models use snake_case field names (the camelCase spellings are
+    # only wire aliases): model_copy(update=...) must name the fields, or the
+    # value is set as an extra attribute and never serialised.
+    if current is None or (current.read_only_hint is None and current.destructive_hint is None):
+        # the spec defaults, written out: never looser than leaving them out
+        update.update(read_only_hint=False, destructive_hint=True)
+    if tool.name in USER_TOOLS and (current is None or current.open_world_hint is None):
+        update["open_world_hint"] = tool.name in OPEN_WORLD_USER_TOOLS
+    if title is not None:
+        update["title"] = title
+    if not update:
+        return tool
+    annotations = (current or ToolAnnotations()).model_copy(update=update)
+    changes = {"annotations": annotations}
+    if title is not None:
+        changes["title"] = title
+    return tool.model_copy(update=changes)
+
+
 class ToolSurfaceTransform(Transform):
-    """Hide operator (and unclassified) tools from every non-ops request."""
+    """Hide operator (and unclassified) tools from every non-ops request, and
+    feature-gated tools from every request while their switch is off."""
 
     async def list_tools(self, tools: Sequence) -> Sequence:
+        tools = [t for t in tools if not feature_hidden(t.name)]
         if ops_surface_active():
-            return tools
-        return [t for t in tools if visible_on_user_surface(t.name)]
+            return [with_meta(t) for t in tools]
+        return [with_meta(t) for t in tools if visible_on_user_surface(t.name)]
 
     async def get_tool(self, name, call_next, *, version=None):
         tool = await call_next(name, version=version)
-        if tool is None or ops_surface_active() or visible_on_user_surface(tool.name):
-            return tool
+        if tool is None or feature_hidden(tool.name):
+            return None
+        if ops_surface_active() or visible_on_user_surface(tool.name):
+            return with_meta(tool)
         return None
 
 

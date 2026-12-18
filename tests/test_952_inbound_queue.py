@@ -45,6 +45,10 @@ from tests.test_950_inbound_address import (  # noqa: F401 - fixtures
     pdf,
 )
 
+# One language per mail (#1262): the receipt follows its sender's language,
+# which is the test patient's stored language (Slovak).
+RECEIPT_LANG = "sk"
+
 
 @pytest.fixture
 def clock(monkeypatch):
@@ -247,7 +251,7 @@ async def test_stale_processing_job_is_retried_without_duplicates(
 
     assert [f[0] for f in drive.files] == list(FILENAMES[:2])  # each file once
     assert fetched == ["tok-a", "tok-b", "tok-b"]  # the filed one is not downloaded again
-    expected = inbound_email.receipt_text(len(FILENAMES[:2]), Counter())[1]
+    expected = inbound_email.receipt_text(len(FILENAMES[:2]), Counter(), RECEIPT_LANG)[1]
     assert len(mails) == 1 and mails[0]["text"] == expected  # one receipt, both files
     [job] = await _jobs(idb)
     assert job["state"] == "done" and job["attempts"] == 2
@@ -479,7 +483,7 @@ async def test_kill_after_the_drive_write_before_the_save_leaves_no_second_copy(
     names = [f[0] for f in drive.files]
     assert names == list(FILENAMES[:2])  # no second copy (no "-2" suffix) in the inbox
     assert inbox_listing  # the retry looked at the inbox, read-only
-    expected = inbound_email.receipt_text(2, Counter())[1]
+    expected = inbound_email.receipt_text(2, Counter(), RECEIPT_LANG)[1]
     assert len(mails) == 1 and mails[0]["text"] == expected
     [job] = await _jobs(idb)
     assert job["state"] == "done" and job["attempts"] == 2
@@ -673,7 +677,7 @@ async def test_temporary_fetch_failure_goes_back_to_pending(
     assert await inbound_queue.run_pending(idb) == {"done:filed": 1}
     assert [f[0] for f in drive.files] == list(FILENAMES[:2])  # each once
     assert fetched == ["tok-a", "tok-b", "tok-b"]
-    expected = inbound_email.receipt_text(2, Counter())[1]
+    expected = inbound_email.receipt_text(2, Counter(), RECEIPT_LANG)[1]
     assert len(mails) == 1 and mails[0]["text"] == expected
 
 
@@ -698,7 +702,7 @@ async def test_store_failure_goes_back_to_pending(
     clock(minutes=inbound_queue.RETRY_BASE_MIN + 1)
     assert await inbound_queue.run_pending(idb) == {"done:filed": 1}
     assert [f[0] for f in drive.files] == list(FILENAMES[:2])
-    both_filed = inbound_email.receipt_text(len(FILENAMES[:2]), Counter())[1]
+    both_filed = inbound_email.receipt_text(len(FILENAMES[:2]), Counter(), RECEIPT_LANG)[1]
     assert [m["text"] for m in mails] == [both_filed]
 
 
@@ -771,7 +775,9 @@ async def test_temporary_failure_ends_failed_with_its_code_after_max_attempts(
     assert [f[0] for f in drive.files] == [FILENAMES[0]]  # filed once
     # the last attempt tells the caregiver: one accepted, one not downloaded
     filed_n, missing_n = len(drive.files), len(drive.files)
-    one_missing = inbound_email.receipt_text(filed_n, Counter(fetch_failed=missing_n))[1]
+    one_missing = inbound_email.receipt_text(
+        filed_n, Counter(fetch_failed=missing_n), RECEIPT_LANG
+    )[1]
     assert [m["text"] for m in mails] == [one_missing]
 
 

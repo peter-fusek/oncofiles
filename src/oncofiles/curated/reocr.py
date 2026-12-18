@@ -36,7 +36,8 @@ again from the **source file**, on the **local** model only:
   portrait page) reads pass 1 first and the later passes only after that
   check, so a page the model then reports as turned is read again in full,
   never with a pass 2 of the wrong direction. Per document and per run the
-  report carries ``orientation`` (``orientation.tally``: counts only).
+  report carries ``orientation`` (``orientation.tally``: counts only, with the
+  questions' summed seconds, tokens and p50 / p95 in ``timing``).
 
 Guard: the old and the new text are both parsed; when the new one loses a
 code with its value, or dates it differently, the sidecar is NOT rewritten
@@ -105,7 +106,7 @@ import re
 import time
 from collections.abc import Collection
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import UTC, date, datetime
 
 from oncofiles import config
 from oncofiles.curated import extract as extract_mod
@@ -120,6 +121,10 @@ from oncofiles.curated import (
 )
 
 logger = logging.getLogger(__name__)
+
+# A re-OCR / re-read child is killed after this many seconds (security review
+# 2026-12-15): several pages x three model calls stay far below it.
+CHILD_TIMEOUT_S = 3 * 60 * 60
 
 LOCAL_ENGINE_KEYS = ("qwen", "local", "google-export", "utf-8", "pymupdf")
 REOCR_BUDGET = 16_000
@@ -839,7 +844,10 @@ def _vision_passes(
                 return orientation.ask_rotation(image, client=client, record=record,
                                                 **over, **marked)  # fmt: skip
             finally:
-                if usage is not None and record:  # #882: the question itself, counts only
+                if record:  # #882: the question itself, counts only
+                    with lock:
+                        asked_usage.append(orientation.usage_entry(i + 1, record, recheck=recheck))
+                if usage is not None and record:
                     rec = {"page": i + 1, "pass": 0, "kind": "orientation", **record, **rec_over}
                     if recheck:
                         rec["recheck"] = True
@@ -918,6 +926,7 @@ def _vision_passes(
     recorded: list[int] = []  # per page, the rotation reported (#882: incl. EXIF / PDF)
     sources: list[str] = []
     asked = [0]  # direction questions asked (#882 telemetry)
+    asked_usage: list[dict] = []  # their seconds and tokens (#882), counts only
 
     def read_page(page, i: int, total: int, first: str | None = None):
         """All passes of one page: (answers, True when its second pass is
@@ -1012,7 +1021,8 @@ def _vision_passes(
         diag.update(page_ink=inks, page_text_layer=layers, retried_pages=sorted(retried),
                     check_fallback_pages=sorted(fallback_pages),
                     rotation=recorded, rotation_source=sources,
-                    orientation=orientation.tally(sources, asked[0]))  # fmt: skip
+                    orientation=orientation.tally(sources, asked[0], asked_usage,
+                                                  per_call=False))  # fmt: skip
     return passes
 
 
@@ -1318,16 +1328,27 @@ def reread_isolated(
                 capture_output=True,
                 env=reocr_child.child_env(),
                 check=False,
+                # security review 2026-12-15: a hung render in the child must
+                # not hold the patient lock and the model slots for ever;
+                # subprocess.run kills the child at the deadline
+                timeout=CHILD_TIMEOUT_S,
             )
         if proc.returncode != 0:
             tail = proc.stderr.decode("utf-8", errors="replace").strip().splitlines()[-1:]
             logger.warning("re-OCR child failed for doc %s: %s", doc_ref, tail)
             return Reread([], "none", "-", error=f"worker: exit {proc.returncode}")
         out = _json.loads(proc.stdout)
+    except subprocess.TimeoutExpired:
+        logger.warning("re-OCR child for doc %s: timeout after %ss", doc_ref, CHILD_TIMEOUT_S)
+        return Reread([], "none", "-", error="worker: timeout")
     except Exception as exc:  # spawn failure, bad JSON, …
         logger.warning("re-OCR child failed for doc %s", doc_ref, exc_info=True)
         return Reread([], "none", "-", error=f"worker: {type(exc).__name__}")
     peak = out.pop("peak_rss_mb", None)
+    # #1423: the child's model calls count here, for the parent's patient scope
+    from oncofiles import llm_usage
+
+    llm_usage.merge_rows(out.pop("llm_usage", None))
     logger.info("re-OCR child for doc %s: peak RSS %s MB", doc_ref, peak)  # sizing #667
     return Reread(**out)
 
@@ -1372,6 +1393,9 @@ def rewrite_sidecar(
     # re-OCR decides handwriting for the whole document only: an ingest
     # reading's per-page list would no longer match the new text
     drop = set(drop) | {"handwritten_pages", "handwritten_doubtful_pages"}
+    # nor does a re-read read a rotated region turned (``turned_read`` is
+    # ingest only): the new text holds no such block
+    drop |= {"turned_tried_pages", "turned_read_pages"}
     if getattr(rr, "handwritten_doubtful_pages", None):  # #1096: recorded, not trusted
         import json as _json
 
@@ -1440,11 +1464,67 @@ def word_overlap(old_text: str, new_text: str) -> float | None:
     return round(len(old & _words(new_text)) / len(old), 3)
 
 
+LOST_DATE_SHAPES_TOP = 5
+LOST_DATE_SHAPE_MAX = 20
+
+
+def date_shape(token: str) -> str:
+    """Masked shape of a printed token (#831 diagnostic): every digit becomes
+    ``9``, every letter ``a``, punctuation and spaces stay, at most
+    ``LOST_DATE_SHAPE_MAX`` characters. Never the value."""
+    out = "".join("9" if c.isdigit() else "a" if c.isalpha() else c for c in token)
+    return out[:LOST_DATE_SHAPE_MAX]
+
+
+def date_key_plausible(key: str, *, today: date | None = None) -> bool:
+    """Is a ``_date_key`` a real calendar day with a four-digit year between
+    1900 and next year? A two-digit year or an impossible day is not."""
+    try:
+        d, m, y = key.split(".")
+        if len(y) != 4:
+            return False
+        day = date(int(y), int(m), int(d))
+    except ValueError:
+        return False
+    top = (today or datetime.now(UTC).date()).year + 1
+    return 1900 <= day.year <= top
+
+
+def lost_date_profile(old_text: str, new_text: str, *, today: date | None = None) -> dict:
+    """What the dates the new text no longer has look like (#831): a top-5
+    histogram of their masked shapes and how many parse to a plausible day.
+    One entry per lost date (as ``missing_dates`` counts them), the shape of
+    its first printing in the old text. Shapes and counts only."""
+    _, new_dates = _tokens(new_text)
+    body = roman_month.normalise(_body(old_text))
+    first: dict[str, str] = {}
+    for m in _DATE_TOKEN.finditer(body):
+        first.setdefault(_date_key(m.group(0)), m.group(0))
+    shapes: dict[str, int] = {}
+    plausible = implausible = 0
+    for key, printed in first.items():
+        if key in new_dates:
+            continue
+        shape = date_shape(printed)
+        shapes[shape] = shapes.get(shape, 0) + 1
+        if date_key_plausible(key, today=today):
+            plausible += 1
+        else:
+            implausible += 1
+    top = sorted(shapes.items(), key=lambda kv: (-kv[1], kv[0]))[:LOST_DATE_SHAPES_TOP]
+    return {
+        "lost_date_shapes": dict(top),
+        "lost_dates_plausible": plausible,
+        "lost_dates_implausible": implausible,
+    }
+
+
 def token_loss(old_text: str, new_text: str) -> dict:
     """Generic loss check: how many printed numbers and dates of the old text
     the new one no longer has (sets, front matter and page markers ignored),
-    the character counts and the word overlap (#806).
-    Counts only, never the tokens themselves."""
+    the character counts and the word overlap (#806), plus the masked shapes
+    of the lost dates (#831, diagnostic only, never part of a decision).
+    Counts and shapes only, never the tokens themselves."""
     old_nums, old_dates = _tokens(old_text)
     new_nums, new_dates = _tokens(new_text)
     return {
@@ -1453,6 +1533,7 @@ def token_loss(old_text: str, new_text: str) -> dict:
         "old_chars": _chars(old_text),
         "new_chars": _chars(new_text),
         "word_overlap": word_overlap(old_text, new_text),
+        **lost_date_profile(old_text, new_text),
     }
 
 
@@ -1678,6 +1759,11 @@ class DocResult:
     # generic loss guard: counts and page numbers only, never tokens
     missing_numbers: int = 0
     missing_dates: int = 0
+    # #831 diagnostic: masked shapes of the lost dates (digits 9, letters a; top 5)
+    # and how many parse to a plausible day; never a value, never a decision input
+    lost_date_shapes: dict[str, int] = field(default_factory=dict)
+    lost_dates_plausible: int = 0
+    lost_dates_implausible: int = 0
     near_empty_pages: list[int] = field(default_factory=list)
     old_chars: int = 0
     new_chars: int = 0
@@ -1976,6 +2062,9 @@ def run_reocr(
             res.missing_numbers, res.missing_dates = loss["missing_numbers"], loss["missing_dates"]
             res.old_chars, res.new_chars = loss["old_chars"], loss["new_chars"]
             res.word_overlap = loss["word_overlap"]
+            res.lost_date_shapes = loss["lost_date_shapes"]
+            res.lost_dates_plausible = loss["lost_dates_plausible"]
+            res.lost_dates_implausible = loss["lost_dates_implausible"]
             res.page_ink = list(getattr(rr, "page_ink", None) or [])
             res.page_text_layer = list(getattr(rr, "page_text_layer", None) or [])
             res.retried_pages = list(getattr(rr, "retried_pages", None) or [])
@@ -2228,6 +2317,9 @@ def evaluate_candidate(
         "missing_numbers": loss["missing_numbers"], "missing_dates": loss["missing_dates"],
         "old_chars": loss["old_chars"], "new_chars": loss["new_chars"],
         "word_overlap": loss["word_overlap"], "near_empty_pages": empty,
+        "lost_date_shapes": loss["lost_date_shapes"],
+        "lost_dates_plausible": loss["lost_dates_plausible"],
+        "lost_dates_implausible": loss["lost_dates_implausible"],
     }  # fmt: skip
 
 

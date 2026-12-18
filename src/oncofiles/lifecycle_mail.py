@@ -56,7 +56,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hmac
-import html as _html
 import logging
 import os
 import re
@@ -66,6 +65,40 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
 from pathlib import Path
+
+from oncofiles.mail_kit import (  # noqa: F401 - #1262: moved, names kept here
+    _TABLE,
+    CORAL,
+    FONT_DISPLAY,
+    FONT_MONO,
+    FONT_NUM,
+    FONT_TEXT,
+    MUTED,
+    NAVY,
+    PAGE,
+    RULE,
+    SLATE,
+    WHITE,
+    A,
+    Code,
+    Step,
+    _box,
+    _button,
+    _counts,
+    _esc,
+    _h,
+    _html_block,
+    _html_page,
+    _html_step,
+    _p,
+    _seg_html,
+    _seg_text,
+    _steps,
+    _tag,
+    _text_block,
+    _ul,
+    render_parts,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -89,18 +122,6 @@ TRIAL_DAYS = 30
 SIGN_IN_BACKFILL_CUTOFF = "2026-12-05T00:00:00Z"
 
 # The landing's tokens (landing.html :root), as plain hex for mail clients.
-NAVY = "#000059"
-CORAL = "#ff4646"
-SLATE = "#475569"
-MUTED = "#5b6b82"
-RULE = "#e2e8f0"
-PAGE = "#f8fafc"
-WHITE = "#ffffff"
-FONT_DISPLAY = "Outfit,'DM Sans',Arial,Helvetica,sans-serif"
-FONT_TEXT = "'DM Sans',Arial,Helvetica,sans-serif"
-FONT_NUM = "'IBM Plex Sans','DM Sans',Arial,Helvetica,sans-serif"
-FONT_MONO = "Menlo,Consolas,'Courier New',monospace"
-
 BRAND = {"sk": "Zdravomat", "en": "Oncofiles"}
 LOGO = {"sk": "zdravomat", "en": "oncofiles"}
 
@@ -300,21 +321,6 @@ def links(lang: str) -> Links:
 
 
 @dataclass(frozen=True)
-class A:
-    """An inline link."""
-
-    label: str
-    url: str
-
-
-@dataclass(frozen=True)
-class Code:
-    """An inline address (bold, never broken by the client)."""
-
-    text: str
-
-
-@dataclass(frozen=True)
 class MailContext:
     """Everything a mail may show: the recipient's own addresses and counts.
     Never a name, a file name or a value (#834)."""
@@ -330,6 +336,10 @@ class MailContext:
     # #1172: the patient's next undone onboarding step (``onboarding.STEPS``
     # code) or None; the welcome names it in one line
     next_step: str | None = None
+    # False for a welcome sent right after the patient was created, before any
+    # Drive folder is linked: the mail then asks to connect one first (the
+    # inbox, the upload and documents by e-mail all file into that folder)
+    drive_connected: bool = True
 
 
 @dataclass(frozen=True)
@@ -339,51 +349,6 @@ class Mail:
     subject: str
     text: str
     html: str
-
-
-def _p(*segs):
-    return ("p", list(segs))
-
-
-def _h(text: str):
-    return ("h", text)
-
-
-def _ul(*items):
-    return ("ul", [list(i) if isinstance(i, (list, tuple)) else [i] for i in items])
-
-
-def _button(label: str, url: str):
-    return ("button", label, url)
-
-
-def _counts(*rows):
-    return ("counts", list(rows))
-
-
-def _box(text: str):
-    return ("box", text)
-
-
-@dataclass(frozen=True)
-class Step:
-    """One numbered step of the welcome guide: a small picture from our own
-    site (``mail_assets``, the same URL for everyone), its alt text in the
-    mail's language and a link to the matching section of the website."""
-
-    n: int
-    title: str
-    text: str
-    image: str
-    alt: str
-    link_label: str
-    link_url: str
-    # example questions shown as a short list under the text (the chat step)
-    examples: tuple[str, ...] = ()
-
-
-def _steps(*steps: Step):
-    return ("steps", list(steps))
 
 
 # Example questions of the dashboard chat step (generic, no value of anyone).
@@ -632,6 +597,19 @@ def _welcome(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
                     f"dokumenty počkajú šifrované najviac {TRIAL_DAYS} dní."
                 )
             )
+        elif not c.drive_connected:
+            blocks.append(
+                _p(
+                    "Najprv v prehľade pripojte svoj priečinok na Google Drive (tlačidlo Drive "
+                    "hore). Dokumenty ukladáme len doň. Potom súbory vložte do jeho priečinka "
+                    "00-inbox, nahrajte ich v prehľade"
+                    + (
+                        " alebo ich pošlite e-mailom na adresu vyššie."
+                        if c.document_address
+                        else "."
+                    )
+                )
+            )
         else:
             blocks.append(
                 _p(
@@ -733,6 +711,15 @@ def _welcome(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
                 "Once you connect your own Google Drive in the dashboard, you can also put files "
                 "into its 00-inbox folder or upload them in the dashboard. Until then your "
                 f"documents wait with us, encrypted, for at most {TRIAL_DAYS} days."
+            )
+        )
+    elif not c.drive_connected:
+        blocks.append(
+            _p(
+                "First connect your Google Drive folder in the dashboard (the Drive button at "
+                "the top). Documents are stored only there. Then put files into its 00-inbox "
+                "folder, upload them in the dashboard"
+                + (" or send them by e-mail to the address above." if c.document_address else ".")
             )
         )
     else:
@@ -982,7 +969,198 @@ def _reauth(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
     )
 
 
+# ── "what's next" nudges (maintainer request 2026-12-15) ───────────────────
+# One short mail per missing onboarding step, each at most once per patient;
+# when to send which is ``lifecycle_nudges.choose`` (no mail while the step is
+# done). The examples are generic questions, never this patient's data.
+
+_ASK_EXAMPLES = {
+    "sk": (
+        "Aké výsledky mám z poslednej kontroly a z ktorej správy sú?",
+        "Ktoré hodnoty boli mimo rozsahu?",
+        "Kedy mám ďalšiu plánovanú návštevu?",
+    ),
+    "en": (
+        "What results do I have from my last check-up, and from which report?",
+        "Which values were out of range?",
+        "When is my next planned visit?",
+    ),
+}
+
+
+def _nudge_drive(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
+    if lang == "sk":
+        return (
+            "Zdravomat: ešte chýba priečinok na Google Drive",
+            "Dokumenty ukladáme len do vášho priečinka na Google Drive.",
+            [
+                _p("Dobrý deň,"),
+                _p(
+                    "váš účet v Zdravomate je pripravený, ale ešte nemá priečinok na Google "
+                    "Drive. Dokumenty ukladáme len doň, nikam inam, takže bez neho ich nemáme kam "
+                    "dať."
+                ),
+                _p(
+                    "Pripojenie trvá minútu: prihláste sa cez Google účtom ",
+                    Code(c.recipient),
+                    ", kliknite hore na Drive a vyberte priečinok alebo vytvorte nový.",
+                ),
+                _button("Pripojiť Google Drive", ln.dashboard),
+                _p(
+                    "Ak teraz nechcete, tento e-mail pokojne ignorujte. Ďalšiu pripomienku "
+                    "k tomu už nepošleme."
+                ),
+            ],
+        )
+    return (
+        "Oncofiles: your Google Drive folder is still missing",
+        "Documents are stored only in your own Google Drive folder.",
+        [
+            _p("Hello,"),
+            _p(
+                "your Oncofiles account is ready, but it has no Google Drive folder yet. "
+                "Documents are stored only there, nowhere else, so without it there is nowhere "
+                "to put them."
+            ),
+            _p(
+                "Connecting takes a minute: sign in with Google with your account ",
+                Code(c.recipient),
+                ", click Drive at the top and choose a folder or create a new one.",
+            ),
+            _button("Connect Google Drive", ln.dashboard),
+            _p("If not now, just ignore this e-mail. We will not remind you about it again."),
+        ],
+    )
+
+
+def _nudge_documents(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
+    if lang == "sk":
+        ways: list = [
+            ["Vložte súbory do priečinka 00-inbox vo vašom priečinku na Google Drive."],
+            ["Nahrajte ich v prehľade tlačidlom Pridať dokumenty."],
+        ]
+        if c.document_address:
+            ways.append(
+                ["Pošlite ich e-mailom ako prílohu na adresu ", Code(c.document_address), "."]
+            )
+        return (
+            "Zdravomat: priečinok čaká na prvé dokumenty",
+            "Stačí vložiť prvú správu, zvyšok spravíme my.",
+            [
+                _p("Dobrý deň,"),
+                _p(
+                    "priečinok na Google Drive je pripojený, ale zatiaľ v ňom nemáme žiadny "
+                    "dokument. Prvé dokumenty môžete dať do Zdravomatu tromi spôsobmi:"
+                ),
+                _ul(*ways),
+                _p(
+                    "Stačí fotka alebo sken. Zdravomat ho prečíta, pomenuje a zaradí; jedna "
+                    "strana trvá niekoľko minút. Keď budú dokumenty pripravené, napíšeme vám."
+                ),
+                _button("Otvoriť Zdravomat", ln.dashboard),
+            ],
+        )
+    ways = [
+        ["Put files into the 00-inbox folder in your Google Drive folder."],
+        ["Upload them in the dashboard with Add documents."],
+    ]
+    if c.document_address:
+        ways.append(["Send them by e-mail as attachments to ", Code(c.document_address), "."])
+    return (
+        "Oncofiles: your folder is waiting for the first documents",
+        "Add the first report; we do the rest.",
+        [
+            _p("Hello,"),
+            _p(
+                "your Google Drive folder is connected, but it has no documents yet. You can "
+                "add the first ones in three ways:"
+            ),
+            _ul(*ways),
+            _p(
+                "A photo or a scan is enough. Oncofiles reads, names and files it; a page takes "
+                "a few minutes. We will write to you when the documents are ready."
+            ),
+            _button("Open Oncofiles", ln.dashboard),
+        ],
+    )
+
+
+def _nudge_ask(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
+    examples = [[q] for q in _ASK_EXAMPLES["sk" if lang == "sk" else "en"]]
+    if lang == "sk":
+        where: list = []
+        if c.chat:
+            where.append(
+                _p(
+                    "Pýtajte sa priamo v prehľade v časti Chat. Odpovede sú len "
+                    "z vašich dokumentov a pri každej vidíte zdroj."
+                )
+            )
+        where.append(
+            _p(
+                "Alebo pripojte Zdravomat ku Claude alebo ChatGPT ako konektor s adresou ",
+                Code(ln.mcp),
+                ". ",
+                A("Návod krok za krokom", ln.setup),
+                ".",
+            )
+        )
+        return (
+            "Zdravomat: vaše dokumenty sú pripravené, spýtajte sa na ne",
+            "Pýtajte sa vlastnými slovami, odpoveď ukáže aj zdroj.",
+            [
+                _p("Dobrý deň,"),
+                _p(
+                    "vaše dokumenty sú spracované. Teraz sa na ne môžete pýtať vlastnými "
+                    "slovami, napríklad:"
+                ),
+                _ul(*examples),
+                *where,
+                _button("Otvoriť Zdravomat", ln.dashboard),
+                _p("Zdravomat nenahrádza lekára. Pomôže vám pripraviť sa na rozhovor s ním."),
+            ],
+        )
+    where = []
+    if c.chat:
+        where.append(
+            _p(
+                "Ask right in the dashboard, in the Chat section. Answers come only from "
+                "your documents, each with its source."
+            )
+        )
+    where.append(
+        _p(
+            "Or connect Oncofiles to Claude or ChatGPT as a connector with the address ",
+            Code(ln.mcp),
+            ". ",
+            A("Step-by-step guide", ln.setup),
+            ".",
+        )
+    )
+    return (
+        "Oncofiles: your documents are ready, ask about them",
+        "Ask in your own words; every answer shows its source.",
+        [
+            _p("Hello,"),
+            _p(
+                "your documents have been processed. You can now ask about them in your own "
+                "words, for example:"
+            ),
+            _ul(*examples),
+            *where,
+            _button("Open Oncofiles", ln.dashboard),
+            _p("Oncofiles does not replace a doctor. It helps you prepare for the conversation."),
+        ],
+    )
+
+
+NUDGE_KINDS = ("nudge_drive", "nudge_documents", "nudge_ask")
+
+
 _BUILDERS = {
+    "nudge_drive": _nudge_drive,
+    "nudge_documents": _nudge_documents,
+    "nudge_ask": _nudge_ask,
     "welcome": _welcome,
     "first_ready": _first_ready,
     "digest": _digest,
@@ -1020,216 +1198,6 @@ def _footer(lang: str, kind: str, ln: Links) -> list:
 # ── rendering ────────────────────────────────────────────────────────────────
 
 
-def _esc(text) -> str:
-    return _html.escape(str(text), quote=True)
-
-
-def _seg_text(seg) -> str:
-    if isinstance(seg, A):
-        return seg.url if seg.label == seg.url else f"{seg.label} ({seg.url})"
-    if isinstance(seg, Code):
-        return seg.text
-    return str(seg)
-
-
-def _seg_html(seg, *, color: str = NAVY) -> str:
-    if isinstance(seg, A):
-        return (
-            f'<a href="{_esc(seg.url)}" style="color:{color};text-decoration:underline;">'
-            f"{_esc(seg.label)}</a>"
-        )
-    if isinstance(seg, Code):
-        style = f"font-weight:700;color:{NAVY};overflow-wrap:anywhere;"
-        return f'<span style="{style}">{_esc(seg.text)}</span>'
-    return _esc(seg)
-
-
-def _text_block(block) -> str:
-    kind = block[0]
-    if kind == "p":
-        return "".join(_seg_text(s) for s in block[1])
-    if kind == "h":
-        return block[1].upper()
-    if kind == "ul":
-        return "\n".join("- " + "".join(_seg_text(s) for s in item) for item in block[1])
-    if kind == "button":
-        return f"{block[1]}: {block[2]}"
-    if kind == "counts":
-        return "\n".join(f"{label}: {n}" for label, n in block[1])
-    if kind == "box":
-        return "    " + block[1]
-    if kind == "steps":
-        return "\n\n".join(
-            f"{s.n}. {s.title}\n   {s.text}\n"
-            + "".join(f"   - {q}\n" for q in s.examples)
-            + f"   {s.link_label}: {s.link_url}"
-            for s in block[1]
-        )
-    raise ValueError(kind)
-
-
-def _html_block(block, *, gap: str = "16px") -> str:
-    kind = block[0]
-    if kind == "p":
-        body = "".join(_seg_html(s) for s in block[1])
-        return f'<p style="margin:0 0 {gap};">{body}</p>'
-    if kind == "h":
-        return (
-            f'<h2 style="margin:28px 0 8px;font-family:{FONT_DISPLAY};font-size:19px;'
-            f'line-height:1.3;font-weight:700;color:{NAVY};">{_esc(block[1])}</h2>'
-        )
-    if kind == "ul":
-        items = "".join(
-            '<li style="margin:0 0 8px;">' + "".join(_seg_html(s) for s in item) + "</li>"
-            for item in block[1]
-        )
-        return f'<ul style="margin:0 0 16px;padding:0 0 0 20px;">{items}</ul>'
-    if kind == "button":
-        return (
-            '<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
-            'style="margin:4px 0 20px;"><tr>'
-            f'<td bgcolor="{CORAL}" style="background-color:{CORAL};border-radius:8px;">'
-            f'<a href="{_esc(block[2])}" style="display:inline-block;padding:13px 24px;'
-            f"font-family:{FONT_TEXT};font-size:16px;font-weight:700;line-height:1.2;"
-            f'color:{NAVY};text-decoration:none;border-radius:8px;">{_esc(block[1])}</a>'
-            "</td></tr></table>"
-        )
-    if kind == "counts":
-        rows = "".join(
-            "<tr>"
-            f'<td style="padding:10px 0;border-bottom:1px solid {RULE};color:{SLATE};">'
-            f"{_esc(label)}</td>"
-            f'<td align="right" style="padding:10px 0 10px 16px;border-bottom:1px solid {RULE};'
-            f"font-family:{FONT_NUM};font-size:20px;font-weight:700;color:{NAVY};"
-            f'white-space:nowrap;">{int(n)}</td>'
-            "</tr>"
-            for label, n in block[1]
-        )
-        return (
-            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
-            f'style="margin:4px 0 20px;border-collapse:collapse;">{rows}</table>'
-        )
-    if kind == "box":
-        return (
-            f'<p style="margin:0 0 16px;padding:12px 16px;background-color:{PAGE};'
-            f"border:1px solid {RULE};border-radius:8px;font-family:{FONT_MONO};font-size:16px;"
-            f'font-weight:700;color:{NAVY};overflow-wrap:anywhere;">{_esc(block[1])}</p>'
-        )
-    if kind == "steps":
-        return "\n".join(_html_step(s) for s in block[1])
-    raise ValueError(kind)
-
-
-def _html_step(s: Step) -> str:
-    """One step: number + title, the picture (linked, full width up to 520 px,
-    alt text styled so the mail reads fine with images blocked), text, link."""
-    from oncofiles import mail_assets
-
-    badge = (
-        f"display:inline-block;width:28px;height:28px;line-height:28px;border-radius:14px;"
-        f"background-color:{CORAL};color:{NAVY};font-family:{FONT_NUM};font-size:15px;"
-        "font-weight:700;text-align:center;"
-    )
-    title = (
-        f"font-family:{FONT_DISPLAY};font-size:17px;line-height:1.3;font-weight:700;"
-        f"color:{NAVY};padding-left:10px;"
-    )
-    img = (
-        f"display:block;width:100%;max-width:{mail_assets.WIDTH}px;height:auto;border:1px solid "
-        f"{RULE};border-radius:8px;font-family:{FONT_TEXT};font-size:14px;line-height:1.4;"
-        f"color:{SLATE};background-color:{PAGE};"
-    )
-    examples = (
-        '<ul style="margin:0 0 8px;padding:0 0 0 20px;">'
-        + "".join(f'<li style="margin:0 0 4px;">{_esc(q)}</li>' for q in s.examples)
-        + "</ul>"
-        if s.examples
-        else ""
-    )
-    return (
-        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
-        'style="margin:0 0 24px;">'
-        '<tr><td style="padding:0 0 10px;">'
-        f'<span style="{badge}">{int(s.n)}</span><span style="{title}">{_esc(s.title)}</span>'
-        "</td></tr>"
-        '<tr><td style="padding:0 0 10px;">'
-        f'<a href="{_esc(s.link_url)}" style="text-decoration:none;">'
-        f'<img src="{_esc(s.image)}" width="{mail_assets.WIDTH}" alt="{_esc(s.alt)}" '
-        f'style="{img}"></a>'
-        "</td></tr>"
-        f'<tr><td><p style="margin:0 0 6px;">{_esc(s.text)}</p>{examples}'
-        f'<a href="{_esc(s.link_url)}" style="color:{NAVY};text-decoration:underline;'
-        f'font-weight:700;">{_esc(s.link_label)}</a></td></tr>'
-        "</table>"
-    )
-
-
-def _tag(name: str, style: str, **attrs: str) -> str:
-    """An opening tag with presentation attributes and an inline style."""
-    extra = "".join(f' {k}="{v}"' for k, v in attrs.items())
-    return f'<{name}{extra} style="{style}">'
-
-
-_TABLE = {"role": "presentation", "cellpadding": "0", "cellspacing": "0", "border": "0"}
-
-
-def _html_page(lang: str, subject: str, preheader: str, blocks: list, footer: list) -> str:
-    """The HTML part: table layout, inline styles only. The only remote
-    resources are the welcome's step pictures from our own site
-    (``mail_assets``, fixed allowlist, no per-recipient URL)."""
-    body = "\n".join(_html_block(b) for b in blocks)
-    foot = "\n".join(_html_block(b, gap="8px") for b in footer)
-    logo_style = (
-        f"font-family:{FONT_DISPLAY};font-size:28px;font-weight:700;line-height:1;"
-        f"letter-spacing:-0.5px;color:{WHITE};"
-    )
-    card_style = (
-        f"width:100%;max-width:600px;background-color:{WHITE};"
-        f"border:1px solid {RULE};border-radius:12px;"
-    )
-    head_style = f"background-color:{NAVY};padding:22px 28px;border-radius:12px 12px 0 0;"
-    body_style = (
-        f"padding:28px 28px 12px;font-family:{FONT_TEXT};font-size:16px;"
-        f"line-height:1.6;color:{SLATE};"
-    )
-    foot_style = (
-        f"padding:18px 28px 22px;border-top:1px solid {RULE};font-family:{FONT_TEXT};"
-        f"font-size:13px;line-height:1.5;color:{MUTED};"
-    )
-    hidden = f"display:none;max-height:0;overflow:hidden;opacity:0;color:{PAGE};"
-    parts = [
-        "<!DOCTYPE html>",
-        f'<html lang="{lang}">',
-        "<head>",
-        '<meta charset="utf-8">',
-        '<meta name="viewport" content="width=device-width, initial-scale=1">',
-        '<meta name="color-scheme" content="light dark">',
-        '<meta name="supported-color-schemes" content="light dark">',
-        f"<title>{_esc(subject)}</title>",
-        "</head>",
-        _tag("body", f"margin:0;padding:0;background-color:{PAGE};"),
-        _tag("div", hidden) + _esc(preheader) + "</div>",
-        _tag("table", f"background-color:{PAGE};", width="100%", bgcolor=PAGE, **_TABLE),
-        "<tr>" + _tag("td", "padding:24px 12px;", align="center"),
-        _tag("table", card_style, width="600", bgcolor=WHITE, **_TABLE),
-        "<tr>" + _tag("td", head_style, bgcolor=NAVY),
-        _tag("span", logo_style) + LOGO[lang] + _tag("span", f"color:{CORAL};") + ".</span></span>",
-        "</td></tr>",
-        "<tr>" + _tag("td", body_style),
-        body,
-        "</td></tr>",
-        "<tr>" + _tag("td", foot_style),
-        foot,
-        "</td></tr>",
-        "</table>",
-        "</td></tr>",
-        "</table>",
-        "</body>",
-        "</html>",
-    ]
-    return "\n".join(parts) + "\n"
-
-
 def render(kind: str, lang: str, ctx: MailContext) -> Mail:
     """The mail of one kind in one language (``sk`` = Zdravomat, else Oncofiles)."""
     if kind not in _BUILDERS:
@@ -1238,9 +1206,12 @@ def render(kind: str, lang: str, ctx: MailContext) -> Mail:
     ln = links(lang)
     subject, preheader, blocks = _BUILDERS[kind](lang, ctx, ln)
     footer = _footer(lang, kind, ln)
-    text = "\n\n".join(_text_block(b) for b in blocks)
-    text += "\n\n-- \n" + "\n".join(_text_block(b) for b in footer) + "\n"
-    return Mail(kind, lang, subject, text, _html_page(lang, subject, preheader, blocks, footer))
+    from oncofiles import mail_assets
+
+    text, html = render_parts(
+        lang, subject, preheader, blocks, footer, logo=LOGO[lang], logo_img=mail_assets.logo(lang)
+    )
+    return Mail(kind, lang, subject, text, html)
 
 
 # ── state, gates and sending ─────────────────────────────────────────────────
@@ -1580,6 +1551,16 @@ async def _send(db, target: _Target, kind: str, ctx: MailContext, *, window_s: i
     return "sent"
 
 
+async def _drive_connected(db, patient_id: str) -> bool:
+    """True when a Drive folder is linked (unknown counts as linked: the
+    mail then says what it always said)."""
+    try:
+        token = await db.get_oauth_token(patient_id)
+    except Exception:  # noqa: BLE001
+        return True
+    return bool(token is not None and token.gdrive_folder_id)
+
+
 async def _document_address(db, patient_id: str) -> str | None:
     """The patient's private document address (created v1 when missing, never
     rotated), or None while inbound mail is off."""
@@ -1626,11 +1607,37 @@ async def send_welcome(db, patient_id: str) -> str:
             chat=_chat_for(target.to),
             # #1172: the same next step as the dashboard's "First steps" card
             next_step=await onboarding.next_step(db, patient_id),
+            drive_connected=await _drive_connected(db, patient_id),
         )
         return await _send(db, target, "welcome", ctx, window_s=None)
     except Exception as exc:  # noqa: BLE001 - never into the caller
         _count("error")
         logger.warning("lifecycle mail: welcome failed (%s)", type(exc).__name__)
+        return "error"
+
+
+async def send_nudge(db, patient_id: str, kind: str) -> str:
+    """One "what's next" mail (``NUDGE_KINDS``), once per patient and kind.
+    The caller (``lifecycle_nudges``) decides which one is due. Never raises."""
+    try:
+        if kind not in NUDGE_KINDS:
+            return "unknown_kind"
+        target = await _eligible(db, patient_id)
+        if target is None:
+            return "not_eligible"
+        if await db.get_trial(patient_id=patient_id) is not None:
+            return "trial_skipped"  # trials get the welcome@ / trial mails
+        ctx = MailContext(
+            recipient=target.to,
+            document_address=(
+                await _document_address(db, patient_id) if kind == "nudge_documents" else None
+            ),
+            chat=_chat_for(target.to),
+        )
+        return await _send(db, target, kind, ctx, window_s=None)
+    except Exception as exc:  # noqa: BLE001 - never into the caller
+        _count("error")
+        logger.warning("lifecycle mail: %s failed (%s)", kind, type(exc).__name__)
         return "error"
 
 

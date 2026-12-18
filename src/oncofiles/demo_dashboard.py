@@ -13,6 +13,15 @@ for every API path the dashboard calls an answer of the same shape:
     inbound_address ~ GET /api/inbound-address   (#950, invented address)
     trial_status ~ GET /api/trial-status   (#950 phase 2, not a trial)
     onboarding ~ GET /api/onboarding   (#1172, invented progress: 4/5, Claude.ai connected)
+    members    ~ GET /api/members   (#1173, two invented people with access)
+    public_links ~ GET /api/public-links   (#1173 slice B, one invented link)
+    builder_keys ~ GET /api/builder-keys   (#1386, one invented key + legacy token)
+    apple_health ~ GET /api/apple-health   (#1305, invented import state, never a token)
+    exercise_program ~ GET /api/exercise-program   (#1353, an invented program)
+    genetics   ~ GET /api/genetics   (#1459, invented consumer DNA test results)
+    artifacts  ~ GET /api/artifacts   (#1408, two invented registered artifacts)
+    gmail_labels ~ GET /api/gmail/labels   (#1318, invented labels, "Zdravie" chosen)
+    calendar_calendars ~ GET /api/calendar/calendars   (#1318, invented calendars)
     chat_suggestions ~ GET /api/chat/suggestions   (#1023, invented questions)
     chat_script  the scripted demo chat (#1024): per suggested question its
                  pre-written answer + citations, and the one free-text answer;
@@ -42,6 +51,13 @@ from __future__ import annotations
 import re
 
 from oncofiles import dashboard_inbox, demo_thumbnails
+from oncofiles.demo_data import EXERCISE_NOTE as _EXERCISE_NOTE
+from oncofiles.demo_data import EXERCISE_ROWS as _EXERCISE_ROWS
+from oncofiles.demo_data import EXERCISE_SOURCE_DOC as _EXERCISE_SOURCE_DOC
+from oncofiles.demo_data import EXERCISE_TWIN_KEYS
+from oncofiles.demo_data import EXTRA_DOCUMENTS as _EXTRA
+from oncofiles.demo_data import SHOWCASE_UPLOADED as _SHOWCASE_UPLOADED
+from oncofiles.demo_data import page_texts as _page_texts
 from oncofiles.document_stage import stage_of
 from oncofiles.inbound_email import INBOUND_DOMAIN, TERMS_URL
 
@@ -187,6 +203,39 @@ CHAT_SCRIPT = [
         ),
         "citations": [],
     },
+    {
+        # #1353: the invented exercise program (the exercise_program demo twin:
+        # dead bug, bird dog, banded side step from the visit of 11 Feb 2027,
+        # source = the invented discharge summary, id 7)
+        "q": "Aké cviky mám robiť a koľko opakovaní?",
+        "q_en": "Which exercises should I do, and how many repetitions?",
+        "status": ["exercise_program"],
+        "text": (
+            "Podľa terapeuta z návštevy 11. 2. 2027 [doc 7]:\n"
+            "- Stred tela: chrobák (dead bug), 3 série po 10 opakovaní na každú stranu, "
+            "výdrž 3 sekundy, 3-krát týždenne (neoverené).\n"
+            "- Stred tela: bird dog, 2 série po 8 opakovaní na každú stranu, výdrž "
+            "5 sekúnd, 3-krát týždenne.\n"
+            "- Bedro: krok do strany s gumou (monster walk), 2 série po 10 krokov, každý "
+            "druhý deň (neoverené).\n"
+            "Neoverené položky pochádzajú z prepisu reči a zatiaľ ich nikto neskontroloval; "
+            "pri pochybnosti sa opýtajte terapeuta."
+        ),
+        "text_en": (
+            "As the therapist said at the visit of 11 Feb 2027 [doc 7]:\n"
+            "- Core: dead bug, 3 sets of 10 repetitions per side, hold 3 seconds, "
+            "3 times a week (unverified).\n"
+            "- Core: bird dog, 2 sets of 8 repetitions per side, hold 5 seconds, "
+            "3 times a week.\n"
+            "- Hip: banded side step (monster walk), 2 sets of 10 steps, every other day "
+            "(unverified).\n"
+            "Unverified items come from speech to text and nobody has checked them yet; "
+            "ask the therapist about any doubt."
+        ),
+        "citations": [
+            _cite(7, "2027-02-11", "Prepúšťacia správa", "Discharge summary", unverified=True)
+        ],
+    },
 ]
 # Free text typed in the demo gets this one fixed answer (the demo has no model).
 CHAT_FREE_TEXT = {
@@ -201,7 +250,6 @@ CHAT_FREE_TEXT = {
 }
 # #1023: the suggested questions, the same shape as GET /api/chat/suggestions.
 CHAT_SUGGESTIONS = [{"sk": e["q"], "en": e["q_en"]} for e in CHAT_SCRIPT]
-_FILE_TOKENS = ("JanaTestova_NemPrikladov", "JaneDoe_ExampleHospital")
 # #1022: two invented saved conversations replaying scripted answers (same
 # shapes as the routes; the demo never stores, deletes or restores anything).
 DEMO_CONVERSATION_ID = "00000000-0000-4000-8000-00000000d1a1"
@@ -344,31 +392,6 @@ def _chat_demo() -> dict:
     }
 
 
-def _line_text(line: dict, en: bool) -> str:
-    cells = line.get("cells_en" if en else "cells") or line.get("cells")
-    if cells:
-        return "    ".join(str(c) for c in cells)
-    return str((line.get("text_en") if en else None) or line.get("text") or "")
-
-
-def _page_texts(doc: dict) -> list[tuple[str, str]]:
-    """(Slovak text, English text) per page of a showcase document."""
-    out = []
-    for page in doc.get("pages") or []:
-        lines = page.get("lines") or []
-        out.append(
-            (
-                "\n".join(_line_text(ln, False) for ln in lines),
-                "\n".join(_line_text(ln, True) for ln in lines),
-            )
-        )
-    return out
-
-
-def _name(date: str, slug: str, en: bool = False) -> str:
-    return f"{date.replace('-', '')}_{_FILE_TOKENS[1 if en else 0]}_{slug}.pdf"
-
-
 # #921: a curated folder names its files by the README standard with hyphens
 # (``curated.naming``: date-Patient-Institution-Type-Doctor-Department[-Subject]),
 # so the dashboard demo shows its "named" rows that way. The legacy underscore
@@ -408,159 +431,6 @@ def _standard_name(name: str, en: bool) -> str:
     return build_filename(fields, m["ext"])
 
 
-# Documents that exist only in the dashboard demo, so that every state is on
-# show: (id, document date, uploaded at, category, file name sk, file name en,
-# summary sk, summary en, [(page sk, page en)], named, filed, attention).
-_EXTRA = [
-    (
-        7,
-        "2027-01-28",
-        "2027-01-30T09:14:00",
-        "discharge_summary",
-        _name("2027-01-28", "DischargeSummary_Surgery"),
-        _name("2027-01-28", "DischargeSummary_Surgery", en=True),
-        "Prepúšťacia správa po plánovanom výkone.",
-        "Discharge summary after a planned procedure.",
-        [
-            (
-                "Nemocnica Príkladov – Chirurgická klinika\nPrepúšťacia správa\n"
-                "Pacientka: Jana Testová (vymyslená)\n"
-                "Prijatá: 24.01.2027   Prepustená: 28.01.2027\n\n"
-                "Priebeh hospitalizácie bez komplikácií.\nKontrola v ambulancii o 14 dní.\n\n"
-                "Vymyslená správa pre ukážku.",
-                "Example Hospital – Department of Surgery\nDischarge summary\n"
-                "Patient: Jane Doe (invented)\nAdmitted: 24 Jan 2027   Discharged: 28 Jan 2027\n\n"
-                "Hospital stay without complications.\nFollow-up at the clinic in 14 days.\n\n"
-                "Invented report for the demo.",
-            )
-        ],
-        True,
-        True,
-        None,
-    ),
-    (
-        8,
-        "2027-01-15",
-        "2027-01-19T15:02:00",
-        "pathology",
-        _name("2027-01-15", "Pathology_Biopsy"),
-        _name("2027-01-15", "Pathology_Biopsy", en=True),
-        "Výsledok histologického vyšetrenia.",
-        "Result of the histology examination.",
-        [
-            (
-                "Nemocnica Príkladov – Ústav patológie\nHistologické vyšetrenie\n"
-                "Pacientka: Jana Testová (vymyslená)\nMateriál prijatý: 12.01.2027\n"
-                "Záver vydaný: 15.01.2027\n\nVymyslený nález pre ukážku.",
-                "Example Hospital – Institute of Pathology\nHistology report\n"
-                "Patient: Jane Doe (invented)\nSpecimen received: 12 Jan 2027\n"
-                "Conclusion issued: 15 Jan 2027\n\nInvented finding for the demo.",
-            )
-        ],
-        True,
-        True,
-        None,
-    ),
-    (
-        9,
-        "2027-04-06",
-        "2027-04-07T08:31:00",
-        "prescription",
-        _name("2027-04-06", "Prescription_Antiemetic"),
-        _name("2027-04-06", "Prescription_Antiemetic", en=True),
-        "Recept na podpornú liečbu.",
-        "Prescription for supportive medication.",
-        [
-            (
-                "Nemocnica Príkladov – Onkologická ambulancia\nLekársky predpis\n"
-                "Pacientka: Jana Testová (vymyslená)\nDátum: 06.04.2027\n\n"
-                "Podporná liečba podľa odporúčania lekára.\n\nVymyslený predpis pre ukážku.",
-                "Example Hospital – Oncology Clinic\nPrescription\n"
-                "Patient: Jane Doe (invented)\nDate: 6 Apr 2027\n\n"
-                "Supportive medication as advised by the physician.\n\n"
-                "Invented prescription for the demo.",
-            )
-        ],
-        True,
-        True,
-        None,
-    ),
-    (
-        10,
-        "2027-04-12",
-        "2027-04-13T18:47:00",
-        "labs",
-        "sken_laboratorium_april.pdf",
-        "scan_lab_april.pdf",
-        "",
-        "",
-        [
-            (
-                "Nemocnica Príkladov – Oddelenie klinickej biochémie\n"
-                "Pacientka: Jana Testová (vymyslená)\nOdber: 12.04.2027 06:35\n\n"
-                "Krvný obraz\nWBC    5,8    ×10⁹/L    4,0–10,0\nHGB    129    g/L    120–160\n"
-                "PLT    236    ×10⁹/L    150–400\n\nVymyslený výsledok pre ukážku.",
-                "Example Hospital – Clinical Biochemistry\n"
-                "Patient: Jane Doe (invented)\nSampled: 12 Apr 2027 06:35\n\n"
-                "Blood count\nWBC    5.8    ×10⁹/L    4.0–10.0\nHGB    129    g/L    120–160\n"
-                "PLT    236    ×10⁹/L    150–400\n\nInvented result for the demo.",
-            )
-        ],
-        False,
-        False,
-        None,
-    ),
-    (
-        11,
-        "2027-04-13",
-        "2027-04-13T19:05:00",
-        "labs",
-        "20270413_JanaTestova_NemPrikladov_Labs_BloodCountPhoto.jpg",
-        "20270413_JaneDoe_ExampleHospital_Labs_BloodCountPhoto.jpg",
-        "Fotografia výsledkov krvného obrazu (mobil).",
-        "Phone photo of blood count results.",
-        [
-            (
-                "Nemocnica Príkladov – Oddelenie klinickej biochémie\nVýsledky vyšetrenia\n"
-                "Pacientka: Jana Testová (vymyslená)\nOdber: 13.04.2027 07:20\n\n"
-                "WBC    6,4    ×10⁹/L    4,0–10,0\nHGB    127    g/L    120–160\n"
-                "PLT    241    ×10⁹/L    150–400\nCRP    3,8    mg/L    < 5,0\n\n"
-                "Vymyslený výsledok pre ukážku.",
-                "Example Hospital – Clinical Biochemistry\nTest results\n"
-                "Patient: Jane Doe (invented)\nSampled: 13 Apr 2027 07:20\n\n"
-                "WBC    6.4    ×10⁹/L    4.0–10.0\nHGB    127    g/L    120–160\n"
-                "PLT    241    ×10⁹/L    150–400\nCRP    3.8    mg/L    < 5.0\n\n"
-                "Invented result for the demo.",
-            )
-        ],
-        True,
-        True,
-        None,
-    ),
-    (
-        12,
-        "2027-04-09",
-        "2027-04-10T12:20:00",
-        "report",
-        "poznamka_z_kontroly.jpg",
-        "note_from_visit.jpg",
-        "",
-        "",
-        [
-            (
-                "Nemocnica Príkladov – Onkologická ambulancia\nKontrola 09.04.2027\n"
-                "Rukou písaná poznámka: [?] ďalšia kontrola o 3 týždne\n\n"
-                "Vymyslená poznámka pre ukážku.",
-                "Example Hospital – Oncology Clinic\nVisit 9 Apr 2027\n"
-                "Handwritten note: [?] next visit in 3 weeks\n\nInvented note for the demo.",
-            )
-        ],
-        False,
-        False,
-        "review_needed",
-    ),
-]
-
 # How the preview of a demo-only document is drawn, when not as a printed page:
 # (style, title sk, title en). The sk/en titles name a page whose text has none.
 _PICTURE = {
@@ -581,17 +451,6 @@ _INBOX = [
         "review": False,
     }
 ]
-
-# Upload times of the six showcase documents (ids 1–6), a day or two after the
-# document date, as if the caregiver scanned them once back home.
-_SHOWCASE_UPLOADED = {
-    1: "T08:05:00",
-    2: "T08:12:00",
-    3: "T17:26:00",
-    4: "T09:40:00",
-    5: "T10:15:00",
-    6: "T16:03:00",
-}
 
 
 def _plus_days(iso_date: str, days: int) -> str:
@@ -681,6 +540,52 @@ def _quarantine_previews() -> dict[str, dict]:
     return out
 
 
+def _chat_monitor_demo() -> dict:
+    """An invented #1026 chat monitoring view (same shape as ``chat.monitor.overview``)."""
+    days = {f"2031-03-{d:02d}": {"total": n, "answered": n - 1, "not_found": 1, "refused": 0,
+                                 "error": 0, "cancelled": 0}
+            for d, n in zip(range(4, 11), (3, 5, 2, 6, 4, 7, 5), strict=True)}  # fmt: skip
+    return {
+        "source": "memory",
+        "since": "2031-03-04T06:00:00+00:00",
+        "turns_today": 5,
+        "turns_by_day": days,
+        "totals": {
+            "total": 32,
+            "answered": 25,
+            "not_found": 7,
+            "refused": 0,
+            "error": 0,
+            "cancelled": 0,
+        },  # fmt: skip
+        "refusals": 0,
+        "channels": {"dashboard": 32},
+        "grounding": {
+            "turns_replaced": 1,
+            "turns_regenerated": 2,
+            "turns_pruned": 3,
+            "regenerated": 2,
+            "pruned": 3,
+        },  # fmt: skip
+        "not_found_reasons": {"grounding": 1, "no_data": 6},
+        "errors": {},
+        "seconds": {"samples": 32, "window": 200, "p50": 11.4, "p95": 27.9},
+        "alerting": False,
+        "alert": {
+            "alerting": False,
+            "codes": [],
+            "window_turns": 32,
+            "grounding_failures": 1,
+            "share": 0.031,
+            "threshold": 0.25,
+            "min_sample": 10,
+            "window_max_turns": 50,
+            "window_s": 86400,
+            "since": None,
+        },  # fmt: skip
+    }
+
+
 def _adoption_demo() -> dict:
     """An invented #709 adoption view (same shape as ``adoption.overview``)."""
     return {
@@ -724,6 +629,197 @@ def _adoption_demo() -> dict:
     }
 
 
+def _llm_usage_demo() -> dict:
+    """The demo twin of GET /api/admin/llm-usage (#1423): invented counts,
+    dated 2031, built by the real aggregation (``llm_usage_view.build``) for
+    every period and grouping (key ``"<days>:<group>"``)."""
+    from datetime import date, timedelta
+
+    from oncofiles import llm_usage_view as v
+
+    today = date(2031, 3, 10)
+    labels = {PATIENT_ID: {"slug": "jana-testova", "display_name": "Jana Testová"}}
+    plan = (  # caller, model, lane, patient, calls on a busy day, prompt / completion per call
+        ("ocr_ingest", "ocr-demo", "background", PATIENT_ID, 24, 1800, 700),
+        ("classify", "local-demo", "background", PATIENT_ID, 6, 2400, 300),
+        ("extract_lab", "local-demo", "background", PATIENT_ID, 8, 3100, 900),
+        ("extract_clinical", "local-demo", "background", PATIENT_ID, 5, 3600, 1200),
+        ("chat", "local-demo", "interactive", PATIENT_ID, 4, 5200, 400),
+        ("orientation", "ocr-demo", "background", None, 2, 600, 20),
+    )
+    rows = []
+    for i in range(max(v.DAYS)):
+        day = today - timedelta(days=i)
+        busy = 1 + (i * 7) % 5  # 1..5: an invented weekly rhythm
+        for caller, model, lane, pid, calls, prompt, completion in plan:
+            n = calls * busy // 5
+            if not n:
+                continue
+            rows.append({
+                "usage_date": day.isoformat(), "model_alias": model, "caller_code": caller,
+                "lane": lane, "patient_id": pid, "call_count": n, "prompt_tokens": n * prompt,
+                "completion_tokens": n * completion, "reasoning_tokens": n * completion // 4,
+                "model_seconds": n * 4.5,
+            })  # fmt: skip
+    cloud = {"enabled": False, "show": False, "calls": 0, "input_tokens": 0,
+             "output_tokens": 0, "cost_usd": 0.0}  # fmt: skip
+    return {
+        f"{days}:{group}": v.build(rows, labels, days=days, group=group, today=today, cloud=cloud)
+        for days in v.DAYS
+        for group in v.GROUPS
+    }
+
+
+def _genetics_item(code, title, status, status_printed, category, first, last, *, new=False,
+                   changed=False) -> dict:  # fmt: skip
+    labels = {
+        "variant_found": {"sk": "Variant nájdený", "en": "Variant found"},
+        "variant_not_found": {"sk": "Variant nenájdený", "en": "Variant not found"},
+        "other": {"sk": "Iný výsledok", "en": "Other result"},
+    }
+    return {
+        "provider": "dnaera",
+        "provider_code": code,
+        "title_printed": title,
+        "status": status,
+        "status_printed": status_printed,
+        "status_label": labels[status],
+        "category": category,
+        "first_seen": first,
+        "last_seen": last,
+        "new_since_last_import": new,
+        "changed_since_last_import": changed,
+        "missing_in_last_import": False,
+    }
+
+
+def _genetics_demo() -> dict:
+    """The demo twin of ``GET /api/genetics`` (#1459): invented provider
+    codes (TST_*), invented titles, dates in 2027. Built without the store
+    (``/api/demo-data`` stays DB-free); a test keeps its shape equal to the
+    real route's."""
+    first, last = "2027-02-10", "2027-05-20"
+    items = [
+        _genetics_item("TST_ALPHA", "Invented alpha predisposition", "variant_not_found",
+                       "Variant not found", "health_risk", first, last),
+        _genetics_item("TST_BETA", "Invented beta predisposition", "variant_found",
+                       "Variant found", "health_risk", last, last, new=True),
+        _genetics_item("TST_GAMMA", "Invented gamma carrier marker", "variant_not_found",
+                       "Variant not found", "carrier_status", first, last),
+        _genetics_item("TST_DELTA", "Invented delta drug response", "other",
+                       "Typical response", "drug_response", first, last, changed=True),
+        _genetics_item("TST_EPSILON", "Invented epsilon trait", "variant_found",
+                       "Variant found", "traits", first, last),
+    ]  # fmt: skip
+    by_status = {"variant_found": 0, "variant_not_found": 0, "other": 0}
+    by_category: dict[str, dict[str, int]] = {}
+    for item in items:
+        by_status[item["status"]] += 1
+        bucket = by_category.setdefault(item["category"], dict.fromkeys(by_status, 0))
+        bucket[item["status"]] += 1
+    return {
+        "available": True,
+        "results": len(items),
+        "by_status": by_status,
+        "by_category": by_category,
+        "snapshots": 2,
+        "last_snapshot": {
+            "provider": "dnaera",
+            "captured_at": "2027-05-20T09:00:00Z",
+            "imported_at": "2027-05-21T08:30:00Z",
+            "result_count": len(items),
+        },
+        "items": items,
+        "note": "Consumer DNA test result: a predisposition, not a diagnosis. "
+        "Discuss with a doctor.",
+        "note_sk": "Výsledok spotrebiteľského DNA testu: predispozícia, nie diagnóza. "
+        "Poraďte sa s lekárom.",
+        "new_count": 1,
+        "changed_count": 1,
+    }
+
+
+def _apple_health_demo() -> dict:
+    """The demo twin of GET /api/apple-health (#1305): invented, dated 2027."""
+    from oncofiles.apple_health import GROUPS
+
+    return {
+        "available": True,
+        "enabled": True,
+        "metrics": ["weight", "blood_pressure", "steps", "sleep"],
+        "groups": list(GROUPS),
+        "token": {
+            "id": 1,
+            "created_at": "2027-02-10T08:00:00Z",
+            "last_used_at": "2027-02-14T07:05:00Z",
+        },
+        "last_import_at": "2027-02-14T07:05:00Z",
+        "last_import": {
+            "via": "push",
+            "inserted": 4,
+            "versioned": 1,
+            "unchanged": 9,
+            "kept_protected": 0,
+            "skipped": {},
+        },
+        "import": None,
+    }
+
+
+def _gmail_labels_demo() -> dict:
+    """The demo twin of GET /api/gmail/labels (#1318): invented user labels."""
+    return {
+        "labels": [
+            {"id": "Label_demo_1", "name": "Zdravie"},
+            {"id": "Label_demo_2", "name": "Rodina"},
+            {"id": "Label_demo_3", "name": "Faktúry"},
+        ],
+        "selected": "Label_demo_1",
+        "selected_missing": False,
+        "import": {
+            "initial_done_at": "2027-01-22T09:30:00Z",
+            "last_ok_at": "2027-02-14T07:00:00Z",
+            "messages_imported": 12,
+            "files_filed": 9,
+        },
+    }
+
+
+def _calendar_calendars_demo() -> dict:
+    """The demo twin of GET /api/calendar/calendars (#1318): invented calendars."""
+    chosen = "zdravie-demo@group.calendar.example.test"
+    return {
+        "enabled": True,
+        "max_chosen": 20,
+        "chosen": [
+            {
+                "id": chosen,
+                "selected_at": "2027-01-22T09:15:00Z",
+                "last_sync_at": "2027-02-14T07:10:00Z",
+                "last_result": "ok",
+            }
+        ],
+        "connected": True,
+        "calendars": [
+            {
+                "id": "jana.demo@example.test",
+                "name": "Jana (ukážka)",
+                "primary": True,
+                "access_role": "owner",
+                "chosen": False,
+            },
+            {
+                "id": chosen,
+                "name": "Zdravie",
+                "primary": False,
+                "access_role": "owner",
+                "chosen": True,
+            },
+        ],
+        "chosen_not_listed": [],
+    }
+
+
 def _onboarding_demo() -> dict:
     """An invented #1172 checklist (same shape as ``GET /api/onboarding``):
     four of five steps done, Claude.ai connected, the first question next."""
@@ -758,11 +854,158 @@ def _onboarding_demo() -> dict:
             },
             {"code": "first_question", "done": False, "first_at": None, "optional": False},
             {"code": "signal_connected", "done": False, "first_at": None, "optional": True},
+            {
+                "code": "source_connected",
+                "done": True,
+                "first_at": "2027-01-22T09:15:00Z",
+                "optional": True,
+                "sources": ["gmail", "calendar"],
+            },
         ],
         "next": "first_question",
         "done_count": 4,
         "total": 5,
         "trial": {"trial": False},
+    }
+
+
+def _artifacts_demo() -> dict:
+    """#1408: two invented artifacts of the demo patient (the GET
+    /api/artifacts answer shape, ``artifacts.artifact_view``)."""
+    return {
+        "enabled": True,
+        "artifacts": [
+            {
+                "artifact_id": "abcdabcd-dcba-abcd-dcba-abcdabcdabca",
+                "title": "Prehľad markerov (ukážka)",
+                "url": "https://example.com/demo-artifact/markers",
+                "client_kind": "claude",
+                "fact_ids": [],
+                "status": "active",
+                "version": 3,
+                "created_at": "2027-02-02T10:00:00Z",
+                "updated_at": "2027-02-14T18:30:00Z",
+                "archived_at": None,
+                "last_version_at": "2027-02-14T18:30:00Z",
+            },
+            {
+                "artifact_id": "abcdabcd-dcba-abcd-dcba-abcdabcdabcb",
+                "title": "Denník cvičení (ukážka)",
+                "url": None,
+                "client_kind": "loopback",
+                "fact_ids": [],
+                "status": "active",
+                "version": 1,
+                "created_at": "2027-02-09T07:45:00Z",
+                "updated_at": "2027-02-09T07:45:00Z",
+                "archived_at": None,
+                "last_version_at": "2027-02-09T07:45:00Z",
+            },
+        ],
+    }
+
+
+def _exercise_program_demo() -> dict:
+    """The demo twin of GET /api/exercise-program (invented, 2027).
+
+    Built here from the invented rows with the same rules the real answer uses
+    (``exercises`` speakable / region / order, vocab labels, the demo's own
+    dashboard links), without the store or ``source_refs.build``; a test keeps
+    its shape equal to the real route's (``tests/test_1353_exercise_card.py``).
+    """
+    from oncofiles import exercises, source_refs, vocab
+    from oncofiles.fact_labels import verification_label
+
+    dose_keys = ("sets", "reps", "reps_per_side", "hold_s", "transition_s", "rest_s", "steps")
+    defaults = {
+        "body_region": None, "side": None, "position": None, "equipment": None,
+        "sets": None, "reps": None, "reps_per_side": None, "steps": None, "hold_s": None,
+        "transition_s": None, "rest_s": None, "frequency_text": None,
+        "frequency_per_week": None, "instructions": [], "mistakes": [],
+        "position_en": None, "equipment_en": None, "frequency_text_en": None,
+        "instructions_en": [], "mistakes_en": [],
+    }  # fmt: skip
+    label = {lang: vocab.label("document_category", "discharge", lang) for lang in ("sk", "en")}
+    items = []
+    for n, raw in enumerate(_EXERCISE_ROWS):
+        row = {**defaults, **raw, "prescribed_date": "2027-02-11"}
+        region, region_source = exercises.effective_region(row)
+        vlabel = verification_label(row["verification"], "demo")
+        ref = {key: None for key in source_refs.SOURCE_KEYS}
+        ref.update(
+            document_id=_EXERCISE_SOURCE_DOC, label=label, category="discharge",
+            page=1, date="2027-02-11", date_kind="event", date_precision="day",
+            verification=row["verification"], verification_label=vlabel,
+            dashboard_url=source_refs.dashboard_url(_EXERCISE_SOURCE_DOC, None, demo=True),
+            offset_s=None,
+        )  # fmt: skip
+        side = row["side"]
+        item = {
+            "id": row["id"],
+            "fhir_id": f"00000000-0000-4000-8000-00000000090{n + 1}",
+            "version": 1,
+            "exercise_code": row["exercise_code"],
+            "name": {"sk": row["exercise_name_sk"], "en": row["exercise_name_en"]},
+            "name_as_spoken": row["name_as_spoken"],
+            "body_region": region,
+            "body_region_source": region_source,
+            "side": side,
+            "side_label": (
+                {lang: vocab.label("exercise_side", side, lang) for lang in ("sk", "en")}
+                if side
+                else None
+            ),
+            "position": row["position"],
+            "equipment": row["equipment"],
+            "dose": {k: row[k] for k in dose_keys},
+            "frequency": {"text": row["frequency_text"], "per_week": row["frequency_per_week"]},
+            "instructions": list(row["instructions"]),
+            "mistakes": list(row["mistakes"]),
+            "prescribed_date": row["prescribed_date"],
+            "verification": row["verification"],
+            "verification_label": vlabel,
+            "unverified": row["verification"] == "unverified",
+            "unverified_reasons": [],
+            "source_ref": ref,
+            "videos": [],
+            "transcripts": [],
+        }
+        for key in EXERCISE_TWIN_KEYS:
+            if row[key]:
+                item[key] = list(row[key]) if isinstance(row[key], list) else row[key]
+        if row["frequency_text_en"]:
+            item["frequency"]["text_en"] = row["frequency_text_en"]
+        speak = {**item, **item["dose"], "frequency_per_week": row["frequency_per_week"],
+                 "frequency_text": row["frequency_text"]}  # fmt: skip
+        speak_en = {**speak, "frequency_text": row["frequency_text_en"] or row["frequency_text"]}
+        for key in ("position", "equipment", "instructions", "mistakes"):
+            speak_en[key] = row[key + "_en"] or row[key]
+        item["speakable"] = {
+            "sk": exercises.speakable(speak, "sk"),
+            "en": exercises.speakable(speak_en, "en"),
+        }
+        items.append((row, item))
+    items.sort(key=lambda pair: exercises.item_order(pair[0]))
+    groups: dict = {}
+    for _, item in items:
+        groups.setdefault(item["body_region"], []).append(item)
+    shown = [item for _, item in items]
+    return {
+        "note": _EXERCISE_NOTE[1],
+        "note_sk": _EXERCISE_NOTE[0],
+        "body_region": None,
+        "count": len(shown),
+        "unverified_count": sum(1 for i in shown if i["unverified"]),
+        "groups": [
+            {
+                "body_region": region,
+                "label": {lang: vocab.label("body_region", region, lang) for lang in ("sk", "en")},
+                "exercises": group,
+            }
+            for region, group in sorted(
+                groups.items(), key=lambda kv: exercises.region_order(kv[0])
+            )
+        ],
     }
 
 
@@ -896,6 +1139,10 @@ def build(showcase_documents: list[dict], version: str) -> dict:
         **_chat_demo(),
         # #709: the demo twin of GET /api/admin/adoption (invented counts)
         "adoption": _adoption_demo(),
+        # #1423: the demo twin of GET /api/admin/llm-usage (invented counts)
+        "llm_usage": _llm_usage_demo(),
+        # #1026: the demo twin of GET /api/admin/chat (invented counts)
+        "chat_monitor": _chat_monitor_demo(),
         "status": {
             "status": "ok",
             "version": version,
@@ -937,6 +1184,110 @@ def build(showcase_documents: list[dict], version: str) -> dict:
         # #1172: the demo twin of GET /api/onboarding (invented progress: four
         # of five steps done, Claude.ai connected, the first question next)
         "onboarding": _onboarding_demo(),
+        # #1305: the demo twin of GET /api/apple-health (invented state, never
+        # a token; token, settings, disconnect and upload only explain themselves)
+        "apple_health": _apple_health_demo(),
+        # #1353: the demo twin of GET /api/exercise-program (an invented
+        # program; confirming and correcting only explain themselves, reading
+        # aloud works: it is local to the browser)
+        "exercise_program": _exercise_program_demo(),
+        # #1459: the demo twin of GET /api/genetics (invented results; the
+        # card is read-only, so nothing to block)
+        "genetics": _genetics_demo(),
+        # #1408: the demo twin of GET /api/artifacts (two invented artifacts
+        # built over the demo patient; archiving only explains itself)
+        "artifacts": _artifacts_demo(),
+        # #1318: the demo twins of the data sources card (invented labels and
+        # calendars; connecting, saving and stopping only explain themselves)
+        "gmail_labels": _gmail_labels_demo(),
+        "calendar_calendars": _calendar_calendars_demo(),
+        # #1386: the demo twin of GET /api/builder-keys (one invented key and
+        # one invented legacy token, never a secret; creating and revoking only
+        # explain themselves)
+        "builder_keys": {
+            "enabled": True,
+            "available": True,
+            "scopes": ["read"],
+            "expiry_days": [7, 30, 90],
+            "default_expiry_days": 30,
+            "keys": [
+                {
+                    "key_id": "demokey2k7qx",
+                    "label": "skript na notebooku (ukážka)",
+                    "scope": "read",
+                    "status": "active",
+                    "created_at": "2027-02-10T09:00:00Z",
+                    "expires_at": "2027-03-12T09:00:00Z",
+                    "last_used_at": "2027-02-12T07:30:00Z",
+                    "revoked_at": None,
+                }
+            ],
+            "legacy_tokens": [
+                {
+                    "id": 1,
+                    "label": "",
+                    "created_at": "2027-01-20T10:00:00Z",
+                    "status": "active",
+                }
+            ],
+        },
+        # #1173 slice B: the demo twin of GET /api/public-links (one invented
+        # link, never a token; creating and revoking only explain themselves)
+        "public_links": {
+            "enabled": True,
+            "expiry_days": [7, 30, 90],
+            "default_expiry_days": 7,
+            "links": [
+                {
+                    "id": 1,
+                    "label": "onkológ (ukážka)",
+                    "status": "active",
+                    "created_at": "2027-02-11T09:00:00Z",
+                    "expires_at": "2027-02-18T09:00:00Z",
+                    "revoked_at": None,
+                    "last_used_at": "2027-02-12T16:20:00Z",
+                    "view_count": 3,
+                }
+            ],
+        },
+        # #1173: the demo twin of GET /api/members (two invented people with
+        # access; inviting, resending and revoking only explain themselves).
+        "members": {
+            "enabled": True,
+            "roles": ["viewer"],
+            "invite_ttl_days": 14,
+            "access_ttl_days": 365,
+            "members": [
+                {
+                    "id": 2,
+                    "email": "dr.priklad@example.com",
+                    "role": "viewer",
+                    "status": "sent",
+                    "invited_at": "2027-02-10T08:00:00Z",
+                    "expires_at": "2027-02-24T08:00:00Z",
+                    "accepted_at": None,
+                    "access_expires_at": None,
+                    "allow_ai_connector": False,
+                    "last_used_at": None,
+                    "resent_at": None,
+                    "revoked_at": None,
+                },
+                {
+                    "id": 1,
+                    "email": "peter.vzor@example.com",
+                    "role": "viewer",
+                    "status": "accepted",
+                    "invited_at": "2027-01-21T18:30:00Z",
+                    "expires_at": "2027-02-04T18:30:00Z",
+                    "accepted_at": "2027-01-22T07:12:00Z",
+                    "access_expires_at": "2028-01-22T07:12:00Z",
+                    "allow_ai_connector": True,
+                    "last_used_at": "2027-02-08T19:40:00Z",
+                    "resent_at": None,
+                    "revoked_at": None,
+                },
+            ],
+        },
         # #950 quarantine: the demo twin of GET /api/inbound-quarantine (one
         # invented item; approving or rejecting only explains itself).
         "inbound_quarantine": {

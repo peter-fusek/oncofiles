@@ -7,8 +7,9 @@
 # Python and uv anonymously from GitHub releases; a GitHub incident on
 # 2026-11-08 made every deploy fail).
 #
-# Network needed at build time: Docker Hub (base image), Debian mirrors,
-# PyPI (uv + locked dependencies), crates.io (libsql's Rust sources).
+# Network needed at build time: Docker Hub (base image), Debian mirrors
+# (runtime stage: curl), PyPI (uv + locked dependencies, plus setuptools to
+# build dkimpy's sdist).
 # Nothing is fetched at container start. No build-time secrets (#550).
 
 ARG PYTHON_IMAGE=python:3.12-slim-trixie
@@ -16,13 +17,13 @@ ARG PYTHON_IMAGE=python:3.12-slim-trixie
 # ── build stage: compile the locked environment ──────────────────────────
 FROM ${PYTHON_IMAGE} AS build
 
-# libsql 0.1.11 has no linux/aarch64 wheel on PyPI, so maturin compiles it.
-# Its libsql-ffi build script drives CMake (SQLite3MultipleCiphers), so cmake
-# is required next to the C toolchain; Debian's rustc 1.85 is new enough.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        build-essential cmake pkg-config cargo rustc \
-    && rm -rf /var/lib/apt/lists/*
+# No compiler toolchain on purpose. Every locked package has a linux/aarch64
+# cp312 / abi3 or pure-Python wheel except dkimpy, which publishes only an
+# sdist; it is pure Python (setup.py, no extension modules), so uv builds it
+# with setuptools and no compiler. `--no-build` is therefore not usable, but
+# with no C compiler, cmake or Rust in this image a package that would need a
+# native source build fails the image build loudly instead of compiling.
+# (The Rust/CMake toolchain was for libsql, removed with Turso in #617.)
 
 # uv from PyPI (pinned), not from GitHub releases.
 RUN pip install --no-cache-dir uv==0.13.5
@@ -34,8 +35,8 @@ ENV UV_COMPILE_BYTECODE=1 \
 
 WORKDIR /app
 
-# Dependencies first: this slow layer (libsql compile) is reused until
-# pyproject.toml / uv.lock change.
+# Dependencies first: this layer (download + install of the locked wheels)
+# is reused until pyproject.toml / uv.lock change.
 COPY pyproject.toml uv.lock README.md LICENSE ./
 RUN uv sync --locked --no-install-project
 

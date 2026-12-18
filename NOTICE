@@ -17,3 +17,18 @@ Other terminologies (SNOMED CT, ICD-10 / MKCH-10, ICD-O-3, ATC, EDQM Standard
 Terms, UCUM, TNM/AJCC, HemOnc) are NOT distributed in this repository. Where
 Oncofiles stores their codes, the code lists are obtained from their
 publishers under their own licences. See docs/architecture/hard_data_model.md.
+
+Third-party software notices
+----------------------------
+
+PyAV and FFmpeg (video frames, curated/video.py)
+  PyAV (https://pyav.basswood-io.com) is licensed under the BSD 3-Clause
+  licence. Its binary wheels, a runtime dependency of Oncofiles, bundle the
+  FFmpeg libraries (https://ffmpeg.org) as shared libraries. FFmpeg is
+  copyright (c) the FFmpeg developers. The bundled build is configured
+  without --enable-gpl and without --enable-nonfree, so it is licensed under
+  the GNU Lesser General Public License version 3 or later; its source code
+  is available from https://ffmpeg.org/download.html and from the PyAV
+  project's build scripts. Oncofiles links these libraries dynamically and
+  does not modify them. tests/test_video_document_type.py checks the licence
+  of the installed build.

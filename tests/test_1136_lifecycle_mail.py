@@ -154,7 +154,8 @@ def test_every_kind_renders_text_and_html_with_its_brand(kind, lang):
     assert brand in mail.subject and brand in mail.text
     assert other not in mail.subject and other not in mail.text
     logo = "zdravomat" if lang == "sk" else "oncofiles"
-    assert f">{logo}<span" in mail.html  # the text logo with the coral dot
+    # the wordmark picture (#1262), its alt the name with the dot
+    assert f'alt="{logo}." width=' in mail.html and f"/logo-{lang}.png" in mail.html
     assert f'<html lang="{lang}">' in mail.html
     assert "#ff4646" in mail.html and "#000059" in mail.html  # coral + navy
 
@@ -163,9 +164,10 @@ def test_every_kind_renders_text_and_html_with_its_brand(kind, lang):
 @pytest.mark.parametrize("lang", lifecycle_mail.LANGS)
 def test_html_loads_nothing_remotely(kind, lang):
     page = lifecycle_mail.render(kind, lang, lifecycle_mail.PREVIEW_CONTEXT).html.lower()
-    # the only remote resources: the welcome's step pictures from our own
-    # allowlist (tests/test_lifecycle_mail_visual.py checks every URL)
-    page = re.sub(r'<img src="https://oncofiles\.com/mail-assets/[a-z-]+\.jpg"', "<pic", page)
+    # the only remote resources: the header wordmark and the welcome's step
+    # pictures from our own allowlist (tests/test_lifecycle_mail_visual.py
+    # checks every URL)
+    page = re.sub(r'<img src="https://oncofiles\.com/mail-assets/[a-z-]+\.(jpg|png)"', "<pic", page)
     for needle in ("<img", " src=", "<link", "url(", "@import", "<script", "<style", "http://"):
         assert needle not in page, needle
     hrefs = re.findall(r'href="([^"]+)"', page)
@@ -277,7 +279,7 @@ def api(monkeypatch):
     monkeypatch.setattr(
         server, "_check_bearer", lambda req: server.JSONResponse({}, status_code=401)
     )
-    monkeypatch.setattr(server, "_check_rate_limit", lambda label: None)
+    monkeypatch.setattr(server, "_check_rate_limit", lambda label, **_kw: None)
     monkeypatch.setattr(server, "_get_dashboard_email", lambda req: CARER)
 
 
@@ -484,10 +486,10 @@ async def test_create_patient_verifies_only_the_signed_in_caregiver(db):
     assert await db.get_lifecycle_recipient_hash(patient_id=pid) == (
         lifecycle_mail.recipient_hash(CARER)
     )
+    # security review 2026-12-15: a non-admin may not name someone else at all
     status, body = await _create(db, "synth1136-other", caregiver_email="victim1136@example.com")
-    assert status == 201
-    pid = body["patient"]["patient_id"]
-    assert await db.get_lifecycle_recipient_hash(patient_id=pid) is None
+    assert status == 400 and body["error"] == "caregiver_email_must_be_you"
+    assert await db.get_patient_by_slug("synth1136-other") is None
 
 
 # ── welcome ──────────────────────────────────────────────────────────────
@@ -916,3 +918,48 @@ def test_refresh_invalid_grant_detection():
     assert not detect(_HTTPError(_Resp(500, {"error": "invalid_grant"})))
     assert not detect(_HTTPError(_Resp(400, ValueError("not json"))))
     assert not detect(TimeoutError("synthetic"))
+
+
+# ── welcome right after creation (maintainer request 2026-12-15) ──────────
+
+
+async def test_welcome_without_a_drive_folder_asks_to_connect_one_first(db, smtp):
+    await _setup(db)
+    assert await lifecycle_mail.send_welcome(db, PID) == "sent"
+    text = _parts(_messages(smtp)[0])["text/plain"]
+    assert "First connect your Google Drive folder" in text
+
+
+async def test_welcome_with_a_drive_folder_keeps_the_old_wording(db, smtp, monkeypatch):
+    await _setup(db)
+
+    async def linked(_db, _pid):
+        return True
+
+    monkeypatch.setattr(lifecycle_mail, "_drive_connected", linked)
+    assert await lifecycle_mail.send_welcome(db, PID) == "sent"
+    text = _parts(_messages(smtp)[0])["text/plain"]
+    assert "First connect" not in text
+    assert "into the 00-inbox folder in your Google Drive folder" in text
+
+
+async def test_drive_connected_reads_the_patient_s_folder(db):
+    assert await lifecycle_mail._drive_connected(db, PID) is False
+
+
+def test_slovak_welcome_without_drive_says_connect_first():
+    mail = lifecycle_mail.render(
+        "welcome",
+        "sk",
+        lifecycle_mail.MailContext(recipient=CARER, drive_connected=False),
+    )
+    assert "Najprv v prehľade pripojte svoj priečinok na Google Drive" in mail.text
+
+
+@pytest.mark.usefixtures("api")
+async def test_creating_a_patient_asks_for_the_welcome(db, monkeypatch):
+    kicked = []
+    monkeypatch.setattr(lifecycle_mail, "kick_welcome", lambda _db, pid: kicked.append(pid))
+    status, body = await _create(db, "synth1136-welcome")
+    assert status == 201
+    assert kicked == [body["patient"]["patient_id"]]

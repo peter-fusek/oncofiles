@@ -741,7 +741,7 @@ def test_fhir_lookup_tools_are_read_only():
     assert set(ann) == {"fhir_capabilities", "fhir_search", "fhir_read",
                         "patient_everything", "export_patient_summary"}  # fmt: skip
     for name in ("fhir_capabilities", "fhir_search", "fhir_read"):
-        assert ann[name] is not None and ann[name].readOnlyHint is True, name
+        assert ann[name] is not None and ann[name].read_only_hint is True, name
 
 
 def test_fhir_bulk_egress_tools_are_never_read_only():
@@ -753,4 +753,4 @@ def test_fhir_bulk_egress_tools_are_never_read_only():
     assert tool.FHIR_EGRESS_TOOLS <= EGRESS_TOOLS
     ann = _annotations_by_tool()
     for name in tool.FHIR_EGRESS_TOOLS:
-        assert ann[name] is None or not ann[name].readOnlyHint, name
+        assert ann[name] is None or not ann[name].read_only_hint, name

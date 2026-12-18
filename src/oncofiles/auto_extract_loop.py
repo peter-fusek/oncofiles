@@ -78,10 +78,17 @@ STAGES = ("lab", "clinical")  # per patient: the lab job first, then the clinica
 
 # Stage applicability by document category (``documents.category``).
 # Lab: the lab sheets and the report kinds that print lab results; the
-# verifier keeps a value quoted in a report unverified (#933).
-LAB_CATEGORIES = frozenset({"labs", "report", "discharge", "discharge_summary", "chemo_sheet"})
+# verifier keeps a value quoted in a report unverified (#933). A visit
+# transcript (feedback 2026-12-15): values a doctor SAID (a marker, a weight)
+# are stored as ``unverified`` facts with ``spoken_transcript`` and the
+# transcript as their source, so they can stand next to the printed values;
+# they never become machine, and any printed value of the same code and day
+# hides them at read time (``_dedupe`` reason ``printed_preferred``, #1495).
+LAB_CATEGORIES = frozenset(
+    {"labs", "report", "discharge", "discharge_summary", "chemo_sheet", "transcript"}
+)
 # Clinical: every category except pure lab sheets and non-clinical material.
-CLINICAL_SKIP_CATEGORIES = frozenset({"labs", "reference", "advocate"})
+CLINICAL_SKIP_CATEGORIES = frozenset({"labs", "reference", "advocate", "video"})
 
 _warned: set[str] = set()
 

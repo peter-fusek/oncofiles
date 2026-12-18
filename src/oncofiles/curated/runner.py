@@ -1,7 +1,8 @@
 """One run of the curated-folder pipeline (#562).
 
     contract → preflight gates → candidates (inbox + loose root files)
-      → per document: exact-duplicate quarantine | extract → classify → sidecar → file
+      → per document: duplicate quarantine (same bytes, or the same text: ``text_twin``)
+        | extract → classify → sidecar → file
       → state files (_actions.jsonl, _changelog.md, _index.json, daily report) → canary cleanup
 
 Rules from the folder README that this module enforces:
@@ -38,25 +39,29 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 
+from oncofiles.curated import asr as asr_mod
 from oncofiles.curated import classify as classify_mod
 from oncofiles.curated import extract as extract_mod
-from oncofiles.curated import llm, llm_input, llm_lanes, review_codes
+from oncofiles.curated import llm, llm_input, llm_lanes, review_codes, text_twin
 from oncofiles.curated import naming as naming_mod
 from oncofiles.curated import normalise as normalise_mod
 from oncofiles.curated import orientation as orientation_mod
 from oncofiles.curated import transcript as transcript_mod
+from oncofiles.curated import video as video_mod
 from oncofiles.curated import vocabulary as vocab_mod
 from oncofiles.curated.contract import (
     DUPLICATES_PREFIX,
     ROOT_STATE_FILES,
     Contract,
     ContractError,
+    family_digest,
     folder_key,
     nfc,
     parse_contract,
 )
 from oncofiles.curated.drive_ops import (
     CANARY_NAME,
+    DownloadTooLargeError,
     Item,
     WriteVerificationError,
     is_text_state_mime,
@@ -175,6 +180,13 @@ class RunReport:
     flags: list[str] = field(default_factory=list)
     awaiting_review: list[str] = field(default_factory=list)
     not_processed: list[str] = field(default_factory=list)
+    # #600: a run that did not start because the folder has not settled
+    # (status "deferred"): the reason code, also as ``blocked`` so continuous
+    # mode treats it like a busy patient (no failure, no backoff, retry next
+    # poll), and the count of orphan sidecars still waiting for their source.
+    code: str | None = None
+    blocked: str | None = None
+    waiting_for_source: int = 0
     # #855: files left in place unread, {"source": label, "reason": code}
     # (document_cap | daily_page_budget). Never moved, never deleted.
     held: list[dict] = field(default_factory=list)
@@ -212,6 +224,9 @@ class RunReport:
     # (real run) or to be moved (dry run) to the logs folder; ``deferred`` =
     # left for a later run (action budget). Names only in this report; server
     # logs get counts only.
+    # inbox documents filed (planned, in a dry run) by their printed export
+    # stamp because no clinical date is printed (``classify.printed_export_stamp``)
+    export_date_fallback: int = 0
     orphan_sidecars: dict = field(
         default_factory=lambda: {"planned": [], "moved": [], "deferred": [], "count": 0}
     )
@@ -228,10 +243,26 @@ class RunReport:
             self.ocr["retried_pages"] += len(retried)
         if getattr(extraction, "text_layer_ignored", False) is True:
             self.ocr["text_layer_ignored"] += 1
+        # turned read of rotated regions: keys only when a page had one
+        for key in ("turned_tried_pages", "turned_read_pages"):
+            pages = getattr(extraction, key, None)
+            if isinstance(pages, list) and pages:
+                self.ocr[key] = self.ocr.get(key, 0) + len(pages)
+        calls = getattr(extraction, "turned_calls", 0)
+        if isinstance(calls, int) and calls > 0:  # extra OCR calls of this run
+            self.ocr["turned_read_calls"] = self.ocr.get("turned_read_calls", 0) + calls
 
 
 class RunAbortError(Exception):
     """Stop the run now; the message goes into the report."""
+
+
+class _VideoHeldError(Exception):
+    """A video whose frames may not be described now (#855 gate): held."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
 
 
 # ── tree ─────────────────────────────────────────────────────────────
@@ -344,6 +375,61 @@ def _is_sidecar(name: str, siblings: set[str]) -> bool:
     return any(src in siblings for src in sidecar_sources(name))
 
 
+# ── orphan sidecars still settling (#600) ────────────────────────────
+
+# A manual move of a pair (source + sidecar) through the Drive mount or the
+# phone app reaches Drive as two separate operations, so for a moment one
+# folder holds a sidecar without its source. That is a folder that has not
+# settled yet, like an inbox still receiving uploads: no run, no abort, no
+# backoff, try again at the next poll. Past the window the orphan is real and
+# blocks the run for a human, as before.
+SIDECAR_WAITING_FOR_SOURCE = "sidecar_waiting_for_source"
+
+
+def orphan_settle_s() -> int:
+    """Seconds an orphan sidecar counts as "still syncing": runtime env
+    ``CURATED_SETTLE_S`` (default 120), the same window continuous mode gives
+    a new inbox upload."""
+    import os
+
+    try:
+        return max(0, int(os.environ.get("CURATED_SETTLE_S", "120")))
+    except ValueError:
+        return 120
+
+
+def waiting_sidecars(tree: Tree, now: datetime, settle_s: int | None = None) -> list[tuple]:
+    """``(folder, item)`` of every orphan sidecar (no source next to it) that
+    is younger than the settle window: its own ``modifiedTime``, or the newest
+    change in its folder, is within ``settle_s`` of ``now`` (either side: a
+    timestamp further in the future is not "recent"). The logs folder and the
+    duplicates quarantine are never "waiting" (they never block anyway)."""
+    window = orphan_settle_s() if settle_s is None else settle_s
+    if window <= 0:
+        return []
+    out: list[tuple] = []
+    for folder, items in tree.files.items():
+        if folder.startswith("98-logs") or folder.startswith(DUPLICATES_PREFIX):
+            continue
+        siblings = {nfc(i.name) for i in items}
+        ages = [a for i in items if (a := _age_seconds(i.modified, now)) is not None]
+        newest = min(ages) if ages else None
+        for item in items:
+            n = nfc(item.name)
+            if not (n.endswith(".md") and SOURCE_EXT_RE.search(n[:-3])):
+                continue
+            if _is_sidecar(n, siblings):
+                continue
+            age = _age_seconds(item.modified, now)
+            # abs(): a few seconds of clock skew still count as "just now", but
+            # a modifiedTime far in the future (Drive keeps a client-set time)
+            # says nothing about a move in progress and must not defer for ever
+            young = [a for a in (age, newest) if a is not None and abs(a) < window]
+            if young:
+                out.append((folder, item))
+    return out
+
+
 # ── preflight ────────────────────────────────────────────────────────
 
 
@@ -391,11 +477,24 @@ def orphan_target_name(name: str, day: str, taken: set[str]) -> str | None:
 
 
 def preflight(
-    drive, tree: Tree, contract: Contract, resolvable: list[Item] | None = None
+    drive,
+    tree: Tree,
+    contract: Contract,
+    resolvable: list[Item] | None = None,
+    *,
+    now: datetime | None = None,
+    settle_s=None,
 ) -> list[Gate]:
     """Gates of the run. ``resolvable`` (when given) collects the inbox sidecars
     whose source is gone and that the run may move to the logs folder (#1222);
-    they never fail a gate."""
+    they never fail a gate.
+
+    With ``now``, an orphan sidecar still inside the settle window (#600,
+    ``waiting_sidecars``) does not fail "every sidecar has its source" and is
+    not offered as ``resolvable`` either (its source may still arrive); it is
+    reported as the non-blocking ``sidecar_waiting_for_source`` (a count).
+    Past the window, or without ``now``, the #1222 rule decides an inbox
+    orphan and every other orphan blocks."""
     gates: list[Gate] = []
 
     names = list(tree.folders)
@@ -412,6 +511,11 @@ def preflight(
     orphans: list[str] = []
     quarantined: list[str] = []
     inbox_orphans: list[Item] = []
+    waiting = (
+        {(f, nfc(i.name)) for f, i in waiting_sidecars(tree, now, settle_s)}
+        if now is not None
+        else set()
+    )
     for folder, items in tree.files.items():
         siblings = {nfc(i.name) for i in items}
         for item in items:
@@ -419,6 +523,8 @@ def preflight(
             if n.endswith(".md") and SOURCE_EXT_RE.search(n[:-3]) and not _is_sidecar(n, siblings):
                 if folder.startswith("98-logs"):
                     continue
+                if (folder, n) in waiting:
+                    continue  # #600: a manual move still syncing, reported below
                 # The duplicates folder is the quarantine: a sidecar parked there
                 # without its source was put there on purpose — report, never block.
                 if folder.startswith(DUPLICATES_PREFIX):
@@ -439,6 +545,10 @@ def preflight(
             else:
                 orphans.append(f"{contract.inbox}/{nfc(item.name)}")
     gates.append(Gate("every sidecar has its source", not orphans, ", ".join(orphans[:10])))
+    if waiting:
+        gates.append(
+            Gate(SIDECAR_WAITING_FOR_SOURCE, False, f"{len(waiting)} sidecar(s)", blocking=False)
+        )
     if quarantined:
         gates.append(
             Gate(
@@ -508,6 +618,12 @@ def render_sidecar(
         **(
             {naming_mod.PRECISION_KEY: naming_mod.PRECISION_MONTH}
             if fields and naming_mod.date_precision(fields.date) == naming_mod.PRECISION_MONTH
+            else {}
+        ),
+        # a list export filed by its printed export stamp (absent = clinical date)
+        **(
+            {classify_mod.DATE_KIND_KEY: classify_mod.DATE_KIND_EXPORTED}
+            if fields and cls.date_kind == classify_mod.DATE_KIND_EXPORTED
             else {}
         ),
         **({"date_evidence": checked["date_evidence"]} if verified else {}),
@@ -592,6 +708,21 @@ VISION_SOFT_REASONS = {
 }
 
 
+def _held_for_unturned_region(reasons: list[str], front: str) -> bool:
+    """An inbox sidecar held ONLY for a rotated region whose page was never
+    read turned (no ``turned_tried_pages`` key: written before
+    ``turned_read``): it is read again, once, while the turned read is on
+    (and page orientation is not switched off, which skips it). A sidecar
+    written since carries the key, so it is never read twice for it."""
+    return bool(
+        reasons
+        and extract_mod.turned_read_on()
+        and orientation_mod.enabled()
+        and all(VISION_SOFT_REASONS["rotated_region"].match(r) for r in reasons)
+        and not re.search(r"^turned_tried_pages:", front, re.M)
+    )
+
+
 def _split_sidecar(text: str) -> tuple[str, str] | None:
     """(front matter, rest) of a sidecar, or None without a front-matter block.
 
@@ -661,6 +792,34 @@ def _override_blocked_sidecar(sidecar_text: str, reasons: list[str]) -> str:
     front = _set_front(front, "review_reasons", reasons)
     front = _set_front(front, OVERRIDE_STATUS_KEY, OVERRIDE_FAILED)
     return f"---\n{front}\n---{body}"
+
+
+# A held no-date sidecar re-classified once for its export stamp and still
+# held: the key keeps it parked (``Runner._export_stamp_requeue``).
+EXPORT_STAMP_TRIED_KEY = "export_stamp_tried"
+# Front-matter keys of a kept reading that a re-render must not lose: the
+# extraction's own keys (``Extraction.front_matter``) and the handwriting flag.
+KEPT_READING_KEYS = (
+    "handwritten", "handwritten_pages", "handwritten_doubtful_pages", "ocr_version",
+    "rotation", "rotation_source", "has_chart", "rotated_region", "rotated_stamp",
+    "turned_tried_pages", "turned_read_pages", "vision",
+)  # fmt: skip
+
+
+def _kept_front_keys(sidecar_text: str) -> dict:
+    """``KEPT_READING_KEYS`` of a sidecar's front matter, values as written."""
+    parts = _split_sidecar(sidecar_text)
+    out: dict = {}
+    if parts is None:
+        return out
+    for key in KEPT_READING_KEYS:
+        m = re.search(rf"^{re.escape(key)}:[ \t]*(.*?)[ \t]*$", parts[0], re.M)
+        if m:
+            try:
+                out[key] = json.loads(m.group(1))
+            except ValueError:
+                out[key] = m.group(1)
+    return out
 
 
 @dataclass
@@ -851,6 +1010,9 @@ class Runner:
         *,
         extract_fn: Callable = extract_mod.extract,
         propose_fn: Callable = classify_mod.propose,
+        video_describe_fn: Callable = video_mod.describe_frames,
+        on_model_pages: Callable[[int], None] | None = None,
+        video_audio_fn: Callable = video_mod.transcribe_audio,
     ):
         self.drive = drive
         self.root_id = root_id
@@ -860,10 +1022,23 @@ class Runner:
         self.report = RunReport(run_id=self.run_id, dry_run=opts.dry_run)
         self.extract_fn = extract_fn
         self.propose_fn = propose_fn
+        # rehabilitation / exercise videos (curated/video.py): frame descriptions
+        # by the local model, and the #855 page budget counter they feed
+        self.video_describe_fn = video_describe_fn
+        self.on_model_pages = on_model_pages
+        # #1353: a video's own audio through the LOCAL speech-to-text model (off
+        # by default); after a failure that means the endpoint is unusable, the
+        # rest of this run's videos are not asked again (``asr.STOP_CODES``)
+        self.video_audio_fn = video_audio_fn
+        self._asr_down: str | None = None
         self.actions_used = 0
         self.canary_id: str | None = None
         self._journal = f"{self.run_id} {JOURNAL_MARK}\n"
         self._technical_attempts: dict[str, int] = {}
+        # ``text_twin``: fingerprint per text file read in this run (None = none),
+        # and the fingerprints of text sources this run filed
+        self._twin_prints: dict[str, str | None] = {}
+        self._twins_filed: dict[str, tuple[str, str]] = {}
         self._readme: Item | None = None
         self._readme_text = ""
         self._auto_vocab = False  # set per run once the README is known
@@ -872,6 +1047,13 @@ class Runner:
         self._shadow_text = ""
         self._shadow_contract: Contract | None = None
         self._preview_requeue = False
+        self._contract: Contract | None = None
+        # held no-date sidecars whose kept text shows a list export's stamp:
+        # re-classified once from the kept text (``_export_stamp_requeue``)
+        self._export_requeue: set[str] = set()
+        # held only for naming another person, and the README family line has
+        # changed since: re-classified once from the kept text (no OCR)
+        self._family_requeue: set[str] = set()
         self._docs_base: int | None = None  # documents counted against the cap
         self._new_docs = 0  # documents this run sent to OCR (#855)
         self._orphan_ids: set[str] = set()  # #1222: inbox sidecars without source
@@ -959,6 +1141,31 @@ class Runner:
         self._preview_requeue = self.opts.dry_run and self._readme_vocab_ok
         self.report.contract_version = contract.version
 
+        # #600: a pair still syncing (a sidecar here, its source not yet) is a
+        # folder that has not settled: stop before anything is written (no
+        # canary, no state files) and let the next poll try again.
+        # This comes before #1222: inside the window a sourceless inbox sidecar
+        # is never moved to the logs (its source may still arrive); past it,
+        # preflight decides (ours + sha nowhere in the tree = moved, else blocks).
+        waiting = waiting_sidecars(tree, self.now)
+        if waiting:
+            self.report.status = "deferred"
+            self.report.code = self.report.blocked = SIDECAR_WAITING_FOR_SOURCE
+            self.report.waiting_for_source = len(waiting)
+            self.report.gates.append(
+                Gate(
+                    SIDECAR_WAITING_FOR_SOURCE,
+                    False,
+                    f"{len(waiting)} sidecar(s)",
+                    blocking=False,
+                )
+            )
+            self.report.message = (
+                f"{SIDECAR_WAITING_FOR_SOURCE}: {len(waiting)} sidecar(s) without their"
+                " source yet (a move still syncing) — retry at the next poll"
+            )
+            return
+
         if not self.opts.dry_run:
             self._clear_stale_canary(tree)
             try:
@@ -978,7 +1185,9 @@ class Runner:
         # including a preflight abort (a run that stops and explains is a success).
         try:
             resolvable: list[Item] = []
-            self.report.gates.extend(preflight(self.drive, tree, contract, resolvable))
+            self.report.gates.extend(
+                preflight(self.drive, tree, contract, resolvable, now=self.now)
+            )
             for g in self.report.gates:
                 if not g.ok and not g.blocking:
                     self.report.flags.append(f"{g.name}: {g.detail} (not processed)")
@@ -1056,11 +1265,13 @@ class Runner:
         kw = {"today": self.now.date()}
         if self._auto_vocab:
             with_cls = cls  # planned tokens were recorded by _write_vocabulary
-            without_cls = classify_mod.validate(self._contract, raw, text, auto_vocab=False, **kw)
+            without_cls = classify_mod.validate(
+                self._contract, raw, text, auto_vocab=False, export_stamp=True, **kw
+            )
         else:
             without_cls = cls
             with_cls = classify_mod.validate(
-                self._shadow_contract, raw, text, auto_vocab=True, **kw
+                self._shadow_contract, raw, text, auto_vocab=True, export_stamp=True, **kw
             )
             if with_cls.additions and not with_cls.review_needed:
                 try:
@@ -1211,7 +1422,23 @@ class Runner:
             if self.actions_used + ACTIONS_PER_DOCUMENT > self.opts.max_actions:
                 self.report.not_processed.append(label)
                 continue
-            if _is_text_source(item) and (item.id, item.modified) in self.opts.reviewed_text:
+            # A duplicate of a filed document goes to the quarantine FIRST,
+            # before any "waits for a person" shortcut: a copy an earlier run
+            # left for review is still a copy. Same bytes (sha256), or for a
+            # text source the same text (``text_twin``: another export of it).
+            survivor = filed.get(item.sha256) if item.sha256 else None
+            match = MATCH_BYTES
+            if survivor is None and _is_text_source(item):
+                survivor = self._text_twin(tree, contract, item)
+                match = MATCH_TEXT
+            if survivor is not None:
+                done += 1
+                sidecar = self._existing_sidecar(tree, folder, item)
+                self._quarantine(tree, contract, folder, item, sidecar, survivor, match=match)
+                continue
+            if _is_text_source(item) and text_review_parked(
+                self.opts.reviewed_text, item, self._contract
+            ):
                 self.report.awaiting_review.append(label)
                 continue
             sidecar = self._existing_sidecar(tree, folder, item)
@@ -1222,25 +1449,69 @@ class Runner:
                     self.report.awaiting_review.append(label)
                     continue
                 override = self._override_for(side_text, item)
-            duplicate = bool(item.sha256 and item.sha256 in filed)
-            # an override reads no file and runs no OCR: only the document cap applies
-            if not duplicate and (hold := self._hold_reason(tree, contract, ocr=not override)):
+            kept = (
+                side_text
+                if override is None
+                and sidecar is not None
+                and (item.id in self._export_requeue or item.id in self._family_requeue)
+                else None
+            )
+            # an override (or a kept text) reads no file and runs no OCR: only
+            # the document cap applies; a video ignores any override and its
+            # frames are model pages
+            is_vid = not item.mime.startswith(
+                extract_mod.GOOGLE_NATIVE_PREFIX
+            ) and video_mod.is_video_name(item.name)
+            if hold := self._hold_reason(tree, contract, ocr=is_vid or not (override or kept)):
                 self.report.held.append({"source": label, "reason": hold})
                 continue  # #855: stays in the inbox, unread
             done += 1
-            if not duplicate:
-                llm_lanes.yield_to_interactive()  # #1021 checkpoint: a waiting chat first
-            if duplicate:
-                self._quarantine(tree, contract, folder, item, sidecar, filed[item.sha256])
-                continue
+            llm_lanes.yield_to_interactive()  # #1021 checkpoint: a waiting chat first
             self._new_docs += 1
-            self._file_document(tree, contract, folder, item, sidecar, override)
+            self._file_document(tree, contract, folder, item, sidecar, override, kept_text=kept)
             last = self.report.documents[-1] if self.report.documents else {}
-            if item.sha256 and last.get("source") == item.name and last.get("result") == "filed":
+            if last.get("source") == item.name and last.get("result") == "filed":
                 # Later candidates in this same run must see it as already filed:
                 # two identical uploads in one batch → second one is a duplicate.
                 to_folder, _, to_name = last["to"].partition("/")
-                filed[item.sha256] = (to_folder, nfc(to_name))
+                if item.sha256:
+                    filed[item.sha256] = (to_folder, nfc(to_name))
+                if (mark := self._twin_prints.get(item.id)) is not None:
+                    self._twins_filed[mark] = (to_folder, nfc(to_name))
+
+    def _twin_print(self, item: Item) -> str | None:
+        """``text_twin.fingerprint`` of a text file, read once per run."""
+        if item.id not in self._twin_prints:
+            too_big = int(item.size or 0) > text_twin.MAX_BYTES
+            self._twin_prints[item.id] = (
+                None if too_big else text_twin.fingerprint(self.drive.download(item.id))
+            )
+        return self._twin_prints[item.id]
+
+    def _text_twin(self, tree: Tree, contract: Contract, item: Item) -> tuple[str, str] | None:
+        """The filed text source that says the same as this inbox text file
+        (``text_twin``), as (folder, name), or None. Only filed text sources of
+        a similar size are read (never a sidecar), each once per run."""
+        mine = self._twin_print(item)
+        if mine is None:
+            return None
+        if mine in self._twins_filed:  # filed earlier in this very run
+            return self._twins_filed[mine]
+        for folder, items in tree.files.items():
+            if contract.folders.get(folder) is None:
+                continue  # only DocumentType folders hold survivors
+            names = {nfc(i.name) for i in items}
+            for other in items:
+                if (
+                    other.id == item.id
+                    or not _is_text_source(other)
+                    or _is_sidecar(nfc(other.name), names)
+                    or not text_twin.size_close(item.size, other.size)
+                ):
+                    continue
+                if self._twin_print(other) == mine:
+                    return (folder, nfc(other.name))
+        return None
 
     def _filed_count(self, tree: Tree, contract: Contract) -> int:
         n = 0
@@ -1294,6 +1565,7 @@ class Runner:
             text = self._sidecar_text(sidecar)
         if self._override_for(text, item) is not None:
             return False  # #900: the maintainer decided; the run files it (hard checks)
+        full = text
         text = text[:4000]
         review = re.search(r"^review_needed:\s*(true|\"true\")", text, re.M | re.I)
         sha = re.search(r"^sha256:\s*\"?([0-9a-f]{64})", text, re.M)
@@ -1305,9 +1577,28 @@ class Runner:
         ):
             return False  # written before Google Docs were exported as text: read it now
         reasons = _review_reasons(text)
+        if (
+            reasons
+            and video_mod.is_video_name(item.name)
+            and all(video_mod.requeue_reason(r) for r in reasons)
+        ):
+            # held by an extraction failure about size / type that a run wrote
+            # before video support existed: the video path reads it now
+            return False
+        if reasons and self._folder_now_present(reasons):
+            # held only because README §2 had no folder for its type, and the
+            # maintainer has added it since: read and file it now
+            return False
         requeue = self._auto_vocab or self._preview_requeue
         if reasons and requeue and all(_is_vocabulary_only(r) for r in reasons):
             return False  # #854: only a new institution / doctor kept it here — file it now
+        if _held_for_unturned_region(reasons, text):
+            return False  # read before the turned read existed: read the region now
+        if self._export_stamp_requeue(reasons, full, item):
+            return False  # a list export held for "no date": file it by its stamp now
+        if self._family_changed(reasons, text):
+            self._family_requeue.add(item.id)
+            return False  # held for naming a relative: the README family line changed
         if reasons and all(_is_technical(r) for r in reasons):
             m = re.search(r"^technical_attempts:\s*(\d+)", text, re.M)
             attempts = int(m.group(1)) if m else 1
@@ -1316,13 +1607,64 @@ class Runner:
                 return False  # retry: nobody needs to look at a technical failure
         return True
 
+    def _folder_now_present(self, reasons: list[str]) -> bool:
+        """True when EVERY review reason is a "README §2 has no <Type> folder"
+        sentence (video, transcript) and the contract read by this run has
+        that folder now. Any other reason keeps the file parked."""
+        contract = self._contract
+        needs = folder_hold_types(reasons)
+        return contract is not None and needs is not None and _has_folders(contract, needs)
+
+    def _family_changed(self, reasons: list[str], sidecar_text: str) -> bool:
+        """True when EVERY review reason is "names another person" and the
+        README family line read by this run differs from the one the sidecar
+        was judged against (``FAMILY_DIGEST_KEY``; absent = no family line).
+        Any other reason, or an unchanged family line, keeps the file parked."""
+        contract = self._contract
+        if contract is None or not family_hold(reasons):
+            return False
+        m = re.search(rf'^{FAMILY_DIGEST_KEY}:\s*"?([0-9a-f]+)', sidecar_text, re.M)
+        held = m.group(1) if m else family_digest(frozenset())
+        return held != family_digest(contract.family_names)
+
+    def _export_stamp_requeue(self, reasons: list[str], sidecar_text: str, item: Item) -> bool:
+        """A held inbox sidecar whose ONLY reason is the no-date sentence, that
+        was never re-classified for its stamp (no ``EXPORT_STAMP_TRIED_KEY``)
+        and whose KEPT text shows a list export's stamp
+        (``classify.printed_export_stamp``): the run re-classifies the kept
+        text once (no OCR). A second failure writes the key, so the file stays
+        parked and no probe asks again. The source must be unchanged (checked
+        by the caller)."""
+        contract = self._contract
+        if (
+            contract is None
+            or not reasons
+            or any(r != classify_mod.NO_DATE_REASON for r in reasons)
+            or re.search(rf"^{EXPORT_STAMP_TRIED_KEY}:", sidecar_text[:4000], re.M)
+            or _split_sidecar(sidecar_text) is None
+        ):
+            return False
+        body = _override_extraction(sidecar_text).text
+        if classify_mod.printed_export_stamp(body, contract, self.now.date()) is None:
+            return False
+        self._export_requeue.add(item.id)
+        return True
+
     def _folder_id(self, tree: Tree, folder: str) -> str:
         return tree.folders[folder].id if folder else self.root_id
 
-    def _quarantine(self, tree, contract, folder, item, sidecar, survivor) -> None:
+    def _quarantine(
+        self, tree, contract, folder, item, sidecar, survivor, *, match: str = "same_bytes"
+    ) -> None:
+        """Move a duplicate (and its sidecar) to the duplicates folder.
+        ``match``: ``MATCH_BYTES`` (the same sha256) or ``MATCH_TEXT`` (a text
+        source with the same text, ``text_twin``); the journal line and the
+        report entry carry the key only for the latter."""
         dup = contract.duplicates
+        kind = "same text as" if match == MATCH_TEXT else "exact duplicate of"
+        extra = {"match": match} if match == MATCH_TEXT else {}
         if dup not in tree.folders:
-            self.report.flags.append(f"exact duplicate of {survivor[0]}/{survivor[1]} but no {dup}")
+            self.report.flags.append(f"{kind} {survivor[0]}/{survivor[1]} but no {dup}")
             return
         taken = tree.names_in(dup)
         moving = [item] + ([sidecar] if sidecar else [])
@@ -1338,6 +1680,7 @@ class Runner:
                     "to": f"{dup}/{m.name}",
                     "survivor": f"{survivor[0]}/{survivor[1]}",
                     "sha256": item.sha256,
+                    **extra,
                     "undo": {"op": "move", "from": f"{dup}/{m.name}", "to": f"{folder}/{m.name}"},
                 },
                 lambda m=m: self.drive.move_rename(
@@ -1351,16 +1694,105 @@ class Runner:
                 "source": item.name,
                 "result": "quarantined",
                 "survivor": f"{survivor[0]}/{survivor[1]}",
+                **extra,
             }
         )
 
-    def _file_document(self, tree, contract, folder, item, sidecar, override=None) -> None:
+    def _read_video(self, contract: Contract, item: Item):
+        """(VideoExtraction, Classification) of an inbox video (curated/video.py).
+
+        Streamed to an anonymous temp file (never into memory as a whole),
+        container metadata read, date decided by rule; only a video that will
+        be filed has its keyframes described by the local model (those frames
+        count against the page budget). Never touches the original."""
+        limit = video_mod.max_bytes()
+        if item.size and item.size > limit:
+            note = video_mod.too_large_note(limit)
+            return video_mod.VideoExtraction(error="too_large"), video_mod.review([note])
+        with video_mod.temp_file() as fh:
+            try:  # any other Drive error aborts the run, like every download
+                self.drive.download_to(item.id, fh, max_bytes=limit)
+            except DownloadTooLargeError:  # Drive's listed size was wrong or missing
+                note = video_mod.too_large_note(limit)
+                return video_mod.VideoExtraction(error="too_large"), video_mod.review([note])
+            info = video_mod.read_container(fh, item.name)
+            if info is None:
+                ex = video_mod.VideoExtraction(error="not_a_container")
+                return ex, video_mod.review([video_mod.UNREADABLE_NOTE])
+            a = video_mod.assess(contract, item.name, info, today=self.now.date())
+            ex = video_mod.VideoExtraction(
+                info=info, date_source=a.date_source, doc_date=a.doc_date,
+                recorded=video_mod.recorded_at(info, self.now.date()),
+            )  # fmt: skip
+            if a.reasons:
+                return ex, video_mod.review(a.reasons, a.doc_type)
+            if self.opts.ocr_gate and (hold := self.opts.ocr_gate()):
+                # the day's page budget ran out since the run checked it: the
+                # file stays untouched, listed as held (no sidecar, no review)
+                logger.info("curated %s: video frames held (%s)", self.run_id, hold)
+                raise _VideoHeldError(hold)
+            try:
+                reading = self.video_describe_fn(fh, info, video_mod.frame_count())
+                ex.frames, ex.frames_skipped = reading.frames, reading.skipped
+            except llm.LocalLLMError as exc:
+                if _llm_down(exc.failure):
+                    raise RunAbortError(f"local model unavailable — {exc}") from exc
+                raise
+            ex.set_audio(self._read_audio(fh, info))
+        ex.engine = llm.engine_name(llm.model_for(video_mod.CALLER)) if ex.pages else "-"
+        if ex.pages and self.on_model_pages is not None:
+            self.on_model_pages(ex.pages)
+        described = sum(1 for f in ex.frames if f.description)
+        logger.info("curated %s: video read, frames=%d described=%d audio=%s",
+                    self.run_id, len(ex.frames), described, ex.asr)  # fmt: skip
+        return ex, video_mod.classify(contract, item.name, doc_date=a.doc_date)
+
+    def _read_audio(self, fh, info) -> video_mod.AudioReading:
+        """The video's own audio (#1353, local speech-to-text, off by default).
+        A preview never asks for it (its sidecar is never written); once the
+        endpoint failed in a way that holds for every video, the rest of the
+        run records the same code without asking again. Never raises."""
+        if self.opts.dry_run:
+            return video_mod.AudioReading()
+        if self._asr_down is not None:
+            return video_mod.AudioReading(state=f"{video_mod.AUDIO_FAILED}:{self._asr_down}")
+        try:
+            reading = self.video_audio_fn(fh, info)
+        except Exception as exc:  # the audio is optional: a filing never stops for it
+            logger.warning("curated %s: video audio failed (%s)", self.run_id,
+                           type(exc).__name__)  # fmt: skip
+            return video_mod.AudioReading(state=f"{video_mod.AUDIO_FAILED}:error")
+        if reading.failed_code in asr_mod.STOP_CODES:
+            self._asr_down = reading.failed_code
+        return reading
+
+    def _file_document(
+        self, tree, contract, folder, item, sidecar, override=None, *, kept_text=None
+    ) -> None:
         native = item.mime.startswith(extract_mod.GOOGLE_NATIVE_PREFIX)
-        if override is not None:
+        video = not native and video_mod.is_video_name(item.name)
+        if video:
+            override = None  # a video has no vision soft reasons to set aside
+        if video:
+            try:
+                ex, cls = self._read_video(contract, item)
+            except _VideoHeldError as held:
+                self._new_docs -= 1  # never read by the model
+                label = f"{folder or '(root)'}/{item.name}"
+                self.report.held.append({"source": label, "reason": held.reason})
+                return
+        elif override is not None:
             # #900: the maintainer's sidecar text is the reading; never re-OCR it.
             # Chart blocks stay fenced in it, so the parsers still skip them.
             ex = _override_extraction(override.sidecar_text)
             logger.info("curated %s: review override used for one document", self.run_id)
+        elif kept_text is not None:
+            # a list export held for "no date" (``_export_stamp_requeue``) or a
+            # document held for naming a relative (``_family_changed``): its
+            # kept sidecar text is classified again, nothing is read or OCR'd
+            ex = _override_extraction(kept_text)
+            kind = "family names" if item.id in self._family_requeue else "export stamp"
+            logger.info("curated %s: %s requeue for one document", self.run_id, kind)
         elif item.size > extract_mod.MAX_FILE_BYTES:  # never download it
             limit = extract_mod.MAX_FILE_BYTES >> 20
             ex = extract_mod.Extraction("", "none", 0, "-", error=f"file larger than {limit} MB")
@@ -1370,11 +1802,14 @@ class Runner:
                 item.name, content, item.mime, min_text_chars=self.opts.min_text_chars
             )
             self.report.count_orientation(ex)
-        cls = None
+        if not video:
+            cls = None
         raw = None
         note = ""
         transcript = None  # a visit transcript: type and date by rule (curated/transcript.py)
-        if not ex.ok:
+        if video:
+            pass  # type, date and name by rule; no classification model call
+        elif not ex.ok:
             note = f"extraction failed: {ex.error}"
             if _llm_down(getattr(ex, "llm_failure", None)):
                 raise RunAbortError(f"local model unavailable — {ex.error}")
@@ -1390,6 +1825,7 @@ class Runner:
                     item.name,
                     ex.text,
                     today=self.now.date(),
+                    modified=item.modified,
                 )
             if transcript is not None and transcript.reasons:
                 # no Transcript folder or no usable date: decided without the model
@@ -1402,7 +1838,14 @@ class Runner:
                         raise RunAbortError(f"local model unavailable — {exc}") from exc
                     note = f"classification failed: {exc}"  # this document stays for review
         if cls is None and raw is not None and transcript is not None:
-            cls = transcript_mod.classify(contract, raw, ex.text, doc_date=transcript.doc_date)
+            cls = transcript_mod.classify(
+                contract,
+                raw,
+                ex.text,
+                doc_date=transcript.doc_date,
+                year_from_file_time=transcript.year_from_file_time,
+                day_from_file_time=transcript.day_from_file_time,
+            )
         elif cls is None and raw is not None:
             cls = classify_mod.validate(
                 contract,
@@ -1410,6 +1853,7 @@ class Runner:
                 ex.text,
                 today=self.now.date(),
                 auto_vocab=self._auto_vocab,
+                export_stamp=True,
             )
         if cls is not None and override is None and (why := _vision_review_notes(ex)):
             # #609: a chart, a rotated region or an unsure orientation goes to a
@@ -1418,7 +1862,13 @@ class Runner:
             cls.reasons = [*cls.reasons, *why]
         planned_vocab = self._plan_vocabulary(cls) if cls is not None else None
         # a transcript adds no vocabulary (a heard name is not printed text)
-        if cls is not None and transcript is None and self.opts.dry_run and self._readme_vocab_ok:
+        if (
+            cls is not None
+            and transcript is None
+            and not video
+            and self.opts.dry_run
+            and self._readme_vocab_ok
+        ):
             self._preview_vocabulary(cls, raw, ex.text, item.name)
         self.report.flags.extend(f"{item.name}: {f}" for f in (cls.flags if cls else []))
 
@@ -1456,6 +1906,14 @@ class Runner:
         extra = None
         if note and _is_technical(note):
             extra = {"technical_attempts": self._technical_attempts.get(item.id, 0) + 1}
+        if kept_text is not None:
+            # the kept reading's OCR keys stay; a second miss parks the file for good
+            extra = {**(extra or {}), **_kept_front_keys(kept_text)}
+            if review and item.id in self._export_requeue:
+                extra[EXPORT_STAMP_TRIED_KEY] = True
+        if review and family_hold((cls.reasons if cls else []) + ([note] if note else [])):
+            # the family line this hold was judged against: a changed line re-queues it
+            extra = {**(extra or {}), FAMILY_DIGEST_KEY: family_digest(contract.family_names)}
         text = render_sidecar(
             source_name=new_name,
             contract=contract,
@@ -1508,6 +1966,14 @@ class Runner:
             side_id = sidecar.id
 
         marks = {"review_override": True, "override_dropped": override.dropped} if override else {}
+        if kept_text is not None:
+            marks["requeued"] = (
+                "family_names" if item.id in self._family_requeue else "export_stamp"
+            )
+        if cls is not None and cls.date_kind == classify_mod.DATE_KIND_EXPORTED:
+            marks["date_source"] = "export_stamp"  # a list export dated by its print stamp
+            if not review:
+                self.report.export_date_fallback += 1
         if review:
             if not folder:  # loose root file → inbox, pair together
                 self._move_pair(tree, "", inbox, item, side_id, item.name)
@@ -1613,8 +2079,22 @@ class Runner:
                     "result": "review_needed",
                     "stays_in": folder or inbox,
                     "reasons": reasons,
-                    # Lets later runs skip it until the file changes (no sidecar).
+                    # Lets later runs skip it until the file changes or is
+                    # renamed (no sidecar); the name is ``source`` above.
                     "text_source": {"id": item.id, "modified": item.modified},
+                    # held only for naming another person: the family line it
+                    # was judged against (``text_review_parked``)
+                    **(
+                        {"family_digest": family_digest(self._contract.family_names)}
+                        if family_hold(reasons)
+                        else {}
+                    ),
+                    # held only for its date: the date rule version it was judged by
+                    **(
+                        {"date_rule": transcript_mod.DATE_RULE_VERSION}
+                        if date_hold(reasons)
+                        else {}
+                    ),
                 }
             )
             return
@@ -2145,7 +2625,10 @@ class Runner:
     def _recheck(self, contract: Contract) -> None:
         """RECONCILE: re-run the gates after a writing run; Drive failing mid-run is loud."""
         fresh = walk(self.drive, self.root_id)
-        failed = [g for g in preflight(self.drive, fresh, contract) if not g.ok and g.blocking]
+        # a person's move that started mid-run is still syncing: not a failure
+        # of this run (#600); the next run's preflight waits for it
+        gates = preflight(self.drive, fresh, contract, now=datetime.now(UTC))
+        failed = [g for g in gates if not g.ok and g.blocking]
         if failed:
             msg = "DRIVE CHANGED DURING RUN: " + "; ".join(f"{g.name} ({g.detail})" for g in failed)
             self.report.flags.insert(0, msg)
@@ -2374,7 +2857,8 @@ class Runner:
             if d["result"] == "filed":
                 lines.append(f"- `{d['source']}` → `{d['to']}` ({d.get('extraction')})")
             elif d["result"] == "quarantined":
-                lines.append(f"- `{d['source']}` exact duplicate of `{d['survivor']}` → quarantine")
+                kind = "same text as" if d.get("match") == MATCH_TEXT else "exact duplicate of"
+                lines.append(f"- `{d['source']}` {kind} `{d['survivor']}` → quarantine")
             elif d["result"] == "sidecar_added":
                 prop = f" — proposal: reclassify as {d['proposal']}" if d.get("proposal") else ""
                 lines.append(f"- sidecar added to already-filed `{d['source']}`{prop}")
@@ -2469,9 +2953,128 @@ class Probe:
     pending: dict[str, str] = field(default_factory=dict)  # file id -> label
     newest_age_s: float | None = None  # youngest file in the inbox / root
     canary: bool = False  # a leftover canary: a run must recover or report it
+    # #600: orphan sidecars inside the settle window (a move still syncing);
+    # their age also lowers ``newest_age_s`` so continuous mode waits
+    waiting_for_source: int = 0
     # Every inbox/root document with its review flag; None when this probe read
     # no sidecars (an idle repeat of an unchanged tree, or no README).
     inbox: list[InboxEntry] | None = None
+
+
+# #1331: review codes whose ONLY precondition is a README §2 property (the
+# contract has no folder for that DocumentType). A held file with nothing but
+# these reasons is work again as soon as the README gains the folder.
+FOLDER_HOLD_CODES = {
+    "video_no_folder": video_mod.DOC_TYPE,
+    "transcript_no_folder": transcript_mod.DOC_TYPE,
+}
+
+
+def folder_hold_types(reasons) -> frozenset[str] | None:
+    """The DocumentTypes whose missing README §2 folder held a file, when EVERY
+    review reason is such a folder hold; None when any other reason (or none)
+    is present, so that file stays parked by its other reasons."""
+    if isinstance(reasons, str):
+        reasons = [reasons]
+    if not isinstance(reasons, list) or not reasons:
+        return None
+    types = [FOLDER_HOLD_CODES.get(review_codes.code_of(r)) for r in reasons]
+    if any(t is None for t in types):
+        return None
+    return frozenset(types)
+
+
+# A file held ONLY because it names another person with the patient's surname
+# (``classify.other_person_named``) is work again once the README family line
+# (``Contract.family_names``) changes: the maintainer may have listed them.
+FAMILY_HOLD_CODE = "other_person"
+FAMILY_DIGEST_KEY = "family_digest"  # sidecar front matter of such a hold
+FAMILY_TAG = "@family"  # fourth element of a ``text_review_key`` for such a hold
+# A text source held ONLY for its date (none found, in the future, implausible)
+# is read again once the transcript date rules change
+# (``transcript.DATE_RULE_VERSION``); fourth element ``(DATE_TAG, version)``.
+DATE_HOLD_CODES = frozenset({"transcript_no_date", "future_date", "implausible_date"})
+DATE_TAG = "@date"
+
+
+def date_hold(reasons) -> bool:
+    """True when every review reason (at least one) is a date reason above."""
+    if isinstance(reasons, str):
+        reasons = [reasons]
+    if not isinstance(reasons, list) or not reasons:
+        return False
+    return all(review_codes.code_of(r) in DATE_HOLD_CODES for r in reasons)
+
+
+def family_hold(reasons) -> bool:
+    """True when every review reason (at least one) is "names another person"."""
+    if isinstance(reasons, str):
+        reasons = [reasons]
+    if not isinstance(reasons, list) or not reasons:
+        return False
+    return all(review_codes.code_of(r) == FAMILY_HOLD_CODE for r in reasons)
+
+
+def _has_folders(contract: Contract, doc_types) -> bool:
+    return all(contract.folder_for(t) for t in doc_types)
+
+
+def text_review_key(
+    file_id, modified, name, needs_folders=None, family_digest_held=None, date_rule_held=None
+) -> tuple:
+    """What "this text source already went to review" is keyed on: the Drive
+    id, its ``modifiedTime`` AND its name. A rename is the person's answer to
+    a review (the transcript note asks for the date in the file name) and
+    Drive does not change ``modifiedTime`` on a rename, so without the name
+    a renamed file was never looked at again.
+
+    A hold that depends only on the README contract (``folder_hold_types``,
+    #1331) adds a fourth element, the sorted DocumentTypes it waits for:
+    ``text_review_parked`` lifts it once the README has those folders.
+
+    A hold only for naming another person (``family_hold``) adds
+    ``(FAMILY_TAG, <digest of the README family line it was judged against>)``:
+    ``text_review_parked`` lifts it once the CURRENT family line differs."""
+    key = (file_id, modified, nfc(name or ""))
+    if needs_folders:
+        return (*key, tuple(sorted(needs_folders)))
+    if family_digest_held is not None:
+        return (*key, (FAMILY_TAG, family_digest_held))
+    if date_rule_held is not None:
+        return (*key, (DATE_TAG, str(date_rule_held)))
+    return key
+
+
+def _hold_lifted(condition: tuple, contract: Contract | None) -> bool:
+    """Whether the README-dependent condition of a parked text source holds no more."""
+    if contract is None:
+        return False
+    if condition and condition[0] == FAMILY_TAG:
+        return condition[1] != family_digest(contract.family_names)
+    if condition and condition[0] == DATE_TAG:
+        return condition[1] != str(transcript_mod.DATE_RULE_VERSION)
+    return _has_folders(contract, condition)
+
+
+def text_review_parked(reviewed: frozenset, item: Item, contract: Contract | None) -> bool:
+    """True when this text source waits for a person: an earlier run held it
+    (same id, ``modifiedTime`` and name) for a reason the file must change to
+    lift, or only for a missing README §2 folder that the CURRENT contract
+    still lacks (#1331: a README that gained the folder re-queues the file,
+    any other README change does not), or only for naming another person
+    while the README family line is the one it was judged against."""
+    key = text_review_key(item.id, item.modified, item.name)
+    if key in reviewed:
+        return True
+    return any(
+        len(held) == 4 and held[:3] == key and not _hold_lifted(held[3], contract)
+        for held in reviewed
+    )
+
+
+# how a duplicate was recognised (``Runner._quarantine``)
+MATCH_BYTES = "same_bytes"
+MATCH_TEXT = "same_text"
 
 
 def _is_text_source(item: Item) -> bool:
@@ -2534,19 +3137,27 @@ def probe(
         if nfc(i.name) not in ROOT_STATE_FILES and i.name != CANARY
     ]
     ages = [a for i in inbox_items if (a := _age_seconds(i.modified, now)) is not None]
+    # #600: a sidecar waiting for its source makes the tree "not settled" the
+    # same way a fresh upload does: the caller waits for the settle window.
+    waiting = waiting_sidecars(tree, now)
+    result.waiting_for_source = len(waiting)
+    if waiting:
+        ages.append(0.0)
     result.newest_age_s = min(ages) if ages else None
     if result.signature == idle_signature:
         return result
     r = Runner(drive, root_id, RunOptions(dry_run=True, now=now))
     r._set_auto_vocab(readme_text, contract)
+    r._contract = contract  # the export stamp requeue reads the README birth dates
     # #1222: an inbox sidecar of ours without its source is not a document and
     # not pending work; the next real run moves it to the logs (or stops for a
     # human when its source is elsewhere in the tree).
     r._orphan_ids = _our_sourceless_inbox_sidecars(drive, tree, contract)
     inbox: list[InboxEntry] = []
+    filed = r._filed_hashes(tree, contract)
     for folder, item in r._candidates(tree, contract):
         side_id, codes = None, ()
-        if _is_text_source(item) and (item.id, item.modified) in reviewed_text:
+        if _is_text_source(item) and text_review_parked(reviewed_text, item, contract):
             review = True
         else:
             side = r._existing_sidecar(tree, folder, item)
@@ -2558,6 +3169,15 @@ def probe(
                 side_id, codes = side.id, tuple(codes_of(_review_reasons(text[:4000])))
             else:
                 result.pending[item.id] = f"{folder or '(root)'}/{item.name}"
+        if review and item.sha256 and item.sha256 in filed:
+            # a copy of a filed document is work for the next run (it goes to
+            # the duplicates folder) even while it is held for a person
+            result.pending[item.id] = f"{folder or '(root)'}/{item.name} (duplicate)"
+        elif review and _is_text_source(item) and r._text_twin(tree, contract, item):
+            # the same for a text export that says what a filed text says
+            # (#1273): read only for held text sources, and only when the tree
+            # changed since the last idle probe
+            result.pending[item.id] = f"{folder or '(root)'}/{item.name} (duplicate)"
         inbox.append(
             InboxEntry(
                 item.id,

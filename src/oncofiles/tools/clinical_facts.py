@@ -17,13 +17,17 @@ from datetime import UTC, date, datetime
 from fastmcp import Context
 
 from oncofiles import imaging_exams, lesion_links, source_refs
-from oncofiles.curated.facts_rules import _unit_key
+from oncofiles.curated.facts_rules import _unit_key, range_window
 from oncofiles.database._facts import LLM_LAB_FAMILY
 from oncofiles.fact_labels import (
     FLAG_GENERIC,
     LLM_NOTE,
+    condition_norm,
+    device_marks,
     flag_source,
     group_llm,
+    is_assistant,
+    is_device,
     is_llm,
     label_row,
     norm,
@@ -196,12 +200,47 @@ def _feed_fact(
 
 def _llm_marks(r: dict) -> dict:
     """``method`` and ``verification_label`` for a row an LLM writer family
-    wrote (``llm-clinical``, ``llm-lab``); empty for rule / manual rows."""
-    if not is_llm(r.get("extracted_by")):
+    wrote (``llm-clinical``, ``llm-lab``), a device measured (#1304, also
+    ``device_source`` and ``device``) or an assistant entered (#1387); empty
+    for rule / manual rows."""
+    eb = r.get("extracted_by")
+    if not (is_llm(eb) or is_device(eb) or is_assistant(eb)):
         return {}
-    labelled = label_row({"verification": r.get("verification"),
-                          "extracted_by": r.get("extracted_by")})  # fmt: skip
-    return {"method": labelled["method"], "verification_label": labelled["verification_label"]}
+    labelled = label_row(
+        {"verification": r.get("verification"), "extracted_by": eb,
+         "updated_by": r.get("updated_by")}
+    )  # fmt: skip
+    return {
+        "method": labelled["method"],
+        "verification_label": labelled["verification_label"],
+        **device_marks(eb, r.get("metadata_json")),
+        **sample_marks(r.get("metadata_json")),
+    }
+
+
+# #1447: tumour-tissue results first in the overview, then results without a
+# printed specimen, then the other specimens (bone marrow, blood, other)
+SPECIMEN_ORDER = {"tumour_tissue": 0, None: 1}
+
+
+def sample_marks(metadata_json) -> dict:
+    """``specimen`` / ``test_method`` of a biomarker or genetic result
+    (#1447): the codes of what was tested (tumour_tissue, bone_marrow,
+    peripheral_blood, other) and how (ngs, pcr, fish, cytogenetics, ihc,
+    other), as the verifier read them from the printed words. Empty when
+    neither was printed (and for every row stored before #1447)."""
+    try:
+        meta = json.loads(metadata_json or "{}")
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(meta, dict):
+        return {}
+    out = {}
+    if isinstance(meta.get("specimen"), str):
+        out["specimen"] = meta["specimen"]
+    if isinstance(meta.get("method"), str):
+        out["test_method"] = meta["method"]
+    return out
 
 
 def _feed_duplicate(twin: tuple[dict, dict, dict], fact_id: str, at: str, ids: dict) -> dict:
@@ -275,6 +314,7 @@ def _source_ref(row: dict, docs: dict, tokens=(), fact_ids: dict | None = None) 
         date_precision="range" if ranged else None,
         verification=row.get("verification"),
         extracted_by=row.get("extracted_by"),
+        reviewed_by=row.get("updated_by"),
         patient_tokens=tokens,
     )
     return ref
@@ -339,6 +379,12 @@ def _date_fields(row: dict) -> dict:
             "at_to": m.get("date_range_end")}  # fmt: skip
 
 
+# a value said in a recorded visit (``transcript.SOURCE_REASON``, #1495)
+SPOKEN_REASON = "spoken_transcript"
+# hidden-twin reasons whose pair is no second print of one result (no range donor)
+_NOT_TWO_PRINTS = frozenset({"rule_preferred", "printed_preferred"})
+
+
 def _dedupe(rows: list[dict]) -> tuple[list[dict], list[dict]]:
     """One measurement counts once (#635). Read time only: stored rows are never
     merged or deleted, and every hidden point is listed with its provenance.
@@ -361,6 +407,12 @@ def _dedupe(rows: list[dict]) -> tuple[list[dict], list[dict]]:
       code and day from a rule parser (or a person): never two values for one
       printed result. The LLM writer never stores such a value; this covers a
       rule parser that learned the layout after the LLM value was stored.
+    * ``printed_preferred`` (#1495): a value SAID in a recorded visit
+      (``spoken_transcript`` among its ``unverified_reasons``) is hidden when
+      any other document holds a value of the same code that was not spoken,
+      on a day of its span (a printed range is its whole window, #826), even
+      when the numbers differ: a printed value always wins. A device
+      measurement never hides it.
 
     On equal verification a rule / manual value sorts before an LLM one, so an
     ``exact`` duplicate keeps the rule value.
@@ -380,7 +432,16 @@ def _dedupe(rows: list[dict]) -> tuple[list[dict], list[dict]]:
         m = _meta(r)
         return bool(m.get("date_range_start") and m.get("date_range_end"))
 
-    rank = {"verified": 0, "corrected": 0, "machine": 1, "unverified": 2}
+    def spoken(r: dict) -> bool:
+        return SPOKEN_REASON in (_meta(r).get("unverified_reasons") or ())
+
+    def span(r: dict) -> tuple[str, str] | None:
+        if window := range_window(_meta(r)):
+            return window
+        day = day_of(r)
+        return (day, day) if day else None
+
+    rank = {"verified": 0, "corrected": 0, "machine": 1, "device": 1, "unverified": 2}
     # deterministic in any input order (#802): ties end on the row id, so every
     # reader (fact_series, timeline, dashboard_feed) keeps the same row
     rows = sorted(
@@ -394,7 +455,8 @@ def _dedupe(rows: list[dict]) -> tuple[list[dict], list[dict]]:
     # every draw (source document, day) → {code: (value, unit, row)}
     draws: dict[tuple, dict] = {}
     for r in rows:
-        if r["value_canonical"] is not None:
+        # a device measurement (#1304) is no document draw: never quoted from
+        if r["value_canonical"] is not None and not is_device(r.get("extracted_by")):
             draws.setdefault((r["source_document_id"], day_of(r)), {})[r["code"]] = r
 
     def same(a: dict, b: dict) -> bool:
@@ -443,7 +505,29 @@ def _dedupe(rows: list[dict]) -> tuple[list[dict], list[dict]]:
         for r in rows
         if not is_llm(r.get("extracted_by"))
     }
+    # code → [(first day, last day, row)] of every value nobody said aloud
+    printed_spans: dict[str, list[tuple[str, str, dict]]] = {}
     for r in rows:
+        if not spoken(r) and not is_device(r.get("extracted_by")) and (sp := span(r)):
+            printed_spans.setdefault(r["code"], []).append((*sp, r))
+    for r in rows:
+        if spoken(r) and (sp := span(r)):
+            other = next(
+                (o for lo, hi, o in printed_spans.get(r["code"], ())
+                 if o["source_document_id"] != r["source_document_id"]
+                 and lo <= sp[1] and sp[0] <= hi),
+                None,
+            )  # fmt: skip
+            if other is not None:
+                removed.append({
+                    "code": r["code"], "at": r["effective_at"], "value": r["value_canonical"],
+                    "reason": "printed_preferred",
+                    "removed": {"fact_id": r.get("id"), "document_id": r["source_document_id"]},
+                    "kept": {"fact_id": other.get("id"),
+                             "document_id": other["source_document_id"],
+                             "at": other["effective_at"]},
+                })  # fmt: skip
+                continue
         if str(r.get("extracted_by") or "").startswith(LLM_LAB_FAMILY):
             other = rule_at.get((r["source_document_id"], r["code"], day_of(r)))
             if other is not None:
@@ -457,6 +541,10 @@ def _dedupe(rows: list[dict]) -> tuple[list[dict], list[dict]]:
                 })  # fmt: skip
                 continue
         key = (r["code"], day_of(r), r["value_canonical"], r["value_text"])
+        if is_device(r.get("extracted_by")):
+            # two weighings of one day with the same value are two measurements,
+            # and a device value never hides (or is hidden by) a document value
+            key = ("device", r.get("id"))
         # a range value checks its window first, so the reason never depends on
         # whether the matching draw happens to fall on the range end (#726)
         other, reason = in_range(r), "range"
@@ -756,8 +844,8 @@ def _ref_sources(
     out: dict[int, dict] = {}
     # 1. the same measurement, printed with its range in the hidden duplicate
     for _, (entry, gone, keep) in sorted(twins.items()):
-        if entry["reason"] == "rule_preferred" or keep["id"] in out or keep["id"] not in obs:
-            continue  # rule_preferred pairs two readings of one line, not two prints
+        if entry["reason"] in _NOT_TWO_PRINTS or keep["id"] in out or keep["id"] not in obs:
+            continue  # two readings of one line, or a spoken value: not two prints
         if gone["id"] not in obs or has(keep) or obs[keep["id"]]["value"] is None:
             continue
         if donor(gone) and unit(gone) == unit(keep):
@@ -812,12 +900,26 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
 
     ``diagnoses_and_markers`` lists conditions (printed text, code, stage) and
     biomarker / genomic results, each with its verification, document and
-    page. Every row says how it was obtained (``method``, ``verification_label``):
+    page (a biomarker: the newest per code; a genetic variant: one row per
+    distinct printed result, so two variants of one gene both show). A
+    marker carries ``specimen`` (tumour_tissue, bone_marrow, peripheral_blood,
+    other) and ``test_method`` (ngs, pcr, fish, cytogenetics, ihc, other) when
+    the report printed them; results of another specimen are separate rows,
+    and tumour-tissue results come first.
+    ``latest_device_values`` is the newest value per code a device
+    measured (``method: device``, ``device_source``, ``device``; #1304).
+    Every row says how it was obtained (``method``, ``verification_label``):
     ``llm-clinical`` rows were read by the local model and only their text was
     checked against the page; which line is the diagnosis is the model's
     interpretation and is not verified. Identical model-read rows from several
-    documents are one item with ``sources``. Start here for any question about a
-    patient. Read-only.
+    documents are one item with ``sources``. A visit in ``upcoming`` or
+    ``recent_visits`` with ``source: "calendar"`` comes from the caregiver's
+    chosen Google calendar (title and ``location`` as typed, not verified).
+    Start here for any question about a patient. Read-only.
+
+    Args:
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient. Admins must pass it.
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
@@ -849,8 +951,10 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
             for r in await db.condition_rows(patient_id=pid)  # #726: the conditions table
         ],
         # same text, stage and printed date: the same diagnosis, whatever document
-        lambda r: (norm(r["name"]), norm(r["value"]), r["at"] if r["date_source"] == "printed"
-                   else None),
+        # (#1256 N2: text and stage compared by condition_norm, so two prints
+        # differing only in case, punctuation, spacing or a repeated word group)
+        lambda r: (condition_norm(r["name"]), condition_norm(r["value"]),
+                   r["at"] if r["date_source"] == "printed" else None),
         page_key="page",
     )  # fmt: skip
     markers = group_llm(
@@ -867,15 +971,25 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
                 "source_document_id": r["source_document_id"],
                 "page": r["page_number"],
                 "extracted_by": r["extracted_by"],
+                **sample_marks(r.get("metadata_json")),  # #1447
             }
             for r in await db.marker_rows(patient_id=pid, newest_only=False)
         ],
-        lambda r: (r["kind"], r["code"] or norm(r["label"]), norm(r["value"])),
+        lambda r: (r["kind"], r["code"] or norm(r["label"]), norm(r["value"]),
+                   r.get("specimen")),
         page_key="page",
-    )
+    )  # fmt: skip
     newest: dict = {}  # rows come newest first per code / label: keep the first
     for m in markers:
-        newest.setdefault((m["kind"], m["code"] or norm(m["label"])), m)
+        # #1447: a result of another specimen (bone marrow, blood) is another
+        # result, never the newest of the tumour's
+        marker_key = (m["kind"], m["code"] or norm(m["label"]), m.get("specimen"))
+        if m["kind"] == "genetic_variant":
+            # two variants of one gene, or a tumour variant and a later result of
+            # another specimen ("no deletion" from bone marrow), are different
+            # results: one row each, never the newest per gene (q1b audit 2026-12-16)
+            marker_key = (*marker_key, norm(m["value"]))
+        newest.setdefault(marker_key, m)
     today = datetime.now(UTC).date().isoformat()
     upcoming = group_llm(
         await db.planned_rows(patient_id=pid, from_day=today, limit=5), _timeline_key,
@@ -884,7 +998,10 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
     return _dump(
         {
             "documents_by_type": await db.document_category_counts(patient_id=pid),
-            "diagnoses_and_markers": [*conditions, *newest.values()],
+            "diagnoses_and_markers": [
+                *conditions,
+                *sorted(newest.values(), key=lambda m: SPECIMEN_ORDER.get(m.get("specimen"), 2)),
+            ],
             "upcoming": upcoming,
             "latest_key_values": [
                 label_row(
@@ -904,6 +1021,19 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
                 )
                 for r in key
             ],  # fmt: skip
+            # newest device-measured value per code (#1304): method "device"
+            "latest_device_values": [
+                {
+                    "code": r["code"],
+                    "name": r["name_en"],
+                    "value": r["value_canonical"],
+                    "unit": r["unit_canonical"],
+                    "at": r["effective_at"],
+                    "verification": r["verification"],
+                    **_llm_marks(r),
+                }
+                for r in await db.latest_device_rows(patient_id=pid)
+            ],
             "recent_visits": visits,
             "measured_codes": len(catalog),
             "unverified_values": sum(r["unverified"] or 0 for r in catalog),
@@ -915,8 +1045,10 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
 
 def _timeline_key(r: dict) -> tuple:
     """Identical timeline rows across documents: same kind, entity type, name,
-    value, detail and date."""
-    return (r["kind"], r["entity"], norm(r["title"]), norm(r["value"]), norm(r.get("detail")),
+    value, detail and date. A condition row's text, value and detail compare
+    by ``condition_norm`` (#1256 N2), like ``patient_overview``."""
+    n = condition_norm if r["kind"] == "condition" else norm
+    return (r["kind"], r["entity"], n(r["title"]), n(r["value"]), n(r.get("detail")),
             r["at"])  # fmt: skip
 
 
@@ -930,33 +1062,32 @@ async def timeline(
 ) -> str:
     """What happened, newest first: visits, documents, treatments, diagnoses, abnormal values.
 
-    kinds filters by: encounter, document, treatment (courses, cycles and legacy
-    treatment events), condition, procedure (surgery, biopsy, imaging,
-    radiotherapy), medication, genetic_variant, biomarker, imaging (CT lesion
-    sizes), planned (next cycle, examination or visit), lab, tumor_marker.
-    Dates are ISO (YYYY-MM-DD). Every row links its source document and page;
-    ``date_source = document`` means no date was printed for the item and the
-    document date is shown. A flagged value has ``flag_source``: ``printed``
-    (the lab's own range or mark) or ``generic`` (computed from a generic
-    range because the lab printed none; say so). Every row has ``method`` and
-    ``verification_label``: ``llm-clinical`` rows (diagnoses, treatments, doses, procedures, lesion
-    sizes, biomarkers, planned dates) were read by the local model; only their
-    text was checked against the page, while the interpretation (which line is
-    the diagnosis, a current vs a historical regimen) is the model's and is not
-    verified. Identical model-read rows from several documents are one row with
-    ``sources`` (document, page). A lab or tumour-marker value printed in two
-    documents (same code, day and value, a report quote, or the same value
-    inside a printed date range) is shown once, as in fact_series; every
-    hidden row is listed in ``duplicates`` with both documents and pages.
-    An imaging row that names its examination carries ``examination_id`` and
-    ``source_role`` (result = radiology report, quote = a visit report
-    repeating it, request / history = restated); a quote or history row of an
-    examination whose report (or a quote) is in the record is hidden behind it
-    (``duplicates`` reason ``quoted_examination`` / ``history``), imaging
-    procedures too; identical rows of one role are grouped (see imaging_overview).
-    Every row has ``source_ref`` (document id, fact_id for a fact, page,
-    title, date with date_kind, verification, ``drive_url`` = "View original",
-    ``dashboard_url`` = "Open in Oncofiles"). Read-only.
+    Every row links its source document and page and has ``source_ref``
+    (document, ``fact_id``, page, date with ``date_kind``, verification,
+    ``drive_url`` = "View original", ``dashboard_url`` = "Open in Oncofiles").
+    ``date_source = document``: no date was printed for the item, the document
+    date is shown. A flag has ``flag_source``: ``printed`` (the lab's own range)
+    or ``generic`` (a generic range, the lab printed none; say so). Rows with
+    ``method`` ``llm-clinical`` were read by the local model: only their text was
+    checked against the page, the interpretation (which line is the diagnosis,
+    current vs historical regimen) is not verified. A value printed in two
+    documents is shown once; hidden rows are in ``duplicates`` with both
+    documents. Imaging rows carry ``examination_id`` and ``source_role``; quotes
+    of an examination whose report is in the record are hidden behind it (see
+    imaging_overview). A visit imported from the caregiver's chosen Google
+    calendar has ``source: "calendar"`` (title and ``location`` as typed there,
+    time in ``at``, never verified); a cancelled calendar event is not shown.
+    Read-only.
+
+    Args:
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient. Admins must pass it.
+        date_from: Earliest day to include, ISO date YYYY-MM-DD.
+        date_to: Latest day to include (the whole day), ISO date YYYY-MM-DD.
+        kinds: Only these row kinds: encounter, document, treatment, condition,
+            procedure, medication, genetic_variant, biomarker, imaging, planned,
+            lab, tumor_marker. Omit for all.
+        limit: Max rows to return (default 200, max 1000).
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
@@ -1032,6 +1163,10 @@ async def fact_catalog(ctx: Context, patient_slug: str | None = None) -> str:
     ``local_codes`` maps a laboratory's own abbreviation system to its code for
     ours, e.g. {"urn:oncofiles:local:nou": "ANC"} for NEUT. Use it before
     fact_series to know which codes exist. Read-only.
+
+    Args:
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient. Admins must pass it.
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
@@ -1052,28 +1187,29 @@ async def fact_series(
 ) -> str:
     """How values developed over time, e.g. codes=["PLT","CEA"], in canonical units.
 
-    Returns each value with its source (document, page, Drive link) and
-    statistics (min, max, first, last, change, out-of-range count; of those,
-    ``out_of_range_generic`` were flagged against a generic range, not the
-    lab's own: every point says so in ``flag_source``). Unverified
-    values are listed separately and excluded from the statistics unless
+    Each value has its source (document, page, ``source_ref`` with ``drive_url``
+    = "View original" and ``dashboard_url`` = "Open in Oncofiles") and a stable
+    ``fact_id``. Statistics per code: min, max, first, last, change, out-of-range
+    count (``out_of_range_generic`` = flagged against a generic range, not the
+    lab's own; each point says so in ``flag_source``). Unverified values are
+    listed separately and left out of the statistics unless
     include_unverified=true; ``latest_any`` is the newest value of any
-    verification (say which). ``duplicates`` lists every hidden point (exact
-    duplicate, report quote, or same value inside a printed date range) with
-    both documents. A value printed under a date range carries
-    ``date_precision="range"`` with ``at_from``/``at_to``: for a range, ``at``
-    is the latest possible day, not a sample date. Each point has
-    ``unit_source``: ``printed`` (its own printed unit), or
-    ``inferred_same_lab`` for a value printed without a unit when the same lab
-    printed this code in exactly one unit: then the point carries that ``unit``
-    and the donor ``unit_document_id``, an offer, never converted; a point
-    whose inferred unit is not the series unit is left out of the statistics
-    (``stats_excluded_inferred_unit``). No ``unit_source``: no unit printed or
-    inferred. Each point has ``source`` (document, title, document date, url,
-    page), its stable ``fact_id`` and ``source_ref``: document, fact_id, page,
-    evidence, the sample date (``date``, ``date_kind`` sample), verification,
-    ``drive_url`` ("View original") and ``dashboard_url`` ("Open in
-    Oncofiles"). Read-only.
+    verification (say which). ``duplicates`` lists hidden points with both
+    documents. A value printed under a date range has ``date_precision="range"``
+    with ``at_from``/``at_to``: for a range, ``at`` is the latest possible day,
+    not a sample date. ``unit_source``: ``printed``, or ``inferred_same_lab``
+    (no unit printed; the same lab printed this code in one unit, given with
+    ``unit_document_id``: an offer, never converted). Read-only.
+
+    Args:
+        codes: Fact codes to return, e.g. ["PLT", "CEA"] (case-insensitive);
+            fact_catalog lists the codes that exist.
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient. Admins must pass it.
+        date_from: Earliest sample day, ISO date YYYY-MM-DD.
+        date_to: Latest sample day (the whole day), ISO date YYYY-MM-DD.
+        include_unverified: Include unverified values in the statistics
+            (default false; they are always listed separately).
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
@@ -1153,6 +1289,8 @@ async def fact_series(
                     "verification",
                     "method",
                     "verification_label",
+                    "device_source",
+                    "device",
                     "source",
                     "fact_id",
                     "source_ref",
@@ -1180,8 +1318,130 @@ TEXT_TOTAL_MAX_CHARS = 60_000
 _BIRTH_NUMBER = re.compile(r"(?<!\d)\d{6}\s?/?\s?\d{3,4}(?!\d)")
 
 
+# A date of birth (a date right after a birth word, ``[DOB]``) and an address
+# of residence (the value after an address label, and a Slovak / Czech postcode
+# with its town and the street before it, ``[ADDRESS]``) are never returned
+# either (artifact feedback 2026-12-15). Generic shapes only, no layout rules;
+# when unsure, mask (an institution's printed address may be masked too).
+_DATE = (
+    r"(?:\d{1,2}\s*[./]\s*\d{1,2}\s*[./]\s*\d{2,4}"
+    r"|\d{4}-\d{2}-\d{2}"
+    r"|\d{1,2}\.?\s+[^\W\d_]{3,}\.?\s+\d{4})"
+)
+_DOB = re.compile(
+    r"(?i)(\b(?:d[aá]tum\s+narod\w*|datum\s+naroz\w*|narod\w*|nar\.|"
+    r"date\s+of\s+birth|d\.?o\.?b\.?|born|geb\.?|geboren)"
+    r"\s*(?:dňa|dna|on|am)?\s*[:,]?\s*)" + _DATE
+)
+_ADDRESS_LABEL = re.compile(
+    r"(?im)(\b(?:trval[éeý]\s+(?:bydlisko|pobyt|bydliště)|bydlisko|bydliště|"
+    r"adresa(?!\s+(?:pracovisk|zariaden|ambulanc|nemocnic|lekár|lekar|klinik))|"
+    r"address|anschrift|wohnort)\b\s*[:\-]?[ \t]*)([^\n]{3,})"
+)
+_POSTCODE_TOWN = re.compile(
+    r"(?:[^\W\d_][\w.\-]*(?:[ \t][\w.\-]+){0,2}[ \t]\d+[a-zA-Z]?(?:/\d+[a-zA-Z]?)?,[ \t]*)?"
+    r"\b\d{3}[ \t]?\d{2}[ \t]+[A-ZÁ-Ž][^\W\d_]+(?:[ \t]+(?:\d{1,2}\b|[A-ZÁ-Ž][^\W\d_]+))?"
+)
+
+
+# The patient's OWN known birth date is masked wherever it is printed, with or
+# without a label (a page header or a table cell, artifact feedback 2026-12-17):
+# day.month.year with ``.`` ``/`` ``-`` and spaces, a two-digit year, a Roman
+# month (``roman_month``), ISO and the compact form. Only an exact match of a
+# known birth date is masked, so other dates on the page stay.
+_ANY_DMY = re.compile(r"(?<![\d.])(\d{1,2})\s*[./-]\s*(\d{1,2})\s*[./-]\s*(\d{4}|\d{2})(?!\d|,\d)")
+_ANY_YMD = re.compile(r"(?<!\d)(\d{4})[-./](\d{2})[-./](\d{2})(?!\d)")
+_ANY_COMPACT = re.compile(r"(?<!\d)(\d{4})(\d{2})(\d{2})(?!\d)")
+_ROMAN_DMY = re.compile(
+    r"(?<![\d.])(\d{1,2})\s*\.\s*([IVXivx]{1,4})\s*\.\s*(\d{4}|\d{2})(?!\d|,\d)"
+)
+
+
+def _mask_known_birth_dates(text: str, births) -> str:
+    """``text`` with every printing of one of ``births`` (``date`` objects)
+    replaced by ``[DOB]``."""
+    from oncofiles.curated import roman_month
+
+    if not births or not text:
+        return text
+    full = {(b.year, b.month, b.day) for b in births}
+    short = {(b.year % 100, b.month, b.day) for b in births}
+
+    def known(y: str, m: int, d: int) -> bool:
+        if len(y) == 2:
+            return (int(y), m, d) in short
+        return (int(y), m, d) in full
+
+    def dmy(mt) -> str:
+        d, m, y = mt.group(1), mt.group(2), mt.group(3)
+        return "[DOB]" if known(y, int(m), int(d)) else mt.group(0)
+
+    def ymd(mt) -> str:
+        y, m, d = mt.groups()
+        return "[DOB]" if known(y, int(m), int(d)) else mt.group(0)
+
+    def roman(mt) -> str:
+        month = roman_month.month_number(mt.group(2))
+        if month and known(mt.group(3), month, int(mt.group(1))):
+            return "[DOB]"
+        return mt.group(0)
+
+    out = _ROMAN_DMY.sub(roman, text)
+    out = _ANY_DMY.sub(dmy, out)
+    out = _ANY_YMD.sub(ymd, out)
+    return _ANY_COMPACT.sub(ymd, out)
+
+
+def _known_birth_dates(pid: str) -> set:
+    """The patient's birth dates this process knows (patient context and the
+    README contract cache of the curated index), as ``date`` objects; no I/O."""
+    from datetime import date as _date
+
+    raw: set[str] = set()
+    try:
+        from oncofiles.patient_context import get_context
+
+        raw.add(str((get_context(pid) or {}).get("date_of_birth") or "")[:10])
+    except Exception:  # unknown patient context: nothing known
+        pass
+    try:
+        from oncofiles.tools.curated import _readme_births
+
+        raw |= set(_readme_births.get(pid) or ())
+    except Exception:
+        pass
+    out = set()
+    for value in raw:
+        digits = value.replace("-", "")
+        if re.fullmatch(r"\d{8}", digits):
+            try:
+                out.add(_date(int(digits[:4]), int(digits[4:6]), int(digits[6:])))
+            except ValueError:
+                continue
+    return out
+
+
 def _mask_identifiers(text: str) -> str:
-    return _BIRTH_NUMBER.sub("[ID]", text or "")
+    out = _BIRTH_NUMBER.sub("[ID]", text or "")
+    out = _DOB.sub(lambda m: m.group(1) + "[DOB]", out)
+    out = _ADDRESS_LABEL.sub(lambda m: m.group(1) + "[ADDRESS]", out)
+    return _POSTCODE_TOWN.sub("[ADDRESS]", out)
+
+
+# A model control token (the ``[[name:value]]`` shape of
+# ``llm.REASONING_OFF_MARKER``) and a turned-text block left empty by it are
+# never page text: stripped at the source since 2026-12-15, older stored pages
+# are cleaned on read. Matched by shape so this read path never imports the
+# model client (#815 lock) and the literal stays in llm.py.
+_CONTROL_TOKEN = re.compile(r"[ \t]*\[\[[a-z_]+:[a-z_]+\]\][ \t]*")
+_EMPTY_TURNED = re.compile(r"\[turned text\]\s*\[/turned text\]\n?")
+
+
+def _strip_control_markers(text: str) -> str:
+    out = _CONTROL_TOKEN.sub("", text or "")
+    if out == (text or ""):
+        return out
+    return _EMPTY_TURNED.sub("", out)
 
 
 async def document_text(
@@ -1189,13 +1449,22 @@ async def document_text(
 ) -> str:
     """The text read from one document, page by page (the transcript every fact
     of the document was read from), so an assistant can check a value against
-    what the page prints. ``page`` (1-based) returns that page only.
+    what the page prints.
 
     Returns ``document`` (id, filename, date, category, ``gdrive_url``,
     ``dashboard_url``), ``page_count`` and ``pages`` = [{page, text, chars,
     truncated}]. Long pages are cut (``truncated``). Birth-number-like
-    identifiers are masked as ``[ID]``. Raw genetic data exports are never
-    returned (``excluded``). Read-only; the original opens via ``gdrive_url``.
+    identifiers are masked as ``[ID]``, a date of birth as ``[DOB]`` and an
+    address of residence (and any postcode with its town) as ``[ADDRESS]``.
+    Raw genetic data exports are never returned (``excluded``). Read-only; the
+    original opens via ``gdrive_url``.
+
+    Args:
+        document_id: The document id (integer), e.g. from list_documents or
+            a fact's ``source_ref``.
+        page: Return only this page (1-based); omit for all pages.
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient. Admins must pass it.
     """
     from oncofiles.curated import llm_input
 
@@ -1227,11 +1496,12 @@ async def document_text(
                       "pages": []})  # fmt: skip
     if page is not None:
         if not isinstance(page, int) or isinstance(page, bool) or page < 1:
-            return _dump({"error": "page must be a positive integer"})
+            return _dump({"error": "invalid_value"})
         pages = [(n, t) for n, t in pages if n == page]
     out, total = [], 0
+    births = _known_birth_dates(pid)
     for n, text in pages:
-        text = _mask_identifiers(text)
+        text = _mask_known_birth_dates(_mask_identifiers(_strip_control_markers(text)), births)
         room = max(0, min(TEXT_PAGE_MAX_CHARS, TEXT_TOTAL_MAX_CHARS - total))
         shown = text[:room]
         total += len(shown)
@@ -1377,6 +1647,12 @@ async def document_detail(ctx: Context, document_id: int, patient_slug: str | No
     ``examination_id``, ``source_role``, ``context``, ``hidden_by`` when the
     timeline and the feed show its examination's report instead, and
     ``sources`` when it stands for identical quotes. Read-only.
+
+    Args:
+        document_id: The document id (integer), e.g. from list_documents or
+            a fact's ``source_ref``.
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient. Admins must pass it.
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
@@ -1448,6 +1724,13 @@ def _exam_fact(r: dict, ids: dict) -> dict:
     out: dict = {"fact_id": ids.get(r["id"]), "document_id": r.get("source_document_id")}
     if r.get("page_number") is not None:
         out["page"] = r["page_number"]
+    # The fact's own day and where it came from (examination | printed |
+    # document | ...), so a reader can tell an examination-dated size from
+    # one that only borrowed its document's date. Absent when unknown.
+    if r.get("effective_at"):
+        out["date"] = r["effective_at"]
+    if date_source := _meta(r).get("date_source"):
+        out["date_source"] = date_source
     out["verification"] = r.get("verification")
     out.update(_llm_marks(r))
     return out
@@ -1510,30 +1793,25 @@ async def imaging_overview(ctx: Context, patient_slug: str | None = None) -> str
     """Imaging examinations (CT, MR, PET, USG, ...), newest first: one entry per
     examination, however many documents repeat it.
 
-    Per examination: ``examination_id``, ``modality``, ``region`` (body region
-    words as printed, folded), ``names_as_printed``, ``date`` with
-    ``date_precision`` (day or month, as printed); ``documents`` by role:
-    ``result`` (the radiology report), ``quote`` (a visit report repeating its
-    findings), ``request`` (a request's epicrisis) and ``history`` (an
-    anamnesis), with ``counts``; ``shown_from`` (the best role present, whose
-    rows are shown); ``organ_status`` (findings: site, finding, mention
-    ``described`` / ``explicitly_absent``); ``conclusion`` (the radiologist's
-    conclusion and printed response); ``lesions`` (measured lesions in mm, with
-    the same-report previous size ``prior_*``); ``flags``:
-    ``result_only_quoted`` (no radiology report in the record) and
-    ``remeasured_prior`` (a previous size differs from the earlier report's
-    value: reported, not an error). A lesion may carry ``lesion_track_id`` (the
-    same lesion on other examinations: identity printed, or confirmed by a
-    person), ``candidate_same_as`` + ``match_reason`` + ``match_confidence``
-    (possibly the same lesion, identity not printed: never state it as the
-    same) and ``lesion_links`` (each with ``link_id`` for
-    ``confirm_lesion_link``). ``lesion_track_id`` changes when an earlier lesion
-    joins the track: never store it as a permanent id. ``orphaned_reviews``
-    counts lesion-link decisions whose lesions are no longer in the record.
-    Every row has its document, page, stable
-    ``fact_id`` and verification. Rows read before examinations were recorded
-    are counted in ``rows_without_examination`` (by code and extractor
-    version in ``rows_without_examination_breakdown``). Read-only.
+    Per examination: ``examination_id``, ``modality``, ``region``,
+    ``names_as_printed``, ``date`` with ``date_precision`` (day or month);
+    ``documents`` by role (``result`` = radiology report, ``quote``,
+    ``request``, ``history``) with ``counts``; ``shown_from`` (the best role
+    present); ``organ_status`` (findings with mention ``described`` /
+    ``explicitly_absent``); ``conclusion``; ``lesions`` (sizes in mm, same-report
+    previous size ``prior_*``); ``flags``: ``result_only_quoted`` (no radiology
+    report in the record) and ``remeasured_prior`` (reported, not an error).
+    A lesion may carry ``lesion_track_id`` (the same lesion on other
+    examinations: identity printed or confirmed by a person; it can change,
+    never store it), ``candidate_same_as`` with ``match_reason`` /
+    ``match_confidence`` (only possibly the same: never state it as the same)
+    and ``lesion_links`` (each ``link_id`` for confirm_lesion_link). Every row
+    has its document, page, ``fact_id``, verification, ``date`` and
+    ``date_source`` (examination, printed, document, ...). Read-only.
+
+    Args:
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient. Admins must pass it.
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
@@ -1627,7 +1905,14 @@ async def imaging_overview(ctx: Context, patient_slug: str | None = None) -> str
 
 
 async def encounter_detail(ctx: Context, encounter_id: int, patient_slug: str | None = None) -> str:
-    """One visit (or lab draw, procedure, chemo day): its documents and doctor. Read-only."""
+    """One visit (or lab draw, procedure, chemo day): its documents and doctor. Read-only.
+
+    Args:
+        encounter_id: The encounter id (integer), e.g. from a timeline row
+            with kind ``encounter`` (its ``entity_id``).
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient. Admins must pass it.
+    """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
     enc = await db.encounter_row(patient_id=pid, encounter_id=encounter_id)
@@ -1645,6 +1930,10 @@ async def people_and_places(ctx: Context, patient_slug: str | None = None) -> st
     """Doctors and institutions involved in this patient's care, with counts and dates.
 
     Read-only.
+
+    Args:
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient. Admins must pass it.
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     return _dump(await _get_db(ctx).people_and_places_rows(patient_id=pid))
@@ -1660,77 +1949,33 @@ async def dashboard_feed(
 ) -> str:
     """Compact facts for a patient's dashboard: one row per fact, plus its source documents.
 
-    Facts only, never interpretation: no evidence text, no statistics. Returns
-    {facts: [{id, code, at, value, value_text, unit, unit_source, unit_document_id, ref_low,
-    ref_high, ref_source, ref_document_id, flag, verification, document_id, page}],
-    documents: [{id, title, date,
-    category, institution, url, drive_url, dashboard_url}], duplicates: [...], generated_at,
-    next_cursor}.
-
-    * ``id`` is a stable fact id (UUID): the same fact keeps it across re-indexing.
-    * ``at`` is ISO (date, or date and time as printed). A value dated from a
-      printed date range also has ``at_from`` / ``at_to``. ``since`` (ISO)
-      keeps facts with ``at >= since``.
-    * Values are in the code's canonical unit when the printed unit converts,
-      with the reference range in the same unit. An uncoded fact has
-      ``code: null`` and its printed ``label``. Optional keys without a value are
-      omitted. ``verification='unverified'`` values are included and labelled.
-    * A reference range is always one a lab printed, never a generic or
-      computed one. ``ref_source`` says where: ``printed`` = next to this value
-      in its own document; ``same_result_other_doc`` = this very measurement is
-      printed with its range in the document ``ref_document_id`` (the
-      duplicate the feed hides); ``same_lab_other_doc`` = this value was
-      printed without a range, and the same lab printed this range for the
-      same code and unit in ``ref_document_id``, the nearest in time: an offer
-      to be marked as such, not this value's own range. ``flag`` is only ever
-      the one printed or derived from the value's own range. No range and no
-      ``ref_source`` means none of the three exists.
-    * ``unit_source`` says where a unit comes from: ``printed`` = this value's
-      own printed unit; ``inferred_same_lab`` = the value was printed without
-      a unit, and the same lab printed this code in exactly one unit (shown,
-      as printed there, with the donor ``unit_document_id``): an offer to be
-      marked as such. The value and flag are never converted or recomputed
-      from an inferred unit. No ``unit_source`` = no unit was printed and none
-      could be inferred; a ``unit`` then is the code's canonical unit, assumed.
-    * ``documents`` lists only the documents the returned facts cite (also as
-      ``ref_document_id`` / ``unit_document_id``); ``url`` opens the original in Drive,
-      ``dashboard_url`` in Oncofiles.
-    * ``kinds`` defaults to ["lab"] (lab values, tumour markers, vital signs).
-      Also accepted: biomarker, genetic_variant, imaging / lesion (CT lesion
-      sizes, code LESION_SIZE in mm; each row has ``label`` = the site as
-      printed, ``value`` = the longest dimension, ``value_text`` = all printed
-      dimensions when more than one, ``size`` = stored dims / basis / date
-      source), condition, treatment, medication,
-      procedure (the last four still empty here: use timeline); anything else
-      is listed in ``unknown_kinds`` and returns nothing.
-    * A fact read by the local model carries ``method`` ("llm-clinical", or
-      "llm-lab" for lab values read where no rule parser knows the layout) and
-      a ``verification_label`` ({en, sk}): only its text was checked against
-      the page; the interpretation is the model's and is not verified.
-    * A lab or tumour-marker value printed in two documents (same code, day and
-      value, a report quote, or the same value inside a printed date range) is
-      returned once, as in fact_series; the kept fact keeps its id. Each hidden
-      one is listed in ``duplicates`` as {id, code, at, reason, document_id,
-      page, kept: {id, at, document_id, page}} on the page where its own
-      (at, id) falls. Stored rows are never merged or deleted.
-    * An imaging fact that names its examination carries ``examination_id``,
-      ``source_role`` (result | quote | request | history) and ``context``.
-      Per examination the radiology report wins: a quote or history row with
-      the same code is listed in ``duplicates`` (reason ``quoted_examination``,
-      or ``history`` behind a quote) with ``examination_id``; identical rows of
-      one examination are returned once with ``sources`` ({id, document_id,
-      page}), the others listed as ``quote_copy`` / ``report_copy``.
-    * A lesion size of one examination is never merged with a lesion of
-      another. ``lesion_track_id`` joins lesions only where the identity is
-      printed (machine link) or a person confirmed it; ``candidate_same_as``
-      (fact ids), ``match_reason`` and ``match_confidence`` mark a lesion that
-      is only possibly the same (``identity_not_printed``); ``lesion_links``
-      lists each link with its ``link_id`` for ``confirm_lesion_link``. A
-      ``lesion_track_id`` changes when an earlier lesion joins the track.
-    * Pages of at most ``limit`` facts (default 1000, max 2000) and about 140 kB,
-      ordered by (at, id). Pass ``next_cursor`` back as ``cursor`` until it is null.
-
+    Facts only, no evidence text or statistics. Returns {facts: [{id, code, at,
+    value, value_text, unit, unit_source, unit_document_id, ref_low, ref_high,
+    ref_source, ref_document_id, flag, verification, document_id, page}],
+    documents: [{id, title, date, category, institution, url, drive_url,
+    dashboard_url}], duplicates, generated_at, next_cursor}. ``id`` is a stable
+    fact id. Values are in the code's canonical unit; unverified values are
+    included and labelled. A reference range is always one a lab printed:
+    ``ref_source`` ``printed`` (own document), ``same_result_other_doc`` or
+    ``same_lab_other_doc`` (an offer from ``ref_document_id``, mark it as such).
+    ``unit_source`` ``inferred_same_lab`` is an offer too, never converted. Rows
+    with ``method`` llm-clinical / llm-lab were read by the local model: only
+    their text was checked against the page. A value printed twice is returned
+    once; hidden ones are in ``duplicates``. Imaging rows carry
+    ``examination_id``, ``source_role`` and lesion links (see imaging_overview).
     Admin callers must pass patient_slug. Read-only.
+
+    Args:
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient. Admins must pass it.
+        since: Only facts with ``at`` on or after this ISO date or datetime.
+        kinds: Fact kinds, default ["lab"] (labs, tumour markers, vitals). Also
+            biomarker, genetic_variant, imaging / lesion (lesion sizes in mm);
+            condition, treatment, medication, procedure return nothing here
+            (use timeline); unknown kinds are listed in ``unknown_kinds``.
+        cursor: The ``next_cursor`` of the previous page; omit for the first.
+        limit: Max facts per page (default 1000, max 2000); a page also stops
+            near 140 kB. Repeat with ``cursor`` until ``next_cursor`` is null.
     """
     if _is_admin_caller() and not patient_slug:
         # same rule as query_db / export_manifest: no implicit admin patient

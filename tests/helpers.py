@@ -99,3 +99,22 @@ def make_activity_log(**overrides) -> ActivityLogEntry:
     }
     defaults.update(overrides)
     return ActivityLogEntry(**defaults)
+
+
+IMAGING_CROP_HEAD = "imaging lines only:"
+
+
+def request_page(user: str, pages) -> str:
+    """The page a mocked clinical model call reads (#1137 v20). A whole-page
+    request is ``"Page N:\\n<page>"``; the imaging request of an oncology page
+    may read only the page's imaging blocks (``"Page N, imaging lines
+    only:\\n[Context:\\n...\\nText:\\n]<crop>"``): it maps back to the one page
+    of ``pages`` holding every line of the crop. Anything else: the body."""
+    head, _, body = user.partition("\n")
+    if not head.endswith(IMAGING_CROP_HEAD):
+        return body
+    if body.startswith("Context:\n") and "\nText:\n" in body:
+        body = body.split("\nText:\n", 1)[1]
+    want = {line for line in body.split("\n") if line.strip()}
+    hits = [p for p in pages if want <= set(p.split("\n"))]
+    return hits[0] if len(hits) == 1 else body

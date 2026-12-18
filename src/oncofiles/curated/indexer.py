@@ -25,7 +25,7 @@ from datetime import date
 
 from oncofiles.curated.contract import ContractError, nfc, parse_contract
 from oncofiles.curated.drive_ops import Item
-from oncofiles.curated.fact_review_journal import content_sha, read_journal
+from oncofiles.curated.fact_review_journal import content_sha, read_journal, read_lesion_journal
 from oncofiles.curated.naming import PRECISION_KEY, PRECISION_MONTH, date_precision
 from oncofiles.curated.review_codes import codes_of
 from oncofiles.curated.runner import _is_sidecar, review_override, walk
@@ -64,7 +64,23 @@ INDEX_ENGINE = "curated-sidecar"
 #      source reason spoken_transcript
 # v31: the lab rule parsers read a date printed with a Roman-numeral month
 #      ("Odber: 21.XI.2031", "labs 3. IV. 2032: …") as its numeric month (#1168)
-INDEX_VERSION = 31
+# v32: the sidecar's lesion link decisions (#1108, front-matter key
+#      lesion_link_review) are kept in structured_metadata.curated and
+#      restored into lesion_link_reviews; sidecar_sha leaves that line out too
+# v33: fact_codes gains PSA, PSA_FREE, PSA_FREE_RATIO and TESTO with their
+#      aliases (migration 126, #1248): the lab rule parsers may code these
+#      labels now
+# v34: the DocumentType Video (rehabilitation / exercise videos,
+#      curated/video.py) is category video, and no fact is ever read from it
+# v35: a row's filename description leaves out an Unknown HospitalName and a
+#      collision suffix (#1256 N4)
+# v36: an NOÚ OKB table row reads a power-of-ten unit ("10^9/l", "10*12/l",
+#      "10E 9/l"): WBC / PLT / RBC rows now keep their unit, printed range and
+#      flag instead of leaving the range in the row's rest
+# v37: the unit key reads every power-of-ten spelling ("x10^9/l", "10*9/l",
+#      "10E 9/l", "10⁹/l", "10¹²/l") as the canonical "10^N/l" (#1362), so such
+#      WBC / PLT / RBC (and other 10^N/L) facts gain their canonical value
+INDEX_VERSION = 37
 TEXT_SOURCE_EXTS = {"md", "txt", "csv", "json"}
 MAX_TEXT_SOURCE_BYTES = 512 * 1024
 _PAGE_RE = re.compile(r"^<!-- page (\d+) -->\s*$", re.M)
@@ -289,6 +305,10 @@ class IndexRecord:
     # #1052: a fact_review line exists but is not readable (a hand edit):
     # counted in the index stats as journal_unreadable, never ignored silently
     fact_review_unreadable: bool = False
+    # #1108: the sidecar's lesion link decisions (validated entries) and
+    # whether a lesion_link_review line exists but is unreadable
+    lesion_link_review: list[dict] = field(default_factory=list)
+    lesion_link_review_unreadable: bool = False
 
     @property
     def file_id(self) -> str:
@@ -340,8 +360,23 @@ def _record(folder: str, category: DocumentCategory, item: Item) -> IndexRecord:
         doc_month=_filename_month(nfc(item.name)),
         month_from_filename=_filename_month(nfc(item.name)) is not None,
         institution=fields[2] if len(fields) >= 6 and fields[2] != "Unknown" else None,
-        description="-".join(fields[5:]) if len(fields) > 5 else None,
+        description=_filename_description(fields),
     )
+
+
+_COLLISION_SUFFIX_RE = re.compile(r"^\d{2}$")
+
+
+def _filename_description(fields: list[str]) -> str | None:
+    """The description a filed name gives a row without a sidecar summary
+    (#1256 N4): the HospitalName and Subject fields (index five on) without
+    an ``Unknown`` field and without a trailing collision suffix (``-02``, a
+    Subject always starts with a letter); None when nothing is left."""
+    tail = fields[5:]
+    if len(tail) > 1 and _COLLISION_SUFFIX_RE.match(tail[-1]):
+        tail = tail[:-1]
+    kept = [f for f in tail if f and f != "Unknown"]
+    return "-".join(kept) or None
 
 
 def _apply_sidecar(rec: IndexRecord, front: dict, pages: list[str], text: str = "") -> None:
@@ -377,12 +412,20 @@ def _apply_sidecar(rec: IndexRecord, front: dict, pages: list[str], text: str = 
         "handwritten_pages",
         # #926 (optional): verified date evidence, dropped classifier fields, summary origin
         "date_evidence", "metadata_unverified", "summary_source",
+        # a list export filed by its printed export stamp (optional; absent = clinical)
+        "doc_date_kind",
+        # #1353 (videos, optional): the recording's wall-clock start and the
+        # state of its local speech-to-text (metadata only, never a fact)
+        "recorded_at", "recorded_at_source", "audio_transcript",
     )  # fmt: skip
     rec.metadata = {k: front[k] for k in keep if k in front and front[k] not in (None, "")}
     rec.review_reasons = codes_of(front.get("review_reasons"))
     # an ACTIVE #900 override: non-empty and not parked by a failed hard check
     rec.review_override = bool(text) and review_override(text) is not None
     rec.fact_review, rec.fact_review_unreadable = read_journal(text) if text else ([], False)
+    rec.lesion_link_review, rec.lesion_link_review_unreadable = (
+        read_lesion_journal(text) if text else ([], False)
+    )
 
 
 def scan(

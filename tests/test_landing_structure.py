@@ -266,7 +266,7 @@ def test_verification_states_differ_by_shape_not_only_colour():
     assert ".st-unverified::before { background: transparent; border:" in STYLE
     assert ".cd-h { background: #3538cd; border-radius: 0; transform: rotate(45deg); }" in STYLE
     # and every mark has its words next to it
-    for sk in ("overené strojom", "overené človekom", "neoverené"):
+    for sk in ("overené strojom", "potvrdené pri kontrole", "neoverené"):
         assert LANDING.count(sk) >= 4
 
 
@@ -327,7 +327,7 @@ def _faq_json_ld() -> list[tuple[str, str]]:
 
 def test_faq_json_ld_equals_the_visible_faq():
     visible, structured = _visible_faq(), _faq_json_ld()
-    assert len(visible) == 15
+    assert len(visible) == 16
     assert visible == structured
 
 
@@ -337,7 +337,7 @@ def test_faq_keeps_every_question_of_both_earlier_lists():
         # shown on the page before #849
         "Is the content of my documents sent to a cloud AI?",
         "Where are my documents and data stored?",
-        "What do “machine-verified”, “unverified” and “human-verified” mean?",
+        "What do “machine-verified”, “unverified” and “confirmed in review” mean?",
         "Will Oncofiles delete anything in my Drive?",
         # was "When can I connect my own Google Drive?" until live operation
         "How do I start with my own documents?",
@@ -357,9 +357,10 @@ def test_faq_keeps_every_question_of_both_earlier_lists():
         assert q in questions, q
     start = LANDING.index('<div class="faq">')
     faq = LANDING[start : LANDING.index("<!-- /faq -->", start)]
-    assert faq.count("<details") == 15 == faq.count("<summary>")
+    assert faq.count("<details") == 16 == faq.count("<summary>")
     assert len(re.findall(r"\sdata-sk=", faq)) == len(re.findall(r"\sdata-en=", faq))
-    assert html.unescape(faq).count("oncofiles.com/mcp") == 3  # one answer: SK, EN, shown text
+    # one answer (the Claude.ai address + the Claude Code command, #1172): SK, EN, shown text
+    assert html.unescape(faq).count("oncofiles.com/mcp") == 6
 
 
 # ── Truth labels that must survive any restyle ────────────────────────────
@@ -652,3 +653,71 @@ def test_email_section_states_the_rules_and_shows_only_invented_data():
     addresses = re.findall(r"[\w.+-]+@[\w.-]+", block)
     assert addresses and all(a.endswith(".example") for a in addresses), addresses
     assert 'data-en="Shown on invented data."' in block
+
+
+# ── How Google user data is used (Google OAuth branding verification, #413) ──
+
+
+def _google_block() -> str:
+    start = LANDING.index('id="google-data"')
+    return LANDING[start : LANDING.index("</div>", start)]
+
+
+def test_google_data_block_sits_inside_privacy():
+    privacy = LANDING.index('id="privacy"')
+    block = LANDING.index('id="google-data"')
+    assert privacy < block < LANDING.index('id="family"')
+    assert LANDING.count('id="google-data"') == 1
+    assert LANDING.count('id="privacy"') == 1
+
+
+@pytest.mark.parametrize(
+    "sk,en",
+    [
+        ("Ako Zdravomat používa vaše údaje z Google", "How Oncofiles uses your Google data"),
+        (
+            "dostaneme len vašu e-mailovú adresu a meno",
+            "we receive only your e-mail address and name",
+        ),
+        (
+            "len na čítanie dokumentov v priečinku, ktorý pripojíte",
+            "only to read the documents in the folder you connect",
+        ),
+        ("Originály sa nikdy nemažú.", "Originals are never deleted."),
+        (
+            "Gmail a Google Kalendár: momentálne sa nepoužívajú.",
+            "Gmail and Google Calendar: not used at the moment.",
+        ),
+        (
+            "nikdy nepoužívame na trénovanie AI modelov",
+            "never use your Google data to train AI models",
+        ),
+        ("ani na vytváranie obrázkov ľudí", "to generate images of people"),
+        ("vrátane požiadaviek Limited Use.", "including the Limited Use requirements."),
+    ],
+)
+def test_google_data_block_states_the_use_in_both_languages(sk, en):
+    block = _google_block()
+    sk_values = re.findall(r'\sdata-sk="([^"]*)"', block)
+    en_values = re.findall(r'\sdata-en="([^"]*)"', block)
+    assert any(sk in v for v in sk_values), sk
+    assert any(en in v for v in en_values), en
+
+
+def test_google_data_block_links_the_policy_and_the_privacy_section():
+    block = _google_block()
+    assert 'href="https://developers.google.com/terms/api-services-user-data-policy"' in block
+    assert 'data-en-href="/privacy#google-api"' in block
+    assert 'data-sk-href="/sk/privacy#google-api"' in block
+
+
+def test_privacy_pages_keep_the_google_api_anchor():
+    from oncofiles import legal_sk, server
+
+    for text in (
+        Path(server.__file__).read_text(encoding="utf-8"),
+        Path(legal_sk.__file__).read_text(encoding="utf-8"),
+    ):
+        assert text.count('<h2 id="google-api">') == 1
+        assert "api-services-user-data-policy" in text
+        assert "Limited Use" in text

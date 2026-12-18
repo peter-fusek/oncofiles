@@ -45,7 +45,10 @@ class OnboardingStateMixin:
         ``first_document_at``, ``first_delivery_at`` (first upload / filed
         e-mail counter), ``first_oauth_at``, ``first_chat_at``,
         ``first_oauth_question_at`` (first OAuth call that is not a setup
-        call), ``signal_at`` (first active Signal binding), ``drive_connected``
+        call), ``signal_at`` (first active Signal binding), ``gmail_source_at``
+        (when the chosen Gmail label was saved, #1316; None while no label is
+        chosen), ``calendar_source_at`` (first still-chosen calendar, #1317),
+        ``drive_connected``
         and ``trial`` (0/1).
         """
         sql = (
@@ -69,6 +72,10 @@ class OnboardingStateMixin:
             f" AND tool_name NOT IN ({_sql_list(SETUP_TOOLS)})) AS first_oauth_question_at, "
             "(SELECT MIN(created_at) FROM signal_bindings "
             " WHERE patient_id = :pid AND active = 1) AS signal_at, "
+            "(SELECT updated_at FROM gmail_import_settings WHERE patient_id = :pid "
+            " AND COALESCE(gmail_label_id, '') != '') AS gmail_source_at, "
+            "(SELECT MIN(selected_at) FROM calendar_sources "
+            " WHERE patient_id = :pid AND deselected_at IS NULL) AS calendar_source_at, "
             "(EXISTS (SELECT 1 FROM oauth_tokens WHERE patient_id = :pid "
             "  AND provider = 'google' AND COALESCE(gdrive_folder_id, '') != '') "
             " OR EXISTS (SELECT 1 FROM trial_accounts WHERE patient_id = :pid "

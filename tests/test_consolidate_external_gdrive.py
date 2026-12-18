@@ -110,7 +110,7 @@ async def test_permission_denied_reports_without_crashing(db: Database, monkeypa
     assert result["moved"] == []
     assert len(result["skipped_permissions"]) == 1
     assert result["skipped_permissions"][0]["id"] == doc_id
-    assert "insufficientFilePermissions" in result["skipped_permissions"][0]["error"]
+    assert result["skipped_permissions"][0]["error"] == "permission_denied"  # #1415
     assert result["note"]  # human-readable resolution hint
     # Flag must remain set — user still sees "external_location" in audit
     refreshed = await db.get_document(doc_id, patient_id=PRIMARY_TEST_UUID)
@@ -147,8 +147,7 @@ async def test_no_gdrive_client_returns_error(db: Database, monkeypatch):
 
     ctx = _StubCtx(db)
     result = json.loads(await hygiene_tools.consolidate_external_gdrive_files(ctx))
-    assert "error" in result
-    assert "GDrive" in result["error"]
+    assert result["error"] == "drive_not_connected"  # #1415: a code
 
 
 async def test_no_flagged_docs_returns_empty(db: Database, monkeypatch):

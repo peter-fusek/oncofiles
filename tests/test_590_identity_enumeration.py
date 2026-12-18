@@ -158,6 +158,29 @@ async def test_list_patients_oauth_admin_without_caregiver_binding_gets_empty(pd
     assert await _listed_slugs(pdb) == set()
 
 
+async def test_list_patients_oauth_admin_empty_list_guidance(pdb):
+    """#1112: the admin list stays empty (#590); the guidance says how to read
+    a known patient and where the full list is."""
+    from oncofiles.tools.patient import ADMIN_EMPTY_LIST_GUIDANCE, list_patients
+
+    _as(admin=True, email=ADMIN_EMAIL, bound=NO_PATIENT_ACCESS_SENTINEL, method="oauth")
+    raw = await list_patients(_Ctx(pdb))
+    data = json.loads(raw)
+    assert data == {"patients": [], "guidance": ADMIN_EMPTY_LIST_GUIDANCE}
+    _no_foreign(raw)
+    assert OWN_SLUG not in raw
+
+
+async def test_list_patients_oauth_non_admin_empty_list_keeps_onboarding_guidance(pdb):
+    from oncofiles.tools.patient import list_patients
+
+    _as(email="stranger@example.com", bound=NO_PATIENT_ACCESS_SENTINEL, method="oauth")
+    data = json.loads(await list_patients(_Ctx(pdb)))
+    assert data["patients"] == []
+    assert data["guidance"].startswith("No patients found.")
+    assert "As an admin" not in data["guidance"]
+
+
 async def test_list_patients_oauth_admin_sees_only_own_caregiver_patients(pdb):
     _as(admin=True, email=OWN_EMAIL, bound=OWN_UUID, method="oauth")
     assert await _listed_slugs(pdb) == {OWN_SLUG}
@@ -286,9 +309,14 @@ async def test_query_db_foreign_slug_error_equals_unknown(pdb):
     _as(email=OWN_EMAIL, bound=OWN_UUID, method="oauth")
     ctx = _Ctx(pdb)
     sql = "SELECT COUNT(*) AS n FROM schema_migrations"
-    unknown = json.loads(await query_db(ctx, sql, patient_slug=UNKNOWN_SLUG))["error"]
-    foreign = json.loads(await query_db(ctx, sql, patient_slug=FOREIGN_SLUG))["error"]
-    assert unknown.replace(UNKNOWN_SLUG, "X") == foreign.replace(FOREIGN_SLUG, "X")
+    # #1415: the ACL refusal is raised (the envelope keeps its prefix)
+    with pytest.raises(ValueError) as unknown:
+        await query_db(ctx, sql, patient_slug=UNKNOWN_SLUG)
+    with pytest.raises(ValueError) as foreign:
+        await query_db(ctx, sql, patient_slug=FOREIGN_SLUG)
+    assert str(unknown.value).replace(UNKNOWN_SLUG, "X") == str(foreign.value).replace(
+        FOREIGN_SLUG, "X"
+    )
 
 
 @pytest.mark.parametrize(

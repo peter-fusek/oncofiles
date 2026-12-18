@@ -139,7 +139,7 @@ async def test_token_tools_reject_non_admin(db: Database):
 
     listed = json.loads(await patient_tools.list_patient_tokens(_ctx(db), slug))
     revoked = json.loads(await patient_tools.revoke_patient_tokens(_ctx(db), slug, dry_run=False))
-    assert "admin scope" in listed["error"] and "admin scope" in revoked["error"]
+    assert listed["error"] == "forbidden" and revoked["error"] == "forbidden"
     assert await db.resolve_patient_from_token(token) == PRIMARY_TEST_UUID
 
 
@@ -151,8 +151,8 @@ async def test_token_tools_require_patient_slug(db: Database):
         revoked = json.loads(
             await patient_tools.revoke_patient_tokens(_ctx(db), slug, dry_run=False)
         )
-        assert listed == {"error": "patient_slug is required"}
-        assert revoked == {"error": "patient_slug is required"}
+        assert listed == {"error": "patient_slug_required"}
+        assert revoked == {"error": "patient_slug_required"}
     assert await db.resolve_patient_from_token(token) == PRIMARY_TEST_UUID
     for fn in (patient_tools.list_patient_tokens, patient_tools.revoke_patient_tokens):
         param = inspect.signature(fn).parameters["patient_slug"]
@@ -257,7 +257,7 @@ def open_api(monkeypatch):
 
     monkeypatch.setattr(server, "_notify_admin_onboarding_event", _no_notify)
     monkeypatch.setattr(server, "_check_dashboard_auth", lambda req: None)
-    monkeypatch.setattr(server, "_check_rate_limit", lambda label: None)
+    monkeypatch.setattr(server, "_check_rate_limit", lambda label, **_kw: None)
     monkeypatch.setattr(server, "_get_dashboard_email", lambda req: "caregiver.824@example.com")
 
 
@@ -317,10 +317,13 @@ async def test_create_patient_defaults_to_oncology_without_birth_date(db: Databa
         {"date_of_birth": "19010203"},
         {"date_of_birth": 19010203},
         {"date_of_birth": "1899-12-31"},
-        {"date_of_birth": (date.today() + timedelta(days=1)).isoformat()},
+        {"date_of_birth": "TOMORROW"},  # resolved at run time (no midnight flake)
     ],
 )
 async def test_create_patient_rejects_bad_type_or_birth_date(db: Database, extra):
+    if extra.get("date_of_birth") == "TOMORROW":
+        # computed here, not at collection: a run crossing midnight made it today
+        extra = {"date_of_birth": (date.today() + timedelta(days=2)).isoformat()}
     status, data = await _create(db, **extra)
     assert status == 400 and "error" in data
     # Nothing was written: no patient row, no context row.
@@ -432,9 +435,10 @@ def test_wizard_token_is_opt_in():
     assert "'/api/patient-tokens'" in gen and "patient_id: wizardPatientUuid" in gen
     assert ".textContent = wizardBearerToken" in gen and "innerHTML" not in gen
     # Only an explicit click reaches the endpoint: the wizard's generate
-    # button. (The Connect-AI dialog mints its token through /api/share-link;
-    # the header's "regenerate" button went with the MCP bar in the redesign.)
-    assert js.count("'/api/patient-tokens'") == 1
+    # button and the Connect-AI dialog's (#1390; the header's "regenerate"
+    # button went with the MCP bar in the redesign).
+    assert js.count("'/api/patient-tokens'") == 2
+    assert "'/api/patient-tokens'" in _js_function("generateConnectToken")
     assert "wizardGenerateToken()" not in js.replace("function wizardGenerateToken()", "")
 
 

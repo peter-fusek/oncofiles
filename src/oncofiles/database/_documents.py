@@ -229,87 +229,7 @@ class DocumentMixin:
         Results are ranked by field weight: filename/description (3),
         ai_summary (2), ai_tags/structured_metadata (1).
         """
-        conditions: list[str] = ["patient_id = ?"]
-        params: list[str | int] = [patient_id]
-        score_parts: list[str] = []
-        score_params: list[str | int] = []
-
-        # Searchable fields with weights (higher = more relevant)
-        search_fields = [
-            ("filename", 3),
-            ("original_filename", 3),
-            ("institution", 3),
-            ("description", 3),
-            ("ai_summary", 2),
-            ("ai_tags", 1),
-            ("structured_metadata", 1),
-            # Page text (OCR cache / curated sidecars, #603): a report is found
-            # by what it says, not only by its name and summary.
-            (
-                "EXISTS (SELECT 1 FROM document_pages dp "
-                "WHERE dp.document_id = documents.id AND dp.extracted_text",
-                1,
-            ),
-        ]
-
-        def _like(field: str) -> str:
-            return f"{field} LIKE ?)" if field.startswith("EXISTS") else f"{field} LIKE ?"
-
-        if query.text:
-            # Split into terms — all must match somewhere (AND semantics).
-            # Use LIKE for substring matching — works reliably on both SQLite
-            # and Turso/libSQL (FTS5 content-sync triggers are unreliable on
-            # Turso and FTS5 tokenization misses CamelCase substrings).
-            terms = query.text.split()
-            for term in terms:
-                like_param = f"%{term}%"
-                field_checks = " OR ".join(_like(f) for f, _ in search_fields)
-                conditions.append(f"({field_checks})")
-                params.extend([like_param] * len(search_fields))
-
-            # Relevance score: sum of weights for each field that matches
-            # any term. Higher score = more relevant.
-            # Score params are separate because they bind to SELECT clause
-            # placeholders, which precede WHERE clause placeholders.
-            for field, weight in search_fields:
-                term_cases = " OR ".join(_like(field) for _ in terms)
-                score_parts.append(f"(CASE WHEN ({term_cases}) THEN {weight} ELSE 0 END)")
-                score_params.extend(f"%{t}%" for t in terms)
-            # #1071: a multi-term query ranks a document whose ONE page holds
-            # every term above one whose terms are scattered over pages and
-            # fields ("krvn skupi": the page printing the blood group, not a
-            # newer lab sheet with "krvný obraz" on page one and "skupina" on
-            # page three). The AND filter above is unchanged.
-            # bounded like the snippet scan: the first SAME_PAGE_MAX_TERMS terms
-            page_terms = list(dict.fromkeys(terms))[:SAME_PAGE_MAX_TERMS]
-            if len(page_terms) >= 2:
-                same_page = " AND ".join("dp.extracted_text LIKE ?" for _ in page_terms)
-                score_parts.append(
-                    "(CASE WHEN EXISTS (SELECT 1 FROM document_pages dp "
-                    f"WHERE dp.document_id = documents.id AND {same_page}) "
-                    f"THEN {SAME_PAGE_WEIGHT} ELSE 0 END)"
-                )
-                score_params.extend(f"%{t}%" for t in page_terms)
-
-        if query.institution:
-            conditions.append("institution = ?")
-            params.append(query.institution)
-
-        if query.category:
-            conditions.append("category = ?")
-            params.append(query.category.value)
-
-        if query.date_from:
-            conditions.append("document_date >= ?")
-            params.append(query.date_from.isoformat())
-
-        if query.date_to:
-            conditions.append("document_date <= ?")
-            params.append(query.date_to.isoformat())
-
-        conditions.append("deleted_at IS NULL")
-        conditions.append(HOLDING_VISIBLE_SQL)  # #950 phase 3: never one document twice
-        where = " AND ".join(conditions)
+        where, params, score_parts, score_params = _search_sql(query, patient_id)
 
         if score_parts:
             score_expr = " + ".join(score_parts)
@@ -334,6 +254,18 @@ class DocumentMixin:
         async with self.db.execute(sql, all_params) as cursor:
             rows = await cursor.fetchall()
             return [d for r in rows if (d := _safe_row_to_document(r)) is not None]
+
+    async def count_search_documents(self, query: SearchQuery, *, patient_id: str) -> int:
+        """Count every document ``search_documents`` would match, ignoring
+        ``limit`` / ``offset`` (#1256 N1). Same WHERE (``_search_sql``): text
+        AND-terms, institution, category, document dates, soft delete and
+        ``HOLDING_VISIBLE_SQL``, scoped to the patient."""
+        where, params, _score_parts, _score_params = _search_sql(query, patient_id)
+        async with self.db.execute(
+            f"SELECT COUNT(*) AS cnt FROM documents WHERE {where}", params
+        ) as cursor:
+            row = await cursor.fetchone()
+            return row["cnt"] if row else 0
 
     async def delete_document(self, doc_id: int, *, patient_id: str | None = None) -> bool:
         """Soft-delete a document by local ID. Returns True if updated."""
@@ -1049,3 +981,94 @@ class DocumentMixin:
         ) as cursor:
             rows = await cursor.fetchall()
             return [d for r in rows if (d := _safe_row_to_document(r)) is not None]
+
+
+def _search_sql(
+    query: SearchQuery, patient_id: str
+) -> tuple[str, list[str | int], list[str], list[str | int]]:
+    """The ONE builder of the search WHERE clause (#1256 N1): shared by
+    ``search_documents`` and ``count_search_documents`` so the count can
+    never drift from the search. Returns (where, where params, relevance
+    score parts, score params)."""
+    conditions: list[str] = ["patient_id = ?"]
+    params: list[str | int] = [patient_id]
+    score_parts: list[str] = []
+    score_params: list[str | int] = []
+
+    # Searchable fields with weights (higher = more relevant)
+    search_fields = [
+        ("filename", 3),
+        ("original_filename", 3),
+        ("institution", 3),
+        ("description", 3),
+        ("ai_summary", 2),
+        ("ai_tags", 1),
+        ("structured_metadata", 1),
+        # Page text (OCR cache / curated sidecars, #603): a report is found
+        # by what it says, not only by its name and summary.
+        (
+            "EXISTS (SELECT 1 FROM document_pages dp "
+            "WHERE dp.document_id = documents.id AND dp.extracted_text",
+            1,
+        ),
+    ]
+
+    def _like(field: str) -> str:
+        return f"{field} LIKE ?)" if field.startswith("EXISTS") else f"{field} LIKE ?"
+
+    if query.text:
+        # Split into terms — all must match somewhere (AND semantics).
+        # Use LIKE for substring matching — works reliably on both SQLite
+        # and Turso/libSQL (FTS5 content-sync triggers are unreliable on
+        # Turso and FTS5 tokenization misses CamelCase substrings).
+        terms = query.text.split()
+        for term in terms:
+            like_param = f"%{term}%"
+            field_checks = " OR ".join(_like(f) for f, _ in search_fields)
+            conditions.append(f"({field_checks})")
+            params.extend([like_param] * len(search_fields))
+
+        # Relevance score: sum of weights for each field that matches
+        # any term. Higher score = more relevant.
+        # Score params are separate because they bind to SELECT clause
+        # placeholders, which precede WHERE clause placeholders.
+        for field, weight in search_fields:
+            term_cases = " OR ".join(_like(field) for _ in terms)
+            score_parts.append(f"(CASE WHEN ({term_cases}) THEN {weight} ELSE 0 END)")
+            score_params.extend(f"%{t}%" for t in terms)
+        # #1071: a multi-term query ranks a document whose ONE page holds
+        # every term above one whose terms are scattered over pages and
+        # fields ("krvn skupi": the page printing the blood group, not a
+        # newer lab sheet with "krvný obraz" on page one and "skupina" on
+        # page three). The AND filter above is unchanged.
+        # bounded like the snippet scan: the first SAME_PAGE_MAX_TERMS terms
+        page_terms = list(dict.fromkeys(terms))[:SAME_PAGE_MAX_TERMS]
+        if len(page_terms) >= 2:
+            same_page = " AND ".join("dp.extracted_text LIKE ?" for _ in page_terms)
+            score_parts.append(
+                "(CASE WHEN EXISTS (SELECT 1 FROM document_pages dp "
+                f"WHERE dp.document_id = documents.id AND {same_page}) "
+                f"THEN {SAME_PAGE_WEIGHT} ELSE 0 END)"
+            )
+            score_params.extend(f"%{t}%" for t in page_terms)
+
+    if query.institution:
+        conditions.append("institution = ?")
+        params.append(query.institution)
+
+    if query.category:
+        conditions.append("category = ?")
+        params.append(query.category.value)
+
+    if query.date_from:
+        conditions.append("document_date >= ?")
+        params.append(query.date_from.isoformat())
+
+    if query.date_to:
+        conditions.append("document_date <= ?")
+        params.append(query.date_to.isoformat())
+
+    conditions.append("deleted_at IS NULL")
+    conditions.append(HOLDING_VISIBLE_SQL)  # #950 phase 3: never one document twice
+    where = " AND ".join(conditions)
+    return where, params, score_parts, score_params

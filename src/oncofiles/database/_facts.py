@@ -15,6 +15,12 @@ import json
 import logging
 
 from oncofiles import fact_identity
+from oncofiles.database._calendar_sources import (
+    NOT_CANCELLED_SQL,
+    TIMELINE_ENCOUNTER_COLUMNS,
+    TIMELINE_ENCOUNTER_JOIN,
+    calendar_extras,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +36,12 @@ _LINK_TABLES = {
     "conversation": ("conversation_entries", "id"),
 }
 PROTECTED_VERIFICATION = fact_identity.PROTECTED  # ("verified", "corrected")
+# #1388: who last reviewed a fact (``fact_labels.review_channel``), for the
+# verification label; fact_series_v has no such column, so it is read per row
+_REVIEWED_BY_SQL = (
+    "(SELECT c.updated_by FROM clinical_records c "
+    "WHERE c.id = s.id AND c.patient_id = s.patient_id) AS updated_by"
+)
 EXTRACT_SOURCE = "curated-extract"
 # extracted_by prefix of the LLM extractor of the non-lab kinds (#726). Its
 # biomarker / lesion rows in clinical_records belong to that extractor: the
@@ -43,12 +55,27 @@ LLM_CLINICAL_FAMILY = "llm-clinical"
 # the unverified metric and the shadow comparison never see them.
 LLM_LAB_FAMILY = "llm-lab"
 LLM_FAMILIES = (LLM_CLINICAL_FAMILY, LLM_LAB_FAMILY)
+# extracted_by prefix of device-measured facts (#1304, ``device_store``):
+# ``device:<source>``. They have no source document: the rule re-extraction
+# never sees them (it works per document), and corroboration, date-conflict
+# checks and the unverified metric leave them out like the LLM families.
+DEVICE_FAMILY = "device:"
+# extracted_by prefix of facts an AI assistant entered through the user tool
+# ``add_clinical_record`` (#1387): ``assistant:<client kind>`` (the kind from the
+# verified token, ``persistent_oauth.caller_client_kind``). Stored unverified;
+# no rule writer owns them, so the rule re-extraction never deletes them and
+# corroboration, date-conflict checks and the unverified metric (re-OCR
+# selection) never see them.
+ASSISTANT_FAMILY = "assistant:"
 
 
 def not_llm_sql(column: str = "extracted_by") -> str:
     """SQL condition: a row of the rule parsers (or manual / legacy), not of an
-    LLM writer family."""
-    return " AND ".join(f"COALESCE({column}, '') NOT LIKE '{f}%'" for f in LLM_FAMILIES)
+    LLM writer family, a device (#1304) nor the assistant (#1387)."""
+    return " AND ".join(
+        f"COALESCE({column}, '') NOT LIKE '{f}%'"
+        for f in (*LLM_FAMILIES, DEVICE_FAMILY, ASSISTANT_FAMILY)
+    )
 
 
 _NOT_LLM = not_llm_sql()
@@ -203,7 +230,7 @@ class FactsMixin:
     async def fact_code_vocabulary(self) -> list[dict]:
         async with self.db.execute(
             "SELECT code, category, name_sk, name_en, unit_canonical, aliases, unit_conversions, "
-            "plausible_low, plausible_high "
+            "plausible_low, plausible_high, loinc "
             "FROM fact_codes"
         ) as cur:
             rows = _rows(await cur.fetchall())
@@ -474,6 +501,26 @@ class FactsMixin:
         ) as cur:
             return _rows(await cur.fetchall())
 
+    async def fact_evidence_rows(
+        self, *, patient_id: str, document_ids: list[int]
+    ) -> dict[int, dict]:
+        """``{fact id: {"evidence", "unit"}}`` of the active rule facts of the
+        given documents of this patient (the LLM families excluded, like
+        ``fact_verification_rows``). Read only for the in-memory masked
+        value-mismatch diagnostics of the lab preview / scorecard."""
+        ids = [int(d) for d in document_ids if d is not None]
+        if not ids:
+            return {}
+        marks = ", ".join("?" * len(ids))
+        async with self.db.execute(
+            "SELECT id, evidence, unit FROM clinical_records "
+            f"WHERE patient_id = ? AND deleted_at IS NULL AND code IS NOT NULL AND {_NOT_LLM} "
+            f"AND source_document_id IN ({marks})",
+            (patient_id, *ids),
+        ) as cur:
+            return {r["id"]: {"evidence": r["evidence"], "unit": r["unit"]}
+                    for r in _rows(await cur.fetchall())}  # fmt: skip
+
     async def coded_facts_outside_family(
         self, *, patient_id: str, document_id: int, family: str
     ) -> list[dict]:
@@ -642,14 +689,21 @@ class FactsMixin:
         """``timeline_v`` rows, newest first, each with ``flag_source`` (#929:
         ``printed`` | ``generic`` | None). The view has no metadata column, so a
         flagged fact row reads its fact's metadata through a same-patient join;
-        the view itself is unchanged."""
+        the view itself is unchanged.
+
+        #1317: an ``encounter`` row reads its encounter the same way: a visit
+        imported from a chosen Google Calendar gets ``source: "calendar"``,
+        ``location`` and ``end_at`` (``calendar_extras``), and a cancelled
+        calendar event (kept, marked ``cancelled``) is left out."""
         from oncofiles.fact_labels import flag_source  # fact_labels imports this module
 
         sql = (
-            "SELECT t.*, cr.metadata_json AS _flag_meta FROM timeline_v t "
+            f"SELECT t.*, cr.metadata_json AS _flag_meta, {TIMELINE_ENCOUNTER_COLUMNS} "
+            "FROM timeline_v t "
             "LEFT JOIN clinical_records cr ON t.entity = 'fact' AND t.flag IS NOT NULL "
             "AND cr.id = t.entity_id AND cr.patient_id = t.patient_id "
-            "WHERE t.patient_id = ? AND t.at IS NOT NULL"
+            f"{TIMELINE_ENCOUNTER_JOIN} "
+            f"WHERE t.patient_id = ? AND t.at IS NOT NULL AND {NOT_CANCELLED_SQL}"
         )
         params: list = [patient_id]
         if exclude_entities:
@@ -670,6 +724,7 @@ class FactsMixin:
             rows = _rows(await cur.fetchall())
         for r in rows:
             r["flag_source"] = flag_source(r.get("flag"), r.pop("_flag_meta", None))
+            calendar_extras(r)
         return rows
 
     async def has_timeline_facts(
@@ -736,7 +791,8 @@ class FactsMixin:
     ) -> list[dict]:
         sql = (
             "SELECT s.*, d.title AS source_title, d.document_date AS source_date, "
-            "d.source_url, COALESCE(o.code, d.institution) AS institution FROM fact_series_v s "
+            "d.source_url, COALESCE(o.code, d.institution) AS institution, "
+            f"{_REVIEWED_BY_SQL} FROM fact_series_v s "
             "LEFT JOIN documents d ON d.id = s.source_document_id AND d.patient_id = s.patient_id "
             "LEFT JOIN organizations o ON o.id = d.organization_id "
             f"WHERE s.patient_id = ? AND s.code IN ({','.join('?' * len(codes))})"
@@ -819,8 +875,8 @@ class FactsMixin:
 
     async def facts_of_document(self, *, patient_id: str, document_id: int) -> list[dict]:
         async with self.db.execute(
-            "SELECT * FROM fact_series_v WHERE patient_id = ? AND source_document_id = ? "
-            "ORDER BY page_number, id",
+            f"SELECT s.*, {_REVIEWED_BY_SQL} FROM fact_series_v s "
+            "WHERE s.patient_id = ? AND s.source_document_id = ? ORDER BY s.page_number, s.id",
             (patient_id, document_id),
         ) as cur:
             return _rows(await cur.fetchall())
@@ -907,6 +963,72 @@ class FactsMixin:
             (patient_id,),
         ) as cur:
             return [(str(r["document_date"])[:10], r["id"]) for r in _rows(await cur.fetchall())]
+
+    async def past_visit_rows(
+        self, *, patient_id: str, before: str, limit: int = 200
+    ) -> list[dict]:
+        """Past ``encounter`` rows of ``timeline_v`` (planned and cancelled ones
+        never count) on or before ``before``, newest first, each with the words
+        that name its place: ``org_code``, ``org_name``, ``dept_code``,
+        ``dept_name`` (same-patient encounter, shared organisation and
+        department rows) and ``doc_institution`` (its source document's
+        institution) (#1258 follow-up: the last visit of one department)."""
+        sql = (
+            f"SELECT t.*, {TIMELINE_ENCOUNTER_COLUMNS}, "
+            "o.code AS org_code, o.name AS org_name, dp.code AS dept_code, "
+            "dp.name AS dept_name, doc.institution AS doc_institution "
+            "FROM timeline_v t "
+            f"{TIMELINE_ENCOUNTER_JOIN} "
+            "LEFT JOIN organizations o ON o.id = enc.organization_id "
+            "LEFT JOIN departments dp ON dp.id = enc.department_id "
+            "LEFT JOIN documents doc ON doc.id = t.source_document_id "
+            "AND doc.patient_id = t.patient_id "
+            "WHERE t.patient_id = ? AND t.kind = 'encounter' AND t.at IS NOT NULL "
+            f"AND t.at <= ? AND {NOT_CANCELLED_SQL} ORDER BY t.at DESC LIMIT ?"
+        )
+        async with self.db.execute(sql, (patient_id, before + "~", limit)) as cur:
+            rows = _rows(await cur.fetchall())
+        for r in rows:
+            calendar_extras(r)
+        return rows
+
+    async def visit_brief_documents(self, *, patient_id: str, window_start: str) -> list[dict]:
+        """Visible documents of one patient dated on or after ``window_start``
+        or received (``created_at``) on or after it, newest first (#1258), with
+        the columns ``source_refs.build`` reads."""
+        from oncofiles.database._documents import HOLDING_VISIBLE_SQL
+
+        async with self.db.execute(
+            "SELECT id, title, filename, category, document_date, created_at, gdrive_id, "
+            "file_id, structured_metadata FROM documents WHERE patient_id = ? "
+            f"AND deleted_at IS NULL AND {HOLDING_VISIBLE_SQL} "
+            "AND (document_date >= ? OR created_at >= ?) "
+            "ORDER BY COALESCE(document_date, substr(created_at, 1, 10)) DESC, id DESC",
+            (patient_id, window_start, window_start),
+        ) as cur:
+            return _rows(await cur.fetchall())
+
+    async def curated_review_documents(self, *, patient_id: str) -> list[dict]:
+        """One patient's live curated rows held for a person's review (the
+        dashboard's ``review_needed``, decided by ``document_stage``), newest
+        first, with the columns ``source_refs.build`` reads (#1258)."""
+        from oncofiles import document_stage
+
+        async with self.db.execute(
+            "SELECT id, title, filename, category, document_date, gdrive_id, file_id, "
+            "structured_metadata FROM documents WHERE patient_id = ? AND deleted_at IS NULL "
+            "AND file_id LIKE 'gdrive:%' ORDER BY document_date DESC, id DESC",
+            (patient_id,),
+        ) as cur:
+            rows = _rows(await cur.fetchall())
+        return [
+            r
+            for r in rows
+            if document_stage.attention_reason(
+                file_id=r["file_id"], structured_metadata=r["structured_metadata"]
+            )
+            == document_stage.REASON_REVIEW_NEEDED
+        ]
 
     async def timeline_days(self, *, patient_id: str) -> list[str]:
         """The distinct days of one patient's ``timeline_v`` rows (documents,
@@ -999,7 +1121,7 @@ class FactsMixin:
             "SELECT s.id, s.code, s.category, s.label_original, s.effective_at, s.value_num, "
             "s.value_text, s.unit, s.value_canonical, s.unit_canonical, s.ref_range_low, "
             "s.ref_range_high, s.flag, s.verification, s.source_document_id, s.page_number, "
-            "s.metadata_json, f.fhir_id, f.extracted_by, "
+            "s.metadata_json, f.fhir_id, f.extracted_by, f.updated_by, "
             "COALESCE(o.code, d.institution) AS institution FROM fact_series_v s "
             "JOIN clinical_records f ON f.id = s.id AND f.patient_id = s.patient_id "
             "LEFT JOIN documents d ON d.id = s.source_document_id AND d.patient_id = s.patient_id "
@@ -1195,11 +1317,13 @@ class FactsMixin:
         return out
 
     async def has_coded_facts(self, *, patient_id: str, categories: list[str]) -> bool:
-        """Whether the facts model holds coded values of these categories."""
+        """Whether the facts model holds coded document values of these
+        categories. Device values (#1304) do not count: a patient with only a
+        connected scale keeps the legacy lab readers' ``lab_values`` table."""
         row = await self._one(
             "SELECT 1 AS ok FROM clinical_records WHERE patient_id = ? AND deleted_at IS NULL "
             f"AND code IS NOT NULL AND record_type IN ({','.join('?' * len(categories))}) "
-            "LIMIT 1",
+            f"AND COALESCE(extracted_by, '') NOT LIKE '{DEVICE_FAMILY}%' LIMIT 1",
             (patient_id, *categories),
         )
         return row is not None

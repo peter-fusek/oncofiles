@@ -49,6 +49,11 @@ _RULES: tuple[tuple[str, re.Pattern], ...] = tuple(
         # visit transcripts (curated/transcript.py)
         ("transcript_no_folder", r"^transcript, but README §2 has no Transcript folder"),
         ("transcript_no_date", r"^transcript without a (clear )?date"),
+        # rehabilitation / exercise videos (curated/video.py)
+        ("video_no_folder", r"^video, but README §2 has no Video folder"),
+        ("video_no_date", r"^video without a (clear |recording )?date"),
+        ("video_too_large", r"^video larger than \d+ MB"),
+        ("video_unreadable", r"^video file is not a readable"),
     )
 )
 KNOWN_CODES = frozenset(code for code, _ in _RULES) | {OTHER}

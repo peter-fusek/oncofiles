@@ -81,6 +81,7 @@ from datetime import UTC, date, datetime, timedelta
 
 from oncofiles import chat_trace, cloud_guard, source_refs
 from oncofiles.chat import clock, dates, grounding, language, prompts, router
+from oncofiles.chat import monitor as chat_monitor
 from oncofiles.chat import tools as chat_tools
 from oncofiles.chat import trace as turn_trace
 from oncofiles.chat.scope import chat_scope
@@ -281,6 +282,21 @@ def validate(messages, lang) -> list[dict] | None:
     return out
 
 
+def monitor_channel(principal) -> str | None:
+    """The monitoring channel of a turn (#1026): ``signal`` or ``dashboard``;
+    None for the background scorecard, which is never counted."""
+    p = principal if isinstance(principal, str) else ""
+    if _background() or p.startswith(SCORECARD_PRINCIPAL_PREFIX):
+        return None
+    return "signal" if p.startswith(SIGNAL_PRINCIPAL_PREFIX) else "dashboard"
+
+
+def _monitored(channel: str | None, event: ChatEvent) -> ChatEvent:
+    """Record a turn's end event in the in-memory monitor, return it unchanged."""
+    chat_monitor.record_end(channel, event.type, event.data)
+    return event
+
+
 def _error(code: str, lang: str) -> ChatEvent:
     texts = prompts.ERRORS.get(code, prompts.ERRORS["internal_error"])
     return ChatEvent("error", {"code": code, "message": prompts.phrase(texts, lang)})
@@ -304,6 +320,8 @@ async def answer(
     ``lang`` (the UI or adapter language) is only the fallback for a question
     whose language ``language.detect`` cannot tell."""
     lang_ok = lang if lang in prompts.LANGS else "en"
+    # #1026 monitoring: the end event of every person's turn (never the scorecard)
+    channel = monitor_channel(principal)
     clean = validate(messages, lang)
     if (
         clean is None
@@ -312,7 +330,7 @@ async def answer(
         or not isinstance(principal, str)
         or not principal
     ):
-        yield _error("invalid_request", lang_ok)
+        yield _monitored(channel, _error("invalid_request", lang_ok))
         return
     answer_lang, detected = answer_language(clean[-1]["content"], lang)
     interactive = not _background()
@@ -323,10 +341,10 @@ async def answer(
     # From here to the adds there is no await: check and take are atomic on
     # the one event loop.
     if principal in _running or (interactive and patient_id in _running_patients):
-        yield _error("busy", answer_lang)
+        yield _monitored(channel, _error("busy", answer_lang))
         return
     if _turns.get(day_key, 0) >= limit:
-        yield _error("daily_limit", answer_lang)
+        yield _monitored(channel, _error("daily_limit", answer_lang))
         return
     _turns[day_key] = _turns.get(day_key, 0) + 1
     _running.add(principal)
@@ -336,14 +354,20 @@ async def answer(
     task = asyncio.create_task(
         _turn(db, patient_id, principal, clean, answer_lang, detected, queue.put_nowait)
     )
+    ended = False
     try:
         while True:
             event = await queue.get()
             if event is None:
                 break
+            if not ended and event.type in ("done", "error"):
+                ended = True
+                _monitored(channel, event)
             yield event
         await task
     finally:
+        if not ended:
+            chat_monitor.record_cancelled(channel)
         if not task.done():
             task.cancel()
         _running.discard(principal)
@@ -421,6 +445,10 @@ async def _frame(db, pid: str) -> Frame:
     )
     for terms in [*vocab.institutions.values(), *vocab.codes.values()]:
         allowed |= router.name_tokens(*terms)
+    # #1353: the patient's own exercises route an exercise question, and their
+    # names ("Dead Bug") are never read as another person's name
+    vocab.exercises = router.exercise_names(await db.list_exercise_prescriptions(patient_id=pid))
+    allowed |= router.name_tokens(*vocab.exercises)
     vocab.allowed_names = allowed
     vocab.doc_days = await db.document_days(patient_id=pid)
     vocab.event_days = await db.timeline_days(patient_id=pid)
@@ -683,12 +711,24 @@ def list_preview(
     if not isinstance(docs, list) or len(docs) <= rows:
         return result, 0
     shown = sorted(docs, key=_doc_order, reverse=True)[:rows]
-    data = {**result.data, "documents": shown, "total": len(shown)}
+    # the paging fields of #1256 describe the fetched page, not this preview:
+    # left out, so the preview shows exactly what it did before
+    data = {k: v for k, v in result.data.items() if k not in _PAGING_KEYS}
+    data.update({"documents": shown, "total": len(shown)})
     text = chat_tools.render(result.name, chat_tools.model_data(data), result.args)
     trimmed = chat_tools.ToolResult(
         result.name, result.args, True, data, text, normalized=result.normalized
     )
     return trimmed, len(docs) - len(shown)
+
+
+def exercise_count(result: chat_tools.ToolResult) -> int:
+    """Exercises an ``exercise_program`` result lists (0 for any other result,
+    an error or an empty program)."""
+    if result.name != "exercise_program" or not result.ok or not isinstance(result.data, dict):
+        return 0
+    count = result.data.get("count")
+    return count if isinstance(count, int) and not isinstance(count, bool) else 0
 
 
 async def _router_path(db, frame, plan, question, history, today, stats, emit, answer_lang):
@@ -708,6 +748,15 @@ async def _router_path(db, frame, plan, question, history, today, stats, emit, a
             results.append(
                 await _tool(db, "document_detail", {"document_id": doc_id}, stats, emit, frame)
             )
+        if name == "exercise_program" and "body_region" in args and not exercise_count(result):
+            # #1353: nothing for the asked body part: the whole program, so the
+            # answer can say so and name what the program does hold
+            unfiltered = {k: v for k, v in args.items() if k != "body_region"}
+            results.append(await _tool(db, name, unfiltered, stats, emit, frame))
+    if plan.intent == "exercises" and not any(exercise_count(r) for r in results):
+        # #1353: no exercise program in the records: the transparent not-found
+        turn_trace.record("exercises", found=False)
+        return "", results, _no_regenerate, []
     blocks = "\n\n".join(prompts.data_block(r.name, r.args, r.text) for r in results)
     matches = ""
     extra_sources: list[str] = []
@@ -725,6 +774,8 @@ async def _router_path(db, frame, plan, question, history, today, stats, emit, a
     system = prompts.router_system(frame.patient_name, today, answer_lang)
     if matches:
         system += "\n\n" + prompts.DATE_ANSWER_NOTE
+    if plan.intent == "exercises":
+        system += "\n\n" + prompts.EXERCISE_ANSWER_NOTE
     if stats.list_trimmed:
         system += "\n\n" + prompts.list_preview_note(router.LIST_PREVIEW_ROWS)
         turn_trace.record("list_preview", rows_hidden=stats.rows_hidden)
@@ -759,7 +810,9 @@ def _parse_action(raw: str) -> dict | None:
     return None
 
 
-_COUNT_KEYS = frozenset({"total", "count", "duplicates_removed"})
+# #1256 N1: list paging fields (counts and flags, never data)
+_PAGING_KEYS = frozenset({"total_matches", "has_more", "next_offset", "paging_note"})
+_COUNT_KEYS = frozenset({"total", "count", "duplicates_removed"}) | _PAGING_KEYS
 
 
 def _has_data(obj) -> bool:
@@ -1565,6 +1618,11 @@ async def _turn(
                 stats.route, stats.result = "refused", "refused"
                 turn_trace.record("route", route="refused", reason="other_person")
                 shown = prompts.REFUSE_OTHER_PERSON[phrase_lang]
+            elif router.clinical_advice(question):
+                # #1249: a clinical judgement or advice, refused with no model call
+                stats.route, stats.result = "refused", "refused"
+                turn_trace.record("route", route="refused", reason="clinical_advice")
+                shown = prompts.REFUSE_CLINICAL_ADVICE[phrase_lang]
             else:
                 stats.dates_parsed = len(dates.parse(question, today, frame.vocab.data_days()))
                 plan = router.route(question, frame.vocab, today, detected)

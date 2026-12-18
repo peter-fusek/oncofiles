@@ -282,6 +282,41 @@ class CuratedMixin(DatabaseBase):
             row["id"] if isinstance(row, dict) else row[0], patient_id=patient_id
         )
 
+    async def list_scorecards(
+        self,
+        *,
+        patient_id: str,
+        label: str | None = None,
+        kind: str | None = None,
+        limit: int = 10,
+    ) -> list[dict]:
+        """Stored scorecard rows of one patient, newest first, any status
+        (running / interrupted / failed included). ``label``: only rows whose
+        report label equals it exactly; ``kind``: ``extraction`` (also rows
+        without a ``kind``, like ``get_last_scorecard``), ``classification``
+        or ``chat``. Each row goes through ``get_curated_run`` (patient filter
+        again + the #805 report redaction). Reports hold aggregates only."""
+        where = ["patient_id = ?", "trigger = 'scorecard'"]
+        params: list = [patient_id]
+        if label is not None:
+            where.append("json_extract(report_json, '$.label') = ?")
+            params.append(label)
+        if kind is not None:
+            where.append("COALESCE(json_extract(report_json, '$.kind'), 'extraction') = ?")
+            params.append(kind)
+        params.append(max(1, min(int(limit), 50)))
+        async with self.db.execute(
+            f"SELECT id FROM curated_runs WHERE {' AND '.join(where)} ORDER BY id DESC LIMIT ?",
+            tuple(params),
+        ) as cursor:
+            ids = [r["id"] if isinstance(r, dict) else r[0] for r in await cursor.fetchall()]
+        out = []
+        for rid in ids:  # sequential: one DB connection
+            row = await self.get_curated_run(rid, patient_id=patient_id)
+            if row is not None:
+                out.append(row)
+        return out
+
     async def get_last_reocr_job(self, *, patient_id: str) -> dict | None:
         """The newest re-OCR or verify-only re-read job row (#667, #678) with its
         report: survives a restart, and a job cut by one is reported

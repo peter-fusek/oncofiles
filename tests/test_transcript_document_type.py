@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import ast
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from oncofiles import source_refs, vocab
+from oncofiles import config, source_refs, vocab
 from oncofiles.chat import core
 from oncofiles.curated import indexer, review_codes, transcript, verifier
 from oncofiles.curated import verifier_clinical as vc
@@ -44,6 +44,16 @@ README_T = README.replace(
     f"| `{FOLDER}` | `Transcript` | Visit transcripts |\n| `other — ostatné` |",
 )
 
+
+@pytest.fixture(autouse=True)
+def _no_file_day_fallback(monkeypatch):
+    """These tests pin the rules before the last-resort file day (2026-12-17);
+    ``tests/test_transcript_date_stamp_file_day.py`` covers that rule."""
+    from oncofiles import config as _config
+
+    monkeypatch.setattr(_config, "TRANSCRIPT_FILE_DAY", False)
+
+
 YEAR, MONTH, DAY = 2031, 12, 2
 VISIT = date(YEAR, MONTH, DAY)
 VISIT_ISO = VISIT.isoformat()
@@ -54,7 +64,12 @@ TODAY = NOW.date()
 FILED = f"{VISIT_COMPACT}-JanaNovakova-NOU-Transcript-Kovacova-Unknown.txt"
 STAMPS = ("00:00:00", "00:00:12", "00:01:05")
 PAGES = (FIRST_PAGE := 1, FIRST_PAGE + 1)
-TALK = ("Dobrý deň, ako sa cítite?", "Lepšie, ďakujem.", "Kontrola znova o mesiac.")
+# The institution and the doctor are SAID (N3: a README token nobody said is Unknown).
+TALK = (
+    "Dobrý deň, ako sa cítite?",
+    "Lepšie, ďakujem.",
+    "Kontrola znova o mesiac, tu na NOU, doktorka Kováčová.",
+)
 
 
 def talk(stamps=("00:00:00", "00:00:12", "00:01:05"), *, first: str | None = None) -> str:
@@ -79,6 +94,13 @@ def test_speaker_and_bracket_transcripts_are_detected():
     assert transcript.is_transcript("export.txt", brackets)
     crlf = chr(0xFEFF) + talk().replace("\n", "\r\n")  # a Windows export with a BOM
     assert transcript.is_transcript("export.TXT", crlf)
+    # time first, then the speaker (another app's export)
+    time_first = "\n".join(
+        f"{s} Speaker {i % 2 + 1}\n{said}\n"
+        for i, (s, said) in enumerate(zip(STAMPS, TALK, strict=True))
+    )
+    assert transcript.is_transcript("export.txt", time_first)
+    assert transcript.markers(time_first) == transcript.markers(talk())
 
 
 @pytest.mark.parametrize(
@@ -91,6 +113,8 @@ def test_speaker_and_bracket_transcripts_are_detected():
         ("navsteva.pdf", talk()),  # not a text source
         ("navsteva.csv", talk()),  # a table export, not a note
         ("navsteva.txt", "\n".join(f"Speaker 1 {s} text" for s in STAMPS)),  # text on it
+        ("navsteva.txt", "\n".join(f"{s} Speaker 1 text" for s in STAMPS)),  # same, time first
+        ("lieky.txt", "07:10 kvapky\n13:40 kvapky\n21:05 kvapky\n"),  # clock times, no speaker
     ],
 )
 def test_other_texts_are_not_transcripts(name, text):
@@ -135,6 +159,59 @@ def test_no_usable_date_keeps_it_for_review():
         assert review_codes.code_of(why) == "transcript_no_date"
 
 
+# ── a recording app's name with month and day only ──────────────────────
+
+MD_NAME = f"{MONTH:02d}-{DAY:02d} Lekarska konzultacia-transcript.txt"
+SEEN = date(YEAR, MONTH, DAY + 6)  # the file's own day, six days after the visit
+WINDOW = timedelta(days=transcript.NAME_MD_MAX_AGE_DAYS)
+
+
+@pytest.mark.parametrize(
+    ("name", "seen", "expected"),
+    [
+        (MD_NAME, SEEN, VISIT_ISO),  # month-day; day-month would be months earlier
+        (MD_NAME.replace("-", ".", 1), SEEN, VISIT_ISO),  # a dot between them
+        (MD_NAME, VISIT, VISIT_ISO),  # exported the same day
+        (MD_NAME, VISIT + WINDOW, VISIT_ISO),  # the last day of the window, across the year
+        (MD_NAME, VISIT + WINDOW + timedelta(days=1), None),  # too long ago to be sure
+        (MD_NAME, date(YEAR, MONTH, DAY - 1), None),  # only last year's day is not after it
+        (MD_NAME, None, None),  # no file time
+        ("11-12 Kontrola.txt", date(YEAR, 12, 12), None),  # both readings fit: never a pick
+        ("25-12 Kontrola.txt", date(YEAR, 12, 28), f"{YEAR}-12-25"),  # only day-month is a day
+        ("31-02 Kontrola.txt", date(YEAR, 3, 3), None),  # no such day either way
+        (f"Kontrola {MONTH:02d}-{DAY:02d}.txt", SEEN, None),  # not at the start of the name
+        (f"{MONTH:02d}-{DAY:02d}-{YEAR} Kontrola.txt", SEEN, None),  # part of a longer date
+        (f"{MONTH:02d}-{DAY:02d}Kontrola.txt", SEEN, None),  # glued to the title
+    ],
+)
+def test_a_month_and_day_name_gets_its_year_only_when_unambiguous(name, seen, expected):
+    assert transcript.name_month_day(name, seen) == expected
+
+
+def test_assess_uses_the_file_time_only_for_a_month_and_day_name(monkeypatch):
+    modified = f"{SEEN.isoformat()}T10:00:00.000Z"
+    a = transcript.assess(contract(), MD_NAME, talk(), today=TODAY, modified=modified)
+    assert a.doc_date == VISIT_ISO and a.reasons == () and a.year_from_file_time
+    # a printed date still wins and is never mixed with the name rule
+    full = transcript.assess(
+        contract(), MD_NAME, talk(first=f"Dátum: {OTHER_ISO}"), today=TODAY, modified=modified
+    )
+    assert full.doc_date == OTHER_ISO and not full.year_from_file_time
+    # the file time is never later than today
+    early = date(YEAR, MONTH, DAY - 1)
+    assert (
+        transcript.assess(contract(), MD_NAME, talk(), today=early, modified=modified).doc_date
+        is None
+    )
+    for kwargs in ({}, {"modified": ""}, {"modified": "yesterday"}):  # no usable file time
+        none = transcript.assess(contract(), MD_NAME, talk(), today=TODAY, **kwargs)
+        assert none.doc_date is None and not none.year_from_file_time
+        assert [review_codes.code_of(r) for r in none.reasons] == ["transcript_no_date"]
+    monkeypatch.setattr(config, "TRANSCRIPT_NAME_MONTH_DAY", False)
+    off = transcript.assess(contract(), MD_NAME, talk(), today=TODAY, modified=modified)
+    assert off.doc_date is None and not off.year_from_file_time
+
+
 def test_a_name_and_a_line_that_agree_count_once():
     text = talk(first=f"Dátum: {DAY}. {MONTH}. {YEAR}")
     assert transcript.transcript_date(f"{VISIT_COMPACT}.txt", text) == (VISIT_ISO, None)
@@ -176,7 +253,8 @@ def test_classify_takes_only_readme_tokens_and_ignores_type_date_confidence():
     raw = {"doc_type": "Report", "doc_date": OTHER_ISO, "institution": "Nemocnica Testova",
            "doctor": "MUDr. Eva Hruškova", "hospital": "OKB", "subject": "kontrola po liecbe",
            "confidence": 0.1, "multiple_documents": True}  # fmt: skip
-    cls = transcript.classify(contract(), raw, talk(), doc_date=VISIT_ISO)
+    text = talk() + "\nSpeaker 2 00:02:00\nPani doktorka Hrušková to pozrie.\n"
+    cls = transcript.classify(contract(), raw, text, doc_date=VISIT_ISO)
     assert not cls.review_needed and cls.reasons == []
     assert cls.doc_type == "Transcript" and cls.additions == []
     f = cls.fields
@@ -185,6 +263,69 @@ def test_classify_takes_only_readme_tokens_and_ignores_type_date_confidence():
     assert f.doctor == "Hruskova"  # a README token
     assert f.subject == "KontrolaPoLiecbe"
     assert any("not a README token" in x for x in cls.flags)
+
+
+# ── N3: a README token is kept only when it was heard ───────────────────
+
+QUIET = (
+    "Speaker 1 00:00:00\nDobrý deň.\n\n"
+    "Speaker 2 00:00:12\nLepšie, ďakujem.\n\n"
+    "Speaker 1 00:01:05\nKontrola znova o mesiac.\n"
+)
+
+
+def _cls(raw: dict, text: str):
+    return transcript.classify(contract(), raw, text, doc_date=VISIT_ISO)
+
+
+def test_a_readme_token_nobody_said_is_unknown_with_a_flag():
+    cls = _cls({"institution": "NOU", "hospital": "SampleHospital"}, QUIET)
+    assert not cls.review_needed and cls.reasons == []  # never a review reason
+    assert cls.fields.institution == "Unknown" and cls.fields.hospital == "Unknown"
+    assert transcript.NOT_HEARD_FLAG.format(label="institution", token="NOU") in cls.flags
+    assert transcript.NOT_HEARD_FLAG.format(label="HospitalName", token="SampleHospital") in (
+        cls.flags
+    )
+    assert cls.additions == []
+
+
+@pytest.mark.parametrize("said", ["NOU", "nou", "Nóu", "(NOU)", "na NOU,"])
+def test_a_heard_token_is_kept_whatever_the_case_or_diacritics(said):
+    cls = _cls({"institution": "nou"}, QUIET + f"\nSpeaker 2 00:02:00\nTo je {said}.\n")
+    assert cls.fields.institution == "NOU"  # the README spelling
+    assert not any("not heard" in f for f in cls.flags)
+
+
+@pytest.mark.parametrize("said", ["Sample Hospital", "sample-hospital", "SAMPLEHOSPITAL"])
+def test_a_camelcase_token_said_as_consecutive_words_is_kept(said):
+    cls = _cls({"hospital": "Sample Hospital"}, QUIET + f"\nV nemocnici {said} dnes.\n")
+    assert cls.fields.hospital == "SampleHospital"
+
+
+@pytest.mark.parametrize(
+    "said", ["hospital sample", "sample a hospital", "samplehospitals", "xsample hospital"]
+)
+def test_camelcase_parts_out_of_order_or_inside_a_word_are_not_heard(said):
+    cls = _cls({"hospital": "SampleHospital"}, QUIET + f"\n{said}\n")
+    assert cls.fields.hospital == "Unknown"
+
+
+def test_a_doctor_surname_said_is_kept_and_one_not_said_is_unknown():
+    said = QUIET + "\nSpeaker 2 00:02:00\nPani doktorka KOVÁČOVÁ hovorila.\n"
+    assert _cls({"doctor": "MUDr. Jana Kováčová"}, said).fields.doctor == "Kovacova"
+    cls = _cls({"doctor": "MUDr. Jana Kováčová"}, QUIET)
+    assert cls.fields.doctor == "Unknown"
+    assert transcript.NOT_HEARD_FLAG.format(label="doctor", token="Kovacova") in cls.flags
+    # a declined form is not the surname as said
+    declined = QUIET + "\nU doktorky Kováčovej.\n"
+    assert _cls({"doctor": "MUDr. Jana Kováčová"}, declined).fields.doctor == "Unknown"
+
+
+def test_heard_in_text_rule():
+    assert transcript.token_parts("NOUBratislava") == ["nou", "bratislava"]
+    assert transcript.heard_in_text("NOUBratislava", "v NOU Bratislava")
+    assert not transcript.heard_in_text("NOUBratislava", "Bratislava, NOU")
+    assert not transcript.heard_in_text("NOU", "")
 
 
 def test_classify_keeps_the_other_person_check():
@@ -236,6 +377,17 @@ def test_a_dated_transcript_is_filed_as_transcript():
     assert d.items[src]["parent"] == d.folder[FOLDER] and d.items[src]["name"] == FILED
     assert not any(n.endswith(".txt.md") for n in d.names(d.folder[FOLDER]))  # no sidecar
     assert model.calls == 1
+
+
+def test_a_month_and_day_named_transcript_is_filed_with_a_flag():
+    d = _drive()
+    modified = f"{SEEN.isoformat()}T10:00:00.000Z"
+    src = d.add(MD_NAME, d.folder[INBOX], talk().encode(), modified=modified)
+    r = _run(d, Model())
+    [doc] = r.documents
+    assert doc["result"] == "filed" and doc["to"] == f"{FOLDER}/{FILED}"
+    assert d.items[src]["name"] == FILED
+    assert any(transcript.MONTH_DAY_FLAG in flag for flag in r.flags)
 
 
 def test_the_dry_run_plans_the_same_and_writes_nothing():

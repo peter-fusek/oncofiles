@@ -561,8 +561,8 @@ async def test_demo_twin_has_the_route_shape():
     req = Request({"type": "http", "method": "GET", "path": "/api/demo-data", "headers": []})
     data = json.loads((await server.api_demo_data(req)).body)["dashboard"]
     items = data["chat_suggestions"]["suggestions"]
-    # the real route gives three to five; the scripted demo (#1024) shows six
-    assert 3 <= len(items) <= 6 and all(set(q) == {"sk", "en"} for q in items)
+    # the real route gives three to five; the scripted demo (#1024) shows seven (#1353)
+    assert 3 <= len(items) <= 7 and all(set(q) == {"sk", "en"} for q in items)
     assert data["patients"]["chat_enabled"] is True
 
 
@@ -576,7 +576,9 @@ def test_chat_states_have_shapes_not_only_colour():
 def test_dashboard_csp_is_unchanged():
     assert (
         "default-src 'self'; "
-        "script-src 'self' 'unsafe-inline' https://accounts.google.com; "
+        # security-headers baseline: no 'unsafe-inline' in script-src,
+        # object-src 'none' explicit
+        "script-src 'self' https://accounts.google.com; "
         "script-src-elem 'self' https://accounts.google.com; "
         "script-src-attr 'none'; "
         "style-src 'self' 'unsafe-inline' https://accounts.google.com; "
@@ -590,6 +592,7 @@ def test_dashboard_csp_is_unchanged():
         "https://www.googleapis.com; "
         "frame-src https://accounts.google.com "
         "https://drive.google.com https://docs.google.com; "
+        "object-src 'none'; "
         "frame-ancestors 'self'; "
         "base-uri 'self'; "
         "form-action 'self' https://accounts.google.com; "

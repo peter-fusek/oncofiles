@@ -93,7 +93,9 @@ async def test_loaded_ranges_equal_the_old_constant(db):
         assert plausible_range(row) == (float(expected[0]), float(expected[1])), code
     seeded = {c for c, r in {**vocab.by_code, **vocab.biomarker_by_code}.items()
               if plausible_range(r) is not None}  # fmt: skip
-    assert seeded == set(OLD_PLAUSIBLE)  # no other code got a range
+    # ranges set by later vocabulary migrations (data, #929), never by 094
+    later = {"PSA", "PSA_FREE", "PSA_FREE_RATIO", "TESTO"}  # migration 126 (#1248)
+    assert seeded == set(OLD_PLAUSIBLE) | later  # no other code got a range
 
 
 async def test_migration_is_idempotent_and_keeps_a_maintainer_range(db):

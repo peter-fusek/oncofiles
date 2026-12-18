@@ -67,10 +67,10 @@ def test_templates_link_the_self_hosted_sheet(template):
 
 
 async def test_topic_pages_link_the_self_hosted_sheet():
-    from oncofiles.server import eu_page, oncology_page, onkologia_page, sk_page
+    from oncofiles.server import eu_page, oncology_page, oncology_sk_page, sk_page
 
     pages = (
-        (onkologia_page, "/onkologia"),
+        (oncology_sk_page, "/onkologia"),
         (oncology_page, "/oncology"),
         (eu_page, "/eu"),
         (sk_page, "/sk"),

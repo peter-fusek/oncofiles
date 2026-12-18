@@ -346,6 +346,8 @@ def _row_to_clinical_record(row: Any) -> ClinicalRecord:
         source=row["source"],
         session_id=_safe_get(row, "session_id"),
         caller_identity=_safe_get(row, "caller_identity"),
+        verification=_safe_get(row, "verification"),
+        extracted_by=_safe_get(row, "extracted_by"),
         created_at=_safe_get(row, "created_at"),
         created_by=_safe_get(row, "created_by"),
         updated_at=_safe_get(row, "updated_at"),

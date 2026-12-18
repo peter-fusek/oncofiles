@@ -9,10 +9,12 @@ from fastmcp import Context
 from oncofiles.fact_labels import LLM_NOTE, group_llm, norm
 from oncofiles.models import TreatmentEvent, TreatmentEventQuery
 from oncofiles.tools._helpers import (
+    _assistant_actor,
     _clamp_limit,
     _get_db,
     _parse_date,
     _resolve_patient_id,
+    _with_actor_marks,
 )
 
 # event types for which the document-extracted courses / cycles / doses are listed
@@ -60,6 +62,10 @@ async def add_treatment_event(
 ) -> str:
     """Record a treatment milestone (chemo cycle, surgery, scan result, etc.).
 
+    The event is marked in its metadata as entered by the assistant
+    (``authored_by``, ``client_kind`` from the verified connection, #1387); it
+    has no source document and no verification state.
+
     Args:
         event_date: Date of the event (YYYY-MM-DD).
         event_type: Type of event (e.g. chemo, surgery, scan, consult, side_effect).
@@ -70,16 +76,17 @@ async def add_treatment_event(
     """
     try:
         parsed_event_date = _parse_date(event_date)
-    except ValueError as e:
-        return json.dumps({"error": str(e)})
+    except ValueError:
+        return json.dumps({"error": "invalid_date"})
     db = _get_db(ctx)
     pid = await _resolve_patient_id(patient_slug, ctx)
+    _, marks = _assistant_actor(ctx)
     event = TreatmentEvent(
         event_date=parsed_event_date,
         event_type=event_type,
         title=title,
         notes=notes,
-        metadata=metadata,
+        metadata=_with_actor_marks(metadata, marks),
     )
     saved = await db.insert_treatment_event(event, patient_id=pid)
     return json.dumps(
@@ -123,25 +130,27 @@ async def list_treatment_events(
         limit: Maximum results to return (per list).
         patient_slug: Optional — explicit patient slug (#429).
     """
+    db = _get_db(ctx)
+    # #1415: the ACL refusal is raised (the envelope keeps its prefix);
+    # only a bad date is answered here, as a code.
+    pid = await _resolve_patient_id(patient_slug, ctx)
     try:
-        db = _get_db(ctx)
-        pid = await _resolve_patient_id(patient_slug, ctx)
         query = TreatmentEventQuery(
             event_type=event_type,
             date_from=_parse_date(date_from),
             date_to=_parse_date(date_to),
             limit=_clamp_limit(limit),
         )
-        events = await db.list_treatment_events(query, patient_id=pid)
-        extracted = (
-            await db.treatment_rows(
-                patient_id=pid, date_from=date_from, date_to=date_to, limit=_clamp_limit(limit)
-            )
-            if event_type in (None, "", *_EXTRACTED_TYPES)
-            else {"courses": [], "cycles": [], "medication_events": []}
+    except ValueError:
+        return json.dumps({"error": "invalid_date"})
+    events = await db.list_treatment_events(query, patient_id=pid)
+    extracted = (
+        await db.treatment_rows(
+            patient_id=pid, date_from=date_from, date_to=date_to, limit=_clamp_limit(limit)
         )
-    except ValueError as e:
-        return json.dumps({"error": str(e)})
+        if event_type in (None, "", *_EXTRACTED_TYPES)
+        else {"courses": [], "cycles": [], "medication_events": []}
+    )
     items = [
         {
             "id": e.id,
@@ -178,7 +187,7 @@ async def get_treatment_event(ctx: Context, event_id: int, patient_slug: str | N
     pid = await _resolve_patient_id(patient_slug, ctx)
     event = await _get_event_owned(db, event_id, pid)
     if not event:
-        return json.dumps({"error": f"Treatment event not found: {event_id}"})
+        return json.dumps({"error": "not_found"})
     return json.dumps(
         {
             "id": event.id,
@@ -213,10 +222,10 @@ async def delete_treatment_event(
     pid = await _resolve_patient_id(patient_slug, ctx)
     # Cross-patient block: confirm ownership before deletion (#429).
     if not await db.check_treatment_event_ownership(event_id, pid):
-        return json.dumps({"error": f"Treatment event {event_id} not found"})
+        return json.dumps({"error": "not_found"})
     deleted = await db.delete_treatment_event(event_id, patient_id=pid, deleted_by=deleted_by)
     if not deleted:
-        return json.dumps({"error": f"Treatment event {event_id} not found"})
+        return json.dumps({"error": "not_found"})
     return json.dumps(
         {
             "deleted": True,
@@ -242,10 +251,10 @@ async def restore_treatment_event(
     db = _get_db(ctx)
     pid = await _resolve_patient_id(patient_slug, ctx)
     if not await db.check_treatment_event_ownership(event_id, pid):
-        return json.dumps({"error": f"Treatment event {event_id} not found"})
+        return json.dumps({"error": "not_found"})
     restored = await db.restore_treatment_event(event_id, patient_id=pid, restored_by=restored_by)
     if restored is None:
-        return json.dumps({"error": f"Treatment event {event_id} is not in the trash"})
+        return json.dumps({"error": "not_in_trash"})
     return json.dumps(
         {
             "restored": True,
@@ -277,12 +286,12 @@ async def update_treatment_event(
     pid = await _resolve_patient_id(patient_slug, ctx)
     # Cross-patient block: confirm ownership before update (#429).
     if not await db.check_treatment_event_ownership(event_id, pid):
-        return json.dumps({"error": f"Treatment event {event_id} not found"})
+        return json.dumps({"error": "not_found"})
     updated = await db.update_treatment_event(
         event_id, patient_id=pid, title=title, notes=notes, metadata=metadata
     )
     if not updated:
-        return json.dumps({"error": f"Treatment event {event_id} not found"})
+        return json.dumps({"error": "not_found"})
     return json.dumps(
         {
             "id": updated.id,

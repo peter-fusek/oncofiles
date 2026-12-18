@@ -29,8 +29,8 @@ from oncofiles.curated.ocr_markers import strip_charts_pages
 from oncofiles.curated.roman_month import normalise as _rn  # #1168: Roman months
 
 _DT_RE = re.compile(r"(\d{1,2})\.(\d{1,2})\.(\d{4})(?:\s+(\d{1,2}):(\d{2}))?")
-_BORY_ODBER = re.compile(r"Odber:\s*(\d{1,2}\.\d{1,2}\.\d{4}(?:\s+\d{1,2}:\d{2})?)")
-_OKB_ODOBRANE = re.compile(r"Odobran[ée]:\s*(\d{1,2}\.\d{1,2}\.\d{4}(?:\s+\d{1,2}:\d{2})?)")
+_BORY_SAMPLED = re.compile(r"Odber:\s*(\d{1,2}\.\d{1,2}\.\d{4}(?:\s+\d{1,2}:\d{2})?)")
+_OKB_SAMPLED = re.compile(r"Odobran[ée]:\s*(\d{1,2}\.\d{1,2}\.\d{4}(?:\s+\d{1,2}:\d{2})?)")
 _BORY_ITEM = re.compile(
     r"^\s*(?P<label>[^\W\d_][^\[\]{}]{0,60}?)\s*(?:\[(?P<abbr>[^\]]{1,12})\])?\s*"
     r"(?<!\.)\.\.\.(?!\.)\s*"
@@ -44,16 +44,25 @@ _BORY_ITEM = re.compile(
 # only stepped over and the flag comes from the printed range alone.
 _BORY_ARROW = {"▲": "▲", "↑": "▲", "^": "▲", "▼": "▼", "↓": "▼"}
 _NUM = r"[<>]?\s*-?\d+(?:[.,]\d+)?"
+# A table unit may start with a digit only in a power-of-ten form ("10^9/l",
+# "10*12/l", "10E 9/l", or "10" with a superscript exponent): an operator or a
+# superscript right after the "10", then the per-volume part. A plain number
+# ("10", "10.70") is never a unit, so a printed range after it stays the range.
+_POW10_UNIT = (
+    r"10(?:\^|\*{1,2}|[eE]\s?)-?\d{1,2}/[^\s\d]\S*"
+    r"|10[⁰¹²³⁴-⁹]+/[^\s\d]\S*"
+)
+_OKB_UNIT = rf"(?:{_POW10_UNIT}|[^\s\d][^\s]*)"
 _OKB_ROW = re.compile(
     # "(?:.*?\S)??" is lazy: a one-letter label ("K") must not swallow the value (#660)
     # the range may follow the value directly: a ratio row prints no unit (#907)
-    rf"^(?P<label>\S(?:.*?\S)??)\s{{2,}}(?P<val>{_NUM})\s+(?P<unit>[^\s\d][^\s]*)?"
+    rf"^(?P<label>\S(?:.*?\S)??)\s{{2,}}(?P<val>{_NUM})\s+(?P<unit>{_OKB_UNIT})?"
     rf"(?:\s*(?P<lo>-?[\d.,]+)\s*-\s*(?P<hi>-?[\d.,]+)|\s*(?P<cmp>[<>]\s*[\d.,]+))?(?P<rest>.*)$"
 )
 # OCR'd sheets sometimes keep one space before the value: accepted only with a
 # unit AND a printed range, so prose never matches (#660).
 _OKB_ROW_LOOSE = re.compile(
-    rf"^(?P<label>[^\W\d_][^\d]*?\S)\s+(?P<val>{_NUM})\s+(?P<unit>[^\s\d][^\s]*)"
+    rf"^(?P<label>[^\W\d_][^\d]*?\S)\s+(?P<val>{_NUM})\s+(?P<unit>{_OKB_UNIT})"
     rf"\s+(?P<lo>-?[\d.,]+)\s*-\s*(?P<hi>-?[\d.,]+)(?P<rest>.*)$"
 )
 _TRAILING_UNSURE = re.compile(r"\s*/?\s*\[\?\]\s*$")
@@ -100,8 +109,27 @@ def _iso(dt: str | None) -> str | None:
     return f"{out}T{int(h):02d}:{mi}" if h else out
 
 
+# Superscript digits of a printed exponent ("10⁹/l", "10¹²/l").
+_SUPERSCRIPT_DIGITS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
+# A power-of-ten count unit in another spelling than the canonical "10^N/…"
+# (#1362), matched on the key (lower case, no spaces): an optional leading
+# multiplication sign ("x10^9/l", "×10^9/l"), then 10, then the exponent after
+# "^", "*", "**" or "e" ("10*9/l", "10**9/l", "10e9/l"), or as superscript
+# digits with or without "^" ("10⁹/l"), then "/" and the rest. ASCII exponent
+# digits need a separator, so "109/l" is never read as 10^9/l.
+_POWER_OF_TEN = re.compile(r"^[x×]?10(?:(?:\^|\*\*|\*|e)(\d{1,2})|\^?([⁰¹²³⁴⁵⁶⁷⁸⁹]{1,2}))(/.+)$")
+
+
 def _unit_key(u: str | None) -> str:
-    return (u or "").lower().replace("µ", "u").replace("μ", "u").replace(" ", "")
+    """The comparison key of a unit: lower case, micro sign as "u", no spaces,
+    and a power-of-ten count unit in its canonical spelling "10^N/…" (#1362).
+    Every other unit is only lower-cased and stripped of spaces."""
+    key = (u or "").lower().replace("µ", "u").replace("μ", "u").replace(" ", "")
+    m = _POWER_OF_TEN.match(key)
+    if m:
+        exponent = m.group(1) or m.group(2).translate(_SUPERSCRIPT_DIGITS)
+        key = f"10^{int(exponent)}{m.group(3)}"
+    return key
 
 
 # fact_codes categories that are never lab values: gene symbols and molecular /
@@ -111,6 +139,21 @@ def _unit_key(u: str | None) -> str:
 # verifier and the masking word lists) never sees them. Only the clinical
 # biomarker verifier reads them, through ``match_biomarker``.
 BIOMARKER_CATEGORIES = frozenset({"genetic_variant", "biomarker"})
+# fact_codes category of codes only a device measures (#1304: resting heart
+# rate, HRV, SpO2, steps, sleep, active energy). Their code names ("SPO2",
+# "STEPS", …) would otherwise become lab aliases and start matching printed
+# document labels, which would change what the rule parsers store. Neither side
+# of the Vocabulary ever sees them; ``device_store`` reads them directly.
+DEVICE_CODE_CATEGORY = "device_metric"
+
+# A LOINC code: one to seven digits, a dash, one check digit (#1248).
+_LOINC_CODE = re.compile(r"^\d{1,7}-\d$")
+
+
+def loinc_key(value) -> str | None:
+    """``value`` as a LOINC code ("2857-1"), or None when it is not one."""
+    s = str(value or "").strip()
+    return s if _LOINC_CODE.match(s) else None
 
 
 @dataclass
@@ -119,19 +162,33 @@ class Vocabulary:
     by_code: dict[str, dict] = field(default_factory=dict)
     biomarker_by_alias: dict[str, dict] = field(default_factory=dict)
     biomarker_by_code: dict[str, dict] = field(default_factory=dict)
+    # lab side only, LOINC -> row (#1248); a LOINC two codes share maps to None
+    by_loinc: dict[str, dict | None] = field(default_factory=dict)
 
     @classmethod
     def from_rows(cls, rows: list[dict]) -> Vocabulary:
         v = cls()
         for r in rows:
+            if r.get("category") == DEVICE_CODE_CATEGORY:
+                continue  # device-only codes are never document labels (#1304)
             if r.get("category") in BIOMARKER_CATEGORIES:
                 codes, aliases = v.biomarker_by_code, v.biomarker_by_alias
             else:
                 codes, aliases = v.by_code, v.by_alias
+                if loinc := loinc_key(r.get("loinc")):
+                    other = v.by_loinc.get(loinc, r)
+                    same = other is not None and other["code"] == r["code"]
+                    v.by_loinc[loinc] = r if same else None
             codes[r["code"]] = r
             for alias in [r["code"], *r.get("aliases", [])]:
                 aliases.setdefault(norm_label(alias), r)
         return v
+
+    def match_loinc(self, loinc: str | None) -> dict | None:
+        """The lab row whose ``fact_codes.loinc`` is ``loinc`` (#1248); None
+        when no row or more than one code carries it."""
+        key = loinc_key(loinc)
+        return self.by_loinc.get(key) if key else None
 
     def match_biomarker(self, label: str) -> dict | None:
         """A gene / marker label → its ``genetic_variant`` / ``biomarker`` row."""
@@ -417,7 +474,7 @@ def _bory_lines(text: str) -> list[str]:
         if (
             "..." in prev
             and line.strip()
-            and not _BORY_ODBER.search(_rn(line))
+            and not _BORY_SAMPLED.search(_rn(line))
             and (_BORY_OPEN_END.search(prev.rstrip()) or _BORY_CONTINUES.match(line))
         ):
             # inside "[unit" the break is in the middle of the unit: no space
@@ -434,7 +491,7 @@ def parse_bory(pages: list[str], vocab: Vocabulary, *, unreliable: bool = False)
     for page_no, text in enumerate(pages, start=1):
         physical = text.splitlines()
         for line in _bory_lines(text):
-            if m := _BORY_ODBER.search(_rn(line)):
+            if m := _BORY_SAMPLED.search(_rn(line)):
                 when = _iso(m.group(1))
                 continue
             if "..." not in line or _NOT_DATA.match(line):
@@ -478,7 +535,7 @@ def parse_okb(pages: list[str], vocab: Vocabulary, *, unreliable: bool = False) 
             continue
         lines = text.splitlines()
         for idx, line in enumerate(lines):
-            if m := _OKB_ODOBRANE.search(_rn(line)):
+            if m := _OKB_SAMPLED.search(_rn(line)):
                 when = _iso(m.group(1))
             if line.lstrip().startswith("Test") and "Hodnota" in line:
                 in_table = True
@@ -563,7 +620,7 @@ def parse_markdown_table(
         when = None
         cols: list[str] | None = None
         for line in text.splitlines():
-            if m := _OKB_ODOBRANE.search(_rn(line)):
+            if m := _OKB_SAMPLED.search(_rn(line)):
                 when = _iso(m.group(1))
             row = _MD_ROW.match(line)
             if not row:

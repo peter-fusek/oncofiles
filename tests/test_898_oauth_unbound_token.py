@@ -832,7 +832,9 @@ def test_dashboard_returns_to_authorize_after_sign_in():
     assert "function safeAuthorizeNext(value)" in js
     assert "AUTHORIZE_NEXT_MAX_LEN = 4096" in js
     assert "params.get('next')" in js
-    assert "window.location.replace(back)" in js
+    # the redirect is the constant path plus the validated query (CodeQL #4, #8)
+    assert "window.location.replace('/authorize' + back.slice('/authorize'.length))" in js
+    assert "var back = safeAuthorizeNext(authorizeNext);" in js
     assert js.index("var authorizeNext = ''") < js.index("(function init()")
     from oncofiles.server import AUTHORIZE_NEXT_MAX_LEN
 

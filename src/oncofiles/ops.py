@@ -43,7 +43,8 @@ from typing import Any
 OPS_PATH = "/ops/mcp"
 
 # --status <kind>: which status tool answers for which job kind.
-_STATUS_TOOL_BY_KIND = {"run": "curated_folder_status"}
+# ``curated_run`` is the kind ``jobs_active`` names a curated run by (#1311)
+_STATUS_TOOL_BY_KIND = {"run": "curated_folder_status", "curated_run": "curated_folder_status"}
 _DEFAULT_STATUS_TOOL = "curated_reocr_status"  # reocr, reread, llm_shadow, clinical_*, compare…
 
 
@@ -68,8 +69,8 @@ def _parser() -> argparse.ArgumentParser:
         metavar="KIND",
         default=None,
         help="poll the status of the patient's last job of KIND "
-        "(run → curated_folder_status; reocr/reread/llm_shadow/clinical_*… → "
-        "curated_reocr_status); needs --patient",
+        "(run or curated_run → curated_folder_status; every other job kind, e.g. "
+        "reocr, auto_lab, auto_clinical, restore → curated_reocr_status); needs --patient",
     )
     p.add_argument(
         "--run-row-id",
@@ -117,11 +118,32 @@ def _http_status(exc: BaseException) -> int | None:
     return None
 
 
+def _bearer_status_auth(token: str):
+    """An httpx auth that sends the bearer and remembers the last HTTP error
+    status the server answered (``error_status``). The MCP SDK v2 client turns
+    a non-2xx answer into a JSON-RPC ``MCPError`` (code -32603) without the
+    response in the exception chain, so :func:`_http_status` alone no longer
+    finds a 401; the auth flow sees every response of the transport first."""
+    import httpx2
+
+    class _BearerStatusAuth(httpx2.Auth):
+        def __init__(self) -> None:
+            self.error_status: int | None = None
+
+        def auth_flow(self, request):
+            request.headers["Authorization"] = f"Bearer {token}"
+            response = yield request
+            if response.status_code >= 400:
+                self.error_status = response.status_code
+
+    return _BearerStatusAuth()
+
+
 _MCP_MESSAGE_MAX = 200
 
 
 def _mcp_error_detail(exc: BaseException) -> str:
-    """Code and message of an MCP protocol error (``McpError.error``), e.g. a
+    """Code and message of an MCP protocol error (``MCPError.error``), e.g. a
     client-side read timeout, so a failure says more than the class name
     (#1210). The message comes from the protocol layer, never from the
     arguments this CLI sent; it is cut to one bounded line."""
@@ -177,10 +199,8 @@ async def run(argv: list[str] | None = None, *, out=None, err=None) -> int:
     from fastmcp import Client
     from fastmcp.client.transports import StreamableHttpTransport
 
-    transport = StreamableHttpTransport(
-        args.url or default_url(),
-        headers={"Authorization": f"Bearer {token}"},
-    )
+    auth = _bearer_status_auth(token)
+    transport = StreamableHttpTransport(args.url or default_url(), auth=auth)
     try:
         async with Client(transport, timeout=args.timeout) as client:
             if tool == "list" and not args.status:
@@ -192,7 +212,7 @@ async def run(argv: list[str] | None = None, *, out=None, err=None) -> int:
                 return 0
             result = await client.call_tool(tool, arguments, raise_on_error=False)
     except Exception as exc:  # connection refused, 401, protocol errors
-        status = _http_status(exc)
+        status = _http_status(exc) or auth.error_status
         detail = f" (HTTP {status})" if status else ""
         detail += _mcp_error_detail(exc)
         print(f"error: request failed: {type(exc).__name__}{detail}", file=err)

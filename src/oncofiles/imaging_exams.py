@@ -57,7 +57,7 @@ REASON_QUOTED = "quoted_examination"
 REASON_HISTORY = "history"
 REASON_QUOTE_COPY = "quote_copy"
 REASON_REPORT_COPY = "report_copy"
-_VERIFICATION_RANK = {"verified": 0, "corrected": 0, "machine": 1, "unverified": 2}
+_VERIFICATION_RANK = {"verified": 0, "corrected": 0, "machine": 1, "device": 1, "unverified": 2}
 
 
 def meta_of(row: dict) -> dict:

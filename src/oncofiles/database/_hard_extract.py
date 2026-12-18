@@ -19,6 +19,12 @@ from __future__ import annotations
 import json
 import uuid
 
+from oncofiles.database._calendar_sources import (
+    NOT_CANCELLED_SQL,
+    TIMELINE_ENCOUNTER_COLUMNS,
+    TIMELINE_ENCOUNTER_JOIN,
+    calendar_extras,
+)
 from oncofiles.database._hard_facts import FACT_ENTITIES
 
 _NOW = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
@@ -218,11 +224,17 @@ class HardExtractMixin:
         )
 
     async def planned_rows(self, *, patient_id: str, from_day: str, limit: int = 10) -> list[dict]:
-        return await self._hx_all(
-            "SELECT * FROM timeline_v WHERE patient_id = ? AND kind = 'planned' AND at >= ? "
-            "ORDER BY at LIMIT ?",
+        """Planned ``timeline_v`` rows from ``from_day``, soonest first. A visit
+        imported from a chosen Google Calendar carries ``source: "calendar"``,
+        ``location`` and ``end_at`` (#1317, ``calendar_extras``)."""
+        rows = await self._hx_all(
+            f"SELECT t.*, {TIMELINE_ENCOUNTER_COLUMNS} FROM timeline_v t "
+            f"{TIMELINE_ENCOUNTER_JOIN} "
+            "WHERE t.patient_id = ? AND t.kind = 'planned' AND t.at >= ? "
+            f"AND {NOT_CANCELLED_SQL} ORDER BY t.at LIMIT ?",
             (patient_id, from_day, limit),
         )
+        return [calendar_extras(r) for r in rows]
 
     async def treatment_rows(
         self,

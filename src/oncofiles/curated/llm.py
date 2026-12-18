@@ -32,8 +32,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from oncofiles import cloud_guard, config
-from oncofiles.curated import llm_lanes
+from oncofiles import cloud_guard, config, llm_usage
+from oncofiles.curated import llm_config, llm_lanes
 
 logger = logging.getLogger(__name__)
 
@@ -86,9 +86,12 @@ CALLERS = frozenset(
         "extract_lab",  # LLM lab extractor (#714)
         "extract_lab_code",  # a model-proposed code for unmapped lab labels (#814)
         "extract_clinical",  # LLM clinical extractor (#726)
+        "extract_exercise",  # exercise programs from visit transcripts (#1353)
         "chat",  # the dashboard / Signal chat core (#1020)
         "chat_scorecard",  # the chat scorecard (#1025)
         "holding_extract",  # ingest transcription of a held trial document (#950)
+        "video_frames",  # a keyframe of a rehabilitation / exercise video (curated/video.py)
+        "video_audio",  # a video's own audio, local speech-to-text (curated/asr.py, #1353)
         "other",
     }
 )
@@ -106,12 +109,18 @@ TASKS = (
     "extract_lab",
     "extract_clinical",
     "chat",
+    # #1353: local speech-to-text (curated/asr.py, never ``chat``). The one task
+    # with no fallback: unrouted (env empty, or the alias not confirmed by the
+    # model list) = no transcription at all, never LOCAL_LLM_MODEL.
+    "asr",
 )
 TASK_ENV = {task: f"LOCAL_LLM_MODEL_{task.upper()}" for task in TASKS}
+NO_FALLBACK_TASKS = frozenset({"asr"})
 CALLER_TASKS: dict[str, str | None] = {
     "ocr_ingest": "ocr",
     "ocr_retry": "ocr",
     "holding_extract": "ocr",  # the ingest path for a held trial document
+    "video_frames": "ocr",  # an inbox video's keyframe: the ingest vision model
     "reocr_pass": "ocr",
     "reocr_tile": "ocr",  # a pass-2 half WITHOUT a check model: the pass-1 model, as before
     "reocr_retry": "ocr",
@@ -122,8 +131,10 @@ CALLER_TASKS: dict[str, str | None] = {
     "extract_lab": "extract_lab",
     "extract_lab_code": "extract_lab",  # the lab extractor's model
     "extract_clinical": "extract_clinical",
+    "extract_exercise": "extract_clinical",  # the clinical extractor's model (#1353)
     "chat": "chat",
     "chat_scorecard": "chat",  # the scorecard measures what the chat would use
+    "video_audio": "asr",  # only curated/asr.py; off unless routed (NO_FALLBACK_TASKS)
     "other": None,
 }
 
@@ -141,6 +152,16 @@ def resolve_caller(caller: str | None) -> str:
     return ZONE_CALLERS.get(zone, "other")
 
 
+def caller_tags_metadata(caller_code: str, lane: str) -> dict:
+    """#1137: the LiteLLM ``metadata`` of one request (SpendLogs tags), sent only
+    with ``LOCAL_LLM_SEND_CALLER_TAGS``. Codes only: a caller outside
+    ``CALLERS`` becomes ``other``, a lane outside ``llm_lanes.LANES`` raises."""
+    code = caller_code if caller_code in CALLERS else "other"
+    if lane not in llm_lanes.LANES:
+        raise ValueError(f"unknown local-model lane: {lane!r}")
+    return {"tags": [f"caller:{code}", f"lane:{lane}"]}
+
+
 _THINK_RE = re.compile(r"<think>.*?</think>", re.S)
 NO_THINK = "/no_think"
 # A "/no_think" the model echoes back must never reach a transcript or sidecar.
@@ -151,6 +172,10 @@ _NO_THINK_ECHO_RE = re.compile(r"[ \t]*/no_think\b")
 # that rule it does nothing. Sent only behind LLM_REASONING_MARKER (or the
 # extractors' explicit per-call dry-run override) and only with thinking=False.
 REASONING_OFF_MARKER = "[[reasoning:off]]"
+# A model that has nothing to read (e.g. a turned OCR page, 2026-12-15) may
+# echo this last line of its system message as its answer; it is our control
+# token, never content, so ``strip_think`` drops it like the /no_think echo.
+_MARKER_ECHO_RE = re.compile(r"[ \t]*" + re.escape(REASONING_OFF_MARKER) + r"[ \t]*")
 
 # Room for the model's reasoning *plus* the answer. Measured 2026-11-07 on
 # qwen3.8-27b-mlx: ~2400 reasoning tokens for one classification.
@@ -170,6 +195,8 @@ REASONING_EFFORTS = ("none", "low", "medium", "high")
 MODEL_ID_MAX = 200
 _MODEL_ID_RE = re.compile(r"[A-Za-z0-9._:/@-]+")
 MODELS_TIMEOUT_S = 10.0
+# #1203: HTTP answers of the gateway counted as refusals per caller code.
+GATEWAY_REFUSAL_STATUSES = (400, 401, 403, 404)
 
 # Named sampling profiles (#767, #926). The Qwen3.8 model card: thinking
 # T 1.0 / top_p 0.95 / top_k 20, non-thinking T 0.7 / top_p 0.8 / top_k 20 /
@@ -358,7 +385,7 @@ def _headers() -> dict:
     return headers
 
 
-def allowed_models(*, client: httpx.Client | None = None) -> set[str]:
+def allowed_models(*, client: httpx.Client | None = None, timeout: float | None = None) -> set[str]:
     """The model ids ``LOCAL_LLM_API_KEY`` may use, from the LiteLLM proxy's
     OpenAI-compatible ``GET {LOCAL_LLM_BASE_URL}/models`` (#1088): LiteLLM
     returns exactly the aliases this key is allowed (the infra-owned
@@ -367,21 +394,28 @@ def allowed_models(*, client: httpx.Client | None = None) -> set[str]:
     every model). Raises ``LocalLLMTransportError`` when the list is
     unavailable (unreachable, any non-200, a body that is not
     ``{"data": [{"id": ...}, ...]}``); the message holds an exception class
-    or HTTP status only, never the URL or the key."""
+    or HTTP status only, never the URL or the key; its ``code`` attribute
+    (#1203) is ``not_configured`` | ``unreachable`` | ``http_<status>`` |
+    ``bad_payload``. ``timeout`` (seconds) defaults to ``MODELS_TIMEOUT_S``."""
     if not config.LOCAL_LLM_BASE_URL:
-        raise LocalLLMTransportError("LOCAL_LLM_BASE_URL not set")
+        raise _coded(LocalLLMTransportError("LOCAL_LLM_BASE_URL not set"), "not_configured")
     require_private_base_url()  # #925
     own = client is None
-    http = client or httpx.Client(timeout=MODELS_TIMEOUT_S)
+    http = client or httpx.Client(timeout=MODELS_TIMEOUT_S if timeout is None else timeout)
     try:
         resp = http.get(f"{config.LOCAL_LLM_BASE_URL.rstrip('/')}/models", headers=_headers())
     except httpx.HTTPError as exc:
-        raise LocalLLMTransportError(f"local LLM unreachable: {type(exc).__name__}") from exc
+        raise _coded(
+            LocalLLMTransportError(f"local LLM unreachable: {type(exc).__name__}"), "unreachable"
+        ) from exc
     finally:
         if own:
             http.close()
     if resp.status_code != 200:
-        raise LocalLLMTransportError(f"local LLM HTTP {resp.status_code}")
+        raise _coded(
+            LocalLLMTransportError(f"local LLM HTTP {resp.status_code}"),
+            f"http_{resp.status_code}",
+        )
     try:
         data = resp.json().get("data")
         if not isinstance(data, list) or not all(
@@ -390,7 +424,16 @@ def allowed_models(*, client: httpx.Client | None = None) -> set[str]:
             raise TypeError("unexpected model list")
         return {m["id"] for m in data}
     except (AttributeError, TypeError, ValueError) as exc:
-        raise LocalLLMTransportError("local LLM returned an unexpected model list") from exc
+        raise _coded(
+            LocalLLMTransportError("local LLM returned an unexpected model list"), "bad_payload"
+        ) from exc
+
+
+def _coded(exc: LocalLLMError, code: str) -> LocalLLMError:
+    """``exc`` with a short ``code`` attribute (#1203: the startup model check
+    reports why the list was unreadable as a code, never a message)."""
+    exc.code = code
+    return exc
 
 
 def model_refusal(model: str, *, client: httpx.Client | None = None) -> str | None:
@@ -459,6 +502,13 @@ def configured_routes() -> dict[str, str]:
     out: dict[str, str] = {}
     for task in TASKS:
         alias = str(getattr(config, TASK_ENV[task], "") or "").strip()
+        if alias and alias == config.LOCAL_LLM_MODEL and task in NO_FALLBACK_TASKS:
+            _route_error_once(
+                task, "production_model",
+                "local llm routing (#1162): %s names LOCAL_LLM_MODEL; task=%s stays off",
+                TASK_ENV[task], task,
+            )  # fmt: skip
+            continue
         if not alias or alias == config.LOCAL_LLM_MODEL:
             continue
         if model_override_error(alias, None):
@@ -673,11 +723,12 @@ def strip_think(text: str) -> str:
     """Remove reasoning from a model answer: ``<think>…</think>`` blocks
     (including the empty one Qwen emits under ``/no_think``), anything before
     a stray ``</think>`` whose opening tag the template ate, and a literal
-    ``/no_think`` echoed by the model (#689)."""
+    ``/no_think`` (#689) or ``REASONING_OFF_MARKER`` echoed by the model."""
     text = _THINK_RE.sub("", text or "")
     if "</think>" in text:  # opening tag eaten by the template
         text = text.split("</think>", 1)[1]
     text = _NO_THINK_ECHO_RE.sub("", text)
+    text = _MARKER_ECHO_RE.sub("", text)
     return text.strip()
 
 
@@ -740,7 +791,8 @@ def chat(
     ``lane`` (#1021): ``"background"`` (default, every existing caller) or
     ``"interactive"`` (a person waiting in a chat). The request holds one
     slot of the process-wide arbiter (:mod:`llm_lanes`) while it is sent;
-    interactive calls are admitted first. The request body never changes.
+    interactive calls are admitted first. The request body never changes,
+    except the #1137 LiteLLM tags below.
 
     ``reasoning_effort`` is sent but LM Studio ignores it for the current
     Qwen3.8 MLX model (it logs "cannot be converted to any custom KVs"), so
@@ -796,8 +848,14 @@ def chat(
     ``info`` keys are unchanged.
     ``caller`` (#1044): a code from ``CALLERS`` naming the code path, written
     to the usage log line only (``resolve_caller``) together with
-    ``marker=on|off``; never sent, so the request body is the same with or
-    without it.
+    ``marker=on|off``. With ``LOCAL_LLM_SEND_CALLER_TAGS`` (#1137, default
+    off) the body also gets ``metadata.tags`` = ``caller:<resolved code>`` and
+    ``lane:<lane>`` for LiteLLM's SpendLogs (``caller_tags_metadata``); off,
+    the request body is the same with or without ``caller``. The tags name
+    the caller code and the lane class this call uses (after the scorecard's
+    override); a routed call (#1162) and its one fallback request on the
+    production model carry the same tags, the model is in the body's
+    ``model`` field.
     ``system_role`` (default ``True`` = every production caller, request
     unchanged): ``False`` sends NO system message at all, only the user turn,
     for specialised OCR models whose chat template rejects the system role
@@ -819,6 +877,8 @@ def chat(
         raise ValueError(f"unknown local-model lane: {lane!r}")
     code = resolve_caller(caller)
     task = CALLER_TASKS.get(code)
+    if task in NO_FALLBACK_TASKS:  # #1353: speech-to-text is never a chat completion
+        raise ValueError(f"caller {code!r} does not send chat completions")
     routed = None  # #1162: the alias the resolver picked (never an explicit model)
     cooled = None  # a routed alias skipped: its task is in the fallback cooldown
     if model is None:
@@ -867,6 +927,8 @@ def chat(
         # The kwarg alone is ignored by LM Studio for Qwen3.x MLX (#689).
         # With the #770 marker the template rule switches thinking off instead.
         payload["messages"][-1]["content"] = _with_no_think(user_content)
+    if config.LOCAL_LLM_SEND_CALLER_TAGS:
+        payload["metadata"] = caller_tags_metadata(code, lane)
     headers = _headers()
     own = client is None
     http = client or httpx.Client(timeout=timeout or config.LOCAL_LLM_TIMEOUT_S)
@@ -925,6 +987,10 @@ def chat(
     finally:
         if own:
             http.close()
+    # #1423: every request that got an answer counts in the local-model usage
+    # (model sent, caller code, lane, tokens when the answer has them, seconds
+    # without the lane wait). Never raises, never touches the request.
+    _record_usage(resp, payload, code, lane, time.monotonic() - t0 - waited[0])
     if cooled is not None:
         llm_lanes.note_routed_cooldown(cooled)
         if info is not None:
@@ -932,6 +998,12 @@ def chat(
             info["routed_cooldown"] = True
     if (routed is not None or cooled is not None) and info is not None:
         info["model_used"] = payload["model"]
+    if resp.status_code in GATEWAY_REFUSAL_STATUSES and not (
+        resp.status_code == 400 and _is_overflow(resp)
+    ):
+        # #1203: a refusal by the gateway (wrong alias, key, route): counted
+        # per caller code for operator /readiness; nothing else changes.
+        llm_config.note_gateway_refusal(code, resp.status_code)
     if resp.status_code == 400 and _is_overflow(resp):
         # Our estimate was low: same per-document path as a truncation
         # (review after limited retries), never a run abort.
@@ -968,6 +1040,29 @@ def chat(
             f"local LLM answer truncated: reasoning used the whole budget ({max_tokens} tokens)"
         )
     return strip_think(content if isinstance(content, str) else json.dumps(content))
+
+
+def _record_usage(resp, payload: dict, caller: str, lane: str, seconds: float) -> None:
+    """#1423: count one answered request in ``llm_usage`` (counts and codes only)."""
+    try:
+        try:
+            usage = resp.json().get("usage") or {}
+        except (ValueError, AttributeError):
+            usage = {}
+        if not isinstance(usage, dict):
+            usage = {}
+        details = usage.get("completion_tokens_details") or {}
+        llm_usage.record(
+            model=payload.get("model"),
+            caller=caller,
+            lane=lane,
+            prompt_tokens=usage.get("prompt_tokens"),
+            completion_tokens=usage.get("completion_tokens"),
+            reasoning_tokens=details.get("reasoning_tokens") if isinstance(details, dict) else None,
+            seconds=seconds,
+        )
+    except Exception:  # noqa: BLE001 - usage telemetry never breaks a model call
+        pass
 
 
 def _is_overflow(resp) -> bool:

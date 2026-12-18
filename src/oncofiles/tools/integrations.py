@@ -18,7 +18,7 @@ from oncofiles.tools._helpers import (
 
 def _disabled_response(service: str) -> str | None:
     """Refusal JSON when GMAIL_CALENDAR_ENABLED is off (#618/#699), else None."""
-    from oncofiles.config import GMAIL_CALENDAR_DISABLED_MESSAGE, gmail_calendar_enabled
+    from oncofiles.config import gmail_calendar_enabled
 
     if gmail_calendar_enabled():
         return None
@@ -26,7 +26,7 @@ def _disabled_response(service: str) -> str | None:
         {
             "status": "disabled",
             "service": service,
-            "error": GMAIL_CALENDAR_DISABLED_MESSAGE,
+            "error": "feature_disabled",
         }
     )
 
@@ -119,7 +119,7 @@ async def gmail_auth_enable(ctx: Context, patient_slug: str | None = None) -> st
     from oncofiles.oauth import GMAIL_SCOPES, SCOPE_GMAIL, get_auth_url_for_scopes
 
     if not GOOGLE_OAUTH_CLIENT_ID:
-        return json.dumps({"error": "OAuth not configured. Set GOOGLE_OAUTH_CLIENT_ID."})
+        return json.dumps({"error": "oauth_not_configured"})
 
     db = _get_db(ctx)
     pid = await _resolve_patient_id(patient_slug, ctx)
@@ -171,7 +171,7 @@ async def calendar_auth_enable(ctx: Context, patient_slug: str | None = None) ->
     from oncofiles.oauth import CALENDAR_SCOPES, SCOPE_CALENDAR, get_auth_url_for_scopes
 
     if not GOOGLE_OAUTH_CLIENT_ID:
-        return json.dumps({"error": "OAuth not configured. Set GOOGLE_OAUTH_CLIENT_ID."})
+        return json.dumps({"error": "oauth_not_configured"})
 
     db = _get_db(ctx)
     pid = await _resolve_patient_id(patient_slug, ctx)
@@ -227,9 +227,9 @@ async def search_emails(
     if disabled is not None:
         return disabled
 
+    db = _get_db(ctx)
+    pid = await _resolve_patient_id(patient_slug, ctx)  # #1415: an ACL refusal is raised
     try:
-        db = _get_db(ctx)
-        pid = await _resolve_patient_id(patient_slug, ctx)
         eq = EmailQuery(
             text=query,
             date_from=_parse_date(date_from),
@@ -238,9 +238,9 @@ async def search_emails(
             is_medical=is_medical,
             limit=_clamp_limit(limit),
         )
-        entries = await db.search_email_entries(eq, patient_id=pid)
-    except ValueError as e:
-        return json.dumps({"error": str(e)})
+    except ValueError:
+        return json.dumps({"error": "invalid_date"})
+    entries = await db.search_email_entries(eq, patient_id=pid)
     items = [
         {
             "id": e.id,
@@ -278,7 +278,7 @@ async def get_email(ctx: Context, email_entry_id: int, patient_slug: str | None 
     # "not found", exactly like an id that does not exist.
     entry = await db.get_email_entry(email_entry_id, patient_id=pid)
     if not entry:
-        return json.dumps({"error": f"Email entry not found: {email_entry_id}"})
+        return json.dumps({"error": "not_found"})
 
     return json.dumps(
         {
@@ -328,9 +328,9 @@ async def search_calendar_events(
     if disabled is not None:
         return disabled
 
+    db = _get_db(ctx)
+    pid = await _resolve_patient_id(patient_slug, ctx)  # #1415: an ACL refusal is raised
     try:
-        db = _get_db(ctx)
-        pid = await _resolve_patient_id(patient_slug, ctx)
         cq = CalendarQuery(
             text=query,
             date_from=_parse_date(date_from),
@@ -338,9 +338,9 @@ async def search_calendar_events(
             is_medical=is_medical,
             limit=_clamp_limit(limit),
         )
-        entries = await db.search_calendar_entries(cq, patient_id=pid)
-    except ValueError as e:
-        return json.dumps({"error": str(e)})
+    except ValueError:
+        return json.dumps({"error": "invalid_date"})
+    entries = await db.search_calendar_entries(cq, patient_id=pid)
     items = [
         {
             "id": e.id,
@@ -381,7 +381,7 @@ async def get_calendar_event(
     # "not found", exactly like an id that does not exist.
     entry = await db.get_calendar_entry(calendar_entry_id, patient_id=pid)
     if not entry:
-        return json.dumps({"error": f"Calendar entry not found: {calendar_entry_id}"})
+        return json.dumps({"error": "not_found"})
 
     return json.dumps(
         {

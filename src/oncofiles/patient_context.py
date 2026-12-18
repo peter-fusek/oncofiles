@@ -168,7 +168,7 @@ async def load_from_db(db: Any, patient_id: str) -> dict[str, Any]:
         data = await _fetch_context_row(db, patient_id)
         if data is not None:
             _contexts[patient_id] = data
-            logger.info("Patient context loaded from database (patient_id=%s)", patient_id)
+            logger.info("Patient context loaded from database")
             return data
     except Exception:
         logger.debug("No patient context in database (table may not exist yet)")

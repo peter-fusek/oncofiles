@@ -24,6 +24,10 @@ YYYYMMDD-PatientName-Institution-DocumentType-DoctorName-HospitalName[-Subject][
 - A visit transcript (`Transcript`: the text of a recorded visit, exported by a recording app)
   prints no date: its date comes only from the file name (`YYYYMMDD` or `YYYY-MM-DD`) or from
   the first line of the text, never from the file's time. No date: it stays in the inbox.
+- An exercise video (`Video`: a phone video of rehabilitation or physiotherapy exercises,
+  `.mov` / `.mp4` / `.m4v`) prints no date: its date comes only from the video's own recording
+  metadata or from the file name (`YYYYMMDD` or `YYYY-MM-DD`), never from the file's time. No
+  date, or the two disagree: it stays in the inbox. The video itself is never re-encoded.
 - Every field is CamelCase ASCII without diacritics, spaces or underscores. A missing value is
   `Unknown`.
 - `PatientName` is always the patient token from the line above.
@@ -45,6 +49,7 @@ YYYYMMDD-PatientName-Institution-DocumentType-DoctorName-HospitalName[-Subject][
 | `referral — odporúčania` | `Referral` | Referrals and request forms |
 | `reference — odborné materiály` | `Reference` | Guidelines, leaflets, articles (not about one visit of the patient) |
 | `transcript — prepisy návštev` | `Transcript` | Transcripts of recorded doctor's visits (speech to text: values read from them stay unverified) |
+| `video — videá cvičení` | `Video` | Videos of rehabilitation / physiotherapy exercises (a few frames described by the local model; no values) |
 | `advocate — poznámky opatrovateľa` | `Advocate` | The caregiver's own notes, questions and summaries |
 | `admin — administratíva` | `Admin` | Insurance, invoices, appointments, certificates, other paperwork |
 | `other — ostatné` | `Other` | Fallback when nothing else fits |

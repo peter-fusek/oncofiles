@@ -346,6 +346,129 @@ class Classification:
     flags: list[str] = field(default_factory=list)
     # #854: vocabulary the runner adds to README §3 before filing (auto_vocab only)
     additions: list[VocabAddition] = field(default_factory=list)
+    # None = the clinical date as always; DATE_KIND_EXPORTED = the printed
+    # export stamp of a list export (``printed_export_stamp``)
+    date_kind: str | None = None
+
+
+# ── list exports: the printed export stamp (maintainer decision 2026-12-10) ──
+#
+# A list exported from a health portal (records summary, vaccination list,
+# prescription list) and saved through the browser's print-to-PDF has no single
+# clinical date. When the model returns no usable date, such a document is
+# filed by the date of the snapshot: a full date WITH a clock time printed
+# identically on EVERY marked page (the print header / footer), or the ONLY
+# date + time of an unmarked / one-page text (the portal's "generated at"). Generic, no
+# portal names, no layout rules. The sidecar records ``doc_date_kind:
+# exported``; an absent key means the clinical date as before.
+
+DATE_KIND_KEY = "doc_date_kind"
+DATE_KIND_EXPORTED = "exported"
+# With page markers on at least this many pages the stamp must repeat on every
+# page; fewer (or no markers) → it must be the only date + time of the text.
+EXPORT_STAMP_MIN_PAGES = 2
+NO_DATE_REASON = "no valid clinical date"
+EXPORT_STAMP_FLAG = "no clinical date printed: filed by the export date printed on every page"
+_PAGE_MARK_RE = re.compile(r"^<!-- page \d+ -->[ \t]*$", re.M)
+_TIME = r"(?:,?[ \t]+|,|T)(\d{1,2}):(\d{2})(?::(\d{2}))?(?![\d:])"
+_STAMP_DOTTED = re.compile(
+    rf"(?<![\d.])(\d{{1,2}})\.[ \t]?(\d{{1,2}})\.[ \t]?(\d{{4}})(?!\d){_TIME}"
+)
+_STAMP_ISO = re.compile(rf"(?<![\d-])(\d{{4}})-(\d{{2}})-(\d{{2}}){_TIME}")
+# browser print header "12/31/2027, 10:27": only with a four-digit year and
+# only when day and month cannot be swapped (one side above 12, or both equal)
+_STAMP_SLASH = re.compile(rf"(?<![\d/])(\d{{1,2}})/(\d{{1,2}})/(\d{{4}})(?![\d/]){_TIME}")
+
+
+def export_dated(meta) -> bool:
+    """A (structured) metadata dict of a document filed by its export stamp."""
+    return isinstance(meta, dict) and meta.get(DATE_KIND_KEY) == DATE_KIND_EXPORTED
+
+
+def _stamp_key(y: str, m: str, d: str, hh: str, mm: str, ss: str | None) -> tuple | None:
+    try:
+        day = date(int(y), int(m), int(d))
+    except ValueError:
+        return None
+    if int(hh) > 23 or int(mm) > 59 or (ss is not None and int(ss) > 59):
+        return None
+    clock = f"{int(hh):02d}:{mm}" + (f":{ss}" if ss is not None else "")
+    return day.isoformat(), clock
+
+
+def _page_stamps(page: str) -> tuple[set[tuple], bool]:
+    """Every (ISO date, clock) printed on one page as a full date with a time,
+    and whether some date + time token could NOT be read as one (an impossible
+    day or clock, a slash date whose day and month could be swapped)."""
+    text = roman_month.normalise(page)  # #1168: a Roman month reads as its number
+    out: set[tuple] = set()
+    unreadable = False
+
+    def add(key) -> None:
+        nonlocal unreadable
+        if key is None:
+            unreadable = True
+        else:
+            out.add(key)
+
+    for m in _STAMP_DOTTED.finditer(text):
+        d, mo, y, hh, mm, ss = m.groups()
+        add(_stamp_key(y, mo, d, hh, mm, ss))
+    for m in _STAMP_ISO.finditer(text):
+        y, mo, d, hh, mm, ss = m.groups()
+        add(_stamp_key(y, mo, d, hh, mm, ss))
+    for m in _STAMP_SLASH.finditer(text):
+        a, b, y, hh, mm, ss = m.groups()
+        if int(a) > 12 or a == b:  # day first (or both the same)
+            add(_stamp_key(y, b, a, hh, mm, ss))
+        elif int(b) > 12:  # month first
+            add(_stamp_key(y, a, b, hh, mm, ss))
+        else:
+            unreadable = True
+    return out, unreadable
+
+
+def printed_export_stamp(text: str, contract: Contract, today: date) -> str | None:
+    """The ISO date of the list export's printed stamp, or None.
+
+    * Text with page markers and at least ``EXPORT_STAMP_MIN_PAGES`` pages:
+      the ONE full date + clock time printed identically (date AND time) on
+      every page (a print header / footer).
+    * Text without page markers, or with a single page (a text-layer
+      extraction does not carry the browser's header / footer, but the
+      portal's own "generated at" line): the full date + clock time must be
+      the ONLY such token in the whole text (the same token repeated counts
+      once). A token that cannot be read (an impossible day or clock, a slash
+      date whose day and month could be swapped) blocks it. Plain dates
+      without a clock time elsewhere do NOT block it: a list holds many entry
+      dates.
+
+    Several distinct stamps → None. The date must pass ``validate``'s date
+    checks: not a README birth date, not in the future, not before 1900."""
+    text = text or ""
+    marks = list(_PAGE_MARK_RE.finditer(text))
+    if len(marks) >= EXPORT_STAMP_MIN_PAGES:
+        pages = [
+            text[m.end() : marks[i + 1].start() if i + 1 < len(marks) else len(text)]
+            for i, m in enumerate(marks)
+        ]
+        common: set[tuple] | None = None
+        for page in pages:
+            stamps = _page_stamps(page)[0]
+            common = stamps if common is None else common & stamps
+            if not common:
+                return None
+    else:
+        common, unreadable = _page_stamps(_PAGE_MARK_RE.sub("\n", text))
+        if unreadable:
+            return None
+    if not common or len(common) != 1:
+        return None
+    iso = next(iter(common))[0]
+    day = date.fromisoformat(iso)
+    if iso.replace("-", "") in contract.birth_dates or day > today or day.year < 1900:
+        return None
+    return iso
 
 
 _DATE_PATTERNS = (
@@ -565,10 +688,58 @@ def _fold(s: str) -> str:
     ).lower()
 
 
-def other_person_named(patient_display: str, text: str) -> str | None:
+# Endings of a folded Slovak feminine surname after its stem (Nováková,
+# Novákovej, Novákovou); a family entry only matches a mention of its own gender.
+_FEMININE_SURNAME_ENDINGS = ("ova", "ovej", "ovou")
+# Declension endings of a given name (Ján → Jána, Jánovi, Jánom).
+_GIVEN_ENDINGS = ("a", "ovi", "om", "e", "u", "y", "i", "ou", "ej")
+
+
+def _surname_stem(folded: str) -> str:
+    return folded[:-3] if folded.endswith("ova") else folded
+
+
+def _is_feminine_form(surname: str, stem: str) -> bool:
+    return surname[len(stem) :] in _FEMININE_SURNAME_ENDINGS
+
+
+def _family_member(given: str, surname: str, family) -> bool:
+    """True when the folded (given, surname as printed) pair is a listed relative
+    (README ``**Family (not the patient):**``, ``Contract.family_names``): the
+    given name equal or declined, the surname a form of the entry's surname of
+    the same gender (a husband listed never covers a woman of the family)."""
+    for entry in family or ():
+        words = entry.split()
+        for i, sur in enumerate(words):
+            stem = _surname_stem(sur)
+            if len(stem) < 3 or not surname.startswith(stem):
+                continue
+            if _is_feminine_form(surname, stem) != sur.endswith("ova"):
+                continue
+            for g in words[:i] + words[i + 1 :]:
+                if _given_form(given, g):
+                    return True
+    return False
+
+
+def _given_form(given: str, entry: str) -> bool:
+    """``given`` (folded, as in the text) is ``entry`` or a declined form of it,
+    also with a fleeting ``e`` (Peter → Petra, Petrom)."""
+    stems = {entry}
+    if len(entry) >= 4 and entry[-2] == "e":
+        stems.add(entry[:-2] + entry[-1])
+    return given == entry or any(
+        given.startswith(s) and given[len(s) :] in _GIVEN_ENDINGS for s in stems
+    )
+
+
+def other_person_named(patient_display: str, text: str, family=frozenset()) -> str | None:
     """Name of a different person sharing the patient's surname, if the text names one
     and never names the patient (#578: a son's dermatology report and a husband's
     membership invoice were filed under the patient). Deterministic, no model.
+
+    ``family`` (``Contract.family_names``, the README's optional family line):
+    a listed relative is not "another person"; the scan goes on for others.
     """
     parts = patient_display.split()
     if len(parts) < 2 or not text:
@@ -590,6 +761,8 @@ def other_person_named(patient_display: str, text: str) -> str | None:
     for m in pattern.finditer(folded):
         other, sur = (m.group(1), m.group(2)) if m.group(1) else (m.group(4), m.group(3))
         if other not in _NOT_GIVEN_NAMES and not other.startswith(stem):
+            if _family_member(other, sur, family):
+                continue
             start = m.start()
             return text[start : m.end()].strip()
     return None
@@ -633,8 +806,12 @@ def _same_entity(token: str, known: str) -> bool:
 
 MAX_NEW_TOKEN_LEN = 40  # a longer CamelCase name is no usable filename field
 BIRTH_WINDOW = 60  # characters around a printed name that must not speak of birth
+# "narod" only as a birth word (narodená / narodený / narodenia / narodil):
+# the bare stem also matched institution names such as "Národný …" /
+# "Národné …" (folded), which then never counted as printed (2026-12-11).
 _BIRTH_CONTEXT_RE = re.compile(
-    r"narod|\bdob\b|date of birth|\bborn\b|geburt|rodne\s*cislo|\br\.\s*c\.(?!\w)"
+    r"\bnarod(?:en|il)|\bdob\b|date of birth|\bborn\b|geburt|rodne\s*cislo"
+    r"|\br\.\s*c\.(?!\w)"
 )
 _NEW_TOKEN_RE = re.compile(r"[A-Z][A-Za-z0-9]+")
 
@@ -655,21 +832,121 @@ def _birth_variants(birth_dates) -> set[str]:
     return out
 
 
-def printed_in_text(value: str, text: str, birth_dates=frozenset()) -> bool:
+def printed_in_text(
+    value: str, text: str, birth_dates=frozenset(), *, context_only: bool = False
+) -> bool:
     """``value`` is printed in ``text``: the same spelling ignoring diacritics, case
     and whitespace runs, on word boundaries, at least once outside a birth context
-    (a birth place next to "narodená" or the DOB is not an institution)."""
+    (a birth place next to "narodená" or the DOB is not an institution).
+    ``context_only`` (N6): the birth check reads only the text around the match,
+    so a name that itself holds a birth word ("Národný …") is not refused."""
     needle = _norm(value)
     if len(re.sub(r"[^a-z0-9]", "", needle)) < 2:
         return False
     hay = _norm(roman_month.normalise(text))  # #1168: a DOB with a Roman month
     births = _birth_variants(birth_dates)
     for m in re.finditer(r"(?<![a-z0-9])" + re.escape(needle) + r"(?![a-z0-9])", hay):
-        window = hay[max(0, m.start() - BIRTH_WINDOW) : m.end() + BIRTH_WINDOW]
+        before = hay[max(0, m.start() - BIRTH_WINDOW) : m.start()]
+        after = hay[m.end() : m.end() + BIRTH_WINDOW]
+        window = f"{before} | {after}" if context_only else before + m.group() + after
         if _BIRTH_CONTEXT_RE.search(window) or any(b in window for b in births):
             continue
         return True
     return False
+
+
+# ── N6: an institution abbreviation = initials of a printed name ─────
+#
+# National record exports print the issuer only as its full multi-word name
+# (in a footer), while the model proposes the usual abbreviation. An all-caps
+# token of ``INITIALS_MIN``–``INITIALS_MAX`` letters counts as printed when a
+# name printed on ONE line spells it with the first letters of its
+# significant words, in order and exactly (no extra, no missing word).
+# Significant = every word except the filler words below (data, folded);
+# filler words may stand between them. Only for an Institution, never for a
+# doctor; never a name in a birth context or naming the patient.
+
+INITIALS_MIN, INITIALS_MAX = 2, 8
+INITIALS_FILLER = frozenset(
+    {
+        # Slovak / Czech prepositions and conjunctions (folded)
+        *("a", "i", "o", "u", "v", "z", "s", "k", "na", "do", "pre", "pri", "od", "po"),
+        *("za", "so", "zo", "ku", "vo", "nad", "pod", "pred", "cez", "pro", "ve", "ze", "ke"),
+        # English
+        *("of", "and", "the", "for", "in", "at", "on", "to", "by"),
+        # German (folded)
+        *("und", "der", "die", "das", "fur", "von", "im", "am", "zu"),
+    }
+)
+INITIALS_MAX_LINES = 5000  # bounded scan of the text
+INITIALS_MAX_SEGMENT_WORDS = 30
+_INITIALS_TOKEN_RE = re.compile(rf"[A-Z]{{{INITIALS_MIN},{INITIALS_MAX}}}")
+# a printed name never runs across punctuation, a digit or a line break
+_SEGMENT_SPLIT_RE = re.compile(r"[^\w\s]|[\d_]")
+_LETTER_WORD_RE = re.compile(r"[^\W\d_]+")
+
+
+def initials_token(value) -> str | None:
+    """``value`` as an all-caps abbreviation (marks stripped, case kept), else None."""
+    if not isinstance(value, str):
+        return None
+    plain = "".join(
+        c for c in unicodedata.normalize("NFKD", value.strip()) if not unicodedata.combining(c)
+    )
+    return plain if _INITIALS_TOKEN_RE.fullmatch(plain) else None
+
+
+def name_initials(name: str) -> str:
+    """First letters (folded, upper case) of the significant words of ``name``."""
+    out = []
+    for word in _LETTER_WORD_RE.findall(name or ""):
+        folded = _fold(word).casefold()
+        if folded and folded not in INITIALS_FILLER:
+            out.append(folded[0].upper())
+    return "".join(out)
+
+
+def _significant_span(segment: str) -> str:
+    """``segment`` trimmed to its first .. last significant word."""
+    words = [
+        m
+        for m in _LETTER_WORD_RE.finditer(segment)
+        if _fold(m.group()).casefold() not in INITIALS_FILLER
+    ]
+    return segment[words[0].start() : words[-1].end()] if words else ""
+
+
+def printed_name_for_initials(
+    token: str, text: str, printed=None, birth_dates=frozenset()
+) -> str | None:
+    """The printed multi-word name whose initials spell ``token`` exactly, or None.
+
+    The model's ``printed`` name is preferred: it must be printed in the text
+    within one line (outside a birth context) and spell the token. Otherwise
+    the text's lines are scanned (bounded): a segment of one line between
+    punctuation / digits whose significant words spell the token. The caller
+    rules out the patient's own name."""
+    if initials_token(token) != token:
+        return None
+    lines = (text or "").splitlines()[:INITIALS_MAX_LINES]
+    if isinstance(printed, str) and printed.strip() and "\n" not in printed:
+        name = printed.strip()
+        if (
+            name_initials(name) == token
+            and printed_in_text(name, text or "", birth_dates, context_only=True)
+            and any(_printed_plain(name, line) for line in lines)
+        ):
+            return name
+    for line in lines:
+        for segment in _SEGMENT_SPLIT_RE.split(line):
+            if len(_LETTER_WORD_RE.findall(segment)) > INITIALS_MAX_SEGMENT_WORDS:
+                continue
+            if name_initials(segment) != token:
+                continue
+            name = re.sub(r"\s+", " ", _significant_span(segment)).strip()
+            if name and printed_in_text(name, text or "", birth_dates, context_only=True):
+                return name
+    return None
 
 
 # ── #926: verified classifier metadata ──────────────────────────────
@@ -782,9 +1059,14 @@ def validate(
     *,
     today: date | None = None,
     auto_vocab: bool = False,
+    export_stamp: bool = False,
 ) -> Classification:
-    """Apply the hard rules. ``auto_vocab`` (#854): see the module docstring."""
+    """Apply the hard rules. ``auto_vocab`` (#854): see the module docstring.
+    ``export_stamp`` (the runner's inbox filing only): when the model returned
+    no usable date, the date of ``printed_export_stamp`` is taken instead
+    (``Classification.date_kind`` = ``DATE_KIND_EXPORTED``)."""
     today = today or date.today()
+    date_kind = None
     reasons: list[str] = []
     flags: list[str] = []
     additions: list[VocabAddition] = []
@@ -815,11 +1097,22 @@ def validate(
             return match
         return token
 
-    def resolve_new(label: str, token: str, printed: list, sources: list, to_token=camel) -> str:
+    def resolve_new(
+        label: str,
+        token: str,
+        printed: list,
+        sources: list,
+        to_token=camel,
+        *,
+        initials: str | None = None,
+        initials_printed: str | None = None,
+    ) -> str:
         """#854: a token not in README §3 → README token, new printed token, or Unknown.
 
         Appends to ``additions`` only for a spelling printed in the text; a near
         neighbour of a README token that #754 says is another entity → review.
+        ``initials`` (N6, institution only): the model's raw value, accepted as
+        an abbreviation when ``printed_name_for_initials`` finds its name.
         """
         if token == UNKNOWN or token in contract.known_tokens:
             return token
@@ -827,13 +1120,9 @@ def validate(
             flags.append(f"{label} reading uncertain ('?') — filed as Unknown")
             return UNKNOWN
         lower = {k.lower(): k for k in contract.known_tokens}
-        for value in (v.strip() for v in printed if isinstance(v, str) and v.strip()):
-            if not printed_in_text(value, text or "", contract.birth_dates):
-                continue
-            if names_patient(value, contract):  # first: never matched, never added
-                flags.append(f"{label} value names the patient — filed as Unknown")
-                return UNKNOWN
-            cand = to_token(value)
+
+        def accept(cand: str, value: str) -> str:
+            """A printed candidate: README token, review neighbour, or a new token."""
             if cand.lower() in lower:
                 return lower[cand.lower()]
             snapped = snap(cand, label)
@@ -856,6 +1145,22 @@ def validate(
                 return UNKNOWN
             additions.append(VocabAddition(label.capitalize(), cand, value))
             return cand
+
+        # N6: an all-caps abbreviation spelled by a printed name's initials
+        # (institution only); the printed full name is the vocabulary line's form.
+        if initials is not None and initials_token(initials) == token:
+            name = printed_name_for_initials(
+                token, text or "", initials_printed, contract.birth_dates
+            )
+            if name is not None and not names_patient(name, contract):
+                return accept(token, name)
+        for value in (v.strip() for v in printed if isinstance(v, str) and v.strip()):
+            if not printed_in_text(value, text or "", contract.birth_dates):
+                continue
+            if names_patient(value, contract):  # first: never matched, never added
+                flags.append(f"{label} value names the patient — filed as Unknown")
+                return UNKNOWN
+            return accept(to_token(value), value)
         flags.append(f"new {label} {token!r} is not printed in the text — filed as Unknown")
         return UNKNOWN
 
@@ -883,7 +1188,12 @@ def validate(
             reasons.append(f"month {month} is not printed on its own in the document text")
             month = None
     elif iso is None:
-        reasons.append("no valid clinical date")
+        stamp = printed_export_stamp(text or "", contract, today) if export_stamp else None
+        if stamp is None:
+            reasons.append(NO_DATE_REASON)
+        else:  # checked by printed_export_stamp (printed, birth, future, 1900)
+            iso, date_kind = stamp, DATE_KIND_EXPORTED
+            flags.append(EXPORT_STAMP_FLAG)
     else:
         compact = iso.replace("-", "")
         if compact in contract.birth_dates:
@@ -916,6 +1226,12 @@ def validate(
             institution,
             [raw.get("institution"), raw.get("institution_printed")],
             [raw.get("institution"), raw.get("institution_printed")],
+            initials=raw.get("institution") if isinstance(raw.get("institution"), str) else None,
+            initials_printed=(
+                raw.get("institution_printed")
+                if isinstance(raw.get("institution_printed"), str)
+                else None
+            ),
         )
         raw_doctor = raw.get("doctor") if isinstance(raw.get("doctor"), str) else None
         doctor = resolve_new(
@@ -955,7 +1271,7 @@ def validate(
     other = (
         None
         if doc_type in CAREGIVER_DOC_TYPES
-        else other_person_named(contract.patient_display, text)
+        else other_person_named(contract.patient_display, text, contract.family_names)
     )
     if other:
         reasons.append(f"document names another person ({other}), not {contract.patient_display}")
@@ -987,4 +1303,5 @@ def validate(
         reasons=reasons,
         flags=flags,
         additions=additions,
+        date_kind=date_kind if fields is not None else None,
     )

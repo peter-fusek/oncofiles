@@ -200,4 +200,4 @@ async def test_no_client_returns_code(db: Database, reason, code):
 
 async def test_no_folder_configured_unchanged(db: Database):
     out = json.loads(await audit_gdrive_folder_hygiene(_ctx(db)))
-    assert "No GDrive folder configured" in out["error"]
+    assert out["error"] == "no_sync_folder"

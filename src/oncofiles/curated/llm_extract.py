@@ -58,10 +58,29 @@ from oncofiles.curated.ocr_markers import strip_charts_pages
 # v11 (#933): every item carries ``date_evidence``, the printed text its date
 # was taken from; the worked examples show it, and one shows a report that
 # prints the draw date apart from the visit date.
-EXTRACTOR_VERSION = "llm-extract-v11"
+# v12 (#1248): key/value forms (one field per line): rule 9 and a worked
+# example; the evidence is the block of field lines from the test name to the
+# result, the reference range comes from a minimum / maximum table.
+# v13 (#1426): multi-day tables (one column per sampling day): rule 10 and a
+# worked example; one item per row and date column, the value from that
+# column, "date_evidence" = that column's printed header date.
+# v14 (#1426): a density chunk's Context also carries the dated piece of a
+# sampling line that holds a result-like segment (a sample number), so later
+# chunks keep the page's date (``llm_extract_call.dated_head``).
+EXTRACTOR_VERSION = "llm-extract-v14"
 
 # Density split of the lab extractor (#826); the constants live with the splitter.
 DENSITY = xcall.DensitySplit()
+# A visit transcript (#1495): the model reads one line per speaker turn
+# ("[hh:mm:ss] Speaker N: words", ``verifier_exercise.model_text``), split by
+# whole turns with the previous turns as Context, like the clinical transcript
+# request (#1473). The prompt is unchanged; the evidence is matched on the
+# spoken words only (``verifier_exercise.spoken_evidence``), one verbatim
+# passage: a quote that is not said that way is dropped, never stored.
+TRANSCRIPT_DENSITY = xcall.DensitySplit(
+    per_chunk=40, proactive_over=60, max_chunks=8, by_lines=True, tail_context=4
+)
+SPOKEN_DROP_PREFIX = "spoken:"
 
 DATE_ROLES = ("sample", "report", "other")
 _COMPARATORS = ("<=", ">=", "<", ">")
@@ -155,6 +174,17 @@ one into the evidence ("date_evidence" may be copied from a Context line).
 visit date and, elsewhere, the day the blood was taken: use the sampling date when it \
 is printed for these results. If no date on the page belongs to the result, give \
 null; never borrow an unrelated date.
+9. A form that prints one field per line ("Názov: …", "Jednotka: …", "Výsledok: …"): \
+the evidence is the block of those lines from the line with the test name down to the \
+line with the result, copied line by line, never more than eight lines and never across \
+an empty line or into the next test. "date_evidence" is the line with the date. A \
+reference range printed as a small table with a minimum and a maximum row is given as \
+"<minimum> - <maximum>" with the two numbers exactly as printed.
+10. A table whose header row prints several dates, one column per sampling day: give \
+one item per row AND per date column. Its "value" is the value in THAT column of the \
+row, its "date_as_printed" is that column's header date, and its "date_evidence" is \
+that header date exactly as printed. The evidence is the whole row. Never give a value \
+the date of another column, and never the document date.
 """
 
 
@@ -232,6 +262,27 @@ EXAMPLES: tuple[tuple[str, str, list[dict]], ...] = (
                   flag="L", date="9.1.2028 07:10", role="sample",
                   date_evidence="Odobrané: 9.1.2028 07:10")],
     ),
+    (
+        "Page (a form, one field per line; the evidence is the block of field lines):",
+        "Názov: Faktor K Qn IA\nSkratka: FKQ\nLOINC: 99999-9\nJednotka: ug/l\n"
+        "Výsledok: 0,99 ug/l\nDátum a čas uvoľnenia výsledku: 17. 3. 2027 14:11:55\n"
+        "Hodnota | Hranica\n0 ug/l | MINIMUM\n4 ug/l | MAXIMUM",
+        [_example("Faktor K Qn IA", "0,99",
+                  "Názov: Faktor K Qn IA\nSkratka: FKQ\nLOINC: 99999-9\nJednotka: ug/l\n"
+                  "Výsledok: 0,99 ug/l",
+                  unit="ug/l", ref="0 - 4", date="17. 3. 2027 14:11:55", role="report",
+                  date_evidence="Dátum a čas uvoľnenia výsledku: 17. 3. 2027 14:11:55")],
+    ),
+    (
+        "Page (a table with one column per sampling day; one item per row and date "
+        "column, each dated by its column's header date):",
+        "Biochémia\n| Vyšetrenie | 3.5.2027 | 4.5.2027 | Jednotka |\n|---|---|---|---|\n"
+        "| Faktor T | 4,1 | 4,6 | mmol/l |",
+        [_example("Faktor T", "4,1", "| Faktor T | 4,1 | 4,6 | mmol/l |", unit="mmol/l",
+                  date="3.5.2027", role="sample", date_evidence="3.5.2027"),
+         _example("Faktor T", "4,6", "| Faktor T | 4,1 | 4,6 | mmol/l |", unit="mmol/l",
+                  date="4.5.2027", role="sample", date_evidence="4.5.2027")],
+    ),
 )  # fmt: skip
 
 
@@ -258,16 +309,21 @@ def _text(v) -> str | None:
     return None
 
 
-def _json_values(text: str):
-    """Every top-level JSON object/list decodable in ``text`` (fenced blocks
-    first). A decoded value is skipped as a whole, so a list nested inside
-    another object (``{"results": []}``) is never taken for the facts list."""
+def _json_spans(text: str):
+    """``(value, inside_broken)`` for every top-level JSON object/list
+    decodable in ``text`` (fenced blocks first). A decoded value is skipped
+    as a whole, so a list nested inside another object (``{"results": []}``)
+    is never taken for the facts list. ``inside_broken`` is True when the
+    value starts inside an earlier ``{`` / ``[`` that did not decode and is
+    not closed before it (more openers than closers in between): a piece of
+    an unterminated answer, e.g. the ``instructions`` list of a cut item."""
     text = llm.strip_think(text or "")
     blobs = [m.group(1) for m in re.finditer(r"```(?:json)?\s*(.*?)```", text, re.S)]
     blobs.append(text)
     decoder = json.JSONDecoder()
     for blob in blobs:
         i = 0
+        broken: list[int] = []  # starts of values that did not decode
         while i < len(blob):
             if blob[i] not in "{[":
                 i += 1
@@ -275,30 +331,53 @@ def _json_values(text: str):
             try:
                 obj, end = decoder.raw_decode(blob, i)
             except ValueError:
+                broken.append(i)
                 i += 1
                 continue
-            yield obj
+            yield obj, any(_unclosed(blob[j:i]) for j in broken)
             i = end
 
 
-def parse_answer(text: str) -> list:
-    """The raw ``facts`` list from a model answer.
+def _unclosed(segment: str) -> bool:
+    opens = segment.count("{") + segment.count("[")
+    return opens > segment.count("}") + segment.count("]")
 
-    Tolerates reasoning blocks, ```json fences, text before/after the JSON and
-    a bare top-level list. Raises ``AnswerError`` with kind ``empty`` (blank
-    answer), ``json_decode`` (no JSON at all) or ``schema_shape`` (JSON, but
-    no ``facts`` list)."""
+
+def _json_values(text: str):
+    """Every top-level JSON object/list decodable in ``text`` (``_json_spans``)."""
+    for obj, _ in _json_spans(text):
+        yield obj
+
+
+def parse_answer(text: str, key: str = "facts", *, whole_only: bool = False) -> list:
+    """The raw item list (``key``: ``facts`` for labs) from a model answer.
+
+    Tolerates reasoning blocks, ```json fences, text before/after the JSON, a
+    second JSON value after the first and a bare top-level list. The first
+    top-level value that is an object with a ``key`` list, or a list, wins.
+    Raises ``AnswerError`` with kind ``empty`` (blank answer), ``json_decode``
+    (no JSON at all) or ``schema_shape`` (JSON, but no ``key`` list).
+
+    ``whole_only`` (the exercise extractor, #1353) never takes a value that
+    sits inside an unterminated one (``_json_spans``): a piece of a broken
+    answer is ``json_decode``, the page is not assessed. The lab call keeps
+    the default (its verdicts unchanged)."""
     if not llm.strip_think(text or "").strip():
         raise AnswerError("empty", "local LLM answer is empty")
-    found = False
-    for obj in _json_values(text):
+    found = partial = False
+    for obj, inside_broken in _json_spans(text):
+        if whole_only and inside_broken:
+            partial = True
+            continue
         found = True
-        if isinstance(obj, dict) and isinstance(obj.get("facts"), list):
-            return obj["facts"]
+        if isinstance(obj, dict) and isinstance(obj.get(key), list):
+            return obj[key]
         if isinstance(obj, list):
             return obj
     if found:
-        raise AnswerError("schema_shape", "local LLM answer JSON has no facts list")
+        raise AnswerError("schema_shape", f"local LLM answer JSON has no {key} list")
+    if partial:
+        raise AnswerError("json_decode", "local LLM answer JSON is unterminated")
     raise AnswerError("json_decode", "local LLM answer has no JSON")
 
 
@@ -523,6 +602,284 @@ def unmapped_labels(facts: list[dict]) -> tuple[list[dict], int]:
     return out, omitted
 
 
+# Masked per-item evidence diagnostics (lab verifier 8/9 follow-up, #1313 /
+# #1324): why an item stayed unverified, and what the two sides of a
+# value_mismatch quoted, without a single value or patient word. IN-MEMORY
+# report only (shadow preview and scorecard card), exactly like
+# ``unmapped_labels``: never in the persisted lab write report, never logged.
+# Every text goes through ``mask`` (digits → 9, words outside the lab
+# vocabulary → a's); a newline of the quote is shown as "⏎".
+EVIDENCE_DIAG_CHARS = 80
+EVIDENCE_DIAG_UNIT_CHARS = 20
+UNVERIFIED_DIAG_MAX = 60
+VALUE_MISMATCH_DIAG_MAX = 30
+KV_AROUND_LINES = 3
+NEWLINE_MARK = "⏎"
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+
+
+def masked_evidence(text: str | None, known: frozenset[str]) -> str:
+    """``text`` masked (``mask``), horizontal whitespace runs → one space, a
+    newline → "⏎", at most ``EVIDENCE_DIAG_CHARS`` characters."""
+    lines = [re.sub(r"[^\S\n]+", " ", x).strip() for x in (text or "").split("\n")]
+    flat = NEWLINE_MARK.join(x for x in lines if x)
+    return mask(flat, known)[:EVIDENCE_DIAG_CHARS]
+
+
+def _masked_unit(unit: str | None) -> str | None:
+    """A unit from its own field: whitespace-normalised, digits → 9; None
+    when empty or longer than ``EVIDENCE_DIAG_UNIT_CHARS``."""
+    u = re.sub(r"\s+", " ", str(unit or "")).strip()
+    return _digits_masked(u)[0] if u and len(u) <= EVIDENCE_DIAG_UNIT_CHARS else None
+
+
+def evidence_shape(evidence: str | None, page_text: str | None, known: frozenset[str]) -> dict:
+    """Where and how ONE evidence quote sits on its page, masked:
+
+    * ``evidence_lines`` — how many non-empty page lines the quote covers
+      (found as the whitespace-normalised quote in the page lines joined by
+      single spaces; not found → the quote's own non-empty lines) and
+      ``evidence_spans_lines`` (more than one); ``evidence_located``;
+    * ``kv_lines_around`` — how many page lines from ``KV_AROUND_LINES``
+      before the first covered line to as many after the last (the covered
+      lines included) have the verifier's key/value line shape
+      (``verifier.kv_field``); zero when the quote was not located;
+    * ``in_table_row`` — the quote, table syntax as whitespace, lies inside
+      one markdown table row of the page (``verifier.table_rows``);
+    * ``evidence_masked`` — ``masked_evidence``.
+
+    Pure; no value or patient word leaves it."""
+    from oncofiles.curated import verifier
+
+    raw = evidence or ""
+    page_lines = (page_text or "").split("\n")
+    wsl = [verifier.ws(x) for x in page_lines]
+    starts: list[tuple[int, int]] = []  # (offset in the joined text, line index)
+    parts: list[str] = []
+    pos = 0
+    for i, line in enumerate(wsl):
+        if not line:
+            continue
+        starts.append((pos, i))
+        parts.append(line)
+        pos += len(line) + 1
+    joined = " ".join(parts)
+    needle = verifier.ws(raw)
+    at = joined.find(needle) if needle else -1
+    covered: list[int] = []
+    if at >= 0:
+        end = at + len(needle)
+        for k, (off, i) in enumerate(starts):
+            stop = off + len(parts[k])
+            if off < end and stop > at:
+                covered.append(i)
+    n_lines = len(covered) if covered else sum(1 for x in raw.split("\n") if x.strip())
+    around = 0
+    if covered:
+        lo = max(0, covered[0] - KV_AROUND_LINES)
+        hi = min(len(wsl), covered[-1] + KV_AROUND_LINES + 1)
+        around = sum(1 for x in wsl[lo:hi] if x and verifier.kv_field(x) is not None)
+    flat = verifier.table_ws(raw)
+    in_row = bool(flat) and any(flat in row for row in verifier.table_rows(page_text))
+    return {
+        "evidence_spans_lines": n_lines > 1,
+        "evidence_lines": n_lines,
+        "evidence_located": bool(covered),
+        "evidence_masked": masked_evidence(raw, known),
+        "kv_lines_around": around,
+        "in_table_row": in_row,
+    }
+
+
+def diag_reason_codes() -> frozenset[str]:
+    """Every reason code an unverified lab item can carry: the verifier's
+    ``REASONS``, the transcription reasons and the model-proposed code
+    (#814). ``diag_reasons`` must name only these."""
+    from oncofiles.curated import verifier
+    from oncofiles.curated.llm_code_proposals import PROPOSAL_REASON
+
+    return frozenset(verifier.REASONS) | verifier.TRANSCRIPTION_REASONS | {PROPOSAL_REASON}
+
+
+def diag_reasons_error(value) -> str | None:
+    """None when ``value`` is a valid ``diag_reasons`` (null, or a non-empty
+    list of known reason codes), else the error text."""
+    if value is None:
+        return None
+    known = diag_reason_codes()
+    if (not isinstance(value, list) or not value or len(value) > len(known)
+            or not all(isinstance(v, str) for v in value)):  # fmt: skip
+        return "diag_reasons must be null or a non-empty list of reason codes"
+    unknown = sorted({v for v in value if v not in known})
+    if unknown:
+        return f"diag_reasons: unknown reason code(s) {unknown}; known: {sorted(known)}"
+    return None
+
+
+def _round_robin(items: list[dict]) -> list[dict]:
+    """``items`` interleaved by reason so a rare reason never vanishes behind a
+    common one: each item belongs to its rarest reason in the document (ties by
+    name; no reason = the group ""), groups ordered by frequency descending
+    (ties by name), and the order takes one item of each group in turn, page
+    order within a group."""
+    freq: Counter = Counter(r for it in items for r in it["reasons"])
+    groups: dict[str, list[dict]] = {}
+    for it in items:
+        key = min(it["reasons"], key=lambda r: (freq[r], r)) if it["reasons"] else ""
+        groups.setdefault(key, []).append(it)
+    ordered = sorted(groups.items(), key=lambda kv: (-(freq[kv[0]] or len(kv[1])), kv[0]))
+    out: list[dict] = []
+    depth = max((len(g) for g in groups.values()), default=0)
+    for k in range(depth):
+        out.extend(g[k] for _, g in ordered if k < len(g))
+    return out
+
+
+def unverified_items_masked(
+    facts: list[dict], shapes: list[dict | None], *, diag_reasons=None
+) -> tuple[list[dict], int, dict[str, int]]:
+    """(items, omitted, omitted by reason) for ONE document: every fact that
+    is not ``machine`` (after the transcription reasons were inherited), with
+    its page, reason codes, code (when mapped) and its ``evidence_shape``
+    (``shapes`` is aligned with ``facts`` by ``extract_document``).
+
+    Order (at most ``UNVERIFIED_DIAG_MAX`` items are listed): with
+    ``diag_reasons`` the items carrying any of those reasons come first and
+    fill the cap before the others; within each part ``_round_robin`` (one
+    item per reason in turn, reasons by frequency descending). The omitted
+    items are counted in total and per reason (an item counts under each of
+    its reasons; ``none`` = no reason)."""
+    items: list[dict] = []
+    for i, f in enumerate(facts):
+        if f.get("verification") == "machine":
+            continue
+        shape = shapes[i] if i < len(shapes) and isinstance(shapes[i], dict) else {}
+        items.append({
+            "page": _page(f),
+            "reasons": list((f.get("metadata") or {}).get("unverified_reasons") or []),
+            "code": f.get("code") or None,
+            **shape,
+        })  # fmt: skip
+    wanted = set(diag_reasons or ())
+    first = [it for it in items if wanted.intersection(it["reasons"])]
+    rest = [it for it in items if not wanted.intersection(it["reasons"])]
+    ordered = _round_robin(first) + _round_robin(rest)
+    out, dropped = ordered[:UNVERIFIED_DIAG_MAX], ordered[UNVERIFIED_DIAG_MAX:]
+    by_reason: Counter = Counter()
+    for it in dropped:
+        by_reason.update(it["reasons"] or ["none"])
+    return out, len(dropped), dict(sorted(by_reason.items()))
+
+
+def _number_shapes(text: str | None) -> list[str]:
+    return [_DIGIT.sub("9", m.group(0)) for m in _NUMBER.finditer(text or "")]
+
+
+def _value_mismatch_pairs(
+    rule_side: list[tuple[str, dict]], llm_side: list[tuple[str, dict]]
+) -> list[tuple[dict, dict]]:
+    """The ``value_mismatch`` pairs of ``bucket_facts`` as (rule fact, LLM
+    fact), matched one to one on code and day in list order."""
+    pending: dict[tuple, list[dict]] = {}
+    for b, f in llm_side:
+        if b == "value_mismatch":
+            pending.setdefault((f["code"], (f.get("occurred_at") or "")[:10]), []).append(f)
+    out: list[tuple[dict, dict]] = []
+    for b, r in rule_side:
+        if b != "value_mismatch":
+            continue
+        candidates = pending.get((r["code"], (r.get("occurred_at") or "")[:10])) or []
+        if candidates:
+            out.append((r, candidates.pop(0)))
+    return out
+
+
+# #1364: a value_mismatch pair's LLM value read against the rule facts of
+# the same page. Codes and counts only, never a value.
+VALUE_SHIFT_KEYS = ("value_shift_suspects", "value_shift_none", "value_shift_ambiguous")
+
+
+def value_shift(
+    stored: list[dict], llm_facts: list[dict], *, not_assessed_pages=(), crosscheck_pages=()
+) -> dict:
+    """Value-shift diagnostic (#1364) of ONE document's ``value_mismatch``
+    pairs. For each pair: the rule facts of the SAME page with another code
+    whose canonical value has the LLM value's hash (the pairing's own value
+    rule). Exactly one such code = a suspected row shift (the model, or the
+    parser, took the neighbouring result's value), counted as ``"<LLM
+    code>-><that code>"``; none = ``value_shift_none``; several codes =
+    ``value_shift_ambiguous``. ``stored`` are the document's own rule facts.
+    Counts and code pairs only, never a value; in-memory reports only."""
+    rule_side, llm_side = bucket_facts(
+        stored, llm_facts, not_assessed_pages=not_assessed_pages,
+        crosscheck_pages=crosscheck_pages,
+    )  # fmt: skip
+    skip = {int(p) for p in not_assessed_pages}
+    by_page: dict[int, list[tuple[str, str]]] = {}
+    for r in stored:
+        if _comparable(r) and _page(r) not in skip:
+            by_page.setdefault(_page(r), []).append((r["code"], _row_key(r)[2]))
+    pairs: Counter = Counter()
+    none = ambiguous = 0
+    for _rule, f in _value_mismatch_pairs(rule_side, llm_side):
+        vhash = _row_key(f)[2]
+        codes = {c for c, h in by_page.get(_page(f), ()) if h == vhash and c != f["code"]}
+        if not codes:
+            none += 1
+        elif len(codes) > 1:
+            ambiguous += 1
+        else:
+            pairs[f"{f['code']}->{next(iter(codes))}"] += 1
+    return {
+        "value_shift_suspects": sum(pairs.values()),
+        "value_shift_none": none,
+        "value_shift_ambiguous": ambiguous,
+        "value_shift_pairs": dict(sorted(pairs.items())),
+    }
+
+
+def value_mismatch_masked(
+    stored: list[dict],
+    llm_facts: list[dict],
+    *,
+    known: frozenset[str],
+    rule_evidence: dict | None = None,
+    not_assessed_pages=(),
+    crosscheck_pages=(),
+) -> tuple[list[dict], int]:
+    """(pairs, omitted) for ONE document: each ``value_mismatch`` pair of
+    ``bucket_facts`` (same code and day, another value) as
+    ``{code, day_shape, rule_evidence_masked, llm_evidence_masked, rule_unit,
+    llm_unit, same_digit_shape}``. ``rule_evidence`` maps a stored fact id to
+    ``{"evidence", "unit"}`` (``db.fact_evidence_rows``); units come from their
+    own fields, digit-masked. ``same_digit_shape`` = the two quotes hold the
+    same sequence of number shapes (digits → 9, e.g. ``99,9`` both sides).
+    At most ``VALUE_MISMATCH_DIAG_MAX`` pairs; the rest are counted."""
+    rule_side, llm_side = bucket_facts(
+        stored, llm_facts, not_assessed_pages=not_assessed_pages,
+        crosscheck_pages=crosscheck_pages,
+    )  # fmt: skip
+    ev = rule_evidence or {}
+    out: list[dict] = []
+    omitted = 0
+    for r, f in _value_mismatch_pairs(rule_side, llm_side):
+        day = (r.get("occurred_at") or "")[:10]
+        if len(out) >= VALUE_MISMATCH_DIAG_MAX:
+            omitted += 1
+            continue
+        rule_ev = (ev.get(r.get("id")) or {}).get("evidence")
+        out.append({
+            "code": r["code"],
+            "day_shape": date_shape(day),
+            "rule_evidence_masked": masked_evidence(rule_ev, known),
+            "llm_evidence_masked": masked_evidence(f.get("evidence"), known),
+            "rule_unit": _masked_unit((ev.get(r.get("id")) or {}).get("unit")),
+            "llm_unit": _masked_unit(f.get("unit")),
+            "same_digit_shape": _number_shapes(rule_ev) == _number_shapes(f.get("evidence")),
+        })  # fmt: skip
+    return out, omitted
+
+
 def _structured_output() -> bool:
     from oncofiles import config
 
@@ -536,23 +893,33 @@ def extract_page(
     chat: Callable[..., str] | None = None,
     known: frozenset[str] | None = None,
     cfg: xcall.CallSettings | None = None,
+    spoken: bool = False,
 ) -> PageResult:
     """Blocking. Candidate facts of one page (not yet verified), plus
     diagnostics of the model answer (masked shape, error kind, token counts).
-    ``cfg`` (from ``llm_extract_call.settings``) defaults to the env settings."""
+    ``cfg`` (from ``llm_extract_call.settings``) defaults to the env settings.
+    ``spoken`` (#1495): the page is a visit transcript, sent as turn lines."""
     if not cloud_guard.local_only_job():
         raise cloud_guard.CloudForbiddenError("llm_extract must run inside local_only()")
     res = PageResult(page_number=page_number)
     if not (text or "").strip():
         return res
     known = known if known is not None else known_words()
+    density = DENSITY
+    if spoken:  # one line per turn, split by whole turns (#1495)
+        from oncofiles.curated import verifier_exercise as vx
+
+        text = vx.model_text(vx.parse_turns(text))
+        density = TRANSCRIPT_DENSITY
+        if not text.strip():
+            return res
     parts = xcall.call_page(
         res, text=text, system=SYSTEM_PROMPT,
         response_format=RESPONSE_FORMAT if _structured_output() else None,
         parse_content=parse_answer, parse_reasoning=parse_reasoning_channel,
         cfg=cfg or xcall.settings(), chat=chat,
         shape=lambda raw, used: answer_shape(raw, known, field_used=used), label="llm extract",
-        density=DENSITY,
+        density=density,
     )  # fmt: skip
     if parts is None:
         return res
@@ -569,6 +936,23 @@ def extract_page(
     if res.answer:
         res.answer = {k: v for k, v in res.answer.items() if k != "masked"}  # shape only
     return res
+
+
+def spoken_candidate(cand: dict, index) -> tuple[dict | None, str | None]:
+    """A lab candidate of a visit transcript (#1495) with its evidence cleaned
+    (times and speaker labels the model copied removed) when that quote is
+    SAID as one verbatim passage of the spoken words (``index``: the page's
+    ``verifier_exercise.PageIndex``); else ``(None, reason)``. A quote of
+    several pieces is not accepted here (``evidence_pieces``): the lab prompt
+    asks for one passage, and the lab verifier matches one passage."""
+    from oncofiles.curated import verifier_exercise as vx
+
+    found, why = vx.spoken_evidence(index, vx.clean_quote(cand.get("evidence")))
+    if found is None:
+        return None, why
+    if len(found.pieces) > 1:
+        return None, "evidence_pieces"
+    return {**cand, "evidence": found.evidence}, None
 
 
 def extract_document(
@@ -588,14 +972,17 @@ def extract_document(
     LM Studio slot). Returns verified fact dicts (``facts_rules`` shape) and
     counts; nothing is stored. ``document_category`` goes to the verifier
     (a report date on a report is no draw date, #933)."""
-    from oncofiles.curated import verifier
+    from oncofiles.curated import transcript, verifier
+    from oncofiles.curated import verifier_exercise as vx
 
     cfg = cfg or xcall.settings()
     known = known_words(vocab)
+    spoken = str(document_category or "") == transcript.CATEGORY  # #1495
     results: list[PageResult] = []
     pages = strip_charts_pages(pages)  # #609: chart blocks are never data
     text_of = dict(pages)
     facts: list[dict] = []
+    shapes: list[dict] = []  # aligned with ``facts``: masked evidence shape (in memory)
     dropped: Counter = Counter()
     errors = truncated = 0
     seconds = 0.0
@@ -607,7 +994,7 @@ def extract_document(
         if stop and stop():
             not_assessed.append(number)
             continue
-        pr = extract_page(text, page_number=number, chat=chat, known=known, cfg=cfg)
+        pr = extract_page(text, page_number=number, chat=chat, known=known, cfg=cfg, spoken=spoken)
         results.append(pr)
         page_diag[str(number)] = pr.diagnostics()
         seconds += pr.seconds
@@ -618,14 +1005,23 @@ def extract_document(
             errors += pr.error is not None
             not_assessed.append(number)
             continue
+        page_text = text_of[number]
+        index = vx.PageIndex(page_text) if spoken else None
         for cand in pr.candidates:
+            if index is not None:
+                cand, why = spoken_candidate(cand, index)
+                if cand is None:
+                    dropped[f"{SPOKEN_DROP_PREFIX}{why}"] += 1
+                    continue
+                page_text = index.speech
             fact = verifier.verify(
-                cand, page_text=text_of[number], vocab=vocab, report_date=report_date,
+                cand, page_text=page_text, vocab=vocab, report_date=report_date,
                 birth_dates=birth_dates,
                 source_reason=verifier.reason_for_page(source_reason, source_reason_pages, number),
                 document_category=document_category,
             )  # fmt: skip
             facts.append(fact)
+            shapes.append(evidence_shape(cand.get("evidence"), page_text, known))
             if DATE_SHAPE_REASONS.intersection(fact["metadata"].get("unverified_reasons") or ()):
                 date_shapes[date_shape(cand.get("date_as_printed"))] += 1
     proposals = None
@@ -658,6 +1054,9 @@ def extract_document(
         # find on the page: top shapes with counts, never a date (#826)
         "date_shapes_unverified": dict(date_shapes.most_common(DATE_SHAPE_TOP)),
         "dropped": dict(dropped), "seconds": round(seconds, 1),
+        # masked evidence shape per fact, aligned with ``facts`` (in-memory
+        # diagnostics; never a ``_SHADOW_DOC_KEYS`` key, so never persisted)
+        "evidence_shapes": shapes,
     }  # fmt: skip
 
 
@@ -781,6 +1180,45 @@ def bucket_facts(
     return out_rule, out_mine
 
 
+# #1363: ``date_mismatch`` split by the LLM fact's own date, decided in this
+# order. The split counts add up to ``date_mismatch`` (added fields only; the
+# bucket itself is unchanged). Only ``printed`` is a real dating disagreement:
+# the model's own printed, verified date is another day than the rule fact's.
+DATE_MISMATCH_KINDS = (
+    "no_date",  # no date at all (no own date, no document date)
+    "document_date",  # no own date: the document date was kept (date_unknown)
+    "report_role",  # an own date, but a report / visit date on a report
+    "unparsed",  # an own date the verifier could not read
+    "unverified_date",  # an own date not printed / not in its date evidence
+    "printed",  # an own printed date, verified, another day
+)
+DATE_MISMATCH_KEYS = tuple(f"date_mismatch_{k}" for k in DATE_MISMATCH_KINDS)
+
+
+def date_mismatch_kind(fact: dict) -> str:
+    """The ``DATE_MISMATCH_KINDS`` code of one LLM fact (#1363)."""
+    meta = fact.get("metadata") or {}
+    reasons = set(meta.get("unverified_reasons") or ())
+    if not fact.get("occurred_at"):
+        return "no_date"
+    if meta.get("date_source") == "document":
+        return "document_date"
+    if meta.get("date_role") == "report" and "date_unknown" in reasons:
+        return "report_role"
+    if "date_unparsed" in reasons:
+        return "unparsed"
+    if reasons & {"date_not_printed", "date_evidence_mismatch"}:
+        return "unverified_date"
+    return "printed"
+
+
+def date_mismatch_split(llm_side: list[tuple[str, dict]]) -> dict[str, int]:
+    """``{date_mismatch_<kind>: n}`` over the LLM side's ``date_mismatch``
+    facts, every kind present (zero when none); the sum is ``date_mismatch``."""
+    n = Counter(date_mismatch_kind(f) for b, f in llm_side if b == "date_mismatch")
+    return {f"date_mismatch_{k}": n[k] for k in DATE_MISMATCH_KINDS}
+
+
 def _codes(side: list[tuple[str, dict]], bucket: str) -> list[str]:
     return sorted({row["code"] for b, row in side if b == bucket and row.get("code")})
 
@@ -858,6 +1296,8 @@ def shadow_compare(
         # pairs: one rule fact with one LLM fact (the same count on both sides)
         "value_mismatch": n_rule["value_mismatch"],  # same code and day, another value
         "date_mismatch": n_rule["date_mismatch"],  # same code and value, another / no day
+        # #1363: the same pairs by the LLM fact's own date (sum = date_mismatch)
+        **date_mismatch_split(llm_side),
         "rule_only": n_rule["rule_only"],
         "llm_only": n_llm["llm_only"],
         "llm_no_value": n_llm["llm_no_value"],  # coded, nothing to hash: not comparable

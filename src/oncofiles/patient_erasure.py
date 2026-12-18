@@ -288,6 +288,11 @@ async def erase_patient(
         busy = curated.patient_work_reason(patient_id, lock_held_by_caller=True)
         if busy:  # a job may have started while we waited for the lock
             return refused(busy)
+        # #1305: an Apple Health export import of this patient stops before
+        # the rows go (it re-checks the patient before writing anyway)
+        from oncofiles import apple_health
+
+        await apple_health.cancel_import(patient_id)
         # Everything the rows point at is read BEFORE the transaction; files and
         # the Google grant are touched only AFTER a successful commit, so a
         # refused or rolled-back erasure leaves the patient exactly as it was.

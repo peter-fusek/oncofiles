@@ -21,7 +21,7 @@
     "inLanguage": "sk",
     "featureList": [
       "Laboratórne hodnoty s dátumom odberu, zdrojovým dokumentom, stranou a presným riadkom",
-      "Stav overenia pri každej hodnote: overené strojom, neoverené, overené človekom",
+      "Stav overenia pri každej hodnote: overené strojom, neoverené, potvrdené pri kontrole",
       "Druhé, nezávislé čítanie na našom serveri potvrdí hodnotu len vtedy, keď sedí číslo aj dátum",
       "Priečinok na Google Drive čitateľný aj bez Zdravomatu: jednotné názvy súborov, pravidlá v README, textový prepis (.md) vedľa každého súboru",
       "Nikdy nič nemaže, nanajvýš presunie súbor do koša",
@@ -119,15 +119,15 @@
         "name": "Ako si overím, že číslo z mojich výsledkov je v Zdravomate správne?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Pri každej laboratórnej hodnote je dátum odberu (nie dátum správy), odkaz na zdrojový dokument, strana a presný riadok, z ktorého bola prečítaná, a stav overenia: overené strojom, neoverené alebo overené človekom. Druhé, nezávislé čítanie na našom serveri hodnotu potvrdí len vtedy, keď sedí číslo aj dátum. Neoverené hodnoty sa do štatistík nepočítajú."
+          "text": "Pri každej laboratórnej hodnote je dátum odberu (nie dátum správy), odkaz na zdrojový dokument, strana a presný riadok, z ktorého bola prečítaná, a stav overenia: overené strojom, neoverené alebo potvrdené pri kontrole. Druhé, nezávislé čítanie na našom serveri hodnotu potvrdí len vtedy, keď sedí číslo aj dátum. Neoverené hodnoty sa do štatistík nepočítajú."
         }
       },
       {
         "@type": "Question",
-        "name": "Čo znamená „overené strojom“, „neoverené“ a „overené človekom“?",
+        "name": "Čo znamená „overené strojom“, „neoverené“ a „potvrdené pri kontrole“?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Overené strojom: hodnotu prečítal model a druhé, nezávislé čítanie našlo rovnaké číslo aj dátum. Neoverené: potvrdenie chýba alebo nesedí, preto sa taká hodnota do štatistík nepočíta. Overené človekom: hodnotu skontroloval alebo opravil človek podľa zdrojového dokumentu."
+          "text": "Overené strojom: hodnotu prečítal model a druhé, nezávislé čítanie našlo rovnaké číslo aj dátum. Neoverené: potvrdenie chýba alebo nesedí, preto sa taká hodnota do štatistík nepočíta. Potvrdené pri kontrole: hodnotu ste porovnali so zdrojovým dokumentom a potvrdili alebo opravili, buď priamo, alebo cez svojho AI asistenta na váš pokyn. Pri hodnote je uvedené, ktorou cestou to bolo."
         }
       },
       {
@@ -164,10 +164,18 @@
       },
       {
         "@type": "Question",
+        "name": "Viete moje údaje stiahnuť z EZK (npz.sk)?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Nie automaticky. Elektronická zdravotná knižka nemá rozhranie, cez ktoré by si údaje mohla stiahnuť pacientska aplikácia, a my sa za vás na npz.sk neprihlasujeme. Záznam si však viete na portáli otvoriť, uložiť do PDF a poslať Zdravomatu. Detail vyšetrenia alebo testu sa zaradí sám; zoznam s mnohými dátumami, napríklad očkovací preukaz, čaká na vašu kontrolu. Návod krok za krokom: https://zdravomat.sk/navody/ezk"
+        }
+      },
+      {
+        "@type": "Question",
         "name": "Ako prepojím Zdravomat s Claude alebo ChatGPT?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "V Claude.ai otvorte Settings, Connectors, Add custom connector, vložte https://oncofiles.com/mcp a prihláste sa cez Google. V ChatGPT zapnite Developer Mode v Settings, Connectors, Advanced a pridajte tú istú adresu. Claude Desktop a Claude Code používajú tú istú adresu s prístupovým tokenom. Aplikácie, ktorých pripojenie sme na novom serveri ešte znova neoverili, sú v postupe nastavenia označené „pripravujeme“."
+          "text": "V Claude.ai otvorte Settings (Nastavenia) → Connectors, kliknite „Add custom connector“, vložte https://oncofiles.com/mcp, polia OAuth nechajte prázdne a prihláste sa cez Google; konektor potom funguje aj v aplikácii Claude v počítači a v mobile. V ChatGPT otvorte Settings (Nastavenia) → Apps alebo Connectors → Advanced settings, zapnite Developer mode, vytvorte konektor s tou istou adresou a Authentication: OAuth a prihláste sa cez Google. V Claude Code spustite claude mcp add --transport http oncofiles https://oncofiles.com/mcp, potom napíšte /mcp a prihláste sa cez Google. Ďalšie aplikácie s podporou MCP použijú tú istú adresu s prístupovým tokenom z prehľadu po prihlásení. Aplikácie, ktorých pripojenie sme na novom serveri ešte znova neoverili, sú v postupe nastavenia označené „pripravujeme“."
         }
       },
       {

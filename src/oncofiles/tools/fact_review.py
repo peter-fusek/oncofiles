@@ -15,6 +15,17 @@ by re-extraction (``replace_document_facts``) and count in statistics.
   normalised email, #590/#604), never the plaintext email; callers without an
   email are recorded by their kind of credential (``mcp-bearer:operator``,
   ``mcp-bearer:patient``, ``local``).
+* #1388: the three review tools record the CHANNEL truthfully. Through MCP the
+  call is made by an AI assistant acting for the signed-in person, so their
+  agent is ``assistant:<client kind>:<keyed email hash | credential kind>``
+  (``_review_agent``; client kind = ``persistent_oauth.caller_client_kind``:
+  claude | chatgpt | loopback | bearer | stdio | other, else ``unknown``), the
+  activity_log row carries ``actor: via_assistant`` + ``client_kind``, the
+  Drive journal ``by`` is ``asst-…`` and the label says "via an AI assistant"
+  (``fact_labels.review_channel``), never "by a person". The DB
+  ``verification`` values stay ``verified`` / ``corrected``. The same agent is
+  recorded by ``confirm_lesion_link`` (``lesion_link_reviews.decided_by``,
+  journal ``by`` ``asst-…``) and the outreach tools (#1414).
 * #1052: for a fact on a curated mirror row the review is also journaled into
   the source document's Drive sidecar (front-matter key ``fact_review``,
   ``curated/fact_review_journal.py``) through the ``fact_review_outbox``; the
@@ -75,6 +86,34 @@ def _agent_user() -> str:
     return "local"
 
 
+# activity_log ``actor`` of the review tools (#1388): an MCP call is made by an
+# AI assistant on the signed-in person's behalf
+ACTOR_VIA_ASSISTANT = "via_assistant"
+_CLIENT_KINDS = ("claude", "chatgpt", "loopback", "bearer", "stdio", "other")  # usage.CLIENT_KINDS
+
+
+def _client_kind() -> str:
+    """The verified MCP client kind of this call (a code), else ``unknown``."""
+    try:
+        from oncofiles.persistent_oauth import caller_client_kind
+
+        kind = caller_client_kind()
+    except Exception:
+        kind = ""
+    return kind if kind in _CLIENT_KINDS else "unknown"
+
+
+def _review_agent() -> str:
+    """The agent of a verify / unverify / correct made through MCP (#1388):
+    ``assistant:<client kind>:<who>``, ``<who>`` = the keyed email hash or the
+    credential kind of ``_agent_user`` (operator / patient / local, or
+    ``unkeyed``). Never a plaintext email."""
+    kind, _, who = _agent_user().partition(":")
+    if kind == "local" and not who:
+        who = "local"
+    return f"assistant:{_client_kind()}:{who or 'unknown'}"
+
+
 def _session_id(ctx: Context) -> str:
     try:
         return str(ctx.session_id or "") or "fact-review"
@@ -82,8 +121,12 @@ def _session_id(ctx: Context) -> str:
         return "fact-review"
 
 
-async def _log(ctx, db, *, pid, tool, inputs, outputs, status, started) -> None:
-    """One activity_log row per call; ids and statuses only."""
+async def _log(ctx, db, *, pid, tool, inputs, outputs, status, started, channel=None) -> None:
+    """One activity_log row per call; ids and statuses only. ``channel``
+    (#1388): ``{"actor": "via_assistant", "client_kind": <code>}`` for the
+    review tools, added to the output summary (codes only)."""
+    if channel:
+        outputs = {**outputs, **channel}
     entry = ActivityLogEntry(
         patient_id=pid or SYSTEM_NO_PATIENT,
         session_id=_session_id(ctx),
@@ -105,23 +148,47 @@ def _fact_view(row: dict | None) -> dict | None:
     return None if row is None else {k: row.get(k) for k in _FACT_KEYS}
 
 
-async def _run(ctx, tool: str, fact_id, patient_slug, action) -> str:
-    """Resolve the patient, run ``action(db, pid, agent)``, log the call."""
+async def _run(ctx, tool: str, fact_id, patient_slug, action, *, human_only=False) -> str:
+    """Resolve the patient, run ``action(db, pid, agent)``, log the call.
+
+    ``human_only`` (verify / correct, #1392): a fact an assistant entered
+    (``fact_labels.is_assistant``) is never confirmed or corrected through an
+    assistant; the answer is ``human_approval_required`` and nothing changes.
+    """
     started = time.monotonic()
     db = _get_db(ctx)
     inputs = {"fact_id": fact_id}
+    channel = {"actor": ACTOR_VIA_ASSISTANT, "client_kind": _client_kind()}
     try:
         pid = await _resolve_patient_id(patient_slug, ctx)
     except ValueError:
         await _log(ctx, db, pid="", tool=tool, inputs=inputs, outputs={}, status="denied",
-                   started=started)  # fmt: skip
+                   started=started, channel=channel)  # fmt: skip
         raise
-    agent = _agent_user()
+    if human_only:
+        from oncofiles.fact_labels import is_assistant
+
+        target = await db.find_reviewable_fact(fact_id, patient_id=pid)
+        if target is not None and is_assistant(target.get("extracted_by")):
+            await _log(ctx, db, pid=pid, tool=tool, inputs=inputs,
+                       outputs={"error": "human_approval_required"}, status="denied",
+                       started=started, channel=channel)  # fmt: skip
+            return json.dumps(
+                {
+                    "error": "human_approval_required",  # human_only.HUMAN_APPROVAL_REQUIRED
+                    "fact_id": fact_id,
+                    "detail": (
+                        "An assistant entered this record. An assistant cannot confirm or "
+                        "correct it; it stays marked as entered by the assistant, not verified."
+                    ),
+                }
+            )
+    agent = _review_agent()
     try:
         result = await action(db, pid, agent)
     except ValueError as exc:
         await _log(ctx, db, pid=pid, tool=tool, inputs=inputs, outputs={"error": "invalid"},
-                   status="error", started=started)  # fmt: skip
+                   status="error", started=started, channel=channel)  # fmt: skip
         return json.dumps({"error": "invalid_input", "detail": str(exc), "fact_id": fact_id})
     status = result["status"]
     fact = result.get("fact")
@@ -137,7 +204,8 @@ async def _run(ctx, tool: str, fact_id, patient_slug, action) -> str:
     if result.get("drive_journal_reason"):
         outputs["drive_journal_reason"] = result["drive_journal_reason"]
     await _log(ctx, db, pid=pid, tool=tool, inputs=inputs, outputs=outputs,
-               status="ok" if status != "not_found" else "not_found", started=started)  # fmt: skip
+               status="ok" if status != "not_found" else "not_found", started=started,
+               channel=channel)  # fmt: skip
     if status == "not_found":
         return json.dumps({"error": "not_found", "fact_id": fact_id})
     out = {"status": status, "fact": _fact_view(fact)}
@@ -171,6 +239,20 @@ async def _journal(db, pid: str, result: dict, agent: str) -> str | None:
         return "failed"
 
 
+async def _journal_lesion(db, pid: str, review_id: int, agent: str) -> str | None:
+    """#1108: journal a committed lesion link decision into the later lesion's
+    curated sidecar. None when that document has no curated sidecar (DB only);
+    ``written`` / ``pending`` / ``skipped`` otherwise; ``failed`` when even the
+    outbox row could not be written. Never raises: the decision is committed."""
+    try:
+        from oncofiles.tools.curated import journal_lesion_link_review
+
+        return await journal_lesion_link_review(db, pid, review_id, agent)
+    except Exception as exc:
+        logger.warning("confirm_lesion_link: Drive journal not queued (%s)", type(exc).__name__)
+        return "failed"
+
+
 async def verify_fact(
     ctx: Context,
     fact_id: int | str,
@@ -182,7 +264,9 @@ async def verify_fact(
     Use after a person checked the value against the original (``document_detail``
     or ``view_document`` shows the source page and the evidence line). Verified
     facts are kept on re-extraction and count in statistics. A corrected fact is
-    already human-entered and is left as is.
+    already human-entered and is left as is. A fact an assistant entered
+    (``method`` assistant) is never verified through an assistant: the answer
+    is ``human_approval_required`` and nothing changes.
 
     Args:
         fact_id: The fact's integer id (``id`` in fact_series / document_detail),
@@ -194,7 +278,7 @@ async def verify_fact(
     async def action(db, pid, agent):
         return await db.verify_fact(fact_id, patient_id=pid, agent_user=agent, note=note)
 
-    return await _run(ctx, "verify_fact", fact_id, patient_slug, action)
+    return await _run(ctx, "verify_fact", fact_id, patient_slug, action, human_only=True)
 
 
 async def unverify_fact(
@@ -235,7 +319,9 @@ async def correct_fact(
     The old version is soft-deleted (kept in the audit trail) and a new version
     is created with verification='corrected', the next version_id, the same
     stable id and the same source document, page and evidence line. Give
-    ``value_num`` OR ``value_text`` (or neither, to fix only unit/date).
+    ``value_num`` OR ``value_text`` (or neither, to fix only unit/date). A fact
+    an assistant entered (``method`` assistant) is never corrected through an
+    assistant: the answer is ``human_approval_required`` and nothing changes.
 
     Args:
         fact_id: The fact's integer id or its stable ``fhir_id``.
@@ -253,7 +339,7 @@ async def correct_fact(
             value_text=value_text, unit=unit, occurred_at=occurred_at,
         )  # fmt: skip
 
-    return await _run(ctx, "correct_fact", fact_id, patient_slug, action)
+    return await _run(ctx, "correct_fact", fact_id, patient_slug, action, human_only=True)
 
 
 async def confirm_lesion_link(
@@ -272,8 +358,10 @@ async def confirm_lesion_link(
     link, whose identity the reports print). The latest decision wins; the
     earlier one is kept in the history. Nothing is merged or deleted, and a
     confirmation that would put two lesions of one examination into one track
-    is refused (``conflict``). Stored in the database only (not yet in the
-    Drive sidecar).
+    is refused (``conflict``). Stored in the database and, when the later
+    lesion's document is in a curated folder, journaled into its Drive sidecar
+    (``drive_journal``: written, or pending until the patient's curated work is
+    idle), so a rebuild of the records keeps the decision.
 
     Args:
         link_id: The link's id (``lesion_links[].link_id``).
@@ -306,6 +394,7 @@ async def confirm_lesion_link(
         await _log(ctx, db, pid=pid, tool=tool, inputs=inputs, outputs={"status": "not_found"},
                    status="not_found", started=started)  # fmt: skip
         return json.dumps({"error": "not_found", "link_id": link_id})
+    drive_journal = None
     if link.status == decision:
         status = f"already_{decision}"
     elif confirm and lesion_links.would_conflict(resolved, link):
@@ -317,12 +406,12 @@ async def confirm_lesion_link(
         })  # fmt: skip
     else:
         try:
-            await db.record_lesion_link_review(
+            review_id = await db.record_lesion_link_review(
                 patient_id=pid, link_uuid=link.link_id, earlier_key=link.earlier.key,
                 later_key=link.later.key, earlier_fact_uuid=link.earlier.fact_id,
                 later_fact_uuid=link.later.fact_id, earlier_document_id=link.earlier.document_id,
                 later_document_id=link.later.document_id, decision=decision,
-                proposed_as=link.rule, match_reason=link.match_reason, decided_by=_agent_user(),
+                proposed_as=link.rule, match_reason=link.match_reason, decided_by=_review_agent(),
                 supersede_ids=[i for i in link.review_ids if i is not None],
             )  # fmt: skip
         except ValueError as exc:
@@ -331,13 +420,17 @@ async def confirm_lesion_link(
                        status="error", started=started)  # fmt: skip
             return json.dumps({"error": "invalid_input", "link_id": link_id})
         status = decision
+        drive_journal = await _journal_lesion(db, pid, review_id, _review_agent())
         resolved = await resolved_now()
         link = resolved.by_id.get(link.link_id, link)
     track = resolved.track_of.get(link.later.row_id)
     await _log(ctx, db, pid=pid, tool=tool, inputs=inputs,
                outputs={"status": status, "rule": link.rule, "tracked": bool(track)},
                status="ok", started=started)  # fmt: skip
-    out = {"status": status, "link": link.view(), "stored": "db_only"}
+    out = {"status": status, "link": link.view(),
+           "stored": "db_only" if drive_journal is None else "db_and_drive_journal"}  # fmt: skip
+    if drive_journal is not None:
+        out["drive_journal"] = drive_journal
     if track:
         out["lesion_track_id"] = track
     return json.dumps(out, ensure_ascii=False)

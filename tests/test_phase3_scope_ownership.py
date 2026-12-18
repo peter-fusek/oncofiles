@@ -123,7 +123,7 @@ async def test_reassign_document_rejects_non_admin(db: Database):
     ctx.request_context.lifespan_context = {"db": db, "files": MagicMock()}
     result = json.loads(await reassign_document(ctx, doc_id=1, target_patient_slug="jana"))
     assert "error" in result
-    assert "admin scope" in result["error"]
+    assert result["error"] == "forbidden"
 
 
 # ── audit_patient_isolation admin gate ──────────────────────────────
@@ -137,7 +137,7 @@ async def test_audit_patient_isolation_rejects_non_admin(db: Database):
     ctx.request_context.lifespan_context = {"db": db, "files": MagicMock()}
     result = json.loads(await audit_patient_isolation(ctx))
     assert "error" in result
-    assert "admin scope" in result["error"]
+    assert result["error"] == "forbidden"
 
 
 # ── list_patients filtering ─────────────────────────────────────────
@@ -264,8 +264,8 @@ async def test_get_email_other_patient_is_not_found(db: Database, gmail_calendar
 
     foreign = json.loads(await get_email(_ctx(db), email_entry_id=email_id))
     missing = json.loads(await get_email(_ctx(db), email_entry_id=email_id + 1000))
-    assert foreign == {"error": f"Email entry not found: {email_id}"}
-    assert missing == {"error": f"Email entry not found: {email_id + 1000}"}
+    assert foreign == {"error": "not_found"}
+    assert missing == {"error": "not_found"}
     assert "invented private subject" not in json.dumps(foreign)
 
 
@@ -278,7 +278,7 @@ async def test_get_email_admin_needs_the_slug_for_another_patient(db: Database, 
     _verified_caller_email.set("")
     try:
         without_slug = json.loads(await get_email(_ctx(db), email_entry_id=email_id))
-        assert without_slug == {"error": f"Email entry not found: {email_id}"}
+        assert without_slug == {"error": "not_found"}
         with_slug = json.loads(
             await get_email(_ctx(db), email_entry_id=email_id, patient_slug=OTHER_SLUG)
         )
@@ -297,8 +297,8 @@ async def test_get_calendar_event_other_patient_is_not_found(db: Database, gmail
 
     foreign = json.loads(await get_calendar_event(_ctx(db), calendar_entry_id=event_id))
     missing = json.loads(await get_calendar_event(_ctx(db), calendar_entry_id=event_id + 1000))
-    assert foreign == {"error": f"Calendar entry not found: {event_id}"}
-    assert missing == {"error": f"Calendar entry not found: {event_id + 1000}"}
+    assert foreign == {"error": "not_found"}
+    assert missing == {"error": "not_found"}
     assert "invented private appointment" not in json.dumps(foreign)
 
 
@@ -312,7 +312,7 @@ async def test_get_calendar_event_admin_needs_the_slug_for_another_patient(
     _verified_caller_email.set("")
     try:
         without_slug = json.loads(await get_calendar_event(_ctx(db), calendar_entry_id=event_id))
-        assert without_slug == {"error": f"Calendar entry not found: {event_id}"}
+        assert without_slug == {"error": "not_found"}
         with_slug = json.loads(
             await get_calendar_event(_ctx(db), calendar_entry_id=event_id, patient_slug=OTHER_SLUG)
         )
@@ -337,9 +337,9 @@ async def test_get_patient_context_blocks_non_caregiver_slug(db: Database):
     # Populate PHI for the victim so we can prove it's NOT leaked.
     patient_context._contexts[victim.patient_id] = {
         "name": "Victim Patient",
-        "date_of_birth": "1980-05-06",
+        "date_of_birth": "2027-05-06",
         "sex": "male",
-        "surgeries": [{"date": "1998-06-25", "procedure": "appendectomy"}],
+        "surgeries": [{"date": "2027-06-25", "procedure": "appendectomy"}],
     }
 
     _verified_caller_is_admin.set(False)
@@ -361,8 +361,8 @@ async def test_get_patient_context_blocks_non_caregiver_slug(db: Database):
     assert "sex" not in result
     # Sensitive values must not appear anywhere in the payload.
     assert "Victim Patient" not in raw
-    assert "1980-05-06" not in raw
-    assert "1998-06-25" not in raw
+    assert "2027-05-06" not in raw
+    assert "2027-06-25" not in raw
 
 
 async def test_get_patient_context_admin_sees_full_context(db: Database):
@@ -374,7 +374,7 @@ async def test_get_patient_context_admin_sees_full_context(db: Database):
     await db.insert_patient(victim)
     patient_context._contexts[victim.patient_id] = {
         "name": "Admin Target",
-        "date_of_birth": "1980-05-06",
+        "date_of_birth": "2027-05-06",
     }
 
     _verified_caller_is_admin.set(True)
@@ -385,7 +385,7 @@ async def test_get_patient_context_admin_sees_full_context(db: Database):
 
     result = json.loads(await get_patient_context(ctx, patient_slug="admin-target"))
     assert result.get("name") == "Admin Target"
-    assert result.get("date_of_birth") == "1980-05-06"
+    assert result.get("date_of_birth") == "2027-05-06"
     _verified_caller_is_admin.set(False)
 
 

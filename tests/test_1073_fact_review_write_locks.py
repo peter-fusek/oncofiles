@@ -23,7 +23,10 @@ SRC = Path(__file__).resolve().parents[1] / "src" / "oncofiles"
 JOURNAL_MODULE = "curated/fact_review_journal.py"
 
 REVIEW_HELPERS = {"verify_fact", "unverify_fact", "correct_fact"}
-REVIEW_CALLERS = {"tools/fact_review.py", "database/_fact_review.py"}
+# demo_seed.py (#1393): the invented play database marks the /demo patient's
+# "checked by a person" values verified; its rows are no curated mirror rows
+# (file_id "demo:<n>"), so there is no sidecar and no Drive journal to queue.
+REVIEW_CALLERS = {"tools/fact_review.py", "database/_fact_review.py", "demo_seed.py"}
 
 # Journal functions that produce sidecar text, and the modules allowed to use
 # them. May only shrink without a maintainer decision.

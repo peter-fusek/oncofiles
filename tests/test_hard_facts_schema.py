@@ -87,14 +87,23 @@ async def test_migration_creates_tables_and_columns(db):
     assert await _columns(db, "fact_codes") >= {"plausible_low", "plausible_high"}
 
 
-async def test_fact_code_plausibility_is_seeded_only_by_094(db):
+async def test_fact_code_plausibility_is_seeded_only_by_094_and_later_vocab(db):
     """080 left the ranges empty, 094 seeds the former in-code constant (#929,
-    the full snapshot is in tests/test_929_flag_source_plausible.py)."""
+    the full snapshot is in tests/test_929_flag_source_plausible.py). The
+    device-only codes of migration 124 (#1304) carry their own ranges, and
+    later lab vocabulary migrations add ranges for their new codes only (126:
+    four codes, #1248)."""
     async with db.db.execute(
         "SELECT COUNT(*) FROM fact_codes "
-        "WHERE plausible_low IS NOT NULL OR plausible_high IS NOT NULL"
+        "WHERE (plausible_low IS NOT NULL OR plausible_high IS NOT NULL) "
+        "AND category != 'device_metric'"
     ) as cur:
-        assert (await cur.fetchone())[0] == 28
+        assert (await cur.fetchone())[0] == 28 + 4  # 094 + 126 (#1248)
+    async with db.db.execute(
+        "SELECT COUNT(*) FROM fact_codes WHERE category = 'device_metric' "
+        "AND plausible_low IS NOT NULL AND plausible_high IS NOT NULL"
+    ) as cur:
+        assert (await cur.fetchone())[0] == 6
 
 
 async def test_migration_is_idempotent_with_runner(db):
@@ -574,6 +583,11 @@ async def _make_owner(db, owner_type: str, doc_id: int) -> str:
         return str(enc_id)
     if owner_type == "practitioner":
         return str(await db.upsert_practitioner(patient_id=pid, surname_token="Synthetic"))
+    if owner_type == "exercise_prescription":  # #1353
+        made = await db.insert_exercise_prescription(
+            {"name_as_spoken": "Synthetic stretch"}, patient_id=pid
+        )
+        return str(made["id"])
     cond = await db.insert_condition(Condition(printed_text="Synthetic"), patient_id=pid)
     course = await db.insert_treatment_course(
         TreatmentCourse(regimen_printed="SYNTH"), patient_id=pid

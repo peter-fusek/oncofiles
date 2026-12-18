@@ -227,6 +227,9 @@ class Link:
     match_confidence: str
     status: str = ""
     review_ids: list = field(default_factory=list)  # decisions applied to this link
+    # channel of the decision in force (#1414, ``fact_labels.review_channel``
+    # of its ``decided_by``): ``assistant`` | ``person`` | None
+    review_channel: str | None = None
 
     def __post_init__(self):
         self.status = self.status or self.rule
@@ -254,6 +257,8 @@ class Link:
                      "match_confidence": self.match_confidence}  # fmt: skip
         if self.reasons:
             out["reasons"] = self.reasons
+        if self.status in DECISIONS and self.review_channel:
+            out["review_channel"] = self.review_channel
         if row_id is None:
             out["earlier_fact_id"] = self.earlier.fact_id
             out["later_fact_id"] = self.later.fact_id
@@ -332,6 +337,19 @@ def lesions_of(ranking, fact_ids: dict[int, str]) -> list[Lesion]:
             document_id=r.get("source_document_id"),
         ))  # fmt: skip
     return found
+
+
+def documents_by_key(ranking) -> dict[str, set[int]]:
+    """Lesion key → the source documents of every ``LESION_SIZE`` row holding
+    it (hidden and untrusted rows too): where a journaled decision's lesion is
+    found again after a rebuild (#1108)."""
+    out: dict[str, set[int]] = {}
+    for _exam, m in _lesion_members(ranking):
+        key = lesion_key(m.meta, m.row.get("label_original"))
+        doc = m.row.get("source_document_id")
+        if key is not None and doc is not None:
+            out.setdefault(key, set()).add(int(doc))
+    return out
 
 
 def exam_organs(ranking) -> list[tuple[object, frozenset]]:
@@ -547,7 +565,11 @@ def resolve(
     build the tracks of machine and confirmed links. A decision finds its
     link by id, else by its two lesion keys; a confirmation whose pair the
     rule no longer proposes is rebuilt from the keys; a decision whose
-    lesions are gone is counted in ``orphaned_reviews``."""
+    lesions are gone is counted in ``orphaned_reviews``. A decided link
+    carries the channel of its decision (``review_channel``, from the
+    optional ``decided_by``; #1414)."""
+    from oncofiles.fact_labels import review_channel  # local: avoids an import cycle
+
     out = Resolved(patient_id, list(links))
     pair_of = {(lk.earlier.row_id, lk.later.row_id): lk for lk in out.links}
     by_id = {lk.link_id: lk for lk in out.links}
@@ -571,6 +593,7 @@ def resolve(
                 pair_of[(a.row_id, b.row_id)] = lk
         by_id[rv["link_uuid"]] = lk
         lk.status = decision
+        lk.review_channel = review_channel(rv.get("decided_by"))
         lk.review_ids.append(rv.get("id"))
     out.by_id = by_id
     # a rejected pair rebuilt from keys (the rule no longer proposes it) shows nothing

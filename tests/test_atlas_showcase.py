@@ -187,7 +187,7 @@ async def test_atlas_page_is_served_without_inline_code():
     html = response.body.decode()
     assert not re.search(r"\son[a-z]+\s*=", html), "no inline event handlers"
     assert "<style" not in html and "style=" not in html
-    scripts = re.findall(r"<script\b([^>]*)>(.*?)</script>", html, re.S)
+    scripts = re.findall(r"<script\b([^>]*)>(.*?)</script\b[^>]*>", html, re.S | re.I)
     # one ES module; it imports three.js and the loader from this origin (no import map)
     assert [attrs.strip() for attrs, _ in scripts] == ['type="module" src="/movement-atlas/app.js"']
     assert all(not body.strip() for _, body in scripts)

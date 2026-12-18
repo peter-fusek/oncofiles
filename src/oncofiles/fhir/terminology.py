@@ -122,7 +122,7 @@ DOC_TYPE_LOINC: dict[str, tuple[str, str]] = {
     "chemo_sheet": ("18776-5", "Plan of care note"),
     "vaccination": ("11369-6", "History of Immunization Narrative"),
 }
-# reference, advocate, other, dental, preventive, transcript: local category coding only.
+# reference, advocate, other, dental, preventive, transcript, video: local category coding only.
 
 
 # ── observations ─────────────────────────────────────────────────────────────
@@ -135,8 +135,14 @@ OBSERVATION_RECORD_TYPES: dict[str, str] = {
     "genetic_variant": "laboratory",
     "vital": "vital-signs",
 }
-# codes that are not vital signs although stored as vitals
-OBSERVATION_CATEGORY_OVERRIDE = {"ECOG": "survey"}
+# codes that are not vital signs although stored as vitals (the device
+# activity metrics of #1304 are FHIR "activity" observations)
+OBSERVATION_CATEGORY_OVERRIDE = {
+    "ECOG": "survey",
+    "STEPS": "activity",
+    "SLEEP_DURATION": "activity",
+    "ACTIVE_ENERGY": "activity",
+}
 
 INTERPRETATION_DISPLAY = {
     "H": "High",

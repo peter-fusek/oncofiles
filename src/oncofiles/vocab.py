@@ -135,7 +135,7 @@ def _verification_labels() -> dict[str, tuple[str, str]]:
     label = _obj("oncofiles.fact_labels", "verification_label")
     return {
         code: (label(code, None)["sk"], label(code, None)["en"])
-        for code in ("machine", "unverified", "verified", "corrected")
+        for code in ("machine", "unverified", "verified", "corrected", "device")
     }
 
 
@@ -189,10 +189,12 @@ _SPECS: dict[str, _Spec] = {
     ),
     "clinical_record_type": _Spec(
         source="oncofiles.audit_redaction.ENUM_VALUES['record_type'] "
-        "| oncofiles.fhir.terminology.OBSERVATION_RECORD_TYPES",
+        "| oncofiles.fhir.terminology.OBSERVATION_RECORD_TYPES "
+        "| oncofiles.curated.facts_rules.DEVICE_CODE_CATEGORY",
         load=lambda: (
             frozenset(_obj("oncofiles.audit_redaction", "ENUM_VALUES")["record_type"])
             | frozenset(_obj("oncofiles.fhir.terminology", "OBSERVATION_RECORD_TYPES"))
+            | {_obj("oncofiles.curated.facts_rules", "DEVICE_CODE_CATEGORY")}
         ),
     ),
     "clinical_record_status": _here(
@@ -214,7 +216,10 @@ _SPECS: dict[str, _Spec] = {
     "date_precision": _here(
         ("year", "month", "day", "datetime"), "curated.verifier_clinical.parse_any_date"
     ),
-    "extraction_method": _here(("rule", "llm"), "tools/curated.index_patient, _hard_extract"),
+    "extraction_method": _here(
+        ("rule", "llm", "calendar"),
+        "tools/curated.index_patient, _hard_extract, calendar_import (#1317)",
+    ),
     # polymorphic references (rule 3: a <x>_type + <x>_id pair with an allowlist)
     "coding_owner_type": _with(
         _from("oncofiles.database._hard_facts", "CODING_OWNER_TYPES"), labels=_entity_labels
@@ -319,7 +324,18 @@ _SPECS: dict[str, _Spec] = {
             )
         ),
     ),
-    "encounter_status": _here(("planned",), "database._hard_extract.insert_planned_encounter"),
+    "encounter_status": _Spec(
+        source="database._hard_extract.insert_planned_encounter ('planned') "
+        "| oncofiles.database._calendar_sources.CALENDAR_ENCOUNTER_STATUSES",
+        load=lambda: list(
+            dict.fromkeys(
+                (
+                    "planned",
+                    *_obj("oncofiles.database._calendar_sources", "CALENDAR_ENCOUNTER_STATUSES"),
+                )
+            )
+        ),
+    ),
     # curated pipeline and sync
     "curated_run_trigger": _here(
         (
@@ -339,7 +355,7 @@ _SPECS: dict[str, _Spec] = {
         "tools/curated.py (insert_curated_run call sites)",
     ),  # fmt: skip
     "curated_run_status": _here(
-        ("running", "ok", "partial", "aborted", "failed", "interrupted"),
+        ("running", "ok", "partial", "aborted", "failed", "interrupted", "deferred"),
         "database._curated, tools/curated.py, curated.runner.RunReport",
     ),
     "sync_trigger": _here(
@@ -369,6 +385,7 @@ _SPECS: dict[str, _Spec] = {
             "dashboard_session",
             "signal",
             "scorecard",
+            "builder_key",
         ),
         "persistent_oauth.caller_auth_method; chat.core.turn_identity (chat_turn rows, #709)",
     ),
@@ -376,6 +393,8 @@ _SPECS: dict[str, _Spec] = {
     "chat_turn_result": _from("oncofiles.usage", "CHAT_TURN_RESULTS"),
     "chat_turn_channel": _from("oncofiles.usage", "CHAT_TURN_CHANNELS"),
     "usage_signal": _from("oncofiles.usage", "SIGNALS"),
+    "llm_caller": _from("oncofiles.curated.llm", "CALLERS"),
+    "llm_lane": _from("oncofiles.curated.llm_lanes", "LANES"),
     "tool_call_status": _here(("ok", "error"), "audit_middleware.py"),
     "prompt_call_type": _from("oncofiles.models", "PromptCallType", _values),
     "prompt_status": _here(
@@ -406,7 +425,10 @@ _SPECS: dict[str, _Spec] = {
         "migration 070 / server.py",
     ),  # fmt: skip
     "calendar_event_status": _with(
-        _here(("confirmed", "tentative", "cancelled"), "calendar_sync.py (Google's value)"),
+        _here(
+            ("confirmed", "tentative", "cancelled"),
+            "calendar_entries (legacy calendar sync, retired in #1317; Google's value)",
+        ),
         standard="Google Calendar API Event.status",
     ),
     "device_kind": _here(("llm-extractor",), "curated.clinical_store.device_id_for"),
@@ -433,6 +455,45 @@ _SPECS: dict[str, _Spec] = {
     "lesion_link_match_reason": _from("oncofiles.lesion_links", "MATCH_REASONS"),
     "lifecycle_mail_kind": _from("oncofiles.database._lifecycle_mail", "LIFECYCLE_MAIL_KINDS"),
     "lang_source": _from("oncofiles.database._account_prefs", "LANG_SOURCES"),
+    "device_source": _from("oncofiles.database._device_sources", "DEVICE_SOURCES"),
+    "device_import_state": _from("oncofiles.database._device_sources", "IMPORT_STATES"),
+    "device_import_code": _from("oncofiles.database._device_sources", "IMPORT_CODES"),
+    "calendar_sync_result": _from("oncofiles.database._calendar_sources", "SYNC_RESULTS"),
+    "withings_status": _from("oncofiles.database._withings", "WITHINGS_STATUSES"),
+    "builder_key_kind": _from("oncofiles.builder_keys", "KINDS"),
+    "builder_key_scope": _from("oncofiles.builder_keys", "SCOPES"),
+    "withings_pull_result": _from("oncofiles.database._withings", "WITHINGS_PULL_RESULTS"),
+    "patient_member_role": _from("oncofiles.database._members", "MEMBER_ROLES"),
+    "patient_member_status": _from("oncofiles.database._members", "MEMBER_STATUSES"),
+    "patient_member_mail_kind": _from("oncofiles.database._members", "MEMBER_MAIL_KINDS"),
+    # care workspace (#1496)
+    "care_item_status": _from("oncofiles.care_workspace", "STATUSES"),
+    "care_actor": _from("oncofiles.care_workspace", "ACTORS"),
+    "care_area": _from("oncofiles.care_workspace", "AREAS"),
+    "care_event_action": _from("oncofiles.care_workspace", "EVENT_ACTIONS"),
+    "care_question_status": _from("oncofiles.care_workspace", "QUESTION_STATUSES"),
+    # outreach CRM (#1175)
+    "outreach_stage": _from("oncofiles.outreach", "STAGES"),
+    "outreach_waiting_on": _from("oncofiles.outreach", "WAITING_ON"),
+    "outreach_lead_type": _from("oncofiles.outreach", "LEAD_TYPES"),
+    "outreach_channel": _from("oncofiles.outreach", "CHANNELS"),
+    "outreach_contact_status": _from("oncofiles.outreach", "CONTACT_STATUSES"),
+    "outreach_trigger_type": _from("oncofiles.outreach", "TRIGGER_TYPES"),
+    "outreach_direction": _from("oncofiles.outreach", "DIRECTIONS"),
+    "outreach_actor": _from("oncofiles.outreach", "ACTORS"),
+    "outreach_event_action": _from("oncofiles.outreach", "EVENT_ACTIONS"),
+    "outreach_lang": _from("oncofiles.outreach", "LANGS"),
+    # exercise programs (#1353)
+    "body_region": _from("oncofiles.exercises", "BODY_REGIONS"),
+    "exercise_side": _from("oncofiles.exercises", "SIDES"),
+    "exercise_source_role": _from("oncofiles.exercises", "SOURCE_ROLES"),
+    # artifact registry (#1408)
+    "artifact_status": _from("oncofiles.artifacts", "STATUSES"),
+    # direct-to-consumer genetics (#1455, personal use)
+    "dtc_provider": _from("oncofiles.dtc_genetics", "PROVIDERS"),
+    "dtc_status": _from("oncofiles.dtc_genetics", "STATUSES"),
+    "dtc_category": _from("oncofiles.dtc_genetics", "CATEGORIES"),
+    "dtc_history_change": _from("oncofiles.database._dtc_genetics", "HISTORY_CHANGES"),
 }
 
 # (table, column) → domain. Every enum-like column is here, in
@@ -495,6 +556,10 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("activity_log", "result"): "chat_turn_result",
     ("activity_log", "channel"): "chat_turn_channel",
     ("usage_daily", "signal"): "usage_signal",
+    ("llm_usage_daily", "caller_code"): "llm_caller",
+    ("llm_usage_daily", "lane"): "llm_lane",
+    ("llm_usage_system_daily", "caller_code"): "llm_caller",
+    ("llm_usage_system_daily", "lane"): "llm_lane",
     ("activity_log", "status"): "tool_call_status",
     ("prompt_log", "call_type"): "prompt_call_type",
     ("prompt_log", "status"): "prompt_status",
@@ -505,6 +570,15 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("patients", "preferred_lang"): "language",
     ("account_preferences", "lang"): "language",
     ("account_preferences", "lang_source"): "lang_source",
+    ("device_ingest_tokens", "source"): "device_source",
+    ("device_source_settings", "source"): "device_source",
+    ("device_source_settings", "import_state"): "device_import_state",
+    ("device_source_settings", "import_code"): "device_import_code",
+    ("calendar_sources", "last_result"): "calendar_sync_result",
+    ("withings_connections", "status"): "withings_status",
+    ("patient_tokens", "key_kind"): "builder_key_kind",
+    ("patient_tokens", "scope"): "builder_key_scope",
+    ("withings_connections", "last_pull_result"): "withings_pull_result",
     ("newsletter_subscribers", "status"): "newsletter_status",
     ("oauth_tokens", "provider"): "oauth_provider",
     ("mcp_oauth_tokens", "token_type"): "mcp_token_type",
@@ -527,11 +601,48 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("lesion_link_reviews", "proposed_as"): "lesion_link_rule",
     ("lesion_link_reviews", "match_reason"): "lesion_link_match_reason",
     ("lifecycle_mail_log", "kind"): "lifecycle_mail_kind",
+    ("patient_members", "role"): "patient_member_role",
+    ("patient_members", "status"): "patient_member_status",
+    ("patient_member_mails", "kind"): "patient_member_mail_kind",
+    ("patient_members", "mail_lang"): "language",
+    ("agent_rules", "status"): "care_item_status",
+    ("agent_rules", "updated_via"): "care_actor",
+    ("doctor_questions", "status"): "care_question_status",
+    ("doctor_questions", "updated_via"): "care_actor",
+    ("care_events", "area"): "care_area",
+    ("care_events", "action"): "care_event_action",
+    ("care_events", "actor"): "care_actor",
+    ("outreach_leads", "stage"): "outreach_stage",
+    ("outreach_leads", "waiting_on"): "outreach_waiting_on",
+    ("outreach_leads", "lead_type"): "outreach_lead_type",
+    ("outreach_leads", "channel"): "outreach_channel",
+    ("outreach_leads", "contact_status"): "outreach_contact_status",
+    ("outreach_leads", "trigger_type"): "outreach_trigger_type",
+    ("outreach_leads", "draft_lang"): "outreach_lang",
+    ("outreach_leads", "updated_via"): "outreach_actor",
+    ("outreach_messages", "direction"): "outreach_direction",
+    ("outreach_messages", "channel"): "outreach_channel",
+    ("outreach_messages", "created_via"): "outreach_actor",
+    ("outreach_events", "action"): "outreach_event_action",
+    ("outreach_events", "actor"): "outreach_actor",
+    ("exercise_prescriptions", "verification"): "verification",
+    ("exercise_prescriptions", "body_region"): "body_region",
+    ("exercise_prescriptions", "side"): "exercise_side",
+    ("exercise_sources", "role"): "exercise_source_role",
+    ("artifacts", "status"): "artifact_status",
+    ("artifacts", "client_kind"): "mcp_client_kind",
+    ("genetic_test_snapshots", "provider"): "dtc_provider",
+    ("genetic_predispositions", "provider"): "dtc_provider",
+    ("genetic_predispositions", "status"): "dtc_status",
+    ("genetic_predispositions", "category"): "dtc_category",
+    ("genetic_predisposition_history", "change"): "dtc_history_change",
 }
 
 # Codes used as keys into a reference table or an external code system that this
 # registry does not enumerate (rule 4: fine when stable and controlled).
 REFERENCE_CODE_COLUMNS: dict[tuple[str, str], str] = {
+    ("genetic_predispositions", "provider_code"): "the DTC provider's own result code "
+    "(#1455; upper-case letters, digits, underscores), an open set per provider",
     ("fact_codes", "code"): "primary key of the fact-code reference table (seeded by migrations)",
     ("clinical_records", "code"): "fact_codes.code (no FK yet; legacy, see conventions doc)",
     ("codings", "code"): "a code in the system named by codings.system (ICD-10, LOINC, HGVS …)",
@@ -540,6 +651,8 @@ REFERENCE_CODE_COLUMNS: dict[tuple[str, str], str] = {
     ("organizations", "code"): "natural key of a shared organisation (UNIQUE)",
     ("departments", "code"): "natural key of a department within its organisation (UNIQUE)",
     ("documents", "mime_type"): "IANA media type",
+    ("exercise_codes", "code"): "natural key of the shared exercise vocabulary "
+    "(UNIQUE, seeded by migrations, #1353)",
 }
 
 # Enum-like by name, free text on purpose. A column holding a printed value
@@ -575,6 +688,10 @@ FREE_TEXT_BY_DESIGN: dict[tuple[str, str], str] = {
     "decision (open set, grows with the routes)",
     ("auto_extract_state", "result_code"): "outcome code of the last attempt (#1137): a job "
     "result or skip code, or an exception class name (open set)",
+    ("outreach_leads", "person_role"): "the contact person's job title as the caller "
+    "writes it (#1175)",
+    ("outreach_leads", "contact_source"): "where the work contact was found, as the caller "
+    "describes it (#1175); the URL is contact_source_url",
 }
 
 
@@ -600,13 +717,14 @@ _CATEGORY_EN = {
     "dental": "Dental records",
     "preventive": "Preventive check-ups",
     "transcript": "Visit transcript",
+    "video": "Video (exercises, rehabilitation)",
     "surgical_report": "Surgery (legacy alias)",
     "discharge_summary": "Discharge reports (legacy alias)",
 }
 # SK labels that differ from the Drive folder name (``gdrive_folders.FOLDER_SK``):
 # a visit transcript is labelled per document ("Prepis návštevy"), its folder
 # in the plural ("prepisy návštev").
-_CATEGORY_SK = {"transcript": "Prepis návštevy"}
+_CATEGORY_SK = {"transcript": "Prepis návštevy", "video": "Video (cvičenia, rehabilitácia)"}
 _INTERPRETATION_SK = {
     "H": "Vysoká hodnota",
     "L": "Nízka hodnota",
@@ -635,6 +753,7 @@ _ENTITY_LABELS: dict[str, tuple[str, str]] = {
     "fact_code": ("Kód údaja", "Fact code"),
     "treatment_event": ("Liečebná udalosť", "Treatment event"),
     "conversation": ("Záznam v denníku", "Diary entry"),
+    "exercise_prescription": ("Cvičenie z programu", "Exercise prescription"),
 }
 
 # domain → code → (label_sk, label_en), for domains without a label source elsewhere
@@ -667,6 +786,7 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "allergy": ("Alergia", "Allergy"),
         "vital": ("Vitálna funkcia", "Vital sign"),
         "tumor_marker": ("Nádorový marker", "Tumour marker"),
+        "device_metric": ("Údaj zo zariadenia", "Device metric"),
     },
     "clinical_record_status": {
         "active": ("Aktívne", "Active"),
@@ -703,6 +823,7 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
     "extraction_method": {
         "rule": ("Pravidlový parser", "Rule parser"),
         "llm": ("Lokálny jazykový model", "Local language model"),
+        "calendar": ("Kalendár Google", "Google Calendar"),
     },
     "provenance_activity": {
         "extract": ("Extrakcia", "Extraction"),
@@ -834,7 +955,11 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "stay": ("Hospitalizácia", "Hospital stay"),
         "other": ("Iné", "Other"),
     },
-    "encounter_status": {"planned": ("Plánovaná", "Planned")},
+    "encounter_status": {
+        "planned": ("Plánovaná", "Planned"),
+        "occurred": ("Uskutočnená", "Occurred"),
+        "cancelled": ("Zrušená", "Cancelled"),
+    },
     "curated_run_trigger": {
         "manual": ("Ručne", "Manual"),
         "mcp": ("Nástroj MCP", "MCP tool"),
@@ -856,6 +981,7 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "aborted": ("Zastavený kontrolou", "Aborted"),
         "failed": ("Zlyhal", "Failed"),
         "interrupted": ("Prerušený reštartom", "Interrupted"),
+        "deferred": ("Odložený, priečinok sa ešte synchronizuje", "Deferred, folder still syncing"),
     },
     "sync_trigger": {
         "scheduled": ("Plánovaná", "Scheduled"),
@@ -902,6 +1028,7 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "dashboard_session": ("Prihlásenie do dashboardu", "Dashboard sign-in"),
         "signal": ("Signal", "Signal"),
         "scorecard": ("Hodnotenie chatu (na pozadí)", "Chat scorecard (background)"),
+        "builder_key": ("Kľúč aplikácie", "Builder key"),
     },
     "mcp_client_kind": {
         "claude": ("Claude", "Claude"),
@@ -930,6 +1057,31 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "export": ("Export údajov", "Data export"),
         "chat_turn": ("Otázka v chate", "Chat question"),
         "inbound_mail_filed": ("Zaradený e-mail s dokumentmi", "E-mail with documents filed"),
+    },
+    "llm_caller": {
+        "ocr_ingest": ("Prepis strany (OCR)", "Page transcription (OCR)"),
+        "ocr_retry": ("Opakovaný prepis takmer prázdnej strany", "Retry of a near-empty page"),
+        "orientation": ("Otázka na otočenie strany", "Page orientation question"),
+        "orientation_probe": ("Skúšobné čítanie otočenia", "Orientation probe reading"),
+        "reocr_pass": ("Opätovné čítanie strany", "Re-OCR pass"),
+        "reocr_tile": ("Opätovné čítanie polovice strany", "Re-OCR half page"),
+        "reocr_check": ("Kontrolné čítanie druhým modelom", "Check reading by a second model"),
+        "reocr_retry": ("Opakované čítanie pri re-OCR", "Re-OCR retry"),
+        "classify": ("Zatriedenie dokumentu", "Document classification"),
+        "extract_lab": ("Extrakcia laboratórnych hodnôt", "Lab value extraction"),
+        "extract_lab_code": ("Návrh kódu laboratórnej položky", "Lab code proposal"),
+        "extract_clinical": ("Extrakcia klinických údajov", "Clinical extraction"),
+        "extract_exercise": ("Extrakcia cvičení", "Exercise extraction"),
+        "chat": ("Chat", "Chat"),
+        "chat_scorecard": ("Hodnotenie chatu", "Chat scorecard"),
+        "holding_extract": ("Prepis dokumentu skúšobného účtu", "Trial document transcription"),
+        "video_frames": ("Snímky videa", "Video keyframes"),
+        "video_audio": ("Zvuk videa (prepis reči)", "Video audio (speech to text)"),
+        "other": ("Iné", "Other"),
+    },
+    "llm_lane": {
+        "interactive": ("Interaktívny (človek čaká)", "Interactive (a person waits)"),
+        "background": ("Na pozadí", "Background"),
     },
     "tool_call_status": {"ok": ("OK", "OK"), "error": ("Chyba", "Error")},
     "prompt_call_type": {
@@ -1037,6 +1189,126 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "overlapping_segment": ("Prekrývajúce sa segmenty", "Overlapping segments"),
         "adjacent_segment": ("Susedný segment", "Adjacent segment"),
     },
+    "artifact_status": {
+        "active": ("Aktívna", "Active"),
+        "archived": ("Archivovaná", "Archived"),
+    },
+    "dtc_provider": {"dnaera": ("DNAera", "DNAera")},
+    "dtc_status": {
+        "variant_found": ("Variant nájdený", "Variant found"),
+        "variant_not_found": ("Variant nenájdený", "Variant not found"),
+        "other": ("Iný výsledok", "Other result"),
+    },
+    "dtc_category": {
+        "health_risk": ("Zdravotné predispozície", "Health predispositions"),
+        "carrier_status": ("Nosičstvo", "Carrier status"),
+        "drug_response": ("Reakcia na lieky", "Drug response"),
+        "traits": ("Vlastnosti", "Traits"),
+        "wellness": ("Životný štýl", "Wellness"),
+        "ancestry": ("Pôvod", "Ancestry"),
+        "other": ("Iné", "Other"),
+    },
+    "dtc_history_change": {
+        "new": ("Nový", "New"),
+        "changed": ("Zmenený", "Changed"),
+        "unchanged": ("Bez zmeny", "Unchanged"),
+        "missing": ("Chýba v novom importe", "Missing in the new import"),
+    },
+    "care_item_status": {
+        "active": ("Platné", "Active"),
+        "archived": ("Archivované", "Archived"),
+    },
+    "care_actor": {
+        "agent": ("Asistent", "Assistant"),
+        "dashboard": ("Dashboard", "Dashboard"),
+        "chat": ("Chat", "Chat"),
+    },
+    "care_area": {
+        "agent_rules": ("Pravidlá pre asistenta", "Agent rules"),
+        "doctor_questions": ("Otázky pre lekára", "Questions for the doctor"),
+    },
+    "care_question_status": {
+        "open": ("Otvorená", "Open"),
+        "partly_answered": ("Čiastočne zodpovedaná", "Partly answered"),
+        "answered": ("Zodpovedaná", "Answered"),
+        "archived": ("Archivovaná", "Archived"),
+    },
+    "care_event_action": {
+        "created": ("Vytvorené", "Created"),
+        "updated": ("Upravené", "Updated"),
+        "archived": ("Archivované", "Archived"),
+    },
+    "outreach_stage": {
+        "candidate": ("Kandidát", "Candidate"),
+        "proposed": ("Návrh na schválenie", "Proposed for approval"),
+        "sent_waiting": ("Odoslané, čaká sa", "Sent, awaiting a reply"),
+        "replied": ("Odpovedali", "Replied"),
+        "waiting_trigger": ("Čaká na spúšťač", "Waiting for a trigger"),
+        "closed": ("Uzavreté", "Closed"),
+    },
+    "outreach_waiting_on": {
+        "caregiver": ("Opatrovateľ", "Caregiver"),
+        "agent": ("Agent", "Agent"),
+        "response": ("Odpoveď adresáta", "The addressee's reply"),
+        "trigger": ("Spúšťač", "Trigger"),
+        "nobody": ("Nikto", "Nobody"),
+    },
+    "outreach_lead_type": {
+        "trial_site": ("Centrum klinickej štúdie", "Trial site"),
+        "sponsor": ("Sponzor štúdie", "Trial sponsor"),
+        "manufacturer": ("Výrobca", "Manufacturer"),
+        "expert": ("Odborník", "Expert"),
+        "home_centre": ("Domovské centrum", "Home centre"),
+        "second_opinion": ("Druhý názor", "Second opinion"),
+        "tumor_board": ("Onkologická komisia (tumor board)", "Tumour board"),
+    },
+    "outreach_channel": {
+        "email": ("E-mail", "E-mail"),
+        "phone": ("Telefón", "Phone"),
+        "web_form": ("Webový formulár", "Web form"),
+        "letter": ("List", "Letter"),
+        "in_person": ("Osobne", "In person"),
+        "video_call": ("Videohovor", "Video call"),
+        "linkedin": ("LinkedIn", "LinkedIn"),
+        "other": ("Iné", "Other"),
+    },
+    "outreach_contact_status": {
+        "verified": ("Kontakt overený", "Contact verified"),
+        "needs_verification": ("Kontakt treba overiť", "Contact needs verification"),
+    },
+    "outreach_trigger_type": {
+        "study": ("Štúdia", "Study"),
+        "signal": ("Signál", "Signal"),
+        "state": ("Stav pacienta", "Patient state"),
+    },
+    "outreach_direction": {
+        "sent": ("Odoslané", "Sent"),
+        "received": ("Prijaté", "Received"),
+        "internal": ("Interná poznámka", "Internal note"),
+    },
+    "outreach_actor": {
+        "agent": ("Agent", "Agent"),
+        "dashboard": ("Dashboard", "Dashboard"),
+        "chat": ("Chat", "Chat"),
+        "operator": ("Operátor", "Operator"),
+    },
+    "outreach_event_action": {
+        "lead_created": ("Kontakt pridaný", "Lead created"),
+        "lead_updated": ("Kontakt upravený", "Lead updated"),
+        "stage_set": ("Zmenená fáza", "Stage changed"),
+        "message_added": ("Pridaná správa", "Message added"),
+    },
+    "outreach_lang": {
+        "sk": ("Slovenčina", "Slovak"),
+        "cs": ("Čeština", "Czech"),
+        "en": ("Angličtina", "English"),
+        "de": ("Nemčina", "German"),
+        "hu": ("Maďarčina", "Hungarian"),
+        "pl": ("Poľština", "Polish"),
+        "fr": ("Francúzština", "French"),
+        "it": ("Taliančina", "Italian"),
+        "es": ("Španielčina", "Spanish"),
+    },
     "inbound_claimed_job_state": {
         "pending": ("Čaká na overenie", "Pending verification"),
         "processing": ("Overuje sa", "Verifying"),
@@ -1071,6 +1343,64 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "user": ("Otázka používateľa", "User question"),
         "assistant": ("Odpoveď asistenta", "Assistant answer"),
     },
+    "device_source": {
+        "apple_health": ("Apple Health", "Apple Health"),
+    },
+    "device_import_code": {
+        "ok": ("Hotovo", "Done"),
+        "restart": ("Prerušené reštartom servera", "Cut by a server restart"),
+        "cancelled": ("Zrušené", "Cancelled"),
+        "internal": ("Chyba servera", "Server error"),
+        "not_zip_or_xml": ("Nie je ZIP ani XML", "Not a ZIP or XML file"),
+        "zip_unreadable": ("ZIP sa nedá prečítať", "Unreadable ZIP"),
+        "zip_too_many_members": ("ZIP má priveľa súborov", "Too many files in the ZIP"),
+        "export_xml_not_found": ("V ZIP chýba export.xml", "No export.xml in the ZIP"),
+        "zip_encrypted": ("ZIP je zašifrovaný", "Encrypted ZIP"),
+        "zip_ratio": ("Podozrivo vysoká kompresia", "Suspicious compression ratio"),
+        "xml_too_large": ("export.xml je príliš veľký", "export.xml too large"),
+        "xml_token_too_large": ("Príliš dlhý prvok v XML", "An XML element is too long"),
+        "xml_malformed": ("Poškodené XML", "Malformed XML"),
+        "not_an_apple_health_export": (
+            "Nie je export z Apple Zdravia",
+            "Not an Apple Health export",
+        ),
+        "entity_declaration": ("XML s deklaráciou entít", "XML with entity declarations"),
+    },
+    "device_import_state": {
+        "running": ("Spracúva sa", "Running"),
+        "done": ("Hotovo", "Done"),
+        "failed": ("Nepodarilo sa", "Failed"),
+        "interrupted": ("Prerušené reštartom", "Interrupted by a restart"),
+    },
+    "builder_key_kind": {
+        "live": ("Ostrý kľúč", "Live key"),
+        "test": ("Testovací kľúč", "Test key"),
+    },
+    "builder_key_scope": {
+        "read": ("Len na čítanie", "Read only"),
+    },
+    "withings_status": {
+        "connected": ("Pripojené", "Connected"),
+        "needs_reauth": ("Treba znova pripojiť", "Needs reconnecting"),
+        "disconnected": ("Odpojené", "Disconnected"),
+    },
+    "withings_pull_result": {
+        "ok": ("V poriadku", "OK"),
+        "rate_limited": ("Withings žiada počkať", "Withings asked to wait"),
+        "needs_reauth": ("Treba znova pripojiť", "Needs reconnecting"),
+        "network": ("Sieť nedostupná", "Network unavailable"),
+        "api_error": ("Chyba Withings", "Withings error"),
+        "malformed": ("Neočakávaná odpoveď", "Unexpected answer"),
+        "token_unreadable": ("Prístup sa nedá prečítať", "Access cannot be read"),
+        "patient_inactive": ("Pacient nie je aktívny", "Patient not active"),
+        "internal": ("Chyba servera", "Server error"),
+    },
+    "calendar_sync_result": {
+        "ok": ("V poriadku", "OK"),
+        "not_found": ("Kalendár sa nenašiel", "Calendar not found"),
+        "forbidden": ("Prístup zamietnutý", "Access refused"),
+        "failed": ("Zlyhalo", "Failed"),
+    },
     "lang_source": {
         "domain": ("Podľa stránky, z ktorej prišiel", "From the site the person came from"),
         "accept_language": ("Podľa jazyka prehliadača", "From the browser language"),
@@ -1082,6 +1412,49 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "digest": ("Prehľad spracovania", "Processing digest"),
         "attention": ("Dokumenty na kontrolu", "Documents to review"),
         "reauth": ("Znova pripojiť Google Drive", "Reconnect Google Drive"),
+        "nudge_drive": ("Pripomienka: pripojiť Drive", "Reminder: connect Drive"),
+        "nudge_documents": ("Pripomienka: prvé dokumenty", "Reminder: first documents"),
+        "nudge_ask": ("Pripomienka: spýtať sa", "Reminder: ask a question"),
+    },
+    "patient_member_role": {
+        "viewer": ("Len na čítanie", "Read-only"),
+        "caregiver": ("Opatrovateľ (plný prístup)", "Caregiver (full access)"),
+    },
+    "patient_member_status": {
+        "pending": ("Pozvánka odoslaná", "Invitation sent"),
+        "accepted": ("Prijatá", "Accepted"),
+        "declined": ("Odmietnutá", "Declined"),
+        "revoked": ("Zrušená", "Revoked"),
+    },
+    "patient_member_mail_kind": {
+        "invite": ("Pozvánka", "Invitation"),
+        "resend": ("Opätovné odoslanie", "Resend"),
+        "retry": ("Odložené odoslanie", "Deferred send"),
+    },
+    # exercise programs (#1353)
+    "body_region": {
+        "core": ("Stred tela (core)", "Core"),
+        "scapula_shoulder_girdle": ("Lopatky a ramenný pletenec", "Shoulder blades and girdle"),
+        "cervical_spine": ("Krčná chrbtica", "Cervical spine (neck)"),
+        "thoracic_spine": ("Hrudná chrbtica", "Thoracic spine"),
+        "lumbar_spine": ("Driekova chrbtica", "Lumbar spine (lower back)"),
+        "pelvis": ("Panva", "Pelvis"),
+        "hip": ("Bedro", "Hip"),
+        "knee": ("Koleno", "Knee"),
+        "ankle_foot": ("Členok a chodidlo", "Ankle and foot"),
+        "shoulder": ("Rameno", "Shoulder"),
+        "elbow_wrist_hand": ("Lakeť, zápästie a ruka", "Elbow, wrist and hand"),
+        "whole_body": ("Celé telo", "Whole body"),
+    },
+    "exercise_side": {
+        "left": ("Ľavá strana", "Left side"),
+        "right": ("Pravá strana", "Right side"),
+        "both": ("Obe strany", "Both sides"),
+        "alternating": ("Striedavo obe strany", "Alternating sides"),
+    },
+    "exercise_source_role": {
+        "transcript": ("Prepis návštevy", "Visit transcript"),
+        "video": ("Video ukážka", "Demonstration video"),
     },
 }
 

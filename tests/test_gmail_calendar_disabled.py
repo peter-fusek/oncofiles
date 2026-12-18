@@ -76,7 +76,7 @@ def _assert_refused(raw: str, service: str) -> None:
     data = json.loads(raw)
     assert data["status"] == "disabled"
     assert data["service"] == service
-    assert data["error"] == GMAIL_CALENDAR_DISABLED_MESSAGE
+    assert data["error"] == "feature_disabled"
     assert "auth_url" not in data
     assert "googleapis.com/auth" not in raw
 
@@ -145,9 +145,15 @@ async def test_scheduler_registers_gmail_calendar_jobs_when_on(
     monkeypatch, gmail_calendar_on, nightly_only
 ):
     ids = _job_ids_from_scheduler(monkeypatch, nightly_only=nightly_only)
-    assert {"gmail_sync", "calendar_sync"} <= ids
-    if not nightly_only:
-        assert {"gmail_startup_sync", "calendar_startup_sync"} <= ids
+    # #1316 / #1317: Gmail and Calendar are lifespan loops, never scheduler jobs
+    assert not ids & {
+        "gmail_sync",
+        "gmail_startup_sync",
+        "gmail_import",
+        "calendar_sync",
+        "calendar_startup_sync",
+        "calendar_import",
+    }
 
 
 # ── OAuth scopes ───────────────────────────────────────────────────────────

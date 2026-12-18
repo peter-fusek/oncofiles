@@ -24,7 +24,7 @@ from oncofiles.curated.facts_rules import Vocabulary
 from oncofiles.tools import clinical_facts as cf
 from oncofiles.tools import curated as tool
 from oncofiles.tools import treatment as tt
-from tests.helpers import PRIMARY_TEST_UUID
+from tests.helpers import PRIMARY_TEST_UUID, request_page
 
 BOB_UUID = "00000000-0000-4000-8000-000000000002"
 DOB = "2027-01-02"  # invented
@@ -54,7 +54,7 @@ def model_chat(system, user, info=None, **kw):
     assert system in lx.SYSTEM_PROMPTS.values()
     if info is not None:
         info["finish_reason"] = "stop"
-    return json.dumps(ANSWERS[user.split("\n", 1)[1]], ensure_ascii=False)
+    return json.dumps(ANSWERS[request_page(user, ANSWERS)], ensure_ascii=False)
 
 
 async def _vocab(db):
@@ -189,6 +189,7 @@ EXAMPLE_CATEGORY = {
     lx._EX9: "imaging",
     lx._EX10: "referral",  # #1104: a request restating history
     lx._EX11: "imaging",  # #1104 v15: a radiology report naming its examination in the header
+    lx._EX14: "imaging",  # a request date above, the finding date below the heading
     lx._EX12: "discharge",  # #1158: physical examination, endoscopy, a slash-dated CT block
 }
 
@@ -200,7 +201,7 @@ async def test_every_worked_example_verifies_as_machine(db):
         category = EXAMPLE_CATEGORY.get(page, "genetics")  # the general pages: GEX3 genetics
         for kind, raws in answer.items():
             for raw in raws:
-                cand, why = lx.normalize_item(kind, raw)
+                cand, why = lx.normalize_item(kind, raw, lx.ONCOLOGY)  # same extras in both (#1447)
                 assert why is None
                 item = vc.verify_item(
                     {**cand, "page_number": 1}, page_text=page, vocab=vocab,
@@ -897,7 +898,7 @@ def _reasoning_chat(body_for):
         if info is not None:
             info["finish_reason"] = "stop"
             info["raw_content"] = ""
-            info["reasoning_content"] = body_for(user.split("\n", 1)[1], system)
+            info["reasoning_content"] = body_for(request_page(user, ANSWERS), system)
         return ""
 
     return chat
@@ -957,7 +958,7 @@ def test_structured_output_is_off_by_default_and_switchable(monkeypatch):
 
     def chat(system, user, info=None, **kw):
         seen.append("response_format" in kw)
-        return json.dumps(ANSWERS[user.split("\n", 1)[1]], ensure_ascii=False)
+        return json.dumps(ANSWERS[request_page(user, ANSWERS)], ensure_ascii=False)
 
     with local_only("test"):
         monkeypatch.setattr(config, "LLM_CLINICAL_STRUCTURED_OUTPUT", False)

@@ -320,7 +320,7 @@ async def run_pending(db, *, limit: int = MAX_DOCS_PER_RUN) -> Counter:
     """Read up to ``limit`` due holding documents, one at a time."""
     import json
 
-    from oncofiles import holding_store
+    from oncofiles import holding_store, llm_usage
     from oncofiles.cloud_guard import local_only
     from oncofiles.curated import llm
     from oncofiles.curated.indexer import split_pages
@@ -417,7 +417,8 @@ async def run_pending(db, *, limit: int = MAX_DOCS_PER_RUN) -> Counter:
                             break
                         claimed_at = state["claimed_at"] = fresh
                 try:
-                    with local_only(JOB):  # the worker thread inherits the zone
+                    # the worker thread inherits the zone (and the #1423 attribution)
+                    with local_only(JOB), llm_usage.patient_scope(pid):
                         ext = await asyncio.to_thread(_extract, batch, mime)
                 except Exception as exc:  # noqa: BLE001 - one document never stops the run
                     ext, error = None, type(exc).__name__

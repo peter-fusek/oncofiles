@@ -91,6 +91,10 @@ _share_codes: dict[str, dict] = {}
 
 # Rate limiter: {endpoint_key: [timestamp, ...]}
 _rate_limits: dict[str, list[float]] = {}
+# Security review 2026-12-15: patients one non-admin account may create
+# (in total, archived included, and within 24 h).
+MAX_PATIENTS_PER_ACCOUNT = 5
+MAX_PATIENTS_PER_ACCOUNT_DAY = 3
 _RATE_WINDOW = 60  # 1 minute window
 _RATE_LIMITS = {
     "share-link": 5,  # max 5 share codes per minute
@@ -105,7 +109,7 @@ _RATE_LIMITS = {
 
 
 def _check_rate_limit(key: str, *, request: Request | None = None) -> JSONResponse | None:
-    """Check rate limit for a given key. Per-IP for share-redeem, global otherwise.
+    """Check rate limit for a given key, per client IP when ``request`` is given.
 
     The bucket holds the timestamps of allowed requests within the rolling
     window. Each call: filter out expired timestamps, then either 429 (bucket
@@ -117,10 +121,19 @@ def _check_rate_limit(key: str, *, request: Request | None = None) -> JSONRespon
     every code path so the next call sees the count.
     """
     limit = _RATE_LIMITS.get(key, 60)
-    # Per-IP scoping for brute-force-sensitive endpoints
+    # Security review 2026-12-15: every bucket is per client IP (the real
+    # client behind Traefik, ``chat_dashboard.client_ip`` = the trusted-proxy
+    # rule), so ten anonymous requests a minute can no longer lock every
+    # Google sign-in, patient creation or OAuth start for all users. A call
+    # without a request keeps the old global bucket.
     rate_key = key
-    if request and key == "share-redeem":
-        client_ip = request.client.host if request.client else "unknown"
+    if request is not None:
+        from oncofiles import chat_dashboard
+
+        try:
+            client_ip = chat_dashboard.client_ip(request.scope)
+        except Exception:  # noqa: BLE001 - an unreadable peer shares one bucket
+            client_ip = "unknown"
         rate_key = f"{key}:{client_ip}"
     now = time.time()
     bucket = [t for t in _rate_limits.get(rate_key, []) if now - t < _RATE_WINDOW]
@@ -242,6 +255,37 @@ def _setup_logging() -> None:
         root.addHandler(handler)
 
 
+def _warn_bearer_bound_secrets() -> None:
+    """#1221: one startup WARNING per unset env of a bearer-derived key whose
+    values are stored (rotating ``MCP_BEARER_TOKEN`` then silently breaks them),
+    one INFO line naming the unset short-lived ones. Env names only, never a
+    value."""
+    from oncofiles import secrets_keys as _sk
+
+    short_lived = []
+    for spec in _sk.BEARER_DERIVED_KEYS:
+        if spec.override_set():
+            continue
+        if spec.stored:
+            logger.warning(
+                "%s unset: stored values derive from MCP_BEARER_TOKEN; "
+                "do not rotate the bearer (#1221)",
+                spec.env,
+            )
+        else:
+            short_lived.append(spec.env)
+    if short_lived:
+        logger.info(
+            "unset, derived from MCP_BEARER_TOKEN (short-lived only): %s", ", ".join(short_lived)
+        )
+    try:
+        _sk.inbound_address_key()
+    except _sk.PinnedKeyFormatError:
+        logger.error("INBOUND_ADDRESS_SECRET has a malformed hex: value (#1221)")
+    except RuntimeError:
+        pass
+
+
 @asynccontextmanager
 async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
     """Initialize database and Files API client on startup."""
@@ -261,9 +305,18 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
     # Where the data lives, stated at every start: PHI stays on this host (#617).
     _assert_local_database()
     logger.info("Database mode: local file")
+    _warn_bearer_bound_secrets()
     db = Database(DATABASE_PATH)
     await db.connect()
     await db.migrate()
+    # #1305: an Apple Health import cut by the previous shutdown is marked
+    # interrupted (the caregiver uploads again).
+    try:
+        from oncofiles import apple_health as _apple_health
+
+        await _apple_health.mark_interrupted(db)
+    except Exception as exc:
+        logger.warning("apple_health: could not mark interrupted imports (%s)", type(exc).__name__)
     # #510: rehydrate the in-memory dashboard-session revocation set from
     # the persisted table so revocations survive Railway restarts.
     try:
@@ -580,6 +633,84 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
         ),
     )
 
+    # #1316: Gmail as a document source (one chosen label per patient; the
+    # attachments go to the curated inbox / Drive-only path, local only). The
+    # loop always runs, but a pass reads nothing while GMAIL_CALENDAR_ENABLED
+    # is off (default). Each patient under _sync_semaphore. One per process.
+    from oncofiles.gmail_import import JOB_ID as GMAIL_IMPORT_JOB
+    from oncofiles.gmail_import import gmail_import_loop
+
+    gmail_import_task, _ = scheduler_singleton.ensure_background_loop(
+        GMAIL_IMPORT_JOB,
+        lambda: asyncio.create_task(
+            # literal job name: the #925 lock reads it (== GMAIL_IMPORT_JOB, tested)
+            local_only_task("gmail_import", gmail_import_loop)(db, _sync_semaphore)
+        ),
+    )
+
+    # Next-step reminder e-mails (maintainer request 2026-12-15); a pass reads
+    # nothing while LIFECYCLE_NUDGES_ENABLED is off (default). One per process.
+    from oncofiles.lifecycle_nudges import JOB_ID as LIFECYCLE_NUDGES_JOB
+    from oncofiles.lifecycle_nudges import lifecycle_nudges_loop
+
+    lifecycle_nudges_task, _ = scheduler_singleton.ensure_background_loop(
+        LIFECYCLE_NUDGES_JOB,
+        lambda: asyncio.create_task(
+            # literal job name: the #925 lock reads it (== LIFECYCLE_NUDGES_JOB, tested)
+            local_only_task("lifecycle_nudges", lifecycle_nudges_loop)(db, _sync_semaphore)
+        ),
+    )
+
+    # #1317: Google Calendar as a visit source (the caregiver's chosen calendars
+    # -> encounters, syncToken, local only). The loop always runs, but a pass
+    # reads nothing while GMAIL_CALENDAR_ENABLED is off (default). It is the only
+    # Calendar reader (the legacy calendar_sync APScheduler jobs are retired).
+    from oncofiles.calendar_import import JOB_ID as CALENDAR_IMPORT_JOB
+    from oncofiles.calendar_import import calendar_import_loop
+
+    calendar_import_task, _ = scheduler_singleton.ensure_background_loop(
+        CALENDAR_IMPORT_JOB,
+        lambda: asyncio.create_task(
+            # literal job name: the #925 lock reads it (== CALENDAR_IMPORT_JOB, tested)
+            local_only_task("calendar_import", calendar_import_loop)(db, _sync_semaphore)
+        ),
+    )
+
+    # #1306: Withings pull, personal use only. The loop always runs, but a pass
+    # reads nothing while WITHINGS_ENABLED (and its settings) is off (default)
+    # or no listed patient has connected. Each pull under _sync_semaphore.
+    from oncofiles import withings as _withings
+    from oncofiles.withings import JOB_ID as WITHINGS_PULL_JOB
+    from oncofiles.withings import withings_pull_loop
+
+    if os.environ.get("WITHINGS_ENABLED", "").strip() == "true" and not _withings.enabled():
+        logger.warning(
+            "withings: WITHINGS_ENABLED is true but %d required settings are missing",
+            len(_withings.missing_settings()),
+        )
+    withings_task, _ = scheduler_singleton.ensure_background_loop(
+        WITHINGS_PULL_JOB,
+        lambda: asyncio.create_task(
+            # literal job name: the #925 lock reads it (== WITHINGS_PULL_JOB, tested)
+            local_only_task("withings_pull", withings_pull_loop)(db, _sync_semaphore)
+        ),
+    )
+
+    # #1423: the local-model usage counters (in memory, filled by every
+    # curated.llm.chat call) are upserted into llm_usage_daily every 5 min on
+    # the event loop (the single DB connection) and once more at shutdown.
+    from oncofiles import llm_usage
+    from oncofiles.llm_usage import JOB_ID as LLM_USAGE_FLUSH_JOB
+    from oncofiles.llm_usage import llm_usage_flush_loop
+
+    llm_usage_task, _ = scheduler_singleton.ensure_background_loop(
+        LLM_USAGE_FLUSH_JOB,
+        lambda: asyncio.create_task(
+            # literal job name: the #925 lock reads it (== LLM_USAGE_FLUSH_JOB, tested)
+            local_only_task("llm_usage_flush", llm_usage_flush_loop)(db)
+        ),
+    )
+
     # #1162: per-task model routing. Each configured LOCAL_LLM_MODEL_<TASK> alias
     # is checked once against the LiteLLM model list (a GET of /models, never a
     # completion, so nothing is warmed up or loaded); until it is confirmed the
@@ -592,6 +723,16 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
         route_check_task = asyncio.create_task(
             local_only_task("llm_route_validation", llm_route_check.run)()
         )
+
+    # #1203: one background check that every configured model id (LOCAL_LLM_MODEL,
+    # the per-task envs, LLM_MODEL_SLOTS aliases) is in the gateway model list (a
+    # GET of /models, #925 host check first, short timeout, no retry). Never
+    # blocks or refuses startup; the result is on operator /readiness.llm_config.
+    from oncofiles.curated import llm_config
+
+    llm_config_task = asyncio.create_task(
+        local_only_task("llm_config_check", llm_config.check_at_startup)()
+    )
 
     # #1032: chat over Signal. OFF by default: the loop starts only with
     # SIGNAL_ENABLED=true, a private SIGNAL_API_URL, SIGNAL_NUMBER and a key;
@@ -631,6 +772,9 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
             "db": db,
             "files": files,
             "gdrive": gdrive,
+            # security review 2026-12-15: whose Google grant the clients above
+            # hold; the tool helpers fall back to them only for this patient
+            "primary_patient_id": _primary_uuid,
             "oauth_folder_id": oauth_folder_id,
             "gdrive_folder_id": _get_sync_folder_id_from(oauth_folder_id),
             "started_at": started_at,
@@ -640,6 +784,8 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
             "transport": MCP_TRANSPORT,
         }
     finally:
+        if not llm_config_task.done():
+            llm_config_task.cancel()  # #1203: the startup model-id check
         if route_check_task is not None and not route_check_task.done():
             route_check_task.cancel()  # #1162: a pending model-list retry
         # #784: shared singletons stop only when their last holder exits.
@@ -657,10 +803,20 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
             (OAUTH_TOKEN_CLEANUP_JOB, oauth_cleanup_task),
             (MEMORY_CHECK_JOB, memory_check_task),
             (AUTO_EXTRACT_JOB, auto_extract_task),
+            (GMAIL_IMPORT_JOB, gmail_import_task),
+            (LIFECYCLE_NUDGES_JOB, lifecycle_nudges_task),
+            (CALENDAR_IMPORT_JOB, calendar_import_task),
+            (WITHINGS_PULL_JOB, withings_task),
+            (LLM_USAGE_FLUSH_JOB, llm_usage_task),
             (signal_channel.JOB_ID, signal_task),
         ):
             if scheduler_singleton.release_background_loop(_name, _task):
                 _task.cancel()
+        try:
+            # #1423: the last counters before the DB closes (never blocks shutdown)
+            await llm_usage.flush(db)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("llm usage: shutdown flush failed (%s)", type(exc).__name__)
         if scheduler and scheduler_singleton.release_scheduler(scheduler):
             scheduler.shutdown(wait=False)
             logger.info("Sync scheduler stopped")
@@ -772,7 +928,7 @@ async def _mark_patient_curated(patient_id: str, gdrive, folder_id: str) -> bool
     blocked = write_block_reason(gdrive) is not None
     if blocked and patient_id:
         if patient_id not in _curated_patients:
-            logger.info("patient %s: Drive folder is curated — legacy writes disabled", patient_id)
+            logger.info("a patient's Drive folder is curated — legacy writes disabled")
         _curated_patients.add(patient_id)
     return blocked
 
@@ -855,10 +1011,10 @@ def _handle_sync_exception(pid: str, service: str, exc: BaseException, *, db=Non
         key = (pid, service)
         if key not in _invalid_grant_tokens:
             _invalid_grant_tokens.add(key)
+            # codes only: the patient shows on /health.needs_reauth, never in a log line
             logger.warning(
-                "%s sync [%s] suspended — refresh token invalid, re-auth required",
+                "%s sync suspended — refresh token invalid, re-auth required",
                 service.capitalize(),
-                pid,
             )
             if db is not None:
                 from oncofiles import lifecycle_mail
@@ -880,16 +1036,17 @@ def _handle_sync_exception(pid: str, service: str, exc: BaseException, *, db=Non
             # patient and no caregiver action can clear it. #552 went unnoticed
             # for a month because this path used to be an unremarkable
             # logger.exception among thousands of access-log lines.
+            # codes only: no patient id in the log line
             logger.error(
-                "%s sync [%s] BLOCKED — %s. Operator action required; "
+                "%s sync BLOCKED — %s. Operator action required; "
                 "no processing will run for this patient until credentials are repaired.",
                 service.capitalize(),
-                pid,
                 reason,
             )
         entry["last_seen"] = now
         return
-    logger.exception("%s sync [%s] failed", service.capitalize(), pid)
+    # no patient id in the log line
+    logger.exception("%s sync failed", service.capitalize())
 
 
 # Per-service last-sync timestamps for dashboard (#276)
@@ -1057,14 +1214,13 @@ async def _create_patient_clients(
                 # class only (no trace, no URL), never needs_reauth / hard auth.
                 _note_client_unavailable(patient_id, NETWORK_UNAVAILABLE)
                 logger.warning(
-                    "Token refresh for patient %s: %s (%s) — transient, will retry",
-                    patient_id,
+                    "Token refresh: %s (%s) — transient, will retry",
                     NETWORK_UNAVAILABLE,
                     type(exc).__name__,
                 )
                 return None
             _note_client_unavailable(patient_id, "refresh_failed")
-            logger.warning("Token refresh failed for patient %s", patient_id, exc_info=True)
+            logger.warning("Token refresh failed", exc_info=True)
             if _is_refresh_invalid_grant(exc):
                 # #1136: a dead grant (not a network error) also asks for the
                 # reconnect e-mail; the curated path is the only one that
@@ -1147,8 +1303,6 @@ def _start_sync_scheduler(
 
     sync_timeout = 300  # 5 minutes max for scheduled sync
 
-    _last_calendar_sync_times: dict[str, str] = {}
-
     async def _get_patient_gdrive(pid: str) -> tuple | None:
         """Get GDrive client + folder_id for a patient."""
         if pid == primary_uuid and gdrive and oauth_folder_id:
@@ -1161,20 +1315,6 @@ def _start_sync_scheduler(
         if not clients:
             return None
         return (clients[0], clients[3])
-
-    async def _get_patient_gmail(pid: str):
-        """Get Gmail client for a patient. Uses shared lifespan clients for primary patient."""
-        if pid == primary_uuid and gmail_client:
-            return gmail_client
-        clients = await _create_patient_clients(db, pid)
-        return clients[1] if clients else None
-
-    async def _get_patient_calendar(pid: str):
-        """Get Calendar client for a patient. Uses shared lifespan clients for primary patient."""
-        if pid == primary_uuid and calendar_client:
-            return calendar_client
-        clients = await _create_patient_clients(db, pid)
-        return clients[2] if clients else None
 
     async def _run_sync(trigger: str = "scheduled"):
         if is_memory_pressure("sync"):
@@ -2313,159 +2453,16 @@ def _start_sync_scheduler(
     )
     logger.info("Startup catchup scheduled for %s", startup_time.strftime("%H:%M:%S"))
 
-    # ── Gmail sync jobs ───────────────────────────────────────────────────
-    gmail_sync_timeout = 300  # 5 minutes max
+    # Gmail is no longer a scheduler job: the #1316 label source runs as the
+    # lifespan loop ``gmail_import`` (oncofiles.gmail_import), local only, and
+    # the cloud classification of the old ``gmail_sync`` job is retired.
 
-    async def _run_gmail_sync(trigger: str = "scheduled", *, initial: bool = False):
-        if is_memory_pressure("Gmail sync"):
-            return
-
-        from oncofiles.gmail_sync import gmail_sync as _gmail_sync
-
-        patients = await db.list_patients(active_only=True)
-        for p in patients:
-            pid = p.patient_id
-            p_gmail = await _get_patient_gmail(pid)
-            if not p_gmail:
-                continue
-
-            async with _sync_semaphore:
-                try:
-                    stats = await asyncio.wait_for(
-                        _gmail_sync(db, files, p_gmail, initial=initial, patient_id=pid),
-                        timeout=gmail_sync_timeout,
-                    )
-                    if not stats.get("skipped"):
-                        logger.info("Gmail sync [%s] (%s): %s", pid, trigger, stats)
-                    _record_service_sync(pid, "gmail")
-                except TimeoutError:
-                    logger.error("Gmail sync [%s] timed out after %ds", pid, gmail_sync_timeout)
-                except Exception as exc:
-                    _handle_sync_exception(pid, "gmail", exc, db=db)
-                finally:
-                    from oncofiles.memory import reclaim_memory
-
-                    reclaim_memory(f"gmail_sync:{pid}")
-
-    if not gmail_calendar_enabled():
-        logger.info("Gmail sync not scheduled — GMAIL_CALENDAR_ENABLED=false (#618/#699)")
-    elif AI_NIGHTLY_ONLY:
-        scheduler.add_job(
-            local_only_task("gmail_sync", _run_gmail_sync),
-            CronTrigger(hour=AI_NIGHT_WINDOW_START_UTC, minute=15),
-            id="gmail_sync",
-            max_instances=1,
-            misfire_grace_time=1800,
-            coalesce=True,
-        )
-        logger.info("Gmail sync scheduled — nightly at %02d:15 UTC", AI_NIGHT_WINDOW_START_UTC)
-    else:
-        scheduler.add_job(
-            local_only_task("gmail_sync", _run_gmail_sync),
-            IntervalTrigger(
-                minutes=SYNC_INTERVAL_MINUTES, start_date=datetime.now() + timedelta(minutes=2)
-            ),
-            id="gmail_sync",
-            max_instances=1,
-        )
-        gmail_startup_time = datetime.now() + timedelta(seconds=150)
-        scheduler.add_job(
-            local_only_task("gmail_startup_sync", lambda: _run_gmail_sync("startup", initial=True)),
-            DateTrigger(run_date=gmail_startup_time),
-            id="gmail_startup_sync",
-            max_instances=1,
-        )
-        logger.info(
-            "Gmail sync scheduled — every %d min (offset +2m), startup at %s",
-            SYNC_INTERVAL_MINUTES,
-            gmail_startup_time.strftime("%H:%M:%S"),
-        )
-
-    # ── Calendar sync jobs ─────────────────────────────────────────────────
-    calendar_sync_timeout = 300  # 5 minutes max
-
-    async def _run_calendar_sync(trigger: str = "scheduled", *, initial: bool = False):
-        if is_memory_pressure("Calendar sync"):
-            return
-
-        from oncofiles.calendar_sync import calendar_sync as _calendar_sync
-
-        patients = await db.list_patients(active_only=True)
-        for p in patients:
-            pid = p.patient_id
-            p_calendar = await _get_patient_calendar(pid)
-            if not p_calendar:
-                continue
-
-            # Per-patient skip-if-unchanged optimization
-            last_cal = _last_calendar_sync_times.get(pid)
-            if last_cal and trigger == "scheduled":
-                try:
-                    has_changes = await asyncio.to_thread(p_calendar.has_changes_since, last_cal)
-                    if not has_changes:
-                        logger.debug(
-                            "Calendar sync [%s] skipped — no changes since %s", pid, last_cal
-                        )
-                        continue
-                except Exception:
-                    pass  # On error, proceed with full sync
-
-            async with _sync_semaphore:
-                try:
-                    stats = await asyncio.wait_for(
-                        _calendar_sync(db, p_calendar, initial=initial, patient_id=pid),
-                        timeout=calendar_sync_timeout,
-                    )
-                    if not stats.get("skipped"):
-                        logger.info("Calendar sync [%s] (%s): %s", pid, trigger, stats)
-                    _last_calendar_sync_times[pid] = datetime.now(UTC).isoformat()
-                    _record_service_sync(pid, "calendar")
-                except TimeoutError:
-                    logger.error(
-                        "Calendar sync [%s] timed out after %ds", pid, calendar_sync_timeout
-                    )
-                except Exception as exc:
-                    _handle_sync_exception(pid, "calendar", exc, db=db)
-                finally:
-                    from oncofiles.memory import reclaim_memory
-
-                    reclaim_memory(f"calendar_sync:{pid}")
-
-    if not gmail_calendar_enabled():
-        logger.info("Calendar sync not scheduled — GMAIL_CALENDAR_ENABLED=false (#618/#699)")
-    elif AI_NIGHTLY_ONLY:
-        scheduler.add_job(
-            local_only_task("calendar_sync", _run_calendar_sync),
-            CronTrigger(hour=AI_NIGHT_WINDOW_START_UTC, minute=20),
-            id="calendar_sync",
-            max_instances=1,
-            misfire_grace_time=1800,
-            coalesce=True,
-        )
-        logger.info("Calendar sync scheduled — nightly at %02d:20 UTC", AI_NIGHT_WINDOW_START_UTC)
-    else:
-        scheduler.add_job(
-            local_only_task("calendar_sync", _run_calendar_sync),
-            IntervalTrigger(
-                minutes=SYNC_INTERVAL_MINUTES, start_date=datetime.now() + timedelta(minutes=3)
-            ),
-            id="calendar_sync",
-            max_instances=1,
-        )
-        calendar_startup_time = datetime.now() + timedelta(seconds=210)
-        scheduler.add_job(
-            local_only_task(
-                "calendar_startup_sync", lambda: _run_calendar_sync("startup", initial=True)
-            ),
-            DateTrigger(run_date=calendar_startup_time),
-            id="calendar_startup_sync",
-            max_instances=1,
-        )
-        logger.info(
-            "Calendar sync scheduled — every %d min (offset +3m), startup at %s",
-            SYNC_INTERVAL_MINUTES,
-            calendar_startup_time.strftime("%H:%M:%S"),
-        )
+    # ── Calendar ───────────────────────────────────────────────────────────
+    # #1317: the legacy calendar_sync / calendar_startup_sync jobs are retired.
+    # They read the whole primary calendar (no choice), classified events with a
+    # cloud model or a keyword list and wrote treatment events (#930). The only
+    # Calendar reader is the calendar_import lifespan loop (chosen calendars ->
+    # encounters, local only), which runs whatever SYNC_ENABLED says.
 
     # ── Job tracking for /health endpoint ────────────────────────────────
     job_tracker: dict[str, dict] = {}
@@ -2597,16 +2594,21 @@ from oncofiles.audit_middleware import AuditMiddleware  # noqa: E402
 _MCP_INSTRUCTIONS = """\
 Medical document management for oncology and general health patient records.
 
+WHAT THE DATA IS: what the patient's documents print, with its source. Oncofiles does not \
+interpret values, diagnose or recommend treatment; leave the assessment to the patient's \
+doctor. A `flag` with `flag_source: "generic"` comes from a general reference range because \
+the lab printed none of its own; say so whenever you mention it.
+
 SOURCE ATTRIBUTION — every response includes verifiable source links:
 1. Every document has a `gdrive_url` field linking to Google Drive. Always present this \
 link to the user so they can view, verify, or share the original document.
 2. Research entries include a `url` field linking to PubMed or ClinicalTrials.gov. \
 Always display these when citing research findings.
-3. When making clinical observations, cite the specific source document(s) by filename \
+3. When quoting values or findings, cite the specific source document(s) by filename \
 and `gdrive_url`. Never state medical facts without a traceable source.
 4. `get_related_documents` returns related documents when links exist; an empty result \
 with a `note` is normal. Never present documents as linked unless the tool returns them.
-5. For lab trend analysis, reference the source `document_id` for each data point.
+5. When listing lab values over time, reference the source `document_id` for each data point.
 6. Values, timeline rows and documents carry a `source_ref` object (document_id, fact_id, \
 page, title, date with date_kind, verification, `drive_url`, `dashboard_url`). \
 `drive_url` / `gdrive_url` opens the original in the user's Google Drive ("View \
@@ -2630,23 +2632,25 @@ RECOMMENDED WORKFLOW for chat clients:
 - In export packages, all entries include `gdrive_url` for offline verification.
 
 PATIENT TYPES — the system supports two patient profiles:
-- `oncology`: cancer patients with chemo protocols, biomarker tracking. \
+- `oncology`: cancer patients: treatment records, biomarkers as printed. \
 Categories include pathology, genetics, chemo_sheet.
-- `general`: healthy patients with preventive care screening, general health lab ranges. \
+- `general`: everyone else: preventive checks, vaccinations, labs. \
 Categories include vaccination, dental, preventive. `get_preventive_care_status` lists the \
 screenings and vaccinations found in the records (with source documents) next to EU guideline \
 intervals; the intervals are a general reference, not advice for the patient.
 
 Available categories: labs, report, imaging, pathology, genetics, \
 surgery, surgical_report, prescription, referral, discharge, discharge_summary, chemo_sheet, \
-reference, advocate, other, vaccination, dental, preventive, transcript.
+reference, advocate, other, vaccination, dental, preventive, transcript, video.
 A `transcript` is the text of a recorded doctor's visit (speech to text, not a printed record): \
 every value read from it is unverified, so say so when you quote it.
+A `video` is a phone video of rehabilitation / physiotherapy exercises: its text describes a few \
+still frames, written by a local model (no values, no diagnosis); say so when you use it.
 
 CURATED PATIENT FOLDERS — a Drive folder holding README.md + _index.json is curated:
 - It is processed automatically by the curated pipeline on the server and mirrored into \
 search/labs/timeline. Check its state with `curated_folder_status`.
-- Re-runs, re-indexing (`curated_folder_run`, `curated_index`), re-OCR, backfills, audits \
+- Re-runs, re-indexing, re-OCR, backfills, audits \
 and the legacy Drive sync tools are operator tools: they are not available in this \
 connector. If documents are missing or a run looks stuck, suggest contacting the maintainer.
 
@@ -2659,6 +2663,19 @@ server-side problem suggest contacting the maintainer.\
 class _OncofilesMCP(FastMCP):
     """FastMCP whose streamable-http app also serves the operator surface on
     ``/ops/mcp`` (#887), behind the static operator bearer, in this process."""
+
+    def tool(self, name_or_fn=None, **kwargs):
+        """#1256: every tool is registered WITHOUT an output schema unless its
+        registration names one. Our tools return the JSON text the model reads
+        (``-> str``); FastMCP would otherwise derive ``{result: string}`` and
+        send ``structuredContent: {"result": "<that JSON as a string>"}``, which
+        the MCP spec says should match the text block and does not (MCP
+        Inspector: "No text block matches structured content"). Without a
+        schema a ``str`` result is one text block, byte for byte the same text,
+        and ``tools/list`` carries no ``outputSchema``.
+        Lock: ``tests/test_1256_tool_result_envelope.py``."""
+        kwargs.setdefault("output_schema", None)
+        return super().tool(name_or_fn, **kwargs)
 
     def http_app(self, path=None, *args, **kwargs):
         import fastmcp as _fastmcp
@@ -2684,6 +2701,20 @@ class _OncofilesMCP(FastMCP):
         from oncofiles.site_lang import SiteLangMiddleware
 
         app.user_middleware.append(Middleware(SiteLangMiddleware))
+        # #1310: OAuth discovery and the 401's resource_metadata on the Slovak
+        # host name that host; every other request is handed on untouched
+        from oncofiles.sk_connector import SkConnectorMiddleware
+
+        def _oauth_origin() -> str | None:
+            provider = getattr(self, "auth", None)
+            base = getattr(provider, "base_url", None)
+            return str(base) if base else None
+
+        app.user_middleware.append(Middleware(SkConnectorMiddleware, origin_getter=_oauth_origin))
+        # #1281: an unhandled exception is answered by Starlette's outermost
+        # ServerErrorMiddleware, outside SecurityHeadersMiddleware; its handler
+        # gives that 500 the same body as before plus the error headers
+        app.exception_handlers.setdefault(Exception, _server_error_response)
         return app
 
 
@@ -2694,9 +2725,20 @@ mcp = _OncofilesMCP(
     auth=auth,
 )
 from oncofiles.patient_middleware import PatientResolutionMiddleware  # noqa: E402
+from oncofiles.sk_connector import discover_middleware, install_init_brand  # noqa: E402
+
+# #1310: initialize / server/discover on the Zdravomat host answer Zdravomat +
+# the Slovak-edition instructions (both protocol eras)
+install_init_brand(mcp._mcp_server)
+mcp.add_middleware(discover_middleware())
 
 mcp.add_middleware(AuditMiddleware())
 mcp.add_middleware(PatientResolutionMiddleware())
+
+# #1391: the error envelope, outermost of the tool middlewares
+from oncofiles.mcp_errors import install as _install_error_contract  # noqa: E402
+
+_install_error_contract(mcp)
 
 
 # ── Landing page ─────────────────────────────────────────────────────────────
@@ -2714,9 +2756,21 @@ def _load_landing_html() -> str:
     return _LANDING_HTML
 
 
+def _hashed_csp_response(html: str) -> HTMLResponse:
+    """#1027: the public HTML policy with ``script-src`` hashes of THIS
+    page's inline blocks instead of ``'unsafe-inline'`` (``csp_hashes``).
+    Computed from the exact HTML returned, so a changed block can never drift
+    from its hash; SecurityHeadersMiddleware keeps a route's own CSP, and the
+    Zdravomat renderer recomputes it after rewriting the body."""
+    from oncofiles.csp_hashes import with_script_hashes
+
+    csp = with_script_hashes(_PUBLIC_HTML_CSP, html)
+    return HTMLResponse(html, headers={"Content-Security-Policy": csp})
+
+
 @mcp.custom_route("/", methods=["GET"])
 async def landing(request: Request) -> HTMLResponse:
-    return HTMLResponse(_load_landing_html())
+    return _hashed_csp_response(_load_landing_html())
 
 
 # ── Legal pages (required for Google OAuth verification) ─────────────────────
@@ -2801,7 +2855,7 @@ async def privacy_policy(request: Request) -> HTMLResponse:
             path="/privacy",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
-Consent version 2026-12-04</p>
+Consent version 2026-12-14</p>
 
 <p>Oncofiles is operated by <strong>Instarea s.r.o.</strong> ("we", "us").
 This policy describes how Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>)
@@ -2887,6 +2941,35 @@ a conversation moves to the trash, where it can still be restored, and 30 days l
 permanently deleted. The chat history is included in the patient's data export and is deleted
 together with the patient. To fix errors, we keep an encrypted record of the steps of each chat
 answer for 7 days; only the account owner can see it.</p>
+<h3 id="device-data">Device data (Apple Health)</h3>
+<p>Only if you switch it on for a patient: values measured by a phone or a watch (weight, blood
+pressure, body temperature, resting heart rate, heart rate variability, oxygen saturation,
+steps, active energy, sleep) are sent from the phone with a token you create in the dashboard,
+or uploaded as an Apple Health export. We keep one value per day (and the weighings and
+blood-pressure readings you take), only for the metrics you select; the uploaded export file
+itself is not kept and does not go to Google Drive. These values are processed only on our
+server, never by a cloud AI model. You can switch the source off or disconnect it at any time;
+disconnecting stops new data and keeps what was stored, which you can export or have deleted
+with the patient.</p>
+<h3 id="exercise-videos">Exercise videos</h3>
+<p>If you put a video of rehabilitation or physiotherapy exercises into the patient's folder,
+the local AI model on our own server looks at a few still frames of it and writes a short
+description of the body position, the movement and any equipment next to the video, as a text
+file in your folder. It is not asked to identify anyone and gives no diagnosis. The video is
+never sent to a cloud AI service, never changed, and is only copied to our server for the time
+it takes to read it; no values are extracted from it. Speech in videos you add is turned into
+text by a speech-recognition model running on our own server; the audio is never sent to an
+outside service, and the text is kept only with that video and is not used as a medical
+record.</p>
+
+<h3 id="apps-and-artifacts">Apps and artifacts you build</h3>
+<p>If you build your own tool with an AI assistant over your records (for example a Claude
+artifact, a small app or a script) and register it through your connection, Oncofiles keeps a
+list of it for the patient: its title, its link, which kind of AI client registered it, the IDs
+of the values it shows and its versions. If you also store the tool's source code, it is kept
+encrypted on our server. Registering a tool gives it no access: what it can read always depends
+on your own sign-in. You can archive an entry at any time; it is included in your data export
+and erased with the patient's data.</p>
 <p>We do <strong>not</strong> use your data for advertising, profiling, or any purpose
 unrelated to managing your medical documents.</p>
 
@@ -2929,6 +3012,31 @@ Analytics, and it never receives your medical documents or values.</li>
 </ul>
 <p>Hosting is our own server in Slovakia (EU); no third-party hosting or database provider
 stores or processes your data.</p>
+<h3 id="read-only-access">People you give read-only access</h3>
+<p>The caregiver can invite a person (for example a doctor or a family member) by e-mail to
+view a patient's records <strong>read-only</strong>. We send that person one e-mail without the
+patient's name and without health data; the access starts only when they sign in with Google
+using that address and accept it.
+A person with read-only access sees the documents, the timeline and the
+facts with their sources; they cannot add, change or delete anything, cannot use the chat,
+export the data or see the document e-mail address. Their address is stored only encrypted and
+as a keyed hash; we record when the e-mail was sent, when the access started and when it was
+last used. The access is tied to the Google account that accepted it (a different Google
+account with the same address gets nothing) and ends after 12 months unless the caregiver
+renews it. The caregiver can revoke the access at any time and it ends at once.</p>
+<p>Only if the caregiver allows it for that person, the invited person may also connect
+<strong>their own</strong> AI assistant (for example Claude or ChatGPT) to Oncofiles. The text
+of the documents they then ask about goes to <strong>that person's own AI account</strong>,
+under that provider's terms, not to the caregiver's account. Without that permission the
+invited person sees the records only in Oncofiles. The caregiver can switch it off at any
+time.</p>
+<p>The caregiver can also create a <strong>read-only link</strong> for one patient (for example
+for a doctor without an account): anyone who has the link sees the documents list, the timeline
+and the latest values with their sources, nothing else, and cannot change anything. A link is
+valid for 7 days unless the caregiver chooses 30 or 90 days (never longer); it can be
+revoked at any time and stops at once. We store only a keyed fingerprint of the link (never the
+link itself), its label, when it expires and how many times it was opened. Share such a link
+only with people you trust: whoever has it can read the records.</p>
 
 <h2 id="audit">6. Access Log</h2>
 <p>Every request an AI assistant makes to Oncofiles is logged: the tool used, the time, the
@@ -2995,7 +3103,7 @@ Services User Data Policy</a>, including the Limited Use requirements.</p>
 <p>Instarea s.r.o. · Bratislava, Slovakia</p>
 """,
         )
-    return HTMLResponse(_PRIVACY_HTML)
+    return _hashed_csp_response(_PRIVACY_HTML)
 
 
 _TERMS_HTML: str | None = None
@@ -3010,7 +3118,7 @@ async def terms_of_service(request: Request) -> HTMLResponse:
             path="/terms",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
-Consent version 2026-12-04</p>
+Consent version 2026-12-14</p>
 
 <p>These terms govern your use of Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>),
 operated by <strong>Instarea s.r.o.</strong> ("we", "us").</p>
@@ -3089,7 +3197,7 @@ When we change what you agree to when creating a patient, the consent version ch
 <p>Instarea s.r.o. · Bratislava, Slovakia</p>
 """,
         )
-    return HTMLResponse(_TERMS_HTML)
+    return _hashed_csp_response(_TERMS_HTML)
 
 
 @mcp.custom_route("/sk/privacy", methods=["GET"])
@@ -3097,7 +3205,7 @@ async def privacy_policy_sk(request: Request) -> HTMLResponse:
     """Slovak version of /privacy (#1008): same sections and anchors."""
     from oncofiles import legal_sk
 
-    return HTMLResponse(
+    return _hashed_csp_response(
         _legal_page(
             legal_sk.PRIVACY_TITLE,
             legal_sk.PRIVACY_BODY.replace("__CONTACT__", _LEGAL_CONTACT),
@@ -3112,7 +3220,7 @@ async def terms_of_service_sk(request: Request) -> HTMLResponse:
     """Slovak version of /terms (#1008): same sections and anchors."""
     from oncofiles import legal_sk
 
-    return HTMLResponse(
+    return _hashed_csp_response(
         _legal_page(
             legal_sk.TERMS_TITLE,
             legal_sk.TERMS_BODY.replace("__CONTACT__", _LEGAL_CONTACT),
@@ -3426,7 +3534,24 @@ async def sitemap_xml(request: Request) -> HTMLResponse:
         '<xhtml:link rel="alternate" hreflang="sk" href="https://oncofiles.com/onkologia"/>'
         '<xhtml:link rel="alternate" hreflang="en" href="https://oncofiles.com/oncology"/>'
         "</url>\n"
-        f"  <url><loc>https://oncofiles.com/eu</loc><lastmod>{today}</lastmod>"
+        + "".join(
+            f"  <url><loc>https://oncofiles.com{loc}</loc><lastmod>{today}</lastmod>"
+            "<priority>0.6</priority><changefreq>monthly</changefreq>"
+            '<xhtml:link rel="alternate" hreflang="sk" href="https://oncofiles.com/navody/ezk"/>'
+            '<xhtml:link rel="alternate" hreflang="en" href="https://oncofiles.com/guides/ezk"/>'
+            "</url>\n"
+            for loc in ("/navody/ezk", "/guides/ezk")
+        )
+        + "".join(
+            f"  <url><loc>https://oncofiles.com{loc}</loc><lastmod>{today}</lastmod>"
+            "<priority>0.5</priority><changefreq>monthly</changefreq>"
+            '<xhtml:link rel="alternate" hreflang="sk" '
+            'href="https://oncofiles.com/dokumentacia/pre-tvorcov"/>'
+            '<xhtml:link rel="alternate" hreflang="en" href="https://oncofiles.com/docs/builders"/>'
+            "</url>\n"
+            for loc in ("/dokumentacia/pre-tvorcov", "/docs/builders")
+        )
+        + f"  <url><loc>https://oncofiles.com/eu</loc><lastmod>{today}</lastmod>"
         "<priority>0.8</priority><changefreq>monthly</changefreq>"
         '<xhtml:link rel="alternate" hreflang="en" href="https://oncofiles.com/eu"/>'
         '<xhtml:link rel="alternate" hreflang="sk" href="https://oncofiles.com/sk"/>'
@@ -3460,7 +3585,12 @@ async def sitemap_xml(request: Request) -> HTMLResponse:
 @mcp.custom_route("/llms.txt", methods=["GET"])
 async def llms_txt(request: Request) -> HTMLResponse:
     """LLM-readable site description following the llms.txt standard."""
-    tools_count = _count_tools()
+    from oncofiles.connect_guide import llms_lines
+    from oncofiles.mcp_reference import REFERENCE_URL, user_tool_count
+
+    # #1392: the tools the public connector lists, never the operator surface
+    tools_count = user_tool_count()
+    guide = "".join(line + "\n" for line in llms_lines("en"))
     return HTMLResponse(
         f"# Oncofiles\n"
         f"> Find any result in your medical reports in seconds,"
@@ -3486,7 +3616,7 @@ async def llms_txt(request: Request) -> HTMLResponse:
         f"  (Slovakia). Document content is not sent to a cloud model in background\n"
         f"  processing.\n"
         f"- Every lab value carries its sample date, source document, page and line, and a\n"
-        f"  verification state: machine-verified, unverified or human-verified.\n"
+        f"  verification state: machine-verified, unverified or confirmed in review.\n"
         f"- FHIR R4: read, search and export of a patient's record.\n"
         f"- Several patients per account; a caregiver sees only the patients assigned\n"
         f"  to them.\n"
@@ -3520,13 +3650,18 @@ async def llms_txt(request: Request) -> HTMLResponse:
         f"Claude works today through MCP. ChatGPT and Gemini CLI are marked coming soon:\n"
         f"their connection has not been re-verified on the new server yet.\n"
         f"Connect via streamable-http transport at https://oncofiles.com/mcp.\n"
-        f"Claude.ai signs in with Google; other MCP clients use an access token.\n"
+        f"Claude.ai, ChatGPT and Claude Code sign in with Google; other MCP clients\n"
+        f"use an access token.\n"
+        f"{guide}"
         f"Only what the user asks about inside the assistant goes to that assistant.\n"
         f"\n"
         f"## Links\n"
         f"- Homepage: https://oncofiles.com\n"
         f"- Demo with an invented patient: https://oncofiles.com/demo\n"
         f"- Topic page: https://oncofiles.com/oncology\n"
+        f"- For builders (MCP): https://oncofiles.com/docs/builders"
+        f" (Markdown: https://oncofiles.com/docs/builders.md)\n"
+        f"- MCP tool reference: {REFERENCE_URL}\n"
         f"- Sign in: https://oncofiles.com/dashboard\n"
         f"- Slovak version: https://oncofiles.com/llms-sk.txt\n"
         f"- Health: https://oncofiles.com/health\n"
@@ -3542,7 +3677,11 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
     Zdravomat is the Slovak version of Oncofiles (maintainer decision
     2026-12-03); this file says only what the Slovak landing says.
     """
-    tools_count = _count_tools()
+    from oncofiles.connect_guide import llms_lines
+    from oncofiles.mcp_reference import REFERENCE_URL, user_tool_count
+
+    tools_count = user_tool_count()
+    guide = "".join(line + "\n" for line in llms_lines("sk"))
     return HTMLResponse(
         f"# Zdravomat\n"
         f"> Každý výsledok zo svojich lekárskych správ nájdete za pár sekúnd,"
@@ -3584,7 +3723,7 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
         f"  v EÚ (Slovensko). Obsah dokumentov sa pri spracovaní na pozadí neposiela do\n"
         f"  cloudového modelu.\n"
         f"- Každá laboratórna hodnota má dátum odberu, zdrojový dokument, stranu a riadok\n"
-        f"  a stav overenia: overené strojom, neoverené alebo overené človekom.\n"
+        f"  a stav overenia: overené strojom, neoverené alebo potvrdené pri kontrole.\n"
         f"- FHIR R4 (medzinárodný formát zdravotných záznamov): čítanie, vyhľadávanie\n"
         f"  a export záznamov pacienta.\n"
         f"- Viac pacientov pod jedným účtom; kto sa o pacienta stará, vidí len pacientov,\n"
@@ -3616,7 +3755,9 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
         f"Claude funguje už dnes cez MCP. ChatGPT a Gemini CLI označujeme „pripravujeme“:\n"
         f"ich spojenie sme na novom serveri ešte znova neoverili.\n"
         f"Adresa konektora (streamable-http): https://oncofiles.com/mcp.\n"
-        f"Claude.ai sa prihlasuje cez Google; ostatné MCP klienty používajú prístupový token.\n"
+        f"Claude.ai, ChatGPT a Claude Code sa prihlasujú cez Google; ostatné MCP klienty\n"
+        f"používajú prístupový token.\n"
+        f"{guide}"
         f"\n"
         f"## Technické detaily\n"
         f"- Verzia: {VERSION}\n"
@@ -3631,6 +3772,9 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
         f"- Ukážka s vymyslenou pacientkou: https://zdravomat.sk/demo\n"
         f"- Ochrana osobných údajov: https://zdravomat.sk/ochrana-sukromia\n"
         f"- Podmienky používania: https://zdravomat.sk/podmienky\n"
+        f"- Pre tvorcov (MCP): https://zdravomat.sk/dokumentacia/pre-tvorcov"
+        f" (Markdown: https://zdravomat.sk/dokumentacia/pre-tvorcov.md)\n"
+        f"- Zoznam nástrojov MCP: {REFERENCE_URL}\n"
         f"- Oncofiles (tá istá služba po anglicky): https://oncofiles.com\n"
         f"- Anglická verzia tohto súboru: https://oncofiles.com/llms.txt\n"
         f"- GitHub: https://github.com/peter-fusek/oncofiles\n",
@@ -3733,8 +3877,8 @@ def _topic_page_html(
 
 
 @mcp.custom_route("/onkologia", methods=["GET"])
-async def onkologia_page(request: Request) -> HTMLResponse:
-    """SK topic page — AI pre onkologických pacientov."""
+async def oncology_sk_page(request: Request) -> HTMLResponse:
+    """Slovak topic page: AI for oncology patients (route /onkologia)."""
     body = """
 <h1>Lekárske správy onkologického pacienta prehľadne na jednom mieste</h1>
 <p class="intro">Pri onkologickej liečbe sa papiere hromadia rýchlo: výsledky krvi,
@@ -3762,7 +3906,7 @@ nedostane žiadnu odpoveď.</li>
 Obsah dokumentov sa pri spracovaní na pozadí neposiela do cloudového modelu.</li>
 <li><strong>Každá hodnota má svoj zdroj.</strong> Dátum odberu, dokument, strana
 a riadok, z ktorého bola prečítaná, a stav overenia: overené strojom, neoverené
-alebo overené človekom.</li>
+alebo potvrdené pri kontrole.</li>
 <li><strong>Pýtate sa vo vlastnom AI asistentovi.</strong> Claude funguje už dnes
 cez MCP (pripojenie AI asistenta k vašim správam); ChatGPT a Gemini CLI
 pripravujeme. Každá odpoveď ukáže svoj zdroj.</li>
@@ -3841,7 +3985,7 @@ gets no reply.</li>
 Document content is not sent to a cloud model in background processing.</li>
 <li><strong>Every value has its source.</strong> The sample date, the document,
 the page and the line it was read from, and a verification state:
-machine-verified, unverified or human-verified.</li>
+machine-verified, unverified or confirmed in review.</li>
 <li><strong>You ask in your own AI assistant.</strong> Claude works today through
 MCP; ChatGPT and Gemini CLI are coming soon. Every answer shows its source.</li>
 <li><strong>Open formats.</strong> FHIR R4 for reading, searching and exporting
@@ -3887,6 +4031,88 @@ oncology: a movement atlas from your own reports</a></p>
         body_html=body,
     )
     return HTMLResponse(html)
+
+
+# ── Guide: records from EZK into Zdravomat / Oncofiles (#1248) ───────────────
+
+
+def _ezk_guide_html(lang: str) -> str:
+    from oncofiles import ezk_guide
+
+    other = "en" if lang == "sk" else "sk"
+    path = {"sk": ezk_guide.SK_PATH, "en": ezk_guide.EN_PATH}
+    html = _topic_page_html(
+        lang=lang,
+        title=ezk_guide.TITLE[lang],
+        description=ezk_guide.DESCRIPTION[lang],
+        canonical=f"https://oncofiles.com{path[lang]}",
+        alt_hreflang=other,
+        alt_href=f"https://oncofiles.com{path[other]}",
+        body_html=ezk_guide.BODY[lang],
+    )
+    return html.replace("</head>", f"<style>{ezk_guide.EXTRA_CSS}</style></head>", 1)
+
+
+@mcp.custom_route("/navody/ezk", methods=["GET"])
+async def ezk_guide_sk(request: Request) -> HTMLResponse:
+    """Slovak guide: importing EZK records into Zdravomat (#1248)."""
+    return HTMLResponse(_ezk_guide_html("sk"))
+
+
+@mcp.custom_route("/guides/ezk", methods=["GET"])
+async def ezk_guide_en(request: Request) -> HTMLResponse:
+    """EN guide: records from EZK into Oncofiles (#1248)."""
+    return HTMLResponse(_ezk_guide_html("en"))
+
+
+# ── Docs for builders (#1392): /docs/builders (EN) + /dokumentacia/pre-tvorcov ──
+
+
+def _builders_docs_html(lang: str) -> str:
+    from oncofiles import builders_docs
+
+    other = "en" if lang == "sk" else "sk"
+    path = {"sk": builders_docs.SK_PATH, "en": builders_docs.EN_PATH}
+    page = _topic_page_html(
+        lang=lang,
+        title=builders_docs.TITLE[lang],
+        description=builders_docs.DESCRIPTION[lang],
+        canonical=f"https://oncofiles.com{path[lang]}",
+        alt_hreflang=other,
+        alt_href=f"https://oncofiles.com{path[other]}",
+        body_html=builders_docs.page_html(lang),
+    )
+    return page.replace("</head>", f"<style>{builders_docs.EXTRA_CSS}</style></head>", 1)
+
+
+@mcp.custom_route("/docs/builders", methods=["GET"])
+async def builders_docs_en(request: Request) -> HTMLResponse:
+    """EN docs page for builders: the MCP server as it is live today (#1392)."""
+    return HTMLResponse(_builders_docs_html("en"))
+
+
+@mcp.custom_route("/dokumentacia/pre-tvorcov", methods=["GET"])
+async def builders_docs_sk(request: Request) -> HTMLResponse:
+    """Slovak twin of /docs/builders (Zdravomat, #1392)."""
+    return HTMLResponse(_builders_docs_html("sk"))
+
+
+def _builders_docs_md(lang: str) -> Response:
+    from oncofiles import builders_docs
+
+    return Response(builders_docs.markdown(lang), media_type="text/markdown; charset=utf-8")
+
+
+@mcp.custom_route("/docs/builders.md", methods=["GET"])
+async def builders_docs_en_md(request: Request) -> Response:
+    """Markdown copy of /docs/builders (#1392)."""
+    return _builders_docs_md("en")
+
+
+@mcp.custom_route("/dokumentacia/pre-tvorcov.md", methods=["GET"])
+async def builders_docs_sk_md(request: Request) -> Response:
+    """Markdown copy of /dokumentacia/pre-tvorcov (#1392)."""
+    return _builders_docs_md("sk")
 
 
 # ── EU positioning pages: /eu (EN) + /sk (SK with press angles) ──────────────
@@ -4113,7 +4339,7 @@ gets no reply.</li>
 Document content is not sent to a cloud model in background processing.</li>
 <li><strong>Every value has its source.</strong> The sample date, the document,
 the page and the line it was read from, and a verification state:
-machine-verified, unverified or human-verified.</li>
+machine-verified, unverified or confirmed in review.</li>
 <li><strong>You ask in your own AI assistant.</strong> Claude works today through
 MCP; ChatGPT and Gemini CLI are coming soon. Every answer shows its source.</li>
 <li><strong>Open formats.</strong> FHIR R4 for reading, searching and exporting
@@ -4211,7 +4437,7 @@ nedostane žiadnu odpoveď.</li>
 Obsah dokumentov sa pri spracovaní na pozadí neposiela do cloudového modelu.</li>
 <li><strong>Každá hodnota má svoj zdroj.</strong> Dátum odberu, dokument, strana
 a riadok, z ktorého bola prečítaná, a stav overenia: overené strojom, neoverené
-alebo overené človekom.</li>
+alebo potvrdené pri kontrole.</li>
 <li><strong>Pýtate sa vo vlastnom AI asistentovi.</strong> Claude funguje už dnes
 cez MCP (pripojenie AI asistenta k vašim správam); ChatGPT a Gemini CLI
 pripravujeme. Každá odpoveď ukáže svoj zdroj.</li>
@@ -4462,6 +4688,11 @@ async def readiness(request: Request) -> JSONResponse:
         from oncofiles.onboarding_gate import onboarding_mode
 
         result["onboarding"] = onboarding_mode()  # #852, mode only
+        # #1221: one flag per bearer-derived key's dedicated env, plus
+        # bearer_rotation_ready (booleans only, never on /health)
+        from oncofiles import secrets_keys as _sk
+
+        result["secrets"] = _sk.bearer_derived_flags()
         # #552: full detail for structural credential failures. Operator-only,
         # so patient IDs are safe here (unlike /health, which gets counts only).
         if _hard_auth_failures:
@@ -4494,6 +4725,11 @@ async def readiness(request: Request) -> JSONResponse:
         # #784: one scheduler per process, verifiable after a rolling deploy:
         # every answer must carry the same instance_id. In-memory, no DB.
         result["scheduler"] = scheduler_singleton.status()
+        # macmini#30: TRUSTED_PROXIES host names (counts and state only, never
+        # an address; reads the resolver cache, starts no lookup).
+        from oncofiles.ratelimit import trusted_proxies_status
+
+        result["trusted_proxies"] = trusted_proxies_status()
         # #1021: local-model lanes (interactive first): per-lane active/waiting,
         # wait p50/p95, interactive turns per hour. In-memory counts, no DB.
         # #1162: ``models`` per routed model (its lanes + routed_fallbacks) and
@@ -4501,6 +4737,23 @@ async def readiness(request: Request) -> JSONResponse:
         from oncofiles.curated import llm_lanes
 
         result["llm_lanes"] = llm_lanes.status()
+        # #1203: configured model ids vs the gateway model list (state, env
+        # names, config ids) and gateway refusals per caller code (counts).
+        from oncofiles.curated import llm_config
+
+        result["llm_config"] = llm_config.status()
+        result["llm_gateway_refusals"] = llm_config.gateway_refusals()
+        # #1423: local-model calls and tokens today (in memory since process
+        # start, counts only) and the flush counters.
+        from oncofiles import llm_usage as _llm_usage
+
+        result["llm_usage"] = _llm_usage.today_status()
+        # #1026: chat turns per day, refusals, grounding failures, not-found
+        # reasons, errors by code, p50/p95 seconds and the grounding alert;
+        # in memory since process start, codes and counts only (never text).
+        from oncofiles.chat import monitor as chat_monitor
+
+        result["chat"] = chat_monitor.overview()
         # #1137: OCR readings reused vs read fresh since start (counts only).
         from oncofiles.curated import ocr_cache
 
@@ -4772,9 +5025,9 @@ async def status(request: Request) -> JSONResponse:
                     google_services["drive"] = SCOPE_DRIVE in scopes
                     google_services["gmail"] = SCOPE_GMAIL in scopes
                     google_services["calendar"] = SCOPE_CALENDAR in scopes
-                    google_services["folder_id"] = (
-                        oauth_token.gdrive_folder_id or lifespan_ctx.get("gdrive_folder_id") or None
-                    )
+                    # security review 2026-12-15: never the primary patient's
+                    # folder id for another patient without a folder yet
+                    google_services["folder_id"] = oauth_token.gdrive_folder_id or None
                     google_services["folder_name"] = oauth_token.gdrive_folder_name
                     google_services["owner_email"] = oauth_token.owner_email
             except Exception:
@@ -5045,16 +5298,27 @@ def _parse_session_token(token: str) -> tuple[str, int, str, str, str] | None:
     return email, expiry, tid, sig, sep
 
 
-def _make_session_token(email: str) -> str:
+_TID_SUB_SEP = "~"
+
+
+def _make_session_token(email: str, sub_hash: str | None = None) -> str:
     """Create an HMAC-signed session token: email|expiry|tid|signature.
 
     The `tid` (token id, 16 hex chars) is the handle by which a logged-out
     session is revoked server-side via /api/logout (#510).
+
+    #1219: ``sub_hash`` (``sharing.sub_hash`` of the Google ID token ``sub``,
+    32 hex) is appended to the tid as ``<tid>~<sub_hash>``, so it is covered
+    by the signature and the format stays four fields. The whole field stays
+    the revocation / dedupe handle; only :func:`_session_sub_hash` reads the
+    suffix. A token without it simply carries no sharing grant.
     """
     if not MCP_BEARER_TOKEN:
         raise ValueError("Cannot create session token: MCP_BEARER_TOKEN not configured")
     expiry = str(int(time.time()) + _SESSION_MAX_AGE)
     tid = session_revocation.make_tid()
+    if sub_hash and all(c in "0123456789abcdef" for c in sub_hash):
+        tid = f"{tid}{_TID_SUB_SEP}{sub_hash}"
     key = dashboard_session_key(MCP_BEARER_TOKEN)
     payload = f"{email}|{expiry}|{tid}"
     sig = hmac.new(key, payload.encode(), hashlib.sha256).hexdigest()[:32]
@@ -5183,6 +5447,29 @@ def _get_dashboard_email(request: Request) -> str | None:
     session_token = _dashboard_session_token(request)
     if session_token:
         return _verify_session_token(session_token)
+    return None
+
+
+def _session_sub_hash(token: str | None) -> str | None:
+    """The keyed Google-sub hash a session token carries in its tid (#1219),
+    or None (legacy token, sharing off at sign-in, unparseable). No
+    verification here: callers only use it after the token verified."""
+    parsed = _parse_session_token(token or "")
+    return _tid_sub_hash(parsed[2]) if parsed is not None else None
+
+
+def _tid_sub_hash(tid: str | None) -> str | None:
+    """The ``<sub_hash>`` suffix of a session tid ``<tid>~<sub_hash>`` (#1219)."""
+    _bare, sep, sub = (tid or "").partition(_TID_SUB_SEP)
+    return sub if sep and sub else None
+
+
+def _get_dashboard_sub_hash(request: Request) -> str | None:
+    """The signed-in session's keyed Google-sub hash (#1219), None for the
+    operator bearer, an invalid session or a session without one."""
+    session_token = _dashboard_session_token(request)
+    if session_token and _verify_session_token(session_token, log=False):
+        return _session_sub_hash(session_token)
     return None
 
 
@@ -5490,7 +5777,9 @@ def _dashboard_session_key(request: Request, email: str | None) -> str:
     return f"caller:{dashboard_audit.caller_hash(email) or '-'}"
 
 
-async def _get_dashboard_patient_id(request: Request, *, fallback_to_own: bool = True) -> str:
+async def _get_dashboard_patient_id(
+    request: Request, *, fallback_to_own: bool = True, allow_viewer: bool = False
+) -> str:
     """Extract patient_id from query params and resolve slug → UUID.
 
     The single ACL path for every dashboard GET route that reads a patient
@@ -5515,6 +5804,12 @@ async def _get_dashboard_patient_id(request: Request, *, fallback_to_own: bool =
     patient scoping. Unauthorized requests get the sentinel — NEVER empty
     string — so downstream `if patient_id:` truthy checks still apply the DB
     filter.
+
+    ``allow_viewer=True`` (#1173): an accepted read-only viewer of the named
+    patient (``sharing.viewer_member``) is let through as well. Only the
+    read-only GET routes in ``sharing.VIEWER_DASHBOARD_ROUTES`` pass it (lock
+    test ``tests/test_1173_viewer_lock.py``); every other route refuses a
+    viewer by default, exactly like any stranger.
 
     Fail closed (#531): every error or miss on the way (no caller identity,
     slug resolution, patient listing, caregiver match) returns the sentinel,
@@ -5545,6 +5840,8 @@ async def _get_dashboard_patient_id(request: Request, *, fallback_to_own: bool =
                 ]
             if patients:
                 return patients[0].patient_id
+            # #1173: a patient shared read-only is never an implicit default;
+            # the dashboard names it (patient_id) once the user picks it
         except Exception as exc:
             logger.warning(
                 "dashboard patient ACL: default-patient lookup raised %s caller=%s — sentinel",
@@ -5611,6 +5908,14 @@ async def _get_dashboard_patient_id(request: Request, *, fallback_to_own: bool =
         if target is not None and _email_matches_caregiver(email, target.caregiver_email):
             return resolved
         admin_read = target is not None and _is_admin_email(email)
+        viewer_member = None
+        if allow_viewer and target is not None and not admin_read:
+            # #1173: an accepted read-only viewer (active patients only)
+            from oncofiles import sharing
+
+            viewer_member = await sharing.viewer_member(
+                db, email, resolved, sub_hash=_get_dashboard_sub_hash(request)
+            )
         own = [p for p in patients if _email_matches_caregiver(email, p.caregiver_email)]
     except Exception as exc:
         logger.warning(
@@ -5621,6 +5926,18 @@ async def _get_dashboard_patient_id(request: Request, *, fallback_to_own: bool =
         return NO_PATIENT_ACCESS_SENTINEL
 
     route = dashboard_audit.route_name(request)
+    if viewer_member is not None:
+        from oncofiles import sharing
+
+        await sharing.note_used(db, viewer_member)
+        # #1173 / #868: a viewer read is audited like an admin read (same
+        # dedupe: once per session + patient per hour), as `patient_read`
+        # with is_admin = 0, which only a read-only viewer can produce.
+        if dashboard_audit.should_record_read(_dashboard_session_key(request, email), resolved):
+            await dashboard_audit.record(
+                db, "patient_read", email=email, is_admin=False, patient_id=resolved, route=route
+            )
+        return resolved
     if admin_read:
         # Admin read-only access — allowed but audited (#868: once per
         # session + patient per hour in the DB, throttled in the app log).
@@ -5644,7 +5961,9 @@ async def _get_dashboard_patient_id(request: Request, *, fallback_to_own: bool =
     return own[0].patient_id if own and fallback_to_own else NO_PATIENT_ACCESS_SENTINEL
 
 
-async def _dashboard_patient_or_refusal(request: Request) -> tuple[str, JSONResponse | None]:
+async def _dashboard_patient_or_refusal(
+    request: Request, *, allow_viewer: bool = False
+) -> tuple[str, JSONResponse | None]:
     """``_get_dashboard_patient_id`` for routes that refuse instead of falling back (#867).
 
     Same ACL, without the "own first patient" fallback for a named patient:
@@ -5653,7 +5972,7 @@ async def _dashboard_patient_or_refusal(request: Request) -> tuple[str, JSONResp
     closed) and 400 when they named none and have no patient. A typed result
     that tells a DB error apart (for a 503, the #469 contract) is a follow-up.
     """
-    pid = await _get_dashboard_patient_id(request, fallback_to_own=False)
+    pid = await _get_dashboard_patient_id(request, fallback_to_own=False, allow_viewer=allow_viewer)
     if pid != NO_PATIENT_ACCESS_SENTINEL:
         return pid, None
     if request.query_params.get("patient_id", "").strip():
@@ -5688,7 +6007,14 @@ async def demo_dashboard(request: Request) -> HTMLResponse:
     Actions that would write only explain themselves. The earlier showcase of
     assistant answers lives on at /demo/assistant.
     """
-    return HTMLResponse(_load_demo_dashboard_html())
+    from oncofiles.csp_hashes import with_script_hashes
+
+    html = _load_demo_dashboard_html()
+    # no 'unsafe-inline' (#1027 pattern): only the hashes of this page's own
+    # inline blocks, computed from the HTML served (today none: the JSON-LD
+    # block is data and consent.js is same-origin)
+    csp = with_script_hashes(_PUBLIC_HTML_CSP, html)
+    return HTMLResponse(html, headers={"Content-Security-Policy": csp})
 
 
 @mcp.custom_route("/demo/assistant", methods=["GET"])
@@ -5718,318 +6044,19 @@ async def demo_js(request: Request) -> Response:
     return Response(_demo_asset("demo.js"), media_type="application/javascript; charset=utf-8")
 
 
-# ── Demo data: one invented patient (all names, values and dates are made up,
-#    dates in 2027 per the synthetic-fixtures rule). ──────────────────────────
-
-_DEMO_HOSPITAL = "Nemocnica Príkladov"
-_DEMO_HOSPITAL_EN = "Example Hospital"
-_DEMO_LAB_HEADER = "Vyšetrenie|Výsledok|Jednotky|Ref. rozsah"
-_DEMO_LAB_HEADER_EN = "Test|Result|Units|Ref. range"
-# The demo shows the same invented patient in both languages: Slovak names and
-# Slovak report text in SK mode, English equivalents in EN mode (`*_en` keys).
-# Filenames keep the standard YYYYMMDD_Patient_Institution_Category_Desc.ext
-# shape; only the patient and institution tokens differ per language.
-_DEMO_PATIENT = ("Jana Testová", "Jane Doe")
-_DEMO_FILE_TOKENS = ("JanaTestova_NemPrikladov", "JaneDoe_ExampleHospital")
-# (report date, sample date, sample time, {code: (value_text, state)}, cea_sample)
-_DEMO_LAB_REPORTS = [
-    (
-        "2027-01-14",
-        "2027-01-12",
-        "07:10",
-        {
-            "WBC": ("6,1", "machine"),
-            "HGB": ("138", "machine"),
-            "PLT": ("262", "machine"),
-            "CEA": ("3,1", "machine"),
-        },
-        None,
-    ),
-    (
-        "2027-02-11",
-        "2027-02-09",
-        "07:05",
-        {
-            "WBC": ("4,4", "machine"),
-            "HGB": ("124", "machine"),
-            "PLT": ("198", "human"),
-            "CEA": ("2,9", "machine"),
-        },
-        None,
-    ),
-    (
-        "2027-03-10",
-        "2027-03-09",
-        "06:55",
-        {"WBC": ("4,9", "machine"), "HGB": ("119", "machine"), "PLT": ("219", "machine")},
-        None,
-    ),
-    (
-        "2027-03-17",
-        "2027-03-15",
-        "06:40",
-        {
-            "WBC": ("6,3", "human"),
-            "HGB": ("131", "machine"),
-            "PLT": ("248", "machine"),
-            "CEA": ("2,7", "unverified"),
-        },
-        "2027-03-02",
-    ),
-]
-_DEMO_SERIES = [
-    ("WBC", "Leukocyty", "White cells", "×10⁹/L", "4,0–10,0", 4.0, 10.0),
-    ("HGB", "Hemoglobín", "Haemoglobin", "g/L", "120–160", 120, 160),
-    ("PLT", "Trombocyty", "Platelets", "×10⁹/L", "150–400", 150, 400),
-    ("CEA", "CEA", "CEA", "µg/L", "< 5,0", None, 5.0),
-]
-_DEMO_FIXED_ROWS = {"RBC": ("4,21", "×10¹²/L", "3,80–5,20"), "HCT": ("0,39", "L/L", "0,35–0,47")}
-
-
-def _sk_date(iso: str) -> str:
-    y, m, d = iso.split("-")
-    return f"{d}.{m}.{y}"
-
-
-_EN_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-
-
-def _en_date(iso: str) -> str:
-    y, m, d = iso.split("-")
-    return f"{int(d)} {_EN_MONTHS[int(m) - 1]} {y}"
-
-
-def _en_num(text: str) -> str:
-    return text.replace(",", ".")
-
-
-def _demo_filename(date: str, slug: str, en: bool = False) -> str:
-    return f"{date.replace('-', '')}_{_DEMO_FILE_TOKENS[1 if en else 0]}_{slug}.pdf"
+# ── Demo data: one invented patient (#1393: the data lives in ``demo_data``,
+#    shared with ``demo_dashboard`` and the ``demo_seed`` play database). ──────
 
 
 def _demo_payload() -> dict:
-    meta = {s[0]: s for s in _DEMO_SERIES}
-    documents: list[dict] = []
-    points: dict[str, list[dict]] = {s[0]: [] for s in _DEMO_SERIES}
-    for idx, (reported, sampled, time_, values, cea_sample) in enumerate(_DEMO_LAB_REPORTS, 1):
-        lines: list[dict] = [
-            {
-                "text": f"{_DEMO_HOSPITAL} – Oddelenie klinickej biochémie",
-                "text_en": f"{_DEMO_HOSPITAL_EN} – Clinical Biochemistry",
-                "kind": "head",
-            },
-            {
-                "text": "Pacientka: Jana Testová (vymyslená)",
-                "text_en": "Patient: Jane Doe (invented)",
-            },
-            {
-                "text": "Odosielajúci lekár: MUDr. Ján Ukážkový",
-                "text_en": "Referring physician: Dr John Sample",
-            },
-            {
-                "text": f"Odber: {_sk_date(sampled)} {time_}",
-                "text_en": f"Sampled: {_en_date(sampled)} {time_}",
-            },
-            {"text": f"Vydané: {_sk_date(reported)}", "text_en": f"Issued: {_en_date(reported)}"},
-            {"text": ""},
-            {"text": "Krvný obraz", "text_en": "Blood count", "kind": "sub"},
-            {
-                "cells": _DEMO_LAB_HEADER.split("|"),
-                "cells_en": _DEMO_LAB_HEADER_EN.split("|"),
-                "kind": "th",
-            },
-        ]
-        order = ["WBC", "RBC", "HGB", "HCT", "PLT"]
-        if "CEA" in values:
-            order += ["", "Nádorové markery", "note", "CEA"]
-        for code in order:
-            if code == "":
-                lines.append({"text": ""})
-                continue
-            if code == "Nádorové markery":
-                lines.append({"text": code, "text_en": "Tumour markers", "kind": "sub"})
-                continue
-            if code == "note":
-                if cea_sample:
-                    note = f"Výsledok z odberu {_sk_date(cea_sample)}"
-                    note_en = f"Result from the sample of {_en_date(cea_sample)}"
-                else:
-                    note, note_en = "Z rovnakého odberu", "From the same sample"
-                lines.append({"text": note, "text_en": note_en, "kind": "note"})
-                continue
-            if code in _DEMO_FIXED_ROWS:
-                v, unit, ref = _DEMO_FIXED_ROWS[code]
-                lines.append(
-                    {
-                        "cells": [code, v, unit, ref],
-                        "cells_en": [code, _en_num(v), unit, _en_num(ref)],
-                    }
-                )
-                continue
-            value_text, state = values[code]
-            _, _sk, _en, unit, ref, _lo, _hi = meta[code]
-            lines.append(
-                {
-                    "cells": [code, value_text, unit, ref],
-                    "cells_en": [code, _en_num(value_text), unit, _en_num(ref)],
-                }
-            )
-            line_no = len(lines)
-            sample = cea_sample if (code == "CEA" and cea_sample) else sampled
-            points[code].append(
-                {
-                    "date": sample,
-                    "value": float(value_text.replace(",", ".")),
-                    "value_text": value_text,
-                    "state": state,
-                    "doc": idx,
-                    "page": 1,
-                    "line": line_no,
-                    "note": "date_mismatch" if state == "unverified" else "",
-                }
-            )
-        lines += [
-            {"text": ""},
-            {"text": "Vyšetrila: RNDr. Eva Vzorová", "text_en": "Checked by: Eva Example, PhD"},
-        ]
-        for n, line in enumerate(lines, 1):
-            line["n"] = n
-        documents.append(
-            {
-                "id": idx,
-                "date": reported,
-                "category": "labs",
-                "title_sk": "Laboratórny výsledok",
-                "title_en": "Lab report",
-                "filename": _demo_filename(reported, "Labs_BloodCount"),
-                "filename_en": _demo_filename(reported, "Labs_BloodCount", en=True),
-                "institution": _DEMO_HOSPITAL,
-                "institution_en": _DEMO_HOSPITAL_EN,
-                "pages": [{"n": 1, "lines": lines}],
-            }
-        )
-    prose_docs = [
-        (
-            5,
-            "2027-02-20",
-            "imaging",
-            "CT brucha a malej panvy",
-            "CT of abdomen and pelvis",
-            "CT_AbdomenPelvis",
-            [
-                (
-                    f"{_DEMO_HOSPITAL} – Rádiologické oddelenie",
-                    f"{_DEMO_HOSPITAL_EN} – Radiology",
-                    "head",
-                ),
-                ("Pacientka: Jana Testová (vymyslená)", "Patient: Jane Doe (invented)", ""),
-                (
-                    "Vyšetrenie: CT brucha a malej panvy s kontrastnou látkou",
-                    "Examination: contrast-enhanced CT of abdomen and pelvis",
-                    "",
-                ),
-                ("Dátum vyšetrenia: 20.02.2027", "Date of examination: 20 Feb 2027", ""),
-                ("", "", ""),
-                ("Popis", "Findings", "sub"),
-                (
-                    "Pečeň primeranej veľkosti, bez ložiskových zmien.",
-                    "Liver of normal size, no focal lesions.",
-                    "",
-                ),
-                ("Lymfatické uzliny nezväčšené.", "Lymph nodes not enlarged.", ""),
-                ("", "", ""),
-                ("Záver", "Conclusion", "sub"),
-                (
-                    "Stacionárny nález oproti predchádzajúcemu vyšetreniu.",
-                    "Stable compared with the previous examination.",
-                    "",
-                ),
-                ("", "", ""),
-                ("Vymyslený nález pre ukážku.", "Invented finding for the demo.", "note"),
-            ],
-        ),
-        (
-            6,
-            "2027-04-02",
-            "report",
-            "Správa z onkologickej ambulancie",
-            "Oncology clinic report",
-            "Report_OncologyVisit",
-            [
-                (
-                    f"{_DEMO_HOSPITAL} – Onkologická ambulancia",
-                    f"{_DEMO_HOSPITAL_EN} – Oncology Clinic",
-                    "head",
-                ),
-                ("Pacientka: Jana Testová (vymyslená)", "Patient: Jane Doe (invented)", ""),
-                ("Kontrola: 02.04.2027", "Visit: 2 Apr 2027", ""),
-                ("Ošetrujúci lekár: MUDr. Ján Ukážkový", "Physician: Dr John Sample", ""),
-                ("", "", ""),
-                ("Priebeh", "Course", "sub"),
-                (
-                    "Liečbu znáša dobre, bez nových ťažkostí.",
-                    "Tolerating treatment well, no new complaints.",
-                    "",
-                ),
-                (
-                    "Krvný obraz z 15.03.2027 bez obmedzení pre ďalší cyklus.",
-                    "Blood count of 15 Mar 2027 allows the next cycle.",
-                    "",
-                ),
-                ("", "", ""),
-                ("Odporúčanie", "Plan", "sub"),
-                (
-                    "Pokračovať podľa plánu, kontrola o 3 týždne.",
-                    "Continue as planned, follow-up in 3 weeks.",
-                    "",
-                ),
-                ("", "", ""),
-                ("Vymyslená správa pre ukážku.", "Invented report for the demo.", "note"),
-            ],
-        ),
-    ]
-    for doc_id, date, cat, t_sk, t_en, slug, rows in prose_docs:
-        lines = [
-            {"n": n, "text": t_sk, "text_en": t_en_line, "kind": k}
-            for n, (t_sk, t_en_line, k) in enumerate(rows, 1)
-        ]
-        documents.append(
-            {
-                "id": doc_id,
-                "date": date,
-                "category": cat,
-                "title_sk": t_sk,
-                "title_en": t_en,
-                "filename": _demo_filename(date, slug),
-                "filename_en": _demo_filename(date, slug, en=True),
-                "institution": _DEMO_HOSPITAL,
-                "institution_en": _DEMO_HOSPITAL_EN,
-                "pages": [{"n": 1, "lines": lines}],
-            }
-        )
-    documents.sort(key=lambda d: d["date"], reverse=True)
-    series = [
-        {
-            "code": code,
-            "name_sk": sk,
-            "name_en": en,
-            "unit": unit,
-            "ref": ref,
-            "low": lo,
-            "high": hi,
-            "points": points[code],
-        }
-        for code, sk, en, unit, ref, lo, hi in _DEMO_SERIES
-    ]
-    from oncofiles import demo_dashboard
+    from oncofiles import demo_dashboard, demo_data
 
+    showcase = demo_data.showcase()
     return {
         "version": VERSION,
-        "patient": {"name": _DEMO_PATIENT[0], "name_en": _DEMO_PATIENT[1], "invented": True},
-        "series": series,
-        "documents": documents,
+        **showcase,
         # /demo (the dashboard in demo mode) reads this section; /demo/assistant the rest
-        "dashboard": demo_dashboard.build(documents, VERSION),
+        "dashboard": demo_dashboard.build(showcase["documents"], VERSION),
     }
 
 
@@ -6058,7 +6085,7 @@ async def dashboard_verify(request: Request) -> JSONResponse:
     ``oncofiles_session`` cookie (#529: the token is never in the body), or
     400/401/500.
     """
-    rate_err = _check_rate_limit("dashboard-verify")
+    rate_err = _check_rate_limit("dashboard-verify", request=request)
     if rate_err:
         return rate_err
 
@@ -6098,8 +6125,13 @@ async def dashboard_verify(request: Request) -> JSONResponse:
     if email_verified not in ("true", True):
         return JSONResponse({"error": "email not verified"}, status_code=401)
 
-    # Issue session token (open signup — any verified Google email can sign in)
-    session_token = _make_session_token(email)
+    # Issue session token (open signup — any verified Google email can sign in).
+    # #1219: the keyed hash of the Google account id (``sub``) rides in the
+    # signed tid, so a read-only grant is used only by the Google account that
+    # accepted it (None while sharing is off / without the key).
+    from oncofiles import sharing as _sharing
+
+    session_token = _make_session_token(email, _sharing.sub_hash(token_info.get("sub")))
     logger.info("Dashboard session issued caller=%s", _acl_caller_log_id(email))
     try:
         audit_db = request.app.state.fastmcp_server._lifespan_result["db"]
@@ -6123,6 +6155,11 @@ async def dashboard_verify(request: Request) -> JSONResponse:
         from oncofiles import lifecycle_mail
 
         await lifecycle_mail.note_sign_in(audit_db, email)
+        # #1173: the invited address's own Google sign-in marks its pending
+        # invitations as seen (never accepts; the card asks; never raises).
+        from oncofiles import sharing
+
+        await sharing.accept_for_sign_in(audit_db, email)
     # Account language (maintainer request 2026-12-05): a new account gets its
     # initial guess (choice cookie, then the domain / ?lang=, then
     # Accept-Language); the stored preference is the dashboard's language.
@@ -6250,7 +6287,8 @@ async def api_documents(request: Request) -> JSONResponse:
         from oncofiles.tools.hygiene import _build_document_matrix
 
         db: Database = request.app.state.fastmcp_server._lifespan_result["db"]
-        patient_id = await _get_dashboard_patient_id(request)
+        # #1173: an accepted read-only viewer may list the documents
+        patient_id = await _get_dashboard_patient_id(request, allow_viewer=True)
         filter_param = request.query_params.get("filter", "all")
         # Cap bumped from 200 → 2000 (#419). Dashboard currently renders the full
         # result so high limits are fine; heavy-pagination consumers should pass
@@ -6309,7 +6347,8 @@ async def api_activity(request: Request) -> JSONResponse:
         from oncofiles.tools.curated import probe_stats
 
         db: Database = request.app.state.fastmcp_server._lifespan_result["db"]
-        patient_id = await _get_dashboard_patient_id(request)
+        # #1173: counts-only event log, readable by an accepted viewer
+        patient_id = await _get_dashboard_patient_id(request, allow_viewer=True)
         try:
             limit = int(request.query_params.get("limit", "30"))
         except (ValueError, TypeError):
@@ -6334,6 +6373,19 @@ async def api_activity(request: Request) -> JSONResponse:
         return JSONResponse({"error": "internal error"}, status_code=500)
 
 
+async def _not_a_viewer(request: Request, db, patient_id: str) -> bool:
+    """True unless the caller reached ``patient_id`` only as a #1173 read-only
+    viewer: the operator bearer, an admin and the patient's caregiver pass."""
+    email = _get_dashboard_email(request)
+    if email is None or _is_admin_email(email):
+        return True
+    try:
+        patient = await db.get_patient(patient_id)
+    except Exception:
+        return False
+    return patient is not None and _email_matches_caregiver(email, patient.caregiver_email)
+
+
 @mcp.custom_route("/api/doc-detail/{doc_id}", methods=["GET"])
 async def api_doc_detail(request: Request) -> JSONResponse:
     """Document detail with OCR pages and structured metadata."""
@@ -6350,8 +6402,11 @@ async def api_doc_detail(request: Request) -> JSONResponse:
 
         db: Database = request.app.state.fastmcp_server._lifespan_result["db"]
         # #867: no own-patient fallback for a named patient, so an unknown and
-        # a foreign ?patient_id= give the same answer (#590).
-        patient_id = await _get_dashboard_patient_id(request, fallback_to_own=False)
+        # a foreign ?patient_id= give the same answer (#590). #1173: an
+        # accepted read-only viewer may open a document.
+        patient_id = await _get_dashboard_patient_id(
+            request, fallback_to_own=False, allow_viewer=True
+        )
 
         # Scoped in SQL (the #499 pattern): a foreign id, a soft-deleted
         # document, an unknown or foreign patient all answer the same 404.
@@ -6399,6 +6454,21 @@ async def api_doc_detail(request: Request) -> JSONResponse:
             for p in page_rows
         ]
 
+        # #1353: the exercises this transcript / video backs, for a link back
+        # to the exercise card. The caregiver (or an admin / the operator) only:
+        # the card is not a read-only viewer's (VIEWER_DASHBOARD_ROUTES).
+        from oncofiles.tools import exercises as exercise_tools
+
+        exercise_links: list[dict] = []
+        category = doc.category.value if doc.category else "other"
+        if category in exercise_tools.EXERCISE_DOCUMENT_CATEGORIES and await _not_a_viewer(
+            request, db, patient_id
+        ):
+            try:
+                exercise_links = await exercise_tools.exercises_of_document(db, patient_id, doc_id)
+            except Exception as exc:
+                logger.warning("doc-detail: exercise links failed (%s)", type(exc).__name__)
+
         await _note_dashboard_usage(request, db, patient_id, "doc_detail_open")  # #709
         return JSONResponse(
             {
@@ -6422,6 +6492,7 @@ async def api_doc_detail(request: Request) -> JSONResponse:
                 "ai_tags": ai_tags,
                 "structured_metadata": structured_metadata,
                 "pages": pages,
+                "exercises": exercise_links,
             }
         )
     except Exception:
@@ -6459,8 +6530,11 @@ async def api_doc_thumbnails(request: Request) -> JSONResponse:
     try:
         db: Database = request.app.state.fastmcp_server._lifespan_result["db"]
         # #867: no own-patient fallback for a named patient; a sentinel makes
-        # every id null, the same answer as unknown ids (#590).
-        patient_id = await _get_dashboard_patient_id(request, fallback_to_own=False)
+        # every id null, the same answer as unknown ids (#590). #1173: an
+        # accepted read-only viewer sees the previews.
+        patient_id = await _get_dashboard_patient_id(
+            request, fallback_to_own=False, allow_viewer=True
+        )
         thumbnails = await doc_thumbnails.thumbnails_for(
             db,
             patient_id,
@@ -6820,6 +6894,35 @@ async def api_cost_leaderboard(request: Request) -> JSONResponse:
         return JSONResponse({"error": "internal error"}, status_code=500)
 
 
+BUG_REPORTS_PER_DAY = 5
+_bug_reports: dict[str, list[float]] = {}
+
+
+def _bug_report_allowed(reporter: str) -> bool:
+    """At most ``BUG_REPORTS_PER_DAY`` reports per account in 24 h (memory)."""
+    from oncofiles.secrets_keys import caller_email_hash
+
+    key = caller_email_hash(reporter) or reporter
+    now = time.time()
+    recent = [t for t in _bug_reports.get(key, []) if now - t < 86_400]
+    if len(recent) >= BUG_REPORTS_PER_DAY:
+        _bug_reports[key] = recent
+        return False
+    recent.append(now)
+    _bug_reports[key] = recent
+    return True
+
+
+def _bug_text(value, limit: int) -> str:
+    """User text for an issue body, inert: backticks (which would close the
+    code fence), @-mentions, #-references and markdown images/links are
+    neutralised; control characters dropped; cut to ``limit``."""
+    text = "".join(c for c in str(value) if c in "\n\t" or c.isprintable())
+    text = text.replace("`", "\u02cb").replace("@", "@\u200b").replace("#", "#\u200b")
+    text = text.replace("![", "!\u200b[").replace("](", "]\u200b(")
+    return text[:limit]
+
+
 @mcp.custom_route("/api/bug-report", methods=["POST"])
 async def api_bug_report(request: Request) -> JSONResponse:
     """File a dashboard bug report as an issue in a **private** repository.
@@ -6842,13 +6945,18 @@ async def api_bug_report(request: Request) -> JSONResponse:
         return JSONResponse({"error": "bug reports are not configured"}, status_code=503)
 
     try:
+        # Security review 2026-12-15: a small daily cap per account, so one
+        # account cannot spam the private repo with the maintainer's token.
+        reporter = _get_dashboard_email(request) or "operator"
+        if not _bug_report_allowed(reporter):
+            return JSONResponse({"error": "bug_report_limit"}, status_code=429)
         body = await request.json()
-        title = str(body.get("title", "Dashboard bug report"))[:120]
-        description = str(body.get("description", ""))[:1000]
-        page_path = urlsplit(str(body.get("page_url", ""))).path[:200]  # no query / fragment
-        page_section = str(body.get("page_section", ""))[:80]
-        user_agent = str(body.get("user_agent", ""))[:100]
-        console_errors = str(body.get("console_errors", ""))[:1000]
+        title = _bug_text(body.get("title", "Dashboard bug report"), 120)
+        description = _bug_text(body.get("description", ""), 1000)
+        page_path = _bug_text(urlsplit(str(body.get("page_url", ""))).path, 200)
+        page_section = _bug_text(body.get("page_section", ""), 80)
+        user_agent = _bug_text(body.get("user_agent", ""), 100)
+        console_errors = _bug_text(body.get("console_errors", ""), 1000)
         # Deliberately ignored: body["screenshot"], body["page_state"] (patient data).
 
         def _esc(s: str) -> str:
@@ -7063,20 +7171,41 @@ async def api_list_patients(request: Request) -> JSONResponse:
         from oncofiles import account_prefs
 
         ui_pref = await account_prefs.get_pref(db_inst, email) if email else None
+        own_ids = {p.patient_id for p in own}
         admin_patients = []
         if is_admin:
-            own_ids = {p.patient_id for p in own}
             admin_patients = [p for p in all_patients if p.patient_id not in own_ids]
+
+        # #1173: active patients shared with the caller read-only (accepted
+        # invitations). Never the owner's address; the dashboard shows them
+        # read-only like an admin's view.
+        from oncofiles import dtc_genetics, sharing, withings
+
+        grants = await sharing.viewer_grants(
+            db_inst, email, sub_hash=_get_dashboard_sub_hash(request)
+        )
+        shared = [
+            {k: v for k, v in _to_dict(p).items() if k != "caregiver_email"} | {"role": "viewer"}
+            for p in all_patients
+            if p.patient_id in grants and p.patient_id not in own_ids
+        ]
 
         return JSONResponse(
             {
                 "own": [_to_dict(p) for p in own],
                 "admin": [_to_dict(p) for p in admin_patients],
+                "shared": shared,
                 "is_admin": is_admin,
                 # #1023: the Chat section shows only for "own" patients (the
                 # server refuses an admin's read-only view of another one).
                 # #1026: and only for a caller the go-live allowlist lists
                 "chat_enabled": chat_dashboard.available_to(email),
+                # #1306: own patients the Withings connector serves (personal
+                # use only; empty while it is off or nobody is listed)
+                "withings_patients": withings.allowed_patient_ids(own),
+                # #1459: own patients the DTC genetics card serves (personal
+                # use only; empty while it is off or nobody is listed)
+                "genetics_patients": dtc_genetics.allowed_patient_ids(own),
                 # the account's stored language (the dashboard language on return)
                 "ui_lang": ui_pref["lang"] if ui_pref else None,
                 "ui_lang_source": ui_pref["lang_source"] if ui_pref else None,
@@ -7105,7 +7234,8 @@ async def api_patient_context(request: Request) -> JSONResponse:
         db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
 
         # #867: the single dashboard ACL path (slug or UUID; foreign → 403).
-        target_pid, refusal = await _dashboard_patient_or_refusal(request)
+        # #1173: an accepted read-only viewer may read the clinical summary.
+        target_pid, refusal = await _dashboard_patient_or_refusal(request, allow_viewer=True)
         if refusal is not None:
             return refusal
 
@@ -7221,6 +7351,43 @@ def _parse_new_patient_context_fields(body: dict) -> tuple[dict, str | None]:
     return fields, None
 
 
+_patient_create_lock = asyncio.Lock()
+
+
+async def _patient_cap_refusal(db_inst, session_email, creator_is_admin) -> JSONResponse | None:
+    """Security review 2026-12-15: a non-admin account may create at most
+    ``MAX_PATIENTS_PER_ACCOUNT`` patients, ``MAX_PATIENTS_PER_ACCOUNT_DAY`` per
+    24 h. Without it one account could create patients by the thousand, each
+    sending a welcome and an admin note (Brevo's daily quota is shared by
+    every mail) and each bringing its own page budget on the shared model.
+    Call under ``_patient_create_lock``, right before the insert."""
+    if creator_is_admin or not session_email:
+        return None
+    from datetime import UTC, datetime, timedelta
+
+    from oncofiles.secrets_keys import caller_email_hash
+
+    ch = caller_email_hash(session_email)
+    if not ch:
+        return None
+    day_ago = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    total = await db_inst.count_patients_created_by(caller_hash=ch)
+    today = await db_inst.count_patients_created_by(caller_hash=ch, since=day_ago)
+    if total < MAX_PATIENTS_PER_ACCOUNT and today < MAX_PATIENTS_PER_ACCOUNT_DAY:
+        return None
+    logger.info("patient create: account cap reached (total=%d day=%d)", total, today)
+    return JSONResponse(
+        {
+            "error": "patient_limit_reached",
+            "error_sk": "Dosiahli ste počet pacientov pre jeden účet. "
+            "Napíšte nám, ak potrebujete viac.",
+            "error_en": "You have reached the number of patients for one "
+            "account. Write to us if you need more.",
+        },
+        status_code=429,
+    )
+
+
 @mcp.custom_route("/api/patients", methods=["POST"])
 async def api_create_patient(request: Request) -> JSONResponse:
     """Create a new patient. Requires bearer or dashboard session auth.
@@ -7253,7 +7420,7 @@ async def api_create_patient(request: Request) -> JSONResponse:
     gate_err = _dashboard_onboarding_refusal(request, "create_patient")
     if gate_err:
         return gate_err
-    rate_err = _check_rate_limit("patients")
+    rate_err = _check_rate_limit("patients", request=request)
     if rate_err:
         return rate_err
     try:
@@ -7304,8 +7471,33 @@ async def api_create_patient(request: Request) -> JSONResponse:
                 {"error": f"Patient '{patient_id}' already exists"}, status_code=409
             )
 
-        # Default caregiver_email to the signed-in user so they can see the patient
-        caregiver_email = body.get("caregiver_email") or _get_dashboard_email(request)
+        # Default caregiver_email to the signed-in user so they can see the patient.
+        # Security review 2026-12-15: a non-admin may name ONLY themself. Any
+        # other address would make that person a caregiver without their
+        # consent (their welcome@ mail handed into this patient, quarantine
+        # notices sent to them, this patient shown as theirs). Further
+        # caregivers need a verify-and-accept invitation (#1173 role reserved).
+        session_email = _get_dashboard_email(request)
+        _who, creator_is_admin = _dashboard_caller(request)
+        requested = str(body.get("caregiver_email") or "").strip()
+        if (
+            not creator_is_admin
+            and requested
+            and not (
+                session_email
+                and "," not in requested
+                and _email_matches_caregiver(session_email, requested)
+            )
+        ):
+            return JSONResponse(
+                {
+                    "error": "caregiver_email_must_be_you",
+                    "error_sk": "Ako opatrovateľa môžete zadať len svoju vlastnú adresu.",
+                    "error_en": "You can only name your own address as the caregiver.",
+                },
+                status_code=400,
+            )
+        caregiver_email = requested or session_email
         # Account language (maintainer request 2026-12-05): the caller's
         # account gets its initial guess if it has none; the patient's
         # language follows its first caregiver's explicit account choice.
@@ -7332,12 +7524,18 @@ async def api_create_patient(request: Request) -> JSONResponse:
         # The consent is the signed-in caller's: hash the session e-mail (None
         # for the operator's static bearer, which has no e-mail).
         _caller, caller_is_admin = _dashboard_caller(request)
-        created = await db_inst.insert_patient(
-            patient,
-            consent_version=patient_consent.CONSENT_VERSION,
-            consent_caller_hash=caller_email_hash(_get_dashboard_email(request) or ""),
-            consent_by_admin=caller_is_admin,
-        )
+        # Security review 2026-12-15: the per-account cap is checked and the
+        # patient inserted under one lock (no check-then-insert race).
+        async with _patient_create_lock:
+            cap = await _patient_cap_refusal(db_inst, session_email, creator_is_admin)
+            if cap is not None:
+                return cap
+            created = await db_inst.insert_patient(
+                patient,
+                consent_version=patient_consent.CONSENT_VERSION,
+                consent_caller_hash=caller_email_hash(_get_dashboard_email(request) or ""),
+                consent_by_admin=caller_is_admin,
+            )
         # No bearer token is minted here (#824): tokens are opt-in via
         # /api/patient-tokens. NB: `created.patient_id` is the UUID; the
         # request-body `patient_id` is the slug.
@@ -7365,6 +7563,11 @@ async def api_create_patient(request: Request) -> JSONResponse:
         await lifecycle_mail.record_verified_recipient(
             db_inst, created.patient_id, _get_dashboard_email(request)
         )
+        # #1136 follow-up (maintainer request 2026-12-15): the welcome goes
+        # right after creation too, not only after a Drive folder is connected
+        # (a new user who never connects one heard nothing). Once per patient:
+        # the later folder connect does not send a second one.
+        lifecycle_mail.kick_welcome(db_inst, created.patient_id)
 
         # Onboarding signal T0 (#468): record event row + fire-and-forget admin email.
         # Both calls are best-effort and must NEVER fail patient creation.
@@ -7475,7 +7678,7 @@ async def api_create_patient_token(request: Request) -> JSONResponse:
     err = _check_dashboard_auth(request)
     if err:
         return err
-    rate_err = _check_rate_limit("patient-tokens")
+    rate_err = _check_rate_limit("patient-tokens", request=request)
     if rate_err:
         return rate_err
     try:
@@ -7936,6 +8139,1543 @@ async def api_inbound_address_rotate(request: Request) -> JSONResponse:
         return JSONResponse({"error": "internal error"}, status_code=500)
 
 
+# ── Gmail label source (#1316): choose the ONE label whose mail is read ──────
+
+
+def _gmail_hidden(request: Request) -> bool:
+    """True while ``GMAIL_CALENDAR_ENABLED`` is off: the Gmail routes raise the
+    app's unknown-path 404 before anything else (env flag only: no header,
+    no body, no DB), as a disabled chat route does (#1023)."""
+    return not gmail_calendar_enabled()
+
+
+@mcp.custom_route("/api/gmail/labels", methods=["GET"])
+async def api_gmail_labels(request: Request) -> JSONResponse:
+    """The user labels of the patient's own Gmail grant, and the chosen one (#1316).
+
+    ``?patient_id=``. Flag → auth → the #867 ACL (``_dashboard_patient_or_refusal``:
+    unknown and foreign are the same 404) → the #921 write refusal (an admin's
+    read-only view and the operator bearer get 403 ``read_only``: a label list
+    is the caregiver's own mailbox data). System labels (INBOX …) are never
+    listed. Errors: 409 ``gmail_not_connected`` / ``needs_reauth``, 503
+    ``network_unavailable``, 502 ``gmail_failed``. Label names are never logged.
+    """
+    if _gmail_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    from oncofiles import gmail_import
+
+    try:
+        status, payload = await gmail_import.labels_payload(db_inst, patient_id)
+    except Exception as exc:
+        logger.warning("API gmail labels failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+@mcp.custom_route("/api/gmail/label", methods=["POST"])
+async def api_gmail_label(request: Request) -> JSONResponse:
+    """Choose the Gmail label whose messages are imported, or clear it (#1316).
+
+    Body ``{"patient_id": …, "label_id": "<user label id>" | null}``. Flag →
+    auth → Origin → ``_dashboard_body_patient`` (#867) → the #921 write
+    refusal. The label must be a USER label of this patient's own grant
+    (checked against Gmail again); a changed label starts a fresh listing.
+    """
+    if _gmail_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(
+        request, db_inst, str(body.get("patient_id") or "")
+    )
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    if "label_id" not in body:  # clearing needs an explicit null, never a missing key
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    from oncofiles import gmail_import
+    from oncofiles.secrets_keys import caller_email_hash
+
+    try:
+        status, payload = await gmail_import.set_label(
+            db_inst,
+            patient_id,
+            body.get("label_id"),
+            caller_hash=caller_email_hash(_get_dashboard_email(request) or ""),
+        )
+    except Exception as exc:
+        logger.warning("API gmail label failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+# ── Google Calendar as a visit source (#1317): which calendars to read ───────
+
+
+@mcp.custom_route("/api/calendar/calendars", methods=["GET"])
+async def api_calendar_calendars(request: Request) -> JSONResponse:
+    """The account's calendars and which of them are chosen for the patient.
+
+    The #867 ACL (``_dashboard_patient_or_refusal``: unknown and foreign are
+    the same 404), then the #921 write refusal: the calendar list belongs to
+    the caregiver's Google account, so an admin's read-only view and the
+    operator bearer get 403 ``read_only``. ``{"enabled": false}`` while
+    ``GMAIL_CALENDAR_ENABLED`` is off (nothing read). Counts and codes in the
+    log, never a calendar name or id. The dashboard card is #1318.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    from oncofiles import calendar_import
+
+    try:
+        status, payload = await calendar_import.overview(db_inst, patient_id)
+    except Exception as exc:
+        logger.error("API calendar-calendars error (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+@mcp.custom_route("/api/calendar/selection", methods=["POST"])
+async def api_calendar_selection(request: Request) -> JSONResponse:
+    """Choose the calendars to read for the patient (#1317).
+
+    Body ``{"patient_id": …, "calendar_ids": [...]}``: ``_dashboard_body_patient``
+    (#867), the #921 write refusal (only the patient's own caregiver), then
+    ``_cross_origin``. Every id must be in the account's calendar list right now
+    (at most ``calendar_import.MAX_CHOSEN``); an empty list stops reading every
+    calendar (visits already imported stay). A new choice is synced at once in
+    the background (``calendar_import.kick``). 409 ``{"enabled": false}`` while
+    ``GMAIL_CALENDAR_ENABLED`` is off.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(
+        request, db_inst, str(body.get("patient_id") or "")
+    )
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    from oncofiles import calendar_import
+
+    try:
+        status, payload = await calendar_import.choose(
+            db_inst, patient_id, body.get("calendar_ids")
+        )
+    except Exception as exc:
+        logger.error("API calendar-selection error (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    if status == 200 and payload.get("chosen"):
+        calendar_import.kick(db_inst, patient_id, _sync_semaphore)
+    return JSONResponse(payload, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+# ── People with access (#1173): read-only invitations, owner only ────────────
+
+
+def _sharing_response(result: dict) -> JSONResponse:
+    """200 for a done action, else the refusal code with its status."""
+    from oncofiles import sharing
+
+    if result.get("ok"):
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    code = str(result.get("code") or "bad_request")
+    return JSONResponse(
+        {"error": code},
+        status_code=sharing.STATUS_BY_CODE.get(code, 400),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@mcp.custom_route("/api/members", methods=["GET"])
+async def api_members(request: Request) -> JSONResponse:
+    """The patient's invitations and people with access (#1173).
+
+    Owner only: the #867 ACL (``_dashboard_patient_or_refusal``, no viewer
+    grant) then the #921 write refusal, so a viewer, an admin's read-only view
+    and the operator bearer never see who has access nor any address.
+    ``{"enabled": false}`` while sharing is off (``SHARING_ENABLED`` /
+    ``HOLDING_STORE_SECRET``).
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    from oncofiles import sharing
+
+    if not sharing.available():
+        return JSONResponse({"enabled": False}, headers={"Cache-Control": "no-store"})
+    try:
+        members = await sharing.list_members(db_inst, patient_id)
+    except Exception:
+        logger.exception("API members error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse(
+        {
+            "enabled": True,
+            "members": members,
+            "roles": list(sharing.INVITE_ROLES),
+            "invite_ttl_days": sharing.INVITE_TTL_DAYS,
+            "access_ttl_days": sharing.ACCESS_TTL_DAYS,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def _members_write_target(request: Request):
+    """Shared head of the member POST routes: auth, body, #867 body ACL, #921
+    write refusal (owner only), same-origin. Returns ``(db, patient, body)``
+    or a JSONResponse refusal."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(
+        request, db_inst, str(body.get("patient_id") or "")
+    )
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    patient = await db_inst.get_patient(patient_id)
+    if patient is None:
+        return _patient_not_found()
+    return db_inst, patient, body
+
+
+@mcp.custom_route("/api/members/invite", methods=["POST"])
+async def api_members_invite(request: Request) -> JSONResponse:
+    """Invite a person by e-mail to view the patient read-only (#1173).
+
+    Body ``{patient_id, email, role: "viewer", lang: "sk"|"en",
+    allow_ai_connector: bool}``. Owner only. ``allow_ai_connector`` (#1217,
+    default false) lets the person connect their own AI assistant over MCP.
+    The mail carries no patient name, no inviter and no token.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _members_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient, body = target
+    from oncofiles import sharing
+
+    try:
+        result = await sharing.invite(
+            db_inst,
+            patient=patient,
+            owner_email=_get_dashboard_email(request),
+            invitee_email=body.get("email"),
+            role=body.get("role") or sharing.ROLE_VIEWER,
+            lang=body.get("lang"),
+            allow_ai_connector=body.get("allow_ai_connector"),
+        )
+    except Exception:
+        logger.exception("API members invite error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _sharing_response(result)
+
+
+@mcp.custom_route("/api/members/resend", methods=["POST"])
+async def api_members_resend(request: Request) -> JSONResponse:
+    """Mail a pending invitation again and renew its expiry (#1173). Owner only."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _members_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient, body = target
+    from oncofiles import sharing
+
+    try:
+        result = await sharing.resend(
+            db_inst,
+            patient=patient,
+            owner_email=_get_dashboard_email(request),
+            member_id=body.get("member_id"),
+            lang=body.get("lang"),
+        )
+    except Exception:
+        logger.exception("API members resend error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _sharing_response(result)
+
+
+@mcp.custom_route("/api/members/revoke", methods=["POST"])
+async def api_members_revoke(request: Request) -> JSONResponse:
+    """Revoke an invitation or an access at once (#1173). Owner only."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _members_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient, body = target
+    from oncofiles import sharing
+
+    try:
+        result = await sharing.revoke(
+            db_inst,
+            patient=patient,
+            owner_email=_get_dashboard_email(request),
+            member_id=body.get("member_id"),
+        )
+    except Exception:
+        logger.exception("API members revoke error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _sharing_response(result)
+
+
+@mcp.custom_route("/api/members/ai-connector", methods=["POST"])
+async def api_members_ai_connector(request: Request) -> JSONResponse:
+    """Allow or forbid a viewer's own AI connector over MCP (#1217). Owner only.
+
+    Body ``{patient_id, member_id, allowed: true|false}`` (a JSON boolean).
+    The dashboard read-only view is not affected either way.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _members_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient, body = target
+    from oncofiles import sharing
+
+    try:
+        result = await sharing.set_ai_connector(
+            db_inst,
+            patient=patient,
+            owner_email=_get_dashboard_email(request),
+            member_id=body.get("member_id"),
+            allowed=body.get("allowed"),
+        )
+    except Exception:
+        logger.exception("API members ai-connector error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _sharing_response(result)
+
+
+@mcp.custom_route("/api/members/renew", methods=["POST"])
+async def api_members_renew(request: Request) -> JSONResponse:
+    """Renew an accepted read-only access for another 12 months (#1219). Owner only."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _members_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient, body = target
+    from oncofiles import sharing
+
+    try:
+        result = await sharing.renew_access(
+            db_inst,
+            patient=patient,
+            owner_email=_get_dashboard_email(request),
+            member_id=body.get("member_id"),
+        )
+    except Exception:
+        logger.exception("API members renew error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _sharing_response(result)
+
+
+# ── Sharing invitations of the signed-in person (#1173): explicit accept ──
+
+
+async def _invitee_email(request: Request) -> tuple[str | None, JSONResponse | None]:
+    """The signed-in session's own address, or a refusal: the operator bearer
+    is no invitee (403), no session is 401."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return None, err
+    email = _get_dashboard_email(request)
+    if not email:
+        return None, JSONResponse({"error": "session_required"}, status_code=403)
+    return email, None
+
+
+@mcp.custom_route("/api/invitations", methods=["GET"])
+async def api_invitations(request: Request) -> JSONResponse:
+    """Pending sharing invitations for the signed-in account (exact canonical
+    address match): patient display name, times; never the inviter."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    email, refusal = await _invitee_email(request)
+    if refusal is not None:
+        return refusal
+    from oncofiles import sharing
+
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        invitations = await sharing.my_invitations(db_inst, email)
+    except Exception:
+        logger.exception("API invitations error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse({"invitations": invitations}, headers={"Cache-Control": "no-store"})
+
+
+async def _decide_invitation(request: Request, *, accept: bool) -> JSONResponse:
+    email, refusal = await _invitee_email(request)
+    if refusal is not None:
+        return refusal
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    from oncofiles import sharing
+
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        result = await sharing.decide(
+            db_inst,
+            email,
+            body.get("member_id"),
+            accept=accept,
+            sub_hash=_get_dashboard_sub_hash(request),
+        )
+    except Exception:
+        logger.exception("API invitation decision error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _sharing_response(result)
+
+
+@mcp.custom_route("/api/invitations/accept", methods=["POST"])
+async def api_invitations_accept(request: Request) -> JSONResponse:
+    """The invited account accepts one invitation (idempotent)."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    return await _decide_invitation(request, accept=True)
+
+
+@mcp.custom_route("/api/invitations/decline", methods=["POST"])
+async def api_invitations_decline(request: Request) -> JSONResponse:
+    """The invited account declines one invitation (idempotent); the owner
+    sees it as declined."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    return await _decide_invitation(request, accept=False)
+
+
+# ── Public read-only links (#1173 slice B): owner only; the page is public ──
+
+
+# #1216: Traefik keeps an access-log row (full path, so the token) for every
+# request of five seconds or more. The READ-ONLY lookup + render of the two
+# capability-link pages (/s/<token>, GET /q/<token>) is capped well below.
+_CAPABILITY_RENDER_TIMEOUT_S = 3.0
+_capability_render_timeouts: dict[str, int] = {}
+
+
+async def _capped_link_render(awaitable, kind: str):
+    """``awaitable``'s result, or None when it takes longer than the cap.
+
+    Only READ-ONLY work may be passed: cancelling a coroutine that awaits the
+    single aiosqlite connection abandons the future (aiosqlite drops the late
+    result), while the statement still finishes on the DB thread. For a
+    SELECT that holds no transaction: Python's sqlite3 opens an implicit
+    transaction only for INSERT / UPDATE / DELETE, and the ``async with
+    db.execute(...)`` cursors close on cancellation. A write cancelled
+    half-way could leave an implicit transaction for the next coroutine's
+    commit, which is why the /s view counter and the POST /q decision are
+    never under this cap. Logs the kind only, never the token."""
+    try:
+        return await asyncio.wait_for(awaitable, timeout=_CAPABILITY_RENDER_TIMEOUT_S)
+    except TimeoutError:
+        _capability_render_timeouts[kind] = _capability_render_timeouts.get(kind, 0) + 1
+        logger.warning(
+            "%s page: render over %.1fs cap, neutral page sent", kind, _CAPABILITY_RENDER_TIMEOUT_S
+        )
+        return None
+
+
+def _public_links_response(result: dict) -> JSONResponse:
+    from oncofiles import public_links
+
+    if result.get("ok"):
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    code = str(result.get("code") or "bad_request")
+    return JSONResponse(
+        {"error": code},
+        status_code=public_links.STATUS_BY_CODE.get(code, 400),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@mcp.custom_route("/api/public-links", methods=["GET"])
+async def api_public_links(request: Request) -> JSONResponse:
+    """The patient's public read-only links (#1173 slice B), never a token.
+
+    Owner only (the #867 ACL without a viewer grant, then the #921 write
+    refusal). ``{"enabled": false}`` while ``PUBLIC_LINKS_ENABLED`` is off.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    from oncofiles import public_links
+
+    if not public_links.available():
+        return JSONResponse({"enabled": False}, headers={"Cache-Control": "no-store"})
+    try:
+        links = await public_links.list_links(db_inst, patient_id)
+    except Exception:
+        logger.exception("API public-links error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse(
+        {
+            "enabled": True,
+            "links": links,
+            "expiry_days": list(public_links.EXPIRY_DAYS),
+            "default_expiry_days": public_links.DEFAULT_EXPIRY_DAYS,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@mcp.custom_route("/api/public-links/create", methods=["POST"])
+async def api_public_links_create(request: Request) -> JSONResponse:
+    """Create a public read-only link (#1173 slice B). Owner only.
+
+    Body ``{patient_id, expiry_days: 7|30|90, label}`` (no "no expiry" since
+    #1220: null is ``invalid_expiry``). The answer is the only place the link
+    exists in clear (``no-store``)."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _members_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient, body = target
+    from oncofiles import public_links
+
+    expiry = body.get("expiry_days", public_links.DEFAULT_EXPIRY_DAYS)
+    try:
+        result = await public_links.create(
+            db_inst,
+            patient=patient,
+            owner_email=_get_dashboard_email(request),
+            expiry_days=expiry,
+            label=body.get("label"),
+        )
+    except Exception:
+        logger.exception("API public-links create error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _public_links_response(result)
+
+
+@mcp.custom_route("/api/public-links/renew", methods=["POST"])
+async def api_public_links_renew(request: Request) -> JSONResponse:
+    """Renew a LIVE public link (#1220): expiry from now, 7|30|90 days (never
+    more than 90). Owner only. Body ``{patient_id, link_id, expiry_days}``;
+    a revoked or expired link is 409 ``not_renewable`` (create a new one)."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _members_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient, body = target
+    from oncofiles import public_links
+
+    try:
+        result = await public_links.renew(
+            db_inst,
+            patient=patient,
+            owner_email=_get_dashboard_email(request),
+            link_id=body.get("link_id"),
+            expiry_days=body.get("expiry_days", public_links.MAX_EXPIRY_DAYS),
+        )
+    except Exception:
+        logger.exception("API public-links renew error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _public_links_response(result)
+
+
+@mcp.custom_route("/api/public-links/revoke", methods=["POST"])
+async def api_public_links_revoke(request: Request) -> JSONResponse:
+    """Revoke a public link at once (#1173 slice B). Owner only."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _members_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient, body = target
+    from oncofiles import public_links
+
+    try:
+        result = await public_links.revoke(
+            db_inst,
+            patient=patient,
+            owner_email=_get_dashboard_email(request),
+            link_id=body.get("link_id"),
+        )
+    except Exception:
+        logger.exception("API public-links revoke error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _public_links_response(result)
+
+
+# ── Builder keys (#1386 stage 1): the "Apps and keys" panel, owner only ──
+
+
+def _builder_keys_hidden(request: Request) -> bool:
+    """True while ``BUILDER_KEYS_ENABLED`` is off: the panel routes raise the
+    app's unknown-path 404 before anything else (env only: no header, no body,
+    no DB), as a disabled chat route does (#1023)."""
+    from oncofiles import builder_keys
+
+    return not builder_keys.enabled()
+
+
+def _builder_keys_response(result: dict) -> JSONResponse:
+    from oncofiles import builder_keys
+
+    if result.get("ok"):
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    code = str(result.get("code") or "bad_request")
+    return JSONResponse(
+        {"error": code},
+        status_code=builder_keys.STATUS_BY_CODE.get(code, 400),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@mcp.custom_route("/api/builder-keys", methods=["GET"])
+async def api_builder_keys(request: Request) -> JSONResponse:
+    """The patient's builder keys and legacy ``onco_*`` tokens (#1386); never a
+    key or a hash. Owner only (the #867 ACL, then the #921 write refusal:
+    an admin's read-only view and the operator bearer get 403 ``read_only``).
+    """
+    if _builder_keys_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    from oncofiles import builder_keys
+
+    try:
+        keys = await builder_keys.list_keys(db_inst, patient_id)
+        legacy = await builder_keys.list_legacy(db_inst, patient_id)
+    except Exception:
+        logger.exception("API builder-keys error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse(
+        {
+            "enabled": True,
+            "available": builder_keys.available(),
+            "keys": keys,
+            "legacy_tokens": legacy,
+            "scopes": list(builder_keys.SCOPES),
+            "expiry_days": list(builder_keys.EXPIRY_DAYS),
+            "default_expiry_days": builder_keys.DEFAULT_EXPIRY_DAYS,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@mcp.custom_route("/api/builder-keys/create", methods=["POST"])
+async def api_builder_keys_create(request: Request) -> JSONResponse:
+    """Create a builder key (#1386). Owner only. Body ``{patient_id, label,
+    scope: "read", expiry_days: 7|30|90}``. The answer is the only place the
+    key exists in clear (``no-store``)."""
+    if _builder_keys_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _members_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient, body = target
+    from oncofiles import builder_keys
+
+    try:
+        result = await builder_keys.create(
+            db_inst,
+            patient=patient,
+            owner_email=_get_dashboard_email(request),
+            expiry_days=body.get("expiry_days", builder_keys.DEFAULT_EXPIRY_DAYS),
+            scope=body.get("scope", builder_keys.SCOPE_READ),
+            label=body.get("label"),
+        )
+    except Exception:
+        logger.exception("API builder-keys create error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _builder_keys_response(result)
+
+
+@mcp.custom_route("/api/builder-keys/revoke", methods=["POST"])
+async def api_builder_keys_revoke(request: Request) -> JSONResponse:
+    """Revoke a builder key at once (#1386; soft). Owner only. Body
+    ``{patient_id, key_id}``."""
+    if _builder_keys_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _members_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient, body = target
+    from oncofiles import builder_keys
+
+    try:
+        result = await builder_keys.revoke(
+            db_inst,
+            patient=patient,
+            owner_email=_get_dashboard_email(request),
+            key_id=body.get("key_id"),
+        )
+    except Exception:
+        logger.exception("API builder-keys revoke error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _builder_keys_response(result)
+
+
+@mcp.custom_route("/api/builder-keys/revoke-legacy", methods=["POST"])
+async def api_builder_keys_revoke_legacy(request: Request) -> JSONResponse:
+    """Revoke one legacy ``onco_*`` token of the patient (#1386; soft,
+    ``is_active = 0``). Owner only. Body ``{patient_id, token_id}``."""
+    if _builder_keys_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _members_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient, body = target
+    from oncofiles import builder_keys
+
+    try:
+        result = await builder_keys.revoke_legacy(
+            db_inst,
+            patient=patient,
+            owner_email=_get_dashboard_email(request),
+            token_id=body.get("token_id"),
+        )
+    except Exception:
+        logger.exception("API builder-keys revoke-legacy error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _builder_keys_response(result)
+
+
+# ── Apple Health (#1305): ingest token, settings, export upload, phone push ──
+
+
+def _apple_health_response(result: dict) -> JSONResponse:
+    from oncofiles import apple_health
+
+    if result.get("ok"):
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    code = str(result.get("code") or "bad_request")
+    return JSONResponse(
+        {"error": code},
+        status_code=apple_health.STATUS_BY_CODE.get(code, 400),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@mcp.custom_route("/api/apple-health", methods=["GET"])
+async def api_apple_health(request: Request) -> JSONResponse:
+    """The Apple Health card (#1305): source switch, metric selection, the
+    live token's times and the last import (counts only). Never a token.
+
+    The patient's own caregiver only (the #867 ACL, then the #921 write
+    refusal). ``{"available": false}`` without ``HOLDING_STORE_SECRET``.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    from oncofiles import apple_health
+
+    if not apple_health.available():
+        return JSONResponse({"available": False}, headers={"Cache-Control": "no-store"})
+    try:
+        state = await apple_health.status(db_inst, patient_id)
+    except Exception:
+        logger.exception("API apple-health error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse({"available": True, **state}, headers={"Cache-Control": "no-store"})
+
+
+async def _apple_health_write_target(request: Request):
+    """Auth, JSON body, the #867 body ACL, the #921 write refusal, same origin.
+    Returns ``(db, patient_id, body)`` or a JSONResponse refusal."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(
+        request, db_inst, str(body.get("patient_id") or "")
+    )
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    return db_inst, patient_id, body
+
+
+@mcp.custom_route("/api/apple-health/token", methods=["POST"])
+async def api_apple_health_token(request: Request) -> JSONResponse:
+    """Create the ingest token (#1305), shown ONCE in this answer (``no-store``).
+    A new token revokes the previous one and switches the source on. Body
+    ``{patient_id}``. The patient's own caregiver only."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _apple_health_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient_id, _body = target
+    from oncofiles import apple_health
+
+    try:
+        result = await apple_health.create_token(
+            db_inst, patient_id=patient_id, email=_get_dashboard_email(request)
+        )
+    except Exception:
+        logger.exception("API apple-health token error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _apple_health_response(result)
+
+
+@mcp.custom_route("/api/apple-health/disconnect", methods=["POST"])
+async def api_apple_health_disconnect(request: Request) -> JSONResponse:
+    """Revoke every ingest token and switch the source off (#1305). The stored
+    measurements stay. Body ``{patient_id}``. Caregiver only."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _apple_health_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient_id, _body = target
+    from oncofiles import apple_health
+
+    try:
+        result = await apple_health.disconnect(
+            db_inst, patient_id=patient_id, email=_get_dashboard_email(request)
+        )
+    except Exception:
+        logger.exception("API apple-health disconnect error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _apple_health_response(result)
+
+
+@mcp.custom_route("/api/apple-health/settings", methods=["POST"])
+async def api_apple_health_settings(request: Request) -> JSONResponse:
+    """Source on / off and the metric selection (#1305). Body ``{patient_id,
+    enabled: bool, metrics: [group, ...]}``. Caregiver only."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _apple_health_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient_id, body = target
+    from oncofiles import apple_health
+
+    try:
+        result = await apple_health.update_settings(
+            db_inst,
+            patient_id=patient_id,
+            email=_get_dashboard_email(request),
+            enabled=body.get("enabled"),
+            metrics=body.get("metrics"),
+        )
+    except Exception:
+        logger.exception("API apple-health settings error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _apple_health_response(result)
+
+
+@mcp.custom_route("/api/apple-health/import", methods=["POST"])
+async def api_apple_health_import(request: Request) -> JSONResponse:
+    """Upload the Apple Health export (#1305): the raw body is ``export.zip``
+    or ``export.xml`` (``?patient_id=``). Never Drive, never a ``documents``
+    row: the body is streamed into an anonymous temporary file (no name on
+    disk, gone when closed), parsed in a worker thread with bounded memory
+    (``apple_health.parse_export_file``, no DB in the worker) and only the
+    selected metrics are stored per day through ``device_store``.
+
+    Infra review: the anonymous temp file lives on the data volume
+    (``apple_health.tmp_dir``, ``<DATA_DIR>/tmp-ingest``, never /tmp) and is
+    never visible on disk. Once the body is fully on disk the answer is
+    **202** ``{"status": "accepted", "import_id"}`` and parse + store run as a
+    background task (the file and the held lock move into it), so nothing
+    outlasts the proxy timeouts; ``GET /api/apple-health`` reports the state
+    (running / done / failed / interrupted + a code). One running import per
+    patient (409 ``import_running``); a restart marks it ``interrupted``.
+
+    Fairness (security review): the read holds no shared lock. At most
+    ``IMPORT_READ_SLOTS`` uploads are read at once and one per patient (full
+    or a second upload of the same patient = 429 busy, nothing read); each
+    read runs under ``IMPORT_READ_DEADLINE_S`` (408) and the size cap (413;
+    the rate limiter caps the declared body first,
+    ``RATE_LIMIT_DEVICE_IMPORT_MAX_BODY_BYTES``). Only parse + store take the
+    process-wide import lock (held by the background task), waiting at most
+    ``IMPORT_LOCK_WAIT_S`` (then 429 busy)."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    raw_patient_id = str(request.query_params.get("patient_id") or "").strip()
+    if not raw_patient_id:
+        return JSONResponse({"error": "patient_id required"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(request, db_inst, raw_patient_id)
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+
+    from oncofiles import apple_health
+
+    if not apple_health.available():
+        return _apple_health_response({"ok": False, "code": "apple_health_unavailable"})
+    current = await apple_health.settings(db_inst, patient_id)
+    if not current["enabled"]:
+        return JSONResponse({"error": "source_disabled"}, status_code=409)
+    if _declared_too_large(request, apple_health.UPLOAD_MAX_BYTES):
+        return JSONResponse({"error": "body_too_large"}, status_code=413)
+    busy = JSONResponse({"error": "busy"}, status_code=429, headers={"Retry-After": "60"})
+    if (current["row"] or {}).get("import_state") == "running":
+        return _apple_health_response({"ok": False, "code": "import_running"})
+    if not apple_health.claim_import_slot(patient_id):
+        return busy
+    try:
+        fh = apple_health.new_import_file()
+    except OSError:  # security review 2026-12-15: the data volume is low
+        apple_health.release_import_slot(patient_id)
+        return JSONResponse({"error": "storage_low"}, status_code=507)
+    handed_over = False
+    try:
+        size = 0
+        try:
+            async with asyncio.timeout(apple_health.IMPORT_READ_DEADLINE_S):
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > apple_health.UPLOAD_MAX_BYTES:
+                        return JSONResponse({"error": "body_too_large"}, status_code=413)
+                    fh.write(chunk)
+        except TimeoutError:
+            return JSONResponse({"error": "request timeout"}, status_code=408)
+        if size == 0:
+            return JSONResponse({"error": "empty_body"}, status_code=400)
+        fh.seek(0)
+        lock = apple_health.import_lock()
+        try:
+            async with asyncio.timeout(apple_health.IMPORT_LOCK_WAIT_S):
+                await lock.acquire()
+        except TimeoutError:
+            return busy
+        import_ref = apple_health.new_import_ref()
+        try:
+            started = await db_inst.start_device_import(
+                patient_id=patient_id,
+                source=apple_health.SOURCE,
+                import_uuid=import_ref,
+                now=apple_health._iso(apple_health._now()),
+            )
+        except Exception:
+            lock.release()
+            logger.exception("API apple-health import start error")
+            return JSONResponse({"error": "internal error"}, status_code=500)
+        if not started:
+            lock.release()
+            return _apple_health_response({"ok": False, "code": "import_running"})
+        apple_health.start_background_import(
+            db_inst,
+            patient_id=patient_id,
+            import_uuid=import_ref,
+            fh=fh,
+            codes=apple_health.enabled_codes(current["metrics"]),
+            lock=lock,
+        )
+        handed_over = True
+    finally:
+        apple_health.release_import_slot(patient_id)
+        if not handed_over:
+            fh.close()
+    return JSONResponse(
+        {"status": "accepted", "import_id": import_ref},
+        status_code=202,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@mcp.custom_route("/ingest/apple-health", methods=["POST"])
+async def ingest_apple_health(request: Request) -> Response:
+    """Phone push of Health Auto Export's REST JSON (#1305).
+
+    Authenticated by the per-patient ingest token only (``Authorization:
+    Bearer ah_…``; never the session cookie, the static bearer or an MCP
+    patient token). Order: the feature must be available and the token
+    well-formed and live (unknown, revoked, malformed, another scheme and the
+    feature off all get the app's unknown-path 404, before a single body byte
+    is read); then the source must be on (409 ``source_disabled``, seen only
+    by a live token's holder); then the capped read (413), the strict JSON
+    parse (duplicate keys and non-finite numbers refused, 400) and the mapping
+    to ``device_store`` (idempotent: a re-delivery changes nothing). Unknown
+    metrics are counted, never an error. The payload is never stored or
+    logged; the answer carries counts only. Class ``ingest``; every other
+    method and the slash form are the unknown-path 404 (hidden route).
+    """
+    from starlette.exceptions import HTTPException
+
+    from oncofiles import apple_health
+
+    if not apple_health.available():
+        raise HTTPException(status_code=404)
+    token = apple_health.bearer_from_header(request.headers.get("authorization"))
+    if apple_health.token_hash(token) is None:
+        raise HTTPException(status_code=404)
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    row = await apple_health.lookup(db_inst, token)
+    if row is None:
+        logger.info("apple_health: refused push (token)")
+        raise HTTPException(status_code=404)
+    patient_id = row["patient_id"]
+    current = await apple_health.settings(db_inst, patient_id)
+    if not current["enabled"]:
+        return JSONResponse({"error": "source_disabled"}, status_code=409)
+    if _declared_too_large(request, apple_health.PUSH_MAX_BODY_BYTES):
+        return JSONResponse({"error": "body_too_large"}, status_code=413)
+    raw = await _read_capped_body(request, apple_health.PUSH_MAX_BODY_BYTES)
+    if raw is None:
+        return JSONResponse({"error": "body_too_large"}, status_code=413)
+    try:
+        mapped = apple_health.map_push(
+            apple_health.parse_json_strict(raw), apple_health.enabled_codes(current["metrics"])
+        )
+    except apple_health.PayloadError as exc:
+        logger.info("apple_health: push refused code=%s", exc.args[0])
+        return JSONResponse({"error": str(exc.args[0])}, status_code=400)
+    finally:
+        raw = None
+    try:
+        stored = await apple_health.store_items(
+            db_inst, patient_id=patient_id, items=mapped.items, via="push"
+        )
+        await apple_health.note_push(db_inst, row)
+    except Exception as exc:
+        logger.error("apple_health: push store failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    logger.info(
+        "apple_health: push metrics=%d items=%d inserted=%d versioned=%d",
+        mapped.counts.get("metrics", 0), len(mapped.items), stored["inserted"],
+        stored["versioned"],
+    )  # fmt: skip
+    return JSONResponse(
+        {"ok": True, "read": mapped.counts, "items": len(mapped.items), **stored},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+# ── DTC genetics (#1455, #1456): personal use only, listed patients only ────
+
+
+def _dtc_genetics_hidden(request: Request) -> bool:
+    """True while the DTC genetics import is off (``DTC_GENETICS_ENABLED`` and
+    ``HOLDING_STORE_SECRET``): the routes raise the app's unknown-path 404
+    before anything else (env only: no header, no body, no DB), like the
+    Withings routes (#1306). A patient not on ``DTC_GENETICS_ALLOWED_PATIENTS``
+    gets the same 404 after the ACL."""
+    from oncofiles import dtc_genetics
+
+    return not dtc_genetics.enabled()
+
+
+def _dtc_genetics_response(result: dict) -> JSONResponse:
+    from oncofiles import dtc_genetics
+
+    if result.get("ok"):
+        body = {k: v for k, v in result.items() if k != "ok"}
+        return JSONResponse({"ok": True, **body}, headers={"Cache-Control": "no-store"})
+    code = str(result.get("code") or "bad_request")
+    return JSONResponse(
+        {"error": code},
+        status_code=dtc_genetics.STATUS_BY_CODE.get(code, 400),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@mcp.custom_route("/api/genetics", methods=["GET"])
+async def api_genetics(request: Request) -> JSONResponse:
+    """The DTC genetics overview (#1455): counts per category and status and
+    the last snapshot, plus (#1459) the card's ``items`` (the
+    ``genetic_predispositions`` tool's fields: printed title and status, codes,
+    capture dates, new / changed flags) with ``note`` / ``note_sk``. Flag →
+    auth → the #867 ACL → the #921 write refusal (so the items reach only the
+    patient's own caregiver; an admin's read-only view and the operator get
+    403) → the patient allowlist (anyone else: the unknown-path 404). Never
+    the sealed capture, an rsID or a genotype."""
+    if _dtc_genetics_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    from oncofiles import dtc_genetics
+    from oncofiles.hidden_routes import unknown_path
+
+    if not await dtc_genetics.patient_allowed(db_inst, patient_id):
+        raise unknown_path()
+    try:
+        state = await dtc_genetics.overview(db_inst, patient_id)
+        card = await dtc_genetics.items(db_inst, patient_id)
+    except Exception:
+        logger.exception("API genetics error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse(
+        {"available": True, **state, **dtc_genetics.card_payload(card)},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@mcp.custom_route("/api/genetics/import", methods=["POST"])
+async def api_genetics_import(request: Request) -> JSONResponse:
+    """Import one DTC genetics capture (#1456, ``oncofiles.dtc_capture.v1``,
+    raw JSON body, ``?patient_id=``). Caregiver only: the #867 body ACL, the
+    #921 write refusal, same origin, the patient allowlist. The body is read
+    under ``dtc_genetics.UPLOAD_MAX_BYTES`` (413) within
+    ``READ_DEADLINE_S`` (408); the rate limiter caps the declared body first
+    (``RATE_LIMIT_GENETICS_IMPORT_MAX_BODY_BYTES``). Parsed deterministically
+    in a worker thread (no model), stored AES-GCM sealed; the answer carries
+    codes and counts only."""
+    if _dtc_genetics_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    raw_patient_id = str(request.query_params.get("patient_id") or "").strip()
+    if not raw_patient_id:
+        return JSONResponse({"error": "patient_id required"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(request, db_inst, raw_patient_id)
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    from oncofiles import dtc_genetics
+    from oncofiles.hidden_routes import unknown_path
+
+    if not await dtc_genetics.patient_allowed(db_inst, patient_id):
+        raise unknown_path()
+    if _declared_too_large(request, dtc_genetics.UPLOAD_MAX_BYTES):
+        return JSONResponse({"error": "body_too_large"}, status_code=413)
+    chunks: list[bytes] = []
+    size = 0
+    try:
+        async with asyncio.timeout(dtc_genetics.READ_DEADLINE_S):
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > dtc_genetics.UPLOAD_MAX_BYTES:
+                    return JSONResponse({"error": "body_too_large"}, status_code=413)
+                chunks.append(chunk)
+    except TimeoutError:
+        return JSONResponse({"error": "request timeout"}, status_code=408)
+    if size == 0:
+        return JSONResponse({"error": "empty_body"}, status_code=400)
+    try:
+        result = await dtc_genetics.import_capture(
+            db_inst, patient_id, b"".join(chunks), email=_get_dashboard_email(request)
+        )
+    except Exception:
+        logger.exception("API genetics import error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _dtc_genetics_response(result)
+
+
+# ── Withings (#1306): personal use only, listed patients only ────────────────
+
+
+def _withings_hidden(request: Request) -> bool:
+    """True while the Withings connector is off (``WITHINGS_ENABLED`` and its
+    settings): the routes raise the app's unknown-path 404 before anything
+    else (env only: no header, no body, no DB), as a disabled chat route does
+    (#1023). A patient not on ``WITHINGS_ALLOWED_PATIENTS`` gets the same 404
+    after the ACL."""
+    from oncofiles import withings
+
+    return not withings.enabled()
+
+
+def _withings_response(result: dict) -> JSONResponse:
+    from oncofiles import withings
+
+    if result.get("ok"):
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    code = str(result.get("code") or "bad_request")
+    return JSONResponse(
+        {"error": code},
+        status_code=withings.STATUS_BY_CODE.get(code, 400),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@mcp.custom_route("/api/withings", methods=["GET"])
+async def api_withings(request: Request) -> JSONResponse:
+    """The Withings card (#1306): connection state and the last pull (counts
+    only). Flag → auth → the #867 ACL → the #921 write refusal (owner only) →
+    the patient allowlist (anyone else: the unknown-path 404). Never a token."""
+    if _withings_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    from oncofiles import withings
+    from oncofiles.hidden_routes import unknown_path
+
+    if not await withings.patient_allowed(db_inst, patient_id):
+        raise unknown_path()
+    try:
+        state = await withings.status(db_inst, patient_id)
+    except Exception:
+        logger.exception("API withings error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse({"available": True, **state}, headers={"Cache-Control": "no-store"})
+
+
+async def _withings_write_target(request: Request):
+    """JSON body, the #867 body ACL, the #921 write refusal, same origin, the
+    patient allowlist. Returns ``(db, patient_id)`` or a refusal response (a
+    patient not on the list raises the unknown-path 404)."""
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(
+        request, db_inst, str(body.get("patient_id") or "")
+    )
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    from oncofiles import withings
+    from oncofiles.hidden_routes import unknown_path
+
+    if not await withings.patient_allowed(db_inst, patient_id):
+        raise unknown_path()
+    return db_inst, patient_id
+
+
+@mcp.custom_route("/api/withings/connect", methods=["POST"])
+async def api_withings_connect(request: Request) -> JSONResponse:
+    """Start the Withings OAuth link (#1306). Body ``{patient_id}``. Answers
+    ``{ok, authorize_url}``; the state is signed, single use, valid ten
+    minutes and bound to THIS dashboard session (the callback checks it)."""
+    if _withings_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _withings_write_target(request)
+    if isinstance(target, Response):
+        return target
+    _db_inst, patient_id = target
+    from oncofiles import withings
+
+    parsed = _parse_session_token(_dashboard_session_token(request))
+    if parsed is None or not parsed[2]:
+        return _withings_response({"ok": False, "code": "session_required"})
+    state = withings.make_state(patient_id, parsed[2])
+    return _withings_response({"ok": True, "authorize_url": withings.authorize_url(state)})
+
+
+@mcp.custom_route("/api/withings/disconnect", methods=["POST"])
+async def api_withings_disconnect(request: Request) -> JSONResponse:
+    """Forget the Withings grant (#1306): status disconnected, the sealed
+    tokens cleared, no further pulls. Stored measurements stay. Body
+    ``{patient_id}``; the owner only."""
+    if _withings_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _withings_write_target(request)
+    if isinstance(target, Response):
+        return target
+    db_inst, patient_id = target
+    from oncofiles import withings
+
+    try:
+        result = await withings.disconnect(
+            db_inst, patient_id=patient_id, email=_get_dashboard_email(request)
+        )
+    except Exception:
+        logger.exception("API withings disconnect error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return _withings_response(result)
+
+
+@mcp.custom_route("/oauth/withings/callback", methods=["GET"])
+async def withings_oauth_callback(request: Request) -> Response:
+    """Withings sends the browser back here with ``code`` and ``state`` (#1306).
+
+    A top-level GET, so the ``SameSite=Lax`` session cookie rides along. The
+    state must be valid, unused, unexpired and minted for THIS session; then
+    the #867 ACL, the #921 write refusal and the patient allowlist. Anything
+    wrong is the unknown-path 404. The code (valid 30 s) is exchanged at once
+    and the sealed grant stored; the browser goes back to the dashboard with
+    ``?withings=connected|denied|failed`` (a code only, never a token).
+    """
+    if _withings_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    import hmac as _hmac
+
+    from starlette.responses import RedirectResponse
+
+    from oncofiles import withings
+    from oncofiles.hidden_routes import unknown_path
+
+    payload = withings.verify_state(request.query_params.get("state"))
+    parsed = _parse_session_token(_dashboard_session_token(request))
+    if (
+        payload is None
+        or parsed is None
+        or not parsed[2]
+        or not _hmac.compare_digest(parsed[2], payload["tid"])
+    ):
+        logger.info("withings: callback refused (state)")
+        raise unknown_path()
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    patient_id, acl_err = await _dashboard_body_patient(request, db_inst, payload["pid"])
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    if not await withings.patient_allowed(db_inst, patient_id):
+        raise unknown_path()
+    code = request.query_params.get("code") or ""
+    if request.query_params.get("error") or not code:
+        outcome = "denied"
+    else:
+        try:
+            result = await withings.complete_connect(
+                db_inst, patient_id=patient_id, code=code, email=_get_dashboard_email(request)
+            )
+        except Exception as exc:
+            logger.error("withings: connect failed (%s)", type(exc).__name__)
+            result = "internal"
+        outcome = "connected" if result == "connected" else "failed"
+    return RedirectResponse(
+        f"/dashboard?withings={outcome}", status_code=302, headers={"Cache-Control": "no-store"}
+    )
+
+
+@mcp.custom_route(
+    "/s/{token:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE"],  # HEAD comes with GET
+)
+async def public_link_page(request: Request) -> HTMLResponse:
+    """A public read-only link (#1173 slice B): ONE patient's records.
+
+    Public on purpose: the 256-bit token IS the credential (only its keyed
+    hash is stored). Always **200** (Traefik logs the path of every 4xx/5xx
+    response, and the path carries the token): the page for a live link on a
+    GET, else ONE identical neutral page: unknown, malformed, revoked or
+    expired token, archived patient, any other method, a failed render and
+    the feature switched off (``PUBLIC_LINKS_ENABLED``) alike, so none of them
+    can be told apart. ``no-store``, ``noindex``, ``no-referrer`` and a CSP of
+    its own; the token never reaches our logs (``app_log``). Class ``slink``.
+
+    #1216: Traefik also logs every request of five seconds or more, so the
+    lookup and the render together are capped at
+    ``_CAPABILITY_RENDER_TIMEOUT_S`` (see ``_capped_link_render``); over it
+    the neutral page goes out. The view counter (the one write) runs as a
+    background task after the page is sent, never under the cap.
+    """
+    from starlette.background import BackgroundTask
+
+    from oncofiles import public_links
+
+    lang = public_links.page_lang(request.headers.get("accept-language"))
+    neutral = HTMLResponse(public_links.gone_page(lang), headers=public_links.PAGE_HEADERS)
+    if request.method not in ("GET", "HEAD") or not public_links.available():
+        return neutral
+    token = str(request.path_params.get("token") or "")
+    try:
+        db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+
+        async def _read() -> tuple[dict, str] | None:
+            link = await public_links.lookup(db_inst, token)
+            if link is None:
+                return None
+            return link, await public_links.render_page(db_inst, link, lang)
+
+        shown = await _capped_link_render(_read(), "public link")
+    except Exception as exc:
+        logger.warning("public link page failed (%s)", type(exc).__name__)
+        return neutral
+    if shown is None:
+        return neutral
+    link, page = shown
+    return HTMLResponse(
+        page,
+        headers=public_links.PAGE_HEADERS,
+        background=BackgroundTask(public_links.count_view, db_inst, link),
+    )
+
+
 # ── Data rights (#856): Drive disconnect and export ──────────────────────────
 
 
@@ -8271,15 +10011,24 @@ def _quarantine_neutral() -> HTMLResponse:
 async def quarantine_link_page(request: Request) -> HTMLResponse:
     """Confirm page of an e-mail button. A GET NEVER changes anything (link
     scanners prefetch): it shows the sender (escaped), counts, types and sizes
-    and one confirm button that POSTs the token in the body."""
+    and one confirm button that POSTs the token in the body.
+
+    #1216: ``link_view`` is read-only and capped at
+    ``_CAPABILITY_RENDER_TIMEOUT_S`` (Traefik logs every request of five
+    seconds or more with its path); over it the neutral page goes out. The
+    POST /q decision is NOT capped: it writes and must finish."""
     import html as _html
 
     from oncofiles import inbound_quarantine
 
-    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
     token = request.path_params.get("token", "")
     try:
-        view = await inbound_quarantine.link_view(db_inst, token)
+        # inside the try: any failure is the neutral page, never a 5xx (the
+        # proxy logs the path, which carries the token, of every 4xx/5xx)
+        db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+        view = await _capped_link_render(
+            inbound_quarantine.link_view(db_inst, token), "quarantine link"
+        )
     except Exception as exc:
         logger.warning("quarantine link page failed (%s)", type(exc).__name__)
         view = None
@@ -9019,6 +10768,314 @@ async def api_onboarding(request: Request) -> JSONResponse:
         return JSONResponse({"error": "internal error"}, status_code=500)
 
 
+# ── Artifact registry (#1408): the builder's apps and artifacts per patient ──
+
+
+@mcp.custom_route("/api/artifacts", methods=["GET"])
+async def api_artifacts(request: Request) -> JSONResponse:
+    """The patient's registered artifacts for the dashboard list (#1408).
+
+    The #867 ACL (``_dashboard_patient_or_refusal``: the caregiver, or an admin
+    / the operator for a named patient; unknown and foreign are the same 404).
+    Not in ``sharing.VIEWER_DASHBOARD_ROUTES``: a read-only viewer does not get
+    it. ``{"enabled": false}`` while ``ARTIFACT_REGISTRY_ENABLED`` is off. Never
+    a source text or a caller hash: title, link, client kind, version, dates.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    from oncofiles import artifacts
+
+    if not artifacts.enabled():
+        return JSONResponse({"enabled": False}, headers={"Cache-Control": "no-store"})
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        rows = await db_inst.artifacts_list(patient_id=patient_id, limit=artifacts.LIST_MAX)
+    except Exception as exc:
+        logger.warning("API artifacts failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    items = [artifacts.artifact_view(r, last_version_at=r.get("last_version_at")) for r in rows]
+    return JSONResponse(
+        {"enabled": True, "artifacts": items}, headers={"Cache-Control": "no-store"}
+    )
+
+
+@mcp.custom_route("/api/artifacts/archive", methods=["POST"])
+async def api_artifacts_archive(request: Request) -> JSONResponse:
+    """Archive one registered artifact (#1408, soft delete). Owner only.
+
+    Body ``{patient_id, artifact_id}``. Auth, body ACL (#867), the #921 write
+    refusal (an admin who is not the caregiver and the operator bearer get 403
+    ``read_only``), same-origin. A foreign or unknown id is the one
+    ``_patient_not_found()``; an archived one answers ``already_archived``.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    target = await _members_write_target(request)
+    if isinstance(target, JSONResponse):
+        return target
+    db_inst, patient, body = target
+    from oncofiles import artifacts
+
+    if not artifacts.enabled():
+        return JSONResponse({"error": "feature_disabled"}, status_code=404)
+    patient_id = patient.patient_id
+    ref = artifacts.artifact_uuid(body.get("artifact_id"))
+    if ref is None:
+        return _patient_not_found()
+    try:
+        row = await db_inst.artifact_by_uuid(patient_id=patient_id, artifact_uuid=ref)
+        if row is None:
+            return _patient_not_found()
+        email = _get_dashboard_email(request)
+        from oncofiles.secrets_keys import caller_email_hash
+
+        who = f"user:{caller_email_hash(email) or 'unkeyed'}" if email else "dashboard"
+        changed = await db_inst.artifact_set_archived(
+            patient_id=patient_id, artifact_id=row["id"], archived_by_hash=who
+        )
+    except Exception as exc:
+        logger.warning("API artifacts archive failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse(
+        {"ok": True, "status": "archived" if changed else "already_archived"},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@mcp.custom_route("/api/exercise-program", methods=["GET"])
+async def api_exercise_program(request: Request) -> JSONResponse:
+    """The patient's exercise program for the dashboard card (#1353).
+
+    The #867 ACL (``_dashboard_patient_or_refusal``: the caregiver, or an admin
+    / the operator for a named patient; unknown and foreign are the same 404).
+    Not in ``sharing.VIEWER_DASHBOARD_ROUTES``: a read-only viewer does not get
+    it. Body = the ``exercise_program`` tool's answer (``tools.exercises.
+    load_program``: groups by body region, dose, frequency, quotes verbatim,
+    verification, ``source_ref``, ``speakable`` {sk, en}, ``version`` per item).
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    from oncofiles.tools import exercises as exercise_tools
+
+    try:
+        out = await exercise_tools.load_program(db_inst, patient_id)
+        return JSONResponse(out, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        logger.warning("API exercise program failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+
+
+@mcp.custom_route("/api/exercise-program/link", methods=["POST"])
+async def api_exercise_program_link(request: Request) -> JSONResponse:
+    """The caregiver links one of the patient's videos (or transcripts) to an
+    exercise by hand, or confirms a proposed link (#1353, maintainer request
+    2026-12-15: the name matcher found no link for the visit's videos).
+
+    Body ``{patient_id, prescription_id, document_id, unlink?}``. The same
+    guards as the confirm route (auth, Origin, ``_dashboard_body_patient``,
+    write refusal). The role follows the document's category (``video`` |
+    ``transcript``); any other document is 400 ``role_does_not_match_document``.
+    A link made here is confirmed. ``unlink: true`` soft-deletes the live link
+    of that exercise and document. A foreign or unknown id is the one
+    ``_patient_not_found()``. One ``activity_log`` row; logs codes only.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(
+        request, db_inst, str(body.get("patient_id") or "")
+    )
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    rid, did = body.get("prescription_id"), body.get("document_id")
+    if any(isinstance(v, bool) or not isinstance(v, int) or v <= 0 for v in (rid, did)):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    unlink = body.get("unlink") is True
+    from oncofiles.exercises import ExerciseError
+    from oncofiles.models import ActivityLogEntry
+    from oncofiles.secrets_keys import caller_email_hash
+
+    try:
+        if await db_inst.get_exercise_prescription(rid, patient_id=patient_id) is None:
+            return _patient_not_found()
+        doc = await db_inst.get_document(did, patient_id=patient_id)
+        if doc is None or doc.deleted_at is not None:
+            return _patient_not_found()
+        category = doc.category.value if doc.category else "other"
+        if category not in ("video", "transcript"):
+            return JSONResponse({"error": "role_does_not_match_document"}, status_code=400)
+        if unlink:
+            links = await db_inst.list_exercise_sources(
+                patient_id=patient_id, prescription_ids=[rid], role=category
+            )
+            removed = 0
+            for link in links:
+                if link["document_id"] == did:
+                    removed += await db_inst.unlink_exercise_source(
+                        link["id"], patient_id=patient_id, deleted_by="dashboard"
+                    )
+            status = "unlinked" if removed else "not_linked"
+        else:
+            await db_inst.link_exercise_source(
+                rid,
+                did,
+                patient_id=patient_id,
+                role=category,
+                is_confirmed=True,
+                created_by="dashboard",
+            )
+            status = "linked"
+    except ExerciseError as exc:
+        return JSONResponse({"error": exc.code}, status_code=400)
+    except Exception as exc:
+        logger.warning("API exercise link failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    caller_hash = caller_email_hash(_get_dashboard_email(request) or "")
+    try:
+        await db_inst.insert_activity_log(
+            ActivityLogEntry(
+                patient_id=patient_id,
+                session_id="dashboard",
+                agent_id="dashboard",
+                tool_name="exercise_link",
+                input_summary=json.dumps(
+                    {"prescription_id": rid, "document_id": did, "role": category}
+                ),
+                output_summary=json.dumps({"status": status}),
+                caller_email_hash=caller_hash or None,
+            )
+        )
+    except Exception as exc:  # noqa: BLE001 - the audit never changes the answer
+        logger.warning("exercise link: audit row failed (%s)", type(exc).__name__)
+    logger.info("exercise link: status=%s role=%s", status, category)
+    return JSONResponse({"status": status}, headers={"Cache-Control": "no-store"})
+
+
+@mcp.custom_route("/api/exercise-program/confirm", methods=["POST"])
+async def api_exercise_program_confirm(request: Request) -> JSONResponse:
+    """The caregiver confirms one exercise "as is" or corrects its dose (#1353).
+
+    Body ``{patient_id, prescription_id, expected_version, corrections?}``.
+    Auth, Origin, ``_dashboard_body_patient`` (#867), then the #921 write
+    refusal (an admin who is not the caregiver and the operator bearer get 403
+    ``read_only``). No ``corrections`` = ``verified``; with them (only
+    ``exercises.DASHBOARD_CORRECTION_FIELDS``, checked like any correction) =
+    ``corrected``. Another stored version = 409 ``conflict`` + ``current_version``;
+    a foreign or unknown id = the one ``_patient_not_found()``. One
+    ``activity_log`` row (ids, codes, keyed caller hash); logs codes only.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(
+        request, db_inst, str(body.get("patient_id") or "")
+    )
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    rid, version = body.get("prescription_id"), body.get("expected_version")
+    if any(isinstance(v, bool) or not isinstance(v, int) or v <= 0 for v in (rid, version)):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    from oncofiles import exercises
+    from oncofiles.models import ActivityLogEntry
+    from oncofiles.secrets_keys import caller_email_hash
+
+    corrections = body.get("corrections")
+    try:
+        if corrections is not None:
+            corrections = exercises.check_dashboard_corrections(corrections)
+    except exercises.ExerciseError as exc:
+        return JSONResponse({"error": exc.code, "field": exc.field}, status_code=400)
+    caller_hash = caller_email_hash(_get_dashboard_email(request) or "") or ""
+    target = "corrected" if corrections is not None else "verified"
+    try:
+        result = await db_inst.set_exercise_verification(
+            rid,
+            patient_id=patient_id,
+            verification=target,
+            agent_user=f"dashboard:{caller_hash[:12]}",
+            corrections=corrections,
+            expected_version=version,
+        )
+    except exercises.ExerciseError as exc:
+        return JSONResponse({"error": exc.code, "field": exc.field}, status_code=400)
+    except Exception as exc:
+        logger.warning("API exercise confirm failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    status = result["status"]
+    if status == "not_found":
+        return _patient_not_found()
+    if status == "conflict":
+        return JSONResponse(
+            {"error": "conflict", "current_version": result["current_version"]},
+            status_code=409,
+            headers={"Cache-Control": "no-store"},
+        )
+    if target == "verified" and status == "corrected":
+        status = "already_corrected"  # a person's correction is not verified over
+    row = result.get("prescription") or {}
+    try:
+        await db_inst.insert_activity_log(
+            ActivityLogEntry(
+                patient_id=patient_id,
+                session_id="dashboard",
+                agent_id="dashboard",
+                tool_name="exercise_confirm",
+                input_summary=json.dumps(
+                    {
+                        "prescription_id": rid,
+                        "fields": sorted(corrections or {}),
+                        "caller_email_hash": caller_hash or None,
+                    }
+                ),
+                output_summary=json.dumps({"status": status, "version": row.get("version")}),
+                caller_email_hash=caller_hash or None,
+            )
+        )
+    except Exception as exc:  # noqa: BLE001 - the audit never changes the answer
+        logger.warning("exercise confirm: audit row failed (%s)", type(exc).__name__)
+    logger.info("exercise confirm: status=%s fields=%d", status, len(corrections or {}))
+    return JSONResponse(
+        {"status": status, "version": row.get("version"), "verification": row.get("verification")},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 # Google's cap for an unverified OAuth client with sensitive/restricted scopes.
 GOOGLE_UNVERIFIED_USER_CAP = 100
 GOOGLE_OAUTH_BASIS = "distinct_link_account_hashes_plus_unaudited_token_rows"
@@ -9056,6 +11113,21 @@ async def api_admin_oauth_users(request: Request) -> JSONResponse:
     )
 
 
+@mcp.custom_route("/api/admin/chat", methods=["GET"])
+async def api_admin_chat(request: Request) -> JSONResponse:
+    """#1026 chat monitoring (admin only): the same payload as operator
+    ``/readiness.chat`` (``chat.monitor.overview``): turns per UTC day, results,
+    refusals, grounding repairs, not-found reasons, errors by code, p50/p95
+    seconds and the ``grounding_failures_high`` alert. In memory since process
+    start, no DB call; codes and counts only. ``Cache-Control: no-store``."""
+    err = _require_admin(request)
+    if err:
+        return err
+    from oncofiles.chat import monitor as chat_monitor
+
+    return JSONResponse(chat_monitor.overview(), headers={"Cache-Control": "no-store"})
+
+
 @mcp.custom_route("/api/admin/adoption", methods=["GET"])
 async def api_admin_adoption(request: Request) -> JSONResponse:
     """#709 adoption view (admin only): per patient and in total, counts only.
@@ -9078,6 +11150,34 @@ async def api_admin_adoption(request: Request) -> JSONResponse:
         )
     except Exception as exc:
         logger.warning("API admin adoption failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+
+@mcp.custom_route("/api/admin/llm-usage", methods=["GET"])
+async def api_admin_llm_usage(request: Request) -> JSONResponse:
+    """#1423 local-model usage (admin only): calls, tokens and model seconds
+    per day, model, caller and patient, counts only.
+
+    ``?days=30|90`` (default 30), ``?group=caller|model|patient`` (the daily
+    series' grouping, default caller). Patients by display name and slug, as
+    in the #709 adoption view. Built by ``llm_usage_view.overview``:
+    sequential, window-bounded queries. ``Cache-Control: no-store``.
+    """
+    err = _require_admin(request)
+    if err:
+        return err
+    from oncofiles import llm_usage_view
+
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        data = await llm_usage_view.overview(
+            db_inst,
+            days=llm_usage_view.clamp_days(request.query_params.get("days")),
+            group=llm_usage_view.clamp_group(request.query_params.get("group")),
+        )
+    except Exception as exc:
+        logger.warning("API admin llm usage failed (%s)", type(exc).__name__)
         return JSONResponse({"error": "internal error"}, status_code=500)
     return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
@@ -9688,7 +11788,7 @@ async def api_create_share_link(request: Request) -> JSONResponse:
     err = _check_dashboard_auth(request)
     if err:
         return err
-    rate_err = _check_rate_limit("share-link")
+    rate_err = _check_rate_limit("share-link", request=request)
     if rate_err:
         return rate_err
 
@@ -9767,36 +11867,21 @@ async def api_redeem_share_link(request: Request) -> JSONResponse:
     # One-time use: delete after redemption
     del _share_codes[code]
 
-    # Determine MCP URL
-    mcp_url = "https://oncofiles.com/mcp"
+    from oncofiles.connect_guide import share_instructions
+
+    # The connector address of the site asked (#1390, #1310: same server)
+    from oncofiles.sk_connector import host_is_sk
+
+    host_sk = host_is_sk(request.headers.get("host", ""))
+    mcp_url = "https://zdravomat.sk/mcp" if host_sk else "https://oncofiles.com/mcp"
 
     return JSONResponse(
         {
             "patient_name": entry["patient_name"],
             "mcp_url": mcp_url,
             "bearer_token": entry["bearer_token"],
-            "instructions": {
-                "claude_ai": (
-                    "In Claude.ai: Project Settings > Connectors > "
-                    "Add MCP server > paste the URL and token above."
-                ),
-                "chatgpt": (
-                    "In ChatGPT: Settings > Developer Mode > MCP > "
-                    "Add server > paste the URL and token above."
-                ),
-                "claude_desktop": {
-                    "mcpServers": {
-                        "oncofiles": {
-                            "url": mcp_url,
-                            "headers": {"Authorization": (f"Bearer {entry['bearer_token']}")},
-                        }
-                    }
-                },
-                "claude_code": (
-                    f"claude mcp add oncofiles {mcp_url} "
-                    f"--header 'Authorization: Bearer {entry['bearer_token']}'"
-                ),
-            },
+            # #1172: the same guide text as the dashboard modal (connect_guide)
+            "instructions": share_instructions(mcp_url, entry["bearer_token"]),
         }
     )
 
@@ -9815,7 +11900,7 @@ async def oauth_authorize(request: Request) -> JSONResponse:
         get_auth_url_for_scopes,
     )
 
-    rate_err = _check_rate_limit("oauth-authorize")
+    rate_err = _check_rate_limit("oauth-authorize", request=request)
     if rate_err:
         return rate_err
 
@@ -9936,7 +12021,7 @@ async def oauth_callback(request: Request) -> JSONResponse:
     )
     from oncofiles.oauth import exchange_code, verify_link_state
 
-    rate_err = _check_rate_limit("oauth-callback")
+    rate_err = _check_rate_limit("oauth-callback", request=request)
     if rate_err:
         return rate_err
 
@@ -10087,18 +12172,23 @@ from oncofiles.tools import (  # noqa: E402
     db_query,
     documents,
     enhance_tools,
+    exercise_extract,
+    exercises,
     export,
     fact_review,
     fhir,
     gdrive,
+    genetics,
     hygiene,
     integrations,
     lab_trends,
     naming,
+    outreach,
     patient,
     prompt_log,
     research,
     treatment,
+    visit_brief,
 )
 
 documents.register(mcp)
@@ -10124,6 +12214,26 @@ hygiene.register(mcp)
 db_query.register(mcp)
 prompt_log.register(mcp)
 integrations.register(mcp)
+outreach.register(mcp)
+exercises.register(mcp)
+exercise_extract.register(mcp)
+visit_brief.register(mcp)
+genetics.register(mcp)
+
+# #1353: operator tool proposing exercise -> video links (tools/exercise_videos.py)
+from oncofiles.tools import exercise_videos  # noqa: E402
+
+exercise_videos.register(mcp)
+
+# #1496: the care workspace, area one: agent rules (tools/care_workspace.py)
+from oncofiles.tools import care_workspace as care_workspace_tools  # noqa: E402
+
+care_workspace_tools.register(mcp)
+
+# #1408: the artifact registry (tools/artifacts.py; hidden while ARTIFACT_REGISTRY_ENABLED is off)
+from oncofiles.tools import artifacts as artifact_tools  # noqa: E402
+
+artifact_tools.register(mcp)
 
 # #608: readOnlyHint / destructiveHint from the declarative classification.
 from oncofiles.tool_annotations import ToolAnnotationTransform  # noqa: E402
@@ -10395,7 +12505,15 @@ async def _send_simple(send, status: int, body: bytes, content_type: bytes, extr
     await send({"type": "http.response.body", "body": body})
 
 
-async def _send_authorize_refusal(send, code: str, status: int = 400) -> None:
+async def _send_authorize_refusal(send, code: str, status: int = 400, *, sk: bool = False) -> None:
+    if sk:
+        # #1310: the Zdravomat host (user-facing copy; the code stays English)
+        body = (
+            f"Táto žiadosť o pripojenie bola odmietnutá ({code}). Prihláste sa a potom "
+            "pripojte Zdravomat znova z Claude.ai alebo ChatGPT."
+        ).encode()
+        await _send_simple(send, status, body, b"text/plain; charset=utf-8")
+        return
     body = (
         f"This connection request was refused ({code}). Sign in at "
         "https://oncofiles.com/dashboard, then connect again from Claude.ai or ChatGPT."
@@ -10403,16 +12521,67 @@ async def _send_authorize_refusal(send, code: str, status: int = 400) -> None:
     await _send_simple(send, status, body, b"text/plain; charset=utf-8")
 
 
-async def _send_authorize_to_sign_in(qs: str, send) -> None:
-    """#898: GET /authorize without a session: 302 to sign-in, or 400."""
+def _scope_is_sk(scope) -> bool:
+    """#1310: the request came to the Zdravomat host (feature on only)."""
+    from oncofiles.sk_connector import scope_is_sk
+
+    return scope_is_sk(scope)
+
+
+async def _send_authorize_to_sign_in(qs: str, send, *, sk: bool = False) -> None:
+    """#898: GET /authorize without a session: 302 to sign-in, or 400. The
+    relative Location keeps the host, so on the Zdravomat host the sign-in
+    page is served there (#1310, ``site_lang.authorize_sign_in``)."""
     target = _safe_authorize_next("/authorize" + (f"?{qs}" if qs else ""))
     if target is None:
         logger.info("MCP /authorize refused: code=unsafe_query (no session)")
-        await _send_authorize_refusal(send, "unsafe_query")
+        await _send_authorize_refusal(send, "unsafe_query", sk=sk)
         return
     logger.info("MCP /authorize: no session, redirecting to sign-in (#898)")
     location = "/dashboard?next=" + quote(target, safe="")
     await _send_simple(send, 302, b"", b"text/plain", ((b"location", location.encode("ascii")),))
+
+
+def _consent_page_sk(client, redirect_uri: str, account: str, qs: str, nonce: str) -> bytes:
+    """#1310: the consent page on the Zdravomat host (Slovak copy, same form)."""
+    from html import escape
+
+    from oncofiles.persistent_oauth import is_loopback_redirect
+
+    name = escape((client.client_name or client.client_id or "?")[:120])
+    loopback = is_loopback_redirect(redirect_uri)
+    target = escape("aplikácia na tomto počítači" if loopback else redirect_uri)
+    who = escape(account)
+    return f"""<!doctype html>
+<html lang="sk"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Pripojiť Zdravomat</title>
+<style>
+body{{font-family:system-ui,sans-serif;background:#f6f7fb;color:#14213d;margin:0;padding:16px}}
+main{{max-width:520px;margin:40px auto;background:#fff;border-radius:12px;padding:24px}}
+dt{{font-weight:600;margin-top:12px}} dd{{margin:2px 0 0;word-break:break-all}}
+button{{background:#ff7f6b;color:#14213d;border:0;border-radius:8px;padding:12px 20px;
+font-size:16px;font-weight:600;cursor:pointer}}
+a{{color:#14213d;margin-left:16px}}
+</style></head><body><main>
+<h1>Pripojiť Zdravomat?</h1>
+<p>Aplikácia žiada o prístup na čítanie a zápis vašich záznamov v Zdravomate pod týmto
+účtom. Povoľte to, len ak ste pripojenie spustili vy.</p>
+<p><strong>Ak vám tento odkaz niekto poslal, kliknite na Zrušiť.</strong></p>
+<dl>
+<dt>Názov, ktorý uvádza aplikácia</dt>
+<dd>&bdquo;{name}&ldquo;</dd>
+<dt>Vráti sa na</dt><dd><code>{target}</code></dd>
+<dt>Váš účet</dt><dd>{who}</dd>
+</dl>
+<form method="post" action="{CONSENT_PATH}">
+<input type="hidden" name="q" value="{escape(qs)}">
+<input type="hidden" name="nonce" value="{escape(nonce)}">
+<p><button type="submit">Povoliť</button><a href="/">Zrušiť</a></p>
+</form>
+</main></body></html>
+""".encode()
 
 
 def _consent_page(client, redirect_uri: str, account: str, qs: str, nonce: str) -> bytes:
@@ -10519,12 +12688,13 @@ class MCPAuthorizeEmailCaptureMiddleware:
             return
         path = scope.get("path")
         method = scope.get("method")
+        sk = _scope_is_sk(scope)
         if path == "/authorize" and method == "GET":
             await self._authorize_get(scope, receive, send)
         elif path in ("/authorize", CONSENT_PATH) and method not in ("GET", "POST"):
             # HEAD (and anything else) never reaches FastMCP's handler.
             logger.info("MCP /authorize refused: code=method_not_allowed")
-            await _send_authorize_refusal(send, "method_not_allowed", status=405)
+            await _send_authorize_refusal(send, "method_not_allowed", status=405, sk=sk)
         elif path == "/authorize" and method == "POST":
             from oncofiles.persistent_oauth import unbound_tokens_allowed
 
@@ -10532,7 +12702,7 @@ class MCPAuthorizeEmailCaptureMiddleware:
                 await self.app(scope, receive, send)
             else:
                 logger.info("MCP /authorize refused: code=post_not_allowed")
-                await _send_authorize_refusal(send, "post_not_allowed", status=405)
+                await _send_authorize_refusal(send, "post_not_allowed", status=405, sk=sk)
         elif path == CONSENT_PATH and method == "POST":
             await self._consent_post(scope, receive, send)
         else:
@@ -10541,29 +12711,31 @@ class MCPAuthorizeEmailCaptureMiddleware:
     async def _authorize_get(self, scope, receive, send) -> None:
         from oncofiles.persistent_oauth import unbound_tokens_allowed
 
+        sk = _scope_is_sk(scope)
         qs = scope.get("query_string", b"").decode("latin-1", errors="replace")
         params, err = _authorize_params(qs)
         if err:
             logger.info("MCP /authorize refused: code=%s", err)
-            await _send_authorize_refusal(send, err)
+            await _send_authorize_refusal(send, err, sk=sk)
             return
         session = _session_from_scope(scope)
         if session is None:
             if unbound_tokens_allowed():
                 await self.app(scope, receive, send)
                 return
-            await _send_authorize_to_sign_in(qs, send)
+            await _send_authorize_to_sign_in(qs, send, sk=sk)
             return
         account, tid = session
         client, redirect_uri, err = await _consent_client(params)
         if err:
             logger.info("MCP /authorize refused: code=%s", err)
-            await _send_authorize_refusal(send, err)
+            await _send_authorize_refusal(send, err, sk=sk)
             return
         nonce = _make_consent_nonce(
             account, tid, client.client_id, params["code_challenge"], redirect_uri, qs
         )
-        body = _consent_page(client, redirect_uri, account, qs, nonce)
+        page = _consent_page_sk if sk else _consent_page
+        body = page(client, redirect_uri, account, qs, nonce)
         await _send_simple(send, 200, body, b"text/html; charset=utf-8")
 
     async def _consent_post(self, scope, receive, send) -> None:
@@ -10571,9 +12743,10 @@ class MCPAuthorizeEmailCaptureMiddleware:
 
         from oncofiles.persistent_oauth import consented_binding, redirect_host_for_log
 
+        sk = _scope_is_sk(scope)
         body = await _read_small_body(receive, CONSENT_BODY_MAX)
         if body is None:
-            await _send_authorize_refusal(send, "body_too_large", status=413)
+            await _send_authorize_refusal(send, "body_too_large", status=413, sk=sk)
             return
         try:
             form = parse_qsl(body.decode("ascii"), keep_blank_values=True)
@@ -10582,32 +12755,32 @@ class MCPAuthorizeEmailCaptureMiddleware:
         keys = [k for k, _ in form]
         if keys.count("q") != 1 or keys.count("nonce") != 1:
             logger.info("MCP consent refused: code=form_invalid")
-            await _send_authorize_refusal(send, "form_invalid")
+            await _send_authorize_refusal(send, "form_invalid", sk=sk)
             return
         values = dict(form)
         qs, nonce = values["q"], values["nonce"]
         params, err = _authorize_params(qs)
         if err:
             logger.info("MCP consent refused: code=%s", err)
-            await _send_authorize_refusal(send, err)
+            await _send_authorize_refusal(send, err, sk=sk)
             return
         session = _session_from_scope(scope)
         if session is None:
             logger.info("MCP consent refused: code=no_session")
-            await _send_authorize_refusal(send, "no_session", status=403)
+            await _send_authorize_refusal(send, "no_session", status=403, sk=sk)
             return
         account, tid = session
         client, redirect_uri, err = await _consent_client(params)
         if err:
             logger.info("MCP consent refused: code=%s", err)
-            await _send_authorize_refusal(send, err)
+            await _send_authorize_refusal(send, err, sk=sk)
             return
         err = _check_consent_nonce(
             nonce, account, tid, client.client_id, params["code_challenge"], redirect_uri, qs
         )
         if err:
             logger.info("MCP consent refused: code=%s", err)
-            await _send_authorize_refusal(send, err, status=403)
+            await _send_authorize_refusal(send, err, status=403, sk=sk)
             return
         logger.info(
             "MCP consent granted caller=%s host=%s",
@@ -10631,7 +12804,16 @@ class MCPAuthorizeEmailCaptureMiddleware:
         async def empty_receive():
             return {"type": "http.request", "body": b"", "more_body": False}
 
-        with consented_binding(account, client.client_id, params["code_challenge"], redirect_uri):
+        # #1219: the session's keyed Google-sub hash is bound to the token too,
+        # so a viewer grant over MCP needs the very Google account that accepted.
+        sub_hash = _tid_sub_hash(tid)
+        with consented_binding(
+            account,
+            client.client_id,
+            params["code_challenge"],
+            redirect_uri,
+            sub_hash=sub_hash,
+        ):
             await self.app(forward, empty_receive, send)
 
 
@@ -10651,11 +12833,13 @@ class SecurityHeadersMiddleware:
             return
 
         path = scope.get("path", "") or ""
+        query = (scope.get("query_string") or b"").decode("latin-1", errors="replace")
 
         async def send_with_headers(message):
             if message["type"] == "http.response.start":
                 headers = list(message.get("headers") or [])
                 existing = {k.decode("latin-1").lower(): v for k, v in headers}
+                status = int(message.get("status") or 200)
                 defaults = [
                     (b"x-content-type-options", b"nosniff"),
                     (b"x-frame-options", b"SAMEORIGIN"),
@@ -10666,11 +12850,31 @@ class SecurityHeadersMiddleware:
                 for name, value in defaults:
                     if name.decode("latin-1").lower() not in existing:
                         headers.append((name, value))
-                # CSP only for HTML responses — avoid interfering with MCP/JSON clients
                 ct = existing.get("content-type", b"").decode("latin-1", errors="replace").lower()
-                if ct.startswith("text/html") and "content-security-policy" not in existing:
-                    csp = _csp_for_path(path)
-                    headers.append((b"content-security-policy", csp.encode("latin-1")))
+                is_html = ct.startswith("text/html")
+                # A route's own CSP always wins. HTML gets its per-route page
+                # policy (whatever the status); every other error response
+                # the app produces (the unknown-path 404, the hidden-route
+                # 404s, 401, 405, 413, 429, JSON errors) gets the strict error
+                # policy. Non-HTML success bodies (JSON, assets) stay without
+                # a CSP, and the public /mcp endpoint is left as it was.
+                if "content-security-policy" not in existing:
+                    csp = None
+                    if is_html:
+                        csp = _csp_for_path(path)
+                    elif status >= 400 and path != "/mcp":
+                        csp = _ERROR_CSP
+                    if csp:
+                        headers.append((b"content-security-policy", csp.encode("latin-1")))
+                # COOP / CORP on HTML documents only: images, og cards, mail
+                # assets, icons and atlas media never get CORP, so other sites
+                # and webmail clients can still load them.
+                if is_html:
+                    coop = _coop_for_path(path, query)
+                    if coop and "cross-origin-opener-policy" not in existing:
+                        headers.append((b"cross-origin-opener-policy", coop.encode("latin-1")))
+                    if "cross-origin-resource-policy" not in existing:
+                        headers.append((b"cross-origin-resource-policy", b"same-origin"))
                 message["headers"] = headers
             await send(message)
 
@@ -10709,7 +12913,9 @@ _GSI_INLINE_STYLE_HASH = "'sha256-88QphsXJQwxKP9xXR175ZSMzpaq6Swzj9u3QQ+G2Wig='"
 
 _STRICT_DASHBOARD_CSP = (
     "default-src 'self'; "
-    "script-src 'self' 'unsafe-inline' https://accounts.google.com; "
+    # no 'unsafe-inline': the page has no inline script (script-src-elem and
+    # script-src-attr already block them), so it was dead weight
+    "script-src 'self' https://accounts.google.com; "
     "script-src-elem 'self' https://accounts.google.com; "
     "script-src-attr 'none'; "
     "style-src 'self' 'unsafe-inline' https://accounts.google.com; "
@@ -10724,6 +12930,7 @@ _STRICT_DASHBOARD_CSP = (
     "https://www.googleapis.com; "
     "frame-src https://accounts.google.com "
     "https://drive.google.com https://docs.google.com; "
+    "object-src 'none'; "
     "frame-ancestors 'self'; "
     "base-uri 'self'; "
     "form-action 'self' https://accounts.google.com; "
@@ -10752,11 +12959,60 @@ _PUBLIC_HTML_CSP = (
     "https://www.googleapis.com; "
     "frame-src https://accounts.google.com "
     "https://drive.google.com https://docs.google.com; "
+    "object-src 'none'; "
     "frame-ancestors 'self'; "
     "base-uri 'self'; "
     "form-action 'self' https://accounts.google.com; "
     "upgrade-insecure-requests"
 )
+
+# Error responses without a CSP of their own (the router's unknown-path 404,
+# the hidden-route 404s, 401/405/413/429, JSON errors): nothing on such a page
+# may load, run, frame it or submit anywhere. One policy for every error, so a
+# hidden route's 404 stays byte-identical to an unknown path's
+# (tests/test_hidden_routes.py). Its 'none' default also covers object-src.
+_ERROR_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+
+# the baseline headers of SecurityHeadersMiddleware, for the one answer it never
+# sees: the 500 of an unhandled exception (#1281)
+_SERVER_ERROR_HEADERS = {
+    "content-security-policy": _ERROR_CSP,
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "SAMEORIGIN",
+    "referrer-policy": "strict-origin-when-cross-origin",
+    "permissions-policy": "geolocation=(), microphone=(), camera=()",
+    "strict-transport-security": "max-age=31536000; includeSubDomains",
+    "cache-control": "no-store",
+}
+
+
+async def _server_error_response(request, exc):
+    """Starlette's own 500 body, with the error headers (#1281). The exception
+    is still logged and re-raised by ServerErrorMiddleware as before; nothing
+    of it goes into the answer."""
+    from starlette.responses import Response
+
+    return Response("Internal Server Error", status_code=500, headers=_SERVER_ERROR_HEADERS)
+
+
+def _coop_for_path(path: str, query: str) -> str | None:
+    """Cross-Origin-Opener-Policy of an HTML document (None = not sent).
+
+    * ``/authorize*`` (the MCP OAuth consent page) and ``/dashboard?next=…``
+      (the sign-in step of that flow): none. Claude.ai / ChatGPT may open the
+      MCP authorization in a popup; any COOP other than ``unsafe-none`` on a
+      page whose opener is cross-origin moves it into a new browsing context
+      group, and the connector would see its popup as closed.
+    * ``/dashboard*``: ``same-origin-allow-popups``, what Google Identity
+      Services requires for its popup sign-in (``ux_mode: 'popup'``).
+    * every other HTML page: ``same-origin``."""
+    if path.startswith("/authorize"):
+        return None
+    if path.startswith("/dashboard"):
+        if any(part.split("=", 1)[0] == "next" for part in query.split("&")):
+            return None
+        return "same-origin-allow-popups"
+    return "same-origin"
 
 
 def _csp_for_path(path: str) -> str:
@@ -10773,12 +13029,30 @@ def _csp_for_path(path: str) -> str:
 
 
 def main() -> None:
+    # #1386: ONCOFILES_CELL=play starts the anonymous read-only demo instead
+    # (play_server, its own FastMCP instance; nothing of this module starts).
+    # Unset / "prod" = production, unchanged; any other value refuses to start.
+    from oncofiles import cells
+
+    try:
+        cell = cells.current_cell()
+    except cells.CellConfigError as exc:
+        print(f"oncofiles: {exc}", file=sys.stderr)
+        raise SystemExit(2) from None
+    if cell == cells.PLAY:
+        from oncofiles.play_server import main as play_main
+
+        play_main()
+        return
     if MCP_TRANSPORT == "stdio":
         mcp.run()
     else:
         from starlette.middleware import Middleware
         from starlette.middleware.cors import CORSMiddleware
 
+        from oncofiles.api_cache import NoStoreDefaultMiddleware
+        from oncofiles.mcp_errors import RequestIdMiddleware
+        from oncofiles.protocol_cors import LoopbackProtocolCORSMiddleware
         from oncofiles.ratelimit import RateLimitMiddleware
         from oncofiles.redirect_location import RelativeRedirectMiddleware
         from oncofiles.register_guard import RegisterJSONGuardMiddleware
@@ -10799,6 +13073,18 @@ def main() -> None:
                 # FORWARDED_ALLOW_IPS is deliberately NOT widened (#887).
                 Middleware(RelativeRedirectMiddleware),
                 Middleware(SecurityHeadersMiddleware),
+                # #1218: Cache-Control no-store, private on /api/* and the
+                # dashboard when the route set none (never overrides). Outside
+                # CORS and the rate limiter, so their 429/413/preflight answers
+                # on these paths carry it too; headers only, streams untouched.
+                Middleware(NoStoreDefaultMiddleware),
+                # #1256: loopback browser MCP clients (MCP Inspector) on the
+                # MCP/OAuth protocol paths only, WITHOUT credentials. Directly
+                # outside CORS: it answers their preflights before the rate
+                # limiter (as CORS does for every preflight) and rewrites the
+                # Access-Control-* headers of their responses; any other
+                # origin or path goes to CORS below unchanged.
+                Middleware(LoopbackProtocolCORSMiddleware),
                 Middleware(
                     CORSMiddleware,
                     allow_origins=[
@@ -10810,10 +13096,15 @@ def main() -> None:
                     allow_methods=["GET", "POST", "OPTIONS", "DELETE"],
                     allow_headers=["Authorization", "Content-Type", "mcp-protocol-version"],
                 ),
-                # #591: innermost, so CORS + security headers wrap its 429/413 and
-                # preflights never reach it. /health is exempt. The verifier is
-                # HMAC-only (no DB) and silent (log=False), so forged sessions can
-                # neither key a victim's bucket nor flood the logs.
+                # #591: innermost, so CORS (+ the #1256 loopback layer) and
+                # security headers wrap its 429/413 and preflights never reach
+                # it. /health is exempt. The verifier is HMAC-only (no DB) and
+                # silent (log=False), so forged sessions can neither key a
+                # victim's bucket nor flood the logs.
+                # #1391: /mcp only: the correlation id (x-request-id header,
+                # the envelope's correlation_id); outside the rate limiter, so
+                # its 429 carries the same id. Other paths are untouched.
+                Middleware(RequestIdMiddleware),
                 Middleware(RateLimitMiddleware, session_verifier=_quiet_session_verifier),
                 # #478/#898: consent + binding for /authorize. INSIDE the rate
                 # limiter (auth class, incl. /authorize/consent), so its early
@@ -10830,6 +13121,8 @@ def main() -> None:
             uvicorn_config={
                 "timeout_keep_alive": 120,
                 "limit_concurrency": 50,
+                # pentest 2026-11-27 (#1027): no "server: uvicorn" banner
+                "server_header": False,
             },
         )
 

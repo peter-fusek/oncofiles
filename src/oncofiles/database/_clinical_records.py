@@ -46,6 +46,8 @@ _RECORD_FIELDS: tuple[str, ...] = (
     "source",
     "session_id",
     "caller_identity",
+    "verification",
+    "extracted_by",
     "created_at",
     "created_by",
     "updated_at",
@@ -53,6 +55,9 @@ _RECORD_FIELDS: tuple[str, ...] = (
     "deleted_at",
     "deleted_by",
 )
+
+
+_VERIFICATION_STATES = ("machine", "unverified", "verified", "corrected")
 
 
 def _record_to_snapshot(record: ClinicalRecord) -> dict[str, Any]:
@@ -71,15 +76,24 @@ class ClinicalRecordsMixin:
         *,
         reason: str | None = None,
     ) -> ClinicalRecord:
-        """Insert a clinical record and emit the matching audit row."""
+        """Insert a clinical record and emit the matching audit row.
+
+        ``verification`` defaults to ``unverified`` (#1387), never the column's
+        ``machine`` default: ``machine`` means "checked against its document by
+        a writer of the facts model", which this path never does.
+        """
+        verification = record.verification or "unverified"
+        if verification not in _VERIFICATION_STATES:
+            raise ValueError("invalid verification state")
         cursor = await self.db.execute(
             """
             INSERT INTO clinical_records (
                 patient_id, record_type, source_document_id, occurred_at,
                 param, value_num, value_text, unit, status,
                 ref_range_low, ref_range_high, metadata_json,
-                source, session_id, caller_identity, created_by, updated_by
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                source, session_id, caller_identity, created_by, updated_by,
+                verification, extracted_by
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record.patient_id,
@@ -99,6 +113,8 @@ class ClinicalRecordsMixin:
                 record.caller_identity,
                 record.created_by,
                 record.updated_by or record.created_by,
+                verification,
+                record.extracted_by,
             ),
         )
         await self.db.commit()

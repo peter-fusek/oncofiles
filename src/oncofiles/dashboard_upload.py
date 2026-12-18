@@ -203,9 +203,8 @@ async def _resolve_target(db, patient_id: str, log_pid: str | None = None) -> _T
         return _Target("curated_inbox", gdrive, folder_id)
     if reason is None:
         return _Target("drive_only", gdrive, folder_id)
-    logger.warning(
-        "dashboard upload: patient %s folder overlaps a curated tree", log_pid or patient_id
-    )
+    # codes only: the patient is named in activity_log rows, never in a log line
+    logger.warning("dashboard upload: folder overlaps a curated tree")
     return refusal("folder_not_writable", 409)
 
 
@@ -273,7 +272,7 @@ def _show_in_table(patient_id: str, res: dict, size: int, mime: str) -> None:
 
 
 async def handle_upload(
-    db, patient_id: str, uploads: list, *, log_pid: str | None = None
+    db, patient_id: str, uploads: list, *, log_pid: str | None = None, keep_ids: bool = False
 ) -> Outcome:
     """Check and store ``uploads`` (Starlette ``UploadFile``s) for one patient.
 
@@ -283,8 +282,12 @@ async def handle_upload(
     released and closed before the next one is read, so a request never holds
     more than one file's bytes. ``MAX_FILES`` is 1 anyway.
 
-    ``log_pid`` replaces the patient id in this function's log lines (the
-    #950 e-mail path logs ``patient_id[:4]`` only).
+    ``log_pid`` is kept for the callers' signatures only: this module's log
+    lines carry codes and counts, never a patient id or a prefix.
+
+    ``keep_ids`` (server-side callers only, never the dashboard route): each
+    stored entry also carries ``drive_id`` (curated inbox) or ``document_id``
+    (Drive-only), so the #1316 Gmail import can record what it filed.
     """
     from oncofiles import config
     from oncofiles.curated.inbox_upload import InboxUnavailableError
@@ -329,11 +332,8 @@ async def handle_upload(
             try:
                 res = await _store_one(db, patient_id, target, name, data, mime)
             except InboxUnavailableError as exc:
-                logger.warning(
-                    "dashboard upload: patient %s inbox unavailable (%s)",
-                    log_pid or patient_id,
-                    exc.code,
-                )
+                # codes only: no patient id in a log line
+                logger.warning("dashboard upload: inbox unavailable (%s)", exc.code)
                 if not stored:
                     return refusal("inbox_unavailable", 409, reason=exc.code)
                 res = {"status": "failed", "code": "inbox_unavailable"}
@@ -341,6 +341,11 @@ async def handle_upload(
             for key in ("name", "code"):
                 if res.get(key):
                     entry[key] = res[key]
+            if keep_ids and entry["status"] == "uploaded":
+                if target.path == "curated_inbox" and res.get("id"):
+                    entry["drive_id"] = res["id"]
+                elif res.get("document_id") is not None:
+                    entry["document_id"] = res["document_id"]
             total_bytes += len(data)
             mimes[mime] += 1
             name_lens.append(name_len(name))
@@ -355,9 +360,9 @@ async def handle_upload(
             await up.close()
 
     statuses = Counter(e["status"] for e in entries)
+    # codes and counts only: no patient id in a log line
     logger.info(
-        "dashboard upload: patient %s path=%s files=%d statuses=%s bytes=%d mimes=%s names=%s",
-        log_pid or patient_id,
+        "dashboard upload: path=%s files=%d statuses=%s bytes=%d mimes=%s names=%s",
         target.path if target else "-",
         len(entries),
         dict(statuses),

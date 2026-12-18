@@ -89,19 +89,19 @@ async def extract_document_metadata(
     # Patient isolation: verify caller owns this document
     pid = _get_patient_id()
     if not await db.check_document_ownership(document_id, pid):
-        return json.dumps({"error": f"Document not found: {document_id}"})
+        return json.dumps({"error": "not_found"})
     doc = await db.get_document(document_id, patient_id=pid)
     if not doc:
-        return json.dumps({"error": f"Document not found: {document_id}"})
+        return json.dumps({"error": "not_found"})
 
     # Get document text
     ok, content, raw_bytes = await _try_download(files, doc, gdrive)
     if not ok:
-        return json.dumps({"error": "Cannot download document for text extraction"})
+        return json.dumps({"error": "download_failed"})
 
     texts = await _ensure_ocr_text(db, doc, content, raw_bytes)
     if not texts:
-        return json.dumps({"error": "No text could be extracted from document"})
+        return json.dumps({"error": "no_text"})
 
     full_text = "\n\n".join(texts)
     metadata = extract_structured_metadata(
@@ -334,7 +334,7 @@ async def backfill_lab_values_from_metadata(
         except ValueError:
             continue
     if not valid:
-        return json.dumps({"error": "no valid categories in category_in"})
+        return json.dumps({"error": "invalid_category"})
 
     batch_size = max(1, min(int(batch_size), 100))
 

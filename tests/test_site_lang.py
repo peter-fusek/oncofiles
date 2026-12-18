@@ -16,6 +16,7 @@ import json
 import re
 from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urlencode
 
 import httpx
 import pytest
@@ -271,8 +272,13 @@ async def test_dashboard_on_the_slovak_host_goes_to_the_english_host(monkeypatch
     app = production_http_app(monkeypatch)
     r = await get(app, "zdravomat.sk", "/dashboard")
     assert (r.status_code, r.headers["location"]) == (302, EN_URL + "/dashboard?lang=sk")
+    # #1310: the sign-in step of an MCP OAuth flow stays on the Slovak host
     r = await get(app, "zdravomat.sk", "/dashboard?next=%2Fauthorize")
-    assert r.headers["location"] == EN_URL + "/dashboard?next=%2Fauthorize&lang=sk"
+    assert r.status_code == 200 and '<html lang="sk">' in r.text
+    # anything that is not a safe /authorize next still goes to the English host
+    for bad in ("/demo", "https://evil.example/"):
+        r = await get(app, "zdravomat.sk", "/dashboard?" + urlencode({"next": bad}))
+        assert r.status_code == 302 and r.headers["location"].startswith(EN_URL + "/dashboard?")
 
 
 async def test_dashboard_stays_on_the_english_host_and_honours_lang(monkeypatch, on):
@@ -681,7 +687,7 @@ def test_rendering_adds_no_inline_handler(on, which):
     for site in (SK, EN):
         html = _landing(site) if which == "landing" else _demo(site)
         assert not re.search(
-            r"\son[a-z]+\s*=", re.sub(r"<script.*?</script>", "", html, flags=re.S)
+            r"\son[a-z]+\s*=", re.sub(r"<script\b.*?</script\b[^>]*>", "", html, flags=re.S | re.I)
         )
         assert '<script src="/site-lang.js"></script>' in html
 
@@ -761,7 +767,7 @@ def test_faq_json_ld_equals_the_visible_faq_of_the_site(on, site):
     visible = [(q, " ".join(parts)) for q, parts in parser.items]
     faq = next(i for i in _ld(html) if i["@type"] == "FAQPage")
     structured = [(q["name"], q["acceptedAnswer"]["text"]) for q in faq["mainEntity"]]
-    assert len(visible) == 15
+    assert len(visible) == 16
     assert visible == structured
 
 

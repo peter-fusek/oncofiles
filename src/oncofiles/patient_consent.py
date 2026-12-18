@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
-CONSENT_VERSION = "2026-12-04.2"  # #709: usage statistics sentence (section 6)
+CONSENT_VERSION = "2026-12-14"  # #1408: registry of the apps and artifacts you build
 
 # ``patient_consents.kind`` (migration 097): ``wizard`` = the #857 checkbox,
 # ``by_sending`` = consent by sending documents to welcome@ (#950 phase 2,

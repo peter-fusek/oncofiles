@@ -125,13 +125,13 @@ async def test_foreign_entry_id_is_not_found_everywhere(two):
         await diary.restore_conversation(ctx, two.bob),
     ):
         out = _j(raw)
-        assert out["code"] == "not_found"
+        assert out["error"] == "not_found"
         assert "Bob" not in raw and "secret" not in raw
     # Bob's row is untouched by the attempted delete.
     assert await two.db.get_conversation_entry(two.bob, patient_id=BOB_UUID) is not None
     # A non-existent id answers exactly like a foreign one (no existence oracle).
     missing = _j(await diary.get_conversation(ctx, 999_999))
-    assert missing["code"] == "not_found"
+    assert missing["error"] == "not_found"
 
 
 async def test_non_admin_cannot_name_another_patient(two):
@@ -142,8 +142,9 @@ async def test_non_admin_cannot_name_another_patient(two):
         diary.log_conversation(two.ctx, title="t", content="c", patient_slug=BOB_SLUG),
         diary.delete_conversation(two.ctx, two.bob, patient_slug=BOB_SLUG),
     ):
-        out = _j(await call)
-        assert "access denied" in out["error"]
+        # #1415: the ACL refusal is raised (the envelope keeps its prefix)
+        with pytest.raises(ValueError, match="access denied"):
+            await call
     async with two.db.db.execute(
         "SELECT COUNT(*) AS c FROM conversation_entries WHERE patient_id = ?", (BOB_UUID,)
     ) as cur:
@@ -173,12 +174,12 @@ async def test_admin_must_pass_slug(two):
     ]
     for call in calls:
         out = _j(await call)
-        assert "patient_slug" in out["error"], out
+        assert out["error"] == "patient_slug_required", out
     # With a slug the admin reaches exactly that patient.
     bob = _j(await diary.get_conversation(two.ctx, two.bob, patient_slug=BOB_SLUG))
     assert bob["title"] == "Bob invented note"
     jana_view = _j(await diary.get_conversation(two.ctx, two.bob, patient_slug=PRIMARY_SLUG))
-    assert jana_view["code"] == "not_found"
+    assert jana_view["error"] == "not_found"
     added = _j(await diary.diary_add(two.ctx, title="t", content="c", patient_slug=BOB_SLUG))
     assert await two.db.check_conversation_entry_ownership(added["id"], BOB_UUID)
 
@@ -205,11 +206,11 @@ async def test_valid_participants(db: Database, participant):
 @pytest.mark.parametrize("participant", ["oncoteam", "Claude.ai", "", "x" * 300, "claude.ai\n"])
 async def test_invalid_participant_rejected(db: Database, participant):
     out = await _add(_Ctx(db), participant=participant)
-    assert "Invalid participant" in out["error"]
+    assert out["error"] == "invalid_value"
 
 
 async def test_invalid_entry_type_rejected(db: Database):
-    assert "Invalid entry_type" in (await _add(_Ctx(db), entry_type="diagnosis"))["error"]
+    assert (await _add(_Ctx(db), entry_type="diagnosis"))["error"] == "invalid_value"
 
 
 async def test_content_size_cap(db: Database):
@@ -218,23 +219,23 @@ async def test_content_size_cap(db: Database):
     assert "id" in ok
     # The cap is in UTF-8 bytes: 2-byte characters hit it at half the length.
     big = await _add(ctx, content="é" * (diary.DIARY_MAX_CONTENT_BYTES // 2 + 1))
-    assert big["code"] == "too_large"
+    assert big["error"] == "too_long"
     long_title = await _add(ctx, title="t" * (diary.DIARY_MAX_TITLE_CHARS + 1))
-    assert long_title["code"] == "too_large"
+    assert long_title["error"] == "too_long"
 
 
 async def test_tag_and_document_id_caps(db: Database):
     ctx = _Ctx(db)
     many = ",".join(f"t{i}" for i in range(diary.DIARY_MAX_TAGS + 1))
-    assert "At most" in (await _add(ctx, tags=many))["error"]
-    assert "longer than" in (await _add(ctx, tags="t" * 51))["error"]
+    assert (await _add(ctx, tags=many))["error"] == "invalid_input"
+    assert (await _add(ctx, tags="t" * 51))["error"] == "invalid_input"
     ids = ",".join(str(i) for i in range(diary.DIARY_MAX_DOCUMENT_IDS + 1))
-    assert "At most" in (await _add(ctx, document_ids=ids))["error"]
+    assert (await _add(ctx, document_ids=ids))["error"] == "invalid_input"
 
 
 async def test_empty_after_cleaning_rejected(db: Database):
     out = await _add(_Ctx(db), title="\x00\x01", content="body")
-    assert "must not be empty" in out["error"]
+    assert out["error"] == "invalid_input"
 
 
 async def test_daily_cap(db: Database, monkeypatch):
@@ -243,17 +244,17 @@ async def test_daily_cap(db: Database, monkeypatch):
     first = await _add(ctx)
     await _add(ctx)
     capped = await _add(ctx)
-    assert capped["code"] == "rate_limited"
+    assert capped["error"] == "daily_limit"
     # Deleting does not free a slot (no delete/re-add loop).
     await diary.delete_conversation(ctx, first["id"])
-    assert (await _add(ctx))["code"] == "rate_limited"
+    assert (await _add(ctx))["error"] == "daily_limit"
 
 
 async def test_daily_cap_is_per_patient(two, monkeypatch, as_admin):
     # The fixture already wrote one live entry per patient today.
     monkeypatch.setattr(diary, "DIARY_MAX_ENTRIES_PER_DAY", 2)
     assert "id" in await _add(two.ctx, patient_slug=PRIMARY_SLUG)
-    assert (await _add(two.ctx, patient_slug=PRIMARY_SLUG))["code"] == "rate_limited"
+    assert (await _add(two.ctx, patient_slug=PRIMARY_SLUG))["error"] == "daily_limit"
     assert "id" in await _add(two.ctx, patient_slug=BOB_SLUG)
 
 
@@ -281,12 +282,12 @@ async def test_document_ids_must_belong_to_patient(two):
 
     for ids in (str(theirs.id), f"{mine.id},{theirs.id}", "987654"):
         out = await _add(two.ctx, document_ids=ids)
-        assert out["code"] == "not_found", ids
+        assert out["error"] == "not_found", ids
         assert "Bob" not in json.dumps(out)
 
     await db.delete_document(mine.id, patient_id=PRIMARY_TEST_UUID)
     trashed = await _add(two.ctx, document_ids=str(mine.id))
-    assert trashed["code"] == "not_found"
+    assert trashed["error"] == "not_found"
 
 
 # ── soft delete, restore, audit ──────────────────────────────────────────
@@ -298,9 +299,9 @@ async def test_delete_and_restore_tools(db: Database):
 
     out = _j(await diary.delete_conversation(ctx, eid))
     assert out["deleted"] is True
-    assert _j(await diary.get_conversation(ctx, eid))["code"] == "not_found"
+    assert _j(await diary.get_conversation(ctx, eid))["error"] == "not_found"
     assert _j(await diary.search_conversations(ctx))["total"] == 0
-    assert _j(await diary.delete_conversation(ctx, eid))["code"] == "not_found"
+    assert _j(await diary.delete_conversation(ctx, eid))["error"] == "not_found"
     # Still in the table (soft delete only).
     async with db.db.execute(
         "SELECT deleted_at FROM conversation_entries WHERE id = ?", (eid,)
@@ -310,7 +311,7 @@ async def test_delete_and_restore_tools(db: Database):
     restored = _j(await diary.restore_conversation(ctx, eid))
     assert restored["restored"] is True and restored["title"] == "Trash me"
     assert _j(await diary.get_conversation(ctx, eid))["title"] == "Trash me"
-    assert _j(await diary.restore_conversation(ctx, eid))["code"] == "not_found"
+    assert _j(await diary.restore_conversation(ctx, eid))["error"] == "not_found"
 
 
 async def test_every_write_is_audited_with_ids_only(db: Database):
@@ -430,7 +431,7 @@ DIARY_ACCESS_ALLOWLIST = {
 # Extractors, indexers and every module that talks to a model.
 FORBIDDEN = ("curated/", "enhance.py", "doc_analysis.py", "tools/curated.py",
              "tools/clinical_facts.py", "tools/clinical_records.py", "tools/enhance_tools.py",
-             "sync.py", "gdrive_sync", "gmail_sync.py", "calendar_sync.py")  # fmt: skip
+             "sync.py", "gdrive_sync", "gmail_import.py", "calendar_import.py")  # fmt: skip
 
 
 def _diary_readers() -> set[str]:
@@ -496,16 +497,17 @@ async def test_tool_annotations():
         return tools[name].annotations
 
     for name in ("search_conversations", "get_conversation", "get_conversation_stats"):
-        assert ann(name).readOnlyHint is True, name
-        assert ann(name).destructiveHint is False, name
+        assert ann(name).read_only_hint is True, name
+        assert ann(name).destructive_hint is False, name
     for name in ("log_conversation", "diary_add", "delete_conversation", "restore_conversation"):
-        assert ann(name).readOnlyHint is False, name
-    assert ann("delete_conversation").destructiveHint is True
+        assert ann(name).read_only_hint is False, name
+    assert ann("delete_conversation").destructive_hint is True
     for name in DIARY_TOOL_NAMES:
-        assert ann(name).openWorldHint is False, name
+        assert ann(name).open_world_hint is False, name
     # A bulk export of the diary is EGRESS: never read-only.
     export = tools["export_manifest"].annotations
-    assert export is None or export.readOnlyHint is not True
+    assert export is None or export.read_only_hint is not True
+    assert export is None or export.destructive_hint is not False
 
 
 async def test_diary_tools_are_not_deprecated():

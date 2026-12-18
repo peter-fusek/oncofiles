@@ -35,7 +35,7 @@
 
   var STATE = {
     machine: ['overené strojom', 'machine-verified'],
-    human: ['overené človekom', 'human-verified'],
+    human: ['potvrdené pri kontrole', 'confirmed in review'],
     unverified: ['neoverené', 'unverified']
   };
   var STATE_NOTE = {

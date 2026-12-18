@@ -82,7 +82,7 @@ async def test_unknown_table_rejected_by_allowlist(db: Database, resolve_to_jana
     ctx = _mock_ctx(db)
     result = json.loads(await query_db(ctx, "SELECT * FROM nonexistent_table"))
     assert "error" in result
-    assert "allow-list" in result["error"] or "not allowed" in result["error"]
+    assert result == {"error": "query_rejected", "rule": "table_not_allowed"}
 
 
 async def test_cte_rejected_post_486(db: Database, resolve_to_jana):
@@ -97,7 +97,7 @@ async def test_cte_rejected_post_486(db: Database, resolve_to_jana):
         )
     )
     assert "error" in result
-    assert "CTE" in result["error"]
+    assert result["rule"] == "cte_not_allowed"
 
 
 async def test_blocks_cross_patient_query(db: Database, resolve_to_jana):
@@ -105,7 +105,7 @@ async def test_blocks_cross_patient_query(db: Database, resolve_to_jana):
     ctx = _mock_ctx(db)
     result = json.loads(await query_db(ctx, "SELECT * FROM documents"))
     assert "error" in result
-    assert "patient_id" in result["error"]
+    assert result["rule"] == "patient_filter_required"
 
 
 async def test_denies_admin_only_table_for_non_admin(db: Database, resolve_to_jana):
@@ -113,7 +113,7 @@ async def test_denies_admin_only_table_for_non_admin(db: Database, resolve_to_ja
     ctx = _mock_ctx(db)
     for table in ("schema_migrations", "sync_history"):
         result = json.loads(await query_db(ctx, f"SELECT * FROM {table}"))
-        assert "admin-only" in result.get("error", ""), table
+        assert result == {"error": "query_rejected", "rule": "table_admin_only"}, table
 
 
 async def test_allows_admin_only_table_for_admin(db: Database, resolve_to_jana):

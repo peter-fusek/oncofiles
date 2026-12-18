@@ -9,7 +9,7 @@ import time
 from typing import Any
 
 from fastmcp.server.middleware.middleware import CallNext, Middleware, MiddlewareContext
-from fastmcp.tools.tool import ToolResult
+from fastmcp.tools import ToolResult
 
 from oncofiles.audit_redaction import (
     install_log_redaction,
@@ -74,6 +74,7 @@ async def _write_audit_log(
     auth_method="",
     caller_email_hash=None,
     client_kind="",
+    key_id=None,
 ):
     """Write audit log entry in background — never blocks tool response."""
     from oncofiles.database._tenant import require_patient_id
@@ -91,8 +92,8 @@ async def _write_audit_log(
             INSERT INTO activity_log
                 (session_id, agent_id, tool_name, input_summary,
                  duration_ms, status, error_message, tags, patient_id,
-                 auth_method, caller_email_hash, client_kind)
-            VALUES (?, 'auto', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 auth_method, caller_email_hash, client_kind, key_id)
+            VALUES (?, 'auto', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 session_id,
@@ -106,6 +107,7 @@ async def _write_audit_log(
                 auth_method,
                 caller_email_hash,
                 client_kind,
+                key_id,
             ),
         )
         await db.db.commit()
@@ -142,6 +144,7 @@ class AuditMiddleware(Middleware):
         resolved: set[str] = set()
         bucket_token = _call_patient_ids.set(resolved)
         auth_method, caller_email_hash, client_kind = _caller_identity(context)
+        key_id = _caller_key_id()
         secrets = sensitive_strings(getattr(context.message, "arguments", None), tool_name)
         secrets_token = set_call_secrets(secrets)
 
@@ -191,6 +194,7 @@ class AuditMiddleware(Middleware):
                                         auth_method,
                                         caller_email_hash,
                                         client_kind,
+                                        key_id,
                                     ),
                                     timeout=_AUDIT_TIMEOUT,
                                 )
@@ -232,6 +236,17 @@ def _caller_identity(context: MiddlewareContext[Any]) -> tuple[str, str | None, 
     except Exception:
         logger.debug("Audit caller identity failed", exc_info=True)
         return "", None, ""
+
+
+def _caller_key_id() -> str | None:
+    """The public id of the call's builder key (#1386), never the key; else None."""
+    try:
+        from oncofiles.persistent_oauth import builder_key_for_caller
+
+        key = builder_key_for_caller()
+        return key.key_id if key is not None else None
+    except Exception:
+        return None
 
 
 def _get_session_id(context: MiddlewareContext[Any]) -> str:

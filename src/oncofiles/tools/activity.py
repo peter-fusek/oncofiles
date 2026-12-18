@@ -97,9 +97,11 @@ async def search_activity_log(
         patient_slug: Optional explicit patient (non-admin callers may pass
             only their own slug; admin callers may pass any).
     """
+    db = _get_db(ctx)
+    # #1415: the ACL refusal is raised (the envelope keeps its prefix);
+    # a bad argument is answered here, as a code.
+    caller_pid = await _resolve_patient_id(patient_slug, ctx, required=False)
     try:
-        db = _get_db(ctx)
-        caller_pid = await _resolve_patient_id(patient_slug, ctx, required=False)
         is_admin = _is_admin_caller()
         # Scope policy:
         #   - admin + no caller_pid → system-wide view (scope_pid = "")
@@ -124,8 +126,8 @@ async def search_activity_log(
             limit=_clamp_limit(limit),
         )
         entries = await db.search_activity_log(query)
-    except ValueError as e:
-        return json.dumps({"error": str(e)})
+    except ValueError:
+        return json.dumps({"error": "invalid_input"})
     items = [
         {
             "id": e.id,
@@ -165,9 +167,11 @@ async def get_activity_stats(
         date_to: Filter to this date (YYYY-MM-DD).
         patient_slug: Optional explicit patient.
     """
+    db = _get_db(ctx)
+    # #1415: the ACL refusal is raised (the envelope keeps its prefix);
+    # a bad argument is answered here, as a code.
+    caller_pid = await _resolve_patient_id(patient_slug, ctx, required=False)
     try:
-        db = _get_db(ctx)
-        caller_pid = await _resolve_patient_id(patient_slug, ctx, required=False)
         is_admin = _is_admin_caller()
         # Non-admin + no caller_pid → refuse to enumerate. Same policy as
         # search_activity_log; prevents cross-patient aggregate leaks for
@@ -182,8 +186,8 @@ async def get_activity_stats(
             date_to=_parse_date(date_to),
             patient_id=scope_pid,
         )
-    except ValueError as e:
-        return json.dumps({"error": str(e)})
+    except ValueError:
+        return json.dumps({"error": "invalid_input"})
     total_calls = sum(s["count"] for s in stats)
     return json.dumps({"stats": stats, "total_calls": total_calls})
 
@@ -222,8 +226,8 @@ async def backfill_activity_log_attribution(
 
     try:
         _require_admin_or_raise("backfill_activity_log_attribution")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
 
     db = _get_db(ctx)
     pending = "agent_id = 'auto' AND patient_id = ?"
@@ -288,8 +292,8 @@ async def redact_activity_log_inputs(
 
     try:
         _require_admin_or_raise("redact_activity_log_inputs")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
 
     db = _get_db(ctx)
     batch_size = max(1, min(batch_size, 500))

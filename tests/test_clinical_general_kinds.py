@@ -29,7 +29,7 @@ from oncofiles.curated import verifier_clinical as vc
 from oncofiles.curated.facts_rules import Vocabulary
 from oncofiles.tools import clinical_facts as cf
 from oncofiles.tools import curated as tool
-from tests.helpers import PRIMARY_TEST_UUID
+from tests.helpers import PRIMARY_TEST_UUID, request_page
 
 DOB = "2027-01-02"  # invented
 DAY = "2028-06-20"  # document date of the seeded documents
@@ -57,17 +57,28 @@ SRC = Path(__file__).parent.parent / "src" / "oncofiles"
 # v19 (#1158) added the not-imaging line to both imaging requests and worked
 # example 12 to the imaging one (v18 imaging "ipamjohd...", imaging_report
 # "adangceh..."); the oncology, general and examination requests are unchanged.
+# v24 (#1447) changed the oncology and general requests on purpose (biomarker
+# "specimen_as_printed", "method_evidence", the table-row / one-variant / verbatim-result rules, the
+# NGS table example; v14 oncology "dpkknnhj..." / "hjjchlch...", v11 general
+# "gickebmd..." / "gapfpnbc...").
+# v26 (#1447 follow-up) added the result-words-inside-the-evidence sentence to
+# the oncology and general requests (v24 prompts "gadbjcao..." / "jodnpfkc...";
+# v26 also asks the specimen / method codes, so the response formats changed too;
+# v24 formats "eppplben..." / "kaafbael...").
+# v28 changed the examination request on purpose: a request date above the
+# heading is never the examination date, the finding line's date below it is
+# (worked example 3; v18 examination prompt "gfncobdj...").
 _HEX = str.maketrans("0123456789", "ghijklmnop")
-V14_PROMPT_SHA256 = "dpkknnhjinckeeihfifgkikjbnpnkmcelmbhmfflicfaceoeebepcgddfhjjfidg"
-V14_RESPONSE_FORMAT_SHA256 = "hjjchlchamfmglheoblfbkobmmecekmphlnlkhlljhfkhoaifiodcnodjchhjnkd"
+V26_PROMPT_SHA256 = "aeebfomgoldcbafihmfmkgjgniklbdfkbgeifgdhpafpdflcpcafnabcfedanifi"
+V26_RESPONSE_FORMAT_SHA256 = "kpjblfodlmgafjlobbnljnoclclhnbleafndffileajnhjmeajjblmdbklgglhid"
 V19_IMAGING_PROMPT_SHA256 = "hkbgchpfimhkiohhjpoibodlmboapekgdhlnadbldbbebeephmcppejdjdgneioi"
 V14_IMAGING_FORMAT_SHA256 = "bhjnlidpepephmbjnafidccmgbcnjjhjaolebhilnphfglhoidclneaeaajbpkol"
 V19_REPORT_PROMPT_SHA256 = "homkomflaobipbjlipjcmecdpkbkkonkbghancdblophoimollcnaclbnbjejpcf"
 V16_REPORT_FORMAT_SHA256 = "bhjnlidpepephmbjnafidccmgbcnjjhjaolebhilnphfglhoidclneaeaajbpkol"
-V18_EXAM_PROMPT_SHA256 = "gfncobdjeahkdphbmjadcgnohochkmkmmddnfpghcaphlhhakjblojbeldbdamjf"
+V28_EXAM_PROMPT_SHA256 = "nbejfmpnabcgaehjojndefkmcdpkfnoaegchipomfjcnbfgipkmbcogbbcheacjn"
 V16_EXAM_FORMAT_SHA256 = "njjiehbifijmfpejinancahpoboaihgfcifjmkaomeebnjmabecejnamamkpjjmf"
-V11_GENERAL_PROMPT_SHA256 = "gickebmdmekilacceoabdgaijlighhapppchkcjgndgglillgodjchkeidndpdhm"
-V11_GENERAL_FORMAT_SHA256 = "gapfpnbconebknpglahnnbelbaihgmelebgpdejgmjklgfjfmegdjoaebhmgfkff"
+V26_GENERAL_PROMPT_SHA256 = "bjekmmladpipncigjmjpfnpdelibmofaeabbdfcnfffnbplogkialbgeopcncomp"
+V26_GENERAL_FORMAT_SHA256 = "aclncbamfbhemaplbnnpliieampcfhibonfiofmdomlhkbhgnlobgfablccbnhbh"
 
 
 def _digest(data: bytes) -> str:
@@ -78,7 +89,7 @@ def model_chat(system, user, info=None, **kw):
     """The mocked local model: the worked-example answer of the page, in the
     profile whose prompt it was given (the oncology page also exists only in
     one profile, so a wrong prompt fails here)."""
-    page = user.split("\n", 1)[1]
+    page = request_page(user, ANSWERS)
     profile, answer = ANSWERS[page]
     if page == lx._EX6:  # the empty page is an example in every profile
         profile = next(p for p, s in lx.SYSTEM_PROMPTS.items() if s == system)
@@ -178,24 +189,24 @@ def local_model(monkeypatch):
 
 
 def test_requests_are_locked_oncology_imaging_v14_general_v11():
-    assert lx.EXTRACTOR_VERSION == "llm-clinical-v19"
+    assert lx.EXTRACTOR_VERSION == "llm-clinical-v28"
     exam = lx.EXAMINATION_SYSTEM_PROMPT
-    assert _digest(exam.encode()) == V18_EXAM_PROMPT_SHA256
+    assert _digest(exam.encode()) == V28_EXAM_PROMPT_SHA256
     exam_fmt = json.dumps(lx.RESPONSE_FORMATS[lx.EXAMINATION], sort_keys=True).encode()
     assert _digest(exam_fmt) == V16_EXAM_FORMAT_SHA256
     report = lx.IMAGING_REPORT_SYSTEM_PROMPT
     assert _digest(report.encode()) == V19_REPORT_PROMPT_SHA256
     report_fmt = json.dumps(lx.RESPONSE_FORMATS[lx.IMAGING_REPORT], sort_keys=True).encode()
     assert _digest(report_fmt) == V16_REPORT_FORMAT_SHA256
-    assert _digest(lx.SYSTEM_PROMPT.encode()) == V14_PROMPT_SHA256
+    assert _digest(lx.SYSTEM_PROMPT.encode()) == V26_PROMPT_SHA256
     fmt = json.dumps(lx.RESPONSE_FORMAT, sort_keys=True).encode()
-    assert _digest(fmt) == V14_RESPONSE_FORMAT_SHA256
+    assert _digest(fmt) == V26_RESPONSE_FORMAT_SHA256
     assert _digest(lx.IMAGING_SYSTEM_PROMPT.encode()) == V19_IMAGING_PROMPT_SHA256
     imaging_fmt = json.dumps(lx.RESPONSE_FORMATS[lx.IMAGING], sort_keys=True).encode()
     assert _digest(imaging_fmt) == V14_IMAGING_FORMAT_SHA256
-    assert _digest(lx.GENERAL_SYSTEM_PROMPT.encode()) == V11_GENERAL_PROMPT_SHA256
+    assert _digest(lx.GENERAL_SYSTEM_PROMPT.encode()) == V26_GENERAL_PROMPT_SHA256
     general_fmt = json.dumps(lx.RESPONSE_FORMATS[lx.GENERAL], sort_keys=True).encode()
-    assert _digest(general_fmt) == V11_GENERAL_FORMAT_SHA256
+    assert _digest(general_fmt) == V26_GENERAL_FORMAT_SHA256
     assert lx.SYSTEM_PROMPTS[lx.ONCOLOGY] is lx.SYSTEM_PROMPT
     assert not set(NEW_KINDS) & set(lx.PROFILE_KINDS[lx.ONCOLOGY])
     assert set(NEW_KINDS) <= set(lx.PROFILE_KINDS[lx.GENERAL])
@@ -241,7 +252,9 @@ ONCOLOGY_CATEGORY = {
     lx._EX9: "imaging",
     lx._EX10: "referral",  # #1104: a request restating history
     lx._EX11: "imaging",  # #1104 v15: a radiology report naming its examination in the header
+    lx._EX14: "imaging",  # a request date above, the finding date below the heading
     lx._EX12: "discharge",  # #1158: physical examination, endoscopy, a slash-dated CT block
+    lx._EX13: "genetics",  # #1447: an NGS result table under its method heading
 }
 
 
@@ -617,7 +630,7 @@ async def raw_seeded(seeded):
 
 def _counting_chat(calls: list):
     def chat(system, user, info=None, **kw):
-        calls.append(user.split("\n", 1)[1])
+        calls.append(request_page(user, ANSWERS))
         return model_chat(system, user, info=info, **kw)
 
     return chat

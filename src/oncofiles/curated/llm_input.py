@@ -86,6 +86,24 @@ def extraction_exclusion(doc: dict, pages=()) -> str | None:
     return None
 
 
+# A rehabilitation / exercise video (curated/video.py): its sidecar holds a
+# few frame descriptions written by the local model, never printed values, so
+# it never feeds the lab / clinical extractors nor a re-OCR.
+EXCLUDED_VIDEO = "video_recording"
+_VIDEO_EXTS = (".mov", ".mp4", ".m4v")
+
+
+def video_exclusion(doc: dict) -> str | None:
+    """``video_recording`` for a video document (category ``video``, a
+    ``video/*`` mime type or a video extension), else None."""
+    name = str(doc.get("filename") or "").lower()
+    mime = str(doc.get("mime_type") or "").lower()
+    category = str(doc.get("category") or "").lower()
+    if category == "video" or mime.startswith("video/") or name.endswith(_VIDEO_EXTS):
+        return EXCLUDED_VIDEO
+    return None
+
+
 def is_raw_export(doc: dict) -> bool:
     """A raw data export by mime type or extension (CSV / TSV / text / VCF):
     the only kind of document whose page text can still make it excluded."""
@@ -123,7 +141,7 @@ async def load_for_llm(db, pid: str, doc: dict) -> list[tuple[int, str]] | Exclu
     ``[chart: …]`` blocks (#609) are replaced by ``[chart]`` here: chart axis
     ticks are never data, so neither the extractors nor the verifiers (which
     check evidence against this same page text) ever see them."""
-    if reason := extraction_exclusion(doc):
+    if reason := extraction_exclusion(doc) or video_exclusion(doc):
         return Excluded(reason)
     pages = await _pages(db, pid, doc)
     if reason := extraction_exclusion(doc, pages):
@@ -136,7 +154,7 @@ async def reocr_exclusion(db, pid: str, doc: dict) -> str | None:
     ``curated_reocr_candidates`` row): the row, and for a raw export also its
     stored page text. Those jobs send the ORIGINAL file to a vision pass, so
     they are filtered here, before any Drive download."""
-    if reason := extraction_exclusion(doc):
+    if reason := extraction_exclusion(doc) or video_exclusion(doc):
         return reason
     if not is_raw_export(doc):
         return None  # page text only ever excludes a raw export

@@ -32,7 +32,11 @@ Required steps, in order (``STEPS``):
 
 Optional steps (``OPTIONAL_STEPS``) are reported with ``optional: true`` and
 never counted nor offered as ``next``: ``signal_connected`` (an active Signal
-binding, #1032). TODO(#1172): ``family_shared`` once sharing exists (#654) and
+binding, #1032) and ``source_connected`` (#1318: a Gmail label or at least one
+calendar is chosen as a data source right now, #1316 / #1317; ``sources`` lists
+the codes ``gmail`` / ``calendar``, ``first_at`` is the earliest of their
+instants; choosing none makes it not done again). TODO(#1172):
+``family_shared`` once sharing exists (#654) and
 ``language_set`` once the language preference is a choice of its own (today
 ``patients.preferred_lang`` is set for every new patient at creation).
 
@@ -51,7 +55,9 @@ from oncofiles.database._onboarding_state import SETUP_TOOLS  # noqa: F401 - re-
 logger = logging.getLogger(__name__)
 
 STEPS = ("signed_in", "documents_in", "first_ready", "ai_connected", "first_question")
-OPTIONAL_STEPS = ("signal_connected",)
+OPTIONAL_STEPS = ("signal_connected", "source_connected")
+# Data sources a caregiver can choose in the dashboard card (#1318).
+SOURCE_CODES = ("gmail", "calendar")
 # Client kinds an OAuth call can carry (#709 ``persistent_oauth.client_kind_for_redirects``).
 AI_CLIENT_KINDS = ("claude", "chatgpt", "loopback", "other")
 # Documents read per page while looking for the first ready one.
@@ -170,8 +176,9 @@ async def state(db, patient_id: str, *, viewer_signed_in: bool = False) -> dict:
 
     ``next`` is the first required step not done (None when all are);
     ``done_count`` / ``total`` count the required steps only. Extra keys:
-    ``documents_in.drive_connected``, ``ai_connected.ai_clients`` (codes) and
-    ``ai_connected.ai_clients_since`` (code -> first instant).
+    ``documents_in.drive_connected``, ``ai_connected.ai_clients`` (codes),
+    ``ai_connected.ai_clients_since`` (code -> first instant) and
+    ``source_connected.sources`` (codes).
     """
     inst = await db.onboarding_instants(patient_id=patient_id)
     clients = await db.onboarding_oauth_clients(patient_id=patient_id)
@@ -192,6 +199,11 @@ async def state(db, patient_id: str, *, viewer_signed_in: bool = False) -> dict:
     oauth_at = _iso(inst.get("first_oauth_at"))
     question_at = _earliest(inst.get("first_chat_at"), inst.get("first_oauth_question_at"))
     signal_at = _iso(inst.get("signal_at"))
+    source_at = {
+        code: _iso(inst.get(f"{code}_source_at"))
+        for code in SOURCE_CODES
+        if _iso(inst.get(f"{code}_source_at"))
+    }
 
     kinds = {k: _iso(v) for k, v in clients.items() if k in AI_CLIENT_KINDS}
     steps = [
@@ -212,6 +224,12 @@ async def state(db, patient_id: str, *, viewer_signed_in: bool = False) -> dict:
         ),
         _step("first_question", question_at is not None, question_at),
         _step("signal_connected", signal_at is not None, signal_at),
+        _step(
+            "source_connected",
+            bool(source_at),
+            _earliest(*source_at.values()),
+            sources=list(source_at),
+        ),
     ]
     required = [s for s in steps if not s["optional"]]
     pending = [s["code"] for s in required if not s["done"]]

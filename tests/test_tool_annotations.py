@@ -30,6 +30,20 @@ SELF_MANAGED_MODULES = (
     # #742: verify_fact / unverify_fact / correct_fact set explicit write
     # annotations (readOnlyHint=false) at registration.
     "oncofiles.tools.fact_review",
+    # #1175: outreach tools set explicit read / non-destructive write annotations.
+    "oncofiles.tools.outreach",
+    # #1353: exercise_program registers with explicit read-only annotations.
+    "oncofiles.tools.exercises",
+    # #1353: the operator exercise extraction tools set their own annotations.
+    "oncofiles.tools.exercise_extract",
+    # #1258: visit_brief registers with explicit read-only annotations.
+    "oncofiles.tools.visit_brief",
+    # #1408: the artifact registry tools set explicit read / write annotations.
+    "oncofiles.tools.artifacts",
+    # #1458: genetic_predispositions registers with explicit read-only annotations.
+    "oncofiles.tools.genetics",
+    # #1496: the care workspace tools set explicit read / non-destructive write annotations.
+    "oncofiles.tools.care_workspace",
 )
 
 
@@ -66,27 +80,30 @@ def test_read_only_tools_annotated(tools):
     for name in READ_ONLY_TOOLS:
         ann = tools[name].annotations
         assert ann is not None, name
-        assert ann.readOnlyHint is True, name
-        assert ann.destructiveHint is False, name
+        assert ann.read_only_hint is True, name
+        assert ann.destructive_hint is False, name
 
 
 def test_destructive_tools_annotated(tools):
     for name in DESTRUCTIVE_TOOLS:
         ann = tools[name].annotations
-        assert ann is not None and ann.readOnlyHint is False and ann.destructiveHint is True
+        assert ann is not None and ann.read_only_hint is False and ann.destructive_hint is True
 
 
 def test_bulk_export_tools_keep_manual_allow(tools):
     """Bulk patient-data egress into a chat must never be auto-approvable."""
     assert {"export_manifest", "export_document_package"} <= EGRESS_TOOLS
+    # #1256: the spec defaults are written out (readOnlyHint false,
+    # destructiveHint true): never auto-approvable, as before
     for name in EGRESS_TOOLS:
-        assert tools[name].annotations is None, name
+        ann = tools[name].annotations
+        assert ann.read_only_hint is False and ann.destructive_hint is True, name
 
 
 def test_write_tools_keep_spec_defaults(tools):
     for name in WRITE_TOOLS:
         ann = tools[name].annotations
-        assert ann is None or ann.readOnlyHint is not True, name
+        assert ann is None or ann.read_only_hint is not True, name
 
 
 def test_self_managed_annotations_untouched(tools):
@@ -134,9 +151,10 @@ def test_annotations_reach_the_wire():
             return {t.name: t for t in await client.list_tools()}
 
     wire = asyncio.run(_list())
-    assert wire["list_documents"].annotations.readOnlyHint is True
-    assert wire["query_db"].annotations.readOnlyHint is True
-    assert wire["delete_document"].annotations.destructiveHint is True
-    assert wire["export_manifest"].annotations is None
+    assert wire["list_documents"].annotations.read_only_hint is True
+    assert wire["query_db"].annotations.read_only_hint is True
+    assert wire["delete_document"].annotations.destructive_hint is True
+    export = wire["export_manifest"].annotations  # #1256: spec defaults written out
+    assert export.read_only_hint is False and export.destructive_hint is True
     upload = wire["upload_document"].annotations
-    assert upload is None or upload.readOnlyHint is not True
+    assert upload is None or upload.read_only_hint is not True

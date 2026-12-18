@@ -96,7 +96,8 @@ def _registrations() -> tuple[
 
 def test_every_scheduler_job_is_registered_local_only():
     jobs, _, _ = _registrations()
-    assert len(jobs) >= 20, "discovery must see the real add_job calls"
+    # 14 since #1316 and #1317 (the Gmail and Calendar add_job calls became loops)
+    assert len(jobs) >= 14, "discovery must see the real add_job calls"
     bad = [(rel, line) for rel, line, target in jobs if not _is_local_only_task_call(target)]
     assert not bad, f"add_job targets not wrapped in local_only_task (#925): {bad}"
 
@@ -219,7 +220,7 @@ async def test_curated_run_refuses_the_cloud_inside(db):
 
     seen: dict[str, object] = {}
 
-    def fake_run(drive, folder_id, opts, *, extract_fn, propose_fn):
+    def fake_run(drive, folder_id, opts, *, extract_fn, propose_fn, on_model_pages=None):
         seen["zone"] = local_only_job()
         try:
             enhance._get_client()
@@ -241,7 +242,7 @@ async def test_curated_run_crash_from_a_cloud_call_is_reported_not_raised(db):
     from oncofiles.curated.runner import RunOptions
     from oncofiles.tools import curated as tool
 
-    def fake_run(drive, folder_id, opts, *, extract_fn, propose_fn):
+    def fake_run(drive, folder_id, opts, *, extract_fn, propose_fn, on_model_pages=None):
         enhance._get_client()  # raises inside the worker thread
 
     with patch("oncofiles.curated.runner.run_curated", side_effect=fake_run):

@@ -5,7 +5,7 @@ description = "AI-powered medical document management for cancer patients and ca
 license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
-    "fastmcp>=3.1.0",
+    "fastmcp>=4.2.7,<5",
     "anthropic>=0.43.0",
     "pydantic>=2.0",
     "python-dotenv>=1.0.0",
@@ -35,7 +35,11 @@ dependencies = [
     # DKIM alignment never on a public suffix d= (#966): the Public Suffix List is
     # bundled in the package (MPL-2.0, like the list itself), never fetched at
     # runtime. Pinned to a release at least two weeks old; bump to refresh.
-    "publicsuffixlist==1.1.2.20261106",
+    "publicsuffixlist==1.1.2.20261207",
+    # Rehabilitation / exercise videos in a curated inbox (curated/video.py):
+    # keyframes decoded locally for the local vision model. PyAV (BSD-3) ships
+    # its own FFmpeg libraries in the wheel (no system ffmpeg, no apt package).
+    "av~=19.0.2",
 ]
 
 [project.optional-dependencies]
@@ -50,6 +54,7 @@ backup = [
 
 [project.scripts]
 oncofiles-mcp = "oncofiles.server:main"
+oncofiles-play = "oncofiles.play_server:main"
 
 [build-system]
 requires = ["hatchling"]

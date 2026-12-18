@@ -334,6 +334,10 @@ ALLOWLIST = {
     "oauth_callback",
     # Operator-only readiness probe.
     "readiness",
+    # #1305 phone push webhook, not a dashboard route: the patient comes only
+    # from the per-patient ingest token (keyed-hash lookup, active patient);
+    # no session, no patient id in the request.
+    "ingest_apple_health",
 }
 
 

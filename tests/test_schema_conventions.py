@@ -219,6 +219,7 @@ def patient_default_violations(s: dict[str, Table]) -> dict[str, str]:
 # column name -> what it identifies outside our tables (any table).
 EXTERNAL_ID_NAMES: dict[str, str] = {
     "fhir_id": "public UUID of a row (rule 1 identity column)",
+    "key_id": "public id of a builder key, part of the key itself (#1386)",
     "session_id": "MCP / chat session id sent by the client",
     "conversation_id": "chat conversation UUID chosen by the chat core (#1022); "
     "the rows of one conversation share it, there is no conversations table",
@@ -230,7 +231,10 @@ EXTERNAL_ID_NAMES: dict[str, str] = {
     "gdrive_shortcut_id": "Google Drive shortcut id",
     "target_folder_id": "Google Drive folder id",
     "google_event_id": "Google Calendar event id",
+    "google_calendar_id": "Google Calendar calendar id (#1317 chosen calendars)",
     "gmail_message_id": "Gmail message id",
+    "contact_source_gmail_message_id": "Gmail id of the received e-mail a contact came from",
+    "gmail_label_id": "Gmail label id (#1316: the one label the caregiver chose)",
     "thread_id": "Gmail thread id",
     "external_id": "id in an external source (PubMed PMID, NCT number)",
 }
@@ -242,6 +246,7 @@ POLYMORPHIC: dict[tuple[str, str], str] = {
     ("links", "from_id"): "from_type",
     ("links", "to_id"): "to_type",
     ("provenance", "target_id"): "target_type",
+    ("care_events", "item_id"): "area",  # #1496: the care workspace item of that area
 }
 # (table, column) -> reason. May only shrink. Planned fix (b): add the FK in the
 # same table rebuild as the patient_id FK.
@@ -570,6 +575,9 @@ def test_polymorphic_pairs_are_typed_by_a_vocab_domain():
 
     tables_of = {**PATIENT_OWNER_TABLES, **SHARED_OWNER_TABLES, "fact_code": "fact_codes"}
     tables_of |= {code: table for code, (table, _) in _LINK_TABLES.items()}
+    from oncofiles.care_workspace import AREAS
+
+    tables_of |= {area: area for area in AREAS}  # #1496: a care area IS its table
     for (table, id_col), type_col in POLYMORPHIC.items():
         assert {id_col, type_col} <= set(s[table].columns)
         d = vocab.domain_for(table, type_col)
@@ -621,7 +629,7 @@ def test_vocab_reuses_existing_constants():
     assert vocab.codes("document_category") == {c.value for c in DocumentCategory}
     assert vocab.codes("provenance_activity") == PROVENANCE_ACTIVITIES
     assert vocab.codes("treatment_cycle_status") == set(CYCLE_STATUSES)
-    assert vocab.label("verification", "verified", "en") == "verified by a person"
+    assert vocab.label("verification", "verified", "en") == "confirmed in a review"  # #1388
     assert [r for r in vocab.rows() if r[:2] == ("verification", "machine")]
 
 

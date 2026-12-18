@@ -38,6 +38,7 @@ from datetime import UTC, datetime, timedelta
 
 from fastmcp import Context
 
+from oncofiles import llm_usage
 from oncofiles.curated.llm_extract_call import DATE_NULL_KEYS
 from oncofiles.network_errors import NETWORK_UNAVAILABLE
 from oncofiles.secrets_keys import caller_email_hash
@@ -45,11 +46,40 @@ from oncofiles.tools._helpers import _caller_email, _get_db, _resolve_patient_id
 
 logger = logging.getLogger(__name__)
 
+# patient_id -> kind -> the patient's last FINISHED job record of that kind
+# that a newer job replaced (#1311). The job registries keep one record per
+# patient, so the automatic stage's clinical job (#1137) used to replace its
+# lab job before anyone could ask for ``auto_lab``. In memory only, like the
+# registries; dropped by ``forget_patient``.
+_job_history: dict[str, dict[str, dict]] = {}
+
+
+class _JobRegistry(dict):
+    """patient_id -> the patient's latest job record (one per patient).
+
+    Replacing a record that is no longer running keeps it in
+    ``_job_history`` under its kind, so ``curated_reocr_status(kind=…)`` can
+    still answer for it. A record that never left ``running`` (a start that
+    was refused and rolled back) is not kept."""
+
+    def __setitem__(self, pid, job) -> None:
+        old = self.get(pid)
+        if isinstance(old, dict) and old is not job and old.get("state") != "running":
+            kind = old.get("kind")
+            if isinstance(kind, str) and kind:
+                _job_history.setdefault(pid, {})[kind] = old
+        super().__setitem__(pid, job)
+
+    def clear(self) -> None:
+        super().clear()
+        _job_history.clear()
+
+
 # patient_id -> {"state": "running", "started": ts, "dry_run": bool, "trigger": str}
 _runs: dict[str, dict] = {}
 # patient_id -> the patient's latest sidecar restore (#806): kind, state, ids,
 # pre_store; only a "running" one blocks or counts in run_active()
-_restoring: dict[str, dict] = {}
+_restoring: dict[str, dict] = _JobRegistry()
 # patient_id -> birth dates (ISO) from the README contract, refreshed by every index
 _readme_births: dict[str, set[str]] = {}
 _lock = asyncio.Lock()
@@ -107,6 +137,8 @@ def cached_extract(
             hit = dataclasses.replace(hit, orientation={**hit.orientation, "model_calls": 0})
         if getattr(hit, "retried_pages", None):  # #931: nor did it retry a page
             hit = dataclasses.replace(hit, retried_pages=[])
+        if getattr(hit, "turned_calls", 0):  # nor did it read a page turned again
+            hit = dataclasses.replace(hit, turned_calls=0)
         ocr_cache.note("hits", store)
         if store is not None:
             store.touch(sha, okey)  # a persisted copy of it has served its purpose too
@@ -178,8 +210,47 @@ _NO_WRITE_KINDS = frozenset(
         "reocr_compare",
         "classify_scorecard",
         "chat_scorecard",
+        "exercise_preview",  # #1353: tools.exercise_extract, a dry run
     }  # fmt: skip
 )
+
+
+# ── job kinds (#1311): the ONE list of what the registries can hold ─────
+
+# ``_runs`` records carry no kind; ``jobs_active`` reports them as this one.
+CURATED_RUN_KIND = "curated_run"
+# the kinds built at run time: ``f"{family}_retract"`` (``_retract``) and
+# ``f"auto_{stage}"`` (``_auto_job``; equal to ``auto_extract_loop.STAGES``,
+# lock test)
+RETRACT_FAMILIES = ("clinical", "lab")
+AUTO_STAGES = ("lab", "clinical")
+# every kind a ``_reocr_jobs`` record can carry
+REOCR_JOB_KINDS = frozenset(
+    {
+        "reocr",
+        "reread",
+        "reocr_compare",
+        "llm_shadow",
+        "clinical_preview",
+        "clinical_extract",
+        "lab_preview",
+        "lab_extract",
+        "extraction_scorecard",
+        "classify_scorecard",
+        "chat_scorecard",
+        "video_audio",
+        "exercise_preview",
+        "exercise_extract",
+        *(f"{family}_retract" for family in RETRACT_FAMILIES),
+        *(f"auto_{stage}" for stage in AUTO_STAGES),
+    }
+)
+# every kind a ``_restoring`` record can carry
+RESTORING_KINDS = frozenset(
+    {"restore", "promote", "confirm_review", "confirm_inbox_review", "fact_review_journal"}
+)
+# what ``curated_reocr_status(kind=…)`` (and so ``ops --status``) accepts
+STATUS_KINDS = REOCR_JOB_KINDS | RESTORING_KINDS | {CURATED_RUN_KIND}
 
 
 def run_active() -> bool:
@@ -194,9 +265,18 @@ def run_active() -> bool:
             j.get("state") == "running" and j.get("kind") not in _NO_WRITE_KINDS
             for j in _reocr_jobs.values()
         )
-        # a sidecar restore (#806) writes Drive and re-indexes
-        or any(j.get("state") == "running" for j in _restoring.values())
+        # a sidecar restore (#806) writes Drive and re-indexes; a DRY restore
+        # or promote only reads (a deploy may cut it, CI never waits for it)
+        or any(_restoring_writes(j) for j in _restoring.values())
     )
+
+
+def _restoring_writes(job: dict) -> bool:
+    """A running ``_restoring`` entry that may write: every kind but a dry
+    restore / promote, which only reads Drive (2026-12-18: hours of promote
+    dry runs held /health curated_run_active after a deploy). The patient's
+    own slot and lock still keep a dry call from overlapping a real write."""
+    return job.get("state") == "running" and not job.get("dry_run")
 
 
 JOB_ACTIVE_KEYS = ("kind", "started_at", "writes", "docs")
@@ -249,7 +329,8 @@ def jobs_active() -> dict:
                 {
                     "kind": kind,
                     "started_at": started if isinstance(started, str) else None,
-                    "writes": kind not in dry_kinds,
+                    "writes": kind not in dry_kinds
+                    and (registry is not _restoring or _restoring_writes(job)),
                     "docs": _job_docs(job),
                 }
             )
@@ -337,6 +418,7 @@ def forget_patient(pid: str) -> None:
         _text_reviews,
         _backfill_failures,
         _inflight_pages,
+        _job_history,
     ):
         registry.pop(pid, None)
     for registry in (_runs, _restoring, _reocr_jobs):
@@ -351,15 +433,42 @@ TEXT_REVIEW_SEED_RUNS = 30
 
 
 def _remember_text_reviews(pid: str, report: dict | None) -> None:
+    from oncofiles.curated.contract import family_digest
+    from oncofiles.curated.runner import (
+        date_hold,
+        family_hold,
+        folder_hold_types,
+        text_review_key,
+    )
+
     for d in (report or {}).get("documents", []):
         ts = d.get("text_source")
         if d.get("result") == "review_needed" and ts:
-            _text_reviews.setdefault(pid, set()).add((ts.get("id"), ts.get("modified")))
+            # a hold only for naming another person keys on the family line it
+            # was judged against; a report written before the line existed had none
+            held_family = (
+                str(d.get("family_digest") or family_digest(frozenset()))
+                if family_hold(d.get("reasons"))
+                else None
+            )
+            key = text_review_key(
+                ts.get("id"),
+                ts.get("modified"),
+                d.get("source"),
+                needs_folders=folder_hold_types(d.get("reasons")),
+                family_digest_held=held_family,
+                # a report written before the date rule versions had none: version 1
+                date_rule_held=(d.get("date_rule") or 1) if date_hold(d.get("reasons")) else None,
+            )
+            _text_reviews.setdefault(pid, set()).add(key)
 
 
 async def reviewed_text_sources(db, pid: str) -> frozenset:
-    """(id, modified) of text sources earlier runs sent to review; seeded from
-    the DB once per process, so a restart does not re-classify them."""
+    """``runner.text_review_key`` (id, modified, name) of text sources earlier
+    runs sent to review; seeded from the DB once per process, so a restart
+    does not re-classify them. A renamed or changed file is new work, and so
+    is one held only for a missing README §2 folder once the README has it
+    (#1331, ``runner.text_review_parked``)."""
     if pid not in _text_reviews:
         _text_reviews[pid] = set()
         for row in await db.list_curated_runs(patient_id=pid, limit=TEXT_REVIEW_SEED_RUNS):
@@ -585,7 +694,7 @@ async def _execute_locked(db, pid: str, gdrive, folder_id: str, opts, *, trigger
     dashboard runs, continuous mode and the nightly sweep."""
     from oncofiles.cloud_guard import local_only
 
-    with local_only("curated run"):
+    with local_only("curated run"), llm_usage.patient_scope(pid):  # #1423 attribution
         return await _execute_locked_zone(db, pid, gdrive, folder_id, opts, trigger=trigger)
 
 
@@ -606,7 +715,8 @@ async def _execute_locked_zone(db, pid: str, gdrive, folder_id: str, opts, *, tr
         extract = functools.partial(
             cached_extract, on_model_pages=_count, patient_id=pid, store=store
         )
-        kwargs = {"extract_fn": extract, "propose_fn": cached_propose}
+        # on_model_pages: the keyframes of an inbox video count like OCR pages
+        kwargs = {"extract_fn": extract, "propose_fn": cached_propose, "on_model_pages": _count}
         # Own HTTP connection: the shared patient client is used concurrently by
         # dashboard/API threads, and httplib2 is not thread-safe (2026-11-08 abort).
         own = gdrive.dedicated_copy()
@@ -1808,7 +1918,7 @@ async def index_patient(db, pid: str, *, force_ids: set[int] | None = None) -> d
 
         await patient_context.load_from_db(db.db, pid)
     except Exception:
-        logger.warning("curated index: patient context not loaded for %s", pid)
+        logger.warning("curated index: patient context not loaded")
     async with patient_lock(pid):  # never alongside a run or backfill (#612)
         with local_only("curated index + fact extraction"):
             return await _index_patient(db, pid, force_ids=force_ids)
@@ -1824,7 +1934,7 @@ async def _index_patient_lock_held(db, pid: str, *, force_ids: set[int] | None =
 
         await patient_context.load_from_db(db.db, pid)
     except Exception:
-        logger.warning("curated index: patient context not loaded for %s", pid)
+        logger.warning("curated index: patient context not loaded")
     with local_only("curated index + fact extraction"):
         return await _index_patient(db, pid, force_ids=force_ids)
 
@@ -1873,7 +1983,9 @@ async def _index_patient(db, pid: str, *, force_ids: set[int] | None = None) -> 
     for rec in scanned.records:
         seen.add(rec.gdrive_id)
         existing = state.get(rec.gdrive_id)
-        if getattr(rec, "fact_review_unreadable", False):
+        if getattr(rec, "fact_review_unreadable", False) or getattr(
+            rec, "lesion_link_review_unreadable", False
+        ):
             # #1052: a hand-edited fact_review line; the outbox still restores
             # the DB's reviews, and the next journal write refuses the sidecar
             stats["journal_unreadable"] += 1
@@ -1899,6 +2011,14 @@ async def _index_patient(db, pid: str, *, force_ids: set[int] | None = None) -> 
                         # #1052: the sidecar's fact review journal (restored on
                         # every re-extraction, also by the LLM lab writer)
                         **({"fact_review": rec.fact_review} if rec.fact_review else {}),
+                        # #1108: lesion link decisions (restored into
+                        # lesion_link_reviews after the index and after a
+                        # clinical extraction)
+                        **(
+                            {"lesion_link_review": rec.lesion_link_review}
+                            if getattr(rec, "lesion_link_review", None)
+                            else {}
+                        ),
                     },
                     **rec.metadata,
                 },
@@ -1964,7 +2084,7 @@ async def _index_patient(db, pid: str, *, force_ids: set[int] | None = None) -> 
             stats[key] += 1
         except Exception:
             stats["errors"] += 1
-            logger.exception("curated index: %s failed for %s", rec.filename, pid)
+            logger.exception("curated index: one document failed")
     for gdrive_id, row in state.items():
         # never a Drive-only row the legacy sync/upload created (#777)
         if gdrive_id not in seen and not row["deleted"] and not row.get("foreign"):
@@ -1973,13 +2093,17 @@ async def _index_patient(db, pid: str, *, force_ids: set[int] | None = None) -> 
     try:
         stats["verification"] = await _corroborate_and_measure(db, pid)
     except Exception:
-        logger.exception("curated index: corroboration failed for %s", pid)
+        logger.exception("curated index: corroboration failed")
+    try:  # #1108: decisions journaled in the sidecars back into the DB
+        stats["lesion_link_reviews"] = await db.apply_lesion_link_journal(patient_id=pid)
+    except Exception as exc:
+        logger.warning("curated index: lesion link journal not applied (%s)", type(exc).__name__)
     stats.update(
         status="ok" if not stats["errors"] else "partial",
         documents=len(ids),
         seconds=round(time.monotonic() - t0, 1),
     )
-    logger.info("curated index %s: %s", pid, stats)
+    logger.info("curated index: %s", stats)  # counts and codes only
     return stats
 
 
@@ -1988,7 +2112,7 @@ _CATEGORY_TITLE = {
     "pathology": "Patológia", "genetics": "Genetika", "surgery": "Operácia / zákrok",
     "discharge": "Prepúšťacia správa", "referral": "Odporúčanie", "prescription": "Lieky",
     "chemo_sheet": "Liečba", "reference": "Referenčný materiál", "advocate": "Poznámka advokáta",
-    "transcript": "Prepis návštevy", "other": "Dokument",
+    "transcript": "Prepis návštevy", "video": "Video cvičení", "other": "Dokument",
 }  # fmt: skip
 _ENCOUNTER_KIND = {
     "labs": "lab_draw", "imaging": "imaging", "surgery": "procedure",
@@ -2050,7 +2174,7 @@ async def _link_entities(db, pid: str, doc_id: int, rec) -> dict:
             department_id=dept_id,
         )
     enc_id = None
-    day = rec.document_date.isoformat() if rec.document_date else None
+    day = _lendable_day(rec.metadata, rec.document_date.isoformat() if rec.document_date else None)
     cat = rec.category.value
     if day and org_code and cat not in _NO_ENCOUNTER:
         kind = _ENCOUNTER_KIND.get(cat, "visit")
@@ -2081,6 +2205,17 @@ async def _link_entities(db, pid: str, doc_id: int, rec) -> dict:
             "organization_id": org_id, "department_id": dept_id}  # fmt: skip
 
 
+def _lendable_day(meta, day: str | None) -> str | None:
+    """The document date a fact or an encounter may take: never the printed
+    export stamp of a list export (``doc_date_kind: exported``,
+    ``classify.printed_export_stamp``): that is the date of the snapshot, not
+    of any result or visit, so an item without a date of its own stays
+    undated (``date_missing``) instead of being dated by it."""
+    from oncofiles.curated import classify
+
+    return None if classify.export_dated(meta) else day
+
+
 def _mark_handwritten_pages(facts: list[dict], pages: set[int]) -> None:
     """A rule fact read from a handwritten page is ``unverified`` with reason
     ``handwritten``, exactly as the whole-document rule would make it."""
@@ -2108,19 +2243,23 @@ async def _extract_facts(db, pid: str, doc_id: int, rec, entities: dict, vocab) 
     unreliable = source_reason is not None and not (
         source_reason == "handwritten" and hand_pages is not None
     )
-    day = rec.document_date.isoformat() if rec.document_date else None
-    facts, extractor = extract_lab_facts(
-        rec.pages,
-        vocab,
-        unreliable=unreliable,
-        report_date=day,
-        inline=rec.category.value in INLINE_CATEGORIES,
-        sex=_patient_sex(pid),
-    )
+    day = _lendable_day(rec.metadata, rec.document_date.isoformat() if rec.document_date else None)
+    if rec.category.value == "video":
+        # frame descriptions by the local model (curated/video.py): never a fact
+        facts, extractor = [], "rule:none"
+    else:
+        facts, extractor = extract_lab_facts(
+            rec.pages,
+            vocab,
+            unreliable=unreliable,
+            report_date=day,
+            inline=rec.category.value in INLINE_CATEGORIES,
+            sex=_patient_sex(pid),
+        )
     # Always replace, even with nothing: a document whose new extraction finds
     # no facts must lose the machine rows an older parser version made (#633).
     extractor = extractor or "rule:none"
-    day = rec.document_date.isoformat() if rec.document_date else None
+    day = _lendable_day(rec.metadata, rec.document_date.isoformat() if rec.document_date else None)
     system = "curated_sidecar" if local else "cowork_sidecar"
     if hand_pages is not None and not unreliable:
         _mark_handwritten_pages(facts, set(hand_pages))
@@ -2235,7 +2374,7 @@ async def _index_quietly(db, pid: str) -> bool:
     return True
 
 
-_reocr_jobs: dict[str, dict] = {}
+_reocr_jobs: dict[str, dict] = _JobRegistry()
 
 
 _NOT_OCR = ("application/vnd.google-apps.", "application/vnd.openxmlformats")
@@ -2379,7 +2518,7 @@ async def _reocr_job(
             def _blocking():
                 own = gdrive.dedicated_copy()
                 try:
-                    with local_only("curated re-OCR"):
+                    with local_only("curated re-OCR"), llm_usage.patient_scope(pid):
                         kwargs = dict(dry_run=dry_run, passes=passes, now=datetime.now(UTC),
                                       stop=_stopping.is_set, reader=reread_isolated,
                                       rss_limit_mb=config.REOCR_RSS_LIMIT_MB)  # fmt: skip
@@ -2418,6 +2557,18 @@ def _busy(pid: str) -> bool:
     return _reocr_jobs.get(pid, {}).get("state") == "running" or (
         pid in _runs and _runs[pid].get("state") == "running"
     )
+
+
+def _running_job_kind(pid: str) -> str | None:
+    """The kind of the patient's running job (a code: ``curated_run`` or the
+    job's ``kind``), or None when nothing runs. Never a name or an id."""
+    if pid in _runs and _runs[pid].get("state") == "running":
+        return "curated_run"
+    job = _reocr_jobs.get(pid) or {}
+    if job.get("state") == "running":
+        kind = str(job.get("kind") or "unknown")
+        return kind if _STATUS_KIND_RE.match(kind) else "unknown"
+    return None
 
 
 def _public_job(pid: str) -> dict:
@@ -2468,7 +2619,8 @@ async def _launch(db, pid: str, job: dict, factory, *, dry_run: bool, busy: str)
             reason = str(exc) if isinstance(exc, PreStoreError) else type(exc).__name__
             logger.error("pre-store copy failed for %s (%s): job refused", pid[:8], reason)
             return {"error": f"refused: pre-store copy failed ({reason}); nothing was written"}
-    job["task"] = asyncio.create_task(factory())
+    with llm_usage.patient_scope(pid):  # #1423: the task inherits the attribution
+        job["task"] = asyncio.create_task(factory())
     return _public_job(pid)
 
 
@@ -2757,8 +2909,10 @@ def _reread_one(drive, d: dict, old: list[dict], vocab, *, fingerprint: bool = F
     res.update(summary)  # never raises; job-level warnings come from truncated_passes
     if rr.error or not any(p.strip() for p in rr.pages):
         return {**res, "result": "failed", "error": rr.error or "no text"}
-    new, _ = extract_lab_facts(rr.pages, vocab, report_date=str(d.get("document_date") or "")[:10]
-                               or None, inline=d.get("category") in _REPORT_LIKE)  # fmt: skip
+    day = str(d.get("document_date") or "")[:10] or None
+    day = _lendable_day(d.get("structured_metadata"), day)
+    new, _ = extract_lab_facts(rr.pages, vocab, report_date=day,
+                               inline=d.get("category") in _REPORT_LIKE)  # fmt: skip
     assessment = rv.assess(old, new, rr.pages, old_page_count=len(old_pages))
     res.update({k: len(v) for k, v in assessment.items()}, seconds=rr.seconds,
                parallel=rr.parallel, pages=len(rr.pages), method=rr.method,
@@ -2813,7 +2967,10 @@ async def _reread_job(
                 def _blocking(d=d, old=old):
                     own = gdrive.dedicated_copy()
                     try:
-                        with local_only("curated verify-only re-read"):
+                        with (
+                            local_only("curated verify-only re-read"),
+                            llm_usage.patient_scope(pid),
+                        ):
                             return _reread_one(
                                 DriveOps(own), d, old, vocab, fingerprint=fingerprint and dry_run
                             )
@@ -3038,7 +3195,7 @@ async def _reocr_compare_job(
             def _blocking(d=d):
                 own = gdrive.dedicated_copy()
                 try:
-                    with local_only("curated re-OCR compare"):
+                    with local_only("curated re-OCR compare"), llm_usage.patient_scope(pid):
                         return reocr_compare.compare_one(
                             DriveOps(own), d, vocab, parallel=1, model=model,
                             **({"reasoning_marker": reasoning_marker == "on"}
@@ -3294,6 +3451,8 @@ async def curated_reocr_compare(
 _STATUS_KIND_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 # kinds whose DB row (curated_runs.trigger) the status may fall back to (#667)
 _DB_STATUS_KINDS = ("reocr", "reread")
+# Write jobs persist under a short trigger; read by id with the job kind (q1b ops 2026-12-16).
+_WRITE_ROW_KINDS = {"clinical": "clinical_extract", "lab": "lab_extract"}
 
 
 def _mismatch(kind: str, source: str, other: dict, *, run_row: bool) -> dict:
@@ -3313,21 +3472,81 @@ def _mismatch(kind: str, source: str, other: dict, *, run_row: bool) -> dict:
 async def _status_from_row(db, pid: str, run_row_id: int, kind: str | None) -> dict:
     """One persisted job row by id (#1240): a dry job report (``dry_report``)
     or a re-OCR / re-read row of this patient; any other row, a foreign or
-    unknown id, or another kind is ``state: none`` / ``not_found``."""
+    unknown id, or another kind is ``state: none`` / ``not_found``. A clinical
+    or lab WRITE job row reads as its job kind (``clinical_extract`` /
+    ``lab_extract``), so an older batch is readable after a restart."""
     from oncofiles.curated import dry_report
 
     row = await db.get_curated_run(int(run_row_id), patient_id=pid)
     trigger = (row or {}).get("trigger")
-    row_kind = (
-        ((row or {}).get("report") or {}).get("kind") if trigger == dry_report.TRIGGER else trigger
-    )
+    if trigger == dry_report.TRIGGER:
+        row_kind = ((row or {}).get("report") or {}).get("kind")
+    else:
+        row_kind = _WRITE_ROW_KINDS.get(trigger, trigger)
     if (
         row is None
-        or trigger not in (dry_report.TRIGGER, *_DB_STATUS_KINDS)
+        or trigger not in (dry_report.TRIGGER, *_DB_STATUS_KINDS, *_WRITE_ROW_KINDS)
         or (kind is not None and row_kind != kind)
     ):
         return {"state": "none", "kind": kind, "run_row_id": run_row_id, "result": "not_found"}
     return {"state": row.get("status"), "kind": row_kind, "source": "db", "job": row}
+
+
+def _job_view(job: dict) -> dict:
+    return {k: v for k, v in job.items() if k != "task"}
+
+
+def _kept_job(pid: str, kind: str) -> dict | None:
+    """The patient's last finished job of ``kind`` that a newer job replaced."""
+    kept = (_job_history.get(pid) or {}).get(kind)
+    return _job_view(kept) if isinstance(kept, dict) else None
+
+
+def _superseding(job: dict | None) -> dict:
+    """Kind, state and start of the job that replaced a kept one (codes only)."""
+    job = job or {}
+    kind = str(job.get("kind") or "unknown")
+    return {
+        "kind": kind if _STATUS_KIND_RE.match(kind) else "unknown",
+        "state": job.get("state"),
+        "started_at": job.get("started_at"),
+    }
+
+
+def _registry_status(registry: dict, pid: str, kind: str) -> dict:
+    """Status of a kind held by ``registry`` (``_restoring``): the current
+    record when it is of that kind, else the kept one, else ``none`` /
+    ``kind_mismatch`` like a background job (#1311)."""
+    job = registry.get(pid)
+    if job and job.get("kind") == kind:
+        return _job_view(job)
+    kept = _kept_job(pid, kind)
+    if kept is not None:
+        return kept | {"superseded_by": _superseding(job)}
+    if job:
+        return _mismatch(kind, "memory", job, run_row=False)
+    return {"state": "none", "kind": kind}
+
+
+def _curated_run_status(pid: str) -> dict:
+    """The patient's curated run record in codes only (#1311); its report is
+    read with ``curated_folder_status`` (``ops --status run``)."""
+    run = _runs.get(pid)
+    if not run:
+        return {"state": "none", "kind": CURATED_RUN_KIND, "report_tool": "curated_folder_status"}
+    started = run.get("started")
+    return {
+        "state": run.get("state"),
+        "kind": CURATED_RUN_KIND,
+        "dry_run": run.get("dry_run"),
+        "trigger": run.get("trigger"),
+        "started_at": (
+            datetime.fromtimestamp(started, UTC).isoformat()
+            if isinstance(started, int | float)
+            else None
+        ),
+        "report_tool": "curated_folder_status",
+    }
 
 
 async def reocr_status(
@@ -3349,11 +3568,28 @@ async def reocr_status(
 
     if run_row_id is not None:
         return await _status_from_row(db, pid, run_row_id, kind)
+    if kind == CURATED_RUN_KIND:
+        return _curated_run_status(pid)
+    if kind in RESTORING_KINDS:
+        return _registry_status(_restoring, pid, kind)
     job = _reocr_jobs.get(pid)
+    if kind is not None and not (job and job.get("kind") == kind):
+        kept = _kept_job(pid, kind)
+        if kept is not None:  # #1311: replaced by a newer job of another kind
+            return kept | {"superseded_by": _superseding(job)}
     if kind is not None and kind in dry_report.KINDS and not (job and job.get("kind") == kind):
         row = await db.get_last_dry_report(patient_id=pid, kind=kind)
         if row is not None:
-            return {"state": row.get("status"), "kind": kind, "source": "db", "job": row}
+            out = {"state": row.get("status"), "kind": kind, "source": "db", "job": row}
+            if job and job.get("state") == "running":
+                # The persisted row is an OLDER finished job; another kind runs
+                # now, so the caller must not read the row as the fresh run.
+                out["stale_hint"] = "different_job_running"
+                running = str(job.get("kind") or "unknown")
+                out["running_now"] = {"kind": running if _STATUS_KIND_RE.match(running)
+                                      else "unknown",
+                                      "started_at": job.get("started_at")}  # fmt: skip
+            return out
     if kind is not None:
         if job and job.get("kind") != kind:
             return _mismatch(kind, "memory", job, run_row=False)
@@ -3550,6 +3786,23 @@ _SHADOW_DOC_KEYS = (
     "dates_unchecked_no_dob", "facts_from_content", "facts_from_reasoning", "dropped", "seconds",
     "date_shapes_unverified", *DATE_NULL_KEYS,
 )  # fmt: skip
+# #1363: ``date_mismatch`` by the LLM fact's own date (``shadow_compare``
+# counts, sum = date_mismatch); must equal ``llm_extract.DATE_MISMATCH_KEYS``
+_DATE_MISMATCH_KEYS = (
+    "date_mismatch_no_date", "date_mismatch_document_date", "date_mismatch_report_role",
+    "date_mismatch_unparsed", "date_mismatch_unverified_date", "date_mismatch_printed",
+)  # fmt: skip
+# #1364: value-shift counts of the in-memory reports (``llm_extract.value_shift``)
+_VALUE_SHIFT_KEYS = ("value_shift_suspects", "value_shift_none", "value_shift_ambiguous")
+
+
+def _sum_counts(dicts) -> dict[str, int]:
+    """Sum of ``{code: n}`` dicts, sorted by key. Codes and counts only."""
+    out: dict[str, int] = {}
+    for d in dicts:
+        for k, n in (d or {}).items():
+            out[k] = out.get(k, 0) + int(n or 0)
+    return dict(sorted(out.items()))
 
 
 # ── bounded document-level parallelism of the LLM extractors (#773) ──────
@@ -3611,7 +3864,7 @@ async def _doc_work(db, pid: str, d: dict, make_blocking) -> _DocWork:
         w.final = {**w.entry, "result": "skipped", "error": "no page text"}
         return w
     meta = d.get("structured_metadata") or {}
-    day = str(d.get("document_date") or "")[:10] or None
+    day = _lendable_day(meta, str(d.get("document_date") or "")[:10] or None)
     w.blocking = make_blocking(w.pages, meta, day)
     return w
 
@@ -3739,6 +3992,59 @@ async def _lab_shadow_work(
     return await _doc_work(db, pid, d, make)
 
 
+_TRANSCRIPT_CATEGORY = "transcript"  # ``curated.transcript.CATEGORY``
+
+
+def _span(meta: dict, occurred_at) -> tuple[str, str] | None:
+    """(first day, last day) of a fact: a printed range is its whole window
+    (#826), else its own day; None without a day."""
+    lo, hi = meta.get("date_range_start"), meta.get("date_range_end")
+    day = str(occurred_at or "")[:10]
+    if lo and hi:
+        return str(lo)[:10], str(hi)[:10]
+    if day:
+        return day, day
+    return None
+
+
+def printed_duplicates(facts: list[dict], stored, document_id: int) -> int:
+    """How many coded lab facts a visit transcript yields that a printed value
+    would hide at read time (``_dedupe`` reason ``printed_preferred``, #1495):
+    another document holds a value of the same code that was not spoken, on a
+    day of the spoken fact's span. ``stored`` = the patient's rule / manual
+    facts (``fact_verification_rows``). Counts only; nothing is compared by
+    value (a printed value wins whatever the numbers)."""
+    from oncofiles.curated import transcript
+
+    def meta_of(r) -> dict:
+        m = r.get("metadata")
+        if isinstance(m, dict):
+            return m
+        try:
+            return json.loads(r.get("metadata_json") or "{}") or {}
+        except ValueError:
+            return {}
+
+    printed: dict[str, list[tuple[str, str]]] = {}
+    for r in stored:
+        if r["source_document_id"] == document_id or not r.get("code"):
+            continue
+        m = meta_of(r)
+        if transcript.SOURCE_REASON in (m.get("unverified_reasons") or ()):
+            continue
+        span = _span(m, r.get("occurred_at"))
+        if span:
+            printed.setdefault(r["code"], []).append(span)
+    n = 0
+    for f in facts:
+        span = _span(meta_of(f), f.get("occurred_at"))
+        if not f.get("code") or span is None:
+            continue
+        if any(lo <= span[1] and span[0] <= hi for lo, hi in printed.get(f["code"], ())):
+            n += 1
+    return n
+
+
 def _lab_shadow_entry(w: _DocWork, stored) -> dict:
     """Phase 3 of ONE lab shadow document: extractor + generic verifier output
     compared with the stored rule facts (``stored`` = the patient's
@@ -3766,9 +4072,13 @@ def _lab_shadow_entry(w: _DocWork, stored) -> dict:
     # #814: counts only here (this entry may be persisted by the lab write job);
     # the review list rides only in ``_add_label_review``
     proposals = llm_code_proposals.counts(out.get("code_proposals"))
+    spoken = {}
+    if str(d.get("category") or "") == _TRANSCRIPT_CATEGORY:  # #1495: counts only
+        spoken = {"printed_duplicates": printed_duplicates(out["facts"], stored, d["id"])}
     return {
         **w.entry, "result": "compared", **{k: out[k] for k in _SHADOW_DOC_KEYS},
         **({"code_proposals": proposals} if proposals is not None else {}),
+        **spoken,
         **llm_extract.shadow_compare(
             rows, out["facts"], not_assessed_pages=out["pages_not_assessed"],
             crosscheck_pages=cross,
@@ -3791,6 +4101,47 @@ def _add_label_review(entry: dict, w: _DocWork) -> None:
     if "list" in proposals:  # #814 promotion list: masked labels and codes only
         entry["code_proposal_list"] = proposals["list"]
         entry["code_proposal_list_omitted"] = proposals.get("list_omitted", 0)
+
+
+def _add_evidence_diag(
+    entry: dict, w: _DocWork, stored, rule_evidence, vocab, diag_reasons=None
+) -> None:
+    """Attach the masked per-item evidence diagnostics (#1313 / #1324 follow-up)
+    to a compared lab entry, in place: ``unverified_items_masked`` (each
+    unverified LLM item's page, reason codes, code and masked evidence shape)
+    and ``value_mismatch_masked`` (each value_mismatch pair's masked quotes and
+    units). Masked by ``llm_extract.mask`` (digits → 9, words outside the lab
+    vocabulary → a's). Like ``_add_label_review`` only the in-memory reports
+    of the shadow preview and the scorecard call this; the persisted lab write
+    report never does, and nothing here is logged."""
+    from oncofiles.curated import llm_extract, verifier
+
+    if entry.get("result") != "compared" or w.out is None:
+        return
+    out, d = w.out, w.d
+    facts = out["facts"]
+    items, omitted, by_reason = llm_extract.unverified_items_masked(
+        facts, out.get("evidence_shapes") or [], diag_reasons=diag_reasons
+    )
+    entry["unverified_items_masked"] = items
+    entry["unverified_items_masked_omitted"] = omitted
+    entry["unverified_items_masked_omitted_by_reason"] = by_reason
+    meta = d.get("structured_metadata") or {}
+    rows = [r for r in stored if r["source_document_id"] == d["id"]]
+    cross = verifier.transcription_pages(
+        rows, _source_reason(meta, d.get("category")), [n for n, _ in w.pages],
+        _source_reason_pages(meta),
+    )  # fmt: skip
+    pairs, omitted = llm_extract.value_mismatch_masked(
+        rows, facts, known=llm_extract.known_words(vocab), rule_evidence=rule_evidence,
+        not_assessed_pages=out["pages_not_assessed"], crosscheck_pages=cross,
+    )  # fmt: skip
+    entry["value_mismatch_masked"] = pairs
+    entry["value_mismatch_masked_omitted"] = omitted
+    # #1364: value-shift suspects of the value_mismatch pairs (codes and counts)
+    entry.update(llm_extract.value_shift(
+        rows, facts, not_assessed_pages=out["pages_not_assessed"], crosscheck_pages=cross,
+    ))  # fmt: skip
 
 
 def _proposal_totals(entries: list[dict]) -> dict:
@@ -3823,6 +4174,7 @@ async def _llm_shadow_job(
     reasoning_marker: str | None = None,
     parallel_docs: int | None = None,
     code_proposals: str | None = None,
+    diag_reasons: list[str] | None = None,
 ) -> None:
     """LLM extractor + generic verifier on stored page text, compared with the
     stored rule facts (#714 phase 2a). Writes NOTHING: no facts, no Drive, no
@@ -3846,18 +4198,21 @@ async def _llm_shadow_job(
         # same DOB resolution as the clinical path: context + README (#778)
         births = await _all_birth_dates(db, pid)
         stored = await db.fact_verification_rows(patient_id=pid)
+        # rule evidence + unit for the masked value-mismatch diagnostics (in memory)
+        evidence = await db.fact_evidence_rows(patient_id=pid, document_ids=[d["id"] for d in docs])
         works = [await _lab_shadow_work(db, pid, d, vocab=vocab, births=births, cfg=cfg)
                  for d in docs]  # fmt: skip
         await _extract_documents(works, parallel=parallel)
         report = [_lab_shadow_entry(w, stored) for w in works]
         for w, entry in zip(works, report, strict=True):
             _add_label_review(entry, w)
+            _add_evidence_diag(entry, w, stored, evidence, vocab, diag_reasons)  # in memory only
         done = [r for r in report if r.get("result") == "compared"]
-        totals = {k: sum(r[k] for r in done) for k in
+        totals = {k: sum(int(r.get(k) or 0) for r in done) for k in
                   ("rule_facts", "llm_facts", "llm_machine", "agree", "agree_machine",
                    "parser_crosscheck", "value_mismatch", "date_mismatch", "rule_only",
                    "llm_only", "llm_no_value", "llm_uncoded", "pages_used", "pages_truncated",
-                   "dates_unchecked_no_dob")}  # fmt: skip
+                   "dates_unchecked_no_dob", *_DATE_MISMATCH_KEYS, *_VALUE_SHIFT_KEYS)}  # fmt: skip
         totals["pages_not_assessed"] = sum(len(r["pages_not_assessed"]) for r in done)
         if cfg.code_proposals:
             totals["code_proposals"] = _proposal_totals(done)
@@ -3865,9 +4220,14 @@ async def _llm_shadow_job(
             "dry_run": True, "extractor": llm_extract.EXTRACTOR_VERSION,
             "verifier": verifier.VERIFIER_VERSION,
             "settings": {**cfg.report(), "parallel_docs": parallel, "overrides": overrides},
+            **({"diag_reasons": diag_reasons} if diag_reasons else {}),
             "timing": _timing(started, report, parallel),
             "warnings": llm_extract_call.merge_warnings(done),
-            "totals": totals, "documents": report,
+            "totals": totals,
+            # #1364: code pairs of the value-shift suspects; in memory only
+            # (not a ``dry_report`` top-level key, so never persisted)
+            "value_shift_pairs": _sum_counts(r.get("value_shift_pairs") for r in done),
+            "documents": report,
         })  # fmt: skip
     except Exception as exc:
         logger.exception("llm shadow job failed for %s", pid)
@@ -3888,6 +4248,7 @@ async def curated_llm_extract_preview(
     reasoning_marker: str | None = None,
     parallel_docs: int | None = None,
     code_proposals: str | None = None,
+    diag_reasons: list[str] | None = None,
 ) -> str:
     """SHADOW mode of LLM-first fact extraction (#714): compare, never store.
 
@@ -3925,6 +4286,12 @@ async def curated_llm_extract_preview(
             but always unverified (``code_proposed_by_model``); each document
             lists ``code_proposal_list`` (masked label, proposed code,
             accepted or reason) for promotion to real aliases.
+        diag_reasons: reason codes (e.g. ["evidence_not_found"]) whose items
+            are listed first in each document's masked ``unverified_items_masked``
+            (at most 60 items); null = items interleaved by reason, reasons by
+            frequency descending. ``unverified_items_masked_omitted_by_reason``
+            counts what the cap left out. Validated against the verifier's
+            reason codes; in-memory report only.
         All of these are echoed in the report (``settings``) and refused (error)
         with dry_run=false. The report's ``timing`` has the job's wall-clock
         seconds next to the summed per-page seconds.
@@ -3941,6 +4308,10 @@ async def curated_llm_extract_preview(
         return json.dumps({"error": "disabled by LLM_EXTRACT_SHADOW_DISABLED=true"})
     if not dry_run:
         return json.dumps({"error": "shadow mode only: this tool never writes facts"})
+    from oncofiles.curated.llm_extract import diag_reasons_error
+
+    if err := diag_reasons_error(diag_reasons):
+        return json.dumps({"error": err})
     if not llm.configured():
         return json.dumps({"error": "local model not configured (LOCAL_LLM_BASE_URL/MODEL)"})
     pid = await _resolve_patient_id(patient_slug, ctx)
@@ -3948,28 +4319,48 @@ async def curated_llm_extract_preview(
     ids = list(dict.fromkeys(int(i) for i in (document_ids or [])))[:10]
     if not ids:
         return json.dumps({"error": "document_ids is required"})
-    if _reocr_jobs.get(pid, {}).get("state") == "running" or (
-        pid in _runs and _runs[pid].get("state") == "running"
-    ):
-        return json.dumps({"error": "busy: a run, re-OCR, re-read or shadow job is in progress"})
-    docs = [r for r in await db.curated_reocr_candidates(patient_id=pid) if r["id"] in ids]
-    if not docs:
-        return json.dumps({"status": "nothing to do"})
     from oncofiles.curated.llm_extract import EXTRACTOR_VERSION
 
-    _reocr_jobs[pid] = {
+    if running := _running_job_kind(pid):
+        logger.info("llm shadow preview refused: busy kind=%s", running)
+        return json.dumps({"error": f"busy: {running}"})
+    # Reserve the patient's job slot BEFORE any await (no await between the
+    # busy check and this line), so a job starting during the candidates read
+    # sees busy instead of being overwritten; released on every early return.
+    previous = _reocr_jobs.get(pid)
+    _reocr_jobs[pid] = job = {
         "state": "running", "kind": "llm_shadow", "dry_run": True,
         "extractor": EXTRACTOR_VERSION, "started_at": datetime.now(UTC).isoformat(),
         "overrides": _overrides(thinking, sampling, timeout_s, reasoning_marker, parallel_docs,
                                 code_proposals=code_proposals),
         "parallel_docs": llm_extract_call.parallel_docs(parallel_docs),
-        "documents": [{"document_id": d["id"], "category": d.get("category")} for d in docs],
+        "documents": [],
     }  # fmt: skip
-    _reocr_jobs[pid]["task"] = asyncio.create_task(
-        _llm_shadow_job(db, pid, docs, thinking=thinking, sampling=sampling,
-                        timeout_s=timeout_s, reasoning_marker=reasoning_marker,
-                        parallel_docs=parallel_docs, code_proposals=code_proposals)
-    )  # fmt: skip
+
+    def release() -> None:
+        if _reocr_jobs.get(pid) is not job:
+            return
+        if previous is not None:
+            _reocr_jobs[pid] = previous
+        else:
+            _reocr_jobs.pop(pid, None)
+
+    try:
+        docs = [r for r in await db.curated_reocr_candidates(patient_id=pid) if r["id"] in ids]
+    except Exception:
+        release()
+        raise
+    if not docs:
+        release()
+        return json.dumps({"status": "nothing to do"})
+    job["documents"] = [{"document_id": d["id"], "category": d.get("category")} for d in docs]
+    with llm_usage.patient_scope(pid):  # #1423 attribution
+        _reocr_jobs[pid]["task"] = asyncio.create_task(
+            _llm_shadow_job(db, pid, docs, thinking=thinking, sampling=sampling,
+                            timeout_s=timeout_s, reasoning_marker=reasoning_marker,
+                            parallel_docs=parallel_docs, code_proposals=code_proposals,
+                            diag_reasons=diag_reasons)
+        )  # fmt: skip
     return json.dumps(
         {k: v for k, v in _reocr_jobs[pid].items() if k != "task"}, ensure_ascii=False
     )
@@ -3990,7 +4381,7 @@ async def _all_birth_dates(db, pid: str) -> set[str]:
 
         await patient_context.load_from_db(db.db, pid)
     except Exception:
-        logger.warning("llm extract: patient context not loaded for %s", pid)
+        logger.warning("llm extract: patient context not loaded")
     if pid not in _readme_births:
         try:
             from oncofiles.curated import indexer
@@ -4010,7 +4401,7 @@ async def _all_birth_dates(db, pid: str) -> set[str]:
 
                 _readme_births[pid] = set(await asyncio.to_thread(_blocking))
         except Exception:
-            logger.warning("llm extract: README birth dates not read for %s", pid)
+            logger.warning("llm extract: README birth dates not read")
     return set(_birth_dates(pid)) | _readme_births.get(pid, set())
 
 
@@ -4223,6 +4614,8 @@ async def _clinical_job(
         if write
         else None
     )
+    if row_id is not None:
+        job["run_row_id"] = row_id  # read an older batch by id
     report: list[dict] = []
     births: set[str] = set()
     try:
@@ -4250,7 +4643,21 @@ async def _clinical_job(
                         report.append(entry)
                         w.consumed.set()
                         continue
-                    day = str(d.get("document_date") or "")[:10] or None
+                    if not write:
+                        # masked per-item diagnostics: in-memory preview report
+                        # only (not in dry_report.DOC_KEYS), never logged, never
+                        # in a write job's report
+                        masked, omitted, by_reason = lx.unverified_items_masked(
+                            out.get("items") or [], w.pages, lx.clinical_known_words(vocab)
+                        )
+                        entry.update(
+                            unverified_items_masked=masked,
+                            unverified_items_masked_omitted=omitted,
+                            unverified_items_masked_omitted_by_reason=by_reason,
+                        )
+                    day = _lendable_day(
+                        d.get("structured_metadata"), str(d.get("document_date") or "")[:10] or None
+                    )
                     if replace and out["pages_not_assessed"]:
                         _replace_kept(entry, "page_not_assessed", write=write)
                     elif replace and not write:  # read only: what a replace would remove
@@ -4309,6 +4716,13 @@ async def _clinical_job(
                     w.consumed.set()
                 for t in tasks:  # a no-op unless the job failed or was cancelled
                     t.cancel()
+            if write and any(r.get("result") == "stored" for r in report):
+                # #1108: lesion rows exist now; journaled decisions find them again
+                try:
+                    await db.apply_lesion_link_journal(patient_id=pid)
+                except Exception as exc:
+                    logger.warning("clinical extraction: lesion link journal not applied (%s)",
+                                   type(exc).__name__)  # fmt: skip
         job.update(state="done", report={
             "dry_run": not write, "extractor": lx.EXTRACTOR_VERSION,
             "verifier": verifier_clinical.CLINICAL_VERIFIER_VERSION, "dob_known": bool(births),
@@ -4499,7 +4913,7 @@ async def _start_clinical(
 
     # The task copies the current context: the WHOLE job (DB writes included,
     # not only the model calls) runs local-only.
-    with local_only("curated clinical extraction"):
+    with local_only("curated clinical extraction"), llm_usage.patient_scope(pid):
         _reocr_jobs[pid]["task"] = asyncio.create_task(
             _clinical_job(
                 db,
@@ -4854,6 +5268,8 @@ _LAB_SUM_KEYS = (
     "pages_used", "pages_truncated", "dates_unchecked_no_dob", *_LAB_GATE_KEYS,
     # the LLM-only buckets: not comparable, but every bucket is summed (#933)
     "llm_no_value", "llm_uncoded",
+    # #1363: date_mismatch by the LLM fact's own date (sum = date_mismatch)
+    *_DATE_MISMATCH_KEYS,
 )  # fmt: skip
 
 
@@ -4965,6 +5381,8 @@ async def _lab_job(
     row_id = (
         await db.insert_curated_run(patient_id=pid, dry_run=False, trigger="lab") if write else None
     )
+    if row_id is not None:
+        job["run_row_id"] = row_id  # read an older batch by id
     report: list[dict] = []
     births: set[str] = set()
     try:
@@ -5174,12 +5592,18 @@ def _auto_patient_reason(pid: str) -> str | None:
     return None
 
 
-def _auto_due(row: dict | None, now: datetime) -> bool:
-    """Does this stage still need a run (no row, or a failed row that is due)?"""
+def _auto_due(row: dict | None, now: datetime, *, in_window: bool = True) -> bool:
+    """Does this stage still need a run (no row, or a failed row that is due)?
+
+    A document indexed before ``AUTO_EXTRACT_SINCE`` (``in_window`` false) runs
+    a stage only while an operator requeued it (``requeued_at``, see
+    ``auto_extract_requeue``)."""
     from oncofiles import auto_extract_loop as ax
 
     if row is None:
-        return True
+        return in_window
+    if not in_window and not row.get("requeued_at"):
+        return False
     if row.get("state") != "failed" or int(row.get("attempts") or 0) >= ax.MAX_ATTEMPTS:
         return False
     return str(row.get("next_attempt_at") or "") <= now.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -5201,7 +5625,7 @@ async def _auto_job(db, pid: str, docs: list[dict], stage: str, *, pre_store: st
         "caller_email_hash": None, "pre_store": pre_store, "parallel_docs": parallel,
         "documents": [{"document_id": d["id"], "category": d.get("category")} for d in docs],
     }  # fmt: skip
-    with local_only("curated auto extraction"):
+    with local_only("curated auto extraction"), llm_usage.patient_scope(pid):
         if stage == "lab":
             await _lab_job(db, pid, docs, write=True, auto=True, auto_parallel=parallel)
         else:
@@ -5263,6 +5687,7 @@ async def _auto_patient(db, pid: str, picked: list[dict], *, pre_store: str, par
     from oncofiles.curated import llm_lanes
 
     ids = {r["document_id"] for r in picked}
+    in_window = {r["document_id"]: bool(r.get("in_window", 1)) for r in picked}
     docs = [d for d in await db.curated_reocr_candidates(patient_id=pid) if d["id"] in ids]
     counts["documents"] += len(docs)
     for stage in ax.STAGES:
@@ -5276,7 +5701,7 @@ async def _auto_patient(db, pid: str, picked: list[dict], *, pre_store: str, par
         for d in docs:
             if stage in ax.stages_for(d.get("category")):
                 row = (await db.auto_extract_states(patient_id=pid, document_id=d["id"])).get(stage)
-                if _auto_due(row, now):
+                if _auto_due(row, now, in_window=in_window.get(d["id"], True)):
                     todo.append(d)
         if not todo:
             continue
@@ -5344,6 +5769,190 @@ async def auto_extract_pass(db) -> Counter:
                                    parallel=cfg.parallel_docs, now=now, counts=counts):  # fmt: skip
             break
     return counts
+
+
+# ── explicit requeue of the automatic stage (#1137 follow-up) ──────────
+#
+# Nothing re-runs a finished automatic stage by itself (the stored extractor
+# version is never compared). After a vocabulary or extractor improvement a
+# maintainer sends chosen documents back with this operator tool; the
+# old-document backfill (documents indexed before AUTO_EXTRACT_SINCE) is a
+# separate, explicit choice per call. Rows only change state (#734).
+
+REQUEUE_MAX_DOCS = 50
+REQUEUE_BACKFILL_MAX = 200
+REQUEUE_REASON_MAX = 200
+
+
+async def _audit_auto_extract_requeue(db, pid: str, out: dict, *, caller_hash) -> None:
+    from oncofiles.models import ActivityLogEntry
+
+    try:
+        await db.insert_activity_log(
+            ActivityLogEntry(
+                patient_id=pid,
+                session_id="auto-extract-requeue",
+                agent_id="mcp",
+                tool_name="auto_extract_requeue",
+                input_summary=json.dumps(
+                    {
+                        "caller_email_hash": caller_hash,
+                        "dry_run": False,
+                        "mode": out.get("mode"),
+                        "stages": out.get("stages"),
+                    }
+                ),  # fmt: skip
+                output_summary=json.dumps({k: out.get(k) for k in ("counts", "remaining")}),
+                duration_ms=0,
+                status="ok",
+                tags='["auto_extract","curated","1137"]',
+            )
+        )
+    except Exception:
+        logger.exception("could not write the activity_log row for an auto extract requeue")
+
+
+async def auto_extract_requeue_for(
+    db, pid: str, *, document_ids: list[int] | None = None, stages=("lab", "clinical"),
+    include_before_since: bool = False, dry_run: bool = True, caller_hash: str | None = None,
+) -> dict:  # fmt: skip
+    """Plan (and with ``dry_run`` false apply) a requeue of the automatic
+    post-filing extraction for ONE patient; see ``auto_extract_requeue``.
+    Returns counts and document ids only."""
+    from oncofiles import auto_extract_loop as ax
+
+    cfg = ax.settings()
+    wanted = tuple(dict.fromkeys(str(x).strip().lower() for x in (stages or ())))
+    if not wanted or any(x not in ax.STAGES for x in wanted):
+        return {"error": "stages must be a non-empty subset of " + ", ".join(ax.STAGES)}
+    out: dict = {"dry_run": dry_run, "stages": list(wanted),
+                 "auto_extract": {"enabled": cfg.enabled, "since": cfg.since}}  # fmt: skip
+    if document_ids is not None:
+        try:
+            ids = list(dict.fromkeys(int(i) for i in document_ids))
+        except (TypeError, ValueError):
+            return {"error": "document_ids must be integers"}
+        if not ids:
+            return {"error": "document_ids is empty"}
+        if len(ids) > REQUEUE_MAX_DOCS:
+            return {"error": f"too many documents: at most {REQUEUE_MAX_DOCS} document_ids "
+                    f"per call, got {len(ids)}"}  # fmt: skip
+        rows, _ = await db.auto_extract_requeue_targets(patient_id=pid, document_ids=ids)
+        missing = sorted(set(ids) - {r["document_id"] for r in rows})
+        if missing:  # another patient's id looks exactly like an unknown one
+            return {"error": "not_found", "document_ids": missing,
+                    "message": "nothing was changed"}  # fmt: skip
+        out["mode"] = "documents"
+        remaining = 0
+    else:
+        if not include_before_since:
+            return {"error": "document_ids is required; the old-document backfill needs "
+                    "include_before_since=true (a maintainer decision per call)"}  # fmt: skip
+        if cfg.since is None:
+            return {"error": "since_missing: AUTO_EXTRACT_SINCE is unset or unreadable, so "
+                    "'filed before it' is undefined; nothing was changed"}  # fmt: skip
+        rows, total = await db.auto_extract_requeue_targets(
+            patient_id=pid, before=cfg.since, limit=REQUEUE_BACKFILL_MAX
+        )
+        out["mode"] = "backfill_before_since"
+        remaining = max(0, total - len(rows))
+    per_stage = {st: {"requeue": [], "insert": []} for st in wanted}
+    not_curated: list[int] = []
+    not_applicable: list[int] = []
+    items: list[tuple[int, str]] = []
+    for r in rows:
+        doc_id = int(r["document_id"])
+        if not r.get("curated"):
+            not_curated.append(doc_id)
+            continue
+        stages_here = [st for st in wanted if st in ax.stages_for(r.get("category"))]
+        if not stages_here:
+            not_applicable.append(doc_id)
+            continue
+        existing = await db.auto_extract_states(patient_id=pid, document_id=doc_id)
+        for st in stages_here:
+            per_stage[st]["requeue" if st in existing else "insert"].append(doc_id)
+            items.append((doc_id, st))
+    out["per_stage"] = {st: {"requeue": len(v["requeue"]), "insert": len(v["insert"]),
+                             "document_ids": sorted(set(v["requeue"] + v["insert"]))}
+                        for st, v in per_stage.items()}  # fmt: skip
+    out["not_curated"] = not_curated
+    out["not_applicable"] = not_applicable
+    out["remaining"] = remaining
+    out["counts"] = {
+        "documents": len({d for d, _ in items}),
+        "stage_rows": len(items),
+        "not_curated": len(not_curated),
+        "not_applicable": len(not_applicable),
+    }
+    if dry_run:
+        out["result"] = "previewed"
+        return out
+    if reason := patient_work_reason(pid):
+        return {**out, "error": "busy", "reason": reason, "message": "nothing was changed"}
+    applied = await db.requeue_auto_extract(patient_id=pid, items=items) if items else {
+        "requeued": 0, "inserted": 0}  # fmt: skip
+    out["counts"].update(applied)
+    out["result"] = "requeued"
+    # counts only: the patient is in the activity_log row, not the log line
+    logger.info("auto_extract requeue: %s", out["counts"])
+    await _audit_auto_extract_requeue(db, pid, out, caller_hash=caller_hash)
+    return out
+
+
+async def auto_extract_requeue(
+    ctx: Context,
+    patient_slug: str,
+    document_ids: list[int] | None = None,
+    stages: list[str] | None = None,
+    include_before_since: bool = False,
+    dry_run: bool = True,
+    reason: str = "",
+) -> str:
+    """ADMIN: send curated documents back to the automatic post-filing
+    extraction (#1137), e.g. after a vocabulary or extractor improvement.
+
+    Nothing re-runs a finished automatic stage by itself; this is the explicit
+    way. With ``document_ids`` (at most 50): those documents of THIS patient
+    (an id of another patient is ``not_found`` and nothing changes). Without
+    them the call is refused unless ``include_before_since=true``, which takes
+    the patient's curated documents indexed before AUTO_EXTRACT_SINCE that the
+    automatic stage never touched (at most 200 per call, ``remaining`` says
+    how many more): the old-document backfill, a maintainer decision per call.
+
+    Each applicable stage (``stages``, default lab and clinical; a stage the
+    document's category does not get is skipped) is set to state ``failed``,
+    code ``requeued``, attempts 0, due now; a missing row is inserted. No row
+    is ever deleted. The loop still runs only with AUTO_EXTRACT_ENABLED=true
+    and still waits while the patient is busy. Dry run (default) reports
+    counts per stage and the document ids; a real run (dry_run=false) needs
+    ``reason`` (at most 200 characters, never stored or logged), is refused
+    while any curated work of the patient runs, and writes one activity_log
+    row (counts, stages, caller hash). ``patient_slug`` is required.
+    """
+    from oncofiles.tools._helpers import _require_admin_or_raise
+
+    try:
+        _require_admin_or_raise("auto_extract_requeue")
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)})
+    if not (patient_slug or "").strip():
+        return json.dumps({"error": "patient_slug is required"})
+    reason = (reason or "").strip()
+    if not dry_run:
+        if not reason:
+            return json.dumps({"error": "reason is required with dry_run=false"})
+        if len(reason) > REQUEUE_REASON_MAX:
+            return json.dumps({"error": f"reason is too long: at most {REQUEUE_REASON_MAX} "
+                               "characters"})  # fmt: skip
+    pid = await _resolve_patient_id(patient_slug, ctx)
+    out = await auto_extract_requeue_for(
+        _get_db(ctx), pid, document_ids=document_ids,
+        stages=tuple(stages) if stages is not None else ("lab", "clinical"),
+        include_before_since=bool(include_before_since), dry_run=bool(dry_run),
+        caller_hash=caller_email_hash(_caller_email()),
+    )  # fmt: skip
+    return json.dumps(out, ensure_ascii=False, default=str)
 
 
 async def curated_lab_extract(
@@ -5467,7 +6076,10 @@ async def curated_lab_extract(
     from oncofiles.cloud_guard import local_only
 
     # the WHOLE job (DB writes included, not only the model calls) runs local-only
-    with local_only("curated LLM lab write" if write else "curated LLM lab preview"):
+    with (
+        local_only("curated LLM lab write" if write else "curated LLM lab preview"),
+        llm_usage.patient_scope(pid),
+    ):
         job["task"] = asyncio.create_task(
             _lab_job(
                 db, pid, docs, write=write, thinking=thinking, sampling=sampling,
@@ -5567,6 +6179,8 @@ async def _scorecard_job(
     model: str | None = None,
     reasoning_effort: str | None = None,
     code_proposals: str | None = None,
+    imaging_crop: str | None = None,
+    diag_reasons: list[str] | None = None,
 ) -> None:
     """Run the existing extractors + verifiers over a fixed document set and
     score them (#773). DRY RUN: no facts, no Drive; the only write is the
@@ -5594,6 +6208,10 @@ async def _scorecard_job(
     cfg = llm_extract_call.settings(thinking, sampling, timeout_s, reasoning_marker,
                                     model=model, reasoning_effort=reasoning_effort,
                                     code_proposals=code_proposals)  # fmt: skip
+    if imaging_crop is not None:  # #1137 v21, this dry job only
+        cfg = dataclasses.replace(cfg, imaging_crop=imaging_crop == "on")
+    crop_on = lx.IMAGING_CROP_DEFAULT if imaging_crop is None else imaging_crop == "on"
+    clinical_version = lx.extractor_version(crop_on)
     parallel = llm_extract_call.parallel_docs(parallel_docs)
     cards: list[dict] = []
     stopped = False
@@ -5601,6 +6219,9 @@ async def _scorecard_job(
         births = await _all_birth_dates(db, pid)
         vocab = Vocabulary.from_rows(await db.fact_code_vocabulary())
         stored = await db.fact_verification_rows(patient_id=pid) if lab_docs else []
+        evidence = (await db.fact_evidence_rows(patient_id=pid,
+                                                document_ids=[d["id"] for d in lab_docs])
+                    if lab_docs else {})  # fmt: skip
         plan = [("clinical", d) for d in clinical_docs] + [("lab", d) for d in lab_docs]
         # phase 1 (event loop, DB one call at a time): every document's page text
         works = []
@@ -5616,6 +6237,9 @@ async def _scorecard_job(
             else:
                 entry = _lab_shadow_entry(w, stored)
                 _add_label_review(entry, w)  # in-memory card only; never persisted
+                _add_evidence_diag(
+                    entry, w, stored, evidence, vocab, diag_reasons
+                )  # in-memory card
                 cards.append(scorecard.lab_card(entry))
         stopped = any(w.stopped or (w.final or {}).get("error") == "stopping" for w in works)
         stopped = stopped or _stopping.is_set()  # a stop inside a document: pages unread
@@ -5627,7 +6251,7 @@ async def _scorecard_job(
         prev_report = (prev or {}).get("report") or {}
         versions = scorecard.versions(
             extractor=llm_extract.EXTRACTOR_VERSION, verifier=verifier.VERIFIER_VERSION,
-            clinical_extractor=lx.EXTRACTOR_VERSION,
+            clinical_extractor=clinical_version,
             clinical_verifier=verifier_clinical.CLINICAL_VERIFIER_VERSION,
             # #1162: a routed extraction model is another definition, like an override
             model=model if model is not None else _extract_route_label(),
@@ -5640,21 +6264,27 @@ async def _scorecard_job(
         job.update(state="done", report={
             "dry_run": True, "scorecard": scorecard.SCORECARD_VERSION, "label": label,
             "partial": stopped, "versions": versions,
-            "extractors": {"clinical": lx.EXTRACTOR_VERSION,
+            "extractors": {"clinical": clinical_version,
                            "clinical_verifier": verifier_clinical.CLINICAL_VERIFIER_VERSION,
                            "lab": llm_extract.EXTRACTOR_VERSION,
                            "lab_verifier": verifier.VERIFIER_VERSION},
             "settings": {**cfg.report(), "parallel_docs": parallel,
+                         "imaging_crop": "on" if crop_on else "off",
                          "model": model or _extract_route_label() or llm.model_id(),
                          "reasoning_effort": reasoning_effort or llm.DEFAULT_REASONING_EFFORT,
-                         "overrides": _overrides(thinking, sampling, timeout_s, reasoning_marker,
-                                                 parallel_docs, model, reasoning_effort,
-                                                 code_proposals)},
+                         "overrides": {**_overrides(thinking, sampling, timeout_s,
+                                                    reasoning_marker, parallel_docs, model,
+                                                    reasoning_effort, code_proposals),
+                                       **({"imaging_crop": imaging_crop}
+                                          if imaging_crop is not None else {})}},
             "totals": totals,
             "compared_to": {"row_id": prev["id"], "label": prev_report.get("label"),
                             "finished_at": prev.get("finished_at")} if prev else None,
             # never a delta or a regression flag across versions (#826)
             **scorecard.compare(prev_report if prev else None, versions, totals),
+            # #1364: code pairs of the value-shift suspects; in memory only
+            # (``scorecard.persisted`` keeps totals, whose counts suffice)
+            "value_shift_pairs": scorecard.value_shift_pairs(cards),
             "documents": cards,
         })  # fmt: skip
     except Exception as exc:
@@ -5692,6 +6322,8 @@ async def curated_extraction_scorecard(
     model: str | None = None,
     reasoning_effort: str | None = None,
     code_proposals: str | None = None,
+    imaging_crop: str | None = None,
+    diag_reasons: list[str] | None = None,
 ) -> str:
     """DRY RUN extraction scorecard (#773): measure the LOCAL-model extractors
     on a fixed set of curated documents, as counts and codes only.
@@ -5757,6 +6389,16 @@ async def curated_extraction_scorecard(
             lab documents of this job (#814, see curated_llm_extract_preview).
             While effectively on, ``versions.code_proposals`` is "on" (another
             definition) and ``totals.code_proposals`` sums the counts.
+        imaging_crop: "on" | "off" | null (#1137 v21, this dry job only): the
+            clinical extractor's imaging crop with its whole-page fallback.
+            null = the deployed default (``LLM_CLINICAL_IMAGING_CROP``, off =
+            the v19 request). ``versions.clinical_extractor_version`` is the
+            version of the request the job sent (v21 with the crop), so a v19
+            baseline is another definition; echoed in ``settings``.
+        diag_reasons: reason codes whose items lead each lab card's masked
+            ``unverified_items_masked`` (see curated_llm_extract_preview);
+            null = interleaved by reason. In-memory cards only; not a
+            definition change.
     """
     from oncofiles import config
     from oncofiles.curated import llm, llm_extract_call
@@ -5771,6 +6413,13 @@ async def curated_extraction_scorecard(
         reasoning_effort,
         code_proposals,
     )
+    from oncofiles.curated.llm_extract import diag_reasons_error
+
+    if err := diag_reasons_error(diag_reasons):
+        return json.dumps({"error": err})
+    if imaging_crop is not None and imaging_crop not in ("on", "off"):
+        return json.dumps({"error": f"imaging_crop must be 'on', 'off' or null, "
+                           f"got {imaging_crop!r}"})  # fmt: skip
     for name, value in (("label", label), ("compare_to_label", compare_to_label)):
         if value is not None and not _SCORECARD_LABEL.fullmatch(str(value)):
             return json.dumps({"error": f"{name} must be 1-60 letters, digits or . _ : - "
@@ -5830,7 +6479,7 @@ async def curated_extraction_scorecard(
     from oncofiles.cloud_guard import local_only
 
     # The task copies the current context: the WHOLE job runs local-only.
-    with local_only("curated extraction scorecard"):
+    with local_only("curated extraction scorecard"), llm_usage.patient_scope(pid):
         job["task"] = asyncio.create_task(
             _scorecard_job(
                 db, pid, clinical_docs, lab_docs, row_id=row_id, label=label,
@@ -5838,6 +6487,7 @@ async def curated_extraction_scorecard(
                 thinking=thinking, sampling=sampling, timeout_s=timeout_s,
                 reasoning_marker=reasoning_marker, parallel_docs=parallel_docs,
                 model=model, reasoning_effort=reasoning_effort, code_proposals=code_proposals,
+                imaging_crop=imaging_crop, diag_reasons=diag_reasons,
             )
         )  # fmt: skip
     return json.dumps(_public_job(pid), ensure_ascii=False)
@@ -6152,7 +6802,7 @@ async def curated_classify_scorecard(
     job["run_row_id"] = row_id
     from oncofiles.cloud_guard import local_only
 
-    with local_only("curated classification scorecard"):
+    with local_only("curated classification scorecard"), llm_usage.patient_scope(pid):
         job["task"] = asyncio.create_task(
             _classify_scorecard_job(
                 db, pid, docs, row_id=row_id, label=label, compare_to_label=compare_to_label,
@@ -6325,6 +6975,12 @@ async def _chat_question_set(db, pid: str, question_set: str):
         # #1020: q05 / q06 expectations from the patient's own data
         planned = await db.planned_rows(patient_id=pid, from_day=today, limit=1)
         pages = await db.page_texts_like(patient_id=pid, patterns=chs.BLOOD_GROUP_LIKE)
+        # #1353: q15 asks for the exercise program (newest prescription first)
+        exercise_rows = await db.list_exercise_prescriptions(patient_id=pid, limit=50)
+        exercise_doc = next(
+            (r["source_document_id"] for r in exercise_rows if r.get("source_document_id")),
+            None,
+        )
         return chs.build_default(
             catalog,
             institutions,
@@ -6333,6 +6989,7 @@ async def _chat_question_set(db, pid: str, question_set: str):
             today=today,
             planned_ahead=len(planned),
             blood_group_on_record=chs.mentions_blood_group(pages),
+            exercise_document_id=exercise_doc,
         )
     return await asyncio.to_thread(chs.load_file, question_set)
 
@@ -6449,7 +7106,7 @@ async def curated_chat_scorecard(
     job["run_row_id"] = row_id
     from oncofiles.cloud_guard import local_only
 
-    with local_only("curated chat scorecard"):
+    with local_only("curated chat scorecard"), llm_usage.patient_scope(pid):
         job["task"] = asyncio.create_task(
             _chat_scorecard_job(
                 db, pid, qset, row_id=row_id, label=label, compare_to_label=compare_to_label,
@@ -6469,7 +7126,11 @@ async def curated_reocr_status(
 
     ``kind`` (e.g. ``reocr``, ``classify_scorecard``; #1067): answer only for a
     job of that kind; another job (in memory or the last re-OCR row) gives
-    ``state: none`` with ``result: kind_mismatch`` and that job's kind.
+    ``state: none`` with ``result: kind_mismatch`` and that job's kind. Every
+    kind in ``STATUS_KINDS`` is accepted (#1311: also the automatic
+    ``auto_lab`` / ``auto_clinical``, the restore / confirm slots and
+    ``curated_run``); a finished job a newer one replaced still answers, with
+    ``superseded_by``. Any other kind: ``unknown kind``.
     A finished dry ``clinical_preview`` / ``lab_preview`` / ``llm_shadow`` job
     survives a deploy as a persisted report (#1240, codes and counts only),
     returned when memory has no job of that kind.
@@ -6480,12 +7141,122 @@ async def curated_reocr_status(
             id is in the job (``run_row_id``) once its report is persisted."""
     if kind is not None and not _STATUS_KIND_RE.match(kind):
         return json.dumps({"error": "invalid kind"})
+    if kind is not None and kind not in STATUS_KINDS:  # #1311: one list of job kinds
+        return json.dumps({"error": "unknown kind", "kinds": sorted(STATUS_KINDS)})
     if run_row_id is not None and (isinstance(run_row_id, bool) or not isinstance(run_row_id, int)
                                    or run_row_id < 1):  # fmt: skip
         return json.dumps({"error": "invalid run_row_id"})
     pid = await _resolve_patient_id(patient_slug, ctx)
     out = await reocr_status(_get_db(ctx), pid, kind, run_row_id)
     return json.dumps(out, ensure_ascii=False, default=str)
+
+
+SCORECARD_KINDS = ("extraction", "classification", "chat")
+SCORECARD_REPORT_MAX_LIMIT = 50
+
+
+def _scorecard_kind(report: dict | None) -> str | None:
+    """A row's kind; a finished row without one is an extraction scorecard
+    (#773); a row with no report yet (running, cut) has none."""
+    if not isinstance(report, dict):
+        return None
+    return report.get("kind") or "extraction"
+
+
+def _scorecard_summary(row: dict) -> dict:
+    """One listing line: ids, status, times, kind, label and the gate; the
+    totals only by their key names (the full report: call with ``label``)."""
+    report = row.get("report") if isinstance(row.get("report"), dict) else None
+    totals = (report or {}).get("totals")
+    gate = (report or {}).get("gate")
+    if gate is None and isinstance(totals, dict):
+        gate = totals.get("gate")  # the extraction scorecard keeps it in its totals
+    return {
+        "id": row.get("id"),
+        "status": row.get("status"),
+        "started_at": row.get("started_at"),
+        "finished_at": row.get("finished_at"),
+        "kind": _scorecard_kind(report),
+        "label": (report or {}).get("label"),
+        "partial": (report or {}).get("partial"),
+        "gate": gate,
+        "totals_keys": sorted(totals) if isinstance(totals, dict) else None,
+    }
+
+
+async def curated_scorecard_report(
+    ctx: Context,
+    patient_slug: str,
+    label: str | None = None,
+    kind: str | None = None,
+    limit: int = 10,
+) -> str:
+    """Read stored scorecards of ONE patient (#773). Read-only, admin only.
+
+    With ``label``: every stored scorecard row whose label equals it exactly,
+    newest first: ``{"label", "rows": [{id, status, started_at, finished_at,
+    kind, label, report}]}``; ``report`` is the stored summary as-is (label,
+    settings, versions, totals, gate, delta: counts and codes only, through
+    the same redaction as every curated run reader). Without ``label``: the
+    newest ``limit`` (1-50) scorecard rows as ``{"rows": [{id, status,
+    started_at, finished_at, kind, label, partial, gate, totals_keys}]}``.
+    Interrupted and failed rows are listed too (a cut row has no report:
+    kind and label null). Writes nothing.
+
+    Args:
+        patient_slug: the patient (required).
+        label: exact scorecard label, e.g. "before-1025".
+        kind: "extraction" (also rows without a kind), "classification" or
+            "chat"; null = every kind.
+        limit: rows to return (1-50, default 10).
+    """
+    from oncofiles.tools._helpers import _require_admin_or_raise
+
+    try:
+        _require_admin_or_raise("curated_scorecard_report")
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)})
+    if not (patient_slug or "").strip():
+        return json.dumps({"error": "patient_slug is required"})
+    if label is not None and not _SCORECARD_LABEL.fullmatch(str(label)):
+        return json.dumps({"error": "label must be 1-60 letters, digits or . _ : - "
+                           "(starting with a letter or digit)"})  # fmt: skip
+    if kind is not None and kind not in SCORECARD_KINDS:
+        return json.dumps({"error": f"kind must be one of {', '.join(SCORECARD_KINDS)}"})
+    if (
+        isinstance(limit, bool)
+        or not isinstance(limit, int)
+        or not 1 <= limit <= SCORECARD_REPORT_MAX_LIMIT
+    ):
+        return json.dumps({"error": f"limit must be an int, 1-{SCORECARD_REPORT_MAX_LIMIT}"})
+    pid = await _resolve_patient_id(patient_slug, ctx)
+    db = _get_db(ctx)
+    if label is not None:
+        rows = await db.list_scorecards(
+            patient_id=pid, label=label, kind=kind, limit=SCORECARD_REPORT_MAX_LIMIT
+        )
+        out = {
+            "label": label,
+            "rows": [
+                {
+                    "id": r.get("id"),
+                    "status": r.get("status"),
+                    "started_at": r.get("started_at"),
+                    "finished_at": r.get("finished_at"),
+                    "kind": _scorecard_kind(r.get("report")),
+                    "label": label,
+                    "report": r.get("report"),
+                }
+                for r in rows
+            ],
+        }
+        if not rows:
+            out["result"] = "not_found"
+        return json.dumps(out, ensure_ascii=False, default=str)
+    rows = await db.list_scorecards(patient_id=pid, kind=kind, limit=limit)
+    return json.dumps(
+        {"rows": [_scorecard_summary(r) for r in rows]}, ensure_ascii=False, default=str
+    )
 
 
 RESTORE_REASON_MAX = 200
@@ -6993,6 +7764,41 @@ async def journal_fact_review(db, pid: str, result: dict, agent_user: str) -> st
     except Exception as exc:  # the row stays pending; the loop retries
         logger.warning("fact review journal: drain failed (%s)", type(exc).__name__)
     state = await db.fact_review_outbox_state(row_id, patient_id=pid)
+    return "written" if state == "written" else "pending"
+
+
+async def journal_lesion_link_review(db, pid: str, review_id: int, agent_user: str) -> str | None:
+    """After a committed ``confirm_lesion_link`` decision (#1108): queue it for
+    the sidecar of the LATER lesion's document (key ``lesion_link_review``)
+    through the ``fact_review_outbox`` and try to write it now.
+
+    None when that document is not a curated mirror row with a sidecar (the
+    decision stands in the DB only, as before), else ``written`` / ``pending``
+    / ``skipped`` like :func:`journal_fact_review`."""
+    from oncofiles.curated import fact_review_journal as fj
+
+    row = await db.lesion_link_review_row(review_id, patient_id=pid)
+    if row is None:
+        return None
+    doc_id = int(row["later_document_id"])
+    if _journal_sidecar(await db.get_document(doc_id, patient_id=pid)) is None:
+        return None
+    entry = fj.make_lesion_entry(
+        link_id=row["link_uuid"], earlier_key=row["earlier_key"], later_key=row["later_key"],
+        decision=row["decision"], proposed_as=row["proposed_as"],
+        match_reason=row.get("match_reason"),
+        at=fj.normalise_at(row.get("created_at"))
+        or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        by=fj.by_of(agent_user),
+    )  # fmt: skip
+    if entry is None:
+        return "skipped"
+    outbox_id = await db.enqueue_fact_review(patient_id=pid, document_id=doc_id, entry=entry)
+    try:
+        await drain_fact_review_outbox(db, pid)
+    except Exception as exc:  # the row stays pending; the loop retries
+        logger.warning("lesion link journal: drain failed (%s)", type(exc).__name__)
+    state = await db.fact_review_outbox_state(outbox_id, patient_id=pid)
     return "written" if state == "written" else "pending"
 
 
@@ -7524,6 +8330,346 @@ async def curated_promote_candidates(
     return json.dumps(out, ensure_ascii=False, default=str)
 
 
+# ── read the audio of filed videos (#1353 phase 5) ──────────────────────
+
+VIDEO_AUDIO_KIND = "video_audio"
+VIDEO_AUDIO_MAX_DOCS = 10  # videos whose audio one call reads
+VIDEO_AUDIO_SCAN_MAX = 200  # sidecars one automatic selection checks
+
+
+async def _video_audio_rows(db, pid: str, document_ids: list[int] | None):
+    """(candidates, refused entries). Explicit ids: each one a candidate or a
+    refusal (``not_found`` also for another patient's id: the query is
+    SQL-scoped); none: every curated video row with a sidecar."""
+    from oncofiles.curated import video
+
+    rows = {}
+    for r in await db.curated_reocr_candidates(patient_id=pid):
+        cur = (r.get("structured_metadata") or {}).get("curated") or {}
+        rows[r["id"]] = {
+            "document_id": r["id"], "filename": r.get("filename") or "",
+            "gdrive_id": r.get("gdrive_id"), "sidecar_id": cur.get("sidecar_id"),
+            "video": r.get("category") == video.CATEGORY,
+            "explicit": bool(document_ids),
+        }  # fmt: skip
+    if not document_ids:
+        found = [r for r in rows.values() if r["video"] and r["sidecar_id"] and r["gdrive_id"]]
+        return found, []
+    docs, refused = [], []
+    for doc_id in dict.fromkeys(document_ids):
+        row = rows.get(doc_id)
+        code = (
+            "not_found" if row is None
+            else "not_a_video" if not row["video"]
+            else "no_sidecar" if not (row["sidecar_id"] and row["gdrive_id"])
+            else None
+        )  # fmt: skip
+        if code:
+            refused.append({"document_id": doc_id, "result": "refused", "code": code})
+        else:
+            docs.append(row)
+    return docs, refused
+
+
+def _video_audio_work(own, docs: list[dict], *, dry_run: bool, today, stop) -> dict:
+    """The Drive and model work of one call on ``own``: a ``dedicated_copy()``
+    that the caller's ``_blocking`` worker made and closes (#579), in that
+    worker thread (no DB).
+
+    Per candidate: the sidecar is read and checked (``video_audio.refusal``);
+    a dry run stops there (``would_read``, ``audio_transcript`` = the
+    sidecar's current value). Once the audio was read, ``audio_transcript``
+    is the reading's state (``done``, ``no_speech_audio``, ``no_audio`` or
+    ``failed:<code>``, the last never written) and ``audio_transcript_before``
+    the sidecar's value before the call. A real run downloads the video
+    into an anonymous temp file, reads its audio (``video.transcribe_audio``,
+    the frames are never described again) and writes the sidecar once
+    (``video_audio.write``: read again first, key-only front matter + the new
+    section, read back). A failed reading is never written; a failure that
+    holds for every video (``asr.STOP_CODES``) or a Drive error stops the call.
+    Codes and counts only."""
+    from oncofiles.cloud_guard import local_only
+    from oncofiles.curated import asr, llm_lanes, video, video_audio
+    from oncofiles.curated.drive_ops import DownloadTooLargeError, DriveOps
+
+    entries: list[dict] = []
+    skipped: Counter = Counter()
+    updated: list[int] = []
+    picked = remaining = scanned = 0
+    stopped = None
+    try:
+        with local_only("curated video audio"):
+            ops = DriveOps(own)
+            with contextlib.nullcontext() if dry_run else own.contract_writes():
+                for doc in docs:
+                    explicit = doc["explicit"]
+                    entry = {"document_id": doc["document_id"]}
+                    if stopped is not None or stop():
+                        stopped = stopped or "stopping"
+                        if explicit:
+                            entries.append({**entry, "result": "not_tried", "code": stopped})
+                        else:
+                            skipped["not_tried"] += 1
+                        continue
+                    if not explicit and scanned >= VIDEO_AUDIO_SCAN_MAX:
+                        skipped["not_checked"] += 1
+                        continue
+                    scanned += 1
+                    try:
+                        text = ops.download(doc["sidecar_id"]).decode("utf-8")
+                        code = video_audio.refusal(text, explicit=explicit)
+                    except UnicodeDecodeError:
+                        text, code = "", "sidecar_unreadable"
+                    if code:
+                        if explicit:
+                            entries.append({**entry, "result": "refused", "code": code})
+                        else:
+                            skipped[code] += 1
+                        continue
+                    if picked >= VIDEO_AUDIO_MAX_DOCS:
+                        remaining += 1
+                        continue
+                    picked += 1
+                    entry["audio_transcript"] = video_audio.state_of(text)
+                    entries.append(entry)
+                    if dry_run:
+                        entry["result"] = "would_read"
+                        continue
+                    llm_lanes.yield_to_interactive()
+                    with video.temp_file() as fh:
+                        try:
+                            ops.download_to(doc["gdrive_id"], fh, max_bytes=video.max_bytes())
+                        except DownloadTooLargeError:
+                            entry.update(result="refused", code="video_too_large")
+                            continue
+                        info = video.read_container(fh, doc["filename"])
+                        if info is None:
+                            entry.update(result="refused", code="not_a_container")
+                            continue
+                        reading = video.transcribe_audio(fh, info)
+                    # the entry reports the state this reading produced (what a write
+                    # sets, or failed:<code>), never the pre-run sidecar value
+                    entry["audio_transcript_before"] = entry["audio_transcript"]
+                    entry["audio_transcript"] = entry["state"] = reading.state
+                    if (failed := reading.failed_code) is not None:
+                        entry.update(result="failed", code=failed)
+                        if failed in asr.STOP_CODES:
+                            stopped = failed
+                        continue
+                    try:
+                        video_audio.write(
+                            ops, doc["sidecar_id"], text, reading,
+                            recorded=video.recorded_at(info, today), explicit=explicit,
+                        )  # fmt: skip
+                    except video_audio.AudioRefusedError as exc:
+                        entry.update(result="refused", code=exc.code)
+                        continue
+                    entry.update(result="updated", segments=len(reading.segments))
+                    if reading.truncated:
+                        entry["truncated"] = reading.truncated
+                    updated.append(doc["document_id"])
+    except Exception as exc:  # a Drive error: what is done stays done, the rest is not tried
+        logger.warning("curated video audio: stopped (%s)", type(exc).__name__)
+        stopped = f"error:{type(exc).__name__}"
+    return {"documents": entries, "skipped": dict(sorted(skipped.items())),
+            "remaining": remaining, "updated": updated, "stopped": stopped}  # fmt: skip
+
+
+async def _audit_video_audio(db, pid: str, job: dict, *, caller_hash: str | None) -> None:
+    """One activity_log row per REAL call: ids, result and state counts, the
+    caller as a keyed hash; never a file name or a spoken word."""
+    from oncofiles.models import ActivityLogEntry
+
+    report = job.get("report") or {}
+    docs = report.get("documents") or []
+    try:
+        await db.insert_activity_log(
+            ActivityLogEntry(
+                patient_id=pid,
+                session_id="curated-video-audio",
+                agent_id="mcp",
+                tool_name="curated_video_audio",
+                input_summary=json.dumps(
+                    {
+                        "caller_email_hash": caller_hash,
+                        "document_ids": job.get("document_ids"),
+                        "dry_run": False,
+                    }  # fmt: skip
+                ),
+                output_summary=json.dumps(
+                    {
+                        "results": dict(Counter(str(d.get("result")) for d in docs)),
+                        "states": dict(
+                            Counter(str(d.get("state")) for d in docs if d.get("state"))
+                        ),  # fmt: skip
+                        "updated": report.get("updated") or [],
+                        "stopped": report.get("stopped"),
+                        "index": (report.get("index") or {}).get("status"),
+                    }
+                ),
+                status="error" if job.get("state") == "failed" else "ok",
+                error_message=job.get("error"),
+                tags=json.dumps(["curated", "video", "audio", "real"]),
+            )
+        )
+    except Exception:
+        logger.exception("could not write the activity_log row for a video audio job")
+
+
+async def _video_audio_job(
+    db, pid: str, job: dict, ids: list[int] | None, *, caller_hash: str | None
+) -> None:
+    """The real run (background): under ``patient_lock``, the worker reads
+    and writes, then the updated documents are re-indexed (``force_ids``)."""
+    from oncofiles.server import _create_patient_clients
+
+    try:
+        async with patient_lock(pid):
+            clients = await _create_patient_clients(db, pid)
+            if not clients or clients[0] is None:
+                raise RuntimeError("Drive not connected")
+            docs, refused = await _video_audio_rows(db, pid, ids)
+            gdrive = clients[0]
+
+            def _blocking():
+                own = gdrive.dedicated_copy()
+                try:
+                    return _video_audio_work(own, docs, dry_run=False,
+                                             today=datetime.now(UTC).date(),
+                                             stop=_stopping.is_set)  # fmt: skip
+                finally:
+                    own.close()
+
+            result = await asyncio.to_thread(_blocking)
+            report = {**result, "documents": [*refused, *result["documents"]]}
+            if result["updated"]:
+                report["index"] = await _index_patient_lock_held(
+                    db, pid, force_ids=set(result["updated"])
+                )
+        job.update(state="done", report=report)
+    except Exception as exc:
+        logger.warning("curated video audio: job failed (%s)", type(exc).__name__)
+        job.update(state="failed", error=type(exc).__name__)
+    finally:
+        job["finished_at"] = datetime.now(UTC).isoformat()
+        report = job.get("report") or {}
+        # codes and counts only: nothing derived from the patient, a file or speech
+        logger.info(
+            "curated video audio: state=%s updated=%d stopped=%s",
+            "done" if job.get("state") == "done" else "failed",
+            len(report.get("updated") or []),
+            "yes" if report.get("stopped") else "no",
+        )  # fmt: skip
+        await _audit_video_audio(db, pid, job, caller_hash=caller_hash)
+
+
+async def video_audio_for(
+    db, pid: str, document_ids: list[int] | None = None, *, dry_run: bool = True,
+    caller_hash: str | None = None,
+) -> dict:  # fmt: skip
+    """``curated_video_audio`` for a resolved patient (the caller checked the
+    admin scope). Refused while a run, job, index, restore or the patient
+    lock is active. A dry run reads only sidecars and answers at once; a real
+    run (refused while speech-to-text is off) is a background job of kind
+    ``video_audio`` (``curated_reocr_status``), counted in ``run_active()``."""
+    from oncofiles.curated import asr
+    from oncofiles.server import _create_patient_clients
+
+    ids = list(dict.fromkeys(document_ids or [])) or None
+    if ids and len(ids) > VIDEO_AUDIO_MAX_DOCS:
+        return {"error": f"refused: at most {VIDEO_AUDIO_MAX_DOCS} documents per call"}
+    if (
+        _busy(pid)
+        or patient_lock(pid).locked()
+        or (_restoring.get(pid) or {}).get("state") == "running"
+    ):
+        return {"error": "busy: a curated run, index, re-OCR, re-read, extraction or restore "
+                "is in progress for this patient"}  # fmt: skip
+    if not dry_run:
+        if asr.alias() is None:
+            return {"error": "refused: asr_unavailable", "asr": asr.state()}
+        # the slot is reserved before any await: two calls can never both start
+        _reocr_jobs[pid] = job = {
+            "kind": VIDEO_AUDIO_KIND, "state": "running", "dry_run": False,
+            "document_ids": ids, "started_at": datetime.now(UTC).isoformat(),
+        }  # fmt: skip
+        job["task"] = asyncio.create_task(
+            _video_audio_job(db, pid, job, ids, caller_hash=caller_hash)
+        )
+        return {**_public_job(pid), "asr": asr.state()}
+    out: dict = {"dry_run": True, "asr": asr.state()}
+    clients = await _create_patient_clients(db, pid)
+    if not clients or clients[0] is None:
+        return {**out, "error": "Drive not connected"}
+    docs, refused = await _video_audio_rows(db, pid, ids)
+    gdrive = clients[0]
+
+    def _blocking():
+        own = gdrive.dedicated_copy()
+        try:
+            return _video_audio_work(own, docs, dry_run=True, today=datetime.now(UTC).date(),
+                                     stop=_stopping.is_set)  # fmt: skip
+        finally:
+            own.close()
+
+    result = await asyncio.to_thread(_blocking)
+    out.update(result)
+    out["documents"] = [*refused, *result["documents"]]
+    out.pop("updated", None)
+    return out
+
+
+async def curated_video_audio(
+    ctx: Context,
+    patient_slug: str,
+    document_ids: list[int] | None = None,
+    dry_run: bool = True,
+) -> str:
+    """ADMIN: read the audio of filed curated videos with the LOCAL
+    speech-to-text model (#1353), for videos filed while it was off.
+
+    Candidates: filed videos whose sidecar says ``audio_transcript:
+    asr_unavailable`` (listed ``document_ids`` may also be a
+    ``failed:<code>``). Dry run (default): reads only the sidecars and lists
+    what would be read (``would_read``) plus skipped counts by reason code,
+    and ``asr`` = off | unchecked | ready. A real run (dry_run=false, refused
+    while speech-to-text is off) starts a background job (status:
+    curated_reocr_status with kind ``video_audio``): each video is downloaded
+    into an anonymous temp file, its audio read by the local model (the
+    frames are never described again), and ONLY its sidecar rewritten: the
+    audio keys, ``recorded_at`` when missing, the "Audio" summary line and an
+    ``## Audio transcript`` section (every spoken word unverified); the
+    original is never touched, nothing is deleted. A failed reading writes
+    nothing. Then the updated documents are re-indexed.
+
+    Args:
+        patient_slug: the patient (required).
+        document_ids: at most 10 filed videos; omitted = up to 10 candidates
+            (``remaining`` says how many more there are).
+        dry_run: true (default) = report only.
+
+    Refused while a run or job is active for the patient. Codes and counts only.
+    """
+    from oncofiles.tools._helpers import _require_admin_or_raise
+
+    try:
+        _require_admin_or_raise("curated_video_audio")
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)})
+    if not (patient_slug or "").strip():
+        return json.dumps({"error": "patient_slug is required"})
+    pid = await _resolve_patient_id(patient_slug, ctx)
+    try:
+        ids = [int(i) for i in document_ids] if document_ids else None
+    except (TypeError, ValueError):
+        return json.dumps({"error": "document_ids must be integers"})
+    out = await video_audio_for(
+        _get_db(ctx), pid, ids, dry_run=bool(dry_run),
+        caller_hash=caller_email_hash(_caller_email()),
+    )  # fmt: skip
+    return json.dumps(out, ensure_ascii=False, default=str)
+
+
 async def curated_index(
     ctx: Context, patient_slug: str | None = None, document_ids: list[int] | None = None
 ) -> str:
@@ -7558,6 +8704,10 @@ async def curated_folder_status(ctx: Context, patient_slug: str | None = None) -
     ``fact_review_journal``, when present, counts this patient's fact reviews
     (verify / unverify / correct) by their state in the Drive sidecar journal:
     ``pending`` (not written yet), ``written``, ``failed`` (#1073).
+
+    Args:
+        patient_slug: Optional patient slug; defaults to the connection's
+            patient.
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     return json.dumps(await run_status(_get_db(ctx), pid), ensure_ascii=False, default=str)
@@ -7565,7 +8715,10 @@ async def curated_folder_status(ctx: Context, patient_slug: str | None = None) -
 
 def register(mcp):
     mcp.tool()(curated_folder_run)
-    mcp.tool()(curated_folder_status)
+    # reads the last run row and the in-memory probe: writes nothing (#1256)
+    mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False})(
+        curated_folder_status
+    )
     mcp.tool()(curated_index)
     mcp.tool()(curated_reocr)
     mcp.tool()(curated_reocr_status)
@@ -7584,13 +8737,23 @@ def register(mcp):
     # dry run (#926): re-classifies stored sidecar texts; only its summary row
     mcp.tool()(curated_classify_scorecard)
     mcp.tool()(curated_chat_scorecard)
+    # reads stored scorecard rows (#773): writes nothing; admin-only in the tool
+    mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})(curated_scorecard_report)
     # admin, user-invoked (#806): replaces a sidecar's text, its current text
     # is backed up first; never scheduled
     mcp.tool(annotations=_RETRACT_ANNOTATIONS)(curated_restore_sidecar)
     # admin, user-invoked (#831): promotes kept candidates of Tesseract-era
     # sidecars through the restore path; dry run by default, never scheduled
     mcp.tool(annotations=_RETRACT_ANNOTATIONS)(curated_promote_candidates)
+    # admin, user-invoked (#1353): local speech-to-text of filed videos;
+    # rewrites only their sidecars, dry run by default, never scheduled
+    mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False,
+                          "openWorldHint": False})(curated_video_audio)  # fmt: skip
     # admin, user-invoked (#1052): journals existing fact reviews into the
     # sidecars; dry run by default, never scheduled
     mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False,
                           "openWorldHint": False})(curated_fact_review_backfill)  # fmt: skip
+    # admin, user-invoked (#1137): requeues automatic extraction stages (state
+    # change only, never a delete); dry run by default, never scheduled
+    mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False,
+                          "openWorldHint": False})(auto_extract_requeue)  # fmt: skip

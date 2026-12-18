@@ -24,7 +24,9 @@ CARER = "carer@example.com"
 
 
 def _agent() -> str:
-    return f"user:{caller_email_hash(CARER)}"
+    """#1388: an MCP review is an AI assistant acting for the signed-in person
+    (no verified OAuth client in these tests: client kind ``unknown``)."""
+    return f"assistant:unknown:{caller_email_hash(CARER)}"
 
 
 COUNT_UNIT = "10^9/l"
@@ -571,7 +573,7 @@ async def test_registered_as_write_tools():
     tools = {t.name: t for t in await mcp.list_tools()}
     for name in ("verify_fact", "correct_fact", "unverify_fact"):
         ann = tools[name].annotations
-        assert ann.readOnlyHint is False and ann.destructiveHint is False
+        assert ann.read_only_hint is False and ann.destructive_hint is False
         assert "patient_slug" in tools[name].parameters["properties"]
 
 
@@ -589,7 +591,7 @@ async def test_agent_user_without_email_is_the_credential_kind(db):
         _verified_caller_email.reset(tokens[1])
         _verified_patient_id.reset(tokens[2])
     [prov] = await db.list_provenance("fact", ids["HGB"], patient_id=PRIMARY_TEST_UUID)
-    assert prov.agent_user == "mcp-bearer:patient"
+    assert prov.agent_user == "assistant:unknown:patient"
 
 
 async def test_correct_refuses_before_writing_under_the_all_rows_fhir_index(db, caller):
@@ -617,7 +619,8 @@ async def test_acting_user_is_a_keyed_hash_never_the_email(db, caller):
     await fr.correct_fact(_Ctx(db), ids["PLT"], reason="r", value_num=239.5)
     await fr.unverify_fact(_Ctx(db), ids["HGB"])
     agent = _agent()
-    assert agent.startswith("user:") and len(agent) == len("user:") + 64
+    prefix = "assistant:unknown:"
+    assert agent.startswith(prefix) and len(agent) == len(prefix) + 64
     for table in ("clinical_records", "clinical_record_audit", "provenance", "activity_log"):
         rows = await _all(db, f"SELECT * FROM {table}")
         assert rows and CARER not in json.dumps(rows), table

@@ -449,7 +449,10 @@ async def test_ready_mail_once_counts_only(idb, mails, brevo, model, inbox):
     assert mail["to"] == [canonical(NEW)]
     assert mail["headers"] == {"Auto-Submitted": "auto-generated"}
     text = mail["text"]
-    assert "Pripravené: 2" in text and "Ready: 2" in text
+    # one language per mail (#1262): a welcome@ trial is Slovak
+    assert mail["sender"].lang == "sk"
+    assert "Pripravené: 2" in text and "Ready:" not in text
+    assert (mail["subject"], text) == trial_funnel.ready_text(2, "sk")
     assert trial_funnel.DASHBOARD_URL in text
     address = (await inbound_email.ensure_address(idb, pid))["address"]
     for leak in (FILE_A, FILE_B, SUBJECT, inbound_welcome.TRIAL_DISPLAY_NAME, "token=", address):

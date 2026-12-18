@@ -31,12 +31,12 @@ def chart_ctx():
 
 
 class TestDashedDateParsing:
-    def test_kontrola_consultation_dashed_date(self, chart_ctx):
+    def test_checkup_sk_keyword_dashed_date(self, chart_ctx):
         p = parse_filename("2028-09-19_kontrola Testovska.pdf", patient_id=PID_CHART)
         assert p.document_date == date(2028, 9, 19)
         assert p.category == DocumentCategory.CONSULTATION
 
-    def test_kontrola_follow_up_date_2029(self, chart_ctx):
+    def test_checkup_sk_keyword_follow_up_date_2029(self, chart_ctx):
         p = parse_filename("2029-03-29_kontrola Testovska.pdf", patient_id=PID_CHART)
         assert p.document_date == date(2029, 3, 29)
         assert p.category == DocumentCategory.CONSULTATION
@@ -53,7 +53,7 @@ class TestDashedDateParsing:
         assert p.document_date == date(2027, 1, 5)
         assert p.category == DocumentCategory.CONSULTATION
 
-    def test_labak_lab_keyword(self, chart_ctx):
+    def test_lab_sk_colloquial_keyword(self, chart_ctx):
         # "2028-06-20_kontrola Testovska labak.pdf" — the shape of a real chart filename
         # "kontrola" wins because it appears first in _CATEGORY_KEYWORDS
         p = parse_filename("2028-06-20_kontrola Testovska labak.pdf", patient_id=PID_CHART)

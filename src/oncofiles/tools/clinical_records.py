@@ -24,13 +24,19 @@ import json
 
 from fastmcp import Context
 
+from oncofiles.fact_labels import method_of, untrusted_actor
 from oncofiles.models import (
     ClinicalAnalysis,
     ClinicalRecord,
     ClinicalRecordNote,
     ClinicalRecordQuery,
 )
-from oncofiles.tools._helpers import _get_db, _resolve_patient_id
+from oncofiles.tools._helpers import (
+    _assistant_actor,
+    _get_db,
+    _resolve_patient_id,
+    _with_actor_marks,
+)
 
 
 async def add_clinical_record(
@@ -60,6 +66,12 @@ async def add_clinical_record(
     findings, medications, procedures, etc. Every insert generates a matching
     audit row so the caregiver can see who recorded what and when.
 
+    A record added here is stored as ``unverified`` with
+    ``method = "assistant"`` (entered by the assistant, not checked against a
+    document) until a person verifies it with ``verify_fact``. Who entered it
+    is taken from the verified connection, not from ``source``,
+    ``created_by`` or ``caller_identity``, which are kept as given.
+
     Args:
         record_type: 'lab' | 'finding' | 'medication' | 'treatment_event' |
             'biomarker' | 'condition' | 'procedure' | 'imaging' | 'pathology' |
@@ -68,13 +80,16 @@ async def add_clinical_record(
             'mcp-claude', 'mcp-chatgpt', 'import-*'. Shapes the audit trail.
         param: Parameter name — 'CEA', 'KRAS', 'Oxaliplatin', 'BRCA1'.
         value_num: Numeric value (labs, doses, sizes).
-        value_text: Text value ('wild-type', 'G12S', 'pT3N1M0').
+        value_text: Text value ('wild-type', 'G12S', 'positive').
         unit: Unit string — 'ng/mL', 'mg/m2', 'mm'.
         status: Clinical status — 'active' | 'resolved' | 'suspected' | 'confirmed' |
             'normal' | 'abnormal' | 'high' | 'low'.
         occurred_at: ISO date/datetime of the clinical event (YYYY-MM-DD).
         source_document_id: Id of the source PDF if this was extracted from one.
-        ref_range_low / ref_range_high: Reference range bounds (for labs).
+        ref_range_low: Lower bound of the printed reference range (labs), in the
+            same unit as value_num.
+        ref_range_high: Upper bound of the printed reference range (labs), in the
+            same unit as value_num.
         metadata_json: JSON string for type-specific overflow fields.
         session_id: MCP/Claude.ai/ChatGPT conversation UUID for audit linking.
         caller_identity: Token hash or OAuth sub — shapes accountability.
@@ -84,6 +99,9 @@ async def add_clinical_record(
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
+    # #1387: never the column default 'machine'; the actor comes from the
+    # verified request, the free parameters below cannot change either
+    extracted_by, marks = _assistant_actor(ctx)
     record = ClinicalRecord(
         patient_id=pid,
         record_type=record_type,
@@ -96,11 +114,13 @@ async def add_clinical_record(
         status=status,
         ref_range_low=ref_range_low,
         ref_range_high=ref_range_high,
-        metadata_json=metadata_json,
+        metadata_json=_with_actor_marks(metadata_json, marks),
         source=source,
         session_id=session_id,
         caller_identity=caller_identity,
-        created_by=created_by,
+        created_by=untrusted_actor(created_by),
+        verification="unverified",
+        extracted_by=extracted_by,
     )
     stored = await db.insert_clinical_record(record, reason=reason)
     return json.dumps(
@@ -110,6 +130,8 @@ async def add_clinical_record(
             "patient_slug": patient_slug or "current",
             "record_type": stored.record_type,
             "param": stored.param,
+            "verification": stored.verification,
+            "method": method_of(stored.extracted_by),
             "created_at": stored.created_at,
         },
         ensure_ascii=False,
@@ -262,6 +284,29 @@ async def list_clinical_record_notes(
 
 # ── Phase 2 tools (#450) ────────────────────────────────────────────────
 
+# #1395: fields that change what a fact says. On a document or reviewed fact
+# they are never edited in place: a value / unit / date change goes through
+# ``correct_fact`` (old version kept, audit + provenance, #1052 Drive journal),
+# the rest (label, type, source, range, metadata) stays as extracted.
+FACT_CONTENT_FIELDS = frozenset({
+    "record_type", "param", "value_num", "value_text", "unit", "occurred_at",
+    "source_document_id", "ref_range_low", "ref_range_high", "metadata_json",
+})  # fmt: skip
+CORRECTABLE_FIELDS = ("value_num", "value_text", "unit", "occurred_at")
+_ASSISTANT_PREFIX = "assistant:"  # #1387 assistant-entered rows
+
+
+def needs_correction_path(verification: str | None, extracted_by: str | None) -> bool:
+    """True when the row is a facts-model fact whose content may change only
+    through ``correct_fact``: any row a verifier or a person vouched for
+    (machine / verified / corrected), and any extractor-written row. An
+    assistant-entered row (``extracted_by`` = ``assistant:…``, #1387) that is
+    still unverified stays a plain update; an update never changes the
+    verification, so it never becomes machine or verified this way."""
+    if verification in ("machine", "verified", "corrected"):
+        return True
+    return bool(extracted_by) and not str(extracted_by).startswith(_ASSISTANT_PREFIX)
+
 
 async def update_clinical_record(
     ctx: Context,
@@ -292,13 +337,31 @@ async def update_clinical_record(
     untouched; pass an explicit value to clear a field is not supported here
     — use the DB layer if you need that edge case.
 
+    Facts read from a document or already checked (verification machine /
+    verified / corrected, or written by an extractor) are not edited in place
+    (#1395): changing their value, unit or date answers ``use_correct_fact``;
+    call ``correct_fact`` instead, which keeps the original version. Only
+    ``status`` can be updated on them here.
+
     Args:
         record_id: Target clinical record id.
         source: Provenance tag for this update — 'manual', 'ai-extract',
             'oncoteam', 'mcp-claude', 'mcp-chatgpt'.
-        record_type / param / value_num / value_text / unit / status /
-        occurred_at / source_document_id / ref_range_low / ref_range_high /
-        metadata_json: Fields to update. Pass only what should change.
+        record_type: New record type — 'lab' | 'finding' | 'medication' |
+            'treatment_event' | 'biomarker' | 'condition' | 'procedure' |
+            'imaging' | 'pathology' | 'genetic_variant' | 'allergy' | 'vital'.
+        param: New parameter name, e.g. 'CEA', 'KRAS'.
+        value_num: New numeric value (labs, doses, sizes).
+        value_text: New text value, e.g. 'wild-type', 'G12S'.
+        unit: New unit string, e.g. 'ng/mL', 'mm'.
+        status: New clinical status — 'active' | 'resolved' | 'suspected' |
+            'confirmed' | 'normal' | 'abnormal' | 'high' | 'low'.
+        occurred_at: New ISO date/datetime of the clinical event (YYYY-MM-DD).
+        source_document_id: New id of the source document.
+        ref_range_low: New lower bound of the reference range (same unit as value_num).
+        ref_range_high: New upper bound of the reference range (same unit as value_num).
+        metadata_json: New JSON string for type-specific overflow fields.
+            Omitted (None) fields are left unchanged.
         session_id: MCP conversation UUID — links audit row to the chat.
         caller_identity: Token hash / OAuth sub — accountability.
         changed_by: Email of the actor.
@@ -337,11 +400,30 @@ async def update_clinical_record(
             {"status": "no_change", "id": record_id, "reason": "no updatable fields provided"}
         )
 
+    content = sorted(FACT_CONTENT_FIELDS & updates.keys())
+    if content:
+        state = await db.clinical_record_review_state(record_id, patient_id=pid)
+        if state is not None and needs_correction_path(*state):
+            return json.dumps(
+                {
+                    "error": "use_correct_fact",
+                    "id": record_id,
+                    "fields": content,
+                    "correct_fact_fields": [f for f in CORRECTABLE_FIELDS if f in content],
+                    "detail": (
+                        "This is a fact from a document or one already checked; its "
+                        "value, unit or date changes only through correct_fact (the "
+                        "original is kept). Its label, type, source, reference range "
+                        "and metadata are not editable. Only status can be updated here."
+                    ),
+                }
+            )
+
     after = await db.update_clinical_record(
         record_id,
         updates,
         patient_id=pid,
-        changed_by=changed_by,
+        changed_by=untrusted_actor(changed_by),
         source=source,
         session_id=session_id,
         caller_identity=caller_identity,
@@ -375,6 +457,17 @@ async def delete_clinical_record(
     captures the delete action. Recovery via restore_clinical_record at any
     time (per global deletion policy). Nothing is ever hard-deleted from this
     table and nothing purges soft-deleted rows.
+
+    Args:
+        record_id: Target clinical record id.
+        source: Provenance tag for this delete — 'manual', 'mcp-claude',
+            'mcp-chatgpt', 'oncoteam', 'dashboard'.
+        session_id: MCP conversation UUID — links the audit row to the chat.
+        caller_identity: Token hash / OAuth sub — accountability.
+        deleted_by: Email of the actor.
+        reason: Human explanation of why the record was deleted (audit).
+        patient_slug: Explicit patient slug per Option A (#429); validates the
+            record belongs to that patient.
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
@@ -409,7 +502,19 @@ async def restore_clinical_record(
     reason: str | None = None,
     patient_slug: str | None = None,
 ) -> str:
-    """Restore a soft-deleted clinical record. Emits a 'restore' audit row."""
+    """Restore a soft-deleted clinical record. Emits a 'restore' audit row.
+
+    Args:
+        record_id: Target clinical record id (must be soft-deleted).
+        source: Provenance tag for this restore — 'manual', 'mcp-claude',
+            'mcp-chatgpt', 'oncoteam', 'dashboard'.
+        session_id: MCP conversation UUID — links the audit row to the chat.
+        caller_identity: Token hash / OAuth sub — accountability.
+        restored_by: Email of the actor.
+        reason: Human explanation of why the record was restored (audit).
+        patient_slug: Explicit patient slug per Option A (#429); validates the
+            record belongs to that patient.
+    """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
 
@@ -452,7 +557,8 @@ async def list_clinical_records(
     Args:
         record_type: Filter by type — 'lab', 'biomarker', 'finding', etc.
         param: Filter by parameter name (e.g. 'CEA', 'KRAS').
-        since / until: Date bounds on occurred_at (ISO strings).
+        since: Earliest occurred_at to include, ISO date (YYYY-MM-DD) or datetime.
+        until: Latest occurred_at to include, ISO date (YYYY-MM-DD) or datetime.
         include_deleted: If True, also returns soft-deleted rows.
         limit: Max records to return (default 200, max 2000).
         patient_slug: Explicit patient slug per Option A (#429).
@@ -489,6 +595,12 @@ async def get_record_audit(
     Returns every create / update / delete / restore event newest-first.
     Each entry has before_json + after_json snapshots + changed_fields list
     so the caller can render a git-style diff view.
+
+    Args:
+        record_id: Target clinical record id.
+        limit: Max audit entries to return (default 200).
+        patient_slug: Explicit patient slug per Option A (#429); validates the
+            record belongs to that patient.
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)

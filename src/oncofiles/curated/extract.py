@@ -27,12 +27,13 @@ Anything else is reported as unsupported so the file stays in the inbox.
 
 from __future__ import annotations
 
+import base64
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from oncofiles import cloud_guard, config
-from oncofiles.curated import llm, llm_input, ocr_markers, ocr_mode, orientation
+from oncofiles.curated import llm, llm_input, ocr_markers, ocr_mode, orientation, turned_read
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +61,12 @@ RENDER_DPI = 150
 # near-empty is a blank back side: no direction question, never a review.
 # A prompt variant behind a switch (default off, default request unchanged) is
 # recorded as a suffix instead of a bump: ``+stamp`` (#1092), ``+hand`` (#1096).
-OCR_VERSION = "ocr-v6"
+# ocr-v7 (maintainer request 2026-12-08): a page whose reading holds a
+# ``[rotated region]`` is read again turned (``turned_read``) and the text
+# found there is added. With the rollback ``LOCAL_LLM_OCR_TURNED_READ=false``
+# a reading is the ocr-v6 one and is recorded as such (``ocr_version``).
+OCR_VERSION = "ocr-v7"
+OCR_VERSION_NO_TURNED_READ = "ocr-v6"
 
 # #806, shared by ingest and re-OCR (#931); thresholds may only become stricter
 NEAR_EMPTY_CHARS = 50  # a page answer with fewer stripped characters is near-empty
@@ -162,11 +168,17 @@ def ocr_system_prompt(stamp: bool | None = None, hand: bool | None = None) -> st
     return prompt
 
 
+def turned_read_on() -> bool:
+    """Rotated regions are read turned (``config.OCR_TURNED_READ``, default on)."""
+    return bool(config.OCR_TURNED_READ)
+
+
 def ocr_version(stamp: bool | None = None, hand: bool | None = None) -> str:
-    """``OCR_VERSION``, with ``+stamp`` when the stamp variant read the page and
+    """``OCR_VERSION`` (``OCR_VERSION_NO_TURNED_READ`` while the turned read is
+    switched off), with ``+stamp`` when the stamp variant read the page and
     ``+hand`` when the strict handwriting rule did."""
     return (
-        OCR_VERSION
+        (OCR_VERSION if turned_read_on() else OCR_VERSION_NO_TURNED_READ)
         + ("+stamp" if stamp_marker_on(stamp) else "")
         + ("+hand" if strict_handwriting_on(hand) else "")
     )
@@ -255,7 +267,9 @@ class Extraction:
     # that read like print (``handwriting_doubtful``); recorded, not trusted
     handwritten_doubtful_pages: list[int] = field(default_factory=list)
     # #882: ``orientation.tally`` of this extraction (model direction questions
-    # vs pages decided without one); counts only, never written to a sidecar.
+    # vs pages decided without one) plus ``timing`` (seconds, tokens, p50 /
+    # p95) and the per-page ``calls`` of the questions asked; counts only,
+    # never the answer text, never written to a sidecar.
     orientation: dict = field(default_factory=dict)
     # Set when ``error`` came from the local model: ``llm.LocalLLMError.failure``
     # (transport | answer | unknown). None = not a model error (corrupt file, …).
@@ -269,6 +283,14 @@ class Extraction:
     # #950 phase 2: the #815 exclusion code when the file was refused before
     # any model call (``_excluded``), so callers never match the error text.
     excluded: str | None = None
+    # ``turned_read``: 1-based pages whose rotated region was read with the page
+    # turned (``turned_tried_pages``) and, of those, the pages where that added
+    # text (``turned_read_pages``; no longer in ``rotated_region_pages``).
+    turned_read_pages: list[int] = field(default_factory=list)
+    turned_tried_pages: list[int] = field(default_factory=list)
+    # the turned readings' transcription calls of THIS extraction (telemetry,
+    # counts only: never written to a sidecar, zero for a reused reading)
+    turned_calls: int = 0
 
     @property
     def ok(self) -> bool:
@@ -283,7 +305,7 @@ class Extraction:
         notes = []
         if self.chart_pages:
             notes.append(f"chart on page {_pages(self.chart_pages)}: values never read as data")
-        if self.rotated_region_pages:
+        if self.rotated_region_pages:  # still unread after the turned read, when it ran
             notes.append(f"rotated region on page {_pages(self.rotated_region_pages)}: not read")
         unsure = [i for i, s in enumerate(self.rotation_source, start=1)
                   if s in orientation.UNSURE_SOURCES]  # fmt: skip
@@ -308,6 +330,10 @@ class Extraction:
             keys["rotated_stamp"] = True
         if self.handwritten_doubtful_pages:  # only then (strict handwriting rule, #1096)
             keys["handwritten_doubtful_pages"] = list(self.handwritten_doubtful_pages)
+        if self.turned_tried_pages:  # only then: a page with a rotated region
+            keys["turned_tried_pages"] = list(self.turned_tried_pages)
+        if self.turned_read_pages:
+            keys["turned_read_pages"] = list(self.turned_read_pages)
         return keys
 
 
@@ -384,6 +410,8 @@ class VisionRead:
     chart_pages: list[int]
     rotated_region_pages: list[int]
     orientation_calls: int = 0
+    # #882: ``orientation.usage_entry`` per direction question (counts only)
+    orientation_usage: list[dict] = field(default_factory=list)
     retried_pages: list[int] = field(default_factory=list)
     # #1162: models that answered routed transcription calls (model -> calls);
     # empty when nothing is routed (the engine is then LOCAL_LLM_MODEL)
@@ -391,6 +419,9 @@ class VisionRead:
     handwritten_pages: list[int] = field(default_factory=list)
     rotated_stamp_pages: list[int] = field(default_factory=list)
     handwritten_doubtful_pages: list[int] = field(default_factory=list)
+    turned_read_pages: list[int] = field(default_factory=list)
+    turned_tried_pages: list[int] = field(default_factory=list)
+    turned_calls: int = 0
 
 
 def _vision_pages(
@@ -410,8 +441,13 @@ def _vision_pages(
     near-empty reading makes it a blank back side (``SOURCE_BLANK``: no
     direction question, never an unsure orientation, so never a review; the
     duplex scan's empty reverse, maintainer 2026-12-02); a reading with text
-    takes the normal path. Images are never measured (unknown = not blank)."""
+    takes the normal path. Images are never measured (unknown = not blank).
+    A page whose reading holds a ``[rotated region]`` is read again turned
+    (``turned_read.read_turned``, same request, ``turned_read_on``); the text
+    found there replaces the marker and the page is no review reason."""
     calls = 0
+    usage: list[dict] = []  # #882: one counts-only record per direction question
+    page_no = [0]  # the page the next question belongs to
     retried: set[int] = set()
     routed: dict[str, int] = {}  # #1162: model that answered -> transcription calls
     # #1044 log code: the holding reader shares this ingest path
@@ -419,10 +455,18 @@ def _vision_pages(
         "holding_extract" if cloud_guard.local_only_job() == "holding_extract" else "ocr_ingest"
     )
 
-    def ask(image: bytes, *, client=None):
+    def ask(image: bytes, *, client=None, recheck: bool = False):
         nonlocal calls
         calls += 1
-        return orientation.ask_rotation(image, client=client)
+        record: dict = {}
+        try:
+            return orientation.ask_rotation(image, client=client, record=record)
+        finally:
+            if record:  # seconds and tokens, never the answer text
+                usage.append(orientation.usage_entry(page_no[0], record, recheck=recheck))
+
+    def ask_again(image: bytes, *, client=None):
+        return ask(image, client=client, recheck=True)  # the safety net's question
 
     system_prompt = ocr_system_prompt()  # one variant for the whole document
     texts: list[str] = []
@@ -433,7 +477,11 @@ def _vision_pages(
     sources: list[str] = []
     charts: list[int] = []
     regions: list[int] = []
+    turned_tried: list[int] = []
+    turned_done: list[int] = []
+    turned_calls = 0
     for i, png in enumerate(png_pages, start=1):
+        page_no[0] = i
 
         def read(image: bytes, i=i) -> str:
             content = [{"type": "text", "text": f"Page {i} of {len(png_pages)}."},
@@ -471,7 +519,7 @@ def _vision_pages(
         if page is None:
             page = orientation.decide(png, read, hint=hint, ask=ask)
             answer = page.text if page.text is not None else read(page.png)
-            if (again := orientation.settle(page, answer, read, ask=ask)) is not None:
+            if (again := orientation.settle(page, answer, read, ask=ask_again)) is not None:
                 page = again
                 answer = again.text if again.text is not None else read(again.png)
         rotation.append(page.rotation)
@@ -479,6 +527,13 @@ def _vision_pages(
         if answer.lower().startswith("[handwritten]"):
             hand_pages.append(i)
             answer = answer.split("\n", 1)[1] if "\n" in answer else ""
+        if ocr_markers.has_rotated_region(answer) and turned_read_on() and orientation.enabled():
+            turned_tried.append(i)
+            turned = turned_read.read_turned(page.png, answer, read)
+            turned_calls += turned.calls
+            if turned.read:
+                answer = turned.text
+                turned_done.append(i)
         if ocr_markers.has_chart(answer):
             charts.append(i)
         if ocr_markers.has_rotated_region(answer):
@@ -490,9 +545,12 @@ def _vision_pages(
     # #1096: with the strict rule a long, readable flagged page is recorded only
     hand_pages, doubtful = split_handwriting(hand_pages, readings)
     return VisionRead("\n\n".join(texts), bool(hand_pages), rotation, sources, charts,
-                      regions, orientation_calls=calls, retried_pages=sorted(retried),
+                      regions, orientation_calls=calls, orientation_usage=usage,
+                      retried_pages=sorted(retried),
                       handwritten_pages=hand_pages, rotated_stamp_pages=stamps,
-                      handwritten_doubtful_pages=doubtful, routed_models=routed)  # fmt: skip
+                      handwritten_doubtful_pages=doubtful, routed_models=routed,
+                      turned_read_pages=turned_done, turned_tried_pages=turned_tried,
+                      turned_calls=turned_calls)  # fmt: skip
 
 
 def vision_engine(routed: dict[str, int] | None) -> str:
@@ -522,8 +580,11 @@ def _vision_extraction(
         rotated_region_pages=v.rotated_region_pages, ocr_version=ocr_version(),
         rotated_stamp_pages=v.rotated_stamp_pages,
         handwritten_doubtful_pages=v.handwritten_doubtful_pages,
-        orientation=orientation.tally(v.rotation_source, v.orientation_calls),
+        orientation=orientation.tally(v.rotation_source, v.orientation_calls,
+                                      v.orientation_usage),
         retried_pages=v.retried_pages, text_layer_ignored=layer_ignored,
+        turned_read_pages=v.turned_read_pages, turned_tried_pages=v.turned_tried_pages,
+        turned_calls=v.turned_calls,
     )  # fmt: skip
 
 
@@ -647,6 +708,56 @@ def _render_image(content: bytes, ext: str) -> bytes:
         return _pixmap_png(doc[0])
 
 
+def _hint_of(value):
+    return None if not value else orientation.Hint(int(value[0]), str(value[1]), int(value[2]))
+
+
+def _pdf_layer(content: bytes):
+    """The PDF's text layer, or an error ``Extraction``. Security review
+    2026-12-15: every MuPDF call runs in the ``pdf_child`` process (timeout +
+    memory limit), never in the server's process, unless
+    ``PDF_RENDER_ISOLATION=off`` (tests, rollback)."""
+    from oncofiles.curated import pdf_child
+
+    if not pdf_child.enabled():
+        return pdf_text_layer(content)
+    try:
+        out = pdf_child.run("layer", content)
+    except pdf_child.IsolatedRenderError as exc:
+        logger.warning("extract: isolated PDF read refused (%s)", exc.code)
+        return Extraction("", "none", 0, "pymupdf", error=f"pdf_render_{exc.code}")
+    return PdfTextLayer(list(out.get("pages") or []), bool(out.get("born_digital")))
+
+
+def _pdf_render(content: bytes):
+    """(pages, hints, blanks) of a PDF the model must read, or an error
+    ``Extraction``; called only after the exclusion check (#931 / #815)."""
+    from oncofiles.curated import pdf_child
+
+    if not pdf_child.enabled():
+        pages = _render_pdf_pages(content)
+        return (pages, _pdf_hints(content), _pdf_blanks(content)) if pages else ([], [], [])
+    try:
+        out = pdf_child.run("render", content)
+    except pdf_child.IsolatedRenderError as exc:
+        logger.warning("extract: isolated PDF render refused (%s)", exc.code)
+        return Extraction("", "none", 0, "pymupdf", error=f"pdf_render_{exc.code}")
+    pages = [base64.b64decode(p) for p in out.get("pngs") or []]
+    hints = [_hint_of(h) for h in out.get("hints") or []]
+    return pages, hints, list(out.get("blanks") or [])
+
+
+def _prepare_image(content: bytes, ext: str):
+    """(png, hint) of an image, rendered in the ``pdf_child`` process."""
+    from oncofiles.curated import pdf_child
+
+    if not pdf_child.enabled():
+        png = _render_image(content, ext)
+        return png, _image_hint(content, ext, png)
+    out = pdf_child.run("image", content, ext=ext)
+    return base64.b64decode(out["png"]), _hint_of(out.get("hint"))
+
+
 def _excluded(reason: str, pages: int) -> Extraction:
     """A file the model must never read (#815 rule, checked before OCR, #931):
     no text, no model call; the runner leaves it for review."""
@@ -671,7 +782,9 @@ def extract(
         if ext in TEXT_EXTS:
             return Extraction(content.decode("utf-8", errors="replace"), "plain", 1, "utf-8")
         if ext == "pdf":
-            layer = pdf_text_layer(content)  # local, no model
+            layer = _pdf_layer(content)  # local, no model (in the pdf_child)
+            if isinstance(layer, Extraction):
+                return layer
             text, n = layer.text, len(layer.pages)
             # #931 / #815: raw genotype data never reaches the model, neither
             # as a vision read nor as the classification text of a layer
@@ -682,7 +795,10 @@ def extract(
             # #931: a scanner's OCR layer is never taken as the text; the scan
             # is vision-read and the engine recorded is the local model.
             ignored = not layer.born_digital and layer.chars >= min_text_chars
-            pages = _render_pdf_pages(content)
+            rendered = _pdf_render(content)
+            if isinstance(rendered, Extraction):
+                return rendered
+            pages, hints, blanks = rendered
             if not pages:
                 return Extraction(
                     text,
@@ -691,14 +807,18 @@ def extract(
                     "pymupdf",
                     error=f"{n} pages exceed vision limit {MAX_VISION_PAGES}",
                 )
-            return _vision_extraction(
-                pages, n, _pdf_hints(content), layer_ignored=ignored, blanks=_pdf_blanks(content)
-            )
+            return _vision_extraction(pages, n, hints, layer_ignored=ignored, blanks=blanks)
         if ext in IMAGE_EXTS:
             if reason := llm_input.pre_extraction_exclusion(name, mime_type):
                 return _excluded(reason, 1)
-            png = _render_image(content, ext)
-            return _vision_extraction([png], 1, [_image_hint(content, ext, png)])
+            # security review 2026-12-15: a decompression bomb (a small file
+            # declaring a huge canvas) is never decoded; unknown size = refused
+            from oncofiles import image_header
+
+            if image_header.too_large(content):
+                return Extraction("", "none", 1, "-", error="image_too_large: not decoded")
+            png, hint = _prepare_image(content, ext)
+            return _vision_extraction([png], 1, [hint])
     except llm.LocalLLMError as exc:
         return Extraction("", "none", 0, llm.model_id(), error=str(exc), llm_failure=exc.failure)
     except Exception as exc:  # corrupt file, unsupported image codec, …

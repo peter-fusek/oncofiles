@@ -34,6 +34,7 @@ from __future__ import annotations
 import ast
 from collections import defaultdict
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 
@@ -53,8 +54,8 @@ FORBIDDEN_MODULES = {
     "oncofiles.gmail_client",
     "oncofiles.calendar_client",
     "oncofiles.sync",
-    "oncofiles.gmail_sync",
-    "oncofiles.calendar_sync",
+    "oncofiles.gmail_import",  # #1316 Gmail label source
+    "oncofiles.calendar_import",  # Calendar source (#1317)
     "oncofiles.split",
     "oncofiles.consolidate",
     "oncofiles.curated_folder",  # Drive listing
@@ -118,7 +119,17 @@ AUTH_GATES = {"_check_dashboard_auth", "_require_admin", "_check_bearer"}
 # token's HMAC, no body, no DB) and answer the app's unknown-path 404 (#1023:
 # a disabled chat route must not reveal itself with a 401). The only argument
 # allowed is the bare name ``request``. Nothing else may sit in that ``if``.
-FEATURE_OFF_CHECKS = {"_chat_hidden"}
+# #1316: ``_gmail_hidden`` reads only GMAIL_CALENDAR_ENABLED (no header either).
+# #1306: ``_withings_hidden`` reads only the WITHINGS_* env and HOLDING_STORE_SECRET.
+# #1386: ``_builder_keys_hidden`` reads only BUILDER_KEYS_ENABLED.
+# #1455: ``_dtc_genetics_hidden`` reads only DTC_GENETICS_ENABLED and HOLDING_STORE_SECRET.
+FEATURE_OFF_CHECKS = {
+    "_chat_hidden",
+    "_gmail_hidden",
+    "_withings_hidden",
+    "_builder_keys_hidden",
+    "_dtc_genetics_hidden",
+}
 
 # ── allowlists (may only shrink) ─────────────────────────────────────────
 
@@ -137,6 +148,23 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
         "quarantine_link_action",
     ): "#950 quarantine decision: token + CSRF value in the body (4 KiB cap), cross-site "
     "refused, the token checked as for the GET before anything; class qlink",
+    (
+        "/s/{token:path}",
+        "public_link_page",
+    ): "#1173 public read-only link: the token IS the credential (256-bit random, only a "
+    "keyed hash stored, 7/30/90 days or confirmed no expiry, revocable at once); off "
+    "(the neutral page, always 200) unless PUBLIC_LINKS_ENABLED; GET reads one patient's "
+    "documents / timeline / latest facts; class slink (own per-IP and global buckets)",
+    (
+        "/ingest/apple-health",
+        "ingest_apple_health",
+    ): "#1305 Apple Health push webhook: the per-patient ingest token IS the credential "
+    "(ah_ + 256-bit random, only a keyed hash stored, revocable, not the MCP patient "
+    "token); unknown / revoked / malformed token and the feature off are the "
+    "unknown-path 404 before a body byte is read (a malformed token without any DB "
+    "lookup); body capped (10 MiB), strict JSON; reaches only device_store (no model, "
+    "no Drive, no background work); class ingest (own per-IP and global buckets); every "
+    "other method and the slash form are the unknown-path 404 (hidden route)",
     ("/oncoteam", "oncoteam_page"): "static HTML",
     ("/privacy", "privacy_policy"): "static HTML",
     ("/terms", "terms_of_service"): "static HTML",
@@ -168,8 +196,14 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     ("/sitemap.xml", "sitemap_xml"): "static XML",
     ("/llms.txt", "llms_txt"): "static text + in-memory tool count",
     ("/llms-sk.txt", "llms_sk_txt"): "static text + in-memory tool count",
-    ("/onkologia", "onkologia_page"): "static HTML",
+    ("/onkologia", "oncology_sk_page"): "static HTML",
     ("/oncology", "oncology_page"): "static HTML",
+    ("/navody/ezk", "ezk_guide_sk"): "static HTML (#1248)",
+    ("/guides/ezk", "ezk_guide_en"): "static HTML (#1248)",
+    ("/docs/builders", "builders_docs_en"): "static HTML from constants (#1392)",
+    ("/dokumentacia/pre-tvorcov", "builders_docs_sk"): "static HTML from constants (#1392)",
+    ("/docs/builders.md", "builders_docs_en_md"): "static Markdown from constants (#1392)",
+    ("/dokumentacia/pre-tvorcov.md", "builders_docs_sk_md"): "static Markdown (#1392)",
     ("/eu", "eu_page"): "static HTML",
     ("/sk", "sk_page"): "static HTML",
     ("/manifest.json", "manifest_json"): "static JSON",
@@ -464,6 +498,18 @@ DB_ALLOWLIST: dict[tuple[str, str], str] = {
         "quarantine_link_action",
     ): "#950 quarantine: the token lookup, a conditional single-use UPDATE, then the "
     "approve (phase-one filing with its caps) or reject UPDATE and one activity_log row",
+    (
+        "/s/{token:path}",
+        "public_link_page",
+    ): "#1173 public link: one token-hash lookup joined to its patient, one view-count "
+    "UPDATE, then reads of that one patient (documents, timeline_v, latest_fact_v)",
+    (
+        "/ingest/apple-health",
+        "ingest_apple_health",
+    ): "#1305 after a well-formed token: one token-hash lookup joined to its patient "
+    "(active only), the source settings row; after a valid payload the device_store "
+    "batch (fact_codes read, devices upsert, idempotent clinical_records writes in one "
+    "transaction), the last-import counts and the token's last_used_at",
     ("/api/logout", "api_logout"): "one revocation row, only for a token that verifies",
     (
         "/dashboard/verify",
@@ -1088,7 +1134,7 @@ async def test_oauth_authorize_allows_caregiver_cookie(http_mode, db, monkeypatc
     )
     resp = await server.oauth_authorize(req)
     assert resp.status_code in (302, 307), resp.status_code
-    assert "accounts.google.com" in resp.headers["location"]
+    assert urlparse(resp.headers["location"]).hostname == "accounts.google.com"
 
 
 async def test_logout_never_revokes_a_forged_token(http_mode, db):

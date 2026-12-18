@@ -425,7 +425,7 @@ async def test_execute_persists_the_pages_of_the_run(db, monkeypatch):
 
     from oncofiles.curated.runner import RunReport
 
-    def fake_run(drive, folder_id, opts, *, extract_fn, propose_fn):
+    def fake_run(drive, folder_id, opts, *, extract_fn, propose_fn, on_model_pages=None):
         extract_fn("a.pdf", b"synthetic-run-bytes", "application/pdf", min_text_chars=100)
         return RunReport(run_id="r", dry_run=True)
 

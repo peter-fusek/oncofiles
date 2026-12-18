@@ -37,7 +37,7 @@ Oncofiles supports multiple patients on a single instance. Each patient gets:
 
 ## Features
 
-- **76 MCP tools** across 14 modules for comprehensive medical data management
+- **96 MCP tools on the public connector** ([generated reference](docs/mcp-reference.md)); maintenance tools run only on the operator endpoint
 - **14 document categories** — labs, pathology, imaging, genetics, surgery, consultation, prescriptions, and more
 - **Lab value tracking** — values with sample date and source document, trends over time
 - **Google Drive sync** — bidirectional sync with automatic OCR companion files
@@ -106,7 +106,9 @@ MCP_BEARER_TOKEN=...
 
 ### Connect to Claude Desktop
 
-Add to your Claude Desktop config (`~/Library/Application Support/Claude/claude_desktop_config.json`):
+The hosted server is a remote connector: add `https://oncofiles.com/mcp` as a custom connector in Claude.ai, Claude Desktop, ChatGPT or Claude Code. Sign in with Google. Step-by-step setup and troubleshooting: **[docs/connectors.md](docs/connectors.md)**.
+
+To run your own copy locally over stdio, add it to your Claude Desktop config (`~/Library/Application Support/Claude/claude_desktop_config.json`):
 
 ```json
 {
@@ -122,7 +124,7 @@ Add to your Claude Desktop config (`~/Library/Application Support/Claude/claude_
 
 ### Connect to ChatGPT
 
-Oncofiles works with ChatGPT's MCP integration (Developer Mode). Point ChatGPT to your instance's `/mcp` endpoint with a bearer token.
+Use ChatGPT's Developer mode connector with the URL `https://oncofiles.com/mcp` and OAuth sign-in. See [docs/connectors.md](docs/connectors.md#chatgpt).
 
 ### Deploy
 
@@ -143,14 +145,14 @@ Live instance: [oncofiles.com](https://oncofiles.com)
 src/oncofiles/
 ├── server.py           # FastMCP server, auth, routes, scheduler
 ├── database/           # Mixin-based DB layer (local SQLite, aiosqlite)
-├── tools/              # 14 tool modules (76 tools)
+├── tools/              # MCP tool modules (user tools: docs/mcp-reference.md)
 │   ├── documents.py    # CRUD, search, view, versioning
 │   ├── lab_trends.py   # Lab values, trends, safety checks
 │   ├── clinical.py     # Treatment events, research log
 │   ├── research.py     # PubMed, ClinicalTrials.gov search
 │   └── ...
 ├── sync.py             # Bidirectional Google Drive sync
-├── gmail_sync.py       # Medical email detection and import
+├── gmail_import.py     # Gmail label source: one chosen label → curated inbox (local)
 ├── calendar_sync.py    # Calendar event classification
 ├── enhance.py          # AI metadata extraction (Haiku)
 ├── patient_middleware.py # Per-patient token → context resolution

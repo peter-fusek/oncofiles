@@ -16,10 +16,16 @@ Every HTTP request is put into one *route class*:
 ``inbound`` the inbound mail webhooks ``/inbound/*`` (#950): their own buckets,
             keyed by the client IP, so a flood of them never drains the
             anonymous ``/api/*`` budget and vice versa
-``qlink``   the quarantine e-mail buttons ``/q/<token>`` and ``/q`` (#950) and
-            the public read-only links ``/s/<token>`` (#1173):
+``slink``   the public read-only links ``/s/<token>`` (#1173): own per-IP
+            and global buckets; a malformed token (not 43 characters of the
+            token alphabet) is passed on without touching the GLOBAL bucket
+``qlink``   the quarantine e-mail buttons ``/q/<token>`` and ``/q`` (#950):
             unauthenticated by design, so small per-IP and global buckets of
             their own and a 4 KiB body cap
+``ingest``  device push webhooks ``/ingest/*`` (#1305, Apple Health): per-IP
+            and global buckets of their own and a body cap of their own
+            (``RATE_LIMIT_INGEST_MAX_BODY_BYTES``, default 10 MiB; the route
+            checks it again), so a flood of pushes never drains ``/api/*``
 ``public``  everything else (landing pages, static assets, ``/readiness``,
             ``/api/public-config``)
 ``exempt``  ``/health`` — never limited, never size-checked (Coolify's
@@ -51,7 +57,11 @@ before any auth or DB work:
 
 The ``auth`` class is always keyed by client IP. ``X-Forwarded-For`` is
 honoured **only** when the direct peer is in ``TRUSTED_PROXIES`` (CIDRs,
-**empty by default** — infra sets Traefik's exact address). Entries are
+IPs or RFC 1123 host names such as the proxy's Docker service name,
+**empty by default** — infra sets Traefik's address or name). A host name is
+resolved in the background and re-resolved at most every
+``TRUSTED_PROXY_DNS_TTL_S`` seconds; the request path only reads the cache, and
+a name that does not resolve trusts nobody (``trusted_proxy_dns``). Entries are
 walked right to left, skipping trusted proxies; if every hop is a trusted
 proxy the direct peer is used, never the client-controlled left-most entry.
 This is only sound when the app port is reachable solely through Traefik and
@@ -98,6 +108,8 @@ import json
 import logging
 import math
 import os
+import re
+import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
@@ -113,7 +125,9 @@ API = "api"
 PUBLIC = "public"
 INBOUND = "inbound"
 QLINK = "qlink"
-CLASSES = (MCP, AUTH, API, PUBLIC, INBOUND, QLINK)
+SLINK = "slink"
+INGEST = "ingest"
+CLASSES = (MCP, AUTH, API, PUBLIC, INBOUND, QLINK, SLINK, INGEST)
 
 _EXEMPT_PATHS = frozenset({"/health"})
 _AUTH_PATHS = frozenset(
@@ -125,11 +139,23 @@ _API_PATHS = frozenset({"/dashboard/config"})
 _PUBLIC_API_PATHS = frozenset({"/api/public-config"})
 _API_PREFIXES = ("/api/", "/ops/")
 _INBOUND_PREFIX = "/inbound/"
+_INGEST_PREFIX = "/ingest/"
 _QLINK_PATH = "/q"
 _QLINK_PREFIX = "/q/"
-# #1173 public read-only links /s/<token>: the same small unauthenticated buckets
+# #1173 public read-only links /s/<token>: a class of their own (a flood of
+# them never blocks the quarantine buttons); a malformed token never counts
+# against the global bucket (the route answers it without any lookup)
+_SLINK_PATH = "/s"
 _SLINK_PREFIX = "/s/"
-_JSON_CLASSES = frozenset({MCP, API, AUTH, INBOUND})
+_SLINK_TOKEN = re.compile(r"^/s/[A-Za-z0-9_-]{43}$")
+
+
+def well_formed_link(path: str) -> bool:
+    """``/s/<token>`` with exactly 43 characters of the urlsafe token alphabet."""
+    return bool(_SLINK_TOKEN.match(path or ""))
+
+
+_JSON_CLASSES = frozenset({MCP, API, AUTH, INBOUND, INGEST})
 # Paths with their own body limit (bytes); the class buckets still apply.
 UPLOAD_PATHS = frozenset({"/api/upload"})
 DEFAULT_UPLOAD_MAX_BODY_BYTES = 26 * 1024 * 1024
@@ -137,6 +163,16 @@ DEFAULT_UPLOAD_MAX_BODY_BYTES = 26 * 1024 * 1024
 # never a file. A small cap of its own (the route checks it again).
 CHAT_PATHS = frozenset({"/api/chat"})
 DEFAULT_CHAT_MAX_BODY_BYTES = 32 * 1024
+# #1305 the Apple Health export upload (export.zip / export.xml, hundreds of
+# MB): its own body limit; the route streams it to an anonymous temp file and
+# checks the cap again while reading. The api buckets still apply.
+DEVICE_IMPORT_PATHS = frozenset({"/api/apple-health/import"})
+DEFAULT_DEVICE_IMPORT_MAX_BODY_BYTES = 512 * 1024 * 1024
+DEFAULT_INGEST_MAX_BODY_BYTES = 10 * 1024 * 1024
+# #1456 the DTC genetics capture (one JSON of the provider's result pages): its
+# own body limit; the route reads it under the same cap again.
+GENETICS_IMPORT_PATHS = frozenset({"/api/genetics/import"})
+DEFAULT_GENETICS_IMPORT_MAX_BODY_BYTES = 32 * 1024 * 1024
 # 0 = the middleware does not size-check /inbound/*: each route answers 404
 # while its adapter is off and only then caps the body itself (infra review),
 # so a disabled route never answers 413.
@@ -157,8 +193,12 @@ def classify(path: str) -> str:
         return API
     if path.startswith(_INBOUND_PREFIX):
         return INBOUND
-    if path == _QLINK_PATH or path.startswith((_QLINK_PREFIX, _SLINK_PREFIX)):
+    if path.startswith(_INGEST_PREFIX):
+        return INGEST
+    if path == _QLINK_PATH or path.startswith(_QLINK_PREFIX):
         return QLINK
+    if path == _SLINK_PATH or path.startswith(_SLINK_PREFIX):
+        return SLINK
     return PUBLIC
 
 
@@ -187,21 +227,71 @@ def _env_num(name: str, default: float) -> float:
 Network = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 
-def parse_networks(raw: str) -> tuple[Network, ...]:
-    """Parse a comma-separated CIDR list; invalid entries are logged and skipped."""
+def parse_trusted_proxies(
+    raw: str, *, register: bool = True, warn: bool = True
+) -> tuple[tuple[Network, ...], tuple[str, ...]]:
+    """Parse ``TRUSTED_PROXIES``: comma-separated CIDRs / IPs and (macmini#30)
+    RFC 1123 host names. Returns ``(networks, names)``; anything else is
+    logged and skipped. CIDR/IP entries parse exactly as before. Names are
+    registered with ``trusted_proxy_dns.resolver``, which starts their first
+    resolution in the background (never on the caller's path)."""
+    from oncofiles import trusted_proxy_dns
+
     nets = []
-    for part in raw.split(","):
+    names: list[str] = []
+    for index, part in enumerate(raw.split(","), start=1):
         part = part.strip()
         if not part:
             continue
         try:
             nets.append(ipaddress.ip_network(part, strict=False))
+            continue
         except ValueError:
-            logger.warning("ratelimit: ignoring invalid TRUSTED_PROXIES entry %r", part)
-    return tuple(nets)
+            pass
+        name = trusted_proxy_dns.parse_entry(part)
+        if name is not None:
+            if name not in names:
+                names.append(name)
+        elif warn:
+            # Position and length only: a mis-pasted value could be a secret.
+            logger.warning(
+                "ratelimit: ignoring invalid TRUSTED_PROXIES entry #%d (%d chars)",
+                index,
+                len(part),
+            )
+    if register and names:
+        trusted_proxy_dns.resolver.register(names)
+    return tuple(nets), tuple(names)
+
+
+def parse_networks(raw: str) -> tuple[Network, ...]:
+    """The CIDR/IP part of a ``TRUSTED_PROXIES`` value (names: see
+    ``parse_trusted_proxies``); invalid entries are logged and skipped."""
+    return parse_trusted_proxies(raw)[0]
 
 
 DEFAULT_TRUSTED_PROXIES = ""
+
+
+def trusted_proxies_from_env() -> tuple[tuple[Network, ...], tuple[str, ...]]:
+    """The ONE reader of ``TRUSTED_PROXIES`` for both the middleware and the
+    chat's per-IP limits: ``(networks, names)``."""
+    return parse_trusted_proxies(os.environ.get("TRUSTED_PROXIES", DEFAULT_TRUSTED_PROXIES))
+
+
+def trusted_proxies_status() -> dict:
+    """Operator ``/readiness.trusted_proxies`` (never ``/health``): counts and
+    state only, never an address. Reads the cache; starts no lookup."""
+    from oncofiles import trusted_proxy_dns
+
+    nets, names = parse_trusted_proxies(
+        os.environ.get("TRUSTED_PROXIES", DEFAULT_TRUSTED_PROXIES), register=False, warn=False
+    )
+    return {
+        "networks": len(nets),
+        **trusted_proxy_dns.resolver.status(names),
+        **xff_counters(),
+    }
 
 
 @dataclass(frozen=True)
@@ -237,8 +327,59 @@ DEFAULTS: dict[str, ClassLimits] = {
     ),
     # #950 quarantine buttons: a person clicks a few times; per IP and global.
     QLINK: ClassLimits(Limit(10, 6), Limit(60, 30), Limit(60, 30), 4 * 1024),
+    # #1173 public read-only links: a doctor opens a page now and then; per IP
+    # and global buckets of their own (never the quarantine buttons')
+    SLINK: ClassLimits(Limit(20, 10), Limit(120, 60), Limit(120, 60), 4 * 1024),
+    # #1305 device pushes: a phone sends a batch every few minutes at most
+    INGEST: ClassLimits(
+        Limit(20, 10), Limit(120, 60), Limit(120, 60), DEFAULT_INGEST_MAX_BODY_BYTES
+    ),
 }
 DEFAULT_MCP_CONCURRENCY = 4
+# Classes whose path carries a credential (#950 /q/<token>, #1173 /s/<token>):
+# their refusals answer 200 with the neutral page (the proxy logs 4xx paths).
+CAPABILITY_LINK_CLASSES = frozenset({QLINK, SLINK})
+
+
+def _neutral_body(
+    route_class: str, scope, rate_limited: bool = False
+) -> tuple[bytes, list[tuple[bytes, bytes]]]:
+    """The route's own neutral page and headers for a refused capability link.
+
+    For ``slink`` a rate-limit refusal gets its own "too many requests, try
+    again in a minute" page (#1220: never the "link not valid" page, which a
+    flood of random tokens would otherwise show a doctor with a valid link);
+    any other refusal (body cap) the route's neutral page."""
+    if route_class == SLINK:
+        from oncofiles import public_links
+
+        lang = public_links.page_lang(_header(scope, b"accept-language") if scope else "")
+        page = public_links.busy_page if rate_limited else public_links.gone_page
+        body = page(lang).encode()
+        headers = public_links.PAGE_HEADERS
+    else:
+        from oncofiles.server import _quarantine_neutral
+
+        resp = _quarantine_neutral()
+        body = bytes(resp.body)
+        headers = {k: v for k, v in resp.headers.items() if k.lower() not in ("content-length",)}
+    out = [(k.lower().encode("latin-1"), str(v).encode("latin-1")) for k, v in headers.items()]
+    out = [h for h in out if h[0] != b"content-type"]
+    out.append((b"content-type", b"text/html; charset=utf-8"))
+    return body, out
+
+
+async def _neutral_link_page(
+    send, route_class: str, retry_after, scope, rate_limited: bool = False
+) -> None:
+    body, headers = _neutral_body(route_class, scope, rate_limited)
+    if retry_after is not None:
+        headers.append((b"retry-after", str(retry_after).encode()))
+    headers.append((b"content-length", str(len(body)).encode()))
+    await send({"type": "http.response.start", "status": 200, "headers": headers})
+    await send({"type": "http.response.body", "body": body})
+
+
 LOG_INTERVAL_S = 60.0
 DEFAULT_MAX_PRINCIPALS = 10_000
 
@@ -251,20 +392,25 @@ class RateLimitConfig:
     trusted_proxies: tuple[Network, ...] = field(
         default_factory=lambda: parse_networks(DEFAULT_TRUSTED_PROXIES)
     )
+    # macmini#30: host-name entries, resolved off the request path.
+    trusted_proxy_names: tuple[str, ...] = ()
     max_principals: int = DEFAULT_MAX_PRINCIPALS
     static_bearer: str = ""
     upload_max_body_bytes: int = DEFAULT_UPLOAD_MAX_BODY_BYTES
     chat_max_body_bytes: int = DEFAULT_CHAT_MAX_BODY_BYTES
+    device_import_max_body_bytes: int = DEFAULT_DEVICE_IMPORT_MAX_BODY_BYTES
+    genetics_import_max_body_bytes: int = DEFAULT_GENETICS_IMPORT_MAX_BODY_BYTES
 
     @classmethod
     def from_env(cls, static_bearer: str = "") -> RateLimitConfig:
-        """Read env vars. Per class ``X`` in MCP/AUTH/API/PUBLIC/INBOUND/QLINK:
+        """Read env vars. Per class ``X`` in MCP/AUTH/API/PUBLIC/INBOUND/QLINK/SLINK/INGEST:
         ``RATE_LIMIT_X_PER_MIN``, ``RATE_LIMIT_X_BURST``,
         ``RATE_LIMIT_X_GLOBAL_PER_MIN``, ``RATE_LIMIT_X_GLOBAL_BURST``,
         ``RATE_LIMIT_X_ANON_PER_MIN``, ``RATE_LIMIT_X_ANON_BURST``,
         ``RATE_LIMIT_X_MAX_BODY_BYTES``. Plus ``RATE_LIMIT_ENABLED``,
         ``RATE_LIMIT_MCP_CONCURRENCY``, ``RATE_LIMIT_MAX_PRINCIPALS`` and
-        ``TRUSTED_PROXIES`` (CIDR list; set it to an empty string to trust none)."""
+        ``TRUSTED_PROXIES`` (CIDRs, IPs and host names; set it to an empty
+        string to trust none)."""
         classes = {}
         for name, d in DEFAULTS.items():
             p = f"RATE_LIMIT_{name.upper()}_"
@@ -283,13 +429,13 @@ class RateLimitConfig:
                 ),
                 max_body_bytes=int(_env_num(p + "MAX_BODY_BYTES", d.max_body_bytes)),
             )
+        trusted_nets, trusted_names = trusted_proxies_from_env()
         return cls(
             enabled=_env_bool("RATE_LIMIT_ENABLED", True),
             classes=classes,
             mcp_concurrency=int(_env_num("RATE_LIMIT_MCP_CONCURRENCY", DEFAULT_MCP_CONCURRENCY)),
-            trusted_proxies=parse_networks(
-                os.environ.get("TRUSTED_PROXIES", DEFAULT_TRUSTED_PROXIES)
-            ),
+            trusted_proxies=trusted_nets,
+            trusted_proxy_names=trusted_names,
             max_principals=int(_env_num("RATE_LIMIT_MAX_PRINCIPALS", DEFAULT_MAX_PRINCIPALS))
             or DEFAULT_MAX_PRINCIPALS,
             static_bearer=static_bearer,
@@ -298,6 +444,18 @@ class RateLimitConfig:
             ),
             chat_max_body_bytes=int(
                 _env_num("RATE_LIMIT_CHAT_MAX_BODY_BYTES", DEFAULT_CHAT_MAX_BODY_BYTES)
+            ),
+            device_import_max_body_bytes=int(
+                _env_num(
+                    "RATE_LIMIT_DEVICE_IMPORT_MAX_BODY_BYTES",
+                    DEFAULT_DEVICE_IMPORT_MAX_BODY_BYTES,
+                )
+            ),
+            genetics_import_max_body_bytes=int(
+                _env_num(
+                    "RATE_LIMIT_GENETICS_IMPORT_MAX_BODY_BYTES",
+                    DEFAULT_GENETICS_IMPORT_MAX_BODY_BYTES,
+                )
             ),
         )
 
@@ -363,35 +521,95 @@ def _header(scope, name: bytes) -> str:
     return ""
 
 
-def _in_networks(ip: str, nets: tuple[Network, ...]) -> bool:
+def _in_networks(ip: str, nets: tuple[Network, ...], addrs: frozenset = frozenset()) -> bool:
     try:
         addr = ipaddress.ip_address(ip)
     except ValueError:
         return False
-    return any(addr in n for n in nets)
+    return addr in addrs or any(addr in n for n in nets)
 
 
-def client_ip(scope, trusted_proxies: tuple[Network, ...] = ()) -> str:
+# macmini#30 follow-up: how X-Forwarded-For was handled, so infra can verify
+# the proxy setup. In memory since process start, counts only (no addresses,
+# no header values); on operator /readiness.trusted_proxies.
+XFF_COUNTER_KEYS = (
+    "xff_trusted",  # trusted peer, X-Forwarded-For used
+    "xff_ignored_untrusted_peer",  # an untrusted peer sent X-Forwarded-For
+    "no_xff_from_trusted_peer",  # trusted peer without X-Forwarded-For
+    "xff_malformed_from_trusted_peer",  # trusted peer, unparsable chain (peer used)
+)
+XFF_LOG_INTERVAL_S = 60.0
+_xff_lock = threading.Lock()
+_xff_counters: dict[str, int] = dict.fromkeys(XFF_COUNTER_KEYS, 0)
+_xff_last_log: list[float | None] = [None]
+_xff_clock = time.monotonic
+
+
+def xff_counters() -> dict[str, int]:
+    with _xff_lock:
+        return dict(_xff_counters)
+
+
+def _xff_note(key: str) -> None:
+    log = False
+    with _xff_lock:
+        _xff_counters[key] += 1
+        if key == "xff_ignored_untrusted_peer":
+            now = _xff_clock()
+            last = _xff_last_log[0]
+            if last is None or now - last >= XFF_LOG_INTERVAL_S:
+                _xff_last_log[0] = now
+                log = True
+    if log:
+        logger.info("ratelimit: X-Forwarded-For ignored from untrusted peer")
+
+
+def client_ip(
+    scope,
+    trusted_proxies: tuple[Network, ...] = (),
+    trusted_names: tuple[str, ...] = (),
+    *,
+    count: bool = True,
+) -> str:
     """Client address. ``X-Forwarded-For`` is used only when the direct peer is
     a trusted proxy; then the right-most entry that is not itself a trusted
-    proxy wins (left-most entries are client-controlled)."""
+    proxy wins (left-most entries are client-controlled).
+
+    ``trusted_names`` (macmini#30) count with their CACHED addresses only
+    (``trusted_proxy_dns``): this never waits for DNS, and a name without a
+    successful resolution trusts nobody."""
     client = scope.get("client")
     peer = client[0] if client else "unknown"
-    if not trusted_proxies or not _in_networks(peer, trusted_proxies):
+    addrs: frozenset = frozenset()
+    if trusted_names:
+        from oncofiles import trusted_proxy_dns
+
+        addrs = trusted_proxy_dns.resolver.addresses(trusted_names)
+    if (not trusted_proxies and not addrs) or not _in_networks(peer, trusted_proxies, addrs):
+        if count and _header(scope, b"x-forwarded-for"):
+            _xff_note("xff_ignored_untrusted_peer")
         return peer
     xff = _header(scope, b"x-forwarded-for")
     if not xff:
+        if count:
+            _xff_note("no_xff_from_trusted_peer")
         return peer
     hops = [h.strip() for h in xff.split(",") if h.strip()]
     for hop in reversed(hops):
         try:
             ipaddress.ip_address(hop)
         except ValueError:
+            if count:
+                _xff_note("xff_malformed_from_trusted_peer")
             return peer  # malformed chain — don't trust any of it
-        if not _in_networks(hop, trusted_proxies):
+        if not _in_networks(hop, trusted_proxies, addrs):
+            if count:
+                _xff_note("xff_trusted")
             return hop
     # Every hop is a trusted proxy: the left-most entry is client-controlled,
     # so fall back to the direct peer.
+    if count:
+        _xff_note("xff_trusted")
     return peer
 
 
@@ -445,8 +663,8 @@ def principal_for(
     session_verifier: SessionVerifier | None = None,
 ) -> Principal:
     """Return the bucket principal for this request (no DB)."""
-    ip = client_ip(scope, cfg.trusted_proxies)
-    if route_class in (AUTH, INBOUND, QLINK):
+    ip = client_ip(scope, cfg.trusted_proxies, cfg.trusted_proxy_names)
+    if route_class in (AUTH, INBOUND, QLINK, SLINK, INGEST):
         return Principal("ip:" + ip, trusted=False)
     auth = _header(scope, b"authorization").strip()
     if auth[:7].lower() == "bearer ":
@@ -496,7 +714,7 @@ class RateLimitMiddleware:
         self.clock = clock
         self.session_verifier = session_verifier
         limits = dict(config.classes)
-        if not config.trusted_proxies:
+        if not config.trusted_proxies and not config.trusted_proxy_names:
             # No trusted proxy → every client may share one address; a strict
             # per-IP auth bucket would silently be a second global bucket.
             a = limits[AUTH]
@@ -521,7 +739,8 @@ class RateLimitMiddleware:
                     for n, c in limits.items()
                 ),
                 config.mcp_concurrency,
-                ",".join(str(n) for n in config.trusted_proxies) or "none",
+                ",".join([*(str(n) for n in config.trusted_proxies), *config.trusted_proxy_names])
+                or "none",
             )
         else:
             logger.warning("ratelimit DISABLED (RATE_LIMIT_ENABLED=false)")
@@ -601,12 +820,54 @@ class RateLimitMiddleware:
             b.take()
         return 0.0
 
+    def check_principal_only(self, route_class: str, key: str) -> float:
+        """Like :meth:`check`, but only the principal (per-IP) bucket."""
+        now = self.clock()
+        bucket = self._principal_bucket(route_class, key, now)
+        if bucket is None:
+            return 0.0
+        wait = bucket.peek(now)
+        if wait > 0:
+            return wait
+        bucket.take()
+        return 0.0
+
     # -- responses --
 
     @staticmethod
-    async def _reject(send, status: int, message: str, route_class: str, retry_after=None):
+    async def _reject(
+        send, status: int, message: str, route_class: str, retry_after=None, scope=None
+    ):
+        if route_class in CAPABILITY_LINK_CLASSES:
+            # #1173 / Traefik: the proxy logs the path of every 4xx/5xx, and a
+            # capability link carries its token in the path. A refusal of
+            # these two classes answers 200 with the route's own neutral page
+            # (+ Retry-After when known), never a status the proxy logs. A
+            # rate-limit refusal of /s gets its own "try again" page (#1220);
+            # 200, not 429, for the same access-log reason.
+            await _neutral_link_page(
+                send, route_class, retry_after, scope, rate_limited=status == 429
+            )
+            return
         headers = []
-        if route_class in _JSON_CLASSES:
+        if scope is not None and scope.get("path") == "/mcp":
+            # #1391: /mcp answers its refusals in the MCP error envelope, with
+            # the request's correlation id (x-request-id; RequestIdMiddleware
+            # set it outside this layer, else a fresh one)
+            from oncofiles import mcp_errors
+
+            cid = mcp_errors.current_correlation_id()
+            if status == 429:
+                body = mcp_errors.http_body(
+                    mcp_errors.ErrorCode.RATE_LIMITED,
+                    cid,
+                    rate_limit={"retry_after": int(retry_after or 1)},
+                )
+            else:
+                body = mcp_errors.http_body(mcp_errors.ErrorCode.REQUEST_TOO_LARGE, cid)
+            headers.append((b"content-type", b"application/json"))
+            headers.append((mcp_errors.REQUEST_ID_HEADER.encode(), cid.encode()))
+        elif route_class in _JSON_CLASSES:
             payload = {"error": message}
             if retry_after is not None:
                 payload["retry_after"] = retry_after
@@ -638,6 +899,10 @@ class RateLimitMiddleware:
             max_body = self.config.upload_max_body_bytes
         elif path in CHAT_PATHS:
             max_body = self.config.chat_max_body_bytes
+        elif path in DEVICE_IMPORT_PATHS:
+            max_body = self.config.device_import_max_body_bytes
+        elif path in GENETICS_IMPORT_PATHS:
+            max_body = self.config.genetics_import_max_body_bytes
 
         # 1. Body size from Content-Length — before reading anything.
         if max_body > 0:
@@ -656,14 +921,21 @@ class RateLimitMiddleware:
                         declared,
                         max_body,
                     )
-                    await self._reject(send, 413, "request body too large", route_class)
+                    await self._reject(
+                        send, 413, "request body too large", route_class, scope=scope
+                    )
                     return
 
         # 2. Token buckets.
         principal = principal_for(scope, route_class, self.config, self.session_verifier)
         key = principal.key
         trusted = self.is_trusted(principal)
-        wait = self.check(route_class, key, trusted)
+        if route_class == SLINK and not well_formed_link(path):
+            # #1173: a malformed link token never spends the GLOBAL bucket
+            # (the route answers it without any lookup); the per-IP one still
+            wait = self.check_principal_only(route_class, key)
+        else:
+            wait = self.check(route_class, key, trusted)
         if wait > 0:
             retry_after = max(1, math.ceil(wait))
             kind = key.split(":", 1)[0]
@@ -676,7 +948,7 @@ class RateLimitMiddleware:
                 trusted,
                 retry_after,
             )
-            await self._reject(send, 429, "rate limit exceeded", route_class, retry_after)
+            await self._reject(send, 429, "rate limit exceeded", route_class, retry_after, scope)
             return
 
         # 3. Concurrency slot for MCP tool calls.
@@ -690,7 +962,7 @@ class RateLimitMiddleware:
                     self.config.mcp_concurrency,
                     kind,
                 )
-                await self._reject(send, 429, "too many concurrent requests", route_class, 1)
+                await self._reject(send, 429, "too many concurrent requests", route_class, 1, scope)
                 return
             self._inflight[key] = self._inflight.get(key, 0) + 1
             slot_key = key
@@ -757,4 +1029,4 @@ class RateLimitMiddleware:
                 log_path(scope.get("path")),
                 max_body,
             )
-            await self._reject(send, 413, "request body too large", route_class)
+            await self._reject(send, 413, "request body too large", route_class, scope=scope)

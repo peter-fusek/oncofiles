@@ -35,12 +35,17 @@ from oncofiles import (
     adoption_digest,
     adoption_retention,
     auto_extract_loop,
+    calendar_import,
     chat_retention,
     erase_retention,
+    gmail_import,
     holding_loops,
     inbound_loop,
+    lifecycle_nudges,
+    llm_usage,
     memory_check_loop,
     oauth_cleanup_loop,
+    withings,
 )
 
 # Human descriptions by job id: (group, name sk, name en, desc sk, desc en).
@@ -108,6 +113,16 @@ CATALOGUE: dict[str, tuple[str, str, str, str, str]] = {
         "Tier transition",
         "Po 30 dňoch presunie pacientov z onboarding tarify na bežnú",
         "Move patients from the onboarding tier to free after 30 days",
+    ),
+    # Lifespan loop (oncofiles.llm_usage), not an APScheduler job (#1423).
+    llm_usage.JOB_ID: (
+        "infra",
+        "Zápis využitia lokálneho modelu",
+        "Local model usage flush",
+        "Počty volaní a tokenov lokálneho modelu z pamäte do databázy, každých 5 minút "
+        "(beží aj pri SYNC_ENABLED=false)",
+        "Write the local model's call and token counts from memory to the database every "
+        "5 minutes (runs also with SYNC_ENABLED=false)",
     ),
     # Lifespan loop (oncofiles.oauth_cleanup_loop), not an APScheduler job (#999).
     oauth_cleanup_loop.JOB_ID: (
@@ -248,33 +263,55 @@ CATALOGUE: dict[str, tuple[str, str, str, str, str]] = {
         "Jednorazový import z Drive po štarte servera",
         "One-off Drive import after the server starts",
     ),
-    "gmail_sync": (
-        "sync",
-        "Synchronizácia Gmailu",
-        "Gmail sync",
-        "Import medicínskych e-mailov a ich klasifikácia",
-        "Import and classify medical e-mails",
+    # Lifespan loop (oncofiles.lifecycle_nudges), maintainer request 2026-12-15.
+    lifecycle_nudges.JOB_ID: (
+        "infra",
+        "Pripomienky ďalšieho kroku",
+        "Next-step reminders",
+        "Jeden krátky e-mail na chýbajúci krok (pripojiť Drive, prvé dokumenty, prvá otázka), "
+        "každý najviac raz; riadi LIFECYCLE_NUDGES_ENABLED (predvolene vypnuté) "
+        "(beží aj pri SYNC_ENABLED=false)",
+        "One short e-mail per missing step (connect Drive, first documents, first question), "
+        "each at most once; controlled by LIFECYCLE_NUDGES_ENABLED (off by default) "
+        "(runs regardless of SYNC_ENABLED)",
     ),
-    "gmail_startup_sync": (
+    # Lifespan loop (oncofiles.gmail_import), not an APScheduler job (#1316); it
+    # replaced the retired gmail_sync / gmail_startup_sync jobs.
+    gmail_import.JOB_ID: (
         "sync",
-        "Gmail po štarte",
-        "Gmail startup sync",
-        "Úvodný import e-mailov po štarte servera",
-        "Initial e-mail import after the server starts",
+        "Import z Gmailu (jeden štítok)",
+        "Gmail import (one label)",
+        "Prílohy e-mailov so štítkom, ktorý vybral opatrovateľ, uloží do priečinka na nové "
+        "súbory; spracovanie len lokálne; riadi GMAIL_CALENDAR_ENABLED (predvolene vypnuté) "
+        "(beží aj pri SYNC_ENABLED=false)",
+        "Files the attachments of e-mails with the label the caregiver chose into the inbox "
+        "folder; local processing only; controlled by GMAIL_CALENDAR_ENABLED (off by default) "
+        "(runs also with SYNC_ENABLED=false)",
     ),
-    "calendar_sync": (
+    # Lifespan loop (oncofiles.calendar_import), not an APScheduler job (#1317);
+    # it replaced the retired calendar_sync / calendar_startup_sync jobs.
+    calendar_import.JOB_ID: (
         "sync",
-        "Synchronizácia kalendára",
-        "Calendar sync",
-        "Import udalostí kalendára a označenie lekárskych termínov",
-        "Import calendar events and tag medical appointments",
+        "Import z kalendára",
+        "Calendar import",
+        "Udalosti z kalendárov, ktoré opatrovateľ vybral, ako plánované a minulé návštevy "
+        "(lokálne, bez AI); riadi GMAIL_CALENDAR_ENABLED (predvolene vypnuté) "
+        "(beží aj pri SYNC_ENABLED=false)",
+        "Events of the calendars the caregiver chose, as planned and past visits "
+        "(local, no AI); controlled by GMAIL_CALENDAR_ENABLED (off by default) "
+        "(runs also with SYNC_ENABLED=false)",
     ),
-    "calendar_startup_sync": (
+    # Lifespan loop (oncofiles.withings), not an APScheduler job (#1306).
+    withings.JOB_ID: (
         "sync",
-        "Kalendár po štarte",
-        "Calendar startup sync",
-        "Úvodný import kalendára po štarte servera",
-        "Initial calendar import after the server starts",
+        "Withings (osobné použitie)",
+        "Withings (personal use)",
+        "Stiahne merania z Withings (hmotnosť, tlak, teplota, saturácia, kroky, aktívna "
+        "energia, spánok) pre pacientov vo WITHINGS_ALLOWED_PATIENTS; riadi WITHINGS_ENABLED "
+        "(predvolene vypnuté) (beží aj pri SYNC_ENABLED=false)",
+        "Pulls Withings measurements (weight, blood pressure, temperature, oxygen saturation, "
+        "steps, active energy, sleep) for the patients in WITHINGS_ALLOWED_PATIENTS; "
+        "controlled by WITHINGS_ENABLED (off by default) (runs also with SYNC_ENABLED=false)",
     ),
     # Lifespan loop (oncofiles.memory_check_loop), not an APScheduler job (#999).
     memory_check_loop.JOB_ID: (
@@ -313,6 +350,11 @@ INTERVAL_LOOPS = {
     **oauth_cleanup_loop.JOBS,
     **memory_check_loop.JOBS,
     **auto_extract_loop.JOBS,
+    **gmail_import.JOBS,
+    **calendar_import.JOBS,
+    **withings.JOBS,
+    **llm_usage.JOBS,
+    **lifecycle_nudges.JOBS,
 }
 BACKGROUND_LOOP_JOBS = {erase_retention.JOB_ID, *INTERVAL_LOOPS}
 
@@ -418,7 +460,6 @@ def inactive_reason(job_id: str, flags: dict) -> dict:
             return {"reason": "sync_disabled", "switch": "SYNC_ENABLED=false"}
         return {"reason": "scheduler_not_running", "switch": None}
     nightly = flags.get("ai_nightly_only", True)
-    gmail_cal = flags.get("gmail_calendar_enabled", True)
     if job_id in _LEGACY_ONLY and nightly:
         return {"reason": "ai_nightly_only", "switch": "AI_NIGHTLY_ONLY=true"}
     if job_id in _NIGHTLY_ONLY and not nightly:
@@ -427,11 +468,6 @@ def inactive_reason(job_id: str, flags: dict) -> dict:
         if not nightly:
             return {"reason": "legacy_mode", "switch": "AI_NIGHTLY_ONLY=false"}
         return {"reason": "run_on_startup_off", "switch": "AI_RUN_ON_STARTUP=false"}
-    if job_id in ("gmail_sync", "calendar_sync", "gmail_startup_sync", "calendar_startup_sync"):
-        if not gmail_cal:
-            return {"reason": "gmail_calendar_disabled", "switch": "GMAIL_CALENDAR_ENABLED=false"}
-        if job_id.endswith("_startup_sync") and nightly:
-            return {"reason": "ai_nightly_only", "switch": "AI_NIGHTLY_ONLY=true"}
     if job_id == "pipeline_integrity" and not flags.get("integrity_check", False):
         return {"reason": "integrity_check_off", "switch": "ENABLE_INTEGRITY_CHECK=false"}
     return {"reason": "not_registered", "switch": None}

@@ -25,8 +25,9 @@ Fail closed:
   makes it refresh or sign in again;
 * only POST; the body is read up to ``ANON_MAX_BODY_BYTES`` (the rate
   limiter's own ``mcp`` body cap applies before this); a longer body, a body
-  that is not JSON, a JSON-RPC response, a non-``2.0`` message, or a batch
-  with ANY other method → the normal auth path (401);
+  that is not JSON, a body with a duplicate JSON key in any object (#1027),
+  a JSON-RPC response, a non-``2.0`` message, or a batch with ANY other
+  method → the normal auth path (401);
 * the body is read once and replayed unchanged to whichever app handles it.
 
 Off-switch: runtime env ``MCP_ANON_TOOLS_LIST`` (default on; ``false`` /
@@ -59,11 +60,33 @@ def has_authorization(scope: Scope) -> bool:
     return any(key.lower() == b"authorization" for key, _ in scope.get("headers") or [])
 
 
+class _DuplicateKeyError(ValueError):
+    pass
+
+
+def _no_duplicate_keys(items: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in items:
+        if key in out:
+            raise _DuplicateKeyError("duplicate key")
+        out[key] = value
+    return out
+
+
+def parse_strict(body: bytes) -> Any:
+    """``json.loads`` that refuses a duplicate key in ANY object (#1027,
+    defence in depth, the Brevo route's rule): two parsers that keep a
+    different one of two ``method`` keys could otherwise disagree on what the
+    request is. Raises ``ValueError`` (or ``UnicodeDecodeError``)."""
+    return json.loads(body, object_pairs_hook=_no_duplicate_keys)
+
+
 def anonymous_allowed(body: bytes) -> bool:
     """True only when every JSON-RPC message in ``body`` is a request or
-    notification of one of ``ANON_METHODS``."""
+    notification of one of ``ANON_METHODS``. A body with a duplicate key
+    anywhere is never anonymous (it goes to the auth path)."""
     try:
-        payload = json.loads(body)
+        payload = parse_strict(body)
     except (ValueError, UnicodeDecodeError):
         return False
     messages = payload if isinstance(payload, list) else [payload]

@@ -25,7 +25,8 @@ from oncofiles.chat import language
 # v6: the grounding regeneration changes only the offending sentence, same length;
 # v7: a long document list shows the newest rows only (LIST_PREVIEW_NOTE, #1063);
 # v8: an uncited JSON answer is asked again on a page-text search (TEXT_SEARCH_NOTE, #1071)
-PROMPT_REVISION = "chat-prompts-v8"
+# v9: the exercise program route (EXERCISE_ANSWER_NOTE, #1353)
+PROMPT_REVISION = "chat-prompts-v9"
 ANSWER_MAX_WORDS = 120
 
 DATA_OPEN = "<<<DATA"
@@ -109,6 +110,37 @@ REFUSE_OTHER_PERSON = {
     "hu": "Csak ennek a betegnek az irataival kapcsolatban tudok válaszolni, más személyről nem.",
     "pl": "Mogę odpowiadać tylko na temat dokumentacji tego pacjenta, nie innej osoby.",
     "uk": "Я можу відповідати лише щодо записів цього пацієнта, а не іншої особи.",
+}
+# #1249: a question asking for a clinical judgement or advice (router.clinical_advice)
+REFUSE_CLINICAL_ADVICE = {
+    "sk": (
+        "Na posúdenie zdravotného stavu ani na rady o liečbe neodpovedám. Viem ukázať, čo "
+        "píše vo vašich dokumentoch; posúdenie patrí vášmu lekárovi."
+    ),
+    "cs": (
+        "Na posouzení zdravotního stavu ani na rady k léčbě neodpovídám. Umím ukázat, co "
+        "stojí ve vašich dokumentech; posouzení patří vašemu lékaři."
+    ),
+    "en": (
+        "I do not assess health or give treatment advice. I can show what your documents "
+        "say; the assessment belongs to your doctor."
+    ),
+    "de": (
+        "Ich beurteile keinen Gesundheitszustand und gebe keine Behandlungsratschläge. Ich kann "
+        "zeigen, was in Ihren Unterlagen steht; die Beurteilung gehört Ihrem Arzt."
+    ),
+    "hu": (
+        "Egészségi állapotot nem értékelek és kezelési tanácsot nem adok. Meg tudom mutatni, "
+        "mi áll az irataiban; az értékelés az orvosa dolga."
+    ),
+    "pl": (
+        "Nie oceniam stanu zdrowia i nie udzielam porad dotyczących leczenia. Mogę pokazać, co "
+        "jest w Pana/Pani dokumentach; ocena należy do lekarza."
+    ),
+    "uk": (
+        "Я не оцінюю стан здоров'я і не даю порад щодо лікування. Можу показати, що написано "
+        "у ваших документах; оцінка належить вашому лікарю."
+    ),
 }
 UNVERIFIED_NOTE = {
     "sk": "Niektoré uvedené hodnoty sú neoverené (strojovo prečítané z neistého textu).",
@@ -201,6 +233,7 @@ PHRASE_TABLES = {
     "BEFORE": BEFORE,
     "AFTER": AFTER,
     "REFUSE_OTHER_PERSON": REFUSE_OTHER_PERSON,
+    "REFUSE_CLINICAL_ADVICE": REFUSE_CLINICAL_ADVICE,
     "UNVERIFIED_NOTE": UNVERIFIED_NOTE,
     "MORE_ROWS": MORE_ROWS,
     **{f"ERRORS.{code}": texts for code, texts in ERRORS.items()},
@@ -316,6 +349,20 @@ DATE_ANSWER_NOTE = (
     "(neighbouring day; a document is often dated a day after the visit or the sample). "
     "For each asked day name its documents and events with their date and document id, and "
     "say whether the date is exact or a neighbouring day. A day with none: say so."
+)
+
+
+# the exercises route (#1353): the exercise program as the therapist said it
+EXERCISE_ANSWER_NOTE = (
+    "The tool data is the patient's exercise program as the therapist said it at a visit, "
+    "one exercise per line (name, body part, dose, frequency, since, document id). Answer "
+    "about the exercises the question asks for: name each with its body part, its dose "
+    "(sets, repetitions, hold seconds, steps) and how often, copied exactly from its line, "
+    "and the document id like [doc 12]; quote instructions or mistakes to avoid only when "
+    "asked. Call every exercise marked (unverified) unverified: it comes from speech to "
+    "text and nobody has checked it yet. Never recommend, add, drop or change an exercise, "
+    "a dose or a frequency. When the question names a body part or an exercise the data "
+    "does not hold, say so and name the body parts it does hold."
 )
 
 

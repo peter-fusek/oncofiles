@@ -21,6 +21,17 @@
        invented patient from /api/demo-data. No sign-in, nothing is written. */
     var DEMO = document.documentElement.getAttribute('data-demo') === '1';
     var DEMO_ALLOWED_PATHS = ['/api/demo-data'];
+    // #1285: the Google Analytics hit, only after the visitor accepted analytics
+    // cookies (consent.js), only https, only the GA collect path on its hosts.
+    // Nothing of the demo patient is in it (consent.js sends the page path only).
+    var DEMO_GA_HOST = /(^|\.)(google-analytics\.com|analytics\.google\.com)$/;
+    function demoAnalyticsHit(target) {
+      var granted = false;
+      try { granted = localStorage.getItem('oncofiles_analytics_consent') === 'granted'; }
+      catch (e) { granted = false; }
+      return granted && target.protocol === 'https:' && DEMO_GA_HOST.test(target.hostname) &&
+        target.pathname === '/g/collect';
+    }
     if (DEMO) {
       // Chokepoint: in demo mode the page can reach nothing but the demo data.
       var _nativeFetch = window.fetch.bind(window);
@@ -28,6 +39,7 @@
         var target;
         try { target = new URL(typeof input === 'string' ? input : (input && input.url) || '', location.origin); }
         catch (e) { return Promise.reject(new Error('demo: request blocked')); }
+        if (demoAnalyticsHit(target)) return _nativeFetch(input, init);
         if (target.origin !== location.origin || DEMO_ALLOWED_PATHS.indexOf(target.pathname) === -1) {
           return Promise.reject(new Error('demo: request blocked: ' + target.pathname));
         }
@@ -38,6 +50,7 @@
       var _nativeXhrOpen = XMLHttpRequest.prototype.open;
       XMLHttpRequest.prototype.open = function (method, url) {
         var target = new URL(String(url || ''), location.origin);
+        if (demoAnalyticsHit(target)) return _nativeXhrOpen.apply(this, arguments);
         if (target.origin !== location.origin || DEMO_ALLOWED_PATHS.indexOf(target.pathname) === -1) {
           throw new Error('demo: request blocked: ' + target.pathname);
         }
@@ -47,10 +60,31 @@
     // Actions that write or need an account: in the demo they only explain themselves.
     var DEMO_BLOCKED_ACTIONS = {
       showOnboarding: 1, showGdriveSetup: 1, showGdriveSetupAndToggle: 1, triggerManualSync: 1,
-      generateShareCode: 1, togglePatientArchive: 1, logout: 1, rotateInboundAddress: 1,
+      generateConnectToken: 1, togglePatientArchive: 1, logout: 1, rotateInboundAddress: 1,
       approveQuarantine: 1, rejectQuarantine: 1, restoreQuarantine: 1, confirmReviewAsIs: 1,
       confirmInboxAsIs: 1,
       disconnectDrive: 1, downloadPatientExport: 1,
+      // #1173: invitations write on the server and send mail
+      inviteMember: 1, resendMember: 1, revokeMember: 1, decideOffer: 1,
+      // #1217 / #1219: the AI-connector switch and the renewal write too
+      toggleMemberAi: 1, renewMember: 1,
+      createPublicLink: 1, revokePublicLink: 1, copyPublicLink: 1, renewPublicLink: 1,
+      // #1386: builder keys and the legacy tokens write on the server
+      createBuilderKey: 1, copyBuilderKey: 1, revokeBuilderKey: 1, revokeLegacyToken: 1,
+      // #1305: Apple Health token, settings, disconnect and the export upload write
+      createAppleHealthToken: 1, copyAppleHealthToken: 1, disconnectAppleHealth: 1,
+      saveAppleHealthSettings: 1, uploadAppleHealthExport: 1, sendAppleHealthExport: 1,
+      // #1306: Withings is never shown in the demo; listed for safety
+      connectWithings: 1, disconnectWithings: 1,
+      // #1318: going to Google, saving a label / calendars and stopping write
+      // (the consent step itself only shows its text)
+      sourceConsentContinue: 1, saveGmailLabel: 1, stopGmailLabel: 1,
+      saveCalendarSelection: 1, stopCalendarSelection: 1,
+      // #1353: confirming and correcting an exercise write (reading aloud is
+      // local to the browser, so speakExercise is NOT here)
+      confirmExercise: 1, saveExerciseCorrection: 1, saveExerciseLink: 1, unlinkExerciseVideo: 1,
+      // #1408: archiving a registered artifact writes
+      archiveArtifact: 1,
       // #1024: sendChat is NOT here: in the demo it answers from the scripted
       // set inside the page (demoSendChat) and never sends anything
       // #1022: deleting and restoring a saved conversation write on the server
@@ -159,6 +193,29 @@
       setDashLang(dashLang === 'sk' ? 'en' : 'sk');
     }
 
+    // data-html i18n strings (sign-in legal line, bug paste zone) hold text and
+    // same-site links only. They are parsed in an inert document and rebuilt node
+    // by node: text as text, <a> only with a site-relative href, anything else as
+    // its text. No markup from an attribute is ever assigned as HTML (CodeQL
+    // js/xss-through-dom).
+    function renderI18nHtml(el, text) {
+      var doc = new DOMParser().parseFromString('<body>' + text + '</body>', 'text/html');
+      while (el.firstChild) el.removeChild(el.firstChild);
+      Array.prototype.forEach.call(doc.body.childNodes, function(node) {
+        if (node.nodeType === 1 && node.tagName === 'A') {
+          var href = node.getAttribute('href') || '';
+          if (href.charAt(0) === '/' && href.charAt(1) !== '/' && href.indexOf('\\') === -1) {
+            var a = document.createElement('a');
+            a.setAttribute('href', href);
+            a.textContent = node.textContent;
+            el.appendChild(a);
+            return;
+          }
+        }
+        el.appendChild(document.createTextNode(node.textContent));
+      });
+    }
+
     function applyDashLang() {
       document.documentElement.lang = dashLang;
       var skBtn = document.getElementById('lang-btn-sk');
@@ -173,7 +230,7 @@
         var text = dashLang === 'sk' ? el.getAttribute('data-sk')
           : el.getAttribute('data-en');
         if (el.hasAttribute('data-html')) {
-          el.innerHTML = text;  // safe: only hardcoded i18n strings, no user input
+          renderI18nHtml(el, text);
         } else {
           el.textContent = text;
         }
@@ -211,6 +268,7 @@
     // ── Patient state ─────────────────────────────────────────────────
     var currentPatientId = localStorage.getItem('oncofiles_patient_id') || '';
     var patientsCache = [];
+    var patientsListOk = false;  // #1159: /api/patients answered at least once
 
     /** #898: the same-origin /authorize URL to return to after sign-in, or ''.
         Declared before init() runs, so its initializer never resets it. */
@@ -350,7 +408,9 @@
           applyServerLang(data.ui_lang, data.ui_lang_source);
           // #898: the session cookie is set now; finish the connector's OAuth flow.
           var back = safeAuthorizeNext(authorizeNext);
-          if (back) { window.location.replace(back); return; }
+          // The target is always this site's /authorize: a constant path plus the
+          // validated query string (CodeQL js/client-side-unvalidated-url-redirection).
+          if (back) { window.location.replace('/authorize' + back.slice('/authorize'.length)); return; }
           showDashboard();
         })
         .catch(function(e) {
@@ -690,6 +750,7 @@
     // DEMO_BLOCKED_ACTIONS.
 
     var chatEnabled = false;
+    var withingsPatientIds = new Set();  // #1306: own patients the server lists
     var chatFor = null;          // patient whose suggestions are shown
     var chatTurns = [];          // [{role, content}] of this page view
     var chatAbort = null;        // AbortController of the running answer
@@ -1811,6 +1872,16 @@
       if (path === '/api/trial-status') return d.trial_status;
       if (path === '/api/onboarding') return d.onboarding;  // #1172: invented progress
       if (path === '/api/inbound-quarantine') return d.inbound_quarantine;
+      if (path === '/api/members') return d.members;  // #1173: invented people with access
+      if (path === '/api/invitations') return { invitations: [] };  // #1173: none in the demo
+      if (path === '/api/public-links') return d.public_links;  // #1173 slice B: invented links
+      if (path === '/api/builder-keys') return d.builder_keys;  // #1386: invented keys, never a secret
+      if (path === '/api/apple-health') return d.apple_health;  // #1305: invented import state
+      if (path === '/api/exercise-program') return d.exercise_program;  // #1353: invented program
+      if (path === '/api/genetics') return d.genetics;  // #1459: invented DNA test results
+      if (path === '/api/artifacts') return d.artifacts;  // #1408: invented registered artifacts
+      if (path === '/api/gmail/labels') return d.gmail_labels;  // #1318: invented labels
+      if (path === '/api/calendar/calendars') return d.calendar_calendars;  // #1318: invented calendars
       if (path === '/api/inbound-quarantine/preview') {
         // #976: an invented drawing per item and file (never a network call)
         var qp = new URL(url, location.origin).searchParams;
@@ -1829,6 +1900,13 @@
       }
       if (path === '/api/chat/trace') return d.chat_trace;  // #1049: an invented trace
       if (path === '/api/admin/adoption') return d.adoption;  // #709: invented counts
+      if (path === '/api/admin/llm-usage') {
+        // #1423: invented counts, one view per period and grouping
+        var lq = new URL(url, location.origin).searchParams;
+        var lu = d.llm_usage || {};
+        return lu[(lq.get('days') || '30') + ':' + (lq.get('group') || 'caller')] || lu['30:caller'];
+      }
+      if (path === '/api/admin/chat') return d.chat_monitor;  // #1026: invented counts
       if (path === '/api/patient-budget') return { show_pill: false };
       if (path.indexOf('/api/doc-detail/') === 0) {
         var detailId = path.split('/').pop();
@@ -2265,6 +2343,1197 @@
           'A new address could not be created. Try again later.');
       }
     }
+
+    // ── #1305: Apple Health (the caregiver's settings) ──────────────────────
+    // GET /api/apple-health gives the switch, the metric selection, the live
+    // token's times and the last import (counts only). Token / settings /
+    // disconnect POST with the patient in the body; the export upload sends
+    // the file as the raw body. Owner only: hidden in every read-only view
+    // and while the server has the feature off. Disconnect arms first.
+    var appleHealthData = null;
+    var appleHealthToken = '';
+    var appleHealthArmed = null;
+    var appleHealthPoll = null;
+    var AH_GROUP_TEXT = {
+      weight: ['Hmotnosť', 'Weight'],
+      blood_pressure: ['Krvný tlak', 'Blood pressure'],
+      temperature: ['Telesná teplota', 'Body temperature'],
+      resting_heart_rate: ['Pokojový pulz', 'Resting heart rate'],
+      hrv: ['Variabilita pulzu (HRV)', 'Heart rate variability (HRV)'],
+      oxygen_saturation: ['Saturácia kyslíkom', 'Oxygen saturation'],
+      steps: ['Kroky', 'Steps'],
+      active_energy: ['Aktívna energia', 'Active energy'],
+      sleep: ['Spánok', 'Sleep']
+    };
+    var AH_ERROR_TEXT = {
+      daily_limit: ['Dnes ste vytvorili priveľa tokenov. Skúste to zajtra.', 'You created too many tokens today. Try again tomorrow.'],
+      source_disabled: ['Najprv zapnite prijímanie údajov z Apple Health.', 'Switch on accepting data from Apple Health first.'],
+      busy: ['Práve sa spracúva iný export. Skúste to o minútu.', 'Another export is being processed. Try again in a minute.'],
+      body_too_large: ['Súbor je príliš veľký.', 'The file is too large.'],
+      not_zip_or_xml: ['Nahrajte súbor export.zip alebo export.xml z aplikácie Zdravie.', 'Upload the export.zip or export.xml file from the Health app.'],
+      export_xml_not_found: ['V súbore ZIP chýba export.xml.', 'The ZIP file has no export.xml.'],
+      not_an_apple_health_export: ['Toto nie je export z aplikácie Zdravie.', 'This is not an export from the Health app.'],
+      xml_malformed: ['Súbor je poškodený.', 'The file is damaged.'],
+      apple_health_unavailable: ['Apple Health je teraz vypnuté.', 'Apple Health is switched off right now.'],
+      import_running: ['Export sa ešte spracúva. Počkajte, kým sa dokončí.', 'An export is still being processed. Wait until it finishes.'],
+      zip_unreadable: ['Súbor ZIP sa nedá prečítať.', 'The ZIP file cannot be read.'],
+      zip_ratio: ['Súbor ZIP vyzerá podozrivo a odmietli sme ho.', 'The ZIP file looks suspicious and was refused.'],
+      xml_too_large: ['export.xml je príliš veľký.', 'export.xml is too large.'],
+      'request timeout': ['Nahrávanie trvalo príliš dlho. Skúste to cez Wi-Fi.', 'The upload took too long. Try over Wi-Fi.']
+    };
+
+    function appleHealthStatus(sk, en) {
+      var el = document.getElementById('ah-status');
+      if (!el) return;
+      if (!sk) { el.hidden = true; el.textContent = ''; return; }
+      setI18n(el, sk, en);
+      el.hidden = false;
+    }
+
+    function hideAppleHealthCard() {
+      var card = document.getElementById('apple-health-card');
+      if (card) card.hidden = true;
+      appleHealthData = null;
+      if (appleHealthPoll) { clearTimeout(appleHealthPoll); appleHealthPoll = null; }
+    }
+
+    function renderAppleHealth(data) {
+      var card = document.getElementById('apple-health-card');
+      if (!card) return;
+      if (!data || !data.available) { hideAppleHealthCard(); return; }
+      appleHealthData = data;
+      var enabled = document.getElementById('ah-enabled');
+      if (enabled) enabled.checked = !!data.enabled;
+      var list = document.getElementById('ah-metrics');
+      if (list) {
+        while (list.firstChild) list.removeChild(list.firstChild);
+        (data.groups || []).forEach(function (g) {
+          var row = document.createElement('div');
+          row.className = 'ah-metric';
+          var box = document.createElement('input');
+          box.type = 'checkbox';
+          box.id = 'ah-metric-' + g;
+          box.value = g;
+          box.checked = (data.metrics || []).indexOf(g) >= 0;
+          box.setAttribute('data-change', 'saveAppleHealthSettings');
+          var label = document.createElement('label');
+          label.htmlFor = box.id;
+          var t = AH_GROUP_TEXT[g] || [g, g];
+          setI18n(label, t[0], t[1]);
+          row.appendChild(box);
+          row.appendChild(label);
+          list.appendChild(row);
+        });
+      }
+      var url = document.getElementById('ah-url');
+      if (url) url.textContent = location.origin + '/ingest/apple-health';
+      var state = document.getElementById('ah-state');
+      if (state) {
+        var sk = [], en = [];
+        if (data.token) {
+          sk.push('Token vytvorený ' + fmtDateTime(data.token.created_at));
+          en.push('Token created ' + fmtDateTime(data.token.created_at));
+          if (data.token.last_used_at) {
+            sk.push('naposledy použitý ' + fmtDateTime(data.token.last_used_at));
+            en.push('last used ' + fmtDateTime(data.token.last_used_at));
+          }
+        } else {
+          sk.push('Žiadny token');
+          en.push('No token');
+        }
+        if (data.last_import_at && data.last_import) {
+          var li = data.last_import;
+          var n = (li.inserted || 0) + (li.versioned || 0);
+          sk.push('posledný import ' + fmtDateTime(data.last_import_at) + ': ' + n + ' nových alebo zmenených hodnôt, ' + (li.unchanged || 0) + ' bez zmeny');
+          en.push('last import ' + fmtDateTime(data.last_import_at) + ': ' + n + ' new or changed values, ' + (li.unchanged || 0) + ' unchanged');
+        }
+        var imp = data.import;
+        if (imp && imp.state === 'running') {
+          sk.push('export sa práve spracúva…');
+          en.push('the export is being processed…');
+        } else if (imp && imp.state === 'failed') {
+          var t = AH_ERROR_TEXT[imp.code] || ['Spracovanie exportu sa nepodarilo.', 'Processing the export failed.'];
+          sk.push(t[0]);
+          en.push(t[1]);
+        } else if (imp && imp.state === 'interrupted') {
+          sk.push('spracovanie exportu prerušil reštart servera, nahrajte ho prosím znova');
+          en.push('a server restart cut the export processing, please upload it again');
+        }
+        setI18n(state, sk.join(' · '), en.join(' · '));
+      }
+      card.hidden = false;
+      // #1305: poll while an export import runs in the background
+      if (appleHealthPoll) { clearTimeout(appleHealthPoll); appleHealthPoll = null; }
+      if (!DEMO && data.import && data.import.state === 'running') {
+        appleHealthPoll = setTimeout(function () { appleHealthPoll = null; loadAppleHealth(); }, 5000);
+      }
+    }
+
+    async function loadAppleHealth() {
+      if (!document.getElementById('apple-health-card')) return;
+      if (isAdminMode || (!DEMO && !currentPatientId)) { hideAppleHealthCard(); return; }
+      try {
+        renderAppleHealth(await apiFetch('/api/apple-health'));
+      } catch (e) {
+        hideAppleHealthCard();
+      }
+    }
+
+    function appleHealthError(data) {
+      var t = AH_ERROR_TEXT[(data && data.error) || ''];
+      if (t) appleHealthStatus(t[0], t[1]);
+      else appleHealthStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
+    }
+
+    async function postAppleHealth(path, payload) {
+      payload.patient_id = currentPatientId;
+      var resp = await fetch(path, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (resp.status === 401) { logout(); return null; }
+      var data = null;
+      try { data = await resp.json(); } catch (e) { data = null; }
+      if (!resp.ok) { appleHealthError(data); return null; }
+      return data;
+    }
+
+    async function saveAppleHealthSettings() {
+      if (!appleHealthData || isAdminMode || !currentPatientId) return;
+      var enabled = document.getElementById('ah-enabled');
+      var metrics = [];
+      (appleHealthData.groups || []).forEach(function (g) {
+        var box = document.getElementById('ah-metric-' + g);
+        if (box && box.checked) metrics.push(g);
+      });
+      try {
+        var data = await postAppleHealth('/api/apple-health/settings', {
+          enabled: !!(enabled && enabled.checked), metrics: metrics
+        });
+        if (!data) return;
+        appleHealthStatus('Nastavenie je uložené.', 'The setting is saved.');
+        await loadAppleHealth();
+      } catch (e) {
+        appleHealthError(null);
+      }
+    }
+
+    async function createAppleHealthToken() {
+      if (!appleHealthData || isAdminMode || !currentPatientId) return;
+      try {
+        var data = await postAppleHealth('/api/apple-health/token', {});
+        if (!data || !data.token) return;
+        appleHealthToken = data.token;
+        var box = document.getElementById('ah-token-new');
+        var val = document.getElementById('ah-token-value');
+        var note = document.getElementById('ah-token-note');
+        if (val) val.textContent = data.token;
+        if (box) box.hidden = false;
+        if (note) note.hidden = false;
+        appleHealthStatus('Token je vytvorený. Skopírujte ho do Health Auto Export.', 'The token is created. Copy it into Health Auto Export.');
+        var keep = appleHealthToken;
+        await loadAppleHealth();
+        appleHealthToken = keep;
+      } catch (e) {
+        appleHealthError(null);
+      }
+    }
+
+    function copyAppleHealthToken() {
+      if (!appleHealthToken) return;
+      var done = function () { appleHealthStatus('Token je skopírovaný.', 'The token is copied.'); };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(appleHealthToken).then(done, function () {
+          appleHealthStatus('Kopírovanie sa nepodarilo; označte token a skopírujte ho ručne.',
+            'Copying failed; select the token and copy it by hand.');
+        });
+      }
+    }
+
+    async function disconnectAppleHealth() {
+      if (!appleHealthData || isAdminMode || !currentPatientId) return;
+      var btn = document.getElementById('ah-disconnect-btn');
+      if (appleHealthArmed !== currentPatientId) {
+        appleHealthArmed = currentPatientId;
+        if (btn) {
+          btn.classList.add('armed');
+          setI18n(btn, 'Telefón prestane posielať údaje. Kliknite znova', 'The phone stops sending data. Click again');
+        }
+        setTimeout(function () {
+          if (appleHealthArmed === null) return;
+          appleHealthArmed = null;
+          if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Odpojiť', 'Disconnect'); }
+        }, 6000);
+        return;
+      }
+      appleHealthArmed = null;
+      if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Odpojiť', 'Disconnect'); }
+      try {
+        var data = await postAppleHealth('/api/apple-health/disconnect', {});
+        if (!data) return;
+        appleHealthToken = '';
+        var box = document.getElementById('ah-token-new');
+        var note = document.getElementById('ah-token-note');
+        if (box) box.hidden = true;
+        if (note) note.hidden = true;
+        appleHealthStatus('Apple Health je odpojené. Uložené merania zostali.', 'Apple Health is disconnected. Stored measurements are kept.');
+        await loadAppleHealth();
+      } catch (e) {
+        appleHealthError(null);
+      }
+    }
+
+    // ── #1306: Withings (personal use only) ─────────────────────────────────
+    // Shown only for an own patient that /api/patients lists in
+    // withings_patients (never in the demo or a read-only view). Connect asks
+    // the server for the Withings sign-in URL and goes there; Withings sends
+    // the browser back to /dashboard?withings=connected|denied|failed.
+    // Disconnect arms first.
+    var withingsData = null;
+    var withingsArmed = null;
+    var WITHINGS_RESULT_TEXT = {
+      ok: ['v poriadku', 'OK'],
+      rate_limited: ['Withings žiada počkať, skúsime neskôr', 'Withings asked us to wait, we will try later'],
+      needs_reauth: ['treba znova pripojiť', 'needs reconnecting'],
+      network: ['sieť bola nedostupná, skúsime neskôr', 'the network was unavailable, we will try later'],
+      api_error: ['Withings vrátil chybu, skúsime neskôr', 'Withings returned an error, we will try later'],
+      malformed: ['neočakávaná odpoveď, skúsime neskôr', 'unexpected answer, we will try later'],
+      token_unreadable: ['treba znova pripojiť', 'needs reconnecting'],
+      patient_inactive: ['pacient nie je aktívny', 'the patient is not active'],
+      internal: ['chyba servera, skúsime neskôr', 'server error, we will try later']
+    };
+
+    function withingsStatus(sk, en) {
+      var el = document.getElementById('withings-status');
+      if (!el) return;
+      if (!sk) { el.hidden = true; el.textContent = ''; return; }
+      setI18n(el, sk, en);
+      el.hidden = false;
+    }
+
+    function hideWithingsCard() {
+      var card = document.getElementById('withings-card');
+      if (card) card.hidden = true;
+      withingsData = null;
+    }
+
+    function renderWithings(data) {
+      var card = document.getElementById('withings-card');
+      if (!card) return;
+      if (!data || !data.available) { hideWithingsCard(); return; }
+      withingsData = data;
+      var connected = data.status === 'connected';
+      var connectBtn = document.getElementById('withings-connect-btn');
+      var disconnectBtn = document.getElementById('withings-disconnect-btn');
+      if (connectBtn) {
+        connectBtn.hidden = connected;
+        if (data.status === 'needs_reauth') setI18n(connectBtn, 'Pripojiť znova', 'Connect again');
+        else setI18n(connectBtn, 'Pripojiť Withings', 'Connect Withings');
+      }
+      if (disconnectBtn) disconnectBtn.hidden = !(connected || data.status === 'needs_reauth');
+      var state = document.getElementById('withings-state');
+      if (state) {
+        var sk = [], en = [];
+        if (connected) {
+          sk.push('Pripojené ' + fmtDateTime(data.connected_at));
+          en.push('Connected ' + fmtDateTime(data.connected_at));
+        } else if (data.status === 'needs_reauth') {
+          sk.push('Withings prístup už neplatí, pripojte účet znova');
+          en.push('The Withings access is no longer valid, connect the account again');
+        } else {
+          sk.push('Nepripojené');
+          en.push('Not connected');
+        }
+        if (data.last_pull_at) {
+          var t = WITHINGS_RESULT_TEXT[data.last_pull_result] || WITHINGS_RESULT_TEXT.internal;
+          var lp = data.last_pull || {};
+          var n = (lp.inserted || 0) + (lp.versioned || 0);
+          if (data.last_pull_result === 'ok') {
+            sk.push('posledné stiahnutie ' + fmtDateTime(data.last_pull_at) + ': ' + n + ' nových alebo zmenených hodnôt');
+            en.push('last fetch ' + fmtDateTime(data.last_pull_at) + ': ' + n + ' new or changed values');
+          } else {
+            sk.push('posledné stiahnutie ' + fmtDateTime(data.last_pull_at) + ': ' + t[0]);
+            en.push('last fetch ' + fmtDateTime(data.last_pull_at) + ': ' + t[1]);
+          }
+        } else if (connected) {
+          sk.push('prvé stiahnutie prebehne do niekoľkých minút');
+          en.push('the first fetch runs within a few minutes');
+        }
+        setI18n(state, sk.join(' · '), en.join(' · '));
+      }
+      card.hidden = false;
+    }
+
+    async function loadWithings() {
+      if (!document.getElementById('withings-card')) return;
+      if (DEMO || isAdminMode || !currentPatientId || !withingsPatientIds.has(currentPatientId)) {
+        hideWithingsCard();
+        return;
+      }
+      try {
+        renderWithings(await apiFetch('/api/withings'));
+        noteWithingsReturn();
+      } catch (e) {
+        hideWithingsCard();
+      }
+    }
+
+    function noteWithingsReturn() {
+      // #1306: the callback's ?withings= result, shown once, then dropped from the URL
+      var params = new URLSearchParams(location.search);
+      var result = params.get('withings');
+      if (!result) return;
+      if (result === 'connected') withingsStatus('Withings je pripojené.', 'Withings is connected.');
+      else if (result === 'denied') withingsStatus('Pripojenie ste nepovolili.', 'You did not allow the connection.');
+      else withingsStatus('Pripojenie sa nepodarilo. Skúste to znova.', 'The connection failed. Try again.');
+      params.delete('withings');
+      var rest = params.toString();
+      history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
+    }
+
+    async function postWithings(path) {
+      var resp = await fetch(path, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ patient_id: currentPatientId })
+      });
+      if (resp.status === 401) { logout(); return null; }
+      var data = null;
+      try { data = await resp.json(); } catch (e) { data = null; }
+      if (!resp.ok) {
+        withingsStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
+        return null;
+      }
+      return data;
+    }
+
+    async function connectWithings() {
+      if (!withingsData || isAdminMode || !currentPatientId) return;
+      try {
+        var data = await postWithings('/api/withings/connect');
+        if (!data || typeof data.authorize_url !== 'string') return;
+        if (data.authorize_url.indexOf('https://account.withings.com/') !== 0) return;
+        location.assign(data.authorize_url);
+      } catch (e) {
+        withingsStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
+      }
+    }
+
+    async function disconnectWithings() {
+      if (!withingsData || isAdminMode || !currentPatientId) return;
+      var btn = document.getElementById('withings-disconnect-btn');
+      if (withingsArmed !== currentPatientId) {
+        withingsArmed = currentPatientId;
+        if (btn) {
+          btn.classList.add('armed');
+          setI18n(btn, 'Merania sa prestanú sťahovať. Kliknite znova', 'Measurements stop being fetched. Click again');
+        }
+        setTimeout(function () {
+          if (withingsArmed === null) return;
+          withingsArmed = null;
+          if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Odpojiť', 'Disconnect'); }
+        }, 6000);
+        return;
+      }
+      withingsArmed = null;
+      if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Odpojiť', 'Disconnect'); }
+      try {
+        var data = await postWithings('/api/withings/disconnect');
+        if (!data) return;
+        withingsStatus('Withings je odpojené. Uložené merania zostali.', 'Withings is disconnected. Stored measurements are kept.');
+        await loadWithings();
+      } catch (e) {
+        withingsStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
+      }
+    }
+
+    function uploadAppleHealthExport() {
+      if (!appleHealthData || isAdminMode || !currentPatientId) return;
+      var input = document.getElementById('ah-file');
+      if (input) { input.value = ''; input.click(); }
+    }
+
+    async function sendAppleHealthExport(input) {
+      if (!input || !input.files || !input.files[0] || !currentPatientId) return;
+      var file = input.files[0];
+      appleHealthStatus('Nahrávam a spracúvam export, môže to trvať niekoľko minút…', 'Uploading and processing the export, this can take a few minutes…');
+      try {
+        var resp = await fetch('/api/apple-health/import?patient_id=' + encodeURIComponent(currentPatientId), {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: file
+        });
+        if (resp.status === 401) { logout(); return; }
+        var data = null;
+        try { data = await resp.json(); } catch (e) { data = null; }
+        if (!resp.ok || !data) { appleHealthError(data); return; }
+        // 202: the file is on our server; it is read in the background and
+        // the card polls GET /api/apple-health until the import ends
+        appleHealthStatus('Súbor je nahraný a spracúva sa na pozadí. Výsledok sa tu zobrazí sám.',
+          'The file is uploaded and is being processed in the background. The result appears here by itself.');
+        await loadAppleHealth();
+      } catch (e) {
+        appleHealthError(null);
+      } finally {
+        input.value = '';
+      }
+    }
+
+    // ── #1173: people with read-only access (the caregiver's settings) ──────
+    // GET /api/members lists invitations; invite / resend / revoke POST with the
+    // patient in the body. Owner only: hidden in every read-only view (an
+    // admin's, a viewer's) and while the server says sharing is off. A revoke
+    // arms the button first (second click within a few seconds does it).
+    var membersArmed = null;
+
+    var MEMBER_STATUS_TEXT = {
+      sent: ['Pozvánka odoslaná', 'Invitation sent'],
+      accepted: ['Prijatá', 'Accepted'],
+      access_expired: ['Prístup vypršal', 'Access ended'],
+      declined: ['Odmietnutá', 'Declined'],
+      revoked: ['Zrušená', 'Revoked'],
+      expired: ['Vypršala', 'Expired']
+    };
+    var MEMBER_ERROR_TEXT = {
+      invalid_email: ['Zadajte platnú e-mailovú adresu.', 'Enter a valid e-mail address.'],
+      already_caregiver: ['Táto adresa už je opatrovateľom pacienta.', 'This address is already the patient’s caregiver.'],
+      already_invited: ['Táto adresa už pozvánku alebo prístup má.', 'This address already has an invitation or access.'],
+      too_many_members: ['Pacient má priveľa pozvánok; najprv niektorú zrušte.', 'The patient has too many invitations; revoke one first.'],
+      daily_limit: ['Dnes ste poslali priveľa pozvánok. Skúste to zajtra.', 'You sent too many invitations today. Try again tomorrow.'],
+      resend_too_soon: ['Pozvánku ste práve poslali. Skúste to o chvíľu.', 'The invitation was just sent. Try again in a few minutes.'],
+      not_pending: ['Túto pozvánku už nemožno poslať znova.', 'This invitation can no longer be sent again.'],
+      not_accepted: ['Predĺžiť sa dá len prijatý prístup.', 'Only an accepted access can be renewed.'],
+      sharing_unavailable: ['Zdieľanie je teraz vypnuté.', 'Sharing is switched off right now.']
+    };
+
+    function membersStatus(sk, en) {
+      var el = document.getElementById('members-status');
+      if (!el) return;
+      if (!sk) { el.hidden = true; el.textContent = ''; return; }
+      setI18n(el, sk, en);
+      el.hidden = false;
+    }
+
+    function hideMembersCard() {
+      var card = document.getElementById('members-card');
+      if (card) card.hidden = true;
+    }
+
+    function memberDay(iso) {
+      return iso ? String(iso).slice(0, 10) : '–';
+    }
+
+    function renderMembers(data) {
+      var card = document.getElementById('members-card');
+      var list = document.getElementById('members-list');
+      if (!card || !list) return;
+      if (!data || !data.enabled || isAdminMode) { hideMembersCard(); return; }
+      clearEl(list);
+      var members = data.members || [];
+      if (!members.length) {
+        var empty = document.createElement('p');
+        empty.className = 'members-empty';
+        setI18n(empty, 'Zatiaľ nikto ďalší nemá prístup.', 'Nobody else has access yet.');
+        list.appendChild(empty);
+      }
+      members.forEach(function (m) {
+        var row = document.createElement('div');
+        row.className = 'members-row';
+        var who = document.createElement('span');
+        who.className = 'members-email-cell';
+        who.textContent = m.email || '–';
+        row.appendChild(who);
+        var st = document.createElement('span');
+        st.className = 'members-state members-state-' + String(m.status || '');
+        var label = MEMBER_STATUS_TEXT[m.status] || [String(m.status || ''), String(m.status || '')];
+        setI18n(st, label[0] + ' · len na čítanie', label[1] + ' · read-only');
+        row.appendChild(st);
+        var times = document.createElement('span');
+        times.className = 'members-times';
+        setI18n(times,
+          'Prijatá: ' + memberDay(m.accepted_at) + ' · Platí do: ' + memberDay(m.access_expires_at) +
+            ' · Naposledy: ' + memberDay(m.last_used_at) +
+            ' · AI asistent: ' + (m.allow_ai_connector ? 'povolený' : 'nie'),
+          'Accepted: ' + memberDay(m.accepted_at) + ' · Valid until: ' + memberDay(m.access_expires_at) +
+            ' · Last used: ' + memberDay(m.last_used_at) +
+            ' · AI assistant: ' + (m.allow_ai_connector ? 'allowed' : 'no'));
+        row.appendChild(times);
+        var actions = document.createElement('span');
+        actions.className = 'members-actions';
+        if (m.status === 'sent' || m.status === 'accepted' || m.status === 'access_expired') {
+          // #1217: the owner switches the viewer's own AI connector on or off
+          var aiBtn = document.createElement('button');
+          aiBtn.type = 'button';
+          aiBtn.className = 'copy-btn';
+          aiBtn.setAttribute('aria-pressed', m.allow_ai_connector ? 'true' : 'false');
+          aiBtn.setAttribute('data-action',
+            'toggleMemberAi|' + String(m.id) + '|' + (m.allow_ai_connector ? '0' : '1') + '|@this');
+          if (m.allow_ai_connector) setI18n(aiBtn, 'Vypnúť AI asistenta', 'Turn off AI assistant');
+          else setI18n(aiBtn, 'Povoliť AI asistenta', 'Allow AI assistant');
+          actions.appendChild(aiBtn);
+        }
+        if (m.status === 'accepted' || m.status === 'access_expired') {
+          // #1219: an accepted access lasts 12 months; the owner renews it
+          var renewBtn = document.createElement('button');
+          renewBtn.type = 'button';
+          renewBtn.className = 'copy-btn';
+          renewBtn.setAttribute('data-action', 'renewMember|' + String(m.id) + '|@this');
+          setI18n(renewBtn, 'Predĺžiť o 12 mesiacov', 'Renew for 12 months');
+          actions.appendChild(renewBtn);
+        }
+        if (m.status === 'sent' || m.status === 'expired') {
+          var resendBtn = document.createElement('button');
+          resendBtn.type = 'button';
+          resendBtn.className = 'copy-btn';
+          resendBtn.setAttribute('data-action', 'resendMember|' + String(m.id) + '|@this');
+          setI18n(resendBtn, 'Poslať znova', 'Resend');
+          actions.appendChild(resendBtn);
+        }
+        if (m.status !== 'revoked') {
+          var revokeBtn = document.createElement('button');
+          revokeBtn.type = 'button';
+          revokeBtn.className = 'copy-btn';
+          revokeBtn.setAttribute('data-action', 'revokeMember|' + String(m.id) + '|@this');
+          setI18n(revokeBtn, 'Zrušiť prístup', 'Revoke');
+          actions.appendChild(revokeBtn);
+        }
+        row.appendChild(actions);
+        list.appendChild(row);
+      });
+      card.hidden = false;
+    }
+
+    async function loadMembers() {
+      if (!document.getElementById('members-card')) return;
+      if (isAdminMode || (!DEMO && !currentPatientId)) { hideMembersCard(); return; }
+      try {
+        renderMembers(await apiFetch('/api/members'));
+      } catch (e) {
+        hideMembersCard();
+      }
+      await loadPublicLinks();  // #1173 slice B: inside the same card
+    }
+
+    function memberError(data) {
+      var t = MEMBER_ERROR_TEXT[(data && data.error) || ''];
+      if (t) membersStatus(t[0], t[1]);
+      else membersStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
+    }
+
+    async function postMembers(path, payload) {
+      payload.patient_id = currentPatientId;
+      var resp = await fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (resp.status === 401) { logout(); return null; }
+      var data = null;
+      try { data = await resp.json(); } catch (e) { data = null; }
+      return { ok: resp.ok, data: data };
+    }
+
+    async function inviteMember() {
+      if (isAdminMode || !currentPatientId) return;
+      var input = document.getElementById('member-email');
+      var langSel = document.getElementById('member-lang');
+      var aiBox = document.getElementById('member-ai-connector');
+      var email = input ? String(input.value || '').trim() : '';
+      if (!email) { membersStatus('Zadajte e-mailovú adresu.', 'Enter an e-mail address.'); return; }
+      membersStatus('', '');
+      try {
+        var res = await postMembers('/api/members/invite', {
+          email: email, role: 'viewer', lang: langSel ? langSel.value : dashLang,
+          allow_ai_connector: !!(aiBox && aiBox.checked)  // #1217: off unless ticked
+        });
+        if (!res) return;
+        if (!res.ok) { memberError(res.data); return; }
+        if (input) input.value = '';
+        if (aiBox) aiBox.checked = false;
+        // #1173: every invitation answers "queued" (the server sends the
+        // e-mail now or as soon as it can); the panel never tells them apart
+        membersStatus('Pozvánka je odoslaná.', 'The invitation is sent.');
+        await loadMembers();
+      } catch (e) {
+        memberError(null);
+      }
+    }
+
+    async function resendMember(id, btn) {
+      if (isAdminMode || !currentPatientId) return;
+      if (btn) btn.disabled = true;
+      membersStatus('', '');
+      try {
+        var langSel = document.getElementById('member-lang');
+        var res = await postMembers('/api/members/resend', {
+          member_id: parseInt(id, 10), lang: langSel ? langSel.value : dashLang
+        });
+        if (!res) return;
+        if (!res.ok) { memberError(res.data); return; }
+        membersStatus('Pozvánka je odoslaná znova.', 'The invitation is sent again.');
+        await loadMembers();
+      } catch (e) {
+        memberError(null);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function toggleMemberAi(id, on, btn) {
+      // #1217: allow / forbid the viewer's own AI connector (owner only)
+      if (isAdminMode || !currentPatientId) return;
+      if (btn) btn.disabled = true;
+      membersStatus('', '');
+      try {
+        var allowed = String(on) === '1';
+        var res = await postMembers('/api/members/ai-connector', {
+          member_id: parseInt(id, 10), allowed: allowed
+        });
+        if (!res) return;
+        if (!res.ok) { memberError(res.data); return; }
+        if (allowed) membersStatus('AI asistent tejto osoby je povolený.', 'This person’s AI assistant is allowed.');
+        else membersStatus('AI asistent tejto osoby je vypnutý.', 'This person’s AI assistant is turned off.');
+        await loadMembers();
+      } catch (e) {
+        memberError(null);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function renewMember(id, btn) {
+      // #1219: another 12 months of an accepted access (owner only)
+      if (isAdminMode || !currentPatientId) return;
+      if (btn) btn.disabled = true;
+      membersStatus('', '');
+      try {
+        var res = await postMembers('/api/members/renew', { member_id: parseInt(id, 10) });
+        if (!res) return;
+        if (!res.ok) { memberError(res.data); return; }
+        membersStatus('Prístup je predĺžený o 12 mesiacov.', 'The access is renewed for 12 months.');
+        await loadMembers();
+      } catch (e) {
+        memberError(null);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function revokeMember(id, btn) {
+      if (isAdminMode || !currentPatientId) return;
+      var key = currentPatientId + ':' + id;
+      if (membersArmed !== key) {
+        membersArmed = key;
+        if (btn) { btn.classList.add('armed'); setI18n(btn, 'Prístup skončí hneď. Kliknite znova', 'Access ends at once. Click again'); }
+        setTimeout(function () {
+          if (membersArmed !== key) return;
+          membersArmed = null;
+          if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Zrušiť prístup', 'Revoke'); }
+        }, 6000);
+        return;
+      }
+      membersArmed = null;
+      if (btn) { btn.classList.remove('armed'); btn.disabled = true; }
+      membersStatus('', '');
+      try {
+        var res = await postMembers('/api/members/revoke', { member_id: parseInt(id, 10) });
+        if (!res) return;
+        if (!res.ok) { memberError(res.data); return; }
+        membersStatus('Prístup je zrušený.', 'The access is revoked.');
+        await loadMembers();
+      } catch (e) {
+        memberError(null);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    // ── #1173: sharing offers for the signed-in account (explicit decision) ──
+    // A sign-in never accepts by itself: the invited account accepts or
+    // declines here (armed second click). The patient's name is shown so the
+    // person knows what they accept; the inviter only as "a caregiver".
+    var offersArmed = null;
+
+    function offersStatus(sk, en) {
+      var el = document.getElementById('offers-status');
+      if (!el) return;
+      if (!sk) { el.hidden = true; el.textContent = ''; return; }
+      setI18n(el, sk, en);
+      el.hidden = false;
+    }
+
+    function renderOffers(data) {
+      var card = document.getElementById('offers-card');
+      var list = document.getElementById('offers-list');
+      if (!card || !list) return;
+      var items = (data && data.invitations) || [];
+      clearEl(list);
+      if (!items.length) { card.hidden = true; return; }
+      items.forEach(function (inv) {
+        var row = document.createElement('div');
+        row.className = 'members-row';
+        var who = document.createElement('span');
+        who.className = 'members-email-cell';
+        who.textContent = inv.patient_name || '–';
+        row.appendChild(who);
+        var st = document.createElement('span');
+        st.className = 'members-state';
+        setI18n(st, 'Opatrovateľ ponúka prístup len na čítanie · do ' + memberDay(inv.expires_at),
+          'A caregiver offers read-only access · until ' + memberDay(inv.expires_at));
+        row.appendChild(st);
+        var actions = document.createElement('span');
+        actions.className = 'members-actions';
+        [['accept', 'Prijať', 'Accept'], ['decline', 'Odmietnuť', 'Decline']].forEach(function (a) {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'copy-btn';
+          btn.setAttribute('data-action', 'decideOffer|' + String(inv.id) + '|' + a[0] + '|@this');
+          setI18n(btn, a[1], a[2]);
+          actions.appendChild(btn);
+        });
+        row.appendChild(actions);
+        list.appendChild(row);
+      });
+      card.hidden = false;
+    }
+
+    async function loadOffers() {
+      if (!document.getElementById('offers-card')) return;
+      try {
+        renderOffers(await apiFetch('/api/invitations'));
+      } catch (e) {
+        renderOffers(null);
+      }
+    }
+
+    async function decideOffer(id, action, btn) {
+      var key = id + ':' + action;
+      if (offersArmed !== key) {
+        offersArmed = key;
+        if (btn) {
+          btn.classList.add('armed');
+          setI18n(btn, action === 'accept' ? 'Kliknite znova na prijatie' : 'Kliknite znova na odmietnutie',
+            action === 'accept' ? 'Click again to accept' : 'Click again to decline');
+        }
+        setTimeout(function () {
+          if (offersArmed !== key) return;
+          offersArmed = null;
+          if (btn) {
+            btn.classList.remove('armed');
+            setI18n(btn, action === 'accept' ? 'Prijať' : 'Odmietnuť', action === 'accept' ? 'Accept' : 'Decline');
+          }
+        }, 6000);
+        return;
+      }
+      offersArmed = null;
+      if (btn) btn.disabled = true;
+      offersStatus('', '');
+      try {
+        var resp = await fetch('/api/invitations/' + (action === 'accept' ? 'accept' : 'decline'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ member_id: parseInt(id, 10) })
+        });
+        if (resp.status === 401) { logout(); return; }
+        if (resp.status === 409) {
+          // #1219: the acceptance binds the access to this Google account; a
+          // session from before that binding must sign in again first
+          var err409 = null;
+          try { err409 = await resp.json(); } catch (e) { err409 = null; }
+          if (err409 && err409.error === 'sign_in_again') {
+            offersStatus('Odhláste sa a prihláste sa znova cez Google, potom pozvánku prijmite.',
+              'Sign out and sign in with Google again, then accept the invitation.');
+            return;
+          }
+        }
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        if (action === 'accept') {
+          offersStatus('Prístup je prijatý. Pacienta nájdete v zozname pacientov.',
+            'Access accepted. You will find the patient in the patient list.');
+          await loadPatients();
+        } else {
+          offersStatus('Odmietnuté.', 'Declined.');
+        }
+        await loadOffers();
+      } catch (e) {
+        offersStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    // ── #1173 slice B: public read-only links (owner only, inside the card) ──
+    var linksArmed = null;
+    var newLinkUrl = '';
+    var LINK_STATUS_TEXT = {
+      active: ['Platný', 'Active'],
+      expired: ['Vypršal', 'Expired'],
+      revoked: ['Zrušený', 'Revoked']
+    };
+    var LINK_ERROR_TEXT = {
+      invalid_expiry: ['Vyberte platnosť 7, 30 alebo 90 dní.', 'Choose 7, 30 or 90 days.'],
+      not_renewable: ['Zrušený alebo vypršaný odkaz sa nedá predĺžiť; vytvorte nový.', 'A revoked or expired link cannot be renewed; create a new one.'],
+      invalid_label: ['Označenie môže mať najviac 40 znakov.', 'The label can have at most 40 characters.'],
+      too_many_links: ['Priveľa platných odkazov; najprv niektorý zrušte.', 'Too many active links; revoke one first.'],
+      daily_limit: ['Dnes ste vytvorili priveľa odkazov. Skúste to zajtra.', 'You created too many links today. Try again tomorrow.']
+    };
+
+    function hideLinksBlock() {
+      var block = document.getElementById('links-block');
+      if (block) block.hidden = true;
+    }
+
+    function renderPublicLinks(data) {
+      var block = document.getElementById('links-block');
+      var list = document.getElementById('links-list');
+      if (!block || !list) return;
+      if (!data || !data.enabled || isAdminMode) { hideLinksBlock(); return; }
+      clearEl(list);
+      (data.links || []).forEach(function (l) {
+        var row = document.createElement('div');
+        row.className = 'members-row';
+        var name = document.createElement('span');
+        name.className = 'members-email-cell';
+        name.textContent = l.label || '–';
+        row.appendChild(name);
+        var st = document.createElement('span');
+        st.className = 'members-state';
+        var label = LINK_STATUS_TEXT[l.status] || [String(l.status || ''), String(l.status || '')];
+        var until = memberDay(l.expires_at);
+        setI18n(st, label[0] + ' · do ' + until, label[1] + ' · until ' + until);
+        row.appendChild(st);
+        var times = document.createElement('span');
+        times.className = 'members-times';
+        setI18n(times,
+          'Otvorený: ' + String(l.view_count || 0) + '× · Naposledy: ' + memberDay(l.last_used_at),
+          'Opened: ' + String(l.view_count || 0) + '× · Last: ' + memberDay(l.last_used_at));
+        row.appendChild(times);
+        var actions = document.createElement('span');
+        actions.className = 'members-actions';
+        if (l.status === 'active') {
+          var renew = document.createElement('button');
+          renew.type = 'button';
+          renew.className = 'copy-btn';
+          renew.setAttribute('data-action', 'renewPublicLink|' + String(l.id) + '|@this');
+          setI18n(renew, 'Predĺžiť na 90 dní', 'Renew for 90 days');
+          actions.appendChild(renew);
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'copy-btn';
+          btn.setAttribute('data-action', 'revokePublicLink|' + String(l.id) + '|@this');
+          setI18n(btn, 'Zrušiť odkaz', 'Revoke link');
+          actions.appendChild(btn);
+        }
+        row.appendChild(actions);
+        list.appendChild(row);
+      });
+      block.hidden = false;
+    }
+
+    async function loadPublicLinks() {
+      if (!document.getElementById('links-block')) return;
+      if (isAdminMode || (!DEMO && !currentPatientId)) { hideLinksBlock(); return; }
+      try {
+        renderPublicLinks(await apiFetch('/api/public-links'));
+      } catch (e) {
+        hideLinksBlock();
+      }
+    }
+
+    async function createPublicLink() {
+      if (isAdminMode || !currentPatientId) return;
+      var sel = document.getElementById('link-expiry');
+      var labelEl = document.getElementById('link-label');
+      membersStatus('', '');
+      try {
+        var res = await postMembers('/api/public-links/create', {
+          expiry_days: parseInt(sel ? sel.value : '7', 10),
+          label: labelEl ? String(labelEl.value || '').trim() : ''
+        });
+        if (!res) return;
+        if (!res.ok) {
+          var e = LINK_ERROR_TEXT[(res.data && res.data.error) || ''];
+          if (e) membersStatus(e[0], e[1]);
+          else membersStatus('Odkaz sa nepodarilo vytvoriť.', 'The link could not be created.');
+          return;
+        }
+        newLinkUrl = (res.data && res.data.url) || '';
+        var box = document.getElementById('link-new');
+        var urlEl = document.getElementById('link-new-url');
+        var note = document.getElementById('link-new-note');
+        if (urlEl) urlEl.textContent = newLinkUrl;
+        if (box) box.hidden = !newLinkUrl;
+        if (note) note.hidden = !newLinkUrl;
+        if (labelEl) labelEl.value = '';
+        await loadPublicLinks();
+      } catch (e) {
+        membersStatus('Odkaz sa nepodarilo vytvoriť.', 'The link could not be created.');
+      }
+    }
+
+    function copyPublicLink() {
+      if (!newLinkUrl || !navigator.clipboard) return;
+      navigator.clipboard.writeText(newLinkUrl).then(function () {
+        membersStatus('Odkaz je skopírovaný.', 'The link is copied.');
+      }, function () {});
+    }
+
+    // #1220: a live link is renewed to 90 days from now (never longer)
+    async function renewPublicLink(id, btn) {
+      if (isAdminMode || !currentPatientId) return;
+      if (btn) btn.disabled = true;
+      try {
+        var res = await postMembers('/api/public-links/renew', { link_id: parseInt(id, 10), expiry_days: 90 });
+        if (!res) return;
+        if (!res.ok) {
+          var e = LINK_ERROR_TEXT[(res.data && res.data.error) || ''];
+          if (e) membersStatus(e[0], e[1]);
+          else membersStatus('Odkaz sa nepodarilo predĺžiť.', 'The link could not be renewed.');
+          return;
+        }
+        membersStatus('Odkaz je predĺžený.', 'The link is renewed.');
+        await loadPublicLinks();
+      } catch (e) {
+        membersStatus('Odkaz sa nepodarilo predĺžiť.', 'The link could not be renewed.');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function revokePublicLink(id, btn) {
+      if (isAdminMode || !currentPatientId) return;
+      var key = currentPatientId + ':' + id;
+      if (linksArmed !== key) {
+        linksArmed = key;
+        if (btn) { btn.classList.add('armed'); setI18n(btn, 'Odkaz prestane platiť hneď. Kliknite znova', 'The link stops at once. Click again'); }
+        setTimeout(function () {
+          if (linksArmed !== key) return;
+          linksArmed = null;
+          if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Zrušiť odkaz', 'Revoke link'); }
+        }, 6000);
+        return;
+      }
+      linksArmed = null;
+      if (btn) { btn.classList.remove('armed'); btn.disabled = true; }
+      try {
+        var res = await postMembers('/api/public-links/revoke', { link_id: parseInt(id, 10) });
+        if (!res) return;
+        if (!res.ok) { membersStatus('Odkaz sa nepodarilo zrušiť.', 'The link could not be revoked.'); return; }
+        membersStatus('Odkaz je zrušený.', 'The link is revoked.');
+        await loadPublicLinks();
+      } catch (e) {
+        membersStatus('Odkaz sa nepodarilo zrušiť.', 'The link could not be revoked.');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    // ── #1386: apps and keys (builder keys + legacy onco_ tokens, owner only) ──
+    var keysArmed = null;
+    var newBuilderKey = '';
+    var KEY_STATUS_TEXT = {
+      active: ['Platný', 'Active'],
+      expired: ['Vypršal', 'Expired'],
+      revoked: ['Zrušený', 'Revoked']
+    };
+    var KEY_ERROR_TEXT = {
+      invalid_expiry: ['Vyberte platnosť 7, 30 alebo 90 dní.', 'Choose 7, 30 or 90 days.'],
+      invalid_scope: ['Kľúč môže byť len na čítanie.', 'A key can only be read-only.'],
+      invalid_label: ['Označenie môže mať najviac 40 znakov.', 'The label can have at most 40 characters.'],
+      too_many_keys: ['Priveľa platných kľúčov; najprv niektorý zrušte.', 'Too many active keys; revoke one first.'],
+      daily_limit: ['Dnes ste vytvorili priveľa kľúčov. Skúste to zajtra.', 'You created too many keys today. Try again tomorrow.'],
+      builder_keys_unavailable: ['Kľúče sú teraz vypnuté.', 'Keys are switched off right now.']
+    };
+
+    function keysStatus(sk, en) {
+      var el = document.getElementById('keys-status');
+      if (!el) return;
+      if (!sk) { el.hidden = true; el.textContent = ''; return; }
+      setI18n(el, sk, en);
+      el.hidden = false;
+    }
+
+    function hideKeysCard() {
+      var card = document.getElementById('keys-card');
+      if (card) card.hidden = true;
+    }
+
+    function keyRevokeButton(action, id) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'copy-btn';
+      btn.setAttribute('data-action', action + '|' + String(id) + '|@this');
+      setI18n(btn, 'Zrušiť', 'Revoke');
+      return btn;
+    }
+
+    function renderBuilderKeys(data) {
+      var card = document.getElementById('keys-card');
+      var list = document.getElementById('keys-list');
+      var legacyBlock = document.getElementById('legacy-tokens-block');
+      var legacyList = document.getElementById('legacy-tokens-list');
+      if (!card || !list) return;
+      if (!data || !data.enabled || isAdminMode || isSharedMode) { hideKeysCard(); return; }
+      clearEl(list);
+      var keys = data.keys || [];
+      if (!keys.length) {
+        var empty = document.createElement('p');
+        empty.className = 'members-empty';
+        setI18n(empty, 'Zatiaľ žiadny kľúč.', 'No key yet.');
+        list.appendChild(empty);
+      }
+      keys.forEach(function (k) {
+        var row = document.createElement('div');
+        row.className = 'members-row';
+        var name = document.createElement('span');
+        name.className = 'members-email-cell';
+        name.textContent = (k.label || '–') + ' · ' + String(k.key_id || '');
+        row.appendChild(name);
+        var st = document.createElement('span');
+        st.className = 'members-state';
+        var label = KEY_STATUS_TEXT[k.status] || [String(k.status || ''), String(k.status || '')];
+        var until = memberDay(k.expires_at);
+        setI18n(st, label[0] + ' · len na čítanie · do ' + until, label[1] + ' · read-only · until ' + until);
+        row.appendChild(st);
+        var times = document.createElement('span');
+        times.className = 'members-times';
+        setI18n(times,
+          'Vytvorený: ' + memberDay(k.created_at) + ' · Naposledy: ' + memberDay(k.last_used_at),
+          'Created: ' + memberDay(k.created_at) + ' · Last used: ' + memberDay(k.last_used_at));
+        row.appendChild(times);
+        var actions = document.createElement('span');
+        actions.className = 'members-actions';
+        if (k.status === 'active') actions.appendChild(keyRevokeButton('revokeBuilderKey', k.key_id));
+        row.appendChild(actions);
+        list.appendChild(row);
+      });
+      var legacy = data.legacy_tokens || [];
+      if (legacyBlock && legacyList) {
+        clearEl(legacyList);
+        legacy.forEach(function (t) {
+          var row = document.createElement('div');
+          row.className = 'members-row';
+          var name = document.createElement('span');
+          name.className = 'members-email-cell';
+          setI18n(name, t.label || 'Token bez označenia', t.label || 'Token without a label');
+          row.appendChild(name);
+          var st = document.createElement('span');
+          st.className = 'members-state';
+          var lab = KEY_STATUS_TEXT[t.status] || [String(t.status || ''), String(t.status || '')];
+          setI18n(st, lab[0] + ' · bez platnosti · vytvorený ' + memberDay(t.created_at),
+            lab[1] + ' · no expiry · created ' + memberDay(t.created_at));
+          row.appendChild(st);
+          var actions = document.createElement('span');
+          actions.className = 'members-actions';
+          if (t.status === 'active') actions.appendChild(keyRevokeButton('revokeLegacyToken', t.id));
+          row.appendChild(actions);
+          legacyList.appendChild(row);
+        });
+        legacyBlock.hidden = !legacy.length;
+      }
+      card.hidden = false;
+    }
+
+    async function loadBuilderKeys() {
+      if (!document.getElementById('keys-card')) return;
+      if (isAdminMode || isSharedMode || (!DEMO && !currentPatientId)) { hideKeysCard(); return; }
+      try {
+        renderBuilderKeys(await apiFetch('/api/builder-keys'));
+      } catch (e) {
+        hideKeysCard();
+      }
+    }
+
+    async function postKeys(path, payload) {
+      payload.patient_id = currentPatientId;
+      var resp = await fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (resp.status === 401) { logout(); return null; }
+      var data = null;
+      try { data = await resp.json(); } catch (e) { data = null; }
+      return { ok: resp.ok, data: data };
+    }
+
+    async function createBuilderKey() {
+      if (isAdminMode || !currentPatientId) return;
+      var sel = document.getElementById('key-expiry');
+      var labelEl = document.getElementById('key-label');
+      keysStatus('', '');
+      try {
+        var res = await postKeys('/api/builder-keys/create', {
+          scope: 'read',
+          expiry_days: parseInt(sel ? sel.value : '30', 10),
+          label: labelEl ? String(labelEl.value || '').trim() : ''
+        });
+        if (!res) return;
+        if (!res.ok) {
+          var e = KEY_ERROR_TEXT[(res.data && res.data.error) || ''];
+          if (e) keysStatus(e[0], e[1]);
+          else keysStatus('Kľúč sa nepodarilo vytvoriť.', 'The key could not be created.');
+          return;
+        }
+        newBuilderKey = (res.data && res.data.key) || '';
+        var box = document.getElementById('key-new');
+        var valEl = document.getElementById('key-new-value');
+        var note = document.getElementById('key-new-note');
+        if (valEl) valEl.textContent = newBuilderKey;
+        if (box) box.hidden = !newBuilderKey;
+        if (note) note.hidden = !newBuilderKey;
+        if (labelEl) labelEl.value = '';
+        await loadBuilderKeys();
+      } catch (e) {
+        keysStatus('Kľúč sa nepodarilo vytvoriť.', 'The key could not be created.');
+      }
+    }
+
+    function copyBuilderKey() {
+      if (!newBuilderKey || !navigator.clipboard) return;
+      navigator.clipboard.writeText(newBuilderKey).then(function () {
+        keysStatus('Kľúč je skopírovaný.', 'The key is copied.');
+      }, function () {});
+    }
+
+    async function revokeKeyLike(kind, id, btn) {
+      if (isAdminMode || !currentPatientId) return;
+      var armKey = currentPatientId + ':' + kind + ':' + id;
+      if (keysArmed !== armKey) {
+        keysArmed = armKey;
+        if (btn) { btn.classList.add('armed'); setI18n(btn, 'Prestane platiť hneď. Kliknite znova', 'Stops at once. Click again'); }
+        setTimeout(function () {
+          if (keysArmed !== armKey) return;
+          keysArmed = null;
+          if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Zrušiť', 'Revoke'); }
+        }, 6000);
+        return;
+      }
+      keysArmed = null;
+      if (btn) { btn.classList.remove('armed'); btn.disabled = true; }
+      try {
+        var res = kind === 'legacy'
+          ? await postKeys('/api/builder-keys/revoke-legacy', { token_id: parseInt(id, 10) })
+          : await postKeys('/api/builder-keys/revoke', { key_id: String(id) });
+        if (!res) return;
+        if (!res.ok) { keysStatus('Nepodarilo sa to zrušiť.', 'That could not be revoked.'); return; }
+        keysStatus('Zrušené.', 'Revoked.');
+        await loadBuilderKeys();
+      } catch (e) {
+        keysStatus('Nepodarilo sa to zrušiť.', 'That could not be revoked.');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function revokeBuilderKey(id, btn) { await revokeKeyLike('key', id, btn); }
+
+    async function revokeLegacyToken(id, btn) { await revokeKeyLike('legacy', id, btn); }
+
 
     // #856 data rights: the export ZIP (caregiver, or an admin for the selected
     // patient; the one export button, in the docs toolbar) and the caregiver's
@@ -3009,6 +4278,471 @@
       not_live: ['welcome@: ešte nie je spustené (INBOUND_GO_LIVE)', 'welcome@: not live yet (INBOUND_GO_LIVE)']
     };
 
+    // ── Data sources (#1318): Drive, Gmail, Calendar ─────────────────────
+    // One card for the patient's own caregiver: hidden in an admin's or a
+    // viewer's read-only view (the routes answer 403 read_only there too) and
+    // for any caller the routes refuse. Gmail and Calendar share the server
+    // switch GMAIL_CALENDAR_ENABLED: while GET /api/calendar/calendars says
+    // {"enabled": false} both rows read "coming soon" and the Gmail route (an
+    // unknown-path 404 then) is never asked. Connecting goes through an
+    // explicit consent step in the card BEFORE the Google screen, then the
+    // existing incremental OAuth (/oauth/authorize/<service>, allowed_scopes).
+    // Stop = choose nothing (label null / empty calendar list): reading stops,
+    // what was already imported stays. Built with createElement + textContent.
+    var sourcesData = null;           // {enabled, gmail: {status, data}, calendar: {status, data}}
+    var sourcesConsentFor = null;     // 'gmail' | 'calendar' while the consent step is open
+    var sourcesArmed = null;          // 'gmail' | 'calendar' armed for the stop click
+    var SOURCE_KINDS = { gmail: 1, calendar: 1 };
+    var SOURCE_ERROR_TEXT = {
+      needs_reauth: ['Prístup ku Google treba obnoviť: pripojte zdroj znova.', 'Google access needs renewing: connect the source again.'],
+      hard_auth: ['Prístup ku Google treba obnoviť: pripojte zdroj znova.', 'Google access needs renewing: connect the source again.'],
+      refresh_failed: ['Prístup ku Google treba obnoviť: pripojte zdroj znova.', 'Google access needs renewing: connect the source again.'],
+      network_unavailable: ['Google je teraz nedostupný. Skúste to o chvíľu.', 'Google cannot be reached right now. Try again in a moment.'],
+      gmail_failed: ['Gmail teraz neodpovedá. Skúste to neskôr.', 'Gmail is not answering right now. Try again later.'],
+      google_failed: ['Google teraz neodpovedá. Skúste to neskôr.', 'Google is not answering right now. Try again later.'],
+      label_not_found: ['Tento štítok už v Gmaile nie je. Vyberte iný.', 'This label is no longer in Gmail. Choose another one.'],
+      unknown_calendar: ['Niektorý kalendár už v zozname nie je. Obnovte kartu.', 'A calendar is no longer in the list. Refresh the card.'],
+      too_many_calendars: ['Vybrali ste príliš veľa kalendárov.', 'You chose too many calendars.'],
+      calendar_ids_invalid: ['Výber kalendárov sa nepodarilo uložiť.', 'The calendar choice could not be saved.'],
+      enabled: ['Gmail a Kalendár sú zatiaľ vypnuté.', 'Gmail and Calendar are switched off for now.']
+    };
+    // The consent step, one text per source (what we read, where it goes).
+    var SOURCE_CONSENT_TEXT = {
+      gmail: ['Oncofiles bude čítať len e-maily s jedným štítkom, ktorý si vyberiete. Prílohy z nich uložíme do vášho priečinka na Google Drive a prečítame ich na našom serveri lokálnym modelom, ako každý iný dokument. Text e-mailov neukladáme. Nič z toho nejde do cloudovej AI a nepoužíva sa na trénovanie modelov.',
+        'Oncofiles will read only the e-mails with the one label you choose. Their attachments go to your Google Drive folder and are read on our server by a local model, like any other document. We do not store the text of the e-mails. Nothing of it goes to a cloud AI or is used to train models.'],
+      calendar: ['Oncofiles bude čítať len kalendáre, ktoré si vyberiete. Z udalostí, ktorých sa zúčastňujete, uložíme názov, miesto a čas ako návštevy (plánované alebo minulé) s označením, že pochádzajú z kalendára a nie sú overené. Popis a účastníkov neukladáme. Spracúvame ich na našom serveri, nič z toho nejde do cloudovej AI a nepoužíva sa na trénovanie modelov.',
+        'Oncofiles will read only the calendars you choose. For events you take part in we store the title, place and time as visits (planned or past), marked as coming from the calendar and not verified. We do not store the description or the attendees. They are processed on our server; nothing of it goes to a cloud AI or is used to train models.']
+    };
+    var SOURCE_CONSENT_GOOGLE = {
+      gmail: ['Google vám ukáže, že aplikácia môže čítať vaše e-maily. Užšie povolenie Google neponúka; my čítame len vybraný štítok.',
+        'Google will show that the app can read your e-mail. Google offers no narrower permission; we read only the chosen label.'],
+      calendar: ['Google vám ukáže, že aplikácia môže čítať vaše kalendáre. My čítame len tie, ktoré tu vyberiete.',
+        'Google will show that the app can read your calendars. We read only the ones you choose here.']
+    };
+
+    function hideSourcesCard() {
+      var card = document.getElementById('sources-card');
+      if (card) card.hidden = true;
+      sourcesData = null;
+      sourcesConsentFor = null;
+      sourcesArmed = null;
+      var consent = document.getElementById('sources-consent');
+      if (consent) consent.hidden = true;
+    }
+
+    function sourcesStatus(sk, en) {
+      var el = document.getElementById('sources-status');
+      if (!el) return;
+      setI18n(el, sk, en);
+      el.hidden = false;
+    }
+
+    function sourcesErrorText(code) {
+      return SOURCE_ERROR_TEXT[code] || ['Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.'];
+    }
+
+    /** GET a sources route: {status, data}; the demo answers from its twins. */
+    async function sourcesGet(path) {
+      if (DEMO) {
+        await ensureDemoData();
+        var twin = demoRoute(path);
+        return { status: twin == null ? 404 : 200, data: twin == null ? null : JSON.parse(JSON.stringify(twin)) };
+      }
+      var resp = await fetch(path + '?patient_id=' + encodeURIComponent(currentPatientId), { credentials: 'same-origin' });
+      if (resp.status === 401) { logout(); return { status: 401, data: null }; }
+      var data = null;
+      try { data = await resp.json(); } catch (e) { data = null; }
+      return { status: resp.status, data: data };
+    }
+
+    async function loadSources() {
+      if (!document.getElementById('sources-card')) return;
+      if (isAdminMode || (!DEMO && !currentPatientId)) { hideSourcesCard(); return; }
+      try {
+        var cal = await sourcesGet('/api/calendar/calendars');
+        // 403 read_only / 404 not the caller's patient: no card at all
+        if (cal.status === 401 || cal.status === 403 || cal.status === 404) { hideSourcesCard(); return; }
+        var enabled = !!(cal.status === 200 && cal.data && cal.data.enabled);
+        var gmail = enabled ? await sourcesGet('/api/gmail/labels') : null;
+        if (gmail && (gmail.status === 401 || gmail.status === 403)) { hideSourcesCard(); return; }
+        sourcesData = { enabled: enabled, calendar: cal, gmail: gmail };
+        renderSources();
+      } catch (e) {
+        hideSourcesCard();
+      }
+    }
+
+    function sourceButton(sk, en, action, primary, id) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = primary ? 'btn-primary btn-small' : 'copy-btn';
+      b.setAttribute('data-action', action);
+      if (id) b.id = id;
+      setI18n(b, sk, en);
+      return b;
+    }
+
+    function sourceRow(kind, nameSk, nameEn, markKind, stateSk, stateEn) {
+      var li = document.createElement('li');
+      li.className = 'source-row';
+      li.setAttribute('data-source', kind);
+      var head = document.createElement('div');
+      head.className = 'source-head';
+      var name = document.createElement('span');
+      name.className = 'source-name';
+      setI18n(name, nameSk, nameEn);
+      head.appendChild(name);
+      var state = document.createElement('span');
+      state.className = 'source-state';
+      state.appendChild(stateMark(markKind));
+      var label = document.createElement('span');
+      setI18n(label, stateSk, stateEn);
+      state.appendChild(label);
+      head.appendChild(state);
+      li.appendChild(head);
+      return li;
+    }
+
+    function sourceDetail(li, sk, en) {
+      var p = document.createElement('p');
+      p.className = 'source-detail';
+      setI18n(p, sk, en);
+      li.appendChild(p);
+      return p;
+    }
+
+    function sourceActions(li, buttons) {
+      var box = document.createElement('div');
+      box.className = 'inbound-actions';
+      buttons.forEach(function (b) { box.appendChild(b); });
+      li.appendChild(box);
+    }
+
+    /** A source that is not connected (or must be connected again). */
+    function sourceConnectRow(kind, nameSk, nameEn, code) {
+      var reauth = code === 'needs_reauth' || code === 'hard_auth' || code === 'refresh_failed';
+      var li = sourceRow(kind, nameSk, nameEn, reauth ? 'attention' : 'progress',
+        reauth ? 'Treba pripojiť znova' : 'Nepripojené', reauth ? 'Needs reconnecting' : 'Not connected');
+      if (reauth) {
+        var t = sourcesErrorText(code);
+        sourceDetail(li, t[0], t[1]);
+      }
+      sourceActions(li, [sourceButton(
+        (reauth ? 'Znova pripojiť ' : 'Pripojiť ') + nameSk,
+        (reauth ? 'Reconnect ' : 'Connect ') + nameEn,
+        'startSourceConsent|' + kind, true)]);
+      return li;
+    }
+
+    /** A source whose state could not be read (network, Google error). */
+    function sourceErrorRow(kind, nameSk, nameEn, code) {
+      var li = sourceRow(kind, nameSk, nameEn, 'attention', 'Nedostupné', 'Unavailable');
+      var t = sourcesErrorText(code);
+      sourceDetail(li, t[0], t[1]);
+      return li;
+    }
+
+    function driveSourceRow() {
+      var gs = (window._lastStatus && window._lastStatus.google_services) || {};
+      var connected = !!(gs.drive && (gs.folder_id || gs.folder_name));
+      var li = sourceRow('drive', 'Google Drive', 'Google Drive', connected ? 'ready' : 'progress',
+        connected ? 'Pripojené' : 'Nepripojené', connected ? 'Connected' : 'Not connected');
+      if (connected) {
+        var folder = loc(gs, 'folder_name') || '';
+        if (folder) sourceDetail(li, 'Priečinok: ' + folder, 'Folder: ' + folder);
+      } else {
+        sourceActions(li, [sourceButton('Pripojiť Google Drive', 'Connect Google Drive', 'showGdriveSetup', true)]);
+      }
+      return li;
+    }
+
+    function comingSoonRow(kind, nameSk, nameEn) {
+      var li = sourceRow(kind, nameSk, nameEn, 'progress', 'Pripravujeme', 'Coming soon');
+      sourceDetail(li,
+        'Tento zdroj ešte nie je zapnutý. Keď ho spustíme, pred pripojením vás požiadame o samostatný súhlas.',
+        'This source is not switched on yet. When we start it, we will ask for your separate consent before connecting.');
+      return li;
+    }
+
+    function gmailSourceRow() {
+      var g = sourcesData.gmail || { status: 0, data: null };
+      var code = (g.data && g.data.error) || '';
+      if (g.status !== 200) {
+        if (g.status === 409) return sourceConnectRow('gmail', 'Gmail', 'Gmail', code);
+        return sourceErrorRow('gmail', 'Gmail', 'Gmail', code);
+      }
+      var d = g.data || {};
+      var labels = d.labels || [];
+      var chosen = null;
+      labels.forEach(function (lb) { if (lb.id === d.selected) chosen = lb; });
+      var reading = !!(d.selected && !d.selected_missing);
+      var li = sourceRow('gmail', 'Gmail', 'Gmail', reading ? 'ready' : (d.selected_missing ? 'attention' : 'progress'),
+        reading ? 'Číta sa' : 'Pripojené, nič sa nečíta', reading ? 'Reading' : 'Connected, nothing is read');
+      if (reading && chosen) {
+        sourceDetail(li, 'Čítame len e-maily so štítkom „' + chosen.name + '“.', 'We read only e-mails labelled “' + chosen.name + '”.');
+      } else if (d.selected_missing) {
+        sourceDetail(li, 'Vybraný štítok už v Gmaile nie je. Vyberte iný.', 'The chosen label is no longer in Gmail. Choose another one.');
+      }
+      var imp = d.import || {};
+      if (reading) {
+        var n = Number(imp.messages_imported || 0), f = Number(imp.files_filed || 0);
+        var when = imp.last_ok_at ? fmtDateTime(imp.last_ok_at) : null;
+        sourceDetail(li,
+          (when ? 'Naposledy načítané ' + when : 'Prvé načítanie ešte prebieha') + ' · e-mailov: ' + n + ', uložených príloh: ' + f,
+          (when ? 'Last read ' + when : 'The first read is still running') + ' · e-mails: ' + n + ', attachments filed: ' + f);
+      }
+      if (!labels.length) {
+        sourceDetail(li,
+          'V Gmaile zatiaľ nemáte vlastný štítok. Vytvorte si napríklad štítok „Zdravie“ (aj s filtrom, ktorý ho pridáva automaticky) a obnovte kartu.',
+          'You have no label of your own in Gmail yet. Create one, for example “Health” (a Gmail filter can add it automatically), and refresh the card.');
+      } else {
+        var wrap = document.createElement('div');
+        wrap.className = 'source-pick';
+        var lab = document.createElement('label');
+        lab.setAttribute('for', 'src-gmail-label');
+        setI18n(lab, 'Štítok, ktorý čítame', 'Label to read');
+        wrap.appendChild(lab);
+        var sel = document.createElement('select');
+        sel.id = 'src-gmail-label';
+        var none = document.createElement('option');
+        none.value = '';
+        setI18n(none, 'Vyberte štítok', 'Choose a label');
+        sel.appendChild(none);
+        labels.forEach(function (lb) {
+          var o = document.createElement('option');
+          o.value = lb.id;
+          o.textContent = lb.name;
+          if (lb.id === d.selected) o.selected = true;
+          sel.appendChild(o);
+        });
+        wrap.appendChild(sel);
+        li.appendChild(wrap);
+      }
+      var buttons = [];
+      if (labels.length) buttons.push(sourceButton('Uložiť štítok', 'Save the label', 'saveGmailLabel', true));
+      if (d.selected) buttons.push(sourceButton('Zastaviť čítanie', 'Stop reading', 'stopGmailLabel', false, 'src-gmail-stop'));
+      if (buttons.length) sourceActions(li, buttons);
+      return li;
+    }
+
+    function calendarSourceRow() {
+      var c = sourcesData.calendar || { status: 0, data: null };
+      var d = c.data || {};
+      if (c.status !== 200) {
+        if (c.status === 409) return sourceConnectRow('calendar', 'Kalendár Google', 'Google Calendar', d.error || '');
+        return sourceErrorRow('calendar', 'Kalendár Google', 'Google Calendar', d.error || '');
+      }
+      if (!d.connected) {
+        if (d.code === 'network_unavailable') return sourceErrorRow('calendar', 'Kalendár Google', 'Google Calendar', d.code);
+        return sourceConnectRow('calendar', 'Kalendár Google', 'Google Calendar', d.code || '');
+      }
+      var chosen = d.chosen || [];
+      var reading = chosen.length > 0;
+      var li = sourceRow('calendar', 'Kalendár Google', 'Google Calendar', reading ? 'ready' : 'progress',
+        reading ? 'Číta sa' : 'Pripojené, nič sa nečíta', reading ? 'Reading' : 'Connected, nothing is read');
+      if (reading) {
+        var last = null;
+        chosen.forEach(function (r) { if (r.last_sync_at && (!last || r.last_sync_at > last)) last = r.last_sync_at; });
+        sourceDetail(li,
+          'Vybrané kalendáre: ' + chosen.length + ' · ' + (last ? 'naposledy načítané ' + fmtDateTime(last) : 'prvé načítanie ešte prebieha'),
+          'Chosen calendars: ' + chosen.length + ' · ' + (last ? 'last read ' + fmtDateTime(last) : 'the first read is still running'));
+      }
+      var missing = (d.chosen_not_listed || []).length;
+      if (missing) {
+        sourceDetail(li, 'Vybraných kalendárov, ktoré už v zozname nie sú: ' + missing,
+          'Chosen calendars that are no longer listed: ' + missing);
+      }
+      var fs = document.createElement('fieldset');
+      fs.className = 'source-pick source-calendars';
+      var legend = document.createElement('legend');
+      setI18n(legend, 'Kalendáre, ktoré čítame', 'Calendars to read');
+      fs.appendChild(legend);
+      (d.calendars || []).forEach(function (cal, i) {
+        var row = document.createElement('div');
+        row.className = 'members-ai';
+        var box = document.createElement('input');
+        box.type = 'checkbox';
+        box.id = 'src-cal-' + i;
+        box.checked = !!cal.chosen;
+        var lab = document.createElement('label');
+        lab.setAttribute('for', box.id);
+        if (cal.name) lab.textContent = cal.name;
+        else setI18n(lab, cal.primary ? 'Hlavný kalendár' : 'Kalendár bez názvu', cal.primary ? 'Main calendar' : 'Untitled calendar');
+        row.appendChild(box);
+        row.appendChild(lab);
+        fs.appendChild(row);
+      });
+      li.appendChild(fs);
+      var buttons = [sourceButton('Uložiť výber', 'Save the choice', 'saveCalendarSelection', true)];
+      if (reading) buttons.push(sourceButton('Zastaviť čítanie', 'Stop reading', 'stopCalendarSelection', false, 'src-calendar-stop'));
+      sourceActions(li, buttons);
+      return li;
+    }
+
+    function renderSources() {
+      var card = document.getElementById('sources-card');
+      var list = document.getElementById('sources-list');
+      if (!card || !list || !sourcesData) return;
+      clearEl(list);
+      list.appendChild(driveSourceRow());
+      if (sourcesData.enabled) {
+        list.appendChild(gmailSourceRow());
+        list.appendChild(calendarSourceRow());
+      } else {
+        list.appendChild(comingSoonRow('gmail', 'Gmail', 'Gmail'));
+        list.appendChild(comingSoonRow('calendar', 'Kalendár Google', 'Google Calendar'));
+      }
+      card.hidden = false;
+    }
+
+    // The consent step: explicit, per source, before the Google screen.
+    function startSourceConsent(kind) {
+      if (!SOURCE_KINDS[kind] || !sourcesData || !sourcesData.enabled || isAdminMode) return;
+      sourcesConsentFor = kind;
+      var box = document.getElementById('sources-consent');
+      var text = document.getElementById('sources-consent-text');
+      var google = document.getElementById('sources-consent-google');
+      var check = document.getElementById('sources-consent-check');
+      var go = document.getElementById('sources-consent-go');
+      if (text) setI18n(text, SOURCE_CONSENT_TEXT[kind][0], SOURCE_CONSENT_TEXT[kind][1]);
+      if (google) setI18n(google, SOURCE_CONSENT_GOOGLE[kind][0], SOURCE_CONSENT_GOOGLE[kind][1]);
+      if (check) check.checked = false;
+      if (go) go.disabled = true;
+      if (box) box.hidden = false;
+      if (check && check.focus) check.focus();
+    }
+
+    function sourceConsentChecked(el) {
+      var go = document.getElementById('sources-consent-go');
+      if (go) go.disabled = !(el && el.checked);
+    }
+
+    function sourceConsentCancel() {
+      sourcesConsentFor = null;
+      var box = document.getElementById('sources-consent');
+      if (box) box.hidden = true;
+    }
+
+    function sourceConsentContinue() {
+      var kind = sourcesConsentFor;
+      var check = document.getElementById('sources-consent-check');
+      if (!kind || !SOURCE_KINDS[kind] || !check || !check.checked || !currentPatientId || isAdminMode) return;
+      window.open('/oauth/authorize/' + kind + '?patient_id=' + encodeURIComponent(currentPatientId), '_blank');
+      sourceConsentCancel();
+      sourcesStatus('Dokončite pripojenie v novej karte a potom tu kliknite na Obnoviť.',
+        'Finish connecting in the new tab, then click Refresh here.');
+    }
+
+    async function postSources(path, payload) {
+      payload.patient_id = currentPatientId;
+      var resp = await fetch(path, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (resp.status === 401) { logout(); return null; }
+      var data = null;
+      try { data = await resp.json(); } catch (e) { data = null; }
+      if (!resp.ok) {
+        var t = sourcesErrorText((data && data.error) || (data && data.enabled === false ? 'enabled' : ''));
+        sourcesStatus(t[0], t[1]);
+        return null;
+      }
+      return data;
+    }
+
+    /** The stop buttons need a second click within a few seconds. */
+    function armSourceStop(kind, btnId) {
+      var btn = document.getElementById(btnId);
+      if (sourcesArmed !== kind) {
+        sourcesArmed = kind;
+        if (btn) {
+          btn.classList.add('armed');
+          setI18n(btn, 'Čítanie sa zastaví. Kliknite znova', 'Reading stops. Click again');
+        }
+        setTimeout(function () {
+          if (sourcesArmed !== kind) return;
+          sourcesArmed = null;
+          if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Zastaviť čítanie', 'Stop reading'); }
+        }, 6000);
+        return false;
+      }
+      sourcesArmed = null;
+      return true;
+    }
+
+    async function saveGmailLabel() {
+      if (!sourcesData || !sourcesData.enabled || isAdminMode || !currentPatientId) return;
+      var sel = document.getElementById('src-gmail-label');
+      var id = sel ? sel.value : '';
+      if (!id) { sourcesStatus('Vyberte štítok.', 'Choose a label.'); return; }
+      try {
+        var data = await postSources('/api/gmail/label', { label_id: id });
+        if (!data) return;
+        sourcesStatus('Štítok je uložený. E-maily s ním načítame do niekoľkých minút.',
+          'The label is saved. E-mails with it are read within a few minutes.');
+        await loadSources();
+      } catch (e) {
+        sourcesStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
+      }
+    }
+
+    async function stopGmailLabel() {
+      if (!sourcesData || !sourcesData.enabled || isAdminMode || !currentPatientId) return;
+      if (!armSourceStop('gmail', 'src-gmail-stop')) return;
+      try {
+        var data = await postSources('/api/gmail/label', { label_id: null });
+        if (!data) return;
+        sourcesStatus('Gmail sa už nečíta. Dokumenty, ktoré sa z neho uložili, zostávajú.',
+          'Gmail is no longer read. The documents already filed from it stay.');
+        await loadSources();
+      } catch (e) {
+        sourcesStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
+      }
+    }
+
+    async function saveCalendarSelection() {
+      if (!sourcesData || !sourcesData.enabled || isAdminMode || !currentPatientId) return;
+      var cal = (sourcesData.calendar && sourcesData.calendar.data) || {};
+      var ids = [];
+      (cal.calendars || []).forEach(function (c, i) {
+        var box = document.getElementById('src-cal-' + i);
+        if (box && box.checked) ids.push(c.id);
+      });
+      if (!ids.length) {
+        sourcesStatus('Vyberte aspoň jeden kalendár, alebo čítanie zastavte.', 'Choose at least one calendar, or stop reading.');
+        return;
+      }
+      if (cal.max_chosen && ids.length > cal.max_chosen) {
+        sourcesStatus('Vyberte najviac ' + cal.max_chosen + ' kalendárov.', 'Choose at most ' + cal.max_chosen + ' calendars.');
+        return;
+      }
+      try {
+        var data = await postSources('/api/calendar/selection', { calendar_ids: ids });
+        if (!data) return;
+        sourcesStatus('Výber je uložený. Návštevy z kalendárov sa načítavajú.',
+          'The choice is saved. Visits from the calendars are being read.');
+        await loadSources();
+      } catch (e) {
+        sourcesStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
+      }
+    }
+
+    async function stopCalendarSelection() {
+      if (!sourcesData || !sourcesData.enabled || isAdminMode || !currentPatientId) return;
+      if (!armSourceStop('calendar', 'src-calendar-stop')) return;
+      try {
+        var data = await postSources('/api/calendar/selection', { calendar_ids: [] });
+        if (!data) return;
+        sourcesStatus('Kalendár sa už nečíta. Návštevy, ktoré sa z neho uložili, zostávajú.',
+          'The calendar is no longer read. The visits already stored from it stay.');
+        await loadSources();
+      } catch (e) {
+        sourcesStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
+      }
+    }
+
     // ── First steps (#1172; generalises the #950 trial card) ─────────────
     // GET /api/onboarding: the caregiver's checklist, derived on the server
     // (onboarding.state): step codes, done flags, first instants, the next
@@ -3206,6 +4940,21 @@
             setI18n(hp, help[0], help[1]);
             main.appendChild(hp);
           }
+          if (isNext && step.code === 'documents_in') {
+            // #1248: records from the national EZK reach us only as PDFs
+            var guide = document.createElement('a');
+            guide.className = 'onboarding-step-guide';
+            guide.setAttribute('data-sk-href', '/navody/ezk');
+            guide.setAttribute('data-en-href', '/guides/ezk');
+            guide.setAttribute('href', dashLang === 'sk' ? '/navody/ezk' : '/guides/ezk');
+            guide.setAttribute('target', '_blank');
+            guide.setAttribute('rel', 'noopener');
+            setI18n(guide, 'Ako dostať záznamy z EZK (npz.sk)', 'How to get your records from EZK (npz.sk)');
+            var gp = document.createElement('p');
+            gp.className = 'onboarding-step-help';
+            gp.appendChild(guide);
+            main.appendChild(gp);
+          }
           var actions = onboardingActions(step, isNext);
           if (actions.length) {
             var box = document.createElement('div');
@@ -3348,6 +5097,86 @@
         'Google OAuth users: ' + n + ' / ' + cap +
           (warn ? ' (warning: approaching Google’s unverified-app cap)' : ''));
       line.appendChild(text);
+    }
+
+    // #1026 chat monitoring (admin only): counts and codes, never text.
+    var CHAT_MON_RESULTS = {
+      answered: ['odpovedané', 'answered'], not_found: ['nenájdené', 'not found'],
+      refused: ['odmietnuté', 'refused'], error: ['chyba', 'error'],
+      cancelled: ['zrušené', 'cancelled']
+    };
+
+    function chatMonPairs(obj, labels) {
+      var sk = [], en = [];
+      Object.keys(obj || {}).forEach(function (k) {
+        var n = Number(obj[k]) || 0;
+        var l = (labels && labels[k]) || [k, k];
+        sk.push(l[0] + ' ' + n);
+        en.push(l[1] + ' ' + n);
+      });
+      return [sk.join(', ') || '–', en.join(', ') || '–'];
+    }
+
+    function chatMonLine(parent, sk, en) {
+      var p = document.createElement('p');
+      p.className = 'curated-ops-meta';
+      setI18n(p, sk, en);
+      parent.appendChild(p);
+    }
+
+    function renderChatMonitor(data) {
+      var alertEl = document.getElementById('chat-monitor-alert');
+      var body = document.getElementById('chat-monitor-body');
+      if (!alertEl || !body || !data) return;
+      clearEl(alertEl);
+      clearEl(body);
+      var a = data.alert || {};
+      var warn = !!data.alerting;
+      var mark = document.createElement('span');
+      mark.className = 'state-mark ' + (warn ? 'attention' : 'ready');
+      mark.setAttribute('aria-hidden', 'true');
+      alertEl.appendChild(mark);
+      var share = a.share === null || a.share === undefined ? '–' : Math.round(a.share * 100) + ' %';
+      var text = document.createElement('span');
+      setI18n(text,
+        (warn ? 'Pozor: kontrola zdrojov nahradila priveľa odpovedí' : 'Kontrola zdrojov: v norme') +
+          ' (' + (a.grounding_failures || 0) + ' z ' + (a.window_turns || 0) + ', ' + share +
+          '; prah ' + Math.round((a.threshold || 0) * 100) + ' % od ' + (a.min_sample || 0) + ' otázok)',
+        (warn ? 'Warning: the grounding guard replaced too many answers' : 'Grounding guard: normal') +
+          ' (' + (a.grounding_failures || 0) + ' of ' + (a.window_turns || 0) + ', ' + share +
+          '; threshold ' + Math.round((a.threshold || 0) * 100) + ' % from ' + (a.min_sample || 0) + ' questions)');
+      alertEl.appendChild(text);
+      var since = String(data.since || '').slice(0, 16).replace('T', ' ');
+      chatMonLine(body, 'Od ' + since + ' UTC, dnes ' + (data.turns_today || 0) + ' otázok',
+        'Since ' + since + ' UTC, ' + (data.turns_today || 0) + ' questions today');
+      var t = data.totals || {};
+      var res = {};
+      Object.keys(CHAT_MON_RESULTS).forEach(function (k) { res[k] = t[k] || 0; });
+      var rp = chatMonPairs(res, CHAT_MON_RESULTS);
+      chatMonLine(body, 'Spolu ' + (t.total || 0) + ': ' + rp[0], 'Total ' + (t.total || 0) + ': ' + rp[1]);
+      var days = data.turns_by_day || {};
+      var dsk = [], den = [];
+      Object.keys(days).forEach(function (d) {
+        var n = Number((days[d] || {}).total) || 0;
+        dsk.push(d.slice(5) + ' ' + n);
+        den.push(d.slice(5) + ' ' + n);
+      });
+      chatMonLine(body, 'Po dňoch: ' + (dsk.join(', ') || '–'), 'Per day: ' + (den.join(', ') || '–'));
+      var g = data.grounding || {};
+      chatMonLine(body,
+        'Kontrola zdrojov: nahradené ' + (g.turns_replaced || 0) + ', nanovo napísané ' +
+          (g.turns_regenerated || 0) + ', skrátené ' + (g.turns_pruned || 0),
+        'Grounding guard: replaced ' + (g.turns_replaced || 0) + ', regenerated ' +
+          (g.turns_regenerated || 0) + ', pruned ' + (g.turns_pruned || 0));
+      var nf = chatMonPairs(data.not_found_reasons);
+      chatMonLine(body, 'Dôvody „nenašlo sa“: ' + nf[0], 'Not-found reasons: ' + nf[1]);
+      var er = chatMonPairs(data.errors);
+      chatMonLine(body, 'Chyby podľa kódu: ' + er[0], 'Errors by code: ' + er[1]);
+      var s = data.seconds || {};
+      var fmt = function (v) { return v === null || v === undefined ? '–' : String(v) + ' s'; };
+      chatMonLine(body,
+        'Trvanie (posledných ' + (s.samples || 0) + '): p50 ' + fmt(s.p50) + ', p95 ' + fmt(s.p95),
+        'Duration (last ' + (s.samples || 0) + '): p50 ' + fmt(s.p50) + ', p95 ' + fmt(s.p95));
     }
 
     // #709 adoption (admin only): per patient and in total, counts only.
@@ -3677,7 +5506,9 @@
     // ── Patient selector ────────────────────────────────────────────────
 
     var adminPatientIds = new Set();
+    var sharedPatientIds = new Set();  // #1173: shared with me read-only
     var isAdminMode = false;
+    var isSharedMode = false;
     // #411: caller is global admin (DASHBOARD_ADMIN_EMAILS / static bearer).
     // Distinct from `isAdminMode` which means "current selected patient is one
     // I'm admin-viewing read-only". The leaderboard widget on the analytics
@@ -3711,17 +5542,23 @@
           if (!resp.ok) return;
           data = await resp.json();
         }
+        patientsListOk = true;
 
         // Handle both new format {own, admin} and legacy array format
         var ownPatients = data.own || data;
-        var adminPatients = data.admin || [];
+        // #1173: patients shared with me read-only (accepted invitations)
+        var sharedPatients = data.shared || [];
+        sharedPatientIds = new Set(sharedPatients.map(function(p) { return p.patient_id; }));
+        var adminPatients = (data.admin || []).filter(function(p) { return !sharedPatientIds.has(p.patient_id); });
         var isAdmin = data.is_admin || false;
         isGlobalAdmin = isAdmin;
         chatEnabled = !!data.chat_enabled;  // #1023: the server's CHAT_ENABLED
+        withingsPatientIds = new Set(data.withings_patients || []);  // #1306
+        geneticsPatientIds = new Set(data.genetics_patients || []);  // #1459
         applyServerLang(data.ui_lang, data.ui_lang_source);
 
-        // Build combined cache (own + admin)
-        patientsCache = ownPatients.concat(adminPatients);
+        // Build combined cache (own + shared + admin)
+        patientsCache = ownPatients.concat(sharedPatients, adminPatients);
         adminPatientIds = new Set(adminPatients.map(function(p) { return p.patient_id; }));
 
         var select = document.getElementById('patient-select');
@@ -3731,6 +5568,10 @@
           emptyOpt.value = '';
           emptyOpt.textContent = dashLang === 'sk' ? 'Žiadny pacient' : 'No patients';
           select.appendChild(emptyOpt);
+          // #1159: a remembered id of another session is no patient of this one.
+          currentPatientId = '';
+          isAdminMode = false;
+          await loadOffers();  // #1173: an invitee without patients sees the offer card
           return;
         }
 
@@ -3741,6 +5582,20 @@
           opt.textContent = patientLabel(p);
           select.appendChild(opt);
         });
+
+        // #1173: separator + patients shared with me (read-only)
+        if (sharedPatients.length > 0) {
+          var shSep = document.createElement('option');
+          shSep.disabled = true;
+          shSep.textContent = dashLang === 'sk' ? '── Zdieľané so mnou (len na čítanie) ──' : '── Shared with me (read-only) ──';
+          select.appendChild(shSep);
+          sharedPatients.forEach(function(p) {
+            var opt = document.createElement('option');
+            opt.value = p.patient_id;
+            opt.textContent = patientLabel(p);
+            select.appendChild(opt);
+          });
+        }
 
         // Render admin separator + admin patients (read-only)
         if (isAdmin && adminPatients.length > 0) {
@@ -3766,6 +5621,7 @@
           select.value = currentPatientId;
           localStorage.setItem('oncofiles_patient_id', currentPatientId);
         }
+        await loadOffers();  // #1173: sharing offers of this account (hidden while none)
         updateAdminMode();
         updatePatientDiagnosis();
         updateArchiveButton();
@@ -3775,10 +5631,21 @@
     }
 
     function updateAdminMode() {
-      isAdminMode = adminPatientIds.has(currentPatientId);
+      // #1173: a patient shared with me is read-only exactly like an admin's
+      // view (every write control hidden; the server refuses them anyway).
+      isSharedMode = sharedPatientIds.has(currentPatientId);
+      isAdminMode = adminPatientIds.has(currentPatientId) || isSharedMode;
       // Show/hide admin read-only banner
       var banner = document.getElementById('admin-readonly-banner');
-      if (banner) banner.style.display = isAdminMode ? 'block' : 'none';
+      if (banner) banner.style.display = isAdminMode && !isSharedMode ? 'block' : 'none';
+      var sharedBanner = document.getElementById('shared-readonly-banner');
+      if (sharedBanner) sharedBanner.style.display = isSharedMode ? 'block' : 'none';
+      // #856/#1173: the export is for the owner only (the server refuses a viewer)
+      var exportBtn = document.getElementById('patient-export-btn');
+      if (exportBtn) exportBtn.hidden = isSharedMode;
+      var dataRights = document.getElementById('data-rights-card');
+      if (dataRights) dataRights.hidden = isSharedMode;
+      if (isAdminMode) { hideMembersCard(); hideLinksBlock(); hideSourcesCard(); hideKeysCard(); }
       // Disable modify controls in admin mode
       var archiveBtn = document.getElementById('archive-patient-btn');
       if (archiveBtn) archiveBtn.style.display = isAdminMode ? 'none' : '';
@@ -3929,6 +5796,7 @@
       hideInboundCard();
       inboundFor = null;
       hideOnboardingCard();
+      hideSourcesCard();
       resetChat();
       tableMessage('Načítavam…', 'Loading…');
       var countEl = document.getElementById('docs-count');
@@ -3937,11 +5805,6 @@
       if (note) note.hidden = true;
       var act = document.getElementById('activity-rows');
       if (act) clearEl(act);
-      // Admin panels show per-patient numbers too
-      ['cost-leaderboard-body', 'prompt-log-rows', 'prompt-stats'].forEach(function(id) {
-        var el = document.getElementById(id);
-        if (el) clearEl(el);
-      });
     }
 
     function updatePatientDiagnosis() {
@@ -4093,6 +5956,10 @@
       document.getElementById('wiz-dob').value = '';
       document.getElementById('wiz-diagnosis').value = '';
       document.getElementById('wiz-email').value = '';
+      // Security review 2026-12-15: only an admin may name another caregiver
+      // (the server refuses it for everyone else); the field is hidden then.
+      var emailField = document.getElementById('wiz-email').closest('.wizard-field');
+      if (emailField) emailField.hidden = !isGlobalAdmin;
       // #1136: the language of the patient's e-mails starts as the UI language.
       document.getElementById('wiz-lang').value = dashLang === 'en' ? 'en' : 'sk';
       document.getElementById('wiz-consent').checked = false;  // #857: consent is per patient
@@ -4232,7 +6099,7 @@
 
     // #857: version of the privacy + terms text the consent checkbox refers to.
     // Must equal oncofiles.patient_consent.CONSENT_VERSION (a test keeps them equal).
-    var CONSENT_VERSION = '2026-12-04.2';  // #709: usage statistics sentence (section 6)
+    var CONSENT_VERSION = '2026-12-14';  // #1408: artifact registry
 
     async function wizardStep1Submit() {
       var btn = document.getElementById('wiz-create-btn');
@@ -5313,11 +7180,12 @@
       }
       wizSetBi(el, sk, en);
       // Populate token for copy in step 4 (step-2 box uses same variable but different element)
+      applyMcpUrl();  // #1390: the address of this site
       var tokenEl = document.getElementById('wiz-token-display-4');
       if (tokenEl && wizardBearerToken) {
         wizSetPlain(tokenEl, wizardBearerToken);  // no data-sk/en: applyDashLang must not overwrite it
       } else if (tokenEl) {
-        wizSetBi(tokenEl, '(vygenerujte cez tlačidlo Zdieľať)', '(generate via Share button)');
+        wizSetBi(tokenEl, '(vygenerujte cez tlačidlo Pripojiť AI)', '(generate via the Connect AI button)');
       }
     }
 
@@ -5350,14 +7218,31 @@
 
     // ── Share modal ─────────────────────────────────────────────────────
 
-    var MCP_URL = 'https://oncofiles.com/mcp';
+    // #1390: the connector address follows the site the page is on: the
+    // Slovak site (Zdravomat, #1310) has its own address for the same server.
+    var MCP_URL_EN = 'https://oncofiles.com/mcp';
+    var MCP_URL_SK = 'https://zdravomat.sk/mcp';
+    var MCP_SK_HOSTS = { 'zdravomat.sk': 1, 'www.zdravomat.sk': 1, 'zdravomat.localhost': 1 };
+
+    function mcpUrlForHost(host) {
+      return MCP_SK_HOSTS[String(host || '').toLowerCase()] ? MCP_URL_SK : MCP_URL_EN;
+    }
+
+    var MCP_URL = mcpUrlForHost(window.location.hostname);
+
+    function applyMcpUrl() {
+      ['share-url', 'wiz-mcp-url'].forEach(function(id) {
+        var el = document.getElementById(id);
+        if (el) el.textContent = MCP_URL;
+      });
+    }
 
     function showShareModal() {
-      document.getElementById('share-code-box').style.display = 'none';
       var genBtn = document.getElementById('share-gen-btn');
       genBtn.disabled = false;
       setI18n(genBtn, 'Vygenerovať token', 'Generate a token');
       setI18n(document.getElementById('share-token'), 'zatiaľ nevygenerovaný', 'not generated yet');
+      applyMcpUrl();
       updateShareInstructions('');
       renderShareConnected();  // #1172: "Connected ✓ (Claude.ai, 4. 12.)" per client
       document.getElementById('share-overlay').classList.add('active');
@@ -5379,45 +7264,31 @@
       });
     }
 
-    async function generateShareCode() {
+    // #1390: the token is shown here, on the device that asked for it, so it
+    // is minted directly (no one-time share code: the page used to redeem the
+    // code itself at once, so the code it showed was already spent).
+    async function generateConnectToken() {
       var btn = document.getElementById('share-gen-btn');
       btn.disabled = true;
       setI18n(btn, 'Generujem…', 'Generating…');
-
       try {
-        var fetchOpts = {
+        var resp = await fetch('/api/patient-tokens', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ patient_id: currentPatientId })
-        };
-        var resp = await fetch('/api/share-link', fetchOpts);
-        // Retry once on 500 (Turso contention during startup)
-        if (resp.status === 500) {
-          await new Promise(function(r){ setTimeout(r, 2000); });
-          resp = await fetch('/api/share-link', fetchOpts);
-        }
+          body: JSON.stringify({ patient_id: currentPatientId, label: 'connect-ai' })
+        });
         var data = await resp.json();
-        if (!resp.ok) {
+        if (!resp.ok || !data.bearer_token) {
           setI18n(btn, 'Nepodarilo sa. Skúsiť znova', 'It did not work. Try again');
           btn.disabled = false;
           return;
         }
-
-        // Show the code
-        document.getElementById('share-code-value').textContent = data.code;
-        document.getElementById('share-code-box').style.display = 'block';
         setI18n(btn, 'Token vygenerovaný', 'Token generated');
-
-        // Now redeem it immediately to get the token for display
-        var redeemResp = await fetch('/api/share-link/' + data.code);
-        if (redeemResp.ok) {
-          var info = await redeemResp.json();
-          var tokenEl = document.getElementById('share-token');
-          tokenEl.removeAttribute('data-sk');
-          tokenEl.removeAttribute('data-en');
-          tokenEl.textContent = info.bearer_token;
-          updateShareInstructions(info.bearer_token);
-        }
+        var tokenEl = document.getElementById('share-token');
+        tokenEl.removeAttribute('data-sk');
+        tokenEl.removeAttribute('data-en');
+        tokenEl.textContent = data.bearer_token;
+        updateShareInstructions(data.bearer_token);
       } catch (e) {
         setI18n(btn, 'Nepodarilo sa. Skúsiť znova', 'It did not work. Try again');
         btn.disabled = false;
@@ -5474,8 +7345,888 @@
       });
     }
 
+    // #1159: patient-scoped routes are called only while a patient is selected
+    // and is in the list the server returned (never for an admin session with
+    // no active patient, nor a fresh sign-in before the wizard created one):
+    // every such call was an #868 acl_refused row.
+    // ── Exercise program (#1353) ─────────────────────────────────────────
+    // GET /api/exercise-program: the exercise_program tool's answer (groups by
+    // body region, dose, frequency, the therapist's words verbatim,
+    // verification, source_ref, speakable {sk, en}, version). Caregiver and
+    // admin read it; an admin's read-only view gets no write buttons, a viewer
+    // of #1173 gets no card. "Potvrdiť" (armed second click) and "Upraviť"
+    // (dose form) POST /api/exercise-program/confirm with expected_version;
+    // a 409 conflict reloads the program. "Prečítať" uses the browser's own
+    // speechSynthesis with the speakable text of the UI language: nothing is
+    // sent anywhere, so it works in the demo too.
+    var exerciseData = null;
+    var exerciseFor = null;
+    var exerciseArmed = null;     // patient:id armed for confirm
+    var exerciseEditing = null;   // id whose form is open
+    var exerciseLinking = null;   // id whose "link a video" picker is open
+    var exerciseSpeaking = null;  // id being read aloud
+    var EXERCISE_DOSE_FIELDS = [
+      ['sets', 'Série', 'Sets', ''],
+      ['reps', 'Opakovania', 'Repetitions', ''],
+      ['reps_per_side', 'Opakovania na stranu', 'Repetitions per side', ''],
+      ['steps', 'Kroky', 'Steps', ''],
+      ['hold_s', 'Výdrž', 'Hold', ' s'],
+      ['transition_s', 'Prechod', 'Transition', ' s'],
+      ['rest_s', 'Oddych', 'Rest', ' s']
+    ];
+    // the fields the server accepts from this form (exercises.DASHBOARD_CORRECTION_FIELDS)
+    var EXERCISE_EDIT_FIELDS = [
+      ['sets', 'Série', 'Sets', 'int'],
+      ['reps', 'Opakovania', 'Repetitions', 'int'],
+      ['reps_per_side', 'Opakovania na stranu', 'Repetitions per side', 'int'],
+      ['hold_s', 'Výdrž (s)', 'Hold (s)', 'num'],
+      ['frequency_per_week', 'Koľkokrát týždenne', 'Times a week', 'num'],
+      ['frequency_text', 'Frekvencia (text)', 'Frequency (text)', 'text']
+    ];
+
+    function exerciseStatus(sk, en) {
+      var el = document.getElementById('exercise-status');
+      if (!el) return;
+      if (!sk) { el.hidden = true; el.textContent = ''; return; }
+      setI18n(el, sk, en);
+      el.hidden = false;
+    }
+
+    function hideExerciseCard() {
+      var card = document.getElementById('exercise-card');
+      if (card) card.hidden = true;
+      exerciseData = null;
+    }
+
+    function exerciseNum(v) {
+      var s = String(v);
+      return dashLang === 'sk' ? s.replace('.', ',') : s;
+    }
+
+    function exerciseSpeechSupported() {
+      return typeof window.speechSynthesis !== 'undefined' &&
+        typeof window.SpeechSynthesisUtterance !== 'undefined';
+    }
+
+    function exerciseFind(id) {
+      var want = Number(id);
+      var found = null;
+      ((exerciseData && exerciseData.groups) || []).forEach(function (g) {
+        (g.exercises || []).forEach(function (ex) { if (ex.id === want) found = ex; });
+      });
+      return found;
+    }
+
+    // The therapist's words stay as spoken; only demo rows carry an English twin
+    // (`<field>_en`, see loc()), shown when the UI is English.
+    function exerciseTwin(obj, key) {
+      var en = obj && obj[key + '_en'];
+      return en == null || en === '' ? (obj ? obj[key] : null) : en;
+    }
+
+    function exerciseList(cls, titleSk, titleEn, lines, linesEn) {
+      var box = document.createElement('div');
+      box.className = 'exercise-quotes ' + cls;
+      var h = document.createElement('h4');
+      setI18n(h, titleSk, titleEn);
+      box.appendChild(h);
+      var ul = document.createElement('ul');
+      var twins = Array.isArray(linesEn) && linesEn.length === lines.length ? linesEn : lines;
+      lines.forEach(function (line, i) {
+        var li = document.createElement('li');
+        setI18n(li, line, twins[i]);  // the therapist's words, verbatim
+        ul.appendChild(li);
+      });
+      box.appendChild(ul);
+      return box;
+    }
+
+    function exerciseButton(sk, en, action) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'copy-btn';
+      b.setAttribute('data-action', action);
+      setI18n(b, sk, en);
+      return b;
+    }
+
+    function exerciseMark(ex) {
+      var wrap = document.createElement('span');
+      wrap.className = 'exercise-verification';
+      var mark = document.createElement('span');
+      var text = document.createElement('span');
+      if (ex.unverified) {
+        mark.className = 'state-mark progress';  // hollow ring: never colour alone
+        var reasons = ex.unverified_reasons || [];
+        if (reasons.indexOf('spoken_transcript') >= 0) setI18n(text, 'z prepisu, neoverené', 'from a transcript, unverified');
+        else if (reasons.indexOf('video_frames') >= 0) setI18n(text, 'z videa, neoverené', 'from a video, unverified');
+        else setI18n(text, 'neoverené', 'unverified');
+      } else {
+        mark.className = 'state-mark ready';
+        var vl = ex.verification_label || {};
+        setI18n(text, vl.sk || 'overené', vl.en || 'verified');
+      }
+      mark.setAttribute('aria-hidden', 'true');
+      wrap.appendChild(mark);
+      wrap.appendChild(text);
+      return wrap;
+    }
+
+    // Time into the source recording (transcript or video), m:ss or h:mm:ss.
+    function exerciseClock(seconds) {
+      var s = Math.max(0, Math.round(seconds));
+      var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = String(s % 60).padStart(2, '0');
+      return h ? h + ':' + String(m).padStart(2, '0') + ':' + r : m + ':' + r;
+    }
+
+    // Source chip: label · date · where in the source. A page is "s. N" / "p. N"
+    // (as the chat citation chips); a recording time is "čas m:ss" / "at m:ss".
+    function exerciseSourceChip(ex) {
+      var ref = ex.source_ref || {};
+      if (!ref.document_id) return null;
+      var label = ref.label || {};
+      var when = ref.date ? ' · ' + ref.date : '';
+      var atSk = '', atEn = '';
+      if (typeof ref.offset_s === 'number') {
+        var clock = exerciseClock(ref.offset_s);
+        atSk = ' · čas ' + clock;
+        atEn = ' · at ' + clock;
+      } else if (Number(ref.page) > 0) {
+        atSk = ' · s. ' + Number(ref.page);
+        atEn = ' · p. ' + Number(ref.page);
+      }
+      var chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'copy-btn exercise-source';
+      chip.setAttribute('data-action', 'openExerciseSource|' + String(ref.document_id) + '|@this');
+      setI18n(chip, 'Zdroj: ' + (label.sk || 'Dokument') + when + atSk,
+        'Source: ' + (label.en || 'Document') + when + atEn);
+      return chip;
+    }
+
+    function exerciseEditForm(ex) {
+      var form = document.createElement('div');
+      form.className = 'exercise-edit';
+      form.id = 'exercise-edit-' + String(ex.id);
+      EXERCISE_EDIT_FIELDS.forEach(function (f) {
+        var label = document.createElement('label');
+        var span = document.createElement('span');
+        setI18n(span, f[1], f[2]);
+        label.appendChild(span);
+        var input = document.createElement('input');
+        input.type = f[3] === 'text' ? 'text' : 'number';
+        if (f[3] === 'int') { input.min = '1'; input.step = '1'; }
+        if (f[3] === 'num') { input.min = '0'; input.step = 'any'; }
+        if (f[3] === 'text') input.maxLength = 200;
+        input.setAttribute('data-field', f[0]);
+        var current = f[0] === 'frequency_per_week' ? (ex.frequency || {}).per_week
+          : f[0] === 'frequency_text' ? (ex.frequency || {}).text : (ex.dose || {})[f[0]];
+        input.value = current == null ? '' : String(current);
+        input.setAttribute('data-initial', input.value);
+        label.appendChild(input);
+        form.appendChild(label);
+      });
+      var actions = document.createElement('div');
+      actions.className = 'exercise-actions';
+      actions.appendChild(exerciseButton('Uložiť', 'Save', 'saveExerciseCorrection|' + String(ex.id) + '|@this'));
+      actions.appendChild(exerciseButton('Zrušiť', 'Cancel', 'cancelExerciseEdit'));
+      form.appendChild(actions);
+      return form;
+    }
+
+    /** A linked video / transcript of an exercise: opens that document (#1353). */
+    function exerciseLinkChip(link, kindSk, kindEn) {
+      var ref = link.source_ref || {};
+      var id = link.document_id || ref.document_id;
+      if (!id) return null;
+      var when = ref.date ? ' · ' + ref.date : '';
+      var at = typeof link.offset_s === 'number' ? exerciseClock(link.offset_s) : '';
+      var chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'copy-btn exercise-source exercise-link-' + (link.is_confirmed ? 'confirmed' : 'proposed');
+      chip.setAttribute('data-action', 'openExerciseSource|' + String(id) + '|@this');
+      setI18n(chip,
+        kindSk + when + (at ? ' · čas ' + at : '') + (link.is_confirmed ? '' : ' (návrh)'),
+        kindEn + when + (at ? ' · at ' + at : '') + (link.is_confirmed ? '' : ' (proposed)'));
+      return chip;
+    }
+
+    function renderExerciseItem(ex) {
+      var li = document.createElement('li');
+      li.className = 'exercise-item';
+      li.id = 'exercise-' + String(ex.id);  // target of a document's back-link
+      var head = document.createElement('div');
+      head.className = 'exercise-head';
+      var name = document.createElement('h4');
+      name.className = 'exercise-name';
+      var nm = ex.name || {};
+      setI18n(name, nm.sk || ex.name_as_spoken || '', nm.en || ex.name_as_spoken || '');
+      head.appendChild(name);
+      head.appendChild(exerciseMark(ex));
+      li.appendChild(head);
+      if ((ex.unverified_reasons || []).indexOf('name_not_spoken') !== -1) {
+        // #1353 v5: shown or dosed in the visit, but nobody said its name
+        var unnamed = document.createElement('p');
+        unnamed.className = 'exercise-meta';
+        setI18n(unnamed, 'Názov nebol vyslovený, toto je všeobecný návrh. Over ho s terapeutom.',
+          'Nobody said its name; this is a generic suggestion. Check it with the therapist.');
+        li.appendChild(unnamed);
+      }
+
+      var parts = [[], []];
+      if (ex.side_label) { parts[0].push(ex.side_label.sk); parts[1].push(ex.side_label.en); }
+      EXERCISE_DOSE_FIELDS.forEach(function (f) {
+        var v = (ex.dose || {})[f[0]];
+        if (v == null) return;
+        parts[0].push(f[1] + ': ' + exerciseNum(v) + f[3]);
+        parts[1].push(f[2] + ': ' + String(v) + f[3]);
+      });
+      if (parts[0].length) {
+        var dose = document.createElement('p');
+        dose.className = 'exercise-dose';
+        setI18n(dose, parts[0].join(' · '), parts[1].join(' · '));
+        li.appendChild(dose);
+      }
+      var freq = ex.frequency || {};
+      if (freq.text || freq.per_week != null) {
+        var fp = document.createElement('p');
+        fp.className = 'exercise-frequency';
+        var sk = [], en = [];
+        if (freq.per_week != null) { sk.push(exerciseNum(freq.per_week) + '× týždenne'); en.push(String(freq.per_week) + '× a week'); }
+        if (freq.text) { sk.push(freq.text); en.push(exerciseTwin(freq, 'text')); }
+        setI18n(fp, 'Frekvencia: ' + sk.join(' · '), 'Frequency: ' + en.join(' · '));
+        li.appendChild(fp);
+      }
+      [['position', 'Poloha', 'Position'], ['equipment', 'Pomôcky', 'Equipment']].forEach(function (f) {
+        if (!ex[f[0]]) return;
+        var p = document.createElement('p');
+        p.className = 'exercise-meta';
+        setI18n(p, f[1] + ': ' + ex[f[0]], f[2] + ': ' + exerciseTwin(ex, f[0]));
+        li.appendChild(p);
+      });
+      if ((ex.instructions || []).length) li.appendChild(exerciseList('instructions', 'Pokyny', 'Instructions', ex.instructions, ex.instructions_en));
+      if ((ex.mistakes || []).length) li.appendChild(exerciseList('mistakes', 'Chyby, ktorým sa vyhnúť', 'Mistakes to avoid', ex.mistakes, ex.mistakes_en));
+
+      var actions = document.createElement('div');
+      actions.className = 'exercise-actions';
+      var chip = exerciseSourceChip(ex);
+      if (chip) actions.appendChild(chip);
+      (ex.videos || []).forEach(function (v) {
+        var c = exerciseLinkChip(v, 'Video', 'Video');
+        if (!c) return;
+        actions.appendChild(c);
+        if (!isAdminMode) {
+          var un = exerciseButton('Odpojiť', 'Unlink', 'unlinkExerciseVideo|' + String(ex.id) + '|' + String(v.document_id));
+          un.classList.add('exercise-unlink');
+          actions.appendChild(un);
+        }
+      });
+      (ex.transcripts || []).forEach(function (t) {
+        if ((ex.source_ref || {}).document_id === t.document_id) return;  // already the source chip
+        var c = exerciseLinkChip(t, 'Prepis', 'Transcript');
+        if (c) actions.appendChild(c);
+      });
+      if (exerciseSpeechSupported()) {
+        var speaking = exerciseSpeaking === ex.id;
+        var read = speaking ? exerciseButton('Zastaviť', 'Stop', 'speakExercise|' + String(ex.id) + '|@this')
+          : exerciseButton('Prečítať', 'Read aloud', 'speakExercise|' + String(ex.id) + '|@this');
+        read.setAttribute('aria-pressed', speaking ? 'true' : 'false');
+        actions.appendChild(read);
+      }
+      if (!isAdminMode) {
+        if (ex.verification === 'unverified' || ex.verification === 'machine') {
+          actions.appendChild(exerciseButton('Potvrdiť', 'Confirm', 'confirmExercise|' + String(ex.id) + '|@this'));
+        }
+        actions.appendChild(exerciseButton('Upraviť', 'Edit', 'editExercise|' + String(ex.id)));
+        if (exerciseVideoDocs().length) {
+          actions.appendChild(exerciseButton('Pripojiť video', 'Link a video', 'openExerciseLink|' + String(ex.id)));
+        }
+      }
+      li.appendChild(actions);
+      if (!isAdminMode && exerciseLinking === ex.id) li.appendChild(exerciseLinkForm(ex));
+      if (!isAdminMode && exerciseEditing === ex.id) li.appendChild(exerciseEditForm(ex));
+      return li;
+    }
+
+    function renderExerciseProgram(data) {
+      var card = document.getElementById('exercise-card');
+      var box = document.getElementById('exercise-groups');
+      if (!card || !box) return;
+      exerciseData = data;
+      if (!data || !data.count) { card.hidden = true; return; }
+      clearEl(box);
+      (data.groups || []).forEach(function (g) {
+        var group = document.createElement('div');
+        group.className = 'exercise-group';
+        var h = document.createElement('h3');
+        var lab = g.label || {};
+        setI18n(h, lab.sk || '', lab.en || '');
+        group.appendChild(h);
+        var ul = document.createElement('ul');
+        ul.className = 'exercise-list';
+        (g.exercises || []).forEach(function (ex) { ul.appendChild(renderExerciseItem(ex)); });
+        group.appendChild(ul);
+        box.appendChild(group);
+      });
+      card.hidden = false;
+    }
+
+    async function loadExerciseProgram() {
+      if (!document.getElementById('exercise-card')) return;
+      if (isSharedMode || (!DEMO && !currentPatientId)) { hideExerciseCard(); return; }
+      if (exerciseFor !== currentPatientId) {
+        exerciseFor = currentPatientId;
+        exerciseEditing = null;
+        exerciseArmed = null;
+        stopExerciseSpeech();
+        exerciseStatus('', '');
+      }
+      // keep an open form: the 60 s refresh must not wipe what is being typed
+      if (exerciseEditing !== null) return;
+      try {
+        renderExerciseProgram(await apiFetch('/api/exercise-program'));
+      } catch (e) {
+        hideExerciseCard();
+      }
+    }
+
+    function rerenderExercises() { renderExerciseProgram(exerciseData); }
+
+    // ── Consumer DNA test results (#1459, personal use only) ──────────────
+    // GET /api/genetics (owner only; asked only for ids in /api/patients
+    // genetics_patients, never in an admin's read-only view or for a viewer):
+    // items = the genetic_predispositions tool's fields (printed title and
+    // status, category, capture dates, new / changed since the last import).
+    // Status by shape, never colour alone: variant found = filled disc, not
+    // found = hollow ring, other = dash. Groups collapse through the
+    // dispatcher (toggleGeneticsGroup). No import button here (operator side).
+    var geneticsPatientIds = new Set();
+    var geneticsData = null;
+    var geneticsCollapsed = {};
+    var GENETICS_CATEGORY_TEXT = {
+      health_risk: ['Zdravotné predispozície', 'Health predispositions'],
+      carrier_status: ['Nosičstvo', 'Carrier status'],
+      drug_response: ['Reakcia na lieky', 'Drug response'],
+      traits: ['Vlastnosti', 'Traits'],
+      wellness: ['Životný štýl', 'Wellness'],
+      ancestry: ['Pôvod', 'Ancestry'],
+      other: ['Iné', 'Other']
+    };
+    var GENETICS_CATEGORY_ORDER = ['health_risk', 'carrier_status', 'drug_response', 'traits', 'wellness', 'ancestry', 'other'];
+    var GENETICS_STATUS_MARK = { variant_found: 'found', variant_not_found: 'not-found', other: 'other' };
+    var GENETICS_STATUS_TEXT = {
+      variant_found: ['Variant nájdený', 'Variant found'],
+      variant_not_found: ['Variant nenájdený', 'Variant not found'],
+      other: ['Iný výsledok', 'Other result']
+    };
+
+    function hideGeneticsCard() {
+      var card = document.getElementById('genetics-card');
+      if (card) card.hidden = true;
+      geneticsData = null;
+    }
+
+    function geneticsBadge(kind, sk, en) {
+      var b = document.createElement('span');
+      b.className = 'genetics-badge ' + kind;
+      setI18n(b, sk, en);
+      return b;
+    }
+
+    function renderGeneticsItem(item) {
+      var li = document.createElement('li');
+      li.className = 'genetics-item';
+      var mark = document.createElement('span');
+      mark.className = 'genetics-mark ' + (GENETICS_STATUS_MARK[item.status] || 'other');
+      mark.setAttribute('aria-hidden', 'true');
+      li.appendChild(mark);
+      var title = document.createElement('span');
+      title.className = 'genetics-title';
+      if (item.title_printed) title.textContent = item.title_printed;
+      else setI18n(title, 'Bez názvu (' + item.provider_code + ')', 'No title (' + item.provider_code + ')');
+      li.appendChild(title);
+      var status = document.createElement('span');
+      status.className = 'genetics-status';
+      var st = GENETICS_STATUS_TEXT[item.status] || GENETICS_STATUS_TEXT.other;
+      if (item.status === 'other' && item.status_printed) status.textContent = item.status_printed;
+      else setI18n(status, st[0], st[1]);
+      li.appendChild(status);
+      if (item.new_since_last_import) li.appendChild(geneticsBadge('new', 'Nové', 'New'));
+      if (item.changed_since_last_import) li.appendChild(geneticsBadge('changed', 'Zmenené', 'Changed'));
+      var dates = document.createElement('span');
+      dates.className = 'genetics-dates';
+      var first = fmtDate(item.first_seen);
+      var last = fmtDate(item.last_seen);
+      if (item.missing_in_last_import) {
+        setI18n(dates, 'naposledy v správe z ' + last + ', v novšej chýba', 'last in the report of ' + last + ', missing in a newer one');
+      } else if (first === last) {
+        setI18n(dates, 'v správe od ' + first, 'in the report since ' + first);
+      } else {
+        setI18n(dates, 'od ' + first + ', naposledy ' + last, 'since ' + first + ', last ' + last);
+      }
+      li.appendChild(dates);
+      return li;
+    }
+
+    function renderGenetics(data) {
+      var card = document.getElementById('genetics-card');
+      var box = document.getElementById('genetics-groups');
+      if (!card || !box) return;
+      if (!data || !data.available || !(data.items || []).length) { hideGeneticsCard(); return; }
+      geneticsData = data;
+      var meta = document.getElementById('genetics-meta');
+      if (meta) {
+        var last = data.last_snapshot || {};
+        var sk = 'Posledný import: ' + fmtDate(last.imported_at) + ' (správa z ' + fmtDate(last.captured_at) + ')';
+        var en = 'Last import: ' + fmtDate(last.imported_at) + ' (report of ' + fmtDate(last.captured_at) + ')';
+        if (data.new_count) { sk += ' · nové: ' + data.new_count; en += ' · new: ' + data.new_count; }
+        if (data.changed_count) { sk += ' · zmenené: ' + data.changed_count; en += ' · changed: ' + data.changed_count; }
+        setI18n(meta, sk, en);
+      }
+      var groups = {};
+      (data.items || []).forEach(function (item) {
+        var cat = GENETICS_CATEGORY_TEXT[item.category] ? item.category : 'other';
+        (groups[cat] = groups[cat] || []).push(item);
+      });
+      clearEl(box);
+      GENETICS_CATEGORY_ORDER.forEach(function (cat) {
+        var list = groups[cat];
+        if (!list) return;
+        var collapsed = !!geneticsCollapsed[cat];
+        var group = document.createElement('div');
+        group.className = 'genetics-group';
+        var toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'genetics-group-toggle';
+        toggle.setAttribute('data-action', 'toggleGeneticsGroup|' + cat);
+        toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        toggle.setAttribute('aria-controls', 'genetics-list-' + cat);
+        var label = document.createElement('span');
+        var lab = GENETICS_CATEGORY_TEXT[cat];
+        setI18n(label, lab[0], lab[1]);
+        toggle.appendChild(label);
+        var count = document.createElement('span');
+        count.className = 'genetics-count';
+        count.textContent = '(' + list.length + ')';
+        toggle.appendChild(count);
+        group.appendChild(toggle);
+        var ul = document.createElement('ul');
+        ul.className = 'genetics-list';
+        ul.id = 'genetics-list-' + cat;
+        ul.hidden = collapsed;
+        list.forEach(function (item) { ul.appendChild(renderGeneticsItem(item)); });
+        group.appendChild(ul);
+        box.appendChild(group);
+      });
+      card.hidden = false;
+    }
+
+    function toggleGeneticsGroup(cat) {
+      geneticsCollapsed[cat] = !geneticsCollapsed[cat];
+      renderGenetics(geneticsData);
+    }
+
+    async function loadGenetics() {
+      if (!document.getElementById('genetics-card')) return;
+      if (!DEMO && (isAdminMode || isSharedMode || !currentPatientId || !geneticsPatientIds.has(currentPatientId))) {
+        hideGeneticsCard();
+        return;
+      }
+      try {
+        renderGenetics(await apiFetch('/api/genetics'));
+      } catch (e) {
+        hideGeneticsCard();
+      }
+    }
+
+    // ── Apps and artifacts (#1408) ────────────────────────────────────────
+    // GET /api/artifacts: the builder's registered artifacts ({"enabled": false}
+    // while ARTIFACT_REGISTRY_ENABLED is off). Read-only list; archiving is the
+    // one write (POST /api/artifacts/archive, armed second click, owner only).
+    var artifactsArmed = null;
+
+    var ARTIFACT_CLIENT_TEXT = {
+      claude: ['Claude', 'Claude'],
+      chatgpt: ['ChatGPT', 'ChatGPT'],
+      loopback: ['Aplikácia na počítači', 'App on this computer'],
+      bearer: ['Token', 'Bearer token'],
+      stdio: ['Lokálne', 'Local'],
+      other: ['Iný klient', 'Other client']
+    };
+
+    function artifactsStatus(sk, en) {
+      var el = document.getElementById('artifacts-status');
+      if (!el) return;
+      if (!sk && !en) { el.hidden = true; el.textContent = ''; return; }
+      setI18n(el, sk, en);
+      el.hidden = false;
+    }
+
+    function hideArtifactsCard() {
+      var card = document.getElementById('artifacts-card');
+      if (card) card.hidden = true;
+    }
+
+    function renderArtifacts(data) {
+      var card = document.getElementById('artifacts-card');
+      var list = document.getElementById('artifacts-list');
+      if (!card || !list) return;
+      var items = (data && data.enabled && data.artifacts) || [];
+      if (!items.length) { card.hidden = true; return; }
+      clearEl(list);
+      items.forEach(function (a) {
+        var li = document.createElement('li');
+        li.className = 'artifacts-row';
+        var name = document.createElement('span');
+        name.className = 'artifacts-title';
+        var link = String(a.url || '');
+        if (/^https:\/\//.test(link)) {
+          var anchor = document.createElement('a');
+          anchor.href = link;
+          anchor.target = '_blank';
+          anchor.rel = 'noopener noreferrer';
+          anchor.textContent = String(a.title || '');
+          name.appendChild(anchor);
+        } else {
+          name.textContent = String(a.title || '');
+        }
+        li.appendChild(name);
+        var meta = document.createElement('span');
+        meta.className = 'artifacts-meta';
+        var client = ARTIFACT_CLIENT_TEXT[a.client_kind] || ARTIFACT_CLIENT_TEXT.other;
+        var day = fmtDate(a.last_version_at || a.updated_at);
+        var v = String(a.version || 1);
+        setI18n(meta, client[0] + ' · verzia ' + v + ' · ' + day, client[1] + ' · version ' + v + ' · ' + day);
+        li.appendChild(meta);
+        if (!isAdminMode && a.status === 'active') {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'copy-btn';
+          btn.setAttribute('data-action', 'archiveArtifact|' + String(a.artifact_id) + '|@this');
+          setI18n(btn, 'Archivovať', 'Archive');
+          li.appendChild(btn);
+        }
+        list.appendChild(li);
+      });
+      card.hidden = false;
+    }
+
+    async function loadArtifacts() {
+      if (!document.getElementById('artifacts-card')) return;
+      if (isSharedMode || (!DEMO && !currentPatientId)) { hideArtifactsCard(); return; }
+      try {
+        renderArtifacts(await apiFetch('/api/artifacts'));
+      } catch (e) {
+        hideArtifactsCard();
+      }
+    }
+
+    async function archiveArtifact(id, btn) {
+      if (isAdminMode || !currentPatientId) return;
+      var key = currentPatientId + ':' + String(id);
+      if (artifactsArmed !== key) {
+        artifactsArmed = key;
+        if (btn) { btn.classList.add('armed'); setI18n(btn, 'Archivovať? Kliknite znova', 'Archive? Click again'); }
+        setTimeout(function () {
+          if (artifactsArmed !== key) return;
+          artifactsArmed = null;
+          if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Archivovať', 'Archive'); }
+        }, 6000);
+        return;
+      }
+      artifactsArmed = null;
+      if (btn) { btn.classList.remove('armed'); btn.disabled = true; }
+      try {
+        var res = await postMembers('/api/artifacts/archive', { artifact_id: String(id) });
+        if (!res) return;
+        if (!res.ok) { artifactsStatus('Archivovanie sa nepodarilo.', 'Archiving failed.'); return; }
+        artifactsStatus('Archivované.', 'Archived.');
+        await loadArtifacts();
+      } catch (e) {
+        artifactsStatus('Archivovanie sa nepodarilo.', 'Archiving failed.');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    function openExerciseSource(id, btn) { openDocById(id, null, btn); }
+
+    /** From a document's detail to its exercise in the card (#1353 back-link). */
+    function showExercise(id) {
+      var li = document.getElementById('exercise-' + String(id));
+      if (!li) return;
+      if (quickLook.id !== null) closeQuickLook();
+      li.scrollIntoView({ block: 'center', behavior: demoReducedMotion() ? 'auto' : 'smooth' });
+      li.classList.add('exercise-flash');
+      setTimeout(function () { li.classList.remove('exercise-flash'); }, 2000);
+    }
+
+    /** The "In the exercise program" box of a transcript / video detail. */
+    function buildExerciseBackLinks(data) {
+      var list = (data && data.exercises) || [];
+      if (!list.length || isSharedMode) return null;
+      var box = document.createElement('div');
+      box.className = 'doc-exercises';
+      var h = document.createElement('p');
+      h.className = 'doc-exercises-title';
+      setI18n(h, 'V cvičebnom programe', 'In the exercise program');
+      box.appendChild(h);
+      list.forEach(function (ex) {
+        var nm = ex.name || {};
+        var at = typeof ex.offset_s === 'number' ? exerciseClock(ex.offset_s) : '';
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'copy-btn';
+        b.setAttribute('data-action', 'showExercise|' + String(ex.id));
+        setI18n(b, (nm.sk || '') + (at ? ' · čas ' + at : '') + (ex.is_confirmed ? '' : ' (návrh)'),
+          (nm.en || nm.sk || '') + (at ? ' · at ' + at : '') + (ex.is_confirmed ? '' : ' (proposed)'));
+        box.appendChild(b);
+      });
+      return box;
+    }
+
+    function stopExerciseSpeech() {
+      exerciseSpeaking = null;
+      if (exerciseSpeechSupported()) window.speechSynthesis.cancel();
+    }
+
+    function speakExercise(id) {
+      if (!exerciseSpeechSupported()) return;
+      var ex = exerciseFind(id);
+      if (!ex) return;
+      var wasThis = exerciseSpeaking === ex.id;
+      stopExerciseSpeech();
+      if (!wasThis) {
+        var text = (ex.speakable || {})[dashLang] || (ex.speakable || {}).en || '';
+        if (text) {
+          var u = new window.SpeechSynthesisUtterance(text);
+          u.lang = dashLang === 'sk' ? 'sk-SK' : 'en-GB';
+          u.onend = u.onerror = function () {
+            if (exerciseSpeaking === ex.id) { exerciseSpeaking = null; rerenderExercises(); }
+          };
+          exerciseSpeaking = ex.id;
+          window.speechSynthesis.speak(u);
+        }
+      }
+      rerenderExercises();
+    }
+
+    /** The patient's videos in the document list, newest first (#1353 manual links). */
+    function exerciseVideoDocs() {
+      return (docsData || []).filter(function (d) { return d && d.category === 'video' && /^\d+$/.test(String(d.id)); })
+        .slice().sort(function (a, b) { return String(b.document_date || '').localeCompare(String(a.document_date || '')); });
+    }
+
+    function exerciseLinkForm(ex) {
+      var form = document.createElement('div');
+      form.className = 'exercise-edit';
+      form.id = 'exercise-link-' + String(ex.id);
+      var label = document.createElement('label');
+      var span = document.createElement('span');
+      setI18n(span, 'Video', 'Video');
+      label.appendChild(span);
+      var sel = document.createElement('select');
+      sel.id = 'exercise-link-select-' + String(ex.id);
+      var linked = {};
+      (ex.videos || []).forEach(function (v) { linked[String(v.document_id)] = true; });
+      exerciseVideoDocs().forEach(function (d) {
+        if (linked[String(d.id)]) return;
+        var o = document.createElement('option');
+        o.value = String(d.id);
+        o.textContent = (d.document_date || '') + ' · ' + String(d.filename || '').slice(0, 60);
+        sel.appendChild(o);
+      });
+      label.appendChild(sel);
+      form.appendChild(label);
+      form.appendChild(exerciseButton('Pripojiť', 'Link', 'saveExerciseLink|' + String(ex.id) + '|@this'));
+      form.appendChild(exerciseButton('Zrušiť', 'Cancel', 'cancelExerciseLink'));
+      return form;
+    }
+
+    function openExerciseLink(id) {
+      if (isAdminMode) return;
+      exerciseLinking = Number(id);
+      exerciseStatus('', '');
+      rerenderExercises();
+      var sel = document.getElementById('exercise-link-select-' + String(exerciseLinking));
+      if (sel) sel.focus();
+    }
+
+    function cancelExerciseLink() {
+      exerciseLinking = null;
+      rerenderExercises();
+    }
+
+    async function postExerciseLink(payload) {
+      payload.patient_id = currentPatientId;
+      var resp = await fetch('/api/exercise-program/link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (resp.status === 401) { logout(); return null; }
+      return { ok: resp.ok, status: resp.status };
+    }
+
+    async function saveExerciseLink(id, btn) {
+      if (isAdminMode || !currentPatientId) return;
+      var sel = document.getElementById('exercise-link-select-' + String(id));
+      var docId = sel ? Number(sel.value) : 0;
+      if (!docId) { exerciseStatus('Vyberte video.', 'Choose a video.'); return; }
+      if (btn) btn.disabled = true;
+      try {
+        var res = await postExerciseLink({ prescription_id: Number(id), document_id: docId });
+        if (!res) return;
+        if (!res.ok) { exerciseStatus('Pripojenie sa nepodarilo.', 'Linking failed.'); return; }
+        exerciseLinking = null;
+        exerciseStatus('Video je pripojené k cviku.', 'The video is linked to the exercise.');
+        await loadExerciseProgram();
+      } catch (e) {
+        exerciseStatus('Pripojenie sa nepodarilo.', 'Linking failed.');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function unlinkExerciseVideo(id, docId) {
+      if (isAdminMode || !currentPatientId) return;
+      try {
+        var res = await postExerciseLink({ prescription_id: Number(id), document_id: Number(docId), unlink: true });
+        if (!res) return;
+        if (!res.ok) { exerciseStatus('Odpojenie sa nepodarilo.', 'Unlinking failed.'); return; }
+        exerciseStatus('Video je odpojené.', 'The video is unlinked.');
+        await loadExerciseProgram();
+      } catch (e) {
+        exerciseStatus('Odpojenie sa nepodarilo.', 'Unlinking failed.');
+      }
+    }
+
+    async function postExercise(payload) {
+      payload.patient_id = currentPatientId;
+      var resp = await fetch('/api/exercise-program/confirm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (resp.status === 401) { logout(); return null; }
+      var data = null;
+      try { data = await resp.json(); } catch (e) { data = null; }
+      return { ok: resp.ok, status: resp.status, data: data };
+    }
+
+    async function exerciseAfterPost(res, okSk, okEn) {
+      if (!res) return;
+      if (res.status === 409) {
+        exerciseEditing = null;
+        exerciseStatus('Položka sa medzitým zmenila; zobrazuje sa aktuálna verzia.',
+          'The item changed in the meantime; the current version is shown.');
+      } else if (!res.ok) {
+        exerciseStatus('Uloženie sa nepodarilo. Skontrolujte hodnoty.', 'Saving failed. Check the values.');
+        return;
+      } else {
+        exerciseEditing = null;
+        exerciseStatus(okSk, okEn);
+      }
+      await loadExerciseProgram();
+    }
+
+    async function confirmExercise(id, btn) {
+      if (isAdminMode || !currentPatientId) return;
+      var ex = exerciseFind(id);
+      if (!ex) return;
+      var key = currentPatientId + ':' + String(ex.id);
+      if (exerciseArmed !== key) {
+        exerciseArmed = key;
+        if (btn) { btn.classList.add('armed'); setI18n(btn, 'Súhlasí s terapeutom? Kliknite znova', 'Matches the therapist? Click again'); }
+        setTimeout(function () {
+          if (exerciseArmed !== key) return;
+          exerciseArmed = null;
+          if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Potvrdiť', 'Confirm'); }
+        }, 6000);
+        return;
+      }
+      exerciseArmed = null;
+      if (btn) { btn.classList.remove('armed'); btn.disabled = true; }
+      try {
+        var res = await postExercise({ prescription_id: ex.id, expected_version: ex.version });
+        await exerciseAfterPost(res, 'Cvik je potvrdený.', 'The exercise is confirmed.');
+      } catch (e) {
+        exerciseStatus('Potvrdenie sa nepodarilo.', 'Confirming failed.');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    function editExercise(id) {
+      if (isAdminMode) return;
+      exerciseEditing = Number(id);
+      exerciseStatus('', '');
+      rerenderExercises();
+      var form = document.getElementById('exercise-edit-' + String(exerciseEditing));
+      var first = form ? form.querySelector('input') : null;
+      if (first) first.focus();
+    }
+
+    function cancelExerciseEdit() {
+      exerciseEditing = null;
+      rerenderExercises();
+    }
+
+    async function saveExerciseCorrection(id, btn) {
+      if (isAdminMode || !currentPatientId) return;
+      var ex = exerciseFind(id);
+      var form = document.getElementById('exercise-edit-' + String(id));
+      if (!ex || !form) return;
+      var corrections = {};
+      var bad = false;
+      form.querySelectorAll('input[data-field]').forEach(function (input) {
+        var raw = String(input.value || '').trim();
+        if (raw === input.getAttribute('data-initial')) return;
+        var field = input.getAttribute('data-field');
+        if (raw === '') { corrections[field] = null; return; }
+        if (field === 'frequency_text') { corrections[field] = raw; return; }
+        var n = Number(raw.replace(',', '.'));
+        if (!isFinite(n)) { bad = true; return; }
+        corrections[field] = n;
+      });
+      if (bad) { exerciseStatus('Zadajte číslo.', 'Enter a number.'); return; }
+      if (!Object.keys(corrections).length) {
+        exerciseStatus('Nič sa nezmenilo.', 'Nothing changed.');
+        return;
+      }
+      if (btn) btn.disabled = true;
+      try {
+        var res = await postExercise({ prescription_id: ex.id, expected_version: ex.version, corrections: corrections });
+        await exerciseAfterPost(res, 'Úprava je uložená.', 'The correction is saved.');
+      } catch (e) {
+        exerciseStatus('Uloženie sa nepodarilo.', 'Saving failed.');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    function hasActivePatient() {
+      if (DEMO) return true;
+      return !!currentPatientId && patientsCache.some(function(p) {
+        return p.patient_id === currentPatientId;
+      });
+    }
+
+    function showNoPatientState() {
+      hideSkeletons();
+      setConnectionState('ok');
+      tableMessage('Zatiaľ nie je vybraný žiadny pacient.', 'No patient selected yet.');
+      var pill = document.getElementById('budget-pill');
+      if (pill) pill.style.display = 'none';
+    }
+
     async function refresh() {
       hideError();
+      if (!hasActivePatient()) {
+        // /api/patients is not patient-scoped: retry it only when it never answered.
+        if (!patientsListOk) await loadPatients();
+        if (!hasActivePatient()) { showNoPatientState(); return; }
+      }
       setConnectionState('loading');
 
       // Stale-while-revalidate: render last known state instantly so the UI
@@ -5532,6 +8283,22 @@
       await loadOnboarding();
       // #950 quarantine: attachments from other senders waiting for approval.
       await loadQuarantine();
+      // #1173: people with read-only access (owner only; hides itself otherwise).
+      await loadMembers();
+      // #1386: apps and keys (owner only; hides itself otherwise).
+      await loadBuilderKeys();
+      // #1305: Apple Health (owner only; hides itself otherwise).
+      await loadAppleHealth();
+      // #1306: Withings (listed patients only; hides itself otherwise).
+      await loadWithings();
+      // #1318: data sources (owner only; hides itself otherwise).
+      await loadSources();
+      // #1353: the exercise program (hidden while empty or for a viewer).
+      await loadExerciseProgram();
+      // #1459: consumer DNA test results (listed patients, owner only; hides itself otherwise).
+      await loadGenetics();
+      // #1408: the registered apps and artifacts (hidden while off, empty or for a viewer).
+      await loadArtifacts();
       // #1023: the chat's suggested questions (once per patient; no model call).
       await loadChat();
       // Budget pill (#442) — fire-and-forget, hides itself when tier is admin/paid_*.
@@ -5675,8 +8442,12 @@
       no_text: ['V súbore sa nenašiel žiadny text.', 'No text was found in the file.'],
       raw_genotype_excluded: ['Surové genetické dáta sa modelu neposielajú; súbor zaraďte ručne.', 'Raw genetic data is never sent to the model; file it by hand.'],
       target_folder_missing: ['Cieľový priečinok pre tento typ chýba.', 'The target folder for this type is missing.'],
-      transcript_no_folder: ['Súbor je prepis návštevy, ale README nemá priečinok Transcript. Doplňte ho do README (časť 2) a súbor premenujte alebo nahrajte znova.', 'The file is a visit transcript, but the README has no Transcript folder. Add it to the README (section 2), then rename or re-upload the file.'],
-      transcript_no_date: ['Prepis návštevy nemá jednoznačný dátum. Dajte dátum do názvu súboru (RRRRMMDD) alebo na jeho prvý riadok.', 'The visit transcript has no clear date. Put the date in the file name (YYYYMMDD) or on its first line.']
+      transcript_no_folder: ['Súbor je prepis návštevy, ale README nemá priečinok Transcript. Doplňte ho do README (časť 2); ďalší beh ho potom zaradí sám.', 'The file is a visit transcript, but the README has no Transcript folder. Add it to the README (section 2); the next run then files it.'],
+      transcript_no_date: ['Prepis návštevy nemá jednoznačný dátum. Dajte dátum do názvu súboru (RRRRMMDD) alebo na jeho prvý riadok.', 'The visit transcript has no clear date. Put the date in the file name (YYYYMMDD) or on its first line.'],
+      video_no_folder: ['Súbor je video cvičení, ale README nemá priečinok Video. Doplňte ho do README (časť 2); ďalší beh ho potom zaradí sám.', 'The file is an exercise video, but the README has no Video folder. Add it to the README (section 2); the next run then files it.'],
+      video_no_date: ['Video nemá jednoznačný dátum nahrávania. Dajte dátum do názvu súboru (RRRRMMDD).', 'The video has no clear recording date. Put the date in the file name (YYYYMMDD).'],
+      video_too_large: ['Video je príliš veľké na spracovanie. Nahrajte kratšie video alebo menšiu kvalitu.', 'The video is too large to process. Upload a shorter video or a lower quality.'],
+      video_unreadable: ['Súbor sa nedá prečítať ako video MP4 / QuickTime.', 'The file cannot be read as an MP4 / QuickTime video.']
     };
     function attentionHelp(doc) {
       if (doc.attention_reason === 'review_needed' && Array.isArray(doc.review_reasons)) {
@@ -5704,6 +8475,7 @@
       reference: ['Referenčný materiál', 'Reference'], advocate: ['Poznámky', 'Notes'],
       vaccination: ['Očkovanie', 'Vaccination'], dental: ['Zubné', 'Dental'],
       preventive: ['Prevencia', 'Preventive care'], transcript: ['Prepis návštevy', 'Visit transcript'],
+      video: ['Video (cvičenia, rehabilitácia)', 'Video (exercises, rehabilitation)'],
       other: ['Iné', 'Other']
     };
 
@@ -6417,6 +9189,8 @@
       panel.appendChild(buildStepList(doc, data));
       var confirmBox = buildConfirmReview(doc);
       if (confirmBox) panel.appendChild(confirmBox);
+      var exBox = buildExerciseBackLinks(data);
+      if (exBox) panel.appendChild(exBox);
       var cols = document.createElement('div');
       cols.className = 'doc-detail-cols';
       panel.appendChild(cols);
@@ -6658,6 +9432,7 @@
     var quickLook = { id: null, opener: null, details: {}, page: null };
     var IMAGE_EXT = { jpg: 1, jpeg: 1, png: 1, gif: 1, webp: 1, heic: 1, heif: 1, tif: 1, tiff: 1, bmp: 1 };
     var TEXT_DOC_EXT = { doc: 1, docx: 1, odt: 1, rtf: 1, txt: 1, md: 1, pages: 1 };
+    var VIDEO_EXT = { mov: 1, mp4: 1, m4v: 1 };
     var SORT_DIR_TEXT = {
       date: [['od najstarších', 'oldest first'], ['od najnovších', 'newest first']],
       text: [['A–Z', 'A–Z'], ['Z–A', 'Z–A']],
@@ -6795,12 +9570,13 @@
 
     function thumbKey(id, size) { return String(id) + ':' + size; }
 
-    /** pdf | image | doc | other, from the file name's extension (rows carry no mime type). */
+    /** pdf | image | video | doc | other, from the file name's extension (rows carry no mime type). */
     function fileKind(d) {
       var m = /\.([a-z0-9]{1,5})$/i.exec(String(d.filename || ''));
       var ext = m ? m[1].toLowerCase() : '';
       if (ext === 'pdf') return { kind: 'pdf', label: 'PDF' };
       if (IMAGE_EXT[ext]) return { kind: 'image', label: ext === 'jpeg' ? 'JPG' : ext.toUpperCase().slice(0, 4) };
+      if (VIDEO_EXT[ext]) return { kind: 'video', label: ext.toUpperCase() };
       if (TEXT_DOC_EXT[ext]) return { kind: 'doc', label: ext === 'docx' ? 'DOC' : ext.toUpperCase().slice(0, 4) };
       return { kind: 'other', label: ext ? ext.toUpperCase().slice(0, 4) : '' };
     }
@@ -6819,6 +9595,14 @@
         svg.appendChild(svgEl('rect', { x: 7, y: 9, width: 26, height: 20, rx: 2, 'class': 'tm-frame' }));
         svg.appendChild(svgEl('circle', { cx: 26, cy: 15, r: 2.6, 'class': 'tm-sun' }));
         svg.appendChild(svgEl('path', { d: 'M8.5 27.5l7-8.5 5 6 3-3.5 8 6z', 'class': 'tm-hill' }));
+      } else if (info.kind === 'video') {
+        // a film strip: frame with sprocket holes on both edges and a play triangle
+        svg.appendChild(svgEl('rect', { x: 7, y: 8, width: 26, height: 22, rx: 2, 'class': 'tm-film' }));
+        [10, 15.5, 21, 26.5].forEach(function (y) {
+          svg.appendChild(svgEl('rect', { x: 8.5, y: y - 1, width: 2.4, height: 2, rx: 0.5, 'class': 'tm-hole' }));
+          svg.appendChild(svgEl('rect', { x: 29.1, y: y - 1, width: 2.4, height: 2, rx: 0.5, 'class': 'tm-hole' }));
+        });
+        svg.appendChild(svgEl('path', { d: 'M17 13.5v9l7.5-4.5z', 'class': 'tm-play' }));
       } else {
         [[9, 24], [14, 18], [19, 22], [24, 14]].forEach(function (l) {
           svg.appendChild(svgEl('rect', { x: 8, y: l[0], width: l[1], height: 2.2, rx: 1.1, 'class': 'tm-line' }));
@@ -6851,6 +9635,7 @@
       var box = document.createElement('span');
       box.className = 'doc-thumb';
       box.setAttribute('data-thumb-id', String(d.id));
+      if (fileKind(d).kind === 'video') box.classList.add('is-video');  // a play mark over its frame
       var entry = hasPreview(d) ? thumbCache.get(thumbKey(d.id, 's')) : null;  // inbox: the mark for good
       if (entry) {
         box.appendChild(thumbImg(entry, d));
@@ -7376,6 +10161,11 @@
           if (adoption) renderAdoption(adoption);
           return;
         }
+        if (key === 'chat') {
+          var chatMon = await apiFetch('/api/admin/chat');
+          if (chatMon) renderChatMonitor(chatMon);
+          return;
+        }
         if (key === 'oauth') {
           var oauthUsers = await apiFetch('/api/admin/oauth-users');
           if (oauthUsers) renderOauthUsers(oauthUsers);
@@ -7387,13 +10177,9 @@
           return;
         }
         if (key === 'ai') {
-          // sequential: one DB connection on the server
-          var analytics = await apiFetch('/api/usage-analytics');
-          if (analytics) renderAnalytics(analytics);
-          var leaderboard = await apiFetch('/api/cost-leaderboard?days=30&limit=50');
-          if (leaderboard) renderCostLeaderboard(leaderboard);
-          var prompts = await apiFetch('/api/prompt-log?limit=50');
-          if (prompts) renderPromptLog(prompts);
+          // #1423: local-model usage (the old cloud AI cost panel is gone;
+          // the cloud line comes in the same answer, only when it has rows)
+          await loadLlmUsage();
         }
       } catch (e) {
         console.warn('Admin panel failed to load:', key, e);
@@ -7665,411 +10451,257 @@
       el.textContent = new Date().toLocaleTimeString();
     }
 
-    function renderPromptLog(data) {
-      var statsEl = document.getElementById('prompt-stats');
-      var rowsEl = document.getElementById('prompt-log-rows');
-      clearEl(statsEl);
-      clearEl(rowsEl);
+    // ── Local model usage (#1423, admin only) ───────────────────────────
+    // Counts only: calls, tokens and model seconds per day, model, job and
+    // patient, from GET /api/admin/llm-usage. Built with createElement /
+    // textContent only; the bars are decorative (aria-hidden) next to the tables.
+    var llmUsageDays = 30;
+    var llmUsageGroup = 'caller';
+    var LLM_CALLER_LABELS = {
+      ocr_ingest: ['Prepis strany (OCR)', 'Page transcription (OCR)'],
+      ocr_retry: ['Opakovaný prepis strany', 'Page retry'],
+      orientation: ['Otočenie strany', 'Page orientation'],
+      orientation_probe: ['Skúšobné čítanie otočenia', 'Orientation probe'],
+      reocr_pass: ['Opätovné čítanie', 'Re-OCR pass'],
+      reocr_tile: ['Opätovné čítanie polovice', 'Re-OCR half page'],
+      reocr_check: ['Kontrolné čítanie', 'Check reading'],
+      reocr_retry: ['Opakované čítanie re-OCR', 'Re-OCR retry'],
+      classify: ['Zatriedenie dokumentu', 'Classification'],
+      extract_lab: ['Laboratórne hodnoty', 'Lab extraction'],
+      extract_lab_code: ['Návrh laboratórneho kódu', 'Lab code proposal'],
+      extract_clinical: ['Klinické údaje', 'Clinical extraction'],
+      extract_exercise: ['Cvičenia', 'Exercise extraction'],
+      chat: ['Chat', 'Chat'],
+      chat_scorecard: ['Hodnotenie chatu', 'Chat scorecard'],
+      holding_extract: ['Prepis skúšobného účtu', 'Trial transcription'],
+      video_frames: ['Snímky videa', 'Video keyframes'],
+      video_audio: ['Zvuk videa', 'Video audio'],
+      other: ['Iné', 'Other']
+    };
+    var LLM_LANE_LABELS = {
+      interactive: ['Interaktívny', 'Interactive'],
+      background: ['Na pozadí', 'Background']
+    };
+    var LLM_SERIES_CLASSES = ['s0', 's1', 's2', 's3', 's4', 's5', 's6', 's7', 's8'];
 
-      // Stats cards
-      var stats = data.stats || {};
-      var totalCalls = 0;
-      var totalIn = 0;
-      var totalOut = 0;
-      Object.keys(stats).forEach(function(ct) {
-        var s = stats[ct];
-        totalCalls += s.count || 0;
-        totalIn += s.total_input_tokens || 0;
-        totalOut += s.total_output_tokens || 0;
-      });
+    function llmUsageUrl() {
+      return '/api/admin/llm-usage?days=' + llmUsageDays + '&group=' + llmUsageGroup;
+    }
 
-      var statItems = [
-        { label: 'Total Calls', value: totalCalls },
-        { label: 'Input Tokens', value: totalIn.toLocaleString() },
-        { label: 'Output Tokens', value: totalOut.toLocaleString() },
-      ];
-      statItems.forEach(function(si) {
-        var card = document.createElement('span');
-        card.style.cssText = 'font-size:0.75rem;color:var(--text-muted)';
-        var val = document.createElement('strong');
-        val.style.color = 'var(--accent)';
-        val.textContent = si.value;
-        card.appendChild(val);
-        card.appendChild(document.createTextNode(' ' + si.label));
-        statsEl.appendChild(card);
-      });
+    async function loadLlmUsage() {
+      var data = await apiFetch(llmUsageUrl());
+      if (data) renderLlmUsage(data);
+    }
 
-      // Entry rows
-      var entries = data.entries || [];
-      if (entries.length === 0) {
-        var empty = document.createElement('div');
-        empty.style.cssText = 'padding:0.5rem 0;color:var(--text-muted);font-size:0.8125rem';
-        empty.textContent = 'No prompt log entries yet';
-        rowsEl.appendChild(empty);
-        return;
-      }
-
-      entries.forEach(function(e) {
-        var row = document.createElement('div');
-        row.className = 'sync-row';
-        row.style.cursor = 'pointer';
-
-        var time = document.createElement('span');
-        time.className = 'sync-time';
-        var ts = e.created_at || '';
-        if (ts && !ts.endsWith('Z') && !ts.includes('+')) ts += 'Z';
-        time.textContent = ts ? new Date(ts).toLocaleString() : '-';
-        row.appendChild(time);
-
-        var type = document.createElement('span');
-        type.style.cssText = 'width:120px;flex-shrink:0;font-size:0.75rem';
-        type.textContent = e.call_type || '-';
-        row.appendChild(type);
-
-        var tokens = document.createElement('span');
-        tokens.style.cssText = 'width:80px;flex-shrink:0;font-size:0.75rem;color:var(--text-muted)';
-        tokens.textContent = (e.input_tokens || 0) + '/' + (e.output_tokens || 0) + 't';
-        row.appendChild(tokens);
-
-        var dur = document.createElement('span');
-        dur.className = 'sync-dur';
-        dur.textContent = e.duration_ms ? e.duration_ms + 'ms' : '-';
-        row.appendChild(dur);
-
-        var summary = document.createElement('span');
-        summary.style.cssText = 'flex:1;font-size:0.75rem;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
-        summary.textContent = e.result_summary || '';
-        row.appendChild(summary);
-
-        if (e.status === 'error') {
-          var err = document.createElement('span');
-          err.style.cssText = 'color:var(--red);font-size:0.75rem';
-          err.textContent = 'ERR';
-          row.appendChild(err);
-        }
-
-        row.onclick = (function(entry) { return function() {
-          var existing = this.nextElementSibling;
-          if (existing && existing.className === 'prompt-detail') {
-            existing.remove();
-            return;
-          }
-          var detail = document.createElement('div');
-          detail.className = 'prompt-detail';
-          detail.style.cssText = 'padding:0.75rem;background:rgba(20,184,166,0.05);border-radius:0.375rem;margin:0.25rem 0 0.5rem;font-size:0.75rem;white-space:pre-wrap;word-break:break-all;max-height:300px;overflow-y:auto';
-          var content = '';
-          if (entry.call_type) content += 'Type: ' + entry.call_type + '\n';
-          if (entry.model) content += 'Model: ' + entry.model + '\n';
-          if (entry.document_id) content += 'Document: #' + entry.document_id + '\n';
-          content += 'Tokens: ' + (entry.input_tokens||0) + ' in / ' + (entry.output_tokens||0) + ' out\n';
-          if (entry.duration_ms) content += 'Duration: ' + entry.duration_ms + 'ms\n';
-          if (entry.system_prompt) content += '\n--- System Prompt ---\n' + entry.system_prompt;
-          if (entry.user_prompt) content += '\n--- Input ---\n' + entry.user_prompt;
-          content += '\n--- Result ---\n' + (entry.result_summary || 'N/A');
-          detail.textContent = content;
-          this.parentNode.insertBefore(detail, this.nextSibling);
-        }; })(e);
-
-        rowsEl.appendChild(row);
+    function llmUsagePills(attr, value) {
+      document.querySelectorAll('[' + attr + ']').forEach(function (b) {
+        var on = b.getAttribute(attr) === String(value);
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
       });
     }
 
-    // ── Analytics renderer ─────────────────────────────────────────────
-
-    function renderAnalytics(data) {
-      var p = data.prompts || {};
-      var t = data.tools || {};
-      var pipe = data.pipeline || {};
-      var lat = data.latency || {};
-
-      // Show explicit timeframe
-      var days = data.days || 30;
-      var endDate = new Date();
-      var startDate = new Date(endDate - days * 86400000);
-      var lang = dashLang || 'sk';
-      var tfEl = document.getElementById('ana-timeframe');
-      if (tfEl) {
-        var fmt = function(d) { return d.toLocaleDateString(lang === 'sk' ? 'sk-SK' : 'en-US', {month:'short', day:'numeric'}); };
-        // #482: label reflects the actual scope the server applied. Regular
-        // users only ever see their own patient's stats; the old static
-        // "všetci pacienti" label leaked the false impression they were
-        // seeing aggregated cross-patient data.
-        var scope = data.scope || 'all_patients';
-        var scopeLabel;
-        if (scope === 'all_patients') {
-          scopeLabel = lang === 'sk' ? ' dní, všetci pacienti)' : ' days, all patients)';
-        } else {
-          scopeLabel = lang === 'sk' ? ' dní, tento pacient)' : ' days, this patient)';
-        }
-        tfEl.textContent = (lang === 'sk' ? 'Obdobie: ' : 'Period: ') + fmt(startDate) + ' – ' + fmt(endDate) + ' (' + days + scopeLabel;
-      }
-
-      // Mini-cards
-      document.getElementById('ana-calls').textContent = p.total_calls || 0;
-      var totalTok = ((p.total_input_tokens || 0) + (p.total_output_tokens || 0)) / 1000;
-      document.getElementById('ana-tokens').textContent = totalTok < 10 ? totalTok.toFixed(1) : Math.round(totalTok);
-      document.getElementById('ana-cost').textContent = '$' + (p.estimated_cost_usd || 0).toFixed(2);
-      var errPct = ((p.error_rate || 0) * 100).toFixed(1) + '%';
-      document.getElementById('ana-errors').textContent = errPct;
-      var errCard = document.getElementById('ana-error-card');
-      errCard.className = 'card' + (p.error_rate > 0.05 ? ' danger' : p.error_rate > 0 ? ' warning' : '');
-
-      // Top tools bar chart
-      var toolsEl = document.getElementById('ana-top-tools');
-      clearEl(toolsEl);
-      var tools = (t.top_tools || []).slice(0, 8);
-      var maxCount = tools.length > 0 ? tools[0].count : 1;
-      tools.forEach(function(tt) {
-        var row = document.createElement('div');
-        row.style.cssText = 'display:flex;align-items:center;gap:0.5rem;margin-bottom:0.25rem';
-        var name = document.createElement('span');
-        name.style.cssText = 'width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:0.75rem;color:var(--text-muted)';
-        var toolNames = {
-          'search_documents': 'Search Docs',
-          'get_patient_context': 'Patient Context',
-          'analyze_labs': 'Lab Analysis',
-          'search_conversations': 'Search Notes',
-          'get_lab_trends': 'Lab Trends',
-          'compare_labs': 'Lab Compare',
-          'view_document': 'View Document',
-          'store_lab_values': 'Store Labs',
-          'search_research_entries': 'Research Search',
-          'get_clinical_protocol': 'Protocol',
-        };
-        name.textContent = toolNames[tt.tool] || tt.tool;
-        row.appendChild(name);
-        var barWrap = document.createElement('div');
-        barWrap.style.cssText = 'flex:1;height:14px;background:var(--border);border-radius:3px;overflow:hidden';
-        var bar = document.createElement('div');
-        bar.style.cssText = 'height:100%;background:var(--accent);border-radius:3px;width:' + Math.round(tt.count / maxCount * 100) + '%';
-        barWrap.appendChild(bar);
-        row.appendChild(barWrap);
-        var cnt = document.createElement('span');
-        cnt.style.cssText = 'font-size:0.75rem;color:var(--text-muted);width:40px;text-align:right';
-        cnt.textContent = tt.count;
-        row.appendChild(cnt);
-        row.style.cursor = 'pointer';
-        row.title = 'Click for details';
-        row.onclick = (function(tool) { return function() {
-          var existing = this.nextElementSibling;
-          if (existing && existing.className === 'tool-detail') {
-            existing.remove(); return;
-          }
-          var detail = document.createElement('div');
-          detail.className = 'tool-detail';
-          detail.style.cssText = 'padding:0.5rem;background:rgba(20,184,166,0.05);border-radius:4px;margin:0.25rem 0;font-size:0.7rem;color:var(--text-muted)';
-          detail.textContent = 'Tool: ' + tool.tool
-            + '\nTotal calls: ' + tool.count
-            + (tool.avg_duration_ms ? '\nAvg latency: ' + tool.avg_duration_ms + 'ms' : '')
-            + (tool.error_count ? '\nErrors: ' + tool.error_count : '\nErrors: 0')
-            + (tool.last_called ? '\nLast called: ' + new Date(tool.last_called).toLocaleString() : '');
-          this.parentNode.insertBefore(detail, this.nextSibling);
-        }; })(tt);
-        toolsEl.appendChild(row);
-      });
-      if (tools.length === 0) {
-        toolsEl.textContent = 'No data';
-        toolsEl.style.color = 'var(--text-muted)';
-      }
-
-      // Pipeline stats
-      var pipeEl = document.getElementById('ana-pipeline');
-      clearEl(pipeEl);
-      var pipeItems = [
-        ['Syncs', pipe.total_syncs, null],
-        ['Success', pipe.successful_syncs, 'var(--green)'],
-        ['Failed', pipe.failed_syncs, pipe.failed_syncs > 0 ? 'var(--red)' : null],
-        ['Imported', pipe.total_docs_imported, null],
-        ['Enhanced', pipe.docs_enhanced, 'var(--green)'],
-        ['Pending', pipe.docs_pending, pipe.docs_pending > 0 ? 'var(--amber)' : null],
-        ['Avg sync', (pipe.avg_sync_duration_s || 0).toFixed(1) + 's', null],
-      ];
-      pipeItems.forEach(function(it) {
-        var row = document.createElement('div');
-        row.style.cssText = 'display:flex;justify-content:space-between;padding:0.125rem 0;font-size:0.8125rem;cursor:pointer';
-        row.title = 'Click for details';
-        var lbl = document.createElement('span');
-        lbl.style.color = 'var(--text-muted)';
-        lbl.textContent = it[0];
-        row.appendChild(lbl);
-        var val = document.createElement('span');
-        if (it[2]) val.style.color = it[2];
-        val.textContent = it[1];
-        row.appendChild(val);
-        row.onclick = (function(label, value) { return function() {
-          var existing = this.nextElementSibling;
-          if (existing && existing.className === 'pipe-detail') {
-            existing.remove(); return;
-          }
-          var detail = document.createElement('div');
-          detail.className = 'pipe-detail';
-          detail.style.cssText = 'padding:0.375rem;background:rgba(20,184,166,0.05);border-radius:4px;margin:0.125rem 0;font-size:0.7rem;color:var(--text-muted)';
-          var info = label + ': ' + value;
-          if (label === 'Syncs') info += '\nTotal sync cycles run in the last 30 days.';
-          if (label === 'Failed') info += '\nSync cycles that encountered errors.';
-          if (label === 'Enhanced') info += '\nDocuments processed by AI metadata extraction.';
-          if (label === 'Avg sync') info += '\nAverage duration of a full sync cycle.';
-          detail.textContent = info;
-          this.parentNode.insertBefore(detail, this.nextSibling);
-        }; })(it[0], it[1]);
-        pipeEl.appendChild(row);
-      });
-
-      // Latency (handles both p50/p95 and p50_ms/p95_ms formats)
-      var latEl = document.getElementById('ana-latency');
-      clearEl(latEl);
-      function fmtLat(l) {
-        if (!l) return '— / —';
-        var p50 = l.p50_ms || l.p50 || 0;
-        var p95 = l.p95_ms || l.p95 || 0;
-        return (p50 / 1000).toFixed(1) + 's / ' + (p95 / 1000).toFixed(1) + 's';
-      }
-      var byType = lat.by_type || {};
-      Object.keys(byType).forEach(function(ct) {
-        var row = document.createElement('div');
-        row.style.cssText = 'display:flex;justify-content:space-between;padding:0.125rem 0;font-size:0.8125rem';
-        var lbl = document.createElement('span');
-        lbl.style.color = 'var(--text-muted)';
-        lbl.textContent = ct;
-        row.appendChild(lbl);
-        var val = document.createElement('span');
-        val.textContent = fmtLat(byType[ct]);
-        row.appendChild(val);
-        latEl.appendChild(row);
-      });
-      var overall = lat._overall || lat.overall;
-      if (overall) {
-        var ov = document.createElement('div');
-        ov.style.cssText = 'display:flex;justify-content:space-between;padding:0.25rem 0 0;font-size:0.8125rem;border-top:1px solid var(--border);margin-top:0.25rem';
-        var lbl = document.createElement('span');
-        lbl.style.cssText = 'color:var(--text);font-weight:600';
-        lbl.textContent = 'Overall';
-        ov.appendChild(lbl);
-        var val = document.createElement('span');
-        val.style.fontWeight = '600';
-        val.textContent = fmtLat(overall);
-        ov.appendChild(val);
-        latEl.appendChild(ov);
-      }
-      if (Object.keys(lat).length === 0) {
-        latEl.textContent = 'No data';
-        latEl.style.color = 'var(--text-muted)';
-      }
+    function setLlmUsageDays(days) {
+      var n = parseInt(days, 10);
+      llmUsageDays = n === 90 ? 90 : 30;
+      llmUsagePills('data-llm-days', llmUsageDays);
+      loadLlmUsage();
     }
 
-    // ── Cost leaderboard renderer (#411 Part A — admin only) ─────────────
+    function setLlmUsageGroup(group) {
+      llmUsageGroup = ['caller', 'model', 'patient'].indexOf(group) >= 0 ? group : 'caller';
+      llmUsagePills('data-llm-group', llmUsageGroup);
+      loadLlmUsage();
+    }
 
-    function renderCostLeaderboard(data) {
-      var section = document.getElementById('cost-leaderboard-section');
-      var body = document.getElementById('cost-leaderboard-body');
-      if (!section || !body) return;
-      // Hide the whole widget for non-admin callers — the endpoint also
-      // 403s in that case, but we don't even fetch it then.
-      if (!isGlobalAdmin) {
-        section.style.display = 'none';
+    function fmtCount(n) {
+      n = Number(n) || 0;
+      if (n >= 1e6) return (Math.round(n / 1e5) / 10) + ' M';
+      if (n >= 1e4) return Math.round(n / 1e3) + ' K';
+      return String(n);
+    }
+
+    /** [sk, en] label of one series / table key in the current grouping. */
+    function llmKeyLabel(group, key) {
+      if (key === '_other') return ['ostatné', 'other'];
+      if (group === 'caller') return LLM_CALLER_LABELS[key] || [key, key];
+      if (group === 'lane') return LLM_LANE_LABELS[key] || [key, key];
+      if (group === 'patient' && key === 'system') return ['bez pacienta (systém)', 'no patient (system)'];
+      return [key, key];
+    }
+
+    function renderLlmUsage(data) {
+      var totalsEl = document.getElementById('llm-usage-totals');
+      var cloudEl = document.getElementById('llm-usage-cloud');
+      var chart = document.getElementById('llm-usage-chart');
+      var tables = document.getElementById('llm-usage-tables');
+      if (!totalsEl || !chart || !tables || !data) return;
+      var t = data.totals || {};
+      var tok = (t.prompt_tokens || 0) + (t.completion_tokens || 0);
+      setI18n(totalsEl,
+        'Posledných ' + data.days + ' dní (' + data.since + ' – ' + data.until + '): ' +
+          fmtCount(t.calls) + ' volaní, ' + fmtCount(tok) + ' tokenov (vstup ' +
+          fmtCount(t.prompt_tokens) + ', výstup ' + fmtCount(t.completion_tokens) +
+          ', z toho uvažovanie ' + fmtCount(t.reasoning_tokens) + '), ' +
+          Math.round(t.model_seconds || 0) + ' s modelu.',
+        'Last ' + data.days + ' days (' + data.since + ' – ' + data.until + '): ' +
+          fmtCount(t.calls) + ' calls, ' + fmtCount(tok) + ' tokens (input ' +
+          fmtCount(t.prompt_tokens) + ', output ' + fmtCount(t.completion_tokens) +
+          ', of it reasoning ' + fmtCount(t.reasoning_tokens) + '), ' +
+          Math.round(t.model_seconds || 0) + ' model seconds.');
+      var cloud = data.cloud || {};
+      if (cloudEl) {
+        cloudEl.hidden = !cloud.show;
+        if (cloud.show) {
+          setI18n(cloudEl,
+            'Cloudové AI' + (cloud.enabled ? '' : ' (vypnuté)') + ': ' + (cloud.calls || 0) +
+              ' volaní, ' + fmtCount((cloud.input_tokens || 0) + (cloud.output_tokens || 0)) +
+              ' tokenov, $' + Number(cloud.cost_usd || 0).toFixed(2) + '.',
+            'Cloud AI' + (cloud.enabled ? '' : ' (off)') + ': ' + (cloud.calls || 0) +
+              ' calls, ' + fmtCount((cloud.input_tokens || 0) + (cloud.output_tokens || 0)) +
+              ' tokens, $' + Number(cloud.cost_usd || 0).toFixed(2) + '.');
+        }
+      }
+      renderLlmUsageChart(chart, data);
+      clearEl(tables);
+      renderLlmUsageTable(tables, data.by_model || [], 'model_alias', 'model', ['Model', 'Model']);
+      renderLlmUsageTable(tables, data.by_caller || [], 'caller_code', 'caller', ['Úloha', 'Job']);
+      renderLlmUsageTable(tables, data.by_patient || [], null, 'patient', ['Pacient', 'Patient']);
+    }
+
+    function renderLlmUsageChart(chart, data) {
+      clearEl(chart);
+      var s = data.series || {};
+      var keys = s.keys || [];
+      var days = s.days || [];
+      var tokens = s.tokens || {};
+      if (!keys.length) {
+        var none = document.createElement('p');
+        none.className = 'curated-ops-meta';
+        setI18n(none, 'V tomto období žiadne volania.', 'No calls in this period.');
+        chart.appendChild(none);
         return;
       }
-      section.style.display = 'block';
-      clearEl(body);
-
-      var rows = (data && data.leaderboard) || [];
-      if (rows.length === 0) {
-        body.textContent = (dashLang === 'sk' ? 'Žiadne dáta' : 'No data');
-        body.style.color = 'var(--text-muted)';
-        return;
-      }
-
-      // Header row — XSS-safe DOM construction (#469 dashboard guard).
-      var header = document.createElement('div');
-      header.style.cssText =
-        'display:grid;grid-template-columns:2fr 1fr 1fr 1fr 1fr;gap:0.5rem;' +
-        'padding:0.25rem 0.5rem;font-size:0.7rem;color:var(--text-muted);' +
-        'text-transform:uppercase;letter-spacing:0.04em;border-bottom:1px solid var(--border)';
-      ['Patient', 'Calls', 'Tokens (K)', 'Cost USD', 'Top tool'].forEach(function (label) {
-        var col = document.createElement('span');
-        col.textContent = label;
-        header.appendChild(col);
+      var max = 1;
+      days.forEach(function (d, i) {
+        var sum = 0;
+        keys.forEach(function (k) { sum += (tokens[k] || [])[i] || 0; });
+        if (sum > max) max = sum;
       });
-      body.appendChild(header);
+      var bars = document.createElement('div');
+      bars.className = 'llm-usage-bars';
+      bars.setAttribute('aria-hidden', 'true');
+      days.forEach(function (d, i) {
+        var col = document.createElement('div');
+        col.className = 'llm-usage-day';
+        var sum = 0;
+        var parts = [];
+        keys.forEach(function (k, j) {
+          var v = (tokens[k] || [])[i] || 0;
+          if (!v) return;
+          sum += v;
+          var seg = document.createElement('span');
+          seg.className = 'llm-usage-seg ' + LLM_SERIES_CLASSES[j % LLM_SERIES_CLASSES.length];
+          seg.style.height = (v / max * 100) + '%';
+          col.appendChild(seg);
+          var l = llmKeyLabel(data.group, k);
+          parts.push((dashLang === 'en' ? l[1] : l[0]) + ' ' + fmtCount(v));
+        });
+        col.title = d + ': ' + fmtCount(sum) + (parts.length ? ' (' + parts.join(', ') + ')' : '');
+        bars.appendChild(col);
+      });
+      chart.appendChild(bars);
+      var legend = document.createElement('div');
+      legend.className = 'llm-usage-legend';
+      keys.forEach(function (k, j) {
+        var item = document.createElement('span');
+        item.className = 'llm-usage-legend-item';
+        var sw = document.createElement('span');
+        sw.className = 'llm-usage-swatch ' + LLM_SERIES_CLASSES[j % LLM_SERIES_CLASSES.length];
+        sw.setAttribute('aria-hidden', 'true');
+        item.appendChild(sw);
+        var l = llmKeyLabel(data.group, k);
+        var text = document.createElement('span');
+        setI18n(text, l[0], l[1]);
+        item.appendChild(text);
+        legend.appendChild(item);
+      });
+      var axis = document.createElement('span');
+      axis.className = 'curated-ops-meta';
+      setI18n(axis, 'Tokeny za deň (vstup + výstup).', 'Tokens per day (input + output).');
+      legend.appendChild(axis);
+      chart.appendChild(legend);
+    }
 
-      var maxCost = Math.max.apply(null, rows.map(function (r) { return r.total_cost_usd || 0; }));
+    function renderLlmUsageTable(parent, rows, keyField, group, title) {
+      var head = document.createElement('div');
+      head.className = 'section-label';
+      setI18n(head, title[0], title[1]);
+      parent.appendChild(head);
+      if (!rows.length) {
+        var none = document.createElement('p');
+        none.className = 'curated-ops-meta';
+        setI18n(none, 'Žiadne údaje.', 'No data.');
+        parent.appendChild(none);
+        return;
+      }
+      var wrap = document.createElement('div');
+      wrap.className = 'adoption-wrap';
+      wrap.setAttribute('tabindex', '0');
+      wrap.setAttribute('role', 'region');
+      wrap.setAttribute('aria-label', title[dashLang === 'en' ? 1 : 0]);
+      var table = document.createElement('table');
+      table.className = 'adoption-table llm-usage-table';
+      var tr = document.createElement('tr');
+      [title, ['Volania', 'Calls'], ['Vstup', 'Input'], ['Výstup', 'Output'],
+       ['Uvažovanie', 'Reasoning'], ['Sekundy modelu', 'Model seconds']].forEach(function (h) {
+        var th = document.createElement('th');
+        th.scope = 'col';
+        setI18n(th, h[0], h[1]);
+        tr.appendChild(th);
+      });
+      var thead = document.createElement('thead');
+      thead.appendChild(tr);
+      table.appendChild(thead);
+      var tbody = document.createElement('tbody');
       rows.forEach(function (r) {
-        var row = document.createElement('div');
-        row.style.cssText =
-          'display:grid;grid-template-columns:2fr 1fr 1fr 1fr 1fr;gap:0.5rem;' +
-          'padding:0.375rem 0.5rem;font-size:0.8125rem;border-bottom:1px solid var(--border);' +
-          'cursor:pointer';
-        // Drill-in: clicking a row switches the dropdown to that patient.
-        // Skip the `__system_no_patient__` sentinel and any other __-prefixed
-        // sentinel — it's not a real caregiver patient and switchPatient()
-        // would 404 on the dropdown.
-        var pid = r.patient_id;
-        var isSentinel = !pid || String(pid).indexOf('__') === 0;
-        if (!isSentinel) {
-          row.title = (dashLang === 'sk' ? 'Klikni pre detail' : 'Click to drill in');
-          row.onclick = (function (clickedPid) { return function () { switchPatient(clickedPid); }; })(pid);
+        var row = document.createElement('tr');
+        var name = document.createElement('td');
+        if (group === 'patient') {
+          if (r.system) {
+            var l = llmKeyLabel('patient', 'system');
+            setI18n(name, l[0], l[1]);
+          } else {
+            var nm = document.createElement('div');
+            nm.className = 'adoption-name';
+            nm.textContent = r.display_name || r.slug || '–';
+            name.appendChild(nm);
+            var meta = document.createElement('div');
+            meta.className = 'curated-ops-meta';
+            meta.textContent = r.slug || '';
+            name.appendChild(meta);
+          }
         } else {
-          row.style.cursor = 'default';
-          row.style.color = 'var(--text-muted)';
+          var lk = llmKeyLabel(group, r[keyField]);
+          setI18n(name, lk[0], lk[1]);
+          if (group === 'caller') name.title = r[keyField];
         }
-
-        var name = document.createElement('span');
-        name.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
-        name.textContent = r.display_name || r.slug || r.patient_id || '?';
         row.appendChild(name);
-
-        var calls = document.createElement('span');
-        calls.textContent = (r.total_calls || 0).toLocaleString();
-        row.appendChild(calls);
-
-        var tokens = document.createElement('span');
-        var tokTotal = ((r.total_input_tokens || 0) + (r.total_output_tokens || 0)) / 1000;
-        tokens.textContent = tokTotal < 10 ? tokTotal.toFixed(1) : Math.round(tokTotal).toLocaleString();
-        row.appendChild(tokens);
-
-        // Cost cell — bar + value, anomaly-flag color when >2x median (rough proxy).
-        var costWrap = document.createElement('span');
-        costWrap.style.cssText = 'display:flex;align-items:center;gap:0.375rem';
-        var barWrap = document.createElement('span');
-        barWrap.style.cssText = 'flex:1;height:10px;background:var(--border);border-radius:2px;overflow:hidden;display:inline-block';
-        var bar = document.createElement('span');
-        var pct = maxCost > 0 ? Math.round((r.total_cost_usd || 0) / maxCost * 100) : 0;
-        var costColor = (r.total_cost_usd || 0) > 5 ? 'var(--red)' : (r.total_cost_usd || 0) > 1 ? 'var(--amber)' : 'var(--accent)';
-        bar.style.cssText = 'display:block;height:100%;width:' + pct + '%;background:' + costColor + ';border-radius:2px';
-        barWrap.appendChild(bar);
-        costWrap.appendChild(barWrap);
-        var costVal = document.createElement('span');
-        costVal.style.cssText = 'min-width:60px;text-align:right;font-variant-numeric:tabular-nums';
-        costVal.textContent = '$' + (r.total_cost_usd || 0).toFixed(2);
-        costWrap.appendChild(costVal);
-        row.appendChild(costWrap);
-
-        var top = document.createElement('span');
-        top.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-muted);font-size:0.75rem';
-        top.textContent = r.top_call_type || '—';
-        row.appendChild(top);
-
-        body.appendChild(row);
+        [r.calls, r.prompt_tokens, r.completion_tokens, r.reasoning_tokens].forEach(function (v) {
+          var td = document.createElement('td');
+          td.className = 'num';
+          td.textContent = fmtCount(v);
+          row.appendChild(td);
+        });
+        var sec = document.createElement('td');
+        sec.className = 'num';
+        sec.textContent = String(Math.round(r.model_seconds || 0));
+        row.appendChild(sec);
+        tbody.appendChild(row);
       });
-
-      // Total footer
-      var footer = document.createElement('div');
-      footer.style.cssText =
-        'display:grid;grid-template-columns:2fr 1fr 1fr 1fr 1fr;gap:0.5rem;' +
-        'padding:0.5rem 0.5rem 0;margin-top:0.25rem;font-size:0.8125rem;font-weight:600;' +
-        'border-top:1px solid var(--border)';
-      var totalLabel = document.createElement('span');
-      totalLabel.textContent = (dashLang === 'sk' ? 'Spolu' : 'Total') +
-        ' (' + (data.patient_count || rows.length) + ' patients, ' + (data.days || 30) + 'd)';
-      footer.appendChild(totalLabel);
-      footer.appendChild(document.createElement('span'));
-      footer.appendChild(document.createElement('span'));
-      var totalCost = document.createElement('span');
-      totalCost.style.cssText = 'text-align:right;font-variant-numeric:tabular-nums';
-      totalCost.textContent = '$' + (data.total_cost_usd || 0).toFixed(2);
-      footer.appendChild(totalCost);
-      footer.appendChild(document.createElement('span'));
-      body.appendChild(footer);
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      parent.appendChild(wrap);
     }
 
     // ── Event Listeners ──────────────────────────────────────────────────

@@ -503,3 +503,117 @@ def test_dry_run_preview_reports_an_unsupported_readme():
     r = _run(d, auto_vocab=False)
     assert "Standard version" in r.vocabulary["readme_unsupported"]
     assert r.vocabulary["planned"] == [] and r.vocabulary["outcomes"] == []
+
+
+def test_a_national_institution_name_is_no_birth_context():
+    """The stem "narod" once matched "Narodny …" / "Narodne …" (folded), so such
+    an institution name never counted as printed (2026-12-11)."""
+    text = "Vysetrenie: Narodny ustav pre testovacie data, Testovacia 1, Mestecko"
+    assert classify.printed_in_text("Narodny ustav pre testovacie data", text)
+    assert classify.printed_in_text("Národný ústav pre testovacie dáta", text)
+
+
+@pytest.mark.parametrize("word", ["narodená", "narodený", "dátum narodenia", "narodil sa"])
+def test_birth_words_still_block_a_printed_name(word):
+    text = f"Pacientka {word} v Testovom Meste 01.02.2031"
+    assert not classify.printed_in_text("Testovom Meste", text)
+
+
+# ── N6: an institution abbreviation spelled by a printed name's initials ──
+
+# Invented national record export: the issuer is printed only in full, in the footer.
+EXPORT_TEXT = (
+    "Výpis zo zdravotného záznamu\n"
+    "Pacientka: Jana Nováková\n"
+    "Lekárska správa zo dňa 12.02.2027\n"
+    "MUDr. Tomáš Brezina\n"
+    "© 2027 Národný ústav pre testovacie dáta. Všetky práva vyhradené.\n"
+)
+ABBREV = {**GOOD, "institution": "NUTD", "institution_printed": None}
+FULL_NAME = "Národný ústav pre testovacie dáta"
+
+
+def _institution_additions(c):
+    return [a for a in c.additions if a.label == "Institution"]
+
+
+def test_initials_of_a_printed_multi_word_name_are_accepted_and_proposed():
+    c = validate(ABBREV, EXPORT_TEXT)
+    assert not c.review_needed, c.reasons
+    assert c.fields.institution == "NUTD"
+    [add] = _institution_additions(c)
+    assert (add.token, add.printed) == ("NUTD", FULL_NAME)
+
+
+def test_initials_prefer_the_models_printed_name():
+    c = validate({**ABBREV, "institution_printed": FULL_NAME}, EXPORT_TEXT)
+    assert c.fields.institution == "NUTD"
+    assert _institution_additions(c)[0].printed == FULL_NAME
+
+
+def test_initials_without_punctuation_around_the_name_need_the_printed_name():
+    text = EXPORT_TEXT.replace(
+        f"© 2027 {FULL_NAME}. Všetky práva vyhradené.", f"{FULL_NAME} všetky práva vyhradené"
+    )
+    assert validate(ABBREV, text).fields.institution == "Unknown"  # the line spells NUTDVPV
+    raw = {**ABBREV, "institution_printed": FULL_NAME}
+    assert validate(raw, text).fields.institution == "NUTD"
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "UNTD",  # initials in the wrong order
+        "NUT",  # partial: a word of the name is left over
+        "NUTDX",  # partial: the token is longer than the name
+        "nutd",  # not an all-caps abbreviation
+    ],
+)
+def test_initials_must_spell_the_whole_token_exactly(token):
+    for printed in (None, FULL_NAME):
+        c = validate({**ABBREV, "institution": token, "institution_printed": printed}, EXPORT_TEXT)
+        if printed is None:
+            assert c.fields.institution == "Unknown"
+            assert any("not printed in the text" in f for f in c.flags)
+        assert all(a.token != token.upper() for a in _institution_additions(c))
+
+
+def test_initials_across_two_lines_are_not_accepted():
+    text = EXPORT_TEXT.replace("ústav pre ", "ústav pre\n")
+    for printed in (None, FULL_NAME):
+        c = validate({**ABBREV, "institution_printed": printed}, text)
+        assert c.fields.institution != "NUTD"
+        assert all(a.token != "NUTD" for a in c.additions)
+
+
+def test_a_single_word_name_never_matches():
+    assert classify.printed_name_for_initials("TE", "Testovanie\nEvidencia") is None
+    assert classify.initials_token("T") is None
+    assert classify.name_initials("Testovanie") == "T"
+
+
+def test_initials_never_for_a_doctor():
+    c = validate({**ABBREV, "doctor": "TB"}, EXPORT_TEXT + "Ošetrujúci: Tomáš Brezina\n")
+    assert c.fields.doctor == "Unknown"
+    assert all(a.label != "Doctor" for a in c.additions)
+
+
+def test_initials_of_a_name_in_a_birth_context_are_not_accepted():
+    text = (
+        "Pacientka: Jana Nováková, narodená 03.02.1970, Mesto Lipová Dolina\n"
+        "Lekárska správa zo dňa 12.02.2027\nMUDr. Tomáš Brezina\n"
+    )
+    c = validate({**ABBREV, "institution": "MLD"}, text)
+    assert c.fields.institution == "Unknown"
+    assert _institution_additions(c) == []
+
+
+def test_initials_of_the_patients_name_are_not_accepted():
+    c = validate({**ABBREV, "institution": "JN"}, EXPORT_TEXT)
+    assert c.fields.institution == "Unknown"
+    assert _institution_additions(c) == []
+
+
+def test_initials_filler_words_are_skipped():
+    assert classify.name_initials("Ústav pre testovanie a dáta") == "UTD"
+    assert classify.name_initials("Institute of Test Data") == "ITD"

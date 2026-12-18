@@ -682,7 +682,9 @@ async def test_text_review_memory_is_seeded_from_earlier_real_runs(db):
         rid, patient_id=PRIMARY_TEST_UUID, status="ok", message="", report=report
     )
     try:
-        assert await tool.reviewed_text_sources(db, PRIMARY_TEST_UUID) == frozenset({("f9", "m")})
+        assert await tool.reviewed_text_sources(db, PRIMARY_TEST_UUID) == frozenset(
+            {("f9", "m", "n.txt")}
+        )
     finally:
         tool._text_reviews.clear()
 

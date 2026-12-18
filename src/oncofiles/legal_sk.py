@@ -14,7 +14,7 @@ TERMS_TITLE = "Podmienky používania"
 
 PRIVACY_BODY = """
 <p class="meta">Účinné od: 25. marca 2026 · Naposledy aktualizované: 3. decembra 2026 ·
-Verzia súhlasu 2026-12-04</p>
+Verzia súhlasu 2026-12-14</p>
 
 <p>Zdravomat (slovenská verzia služby Oncofiles) prevádzkuje spoločnosť
 <strong>Instarea s.r.o.</strong> („my“). Tieto zásady opisujú, ako Zdravomat
@@ -100,6 +100,33 @@ konverzácia presunie do koša, kde sa ešte dá obnoviť, a o 30 dní neskôr s
 vymaže. História chatu je súčasťou exportu údajov pacienta a vymaže sa spolu s pacientom.
 Pre opravu chýb ukladáme 7 dní šifrovaný záznam krokov každej odpovede chatu; vidí ho len
 vlastník účtu.</p>
+<h3 id="device-data">Údaje zo zariadení (Apple Health)</h3>
+<p>Len ak to pre pacienta zapnete: hodnoty namerané telefónom alebo hodinkami (hmotnosť, krvný
+tlak, telesná teplota, pokojový pulz, variabilita pulzu, saturácia kyslíkom, kroky, aktívna
+energia, spánok) posiela telefón s tokenom, ktorý vytvoríte v dashboarde, alebo ich nahráte ako
+export z Apple Zdravia. Uchovávame jednu hodnotu za deň (a vaše váženia a merania tlaku), len
+pre hodnoty, ktoré vyberiete; samotný nahraný súbor exportu neuchovávame a nejde do Google
+Drive. Tieto hodnoty spracúvame len na našom serveri, nikdy cloudovým AI modelom. Zdroj môžete
+kedykoľvek vypnúť alebo odpojiť; odpojenie zastaví nové údaje a uložené ponechá, môžete ich
+exportovať alebo nechať vymazať spolu s pacientom.</p>
+<h3 id="exercise-videos">Videá cvičení</h3>
+<p>Ak do priečinka pacienta vložíte video rehabilitačných alebo fyzioterapeutických cvičení,
+lokálny AI model na našom vlastnom serveri si pozrie niekoľko záberov z neho a vedľa videa
+zapíše do vášho priečinka krátky textový popis polohy tela, pohybu a pomôcok. Nežiadame od neho
+nikoho rozpoznávať a nestanovuje diagnózu. Video nikdy nejde do cloudovej AI služby, nikdy sa
+nemení a na náš server sa kopíruje len na čas, kým sa prečíta; žiadne hodnoty sa z neho
+nevyťahujú. Reč vo videách, ktoré pridáte, prepisuje do textu model na rozpoznávanie reči
+bežiaci na našom vlastnom serveri; zvuk sa nikdy neposiela externej službe a text sa uchováva
+len pri danom videu a nepoužíva sa ako zdravotný záznam.</p>
+
+<h3 id="apps-and-artifacts">Aplikácie a artefakty, ktoré si postavíte</h3>
+<p>Ak si s pomocou AI asistenta postavíte nad svojimi záznamami vlastný nástroj (napríklad
+artefakt v Claude, malú aplikáciu alebo skript) a zaregistrujete ho cez svoje pripojenie,
+Oncofiles si ho zapíše k pacientovi: názov, odkaz, druh AI klienta, ktorý ho zaregistroval,
+identifikátory hodnôt, ktoré zobrazuje, a jeho verzie. Ak uložíte aj zdrojový kód nástroja,
+uchovávame ho na našom serveri šifrovaný. Registrácia nástroju nedáva žiadny prístup: čo môže
+čítať, vždy závisí od vášho vlastného prihlásenia. Záznam môžete kedykoľvek archivovať; je
+súčasťou exportu vašich údajov a vymaže sa spolu s údajmi pacienta.</p>
 <p>Vaše údaje <strong>nepoužívame</strong> na reklamu, profilovanie ani na žiadny účel, ktorý
 nesúvisí so správou vašich zdravotných dokumentov.</p>
 
@@ -142,6 +169,30 @@ Analytics nenačítava a nikdy nedostane vaše zdravotné dokumenty ani hodnoty.
 </ul>
 <p>Hostingom je náš vlastný server na Slovensku (EÚ); vaše údaje neukladá ani nespracúva žiadny
 externý poskytovateľ hostingu ani databázy.</p>
+<h3 id="read-only-access">Ľudia s prístupom len na čítanie</h3>
+<p>Opatrovateľ môže e-mailom pozvať osobu (napríklad lekára alebo člena rodiny), aby mohla
+záznamy pacienta <strong>len čítať</strong>. Tej osobe pošleme jeden e-mail bez mena pacienta
+a bez zdravotných údajov; prístup sa začne, až keď sa prihlási cez Google s touto adresou
+a prijme ho.
+Osoba s prístupom len na čítanie vidí dokumenty, časovú os a údaje s ich zdrojmi; nemôže nič
+pridať, zmeniť ani vymazať, nemôže používať chat, exportovať údaje ani vidieť e-mailovú adresu
+na dokumenty. Jej adresu ukladáme len zašifrovanú a ako kľúčovaný odtlačok; zaznamenávame, kedy
+bol e-mail odoslaný, kedy sa prístup začal a kedy bol naposledy použitý. Opatrovateľ môže
+prístup kedykoľvek zrušiť a skončí okamžite. Prístup je viazaný na účet Google, ktorý ho prijal
+(iný účet Google s rovnakou adresou nedostane nič), a skončí po 12 mesiacoch, ak ho opatrovateľ
+nepredĺži.</p>
+<p>Len ak to opatrovateľ tejto osobe povolí, môže si táto osoba pripojiť do Zdravomatu aj
+<strong>vlastného</strong> AI asistenta (napríklad Claude alebo ChatGPT). Text dokumentov, na
+ktoré sa potom pýta, odchádza do <strong>AI účtu tejto osoby</strong> podľa podmienok jeho
+poskytovateľa, nie do účtu opatrovateľa. Bez tohto povolenia vidí táto osoba záznamy len
+v Zdravomate. Opatrovateľ to môže kedykoľvek vypnúť.</p>
+<p>Opatrovateľ môže vytvoriť aj <strong>odkaz len na čítanie</strong> pre jedného pacienta
+(napríklad pre lekára bez účtu): kto odkaz má, vidí zoznam dokumentov, časovú os a posledné
+hodnoty s ich zdrojmi, nič iné, a nič nemôže zmeniť. Odkaz platí 7 dní, ak opatrovateľ nezvolí
+30 alebo 90 dní (nikdy dlhšie); dá sa kedykoľvek zrušiť a prestane platiť
+okamžite. Ukladáme len kľúčovaný odtlačok odkazu (nikdy samotný odkaz), jeho označenie, kedy
+vyprší a koľkokrát bol otvorený. Takýto odkaz zdieľajte len s ľuďmi, ktorým dôverujete: kto ho
+má, môže záznamy čítať.</p>
 
 <h2 id="audit">6. Záznam prístupov</h2>
 <p>Každá požiadavka, ktorú AI asistent pošle do Zdravomatu, sa zaznamená: použitý nástroj, čas,
@@ -209,7 +260,7 @@ Services User Data Policy</a> vrátane požiadaviek Limited Use.</p>
 
 TERMS_BODY = """
 <p class="meta">Účinné od: 25. marca 2026 · Naposledy aktualizované: 3. decembra 2026 ·
-Verzia súhlasu 2026-12-04</p>
+Verzia súhlasu 2026-12-14</p>
 
 <p>Tieto podmienky upravujú používanie služby Zdravomat
 (<a href="https://zdravomat.sk">zdravomat.sk</a>), slovenskej verzie služby Oncofiles

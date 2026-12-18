@@ -37,7 +37,7 @@ from ._hard_facts import PROVENANCE_ACTIVITIES, PROVENANCE_AGENT_ROLES
 
 _NOW = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
 REVIEW_SOURCE = "fact-review"
-REVIEWABLE = ("machine", "unverified")
+REVIEWABLE = ("machine", "unverified", "device")  # device: measured by a device (#1304)
 
 # Copied from the old row to its correction unchanged.
 _CARRY_COLUMNS = (
@@ -53,7 +53,10 @@ _RANGE_KEYS = ("date_precision", "date_range_start", "date_range_end", "date_ran
 
 
 def _unit_key(u: str | None) -> str:
-    return (u or "").lower().replace("µ", "u").replace("μ", "u").replace(" ", "")
+    # The facts model's one unit key (power-of-ten spellings included, #1362).
+    from oncofiles.curated.facts_rules import _unit_key as key
+
+    return key(u)
 
 
 def _flag(value: float | None, lo: float | None, hi: float | None) -> str | None:
@@ -119,6 +122,23 @@ class FactVerificationMixin:
             "SELECT * FROM clinical_records WHERE id = ? AND patient_id = ? AND deleted_at IS NULL",
             (fact_ref, patient_id),
         )
+
+    async def clinical_record_review_state(
+        self, record_id: int, *, patient_id: str
+    ) -> tuple[str | None, str | None] | None:
+        """``(verification, extracted_by)`` of a row of ``patient_id`` (deleted
+        rows included), or None. Read by ``update_clinical_record`` (#1395) to
+        decide whether a value change must go through ``correct_fact``."""
+        if not patient_id:
+            raise ValueError("patient_id is required")
+        row = await self._vr_one(
+            "SELECT verification, extracted_by FROM clinical_records "
+            "WHERE id = ? AND patient_id = ?",
+            (record_id, patient_id),
+        )
+        if row is None:
+            return None
+        return row.get("verification"), row.get("extracted_by")
 
     async def _vr_audit(
         self,

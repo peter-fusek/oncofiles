@@ -30,8 +30,12 @@ is the one source, not repeated here.
   hard-data tables (`conditions`, `procedures`, `treatment_*`, `medication_events`,
   …) and `encounters` / `practitioners` / `organizations` (re-derived by the
   rule parsers or the local extraction jobs from the sidecar text);
-  `email_entries` / `calendar_entries` (Gmail / Calendar); `fact_codes` (migrations);
-  the FTS tables (triggers).
+  `email_entries` (Gmail: since #1316 only messages of the ONE label the caregiver
+  chose, as ids, date, a keyed sender hash, counts and filed ids) / `calendar_entries`
+  (Calendar, legacy); `encounters` rows with `source = 'calendar'` (copied from the
+  caregiver's chosen Google calendars by the `calendar_import` loop, #1317; a
+  cancelled event is marked, never deleted); `fact_codes` and `exercise_codes`
+  (migrations); the FTS tables (triggers).
 - **Verification and corrections of facts** (`clinical_records.verification`,
   `clinical_record_audit`, `fact_rereads`): for curated facts they are
   **journaled into the Drive sidecar** (front-matter key `fact_review`,
@@ -39,11 +43,43 @@ is the one source, not repeated here.
   `fact_review_outbox` while the patient is busy or Drive is unavailable, and a
   re-index restores them (a verification only while the value is unchanged).
   Legacy (non-curated) rows stay DB-only and count as authoritative here.
+- **Device-measured facts** (#1304, `clinical_records` rows with
+  `extracted_by = device:<source>`, verification `device`): written only by
+  `device_store`; there is no Drive copy, so they are authoritative in the DB
+  (a connector re-delivers them idempotently: same measurement = no-op, a
+  changed day aggregate = a new version, the old row soft-deleted with an
+  audit row). Exported and erased with the patient through `clinical_records`.
+  The `devices` row they name is shared reference data (a device model, never
+  a serial number).
 - **`authoritative_db`** (nothing else holds it): `patients`, `patient_context`,
-  `patient_consents`, `curated_settings`, `clinical_record_audit`,
+  `patient_consents`, `curated_settings`, `calendar_sources` (the calendars the
+  caregiver chose per patient and their Calendar API sync tokens, #1317; a
+  deselection keeps the row), `clinical_record_audit`,
   `clinical_record_notes`, `lesion_link_reviews` (a person's confirm /
-  reject of a lesion link across imaging examinations, #1102; DB only, the
-  sidecar journal is a follow-up), `clinical_analyses`, `treatment_events`,
+  reject of a lesion link across imaging examinations, #1102; when the later
+  lesion's document is curated the decision is also journaled into its sidecar,
+  front-matter key `lesion_link_review`, through `fact_review_outbox`, and a
+  re-index / clinical extraction restores it, #1108), `outreach_leads`,
+  `outreach_messages`, `outreach_events` (the outreach CRM written through MCP,
+  #1175; Oncofiles is its system of record, nothing is deleted),
+  `agent_rules`, `doctor_questions`, `care_events` (the care workspace, #1496:
+  the agent rules a caregiver writes for this patient's assistant, the
+  caregiver's questions for the doctor with their answers, and the change
+  history of every care workspace item, written through MCP; archived, never
+  deleted; the questions' text is never a fact source),
+  `artifacts`, `artifact_versions` (the artifact registry, #1408: builders'
+  artifacts per patient written through MCP, versions append-only, source
+  text AES-GCM sealed, archive = status; nothing is deleted),
+  `genetic_test_snapshots`, `genetic_predispositions`,
+  `genetic_predisposition_history` (direct-to-consumer genetics, #1455 / #1456,
+  personal use only: each imported capture AES-GCM sealed whole, rsIDs and
+  genotypes only inside it, never read by a model; results as printed, one
+  live row per provider code; history append-only; nothing is deleted),
+  `exercise_prescriptions`, `exercise_sources` (rehab exercise programs as
+  the therapist said them, a person's verification / corrections and the
+  linked demo videos with their time range, #1353; soft delete only; the
+  shared `exercise_codes` vocabulary is listed with the read models above),
+  `clinical_analyses`, `treatment_events`,
   `document_references`, `research_entries`, `agent_state`,
   `conversation_entries` (diary, local only, never Drive), `chat_messages`
   (AES-GCM; 90 days → trash → purged 30 days later, loop ships off, #1022),
@@ -52,7 +88,19 @@ is the one source, not repeated here.
   #1049),
   `signal_bindings` / `signal_link_codes` (#1032; nothing deleted, revoke =
   inactive), `inbound_addresses`, `inbound_quarantine` (#950, row kept as
-  `purged`), `trial_accounts`, and the credentials `oauth_tokens`,
+  `purged`), `trial_accounts`, `patient_members` (#1173 read-only
+  invitations; address as keyed hash + AES-GCM, accepting Google account as
+  a keyed `sub` hash, per-invite AI-connector flag and access end #1217 /
+  #1219; nothing deleted, revoke = status), `public_links` (#1173 public
+  read-only links; the token only as a keyed hash, nothing deleted, revoke =
+  `revoked_at`), `device_ingest_tokens` (#1305 Apple Health push token;
+  only a keyed hash, nothing deleted, revoke = `revoked_at`),
+  `device_source_settings` (#1305 source switch, metric selection, last
+  import counts; disconnect = `enabled = 0`, measurements kept),
+  `withings_connections` (#1306 Withings grant, personal use only: tokens
+  AES-GCM sealed, pull checkpoints; disconnect = status + sealed tokens
+  cleared, row and measurements kept), and the
+  credentials `oauth_tokens`,
   `patient_tokens`, `mcp_oauth_clients`, `mcp_oauth_tokens`, plus
   `newsletter_subscribers`.
 - **`operational`**: `inbound_jobs` (durable mail queue #952; no row deleted
@@ -60,10 +108,16 @@ is the one source, not repeated here.
   `fact_review_outbox` (fact_review journal writes waiting for Drive, #1052),
   `auto_extract_state` (which documents the automatic post-filing extraction
   handled, #1137; never deleted),
-  `inbound_quarantine_tokens`, `lifecycle_mail_log` (lifecycle e-mail throttle
+  `gmail_import_settings` (the chosen Gmail label id, never its name, and the
+  history / listing checkpoints of the #1316 label import; never deleted),
+  `inbound_quarantine_tokens`, `patient_member_mails` (#1173 invitation
+  e-mail throttle: keyed hashes and instants, never deleted),
+  `lifecycle_mail_log` (lifecycle e-mail throttle
   state per patient and kind, #1136), `curated_runs`, `sync_history`,
   `onboarding_events`, `activity_log` (raw rows 180 days, #709 retention job), `usage_daily`
-  (daily usage counters per patient and signal, 13 months, #709), `prompt_log` (90 days),
+  (daily usage counters per patient and signal, 13 months, #709), `llm_usage_daily` /
+  `llm_usage_system_daily` (local-model calls and tokens per day, model, caller and patient /
+  of no patient, 13 months, #1423), `prompt_log` (90 days),
   `dashboard_access_log` (90 days, #868), `patient_selection`,
   `session_revocations`, `signal_sender_limits`, `schema_migrations`,
   `ocr_cache_entries` (#1137: encrypted OCR readings kept from the curated

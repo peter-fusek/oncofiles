@@ -264,11 +264,12 @@ async def test_ended_trial_gets_exactly_one_mail(db, smtp):
     assert msg["Auto-Submitted"] is None  # the person is asked to reply
     assert "trial_ended" in msg["X-Mailin-Tag"]
     subject, text = msg["Subject"], _plain(msg)
-    assert "skončila" in subject and "ended" in subject
-    # bilingual, the three options, a plain unsigned dashboard link
-    assert "skúšobná doba" in text and "trial has ended" in text
+    # one language (#1262; a trial is Slovak), the three options, a plain
+    # unsigned dashboard link
+    assert subject == "Skúšobná doba sa skončila"
+    assert "skúšobná doba" in text and "trial has ended" not in text
     assert "Google Drive" in text and "ZIP" in text
-    assert "odpovedzte na tento e-mail" in text and "reply to this e-mail" in text
+    assert "odpovedzte na tento e-mail" in text and "reply to this e-mail" not in text
     assert trial_funnel.DASHBOARD_URL in text
     assert trial_funnel.DASHBOARD_URL + "?" not in text  # no query string
     assert "/q/" not in text and "token" not in text.lower()
@@ -354,15 +355,20 @@ async def test_end_mails_are_rate_limited(db, smtp, monkeypatch):
     assert (await db.get_trial(patient_id=A))["end_mail_sent_at"] is None
 
 
-def test_end_text_is_bilingual_and_carries_no_placeholder():
-    subject, body = trial_funnel.end_text()
-    sk, en = body.split("\n---\n", 1)
-    assert "Dobrý deň" in sk and "Hello" in en
+def test_end_text_is_one_language_and_carries_no_placeholder():
+    # #1262: one language per mail, each with the three options
+    (sk_subject, sk), (en_subject, en) = trial_funnel.end_text("sk"), trial_funnel.end_text("en")
+    assert trial_funnel.end_text() == (sk_subject, sk)  # trials default to Slovak
+    assert "Dobrý deň" in sk and "Hello" not in sk and "reply to this e-mail" not in sk
+    assert "Hello" in en and "Dobrý deň" not in en and "odpovedzte" not in en
+    assert "skončila" in sk_subject and "ended" in en_subject
+    assert "reply to this e-mail" in en and "trial has ended" in en
     for part in (sk, en):
         assert trial_funnel.DASHBOARD_URL in part
         for option in "123":
             assert part.count(f"\n{option}. ") == 1
-    assert "{" not in body and "waitlist" not in body.lower()
+        assert "\n---\n" not in part
+        assert "{" not in part and "waitlist" not in part.lower()
 
 
 async def test_funnel_counts_end_mails(db, smtp):

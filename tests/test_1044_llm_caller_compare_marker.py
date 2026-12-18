@@ -73,6 +73,7 @@ def server(monkeypatch):
     monkeypatch.setattr(config, "LOCAL_LLM_BASE_URL", URL)
     monkeypatch.setattr(config, "LOCAL_LLM_MODEL", PROD_MODEL)
     monkeypatch.setattr(config, "LLM_REASONING_MARKER", False)
+    monkeypatch.setattr(config, "LOCAL_LLM_SEND_CALLER_TAGS", False)  # #1137 off
     monkeypatch.setattr(llm.httpx, "Client", fake.client)
     return fake
 

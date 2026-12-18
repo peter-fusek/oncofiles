@@ -205,6 +205,24 @@ class PatientsMixin:
         await self.db.commit()
         return (await self.get_patient(pid)) or patient
 
+    async def count_patients_created_by(self, *, caller_hash: str, since: str | None = None) -> int:
+        """Patients whose creation consent was given by this keyed caller hash
+        (security review 2026-12-15: a per-account creation cap). ``since`` is
+        an ISO instant; None counts all of them, archived included."""
+        if not caller_hash:
+            return 0
+        sql = (
+            "SELECT COUNT(DISTINCT patient_id) FROM patient_consents "
+            "WHERE caller_email_hash = ? AND is_admin = 0"
+        )
+        params: list[Any] = [caller_hash]
+        if since is not None:
+            sql += " AND consented_at >= ?"
+            params.append(since)
+        async with self.db.execute(sql, tuple(params)) as cursor:
+            row = await cursor.fetchone()
+        return int(row[0] or 0)
+
     async def get_patient_consents(self, *, patient_id: str) -> list[dict[str, Any]]:
         """Consent rows of one patient, oldest first (#857). Never holds an e-mail."""
         async with self.db.execute(
@@ -280,7 +298,8 @@ class PatientsMixin:
         async with self.db.execute(
             """SELECT pt.patient_id FROM patient_tokens pt
                JOIN patients p ON p.patient_id = pt.patient_id
-               WHERE pt.token_hash = ? AND pt.is_active = 1 AND p.is_active = 1""",
+               WHERE pt.token_hash = ? AND pt.key_id IS NULL
+                 AND pt.is_active = 1 AND p.is_active = 1""",
             (token_hash,),
         ) as cursor:
             row = await cursor.fetchone()

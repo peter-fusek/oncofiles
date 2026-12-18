@@ -149,6 +149,20 @@ REGISTRY: tuple[TableRule, ...] = (
     _direct("trial_accounts", False, "welcome@ trial bookkeeping, keyed sender hash"),
     # #1136: which lifecycle e-mail went when (kind, instants, counts; no address)
     _direct("lifecycle_mail_log", True, "lifecycle e-mails sent: kind, times and counts"),
+    # #1173: people invited to view the patient read-only (role, status, times;
+    # the address only as keyed hash + AES-GCM, both left out of the export)
+    _direct("patient_members", True, "people with read-only access: role, status and times"),
+    _direct("patient_member_mails", False, "invitation e-mail throttle: keyed hashes and times"),
+    # #1173 slice B: public read-only links (label, times, views; the token only
+    # as a keyed hash, left out of the export)
+    _direct("public_links", True, "public read-only links: label, expiry, views"),
+    # #1305 Apple Health: the ingest token only as a keyed hash (never exported);
+    # the source switch, metric selection and last import counts (exported)
+    _direct("device_ingest_tokens", False, "device ingest token hashes (credential)"),
+    _direct("device_source_settings", True, "device sources: switch, metrics, last import"),
+    # #1306 Withings (personal use): state, times and pull counts are exported;
+    # the sealed tokens (*_enc) and the caller hash (*_hash) are left out
+    _direct("withings_connections", True, "Withings connection: state, times, pull counts"),
     # chat over Signal (#1032): the number only as keyed hash + AES-GCM, never exported
     _direct("signal_link_codes", False, "one-time Signal link code hashes (credential)"),
     _direct("signal_bindings", True, "connected Signal senders: times and state only"),
@@ -162,7 +176,7 @@ REGISTRY: tuple[TableRule, ...] = (
     _direct("treatment_courses", True, "treatment courses"),
     _direct("cancer_stages", True, "cancer stages"),
     _direct("procedures", True, "procedures, vaccinations, screenings"),
-    _direct("clinical_records", True, "facts: lab values, markers, findings"),
+    _direct("clinical_records", True, "facts: lab values, markers, findings, device values"),
     _direct("reports", True, "diagnostic reports"),
     _direct("specimens", True, "specimens"),
     _direct("conditions", True, "diagnoses, allergies"),
@@ -174,10 +188,42 @@ REGISTRY: tuple[TableRule, ...] = (
     _direct("auto_extract_state", True, "automatic extraction state per document (codes)"),
     # #1102: a person's confirm / reject of a lesion link across examinations
     _direct("lesion_link_reviews", True, "lesion link decisions (ids and codes)"),
+    # #1353: exercise programs (links before the prescriptions they point at;
+    # both before documents)
+    _direct("exercise_sources", True, "documents linked to an exercise (role, time range)"),
+    _direct("exercise_prescriptions", True, "exercise program items as the therapist said them"),
+    # #1496: care workspace (the change history before the items it points at)
+    _direct("care_events", True, "care workspace change history (actions, field names)"),
+    _direct("agent_rules", True, "agent rules written for this patient's assistant"),
+    _direct("doctor_questions", True, "the caregiver's questions for the doctor and answers"),
+    # #1175: outreach CRM (history and messages before the leads they point at)
+    _direct("outreach_events", True, "outreach change history (actions, field names)"),
+    _direct("outreach_messages", True, "outreach communication history"),
+    _direct("outreach_leads", True, "outreach leads (institutions and people contacted)"),
+    # #1408: the artifact registry (versions before the artifacts they point at);
+    # the source text of each version is exported decrypted
+    _direct("artifact_versions", True, "artifact versions (source decrypted)", decoder="artifact"),
+    _direct("artifacts", True, "registered artifacts (title, link, client, fact ids)"),
+    # #1455: direct-to-consumer genetics (history before the results, results
+    # before the snapshots they point at); the sealed capture is exported decrypted
+    _direct("genetic_predisposition_history", True, "DTC genetics: changes per import"),
+    _direct("genetic_predispositions", True, "DTC genetics: results as printed"),
+    _direct(
+        "genetic_test_snapshots",
+        True,
+        "DTC genetics: imported captures (payload decrypted)",
+        decoder="dtc_genetics",
+    ),
     _direct("treatment_events", True, "treatment events"),
     _direct("document_references", True, "event references to documents"),
     _direct("calendar_entries", True, "calendar entries"),
+    # #1317: the chosen calendars and their sync state (the sync token is left
+    # out of the export by its name); the visits themselves are encounters rows
+    _direct("calendar_sources", True, "chosen calendars and their sync state"),
     _direct("email_entries", True, "e-mail entries"),
+    # #1316: the chosen Gmail label id + sync checkpoints (the caller hash is
+    # left out of the export as a *_hash column)
+    _direct("gmail_import_settings", True, "Gmail label source: chosen label id and progress"),
     _direct("encounters", True, "visits and planned appointments"),
     _direct("practitioners", True, "the patient's doctors (patient-scoped)"),
     _direct("documents", True, "the document index (originals stay in Drive)"),
@@ -215,6 +261,8 @@ REGISTRY: tuple[TableRule, ...] = (
     ),
     # #709: daily usage counters (signal codes and counts only)
     _direct("usage_daily", True, "daily usage counts of the dashboard and e-mail (codes)"),
+    # #1423: local-model calls and token counts per day, model and caller (codes)
+    _direct("llm_usage_daily", True, "daily local-model call and token counts (codes)"),
     _direct("patient_selection", False, "which patient an account last selected (UI state)"),
     _direct("patient_tokens", False, "bearer token hashes (credential)"),
     _direct("oauth_tokens", False, "Google access / refresh token (credential)"),
@@ -227,11 +275,13 @@ REGISTRY: tuple[TableRule, ...] = (
 NOT_PATIENT_DATA: dict[str, str] = {
     "departments": "shared directory of hospital departments",
     "organizations": "shared directory of institutions",
-    "devices": "shared list of software / models that extracted facts",
+    "devices": "shared list of extractor software and device models (no serial numbers)",
     "fact_codes": "shared vocabulary of fact codes",
+    "exercise_codes": "shared vocabulary of exercises (#1353), seeded by migrations",
     "mcp_oauth_clients": "registered MCP OAuth apps",
     "mcp_oauth_tokens": "MCP connector tokens of a Google account, not of a patient",
     "newsletter_subscribers": "waitlist addresses, per e-mail, not per patient",
+    "llm_usage_system_daily": "local-model call counts that belong to no patient (#1423)",
     "session_revocations": "dashboard logout denylist",
     "account_preferences": "language of an account, keyed hash of its address, no patient",
     "signal_sender_limits": "per-sender Signal throttle counters, keyed phone hash, no patient",
@@ -328,10 +378,24 @@ def _chat_trace_decoder(row: dict, patient_id: str) -> dict:
     return chat_trace.export_row(row, patient_id)
 
 
+def _dtc_genetics_decoder(row: dict, patient_id: str) -> dict:
+    from oncofiles import dtc_genetics
+
+    return dtc_genetics.export_row(row, patient_id)
+
+
+def _artifact_decoder(row: dict, patient_id: str) -> dict:
+    from oncofiles import artifacts
+
+    return artifacts.export_row(row, patient_id)
+
+
 # decoder name -> (raw columns it reads, function(row, patient_id) -> exported row)
 _DECODERS = {
     "chat": (("conversation_id", "row_uuid", "body_enc"), _chat_decoder),
     "chat_trace": (("trace_uuid", "trace_enc"), _chat_trace_decoder),
+    "artifact": (("row_uuid", "source_enc"), _artifact_decoder),
+    "dtc_genetics": (("row_uuid", "payload_enc"), _dtc_genetics_decoder),
 }
 
 
