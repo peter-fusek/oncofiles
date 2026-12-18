@@ -102,6 +102,6 @@ def test_printed_duplicates_counts_spoken_values_a_printed_value_hides():
     this_doc, first_print = 5, stored[0]["source_document_id"]
     both_prints = [r for r in stored if "spoken_transcript" not in r["metadata_json"]]
     assert tc.printed_duplicates(spoken, stored, document_id=this_doc) == len(both_prints)
-    assert not tc.printed_duplicates(spoken, stored[len(both_prints):], document_id=this_doc)
+    assert not tc.printed_duplicates(spoken, stored[len(both_prints) :], document_id=this_doc)
     # the transcript's own stored rows never count
     assert not tc.printed_duplicates(spoken, stored[:1], document_id=first_print)
