@@ -1092,6 +1092,26 @@ def _procedure_examination(fields, dates, derived, report_date, category) -> Non
 def report_header_date(
     fields: dict, page_text: str | None, *, document_date: str | None = None
 ) -> dict | None:
+    return report_header_date_why(fields, page_text, document_date=document_date)[0]
+
+
+# why the report-date rescue of a radiology report's examination took nothing
+# (preview diagnostics, ``derived["report_date_rescue"]``; codes only)
+RESCUE_SKIP_CODES = (
+    "no_exam_name",
+    "no_modality",
+    "no_report_date",
+    "exam_name_not_on_page",
+    "heading_prints_date",
+    "header_date_not_own",
+    "report_date_not_printed",
+    "report_date_on_several_lines",
+)
+
+
+def report_header_date_why(
+    fields: dict, page_text: str | None, *, document_date: str | None = None
+) -> tuple[dict | None, str]:
     """``{"date_evidence", "exam_date_as_printed"}`` from the report's header
     (verifier 15): a radiology report whose header block prints one date (the
     examination's, often with a time), then text lines (institution, referral,
@@ -1106,23 +1126,35 @@ def report_header_date(
     from oncofiles.curated import imaging_exam
 
     exam = ws(fields.get("exam_as_printed"))
-    if not exam or not imaging_exam.modality_of(exam) or not document_date:
-        return None
+    if not exam:
+        return None, "no_exam_name"
+    if not imaging_exam.modality_of(exam):
+        return None, "no_modality"
+    if not document_date:
+        return None, "no_report_date"
     page = page_text or ""
     lines = [ws(x) for x in page.split("\n")]
     first = next((i for i, x in enumerate(lines) if x and exam_words_in(exam, x)), None)
-    if first is None or _day_dates(lines[first], page, document_date):
-        return None  # no heading, or it prints its own date (heading_fields' case)
+    if first is None:
+        return None, "exam_name_not_on_page"
+    if _day_dates(lines[first], page, document_date):
+        return None, "heading_prints_date"  # heading_fields' case
     found = [(x, d) for x in lines[:first] if x for d in _day_dates(x, page, document_date)]
     if len({iso for _, (iso, _p) in found}) == 1 and len({x for x, _ in found}) == 1:
         line, (iso, printed) = found[0]
         if _own_examination({"iso": iso}, document_date):
-            return {"date_evidence": line, "exam_date_as_printed": printed}
-        return None
-    return _report_date_line(lines, page, document_date)
+            return {"date_evidence": line, "exam_date_as_printed": printed}, "report_header_date"
+        return None, "header_date_not_own"
+    return _report_date_line_why(lines, page, document_date)
 
 
 def _report_date_line(lines: list[str], page: str, document_date: str) -> dict | None:
+    return _report_date_line_why(lines, page, document_date)[0]
+
+
+def _report_date_line_why(
+    lines: list[str], page: str, document_date: str
+) -> tuple[dict | None, str]:
     """Verifier 17: the report's own date, when it is printed on the page on
     exactly ONE line (the header's dates did not settle it: none, or several
     days). The examination of a radiology report is then dated by that printed
@@ -1130,10 +1162,12 @@ def _report_date_line(lines: list[str], page: str, document_date: str) -> dict |
     want = str(document_date)[:10]
     hits = [(x, p) for x in lines if x for iso, p in _day_dates(x, page, document_date)
             if iso == want]  # fmt: skip
-    if len({x for x, _ in hits}) != 1:
-        return None
+    n = len({x for x, _ in hits})
+    if n != 1:
+        return None, "report_date_not_printed" if not n else "report_date_on_several_lines"
     line, printed = hits[0]
-    return {"date_evidence": line, "exam_date_as_printed": printed, "rescue": "report_date_line"}
+    alt = {"date_evidence": line, "exam_date_as_printed": printed, "rescue": "report_date_line"}
+    return alt, "report_date_line"
 
 
 def _report_examination(fields, evidence, page, births, reasons, derived, dates,
@@ -1151,8 +1185,9 @@ def _report_examination(fields, evidence, page, births, reasons, derived, dates,
         and not fields.get("exam_date_as_printed")
         and (category or "") in REPORT_CATEGORIES
     ):
-        alt = report_header_date(fields, page_text, document_date=report_date)
+        alt, why = report_header_date_why(fields, page_text, document_date=report_date)
         rescue = (alt or {}).pop("rescue", "report_header_date")
+        derived["report_date_rescue"] = why  # preview diagnostics: a code only
         if alt:
             own: list[str] = []
             found: dict = {}
@@ -1162,6 +1197,8 @@ def _report_examination(fields, evidence, page, births, reasons, derived, dates,
                 fields.update(alt)
                 derived.update(found, date_evidence_from="report_header",
                                heading_rescue=rescue)  # fmt: skip
+            else:  # the picked line did not pass the examination checks
+                derived["report_date_rescue"] = f"recheck:{(own or ['no_exam_date'])[0]}"
     exam_date = derived.get("exam_date")
     if exam_date:
         dates["date"] = {"iso": exam_date["iso"], "precision": exam_date["precision"],
