@@ -234,6 +234,7 @@ USER_TOOL_TITLES_SK: dict[str, str] = {
     "encounter_detail": "Detail návštevy",
     "exercise_program": "Cvičebný program od terapeuta",
     "visit_brief": "Čo je nové od poslednej návštevy",
+    "genetic_predispositions": "Výsledky spotrebiteľského DNA testu",
     "export_document_package": "Exportovať balík dokumentov",
     "export_manifest": "Exportovať zoznam dokumentov",
     "export_patient_summary": "Exportovať súhrn pacienta",
