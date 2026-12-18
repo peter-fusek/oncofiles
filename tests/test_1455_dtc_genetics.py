@@ -524,7 +524,9 @@ async def test_import_route_and_overview_for_the_owner(gdb):
     assert ov.status_code == 200 and ov.headers["cache-control"] == "no-store"
     assert body["results"] == 5 and body["by_status"]["variant_found"] == 1
     assert body["by_category"]["health_risk"]["variant_not_found"] == 1
-    assert "Invented" not in ov.body.decode() and "TST_" not in ov.body.decode()
+    # #1459: the owner's answer carries the card's items (printed fields),
+    # never the sealed capture's text (rsIDs, genotypes)
+    assert body["items"] and "rs0" not in ov.body.decode() and "Genotype" not in ov.body.decode()
 
 
 async def test_import_route_refusals(gdb):

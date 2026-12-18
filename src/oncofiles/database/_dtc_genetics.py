@@ -85,6 +85,43 @@ class DtcGeneticsMixin(DatabaseBase):
             rows = await cursor.fetchall()
         return [dict(r) for r in rows]
 
+    async def dtc_item_rows(self, *, patient_id: str) -> list[dict]:
+        """Live results with the capture dates of the snapshots that first and
+        last listed them (#1458, #1459). Printed fields and codes only: the
+        sealed payload is never selected."""
+        async with self.db.execute(
+            "SELECT p.id, p.provider, p.provider_code, p.category, p.title_printed, "
+            "p.status_printed, p.status, p.version, p.last_seen_snapshot_id, "
+            "fs.captured_at AS first_seen_at, ls.captured_at AS last_seen_at "
+            "FROM genetic_predispositions p "
+            "JOIN genetic_test_snapshots fs ON fs.id = p.first_seen_snapshot_id "
+            "AND fs.patient_id = p.patient_id "
+            "JOIN genetic_test_snapshots ls ON ls.id = p.last_seen_snapshot_id "
+            "AND ls.patient_id = p.patient_id "
+            "WHERE p.patient_id = ? AND p.deleted_at IS NULL ORDER BY p.id",
+            (patient_id,),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [dict(r) for r in rows]
+
+    async def dtc_provider_snapshot_count(self, *, patient_id: str, provider: str) -> int:
+        async with self.db.execute(
+            "SELECT COUNT(*) FROM genetic_test_snapshots WHERE patient_id = ? AND provider = ?",
+            (patient_id, provider),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return int(row[0] or 0) if row else 0
+
+    async def dtc_snapshot_changes(self, *, patient_id: str, snapshot_id: int) -> dict[int, str]:
+        """predisposition id → history change of one snapshot (codes only)."""
+        async with self.db.execute(
+            "SELECT predisposition_id, change FROM genetic_predisposition_history "
+            "WHERE patient_id = ? AND snapshot_id = ?",
+            (patient_id, snapshot_id),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return {int(r["predisposition_id"]): str(r["change"]) for r in rows}
+
     async def store_dtc_snapshot(
         self,
         *,

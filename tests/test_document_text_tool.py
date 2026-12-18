@@ -182,3 +182,48 @@ async def test_document_text_drops_the_marker_on_the_pages_that_hold_it(db, lab_
         assert REASONING_OFF_MARKER not in by_page[n] and "[turned text]" not in by_page[n]
         assert by_page[n].startswith(f"Strana {n}") and by_page[n].endswith("Koniec")
     assert by_page[3] == "Strana 3"
+
+
+# ── the patient's own known birth date, with or without a label (2026-12-17) ──
+
+_BORN = __import__("datetime").date(2027, 3, 9)
+
+
+@pytest.mark.parametrize(
+    "printed",
+    [
+        "| Meno | Testová Jana | 09.03.2027 |",  # a table cell, no label
+        "Testová Jana, 9. 3. 2027, poisťovňa 27",  # a header line, no label
+        "Testová Jana 9.III.2027",  # Roman month
+        "Pacient: Testová Jana  09/03/27",  # two-digit year
+        "2027-03-09 Testová Jana",  # ISO
+        "id 20270309",  # compact
+        "Narodená\n09.03.2027",  # the label on the line above
+    ],
+)
+def test_the_known_birth_date_is_masked_in_any_shape(printed):
+    out = cf._mask_known_birth_dates(printed, {_BORN})
+    assert "[DOB]" in out
+    for shown in ("09.03.2027", "9. 3. 2027", "9.III.2027", "09/03/27", "2027-03-09", "20270309"):
+        assert shown not in out
+
+
+@pytest.mark.parametrize(
+    "printed",
+    ["Odber 10.03.2027 HGB 135", "Kontrola 9.3.2028", "CRP 9.3 mg/l", "Dávka 2027 mg"],
+)
+def test_other_dates_and_numbers_stay(printed):
+    assert cf._mask_known_birth_dates(printed, {_BORN}) == printed
+
+
+def test_without_a_known_birth_date_nothing_changes():
+    assert cf._mask_known_birth_dates("09.03.2027", set()) == "09.03.2027"
+
+
+async def test_document_text_masks_the_known_birth_date(db, lab_env, monkeypatch):  # noqa: F811
+    did = await _doc_id(db, lab_env)
+    await db.save_ocr_page(did, 2, "| Testová Jana | 09.03.2027 | VšZP |", "curated-sidecar")
+    monkeypatch.setattr(tool, "_readme_births", {PRIMARY_TEST_UUID: {"20270309"}})
+    out = json.loads(await cf.document_text(_Ctx(db), document_id=did, page=2))
+    [page] = out["pages"]
+    assert "09.03.2027" not in page["text"] and "[DOB]" in page["text"]

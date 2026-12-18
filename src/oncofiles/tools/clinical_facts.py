@@ -17,7 +17,7 @@ from datetime import UTC, date, datetime
 from fastmcp import Context
 
 from oncofiles import imaging_exams, lesion_links, source_refs
-from oncofiles.curated.facts_rules import _unit_key
+from oncofiles.curated.facts_rules import _unit_key, range_window
 from oncofiles.database._facts import LLM_LAB_FAMILY
 from oncofiles.fact_labels import (
     FLAG_GENERIC,
@@ -353,6 +353,12 @@ def _date_fields(row: dict) -> dict:
             "at_to": m.get("date_range_end")}  # fmt: skip
 
 
+# a value said in a recorded visit (``transcript.SOURCE_REASON``, #1495)
+SPOKEN_REASON = "spoken_transcript"
+# hidden-twin reasons whose pair is no second print of one result (no range donor)
+_NOT_TWO_PRINTS = frozenset({"rule_preferred", "printed_preferred"})
+
+
 def _dedupe(rows: list[dict]) -> tuple[list[dict], list[dict]]:
     """One measurement counts once (#635). Read time only: stored rows are never
     merged or deleted, and every hidden point is listed with its provenance.
@@ -375,6 +381,12 @@ def _dedupe(rows: list[dict]) -> tuple[list[dict], list[dict]]:
       code and day from a rule parser (or a person): never two values for one
       printed result. The LLM writer never stores such a value; this covers a
       rule parser that learned the layout after the LLM value was stored.
+    * ``printed_preferred`` (#1495): a value SAID in a recorded visit
+      (``spoken_transcript`` among its ``unverified_reasons``) is hidden when
+      any other document holds a value of the same code that was not spoken,
+      on a day of its span (a printed range is its whole window, #826), even
+      when the numbers differ: a printed value always wins. A device
+      measurement never hides it.
 
     On equal verification a rule / manual value sorts before an LLM one, so an
     ``exact`` duplicate keeps the rule value.
@@ -393,6 +405,15 @@ def _dedupe(rows: list[dict]) -> tuple[list[dict], list[dict]]:
     def ranged(r: dict) -> bool:
         m = _meta(r)
         return bool(m.get("date_range_start") and m.get("date_range_end"))
+
+    def spoken(r: dict) -> bool:
+        return SPOKEN_REASON in (_meta(r).get("unverified_reasons") or ())
+
+    def span(r: dict) -> tuple[str, str] | None:
+        if window := range_window(_meta(r)):
+            return window
+        day = day_of(r)
+        return (day, day) if day else None
 
     rank = {"verified": 0, "corrected": 0, "machine": 1, "device": 1, "unverified": 2}
     # deterministic in any input order (#802): ties end on the row id, so every
@@ -458,7 +479,29 @@ def _dedupe(rows: list[dict]) -> tuple[list[dict], list[dict]]:
         for r in rows
         if not is_llm(r.get("extracted_by"))
     }
+    # code → [(first day, last day, row)] of every value nobody said aloud
+    printed_spans: dict[str, list[tuple[str, str, dict]]] = {}
     for r in rows:
+        if not spoken(r) and not is_device(r.get("extracted_by")) and (sp := span(r)):
+            printed_spans.setdefault(r["code"], []).append((*sp, r))
+    for r in rows:
+        if spoken(r) and (sp := span(r)):
+            other = next(
+                (o for lo, hi, o in printed_spans.get(r["code"], ())
+                 if o["source_document_id"] != r["source_document_id"]
+                 and lo <= sp[1] and sp[0] <= hi),
+                None,
+            )  # fmt: skip
+            if other is not None:
+                removed.append({
+                    "code": r["code"], "at": r["effective_at"], "value": r["value_canonical"],
+                    "reason": "printed_preferred",
+                    "removed": {"fact_id": r.get("id"), "document_id": r["source_document_id"]},
+                    "kept": {"fact_id": other.get("id"),
+                             "document_id": other["source_document_id"],
+                             "at": other["effective_at"]},
+                })  # fmt: skip
+                continue
         if str(r.get("extracted_by") or "").startswith(LLM_LAB_FAMILY):
             other = rule_at.get((r["source_document_id"], r["code"], day_of(r)))
             if other is not None:
@@ -775,8 +818,8 @@ def _ref_sources(
     out: dict[int, dict] = {}
     # 1. the same measurement, printed with its range in the hidden duplicate
     for _, (entry, gone, keep) in sorted(twins.items()):
-        if entry["reason"] == "rule_preferred" or keep["id"] in out or keep["id"] not in obs:
-            continue  # rule_preferred pairs two readings of one line, not two prints
+        if entry["reason"] in _NOT_TWO_PRINTS or keep["id"] in out or keep["id"] not in obs:
+            continue  # two readings of one line, or a spoken value: not two prints
         if gone["id"] not in obs or has(keep) or obs[keep["id"]]["value"] is None:
             continue
         if donor(gone) and unit(gone) == unit(keep):
@@ -1264,6 +1307,83 @@ _POSTCODE_TOWN = re.compile(
 )
 
 
+# The patient's OWN known birth date is masked wherever it is printed, with or
+# without a label (a page header or a table cell, artifact feedback 2026-12-17):
+# day.month.year with ``.`` ``/`` ``-`` and spaces, a two-digit year, a Roman
+# month (``roman_month``), ISO and the compact form. Only an exact match of a
+# known birth date is masked, so other dates on the page stay.
+_ANY_DMY = re.compile(r"(?<![\d.])(\d{1,2})\s*[./-]\s*(\d{1,2})\s*[./-]\s*(\d{4}|\d{2})(?!\d|,\d)")
+_ANY_YMD = re.compile(r"(?<!\d)(\d{4})[-./](\d{2})[-./](\d{2})(?!\d)")
+_ANY_COMPACT = re.compile(r"(?<!\d)(\d{4})(\d{2})(\d{2})(?!\d)")
+_ROMAN_DMY = re.compile(
+    r"(?<![\d.])(\d{1,2})\s*\.\s*([IVXivx]{1,4})\s*\.\s*(\d{4}|\d{2})(?!\d|,\d)"
+)
+
+
+def _mask_known_birth_dates(text: str, births) -> str:
+    """``text`` with every printing of one of ``births`` (``date`` objects)
+    replaced by ``[DOB]``."""
+    from oncofiles.curated import roman_month
+
+    if not births or not text:
+        return text
+    full = {(b.year, b.month, b.day) for b in births}
+    short = {(b.year % 100, b.month, b.day) for b in births}
+
+    def known(y: str, m: int, d: int) -> bool:
+        if len(y) == 2:
+            return (int(y), m, d) in short
+        return (int(y), m, d) in full
+
+    def dmy(mt) -> str:
+        d, m, y = mt.group(1), mt.group(2), mt.group(3)
+        return "[DOB]" if known(y, int(m), int(d)) else mt.group(0)
+
+    def ymd(mt) -> str:
+        y, m, d = mt.groups()
+        return "[DOB]" if known(y, int(m), int(d)) else mt.group(0)
+
+    def roman(mt) -> str:
+        month = roman_month.month_number(mt.group(2))
+        if month and known(mt.group(3), month, int(mt.group(1))):
+            return "[DOB]"
+        return mt.group(0)
+
+    out = _ROMAN_DMY.sub(roman, text)
+    out = _ANY_DMY.sub(dmy, out)
+    out = _ANY_YMD.sub(ymd, out)
+    return _ANY_COMPACT.sub(ymd, out)
+
+
+def _known_birth_dates(pid: str) -> set:
+    """The patient's birth dates this process knows (patient context and the
+    README contract cache of the curated index), as ``date`` objects; no I/O."""
+    from datetime import date as _date
+
+    raw: set[str] = set()
+    try:
+        from oncofiles.patient_context import get_context
+
+        raw.add(str((get_context(pid) or {}).get("date_of_birth") or "")[:10])
+    except Exception:  # unknown patient context: nothing known
+        pass
+    try:
+        from oncofiles.tools.curated import _readme_births
+
+        raw |= set(_readme_births.get(pid) or ())
+    except Exception:
+        pass
+    out = set()
+    for value in raw:
+        digits = value.replace("-", "")
+        if re.fullmatch(r"\d{8}", digits):
+            try:
+                out.add(_date(int(digits[:4]), int(digits[4:6]), int(digits[6:])))
+            except ValueError:
+                continue
+    return out
+
+
 def _mask_identifiers(text: str) -> str:
     out = _BIRTH_NUMBER.sub("[ID]", text or "")
     out = _DOB.sub(lambda m: m.group(1) + "[DOB]", out)
@@ -1342,8 +1462,9 @@ async def document_text(
             return _dump({"error": "invalid_value"})
         pages = [(n, t) for n, t in pages if n == page]
     out, total = [], 0
+    births = _known_birth_dates(pid)
     for n, text in pages:
-        text = _mask_identifiers(_strip_control_markers(text))
+        text = _mask_known_birth_dates(_mask_identifiers(_strip_control_markers(text)), births)
         room = max(0, min(TEXT_PAGE_MAX_CHARS, TEXT_TOTAL_MAX_CHARS - total))
         shown = text[:room]
         total += len(shown)
