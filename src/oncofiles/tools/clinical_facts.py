@@ -1264,6 +1264,83 @@ _POSTCODE_TOWN = re.compile(
 )
 
 
+# The patient's OWN known birth date is masked wherever it is printed, with or
+# without a label (a page header or a table cell, artifact feedback 2026-12-17):
+# day.month.year with ``.`` ``/`` ``-`` and spaces, a two-digit year, a Roman
+# month (``roman_month``), ISO and the compact form. Only an exact match of a
+# known birth date is masked, so other dates on the page stay.
+_ANY_DMY = re.compile(r"(?<![\d.])(\d{1,2})\s*[./-]\s*(\d{1,2})\s*[./-]\s*(\d{4}|\d{2})(?!\d|,\d)")
+_ANY_YMD = re.compile(r"(?<!\d)(\d{4})[-./](\d{2})[-./](\d{2})(?!\d)")
+_ANY_COMPACT = re.compile(r"(?<!\d)(\d{4})(\d{2})(\d{2})(?!\d)")
+_ROMAN_DMY = re.compile(
+    r"(?<![\d.])(\d{1,2})\s*\.\s*([IVXivx]{1,4})\s*\.\s*(\d{4}|\d{2})(?!\d|,\d)"
+)
+
+
+def _mask_known_birth_dates(text: str, births) -> str:
+    """``text`` with every printing of one of ``births`` (``date`` objects)
+    replaced by ``[DOB]``."""
+    from oncofiles.curated import roman_month
+
+    if not births or not text:
+        return text
+    full = {(b.year, b.month, b.day) for b in births}
+    short = {(b.year % 100, b.month, b.day) for b in births}
+
+    def known(y: str, m: int, d: int) -> bool:
+        if len(y) == 2:
+            return (int(y), m, d) in short
+        return (int(y), m, d) in full
+
+    def dmy(mt) -> str:
+        d, m, y = mt.group(1), mt.group(2), mt.group(3)
+        return "[DOB]" if known(y, int(m), int(d)) else mt.group(0)
+
+    def ymd(mt) -> str:
+        y, m, d = mt.groups()
+        return "[DOB]" if known(y, int(m), int(d)) else mt.group(0)
+
+    def roman(mt) -> str:
+        month = roman_month.month_number(mt.group(2))
+        if month and known(mt.group(3), month, int(mt.group(1))):
+            return "[DOB]"
+        return mt.group(0)
+
+    out = _ROMAN_DMY.sub(roman, text)
+    out = _ANY_DMY.sub(dmy, out)
+    out = _ANY_YMD.sub(ymd, out)
+    return _ANY_COMPACT.sub(ymd, out)
+
+
+def _known_birth_dates(pid: str) -> set:
+    """The patient's birth dates this process knows (patient context and the
+    README contract cache of the curated index), as ``date`` objects; no I/O."""
+    from datetime import date as _date
+
+    raw: set[str] = set()
+    try:
+        from oncofiles.patient_context import get_context
+
+        raw.add(str((get_context(pid) or {}).get("date_of_birth") or "")[:10])
+    except Exception:  # unknown patient context: nothing known
+        pass
+    try:
+        from oncofiles.tools.curated import _readme_births
+
+        raw |= set(_readme_births.get(pid) or ())
+    except Exception:
+        pass
+    out = set()
+    for value in raw:
+        digits = value.replace("-", "")
+        if re.fullmatch(r"\d{8}", digits):
+            try:
+                out.add(_date(int(digits[:4]), int(digits[4:6]), int(digits[6:])))
+            except ValueError:
+                continue
+    return out
+
+
 def _mask_identifiers(text: str) -> str:
     out = _BIRTH_NUMBER.sub("[ID]", text or "")
     out = _DOB.sub(lambda m: m.group(1) + "[DOB]", out)
@@ -1342,8 +1419,9 @@ async def document_text(
             return _dump({"error": "invalid_value"})
         pages = [(n, t) for n, t in pages if n == page]
     out, total = [], 0
+    births = _known_birth_dates(pid)
     for n, text in pages:
-        text = _mask_identifiers(_strip_control_markers(text))
+        text = _mask_known_birth_dates(_mask_identifiers(_strip_control_markers(text)), births)
         room = max(0, min(TEXT_PAGE_MAX_CHARS, TEXT_TOTAL_MAX_CHARS - total))
         shown = text[:room]
         total += len(shown)
