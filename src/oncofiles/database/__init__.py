@@ -15,6 +15,7 @@ from ._base import DatabaseBase
 from ._builder_keys import BuilderKeysMixin
 from ._calendar import CalendarMixin
 from ._calendar_sources import CalendarSourcesMixin
+from ._care_workspace import CareWorkspaceMixin
 from ._chat import ChatHistoryMixin
 from ._chat_trace import ChatTraceMixin
 from ._clinical import ClinicalMixin
@@ -24,6 +25,7 @@ from ._curated import CuratedMixin
 from ._device_facts import DeviceFactsMixin
 from ._device_sources import DeviceSourcesMixin
 from ._documents import DocumentMixin
+from ._dtc_genetics import DtcGeneticsMixin
 from ._exercises import ExercisesMixin
 from ._fact_review import FactReviewMixin
 from ._facts import FactsMixin
@@ -62,10 +64,12 @@ class Database(
     DeviceFactsMixin,
     DeviceSourcesMixin,
     WithingsMixin,
+    DtcGeneticsMixin,
     FactReviewMixin,
     AutoExtractMixin,
     LesionLinksMixin,
     OutreachMixin,
+    CareWorkspaceMixin,
     ArtifactsMixin,
     ExercisesMixin,
     HardFactsMixin,

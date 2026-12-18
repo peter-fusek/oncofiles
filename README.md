@@ -37,7 +37,7 @@ Oncofiles supports multiple patients on a single instance. Each patient gets:
 
 ## Features
 
-- **89 MCP tools on the public connector** ([generated reference](docs/mcp-reference.md)); maintenance tools run only on the operator endpoint
+- **96 MCP tools on the public connector** ([generated reference](docs/mcp-reference.md)); maintenance tools run only on the operator endpoint
 - **14 document categories** — labs, pathology, imaging, genetics, surgery, consultation, prescriptions, and more
 - **Lab value tracking** — values with sample date and source document, trends over time
 - **Google Drive sync** — bidirectional sync with automatic OCR companion files

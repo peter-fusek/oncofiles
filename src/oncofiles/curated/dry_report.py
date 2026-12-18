@@ -103,6 +103,7 @@ DOC_KEYS = frozenset(
         "would_store",
         "skipped",
         "code_proposals",
+        "printed_duplicates",  # #1495: a transcript's facts a printed value hides
     }  # fmt: skip
 )
 

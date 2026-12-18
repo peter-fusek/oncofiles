@@ -44,6 +44,16 @@ README_T = README.replace(
     f"| `{FOLDER}` | `Transcript` | Visit transcripts |\n| `other — ostatné` |",
 )
 
+
+@pytest.fixture(autouse=True)
+def _no_file_day_fallback(monkeypatch):
+    """These tests pin the rules before the last-resort file day (2026-12-17);
+    ``tests/test_transcript_date_stamp_file_day.py`` covers that rule."""
+    from oncofiles import config as _config
+
+    monkeypatch.setattr(_config, "TRANSCRIPT_FILE_DAY", False)
+
+
 YEAR, MONTH, DAY = 2031, 12, 2
 VISIT = date(YEAR, MONTH, DAY)
 VISIT_ISO = VISIT.isoformat()

@@ -265,9 +265,18 @@ def run_active() -> bool:
             j.get("state") == "running" and j.get("kind") not in _NO_WRITE_KINDS
             for j in _reocr_jobs.values()
         )
-        # a sidecar restore (#806) writes Drive and re-indexes
-        or any(j.get("state") == "running" for j in _restoring.values())
+        # a sidecar restore (#806) writes Drive and re-indexes; a DRY restore
+        # or promote only reads (a deploy may cut it, CI never waits for it)
+        or any(_restoring_writes(j) for j in _restoring.values())
     )
+
+
+def _restoring_writes(job: dict) -> bool:
+    """A running ``_restoring`` entry that may write: every kind but a dry
+    restore / promote, which only reads Drive (2026-12-18: hours of promote
+    dry runs held /health curated_run_active after a deploy). The patient's
+    own slot and lock still keep a dry call from overlapping a real write."""
+    return job.get("state") == "running" and not job.get("dry_run")
 
 
 JOB_ACTIVE_KEYS = ("kind", "started_at", "writes", "docs")
@@ -320,7 +329,8 @@ def jobs_active() -> dict:
                 {
                     "kind": kind,
                     "started_at": started if isinstance(started, str) else None,
-                    "writes": kind not in dry_kinds,
+                    "writes": kind not in dry_kinds
+                    and (registry is not _restoring or _restoring_writes(job)),
                     "docs": _job_docs(job),
                 }
             )
@@ -424,7 +434,12 @@ TEXT_REVIEW_SEED_RUNS = 30
 
 def _remember_text_reviews(pid: str, report: dict | None) -> None:
     from oncofiles.curated.contract import family_digest
-    from oncofiles.curated.runner import family_hold, folder_hold_types, text_review_key
+    from oncofiles.curated.runner import (
+        date_hold,
+        family_hold,
+        folder_hold_types,
+        text_review_key,
+    )
 
     for d in (report or {}).get("documents", []):
         ts = d.get("text_source")
@@ -442,6 +457,8 @@ def _remember_text_reviews(pid: str, report: dict | None) -> None:
                 d.get("source"),
                 needs_folders=folder_hold_types(d.get("reasons")),
                 family_digest_held=held_family,
+                # a report written before the date rule versions had none: version 1
+                date_rule_held=(d.get("date_rule") or 1) if date_hold(d.get("reasons")) else None,
             )
             _text_reviews.setdefault(pid, set()).add(key)
 
@@ -3434,6 +3451,8 @@ async def curated_reocr_compare(
 _STATUS_KIND_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 # kinds whose DB row (curated_runs.trigger) the status may fall back to (#667)
 _DB_STATUS_KINDS = ("reocr", "reread")
+# Write jobs persist under a short trigger; read by id with the job kind (q1b ops 2026-12-16).
+_WRITE_ROW_KINDS = {"clinical": "clinical_extract", "lab": "lab_extract"}
 
 
 def _mismatch(kind: str, source: str, other: dict, *, run_row: bool) -> dict:
@@ -3453,17 +3472,20 @@ def _mismatch(kind: str, source: str, other: dict, *, run_row: bool) -> dict:
 async def _status_from_row(db, pid: str, run_row_id: int, kind: str | None) -> dict:
     """One persisted job row by id (#1240): a dry job report (``dry_report``)
     or a re-OCR / re-read row of this patient; any other row, a foreign or
-    unknown id, or another kind is ``state: none`` / ``not_found``."""
+    unknown id, or another kind is ``state: none`` / ``not_found``. A clinical
+    or lab WRITE job row reads as its job kind (``clinical_extract`` /
+    ``lab_extract``), so an older batch is readable after a restart."""
     from oncofiles.curated import dry_report
 
     row = await db.get_curated_run(int(run_row_id), patient_id=pid)
     trigger = (row or {}).get("trigger")
-    row_kind = (
-        ((row or {}).get("report") or {}).get("kind") if trigger == dry_report.TRIGGER else trigger
-    )
+    if trigger == dry_report.TRIGGER:
+        row_kind = ((row or {}).get("report") or {}).get("kind")
+    else:
+        row_kind = _WRITE_ROW_KINDS.get(trigger, trigger)
     if (
         row is None
-        or trigger not in (dry_report.TRIGGER, *_DB_STATUS_KINDS)
+        or trigger not in (dry_report.TRIGGER, *_DB_STATUS_KINDS, *_WRITE_ROW_KINDS)
         or (kind is not None and row_kind != kind)
     ):
         return {"state": "none", "kind": kind, "run_row_id": run_row_id, "result": "not_found"}
@@ -3970,6 +3992,59 @@ async def _lab_shadow_work(
     return await _doc_work(db, pid, d, make)
 
 
+_TRANSCRIPT_CATEGORY = "transcript"  # ``curated.transcript.CATEGORY``
+
+
+def _span(meta: dict, occurred_at) -> tuple[str, str] | None:
+    """(first day, last day) of a fact: a printed range is its whole window
+    (#826), else its own day; None without a day."""
+    lo, hi = meta.get("date_range_start"), meta.get("date_range_end")
+    day = str(occurred_at or "")[:10]
+    if lo and hi:
+        return str(lo)[:10], str(hi)[:10]
+    if day:
+        return day, day
+    return None
+
+
+def printed_duplicates(facts: list[dict], stored, document_id: int) -> int:
+    """How many coded lab facts a visit transcript yields that a printed value
+    would hide at read time (``_dedupe`` reason ``printed_preferred``, #1495):
+    another document holds a value of the same code that was not spoken, on a
+    day of the spoken fact's span. ``stored`` = the patient's rule / manual
+    facts (``fact_verification_rows``). Counts only; nothing is compared by
+    value (a printed value wins whatever the numbers)."""
+    from oncofiles.curated import transcript
+
+    def meta_of(r) -> dict:
+        m = r.get("metadata")
+        if isinstance(m, dict):
+            return m
+        try:
+            return json.loads(r.get("metadata_json") or "{}") or {}
+        except ValueError:
+            return {}
+
+    printed: dict[str, list[tuple[str, str]]] = {}
+    for r in stored:
+        if r["source_document_id"] == document_id or not r.get("code"):
+            continue
+        m = meta_of(r)
+        if transcript.SOURCE_REASON in (m.get("unverified_reasons") or ()):
+            continue
+        span = _span(m, r.get("occurred_at"))
+        if span:
+            printed.setdefault(r["code"], []).append(span)
+    n = 0
+    for f in facts:
+        span = _span(meta_of(f), f.get("occurred_at"))
+        if not f.get("code") or span is None:
+            continue
+        if any(lo <= span[1] and span[0] <= hi for lo, hi in printed.get(f["code"], ())):
+            n += 1
+    return n
+
+
 def _lab_shadow_entry(w: _DocWork, stored) -> dict:
     """Phase 3 of ONE lab shadow document: extractor + generic verifier output
     compared with the stored rule facts (``stored`` = the patient's
@@ -3997,9 +4072,13 @@ def _lab_shadow_entry(w: _DocWork, stored) -> dict:
     # #814: counts only here (this entry may be persisted by the lab write job);
     # the review list rides only in ``_add_label_review``
     proposals = llm_code_proposals.counts(out.get("code_proposals"))
+    spoken = {}
+    if str(d.get("category") or "") == _TRANSCRIPT_CATEGORY:  # #1495: counts only
+        spoken = {"printed_duplicates": printed_duplicates(out["facts"], stored, d["id"])}
     return {
         **w.entry, "result": "compared", **{k: out[k] for k in _SHADOW_DOC_KEYS},
         **({"code_proposals": proposals} if proposals is not None else {}),
+        **spoken,
         **llm_extract.shadow_compare(
             rows, out["facts"], not_assessed_pages=out["pages_not_assessed"],
             crosscheck_pages=cross,
@@ -4535,6 +4614,8 @@ async def _clinical_job(
         if write
         else None
     )
+    if row_id is not None:
+        job["run_row_id"] = row_id  # read an older batch by id
     report: list[dict] = []
     births: set[str] = set()
     try:
@@ -4562,6 +4643,18 @@ async def _clinical_job(
                         report.append(entry)
                         w.consumed.set()
                         continue
+                    if not write:
+                        # masked per-item diagnostics: in-memory preview report
+                        # only (not in dry_report.DOC_KEYS), never logged, never
+                        # in a write job's report
+                        masked, omitted, by_reason = lx.unverified_items_masked(
+                            out.get("items") or [], w.pages, lx.clinical_known_words(vocab)
+                        )
+                        entry.update(
+                            unverified_items_masked=masked,
+                            unverified_items_masked_omitted=omitted,
+                            unverified_items_masked_omitted_by_reason=by_reason,
+                        )
                     day = _lendable_day(
                         d.get("structured_metadata"), str(d.get("document_date") or "")[:10] or None
                     )
@@ -5288,6 +5381,8 @@ async def _lab_job(
     row_id = (
         await db.insert_curated_run(patient_id=pid, dry_run=False, trigger="lab") if write else None
     )
+    if row_id is not None:
+        job["run_row_id"] = row_id  # read an older batch by id
     report: list[dict] = []
     births: set[str] = set()
     try:
