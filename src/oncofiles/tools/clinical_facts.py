@@ -214,7 +214,33 @@ def _llm_marks(r: dict) -> dict:
         "method": labelled["method"],
         "verification_label": labelled["verification_label"],
         **device_marks(eb, r.get("metadata_json")),
+        **sample_marks(r.get("metadata_json")),
     }
+
+
+# #1447: tumour-tissue results first in the overview, then results without a
+# printed specimen, then the other specimens (bone marrow, blood, other)
+SPECIMEN_ORDER = {"tumour_tissue": 0, None: 1}
+
+
+def sample_marks(metadata_json) -> dict:
+    """``specimen`` / ``test_method`` of a biomarker or genetic result
+    (#1447): the codes of what was tested (tumour_tissue, bone_marrow,
+    peripheral_blood, other) and how (ngs, pcr, fish, cytogenetics, ihc,
+    other), as the verifier read them from the printed words. Empty when
+    neither was printed (and for every row stored before #1447)."""
+    try:
+        meta = json.loads(metadata_json or "{}")
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(meta, dict):
+        return {}
+    out = {}
+    if isinstance(meta.get("specimen"), str):
+        out["specimen"] = meta["specimen"]
+    if isinstance(meta.get("method"), str):
+        out["test_method"] = meta["method"]
+    return out
 
 
 def _feed_duplicate(twin: tuple[dict, dict, dict], fact_id: str, at: str, ids: dict) -> dict:
@@ -875,7 +901,11 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
     ``diagnoses_and_markers`` lists conditions (printed text, code, stage) and
     biomarker / genomic results, each with its verification, document and
     page (a biomarker: the newest per code; a genetic variant: one row per
-    distinct printed result, so two variants of one gene both show).
+    distinct printed result, so two variants of one gene both show). A
+    marker carries ``specimen`` (tumour_tissue, bone_marrow, peripheral_blood,
+    other) and ``test_method`` (ngs, pcr, fish, cytogenetics, ihc, other) when
+    the report printed them; results of another specimen are separate rows,
+    and tumour-tissue results come first.
     ``latest_device_values`` is the newest value per code a device
     measured (``method: device``, ``device_source``, ``device``; #1304).
     Every row says how it was obtained (``method``, ``verification_label``):
@@ -941,15 +971,19 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
                 "source_document_id": r["source_document_id"],
                 "page": r["page_number"],
                 "extracted_by": r["extracted_by"],
+                **sample_marks(r.get("metadata_json")),  # #1447
             }
             for r in await db.marker_rows(patient_id=pid, newest_only=False)
         ],
-        lambda r: (r["kind"], r["code"] or norm(r["label"]), norm(r["value"])),
+        lambda r: (r["kind"], r["code"] or norm(r["label"]), norm(r["value"]),
+                   r.get("specimen")),
         page_key="page",
-    )
+    )  # fmt: skip
     newest: dict = {}  # rows come newest first per code / label: keep the first
     for m in markers:
-        marker_key = (m["kind"], m["code"] or norm(m["label"]))
+        # #1447: a result of another specimen (bone marrow, blood) is another
+        # result, never the newest of the tumour's
+        marker_key = (m["kind"], m["code"] or norm(m["label"]), m.get("specimen"))
         if m["kind"] == "genetic_variant":
             # two variants of one gene, or a tumour variant and a later result of
             # another specimen ("no deletion" from bone marrow), are different
@@ -964,7 +998,10 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
     return _dump(
         {
             "documents_by_type": await db.document_category_counts(patient_id=pid),
-            "diagnoses_and_markers": [*conditions, *newest.values()],
+            "diagnoses_and_markers": [
+                *conditions,
+                *sorted(newest.values(), key=lambda m: SPECIMEN_ORDER.get(m.get("specimen"), 2)),
+            ],
             "upcoming": upcoming,
             "latest_key_values": [
                 label_row(
