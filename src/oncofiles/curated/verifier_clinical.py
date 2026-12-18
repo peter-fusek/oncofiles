@@ -151,7 +151,11 @@ from oncofiles.curated.verifier import (
 # said inside the evidence (or a birth date) is not kept; no document date is
 # lent; a relative time said as words (``when_as_spoken``) stays undated with
 # ``date_missing``; every item keeps ``spoken_transcript``
-CLINICAL_VERIFIER_VERSION = 17
+# 18: a biomarker's method may come from its own printed line (``method_evidence``,
+# e.g. the method heading above a result table, #1447): the line must be on the
+# page and hold ``method_as_printed``; the method then need not be inside the
+# item's own evidence (no stitched " ... " quote needed)
+CLINICAL_VERIFIER_VERSION = 18
 
 # answer key -> fields whose (non-empty) value must occur inside the evidence
 TOKEN_FIELDS: dict[str, tuple[str, ...]] = {
@@ -232,6 +236,7 @@ REASONS = (
     "birth_date",
     # #1104: the examination of a lesion / finding / conclusion
     "date_evidence_not_found",  # the date evidence line is not on the page
+    "method_evidence_not_found",  # a biomarker's method line is not on the page (#1447)
     "exam_not_in_evidence",  # examination words not in the evidence nor the date evidence
     "exam_date_unparsed",
     "exam_date_not_printed",
@@ -1295,6 +1300,23 @@ def is_imaging_item(item: dict, document_category: str | None) -> bool:
     return (document_category or "") in REPORT_CATEGORIES
 
 
+def method_from_line(line: str | None, method: str, page_text: str) -> str | None:
+    """#1447: a biomarker's method printed on its own line (often the method
+    heading above a result table). ``"method_line"`` when that line is on the
+    page (the same match as any evidence) and holds the method as printed;
+    ``"method_evidence_not_found"`` when a line was given but is not on the
+    page; None when no line was given or it does not hold the method."""
+    line = ws(line)
+    if not line:
+        return None
+    if not _lab_verifier.evidence_match(line, page_text):
+        return "method_evidence_not_found"
+    text = _lab_verifier.table_ws(line)
+    if field_in_evidence("biomarkers", "method_as_printed", method, text, ev_low=text.lower()):
+        return "method_line"
+    return None
+
+
 def drop_not_imaging(
     items: list[dict], document_category: str | None
 ) -> tuple[list[dict], dict[str, int]]:
@@ -1352,12 +1374,20 @@ def verify_item(  # noqa: PLR0912, PLR0915
     matched = "spoken" if spoken else _lab_verifier.evidence_match(cand.get("evidence"), page_text)
     if not matched:
         reasons.append("evidence_not_found")
+    method_line = None
     for field in TOKEN_FIELDS[kind]:
         value = ws(fields.get(field))
         if not value:
             continue
-        if not field_in_evidence(kind, field, value, evidence, ev_low=ev_low):
-            reasons.append(f"{_short(field)}_not_in_evidence")
+        if field_in_evidence(kind, field, value, evidence, ev_low=ev_low):
+            continue
+        if (kind, field) == ("biomarkers", "method_as_printed") and not spoken:
+            method_line = method_from_line(fields.get("method_evidence"), value, page_text)
+            if method_line == "method_line":
+                continue
+        reasons.append(f"{_short(field)}_not_in_evidence")
+    if method_line == "method_evidence_not_found":
+        reasons.append(method_line)
     if "[?]" in evidence:
         reasons.append("ocr_uncertain")
     if source_reason:
@@ -1382,6 +1412,8 @@ def verify_item(  # noqa: PLR0912, PLR0915
         reasons.append("date_missing")
 
     derived: dict = {}
+    if method_line == "method_line":
+        derived["method_evidence_from"] = "method_line"
     if matched in ("table_row", "spoken"):  # table syntax as whitespace (#812), spoken (#1473)
         derived["evidence_match"] = matched
     if kind == "diagnoses":

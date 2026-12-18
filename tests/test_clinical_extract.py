@@ -200,7 +200,7 @@ async def test_every_worked_example_verifies_as_machine(db):
         category = EXAMPLE_CATEGORY.get(page, "genetics")  # the general pages: GEX3 genetics
         for kind, raws in answer.items():
             for raw in raws:
-                cand, why = lx.normalize_item(kind, raw)
+                cand, why = lx.normalize_item(kind, raw, lx.ONCOLOGY)  # same extras in both (#1447)
                 assert why is None
                 item = vc.verify_item(
                     {**cand, "page_number": 1}, page_text=page, vocab=vocab,
