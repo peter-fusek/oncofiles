@@ -186,7 +186,8 @@ CLINICAL_V21 = "llm-clinical-v21"
 CLINICAL_V22 = "llm-clinical-v22"
 CLINICAL_V23 = "llm-clinical-v23"
 # v24 / v25 (#1447): the oncology and general requests ask a biomarker's
-# "method_evidence" (the printed line naming its method, e.g. the method
+# "specimen_as_printed" and "method_evidence" (the printed line naming its
+# method / specimen, e.g. the method
 # heading above a result table) and say that a table row is quoted whole, a
 # variant is one printed form and a result is copied with its inflection;
 # worked example 6 is an NGS result table. v24 is v22 with that change, v25 is
@@ -298,10 +299,11 @@ PROFILE_KINDS: dict[str, tuple[str, ...]] = {
 # fields only one request asks for (#1473): a transcript says a time relatively
 # ("o dva týždne"); it is copied as said and never turned into a day
 PROFILE_EXTRA_FIELDS: dict[str, dict[str, tuple[str, ...]]] = {
-    # #1447: the printed line naming a biomarker's method when it stands apart
-    # from the result (a method heading above a result table)
-    ONCOLOGY: {"biomarkers": ("method_evidence",)},
-    GENERAL: {"biomarkers": ("method_evidence",)},
+    # #1447: the specimen a biomarker was measured on, and the printed line
+    # naming its method / specimen when it stands apart from the result (a
+    # method heading above a result table)
+    ONCOLOGY: {"biomarkers": ("specimen_as_printed", "method_evidence")},
+    GENERAL: {"biomarkers": ("specimen_as_printed", "method_evidence")},
     TRANSCRIPT: {"cycles": ("when_as_spoken",), "planned": ("when_as_spoken",)},
 }
 # what the examination request reads (#1104 v17): a whole page (front matter
@@ -791,7 +793,7 @@ _EX6 = "Pacientka bez ťažkostí, kontrola o 3 mesiace."
 # quoted whole; the method comes from the heading line (method_evidence)
 _EX13 = "\n".join([
     "Molekulovo-genetické vyšetrenie nádorového tkaniva",
-    "Metóda: NGS panel somatických variantov",
+    "Metóda: NGS panel, materiál: nádorové tkanivo (FFPE)",
     "| Gén | Variant | Proteín | VAF | Hodnotenie |",
     "|---|---|---|---|---|",
     "| KRAS | c.34G>A | p.G12S | 31 % | patogénny variant |",
@@ -1157,10 +1159,11 @@ EXAMPLES: list[tuple[str, dict]] = [
         biomarkers=[
             _item("biomarkers", marker_as_printed="KRAS", variant_as_printed="c.34G>A",
                   result_as_printed="patogénny variant", method_as_printed="NGS",
-                  method_evidence=_EX13_LINES[1], evidence=_EX13_LINES[4]),
+                  specimen_as_printed="nádorové tkanivo (FFPE)", method_evidence=_EX13_LINES[1],
+                  evidence=_EX13_LINES[4]),
             _item("biomarkers", marker_as_printed="BRAF", result_as_printed="variant nezistený",
-                  method_as_printed="NGS", method_evidence=_EX13_LINES[1],
-                  evidence=_EX13_LINES[5]),
+                  method_as_printed="NGS", specimen_as_printed="nádorové tkanivo (FFPE)",
+                  method_evidence=_EX13_LINES[1], evidence=_EX13_LINES[5]),
         ],
     )),
 ]  # fmt: skip
@@ -1323,8 +1326,9 @@ the main tumour, "metastasis" for a secondary site, else "other"), "site_as_prin
 - biomarkers (tissue or genetic tests): "marker_as_printed" (gene or marker such as KRAS, NRAS, \
 BRAF, MSI, MMR, HER2, PD-L1), "variant_as_printed" (e.g. HGVS), "result_as_printed" (mutácia, \
 wild-type, negatívny, MSS, pMMR, ...), "method_as_printed" (PCR, NGS, IHC, ...), \
-"method_evidence" (the printed line naming the method when it is not in the evidence, e.g. the \
-method heading above a result table; else null), "date_as_printed".
+"specimen_as_printed" (nádorové tkanivo, kostná dreň, krv, ...), "method_evidence" (the \
+printed line naming the method or specimen when outside the evidence, e.g. a table heading; \
+else null), "date_as_printed".
 - treatment_courses: "regimen_as_printed" (each regimen once), "line_as_printed", \
 "intent_as_printed", "start_date_as_printed", "end_date_as_printed".
 - cycles: "regimen_as_printed", "cycle_as_printed" (e.g. "5. cyklus", "C3"), \
@@ -1350,9 +1354,9 @@ imaging findings (read separately), birth dates, names, identifiers, addresses a
 4. A postponed cycle with its new date goes to "cycles" only, not to "planned".
 5. A regimen named on the page is listed once in "treatment_courses", also when only one of \
 its cycles is mentioned.
-6. A result table (example 6): the evidence of a biomarker is its WHOLE row as printed, every \
-cell with its "|"; "variant_as_printed" is ONE printed form (the cDNA form, else the protein \
-form), never several joined. An evidence is one passage: never join two with " ... ".
+6. A result table (example 6): a biomarker's evidence is its WHOLE row as printed, every cell \
+with its "|"; "variant_as_printed" is ONE printed form (cDNA, else protein), never several. An \
+evidence is one passage: never join two with " ... ".
 7. Copy result and diagnosis words exactly as printed, inflection included, never a base form.
 8. A page without such facts gives seven empty lists.
 """
@@ -1508,8 +1512,9 @@ allergic to), "reaction_as_printed", "date_as_printed".
 variant, tumour marker): "marker_as_printed" (gene or marker such as CYP2C19, HFE, CFTR, APOE, \
 Faktor V Leiden), "variant_as_printed" (e.g. HGVS or star alleles), "result_as_printed" \
 (heterozygot, negatívny, intermediárny metabolizátor, ...), "method_as_printed", \
-"method_evidence" (the printed line naming the method when it is not in the evidence, e.g. the \
-method heading above a result table; else null), "date_as_printed".
+"specimen_as_printed" (nádorové tkanivo, kostná dreň, krv, ...), "method_evidence" (the \
+printed line naming the method or specimen when outside the evidence, e.g. a table heading; \
+else null), "date_as_printed".
 - medications: "drug_as_printed", "dose_as_printed" (the number only), "unit_as_printed" \
 (mg, mg/kg, ...), "route_as_printed" (i.v., p.o., ...), "start_date_as_printed", \
 "end_date_as_printed", "status" ("administered", "prescribed" or "mentioned"), \

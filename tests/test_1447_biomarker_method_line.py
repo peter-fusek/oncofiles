@@ -103,3 +103,89 @@ def test_the_table_example_quotes_whole_rows_and_one_variant_form():
         assert it["evidence"] in rows and it["evidence"].startswith("|")
         assert it["method_evidence"] == rows[1]
         assert " | " not in (it["variant_as_printed"] or "")
+
+
+# ── part 2: specimen and method codes (#1447) ───────────────────────────
+
+
+def test_specimen_and_method_read_into_codes():
+    cases = {
+        "nádorové tkanivo (FFPE)": "tumour_tissue", "kostná dreň": "bone_marrow",
+        "kostnej drene": "bone_marrow", "periférna krv": "peripheral_blood",
+        "kostné metastázy": "tumour_tissue", "drenáž": "other", "moč": "other",
+    }  # fmt: skip
+    for printed, code in cases.items():
+        assert vc.specimen_code(printed) == code, printed
+    assert vc.specimen_code(None) is None and vc.specimen_code("  ") is None
+    methods = {
+        "NGS panel": "ngs",
+        "real-time PCR": "pcr",
+        "FISH": "fish",
+        "klasická cytogenetika": "cytogenetics",
+        "IHC": "ihc",
+        "Sanger": "other",
+    }
+    for printed, code in methods.items():
+        assert vc.method_code(printed) == code, printed
+    assert set(vc.SPECIMENS) >= set(cases.values())
+    assert set(vc.METHODS) >= set(methods.values())
+
+
+def test_specimen_from_the_heading_line_is_verified_and_coded():
+    page = PAGE.replace(METHOD_LINE, "Metóda: NGS panel, materiál: nádorové tkanivo (FFPE)")
+    cand = {
+        "kind": "biomarkers", "page_number": 1, "marker_as_printed": "KRAS",
+        "variant_as_printed": "c.35G>T", "result_as_printed": "patogénny variant",
+        "method_as_printed": "NGS", "specimen_as_printed": "nádorové tkanivo (FFPE)",
+        "method_evidence": "Metóda: NGS panel, materiál: nádorové tkanivo (FFPE)",
+        "evidence": ROW,
+    }  # fmt: skip
+    item = vc.verify_item(cand, page_text=page, vocab=VOCAB, report_date="2031-05-15",
+                          document_category="genetics")  # fmt: skip
+    assert item["verification"] == "machine", item["reasons"]
+    assert item["derived"]["specimen"] == "tumour_tissue"
+    assert item["derived"]["method"] == "ngs"
+
+
+def test_a_specimen_printed_nowhere_near_is_not_verified():
+    item = _verify(specimen_as_printed="kostná dreň")
+    assert "specimen_not_in_evidence" in item["reasons"]
+
+
+def test_results_of_two_specimens_have_different_union_keys():
+    from oncofiles.curated import clinical_store as cs
+
+    def item(specimen):
+        return {"kind": "biomarkers", "fields": {"marker_as_printed": "KRAS"},
+                "derived": {"code": "KRAS", "specimen": specimen, "method": "ngs"},
+                "dates": {"date": {"iso": "2031-05-15"}}}  # fmt: skip
+
+    tumour, marrow = cs._item_keys(item("tumour_tissue")), cs._item_keys(item("bone_marrow"))
+    assert tumour != marrow
+    stored = {"record_type": "genetic_variant", "code": "KRAS", "param": "KRAS",
+              "occurred_at": "2031-05-15", "value_text": "x",
+              "metadata_json": '{"specimen": "tumour_tissue", "method": "ngs"}'}  # fmt: skip
+    assert cs.UNION_KEYS["record"](stored) in tumour
+    assert cs.UNION_KEYS["record"](stored) not in marrow
+    lesion = {
+        "record_type": "imaging",
+        "code": "LESION_SIZE",
+        "param": "pečeň",
+        "occurred_at": "2031-05-15",
+        "value_text": None,
+        "metadata_json": "{}",
+    }
+    assert len(cs.UNION_KEYS["record"](lesion)) == 4  # other records keep their key
+
+
+def test_read_side_marks_and_overview_order():
+    from oncofiles.tools import clinical_facts as cf
+
+    assert cf.sample_marks('{"specimen": "bone_marrow", "method": "fish"}') == {
+        "specimen": "bone_marrow",
+        "test_method": "fish",
+    }
+    assert cf.sample_marks(None) == {} and cf.sample_marks("not json") == {}
+    rows = [{"specimen": "bone_marrow"}, {}, {"specimen": "tumour_tissue"}]
+    ordered = sorted(rows, key=lambda m: cf.SPECIMEN_ORDER.get(m.get("specimen"), 2))
+    assert ordered[0]["specimen"] == "tumour_tissue" and ordered[-1]["specimen"] == "bone_marrow"

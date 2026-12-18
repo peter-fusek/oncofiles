@@ -1704,7 +1704,11 @@ last visits, upcoming planned dates.
 ``diagnoses_and_markers`` lists conditions (printed text, code, stage) and
 biomarker / genomic results, each with its verification, document and
 page (a biomarker: the newest per code; a genetic variant: one row per
-distinct printed result, so two variants of one gene both show).
+distinct printed result, so two variants of one gene both show). A
+marker carries ``specimen`` (tumour_tissue, bone_marrow, peripheral_blood,
+other) and ``test_method`` (ngs, pcr, fish, cytogenetics, ihc, other) when
+the report printed them; results of another specimen are separate rows,
+and tumour-tissue results come first.
 ``latest_device_values`` is the newest value per code a device
 measured (``method: device``, ``device_source``, ``device``; #1304).
 Every row says how it was obtained (``method``, ``verification_label``):

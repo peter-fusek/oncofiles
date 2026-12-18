@@ -58,20 +58,20 @@ SRC = Path(__file__).parent.parent / "src" / "oncofiles"
 # example 12 to the imaging one (v18 imaging "ipamjohd...", imaging_report
 # "adangceh..."); the oncology, general and examination requests are unchanged.
 # v24 (#1447) changed the oncology and general requests on purpose (biomarker
-# "method_evidence", the table-row / one-variant / verbatim-result rules, the
+# "specimen_as_printed", "method_evidence", the table-row / one-variant / verbatim-result rules, the
 # NGS table example; v14 oncology "dpkknnhj..." / "hjjchlch...", v11 general
 # "gickebmd..." / "gapfpnbc...").
 _HEX = str.maketrans("0123456789", "ghijklmnop")
-V24_PROMPT_SHA256 = "naldijaciaiidglildedcaihebalpbfiljmpkanihhhgobkkjidbbikchlipknnk"
-V24_RESPONSE_FORMAT_SHA256 = "aeanjimfgdpnjdcopmeldbfopjpkgpggfbohhfodmhapfhhbncnbghjkcicfmjop"
+V24_PROMPT_SHA256 = "gadbjcaopmakfdoefilkkhhdhagkpdijjhpnhlbadncelhchcmkohdgpkkhakbed"
+V24_RESPONSE_FORMAT_SHA256 = "eppplbeninkhobpbajlopdifldijjlnmjpimfbanpebahplgleookcnlecjhgnpi"
 V19_IMAGING_PROMPT_SHA256 = "hkbgchpfimhkiohhjpoibodlmboapekgdhlnadbldbbebeephmcppejdjdgneioi"
 V14_IMAGING_FORMAT_SHA256 = "bhjnlidpepephmbjnafidccmgbcnjjhjaolebhilnphfglhoidclneaeaajbpkol"
 V19_REPORT_PROMPT_SHA256 = "homkomflaobipbjlipjcmecdpkbkkonkbghancdblophoimollcnaclbnbjejpcf"
 V16_REPORT_FORMAT_SHA256 = "bhjnlidpepephmbjnafidccmgbcnjjhjaolebhilnphfglhoidclneaeaajbpkol"
 V18_EXAM_PROMPT_SHA256 = "gfncobdjeahkdphbmjadcgnohochkmkmmddnfpghcaphlhhakjblojbeldbdamjf"
 V16_EXAM_FORMAT_SHA256 = "njjiehbifijmfpejinancahpoboaihgfcifjmkaomeebnjmabecejnamamkpjjmf"
-V24_GENERAL_PROMPT_SHA256 = "mofdopdclfeealicejonaphmljclcaphmafkniefecijdiaegifdllhphihngpkb"
-V24_GENERAL_FORMAT_SHA256 = "njjmicijfeodacoiknaoddimddjjdhejfflnioplkmjdmlegfonephkdbdpcdakm"
+V24_GENERAL_PROMPT_SHA256 = "jodnpfkcmhmdipbdfmlammomphnnelhghnjpdfpkcoenbeckjkiljejfijgkabhe"
+V24_GENERAL_FORMAT_SHA256 = "kaafbaelnlogfcdkepfmoppbiampebdagnlifcgdjapokbpeiblkcmicdcloielc"
 
 
 def _digest(data: bytes) -> str:
