@@ -202,13 +202,21 @@ CLINICAL_V25 = "llm-clinical-v25"
 # words into a code; no word lists in code, maintainer direction 2026-12-18).
 CLINICAL_V26 = "llm-clinical-v26"
 CLINICAL_V27 = "llm-clinical-v27"
+# v28 / v29 (production dry preview of a CT report, 2026-12-18): the
+# examination request says a request / referral date above the heading is
+# never the examination date, and the date of the result block that follows
+# (a "Nález <date> <time>" line, also several lines below the heading) is;
+# worked example 3. v28 is v26 with that request, v29 is v27 with it; every
+# other request is unchanged.
+CLINICAL_V28 = "llm-clinical-v28"
+CLINICAL_V29 = "llm-clinical-v29"
 IMAGING_CROP_DEFAULT = os.environ.get("LLM_CLINICAL_IMAGING_CROP", "").strip().lower() == "true"
 
 
 def extractor_version(imaging_crop: bool) -> str:
     """The version of the request with or without the v21 imaging crop (both
     with the v22 transcript request, #1473, and the v24 biomarker rules, #1447)."""
-    return CLINICAL_V27 if imaging_crop else CLINICAL_V26
+    return CLINICAL_V29 if imaging_crop else CLINICAL_V28
 
 
 EXTRACTOR_VERSION = extractor_version(IMAGING_CROP_DEFAULT)
@@ -879,6 +887,18 @@ _EX11 = "\n".join([
     "Záver: regresia ložiska v pečeni.",
 ])  # fmt: skip
 _EX11_LINES = _EX11.splitlines()
+# a requested CT: the request's date stands above the heading, the result's
+# date on the finding line below it (production dry preview 2026-12-18)
+_EX14 = "\n".join([
+    "Požiadavka zo dňa 3.9.2033 09:40",
+    "Ambulancia klinickej onkológie",
+    "CT - CT brucha a panvy",
+    "Klinické údaje: kontrola po liečbe",
+    "Nález 24.9.2033 11:05",
+    "CT BP, KL i.v.",
+    "Pečeň bez ložísk.",
+])  # fmt: skip
+_EX14_LINES = _EX14.splitlines()
 # #1158: a discharge report's physical examination (palpation lines) and an
 # endoscopy are not imaging; a slash-dated CT header anchors its "- " bullets
 _EX12 = "\n".join([
@@ -1144,6 +1164,11 @@ EXAMPLES: list[tuple[str, dict]] = [
                   presence="absent", **_EX10_CT, evidence=_EX10_LINES[1]),
             _item("findings", site_as_printed="uzliny", finding_as_printed="nezväčšené",
                   presence="present", **_EX10_CT, evidence=_EX10_LINES[1]),
+        ],
+    )),
+    (_EX14, _answer(  # the examination's date is the finding line's, not the request's
+        examinations=[
+            _examination("CT - CT brucha a panvy", "24.9.2033", _EX14_LINES[4], _EX14_LINES[2]),
         ],
     )),
     (_EX11, _answer(  # a radiology report: its examination once, its items without exam fields
@@ -1507,8 +1532,8 @@ blocks. The text is OCR text, mostly Slovak or Czech.
 
 Answer with ONLY a JSON object with one list, "examinations", possibly empty. An item: \
 "exam_as_printed" (the examination's name as printed, e.g. "CT hrudníka a brucha"), \
-"exam_date_as_printed" (its date as printed, a day or a month, from the examination-date line \
-or the title; null when no date stands on or right below the heading: return the item anyway), \
+"exam_date_as_printed" (its date as printed, a day or a month, from the examination-date line, \
+the title or the result line; null when the page prints none: return the item anyway), \
 "date_evidence" (the one line printing that date) and \
 "evidence" (the line printing the name), each copied character for character.
 
@@ -1518,7 +1543,10 @@ Rules:
 report was written or signed, a comparison date or a birth date; not printed → null.
 3. Only the examination this report reports; an earlier examination it compares with is not \
 one. A report of two examinations lists both.
-4. A text naming no examination gives an empty list.
+4. A request or referral date (a line such as "Požiadavka zo dňa ...") is never the \
+examination date. When the heading prints no date, the date of the result that follows (a line \
+such as "Nález <date> <time>", also several lines below the heading) is (example 3).
+5. A text naming no examination gives an empty list.
 """
 
 
@@ -1779,7 +1807,7 @@ def _for(profile: str, pages: tuple[str, ...], *, omit_null: bool = False):
 ONCOLOGY_EXAMPLES = _for(ONCOLOGY, (_EX1, _EX2, _EX3, _EX4, _EX5, _EX13, _EX6))
 IMAGING_EXAMPLES = _for(IMAGING, (_EX2, _EX5, _EX7, _EX8, _EX10, _EX12, _EX6), omit_null=True)
 IMAGING_REPORT_EXAMPLES = _for(IMAGING_REPORT, (_EX11, _EX2, _EX8, _EX6), omit_null=True)
-EXAMINATION_EXAMPLES = _for(EXAMINATION, (_EX11, _EX2, _EX6), omit_null=True)
+EXAMINATION_EXAMPLES = _for(EXAMINATION, (_EX11, _EX2, _EX14, _EX6), omit_null=True)
 
 
 def _build_prompt(instructions: str = _INSTRUCTIONS, examples=None) -> str:

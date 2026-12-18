@@ -351,8 +351,11 @@ async def build_brief(
     since: str | None = None,
     today: date | None = None,
     institution: str | None = None,
+    include_questions: bool = False,
 ) -> dict:
-    """The brief of one patient (``pid`` already ACL-resolved)."""
+    """The brief of one patient (``pid`` already ACL-resolved).
+    ``include_questions``: fill ``my_questions`` with the caregiver's open
+    doctor questions (#1496; never for a viewer or a read-only key)."""
     today = today or _today()
     if institution is not None:
         institution = str(institution).strip()
@@ -521,7 +524,7 @@ async def build_brief(
             "count": len(review),
             "omitted": max(0, len(review) - REVIEW_MAX),
         },
-        "my_questions": [],
+        "my_questions": await _my_questions(db, pid) if include_questions else [],
         "unverified_items": unverified,
         "note": NOTE,
         "note_sk": NOTE_SK,
@@ -529,6 +532,38 @@ async def build_brief(
     if "institution_match" in window:
         out["institution_match"] = window["institution_match"]
     return out
+
+
+QUESTIONS_MAX = 50
+
+
+async def _my_questions(db, pid: str) -> list[dict]:
+    """The caregiver's open and partly answered doctor questions (#1496), in
+    their order, with their references' verification labels (capped)."""
+    from oncofiles import care_workspace
+
+    rows = await db.care_rows(
+        area="doctor_questions",
+        patient_id=pid,
+        statuses=care_workspace.OPEN_STATUSES,
+        limit=QUESTIONS_MAX,
+    )
+    out = []
+    for r in rows:
+        refs = care_workspace.refs_of(r) or {}
+        labels = await db.care_fact_labels(patient_id=pid, fact_ids=refs.get("fact_ids") or [])
+        view = care_workspace.question_view(r, labels)
+        out.append({k: view.get(k) for k in ("external_id", "topic", "question", "answer",
+                                             "status", "asked_date", "record_refs")})  # fmt: skip
+    return out
+
+
+def _caregiver_view(pid: str) -> bool:
+    """The doctor questions are the caregiver's own notes: never for a viewer
+    of this patient or a read-only builder key (#1496)."""
+    from oncofiles.persistent_oauth import builder_key_for_caller, viewer_grants_for_caller
+
+    return pid not in viewer_grants_for_caller() and builder_key_for_caller() is None
 
 
 async def visit_brief(
@@ -551,7 +586,8 @@ async def visit_brief(
     * ``imaging_conclusions``: radiologists' conclusions as printed;
     * ``planned``: planned dates from today on;
     * ``needs_review``: documents still waiting for a person's review;
-    * ``my_questions``: always empty, for the person's own questions.
+    * ``my_questions``: the caregiver's open doctor questions (own notes,
+      not facts); empty for a read-only share.
 
     Never add judgement or trend words to these values. ``unverified=true``
     items are unverified: say so. Every section is capped and says how many
@@ -578,7 +614,8 @@ async def visit_brief(
             "Admin callers must pass patient_slug=<slug>; there is no implicit admin patient scope."
         )
     pid = await _resolve_patient_id(patient_slug, ctx)
-    return _dump(await build_brief(_get_db(ctx), pid, since=since, institution=institution))
+    return _dump(await build_brief(_get_db(ctx), pid, since=since, institution=institution,
+                                   include_questions=_caregiver_view(pid)))  # fmt: skip
 
 
 def register(mcp):
