@@ -192,6 +192,20 @@ async def patient_allowed(db, patient_id: str | None) -> bool:
     return bool(patient and patient.is_active and (patient.slug or "").lower() in slugs)
 
 
+def allowed_patient_ids(patients) -> list[str]:
+    """Ids of the given (own) patients the feature serves (no DB;
+    ``/api/patients`` ``genetics_patients``, #1459): the card asks
+    ``GET /api/genetics`` only for these."""
+    if not enabled():
+        return []
+    slugs = allowed_slugs()
+    return [
+        p.patient_id
+        for p in patients
+        if p.is_active and (getattr(p, "slug", "") or "").lower() in slugs
+    ]
+
+
 def _now() -> datetime:
     return datetime.now(UTC)
 
@@ -579,4 +593,157 @@ async def overview(db, patient_id: str) -> dict:
             if latest
             else None
         ),
+    }
+
+
+# ── read side: the MCP tool and the dashboard card (#1458, #1459) ─────────
+
+NOTE = "Consumer DNA test result: a predisposition, not a diagnosis. Discuss with a doctor."
+NOTE_SK = "Výsledok spotrebiteľského DNA testu: predispozícia, nie diagnóza. Poraďte sa s lekárom."
+QUERY_MAX_CHARS = 100
+ITEM_KEYS = (
+    "provider",
+    "provider_code",
+    "title_printed",
+    "status",
+    "status_printed",
+    "status_label",
+    "category",
+    "first_seen",
+    "last_seen",
+    "new_since_last_import",
+    "changed_since_last_import",
+    "missing_in_last_import",
+)
+
+
+def filter_error(category: str | None, status: str | None, query: str | None) -> dict | None:
+    """A refusal (code + param) for a filter value outside the vocabulary, else None."""
+    if category is not None and category not in CATEGORIES:
+        return {"error": "invalid_value", "param": "category", "allowed": list(CATEGORIES)}
+    if status is not None and status not in STATUSES:
+        return {"error": "invalid_value", "param": "status", "allowed": list(STATUSES)}
+    if query is not None and len(query) > QUERY_MAX_CHARS:
+        return {"error": "too_long", "param": "query"}
+    return None
+
+
+def _day(iso: str | None) -> str | None:
+    return iso[:10] if iso else None
+
+
+def _labels(domain: str, code: str) -> dict:
+    from oncofiles import vocab
+
+    return {lang: vocab.label(domain, code, lang) for lang in ("sk", "en")}
+
+
+async def items(
+    db,
+    patient_id: str,
+    *,
+    category: str | None = None,
+    status: str | None = None,
+    query: str | None = None,
+) -> dict:
+    """THIS patient's results grouped by category (sequential reads).
+
+    Printed fields and codes only: never the sealed payload, an rsID or a
+    genotype. ``new_since_last_import`` / ``changed_since_last_import`` come
+    from the history of the provider's newest snapshot and are set only when
+    an earlier snapshot exists (a first import marks nothing as new);
+    ``missing_in_last_import`` = the newest snapshot no longer lists it (the
+    row stays, nothing is deleted). ``query`` matches ``title_printed``
+    case-insensitively (folded, diacritics ignored)."""
+    latest: dict[str, dict] = {}
+    changes: dict[str, dict[int, str]] = {}
+    earlier: dict[str, bool] = {}
+    for provider in PROVIDERS:
+        snap = await db.dtc_latest_snapshot(patient_id=patient_id, provider=provider)
+        if not snap:
+            continue
+        latest[provider] = snap
+        earlier[provider] = (
+            await db.dtc_provider_snapshot_count(patient_id=patient_id, provider=provider) > 1
+        )
+        changes[provider] = await db.dtc_snapshot_changes(
+            patient_id=patient_id, snapshot_id=int(snap["id"])
+        )
+    needle = fold(query) if query else ""
+    out: list[dict] = []
+    for row in await db.dtc_item_rows(patient_id=patient_id):
+        if category is not None and row["category"] != category:
+            continue
+        if status is not None and row["status"] != status:
+            continue
+        if needle and needle not in fold(row["title_printed"] or ""):
+            continue
+        provider = row["provider"]
+        snap = latest.get(provider)
+        change = changes.get(provider, {}).get(int(row["id"]))
+        has_earlier = earlier.get(provider, False)
+        out.append(
+            {
+                "provider": provider,
+                "provider_code": row["provider_code"],
+                "title_printed": row["title_printed"],
+                "status": row["status"],
+                "status_printed": row["status_printed"],
+                "status_label": _labels("dtc_status", row["status"]),
+                "category": row["category"],
+                "first_seen": _day(row["first_seen_at"]),
+                "last_seen": _day(row["last_seen_at"]),
+                "new_since_last_import": has_earlier and change == "new",
+                "changed_since_last_import": has_earlier and change == "changed",
+                "missing_in_last_import": bool(
+                    snap and int(row["last_seen_snapshot_id"]) != int(snap["id"])
+                ),
+            }
+        )
+    order = {c: i for i, c in enumerate(CATEGORIES)}
+    status_order = {s: i for i, s in enumerate(STATUSES)}
+    groups: dict[str, list[dict]] = {}
+    for item in out:
+        groups.setdefault(item["category"], []).append(item)
+    for group in groups.values():
+        group.sort(
+            key=lambda i: (
+                status_order.get(i["status"], 99),
+                fold(i["title_printed"] or ""),
+                i["provider_code"],
+            )
+        )
+    newest = max(latest.values(), key=lambda s: s["captured_at"]) if latest else None
+    return {
+        "note": NOTE,
+        "note_sk": NOTE_SK,
+        "filters": {"category": category, "status": status, "query": query},
+        "count": len(out),
+        "new_count": sum(1 for i in out if i["new_since_last_import"]),
+        "changed_count": sum(1 for i in out if i["changed_since_last_import"]),
+        "last_import": (
+            {
+                "provider": newest["provider"],
+                "captured_at": newest["captured_at"],
+                "imported_at": newest["imported_at"],
+            }
+            if newest
+            else None
+        ),
+        "groups": [
+            {"category": cat, "label": _labels("dtc_category", cat), "items": groups[cat]}
+            for cat in sorted(groups, key=lambda c: order.get(c, 99))
+        ],
+    }
+
+
+def card_payload(answer: dict) -> dict:
+    """The dashboard card's part of ``GET /api/genetics`` (#1459): the tool's
+    items as one flat list (the card groups them) plus the fixed note."""
+    return {
+        "items": [item for group in answer["groups"] for item in group["items"]],
+        "note": answer["note"],
+        "note_sk": answer["note_sk"],
+        "new_count": answer["new_count"],
+        "changed_count": answer["changed_count"],
     }
