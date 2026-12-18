@@ -123,7 +123,14 @@ from oncofiles.curated.reread_verify import date_printed
 # date in that header (``column_check``), else ``column_mismatch``. Any
 # ambiguity (cell counts differ, no such header, a date printed twice, the
 # evidence on several lines) adds no reason. Every other rule is unchanged.
-VERIFIER_VERSION = 11
+# v12 (#1495, maintainer decision 2026-12-18): a transcript value said in
+# words. The local model writes the number as digits ("value") and copies the
+# words it heard ("value_as_said"); when the digits are not in the evidence but
+# those words are (whole words, case-insensitive), the value is kept as a
+# number with ``value_as_spoken`` + ``value_source: spoken_words`` in the
+# metadata. No number-word list in code: the reading is the model's, and the
+# fact keeps ``spoken_transcript`` (never machine). Printed pages unchanged.
+VERIFIER_VERSION = 12
 
 # Document categories that ARE lab sheets: their printed report / issue date
 # is the result's date as the lab states it. On every other known category
@@ -948,6 +955,16 @@ def vocab_check(
 SPOKEN_REASON = "spoken_transcript"
 
 
+def _words_in(words: str, evidence: str) -> bool:
+    """``words`` occur in ``evidence`` as whole words (case-insensitive,
+    any whitespace between them)."""
+    parts = [re.escape(w) for w in words.lower().split() if w]
+    if not parts:
+        return False
+    pattern = r"\s+".join(parts)
+    return re.search(rf"(?<![^\W_]){pattern}(?![^\W_])", evidence.lower()) is not None
+
+
 def verify(  # noqa: PLR0912, PLR0915
     cand: dict,
     *,
@@ -1012,10 +1029,18 @@ def verify(  # noqa: PLR0912, PLR0915
         reasons.append(REASONING_CHANNEL_REASON)
 
     numeric = bool(_NUMERIC.fullmatch(value))
+    said = ws(cand.get("value_as_said")) if isinstance(cand.get("value_as_said"), str) else ""
+    spoken_words = None
     if numeric and source_reason == SPOKEN_REASON and "value_not_in_evidence" in reasons:
-        # a value said in words or as a range ("štyri celé dva", "okolo päť")
-        # is never turned into a number (#1495): the model's reading stays text
-        numeric = False
+        if said and _words_in(said, checked):
+            # a value said in words (#1495 v12): the local model wrote its
+            # digits and copied the words; the words must be in the evidence.
+            # The fact keeps spoken_transcript (never machine).
+            spoken_words = said
+            reasons = [r for r in reasons if r != "value_not_in_evidence"]
+        else:
+            # digits nobody said and no words to show for them stay text
+            numeric = False
     value_num = _num(value) if numeric else None
 
     # date
@@ -1111,6 +1136,9 @@ def verify(  # noqa: PLR0912, PLR0915
     meta: dict = {"verifier": VERIFIER_VERSION, "date_source": date_source,
                   "answer_source": cand.get("answer_source") or "content"}  # fmt: skip
     meta.update(date_meta)
+    if spoken_words:
+        meta["value_as_spoken"] = spoken_words
+        meta["value_source"] = "spoken_words"
     if column_ok:
         meta["column_checked"] = True  # a multi-day table row, its date's column (#1426)
     if matched in ("table_row", "kv_block"):  # counted: not found as one plain quote

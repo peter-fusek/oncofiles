@@ -65,6 +65,50 @@ def test_a_value_said_in_words_is_never_turned_into_a_number():
     )
 
 
+def test_the_model_s_digits_for_words_said_count_when_the_words_are_in_the_evidence():
+    """v12 (maintainer decision 2026-12-18, nothing hard-coded): the local model
+    writes the digits and copies the words it heard; the verifier only checks
+    that those words are in the evidence. The fact stays unverified."""
+    f = spoken(cand(value="4,2", value_as_said="štyri celé dva",
+                    evidence="CEA bolo minule okolo päť, teraz štyri celé dva"))  # fmt: skip
+    assert f["value_num"] == 4.2 and f["value_text"] is None
+    assert f["verification"] == "unverified"
+    reasons = f["metadata"]["unverified_reasons"]
+    assert "spoken_transcript" in reasons and "value_not_in_evidence" not in reasons
+    assert f["metadata"]["value_as_spoken"] == "štyri celé dva"
+    assert f["metadata"]["value_source"] == "spoken_words"
+
+
+def test_words_not_in_the_evidence_keep_the_value_text():
+    f = spoken(cand(value="4,2", value_as_said="štyri celé dva", evidence="CEA vám vyšlo"))
+    assert f["value_num"] is None and f["value_text"] == "4,2"
+    assert "value_as_spoken" not in f["metadata"]
+    # a part of a word is no word
+    f = spoken(cand(value="4", value_as_said="štyri", evidence="CEA je štyridsať"))
+    assert f["value_num"] is None
+
+
+def test_value_as_said_never_changes_a_printed_page():
+    f = verifier.verify(
+        cand(value="9", value_as_said="štyri celé dva", evidence="CEA štyri celé dva"),
+        page_text="CEA štyri celé dva", vocab=VOCAB, report_date=VISIT,
+    )  # fmt: skip
+    assert "value_as_spoken" not in f["metadata"]
+    assert "value_not_in_evidence" in f["metadata"]["unverified_reasons"]
+
+
+def test_the_transcript_request_asks_for_digits_and_the_words():
+    from oncofiles.curated import llm_extract
+
+    prompt = llm_extract.TRANSCRIPT_SYSTEM_PROMPT
+    assert '"value_as_said"' in prompt and "never turn it into digits" not in prompt
+    example = next(
+        f for _, _, facts in llm_extract.TRANSCRIPT_EXAMPLES for f in facts if f["value_as_said"]
+    )
+    assert example["value"].isdigit()
+    assert example["value_as_said"] in example["evidence"]
+
+
 def test_a_value_said_as_a_range_is_never_one_number():
     f = spoken(cand(value="5", evidence="CEA bolo minule okolo päť"))
     assert f["value_num"] is None and f["value_text"] == "5"
