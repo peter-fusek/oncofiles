@@ -151,6 +151,7 @@ async def test_a_job_setting_turns_the_crop_on_or_off(db, monkeypatch):
 
 
 def test_the_version_follows_the_switch():
-    assert lx.extractor_version(False) == lx.CLINICAL_V19 == "llm-clinical-v19"
-    assert lx.extractor_version(True) == lx.CLINICAL_V21 == "llm-clinical-v21"
-    assert lx.EXTRACTOR_VERSION == lx.CLINICAL_V19  # tests run without the env: v19 deployed
+    # #1473: v22 = v19 + the transcript request, v23 = v21 + the transcript request
+    assert lx.extractor_version(False) == lx.CLINICAL_V22 == "llm-clinical-v22"
+    assert lx.extractor_version(True) == lx.CLINICAL_V23 == "llm-clinical-v23"
+    assert lx.EXTRACTOR_VERSION == lx.CLINICAL_V22  # tests run without the env: no crop

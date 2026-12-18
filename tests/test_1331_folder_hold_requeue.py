@@ -15,6 +15,8 @@ Synthetic only: the invented README and transcript of
 
 from __future__ import annotations
 
+import pytest
+
 from oncofiles.curated import review_codes, transcript, video
 from oncofiles.curated.runner import (
     folder_hold_types,
@@ -37,6 +39,16 @@ from tests.test_transcript_document_type import (
     contract,
     talk,
 )
+
+
+@pytest.fixture(autouse=True)
+def _no_file_day_fallback(monkeypatch):
+    """These tests pin the rules before the last-resort file day (2026-12-17);
+    ``tests/test_transcript_date_stamp_file_day.py`` covers that rule."""
+    from oncofiles import config as _config
+
+    monkeypatch.setattr(_config, "TRANSCRIPT_FILE_DAY", False)
+
 
 PID = PRIMARY_TEST_UUID
 
@@ -140,7 +152,14 @@ def test_a_transcript_held_for_no_date_stays_parked_after_a_readme_change():
     [doc] = first.documents
     assert review_codes.codes_of(doc["reasons"]) == ["transcript_no_date"]
     reviewed = _memory(first)
-    assert reviewed == {text_review_key(src, d.items[src]["modified"], "nahravka.txt")}
+    assert reviewed == {
+        text_review_key(
+            src,
+            d.items[src]["modified"],
+            "nahravka.txt",
+            date_rule_held=transcript.DATE_RULE_VERSION,
+        )
+    }
 
     _touch_readme_elsewhere(d)
     assert probe(d, d.root, now=NOW, reviewed_text=reviewed).pending == {}

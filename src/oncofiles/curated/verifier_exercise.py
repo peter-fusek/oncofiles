@@ -310,6 +310,39 @@ def locate_pieces(index: PageIndex, pieces: list[str]) -> tuple[int, int] | None
     return None
 
 
+@dataclass(frozen=True)
+class SpokenEvidence:
+    evidence: str  # the cleaned quote; pieces joined by " ... "
+    pieces: list[str]  # one passage, or the verbatim pieces
+    places: list[tuple[int, int]]  # (first turn, last turn) of each place it is said
+
+
+def spoken_evidence(index: PageIndex, evidence: str) -> tuple[SpokenEvidence | None, str | None]:
+    """Where a cleaned quote (``clean_quote``) is said: one verbatim passage
+    of the spoken words, or up to ``MAX_EVIDENCE_PIECES`` verbatim pieces of
+    nearby turns joined by " ... " (``split_pieces`` / ``locate_pieces``).
+    ``(None, reason)`` when it is not: ``evidence_not_on_page`` (a paraphrase
+    included), ``evidence_not_located``, ``evidence_too_many_pieces`` or
+    ``evidence_piece_too_short``. Shared by the exercise verifier and the
+    clinical verifier's transcript path (#1473)."""
+    if index.on_page(evidence):
+        places = index.locate(evidence)
+        if not places:
+            return None, "evidence_not_located"
+        return SpokenEvidence(evidence, [evidence], places), None
+    pieces = split_pieces(evidence)
+    if len(pieces) < 2:
+        return None, "evidence_not_on_page"
+    if len(pieces) > MAX_EVIDENCE_PIECES:
+        return None, "evidence_too_many_pieces"
+    if any(len(p) < MIN_PIECE_CHARS for p in pieces):
+        return None, "evidence_piece_too_short"
+    span = locate_pieces(index, pieces)
+    if span is None:
+        return None, "evidence_not_on_page"
+    return SpokenEvidence(" ... ".join(pieces), pieces, [span]), None
+
+
 # ── the field rules ──────────────────────────────────────────────────────
 
 
@@ -381,24 +414,10 @@ def verify_item(cand: dict, *, index: PageIndex) -> Verdict:
     if len(evidence) > exercises.MAX_EVIDENCE:
         return Verdict(None, Counter({"evidence_too_long": 1}))
     offset = cand.get("offset_s")
-    pieces = [evidence]
-    if index.on_page(evidence):
-        places = index.locate(evidence)
-        if not places:
-            return Verdict(None, Counter({"evidence_not_located": 1}))
-    else:
-        pieces = split_pieces(evidence)
-        if len(pieces) < 2:
-            return Verdict(None, Counter({"evidence_not_on_page": 1}))
-        if len(pieces) > MAX_EVIDENCE_PIECES:
-            return Verdict(None, Counter({"evidence_too_many_pieces": 1}))
-        if any(len(p) < MIN_PIECE_CHARS for p in pieces):
-            return Verdict(None, Counter({"evidence_piece_too_short": 1}))
-        span = locate_pieces(index, pieces)
-        if span is None:
-            return Verdict(None, Counter({"evidence_not_on_page": 1}))
-        places = [span]
-        evidence = " ... ".join(pieces)
+    spoken, why = spoken_evidence(index, evidence)
+    if spoken is None:
+        return Verdict(None, Counter({why: 1}))
+    evidence, pieces, places = spoken.evidence, spoken.pieces, spoken.places
     if offset not in index.times:
         return Verdict(None, Counter({"offset_not_a_turn": 1}))
     ok: list[tuple[int, int]] = []
