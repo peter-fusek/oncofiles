@@ -112,6 +112,7 @@ VIEWER_TOOLS: frozenset[str] = frozenset(
         "document_text",
         "encounter_detail",
         "exercise_program",
+        "agent_rules",  # #1496: how an assistant works with this record (read)
         "fact_catalog",
         "fact_series",
         "fhir_capabilities",

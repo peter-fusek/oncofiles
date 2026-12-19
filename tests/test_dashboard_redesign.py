@@ -76,12 +76,11 @@ def test_requests_use_the_auth_header_helper():
 
 def test_no_new_inner_html_sinks():
     # dynamic DOM is built with createElement + textContent (XSS guard); the only
-    # innerHTML uses are the esc() safety net and the hard-coded i18n strings
+    # innerHTML use is the esc() safety net; data-html i18n strings are rebuilt
+    # node by node by renderI18nHtml (CodeQL js/xss-through-dom)
     lines = [ln.strip() for ln in JS.splitlines() if "innerHTML" in ln]
-    assert lines == [
-        "return d.innerHTML;",
-        "el.innerHTML = text;  // safe: only hardcoded i18n strings, no user input",
-    ]
+    assert lines == ["return d.innerHTML;"]
+    assert "function renderI18nHtml(el, text)" in JS
 
 
 # ── the document list ────────────────────────────────────────────────────

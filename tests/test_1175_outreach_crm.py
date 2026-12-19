@@ -135,6 +135,50 @@ async def test_verified_contact_needs_source_url_and_date(env):
     assert out["lead"]["contact"] is None
 
 
+async def test_verified_contact_from_a_received_email(env):
+    """Feedback 2026-12-15: a contact taken from a received e-mail counts as
+    verified with the Gmail message id as its source (no public URL)."""
+    lead = await _create(
+        env,
+        contact_source="Reply from the clinic",
+        contact_source_gmail_message_id="msg0009xyz",
+        contact_verified_date="2031-02-01",
+    )
+    assert lead["contact_status"] == "verified"
+    assert lead["contact"] == LEAD["contact"]
+    assert lead["contact_source_gmail_message_id"] == "msg0009xyz"
+    # the id alone, without a verified date, is not enough
+    out = _j(
+        await tools.outreach_upsert_lead(
+            env.ctx, lead={"contact_verified_date": None}, lead_id=lead["id"], expected_version=1
+        )
+    )
+    assert out["lead"]["contact_status"] == "needs_verification"
+    bad = _j(
+        await tools.outreach_upsert_lead(
+            env.ctx, lead={"contact_source_gmail_message_id": "not a gmail id!"},
+            lead_id=lead["id"], expected_version=2,
+        )
+    )  # fmt: skip
+    assert bad == {"error": "invalid_value", "field": "contact_source_gmail_message_id",
+                   "detail": "a Gmail id"}  # fmt: skip
+
+
+async def test_second_opinion_tumor_board_and_linkedin(env):
+    for i, kind in enumerate(("second_opinion", "tumor_board"), start=1):
+        lead = await _create(env, external_id=f"O-1{i}", lead_type=kind, channel="linkedin")
+        assert lead["lead_type"] == kind
+        assert lead["channel"] == "linkedin"
+    msg = _j(
+        await tools.outreach_add_message(
+            env.ctx, lead_id="O-11",
+            message={"external_id": "K-11", "message_date": "2031-03-02",
+                     "direction": "sent", "channel": "linkedin"},
+        )
+    )  # fmt: skip
+    assert msg["message"]["channel"] == "linkedin"
+
+
 # ── optimistic locking ────────────────────────────────────────────────────
 
 
@@ -348,6 +392,11 @@ async def test_summary_due_and_list(env):
     by_ext = {lead["external_id"]: lead for lead in summary["leads"]}
     assert by_ext["O-01"]["last_message"]["external_id"] == "K-02"
     assert by_ext["O-02"]["last_message"] is None
+    # one call for the dashboard: the draft and the full message history
+    assert [m["external_id"] for m in by_ext["O-01"]["messages"]] == ["K-01", "K-02"]
+    assert by_ext["O-01"]["messages_omitted"] == 0
+    assert by_ext["O-02"]["messages"] == []
+    assert "draft_subject" in by_ext["O-01"] and "draft_text" in by_ext["O-01"]
     due = _j(await tools.outreach_due(env.ctx, until="2031-04-01"))
     assert [d["external_id"] for d in due["due"]] == ["O-01"]
     due_all = _j(await tools.outreach_due(env.ctx, until="2031-06-01"))

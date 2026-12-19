@@ -93,9 +93,11 @@ _TOOL_MODULES = (
     "prompt_log",
     "integrations",
     "outreach",
+    "care_workspace",
     "exercises",
     "exercise_extract",
     "visit_brief",
+    "genetics",
     "exercise_videos",
     "artifacts",
 )

@@ -189,6 +189,7 @@ EXAMPLE_CATEGORY = {
     lx._EX9: "imaging",
     lx._EX10: "referral",  # #1104: a request restating history
     lx._EX11: "imaging",  # #1104 v15: a radiology report naming its examination in the header
+    lx._EX14: "imaging",  # a request date above, the finding date below the heading
     lx._EX12: "discharge",  # #1158: physical examination, endoscopy, a slash-dated CT block
 }
 
@@ -200,7 +201,7 @@ async def test_every_worked_example_verifies_as_machine(db):
         category = EXAMPLE_CATEGORY.get(page, "genetics")  # the general pages: GEX3 genetics
         for kind, raws in answer.items():
             for raw in raws:
-                cand, why = lx.normalize_item(kind, raw)
+                cand, why = lx.normalize_item(kind, raw, lx.ONCOLOGY)  # same extras in both (#1447)
                 assert why is None
                 item = vc.verify_item(
                     {**cand, "page_number": 1}, page_text=page, vocab=vocab,

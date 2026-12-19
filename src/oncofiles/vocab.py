@@ -466,6 +466,12 @@ _SPECS: dict[str, _Spec] = {
     "patient_member_role": _from("oncofiles.database._members", "MEMBER_ROLES"),
     "patient_member_status": _from("oncofiles.database._members", "MEMBER_STATUSES"),
     "patient_member_mail_kind": _from("oncofiles.database._members", "MEMBER_MAIL_KINDS"),
+    # care workspace (#1496)
+    "care_item_status": _from("oncofiles.care_workspace", "STATUSES"),
+    "care_actor": _from("oncofiles.care_workspace", "ACTORS"),
+    "care_area": _from("oncofiles.care_workspace", "AREAS"),
+    "care_event_action": _from("oncofiles.care_workspace", "EVENT_ACTIONS"),
+    "care_question_status": _from("oncofiles.care_workspace", "QUESTION_STATUSES"),
     # outreach CRM (#1175)
     "outreach_stage": _from("oncofiles.outreach", "STAGES"),
     "outreach_waiting_on": _from("oncofiles.outreach", "WAITING_ON"),
@@ -483,6 +489,11 @@ _SPECS: dict[str, _Spec] = {
     "exercise_source_role": _from("oncofiles.exercises", "SOURCE_ROLES"),
     # artifact registry (#1408)
     "artifact_status": _from("oncofiles.artifacts", "STATUSES"),
+    # direct-to-consumer genetics (#1455, personal use)
+    "dtc_provider": _from("oncofiles.dtc_genetics", "PROVIDERS"),
+    "dtc_status": _from("oncofiles.dtc_genetics", "STATUSES"),
+    "dtc_category": _from("oncofiles.dtc_genetics", "CATEGORIES"),
+    "dtc_history_change": _from("oncofiles.database._dtc_genetics", "HISTORY_CHANGES"),
 }
 
 # (table, column) → domain. Every enum-like column is here, in
@@ -594,6 +605,13 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("patient_members", "status"): "patient_member_status",
     ("patient_member_mails", "kind"): "patient_member_mail_kind",
     ("patient_members", "mail_lang"): "language",
+    ("agent_rules", "status"): "care_item_status",
+    ("agent_rules", "updated_via"): "care_actor",
+    ("doctor_questions", "status"): "care_question_status",
+    ("doctor_questions", "updated_via"): "care_actor",
+    ("care_events", "area"): "care_area",
+    ("care_events", "action"): "care_event_action",
+    ("care_events", "actor"): "care_actor",
     ("outreach_leads", "stage"): "outreach_stage",
     ("outreach_leads", "waiting_on"): "outreach_waiting_on",
     ("outreach_leads", "lead_type"): "outreach_lead_type",
@@ -613,11 +631,18 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("exercise_sources", "role"): "exercise_source_role",
     ("artifacts", "status"): "artifact_status",
     ("artifacts", "client_kind"): "mcp_client_kind",
+    ("genetic_test_snapshots", "provider"): "dtc_provider",
+    ("genetic_predispositions", "provider"): "dtc_provider",
+    ("genetic_predispositions", "status"): "dtc_status",
+    ("genetic_predispositions", "category"): "dtc_category",
+    ("genetic_predisposition_history", "change"): "dtc_history_change",
 }
 
 # Codes used as keys into a reference table or an external code system that this
 # registry does not enumerate (rule 4: fine when stable and controlled).
 REFERENCE_CODE_COLUMNS: dict[tuple[str, str], str] = {
+    ("genetic_predispositions", "provider_code"): "the DTC provider's own result code "
+    "(#1455; upper-case letters, digits, underscores), an open set per provider",
     ("fact_codes", "code"): "primary key of the fact-code reference table (seeded by migrations)",
     ("clinical_records", "code"): "fact_codes.code (no FK yet; legacy, see conventions doc)",
     ("codings", "code"): "a code in the system named by codings.system (ICD-10, LOINC, HGVS …)",
@@ -1168,6 +1193,51 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "active": ("Aktívna", "Active"),
         "archived": ("Archivovaná", "Archived"),
     },
+    "dtc_provider": {"dnaera": ("DNAera", "DNAera")},
+    "dtc_status": {
+        "variant_found": ("Variant nájdený", "Variant found"),
+        "variant_not_found": ("Variant nenájdený", "Variant not found"),
+        "other": ("Iný výsledok", "Other result"),
+    },
+    "dtc_category": {
+        "health_risk": ("Zdravotné predispozície", "Health predispositions"),
+        "carrier_status": ("Nosičstvo", "Carrier status"),
+        "drug_response": ("Reakcia na lieky", "Drug response"),
+        "traits": ("Vlastnosti", "Traits"),
+        "wellness": ("Životný štýl", "Wellness"),
+        "ancestry": ("Pôvod", "Ancestry"),
+        "other": ("Iné", "Other"),
+    },
+    "dtc_history_change": {
+        "new": ("Nový", "New"),
+        "changed": ("Zmenený", "Changed"),
+        "unchanged": ("Bez zmeny", "Unchanged"),
+        "missing": ("Chýba v novom importe", "Missing in the new import"),
+    },
+    "care_item_status": {
+        "active": ("Platné", "Active"),
+        "archived": ("Archivované", "Archived"),
+    },
+    "care_actor": {
+        "agent": ("Asistent", "Assistant"),
+        "dashboard": ("Dashboard", "Dashboard"),
+        "chat": ("Chat", "Chat"),
+    },
+    "care_area": {
+        "agent_rules": ("Pravidlá pre asistenta", "Agent rules"),
+        "doctor_questions": ("Otázky pre lekára", "Questions for the doctor"),
+    },
+    "care_question_status": {
+        "open": ("Otvorená", "Open"),
+        "partly_answered": ("Čiastočne zodpovedaná", "Partly answered"),
+        "answered": ("Zodpovedaná", "Answered"),
+        "archived": ("Archivovaná", "Archived"),
+    },
+    "care_event_action": {
+        "created": ("Vytvorené", "Created"),
+        "updated": ("Upravené", "Updated"),
+        "archived": ("Archivované", "Archived"),
+    },
     "outreach_stage": {
         "candidate": ("Kandidát", "Candidate"),
         "proposed": ("Návrh na schválenie", "Proposed for approval"),
@@ -1189,6 +1259,8 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "manufacturer": ("Výrobca", "Manufacturer"),
         "expert": ("Odborník", "Expert"),
         "home_centre": ("Domovské centrum", "Home centre"),
+        "second_opinion": ("Druhý názor", "Second opinion"),
+        "tumor_board": ("Onkologická komisia (tumor board)", "Tumour board"),
     },
     "outreach_channel": {
         "email": ("E-mail", "E-mail"),
@@ -1197,6 +1269,7 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "letter": ("List", "Letter"),
         "in_person": ("Osobne", "In person"),
         "video_call": ("Videohovor", "Video call"),
+        "linkedin": ("LinkedIn", "LinkedIn"),
         "other": ("Iné", "Other"),
     },
     "outreach_contact_status": {
@@ -1339,6 +1412,9 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "digest": ("Prehľad spracovania", "Processing digest"),
         "attention": ("Dokumenty na kontrolu", "Documents to review"),
         "reauth": ("Znova pripojiť Google Drive", "Reconnect Google Drive"),
+        "nudge_drive": ("Pripomienka: pripojiť Drive", "Reminder: connect Drive"),
+        "nudge_documents": ("Pripomienka: prvé dokumenty", "Reminder: first documents"),
+        "nudge_ask": ("Pripomienka: spýtať sa", "Reminder: ask a question"),
     },
     "patient_member_role": {
         "viewer": ("Len na čítanie", "Read-only"),

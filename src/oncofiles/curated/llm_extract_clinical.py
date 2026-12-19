@@ -47,7 +47,7 @@ from dataclasses import dataclass
 from functools import partial
 
 from oncofiles import cloud_guard
-from oncofiles.curated import llm
+from oncofiles.curated import llm, verifier_clinical
 from oncofiles.curated import llm_extract_call as xcall
 from oncofiles.curated.llm_extract import _text
 from oncofiles.curated.llm_extract_call import AnswerError, PageResult
@@ -173,14 +173,50 @@ from oncofiles.database._facts import LLM_CLINICAL_FAMILY
 # (read once at import, so a container restart applies it; only the exact
 # value ``true`` turns it on). ``EXTRACTOR_VERSION`` follows the env, so every
 # stored row names the request that produced it.
+# v22 / v23 (#1473): a visit transcript (category transcript) is read with its
+# own request ("transcript" profile): turn lines "[hh:mm:ss] Speaker N: words"
+# (``verifier_exercise.model_text``), split by whole turns with the previous
+# turns as Context (``TRANSCRIPT_DENSITY``), worked examples of invented Slovak
+# dialogue, evidence of one verbatim passage or up to four verbatim pieces
+# joined by " ... ", a relative time said as words in ``when_as_spoken`` and
+# never a computed day. Every other request is unchanged byte for byte; v22 is
+# v19 plus the transcript request, v23 is v21 plus the transcript request.
 CLINICAL_V19 = "llm-clinical-v19"
 CLINICAL_V21 = "llm-clinical-v21"
+CLINICAL_V22 = "llm-clinical-v22"
+CLINICAL_V23 = "llm-clinical-v23"
+# v24 / v25 (#1447): the oncology and general requests ask a biomarker's
+# "specimen_as_printed" and "method_evidence" (the printed line naming its
+# method / specimen, e.g. the method
+# heading above a result table) and say that a table row is quoted whole, a
+# variant is one printed form and a result is copied with its inflection;
+# worked example 6 is an NGS result table. v24 is v22 with that change, v25 is
+# v23 with it; the imaging, examination and transcript requests are unchanged.
+CLINICAL_V24 = "llm-clinical-v24"
+CLINICAL_V25 = "llm-clinical-v25"
+# v26 / v27 (#1447 follow-up, production dry preview 2026-12-18): the result
+# rule says "result_as_printed" holds only words inside the item's evidence (a
+# tier or classification printed on another line stays out). v26 is v24 with
+# that sentence, v27 is v25 with it; only the oncology and general requests.
+# They also ask the "specimen" / "method" codes (the model reads the printed
+# words into a code; no word lists in code, maintainer direction 2026-12-18).
+CLINICAL_V26 = "llm-clinical-v26"
+CLINICAL_V27 = "llm-clinical-v27"
+# v28 / v29 (production dry preview of a CT report, 2026-12-18): the
+# examination request says a request / referral date above the heading is
+# never the examination date, and the date of the result block that follows
+# (a "Nález <date> <time>" line, also several lines below the heading) is;
+# worked example 3. v28 is v26 with that request, v29 is v27 with it; every
+# other request is unchanged.
+CLINICAL_V28 = "llm-clinical-v28"
+CLINICAL_V29 = "llm-clinical-v29"
 IMAGING_CROP_DEFAULT = os.environ.get("LLM_CLINICAL_IMAGING_CROP", "").strip().lower() == "true"
 
 
 def extractor_version(imaging_crop: bool) -> str:
-    """The version of the request with or without the v21 imaging crop."""
-    return CLINICAL_V21 if imaging_crop else CLINICAL_V19
+    """The version of the request with or without the v21 imaging crop (both
+    with the v22 transcript request, #1473, and the v24 biomarker rules, #1447)."""
+    return CLINICAL_V29 if imaging_crop else CLINICAL_V28
 
 
 EXTRACTOR_VERSION = extractor_version(IMAGING_CROP_DEFAULT)
@@ -253,6 +289,8 @@ IMAGING_REPORT = "imaging_report"
 # the report's own examination, asked once per imaging document on the head of
 # its first page (#1104 v16): a request, never a document profile
 EXAMINATION = "examination"
+# a visit transcript (speech to text, #1473): its own request on turn lines
+TRANSCRIPT = "transcript"
 PROFILE_KINDS: dict[str, tuple[str, ...]] = {
     ONCOLOGY: (
         "diagnoses", "biomarkers", "treatment_courses", "cycles", "medications", "procedures",
@@ -267,7 +305,23 @@ PROFILE_KINDS: dict[str, tuple[str, ...]] = {
     # report's own examination is the separate "examination" request
     IMAGING_REPORT: ("lesions", "findings", "conclusions"),
     EXAMINATION: ("examinations",),
+    # what a visit transcript can say and the verifier can check (#1473): no
+    # imaging lesions (a size heard in a conversation has no examination line)
+    TRANSCRIPT: (
+        "diagnoses", "biomarkers", "treatment_courses", "cycles", "medications", "procedures",
+        "planned",
+    ),
 }  # fmt: skip
+# fields only one request asks for (#1473): a transcript says a time relatively
+# ("o dva týždne"); it is copied as said and never turned into a day
+PROFILE_EXTRA_FIELDS: dict[str, dict[str, tuple[str, ...]]] = {
+    # #1447: the specimen a biomarker was measured on, and the printed line
+    # naming its method / specimen when it stands apart from the result (a
+    # method heading above a result table)
+    ONCOLOGY: {"biomarkers": ("specimen_as_printed", "specimen", "method", "method_evidence")},
+    GENERAL: {"biomarkers": ("specimen_as_printed", "specimen", "method", "method_evidence")},
+    TRANSCRIPT: {"cycles": ("when_as_spoken",), "planned": ("when_as_spoken",)},
+}
 # what the examination request reads (#1104 v17): a whole page (front matter
 # dropped), cut at a line boundary after this many characters; at most this
 # many pages are tried until one yields the report's verified examination
@@ -295,6 +349,21 @@ MAX_FINDINGS_PER_SPLIT_PAGE = 80
 # one timeout each). About a dozen items per part fit the answer budget.
 IMAGING_DENSITY = xcall.DensitySplit(per_chunk=10, proactive_over=30, max_chunks=6, by_lines=True)
 IMAGING_PROFILES = frozenset({"imaging", "imaging_report"})
+# the document category of a visit transcript (``curated.transcript.CATEGORY``)
+TRANSCRIPT_CATEGORIES = frozenset({"transcript"})
+# A transcript is read in parts of whole turns (#1473, as the exercise
+# extractor, #1353): one model line per turn, each later part with the
+# previous turns as Context (a drug is often named in one turn and dosed in
+# the next ones).
+TRANSCRIPT_DENSITY = xcall.DensitySplit(
+    per_chunk=40, proactive_over=60, max_chunks=8, by_lines=True, tail_context=4
+)
+
+
+def fields_of(kind: str, profile: str | None = None) -> tuple[str, ...]:
+    """The fields of one kind in one request (``KINDS`` plus the request's
+    own, ``PROFILE_EXTRA_FIELDS``)."""
+    return KINDS[kind] + PROFILE_EXTRA_FIELDS.get(profile or "", {}).get(kind, ())
 
 
 # ── raw genotype data: never sent to the model (#815 infra review, P0) ──
@@ -307,7 +376,10 @@ def profile_for(patient_type: str | None, category: str | None) -> str:
     patient or a vaccination / preventive / dental document,
     ``imaging_report`` for an imaging report (#1104 v15), else oncology
     (``page_profiles`` adds the imaging request to an oncology page that
-    carries an imaging block)."""
+    carries an imaging block). A visit transcript is ``transcript`` for any
+    patient type (#1473)."""
+    if (category or "") in TRANSCRIPT_CATEGORIES:
+        return TRANSCRIPT
     if (patient_type or ONCOLOGY) == GENERAL or (category or "") in GENERAL_CATEGORIES:
         return GENERAL
     if (category or "") in IMAGING_CATEGORIES:
@@ -575,6 +647,21 @@ def head_of(text: str) -> str:
     return body[: cut if cut > 0 else HEAD_MAX_CHARS]
 
 
+def exam_page_diag(number: int, items: list[dict], *, ok: bool = False) -> dict:
+    """One examination request's page in the preview diagnostics (codes and
+    counts only): how many items it answered, why the first holds no
+    verified examination (``exam_request_code``) and, when the verifier tried
+    to date it from the report's header or report date, why that took
+    nothing (``report_date_rescue``)."""
+    reason = "ok" if ok else exam_request_code(items)
+    out: dict = {"page": number, "answered": len(items), "reason": reason}
+    if items:
+        why = (items[0].get("derived") or {}).get("report_date_rescue")
+        if why:
+            out["report_date_rescue"] = why
+    return out
+
+
 def exam_request_code(items: list[dict]) -> str:
     """Why an examination request's verified items hold no examination of
     the report (#1104 v17 preview diagnostics; codes only)."""
@@ -596,6 +683,9 @@ ENUMS: dict[tuple[str, str], tuple[str, ...]] = {
     ("planned", "what"): ("cycle", "imaging", "visit", "other"),
     ("findings", "presence"): ("present", "absent"),
     **{(kind, "context"): CONTEXTS for kind in EXAM_KINDS},
+    # #1447 v26: the model reads the printed specimen / method into a code
+    ("biomarkers", "specimen"): verifier_clinical.SPECIMENS,
+    ("biomarkers", "method"): verifier_clinical.METHODS,
 }
 # an unknown enum value becomes this (None: left empty)
 ENUM_FALLBACK = {("procedures", "type"): "other", ("planned", "what"): "other"}
@@ -614,7 +704,9 @@ def _required(kind: str, item: dict) -> bool:
         "procedures": bool(g("description_as_printed")),
         "examinations": bool(g("exam_as_printed")),
         "lesions": bool(g("lesion_as_printed")) and bool(g("size_as_printed")),
-        "planned": bool(g("description_as_printed")) and bool(g("date_as_printed")),
+        # a transcript's planned item may hold only a relative time (#1473)
+        "planned": bool(g("description_as_printed"))
+        and bool(g("date_as_printed") or g("when_as_spoken")),
         "vaccinations": bool(g("vaccine_as_printed")),
         "allergies": bool(g("substance_as_printed")),
         "screenings": bool(g("test_as_printed")),
@@ -630,7 +722,7 @@ def _field_schema(kind: str, field: str) -> dict:
     return {"type": ["string", "null"]}
 
 
-def _schema(kinds: tuple[str, ...]) -> dict:
+def _schema(kinds: tuple[str, ...], profile: str | None = None) -> dict:
     return {
         "type": "object",
         "additionalProperties": False,
@@ -641,9 +733,9 @@ def _schema(kinds: tuple[str, ...]) -> dict:
                 "items": {
                     "type": "object",
                     "additionalProperties": False,
-                    "required": [*KINDS[kind], "evidence"],
+                    "required": [*fields_of(kind, profile), "evidence"],
                     "properties": {
-                        **{f: _field_schema(kind, f) for f in KINDS[kind]},
+                        **{f: _field_schema(kind, f) for f in fields_of(kind, profile)},
                         "evidence": {"type": "string"},
                     },
                 },
@@ -653,20 +745,24 @@ def _schema(kinds: tuple[str, ...]) -> dict:
     }
 
 
-def _response_format(kinds: tuple[str, ...]) -> dict:
+def _response_format(kinds: tuple[str, ...], profile: str | None = None) -> dict:
     return {
         "type": "json_schema",
-        "json_schema": {"name": "page_clinical_facts", "strict": True, "schema": _schema(kinds)},
-    }
+        "json_schema": {
+            "name": "page_clinical_facts", "strict": True, "schema": _schema(kinds, profile),
+        },
+    }  # fmt: skip
 
 
-SCHEMA = _schema(PROFILE_KINDS[ONCOLOGY])
-RESPONSE_FORMAT = _response_format(PROFILE_KINDS[ONCOLOGY])
-RESPONSE_FORMATS = {p: _response_format(kinds) for p, kinds in PROFILE_KINDS.items()}
+SCHEMA = _schema(PROFILE_KINDS[ONCOLOGY], ONCOLOGY)
+RESPONSE_FORMAT = _response_format(PROFILE_KINDS[ONCOLOGY], ONCOLOGY)
+RESPONSE_FORMATS = {p: _response_format(kinds, p) for p, kinds in PROFILE_KINDS.items()}
 
 
 def _item(kind: str, **values) -> dict:
-    return {**dict.fromkeys(KINDS[kind]), **values}
+    """A worked-example item of a printed document (the oncology and general
+    requests add the same fields, ``PROFILE_EXTRA_FIELDS``)."""
+    return {**dict.fromkeys(fields_of(kind, ONCOLOGY)), **values}
 
 
 _EXAMPLE_KINDS = (*ONCOLOGY_DOCUMENT_KINDS, "examinations")
@@ -727,6 +823,17 @@ _EX5 = "\n".join([
 ])  # fmt: skip
 _EX5_LINES = _EX5.splitlines()
 _EX6 = "Pacientka bez ťažkostí, kontrola o 3 mesiace."
+# #1447: a result table under its method heading: each row is one result,
+# quoted whole; the method comes from the heading line (method_evidence)
+_EX13 = "\n".join([
+    "Molekulovo-genetické vyšetrenie nádorového tkaniva",
+    "Metóda: NGS panel, materiál: nádorové tkanivo (FFPE)",
+    "| Gén | Variant | Proteín | VAF | Hodnotenie |",
+    "|---|---|---|---|---|",
+    "| KRAS | c.34G>A | p.G12S | 31 % | patogénny variant |",
+    "| BRAF | - | - | - | variant nezistený |",
+])  # fmt: skip
+_EX13_LINES = _EX13.splitlines()
 # #1104: a visit report quoting a CT block: the heading names the examination
 # and its date, the findings stand lines below it (context quoted_examination)
 _EX7 = "\n".join([
@@ -780,6 +887,18 @@ _EX11 = "\n".join([
     "Záver: regresia ložiska v pečeni.",
 ])  # fmt: skip
 _EX11_LINES = _EX11.splitlines()
+# a requested CT: the request's date stands above the heading, the result's
+# date on the finding line below it (production dry preview 2026-12-18)
+_EX14 = "\n".join([
+    "Požiadavka zo dňa 3.9.2033 09:40",
+    "Ambulancia klinickej onkológie",
+    "CT - CT brucha a panvy",
+    "Klinické údaje: kontrola po liečbe",
+    "Nález 24.9.2033 11:05",
+    "CT BP, KL i.v.",
+    "Pečeň bez ložísk.",
+])  # fmt: skip
+_EX14_LINES = _EX14.splitlines()
 # #1158: a discharge report's physical examination (palpation lines) and an
 # endoscopy are not imaging; a slash-dated CT header anchors its "- " bullets
 _EX12 = "\n".join([
@@ -830,7 +949,7 @@ EXAMPLES: list[tuple[str, dict]] = [
             _item("biomarkers", marker_as_printed="NRAS", result_as_printed="wild-type",
                   evidence=_EX1_LINES[3]),
             _item("biomarkers", marker_as_printed="MSI", result_as_printed="MSS",
-                  method_as_printed="PCR", evidence=_EX1_LINES[3]),
+                  method_as_printed="PCR", method="pcr", evidence=_EX1_LINES[3]),
         ],
         treatment_courses=[
             _item("treatment_courses", regimen_as_printed="mFOLFOX6", line_as_printed="1. línia",
@@ -903,7 +1022,7 @@ EXAMPLES: list[tuple[str, dict]] = [
         ],
         biomarkers=[
             _item("biomarkers", marker_as_printed="MMR", result_as_printed="pMMR",
-                  method_as_printed="IHC", evidence=_EX3_LINES[4]),
+                  method_as_printed="IHC", method="ihc", evidence=_EX3_LINES[4]),
             _item("biomarkers", marker_as_printed="HER2", result_as_printed="negatívny",
                   evidence=_EX3_LINES[4]),
         ],
@@ -1047,6 +1166,11 @@ EXAMPLES: list[tuple[str, dict]] = [
                   presence="present", **_EX10_CT, evidence=_EX10_LINES[1]),
         ],
     )),
+    (_EX14, _answer(  # the examination's date is the finding line's, not the request's
+        examinations=[
+            _examination("CT - CT brucha a panvy", "24.9.2033", _EX14_LINES[4], _EX14_LINES[2]),
+        ],
+    )),
     (_EX11, _answer(  # a radiology report: its examination once, its items without exam fields
         examinations=[
             _examination("MR pečene s k.l.", "6.5.2032", _EX11_LINES[1], _EX11_LINES[0]),
@@ -1080,6 +1204,19 @@ EXAMPLES: list[tuple[str, dict]] = [
                   presence="absent", **_EX12_CT, evidence=_EX12_LINES[5]),
             _item("findings", site_as_printed="obličky", finding_as_printed="bez dilatácie",
                   presence="absent", **_EX12_CT, evidence=_EX12_LINES[6]),
+        ],
+    )),
+    (_EX13, _answer(
+        biomarkers=[
+            _item("biomarkers", marker_as_printed="KRAS", variant_as_printed="c.34G>A",
+                  result_as_printed="patogénny variant", method_as_printed="NGS", method="ngs",
+                  specimen_as_printed="nádorové tkanivo (FFPE)", specimen="tumour_tissue",
+                  method_evidence=_EX13_LINES[1],
+                  evidence=_EX13_LINES[4]),
+            _item("biomarkers", marker_as_printed="BRAF", result_as_printed="variant nezistený",
+                  method_as_printed="NGS", method="ngs",
+                  specimen_as_printed="nádorové tkanivo (FFPE)", specimen="tumour_tissue",
+                  method_evidence=_EX13_LINES[1], evidence=_EX13_LINES[5]),
         ],
     )),
 ]  # fmt: skip
@@ -1242,7 +1379,11 @@ the main tumour, "metastasis" for a secondary site, else "other"), "site_as_prin
 - biomarkers (tissue or genetic tests): "marker_as_printed" (gene or marker such as KRAS, NRAS, \
 BRAF, MSI, MMR, HER2, PD-L1), "variant_as_printed" (e.g. HGVS), "result_as_printed" (mutácia, \
 wild-type, negatívny, MSS, pMMR, ...), "method_as_printed" (PCR, NGS, IHC, ...), \
-"date_as_printed".
+"specimen_as_printed" (nádorové tkanivo, kostná dreň, krv, ...), "specimen" (its code: \
+tumour_tissue, bone_marrow, peripheral_blood or other), "method" (the code of \
+"method_as_printed": ngs, pcr, fish, cytogenetics, ihc or other), "method_evidence" (the \
+printed line naming the method or specimen when outside the evidence, e.g. a table heading; \
+else null), "date_as_printed".
 - treatment_courses: "regimen_as_printed" (each regimen once), "line_as_printed", \
 "intent_as_printed", "start_date_as_printed", "end_date_as_printed".
 - cycles: "regimen_as_printed", "cycle_as_printed" (e.g. "5. cyklus", "C3"), \
@@ -1268,7 +1409,13 @@ imaging findings (read separately), birth dates, names, identifiers, addresses a
 4. A postponed cycle with its new date goes to "cycles" only, not to "planned".
 5. A regimen named on the page is listed once in "treatment_courses", also when only one of \
 its cycles is mentioned.
-6. A page without such facts gives seven empty lists.
+6. A result table (example 6): a biomarker's evidence is its WHOLE row as printed, every cell \
+with its "|"; "variant_as_printed" is ONE printed form (cDNA, else protein), never several. An \
+evidence is one passage: never join two with " ... ".
+7. Copy result and diagnosis words exactly as printed, inflection included, never a base form. \
+"result_as_printed" holds only words inside the item's evidence; a tier or classification \
+printed on another line stays out.
+8. A page without such facts gives seven empty lists.
 """
 
 # The imaging request (#1104 v14): lesions, findings, conclusions and the
@@ -1385,8 +1532,8 @@ blocks. The text is OCR text, mostly Slovak or Czech.
 
 Answer with ONLY a JSON object with one list, "examinations", possibly empty. An item: \
 "exam_as_printed" (the examination's name as printed, e.g. "CT hrudníka a brucha"), \
-"exam_date_as_printed" (its date as printed, a day or a month, from the examination-date line \
-or the title; null when no date stands on or right below the heading: return the item anyway), \
+"exam_date_as_printed" (its date as printed, a day or a month, from the examination-date line, \
+the title or the result line; null when the page prints none: return the item anyway), \
 "date_evidence" (the one line printing that date) and \
 "evidence" (the line printing the name), each copied character for character.
 
@@ -1396,7 +1543,10 @@ Rules:
 report was written or signed, a comparison date or a birth date; not printed → null.
 3. Only the examination this report reports; an earlier examination it compares with is not \
 one. A report of two examinations lists both.
-4. A text naming no examination gives an empty list.
+4. A request or referral date (a line such as "Požiadavka zo dňa ...") is never the \
+examination date. When the heading prints no date, the date of the result that follows (a line \
+such as "Nález <date> <time>", also several lines below the heading) is (example 3).
+5. A text naming no examination gives an empty list.
 """
 
 
@@ -1422,7 +1572,11 @@ allergic to), "reaction_as_printed", "date_as_printed".
 variant, tumour marker): "marker_as_printed" (gene or marker such as CYP2C19, HFE, CFTR, APOE, \
 Faktor V Leiden), "variant_as_printed" (e.g. HGVS or star alleles), "result_as_printed" \
 (heterozygot, negatívny, intermediárny metabolizátor, ...), "method_as_printed", \
-"date_as_printed".
+"specimen_as_printed" (nádorové tkanivo, kostná dreň, krv, ...), "specimen" (its code: \
+tumour_tissue, bone_marrow, peripheral_blood or other), "method" (the code of \
+"method_as_printed": ngs, pcr, fish, cytogenetics, ihc or other), "method_evidence" (the \
+printed line naming the method or specimen when outside the evidence, e.g. a table heading; \
+else null), "date_as_printed".
 - medications: "drug_as_printed", "dose_as_printed" (the number only), "unit_as_printed" \
 (mg, mg/kg, ...), "route_as_printed" (i.v., p.o., ...), "start_date_as_printed", \
 "end_date_as_printed", "status" ("administered", "prescribed" or "mentioned"), \
@@ -1444,7 +1598,192 @@ item's evidence (more than two lines from the value) stays null.
 3. Skip laboratory values, birth dates, names, identifiers, addresses and phone numbers.
 4. A vaccination goes to "vaccinations" only and a screening or preventive examination to \
 "screenings" only, never also to "procedures". A future date goes to "planned" only.
-5. A page without such facts gives eight empty lists.
+5. A result table: the evidence of a biomarker is its WHOLE row as printed, every cell with its \
+"|"; "variant_as_printed" is ONE printed form, never several joined. An evidence is one \
+passage: never join two with " ... ".
+6. Copy result and diagnosis words exactly as printed, inflection included, never a base form. \
+"result_as_printed" holds only words inside the item's evidence; a tier or classification \
+printed on another line stays out.
+7. A page without such facts gives eight empty lists.
+"""
+
+
+# ── visit transcripts (#1473): invented Slovak dialogue, years 2027+ ─────
+# One line per speaker turn, as the model reads a transcript
+# (``verifier_exercise.model_text``); invented drug and regimen names only.
+_TEX1 = "\n".join([
+    "[00:02:05] Speaker 1: Takže pokračujeme v liečbe KALTREM, je to prvá línia.",
+    "[00:02:12] Speaker 2: A dnes dostanem ďalšiu dávku?",
+    "[00:02:15] Speaker 1: Áno, dnes bude šiesty cyklus, Kalvoridín 85 miligramov na meter "
+    "štvorcový do žily.",
+    "[00:02:26] Speaker 2: Dobre.",
+    "[00:02:28] Speaker 1: Ďalší cyklus o dva týždne a kontrolné CT bude 14.9.2027.",
+])  # fmt: skip
+_TEX2 = "\n".join([
+    "[00:05:40] Speaker 2: Pán doktor, čo presne ukázala tá biopsia?",
+    "[00:05:44] Speaker 1: Je to adenokarcinóm hrubého čreva a už sú tam metastázy v pečeni.",
+    "[00:05:52] Speaker 2: A tie gény?",
+    "[00:05:55] Speaker 1: Genetika vyšla tak, že máte mutáciu KRAS G12D.",
+    "[00:06:03] Speaker 1: Operácia, tá resekcia pečene, bola 2.8.2027 a hojí sa dobre.",
+    "[00:06:10] Speaker 2: A na tú bolesť?",
+    "[00:06:12] Speaker 1: Napíšem vám Tremaxol 500 miligramov, keď bolí.",
+])  # fmt: skip
+# a named patient; the cycle and its reason are said in two turns (evidence of
+# two verbatim pieces joined by " ... ")
+_TEX3 = "\n".join([
+    "[00:10:02] Jana: Minule ste hovorili o tom HER2, už je to známe?",
+    "[00:10:07] Speaker 2: Áno, HER2 vyšiel negatívny.",
+    "[00:10:11] Jana: A tá chemoterapia zajtra?",
+    "[00:10:14] Speaker 2: Tú budeme musieť odložiť, štvrtý cyklus DORVEX teraz nedáme.",
+    "[00:10:20] Jana: Prečo?",
+    "[00:10:22] Speaker 2: Máte nízke neutrofily, preto ho posunieme.",
+    "[00:10:28] Speaker 2: Kolonoskopiu sme robili 20.9.2027 a tam bolo všetko v poriadku.",
+])  # fmt: skip
+_TEX4 = "\n".join([
+    "[00:01:30] Speaker 1: Kvôli tým metastázam v pľúcach od budúceho týždňa začneme "
+    "Dorvalan, to je druhá línia.",
+    "[00:01:38] Speaker 2: A ako často to bude?",
+    "[00:01:40] Speaker 1: Každé tri týždne, prvá dávka bude 3.11.2027.",
+])  # fmt: skip
+_TEX5 = "\n".join([
+    "[00:00:03] Speaker 1: Dobrý deň, posaďte sa.",
+    "[00:00:06] Speaker 2: Dnes je vonku zima, cesta trvala hodinu.",
+    "[00:00:12] Speaker 1: Tak sa pozrime, ako sa máte.",
+])  # fmt: skip
+
+
+def _titem(kind: str, **values) -> dict:
+    """A transcript example item: only the fields said (the prompt says the
+    others may be left out)."""
+    return {k: v for k, v in {**dict.fromkeys(fields_of(kind, TRANSCRIPT)), **values}.items()
+            if v is not None}  # fmt: skip
+
+
+def _tanswer(**lists) -> dict:
+    return {kind: lists.get(kind, []) for kind in PROFILE_KINDS[TRANSCRIPT]}
+
+
+TRANSCRIPT_EXAMPLES: list[tuple[str, dict]] = [
+    (_TEX1, _tanswer(
+        treatment_courses=[
+            _titem("treatment_courses", regimen_as_printed="KALTREM",
+                   line_as_printed="prvá línia",
+                   evidence="pokračujeme v liečbe KALTREM, je to prvá línia"),
+        ],
+        cycles=[
+            _titem("cycles", cycle_as_printed="šiesty cyklus", status="administered",
+                   evidence="dnes bude šiesty cyklus, Kalvoridín 85 miligramov"),
+        ],
+        medications=[
+            _titem("medications", drug_as_printed="Kalvoridín", dose_as_printed="85",
+                   unit_as_printed="miligramov na meter štvorcový", route_as_printed="do žily",
+                   status="administered", cycle_as_printed="šiesty cyklus",
+                   evidence="dnes bude šiesty cyklus, Kalvoridín 85 miligramov na meter "
+                   "štvorcový do žily"),
+        ],
+        planned=[
+            _titem("planned", what="cycle", description_as_printed="Ďalší cyklus",
+                   when_as_spoken="o dva týždne", evidence="Ďalší cyklus o dva týždne"),
+            _titem("planned", what="imaging", description_as_printed="kontrolné CT",
+                   date_as_printed="14.9.2027", evidence="kontrolné CT bude 14.9.2027"),
+        ],
+    )),
+    (_TEX2, _tanswer(
+        diagnoses=[
+            _titem("diagnoses", text_as_printed="adenokarcinóm hrubého čreva", role="primary",
+                   evidence="Je to adenokarcinóm hrubého čreva"),
+            _titem("diagnoses", text_as_printed="metastázy v pečeni", role="metastasis",
+                   evidence="už sú tam metastázy v pečeni"),
+        ],
+        biomarkers=[
+            _titem("biomarkers", marker_as_printed="KRAS", variant_as_printed="G12D",
+                   result_as_printed="mutáciu", evidence="máte mutáciu KRAS G12D"),
+        ],
+        procedures=[
+            _titem("procedures", type="surgery", description_as_printed="resekcia pečene",
+                   date_as_printed="2.8.2027",
+                   evidence="Operácia, tá resekcia pečene, bola 2.8.2027"),
+        ],
+        medications=[
+            _titem("medications", drug_as_printed="Tremaxol", dose_as_printed="500",
+                   unit_as_printed="miligramov", status="prescribed",
+                   evidence="Napíšem vám Tremaxol 500 miligramov, keď bolí."),
+        ],
+    )),
+    (_TEX3, _tanswer(
+        biomarkers=[
+            _titem("biomarkers", marker_as_printed="HER2", result_as_printed="negatívny",
+                   evidence="HER2 vyšiel negatívny"),
+        ],
+        cycles=[
+            _titem("cycles", regimen_as_printed="DORVEX", cycle_as_printed="štvrtý cyklus",
+                   status="postponed", reason_as_printed="nízke neutrofily",
+                   evidence="Tú budeme musieť odložiť, štvrtý cyklus DORVEX teraz nedáme. ... "
+                   "Máte nízke neutrofily, preto ho posunieme."),
+        ],
+        procedures=[
+            _titem("procedures", type="endoscopy", description_as_printed="Kolonoskopiu",
+                   date_as_printed="20.9.2027", evidence="Kolonoskopiu sme robili 20.9.2027"),
+        ],
+    )),
+    (_TEX4, _tanswer(
+        diagnoses=[
+            _titem("diagnoses", text_as_printed="metastázam v pľúcach", role="metastasis",
+                   evidence="Kvôli tým metastázam v pľúcach"),
+        ],
+        treatment_courses=[
+            _titem("treatment_courses", regimen_as_printed="Dorvalan",
+                   line_as_printed="druhá línia",
+                   evidence="od budúceho týždňa začneme Dorvalan, to je druhá línia"),
+        ],
+        planned=[
+            _titem("planned", what="cycle", description_as_printed="prvá dávka",
+                   date_as_printed="3.11.2027", evidence="prvá dávka bude 3.11.2027"),
+        ],
+    )),
+    (_TEX5, _tanswer()),
+]  # fmt: skip
+
+_TRANSCRIPT_INSTRUCTIONS = """You copy clinical facts from ONE part of the transcript of a \
+recorded doctor's visit (speech to text, mostly Slovak or Czech, sometimes English): diagnoses, \
+biomarker and genetic test results, treatment courses (regimens), chemotherapy cycles, \
+medication doses, procedures and planned dates. Every line is one speaker turn: "[hh:mm:ss] \
+Speaker N: words" or "[hh:mm:ss] Name: words". Speakers are not labelled by role, and speech to \
+text mishears words: copy what was SAID, never what you think was meant.
+
+Answer with ONLY the JSON object with these seven lists, each possibly empty: "diagnoses", \
+"biomarkers", "treatment_courses", "cycles", "medications", "procedures", "planned". A field \
+ending in "_as_printed" holds the words exactly as said; a field not said may be left out.
+- diagnoses: "text_as_printed", "code_as_printed", "date_as_printed", "role" ("primary", \
+"metastasis" or "other"), "site_as_printed", "stage_as_printed".
+- biomarkers: "marker_as_printed" (gene or marker), "variant_as_printed", "result_as_printed", \
+"method_as_printed", "date_as_printed".
+- treatment_courses: "regimen_as_printed", "line_as_printed", "intent_as_printed", \
+"start_date_as_printed", "end_date_as_printed".
+- cycles: "regimen_as_printed", "cycle_as_printed", "date_as_printed", "status" \
+("administered" or "postponed"), "reason_as_printed", "when_as_spoken".
+- medications: "drug_as_printed", "dose_as_printed" (the number only), "unit_as_printed", \
+"route_as_printed", "start_date_as_printed", "end_date_as_printed", "status" ("administered", \
+"prescribed" or "mentioned"), "cycle_as_printed".
+- procedures: "type" ("surgery", "biopsy", "imaging", "radiotherapy", "endoscopy" or "other"), \
+"description_as_printed", "date_as_printed", "end_date_as_printed".
+- planned: "what" ("cycle", "imaging", "visit" or "other"), "description_as_printed", \
+"date_as_printed", "when_as_spoken".
+Every item has "evidence": the spoken words holding ALL of the item's values, copied exactly \
+(no time, no speaker label): ONE verbatim passage, or up to 4 verbatim pieces of nearby turns, \
+in the order said, joined by " ... ", each piece at least 12 characters. Never shorten, reword \
+or summarise a piece.
+
+Rules:
+1. Copy, never compute or infer: never add a code, dose, result, regimen or date nobody said; \
+never expand an abbreviation; never convert units or words to numbers.
+2. A date goes into a "date" field only when a full date is said inside the item's evidence. \
+A relative time ("o dva týždne", "next Monday", "od budúceho týždňa") is never turned into a \
+date: copy it into "when_as_spoken" (cycles, planned), else leave it out.
+3. Never guess a regimen: a cycle names the regimen only when it is said with it.
+4. Skip laboratory values, birth dates, names, addresses, phone numbers and chatter.
+5. Context lines only help: never take an item or evidence from them.
+6. A part without such facts gives seven empty lists.
 """
 
 
@@ -1465,10 +1804,10 @@ def _for(profile: str, pages: tuple[str, ...], *, omit_null: bool = False):
 
 # Which example pages each request shows (v14, #1104): the imaging pages never
 # reach the oncology prompt and the other way round, so both stay small.
-ONCOLOGY_EXAMPLES = _for(ONCOLOGY, (_EX1, _EX2, _EX3, _EX4, _EX5, _EX6))
+ONCOLOGY_EXAMPLES = _for(ONCOLOGY, (_EX1, _EX2, _EX3, _EX4, _EX5, _EX13, _EX6))
 IMAGING_EXAMPLES = _for(IMAGING, (_EX2, _EX5, _EX7, _EX8, _EX10, _EX12, _EX6), omit_null=True)
 IMAGING_REPORT_EXAMPLES = _for(IMAGING_REPORT, (_EX11, _EX2, _EX8, _EX6), omit_null=True)
-EXAMINATION_EXAMPLES = _for(EXAMINATION, (_EX11, _EX2, _EX6), omit_null=True)
+EXAMINATION_EXAMPLES = _for(EXAMINATION, (_EX11, _EX2, _EX14, _EX6), omit_null=True)
 
 
 def _build_prompt(instructions: str = _INSTRUCTIONS, examples=None) -> str:
@@ -1485,20 +1824,25 @@ GENERAL_SYSTEM_PROMPT = _build_prompt(_GENERAL_INSTRUCTIONS, GENERAL_EXAMPLES)
 IMAGING_SYSTEM_PROMPT = _build_prompt(_IMAGING_INSTRUCTIONS, IMAGING_EXAMPLES)
 IMAGING_REPORT_SYSTEM_PROMPT = _build_prompt(_IMAGING_REPORT_INSTRUCTIONS, IMAGING_REPORT_EXAMPLES)
 EXAMINATION_SYSTEM_PROMPT = _build_prompt(_EXAMINATION_INSTRUCTIONS, EXAMINATION_EXAMPLES)
+TRANSCRIPT_SYSTEM_PROMPT = _build_prompt(_TRANSCRIPT_INSTRUCTIONS, TRANSCRIPT_EXAMPLES)
 SYSTEM_PROMPTS = {
     ONCOLOGY: SYSTEM_PROMPT, GENERAL: GENERAL_SYSTEM_PROMPT, IMAGING: IMAGING_SYSTEM_PROMPT,
     IMAGING_REPORT: IMAGING_REPORT_SYSTEM_PROMPT, EXAMINATION: EXAMINATION_SYSTEM_PROMPT,
+    TRANSCRIPT: TRANSCRIPT_SYSTEM_PROMPT,
 }  # fmt: skip
 EXAMPLES_BY_PROFILE = {
     ONCOLOGY: ONCOLOGY_EXAMPLES, GENERAL: GENERAL_EXAMPLES, IMAGING: IMAGING_EXAMPLES,
     IMAGING_REPORT: IMAGING_REPORT_EXAMPLES, EXAMINATION: EXAMINATION_EXAMPLES,
+    TRANSCRIPT: TRANSCRIPT_EXAMPLES,
 }  # fmt: skip
 # Prompt-size guard (#1104 v14, tested): a system prompt stays under this many
 # characters. At about 3.2 characters per token that is ~3.8k tokens, which with
 # LLM_EXTRACT_ANSWER_BUDGET (4k) and a 10k-token page leaves room in a 32k context.
 # v19 (#1158): 13.5k with the not-imaging example; ~4.2k tokens still leaves
 # the answer budget and a 10k-token page well inside 32k (tested)
-MAX_SYSTEM_PROMPT_CHARS = 13_500
+# #1447 v26: 14.5k with the result rule and the specimen / method codes; ~4.5k
+# tokens still leaves the answer budget and a 10k-token page well inside 32k (tested)
+MAX_SYSTEM_PROMPT_CHARS = 14_500
 CHARS_PER_TOKEN = 3.2
 CONTEXT_TOKENS = 32_768
 PAGE_TOKEN_ALLOWANCE = 10_000
@@ -1559,15 +1903,16 @@ def parse_reasoning_channel(text: str, kinds: tuple[str, ...] = PROFILE_KINDS[ON
     return {k: values[0][k] for k in kinds}
 
 
-def normalize_item(kind: str, raw) -> tuple[dict | None, str | None]:
-    """(candidate, None) or (None, drop reason). Never invents a field."""
+def normalize_item(kind: str, raw, profile: str | None = None) -> tuple[dict | None, str | None]:
+    """(candidate, None) or (None, drop reason). Never invents a field.
+    ``profile`` adds the request's own fields (``fields_of``)."""
     if not isinstance(raw, dict):
         return None, "not_an_object"
     evidence = _text(raw.get("evidence"))
     if not evidence:
         return None, "no_evidence"
     item: dict = {"kind": kind}
-    for f in KINDS[kind]:
+    for f in fields_of(kind, profile):
         value = _text(raw.get(f))
         if (kind, f) in ENUMS and value is not None:
             value = value.lower()
@@ -1609,13 +1954,21 @@ def extract_page(
     if not (text or "").strip():
         return res
     kinds = PROFILE_KINDS[profile]
+    density = IMAGING_DENSITY if profile in IMAGING_PROFILES else None
+    if profile == TRANSCRIPT:  # one line per turn, split by whole turns (#1473)
+        from oncofiles.curated import verifier_exercise as vx
+
+        text = vx.model_text(vx.parse_turns(text))
+        density = TRANSCRIPT_DENSITY
+        if not text.strip():
+            return res
     parts = xcall.call_page(
         res, text=text, system=SYSTEM_PROMPTS[profile],
         response_format=RESPONSE_FORMATS[profile] if _structured_output() else None,
         parse_content=partial(parse_answer, kinds=kinds),
         parse_reasoning=partial(parse_reasoning_channel, kinds=kinds),
         cfg=cfg or xcall.settings(), chat=chat, label="clinical extract",
-        density=IMAGING_DENSITY if profile in IMAGING_PROFILES else None, context=context,
+        density=density, context=context,
     )  # fmt: skip
     if parts is None:
         return res
@@ -1625,7 +1978,7 @@ def extract_page(
     for part in parts:  # 1 part, or several after a split (#773, #826)
         for kind, raws in part.parsed.items():
             for raw in raws:
-                cand, why = normalize_item(kind, raw)
+                cand, why = normalize_item(kind, raw, profile)
                 if cand is not None and kind == "findings":
                     findings += 1
                     if findings > cap:  # counted, never silent (#1104)
@@ -1638,6 +1991,92 @@ def extract_page(
                     res.candidates.append(cand)
     xcall.finish_candidates(res)
     return res
+
+
+# Masked per-item diagnostics of the clinical DRY preview (the clinical twin
+# of the lab's ``unverified_items_masked``): why an item stayed unverified,
+# field by field, without a single value or patient word. IN-MEMORY preview
+# report only: never in ``dry_report.DOC_KEYS``, never in a write job's
+# report, never logged. Every text goes through ``llm_extract.mask``.
+
+
+def clinical_known_words(vocab=None) -> frozenset[str]:
+    """``llm_extract.known_words`` (JSON keys + the lab vocabulary) plus the
+    gene / marker side of the vocabulary (codes and aliases): public symbols,
+    never patient data."""
+    from oncofiles.curated import llm_extract
+
+    words = set(llm_extract.known_words(vocab))
+    for row in getattr(vocab, "biomarker_by_code", {}).values():
+        for t in [row.get("code") or "", *(row.get("aliases") or [])]:
+            words.update(llm_extract._fold(w).lower() for w in llm_extract._WORD.findall(str(t)))
+    return frozenset(words)
+
+
+def unverified_items_masked(
+    items: list[dict], pages: list[tuple[int, str]], known: frozenset[str]
+) -> tuple[list[dict], int, dict[str, int]]:
+    """(entries, omitted, omitted by reason) for ONE document's verified items:
+    every item that is not ``machine`` with its page, kind, reason codes, per
+    returned ``verifier_clinical.TOKEN_FIELDS`` field (non-empty only) the
+    field name, its masked value and ``in_evidence`` (the verifier's own rule,
+    ``verifier_clinical.field_in_evidence``), plus ``evidence_masked``,
+    ``evidence_located`` (``verifier.evidence_match`` on the chart-stripped
+    page), ``evidence_lines`` / ``evidence_spans_lines`` / ``in_table_row``
+    (``llm_extract.evidence_shape``) and, for a biomarker naming one, its
+    ``method_evidence_masked`` / ``method_evidence_located``. At most
+    ``llm_extract.UNVERIFIED_DIAG_MAX`` entries, interleaved per reason
+    (``llm_extract._round_robin``); the rest counted in total and per reason
+    (``none`` = no reason). Pure."""
+    from oncofiles.curated import llm_extract, verifier_clinical
+    from oncofiles.curated import verifier as lab_verifier
+
+    text_of = dict(strip_charts_pages(pages))
+    entries: list[dict] = []
+    for it in items:
+        if it.get("verification") == "machine":
+            continue
+        kind = it.get("kind")
+        raw_evidence = it.get("evidence") or ""
+        evidence = lab_verifier.table_ws(raw_evidence)
+        fields = it.get("fields") or {}
+        shown = []
+        for name in verifier_clinical.TOKEN_FIELDS.get(kind, ()):
+            value = verifier_clinical.ws(fields.get(name))
+            if not value:
+                continue
+            shown.append({
+                "field": name,
+                "masked": llm_extract.masked_evidence(value, known),
+                "in_evidence": verifier_clinical.field_in_evidence(kind, name, value, evidence),
+            })  # fmt: skip
+        page = it.get("page_number")
+        page_text = text_of.get(page) or ""
+        shape = llm_extract.evidence_shape(raw_evidence, page_text, known)
+        entry = {
+            "page": page,
+            "kind": kind,
+            "reasons": list(it.get("reasons") or []),
+            "fields": shown,
+            "evidence_masked": llm_extract.masked_evidence(raw_evidence, known),
+            "evidence_located": bool(lab_verifier.evidence_match(raw_evidence, page_text)),
+            # where the quote sits (the lab's shape, #1447 diagnostics)
+            "evidence_lines": shape["evidence_lines"],
+            "evidence_spans_lines": shape["evidence_spans_lines"],
+            "in_table_row": shape["in_table_row"],
+        }  # fmt: skip
+        line = verifier_clinical.ws(fields.get("method_evidence"))
+        if line:  # a biomarker's method / specimen line (#1447)
+            entry["method_evidence_masked"] = llm_extract.masked_evidence(line, known)
+            entry["method_evidence_located"] = bool(lab_verifier.evidence_match(line, page_text))
+        entries.append(entry)
+    ordered = llm_extract._round_robin(entries)
+    cap = llm_extract.UNVERIFIED_DIAG_MAX
+    out, dropped = ordered[:cap], ordered[cap:]
+    by_reason: Counter = Counter()
+    for it in dropped:
+        by_reason.update(it["reasons"] or ["none"])
+    return out, len(dropped), dict(sorted(by_reason.items()))
 
 
 def summarize(
@@ -1705,6 +2144,34 @@ def heading_rescue_summary(items: list[dict]) -> dict:
     }
 
 
+def _verify_spoken(
+    candidates: list[dict], page_text: str, number: int, verify_spoken, dropped: Counter
+) -> list[dict]:
+    """The verified items of one transcript page (#1473): an item whose
+    evidence is not said verbatim is dropped and counted
+    (``<kind>:<reason>``), and an item two parts of a split page both
+    returned (the previous turns are each part's Context) is kept once
+    (``<kind>:duplicate``)."""
+    from oncofiles.curated import verifier_exercise as vx
+
+    index = vx.PageIndex(page_text)
+    out: list[dict] = []
+    seen: set[str] = set()
+    for cand in candidates:
+        item, why = verify_spoken(cand, index, number)
+        if item is None:
+            dropped[f"{cand['kind']}:{why}"] += 1
+            continue
+        key = json.dumps([item["kind"], item["evidence"], item["fields"]], sort_keys=True,
+                         ensure_ascii=False, default=str)  # fmt: skip
+        if key in seen:
+            dropped[f"{item['kind']}:duplicate"] += 1
+            continue
+        seen.add(key)
+        out.append(item)
+    return out
+
+
 def extract_document(
     pages: list[tuple[int, str]],
     *,
@@ -1737,6 +2204,8 @@ def extract_document(
         raise ValueError(f"unknown clinical extraction profile: {profile!r}")
     if profile in (ONCOLOGY, IMAGING) and (document_category or "") in IMAGING_CATEGORIES:
         profile = IMAGING_REPORT  # an imaging report, also when the caller did not pick it
+    if (document_category or "") in TRANSCRIPT_CATEGORIES:
+        profile = TRANSCRIPT  # a visit transcript, whatever the caller picked (#1473)
     cfg = cfg or xcall.settings()
     results: list[PageResult] = []
     page_diag: dict[str, dict] = {}
@@ -1763,6 +2232,13 @@ def extract_document(
         return verifier_clinical.verify_item(
             cand, page_text=text_of[number], vocab=vocab, report_date=report_date,
             birth_dates=birth_dates,
+            source_reason=reason_for_page(source_reason, source_reason_pages, number),
+            document_category=document_category,
+        )  # fmt: skip
+
+    def verify_spoken(cand, index, number):  # a visit transcript (#1473): no document date
+        return verifier_clinical.verify_spoken_item(
+            cand, index=index, vocab=vocab, birth_dates=birth_dates,
             source_reason=reason_for_page(source_reason, source_reason_pages, number),
             document_category=document_category,
         )  # fmt: skip
@@ -1806,6 +2282,8 @@ def extract_document(
                 if not it["reasons"] and it["derived"].get("examination")
                 and it["derived"].get("context") == verifier_clinical.THIS
             ]  # fmt: skip
+            page_entry = exam_page_diag(number, found, ok=bool(good))
+            exam_request.setdefault("pages", []).append(page_entry)
             if good:
                 items.extend(found)
                 above = any(
@@ -1883,7 +2361,10 @@ def extract_document(
         if not assessed:  # one request not assessed: the whole page is not assessed
             not_assessed.append(number)
             continue
-        page_items = [verify(cand, number) for cand in candidates]
+        if profile == TRANSCRIPT:
+            page_items = _verify_spoken(candidates, text_of[number], number, verify_spoken, dropped)
+        else:
+            page_items = [verify(cand, number) for cand in candidates]
         page_items, gone = verifier_clinical.drop_previous_size_lesions(page_items)
         if gone:
             dropped["lesions:previous_size_as_lesion"] += gone

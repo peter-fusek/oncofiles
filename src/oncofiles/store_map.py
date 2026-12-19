@@ -133,6 +133,9 @@ TABLES: dict[str, tuple[str, str]] = {
         "(#1102); journaled into the later lesion's curated sidecar "
         "(lesion_link_review, #1108) and restored on re-index; DB only otherwise",
     ),
+    "agent_rules": (_A, "care workspace (#1496): how an assistant works with this record"),
+    "doctor_questions": (_A, "care workspace (#1496): the caregiver's questions for the doctor"),
+    "care_events": (_A, "who changed a care workspace item and when (#1496), append-only"),
     "outreach_leads": (
         _A,
         "outreach CRM leads (#1175): institutions and people contacted about trials, "
@@ -148,6 +151,20 @@ TABLES: dict[str, tuple[str, str]] = {
     "artifact_versions": (
         _A,
         "append-only artifact versions (#1408); the optional source text AES-GCM sealed",
+    ),
+    "genetic_test_snapshots": (
+        _A,
+        "imported DTC genetics captures (#1455, personal use): the whole capture "
+        "AES-GCM sealed (rsIDs and genotypes only there), never read by a model",
+    ),
+    "genetic_predispositions": (
+        _A,
+        "DTC genetics results as the provider printed them (title, status), one live "
+        "row per provider code (#1455)",
+    ),
+    "genetic_predisposition_history": (
+        _A,
+        "DTC genetics changes per imported capture (#1455), append-only",
     ),
     "exercise_prescriptions": (
         _A,

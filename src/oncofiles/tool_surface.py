@@ -89,6 +89,15 @@ USER_TOOLS: frozenset[str] = frozenset(
         "exercise_program",
         # what is new since the last visit, facts only (#1258)
         "visit_brief",
+        # consumer DNA test results, read-only, personal use behind a switch (#1458)
+        "genetic_predispositions",
+        # care workspace (#1496): agent rules
+        "agent_rules",
+        "agent_rules_import",
+        "agent_rules_upsert",
+        "doctor_questions_import",
+        "doctor_questions_summary",
+        "doctor_questions_upsert",
         # outreach CRM: leads + communication history, records only (#1175)
         "outreach_list",
         "outreach_get",
@@ -240,6 +249,7 @@ OPERATOR_TOOLS: frozenset[str] = frozenset(
         "erase_patient",
         # one-off lifecycle e-mail to one named patient (#1136)
         "lifecycle_send",
+        "dtc_genetics_import",
         # one-off test of the weekly adoption digest (#709)
         "adoption_digest_send",
         # #1353: propose links from prescribed exercises to the patient's videos
@@ -349,6 +359,7 @@ USER_TOOL_TITLES: dict[str, str] = {
     "encounter_detail": "Visit detail",
     "exercise_program": "Exercise program from the therapist",
     "visit_brief": "What is new since the last visit",
+    "genetic_predispositions": "Consumer DNA test results",
     "export_document_package": "Export a document package",
     "export_manifest": "Export the document list",
     "export_patient_summary": "Export a patient summary",
@@ -384,6 +395,12 @@ USER_TOOL_TITLES: dict[str, str] = {
     "list_patients": "List my patients",
     "list_trash": "List the trash",
     "log_conversation": "Save a session to the diary",
+    "agent_rules": "Agent rules for this patient",
+    "agent_rules_import": "Import agent rules",
+    "agent_rules_upsert": "Add or update an agent rule",
+    "doctor_questions_import": "Import questions for the doctor",
+    "doctor_questions_summary": "Questions for the doctor",
+    "doctor_questions_upsert": "Add or update a question for the doctor",
     "outreach_add_message": "Record an outreach message",
     "outreach_due": "Outreach leads due for action",
     "outreach_get": "Get an outreach lead",
