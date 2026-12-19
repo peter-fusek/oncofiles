@@ -137,12 +137,12 @@ async def test_foreign_patient_rows_never_returned(db, admin_scope, rows):
 
 async def test_non_admin_is_refused_before_anything(db, rows):
     out = await _call(db, await _slug(db, PATIENT_A_UUID), label="before-x")
-    assert "requires admin scope" in out["error"]
+    assert out == {"error": "forbidden"}
 
 
 async def test_refusals(db, admin_scope, rows):
     slug = await _slug(db, PATIENT_A_UUID)
-    assert "patient_slug" in (await _call(db, ""))["error"]
+    assert (await _call(db, ""))["error"] == "patient_slug_required"
     for kw in ({"kind": "lab"}, {"limit": 0}, {"limit": 51}, {"limit": True},
                {"label": "bad label"}):  # fmt: skip
         assert "error" in await _call(db, slug, **kw), kw

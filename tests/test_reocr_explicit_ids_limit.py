@@ -61,13 +61,13 @@ async def test_explicit_ids_default_limit_is_their_count(db, stubbed):
 
 async def test_more_than_ten_ids_is_refused(db, stubbed):
     out = await _call(db, document_ids=list(range(8001, 8012)))  # 11
-    assert "at most 10" in out["error"] and "11" in out["error"]
+    assert out == {"error": "too_many", "param": "document_ids", "max": 10, "got": 11}
     assert not stubbed.called and tool._reocr_jobs == {}
 
 
 async def test_explicit_limit_below_id_count_is_refused(db, stubbed):
     out = await _call(db, document_ids=list(range(8001, 8010)), limit=3)
-    assert "limit 3" in out["error"] and "9 document_ids" in out["error"]
+    assert out == {"error": "invalid_input", "param": "limit", "got": 3, "min": 9}
     assert not stubbed.called
 
 

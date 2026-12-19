@@ -601,7 +601,7 @@ async def _activity(db) -> list[dict]:
 
 async def test_tool_requires_admin(db, vocab):
     out = await _call(db, dry_run=False)
-    assert "requires admin scope" in out["error"]
+    assert out == {"error": "forbidden"}
 
 
 @pytest.mark.usefixtures("admin_scope")
@@ -669,16 +669,16 @@ async def test_tool_refuses_while_the_patient_is_busy(db, vocab):
     await _seed_doc(db, 801, PRIMARY_TEST_UUID, side, filename=NAME)
     with _wired(drive) as (index, _):
         tool._reocr_jobs[PRIMARY_TEST_UUID] = {"kind": "reocr", "state": "running"}
-        assert (await _call(db, dry_run=False))["error"].startswith("busy:")
+        assert (await _call(db, dry_run=False))["error"] == "busy"
         tool._reocr_jobs.clear()
         tool._runs[PRIMARY_TEST_UUID] = {"state": "running"}
-        assert (await _call(db, dry_run=False))["error"].startswith("busy:")
+        assert (await _call(db, dry_run=False))["error"] == "busy"
         tool._runs.clear()
         tool._restoring[PRIMARY_TEST_UUID] = {"kind": "restore", "state": "running"}
-        assert (await _call(db, dry_run=False))["error"].startswith("busy:")
+        assert (await _call(db, dry_run=False))["error"] == "busy"
         tool._restoring.clear()
         async with tool.patient_lock(PRIMARY_TEST_UUID):
-            assert (await _call(db, dry_run=False))["error"].startswith("busy:")
+            assert (await _call(db, dry_run=False))["error"] == "busy"
     assert drive.writes == [] and index.await_count == 0
     assert drive.items[side]["content"] == old.encode()
 
@@ -689,10 +689,10 @@ async def test_tool_limits_and_the_env_switch(db, vocab, monkeypatch):
     await _seed_doc(db, 801, PRIMARY_TEST_UUID, side, filename=NAME)
     with _wired(drive) as (index, _):
         many = await _call(db, document_ids=list(range(1, 22)), dry_run=False)
-        assert many == {"error": "refused: at most 20 documents per call"}
+        assert many == {"error": "too_many", "param": "document_ids", "max": 20, "got": 21}
         monkeypatch.setattr(config, "REOCR_TESSERACT_PROFILE", False)
         off = await _call(db, dry_run=False)
-        assert off == {"error": "refused: tesseract_profile_disabled"}
+        assert off == {"error": "tesseract_profile_disabled"}
     assert drive.writes == [] and PRIMARY_TEST_UUID not in tool._restoring
 
 
@@ -709,7 +709,7 @@ async def test_tool_without_a_pre_store_copy_writes_nothing(db, vocab):
         patch("oncofiles.pre_store.make_copy", side_effect=PreStoreError("synthetic")),
     ):
         out = await _call(db, dry_run=False)
-    assert out["error"].startswith("refused: pre-store copy failed")
+    assert out["error"] == "pre_store_failed"
     assert drive.writes == [] and entered == [] and index.await_count == 0
     assert tool._restoring[PRIMARY_TEST_UUID]["state"] == "failed" and not tool.run_active()
 

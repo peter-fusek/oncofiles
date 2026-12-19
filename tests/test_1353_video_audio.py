@@ -729,7 +729,7 @@ async def test_the_tool_reads_the_audio_and_rewrites_only_the_sidecar(
     old = d.items[side_id]["content"].decode()
 
     off = await tool.video_audio_for(db, PRIMARY_TEST_UUID, dry_run=False)
-    assert off == {"error": "refused: asr_unavailable", "asr": "off"}
+    assert off == {"error": "asr_unavailable", "asr": "off"}
     asr_on(monkeypatch)
     dry = await tool.video_audio_for(db, PRIMARY_TEST_UUID)
     assert dry["documents"] == [{"document_id": doc.id, "audio_transcript": "asr_unavailable",
@@ -833,7 +833,7 @@ async def test_the_tool_refuses_foreign_or_unsuitable_ids(db, litellm, monkeypat
     out = await tool.video_audio_for(db, PRIMARY_TEST_UUID, [987654])
     assert out["documents"] == [{"document_id": 987654, "result": "refused", "code": "not_found"}]
     many = await tool.video_audio_for(db, PRIMARY_TEST_UUID, list(range(1, 13)))
-    assert many["error"].startswith("refused: at most")
+    assert (many["error"], many["max"]) == ("too_many", tool.VIDEO_AUDIO_MAX_DOCS)
 
 
 async def test_the_mcp_tool_is_admin_only_and_needs_a_slug(monkeypatch):
@@ -841,10 +841,10 @@ async def test_the_mcp_tool_is_admin_only_and_needs_a_slug(monkeypatch):
     with patch("oncofiles.tools._helpers._require_admin_or_raise",
                side_effect=ValueError("admin only")):  # fmt: skip
         out = json.loads(await tool.curated_video_audio(ctx, "jana"))
-    assert out == {"error": "admin only"}
+    assert out == {"error": "forbidden"}
     with patch("oncofiles.tools._helpers._require_admin_or_raise"):
         out = json.loads(await tool.curated_video_audio(ctx, " "))
-    assert out == {"error": "patient_slug is required"}
+    assert out == {"error": "patient_slug_required"}
 
 
 def test_the_tool_is_an_operator_tool():

@@ -338,7 +338,7 @@ async def _start(db, **kw):
 async def test_an_invalid_marker_is_refused_before_anything(db, bench, bad):  # noqa: F811
     await _seed(db)
     out = await _start(db, reasoning_marker=bad)
-    assert "reasoning_marker must be one of" in out["error"]
+    assert (out["error"], out["param"]) == ("invalid_value", "reasoning_marker")
     assert tool._reocr_jobs == {} and bench == []
 
 
@@ -377,7 +377,7 @@ async def test_the_mcp_tool_takes_and_threads_the_marker(db, bench):  # noqa: F8
     with _as_caller(admin=True, pid=""):
         refused = json.loads(await tool.curated_reocr_compare(
             _Ctx(db), [501], patient_slug=slug, reasoning_marker="maybe"))  # fmt: skip
-        assert "reasoning_marker must be one of" in refused["error"]
+        assert (refused["error"], refused["param"]) == ("invalid_value", "reasoning_marker")
         out = json.loads(await tool.curated_reocr_compare(
             _Ctx(db), [501], patient_slug=slug, reasoning_marker="on"))  # fmt: skip
     assert out["kind"] == "reocr_compare"

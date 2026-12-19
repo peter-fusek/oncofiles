@@ -351,7 +351,7 @@ async def test_scorecard_sends_the_step2_request_and_echoes_the_override(
 
 async def test_scorecard_refuses_an_unknown_sampling(seeded, scorecard_env):  # noqa: F811
     out = json.loads(await tool.curated_classify_scorecard(_ctx(seeded), [DOC_A], sampling="hot"))
-    assert "sampling" in out["error"]
+    assert out == {"error": "invalid_value", "param": "sampling"}
 
 
 async def test_scorecard_refuses_sampling_under_v1_and_an_unknown_variant(
@@ -362,12 +362,12 @@ async def test_scorecard_refuses_sampling_under_v1_and_an_unknown_variant(
     ctx = _ctx(seeded)
     out = json.loads(await tool.curated_classify_scorecard(
         ctx, [DOC_A], prompt_variant="v1", sampling="greedy"))  # fmt: skip
-    assert "v2" in out["error"]
+    assert out == {"error": "invalid_input", "param": "sampling"}
     monkeypatch.setattr(config, "CURATED_CLASSIFY_PROMPT", "v1")
     out = json.loads(await tool.curated_classify_scorecard(ctx, [DOC_A], sampling="greedy"))
-    assert "v2" in out["error"]
+    assert out == {"error": "invalid_input", "param": "sampling"}
     out = json.loads(await tool.curated_classify_scorecard(ctx, [DOC_A], prompt_variant="v3"))
-    assert "prompt_variant" in out["error"]
+    assert out == {"error": "invalid_value", "param": "prompt_variant"}
 
 
 async def test_before_v1_after_v2_on_the_same_code_shows_the_definition_change(

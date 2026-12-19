@@ -58,9 +58,8 @@ async def test_a_job_starting_during_the_candidates_read_sees_busy(db, shadow_en
     assert started["state"] == "running" and started["kind"] == "llm_shadow"
     assert [d["document_id"] for d in started["documents"]] == [DOC]
     assert nested[0] == {"busy_kind": "llm_shadow"}
-    assert nested[1] == {"error": "busy: a curated run, re-OCR, re-read, extraction or "
-                         "preview is in progress for this patient"}  # fmt: skip
-    assert nested[2] == {"error": "busy: llm_shadow"}
+    assert nested[1] == {"error": "busy"}
+    assert nested[2] == {"error": "busy", "busy_reason": "llm_shadow"}
     job = tool._reocr_jobs[PID]
     assert job["kind"] == "llm_shadow"  # never overwritten by the scorecard
     await asyncio.wait_for(job["task"], 10)
@@ -97,7 +96,7 @@ async def test_the_busy_refusal_names_the_running_kind(db, shadow_env, caplog):
                              "started_at": "2027-07-01T08:00:00+00:00"}  # fmt: skip
     with caplog.at_level(logging.INFO, logger=tool.logger.name):
         out = json.loads(await tool.curated_llm_extract_preview(_ctx(db), document_ids=[DOC]))
-    assert out == {"error": "busy: extraction_scorecard"}
+    assert out == {"error": "busy", "busy_reason": "extraction_scorecard"}
     lines = [r.getMessage() for r in caplog.records if "busy kind=" in r.getMessage()]
     assert lines == ["llm shadow preview refused: busy kind=extraction_scorecard"]
     assert tool._reocr_jobs[PID]["kind"] == "extraction_scorecard"  # untouched
@@ -105,7 +104,7 @@ async def test_the_busy_refusal_names_the_running_kind(db, shadow_env, caplog):
     tool._reocr_jobs.clear()
     tool._runs[PID] = {"state": "running"}
     out = json.loads(await tool.curated_llm_extract_preview(_ctx(db), document_ids=[DOC]))
-    assert out == {"error": "busy: curated_run"}
+    assert out == {"error": "busy", "busy_reason": "curated_run"}
 
 
 def test_the_running_kind_is_a_code():

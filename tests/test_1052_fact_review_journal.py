@@ -615,13 +615,13 @@ async def test_backfill_tool_is_admin_only_and_needs_a_slug(db):
         out = json.loads(await tool.curated_fact_review_backfill(_Ctx(db), "x"))
     finally:
         _verified_caller_is_admin.reset(tok)
-    assert "admin" in out["error"]
+    assert out["error"] == "forbidden"
     tok = _verified_caller_is_admin.set(True)
     try:
         out = json.loads(await tool.curated_fact_review_backfill(_Ctx(db), None))
     finally:
         _verified_caller_is_admin.reset(tok)
-    assert out == {"error": "patient_slug is required"}
+    assert out == {"error": "patient_slug_required"}
 
 
 # ── locks and classification ──────────────────────────────────────────

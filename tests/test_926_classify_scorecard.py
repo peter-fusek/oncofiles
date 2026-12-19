@@ -415,13 +415,13 @@ def test_compare_withholds_the_delta_across_scorecard_versions():
 async def test_scorecard_refusals(seeded, scorecard_env):
     ctx = _ctx(seeded)
     out = json.loads(await tool.curated_classify_scorecard(ctx, []))
-    assert "required" in out["error"]
+    assert out["error"] == "missing_field"
     out = json.loads(await tool.curated_classify_scorecard(ctx, list(range(1, 27))))
-    assert "too many" in out["error"]
+    assert out["error"] == "too_many"
     out = json.loads(await tool.curated_classify_scorecard(ctx, [DOC_A], repeat=4))
-    assert "repeat" in out["error"]
+    assert out["param"] == "repeat"
     out = json.loads(await tool.curated_classify_scorecard(ctx, [DOC_A], label="bad label"))
-    assert "label" in out["error"]
+    assert out == {"error": "invalid_value", "param": "label"}
     # no started job always carries "error", so an ops chain never takes it for a start
     out = json.loads(await tool.curated_classify_scorecard(ctx, [999_999]))
     assert out == {"status": "nothing to do", "error": "no_matching_documents",

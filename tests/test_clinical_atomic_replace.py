@@ -357,7 +357,7 @@ async def test_replace_must_be_a_boolean(seeded, local_model):
         out = json.loads(
             await tool.curated_clinical_extract(_ctx(db), [DOC_A], dry_run=dry_run, replace="yes")
         )
-        assert out == {"error": "replace must be true or false"}
+        assert out == {"error": "invalid_value", "param": "replace"}
     assert PRIMARY_TEST_UUID not in tool._reocr_jobs
 
 
@@ -408,7 +408,7 @@ async def test_the_undo_tool_needs_the_dry_runs_replaced_at(seeded):
     missing = json.loads(await tool.curated_clinical_undo_replace(
         _ctx(db), DOC_A, dry_run=False, reason="test"
     ))  # fmt: skip
-    assert "expect_replaced_at is required" in missing["error"]
+    assert missing == {"error": "missing_field", "param": "expect_replaced_at"}
     with patch("oncofiles.pre_store.make_copy", lambda db, job: "copy.db"):
         real = json.loads(await tool.curated_clinical_undo_replace(
             _ctx(db), DOC_A, dry_run=False, reason="test",

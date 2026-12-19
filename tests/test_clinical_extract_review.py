@@ -134,8 +134,7 @@ async def test_no_copy_no_write(seeded, monkeypatch):
     _real_model(monkeypatch)
     before = await _snapshot(db)
     out = json.loads(await tool.curated_clinical_extract(_ctx(db), [DOC_A], dry_run=False))
-    assert out["error"].startswith("refused: pre-store copy failed")
-    assert "nothing was written" in out["error"]
+    assert out["error"] == "pre_store_failed" and out["error_type"]
     assert PRIMARY_TEST_UUID not in tool._reocr_jobs  # the reserved slot was released
     assert await _snapshot(db) == before
     assert await _activity(db) == []
@@ -148,7 +147,7 @@ async def test_no_copy_no_write(seeded, monkeypatch):
 async def test_more_than_ten_explicit_ids_is_a_clear_error(seeded, local_model):
     ids = [DOC_A + i for i in range(tool.CLINICAL_MAX_DOCS + 1)]
     out = json.loads(await tool.curated_clinical_extract(_ctx(seeded), ids, dry_run=False))
-    assert out["error"] == "too many documents: at most 10 explicit document_ids per call, got 11"
+    assert out == {"error": "too_many", "param": "document_ids", "max": 10, "got": 11}
     assert local_model == []  # refused before any copy
 
 

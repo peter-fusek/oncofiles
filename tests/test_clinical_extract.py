@@ -785,7 +785,7 @@ async def test_write_refuses_without_a_birth_date(seeded, local_model, monkeypat
     before = await _snapshot(db)
     with patch("oncofiles.server._create_patient_clients", AsyncMock(return_value=None)):
         out = json.loads(await tool.curated_clinical_extract(_ctx(db), [DOC_A], dry_run=False))
-        assert "no birth date" in out["error"] and PRIMARY_TEST_UUID not in tool._reocr_jobs
+        assert out["error"] == "no_birth_date" and PRIMARY_TEST_UUID not in tool._reocr_jobs
         # the job itself refuses too (a DOB removed between the call and the job)
         tool._reocr_jobs[PRIMARY_TEST_UUID] = {"state": "running", "kind": "clinical_extract"}
         docs = await db.curated_reocr_candidates(patient_id=PRIMARY_TEST_UUID)
@@ -827,15 +827,15 @@ async def test_tool_guards(seeded, local_model, monkeypatch):
 
     db = seeded
     out = json.loads(await tool.curated_clinical_extract_preview(_ctx(db), list(range(11))))
-    assert "at most 10" in out["error"]
-    assert "required" in json.loads(await tool.curated_clinical_extract(_ctx(db), []))["error"]
+    assert (out["error"], out["max"]) == ("too_many", 10)
+    assert json.loads(await tool.curated_clinical_extract(_ctx(db), []))["error"] == "missing_field"
     monkeypatch.setitem(tool._runs, PRIMARY_TEST_UUID, {"state": "running"})
     out = json.loads(await tool.curated_clinical_extract(_ctx(db), [DOC_A], dry_run=False))
     assert out["error"].startswith("busy")
     tool._runs.pop(PRIMARY_TEST_UUID)
     monkeypatch.setattr(config, "LLM_CLINICAL_EXTRACT_DISABLED", True)
     out = json.loads(await tool.curated_clinical_extract_preview(_ctx(db), [DOC_A]))
-    assert "LLM_CLINICAL_EXTRACT_DISABLED" in out["error"]
+    assert out["switch"] == "LLM_CLINICAL_EXTRACT_DISABLED"
     tool._reocr_jobs.update({"x": {"state": "running", "kind": "clinical_preview"}})
     assert not tool.run_active()
     tool._reocr_jobs.update({"y": {"state": "running", "kind": "clinical_extract"}})

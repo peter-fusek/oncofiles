@@ -201,7 +201,7 @@ async def test_the_tool_requires_explicit_document_ids(db):
     ctx = MagicMock()
     ctx.request_context.lifespan_context = {"db": db}
     out = json.loads(await tool.curated_reread_verify(ctx, document_ids=[]))
-    assert out == {"error": "document_ids is required"}
+    assert out == {"error": "missing_field", "param": "document_ids"}
 
 
 @pytest.mark.parametrize("kind", ["reocr", "reread"])

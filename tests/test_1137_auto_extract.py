@@ -317,7 +317,7 @@ async def test_the_manual_lab_tool_keeps_its_own_gate(seeded, env):
     ctx = MagicMock()
     ctx.request_context.lifespan_context = {"db": seeded}
     out = json.loads(await tool.curated_lab_extract(ctx, [DOC_LAB], dry_run=False))
-    assert "LLM_LAB_WRITE_ENABLED" in out["error"]  # AUTO_EXTRACT does not open the tool
+    assert out["switch"] == "LLM_LAB_WRITE_ENABLED"  # AUTO_EXTRACT does not open the tool
 
 
 async def test_an_automatic_lab_job_is_refused_while_the_stage_is_off(seeded, env, monkeypatch):

@@ -126,7 +126,7 @@ async def test_every_status_kind_is_accepted(db, kind):
 
 async def test_an_unknown_kind_is_refused_with_the_list(db):
     out = await _status(db, "no_such_job")
-    assert out["error"] == "unknown kind" and "auto_lab" in out["kinds"]
+    assert out["error"] == "invalid_value" and "auto_lab" in out["kinds"]
 
 
 async def test_auto_lab_answers_after_the_clinical_job_replaced_it(db):

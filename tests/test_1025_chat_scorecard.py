@@ -286,7 +286,7 @@ async def test_repeat_measures_stability(db, admin, monkeypatch):
 @pytest.mark.usefixtures("seeded")
 async def test_admin_only(db, monkeypatch):
     out = json.loads(await tool.curated_chat_scorecard(_ctx(db), "alma-vzorova"))
-    assert "requires admin scope" in out["error"]
+    assert out == {"error": "forbidden"}
     assert A not in tool._reocr_jobs
 
 

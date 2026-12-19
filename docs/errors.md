@@ -66,7 +66,7 @@ Reasons: `file_not_found`, `label_not_found`, `no_candidate`, `no_matching_docum
 
 An argument does not match the input schema or a format the tool checks. `param` names the parameter when it is known; `reason` names the rule.
 
-Reasons: `bad_file_name`, `bad_request`, `birth_date_field`, `birth_date_text`, `birth_number`, `clinical_value`, `duplicate`, `empty_body`, `empty_query`, `expected_version_required`, `external_id_taken`, `file_too_large`, `folder_owner_unknown`, `invalid`, `invalid_base64`, `invalid_capture`, `invalid_category`, `invalid_date`, `invalid_folder_id`, `invalid_input`, `invalid_items`, `invalid_json`, `invalid_request`, `invalid_since`, `invalid_value`, `missing_field`, `not_a_folder`, `override_on_write`, `private_contact`, `query_rejected`, `question_file_invalid`, `token_exchange_failed`, `too_long`, `too_many`, `unknown_body_region`, `unknown_field`, `verdict_not_allowed`
+Reasons: `bad_file_name`, `bad_request`, `birth_date_field`, `birth_date_text`, `birth_number`, `clinical_value`, `duplicate`, `empty_body`, `empty_query`, `expected_version_required`, `external_id_taken`, `file_too_large`, `folder_owner_unknown`, `invalid`, `invalid_base64`, `invalid_capture`, `invalid_category`, `invalid_date`, `invalid_folder_id`, `invalid_input`, `invalid_items`, `invalid_json`, `invalid_request`, `invalid_since`, `invalid_value`, `missing_field`, `model_not_allowed`, `not_a_folder`, `override_on_write`, `private_contact`, `query_rejected`, `question_file_invalid`, `token_exchange_failed`, `too_long`, `too_many`, `unknown_body_region`, `unknown_field`, `verdict_not_allowed`
 
 ### VERSION_CONFLICT
 
@@ -78,7 +78,7 @@ Reasons: `conflict`
 
 The action needs a state the item does not have (for example a document that is not waiting for review).
 
-Reasons: `already_assigned`, `archived`, `container_folder`, `hard_check`, `no_birth_date`, `no_other_folder`, `no_sidecar`, `no_text`, `not_in_review`, `not_in_trash`, `use_correct_fact`
+Reasons: `already_assigned`, `archived`, `backup_not_in_logs`, `backup_not_of_this_document`, `candidate_malformed`, `container_folder`, `hard_check`, `index_stale`, `near_empty_unknown_ink`, `no_birth_date`, `no_front_matter`, `no_other_folder`, `no_sidecar`, `no_text`, `not_in_review`, `not_in_trash`, `not_tesseract_sidecar`, `not_utf8`, `override_blocked`, `override_not_recognised`, `override_present`, `preview_required`, `sidecar_unreadable`, `since_missing`, `use_correct_fact`
 
 ### NOT_PERMITTED
 
@@ -108,7 +108,7 @@ Reasons: `auth_failed`, `drive_not_connected`, `folder_not_found`, `needs_reauth
 
 A runtime switch of the server turns the feature off.
 
-Reasons: `cloud_ai_disabled`, `feature_disabled`, `local_model_not_configured`, `oauth_not_configured`, `patient_not_allowed`, `source_disabled`
+Reasons: `asr_unavailable`, `cloud_ai_disabled`, `feature_disabled`, `local_model_not_configured`, `oauth_not_configured`, `patient_not_allowed`, `source_disabled`, `tesseract_profile_disabled`
 
 ### TOOL_NOT_AVAILABLE
 
@@ -158,7 +158,7 @@ Reasons: `body_too_large`
 
 The database, Google or the network did not answer in time.
 
-Reasons: `clinical_trials_failed`, `download_failed`, `drive_error`, `drive_failed`, `google_failed`, `network_unavailable`, `query_timeout`, `upload_failed`
+Reasons: `clinical_trials_failed`, `download_failed`, `drive_error`, `drive_failed`, `google_failed`, `model_state_unknown`, `network_unavailable`, `query_timeout`, `rss_limit`, `upload_failed`
 
 ### INTERNAL_ERROR
 

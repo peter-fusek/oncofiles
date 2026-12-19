@@ -76,7 +76,7 @@ async def test_fingerprint_needs_a_dry_run(db):
     out = json.loads(
         await tool.curated_reread_verify(ctx, document_ids=[1], dry_run=False, fingerprint=True)
     )
-    assert out == {"error": "fingerprint is only allowed with dry_run=true"}
+    assert out == {"error": "override_on_write", "param": "fingerprint"}
 
 
 def test_fingerprints_are_never_persisted():

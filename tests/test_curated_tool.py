@@ -81,13 +81,13 @@ async def _wait_done(db):
 async def test_requires_local_llm(db, monkeypatch):
     monkeypatch.setattr(config, "LOCAL_LLM_BASE_URL", "")
     out = json.loads(await tool.curated_folder_run(_ctx(db)))
-    assert "local LLM not configured" in out["error"]
+    assert out["error"] == "local_model_not_configured"
 
 
 async def test_requires_google(db, llm_on):
     with patch("oncofiles.server._create_patient_clients", AsyncMock(return_value=None)):
         out = json.loads(await tool.curated_folder_run(_ctx(db)))
-    assert "not connected" in out["error"]
+    assert out["error"] == "drive_not_connected"
 
 
 @pytest.mark.parametrize("reason", [None, "lies inside curated folder X", "contains curated X"])
@@ -95,13 +95,13 @@ async def test_refuses_non_root_folders(db, llm_on, reason):
     _, patches = _env(_report(), reason=reason)
     with patches[0], patches[1], patches[2]:
         out = json.loads(await tool.curated_folder_run(_ctx(db)))
-    assert "not a curated root" in out["error"]
+    assert out["error"] == "not_curated"
 
 
 async def test_one_run_at_a_time(db, llm_on):
     tool._runs[PRIMARY_TEST_UUID] = {"state": "running"}
     out = json.loads(await tool.curated_folder_run(_ctx(db)))
-    assert "already in progress" in out["error"]
+    assert out == {"error": "busy", "busy_reason": "run_in_progress"}
 
 
 # ── background run + persistence ─────────────────────────────────────
@@ -129,7 +129,7 @@ async def test_dry_run_runs_in_background_and_is_persisted(db, llm_on):
 
 async def test_real_run_refused_without_preview(db, llm_on):
     out = json.loads(await tool.curated_folder_run(_ctx(db), dry_run=False))
-    assert "real run refused" in out["error"] and "no preview" in out["error"]
+    assert out["error"] == "preview_required"
 
 
 async def test_real_run_refused_after_failed_preview(db, llm_on):
@@ -289,7 +289,7 @@ async def test_admin_real_run_without_preview_is_409(db, llm_on):
         db, email="admin@example.com", body={"patient_id": PRIMARY_TEST_UUID, "dry_run": False}
     )
     resp = await _call(server.api_admin_curated_run, req, email, admin=True)
-    assert resp.status_code == 409 and "real run refused" in json.loads(resp.body)["error"]
+    assert resp.status_code == 409 and json.loads(resp.body)["error"] == "preview_required"
 
 
 # ── hourly mode ──────────────────────────────────────────────────────
