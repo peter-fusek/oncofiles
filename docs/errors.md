@@ -78,7 +78,7 @@ Reasons: `conflict`
 
 The action needs a state the item does not have (for example a document that is not waiting for review).
 
-Reasons: `already_assigned`, `archived`, `backup_not_in_logs`, `backup_not_of_this_document`, `candidate_malformed`, `container_folder`, `hard_check`, `index_stale`, `no_birth_date`, `no_front_matter`, `no_other_folder`, `no_sidecar`, `no_text`, `not_in_review`, `not_in_trash`, `not_tesseract_sidecar`, `not_utf8`, `override_blocked`, `override_not_recognised`, `override_present`, `preview_required`, `sidecar_unreadable`, `since_missing`, `use_correct_fact`
+Reasons: `already_assigned`, `archived`, `backup_not_in_logs`, `backup_not_of_this_document`, `candidate_malformed`, `container_folder`, `hard_check`, `index_stale`, `near_empty_unknown_ink`, `no_birth_date`, `no_front_matter`, `no_other_folder`, `no_sidecar`, `no_text`, `not_in_review`, `not_in_trash`, `not_tesseract_sidecar`, `not_utf8`, `override_blocked`, `override_not_recognised`, `override_present`, `preview_required`, `sidecar_unreadable`, `since_missing`, `use_correct_fact`
 
 ### NOT_PERMITTED
 

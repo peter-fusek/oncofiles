@@ -390,6 +390,7 @@ REASONS: dict[str, ErrorCode] = {
     "candidate_malformed": E.PRECONDITION_FAILED,  # #1415 part 3
     "not_utf8": E.PRECONDITION_FAILED,  # #1415 part 3
     "not_tesseract_sidecar": E.PRECONDITION_FAILED,  # #1415 part 3
+    "near_empty_unknown_ink": E.PRECONDITION_FAILED,  # #1415 part 3: restore refusal (reocr)
 }
 
 _REASON_SHAPE = re.compile(r"[a-z][a-z0-9_]{0,48}")
