@@ -67,7 +67,11 @@ from oncofiles.curated.ocr_markers import strip_charts_pages
 # v14 (#1426): a density chunk's Context also carries the dated piece of a
 # sampling line that holds a result-like segment (a sample number), so later
 # chunks keep the page's date (``llm_extract_call.dated_head``).
-EXTRACTOR_VERSION = "llm-extract-v14"
+# v15 (#1495): a visit transcript gets its own request (TRANSCRIPT_SYSTEM_PROMPT:
+# dialogue rules and invented dialogue examples); production dry preview
+# 2026-12-18: two transcripts that SAY marker values gave no item with the
+# printed-sheet request. The printed-sheet request is byte-identical.
+EXTRACTOR_VERSION = "llm-extract-v15"
 
 # Density split of the lab extractor (#826); the constants live with the splitter.
 DENSITY = xcall.DensitySplit()
@@ -295,6 +299,72 @@ def _render_examples() -> str:
 
 
 SYSTEM_PROMPT = _RULES + "\n" + _render_examples()
+
+# ── visit transcripts (#1495 v15): what a doctor SAYS ────────────────────
+_TRANSCRIPT_RULES = """You copy laboratory and tumour-marker values that are SAID in \
+ONE part of a recorded doctor's visit. The text is a speech-to-text transcript, mostly \
+Slovak or Czech: one line per speaker turn, "[hh:mm:ss] Speaker N: words".
+
+Answer with ONLY a JSON object {"facts": [...]}. One item per value said, with the same \
+fields as for a printed page: "label_as_printed" (the test or marker name as said, e.g. \
+"CEA"), "value" (as said: the digits, or the words when it is said in words, e.g. \
+"stoštyridsaťsedem"), "comparator", "unit_as_printed", "ref_range_as_printed", \
+"flag_as_printed" (null unless said), "date_as_printed" (only a DAY said for this value, \
+else null), "date_role" ("sample" when a day of the blood test is said, else "other"), \
+"date_evidence" (the said words holding that day, else null) and "evidence" (the spoken \
+words holding the name and the value, copied character for character, WITHOUT the time \
+and the speaker label).
+
+Rules:
+1. Copy, never compute or guess. A value said in words stays in words; never turn it \
+into digits. A range or an approximate value ("okolo päť") is copied as said.
+2. Only the value given as the result now. An earlier or a peak value ("v júli 87", \
+"maximum 287") is left out unless a day is said for it.
+3. A value said without a test or marker name ("je to 172") is left out.
+4. The name and the value may be said in two neighbouring turns: then the evidence is \
+the words of the turn that holds both, or the shortest passage of one turn holding both.
+5. A part may begin with "Context:" turns repeated from before; never return a value \
+from a Context line.
+6. A conversation without such values gives {"facts": []}.
+"""
+
+
+def _turn_example(label, value, evidence) -> dict:
+    return _example(label, value, evidence, date=None, role="other", date_evidence=None)
+
+
+TRANSCRIPT_EXAMPLES: tuple[tuple[str, str, list[dict]], ...] = (
+    (
+        "Part of a visit (a value said in digits, an earlier value left out):",
+        "[00:04:10] Speaker 1: Tak, výsledky z krvi. CEA máte 6,4, minule bolo 9.\n"
+        "[00:04:22] Speaker 2: To je lepšie, nie?\n"
+        "[00:04:25] Speaker 1: Áno, ide dole.",
+        [_turn_example("CEA", "6,4", "CEA máte 6,4")],
+    ),
+    (
+        "Part of a visit (a value said in words stays in words):",
+        "[00:12:01] Speaker 1: Marker CA 19-9 je teraz tristodvadsať, maximum bolo v máji.\n"
+        "[00:12:15] Speaker 2: Dobre.",
+        [_turn_example("CA 19-9", "tristodvadsať", "Marker CA 19-9 je teraz tristodvadsať")],
+    ),
+    (
+        "Part of a visit (no value is said):",
+        "[00:20:30] Speaker 1: Pokračujeme v liečbe, kontrola o tri týždne.\n"
+        "[00:20:41] Speaker 2: Ďakujem.",
+        [],
+    ),
+)  # fmt: skip
+
+
+def _render_transcript_examples() -> str:
+    out = []
+    for n, (title, page, facts) in enumerate(TRANSCRIPT_EXAMPLES, 1):
+        answer = json.dumps({"facts": facts}, ensure_ascii=False)
+        out.append(f"Example {n}. {title}\n{page}\nAnswer:\n{answer}\n")
+    return "\n".join(out)
+
+
+TRANSCRIPT_SYSTEM_PROMPT = _TRANSCRIPT_RULES + "\n" + _render_transcript_examples()
 
 METHOD = "stored_sidecar_text"
 
@@ -914,7 +984,7 @@ def extract_page(
         if not text.strip():
             return res
     parts = xcall.call_page(
-        res, text=text, system=SYSTEM_PROMPT,
+        res, text=text, system=TRANSCRIPT_SYSTEM_PROMPT if spoken else SYSTEM_PROMPT,
         response_format=RESPONSE_FORMAT if _structured_output() else None,
         parse_content=parse_answer, parse_reasoning=parse_reasoning_channel,
         cfg=cfg or xcall.settings(), chat=chat,
