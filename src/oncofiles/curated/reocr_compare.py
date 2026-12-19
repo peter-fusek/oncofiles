@@ -14,6 +14,8 @@ only, never a value, a date or a line of text.
 from __future__ import annotations
 
 import hashlib
+import re
+import unicodedata
 from datetime import UTC, datetime
 
 from oncofiles.curated import reocr
@@ -118,6 +120,22 @@ def compare_facts(today_text: str, new_text: str, vocab) -> dict:
     }
 
 
+_WORD = re.compile(r"[^\W\d_]+")
+
+
+def _script(ch: str) -> str:
+    """The script of one letter by its Unicode name (LATIN, CYRILLIC, GREEK…)."""
+    name = unicodedata.name(ch, "")
+    return name.split(" ", 1)[0] if name else ""
+
+
+def mixed_script_words(text: str) -> int:
+    """#1516: words whose letters come from more than one script (a Cyrillic
+    look-alike letter inside a Latin word). A Unicode property, no word list;
+    counted only, never a value or a word."""
+    return sum(1 for w in _WORD.findall(text or "") if len({_script(c) for c in w}) > 1)
+
+
 def _totals(pages: list[dict]) -> dict:
     return {k: sum(p[k] for p in pages) for k in PAGE_KEYS}
 
@@ -202,6 +220,10 @@ def compare_one(
             "word_flag_lines": int(getattr(rr, "word_flag_lines", 0) or 0),
             "word_agreement_on": reocr.word_agreement_on(),
             "word_overlap": reocr.word_overlap(today, new_text),
+            # #1516: words mixing scripts (e.g. a Cyrillic letter inside a
+            # Latin word) in today's sidecar body and in the new reading
+            "mixed_script_words_today": mixed_script_words("\n".join(today_pages)),
+            "mixed_script_words_new": mixed_script_words("\n".join(rr.pages)),
         },
         # check-reader fallback (counts only): pages read, and pages whose pass 2
         # by a different check reader was read again by the pass-1 model

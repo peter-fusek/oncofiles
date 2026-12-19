@@ -3421,7 +3421,9 @@ async def curated_reocr_compare(
             structured OCR request. Echoed in ``settings.ocr_prompt``. Every
             report also carries ``words`` (#1096): ``word_flag_lines`` = lines
             the two-pass word-level agreement (``REOCR_WORD_AGREEMENT``)
-            marks or would mark, and ``word_overlap`` with today's sidecar.
+            marks or would mark, ``word_overlap`` with today's sidecar, and
+            ``mixed_script_words_today`` / ``_new`` (#1516: words mixing
+            scripts, e.g. a Cyrillic look-alike letter in a Latin word).
         second_pass_model: model id (LiteLLM alias) for pass 2 only, this job
             only (#1076): the second-pass halves (or the whole page with
             REOCR_SECOND_PASS_TILES=1) are read by this other model with the
