@@ -138,11 +138,25 @@ async def test_replace_with_all_verified_rows_removes_nothing(seeded, local_mode
         assert not deleted, f"unexpected deletions in {table}"
 
 
+async def _unverify_machine(db) -> None:
+    """Every machine row of the document unverified: the replace guard keeps a
+    machine row no new machine item covers (tested in
+    test_clinical_atomic_replace), so these tests isolate the protected rule."""
+    for t in LLM_TABLES:
+        await db.db.execute(
+            f"UPDATE {t} SET verification = 'unverified' "  # noqa: S608
+            "WHERE verification = 'machine' AND source_document_id = ?",
+            (DOC_A,),
+        )
+    await db.db.commit()
+
+
 async def test_replace_with_mixed_verified_keeps_only_protected(seeded, local_model):
     """When some rows are verified and others are not, ``replace=True``
     removes only the unprotected ones."""
     db = seeded
     await _store(db, DOC_A, PAGES_A)
+    await _unverify_machine(db)
 
     # Verify only conditions (not all tables)
     conds = await _active(db, "conditions")
@@ -209,6 +223,7 @@ async def test_empty_rerun_replace_removes_unprotected(seeded, local_model):
     unprotected row; verified rows stay."""
     db = seeded
     await _store(db, DOC_A, PAGES_A)
+    await _unverify_machine(db)
 
     before = await _llm_ids(db)
     assert any(before[t] for t in LLM_TABLES), "expected some rows"

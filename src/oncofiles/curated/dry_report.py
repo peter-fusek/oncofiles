@@ -66,6 +66,7 @@ DOC_KEYS = frozenset(
         "replace_code",
         "replace_would_remove",
         "replace_would_remove_machine",
+        "replace_kept_machine",
         # lab (shadow_compare buckets, write plan)
         "rule_facts_stored",
         "rule_facts_by_verification",

@@ -4663,12 +4663,13 @@ async def _clinical_job(
                     elif replace and not write:  # read only: what a replace would remove
                         entry["replace"] = "would_replace"
                         would = await clinical_store.replace_preview_detail(
-                            db, patient_id=pid, document_id=d["id"]
+                            db, patient_id=pid, document_id=d["id"], items=out["items"]
                         )
                         entry["replace_would_remove"] = would["remove"]
-                        # machine-verified rows among them: verified text a
-                        # replace would drop even with nothing in its place
+                        # machine-verified rows among them a NEW machine item
+                        # replaces; the others stay (the replace guard)
                         entry["replace_would_remove_machine"] = would["machine"]
+                        entry["replace_kept_machine"] = would["kept_machine"]
                     if write and out["pages_not_assessed"]:
                         entry.update(
                             result="skipped", error="a page was not assessed: nothing stored"
@@ -5248,6 +5249,70 @@ async def curated_clinical_retract(
         ctx, document_ids, patient_slug, dry_run, reason, family="clinical",
         retract=clinical_store.retract_document,
     )  # fmt: skip
+
+
+async def curated_clinical_undo_replace(
+    ctx: Context,
+    document_id: int,
+    patient_slug: str | None = None,
+    dry_run: bool = True,
+    expect_replaced_at: str | None = None,
+    reason: str = "",
+) -> str:
+    """Undo the newest atomic replace (curated_clinical_extract replace=true)
+    of ONE document: the exact inverse, never a hard delete.
+
+    The rows that replace inserted (same extractor, created in its run) are
+    soft-deleted and the rows it soft-deleted (``replace by …``) are
+    restored, in every table: conditions, stages, courses, cycles,
+    medication events, procedures, biomarker / lesion facts with their
+    codings, planned encounters. Verified / corrected new rows stay.
+
+    dry_run=true (default) writes nothing and returns ``replaced_at`` (the
+    run), what would be restored and removed per target. dry_run=false needs
+    ``expect_replaced_at`` = that ``replaced_at`` (so an older replace is
+    never undone by mistake) and a short ``reason`` (max 200 characters);
+    it holds the patient lock, is refused while a curated run, re-OCR,
+    re-read or extraction is active, makes a verified safety copy of the
+    database first (no copy, no change) and leaves one activity_log row.
+    Counts only.
+
+    Args:
+        document_id: The document of this patient (else not_found).
+        patient_slug: required for admin callers.
+        dry_run: false to undo.
+        expect_replaced_at: required with dry_run=false: the dry run's
+            ``replaced_at``.
+        reason: why (required with dry_run=false); kept in the deletion audit.
+    """
+    from oncofiles.curated import clinical_store
+
+    if dry_run:
+        return await _retract(
+            ctx, [document_id], patient_slug, True, reason, family="clinical",
+            retract=_undo_call(clinical_store, None),
+        )  # fmt: skip
+    if not expect_replaced_at:
+        return json.dumps({"error": "expect_replaced_at is required with dry_run=false: "
+                           "pass the replaced_at of the dry run"})  # fmt: skip
+    return await _retract(
+        ctx, [document_id], patient_slug, False, reason, family="clinical",
+        retract=_undo_call(clinical_store, str(expect_replaced_at)),
+    )  # fmt: skip
+
+
+def _undo_call(clinical_store, expect: str | None):
+    """``undo_replace_document`` shaped as a ``_retract`` callback (same
+    patient scope, busy check, lock, pre-store copy and audit row)."""
+
+    async def call(db, *, patient_id: str, document_id: int, reason: str, dry_run: bool) -> dict:
+        res = await clinical_store.undo_replace_document(
+            db, patient_id=patient_id, document_id=document_id, reason=reason,
+            dry_run=dry_run, expect_replaced_at=expect,
+        )  # fmt: skip
+        return {"undo": res, "stored": {}}
+
+    return call
 
 
 # ── WRITE path for LLM lab facts (#714 phase 2b for labs), OFF by default ──
@@ -8730,6 +8795,7 @@ def register(mcp):
     mcp.tool()(curated_clinical_extract)
     # user-invoked rollback (soft delete only, #734); never scheduled
     mcp.tool(annotations=_RETRACT_ANNOTATIONS)(curated_clinical_retract)
+    mcp.tool(annotations=_RETRACT_ANNOTATIONS)(curated_clinical_undo_replace)
     # LLM lab facts (#714): writes OFF unless LLM_LAB_WRITE_ENABLED=true
     mcp.tool()(curated_lab_extract)
     mcp.tool(annotations=_RETRACT_ANNOTATIONS)(curated_lab_retract)
