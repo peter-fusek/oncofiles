@@ -85,7 +85,8 @@ def test_page_is_dated_and_describes_only_what_is_live(lang):
     md = builders_docs.markdown(lang)
     stamp = "Aktualizované" if lang == SK else "Updated"
     assert f"{stamp} {builders_docs.UPDATED}" in md
-    assert builders_docs.UPDATED == "2026-12-13"
+    assert builders_docs.UPDATED == "2026-12-19"
+    assert builders_docs.GLAMA_URL in md  # the directory listing's backlink
     low = md.lower()
     for word in ("€", "eur ", "price", "cena", "demo.oncofiles", "api key", "api kľúč",
                  "ofk_", "pricing", "subscription", "predplatné"):  # fmt: skip
@@ -141,7 +142,9 @@ def test_markup_is_csp_safe_and_escaped(lang):
     assert body.count("<h1>") == 1 and "<table>" in body
     assert '<p class="updated">' in body
     hosts = set(re.findall(r'href="https?://([^/"]+)', body))
-    assert hosts <= {"github.com", "oncofiles.com"}, hosts
+    # plain links only (no resource is loaded, so no CSP change); glama.ai = the
+    # connector directory listing the awesome-remote-mcp-servers list requires
+    assert hosts <= {"github.com", "oncofiles.com", "glama.ai"}, hosts
 
 
 def test_converter_escapes_and_renders_the_subset():

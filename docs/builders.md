@@ -1,6 +1,6 @@
 # Oncofiles for builders
 
-Updated 2026-12-13
+Updated 2026-12-19
 
 Oncofiles keeps the health records of you and your family: the documents in your own Google Drive and the values read from them, each with the document and page it came from. If you want to build your own tool on top, for example an overview in Claude or a script, you connect through the MCP server. This page describes only what works today.
 
@@ -63,3 +63,4 @@ Tools that write say `read-only: no` in the reference, and most clients ask befo
 - [Tool reference (generated from the code)](https://github.com/peter-fusek/oncofiles/blob/main/docs/mcp-reference.md)
 - [Connecting an AI assistant](https://github.com/peter-fusek/oncofiles/blob/main/docs/connectors.md)
 - [Source code (MIT)](https://github.com/peter-fusek/oncofiles)
+- [Listing in the Glama connector directory](https://glama.ai/mcp/connectors/io.github.peter-fusek/oncofiles)
