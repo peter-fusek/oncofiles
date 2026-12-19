@@ -1267,7 +1267,7 @@ requires-dist = [
     { name = "google-auth-oauthlib", specifier = ">=1.1.0" },
     { name = "google-cloud-storage", marker = "extra == 'backup'", specifier = ">=2.18.0" },
     { name = "httpx", specifier = ">=0.27.0" },
-    { name = "publicsuffixlist", specifier = "==1.1.2.20261207" },
+    { name = "publicsuffixlist", specifier = "==1.1.2.20261214" },
     { name = "pydantic", specifier = ">=2.0" },
     { name = "pymupdf", specifier = ">=1.24.0" },
     { name = "pynacl", specifier = "~=1.6.2" },
@@ -1430,11 +1430,11 @@ wheels = [
 
 [[package]]
 name = "publicsuffixlist"
-version = "1.1.2.20261207"
+version = "1.1.2.20261214"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/c7/a6/06a5e62a222504d877e5ea57ac43e2608da82b7873a7608727c6e85bbc79/publicsuffixlist-1.1.2.20261207.tar.gz", hash = "sha256:ba5f61c080c1906aa70a08c7f82feec732255f8b0e80849e285cdb5c53363727", size = 110041, upload-time = "2026-12-07T13:05:18.36Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b5/57/e4415599f94b0c753ebf27e5c37b7c49ec5f6f164352e8f377babc622f18/publicsuffixlist-1.1.2.20261214.tar.gz", hash = "sha256:8bfc4e85868b943f532436fbcd75001c4814d3c05392222a25c18f0a118a28c6", size = 110799, upload-time = "2026-12-14T18:57:58.088Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/56/18/30d1b730801295ee8e2a9636fd42f7bab42269667abbdc09b7680dbc72b1/publicsuffixlist-1.1.2.20261207-py3-none-any.whl", hash = "sha256:504133b2ffabfba7088811c3445edb585418a0367489282c29da952a3cde2f52", size = 112893, upload-time = "2026-12-07T13:05:17.009Z" },
+    { url = "https://files.pythonhosted.org/packages/af/df/9373e22948a608e82cf5b527173480e1b88b2976519ae03a4c7e005aa258/publicsuffixlist-1.1.2.20261214-py3-none-any.whl", hash = "sha256:92455761f1b7acf1eef6aed9403b97285c5f27f0dba678fa0caf18aad2ab4ca7", size = 113643, upload-time = "2026-12-14T18:57:56.849Z" },
 ]
 
 [[package]]
