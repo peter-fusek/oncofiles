@@ -26,7 +26,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv sync --extra dev
-      - run: uv run pytest
+      # Parallel workers (pytest-xdist), one per runner CPU: the serial suite took
+      # 24-31 minutes and held up the deploy queue. Locally plain `uv run pytest`
+      # still runs serially; add `-n auto` for the same speed.
+      - run: uv run pytest -n auto
 
   # Produkčný image (linux/arm64, Mac mini) sa stavia tu, nie v produkčnej VM.
   # Push do main: push do GHCR ako ghcr.io/peter-fusek/oncofiles:<sha> a :main.

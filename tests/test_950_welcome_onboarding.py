@@ -35,6 +35,7 @@ from oncofiles import (
     inbound_queue,
     inbound_welcome,
     server,
+    trial_funnel,
 )
 from oncofiles.curated.extract import Extraction
 from oncofiles.email_identity import canonical_email
@@ -77,12 +78,20 @@ def welcome_env(monkeypatch, tmp_path):
     monkeypatch.delenv("CURATED_DAILY_PAGE_BUDGET", raising=False)
     inbound_welcome.reset_state()
     holding_extract.reset_state()
+    trial_funnel.reset_state()  # the ready-mail hour cap is process-wide
     holding_extract._drain_task = None
     inbound_email._BACKGROUND.clear()  # tasks of an earlier test's (closed) loop
     yield tmp_path
     inbound_welcome.reset_state()
+    trial_funnel.reset_state()
     holding_extract._drain_task = None
     inbound_email._BACKGROUND.clear()  # never left to a later test's loop
+
+
+def replies(mails: list[dict]) -> list[dict]:
+    """The welcome@ replies, without the trial's "ready" mail, which the
+    holding reader may send once every held file is read (#950 phase three)."""
+    return [m for m in mails if "trial_ready" not in (m.get("tags") or [])]
 
 
 @pytest.fixture
@@ -906,7 +915,7 @@ async def test_a_refused_file_is_counted_in_the_reply(idb, mails, brevo, model, 
     await send(idb, welcome_item(files=two_files(store)))
     [trial] = await trials(idb)
     assert len(await held_docs(idb, trial["patient_id"])) == 1
-    [reply] = mails
+    [reply] = replies(mails)
     assert "prijali sme 1 dokument a čítame ho." in reply["text"]
     # the reason in plain words with its count, never the code (#1262)
     assert "trial_bytes_cap" not in reply["text"]
@@ -927,7 +936,7 @@ async def test_personal_address_of_a_trial_gets_the_welcome_caps(
     await send(idb, welcome_item(to=address, files=files, mid="<p-1@example.test>"))
     assert len(await held_docs(idb, trial["patient_id"])) == 2  # the second mail: capped
     assert inbound_email.unmatched_overview()["totals"]["trial_capped"] == 1
-    assert len(mails) == 1
+    assert len(replies(mails)) == 1  # the capped mail gets no reply
 
 
 async def test_caps_survive_a_restart(idb, mails, brevo, model, monkeypatch):

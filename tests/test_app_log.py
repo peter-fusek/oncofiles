@@ -356,10 +356,12 @@ def test_a_secret_straddling_any_cut_leaves_no_fragment(where, secret):
 
 
 def _budget(seconds: float) -> float:
-    """Shared CI runners are slower than a laptop; the bound stays linear."""
+    """Shared CI runners, and a machine running the suite in parallel workers
+    (pytest-xdist), are slower than one idle laptop; the bound stays linear."""
     import os
 
-    return seconds * 3 if os.environ.get("CI") else seconds
+    slow = os.environ.get("CI") or os.environ.get("PYTEST_XDIST_WORKER")
+    return seconds * 3 if slow else seconds
 
 
 def test_three_megabytes_are_redacted_whole_and_fast():
