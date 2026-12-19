@@ -371,6 +371,25 @@ REASONS: dict[str, ErrorCode] = {
     "lab_fetch_failed": E.INTERNAL_ERROR,
     "query_db_execution_failed": E.INTERNAL_ERROR,
     "pre_store_failed": E.INTERNAL_ERROR,
+    # #1415 part 3 (tools/curated.py): existing snake_case codes kept byte for byte
+    "preview_required": E.PRECONDITION_FAILED,  # #1415 part 3: a real run needs a fresh preview
+    "index_stale": E.PRECONDITION_FAILED,  # #1415 part 3: sidecar / source changed since the index
+    "since_missing": E.PRECONDITION_FAILED,  # #1415 part 3: AUTO_EXTRACT_SINCE unset
+    "rss_limit": E.TEMPORARILY_UNAVAILABLE,  # #1415 part 3: memory above the job limit
+    "tesseract_profile_disabled": E.FEATURE_DISABLED,  # #1415 part 3
+    "asr_unavailable": E.FEATURE_DISABLED,  # #1415 part 3: speech-to-text off
+    "model_not_allowed": E.INVALID_PARAMETER,  # #1415 part 3: not in the LiteLLM model list
+    "model_state_unknown": E.TEMPORARILY_UNAVAILABLE,  # #1415 part 3: model list unreadable
+    "no_front_matter": E.PRECONDITION_FAILED,  # #1415 part 3: confirm-review refusals
+    "override_blocked": E.PRECONDITION_FAILED,  # #1415 part 3
+    "override_present": E.PRECONDITION_FAILED,  # #1415 part 3
+    "override_not_recognised": E.PRECONDITION_FAILED,  # #1415 part 3
+    "sidecar_unreadable": E.PRECONDITION_FAILED,  # #1415 part 3
+    "backup_not_in_logs": E.PRECONDITION_FAILED,  # #1415 part 3: restore refusals
+    "backup_not_of_this_document": E.PRECONDITION_FAILED,  # #1415 part 3
+    "candidate_malformed": E.PRECONDITION_FAILED,  # #1415 part 3
+    "not_utf8": E.PRECONDITION_FAILED,  # #1415 part 3
+    "not_tesseract_sidecar": E.PRECONDITION_FAILED,  # #1415 part 3
 }
 
 _REASON_SHAPE = re.compile(r"[a-z][a-z0-9_]{0,48}")

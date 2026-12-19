@@ -298,7 +298,7 @@ async def test_targets_select_a_local_sidecar_only_when_listed_with_local_reread
 
 async def test_start_reocr_refuses_local_reread_without_ids(db):
     out = await tool.start_reocr(db, PRIMARY_TEST_UUID, local_reread=True)
-    assert "error" in out and "document_ids" in out["error"]
+    assert out == {"error": "missing_field", "param": "document_ids"}
 
 
 async def test_tool_passes_local_reread_through(db):

@@ -386,16 +386,16 @@ async def test_argument_validation(seeded, local_model, monkeypatch):
 
     db = seeded
     ctx = _ctx(db)
-    assert "required" in json.loads(await tool.curated_extraction_scorecard(ctx, []))["error"]
+    assert json.loads(await tool.curated_extraction_scorecard(ctx, []))["error"] == "missing_field"
     many = json.loads(
         await tool.curated_extraction_scorecard(
             ctx, list(range(20)), lab_document_ids=[*range(100, 106)]
         )  # fmt: skip
     )
-    assert "at most 25" in many["error"]
+    assert (many["error"], many["max"]) == ("too_many", 25)
     for bad in ("", "has space", "-lead", "x" * 61, "pct%"):
         out = json.loads(await tool.curated_extraction_scorecard(ctx, [DOC_A], label=bad))
-        assert "label" in out["error"]
+        assert out == {"error": "invalid_value", "param": "label"}
     with pytest.raises(ValueError):
         await tool.curated_extraction_scorecard(ctx, [DOC_A], sampling="hot")
     with pytest.raises(ValueError):
@@ -405,7 +405,7 @@ async def test_argument_validation(seeded, local_model, monkeypatch):
                        "missing_document_ids": [999_999]}  # fmt: skip
     monkeypatch.setattr(config, "LLM_EXTRACT_SHADOW_DISABLED", True)
     out = json.loads(await tool.curated_extraction_scorecard(ctx, [], lab_document_ids=[DOC_LAB]))
-    assert "LLM_EXTRACT_SHADOW_DISABLED" in out["error"]
+    assert out["switch"] == "LLM_EXTRACT_SHADOW_DISABLED"
     assert await _scorecard_rows(db) == [] and PRIMARY_TEST_UUID not in tool._reocr_jobs
 
 

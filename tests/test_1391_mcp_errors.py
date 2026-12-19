@@ -106,9 +106,7 @@ def test_every_literal_code_of_a_tool_module_is_a_known_reason():
 # #1415: tool modules whose {"error": ...} values are still free sentences,
 # f-strings or str(exc). Converted modules return only a REASONS code. This
 # allowlist may only shrink.
-UNCONVERTED_MODULES = {
-    "curated.py",
-}
+UNCONVERTED_MODULES: set[str] = set()
 # A non-literal value allowed in a converted module: (module, expression).
 # Each maps through a table or helper whose values are checked below.
 _COMPUTED_CODES = {
@@ -120,6 +118,10 @@ _COMPUTED_CODES = {
     ("hygiene.py", "abort.code"),  # _RepairListingError carries an AUDIT_* code
     ("hygiene.py", "AUDIT_PERMISSION_DENIED"),
 }
+
+# A call of a helper whose result is always a REASONS code (checked below):
+# module -> helper function names.
+_CODE_HELPERS = {"curated.py": {"_reason_code"}}
 
 
 def _free_text_errors(path: pathlib.Path) -> list[str]:
@@ -148,6 +150,10 @@ def _free_text_errors(path: pathlib.Path) -> list[str]:
             continue
         if (path.name, ast.unparse(v)) in _COMPUTED_CODES:
             continue
+        if isinstance(v, ast.Call) and getattr(v.func, "id", None) in _CODE_HELPERS.get(
+            path.name, ()
+        ):
+            continue
         bad.append(f"{path.name}:{v.lineno}: {ast.unparse(v)[:80]}")
     return bad
 
@@ -168,6 +174,40 @@ def test_unconverted_modules_still_have_free_text():
         name for name in UNCONVERTED_MODULES if not _free_text_errors(SRC / "tools" / name)
     )
     assert clean == []
+
+
+def test_curated_reason_code_helper_returns_only_reason_codes():
+    """#1415 part 3: ``tools.curated._reason_code`` (and so ``_error_fields``)
+    never returns anything but a REASONS code, whatever it is given."""
+    from oncofiles.tools import curated
+
+    for value in (None, "", "busy", "TimeoutError", "a free sentence", 3, "Busy", "no_text"):
+        assert curated._reason_code(value) in REASONS
+        assert curated._reason_code(value, "not a code") in REASONS
+        assert curated._error_fields(value)["error"] in REASONS
+    assert curated._error_fields("TimeoutError") == {
+        "error": "internal",
+        "error_type": "TimeoutError",
+    }
+    assert curated._error_fields("a free sentence") == {"error": "internal"}
+    path = SRC / "tools" / "curated.py"
+    defaults = [a for a in _literal_args(path, "_reason_code", 1) if a is not None]
+    assert all(a in REASONS for a in defaults)
+    # the codes its callers pass through keep their name (infra greps them)
+    release_codes = [c for c in _literal_args(path, "release", 0) if c is not None]
+    assert release_codes and all(c in REASONS for c in release_codes)
+
+
+def test_curated_passed_through_refusal_codes_are_reason_codes():
+    """The exception codes ``_reason_code`` maps byte for byte (restore,
+    confirm-review, the LiteLLM model check) are all REASONS codes."""
+    for module, exc in (
+        ("curated/reocr.py", "RestoreRefusedError"),
+        ("curated/confirm_review.py", "ConfirmRefusedError"),
+    ):
+        codes = _literal_args(SRC / module, exc, 0)
+        assert codes and all(c in REASONS for c in codes), (module, codes)
+    assert {"model_not_allowed", "model_state_unknown"} <= set(REASONS)
 
 
 def test_folder_refusal_table_holds_reason_codes():

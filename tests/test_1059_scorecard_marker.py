@@ -135,7 +135,7 @@ async def test_classify_scorecard_refuses_a_bad_marker_before_anything(
     bad,
 ):
     out = await _classify(seeded_926, reasoning_marker=bad)
-    assert "reasoning_marker must be one of" in out["error"]
+    assert (out["error"], out["param"]) == ("invalid_value", "reasoning_marker")
     assert tool._reocr_jobs == {} and await _rows(seeded_926) == []
     assert classify_env.bodies == []
 

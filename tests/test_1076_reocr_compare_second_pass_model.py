@@ -230,7 +230,7 @@ async def _start(db, **kw):
 async def test_an_invalid_id_is_refused_before_anything(db, bench, lmstudio, bad):  # noqa: F811
     await _seed(db)
     out = await _start(db, second_pass_model=bad)
-    assert out["error"].startswith("second_pass_model: model must be")
+    assert out == {"error": "invalid_value", "param": "second_pass_model"}
     assert tool._reocr_jobs == {} and bench == []
     assert lmstudio.model_requests == 0
 

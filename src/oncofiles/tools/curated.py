@@ -46,6 +46,32 @@ from oncofiles.tools._helpers import _caller_email, _get_db, _resolve_patient_id
 
 logger = logging.getLogger(__name__)
 
+# #1415: every "error" value of this module is a closed reason code of
+# ``mcp_errors.REASONS`` (the MCP envelope); never a sentence or exception
+# text. An exception CLASS name goes into ``error_type`` next to it.
+_ERROR_TYPE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+
+
+def _reason_code(value: object, default: str = "internal") -> str:
+    """``value`` when it is a reason code (``REASONS``), else ``default``
+    (itself a reason code, else ``internal``)."""
+    from oncofiles.mcp_errors import REASONS
+
+    if isinstance(value, str) and value in REASONS:
+        return value
+    return default if default in REASONS else "internal"
+
+
+def _error_fields(value: object) -> dict:
+    """A stored job / document error (a code, an exception class name or an
+    older free text) as ``{"error": <code>}`` plus ``error_type`` when the
+    value was an exception class name. Never copies free text."""
+    out = {"error": _reason_code(value)}
+    if out["error"] != value and isinstance(value, str) and _ERROR_TYPE_RE.fullmatch(value):
+        out["error_type"] = value
+    return out
+
+
 # patient_id -> kind -> the patient's last FINISHED job record of that kind
 # that a newer job replaced (#1311). The job registries keep one record per
 # patient, so the automatic stage's clinical job (#1137) used to replace its
@@ -596,7 +622,7 @@ def _network_unavailable_error() -> dict:
     """#979: Google could not be reached (WAN/DNS outage). Transient: the
     connection is fine, so the wording never says "not connected"."""
     return {
-        "error": "Google could not be reached (network unavailable); will retry",
+        "error": "network_unavailable",
         "code": NETWORK_UNAVAILABLE,
         "deferred": True,
     }
@@ -615,11 +641,11 @@ async def _prepare(db, pid: str, *, dry_run: bool, max_docs: int | None, max_act
     from oncofiles.server import _create_patient_clients
 
     if not llm.configured():
-        return {"error": "local LLM not configured (LOCAL_LLM_BASE_URL / LOCAL_LLM_MODEL)"}, None
-    if host_refused := llm.base_url_refusal():  # #925: say so before a run row exists
-        return {"error": f"local LLM refused: {host_refused}"}, None
-    if not dry_run and (reason := await preview_gate(db, pid)):
-        return {"error": f"real run refused: {reason}"}, None
+        return {"error": "local_model_not_configured"}, None
+    if llm.base_url_refusal():  # #925: say so before a run row exists
+        return {"error": "local_model_not_configured", "base_url_refused": True}, None
+    if not dry_run and await preview_gate(db, pid):
+        return {"error": "preview_required"}, None
     from oncofiles.curated_folder import detection_error
     from oncofiles.server import patient_client_unavailable_reason
 
@@ -627,17 +653,13 @@ async def _prepare(db, pid: str, *, dry_run: bool, max_docs: int | None, max_act
     if not clients or clients[0] is None:
         if patient_client_unavailable_reason(pid) == NETWORK_UNAVAILABLE:
             return _network_unavailable_error(), None  # #979: transient, not a disconnect
-        return {
-            "error": "Google Drive not connected for this patient (or integration disabled)"
-        }, None
+        return {"error": "drive_not_connected"}, None
     gdrive, folder_id = clients[0], clients[3]
     reason = await asyncio.to_thread(curated_reason, gdrive, folder_id, use_cache=False)
     if reason != "is a curated folder" and detection_error(folder_id) == NETWORK_UNAVAILABLE:
         return _network_unavailable_error(), None
     if reason != "is a curated folder":
-        return {
-            "error": f"patient folder is not a curated root ({reason or 'no README contract'})"
-        }, None
+        return {"error": "not_curated"}, None
 
     patient_type = (get_context(pid) or {}).get("patient_type", "oncology")
     default_docs, min_chars = DEFAULTS.get(patient_type, DEFAULTS["oncology"])
@@ -793,9 +815,9 @@ async def execute_run(
     which can hold it for hours and would stall the loop for every patient."""
     async with _lock:
         if (_runs.get(pid) or {}).get("state") == "running":
-            return {"error": "a run is already in progress for this patient"}
+            return {"error": "busy", "busy_reason": "run_in_progress"}
         if skip_if_busy and (reason := run_block_reason(pid)):
-            return {"error": f"busy: {reason}", "blocked": reason}
+            return {"error": "busy", "busy_reason": reason, "blocked": reason}
         err, ctx = await _prepare(
             db, pid, dry_run=dry_run, max_docs=max_docs, max_actions=max_actions
         )
@@ -827,7 +849,7 @@ async def start_run(
     """Start in the background (MCP, dashboard). Returns at once."""
     async with _lock:
         if (_runs.get(pid) or {}).get("state") == "running":
-            return {"error": "a run is already in progress for this patient"}
+            return {"error": "busy", "busy_reason": "run_in_progress"}
         err, ctx = await _prepare(
             db, pid, dry_run=dry_run, max_docs=max_docs, max_actions=max_actions
         )
@@ -2588,7 +2610,7 @@ def _global_slot_refusal(kind: str) -> str | None:
     return None
 
 
-async def _launch(db, pid: str, job: dict, factory, *, dry_run: bool, busy: str) -> dict:
+async def _launch(db, pid: str, job: dict, factory, *, dry_run: bool) -> dict:
     """Reserve the patient's job slot, make the pre-store copy for a real
     run, then start ``factory()`` in the background.
 
@@ -2597,10 +2619,10 @@ async def _launch(db, pid: str, job: dict, factory, *, dry_run: bool, busy: str)
     of the DB is refused and writes nothing (the slot is released).
     """
     if _busy(pid):
-        return {"error": busy}
+        return {"error": "busy"}
     refusal = _global_slot_refusal(job["kind"])
     if refusal:
-        return {"error": f"busy: {refusal}"}
+        return {"error": "busy", "busy_reason": "global_slot"}
     previous = _reocr_jobs.get(pid)
     job["state"] = "running"
     _reocr_jobs[pid] = job
@@ -2618,7 +2640,7 @@ async def _launch(db, pid: str, job: dict, factory, *, dry_run: bool, busy: str)
                 _reocr_jobs.pop(pid, None)
             reason = str(exc) if isinstance(exc, PreStoreError) else type(exc).__name__
             logger.error("pre-store copy failed for %s (%s): job refused", pid[:8], reason)
-            return {"error": f"refused: pre-store copy failed ({reason}); nothing was written"}
+            return {"error": "pre_store_failed", "error_type": type(exc).__name__}
     with llm_usage.patient_scope(pid):  # #1423: the task inherits the attribution
         job["task"] = asyncio.create_task(factory())
     return _public_job(pid)
@@ -2734,29 +2756,26 @@ async def start_reocr(
     ``local_reread`` (#1096): also read listed local-engine sidecars without
     ``[?]``; needs ``document_ids`` (refused without), candidate only."""
     if local_reread and not document_ids:
-        return {"error": "local_reread needs document_ids: it never applies to the "
-                         "default selection"}  # fmt: skip
+        return {"error": "missing_field", "param": "document_ids"}
     if exclude_ids:
         if document_ids:
-            return {"error": "exclude_ids only applies to the default selection; "
-                             "pass either document_ids or exclude_ids, not both"}  # fmt: skip
+            return {"error": "invalid_input", "param": "exclude_ids"}
         if len(exclude_ids) > REOCR_MAX_EXCLUDE:
-            return {"error": f"at most {REOCR_MAX_EXCLUDE} exclude_ids per call, "
-                             f"got {len(exclude_ids)}"}  # fmt: skip
+            return {"error": "too_many", "param": "exclude_ids",
+                    "max": REOCR_MAX_EXCLUDE, "got": len(exclude_ids)}  # fmt: skip
     if document_ids:
         if len(document_ids) > REOCR_MAX_DOCS:
-            return {"error": f"at most {REOCR_MAX_DOCS} document_ids per call, "
-                             f"got {len(document_ids)}"}  # fmt: skip
+            return {"error": "too_many", "param": "document_ids",
+                    "max": REOCR_MAX_DOCS, "got": len(document_ids)}  # fmt: skip
         if limit is None:
             limit = len(document_ids)
         elif limit < len(document_ids):
-            return {"error": f"limit {limit} is smaller than the {len(document_ids)} "
-                             "document_ids given; pass fewer ids or omit limit"}  # fmt: skip
+            return {"error": "invalid_input", "param": "limit",
+                    "got": limit, "min": len(document_ids)}  # fmt: skip
     elif limit is None:
         limit = REOCR_DEFAULT_LIMIT
-    busy = "busy: a run or re-OCR is in progress for this patient"
     if _busy(pid):
-        return {"error": busy}
+        return {"error": "busy"}
     excluded: list[dict] = []
     counts: dict[str, int] = {}
     # #894: the default selection drops what the runner would skip BEFORE the
@@ -2791,7 +2810,7 @@ async def start_reocr(
         db, pid, job,
         lambda: _reocr_job(db, pid, docs, dry_run=dry_run, passes=passes,
                            **({"excluded": excluded} if excluded else {})),
-        dry_run=dry_run, busy=busy,
+        dry_run=dry_run,
     )  # fmt: skip
 
 
@@ -2878,7 +2897,7 @@ def _reread_one(drive, d: dict, old: list[dict], vocab, *, fingerprint: bool = F
     from oncofiles.curated.reocr import reread_isolated
 
     res = {"document_id": d["id"], "confirmed": 0, "date_unconfirmed": 0, "unconfirmed": 0,
-           "candidates": 0, "result": "previewed", "error": None}  # fmt: skip
+           "candidates": 0, "result": "previewed"}  # fmt: skip
     cur = (d.get("structured_metadata") or {}).get("curated") or {}
     raw_side = drive.download(cur.get("sidecar_id") or "")
     source = drive.download(d["gdrive_id"])
@@ -2887,9 +2906,9 @@ def _reread_one(drive, d: dict, old: list[dict], vocab, *, fingerprint: bool = F
     # #1052: the journal line is not part of the re-read key (as in the index)
     sha, md5 = content_sha(raw_side), hashlib.md5(source).hexdigest()  # noqa: S324
     if not cur.get("sidecar_sha") or sha != cur.get("sidecar_sha"):
-        return {**res, "result": "skipped", "error": "sidecar changed since the index; index first"}
+        return {**res, "result": "skipped", "error": "index_stale", "changed": "sidecar"}
     if cur.get("source_md5") and md5 != cur.get("source_md5"):
-        return {**res, "result": "skipped", "error": "source changed since the index"}
+        return {**res, "result": "skipped", "error": "index_stale", "changed": "source"}
     from oncofiles import config
     from oncofiles.curated.indexer import parse_sidecar
 
@@ -2907,8 +2926,10 @@ def _reread_one(drive, d: dict, old: list[dict], vocab, *, fingerprint: bool = F
     # #800: per-pass LLM usage (counts only), also for a failed read
     summary, _ = reocr.report_usage(d["id"], getattr(rr, "llm_passes", None) or [])
     res.update(summary)  # never raises; job-level warnings come from truncated_passes
-    if rr.error or not any(p.strip() for p in rr.pages):
-        return {**res, "result": "failed", "error": rr.error or "no text"}
+    if rr.error:
+        return {**res, "result": "failed", "error": "internal"}
+    if not any(p.strip() for p in rr.pages):
+        return {**res, "result": "failed", "error": "no_text"}
     day = str(d.get("document_date") or "")[:10] or None
     day = _lendable_day(d.get("structured_metadata"), day)
     new, _ = extract_lab_facts(rr.pages, vocab, report_date=day,
@@ -2959,7 +2980,7 @@ async def _reread_job(
                     continue
                 if (rss := get_rss_mb()) > config.REOCR_RSS_LIMIT_MB:
                     report.append({"document_id": d["id"], "result": "skipped",
-                                   "error": f"rss {rss:.0f} MB"})  # fmt: skip
+                                   "error": "rss_limit", "rss_mb": round(rss)})  # fmt: skip
                     continue
                 old = [{**r, "meta": loads(r.get("metadata_json"))} for r in rows
                        if r["source_document_id"] == d["id"]]  # fmt: skip
@@ -2982,7 +3003,8 @@ async def _reread_job(
                     res = await asyncio.to_thread(_blocking)
                 except Exception as exc:
                     logger.exception("re-read of doc %s failed", d["id"])
-                    res = {"document_id": d["id"], "result": "failed", "error": type(exc).__name__}
+                    res = {"document_id": d["id"], "result": "failed", "error": "internal",
+                           "error_type": type(exc).__name__}  # fmt: skip
                 res["seconds"] = round(time.monotonic() - t0, 1)
                 stored = res.pop("stored", None)
                 if not dry_run and stored and res["result"] == "previewed":
@@ -3044,10 +3066,9 @@ async def start_reread(
     run first makes a verified safety copy of the DB (``pre_store``)."""
     ids = list(dict.fromkeys(int(i) for i in (document_ids or [])))[:10]
     if not ids:
-        return {"error": "document_ids is required"}
-    busy = "busy: a run, re-OCR or re-read is in progress"
+        return {"error": "missing_field", "param": "document_ids"}
     if _busy(pid):
-        return {"error": busy}
+        return {"error": "busy"}
     from oncofiles.curated import llm_input
 
     docs, excluded = [], []
@@ -3070,7 +3091,7 @@ async def start_reread(
         db, pid, job,
         lambda: _reread_job(db, pid, docs, dry_run=dry_run, fingerprint=fingerprint and dry_run,
                             **({"excluded": excluded} if excluded else {})),
-        dry_run=dry_run, busy=busy,
+        dry_run=dry_run,
     )  # fmt: skip
 
 
@@ -3109,7 +3130,7 @@ async def curated_reread_verify(
             Kept in memory for curated_reocr_status, never stored.
     """
     if fingerprint and not dry_run:
-        return json.dumps({"error": "fingerprint is only allowed with dry_run=true"})
+        return json.dumps({"error": "override_on_write", "param": "fingerprint"})
     pid = await _resolve_patient_id(patient_slug, ctx)
     out = await start_reread(
         _get_db(ctx), pid, document_ids, dry_run=dry_run, fingerprint=fingerprint
@@ -3189,7 +3210,8 @@ async def _reocr_compare_job(
                 report.append({**base, "result": "skipped", "error": "stopping"})
                 continue
             if (rss := get_rss_mb()) > config.REOCR_RSS_LIMIT_MB:
-                report.append({**base, "result": "skipped", "error": f"rss {rss:.0f} MB"})
+                report.append({**base, "result": "skipped", "error": "rss_limit",
+                               "rss_mb": round(rss)})  # fmt: skip
                 continue
 
             def _blocking(d=d):
@@ -3212,7 +3234,8 @@ async def _reocr_compare_job(
                 res = await asyncio.to_thread(_blocking)
             except Exception as exc:
                 logger.exception("re-OCR compare of doc %s failed", d["id"])
-                res = {"document_id": d["id"], "result": "failed", "error": type(exc).__name__}
+                res = {"document_id": d["id"], "result": "failed", "error": "internal",
+                       "error_type": type(exc).__name__}  # fmt: skip
             warnings += res.pop("warnings", None) or []
             report.append({**base, **res, "job_seconds": round(time.monotonic() - t0, 1)})
         done = [r for r in report if r.get("result") == "compared"]
@@ -3300,30 +3323,30 @@ async def start_reocr_compare(
     from oncofiles.curated import llm, llm_extract_call, reocr
     from oncofiles.curated.reocr_compare import COMPARE_MAX_DOCS
 
-    if err := llm.model_override_error(model, None):
-        return {"error": err}
-    if err := llm.model_override_error(second_pass_model, None):
-        return {"error": f"second_pass_model: {err}"}
-    if err := reocr.ocr_prompt_error(ocr_prompt):
-        return {"error": err}
+    if llm.model_override_error(model, None):
+        return {"error": "invalid_value", "param": "model"}
+    if llm.model_override_error(second_pass_model, None):
+        return {"error": "invalid_value", "param": "second_pass_model"}
+    if reocr.ocr_prompt_error(ocr_prompt):
+        return {"error": "invalid_value", "param": "ocr_prompt"}
     try:
         llm_extract_call.validate_overrides(reasoning_marker=reasoning_marker)
-    except ValueError as exc:
-        return {"error": str(exc)}
+    except ValueError:
+        return {"error": "invalid_value", "param": "reasoning_marker"}
     ids = list(dict.fromkeys(int(i) for i in (document_ids or [])))
     if not ids:
-        return {"error": "document_ids is required"}
+        return {"error": "missing_field", "param": "document_ids"}
     if len(ids) > COMPARE_MAX_DOCS:
-        return {"error": f"too many documents: at most {COMPARE_MAX_DOCS} per job"}
+        return {"error": "too_many", "param": "document_ids", "max": COMPARE_MAX_DOCS,
+                "got": len(ids)}  # fmt: skip
     if not llm.configured():
-        return {"error": "local model not configured (LOCAL_LLM_BASE_URL/MODEL)"}
+        return {"error": "local_model_not_configured"}
     if refused := await _model_override_refusal(model):
         return refused
     if refused := await _model_override_refusal(second_pass_model):
         return {**refused, "field": "second_pass_model"}
-    busy = "busy: a run, re-OCR, re-read or other job is in progress for this patient"
     if _busy(pid) or run_block_reason(pid):
-        return {"error": busy}
+        return {"error": "busy"}
     docs, skipped = await _compare_targets(db, pid, ids)
     if not docs:
         return {"status": "nothing to do", **({"skipped": skipped} if skipped else {})}
@@ -3343,7 +3366,7 @@ async def start_reocr_compare(
         lambda: _reocr_compare_job(db, pid, docs, counts, skipped, model=model,
                                    reasoning_marker=reasoning_marker, ocr_prompt=ocr_prompt,
                                    second_pass_model=second_pass_model),
-        dry_run=True, busy=busy,
+        dry_run=True,
     )  # fmt: skip
 
 
@@ -3438,10 +3461,10 @@ async def curated_reocr_compare(
 
     try:
         _require_admin_or_raise("curated_reocr_compare")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
     if not (patient_slug or "").strip():
-        return json.dumps({"error": "patient_slug is required"})
+        return json.dumps({"error": "patient_slug_required"})
     pid = await _resolve_patient_id(patient_slug, ctx)
     out = await start_reocr_compare(_get_db(ctx), pid, document_ids, model=model,
                                     reasoning_marker=reasoning_marker,
@@ -3648,14 +3671,15 @@ def admin_job_view(status: dict) -> dict:
     if job is not status:  # a persisted row (#667) after a restart
         job = {"state": status.get("state"), "kind": job.get("trigger"),
                "dry_run": bool(job.get("dry_run")), "started_at": job.get("started_at"),
-               "finished_at": job.get("finished_at"), "error": job.get("message") or None,
+               "finished_at": job.get("finished_at"),
+               **(_error_fields(job["message"]) if job.get("message") else {}),
                "report": job.get("report") or {},
                "pre_store": (job.get("report") or {}).get("pre_store")}  # fmt: skip
     out = {k: job[k] for k in _VIEW_JOB if k in job}
     if "candidates" in status and "candidates" not in out:
         out["candidates"] = status["candidates"]
     if job.get("error"):
-        out["error"] = str(job["error"])[:200]
+        out.update(_error_fields(job["error"]))
     out["documents"] = [
         {k: d[k] for k in _VIEW_PLANNED if k in d}
         for d in job.get("documents") or [] if isinstance(d, dict)
@@ -3667,7 +3691,7 @@ def admin_job_view(status: dict) -> dict:
             continue
         r = {k: d[k] for k in _VIEW_RESULT if k in d}
         if d.get("error"):
-            r["error"] = str(d["error"])[:200]
+            r.update(_error_fields(d["error"]))
         if isinstance(d.get("lost_codes"), dict):  # #805: codes only
             r["lost_count"] = sum(int(n) for n in d["lost_codes"].values())
         elif "lost" in d:  # an in-memory legacy shape; never shown, only counted
@@ -3863,7 +3887,7 @@ async def _doc_work(db, pid: str, d: dict, make_blocking) -> _DocWork:
         return w
     w.pages = loaded
     if not any(t.strip() for _, t in w.pages):
-        w.final = {**w.entry, "result": "skipped", "error": "no page text"}
+        w.final = {**w.entry, "result": "skipped", "error": "no_text"}
         return w
     meta = d.get("structured_metadata") or {}
     day = _lendable_day(meta, str(d.get("document_date") or "")[:10] or None)
@@ -4059,7 +4083,8 @@ def _lab_shadow_entry(w: _DocWork, stored) -> dict:
     if w.stopped:
         return _stopping_entry(w.d)
     if w.error is not None or w.out is None:
-        return {**w.entry, "result": "failed", "error": w.error or "no_result"}
+        return {**w.entry, "result": "failed", "error": "internal",
+                "error_type": w.error or "no_result"}  # fmt: skip
     out, d = w.out, w.d
     meta = d.get("structured_metadata") or {}
     rows = [r for r in stored if r["source_document_id"] == d["id"]]
@@ -4307,25 +4332,25 @@ async def curated_llm_extract_preview(
         code_proposals=code_proposals,
     )  # fmt: skip
     if config.LLM_EXTRACT_SHADOW_DISABLED:
-        return json.dumps({"error": "disabled by LLM_EXTRACT_SHADOW_DISABLED=true"})
+        return json.dumps({"error": "feature_disabled", "switch": "LLM_EXTRACT_SHADOW_DISABLED"})
     if not dry_run:
-        return json.dumps({"error": "shadow mode only: this tool never writes facts"})
+        return json.dumps({"error": "invalid_input", "param": "dry_run"})
     from oncofiles.curated.llm_extract import diag_reasons_error
 
-    if err := diag_reasons_error(diag_reasons):
-        return json.dumps({"error": err})
+    if diag_reasons_error(diag_reasons):
+        return json.dumps({"error": "invalid_value", "param": "diag_reasons"})
     if not llm.configured():
-        return json.dumps({"error": "local model not configured (LOCAL_LLM_BASE_URL/MODEL)"})
+        return json.dumps({"error": "local_model_not_configured"})
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
     ids = list(dict.fromkeys(int(i) for i in (document_ids or [])))[:10]
     if not ids:
-        return json.dumps({"error": "document_ids is required"})
+        return json.dumps({"error": "missing_field", "param": "document_ids"})
     from oncofiles.curated.llm_extract import EXTRACTOR_VERSION
 
     if running := _running_job_kind(pid):
         logger.info("llm shadow preview refused: busy kind=%s", running)
-        return json.dumps({"error": f"busy: {running}"})
+        return json.dumps({"error": "busy", "busy_reason": running})
     # Reserve the patient's job slot BEFORE any await (no await between the
     # busy check and this line), so a job starting during the candidates read
     # sees busy instead of being overwritten; released on every early return.
@@ -4549,7 +4574,8 @@ def _clinical_entry(w: _DocWork) -> tuple[dict, dict | None]:
     if w.stopped:
         return _stopping_entry(w.d), None
     if w.error is not None or w.out is None:
-        return {**w.entry, "result": "failed", "error": w.error or "no_result"}, None
+        return {**w.entry, "result": "failed", "error": "internal",
+                "error_type": w.error or "no_result"}, None  # fmt: skip
     entry = {**w.entry, **{k: w.out[k] for k in _CLINICAL_DOC_KEYS}, "result": "previewed"}
     return entry, w.out
 
@@ -4849,19 +4875,19 @@ async def _start_clinical(
         parallel_docs=parallel_docs,
     )
     if not isinstance(replace, bool):  # checked on the dry run as well
-        return json.dumps({"error": "replace must be true or false"})
+        return json.dumps({"error": "invalid_value", "param": "replace"})
     if config.LLM_CLINICAL_EXTRACT_DISABLED:
-        return json.dumps({"error": "disabled by LLM_CLINICAL_EXTRACT_DISABLED=true"})
+        return json.dumps({"error": "feature_disabled", "switch": "LLM_CLINICAL_EXTRACT_DISABLED"})
     if not llm.configured():
-        return json.dumps({"error": "local model not configured (LOCAL_LLM_BASE_URL/MODEL)"})
+        return json.dumps({"error": "local_model_not_configured"})
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
     ids = list(dict.fromkeys(int(i) for i in (document_ids or [])))
     if not ids:
-        return json.dumps({"error": "document_ids is required"})
+        return json.dumps({"error": "missing_field", "param": "document_ids"})
     if len(ids) > CLINICAL_MAX_DOCS:
-        return json.dumps({"error": f"too many documents: at most {CLINICAL_MAX_DOCS} explicit "
-                           f"document_ids per call, got {len(ids)}"})  # fmt: skip
+        return json.dumps({"error": "too_many", "param": "document_ids",
+                           "max": CLINICAL_MAX_DOCS, "got": len(ids)})  # fmt: skip
     docs = [r for r in await db.curated_reocr_candidates(patient_id=pid) if r["id"] in ids]
     if not docs:
         return json.dumps({"status": "nothing to do"})
@@ -4873,8 +4899,7 @@ async def _start_clinical(
             or (write and patient_lock(pid).locked())
         )
 
-    busy_error = json.dumps({"error": "busy: a curated run, index, re-OCR, re-read or "
-                             "extraction is in progress for this patient"})  # fmt: skip
+    busy_error = json.dumps({"error": "busy"})
     if busy():
         return busy_error
     # Reserve the patient's job slot before any further await, so two calls can
@@ -4891,17 +4916,16 @@ async def _start_clinical(
         "documents": [{"document_id": d["id"], "category": d.get("category")} for d in docs],
     }  # fmt: skip
 
-    def release(error: str) -> str:
+    def release(error: str, **extra) -> str:
         if previous is not None:
             _reocr_jobs[pid] = previous
         else:
             _reocr_jobs.pop(pid, None)
-        return json.dumps({"error": error})
+        return json.dumps({"error": _reason_code(error), **extra})
 
     if write:
         if not await _all_birth_dates(db, pid):
-            return release("no birth date known for this patient (README contract or patient "
-                           "context): refusing to store facts")  # fmt: skip
+            return release("no_birth_date")
         # Same safety bar as the re-read / re-OCR stores (#573): a verified copy
         # of the DB before anything is written, or no write at all.
         from oncofiles.pre_store import PreStoreError, make_copy
@@ -4911,7 +4935,7 @@ async def _start_clinical(
         except Exception as exc:
             reason = str(exc) if isinstance(exc, PreStoreError) else type(exc).__name__
             logger.error("pre-store copy failed for %s (%s): extraction refused", pid[:8], reason)
-            return release(f"refused: pre-store copy failed ({reason}); nothing was written")
+            return release("pre_store_failed", error_type=type(exc).__name__)
     from oncofiles.cloud_guard import local_only
 
     # The task copies the current context: the WHOLE job (DB writes included,
@@ -5115,26 +5139,25 @@ async def _retract(
     from oncofiles.tools._helpers import _is_admin_caller
 
     if _is_admin_caller() and not patient_slug:
-        return json.dumps({"error": "Admin callers must pass patient_slug=<slug>; there is "
-                           "no implicit admin patient scope."})  # fmt: skip
+        return json.dumps({"error": "patient_slug_required"})
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
     try:
         ids = list(dict.fromkeys(int(i) for i in (document_ids or [])))
     except (TypeError, ValueError):
-        return json.dumps({"error": "document_ids must be integers"})
+        return json.dumps({"error": "invalid_value", "param": "document_ids"})
     if not ids:
-        return json.dumps({"error": "document_ids is required"})
+        return json.dumps({"error": "missing_field", "param": "document_ids"})
     if len(ids) > RETRACT_MAX_DOCS:
-        return json.dumps({"error": f"too many documents: at most {RETRACT_MAX_DOCS} explicit "
-                           f"document_ids per call, got {len(ids)}"})  # fmt: skip
+        return json.dumps({"error": "too_many", "param": "document_ids",
+                           "max": RETRACT_MAX_DOCS, "got": len(ids)})  # fmt: skip
     reason = (reason or "").strip()
     if not dry_run:
         if not reason:
-            return json.dumps({"error": "reason is required with dry_run=false"})
+            return json.dumps({"error": "missing_field", "param": "reason"})
         if len(reason) > RETRACT_REASON_MAX:
-            return json.dumps({"error": f"reason is too long: at most {RETRACT_REASON_MAX} "
-                               "characters"})  # fmt: skip
+            return json.dumps({"error": "too_long", "param": "reason",
+                               "max": RETRACT_REASON_MAX})  # fmt: skip
     owned = await db.get_documents_by_ids(set(ids), patient_id=pid)
     missing = [i for i in ids if i not in owned]
     if missing:  # another patient's id looks exactly like an unknown one
@@ -5156,8 +5179,7 @@ async def _retract(
         or (pid in _runs and _runs[pid].get("state") == "running")
         or patient_lock(pid).locked()
     ):
-        return json.dumps({"error": "busy: a curated run, index, re-OCR, re-read or "
-                           "extraction is in progress for this patient"})  # fmt: skip
+        return json.dumps({"error": "busy"})
     # Reserve the patient's job slot before any await (CI deploys wait on it,
     # other jobs see busy); the previous job's record is restored afterwards.
     previous = _reocr_jobs.get(pid)
@@ -5176,9 +5198,7 @@ async def _retract(
             except Exception as exc:
                 why = str(exc) if isinstance(exc, PreStoreError) else type(exc).__name__
                 logger.error("pre-store copy failed for %s (%s): retract refused", pid[:8], why)
-                return json.dumps(
-                    {"error": f"refused: pre-store copy failed ({why}); nothing was written"}
-                )
+                return json.dumps({"error": "pre_store_failed", "error_type": type(exc).__name__})
             who = (job["caller_email_hash"] or "mcp")[:12]
             audit_reason = f"retract by {who}: {reason}"
             report = []
@@ -5189,8 +5209,8 @@ async def _retract(
                     )
                 except Exception as exc:  # idempotent: calling again retracts the rest
                     logger.exception("%s retract of doc %s failed", family, i)
-                    report.append({"document_id": i, "result": "failed",
-                                   "error": type(exc).__name__})  # fmt: skip
+                    report.append({"document_id": i, "result": "failed", "error": "internal",
+                                   "error_type": type(exc).__name__})  # fmt: skip
                 else:
                     report.append({"document_id": i, "result": "retracted", **res})
             logger.info(
@@ -5295,8 +5315,7 @@ async def curated_clinical_undo_replace(
             retract=_undo_call(clinical_store, None),
         )  # fmt: skip
     if not expect_replaced_at:
-        return json.dumps({"error": "expect_replaced_at is required with dry_run=false: "
-                           "pass the replaced_at of the dry run"})  # fmt: skip
+        return json.dumps({"error": "missing_field", "param": "expect_replaced_at"})
     return await _retract(
         ctx, [document_id], patient_slug, False, reason, family="clinical",
         retract=_undo_call(clinical_store, str(expect_replaced_at)),
@@ -5891,19 +5910,19 @@ async def auto_extract_requeue_for(
     cfg = ax.settings()
     wanted = tuple(dict.fromkeys(str(x).strip().lower() for x in (stages or ())))
     if not wanted or any(x not in ax.STAGES for x in wanted):
-        return {"error": "stages must be a non-empty subset of " + ", ".join(ax.STAGES)}
+        return {"error": "invalid_value", "param": "stages", "allowed": list(ax.STAGES)}
     out: dict = {"dry_run": dry_run, "stages": list(wanted),
                  "auto_extract": {"enabled": cfg.enabled, "since": cfg.since}}  # fmt: skip
     if document_ids is not None:
         try:
             ids = list(dict.fromkeys(int(i) for i in document_ids))
         except (TypeError, ValueError):
-            return {"error": "document_ids must be integers"}
+            return {"error": "invalid_value", "param": "document_ids"}
         if not ids:
-            return {"error": "document_ids is empty"}
+            return {"error": "missing_field", "param": "document_ids"}
         if len(ids) > REQUEUE_MAX_DOCS:
-            return {"error": f"too many documents: at most {REQUEUE_MAX_DOCS} document_ids "
-                    f"per call, got {len(ids)}"}  # fmt: skip
+            return {"error": "too_many", "param": "document_ids",
+                    "max": REQUEUE_MAX_DOCS, "got": len(ids)}  # fmt: skip
         rows, _ = await db.auto_extract_requeue_targets(patient_id=pid, document_ids=ids)
         missing = sorted(set(ids) - {r["document_id"] for r in rows})
         if missing:  # another patient's id looks exactly like an unknown one
@@ -5913,11 +5932,9 @@ async def auto_extract_requeue_for(
         remaining = 0
     else:
         if not include_before_since:
-            return {"error": "document_ids is required; the old-document backfill needs "
-                    "include_before_since=true (a maintainer decision per call)"}  # fmt: skip
+            return {"error": "missing_field", "param": "document_ids"}
         if cfg.since is None:
-            return {"error": "since_missing: AUTO_EXTRACT_SINCE is unset or unreadable, so "
-                    "'filed before it' is undefined; nothing was changed"}  # fmt: skip
+            return {"error": "since_missing", "message": "nothing was changed"}
         rows, total = await db.auto_extract_requeue_targets(
             patient_id=pid, before=cfg.since, limit=REQUEUE_BACKFILL_MAX
         )
@@ -5956,7 +5973,7 @@ async def auto_extract_requeue_for(
         out["result"] = "previewed"
         return out
     if reason := patient_work_reason(pid):
-        return {**out, "error": "busy", "reason": reason, "message": "nothing was changed"}
+        return {**out, "error": "busy", "busy_reason": reason, "message": "nothing was changed"}
     applied = await db.requeue_auto_extract(patient_id=pid, items=items) if items else {
         "requeued": 0, "inserted": 0}  # fmt: skip
     out["counts"].update(applied)
@@ -6001,17 +6018,17 @@ async def auto_extract_requeue(
 
     try:
         _require_admin_or_raise("auto_extract_requeue")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
     if not (patient_slug or "").strip():
-        return json.dumps({"error": "patient_slug is required"})
+        return json.dumps({"error": "patient_slug_required"})
     reason = (reason or "").strip()
     if not dry_run:
         if not reason:
-            return json.dumps({"error": "reason is required with dry_run=false"})
+            return json.dumps({"error": "missing_field", "param": "reason"})
         if len(reason) > REQUEUE_REASON_MAX:
-            return json.dumps({"error": f"reason is too long: at most {REQUEUE_REASON_MAX} "
-                               "characters"})  # fmt: skip
+            return json.dumps({"error": "too_long", "param": "reason",
+                               "max": REQUEUE_REASON_MAX})  # fmt: skip
     pid = await _resolve_patient_id(patient_slug, ctx)
     out = await auto_extract_requeue_for(
         _get_db(ctx), pid, document_ids=document_ids,
@@ -6077,22 +6094,21 @@ async def curated_lab_extract(
         code_proposals=code_proposals,
     )  # fmt: skip
     if write and not config.LLM_LAB_WRITE_ENABLED:
-        return json.dumps({"error": "writes are disabled: LLM_LAB_WRITE_ENABLED is not true "
-                           "(a maintainer decision after the dry-run agreement gate); "
-                           "nothing was written"})  # fmt: skip
+        return json.dumps({"error": "feature_disabled", "switch": "LLM_LAB_WRITE_ENABLED",
+                           "message": "nothing was written"})  # fmt: skip
     if not llm.configured():
-        return json.dumps({"error": "local model not configured (LOCAL_LLM_BASE_URL/MODEL)"})
+        return json.dumps({"error": "local_model_not_configured"})
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
     try:
         ids = list(dict.fromkeys(int(i) for i in (document_ids or [])))
     except (TypeError, ValueError):
-        return json.dumps({"error": "document_ids must be integers"})
+        return json.dumps({"error": "invalid_value", "param": "document_ids"})
     if not ids:
-        return json.dumps({"error": "document_ids is required"})
+        return json.dumps({"error": "missing_field", "param": "document_ids"})
     if len(ids) > LAB_MAX_DOCS:
-        return json.dumps({"error": f"too many documents: at most {LAB_MAX_DOCS} explicit "
-                           f"document_ids per call, got {len(ids)}"})  # fmt: skip
+        return json.dumps({"error": "too_many", "param": "document_ids",
+                           "max": LAB_MAX_DOCS, "got": len(ids)})  # fmt: skip
     owned = await db.get_documents_by_ids(set(ids), patient_id=pid)
     missing = [i for i in ids if i not in owned]
     if missing:  # another patient's id looks exactly like an unknown one
@@ -6106,8 +6122,7 @@ async def curated_lab_extract(
         or (pid in _runs and _runs[pid].get("state") == "running")
         or (write and patient_lock(pid).locked())
     ):
-        return json.dumps({"error": "busy: a curated run, index, re-OCR, re-read or "
-                           "extraction is in progress for this patient"})  # fmt: skip
+        return json.dumps({"error": "busy"})
     # Reserve the patient's job slot before any further await; released on refusal.
     previous = _reocr_jobs.get(pid)
     _reocr_jobs[pid] = job = {
@@ -6121,17 +6136,16 @@ async def curated_lab_extract(
         "documents": [{"document_id": d["id"], "category": d.get("category")} for d in docs],
     }  # fmt: skip
 
-    def release(error: str) -> str:
+    def release(error: str, **extra) -> str:
         if previous is not None:
             _reocr_jobs[pid] = previous
         else:
             _reocr_jobs.pop(pid, None)
-        return json.dumps({"error": error})
+        return json.dumps({"error": _reason_code(error), **extra})
 
     if write:
         if not await _all_birth_dates(db, pid):
-            return release("no birth date known for this patient (README contract or patient "
-                           "context): refusing to store facts")  # fmt: skip
+            return release("no_birth_date")
         from oncofiles.pre_store import PreStoreError, make_copy
 
         try:
@@ -6139,7 +6153,7 @@ async def curated_lab_extract(
         except Exception as exc:
             reason = str(exc) if isinstance(exc, PreStoreError) else type(exc).__name__
             logger.error("pre-store copy failed for %s (%s): lab write refused", pid[:8], reason)
-            return release(f"refused: pre-store copy failed ({reason}); nothing was written")
+            return release("pre_store_failed", error_type=type(exc).__name__)
     from oncofiles.cloud_guard import local_only
 
     # the WHOLE job (DB writes included, not only the model calls) runs local-only
@@ -6215,12 +6229,7 @@ async def _model_override_refusal(model: str | None) -> dict | None:
     code = await asyncio.to_thread(llm.model_refusal, model)
     if code is None:
         return None
-    message = (
-        "the model is not in the LiteLLM model list of this key (adding one is an infra decision)"
-        if code == "model_not_allowed"
-        else "the LiteLLM model list (/models) is unavailable"
-    )
-    return {"error": code, "model": model, "message": message}
+    return {"error": _reason_code(code), "model": model}
 
 
 SCORECARD_MAX_DOCS = 25
@@ -6482,29 +6491,27 @@ async def curated_extraction_scorecard(
     )
     from oncofiles.curated.llm_extract import diag_reasons_error
 
-    if err := diag_reasons_error(diag_reasons):
-        return json.dumps({"error": err})
+    if diag_reasons_error(diag_reasons):
+        return json.dumps({"error": "invalid_value", "param": "diag_reasons"})
     if imaging_crop is not None and imaging_crop not in ("on", "off"):
-        return json.dumps({"error": f"imaging_crop must be 'on', 'off' or null, "
-                           f"got {imaging_crop!r}"})  # fmt: skip
+        return json.dumps({"error": "invalid_value", "param": "imaging_crop"})
     for name, value in (("label", label), ("compare_to_label", compare_to_label)):
         if value is not None and not _SCORECARD_LABEL.fullmatch(str(value)):
-            return json.dumps({"error": f"{name} must be 1-60 letters, digits or . _ : - "
-                               "(starting with a letter or digit)"})  # fmt: skip
+            return json.dumps({"error": "invalid_value", "param": name})
     clinical_ids = list(dict.fromkeys(int(i) for i in (document_ids or [])))
     lab_ids = list(dict.fromkeys(int(i) for i in (lab_document_ids or [])))
     requested = len(clinical_ids) + len(lab_ids)
     if not requested:
-        return json.dumps({"error": "document_ids (or lab_document_ids) is required"})
+        return json.dumps({"error": "missing_field", "param": "document_ids"})
     if requested > SCORECARD_MAX_DOCS:
-        return json.dumps({"error": f"too many documents: at most {SCORECARD_MAX_DOCS} in total, "
-                           f"got {requested}"})  # fmt: skip
+        return json.dumps({"error": "too_many", "param": "document_ids",
+                           "max": SCORECARD_MAX_DOCS, "got": requested})  # fmt: skip
     if clinical_ids and config.LLM_CLINICAL_EXTRACT_DISABLED:
-        return json.dumps({"error": "disabled by LLM_CLINICAL_EXTRACT_DISABLED=true"})
+        return json.dumps({"error": "feature_disabled", "switch": "LLM_CLINICAL_EXTRACT_DISABLED"})
     if lab_ids and config.LLM_EXTRACT_SHADOW_DISABLED:
-        return json.dumps({"error": "disabled by LLM_EXTRACT_SHADOW_DISABLED=true"})
+        return json.dumps({"error": "feature_disabled", "switch": "LLM_EXTRACT_SHADOW_DISABLED"})
     if not llm.configured():
-        return json.dumps({"error": "local model not configured (LOCAL_LLM_BASE_URL/MODEL)"})
+        return json.dumps({"error": "local_model_not_configured"})
     if refused := await _model_override_refusal(model):
         return json.dumps(refused)
     pid = await _resolve_patient_id(patient_slug, ctx)
@@ -6517,8 +6524,7 @@ async def curated_extraction_scorecard(
         return json.dumps({"status": "nothing to do", "error": "no_matching_documents",
                            "missing_document_ids": missing})  # fmt: skip
     if _busy(pid):
-        return json.dumps({"error": "busy: a curated run, re-OCR, re-read, extraction or "
-                           "preview is in progress for this patient"})  # fmt: skip
+        return json.dumps({"error": "busy"})
     # Reserve the patient's job slot before any further await (one job per patient).
     previous = _reocr_jobs.get(pid)
     _reocr_jobs[pid] = job = {
@@ -6541,7 +6547,7 @@ async def curated_extraction_scorecard(
         else:
             _reocr_jobs.pop(pid, None)
         logger.exception("could not start the extraction scorecard for %s", pid)
-        return json.dumps({"error": f"could not record the scorecard ({type(exc).__name__})"})
+        return json.dumps({"error": "store_failed", "error_type": type(exc).__name__})
     job["run_row_id"] = row_id
     from oncofiles.cloud_guard import local_only
 
@@ -6803,36 +6809,36 @@ async def curated_classify_scorecard(
 
     for name, value in (("label", label), ("compare_to_label", compare_to_label)):
         if value is not None and not _SCORECARD_LABEL.fullmatch(str(value)):
-            return json.dumps({"error": f"{name} must be 1-60 letters, digits or . _ : - "
-                               "(starting with a letter or digit)"})  # fmt: skip
+            return json.dumps({"error": "invalid_value", "param": name})
     if prompt_variant is not None and prompt_variant not in classify.PROMPT_VARIANTS:
-        return json.dumps({"error": "prompt_variant must be one of "
-                           f"{list(classify.PROMPT_VARIANTS)} or null"})  # fmt: skip
+        return json.dumps({"error": "invalid_value", "param": "prompt_variant"})
     if sampling is not None and sampling not in classify.SAMPLING_MODES:
-        return json.dumps({"error": f"sampling must be one of {sorted(classify.SAMPLING_MODES)} "
-                           "or null"})  # fmt: skip
+        return json.dumps({"error": "invalid_value", "param": "sampling"})
     if sampling is not None and classify.prompt_variant(prompt_variant) != "v2":
-        return json.dumps({"error": "sampling applies only to prompt_variant v2"})
+        return json.dumps({"error": "invalid_input", "param": "sampling"})
     if (
         isinstance(repeat, bool)
         or not isinstance(repeat, int)
         or not 1 <= repeat <= CLASSIFY_SCORECARD_MAX_REPEAT
     ):
-        return json.dumps({"error": f"repeat must be an int, 1-{CLASSIFY_SCORECARD_MAX_REPEAT}"})
-    if err := llm.model_override_error(model, reasoning_effort):
-        return json.dumps({"error": err})
+        return json.dumps({"error": "invalid_value", "param": "repeat",
+                           "max": CLASSIFY_SCORECARD_MAX_REPEAT})  # fmt: skip
+    if llm.model_override_error(model, None):
+        return json.dumps({"error": "invalid_value", "param": "model"})
+    if llm.model_override_error(None, reasoning_effort):
+        return json.dumps({"error": "invalid_value", "param": "reasoning_effort"})
     try:
         llm_extract_call.validate_overrides(reasoning_marker=reasoning_marker)
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "invalid_value", "param": "reasoning_marker"})
     ids = list(dict.fromkeys(int(i) for i in (document_ids or [])))
     if not ids:
-        return json.dumps({"error": "document_ids is required"})
+        return json.dumps({"error": "missing_field", "param": "document_ids"})
     if len(ids) > CLASSIFY_SCORECARD_MAX_DOCS:
-        return json.dumps({"error": f"too many documents: at most {CLASSIFY_SCORECARD_MAX_DOCS}, "
-                           f"got {len(ids)}"})  # fmt: skip
+        return json.dumps({"error": "too_many", "param": "document_ids",
+                           "max": CLASSIFY_SCORECARD_MAX_DOCS, "got": len(ids)})  # fmt: skip
     if not llm.configured():
-        return json.dumps({"error": "local model not configured (LOCAL_LLM_BASE_URL/MODEL)"})
+        return json.dumps({"error": "local_model_not_configured"})
     if refused := await _model_override_refusal(model):
         return json.dumps(refused)
     pid = await _resolve_patient_id(patient_slug, ctx)
@@ -6844,8 +6850,7 @@ async def curated_classify_scorecard(
         return json.dumps({"status": "nothing to do", "error": "no_matching_documents",
                            "missing_document_ids": missing})  # fmt: skip
     if _busy(pid):
-        return json.dumps({"error": "busy: a curated run, re-OCR, re-read, extraction or "
-                           "preview is in progress for this patient"})  # fmt: skip
+        return json.dumps({"error": "busy"})
     previous = _reocr_jobs.get(pid)
     _reocr_jobs[pid] = job = {
         "state": "running", "kind": "classify_scorecard", "dry_run": True, "label": label,
@@ -6865,7 +6870,7 @@ async def curated_classify_scorecard(
         else:
             _reocr_jobs.pop(pid, None)
         logger.exception("could not start the classification scorecard for %s", pid)
-        return json.dumps({"error": f"could not record the scorecard ({type(exc).__name__})"})
+        return json.dumps({"error": "store_failed", "error_type": type(exc).__name__})
     job["run_row_id"] = row_id
     from oncofiles.cloud_guard import local_only
 
@@ -7118,32 +7123,30 @@ async def curated_chat_scorecard(
 
     try:
         _require_admin_or_raise("curated_chat_scorecard")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
     if not (patient_slug or "").strip():
-        return json.dumps({"error": "patient_slug is required"})
+        return json.dumps({"error": "patient_slug_required"})
     label = "chat" if label is None else label
     for name, value in (("label", label), ("compare_to_label", compare_to_label)):
         if value is not None and not _SCORECARD_LABEL.fullmatch(str(value)):
-            return json.dumps({"error": f"{name} must be 1-60 letters, digits or . _ : - "
-                               "(starting with a letter or digit)"})  # fmt: skip
+            return json.dumps({"error": "invalid_value", "param": name})
     if isinstance(repeat, bool) or not isinstance(repeat, int) or not 1 <= repeat <= chs.MAX_REPEAT:
-        return json.dumps({"error": f"repeat must be an int, 1-{chs.MAX_REPEAT}"})
+        return json.dumps({"error": "invalid_value", "param": "repeat", "max": chs.MAX_REPEAT})
     if not isinstance(question_set, str) or not question_set:
-        return json.dumps({"error": "question_set must be 'default' or a JSON file path"})
-    if err := llm.model_override_error(model, None):
-        return json.dumps({"error": err})
+        return json.dumps({"error": "invalid_value", "param": "question_set"})
+    if llm.model_override_error(model, None):
+        return json.dumps({"error": "invalid_value", "param": "model"})
     if not llm.configured():
-        return json.dumps({"error": "local model not configured (LOCAL_LLM_BASE_URL/MODEL)"})
+        return json.dumps({"error": "local_model_not_configured"})
     if run_active():
-        return json.dumps({"error": "busy: a curated run or a writing job is in progress"})
+        return json.dumps({"error": "busy", "busy_reason": "run_active"})
     if refused := await _model_override_refusal(model):
         return json.dumps(refused)
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
     if _busy(pid):
-        return json.dumps({"error": "busy: a curated run, re-OCR, re-read, extraction, "
-                           "scorecard or preview is in progress for this patient"})  # fmt: skip
+        return json.dumps({"error": "busy"})
     try:
         qset = await _chat_question_set(db, pid, question_set)
     except chs.QuestionFileError as exc:
@@ -7152,7 +7155,7 @@ async def curated_chat_scorecard(
         return json.dumps({"status": "nothing to do", "error": "no_matching_questions",
                            "skipped": len(qset.skipped)})  # fmt: skip
     if run_active() or _busy(pid):  # re-checked after the awaits above
-        return json.dumps({"error": "busy: a curated run or job started meanwhile"})
+        return json.dumps({"error": "busy"})
     previous = _reocr_jobs.get(pid)
     _reocr_jobs[pid] = job = {
         "state": "running", "kind": "chat_scorecard", "dry_run": True, "label": label,
@@ -7169,7 +7172,7 @@ async def curated_chat_scorecard(
         else:
             _reocr_jobs.pop(pid, None)
         logger.exception("could not start the chat scorecard for %s", pid[:8])
-        return json.dumps({"error": f"could not record the scorecard ({type(exc).__name__})"})
+        return json.dumps({"error": "store_failed", "error_type": type(exc).__name__})
     job["run_row_id"] = row_id
     from oncofiles.cloud_guard import local_only
 
@@ -7207,12 +7210,14 @@ async def curated_reocr_status(
             job report or a re-OCR / re-read row), e.g. an older batch; the
             id is in the job (``run_row_id``) once its report is persisted."""
     if kind is not None and not _STATUS_KIND_RE.match(kind):
-        return json.dumps({"error": "invalid kind"})
+        return json.dumps({"error": "invalid_value", "param": "kind"})
     if kind is not None and kind not in STATUS_KINDS:  # #1311: one list of job kinds
-        return json.dumps({"error": "unknown kind", "kinds": sorted(STATUS_KINDS)})
+        return json.dumps(
+            {"error": "invalid_value", "param": "kind", "kinds": sorted(STATUS_KINDS)}
+        )
     if run_row_id is not None and (isinstance(run_row_id, bool) or not isinstance(run_row_id, int)
                                    or run_row_id < 1):  # fmt: skip
-        return json.dumps({"error": "invalid run_row_id"})
+        return json.dumps({"error": "invalid_value", "param": "run_row_id"})
     pid = await _resolve_patient_id(patient_slug, ctx)
     out = await reocr_status(_get_db(ctx), pid, kind, run_row_id)
     return json.dumps(out, ensure_ascii=False, default=str)
@@ -7281,21 +7286,22 @@ async def curated_scorecard_report(
 
     try:
         _require_admin_or_raise("curated_scorecard_report")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
     if not (patient_slug or "").strip():
-        return json.dumps({"error": "patient_slug is required"})
+        return json.dumps({"error": "patient_slug_required"})
     if label is not None and not _SCORECARD_LABEL.fullmatch(str(label)):
-        return json.dumps({"error": "label must be 1-60 letters, digits or . _ : - "
-                           "(starting with a letter or digit)"})  # fmt: skip
+        return json.dumps({"error": "invalid_value", "param": "label"})
     if kind is not None and kind not in SCORECARD_KINDS:
-        return json.dumps({"error": f"kind must be one of {', '.join(SCORECARD_KINDS)}"})
+        return json.dumps({"error": "invalid_value", "param": "kind",
+                           "kinds": list(SCORECARD_KINDS)})  # fmt: skip
     if (
         isinstance(limit, bool)
         or not isinstance(limit, int)
         or not 1 <= limit <= SCORECARD_REPORT_MAX_LIMIT
     ):
-        return json.dumps({"error": f"limit must be an int, 1-{SCORECARD_REPORT_MAX_LIMIT}"})
+        return json.dumps({"error": "invalid_value", "param": "limit",
+                           "max": SCORECARD_REPORT_MAX_LIMIT})  # fmt: skip
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
     if label is not None:
@@ -7402,8 +7408,7 @@ async def restore_sidecar_for(
         or patient_lock(pid).locked()
         or (_restoring.get(pid) or {}).get("state") == "running"
     ):
-        return {"error": "busy: a curated run, index, re-OCR, re-read, extraction or restore "
-                "is in progress for this patient"}  # fmt: skip
+        return {"error": "busy"}
     # the slot is reserved before any await: two calls can never both start
     _restoring[pid] = job = {
         "kind": "restore", "state": "running", "dry_run": dry_run,
@@ -7425,12 +7430,12 @@ async def restore_sidecar_for(
             except Exception as exc:
                 reason = str(exc) if isinstance(exc, PreStoreError) else type(exc).__name__
                 logger.error("pre-store copy failed for %s (%s): restore refused", pid[:8], reason)
-                out["error"] = f"refused: pre-store copy failed ({reason}); nothing was written"
+                out.update(error="pre_store_failed", error_type=type(exc).__name__)
                 return out
         async with patient_lock(pid):
             clients = await _create_patient_clients(db, pid)
             if not clients or clients[0] is None:
-                out["error"] = "Drive not connected"
+                out["error"] = "drive_not_connected"
                 return out
             gdrive, folder_id = clients[0], clients[3]
 
@@ -7453,11 +7458,11 @@ async def restore_sidecar_for(
             try:
                 out.update(await asyncio.to_thread(_blocking))
             except RestoreRefusedError as exc:
-                out["error"] = f"refused: {exc}"  # nothing was written
+                out["error"] = _reason_code(str(exc))  # a reason code; nothing was written
                 return out
             except Exception as exc:
                 logger.exception("curated sidecar restore failed for doc %s", document_id)
-                out.update(result="failed", error=type(exc).__name__)
+                out.update(result="failed", error="internal", error_type=type(exc).__name__)
             # one INFO line per attempt: ids and the read-back result, never content
             logger.info(
                 "curated restore: document_id=%s backup_id=%s dry_run=%s verify=%s result=%s",
@@ -7580,7 +7585,7 @@ async def confirm_review_for(
             except confirm_review.AlreadyResolvedError:
                 status, out = 200, {"result": "already_resolved", "already_resolved": True}
             except confirm_review.ConfirmRefusedError as exc:
-                status, out = 409, {"error": exc.code}
+                status, out = 409, {"error": _reason_code(exc.code)}
             except Exception as exc:
                 logger.warning(
                     "curated confirm-review: document_id=%s drive write failed (%s)",
@@ -7693,7 +7698,7 @@ async def confirm_inbox_review_for(
             except confirm_review.AlreadyResolvedError:
                 status, out = 200, {"result": "already_resolved", "already_resolved": True}
             except confirm_review.ConfirmRefusedError as exc:
-                status, out = 409, {"error": exc.code}
+                status, out = 409, {"error": _reason_code(exc.code)}
             except Exception as exc:
                 logger.warning("curated confirm-inbox-review: drive write failed (%s)",
                                type(exc).__name__)  # fmt: skip
@@ -8065,7 +8070,7 @@ async def fact_review_backfill(db, pid: str, *, dry_run: bool = True,
         out["result"] = "previewed"
         return out
     if reason := patient_work_reason(pid):
-        return {**out, "error": "busy", "reason": reason}
+        return {**out, "error": "busy", "busy_reason": reason}
     batch = list(todo)[:FACT_REVIEW_BACKFILL_DOCS]
     enqueued = 0
     for d in batch:
@@ -8101,10 +8106,10 @@ async def curated_fact_review_backfill(
 
     try:
         _require_admin_or_raise("curated_fact_review_backfill")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
     if not (patient_slug or "").strip():
-        return json.dumps({"error": "patient_slug is required"})
+        return json.dumps({"error": "patient_slug_required"})
     pid = await _resolve_patient_id(patient_slug, ctx)
     out = await fact_review_backfill(
         _get_db(ctx), pid, dry_run=bool(dry_run), caller_hash=caller_email_hash(_caller_email())
@@ -8143,13 +8148,13 @@ async def curated_restore_sidecar(
 
     try:
         _require_admin_or_raise("curated_restore_sidecar")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
     reason = (reason or "").strip()
     if not reason:
-        return json.dumps({"error": "reason is required"})
+        return json.dumps({"error": "missing_field", "param": "reason"})
     if len(reason) > RESTORE_REASON_MAX:
-        return json.dumps({"error": f"reason is longer than {RESTORE_REASON_MAX} characters"})
+        return json.dumps({"error": "too_long", "param": "reason", "max": RESTORE_REASON_MAX})
     pid = await _resolve_patient_id(patient_slug, ctx)
     try:
         doc_id = int(document_id)
@@ -8247,17 +8252,17 @@ async def promote_candidates_for(
     from oncofiles.server import _create_patient_clients
 
     if not config.REOCR_TESSERACT_PROFILE:
-        return {"error": "refused: tesseract_profile_disabled"}
+        return {"error": "tesseract_profile_disabled"}
     ids = list(dict.fromkeys(document_ids or []))
     if len(ids) > reocr.PROMOTE_MAX_DOCS:
-        return {"error": f"refused: at most {reocr.PROMOTE_MAX_DOCS} documents per call"}
+        return {"error": "too_many", "param": "document_ids",
+                "max": reocr.PROMOTE_MAX_DOCS, "got": len(ids)}  # fmt: skip
     if (
         _busy(pid)
         or patient_lock(pid).locked()
         or (_restoring.get(pid) or {}).get("state") == "running"
     ):
-        return {"error": "busy: a curated run, index, re-OCR, re-read, extraction or restore "
-                "is in progress for this patient"}  # fmt: skip
+        return {"error": "busy"}
     # the slot is reserved before any await: two calls can never both start
     _restoring[pid] = job = {
         "kind": "promote", "state": "running", "dry_run": dry_run,
@@ -8292,12 +8297,12 @@ async def promote_candidates_for(
                 reason = str(exc) if isinstance(exc, PreStoreError) else type(exc).__name__
                 logger.error("pre-store copy failed for %s (%s): promotion refused",
                              pid[:8], reason)  # fmt: skip
-                out["error"] = f"refused: pre-store copy failed ({reason}); nothing was written"
+                out.update(error="pre_store_failed", error_type=type(exc).__name__)
                 return out
         async with patient_lock(pid):
             clients = await _create_patient_clients(db, pid)
             if not clients or clients[0] is None:
-                out["error"] = "Drive not connected"
+                out["error"] = "drive_not_connected"
                 return out
             gdrive, folder_id = clients[0], clients[3]
             vocab = Vocabulary.from_rows(await db.fact_code_vocabulary())
@@ -8324,7 +8329,7 @@ async def promote_candidates_for(
                 out.update(await asyncio.to_thread(_blocking))
             except Exception as exc:
                 logger.exception("curated candidate promotion failed for %s", pid[:8])
-                out["error"] = type(exc).__name__
+                out.update(error="internal", error_type=type(exc).__name__)
             out["documents"] = [*missing, *(out.get("documents") or [])]
             out["results"] = dict(Counter(str(d.get("result")) for d in out["documents"]))
             promoted = {d["document_id"] for d in out["documents"] if d.get("result") == "promoted"}
@@ -8383,13 +8388,13 @@ async def curated_promote_candidates(
 
     try:
         _require_admin_or_raise("curated_promote_candidates")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
     pid = await _resolve_patient_id(patient_slug, ctx)
     try:
         ids = [int(i) for i in document_ids] if document_ids else None
     except (TypeError, ValueError):
-        return json.dumps({"error": "document_ids must be integers"})
+        return json.dumps({"error": "invalid_value", "param": "document_ids"})
     out = await promote_candidates_for(
         _get_db(ctx), pid, ids, dry_run=bool(dry_run),
         caller_hash=caller_email_hash(_caller_email()),
@@ -8644,17 +8649,17 @@ async def video_audio_for(
 
     ids = list(dict.fromkeys(document_ids or [])) or None
     if ids and len(ids) > VIDEO_AUDIO_MAX_DOCS:
-        return {"error": f"refused: at most {VIDEO_AUDIO_MAX_DOCS} documents per call"}
+        return {"error": "too_many", "param": "document_ids",
+                "max": VIDEO_AUDIO_MAX_DOCS, "got": len(ids)}  # fmt: skip
     if (
         _busy(pid)
         or patient_lock(pid).locked()
         or (_restoring.get(pid) or {}).get("state") == "running"
     ):
-        return {"error": "busy: a curated run, index, re-OCR, re-read, extraction or restore "
-                "is in progress for this patient"}  # fmt: skip
+        return {"error": "busy"}
     if not dry_run:
         if asr.alias() is None:
-            return {"error": "refused: asr_unavailable", "asr": asr.state()}
+            return {"error": "asr_unavailable", "asr": asr.state()}
         # the slot is reserved before any await: two calls can never both start
         _reocr_jobs[pid] = job = {
             "kind": VIDEO_AUDIO_KIND, "state": "running", "dry_run": False,
@@ -8667,7 +8672,7 @@ async def video_audio_for(
     out: dict = {"dry_run": True, "asr": asr.state()}
     clients = await _create_patient_clients(db, pid)
     if not clients or clients[0] is None:
-        return {**out, "error": "Drive not connected"}
+        return {**out, "error": "drive_not_connected"}
     docs, refused = await _video_audio_rows(db, pid, ids)
     gdrive = clients[0]
 
@@ -8721,15 +8726,15 @@ async def curated_video_audio(
 
     try:
         _require_admin_or_raise("curated_video_audio")
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)})
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
     if not (patient_slug or "").strip():
-        return json.dumps({"error": "patient_slug is required"})
+        return json.dumps({"error": "patient_slug_required"})
     pid = await _resolve_patient_id(patient_slug, ctx)
     try:
         ids = [int(i) for i in document_ids] if document_ids else None
     except (TypeError, ValueError):
-        return json.dumps({"error": "document_ids must be integers"})
+        return json.dumps({"error": "invalid_value", "param": "document_ids"})
     out = await video_audio_for(
         _get_db(ctx), pid, ids, dry_run=bool(dry_run),
         caller_hash=caller_email_hash(_caller_email()),

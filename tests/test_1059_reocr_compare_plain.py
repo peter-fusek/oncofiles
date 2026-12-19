@@ -183,7 +183,7 @@ async def _done(db, **kw) -> dict:
 async def test_an_invalid_ocr_prompt_is_refused_before_anything(db, bench, bad):  # noqa: F811
     await _seed(db)
     out = await _start(db, ocr_prompt=bad)
-    assert "ocr_prompt must be one of" in out["error"]
+    assert (out["error"], out["param"]) == ("invalid_value", "ocr_prompt")
     assert tool._reocr_jobs == {} and bench == []
 
 
@@ -223,7 +223,7 @@ async def test_the_mcp_tool_takes_ocr_prompt(db, bench):  # noqa: F811
     with _as_caller(admin=True, pid=""):
         refused = json.loads(await tool.curated_reocr_compare(
             _Ctx(db), [501], patient_slug=slug, ocr_prompt="fancy"))  # fmt: skip
-        assert "ocr_prompt must be one of" in refused["error"]
+        assert (refused["error"], refused["param"]) == ("invalid_value", "ocr_prompt")
         out = json.loads(await tool.curated_reocr_compare(
             _Ctx(db), [501], patient_slug=slug, ocr_prompt="plain"))  # fmt: skip
     assert out["kind"] == "reocr_compare"

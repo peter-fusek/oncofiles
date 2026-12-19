@@ -206,7 +206,7 @@ async def test_env_off_a_real_run_writes_nothing_anywhere(seeded, local_model, m
     monkeypatch.setattr(config, "LLM_LAB_WRITE_ENABLED", False)
     before = await _snapshot(db)
     out = json.loads(await tool.curated_lab_extract(_ctx(db), [DOC_NEW], dry_run=False))
-    assert "LLM_LAB_WRITE_ENABLED" in out["error"]
+    assert out["error"] == "feature_disabled" and out["switch"] == "LLM_LAB_WRITE_ENABLED"
     assert PRIMARY_TEST_UUID not in tool._reocr_jobs and local_model == []  # no slot, no copy
     # the job refuses on its own too (env switched off between call and job)
     tool._reocr_jobs[PRIMARY_TEST_UUID] = {"state": "running", "kind": "lab_extract"}
@@ -233,7 +233,7 @@ async def test_a_write_is_refused_without_a_birth_date(seeded, local_model, monk
     before = await _snapshot(db)
     with patch("oncofiles.server._create_patient_clients", AsyncMock(return_value=None)):
         out = json.loads(await tool.curated_lab_extract(_ctx(db), [DOC_NEW], dry_run=False))
-        assert "no birth date" in out["error"] and PRIMARY_TEST_UUID not in tool._reocr_jobs
+        assert out["error"] == "no_birth_date" and PRIMARY_TEST_UUID not in tool._reocr_jobs
         tool._reocr_jobs[PRIMARY_TEST_UUID] = {"state": "running", "kind": "lab_extract"}
         docs = await db.curated_reocr_candidates(patient_id=PRIMARY_TEST_UUID)
         await tool._lab_job(db, PRIMARY_TEST_UUID, docs, write=True)
@@ -258,7 +258,7 @@ async def test_a_pre_store_failure_writes_nothing(seeded, local_model, monkeypat
     monkeypatch.setattr(pre_store, "make_copy", broken)
     before = await _snapshot(db)
     out = json.loads(await tool.curated_lab_extract(_ctx(db), [DOC_NEW], dry_run=False))
-    assert out["error"].startswith("refused: pre-store copy failed")
+    assert out == {"error": "pre_store_failed", "error_type": "PreStoreError"}
     assert PRIMARY_TEST_UUID not in tool._reocr_jobs  # the slot is released
     assert await _snapshot(db) == before
 
@@ -266,8 +266,8 @@ async def test_a_pre_store_failure_writes_nothing(seeded, local_model, monkeypat
 async def test_guards_and_a_foreign_document(seeded, local_model, monkeypatch):
     db = seeded
     out = json.loads(await tool.curated_lab_extract(_ctx(db), list(range(11))))
-    assert "at most 10" in out["error"]
-    assert "required" in json.loads(await tool.curated_lab_extract(_ctx(db), []))["error"]
+    assert (out["error"], out["max"]) == ("too_many", 10)
+    assert json.loads(await tool.curated_lab_extract(_ctx(db), []))["error"] == "missing_field"
     for kw in ({}, {"dry_run": False}):
         out = json.loads(await tool.curated_lab_extract(_ctx(db), [DOC_NEW, DOC_BOB], **kw))
         assert out["error"] == "not_found" and out["document_ids"] == [DOC_BOB]

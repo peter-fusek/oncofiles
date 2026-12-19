@@ -113,13 +113,13 @@ async def test_foreign_and_unknown_ids_are_ignored_silently(seeded, jobs):
 async def test_exclude_ids_with_document_ids_is_refused(seeded, jobs):
     sent: list = []
     out = await _start(seeded, sent, document_ids=[DOCS[0]], exclude_ids=[DOCS[1]])
-    assert "error" in out and "exclude_ids" in out["error"] and "document_ids" in out["error"]
+    assert out == {"error": "invalid_input", "param": "exclude_ids"}
     assert sent == [] and PRIMARY_TEST_UUID not in tool._reocr_jobs
 
 
 async def test_more_than_50_exclude_ids_is_refused(seeded, jobs):
     out = await _start(seeded, [], exclude_ids=list(range(1, 52)))
-    assert out == {"error": "at most 50 exclude_ids per call, got 51"}
+    assert out == {"error": "too_many", "param": "exclude_ids", "max": 50, "got": 51}
     assert PRIMARY_TEST_UUID not in tool._reocr_jobs
 
 

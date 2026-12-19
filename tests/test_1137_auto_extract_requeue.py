@@ -89,9 +89,9 @@ async def test_real_run_requeues_and_the_next_pass_runs_it_again(seeded, env, ad
     await tool.auto_extract_pass(seeded)
     assert (await _states(seeded))[(DOC_LAB, "lab")]["state"] == "done"
     refused = await _call(seeded, document_ids=[DOC_LAB], stages=["lab"], dry_run=False)
-    assert "reason is required" in refused["error"]
+    assert (refused["error"], refused["param"]) == ("missing_field", "reason")
     too_long = await _call(seeded, document_ids=[DOC_LAB], dry_run=False, reason="x" * 201)
-    assert "too long" in too_long["error"]
+    assert too_long["error"] == "too_long"
     secret = "vocabulary PR made the label mappable"
     out = await _call(seeded, document_ids=[DOC_LAB], stages=["lab"], dry_run=False,
                       reason=secret)  # fmt: skip
@@ -123,7 +123,7 @@ async def test_a_foreign_document_is_not_found_and_nothing_changes(seeded, env, 
 
 async def test_without_ids_the_backfill_must_be_asked_for(seeded, env, admin):
     out = await _call(seeded)
-    assert "include_before_since" in out["error"]
+    assert (out["error"], out["param"]) == ("missing_field", "document_ids")
     assert await _all(seeded, "auto_extract_state") == []
 
 
@@ -171,20 +171,20 @@ async def test_backfill_is_capped_with_remaining(seeded, env, admin, monkeypatch
 
 async def test_explicit_ids_are_capped(seeded, env, admin):
     out = await _call(seeded, document_ids=list(range(1, 52)))
-    assert "at most 50" in out["error"]
+    assert (out["error"], out["max"]) == ("too_many", 50)
 
 
 async def test_stage_not_applicable_and_bad_stage(seeded, env, admin):
     out = await _call(seeded, document_ids=[DOC_LAB], stages=["clinical"])
     assert out["not_applicable"] == [DOC_LAB] and out["counts"]["stage_rows"] == 0
     bad = await _call(seeded, document_ids=[DOC_LAB], stages=["vision"])
-    assert "stages" in bad["error"]
+    assert (bad["error"], bad["param"]) == ("invalid_value", "stages")
 
 
 async def test_busy_patient_refuses_the_real_run(seeded, env, admin):
     async with tool.patient_lock(PRIMARY_TEST_UUID):
         out = await _call(seeded, document_ids=[DOC_LAB], dry_run=False, reason="r")
-    assert out["error"] == "busy" and out["reason"] == "patient_lock_held"
+    assert out["error"] == "busy" and out["busy_reason"] == "patient_lock_held"
     assert await _all(seeded, "auto_extract_state") == []
 
 
@@ -202,13 +202,13 @@ async def test_admin_only_and_slug_required(seeded, env):
         out = await _call(seeded, document_ids=[DOC_LAB])
     finally:
         _verified_caller_is_admin.reset(tok)
-    assert "admin" in out["error"]
+    assert out["error"] == "forbidden"
     tok = _verified_caller_is_admin.set(True)
     try:
         out = await _call(seeded, patient_slug="", document_ids=[DOC_LAB])
     finally:
         _verified_caller_is_admin.reset(tok)
-    assert out == {"error": "patient_slug is required"}
+    assert out == {"error": "patient_slug_required"}
 
 
 def test_operator_surface_only():

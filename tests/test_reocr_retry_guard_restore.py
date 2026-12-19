@@ -594,9 +594,9 @@ async def test_tool_refuses_foreign_and_invalid_backups(db):
         }  # another patient's document
         assert (await _call(db, document_id=999, backup_id=backup))["error"] == "not_found"
         out = await _call(db, backup_id=other, dry_run=False)
-        assert out["error"] == "refused: backup_not_in_logs"
+        assert out["error"] == "backup_not_in_logs"
         out = await _call(db, backup_id="no-such-id", dry_run=False)
-        assert out["error"].startswith("refused:")
+        assert out["error"] == "backup_not_in_logs"
     assert drive.writes == [] and index.await_count == 0
     assert await _activity(db) == []
 
@@ -630,7 +630,7 @@ async def test_tool_requires_a_short_reason(db, reason):
     await _seed_doc(db, 801, PRIMARY_TEST_UUID, side)
     with _wired(drive):
         out = await _call(db, backup_id=backup, dry_run=False, reason=reason)
-    assert "reason" in out["error"] and drive.writes == []
+    assert out["param"] == "reason" and drive.writes == []
 
 
 async def test_tool_is_admin_only(db):
@@ -638,7 +638,7 @@ async def test_tool_is_admin_only(db):
     await _seed_doc(db, 801, PRIMARY_TEST_UUID, side)
     with _wired(drive):
         out = await _call(db, backup_id=backup, dry_run=False)
-    assert "requires admin scope" in out["error"] and drive.writes == []
+    assert out == {"error": "forbidden"} and drive.writes == []
 
 
 @pytest.mark.usefixtures("admin_scope")
@@ -648,7 +648,8 @@ async def test_a_failed_real_restore_is_audited_and_not_reindexed(db):
     drive.fail_on.add("update_text")
     with _wired(drive) as (index, _):
         out = await _call(db, backup_id=backup, dry_run=False)
-    assert out["result"] == "failed" and out["error"] == "WriteVerificationError"
+    assert out["result"] == "failed" and out["error"] == "internal"
+    assert out["error_type"] == "WriteVerificationError"
     assert index.await_count == 0 and tool._restoring[PRIMARY_TEST_UUID]["state"] == "failed"
     [row] = await _activity(db)
     assert row["status"] == "error"
@@ -661,8 +662,8 @@ async def test_a_failed_pre_store_copy_refuses_and_writes_nothing(db, caplog):
     with _wired(drive) as (index, entered):
         index.copy.side_effect = pre_store.PreStoreError("quick_check failed on the copy")
         out = await _call(db, backup_id=backup, dry_run=False)
-    assert out["error"].startswith("refused: pre-store copy failed")
-    assert "nothing was written" in out["error"] and "pre_store" not in out
+    assert out["error"] == "pre_store_failed" and out["error_type"] == "PreStoreError"
+    assert "pre_store" not in out
     assert drive.writes == [] and entered == [] and index.await_count == 0
     assert drive.items[side]["content"] == CURRENT.encode()
     assert await _activity(db) == []

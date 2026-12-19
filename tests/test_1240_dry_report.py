@@ -172,7 +172,7 @@ async def test_a_finished_dry_clinical_job_writes_one_row(seeded, local_model, m
     missing = json.loads(await tool.curated_reocr_status(_ctx(db), None, None, 999_999))
     assert missing["result"] == "not_found"
     bad = json.loads(await tool.curated_reocr_status(_ctx(db), None, None, 0))
-    assert bad == {"error": "invalid run_row_id"}
+    assert bad == {"error": "invalid_value", "param": "run_row_id"}
 
 
 async def test_a_curated_run_row_is_never_read_by_id(db, monkeypatch):

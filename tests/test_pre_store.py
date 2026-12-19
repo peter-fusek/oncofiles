@@ -236,7 +236,7 @@ async def test_backup_failure_is_409_and_writes_nothing(file_db, name):
         resp, data = await _call(
             getattr(server, name), _request(file_db, body=body), admin=True, email=EMAIL
         )
-    assert resp.status_code == 409 and "pre-store copy failed" in data["error"]
+    assert resp.status_code == 409 and data["error"] == "pre_store_failed"
     assert not rr.called and not ro.called and tool._reocr_jobs == {}
     assert await _runs(file_db) == 0 and await _activity(file_db) == []
     assert _copies(config.DATABASE_PATH.parent / "pre-store") == []
@@ -255,7 +255,7 @@ async def test_a_failed_copy_keeps_the_previous_job_status(file_db):
     tool._reocr_jobs[PRIMARY_TEST_UUID] = {"state": "done", "kind": "reocr", "dry_run": True}
     with patch("oncofiles.pre_store.make_copy", side_effect=pre_store.PreStoreError("x")):
         out = await tool.start_reread(file_db, PRIMARY_TEST_UUID, [501], dry_run=False)
-    assert "nothing was written" in out["error"]
+    assert out == {"error": "pre_store_failed", "error_type": "PreStoreError"}
     assert tool._reocr_jobs[PRIMARY_TEST_UUID] == {
         "state": "done",
         "kind": "reocr",

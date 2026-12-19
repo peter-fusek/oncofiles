@@ -354,12 +354,12 @@ async def test_the_off_switch_and_shadow_only(db, monkeypatch):
 
     monkeypatch.setattr(config, "LLM_EXTRACT_SHADOW_DISABLED", True)
     out = json.loads(await tool.curated_llm_extract_preview(_ctx(db), document_ids=[DOC]))
-    assert "LLM_EXTRACT_SHADOW_DISABLED" in out["error"]
+    assert out == {"error": "feature_disabled", "switch": "LLM_EXTRACT_SHADOW_DISABLED"}
     monkeypatch.setattr(config, "LLM_EXTRACT_SHADOW_DISABLED", False)
     out = json.loads(
         await tool.curated_llm_extract_preview(_ctx(db), document_ids=[DOC], dry_run=False)
     )
-    assert "shadow mode only" in out["error"]
+    assert out == {"error": "invalid_input", "param": "dry_run"}
 
 
 async def test_the_preview_writes_nothing_and_runs_local_only(db, monkeypatch):

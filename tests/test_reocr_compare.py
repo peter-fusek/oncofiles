@@ -224,12 +224,12 @@ async def test_the_job_compares_most_machine_facts_first_and_writes_nothing(db, 
 
 async def test_more_than_ten_ids_are_refused(db, env):
     out = await tool.start_reocr_compare(db, PRIMARY_TEST_UUID, list(range(700, 711)))
-    assert out["error"].startswith("too many")
+    assert (out["error"], out["max"], out["got"]) == ("too_many", 10, 11)
     assert tool._reocr_jobs == {}
 
 
 async def test_no_ids_is_refused(db, env):
-    assert "required" in (await tool.start_reocr_compare(db, PRIMARY_TEST_UUID, []))["error"]
+    assert (await tool.start_reocr_compare(db, PRIMARY_TEST_UUID, []))["error"] == "missing_field"
 
 
 @pytest.mark.parametrize("kind", ["reocr", "reread", "llm_shadow", "reocr_compare"])
@@ -311,7 +311,7 @@ async def test_a_non_admin_is_refused_even_for_the_own_patient(db, env):
     with _as_caller(admin=False):
         for kw in ({}, {"patient_slug": slug}, {"patient_slug": "synth-other"}):
             out = json.loads(await tool.curated_reocr_compare(_Ctx(db), [501], **kw))
-            assert "requires admin scope" in out["error"]
+            assert out == {"error": "forbidden"}
     assert tool._reocr_jobs == {}
 
 
@@ -320,7 +320,7 @@ async def test_an_admin_without_a_patient_slug_is_refused(db, env):
     with _as_caller(admin=True):
         for slug in (None, "", "  "):
             out = json.loads(await tool.curated_reocr_compare(_Ctx(db), [501], patient_slug=slug))
-            assert out == {"error": "patient_slug is required"}
+            assert out == {"error": "patient_slug_required"}
     assert tool._reocr_jobs == {}
 
 

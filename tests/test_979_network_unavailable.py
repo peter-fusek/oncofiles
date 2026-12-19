@@ -227,7 +227,7 @@ async def test_prepare_says_network_unavailable_not_disconnected(monkeypatch, ll
 async def test_prepare_without_a_connection_keeps_the_old_message(monkeypatch, llm_ready):
     monkeypatch.setattr(srv, "_create_patient_clients", AsyncMock(return_value=None))
     err, _ = await tool._prepare(None, PID, dry_run=True, max_docs=None, max_actions=40)
-    assert "not connected" in err["error"] and "code" not in err
+    assert err == {"error": "drive_not_connected"}
 
 
 async def test_prepare_detection_network_failure_is_network_unavailable(monkeypatch, llm_ready):

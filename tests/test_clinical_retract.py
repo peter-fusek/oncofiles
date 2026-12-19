@@ -237,8 +237,7 @@ async def test_no_pre_store_copy_no_change(seeded, local_model, monkeypatch):
 
     monkeypatch.setattr(pre_store, "make_copy", failing_copy)
     out = await _retract(db, [DOC_A], dry_run=False, reason="rollback")
-    assert out["error"].startswith("refused: pre-store copy failed")
-    assert "nothing was written" in out["error"]
+    assert out["error"] == "pre_store_failed" and out["error_type"] == "PreStoreError"
     assert await _snapshot(db) == before
     assert await _activity(db) == []
     assert PRIMARY_TEST_UUID not in tool._reocr_jobs  # the reserved slot was released
@@ -252,21 +251,19 @@ async def test_the_in_memory_db_has_no_file_to_copy(seeded, monkeypatch):
     await _store(db, DOC_A, PAGES_A)
     before = await _snapshot(db)
     out = await _retract(db, [DOC_A], dry_run=False, reason="rollback")
-    assert "no local database file" in out["error"]
+    assert out == {"error": "pre_store_failed", "error_type": "PreStoreError"}
     assert await _snapshot(db) == before
 
 
 async def test_argument_guards(seeded, local_model, monkeypatch):
     db = seeded
-    assert "required" in (await _retract(db, []))["error"]
+    assert (await _retract(db, []))["error"] == "missing_field"
     too_many = list(range(DOC_A, DOC_A + tool.RETRACT_MAX_DOCS + 1))
-    assert "at most 50" in (await _retract(db, too_many))["error"]
-    assert "reason is required" in (await _retract(db, [DOC_A], dry_run=False))["error"]
-    assert (
-        "reason is required" in (await _retract(db, [DOC_A], dry_run=False, reason="   "))["error"]
-    )
+    assert (await _retract(db, too_many))["max"] == 50
+    assert (await _retract(db, [DOC_A], dry_run=False))["param"] == "reason"
+    assert (await _retract(db, [DOC_A], dry_run=False, reason="   "))["error"] == "missing_field"
     long = "x" * (tool.RETRACT_REASON_MAX + 1)
-    assert "too long" in (await _retract(db, [DOC_A], dry_run=False, reason=long))["error"]
+    assert (await _retract(db, [DOC_A], dry_run=False, reason=long))["error"] == "too_long"
     assert local_model == []
     token = _verified_caller_is_admin.set(True)
     try:

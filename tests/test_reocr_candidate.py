@@ -327,6 +327,6 @@ async def test_tool_refuses_a_candidate_of_another_document(db, vocab):
     await _seed_doc(db, 802, PRIMARY_TEST_UUID, other_side, filename=other_name)
     with _wired(drive) as (index, _):
         out = await _call(db, document_id=802, backup_id=cand, dry_run=False)
-    assert out["error"] == "refused: backup_not_of_this_document"
+    assert out["error"] == "backup_not_of_this_document"
     assert drive.writes == [] and index.await_count == 0
     assert drive.items[other_side]["content"] == (FRONT + OLD_BODY).encode()

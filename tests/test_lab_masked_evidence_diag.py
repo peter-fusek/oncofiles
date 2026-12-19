@@ -181,10 +181,10 @@ async def test_the_tools_refuse_an_unknown_reason_before_anything_starts(db, mon
     _env(monkeypatch)
     out = json.loads(await tool.curated_llm_extract_preview(
         _ctx(db), document_ids=[DOC], diag_reasons=["made_up"]))  # fmt: skip
-    assert "unknown reason" in out["error"] and tool._reocr_jobs == {}
+    assert out["param"] == "diag_reasons" and tool._reocr_jobs == {}
     out = json.loads(await tool.curated_extraction_scorecard(
         _ctx(db), document_ids=[], lab_document_ids=[DOC], diag_reasons=["made_up"]))  # fmt: skip
-    assert "unknown reason" in out["error"] and tool._reocr_jobs == {}
+    assert out["param"] == "diag_reasons" and tool._reocr_jobs == {}
 
 
 def test_value_mismatch_pairs_quote_both_sides_masked():

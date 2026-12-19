@@ -282,7 +282,7 @@ async def _start(db, **kw):
 async def test_an_invalid_model_id_is_refused_before_anything(db, bench, lmstudio, bad):
     await _seed(db)
     out = await _start(db, model=bad)
-    assert out["error"].startswith("model must be")
+    assert out == {"error": "invalid_value", "param": "model"}
     assert tool._reocr_jobs == {} and bench == []
     assert lmstudio.model_requests == 0
 

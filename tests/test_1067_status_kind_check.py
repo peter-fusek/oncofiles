@@ -115,7 +115,7 @@ async def test_in_memory_job_of_the_kind_is_returned(db):
 
 async def test_invalid_kind_is_refused(db):
     out = await _status(db, "Reocr; DROP")
-    assert out == {"error": "invalid kind"}
+    assert out == {"error": "invalid_value", "param": "kind"}
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────

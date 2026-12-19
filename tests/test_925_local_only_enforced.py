@@ -361,7 +361,7 @@ async def test_curated_run_refuses_a_public_model_host_before_any_run_row(db, mo
     monkeypatch.setattr(config, "LOCAL_LLM_MODEL", "m")
     monkeypatch.setattr(config, "LOCAL_LLM_ALLOWED_HOSTS", "")
     err, ctx = await tool._prepare(db, BIG, dry_run=True, max_docs=None, max_actions=40)
-    assert ctx is None and "local LLM refused" in err["error"]
+    assert ctx is None and err == {"error": "local_model_not_configured", "base_url_refused": True}
 
 
 def test_local_only_restores_previous_zone():
