@@ -429,6 +429,8 @@ async def test_cli_shares_the_server_job_registry(live_server, monkeypatch):
         # #1415: a refusal is the isError envelope (exit 1, JSON on stderr)
         assert code == 1, out
         assert json.loads(err)["error"]["reason"] == "busy"
+        # infra wrappers read the last output line: the envelope is ONE line
+        assert len(err.strip().splitlines()) == 1, err
 
         status_argv = ["--status", "reocr", "--patient", "q1b"]
         code, out, _ = await _cli(status_argv, live_server, monkeypatch)
