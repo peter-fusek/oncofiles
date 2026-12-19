@@ -71,7 +71,11 @@ from oncofiles.curated.ocr_markers import strip_charts_pages
 # dialogue rules and invented dialogue examples); production dry preview
 # 2026-12-18: two transcripts that SAY marker values gave no item with the
 # printed-sheet request. The printed-sheet request is byte-identical.
-EXTRACTOR_VERSION = "llm-extract-v15"
+# v16 (#1495, maintainer decision 2026-12-18, "nothing hard-coded"): a value
+# said in words is turned into digits by the local MODEL ("value") with the
+# words copied verbatim ("value_as_said"); the verifier only checks that those
+# words are in the evidence. The printed-sheet request is byte-identical.
+EXTRACTOR_VERSION = "llm-extract-v16"
 
 # Density split of the lab extractor (#826); the constants live with the splitter.
 DENSITY = xcall.DensitySplit()
@@ -307,8 +311,9 @@ Slovak or Czech: one line per speaker turn, "[hh:mm:ss] Speaker N: words".
 
 Answer with ONLY a JSON object {"facts": [...]}. One item per value said, with the same \
 fields as for a printed page: "label_as_printed" (the test or marker name as said, e.g. \
-"CEA"), "value" (as said: the digits, or the words when it is said in words, e.g. \
-"stoštyridsaťsedem"), "comparator", "unit_as_printed", "ref_range_as_printed", \
+"CEA"), "value" (the number as digits, also when it is said in words), "value_as_said" \
+(only when the value is said in words: those words copied character for character, e.g. \
+"stoštyridsaťsedem", else null), "comparator", "unit_as_printed", "ref_range_as_printed", \
 "flag_as_printed" (null unless said), "date_as_printed" (only a DAY said for this value, \
 else null), "date_role" ("sample" when a day of the blood test is said, else "other"), \
 "date_evidence" (the said words holding that day, else null) and "evidence" (the spoken \
@@ -316,8 +321,9 @@ words holding the name and the value, copied character for character, WITHOUT th
 and the speaker label).
 
 Rules:
-1. Copy, never compute or guess. A value said in words stays in words; never turn it \
-into digits. A range or an approximate value ("okolo päť") is copied as said.
+1. Copy, never compute or guess. A value said in words: write the number it means as \
+digits in "value" and copy the words into "value_as_said". A range or an approximate \
+value ("okolo päť") is copied as said in "value", with "value_as_said" null.
 2. Only the value given as the result now. An earlier or a peak value ("v júli 87", \
 "maximum 287") is left out unless a day is said for it.
 3. A value said without a test or marker name ("je to 172") is left out.
@@ -329,8 +335,10 @@ from a Context line.
 """
 
 
-def _turn_example(label, value, evidence) -> dict:
-    return _example(label, value, evidence, date=None, role="other", date_evidence=None)
+def _turn_example(label, value, evidence, said=None) -> dict:
+    item = _example(label, value, evidence, date=None, role="other", date_evidence=None)
+    item["value_as_said"] = said
+    return item
 
 
 TRANSCRIPT_EXAMPLES: tuple[tuple[str, str, list[dict]], ...] = (
@@ -342,10 +350,11 @@ TRANSCRIPT_EXAMPLES: tuple[tuple[str, str, list[dict]], ...] = (
         [_turn_example("CEA", "6,4", "CEA máte 6,4")],
     ),
     (
-        "Part of a visit (a value said in words stays in words):",
+        "Part of a visit (a value said in words: digits in value, the words in value_as_said):",
         "[00:12:01] Speaker 1: Marker CA 19-9 je teraz tristodvadsať, maximum bolo v máji.\n"
         "[00:12:15] Speaker 2: Dobre.",
-        [_turn_example("CA 19-9", "tristodvadsať", "Marker CA 19-9 je teraz tristodvadsať")],
+        [_turn_example("CA 19-9", "320", "Marker CA 19-9 je teraz tristodvadsať",
+                       said="tristodvadsať")],
     ),
     (
         "Part of a visit (no value is said):",
@@ -592,6 +601,8 @@ def normalize_item(raw) -> tuple[dict | None, str | None]:
         "date_role": role if date else None,
         "date_evidence": _text(raw.get("date_evidence")) if date else None,
         "evidence": evidence,
+        # transcripts only (#1495 v16): the words a value was said in
+        "value_as_said": _text(raw.get("value_as_said")),
     }, None
 
 

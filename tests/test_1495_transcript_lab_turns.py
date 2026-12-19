@@ -132,7 +132,8 @@ def test_a_transcript_gets_its_own_request_and_a_printed_page_does_not():
 def test_every_transcript_example_is_said_and_stays_unverified():
     """The worked examples teach what the spoken path accepts: each evidence is
     said verbatim, and each fact is unverified (spoken) with no other check
-    failing except the missing sample day; a value in words stays text."""
+    failing except the missing sample day; a value in words keeps the model's
+    digits with the words it heard (v16)."""
     from oncofiles.curated import verifier
     from oncofiles.curated import verifier_exercise as vx
 
@@ -156,5 +157,6 @@ def test_every_transcript_example_is_said_and_stays_unverified():
             reasons = set(fact["metadata"]["unverified_reasons"])
             assert fact["verification"] == "unverified"
             assert reasons <= {"spoken_transcript", "date_unknown"}, reasons
-            if not any(ch.isdigit() for ch in raw["value"]):
-                assert fact["value_num"] is None and fact["value_text"] == raw["value"]
+            if raw.get("value_as_said"):  # said in words: the model's digits (v16)
+                assert fact["value_num"] is not None
+                assert fact["metadata"]["value_as_spoken"] == raw["value_as_said"]
