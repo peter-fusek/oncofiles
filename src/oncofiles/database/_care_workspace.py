@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from oncofiles.care_workspace import AREA_COLUMNS, AREA_ORDER, AREAS
+from oncofiles.care_workspace import AREA_COLUMNS, AREA_ORDER, AREA_STATUS, AREAS
 
 from ._base import DatabaseBase
 from ._tenant import require_patient_id
@@ -61,7 +61,7 @@ class CareWorkspaceMixin(DatabaseBase):
         sql = f"{_select(area)} WHERE patient_id = ?"
         params: list[Any] = [patient_id]
         if statuses:
-            sql += f" AND status IN ({','.join('?' * len(statuses))})"
+            sql += f" AND {AREA_STATUS[area]} IN ({','.join('?' * len(statuses))})"
             params += list(statuses)
         sql += f" ORDER BY {AREA_ORDER[area]} LIMIT ?"
         params.append(int(limit))
@@ -83,6 +83,23 @@ class CareWorkspaceMixin(DatabaseBase):
             f"SELECT external_id FROM {table} WHERE patient_id = ?", (patient_id,)
         ) as cur:
             return {r["external_id"] for r in await cur.fetchall()}
+
+    async def care_ids_by_external(
+        self, *, area: str, patient_id: str, external_ids: list[str]
+    ) -> dict[str, int]:
+        """external id -> row id of this patient's items of ``area``."""
+        table, _ = _table(area)
+        out: dict[str, int] = {}
+        wanted = sorted(set(external_ids))
+        for start in range(0, len(wanted), 500):
+            chunk = wanted[start : start + 500]
+            async with self.db.execute(
+                f"SELECT id, external_id FROM {table} WHERE patient_id = ? "
+                f"AND external_id IN ({','.join('?' * len(chunk))})",
+                (patient_id, *chunk),
+            ) as cur:
+                out.update({r["external_id"]: r["id"] for r in await cur.fetchall()})
+        return out
 
     async def care_events(self, *, patient_id: str, area: str, item_id: int) -> list[dict]:
         async with self.db.execute(

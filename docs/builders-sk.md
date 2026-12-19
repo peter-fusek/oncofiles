@@ -9,7 +9,7 @@ Zdravomat (po anglicky Oncofiles) drží zdravotné záznamy vás a vašej rodin
 - `https://zdravomat.sk/mcp` (Zdravomat, po slovensky)
 - `https://oncofiles.com/mcp` (Oncofiles, po anglicky)
 
-Je to ten istý server s tými istými údajmi a nástrojmi. Prenos je streamable HTTP. Konektor ponúka 96 nástrojov ([zoznam nástrojov](https://github.com/peter-fusek/oncofiles/blob/main/docs/mcp-reference.md)); nástroje na údržbu v ňom nie sú. Bez prihlásenia server odpovie len na `tools/list`, takže zoznam nástrojov si viete pozrieť vopred.
+Je to ten istý server s tými istými údajmi a nástrojmi. Prenos je streamable HTTP. Konektor ponúka 106 nástrojov ([zoznam nástrojov](https://github.com/peter-fusek/oncofiles/blob/main/docs/mcp-reference.md)); nástroje na údržbu v ňom nie sú. Bez prihlásenia server odpovie len na `tools/list`, takže zoznam nástrojov si viete pozrieť vopred.
 
 ## Prihlásenie
 
