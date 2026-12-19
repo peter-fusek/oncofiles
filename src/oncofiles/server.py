@@ -12225,6 +12225,11 @@ from oncofiles.tools import exercise_videos  # noqa: E402
 
 exercise_videos.register(mcp)
 
+# #1496: the care workspace, area one: agent rules (tools/care_workspace.py)
+from oncofiles.tools import care_workspace as care_workspace_tools  # noqa: E402
+
+care_workspace_tools.register(mcp)
+
 # #1408: the artifact registry (tools/artifacts.py; hidden while ARTIFACT_REGISTRY_ENABLED is off)
 from oncofiles.tools import artifacts as artifact_tools  # noqa: E402
 

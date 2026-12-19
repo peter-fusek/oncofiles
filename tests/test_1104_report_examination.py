@@ -193,7 +193,7 @@ def _verify(vocab, cand, page=RAD, category="imaging", report_date=REPORT_DAY, b
 
 
 def test_an_imaging_document_asks_for_its_examination():
-    assert lx.EXTRACTOR_VERSION == "llm-clinical-v22" and vc.CLINICAL_VERIFIER_VERSION == 16
+    assert lx.EXTRACTOR_VERSION == "llm-clinical-v28" and vc.CLINICAL_VERIFIER_VERSION == 19
     assert lx.profile_for("oncology", "imaging") == lx.IMAGING_REPORT
     # v16: the page request asks for the imaging kinds, the examination is its
     # own request on the head of page one (never split with a long page)
@@ -265,7 +265,8 @@ async def test_report_items_take_the_one_examination_of_the_report(db):
     assert lung["date_evidence_from"] == "page_heading" and lung["heading_rescue"] == "picked"
     assert out["imaging"]["linked_to_report_examination"] == 3
     once = len("x")
-    expected = {**dict.fromkeys(("sent", "answered", "verified", "page"), once), "reason": "ok"}
+    expected = {**dict.fromkeys(("sent", "answered", "verified", "page"), once), "reason": "ok",
+                "pages": [{"page": once, "answered": once, "reason": "ok"}]}  # fmt: skip
     assert out["imaging"]["exam_request"] == expected
     assert out["imaging"]["heading_rescue"] == {"tried": 1, "picked": 1,
                                                 "reasons": {"picked": 1}}  # fmt: skip

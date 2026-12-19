@@ -66,6 +66,7 @@ DOC_KEYS = frozenset(
         "replace_code",
         "replace_would_remove",
         "replace_would_remove_machine",
+        "replace_kept_machine",
         # lab (shadow_compare buckets, write plan)
         "rule_facts_stored",
         "rule_facts_by_verification",
@@ -103,6 +104,7 @@ DOC_KEYS = frozenset(
         "would_store",
         "skipped",
         "code_proposals",
+        "printed_duplicates",  # #1495: a transcript's facts a printed value hides
     }  # fmt: skip
 )
 

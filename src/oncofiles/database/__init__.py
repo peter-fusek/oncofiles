@@ -15,6 +15,7 @@ from ._base import DatabaseBase
 from ._builder_keys import BuilderKeysMixin
 from ._calendar import CalendarMixin
 from ._calendar_sources import CalendarSourcesMixin
+from ._care_workspace import CareWorkspaceMixin
 from ._chat import ChatHistoryMixin
 from ._chat_trace import ChatTraceMixin
 from ._clinical import ClinicalMixin
@@ -68,6 +69,7 @@ class Database(
     AutoExtractMixin,
     LesionLinksMixin,
     OutreachMixin,
+    CareWorkspaceMixin,
     ArtifactsMixin,
     ExercisesMixin,
     HardFactsMixin,

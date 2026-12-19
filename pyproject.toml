@@ -39,7 +39,7 @@ dependencies = [
     # Rehabilitation / exercise videos in a curated inbox (curated/video.py):
     # keyframes decoded locally for the local vision model. PyAV (BSD-3) ships
     # its own FFmpeg libraries in the wheel (no system ffmpeg, no apt package).
-    "av~=19.0.2",
+    "av>=19.0.2,<19.2.0",
 ]
 
 [project.optional-dependencies]
