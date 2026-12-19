@@ -27,7 +27,7 @@ import re
 from oncofiles.human_only import WHERE_TEXT, live_actions
 from oncofiles.mcp_reference import REFERENCE_URL, REPO_ROOT, user_tool_count
 
-UPDATED = "2026-12-13"
+UPDATED = "2026-12-19"
 
 EN_PATH = "/docs/builders"
 SK_PATH = "/dokumentacia/pre-tvorcov"
@@ -39,6 +39,7 @@ CONNECTORS_URL = {
     "sk": "https://github.com/peter-fusek/oncofiles/blob/main/docs/connectors-sk.md",
 }
 REPO_URL = "https://github.com/peter-fusek/oncofiles"
+GLAMA_URL = "https://glama.ai/mcp/connectors/io.github.peter-fusek/oncofiles"
 
 TITLE = {
     "en": "Oncofiles for builders — MCP server for your family's health records",
@@ -164,6 +165,7 @@ Nástroje, ktoré zapisujú, majú v zozname `read-only: no` a väčšina klient
 - [Zoznam nástrojov (generovaný z kódu)]({REFERENCE_URL})
 - [Pripojenie AI asistenta]({CONNECTORS_URL["sk"]})
 - [Zdrojový kód (MIT)]({REPO_URL})
+- [Zápis v katalógu konektorov Glama]({GLAMA_URL})
 """
     else:
         text = f"""# Oncofiles for builders
@@ -223,6 +225,7 @@ Tools that write say `read-only: no` in the reference, and most clients ask befo
 - [Tool reference (generated from the code)]({REFERENCE_URL})
 - [Connecting an AI assistant]({CONNECTORS_URL["en"]})
 - [Source code (MIT)]({REPO_URL})
+- [Listing in the Glama connector directory]({GLAMA_URL})
 """
     return text
 
