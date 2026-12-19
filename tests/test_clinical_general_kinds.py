@@ -495,6 +495,8 @@ _AUTO_STAGE = {"auto_extract_pass", "_auto_patient", "_auto_job"}
 _USER_INVOKED_ONLY = {
     "_clinical_work", "_clinical_job", "_start_clinical", "_scorecard_job",
     "curated_clinical_extract_preview", "curated_clinical_extract", "curated_clinical_retract",
+    # the undo of one document's replace (2026-12-18): user-invoked operator tool
+    "curated_clinical_undo_replace", "_undo_call",
     "_start_scorecard", "curated_extraction_scorecard",
     "register",  # registers those MCP tools with the server; calls none of them
     *_AUTO_STAGE,

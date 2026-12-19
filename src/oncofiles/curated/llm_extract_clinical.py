@@ -2020,11 +2020,14 @@ def unverified_items_masked(
     every item that is not ``machine`` with its page, kind, reason codes, per
     returned ``verifier_clinical.TOKEN_FIELDS`` field (non-empty only) the
     field name, its masked value and ``in_evidence`` (the verifier's own rule,
-    ``verifier_clinical.field_in_evidence``), plus ``evidence_masked`` and
+    ``verifier_clinical.field_in_evidence``), plus ``evidence_masked``,
     ``evidence_located`` (``verifier.evidence_match`` on the chart-stripped
-    page). At most ``llm_extract.UNVERIFIED_DIAG_MAX`` entries, interleaved
-    per reason (``llm_extract._round_robin``); the rest counted in total and
-    per reason (``none`` = no reason). Pure."""
+    page), ``evidence_lines`` / ``evidence_spans_lines`` / ``in_table_row``
+    (``llm_extract.evidence_shape``) and, for a biomarker naming one, its
+    ``method_evidence_masked`` / ``method_evidence_located``. At most
+    ``llm_extract.UNVERIFIED_DIAG_MAX`` entries, interleaved per reason
+    (``llm_extract._round_robin``); the rest counted in total and per reason
+    (``none`` = no reason). Pure."""
     from oncofiles.curated import llm_extract, verifier_clinical
     from oncofiles.curated import verifier as lab_verifier
 
@@ -2048,16 +2051,25 @@ def unverified_items_masked(
                 "in_evidence": verifier_clinical.field_in_evidence(kind, name, value, evidence),
             })  # fmt: skip
         page = it.get("page_number")
-        entries.append({
+        page_text = text_of.get(page) or ""
+        shape = llm_extract.evidence_shape(raw_evidence, page_text, known)
+        entry = {
             "page": page,
             "kind": kind,
             "reasons": list(it.get("reasons") or []),
             "fields": shown,
             "evidence_masked": llm_extract.masked_evidence(raw_evidence, known),
-            "evidence_located": bool(
-                lab_verifier.evidence_match(raw_evidence, text_of.get(page) or "")
-            ),
-        })  # fmt: skip
+            "evidence_located": bool(lab_verifier.evidence_match(raw_evidence, page_text)),
+            # where the quote sits (the lab's shape, #1447 diagnostics)
+            "evidence_lines": shape["evidence_lines"],
+            "evidence_spans_lines": shape["evidence_spans_lines"],
+            "in_table_row": shape["in_table_row"],
+        }  # fmt: skip
+        line = verifier_clinical.ws(fields.get("method_evidence"))
+        if line:  # a biomarker's method / specimen line (#1447)
+            entry["method_evidence_masked"] = llm_extract.masked_evidence(line, known)
+            entry["method_evidence_located"] = bool(lab_verifier.evidence_match(line, page_text))
+        entries.append(entry)
     ordered = llm_extract._round_robin(entries)
     cap = llm_extract.UNVERIFIED_DIAG_MAX
     out, dropped = ordered[:cap], ordered[cap:]
