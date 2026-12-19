@@ -1,6 +1,6 @@
 # Zdravomat pre tvorcov
 
-Aktualizované 2026-12-13
+Aktualizované 2026-12-19
 
 Zdravomat (po anglicky Oncofiles) drží zdravotné záznamy vás a vašej rodiny: dokumenty vo vašom Google Drive a hodnoty z nich, každú s dokumentom a stranou, z ktorej je. Ak si nad nimi chcete postaviť vlastný nástroj, napríklad prehľad v Claude alebo skript, pripájate sa cez MCP server. Táto stránka opisuje len to, čo funguje dnes.
 
@@ -63,3 +63,4 @@ Nástroje, ktoré zapisujú, majú v zozname `read-only: no` a väčšina klient
 - [Zoznam nástrojov (generovaný z kódu)](https://github.com/peter-fusek/oncofiles/blob/main/docs/mcp-reference.md)
 - [Pripojenie AI asistenta](https://github.com/peter-fusek/oncofiles/blob/main/docs/connectors-sk.md)
 - [Zdrojový kód (MIT)](https://github.com/peter-fusek/oncofiles)
+- [Zápis v katalógu konektorov Glama](https://glama.ai/mcp/connectors/io.github.peter-fusek/oncofiles)
