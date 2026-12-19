@@ -151,13 +151,23 @@ from oncofiles.curated.verifier import (
 # said inside the evidence (or a birth date) is not kept; no document date is
 # lent; a relative time said as words (``when_as_spoken``) stays undated with
 # ``date_missing``; every item keeps ``spoken_transcript``
-CLINICAL_VERIFIER_VERSION = 16
+# 18: a biomarker's method may come from its own printed line (``method_evidence``,
+# e.g. the method heading above a result table, #1447): the line must be on the
+# page and hold ``method_as_printed``; the method then need not be inside the
+# item's own evidence (no stitched " ... " quote needed); ``specimen_as_printed``
+# follows the same rule; the specimen and method codes come from the model
+# (``sample_codes``), so results of different specimens are told apart
+# 19: a biomarker's specimen that is in neither the evidence nor the method line
+# is dropped from the item (``derived.dropped_fields``), never a reason; the
+# specimen / method codes are the model's (``sample_codes``), no word lists (#1447)
+CLINICAL_VERIFIER_VERSION = 19
 
 # answer key -> fields whose (non-empty) value must occur inside the evidence
 TOKEN_FIELDS: dict[str, tuple[str, ...]] = {
     "diagnoses": ("text_as_printed", "code_as_printed", "site_as_printed", "stage_as_printed"),
     "biomarkers": (
         "marker_as_printed", "variant_as_printed", "result_as_printed", "method_as_printed",
+        "specimen_as_printed",
     ),
     "treatment_courses": ("regimen_as_printed", "line_as_printed", "intent_as_printed"),
     "cycles": ("regimen_as_printed", "cycle_as_printed", "reason_as_printed", "when_as_spoken"),
@@ -232,6 +242,7 @@ REASONS = (
     "birth_date",
     # #1104: the examination of a lesion / finding / conclusion
     "date_evidence_not_found",  # the date evidence line is not on the page
+    "method_evidence_not_found",  # a biomarker's method line is not on the page (#1447)
     "exam_not_in_evidence",  # examination words not in the evidence nor the date evidence
     "exam_date_unparsed",
     "exam_date_not_printed",
@@ -694,6 +705,7 @@ HEADING_NEXT_LINE_MAX = 40
 RESCUE_CODES = (
     "picked", "date_from_line_above", "no_modality", "no_line", "ambiguous_dates",
     "checks_failed", "document_date", "bullet_header", "report_header_date",
+    "report_date_line",
 )  # fmt: skip
 # a "- " bullet block under a dated modality header line (#1158): the header
 # is short, prints exactly one day and names a modality once its date is out
@@ -1083,6 +1095,26 @@ def _procedure_examination(fields, dates, derived, report_date, category) -> Non
 def report_header_date(
     fields: dict, page_text: str | None, *, document_date: str | None = None
 ) -> dict | None:
+    return report_header_date_why(fields, page_text, document_date=document_date)[0]
+
+
+# why the report-date rescue of a radiology report's examination took nothing
+# (preview diagnostics, ``derived["report_date_rescue"]``; codes only)
+RESCUE_SKIP_CODES = (
+    "no_exam_name",
+    "no_modality",
+    "no_report_date",
+    "exam_name_not_on_page",
+    "heading_prints_date",
+    "header_date_not_own",
+    "report_date_not_printed",
+    "report_date_on_several_lines",
+)
+
+
+def report_header_date_why(
+    fields: dict, page_text: str | None, *, document_date: str | None = None
+) -> tuple[dict | None, str]:
     """``{"date_evidence", "exam_date_as_printed"}`` from the report's header
     (verifier 15): a radiology report whose header block prints one date (the
     examination's, often with a time), then text lines (institution, referral,
@@ -1090,24 +1122,55 @@ def report_header_date(
     when every line ABOVE the first line holding the examination name prints
     exactly one full day, on exactly one line, and that day lies within
     ``REPORT_LAG_DAYS`` on or before the report date. Two dates above, none,
-    a date after the report, no report date: None. Generic shapes only."""
+    a date after the report, no report date: None. Generic shapes only.
+    Verifier 17: when the header holds no date or several days, the report
+    date itself, printed on exactly one line of the page (``_report_date_line``,
+    rescue code ``report_date_line``)."""
     from oncofiles.curated import imaging_exam
 
     exam = ws(fields.get("exam_as_printed"))
-    if not exam or not imaging_exam.modality_of(exam) or not document_date:
-        return None
+    if not exam:
+        return None, "no_exam_name"
+    if not imaging_exam.modality_of(exam):
+        return None, "no_modality"
+    if not document_date:
+        return None, "no_report_date"
     page = page_text or ""
     lines = [ws(x) for x in page.split("\n")]
     first = next((i for i, x in enumerate(lines) if x and exam_words_in(exam, x)), None)
-    if first is None or _day_dates(lines[first], page, document_date):
-        return None  # no heading, or it prints its own date (heading_fields' case)
+    if first is None:
+        return None, "exam_name_not_on_page"
+    if _day_dates(lines[first], page, document_date):
+        return None, "heading_prints_date"  # heading_fields' case
     found = [(x, d) for x in lines[:first] if x for d in _day_dates(x, page, document_date)]
-    if len({iso for _, (iso, _p) in found}) != 1 or len({x for x, _ in found}) != 1:
-        return None
-    line, (iso, printed) = found[0]
-    if not _own_examination({"iso": iso}, document_date):
-        return None
-    return {"date_evidence": line, "exam_date_as_printed": printed}
+    if len({iso for _, (iso, _p) in found}) == 1 and len({x for x, _ in found}) == 1:
+        line, (iso, printed) = found[0]
+        if _own_examination({"iso": iso}, document_date):
+            return {"date_evidence": line, "exam_date_as_printed": printed}, "report_header_date"
+        return None, "header_date_not_own"
+    return _report_date_line_why(lines, page, document_date)
+
+
+def _report_date_line(lines: list[str], page: str, document_date: str) -> dict | None:
+    return _report_date_line_why(lines, page, document_date)[0]
+
+
+def _report_date_line_why(
+    lines: list[str], page: str, document_date: str
+) -> tuple[dict | None, str]:
+    """Verifier 17: the report's own date, when it is printed on the page on
+    exactly ONE line (the header's dates did not settle it: none, or several
+    days). The examination of a radiology report is then dated by that printed
+    report date. Never a date printed nowhere; two lines printing it: None."""
+    want = str(document_date)[:10]
+    hits = [(x, p) for x in lines if x for iso, p in _day_dates(x, page, document_date)
+            if iso == want]  # fmt: skip
+    n = len({x for x, _ in hits})
+    if n != 1:
+        return None, "report_date_not_printed" if not n else "report_date_on_several_lines"
+    line, printed = hits[0]
+    alt = {"date_evidence": line, "exam_date_as_printed": printed, "rescue": "report_date_line"}
+    return alt, "report_date_line"
 
 
 def _report_examination(fields, evidence, page, births, reasons, derived, dates,
@@ -1125,7 +1188,9 @@ def _report_examination(fields, evidence, page, births, reasons, derived, dates,
         and not fields.get("exam_date_as_printed")
         and (category or "") in REPORT_CATEGORIES
     ):
-        alt = report_header_date(fields, page_text, document_date=report_date)
+        alt, why = report_header_date_why(fields, page_text, document_date=report_date)
+        rescue = (alt or {}).pop("rescue", "report_header_date")
+        derived["report_date_rescue"] = why  # preview diagnostics: a code only
         if alt:
             own: list[str] = []
             found: dict = {}
@@ -1134,7 +1199,9 @@ def _report_examination(fields, evidence, page, births, reasons, derived, dates,
             if not own and found.get("exam_date"):
                 fields.update(alt)
                 derived.update(found, date_evidence_from="report_header",
-                               heading_rescue="report_header_date")  # fmt: skip
+                               heading_rescue=rescue)  # fmt: skip
+            else:  # the picked line did not pass the examination checks
+                derived["report_date_rescue"] = f"recheck:{(own or ['no_exam_date'])[0]}"
     exam_date = derived.get("exam_date")
     if exam_date:
         dates["date"] = {"iso": exam_date["iso"], "precision": exam_date["precision"],
@@ -1276,6 +1343,50 @@ def is_imaging_item(item: dict, document_category: str | None) -> bool:
     return (document_category or "") in REPORT_CATEGORIES
 
 
+# #1447: the fields a biomarker may take from its own printed line
+# (``method_evidence``: the method heading above a result table, which often
+# names the specimen too) instead of the item's evidence
+LINE_FIELDS = frozenset({"method_as_printed", "specimen_as_printed"})
+# verifier 19: a biomarker field that only describes the sample; when it is in
+# neither the evidence nor the method line it is dropped from the item
+# (``derived.dropped_fields``), never a reason (the result itself still holds)
+OPTIONAL_FIELDS = frozenset({"specimen_as_printed"})
+# The specimen and method of a biomarker result as small codes (#1447; kept
+# in ``clinical_records.metadata_json``, not a column, so no vocab domain).
+# The local model chooses the code (the "specimen" / "method" fields of the
+# oncology and general requests, verifier 19: no word lists in code); a code
+# is kept only when its printed words passed the checks (``sample_codes``).
+SPECIMENS = ("tumour_tissue", "bone_marrow", "peripheral_blood", "other")
+METHODS = ("ngs", "pcr", "fish", "cytogenetics", "ihc", "other")
+
+
+def sample_codes(fields: dict) -> tuple[str | None, str | None]:
+    """(specimen, method) codes of a verified biomarker item: the model's
+    code, only when the printed words it stands for are still in the item
+    (an unverifiable specimen was dropped) and it is a known code."""
+    specimen = fields.get("specimen") if fields.get("specimen_as_printed") else None
+    method = fields.get("method") if fields.get("method_as_printed") else None
+    return (specimen if specimen in SPECIMENS else None,
+            method if method in METHODS else None)  # fmt: skip
+
+
+def method_from_line(line: str | None, method: str, page_text: str) -> str | None:
+    """#1447: a biomarker's method printed on its own line (often the method
+    heading above a result table). ``"method_line"`` when that line is on the
+    page (the same match as any evidence) and holds the method as printed;
+    ``"method_evidence_not_found"`` when a line was given but is not on the
+    page; None when no line was given or it does not hold the method."""
+    line = ws(line)
+    if not line:
+        return None
+    if not _lab_verifier.evidence_match(line, page_text):
+        return "method_evidence_not_found"
+    text = _lab_verifier.table_ws(line)
+    if field_in_evidence("biomarkers", "method_as_printed", method, text, ev_low=text.lower()):
+        return "method_line"
+    return None
+
+
 def drop_not_imaging(
     items: list[dict], document_category: str | None
 ) -> tuple[list[dict], dict[str, int]]:
@@ -1333,12 +1444,31 @@ def verify_item(  # noqa: PLR0912, PLR0915
     matched = "spoken" if spoken else _lab_verifier.evidence_match(cand.get("evidence"), page_text)
     if not matched:
         reasons.append("evidence_not_found")
+    method_line = None
+    dropped_fields: list[str] = []
     for field in TOKEN_FIELDS[kind]:
         value = ws(fields.get(field))
         if not value:
             continue
-        if not field_in_evidence(kind, field, value, evidence, ev_low=ev_low):
-            reasons.append(f"{_short(field)}_not_in_evidence")
+        if field_in_evidence(kind, field, value, evidence, ev_low=ev_low):
+            continue
+        if kind == "biomarkers" and field in LINE_FIELDS and not spoken:
+            found = method_from_line(fields.get("method_evidence"), value, page_text)
+            if found == "method_line":
+                method_line = found
+                continue
+            if field in OPTIONAL_FIELDS:
+                # verifier 19: an auxiliary field that cannot be checked is dropped,
+                # never a reason for the whole result (the specimen is often
+                # printed in a header line apart from the result and the method)
+                fields[field] = None
+                dropped_fields.append(f"{_short(field)}_not_in_evidence")
+                continue
+            if found == "method_evidence_not_found":
+                method_line = found
+        reasons.append(f"{_short(field)}_not_in_evidence")
+    if method_line == "method_evidence_not_found":
+        reasons.append(method_line)
     if "[?]" in evidence:
         reasons.append("ocr_uncertain")
     if source_reason:
@@ -1363,6 +1493,10 @@ def verify_item(  # noqa: PLR0912, PLR0915
         reasons.append("date_missing")
 
     derived: dict = {}
+    if dropped_fields:
+        derived["dropped_fields"] = dropped_fields
+    if method_line == "method_line":
+        derived["method_evidence_from"] = "method_line"
     if matched in ("table_row", "spoken"):  # table syntax as whitespace (#812), spoken (#1473)
         derived["evidence_match"] = matched
     if kind == "diagnoses":
@@ -1387,6 +1521,7 @@ def verify_item(  # noqa: PLR0912, PLR0915
         derived["record_type"] = (row or {}).get("category") or (
             "genetic_variant" if fields.get("variant_as_printed") else "biomarker"
         )
+        derived["specimen"], derived["method"] = sample_codes(fields)
     elif kind == "treatment_courses":
         derived["line"] = line_of_therapy(fields.get("line_as_printed"))
         derived["intent"] = intent_of(fields.get("intent_as_printed"))

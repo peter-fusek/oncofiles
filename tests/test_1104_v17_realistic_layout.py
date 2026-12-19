@@ -135,7 +135,8 @@ async def test_the_examination_request_reads_past_a_long_header(db):
     exam_user = next(u for p, u in calls if p == lx.EXAMINATION)
     assert "source_file:" not in exam_user  # the front matter is never sent
     once = len("x")
-    expected = {**dict.fromkeys(("sent", "answered", "verified", "page"), once), "reason": "ok"}
+    expected = {**dict.fromkeys(("sent", "answered", "verified", "page"), once), "reason": "ok",
+                "pages": [{"page": once, "answered": once, "reason": "ok"}]}  # fmt: skip
     assert out["imaging"]["exam_request"] == expected
     (exam,) = [i for i in out["items"] if i["kind"] == "examinations"]
     assert exam["verification"] == "machine", exam["reasons"]
@@ -163,6 +164,8 @@ async def test_a_missing_examination_explains_itself(db):
     # both pages tried, nothing returned: said so, codes only
     assert out["imaging"]["exam_request"] == {
         "sent": lx.EXAM_PAGES_TRIED, "answered": 0, "verified": 0, "reason": "none_returned",
+        "pages": [{"page": n, "answered": 0, "reason": "none_returned"}
+                  for n in range(1, lx.EXAM_PAGES_TRIED + 1)],
     }  # fmt: skip
     assert out["pages_not_assessed"] == []
 

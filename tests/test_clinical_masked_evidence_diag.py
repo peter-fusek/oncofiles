@@ -229,3 +229,26 @@ async def test_a_write_report_never_carries_the_items(db, local_model):
     assert not any(key in dumped for key in NEW_KEYS)
     async with db.db.execute("SELECT report_json FROM curated_runs") as cur:
         assert not any(k in (r[0] or "") for r in await cur.fetchall() for k in NEW_KEYS)
+
+
+async def test_items_say_where_the_quote_sits_and_show_the_method_line(db):
+    """#1447 diagnostics: the lab's evidence shape (lines, table row) and, for
+    a biomarker naming one, its method line masked and located."""
+    out, vocab = await _out(db)
+    known = lx.clinical_known_words(vocab)
+    items, _, _ = lx.unverified_items_masked(out["items"], [(1, PAGE)], known)
+    row = next(it for it in items if it["evidence_located"])
+    assert row["in_table_row"] is True and row["evidence_lines"] == 1
+    assert row["evidence_spans_lines"] is False
+    assert "method_evidence_masked" not in row  # no method line was given
+    nowhere = next(it for it in items if not it["evidence_located"])
+    assert nowhere["in_table_row"] is False
+    item = dict(next(i for i in out["items"] if i["verification"] != "machine"))
+    item["fields"] = {**item["fields"], "method_evidence": "Molekulárna analýza NGS"}
+    (entry,), _, _ = lx.unverified_items_masked([item], [(1, PAGE)], known)
+    assert entry["method_evidence_located"] is True
+    assert not RAW_DIGIT.search(entry["method_evidence_masked"])
+    gone = dict(item, fields={**item["fields"], "method_evidence": "Metóda: Kvetinova 2027"})
+    (entry,), _, _ = lx.unverified_items_masked([gone], [(1, PAGE)], known)
+    assert entry["method_evidence_located"] is False
+    assert "Kvetinova" not in entry["method_evidence_masked"]

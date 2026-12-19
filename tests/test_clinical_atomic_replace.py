@@ -101,6 +101,15 @@ async def test_full_success_removes_unreturned_rows_but_keeps_verified_ones(seed
     kras = next(r for r in await _active(db, "clinical_records") if r["code"] == "KRAS")
     await _verify(db, "conditions", primary["id"])
     await _verify(db, "clinical_records", kras["id"])
+    # every other row unverified: the replace guard keeps only machine rows
+    # (tested on its own below), so here every unprotected row goes
+    for t in LLM_TABLES:
+        await db.db.execute(
+            f"UPDATE {t} SET verification = 'unverified' "  # noqa: S608
+            "WHERE verification = 'machine' AND source_document_id = ?",
+            (DOC_A,),
+        )
+    await db.db.commit()
     before = await _llm_ids(db)
     would = await clinical_store.replace_preview(
         db, patient_id=PRIMARY_TEST_UUID, document_id=DOC_A
@@ -129,7 +138,82 @@ async def test_full_success_removes_unreturned_rows_but_keeps_verified_ones(seed
     assert all(c.get("replaced_removed", 0) == c.get("removed", 0) for c in stored.values())
     deleted = await _rows(db, "conditions", where="deleted_at IS NOT NULL")
     assert deleted and all(d["deleted_by"].startswith("replace by llm-clinical") for d in deleted)
-    assert all(d["verification"] == "machine" for d in deleted)
+    assert all(d["verification"] == "unverified" for d in deleted)
+
+
+async def test_the_guard_keeps_machine_rows_no_new_machine_item_covers(seeded):
+    """2026-12-18 (a production NGS report): a replace whose re-run returned no
+    procedures dropped two machine-verified ones. A machine row is now only
+    replaced by a NEW machine item of the same key; the others stay."""
+    db = seeded
+    items = (await _extract(db, PAGES_A))["items"]
+    await _store(db, DOC_A, PAGES_A)
+    before = await _llm_ids(db)
+    machine_procs = {
+        r["id"]
+        for r in await _active(db, "procedures")
+        if r["verification"] == "machine" and r["source_document_id"] == DOC_A
+    }
+    assert machine_procs  # the example page has machine-verified procedures
+    detail = await clinical_store.replace_preview_detail(
+        db, patient_id=PRIMARY_TEST_UUID, document_id=DOC_A,
+        items=[i for i in items if i["kind"] == "biomarkers"],
+    )  # fmt: skip
+    assert detail["kept_machine"].get("procedures") == len(machine_procs)
+    # the re-run returns only the biomarkers: no procedure covers the old ones
+    res = await _replace_store(db, [i for i in items if i["kind"] == "biomarkers"])
+    after = await _llm_ids(db)
+    assert machine_procs <= after["procedures"]  # they stayed
+    assert res["stored"]["procedures"].get("kept_machine") == len(machine_procs)
+    assert res["stored"]["procedures"].get("removed", 0) == 0
+    # a machine biomarker the new run returns again (same key) is replaced
+    old_markers = before["clinical_records"] & after["clinical_records"]
+    assert not any(
+        r["id"] in old_markers for r in await _active(db, "clinical_records")
+        if r["verification"] == "machine" and r["code"] == "KRAS"
+    )  # fmt: skip
+
+
+async def test_undo_restores_the_replaced_rows_and_removes_the_new_ones(seeded):
+    db = seeded
+    items = (await _extract(db, PAGES_A))["items"]
+    await _store(db, DOC_A, PAGES_A)
+    for t in LLM_TABLES:  # unverified: the replace removes every old row
+        await db.db.execute(
+            f"UPDATE {t} SET verification = 'unverified' "  # noqa: S608
+            "WHERE verification = 'machine' AND source_document_id = ?",
+            (DOC_A,),
+        )
+    await db.db.commit()
+    before = await _llm_ids(db)
+    await _replace_store(db, [i for i in items if i["kind"] == "biomarkers"][:1])
+    replaced = await _llm_ids(db)
+    assert replaced != before
+    dry = await clinical_store.undo_replace_document(
+        db, patient_id=PRIMARY_TEST_UUID, document_id=DOC_A, reason="", dry_run=True
+    )
+    assert dry["result"] == "would_undo" and dry["would_restore"] and dry["would_remove"]
+    assert await _llm_ids(db) == replaced  # a dry run writes nothing
+    wrong = await clinical_store.undo_replace_document(
+        db, patient_id=PRIMARY_TEST_UUID, document_id=DOC_A, reason="x", dry_run=False,
+        expect_replaced_at="not-the-run",
+    )  # fmt: skip
+    assert wrong["result"] == "refused" and wrong["code"] == "replaced_at_mismatch"
+    done = await clinical_store.undo_replace_document(
+        db, patient_id=PRIMARY_TEST_UUID, document_id=DOC_A, reason="undo by test",
+        dry_run=False, expect_replaced_at=dry["replaced_at"],
+    )  # fmt: skip
+    assert done["result"] == "undone"
+    assert await _llm_ids(db) == before  # exactly the rows from before the replace
+
+
+async def test_undo_without_a_replace_says_so(seeded):
+    db = seeded
+    await _store(db, DOC_A, PAGES_A)
+    out = await clinical_store.undo_replace_document(
+        db, patient_id=PRIMARY_TEST_UUID, document_id=DOC_A, reason="", dry_run=True
+    )
+    assert out == {"result": "no_replace"}
 
 
 async def test_a_store_error_removes_nothing(seeded):
@@ -221,10 +305,11 @@ async def test_a_full_replace_run_reports_counts_and_audits_them(seeded, local_m
 
 async def test_replace_with_dry_run_reports_counts_and_writes_nothing(seeded, local_model):
     db = seeded
+    items = (await _extract(db, PAGES_A))["items"]
     await _store(db, DOC_A, PAGES_A)
-    would = await clinical_store.replace_preview(
-        db, patient_id=PRIMARY_TEST_UUID, document_id=DOC_A
-    )
+    would = (await clinical_store.replace_preview_detail(
+        db, patient_id=PRIMARY_TEST_UUID, document_id=DOC_A, items=items
+    ))["remove"]  # fmt: skip
     assert would
     before = await _snapshot(db)
 
@@ -232,8 +317,11 @@ async def test_replace_with_dry_run_reports_counts_and_writes_nothing(seeded, lo
     assert job["kind"] == "clinical_preview" and job["replace"] is True
     doc = job["report"]["documents"][0]
     assert doc["result"] == "previewed"
-    assert doc["replace"] == "would_replace" and doc["replace_would_remove"] == would
-    assert job["report"]["totals"]["replace"]["would_remove"] == would
+    # the job's own items decide the guard (its document date may key the
+    # biomarkers differently from this test's extraction): only the shape
+    assert doc["replace"] == "would_replace" and doc["replace_would_remove"]
+    assert set(doc["replace_would_remove"]) <= set(would) | set(doc["replace_kept_machine"])
+    assert job["report"]["totals"]["replace"]["would_remove"] == doc["replace_would_remove"]
     assert await _snapshot(db) == before
 
     tool._reocr_jobs.clear()
@@ -277,18 +365,54 @@ async def test_dry_replace_reports_machine_verified_rows_it_would_remove(seeded,
     """A dry replace also says how many removed rows are machine-verified, so
     verified text a re-run does not return is visible before a write."""
     db = seeded
+    items = (await _extract(db, PAGES_A))["items"]
     await _store(db, DOC_A, PAGES_A)
+    plain = await clinical_store.replace_preview_detail(
+        db, patient_id=PRIMARY_TEST_UUID, document_id=DOC_A
+    )
+    assert plain["remove"] == await clinical_store.replace_preview(
+        db, patient_id=PRIMARY_TEST_UUID, document_id=DOC_A
+    )
+    assert plain["machine"]  # the stored rows include machine-verified ones
+    for target, n in plain["machine"].items():
+        assert 0 < n <= plain["remove"][target]
     detail = await clinical_store.replace_preview_detail(
-        db, patient_id=PRIMARY_TEST_UUID, document_id=DOC_A
-    )
-    assert detail["remove"] == await clinical_store.replace_preview(
-        db, patient_id=PRIMARY_TEST_UUID, document_id=DOC_A
-    )
-    assert detail["machine"]  # the stored rows include machine-verified ones
+        db, patient_id=PRIMARY_TEST_UUID, document_id=DOC_A, items=items
+    )  # with the new run's items: only machine rows a new machine item covers go
     for target, n in detail["machine"].items():
-        assert 0 < n <= detail["remove"][target]
+        assert n <= plain["machine"][target]
 
     job = await _run(db, replace=True)
     doc = job["report"]["documents"][0]
-    assert doc["replace_would_remove_machine"] == detail["machine"]
-    assert job["report"]["totals"]["replace"]["would_remove_machine"] == detail["machine"]
+    for target, n in doc["replace_would_remove_machine"].items():
+        assert 0 < n <= plain["machine"][target]
+    # every machine row is either replaced by a new machine item or kept
+    for target, n in plain["machine"].items():
+        removed = doc["replace_would_remove_machine"].get(target, 0)
+        assert removed + doc["replace_kept_machine"].get(target, 0) == n
+    assert (
+        job["report"]["totals"]["replace"]["would_remove_machine"]
+        == (doc["replace_would_remove_machine"])
+    )
+
+
+async def test_the_undo_tool_needs_the_dry_runs_replaced_at(seeded):
+    db = seeded
+    items = (await _extract(db, PAGES_A))["items"]
+    await _store(db, DOC_A, PAGES_A)
+    await _replace_store(db, [i for i in items if i["kind"] == "biomarkers"][:1])
+    dry = json.loads(await tool.curated_clinical_undo_replace(_ctx(db), DOC_A))
+    (doc,) = dry["documents"]
+    undo = doc["undo"]
+    assert dry["dry_run"] is True and undo["result"] == "would_undo"
+    missing = json.loads(await tool.curated_clinical_undo_replace(
+        _ctx(db), DOC_A, dry_run=False, reason="test"
+    ))  # fmt: skip
+    assert "expect_replaced_at is required" in missing["error"]
+    with patch("oncofiles.pre_store.make_copy", lambda db, job: "copy.db"):
+        real = json.loads(await tool.curated_clinical_undo_replace(
+            _ctx(db), DOC_A, dry_run=False, reason="test",
+            expect_replaced_at=undo["replaced_at"],
+        ))  # fmt: skip
+    assert real["documents"][0]["undo"]["result"] == "undone"
+    assert real["pre_store"] == "copy.db"

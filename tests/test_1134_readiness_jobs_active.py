@@ -134,3 +134,23 @@ async def test_public_readiness_and_health_unchanged(monkeypatch):
     health = json.loads((await server.health(request)).body)
     assert "jobs_active" not in health
     assert health["curated_run_active"] is False  # a dry job never blocks CI
+
+
+@pytest.mark.parametrize("kind", ["promote", "restore"])
+def test_a_dry_promote_or_restore_never_holds_a_deploy(kind):
+    """2026-12-18: a dry promote / restore only reads Drive; it must not keep
+    /health curated_run_active true (a deploy may cut it). A real one still does."""
+    curated._restoring[PID_A] = {"kind": kind, "state": "running", "dry_run": True,
+                                 "started_at": "2027-03-01T11:00:00+00:00"}  # fmt: skip
+    assert curated.run_active() is False
+    out = curated.jobs_active()
+    assert out["count"] == 1 and out["write_capable_count"] == 0
+    assert out["jobs"][0]["writes"] is False
+    curated._restoring[PID_A]["dry_run"] = False
+    assert curated.run_active() is True
+    assert curated.jobs_active()["write_capable_count"] == 1
+
+
+def test_a_restoring_entry_without_dry_run_still_counts():
+    curated._restoring[PID_A] = {"kind": "fact_review_journal", "state": "running"}
+    assert curated.run_active() is True
