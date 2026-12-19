@@ -185,6 +185,98 @@ class HardExtractMixin:
         await self.db.commit()
         return bool(cur.rowcount)
 
+    # ── undo of a document's atomic replace (curated_clinical_undo_replace) ──
+
+    async def replaced_rows_of_document(self, *, patient_id: str, document_id: int) -> dict:
+        """The rows of one document an atomic replace soft-deleted: hard-fact
+        rows and planned encounters by ``deleted_by`` ``replace by …``,
+        clinical_records by the reason of their latest delete audit row (their
+        own ``deleted_by`` is a constant). Each row: id, deleted_at, tag (the
+        ``replace by …`` string)."""
+        out: dict = {"hard": {}, "records": [], "encounters": []}
+        for entity, (table, _) in FACT_ENTITIES.items():
+            out["hard"][entity] = await self._hx_all(
+                f"SELECT id, deleted_at, deleted_by AS tag FROM {table} WHERE patient_id = ? "
+                "AND source_document_id = ? AND deleted_at IS NOT NULL "
+                "AND deleted_by LIKE 'replace by %' ORDER BY id",
+                (patient_id, document_id),
+            )
+        out["encounters"] = await self._hx_all(
+            "SELECT id, deleted_at, deleted_by AS tag FROM encounters WHERE patient_id = ? "
+            "AND source_document_id = ? AND deleted_at IS NOT NULL "
+            "AND deleted_by LIKE 'replace by %' ORDER BY id",
+            (patient_id, document_id),
+        )
+        out["records"] = await self._hx_all(
+            "SELECT r.id, r.deleted_at, a.reason AS tag FROM clinical_records r "
+            "JOIN clinical_record_audit a ON a.id = (SELECT MAX(a2.id) FROM "
+            "clinical_record_audit a2 WHERE a2.record_id = r.id AND a2.action = 'delete') "
+            "WHERE r.patient_id = ? AND r.source_document_id = ? AND r.deleted_at IS NOT NULL "
+            "AND a.reason LIKE 'replace by %' ORDER BY r.id",
+            (patient_id, document_id),
+        )
+        return out
+
+    async def created_rows_of_document(
+        self, *, patient_id: str, document_id: int, extracted_by: str, since: str, until: str
+    ) -> dict:
+        """Active rows of one document written by exactly ``extracted_by`` and
+        created between ``since`` and ``until`` (ISO instants): what one
+        replace run inserted. Each row: id, verification."""
+        span = (patient_id, document_id, extracted_by, since, until)
+        where = ("patient_id = ? AND source_document_id = ? AND deleted_at IS NULL "
+                 "AND extracted_by = ? AND created_at >= ? AND created_at <= ?")  # fmt: skip
+        out: dict = {"hard": {}}
+        for entity, (table, _) in FACT_ENTITIES.items():
+            out["hard"][entity] = await self._hx_all(
+                f"SELECT id, verification FROM {table} WHERE {where} ORDER BY id", span
+            )
+        out["records"] = await self._hx_all(
+            f"SELECT id, verification FROM clinical_records WHERE {where} ORDER BY id", span
+        )
+        out["encounters"] = await self._hx_all(
+            f"SELECT id, verification FROM encounters WHERE {where} AND status = 'planned' "
+            "ORDER BY id",
+            span,
+        )
+        return out
+
+    async def restore_replaced_hard_fact(
+        self, entity: str, row_id: int, *, patient_id: str, tag: str
+    ) -> bool:
+        """Undo the soft delete of one hard-fact row by the replace ``tag``."""
+        table, _ = FACT_ENTITIES[entity]
+        cur = await self.db.execute(
+            f"UPDATE {table} SET deleted_at = NULL, deleted_by = NULL, last_updated = {_NOW} "
+            "WHERE id = ? AND patient_id = ? AND deleted_at IS NOT NULL AND deleted_by = ?",
+            (row_id, patient_id, tag),
+        )
+        await self.db.commit()
+        return bool(cur.rowcount)
+
+    async def restore_replaced_encounter(
+        self, encounter_id: int, *, patient_id: str, tag: str
+    ) -> bool:
+        cur = await self.db.execute(
+            f"UPDATE encounters SET deleted_at = NULL, deleted_by = NULL, updated_at = {_NOW} "
+            "WHERE id = ? AND patient_id = ? AND deleted_at IS NOT NULL AND deleted_by = ?",
+            (encounter_id, patient_id, tag),
+        )
+        await self.db.commit()
+        return bool(cur.rowcount)
+
+    async def restore_codings_of(
+        self, owner_type: str, owner_id: int, *, patient_id: str, deleted_by: str
+    ) -> int:
+        """Undo the soft delete of a row's codings by the same ``deleted_by``."""
+        cur = await self.db.execute(
+            "UPDATE codings SET deleted_at = NULL, deleted_by = NULL WHERE owner_type = ? "
+            "AND owner_id = ? AND patient_id = ? AND deleted_at IS NOT NULL AND deleted_by = ?",
+            (owner_type, str(owner_id), patient_id, deleted_by),
+        )
+        await self.db.commit()
+        return cur.rowcount or 0
+
     # ── reads for the MCP tools (patient-scoped) ──────────────────────
 
     async def condition_rows(self, *, patient_id: str) -> list[dict]:

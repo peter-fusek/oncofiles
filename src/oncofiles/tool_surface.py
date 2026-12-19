@@ -178,6 +178,7 @@ OPERATOR_TOOLS: frozenset[str] = frozenset(
         "curated_clinical_extract",
         "curated_clinical_extract_preview",
         "curated_clinical_retract",
+        "curated_clinical_undo_replace",
         "curated_extraction_scorecard",
         # #1353: exercise programs from visit transcripts (tools.exercise_extract)
         "curated_exercise_extract",

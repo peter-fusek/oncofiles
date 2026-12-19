@@ -690,6 +690,116 @@ async def retract_document(
     return {"stored": {k: {n: v for n, v in c.items() if v} for k, c in stats.items() if +c}}
 
 
+REPLACE_TAG_PREFIX = "replace by "
+# one replace run: its soft deletes land within this many seconds of each other,
+# its inserts within this many seconds before its first soft delete
+UNDO_DELETE_WINDOW_S = 600
+UNDO_INSERT_WINDOW_S = 3600
+
+
+def _iso_shift(iso: str, seconds: int) -> str:
+    from datetime import datetime, timedelta
+
+    moment = datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ") + timedelta(seconds=seconds)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def latest_replace(replaced: dict) -> dict | None:
+    """The newest replace run among ``db.replaced_rows_of_document`` rows:
+    ``{"tag", "replaced_at", "since", "rows"}`` (``rows`` = the rows that run
+    soft-deleted: same tag, within ``UNDO_DELETE_WINDOW_S`` of its newest
+    delete), or None when the document has none."""
+    flat = [("hard", e, r) for e, rows in replaced["hard"].items() for r in rows]
+    flat += [("record", None, r) for r in replaced["records"]]
+    flat += [("encounter", None, r) for r in replaced["encounters"]]
+    if not flat:
+        return None
+    newest = max(flat, key=lambda x: x[2]["deleted_at"])[2]
+    tag, at = newest["tag"], newest["deleted_at"]
+    floor = _iso_shift(at, -UNDO_DELETE_WINDOW_S)
+    rows = [x for x in flat if x[2]["tag"] == tag and floor <= x[2]["deleted_at"] <= at]
+    return {"tag": tag, "replaced_at": at, "since": min(r["deleted_at"] for _, _, r in rows),
+            "rows": rows}  # fmt: skip
+
+
+async def undo_replace_document(
+    db, *, patient_id: str, document_id: int, reason: str, dry_run: bool = True,
+    expect_replaced_at: str | None = None,
+) -> dict:  # fmt: skip
+    """The exact inverse of the newest atomic replace of ONE document
+    (``curated_clinical_undo_replace``): the rows that replace inserted (written
+    by the same extractor, created in its run) are soft-deleted and the rows it
+    soft-deleted are restored, in every table (hard facts, clinical_records with
+    their codings, planned encounters). Verified / corrected new rows stay.
+    ``dry_run`` only counts and names the run (``replaced_at``); a real run
+    needs ``expect_replaced_at`` = that value, so an older replace is never
+    undone by mistake. Nothing is hard-deleted; calling it again after a
+    partial failure finishes the rest."""
+    pid = patient_id
+    replaced = await db.replaced_rows_of_document(patient_id=pid, document_id=document_id)
+    run = latest_replace(replaced)
+    if run is None:
+        return {"result": "no_replace"}
+    extractor = run["tag"][len(REPLACE_TAG_PREFIX) :]
+    since = _iso_shift(run["since"], -UNDO_INSERT_WINDOW_S)
+    created = await db.created_rows_of_document(
+        patient_id=pid, document_id=document_id, extracted_by=extractor, since=since,
+        until=run["replaced_at"],
+    )  # fmt: skip
+    restore: Counter = Counter()
+    for kind, entity, _row in run["rows"]:
+        restore[STAT_OF[entity] if kind == "hard" else kind] += 1
+    remove: Counter = Counter()
+    kept_protected: Counter = Counter()
+    new_rows = [("hard", e, r) for e, rows in created["hard"].items() for r in rows]
+    new_rows += [("record", None, r) for r in created["records"]]
+    new_rows += [("encounter", None, r) for r in created["encounters"]]
+    for kind, entity, r in new_rows:
+        stat = STAT_OF[entity] if kind == "hard" else kind
+        (kept_protected if _protected(r) else remove)[stat] += 1
+    out = {
+        "replaced_at": run["replaced_at"], "replaced_by": extractor,
+        "would_restore" if dry_run else "restored": dict(restore),
+        "would_remove" if dry_run else "removed": dict(remove),
+    }  # fmt: skip
+    if kept_protected:
+        out["kept_protected"] = dict(kept_protected)
+    if dry_run:
+        return {"result": "would_undo", **out}
+    if expect_replaced_at != run["replaced_at"]:
+        return {"result": "refused", "code": "replaced_at_mismatch",
+                "replaced_at": run["replaced_at"]}  # fmt: skip
+    for kind, entity, r in new_rows:  # the replace's own rows go first (idempotent)
+        if _protected(r):
+            continue
+        if kind == "hard":
+            if await db.soft_delete_hard_fact(entity, r["id"], patient_id=pid, deleted_by=reason):
+                await db.soft_delete_codings_of(entity, r["id"], patient_id=pid,
+                                                deleted_by=reason)  # fmt: skip
+        elif kind == "record":
+            if await db.soft_delete_extracted_record(patient_id=pid, record_id=r["id"],
+                                                     reason=reason):  # fmt: skip
+                await db.soft_delete_codings_of("fact", r["id"], patient_id=pid,
+                                                deleted_by=reason)  # fmt: skip
+        else:
+            await db.soft_delete_planned_encounter(patient_id=pid, encounter_id=r["id"],
+                                                   deleted_by=reason)  # fmt: skip
+    tag = run["tag"]
+    for kind, entity, r in run["rows"]:
+        if kind == "hard":
+            if await db.restore_replaced_hard_fact(entity, r["id"], patient_id=pid, tag=tag):
+                await db.restore_codings_of(entity, r["id"], patient_id=pid, deleted_by=tag)
+        elif kind == "record":
+            if await db.restore_clinical_record(
+                r["id"], patient_id=pid, restored_by="oncofiles", source="curated-undo-replace",
+                reason=reason,
+            ):  # fmt: skip
+                await db.restore_codings_of("fact", r["id"], patient_id=pid, deleted_by=tag)
+        else:
+            await db.restore_replaced_encounter(r["id"], patient_id=pid, tag=tag)
+    return {"result": "undone", **out}
+
+
 async def replace_preview(db, *, patient_id: str, document_id: int) -> dict[str, int]:
     """What a ``store_document(replace=True)`` of ONE document would remove,
     per target: the same rows ``retract_document`` would remove (same
@@ -699,14 +809,60 @@ async def replace_preview(db, *, patient_id: str, document_id: int) -> dict[str,
     ]
 
 
-async def replace_preview_detail(db, *, patient_id: str, document_id: int) -> dict:
+# entities whose own union key decides the replace guard; the others follow
+# their parent (a stage its condition, a cycle / medication its course)
+_GUARDED = ("condition", "medication_event", "procedure", "treatment_course")
+
+
+def machine_guard(plan: dict, items: list[dict]) -> dict:
+    """The replace guard (2026-12-18, doc 164: a replace whose re-run returned
+    no procedures dropped two machine-verified ones): the machine-verified
+    rows a replace would remove whose union key no NEW machine item covers.
+    They stay (``carry_also`` of ``_plan_from``, so their parents stay too);
+    a machine row is only ever replaced by a machine row of the same key.
+    ``items``: the new run's stored items."""
+    keys = {k for it in items if it.get("verification") == "machine" for k in _item_keys(it)}
+    out: dict = {e: set() for e in ENTITIES}
+    out["record"], out["encounter"] = set(), set()
+    for e in _GUARDED:
+        for r in plan["existing"][e]:
+            if not _mine(r) or _protected(r) or r.get("verification") != "machine":
+                continue
+            key = UNION_KEYS[e](r)
+            if key is None or key not in keys:
+                out[e].add(r["id"])
+    for kind, rows in (("record", plan["records"]), ("encounter", plan["encounters"])):
+        for r in rows:
+            if _protected(r) or r.get("verification") != "machine":
+                continue
+            if UNION_KEYS[kind](r) not in keys:
+                out[kind].add(r["id"])
+    return out
+
+
+def _guard_counts(guard: dict, plan: dict) -> dict[str, int]:
+    counts: Counter = Counter()
+    for e in ENTITIES:
+        counts[STAT_OF[e]] += len(guard.get(e, ()))
+    for r in plan["records"]:
+        if r["id"] in guard["record"]:
+            counts[_record_stat(r)] += 1
+    counts["planned_encounters"] += len(guard["encounter"])
+    return {k: n for k, n in counts.items() if n}
+
+
+async def replace_preview_detail(
+    db, *, patient_id: str, document_id: int, items: list[dict] | None = None
+) -> dict:
     """``replace_preview`` plus, per target, how many of the rows it would
     remove are machine-verified (``machine``): text the verifier found on the
     page, which a replace drops even when the re-run returns nothing in its
     place. A dry replace reports both so a shortfall of verified rows is
     visible before any write (verified / corrected rows are never removed).
     Counts only."""
-    plan = await _plan_removal(db, patient_id=patient_id, document_id=document_id)
+    base = await _plan_removal(db, patient_id=patient_id, document_id=document_id)
+    guard = machine_guard(base, items) if items is not None else None
+    plan = _plan_from(base, None, carry_also=guard) if guard is not None else base
     remove = {s: c["removed"] for s, c in _planned_counts(plan).items() if c["removed"]}
     machine: Counter = Counter()
     for e, r in plan["remove_hard"]:
@@ -718,7 +874,10 @@ async def replace_preview_detail(db, *, patient_id: str, document_id: int) -> di
     for r in plan["remove_encounters"]:
         if r.get("verification") == "machine":
             machine["planned_encounters"] += 1
-    return {"remove": remove, "machine": dict(machine)}
+    out = {"remove": remove, "machine": dict(machine)}
+    if guard is not None:
+        out["kept_machine"] = _guard_counts(guard, base)
+    return out
 
 
 async def store_document(  # noqa: PLR0912, PLR0915
@@ -1241,14 +1400,19 @@ async def store_document(  # noqa: PLR0912, PLR0915
 
     if replace:
         # ── atomic replace: every unprotected row from before the run goes (the
-        # retract set on the pre-insert snapshot); nothing is carried
-        final = _plan_from(plan, None)
+        # retract set on the pre-insert snapshot), except a machine-verified row
+        # no new machine item covers (``machine_guard``): it stays, with its parents
+        stored_items = [it for it in items if not any(it is x for x in dropped_items)]
+        guard = machine_guard(plan, stored_items)
+        final = _plan_from(plan, None, carry_also=guard)
         await _soft_delete_planned(
             db, final, patient_id=pid, reason=f"replace by {extracted_by}", stats=stats
         )
         for c in stats.values():
             if c["removed"]:
                 c["replaced_removed"] = c["removed"]
+        for stat, n in _guard_counts(guard, plan).items():
+            stats[stat]["kept_machine"] += n
     else:
         # ── replace only what a stored item covers; report what the re-run did not return
         stored_keys = cycle_keys | {
