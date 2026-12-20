@@ -148,6 +148,15 @@ def _memory_ceiling_off_real_rss():
     memory_ceiling._reset_for_tests()
 
 
+def pytest_sessionstart(session):
+    """In CI the dashboard JS tests must run: without ``node`` they skip, and
+    36 of them would pass unnoticed (#1537). Locally a skip stays a skip."""
+    import shutil
+
+    if os.environ.get("CI") == "true" and shutil.which("node") is None:
+        raise pytest.UsageError("node is not installed: CI must run the JS tests (#1537)")
+
+
 @pytest.fixture(autouse=True)
 def _ample_free_disk(monkeypatch):
     """The holding store and the quarantine refuse a write when the REAL
