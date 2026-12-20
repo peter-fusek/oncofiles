@@ -92,6 +92,16 @@ jobs:
       - run: >-
           uv run python -m pytest -p tests.shards -n auto
           --shard-count "$SHARD_COUNT" --shard-index ${{ matrix.shard }}
+          --store-shard-durations shard-durations.json
+      # Per-file durations measured on this runner; merge both artifacts into
+      # tests/.test_durations.json to rebalance the shards.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: shard-durations-${{ matrix.shard }}
+          path: shard-durations.json
+          if-no-files-found: ignore
+          retention-days: 7
 
   # The one required check, named `test` (branch protection, the test-gate's
   # check-run lookup and infra scripts read this name): green only when every
