@@ -84,13 +84,17 @@ jobs:
         shard: [0, 1]
     env:
       SHARD_COUNT: 2
+      # `-n auto` started only 2 workers on the hosted runner; the suite waits
+      # on I/O and asyncio a lot, so more workers than reported CPUs help.
+      XDIST_WORKERS: 4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv sync --extra dev
       # Locally plain `uv run pytest` still runs the whole suite serially.
+      - run: echo "cpus=$(nproc)"
       - run: >-
-          uv run python -m pytest -p tests.shards -n auto
+          uv run python -m pytest -p tests.shards -n "$XDIST_WORKERS"
           --shard-count "$SHARD_COUNT" --shard-index ${{ matrix.shard }}
           --store-shard-durations shard-durations.json
       # Per-file durations measured on this runner; merge both artifacts into
