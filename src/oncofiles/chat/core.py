@@ -776,6 +776,8 @@ async def _router_path(db, frame, plan, question, history, today, stats, emit, a
         system += "\n\n" + prompts.DATE_ANSWER_NOTE
     if plan.intent == "exercises":
         system += "\n\n" + prompts.EXERCISE_ANSWER_NOTE
+    if plan.intent == "visit_brief":
+        system += "\n\n" + prompts.VISIT_BRIEF_ANSWER_NOTE
     if stats.list_trimmed:
         system += "\n\n" + prompts.list_preview_note(router.LIST_PREVIEW_ROWS)
         turn_trace.record("list_preview", rows_hidden=stats.rows_hidden)

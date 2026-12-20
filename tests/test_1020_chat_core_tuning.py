@@ -420,7 +420,7 @@ def test_lane_snapshot_and_peaks():
 
 
 def test_prompt_revision_is_part_of_the_prompt_version():
-    assert prompts.PROMPT_REVISION == "chat-prompts-v9"  # v9: the exercise program route (#1353)
+    assert prompts.PROMPT_REVISION == "chat-prompts-v10"  # v9: the exercise program route (#1353)
     assert len(chs.prompt_version()) == 16
 
 

@@ -136,6 +136,13 @@ SPECS: dict[str, Spec] = {
         "knee, ankle_foot, shoulder, elbow_wrist_hand, whole_body.",
         {"body_region": Param("str")},
     ),
+    "visit_brief": Spec(
+        "What is new since the last visit (or since a date): new documents by type, lab "
+        "values since then next to the previous value, imaging conclusions as printed, "
+        "planned dates, documents waiting for review and the caregiver's open questions for "
+        "the doctor. since is a day; institution anchors on the last visit of that place.",
+        {"since": Param("date"), "institution": Param("str")},
+    ),
 }
 
 CHAT_TOOLS: frozenset[str] = frozenset(SPECS)
@@ -144,6 +151,7 @@ CHAT_TOOLS: frozenset[str] = frozenset(SPECS)
 def _functions() -> dict[str, Callable[..., Awaitable[str]]]:
     from oncofiles.tools import clinical_facts as cf
     from oncofiles.tools import documents, exercises
+    from oncofiles.tools import visit_brief as vb
 
     return {
         "patient_overview": cf.patient_overview,
@@ -155,6 +163,7 @@ def _functions() -> dict[str, Callable[..., Awaitable[str]]]:
         "encounter_detail": cf.encounter_detail,
         "people_and_places": cf.people_and_places,
         "exercise_program": exercises.exercise_program,
+        "visit_brief": vb.visit_brief,
     }
 
 
@@ -435,6 +444,34 @@ def _exercise_document_ids(name: str, data: Any) -> Any:
             ref = item.get("source_ref") if isinstance(item, dict) else None
             if isinstance(ref, dict) and isinstance(ref.get("document_id"), int):
                 item["source_document_id"] = ref["document_id"]
+    return data
+
+
+def _brief_document_ids(name: str, data: Any) -> Any:
+    """#1258: every ``visit_brief`` item names its document only inside
+    ``source_ref`` (which the model's text copy leaves out): it also gets
+    ``source_document_id`` (rows show ``doc:<id>``), and a document row of the
+    new / waiting-for-review lists its date as ``at``, so the citations find
+    every item like any dated row."""
+    if name != "visit_brief" or not isinstance(data, dict):
+        return data
+
+    def walk(obj: Any) -> None:
+        if isinstance(obj, list):
+            for v in obj:
+                walk(v)
+        elif isinstance(obj, dict):
+            ref = obj.get("source_ref")
+            if isinstance(ref, dict) and isinstance(ref.get("document_id"), int):
+                obj.setdefault("source_document_id", ref["document_id"])
+            if isinstance(obj.get("document_id"), int) and obj.get("date") and not obj.get("at"):
+                obj["source_document_id"] = obj["document_id"]
+                obj["at"] = obj["date"]
+            for k, v in obj.items():
+                if k != "source_ref":
+                    walk(v)
+
+    walk(data)
     return data
 
 
@@ -891,16 +928,130 @@ def render_exercises(data: Any, args: dict | None = None, budget: int = RESULT_M
     return text(items[:1], False)
 
 
+BRIEF_VALUE = "value unit [flag] date doc:<id> (unverified)"
+
+
+def _brief_ref_doc(item: dict) -> str:
+    ref = item.get("source_ref") if isinstance(item.get("source_ref"), dict) else {}
+    did = item.get("source_document_id") or ref.get("document_id")
+    return f"doc:{did}" if isinstance(did, int) else "doc:-"
+
+
+def _brief_value(p: dict) -> str:
+    if not isinstance(p, dict):
+        return "-"
+    parts = [str(p.get("value")) if p.get("value") is not None else "-"]
+    if p.get("unit"):
+        parts.append(str(p["unit"]))
+    if p.get("flag"):
+        generic = ""
+        if p.get("flag_source") == "generic":
+            generic = ", generic range: the lab printed none"
+        parts.append(f"[{p['flag']}{generic}]")
+    parts.append(str(p.get("at") or "-")[:10])
+    parts.append(_brief_ref_doc(p))
+    if p.get("unverified"):
+        parts.append("(unverified)")
+    return " ".join(parts)
+
+
+def _brief_label(obj: Any) -> str:
+    if isinstance(obj, dict):
+        return " / ".join(dict.fromkeys(v for v in (obj.get("en"), obj.get("sk")) if v)) or "-"
+    return str(obj or "-")
+
+
+def render_visit_brief(data: Any, args: dict | None = None, budget: int = RESULT_MAX_BYTES) -> str:
+    """``visit_brief`` as compact sections, one item per line with its
+    ``doc:<id>``. Over the budget the sections are cut from the end of each
+    list (newest first stays), every cut said with its count."""
+    if not isinstance(data, dict) or "window_start" not in data:
+        return fit(copy.deepcopy(data), budget)
+
+    def text(cap: int) -> str:
+        visit = data.get("last_visit") or {}
+        lines = [
+            f"visit_brief: since {data.get('since') or '-'} ({data.get('since_source')}), "
+            f"window from {data.get('window_start')}, today {data.get('today')}"
+            + (f"; last visit {str(visit.get('at') or '-')[:10]} {visit.get('title') or ''} "
+               f"{_brief_ref_doc(visit)}" if visit else "")
+        ]  # fmt: skip
+        cut = 0
+        nd = data.get("new_documents") or {}
+        lines.append(f"NEW DOCUMENTS: {nd.get('count', 0)}")
+        for g in nd.get("by_category") or []:
+            docs = g.get("documents") or []
+            lines.append(f"- {_brief_label(g.get('label'))}: {g.get('count', len(docs))}")
+            for d in docs[:cap]:
+                lines.append(f"  {str(d.get('date') or '-')[:10]} {_brief_ref_doc(d)}")
+            cut += max(0, len(docs) - cap) + int(g.get("omitted") or 0)
+        lv = data.get("lab_values") or {}
+        codes = lv.get("codes") or []
+        lines.append(f"LAB VALUES since then ({len(codes)} tests). Per test: " + BRIEF_VALUE)
+        for c in codes[: max(cap, 1) * 3]:
+            vals = c.get("values") or []
+            now = "; ".join(_brief_value(p) for p in vals[:cap])
+            prev = _brief_value(c["previous"]) if c.get("previous") else "none"
+            names = " / ".join(dict.fromkeys(v for v in (c.get("name_en"), c.get("name_sk")) if v))
+            lines.append(f"- {c.get('code')} ({names}): {now} | previous: {prev}")
+            cut += max(0, len(vals) - cap) + int(c.get("values_omitted") or 0)
+        cut += max(0, len(codes) - max(cap, 1) * 3) + int(lv.get("omitted") or 0)
+        ic = data.get("imaging_conclusions") or {}
+        items = ic.get("items") or []
+        lines.append(f"IMAGING CONCLUSIONS as printed: {len(items)}")
+        for it in items[:cap]:
+            mark = " (unverified)" if it.get("unverified") else ""
+            lines.append(f"- {str(it.get('at') or '-')[:10]} {it.get('examination') or ''}: "
+                         f'"{it.get("conclusion") or ""}" {_brief_ref_doc(it)}{mark}')  # fmt: skip
+        cut += max(0, len(items) - cap) + int(ic.get("omitted") or 0)
+        pl = data.get("planned") or {}
+        items = pl.get("items") or []
+        lines.append(f"PLANNED from today: {len(items)}")
+        for it in items[:cap]:
+            what = it.get("title") or it.get("value") or it.get("detail") or ""
+            place = f" at {it['location']}" if it.get("location") else ""
+            mark = " (unverified)" if it.get("unverified") else ""
+            day = str(it.get("at") or "-")[:16]
+            lines.append(f"- {day} {what}{place} {_brief_ref_doc(it)}{mark}")
+        cut += max(0, len(items) - cap) + int(pl.get("omitted") or 0)
+        nr = data.get("needs_review") or {}
+        items = nr.get("items") or []
+        lines.append(f"WAITING FOR REVIEW: {nr.get('count', 0)}")
+        for it in items[:cap]:
+            reasons = ", ".join(it.get("review_reasons") or []) or "-"
+            lines.append(f"- {_brief_label(it.get('label'))} {str(it.get('date') or '-')[:10]} "
+                         f"{_brief_ref_doc(it)} reasons: {reasons}")  # fmt: skip
+        cut += max(0, len(items) - cap) + int(nr.get("omitted") or 0)
+        qs = data.get("my_questions") or []
+        lines.append(f"MY QUESTIONS (the caregiver's own notes, not facts): {len(qs)}")
+        for q in qs[:cap]:
+            topic = f"{q.get('topic')}: " if q.get("topic") else ""
+            lines.append(f"- {topic}{q.get('question') or ''}")
+        cut += max(0, len(qs) - cap)
+        if cut:
+            lines.append(f"{OMITTED_MARK} {cut} more items to fit. {OMITTED_NOTE}")
+        return "\n".join(lines)
+
+    for cap in (10, 5, 3, 2, 1):
+        out = text(cap)
+        if len(out.encode()) <= budget:
+            return out
+    return text(1)
+
+
 _RENDERERS: dict[str, Callable[..., str]] = {
     "fact_series": render_series,
     "timeline": render_timeline,
     "exercise_program": render_exercises,
+    "visit_brief": render_visit_brief,
 }
 
 
 def result_budget(name: str) -> int:
     """The byte budget of one tool result as the model sees it."""
-    return SERIES_RESULT_MAX_BYTES if name == "fact_series" else RESULT_MAX_BYTES
+    if name in ("fact_series", "visit_brief"):
+        return SERIES_RESULT_MAX_BYTES
+    return RESULT_MAX_BYTES
 
 
 def has_renderer(name: str) -> bool:
@@ -1033,7 +1184,8 @@ async def _run_tool(db, name: str, args: Any, limit_max: int | None = None) -> T
             err = err.get("reason") or err.get("code") or ""
         code = "not_found" if "not" in str(err).lower() else "tool_error"
         return _error(name, clean, code)
-    data = _compact(_exercise_document_ids(name, _exclude_documents(name, data)))
+    data = _exclude_documents(name, data)
+    data = _compact(_brief_document_ids(name, _exercise_document_ids(name, data)))
     if len(_RSID.findall(_dumps(data))) >= 3:  # genotype markers in any field: excluded
         return _error(name, clean, EXCLUDED)
     return ToolResult(name, clean, True, data, render(name, model_data(data), clean))
