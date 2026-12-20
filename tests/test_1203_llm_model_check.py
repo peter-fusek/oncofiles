@@ -158,8 +158,72 @@ def test_check_never_raises(monkeypatch):
 def test_startup_check_runs_once_in_a_thread(monkeypatch):
     seen = []
     monkeypatch.setattr(llm_config, "check", lambda: seen.append(1) or {"state": "ok"})
-    assert asyncio.run(llm_config.check_at_startup(delay=0)) == {"state": "ok"}
+    assert asyncio.run(llm_config.check_at_startup(delay=0)) == {"state": "ok", "attempts": 1}
     assert seen == [1]
+
+
+NO_WAIT = (0.0,)
+
+
+def _scripted(monkeypatch, results):
+    calls = []
+
+    def fake():
+        calls.append(1)
+        return llm_config._record(results[min(len(calls), len(results)) - 1])
+
+    monkeypatch.setattr(llm_config, "check", fake)
+    return calls
+
+
+def test_unreachable_gateway_is_checked_again_until_ok(monkeypatch):
+    """#1535: a gateway restarting during startup recovers without a restart."""
+    calls = _scripted(
+        monkeypatch,
+        [
+            {"state": "unchecked", "code": "unreachable"},
+            {"state": "unchecked", "code": "http_503"},
+            {"state": "ok", "configured": 1},
+        ],
+    )
+    result = asyncio.run(
+        llm_config.check_at_startup(delay=0, recheck_delays=NO_WAIT * 2, recheck_interval=0.0)
+    )
+    assert result["state"] == "ok" and result["attempts"] == 3
+    assert len(calls) == 3
+    status = llm_config.status()
+    assert status["state"] == "ok" and status["attempts"] == 3
+
+
+def test_recheck_falls_back_to_the_interval(monkeypatch):
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(llm_config.asyncio, "sleep", fake_sleep)
+    _scripted(monkeypatch, [{"state": "unchecked", "code": "error"}] * 4 + [{"state": "ok"}])
+    first, backoff, interval = 1.5, (2.5, 3.5), 9.5
+    asyncio.run(
+        llm_config.check_at_startup(delay=first, recheck_delays=backoff, recheck_interval=interval)
+    )
+    assert sleeps == [first, *backoff, interval, interval]
+
+
+@pytest.mark.parametrize(
+    "final",
+    [
+        {"state": "model_unknown", "missing": ["LOCAL_LLM_MODEL"]},
+        {"state": "unchecked", "code": "not_configured"},
+        {"state": "unchecked", "code": "host_refused"},
+    ],
+)
+def test_final_results_are_not_rechecked(monkeypatch, final):
+    calls = _scripted(monkeypatch, [final, {"state": "ok"}])
+    result = asyncio.run(
+        llm_config.check_at_startup(delay=0, recheck_delays=NO_WAIT, recheck_interval=0.0)
+    )
+    assert result["state"] == final["state"] and len(calls) == 1
 
 
 def test_status_is_pending_before_a_check():
