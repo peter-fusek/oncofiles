@@ -219,6 +219,10 @@ async def outreach_due(
 ) -> str:
     """Open outreach leads whose next step is due on or before ``until``
     (default today, UTC), earliest first. Closed leads are never due.
+    ``flagged``: other open leads with a read-time ``signals`` entry: a new
+    document naming the lead's institution, or (``trigger_type`` state) a
+    treatment / diagnosis / imaging change since the lead's last stage
+    change. Signals carry kind, date and document id only.
 
     Args:
         patient_slug: The patient (required for an admin caller).
@@ -232,7 +236,22 @@ async def outreach_due(
         return _err(exc)
     rows = await db.outreach_leads(patient_id=pid, open_only=True, due_until=day,
                                    limit=rules.LIST_MAX)  # fmt: skip
-    return _out({"until": day, "due": [rules.lead_view(r) for r in rows], "count": len(rows)})
+    from oncofiles import outreach_signals
+
+    open_rows = await db.outreach_leads(patient_id=pid, open_only=True, limit=rules.LIST_MAX)
+    found = await outreach_signals.signals(db, pid, open_rows)
+    due = []
+    for r in rows:
+        view = rules.lead_view(r)
+        view.update(found.get(r["id"], {}))
+        due.append(view)
+    due_ids = {r["id"] for r in rows}
+    flagged = []
+    for r in open_rows:
+        if r["id"] in found and r["id"] not in due_ids:
+            flagged.append({**rules.lead_view(r), **found[r["id"]]})
+    return _out({"until": day, "due": due, "count": len(rows),
+                 "flagged": flagged, "flagged_count": len(flagged)})  # fmt: skip
 
 
 async def outreach_summary(ctx: Context, patient_slug: str | None = None) -> str:
@@ -241,7 +260,9 @@ async def outreach_summary(ctx: Context, patient_slug: str | None = None) -> str
     history (``messages``, oldest first; at most the newest
     ``SUMMARY_MESSAGES_PER_LEAD`` per lead, ``messages_omitted`` counts the
     rest) and its ``last_message``, counts by stage (every stage, zeros
-    included) and how many open leads are due today. The change history of a
+    included), how many open leads are due today and how many carry
+    ``signals`` (``flagged``: a new document naming the lead's institution, or
+    a record change for a lead waiting on a state trigger). The change history of a
     lead (who changed what) is in ``outreach_get``.
 
     Args:
@@ -252,6 +273,9 @@ async def outreach_summary(ctx: Context, patient_slug: str | None = None) -> str
     rows = await db.outreach_leads(patient_id=pid, limit=rules.LIST_MAX)
     by_lead = await db.outreach_messages_by_lead(patient_id=pid)
     counts = await db.outreach_stage_counts(patient_id=pid)
+    from oncofiles import outreach_signals
+
+    found = await outreach_signals.signals(db, pid, rows)
     today = _now_day()
     leads = []
     for r in rows:
@@ -261,6 +285,7 @@ async def outreach_summary(ctx: Context, patient_slug: str | None = None) -> str
         view["messages"] = [rules.message_view(m) for m in kept]
         view["messages_omitted"] = len(msgs) - len(kept)
         view["last_message"] = view["messages"][-1] if kept else None
+        view.update(found.get(r["id"], {}))  # #1175 phase 2: read-time signals
         leads.append(view)
     due = sum(
         1 for r in rows
@@ -272,6 +297,7 @@ async def outreach_summary(ctx: Context, patient_slug: str | None = None) -> str
             "counts_by_stage": {s: counts.get(s, 0) for s in rules.STAGES},
             "total": len(rows),
             "due_today": due,
+            "flagged": len(found),
             "today": today,
         }
     )

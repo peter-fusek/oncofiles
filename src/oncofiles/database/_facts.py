@@ -1024,6 +1024,21 @@ class FactsMixin:
         ) as cur:
             return _rows(await cur.fetchall())
 
+    async def outreach_signal_documents(self, *, patient_id: str, since: str) -> list[dict]:
+        """#1175: visible documents of one patient received or dated after
+        ``since`` (ISO day), with the place fields the outreach signals match
+        (institution token, title, file name); newest first, bounded."""
+        from oncofiles.database._documents import HOLDING_VISIBLE_SQL
+
+        async with self.db.execute(
+            "SELECT id, title, filename, institution, category, document_date, created_at "
+            "FROM documents WHERE patient_id = ? AND deleted_at IS NULL "
+            f"AND {HOLDING_VISIBLE_SQL} AND (document_date > ? OR created_at > ?) "
+            "ORDER BY id DESC LIMIT 1000",
+            (patient_id, since, since + "~"),
+        ) as cur:
+            return _rows(await cur.fetchall())
+
     async def curated_review_documents(self, *, patient_id: str) -> list[dict]:
         """One patient's live curated rows held for a person's review (the
         dashboard's ``review_needed``, decided by ``document_stage``), newest
