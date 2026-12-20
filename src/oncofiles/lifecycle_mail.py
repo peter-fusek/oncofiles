@@ -1273,7 +1273,7 @@ async def _eligible(db, patient_id: str, *, functional: bool = False) -> _Target
     wanted = recipient_hash(to)
     if not stored or not wanted or not hmac.compare_digest(stored, wanted):
         _count("recipient_unverified")
-        logger.info("lifecycle mail: recipient_unverified patient %s", patient_id[:4])
+        logger.info("lifecycle mail: recipient_unverified")  # a code only (CodeQL)
         return None
     if not functional:
         from oncofiles import account_prefs
