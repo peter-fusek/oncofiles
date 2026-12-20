@@ -448,21 +448,30 @@ def _exercise_document_ids(name: str, data: Any) -> Any:
 
 
 def _brief_document_ids(name: str, data: Any) -> Any:
-    """#1258: a document row of ``visit_brief`` (new documents, waiting for
-    review) names its document only as ``document_id`` + ``source_ref``: it
-    also gets ``source_document_id`` and ``at`` (its date), so the citations
-    find it like any dated row."""
+    """#1258: every ``visit_brief`` item names its document only inside
+    ``source_ref`` (which the model's text copy leaves out): it also gets
+    ``source_document_id`` (rows show ``doc:<id>``), and a document row of the
+    new / waiting-for-review lists its date as ``at``, so the citations find
+    every item like any dated row."""
     if name != "visit_brief" or not isinstance(data, dict):
         return data
-    rows = []
-    for group in (data.get("new_documents") or {}).get("by_category") or []:
-        rows += (group or {}).get("documents") or []
-    rows += (data.get("needs_review") or {}).get("items") or []
-    for row in rows:
-        if isinstance(row, dict) and isinstance(row.get("document_id"), int):
-            row["source_document_id"] = row["document_id"]
-            if row.get("date") and not row.get("at"):
-                row["at"] = row["date"]
+
+    def walk(obj: Any) -> None:
+        if isinstance(obj, list):
+            for v in obj:
+                walk(v)
+        elif isinstance(obj, dict):
+            ref = obj.get("source_ref")
+            if isinstance(ref, dict) and isinstance(ref.get("document_id"), int):
+                obj.setdefault("source_document_id", ref["document_id"])
+            if isinstance(obj.get("document_id"), int) and obj.get("date") and not obj.get("at"):
+                obj["source_document_id"] = obj["document_id"]
+                obj["at"] = obj["date"]
+            for k, v in obj.items():
+                if k != "source_ref":
+                    walk(v)
+
+    walk(data)
     return data
 
 

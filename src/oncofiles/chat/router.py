@@ -29,8 +29,8 @@ writes the answer. Intents, in order:
 * ``visit_brief`` (#1258): what is new since the last visit / before a
   visit (``od poslednej návštevy``, ``pred návštevou``, ``čo je nové``,
   ``since my last visit``, ``what's new``, …); ``visit_brief`` with the
-  named institution as its anchor. Checked after ``labs`` and
-  ``documents_on_dates`` (a lab code or a day keeps its route) and before
+  named institution as its anchor, or ``since`` for an open "since <day>".
+  Checked after ``labs`` and ``documents_on_dates`` (a lab code or a day keeps its route) and before
   ``institution`` (the place becomes the brief's anchor, not a list);
 * ``documents_on_dates`` (any detected language): the question names days
   (``chat.dates``: ``18.11.``, ``12. nov``, ``11. novembra 2027``, lists,
@@ -417,7 +417,11 @@ def route(question: str, vocab: Vocab, today: str, lang: str | None = None) -> R
         return None
     inst = _institution(question, vocab.institutions)
     if _VISIT_BRIEF.search(folded):
-        return Route("visit_brief", [("visit_brief", {"institution": inst} if inst else {})])
+        args: dict = {"institution": inst} if inst else {}
+        start = dates.since(question, today, vocab.data_days())
+        if start is not None:  # "čo je nové od 3. 5." → the brief from that day
+            args = {"since": start.isoformat()}
+        return Route("visit_brief", [("visit_brief", args)])
     if inst:
         return Route(
             "institution",
