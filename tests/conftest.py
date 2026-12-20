@@ -149,6 +149,18 @@ def _memory_ceiling_off_real_rss():
 
 
 @pytest.fixture(autouse=True)
+def _ample_free_disk(monkeypatch):
+    """The holding store and the quarantine refuse a write when the REAL
+    filesystem has less than their free-space margin (tens of GiB), so on a
+    machine with less free disk dozens of tests failed with ``disk_low``
+    (#1537). Tests see an ample free space; the guard tests set their own."""
+    from oncofiles import holding_store, inbound_quarantine
+
+    monkeypatch.setattr(holding_store, "_free_bytes", lambda: 10**15)
+    monkeypatch.setattr(inbound_quarantine, "_free_bytes", lambda: 10**15)
+
+
+@pytest.fixture(autouse=True)
 def _reset_anthropic_client():
     """Reset shared Anthropic client singleton so test mocks take effect."""
     import oncofiles.enhance
