@@ -204,15 +204,20 @@ LIMIT = app_log.MAX_REDACT_CHARS
 HEAD_N = LIMIT - app_log._TAIL_CHARS  # the head cut (12 KB)
 
 
+REDACT_CPU_BUDGET_S = 2.0
+
+
 def _words(n: int) -> str:
     return "word " * n
 
 
 def test_pathological_input_redacts_fast_and_is_truncated():
     evil = "a" * 500_000 + "@" + "a." * 250_000  # about 1 MB, no TLD
-    t0 = time.perf_counter()
+    # CPU time with a generous bound (#1550): catastrophic backtracking takes
+    # seconds to minutes; a loaded CI runner's wall clock is no measure
+    t0 = time.process_time()
     out = app_log.redact(evil)
-    assert time.perf_counter() - t0 < 0.5
+    assert time.process_time() - t0 < REDACT_CPU_BUDGET_S
     assert len(out) <= LIMIT + 64
     assert "…[truncated " in out
 
