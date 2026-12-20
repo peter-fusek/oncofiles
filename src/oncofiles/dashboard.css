@@ -1707,3 +1707,9 @@
 .exercise-link-proposed { border-style: dashed; }
 .exercise-item.exercise-flash { outline: 3px solid var(--turq); outline-offset: 4px; border-radius: 6px; }
 @media (prefers-reduced-motion: no-preference) { .exercise-item { transition: outline-color 0.4s; } }
+
+/* #1136 phase 2: the lifecycle e-mails toggle in the footer */
+.foot-mail { font-size: 0.8125rem; color: var(--ink-2); margin: 0 0 0.75rem; }
+.foot-mail[hidden] { display: none; }
+.foot-mail input { vertical-align: middle; margin-right: 0.25rem; }
+.foot-mail-status { margin-left: 0.5rem; }

@@ -181,6 +181,36 @@
       }).catch(function () { /* the choice still applies on this device */ });
     }
 
+    // #1136 phase 2: the account's lifecycle e-mails toggle in the footer
+    // (app only; hidden for the operator bearer and until the server knows the
+    // account). POST /api/preferences/mail; a failure puts the box back.
+    function applyMailPref(on) {
+      var row = document.getElementById('mail-pref');
+      var box = document.getElementById('mail-pref-box');
+      if (!row || !box) return;
+      if (DEMO || authMode !== 'session' || typeof on !== 'boolean') { row.hidden = true; return; }
+      box.checked = on;
+      row.hidden = false;
+    }
+
+    function setLifecycleMails(box) {
+      var status = document.getElementById('mail-pref-status');
+      var want = !!box.checked;
+      if (status) status.textContent = '';
+      fetch('/api/preferences/mail', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ lifecycle_mails: want })
+      }).then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        if (status) setI18n(status, 'Uložené.', 'Saved.');
+      }).catch(function () {
+        box.checked = !want;
+        if (status) setI18n(status, 'Nepodarilo sa uložiť. Skúste to znova.', 'Could not save. Please try again.');
+      });
+    }
+
     // The account's stored language decides the dashboard language on return:
     // an explicit choice always, a first guess only when the URL named none.
     function applyServerLang(lang, source) {
@@ -5557,6 +5587,7 @@
         withingsPatientIds = new Set(data.withings_patients || []);  // #1306
         geneticsPatientIds = new Set(data.genetics_patients || []);  // #1459
         applyServerLang(data.ui_lang, data.ui_lang_source);
+        applyMailPref(data.lifecycle_mails);  // #1136 phase 2
 
         // Build combined cache (own + shared + admin)
         patientsCache = ownPatients.concat(sharedPatients, adminPatients);

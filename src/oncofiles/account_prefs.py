@@ -177,6 +177,46 @@ async def set_explicit(db, email: str | None, lang: str) -> bool:
     return True
 
 
+async def set_lifecycle_mails(db, email: str | None, request, on: bool) -> bool:
+    """#1136 phase 2: the account's lifecycle mails on / off (the dashboard
+    toggle). An account without a row first gets its initial language guess
+    (the column lives on that row). True when stored. Logs the code only."""
+    h = account_hash(email)
+    if not h:
+        return False
+    await ensure_initial(db, email, request)
+    stored = await db.set_lifecycle_mail_opt_out(h, not on)
+    logger.info("account prefs: lifecycle_mails=%s stored=%s", "on" if on else "off", stored)
+    return stored
+
+
+async def lifecycle_mails_state(db, email: str | None) -> bool | None:
+    """The dashboard toggle's state: True (mails on), False (off), None (the
+    account has no row yet). Never raises (a failed lookup = None)."""
+    h = account_hash(email)
+    if not h:
+        return None
+    try:
+        row = await db.get_account_pref(h)
+    except Exception:  # noqa: BLE001
+        return None
+    return None if not row else not bool(row.get("is_lifecycle_mail_opted_out"))
+
+
+async def lifecycle_mails_off(db, email: str | None) -> bool:
+    """True when the account turned lifecycle mails off, or when that cannot
+    be read (a failed lookup never mails someone who may have said no)."""
+    h = account_hash(email)
+    if not h:
+        return False
+    try:
+        row = await db.get_account_pref(h)
+    except Exception:  # noqa: BLE001
+        logger.warning("account prefs: opt-out lookup failed")
+        return True
+    return bool(row and row.get("is_lifecycle_mail_opted_out"))
+
+
 async def follow_patients(db, email: str | None, lang: str) -> int:
     """Set ``preferred_lang`` of the patients whose FIRST caregiver address is
     canonically this account; returns how many changed (never raises)."""
