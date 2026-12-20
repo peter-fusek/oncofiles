@@ -26,6 +26,12 @@ writes the answer. Intents, in order:
   (``rehabilitácia``, ``fyzioterapia``, ``physio``) count only when neither
   ``report`` nor ``planned`` matched ("správa z rehabilitácie" stays a
   report, "kedy mám rehabilitáciu" a planned date);
+* ``visit_brief`` (#1258): what is new since the last visit / before a
+  visit (``od poslednej návštevy``, ``pred návštevou``, ``čo je nové``,
+  ``since my last visit``, ``what's new``, …); ``visit_brief`` with the
+  named institution as its anchor. Checked after ``labs`` and
+  ``documents_on_dates`` (a lab code or a day keeps its route) and before
+  ``institution`` (the place becomes the brief's anchor, not a list);
 * ``documents_on_dates`` (any detected language): the question names days
   (``chat.dates``: ``18.11.``, ``12. nov``, ``11. novembra 2027``, lists,
   ranges, ``last Thursday``); per asked window ``search_documents`` and
@@ -353,6 +359,16 @@ def exercise_route(question: str) -> Route:
     return Route("exercises", [("exercise_program", args)])
 
 
+# ── visit brief (#1258) ── folded text
+_VISIT_BRIEF = re.compile(
+    r"\b(?:od\s+(?:mojej\s+|tej\s+|nasej\s+)?(?:poslednej|minulej|predchadzajucej)\s+"
+    r"(?:navstev\w*|kontrol\w*|vizit\w*)|pred\s+(?:navstevou|kontrolou|vizitou)\s*(?:u|na|v)?"
+    r"|co\s+je\s+(?:nove|noveho)|co\s+sa\s+zmenilo|"
+    r"(?:since|before)\s+(?:my|the|our)?\s*(?:last|next|previous)?\s*"
+    r"(?:visit|appointment|check-?up)|what(?:'s|\s+is)\s+new|what\s+changed|visit\s+brief)"
+)
+
+
 ROUTER_LANGS = ("sk", "en")  # the keyword intents are Slovak / English only
 DATE_PAD_DAYS = 1
 DATE_LIST_LIMIT = 20
@@ -400,6 +416,8 @@ def route(question: str, vocab: Vocab, today: str, lang: str | None = None) -> R
     if not keywords:
         return None
     inst = _institution(question, vocab.institutions)
+    if _VISIT_BRIEF.search(folded):
+        return Route("visit_brief", [("visit_brief", {"institution": inst} if inst else {})])
     if inst:
         return Route(
             "institution",

@@ -26,7 +26,8 @@ from oncofiles.chat import language
 # v7: a long document list shows the newest rows only (LIST_PREVIEW_NOTE, #1063);
 # v8: an uncited JSON answer is asked again on a page-text search (TEXT_SEARCH_NOTE, #1071)
 # v9: the exercise program route (EXERCISE_ANSWER_NOTE, #1353)
-PROMPT_REVISION = "chat-prompts-v9"
+# v10: the visit brief route (VISIT_BRIEF_ANSWER_NOTE, #1258)
+PROMPT_REVISION = "chat-prompts-v10"
 ANSWER_MAX_WORDS = 120
 
 DATA_OPEN = "<<<DATA"
@@ -363,6 +364,21 @@ EXERCISE_ANSWER_NOTE = (
     "text and nobody has checked it yet. Never recommend, add, drop or change an exercise, "
     "a dose or a frequency. When the question names a body part or an exercise the data "
     "does not hold, say so and name the body parts it does hold."
+)
+
+
+# the visit brief route (#1258): what is new since the last visit
+VISIT_BRIEF_ANSWER_NOTE = (
+    "The tool data is a brief of what is new since the last visit (or the date it names), "
+    "in sections. Say first since when (the visit day and its title, or the date), then "
+    "briefly, section by section and only sections that hold something: new documents by "
+    "type, lab values since then next to the previous value with the lab's flag copied "
+    "exactly, imaging conclusions quoted as printed, planned dates, documents waiting for "
+    "review, and the caregiver's own questions (their notes, not facts). Give the document "
+    "id like [doc 12] for every value, conclusion and date. Call items marked (unverified) "
+    "unverified, and say a flag from a generic range comes from a generic range. Never "
+    "judge a value or a change (no better, worse, good, bad, normal, worrying) and never "
+    "suggest what to do; the doctor assesses. A section that is empty: leave it out."
 )
 
 
