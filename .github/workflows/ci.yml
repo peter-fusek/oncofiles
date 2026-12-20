@@ -70,19 +70,53 @@ jobs:
             || decide false "PR #${pr} head ${head:0:7}: test check is ${conclusion}"
           decide true "tree of PR #${pr} head ${head:0:7} passed test; same tree on main"
 
-  test:
+  # The suite in SHARD_COUNT parallel jobs (tests/shards.py: whole files,
+  # balanced by tests/.test_durations.json; every job computes the same split,
+  # so the shards are disjoint and complete), each on pytest-xdist workers.
+  test-shard:
     needs: test-gate
     # always(): a failed gate must still run the suite (fail closed).
     if: always() && needs.test-gate.outputs.skip != 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
+    env:
+      SHARD_COUNT: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv sync --extra dev
-      # Parallel workers (pytest-xdist), one per runner CPU: the serial suite took
-      # 24-31 minutes and held up the deploy queue. Locally plain `uv run pytest`
-      # still runs serially; add `-n auto` for the same speed.
-      - run: uv run pytest -n auto
+      # Locally plain `uv run pytest` still runs the whole suite serially.
+      - run: >-
+          uv run python -m pytest -p tests.shards -n auto
+          --shard-count "$SHARD_COUNT" --shard-index ${{ matrix.shard }}
+          --store-shard-durations shard-durations.json
+      # Per-file durations measured on this runner; merge both artifacts into
+      # tests/.test_durations.json to rebalance the shards.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: shard-durations-${{ matrix.shard }}
+          path: shard-durations.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The one required check, named `test` (branch protection, the test-gate's
+  # check-run lookup and infra scripts read this name): green only when every
+  # shard passed. Skipped together with the shards when the gate says skip.
+  test:
+    needs: [test-gate, test-shard]
+    if: always() && needs.test-gate.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every shard passed
+        env:
+          SHARDS: ${{ needs.test-shard.result }}
+        run: |
+          echo "test-shard: $SHARDS"
+          [ "$SHARDS" = "success" ]
 
   # Produkčný image (linux/arm64, Mac mini) sa stavia tu, nie v produkčnej VM.
   # Push do main: push do GHCR ako ghcr.io/peter-fusek/oncofiles:<sha> a :main.
