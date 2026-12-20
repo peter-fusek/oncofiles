@@ -727,6 +727,22 @@ class FactsMixin:
             calendar_extras(r)
         return rows
 
+    async def imaging_fact_extra_rows(self, *, patient_id: str, ids: list[int]) -> list[dict]:
+        """#1095: ``id``, ``code``, ``label_original`` (``param``) and
+        ``metadata_json`` of this patient's imaging facts among ``ids`` (the
+        timeline's imaging rows), for the optional prior / site / response
+        keys. Patient-scoped in SQL; an id of another patient reads nothing."""
+        ids = [i for i in ids if isinstance(i, int)][:1000]
+        if not ids:
+            return []
+        marks = ",".join("?" * len(ids))
+        async with self.db.execute(
+            "SELECT id, code, param AS label_original, metadata_json FROM clinical_records "
+            f"WHERE patient_id = ? AND record_type = 'imaging' AND id IN ({marks})",
+            (patient_id, *ids),
+        ) as cur:
+            return _rows(await cur.fetchall())
+
     async def has_timeline_facts(
         self, *, patient_id: str, exclude_entities: tuple[str, ...] = ()
     ) -> bool:

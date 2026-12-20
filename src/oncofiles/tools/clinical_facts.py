@@ -592,6 +592,21 @@ def _hidden_twins(rows: list[dict]) -> dict[int, tuple[dict, dict, dict]]:
     }
 
 
+async def _timeline_imaging_extras(db, pid: str, rows: list[dict]) -> None:
+    """#1095: a timeline imaging fact gets the same optional keys as the feed
+    (``_imaging_extras``: a lesion's ``prior_*`` / ``prior_examination`` and
+    organ / side / segment, a finding's ``mention`` / ``site``, a conclusion's
+    ``response``). Additive only; no existing key changes."""
+    ids = [r["entity_id"] for r in rows if r.get("entity") == "fact" and r.get("kind") == "imaging"]
+    if not ids:
+        return
+    extra = {x["id"]: x for x in await db.imaging_fact_extra_rows(patient_id=pid, ids=ids)}
+    for r in rows:
+        if r.get("entity") == "fact" and (x := extra.get(r.get("entity_id"))) is not None:
+            for key, value in _imaging_extras(x, feed=True).items():
+                r.setdefault(key, value)
+
+
 async def _imaging_ranking(db, pid: str) -> tuple[imaging_exams.Ranking, dict, dict]:
     """The read-time examination ranking of one patient (#1104) over EVERY
     imaging row naming an examination (never a date or cursor window: the
@@ -1140,6 +1155,7 @@ async def timeline(
             elif img_rank and r["entity"] == "procedure":
                 r.update(img_rank.procedure_info(r["entity_id"]))
             rows.append(r)
+    await _timeline_imaging_extras(db, pid, rows)
     rows = group_llm(rows, _timeline_key, page_key="page_number", id_key="entity_id")
     doc_ids = {r.get("source_document_id") for r in rows}
     doc_ids |= {s.get("document_id") for r in rows for s in r.get("sources") or []}

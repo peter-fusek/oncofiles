@@ -384,6 +384,27 @@ async def test_document_detail_and_feed_expose_the_new_fields_as_optional_keys(d
         assert {"id", "code", "at", "verification", "document_id"} <= set(f)
 
 
+async def test_timeline_carries_the_same_optional_imaging_keys(db):
+    """#1095 remaining item: ``timeline`` rows of imaging facts get the feed's
+    optional keys (prior size / compared examination, place words, mention,
+    site, response); a row's own keys are unchanged."""
+    await _doc(db, DOC_CT, [CT_PAGE], "imaging")
+    await _store(db, DOC_CT, await _extract(db, [CT_PAGE], {CT_PAGE: CT_ANSWER}, "imaging"))
+    ctx = _ctx(db)
+    rows = json.loads(await cf.timeline(ctx, kinds=["imaging"], limit=100))["rows"]
+    lesions = [r for r in rows if r.get("mention") == "measured"]
+    assert {r["prior_printed"] for r in lesions} == {
+        i["previous_size_as_printed"] for i in CT_ANSWER["lesions"]
+    }
+    liver = next(r for r in lesions if r.get("prior_examination"))
+    assert liver["prior_examination"] == LIVER["compared_to"]
+    assert any(r.get("response") == CT_ANSWER["conclusions"][0]["response_as_printed"]
+               for r in rows)  # fmt: skip
+    assert {"explicitly_absent", "described"} <= {r.get("mention") for r in rows}
+    for r in rows:  # the timeline's own keys are all still there
+        assert {"at", "kind", "entity", "entity_id"} <= set(r)
+
+
 async def test_organ_descriptions_and_examples_are_findings(db):
     """Example 9: organ descriptions and a non-tumour description are findings
     (never lesions, no metastasis wording), "np." marks an example, an absence
