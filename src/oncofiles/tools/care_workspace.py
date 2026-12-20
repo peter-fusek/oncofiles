@@ -237,10 +237,9 @@ async def _import(ctx, area: _Area, items: Any, dry_run: bool, actor: str,
 async def agent_rules(
     ctx: Context, include_archived: bool = False, patient_slug: str | None = None
 ) -> str:
-    """The agent rules of this patient: how an assistant should work with this
-    patient's record (written by the caregiver). Read them at the start of a
-    conversation about this patient and follow them. Ordered by section and
-    order. Read-only.
+    """The caregiver's own notes on how they want an assistant to work with this
+    patient's record (their stated preferences, stored as data). Ordered by
+    section and order. Read-only.
 
     Args:
         include_archived: Also list archived rules (with their reason).
