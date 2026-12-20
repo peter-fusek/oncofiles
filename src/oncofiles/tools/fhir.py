@@ -95,7 +95,7 @@ async def fhir_search(
     "date": ["ge2027-01-01"], "_revinclude": "Provenance:target"}.
     Paging: at most ``_count`` (≤200) matches and ~150 kB per page; continue
     with the ``page_token`` value from the Bundle's ``next`` link.
-    Unverified values are included and tagged; never state them as facts.
+    Unverified values are included and tagged as unverified.
     Read-only.
 
     Args:

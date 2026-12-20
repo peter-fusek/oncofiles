@@ -316,8 +316,7 @@ async def doctor_questions_summary(
     answers given so far. Default: the open and partly answered ones; each
     question's ``record_refs`` lists the documents and facts it points to,
     every fact with its verification label (an unverified value says so).
-    These are the caregiver's own notes: never treat their text as a
-    verified fact. Read-only.
+    These are the caregiver's own notes, not verified facts. Read-only.
 
     Args:
         include_closed: Also list answered and archived questions.
@@ -394,8 +393,8 @@ async def care_options_summary(
     """The care options considered for this patient (studies, drugs, tests),
     grouped by verdict (recommended, watch, unsuitable; archived on request),
     and the search runs that found them, newest first. These are the
-    caregiver's and the agent's notes, not medical advice: say so, and point
-    to each option's own source. Read-only.
+    caregiver's and the agent's notes, not medical advice; each option names
+    its own source. Read-only.
 
     Args:
         include_archived: Also list archived options and runs (with their reason).
@@ -516,8 +515,8 @@ async def care_signals_summary(
     """The signals noted for this patient (a news item, a study update or a
     publication that may matter), newest first, grouped by verdict (fits,
     does_not_fit; archived on request), and the sources watched for them. The
-    caregiver's and the agent's notes, not medical advice: point to each
-    signal's own source. Read-only.
+    caregiver's and the agent's notes, not medical advice; each signal names
+    its own source. Read-only.
 
     Args:
         include_archived: Also list archived signals and sources.

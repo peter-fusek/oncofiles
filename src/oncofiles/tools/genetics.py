@@ -45,8 +45,8 @@ async def genetic_predispositions(
     (capture dates of the imports that listed it), ``new_since_last_import``,
     ``changed_since_last_import`` and ``missing_in_last_import``. The answer
     carries ``note`` / ``note_sk``: a consumer DNA test result is a
-    predisposition, not a diagnosis; always pass that on and suggest
-    discussing it with a doctor. No recommendation, no risk arithmetic.
+    predisposition, not a diagnosis, to be discussed with a doctor. No
+    recommendation, no risk arithmetic.
     Read-only.
 
     Args:

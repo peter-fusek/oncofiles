@@ -582,15 +582,15 @@ async def visit_brief(
     * ``lab_values``: per code the values measured since then (newest first)
       next to ``previous``, the newest value of the same code before then; the
       lab's own flag, or ``flag_source: generic`` with ``flag_note`` when the
-      flag comes from a generic range (the lab printed none: say so);
+      flag comes from a generic range (the lab printed none);
     * ``imaging_conclusions``: radiologists' conclusions as printed;
     * ``planned``: planned dates from today on;
     * ``needs_review``: documents still waiting for a person's review;
     * ``my_questions``: the caregiver's open doctor questions (own notes,
       not facts); empty for a read-only share.
 
-    Never add judgement or trend words to these values. ``unverified=true``
-    items are unverified: say so. Every section is capped and says how many
+    The values carry no judgement or trend words. ``unverified=true``
+    items are unverified. Every section is capped and says how many
     items it left out (``omitted``). ``since_source``: ``argument``,
     ``last_visit`` (the most recent past visit of any kind; ``window_start``
     is the day after it), ``last_visit_institution`` (the most recent past

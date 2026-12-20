@@ -339,8 +339,8 @@ async def update_clinical_record(
 
     Facts read from a document or already checked (verification machine /
     verified / corrected, or written by an extractor) are not edited in place
-    (#1395): changing their value, unit or date answers ``use_correct_fact``;
-    call ``correct_fact`` instead, which keeps the original version. Only
+    (#1395): changing their value, unit or date answers ``use_correct_fact``
+    (``correct_fact`` changes them and keeps the original version). Only
     ``status`` can be updated on them here.
 
     Args:

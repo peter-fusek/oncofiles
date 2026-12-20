@@ -415,7 +415,7 @@ access; access always comes from the caller's own sign-in.
 Start Calendar authorization flow. Returns a URL the user must visit.
 
 After visiting the URL and completing Google's consent screen, Calendar
-read access will be enabled. Call integration_status() to verify.
+read access will be enabled; integration_status() shows the result.
 
 WARNING: This grants read access to ALL events in Google Calendar.
 ```
@@ -456,8 +456,8 @@ when the options name them.
 The care options considered for this patient (studies, drugs, tests),
 grouped by verdict (recommended, watch, unsuitable; archived on request),
 and the search runs that found them, newest first. These are the
-caregiver's and the agent's notes, not medical advice: say so, and point
-to each option's own source. Read-only.
+caregiver's and the agent's notes, not medical advice; each option names
+its own source. Read-only.
 ```
 
 | Parameter | Type | Required | Default | Description |
@@ -557,8 +557,8 @@ first (``care_sources_import``) when the signals name them.
 The signals noted for this patient (a news item, a study update or a
 publication that may matter), newest first, grouped by verdict (fits,
 does_not_fit; archived on request), and the sources watched for them. The
-caregiver's and the agent's notes, not medical advice: point to each
-signal's own source. Read-only.
+caregiver's and the agent's notes, not medical advice; each signal names
+its own source. Read-only.
 ```
 
 | Parameter | Type | Required | Default | Description |
@@ -634,8 +634,8 @@ Create or update one watched source for this patient's signals, by its
 Confirm or reject that two lesions of different imaging examinations are the same.
 
 ``link_id`` comes from a lesion's ``lesion_links`` in ``imaging_overview``
-or ``dashboard_feed``. Use it only after a person compared the two reports
-(or the images): a candidate (``identity_not_printed``) is never the same
+or ``dashboard_feed``. It records a person's decision after comparing the
+two reports (or the images): a candidate (``identity_not_printed``) is never the same
 lesion until confirmed. ``confirm=true`` joins the two lesions into one
 ``lesion_track_id``; ``confirm=false`` rejects the link (also a machine
 link, whose identity the reports print). The latest decision wins; the
@@ -724,7 +724,7 @@ dashboard_url}], duplicates, generated_at, next_cursor}. ``id`` is a stable
 fact id. Values are in the code's canonical unit; unverified values are
 included and labelled. A reference range is always one a lab printed:
 ``ref_source`` ``printed`` (own document), ``same_result_other_doc`` or
-``same_lab_other_doc`` (an offer from ``ref_document_id``, mark it as such).
+``same_lab_other_doc`` (an offer from ``ref_document_id``, not this value's own range).
 ``unit_source`` ``inferred_same_lab`` is an offer too, never converted. Rows
 with ``method`` llm-clinical / llm-lab were read by the local model: only
 their text was checked against the page. A value printed twice is returned
@@ -888,8 +888,7 @@ The questions the caregiver wants to ask this patient's doctor, with the
 answers given so far. Default: the open and partly answered ones; each
 question's ``record_refs`` lists the documents and facts it points to,
 every fact with its verification label (an unverified value says so).
-These are the caregiver's own notes: never treat their text as a
-verified fact. Read-only.
+These are the caregiver's own notes, not verified facts. Read-only.
 ```
 
 | Parameter | Type | Required | Default | Description |
@@ -1011,7 +1010,7 @@ videos with ``drive_url``, ``dashboard_url``, the time range and
 ``speakable`` = {sk, en}: a plain script to read aloud.
 
 Oncofiles reports what the therapist said; it never recommends exercises or
-doses. Say that unverified items are unverified and link their source.
+doses. Unverified items are marked ``unverified`` and carry their source.
 Read-only.
 ```
 
@@ -1100,8 +1099,8 @@ quotation) and verification tag. Unverified facts are EXCLUDED unless
 What has been measured for this patient: every code with count, first/last date.
 
 ``local_codes`` maps a laboratory's own abbreviation system to its code for
-ours, e.g. {"urn:oncofiles:local:nou": "ANC"} for NEUT. Use it before
-fact_series to know which codes exist. Read-only.
+ours, e.g. {"urn:oncofiles:local:nou": "ANC"} for NEUT. These are the
+codes fact_series accepts. Read-only.
 ```
 
 | Parameter | Type | Required | Default | Description |
@@ -1125,8 +1124,9 @@ count (``out_of_range_generic`` = flagged against a generic range, not the
 lab's own; each point says so in ``flag_source``). Unverified values are
 listed separately and left out of the statistics unless
 include_unverified=true; ``latest_any`` is the newest value of any
-verification (say which). ``duplicates`` lists hidden points with both
-documents. A value printed under a date range has ``date_precision="range"``
+verification (its ``verification`` field says which). ``duplicates``
+lists hidden points with both documents. A value printed under a date
+range has ``date_precision="range"``
 with ``at_from``/``at_to``: for a range, ``at`` is the latest possible day,
 not a sample date. ``unit_source``: ``printed``, or ``inferred_same_lab``
 (no unit printed; the same lab printed this code in one unit, given with
@@ -1205,7 +1205,7 @@ Example: type="Observation", params={"code": "http://loinc.org|718-7",
 "date": ["ge2027-01-01"], "_revinclude": "Provenance:target"}.
 Paging: at most ``_count`` (≤200) matches and ~150 kB per page; continue
 with the ``page_token`` value from the Bundle's ``next`` link.
-Unverified values are included and tagged; never state them as facts.
+Unverified values are included and tagged as unverified.
 Read-only.
 ```
 
@@ -1278,8 +1278,8 @@ other) with ``status_label``, ``category``, ``first_seen`` / ``last_seen``
 (capture dates of the imports that listed it), ``new_since_last_import``,
 ``changed_since_last_import`` and ``missing_in_last_import``. The answer
 carries ``note`` / ``note_sk``: a consumer DNA test result is a
-predisposition, not a diagnosis; always pass that on and suggest
-discussing it with a doctor. No recommendation, no risk arithmetic.
+predisposition, not a diagnosis, to be discussed with a doctor. No
+recommendation, no risk arithmetic.
 Read-only.
 ```
 
@@ -1630,7 +1630,7 @@ Get full details of a treatment event by ID.
 Start Gmail authorization flow. Returns a URL the user must visit.
 
 After visiting the URL and completing Google's consent screen, Gmail
-read access will be enabled. Call integration_status() to verify.
+read access will be enabled; integration_status() shows the result.
 
 WARNING: This grants read access to ALL emails in the Gmail account.
 ```
@@ -1659,9 +1659,9 @@ present); ``organ_status`` (findings with mention ``described`` /
 previous size ``prior_*``); ``flags``: ``result_only_quoted`` (no radiology
 report in the record) and ``remeasured_prior`` (reported, not an error).
 A lesion may carry ``lesion_track_id`` (the same lesion on other
-examinations: identity printed or confirmed by a person; it can change,
-never store it), ``candidate_same_as`` with ``match_reason`` /
-``match_confidence`` (only possibly the same: never state it as the same)
+examinations: identity printed or confirmed by a person; it can change, so
+it is not a permanent id), ``candidate_same_as`` with ``match_reason`` /
+``match_confidence`` (only possibly the same; not confirmed)
 and ``lesion_links`` (each ``link_id`` for confirm_lesion_link). Every row
 has its document, page, ``fact_id``, verification, ``date`` and
 ``date_source`` (examination, printed, document, ...). Read-only.
@@ -2063,7 +2063,7 @@ interpretation and is not verified. Identical model-read rows from several
 documents are one item with ``sources``. A visit in ``upcoming`` or
 ``recent_visits`` with ``source: "calendar"`` comes from the caregiver's
 chosen Google calendar (title and ``location`` as typed, not verified).
-Start here for any question about a patient. Read-only.
+The broadest summary of a patient's records. Read-only.
 ```
 
 | Parameter | Type | Required | Default | Description |
@@ -2187,8 +2187,8 @@ Search stored calendar entries by text, date, or medical relevance.
 ```text
 Search the patient's session diary by text, type, author, date or tags.
 
-Returns entries with content cut to 500 characters, newest first. Use
-get_conversation for the full text of one entry. Page with offset;
+Returns entries with content cut to 500 characters, newest first;
+get_conversation returns the full text of one entry. Page with offset;
 ``has_more`` says whether another page exists. Read-only.
 ```
 
@@ -2311,7 +2311,7 @@ Every row links its source document and page and has ``source_ref``
 ``drive_url`` = "View original", ``dashboard_url`` = "Open in Oncofiles").
 ``date_source = document``: no date was printed for the item, the document
 date is shown. A flag has ``flag_source``: ``printed`` (the lab's own range)
-or ``generic`` (a generic range, the lab printed none; say so). Rows with
+or ``generic`` (a generic range; the lab printed none). Rows with
 ``method`` ``llm-clinical`` were read by the local model: only their text was
 checked against the page, the interpretation (which line is the diagnosis,
 current vs historical regimen) is not verified. A value printed in two
@@ -2342,8 +2342,8 @@ Read-only.
 ```text
 Take back a verification: the fact returns to its state before ``verify_fact``.
 
-For a wrong value use ``correct_fact`` instead. Corrected facts cannot be
-unverified (correct them again).
+A wrong value is changed by ``correct_fact``, not here. Corrected facts
+cannot be unverified (only corrected again).
 ```
 
 | Parameter | Type | Required | Default | Description |
@@ -2370,8 +2370,8 @@ untouched; pass an explicit value to clear a field is not supported here
 
 Facts read from a document or already checked (verification machine /
 verified / corrected, or written by an extractor) are not edited in place
-(#1395): changing their value, unit or date answers ``use_correct_fact``;
-call ``correct_fact`` instead, which keeps the original version. Only
+(#1395): changing their value, unit or date answers ``use_correct_fact``
+(``correct_fact`` changes them and keeps the original version). Only
 ``status`` can be updated on them here.
 ```
 
@@ -2489,7 +2489,7 @@ auto-parsed. Separators: underscores only. Description: English, CamelCase.
 ```text
 Confirm that a fact matches its source document (sets verification='verified').
 
-Use after a person checked the value against the original (``document_detail``
+It records a person's check of the value against the original (``document_detail``
 or ``view_document`` shows the source page and the evidence line). Verified
 facts are kept on re-extraction and count in statistics. A corrected fact is
 already human-entered and is left as is. A fact an assistant entered
@@ -2539,15 +2539,15 @@ date, verification, ``dashboard_url`` = "Open in Oncofiles", ``drive_url`` =
 * ``lab_values``: per code the values measured since then (newest first)
   next to ``previous``, the newest value of the same code before then; the
   lab's own flag, or ``flag_source: generic`` with ``flag_note`` when the
-  flag comes from a generic range (the lab printed none: say so);
+  flag comes from a generic range (the lab printed none);
 * ``imaging_conclusions``: radiologists' conclusions as printed;
 * ``planned``: planned dates from today on;
 * ``needs_review``: documents still waiting for a person's review;
 * ``my_questions``: the caregiver's open doctor questions (own notes,
   not facts); empty for a read-only share.
 
-Never add judgement or trend words to these values. ``unverified=true``
-items are unverified: say so. Every section is capped and says how many
+The values carry no judgement or trend words. ``unverified=true``
+items are unverified. Every section is capped and says how many
 items it left out (``omitted``). ``since_source``: ``argument``,
 ``last_visit`` (the most recent past visit of any kind; ``window_start``
 is the day after it), ``last_visit_institution`` (the most recent past
