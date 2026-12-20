@@ -25,6 +25,7 @@ are compared with the stored rule facts as keys and counts, nothing is written.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import unicodedata
 from collections import Counter
@@ -40,6 +41,8 @@ from oncofiles.curated.llm_extract_call import (  # noqa: F401 (re-exported)
     error_kind,
 )
 from oncofiles.curated.ocr_markers import strip_charts_pages
+
+logger = logging.getLogger(__name__)
 
 # Bump on ANY change to the prompt, the schema, the item normalisation or the
 # call settings. v3: no response_format by default; v4: shared call path,
@@ -428,6 +431,19 @@ def _json_values(text: str):
         yield obj
 
 
+# #1421 measurement: how often the default (lab) parse takes a value that sits
+# inside an unterminated one. Counted and logged as a code only (never text);
+# the decision to switch the lab path to ``whole_only`` waits for this number.
+INNER_VALUE_TAKEN = {"count": 0}
+
+
+def _note_inner(items: list, inside_broken: bool, key: str) -> list:
+    if inside_broken:
+        INNER_VALUE_TAKEN["count"] += 1
+        logger.info("llm answer parse: inner_value_taken key=%s (#1421)", key)
+    return items
+
+
 def parse_answer(text: str, key: str = "facts", *, whole_only: bool = False) -> list:
     """The raw item list (``key``: ``facts`` for labs) from a model answer.
 
@@ -450,9 +466,9 @@ def parse_answer(text: str, key: str = "facts", *, whole_only: bool = False) -> 
             continue
         found = True
         if isinstance(obj, dict) and isinstance(obj.get(key), list):
-            return obj[key]
+            return _note_inner(obj[key], inside_broken, key)
         if isinstance(obj, list):
-            return obj
+            return _note_inner(obj, inside_broken, key)
     if found:
         raise AnswerError("schema_shape", f"local LLM answer JSON has no {key} list")
     if partial:
