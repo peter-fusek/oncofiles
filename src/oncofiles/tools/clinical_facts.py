@@ -915,7 +915,7 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
     documents are one item with ``sources``. A visit in ``upcoming`` or
     ``recent_visits`` with ``source: "calendar"`` comes from the caregiver's
     chosen Google calendar (title and ``location`` as typed, not verified).
-    Start here for any question about a patient. Read-only.
+    The broadest summary of a patient's records. Read-only.
 
     Args:
         patient_slug: Optional patient slug; defaults to the connection's
@@ -1067,7 +1067,7 @@ async def timeline(
     ``drive_url`` = "View original", ``dashboard_url`` = "Open in Oncofiles").
     ``date_source = document``: no date was printed for the item, the document
     date is shown. A flag has ``flag_source``: ``printed`` (the lab's own range)
-    or ``generic`` (a generic range, the lab printed none; say so). Rows with
+    or ``generic`` (a generic range; the lab printed none). Rows with
     ``method`` ``llm-clinical`` were read by the local model: only their text was
     checked against the page, the interpretation (which line is the diagnosis,
     current vs historical regimen) is not verified. A value printed in two
@@ -1161,8 +1161,8 @@ async def fact_catalog(ctx: Context, patient_slug: str | None = None) -> str:
     """What has been measured for this patient: every code with count, first/last date.
 
     ``local_codes`` maps a laboratory's own abbreviation system to its code for
-    ours, e.g. {"urn:oncofiles:local:nou": "ANC"} for NEUT. Use it before
-    fact_series to know which codes exist. Read-only.
+    ours, e.g. {"urn:oncofiles:local:nou": "ANC"} for NEUT. These are the
+    codes fact_series accepts. Read-only.
 
     Args:
         patient_slug: Optional patient slug; defaults to the connection's
@@ -1194,8 +1194,9 @@ async def fact_series(
     lab's own; each point says so in ``flag_source``). Unverified values are
     listed separately and left out of the statistics unless
     include_unverified=true; ``latest_any`` is the newest value of any
-    verification (say which). ``duplicates`` lists hidden points with both
-    documents. A value printed under a date range has ``date_precision="range"``
+    verification (its ``verification`` field says which). ``duplicates``
+    lists hidden points with both documents. A value printed under a date
+    range has ``date_precision="range"``
     with ``at_from``/``at_to``: for a range, ``at`` is the latest possible day,
     not a sample date. ``unit_source``: ``printed``, or ``inferred_same_lab``
     (no unit printed; the same lab printed this code in one unit, given with
@@ -1802,9 +1803,9 @@ async def imaging_overview(ctx: Context, patient_slug: str | None = None) -> str
     previous size ``prior_*``); ``flags``: ``result_only_quoted`` (no radiology
     report in the record) and ``remeasured_prior`` (reported, not an error).
     A lesion may carry ``lesion_track_id`` (the same lesion on other
-    examinations: identity printed or confirmed by a person; it can change,
-    never store it), ``candidate_same_as`` with ``match_reason`` /
-    ``match_confidence`` (only possibly the same: never state it as the same)
+    examinations: identity printed or confirmed by a person; it can change, so
+    it is not a permanent id), ``candidate_same_as`` with ``match_reason`` /
+    ``match_confidence`` (only possibly the same; not confirmed)
     and ``lesion_links`` (each ``link_id`` for confirm_lesion_link). Every row
     has its document, page, ``fact_id``, verification, ``date`` and
     ``date_source`` (examination, printed, document, ...). Read-only.
@@ -1957,7 +1958,7 @@ async def dashboard_feed(
     fact id. Values are in the code's canonical unit; unverified values are
     included and labelled. A reference range is always one a lab printed:
     ``ref_source`` ``printed`` (own document), ``same_result_other_doc`` or
-    ``same_lab_other_doc`` (an offer from ``ref_document_id``, mark it as such).
+    ``same_lab_other_doc`` (an offer from ``ref_document_id``, not this value's own range).
     ``unit_source`` ``inferred_same_lab`` is an offer too, never converted. Rows
     with ``method`` llm-clinical / llm-lab were read by the local model: only
     their text was checked against the page. A value printed twice is returned

@@ -436,8 +436,8 @@ async def search_conversations(
 ) -> str:
     """Search the patient's session diary by text, type, author, date or tags.
 
-    Returns entries with content cut to 500 characters, newest first. Use
-    get_conversation for the full text of one entry. Page with offset;
+    Returns entries with content cut to 500 characters, newest first;
+    get_conversation returns the full text of one entry. Page with offset;
     ``has_more`` says whether another page exists. Read-only.
 
     Args:

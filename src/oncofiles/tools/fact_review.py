@@ -261,7 +261,7 @@ async def verify_fact(
 ) -> str:
     """Confirm that a fact matches its source document (sets verification='verified').
 
-    Use after a person checked the value against the original (``document_detail``
+    It records a person's check of the value against the original (``document_detail``
     or ``view_document`` shows the source page and the evidence line). Verified
     facts are kept on re-extraction and count in statistics. A corrected fact is
     already human-entered and is left as is. A fact an assistant entered
@@ -289,8 +289,8 @@ async def unverify_fact(
 ) -> str:
     """Take back a verification: the fact returns to its state before ``verify_fact``.
 
-    For a wrong value use ``correct_fact`` instead. Corrected facts cannot be
-    unverified (correct them again).
+    A wrong value is changed by ``correct_fact``, not here. Corrected facts
+    cannot be unverified (only corrected again).
 
     Args:
         fact_id: The fact's integer id or its stable ``fhir_id``.
@@ -351,8 +351,8 @@ async def confirm_lesion_link(
     """Confirm or reject that two lesions of different imaging examinations are the same.
 
     ``link_id`` comes from a lesion's ``lesion_links`` in ``imaging_overview``
-    or ``dashboard_feed``. Use it only after a person compared the two reports
-    (or the images): a candidate (``identity_not_printed``) is never the same
+    or ``dashboard_feed``. It records a person's decision after comparing the
+    two reports (or the images): a candidate (``identity_not_printed``) is never the same
     lesion until confirmed. ``confirm=true`` joins the two lesions into one
     ``lesion_track_id``; ``confirm=false`` rejects the link (also a machine
     link, whose identity the reports print). The latest decision wins; the

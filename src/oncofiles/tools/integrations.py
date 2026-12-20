@@ -102,7 +102,7 @@ async def gmail_auth_enable(ctx: Context, patient_slug: str | None = None) -> st
     """Start Gmail authorization flow. Returns a URL the user must visit.
 
     After visiting the URL and completing Google's consent screen, Gmail
-    read access will be enabled. Call integration_status() to verify.
+    read access will be enabled; integration_status() shows the result.
 
     WARNING: This grants read access to ALL emails in the Gmail account.
 
@@ -154,7 +154,7 @@ async def calendar_auth_enable(ctx: Context, patient_slug: str | None = None) ->
     """Start Calendar authorization flow. Returns a URL the user must visit.
 
     After visiting the URL and completing Google's consent screen, Calendar
-    read access will be enabled. Call integration_status() to verify.
+    read access will be enabled; integration_status() shows the result.
 
     WARNING: This grants read access to ALL events in Google Calendar.
 

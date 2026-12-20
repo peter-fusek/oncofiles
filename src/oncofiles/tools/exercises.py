@@ -193,7 +193,7 @@ async def exercise_program(
     ``speakable`` = {sk, en}: a plain script to read aloud.
 
     Oncofiles reports what the therapist said; it never recommends exercises or
-    doses. Say that unverified items are unverified and link their source.
+    doses. Unverified items are marked ``unverified`` and carry their source.
     Read-only.
 
     Args:
