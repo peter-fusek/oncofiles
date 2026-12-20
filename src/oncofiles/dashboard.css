@@ -736,7 +736,8 @@
     .brief-table { border-collapse: collapse; width: 100%; font-size: 0.875rem; }
     .brief-table th, .brief-table td { text-align: left; vertical-align: top; border-top: 1px solid var(--rule); padding: 0.375rem 0.5rem 0.375rem 0; }
     .brief-table th { font-weight: 600; color: var(--ink-2); }
-    .brief-value { display: block; font-family: var(--num); }
+    .brief-value { display: flex; flex-wrap: wrap; align-items: center; gap: 0.125rem 0.375rem; font-family: var(--num); }
+    .brief-value .brief-source { padding: 0.125rem 0.5rem; font-size: 0.75rem; }
     .brief-value + .brief-value { margin-top: 0.125rem; }
     .brief-mark { display: inline-flex; align-items: center; gap: 0.25rem; font-size: 0.75rem; color: var(--ink-2); margin-left: 0.25rem; }
     .brief-quote { margin: 0.125rem 0 0; font-style: italic; }

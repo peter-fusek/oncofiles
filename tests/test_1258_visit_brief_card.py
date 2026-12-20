@@ -303,7 +303,12 @@ def test_card_renders_the_demo_brief():
     shown = wbc["values"][1]
     dot = str(shown["value"])
     assert dot + " " in texts and dot.replace(".", ",") + " " in texts
-    assert "Zdroj: Laboratórne výsledky, 15. 3. 2027 · s. 1" in texts
+    # a value: a short chip (its date is on the line), the label + page in the print
+    assert "Zdroj | Source" in texts
+    assert "(Laboratórne výsledky · s. 1) | (Lab results · p. 1)" in texts
+    # a document: its date and label; a conclusion: the full source
+    assert "17. 3. 2027 · Laboratórne výsledky | 17 Mar 2027 · Lab results" in texts
+    assert "Zdroj: Zobrazovanie, 20. 2. 2027 · s. 1" in texts
     assert out["actions"] and all(a.startswith("openBriefSource|") for a in out["actions"])
     # the unverified demo point says so in words
     assert "neoverené | unverified" in texts

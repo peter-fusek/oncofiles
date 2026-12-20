@@ -7766,8 +7766,11 @@
       return wrap;
     }
 
-    // a source chip (opens the document) plus its text twin for the print
-    function briefSource(ref) {
+    // a source chip (opens the document) plus its text twin for the print.
+    // mode 'doc': the document itself (date · label); 'compact': a short
+    // "Zdroj" chip next to a value whose date is already shown (full text in
+    // its aria-label, label + page in the print); default: the full source.
+    function briefSource(ref, mode) {
       var frag = document.createDocumentFragment();
       if (!ref || !(Number(ref.document_id) > 0)) return frag;
       var label = ref.label || {};
@@ -7780,9 +7783,22 @@
       chip.type = 'button';
       chip.className = 'copy-btn brief-source';
       chip.setAttribute('data-action', 'openBriefSource|' + String(Number(ref.document_id)) + '|@this');
-      setI18n(chip, 'Zdroj: ' + sk, 'Source: ' + en);
+      var twinSk = '(' + sk + ')';
+      var twinEn = '(' + en + ')';
+      if (mode === 'doc') {
+        setI18n(chip, day[0] + ' · ' + (label.sk || 'Dokument'), day[1] + ' · ' + (label.en || 'Document'));
+        twinSk = ''; twinEn = '';
+      } else if (mode === 'compact') {
+        setI18n(chip, 'Zdroj', 'Source');
+        chip.setAttribute('aria-label', (dashLang === 'sk' ? 'Zdroj: ' + sk : 'Source: ' + en));
+        chip.setAttribute('title', dashLang === 'sk' ? sk : en);
+        twinSk = '(' + (label.sk || 'Dokument') + pageSk + ')';
+        twinEn = '(' + (label.en || 'Document') + pageEn + ')';
+      } else {
+        setI18n(chip, 'Zdroj: ' + sk, 'Source: ' + en);
+      }
       frag.appendChild(chip);
-      frag.appendChild(briefText('span', '(' + sk + ')', '(' + en + ')', 'brief-source-text'));
+      if (twinSk) frag.appendChild(briefText('span', twinSk, twinEn, 'brief-source-text'));
       return frag;
     }
 
@@ -7818,7 +7834,7 @@
         ul.className = 'brief-list';
         (g.documents || []).forEach(function (doc) {
           var li = document.createElement('li');
-          li.appendChild(briefSource(doc.source_ref));
+          li.appendChild(briefSource(doc.source_ref, 'doc'));
           ul.appendChild(li);
         });
         sec.appendChild(ul);
@@ -7841,7 +7857,7 @@
       }
       span.appendChild(briefText('span', num[0] + unit + flagSk + ' · ' + day[0], num[1] + unit + flagEn + ' · ' + day[1]));
       span.appendChild(briefMark(p.unverified, p.verification_label || (p.source_ref || {}).verification_label));
-      span.appendChild(briefSource(p.source_ref));
+      span.appendChild(briefSource(p.source_ref, 'compact'));
       return span;
     }
 
@@ -7942,7 +7958,7 @@
       ul.className = 'brief-list';
       (nr.items || []).forEach(function (it) {
         var li = document.createElement('li');
-        li.appendChild(briefSource(it.source_ref));
+        li.appendChild(briefSource(it.source_ref, 'doc'));
         ul.appendChild(li);
       });
       sec.appendChild(ul);
