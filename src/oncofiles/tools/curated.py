@@ -3444,7 +3444,12 @@ async def curated_reocr_compare(
             text is handwritten is flagged, and a long readable flagged page
             is set apart as doubtful; the report's ``vision`` has
             ``handwritten_flagged_pages`` / ``handwritten_doubtful_pages``.
-            "stamp+handwriting" = both rules. null = the production
+            "stamp+handwriting" = both rules. #1516: "script" = the script
+            rule (a word only in its own alphabet), "script-retry" = a pass-1
+            page with a word mixing scripts is read once more by the same
+            model (``words.script_retry_pages`` / ``script_mixed_before`` /
+            ``script_mixed_after`` / ``script_seconds``),
+            "script+script-retry" = both. null = the production
             structured OCR request. Echoed in ``settings.ocr_prompt``. Every
             report also carries ``words`` (#1096): ``word_flag_lines`` = lines
             the two-pass word-level agreement (``REOCR_WORD_AGREEMENT``)
