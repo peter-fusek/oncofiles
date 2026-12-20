@@ -1456,6 +1456,11 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "nudge_drive": ("Pripomienka: pripojiť Drive", "Reminder: connect Drive"),
         "nudge_documents": ("Pripomienka: prvé dokumenty", "Reminder: first documents"),
         "nudge_ask": ("Pripomienka: spýtať sa", "Reminder: ask a question"),
+        "tip_chat": ("Tip: chat v Zdravomate", "Tip: chat in Oncofiles"),
+        "tip_brief": ("Tip: pred návštevou lekára", "Tip: before a doctor's visit"),
+        "tip_email": ("Tip: správy e-mailom", "Tip: documents by e-mail"),
+        "tip_verified": ("Tip: čo znamená neoverené", "Tip: what unverified means"),
+        "tip_data": ("Tip: vaše údaje sú vaše", "Tip: your data is yours"),
     },
     "patient_member_role": {
         "viewer": ("Len na čítanie", "Read-only"),

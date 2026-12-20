@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 LIFECYCLE_MAIL_KINDS = (
     "welcome", "first_ready", "digest", "attention", "reauth",
     "nudge_drive", "nudge_documents", "nudge_ask",
+    "tip_chat", "tip_brief", "tip_email", "tip_verified", "tip_data",
 )  # fmt: skip
 _NOW = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
 # Real curated runs only (the same filter as the dashboard activity log).

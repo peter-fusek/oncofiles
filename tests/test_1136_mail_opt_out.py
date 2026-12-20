@@ -142,4 +142,4 @@ def test_footer_toggle_is_app_only_bilingual_and_uses_the_dispatcher():
     js = (SRC / "dashboard.js").read_text()
     fn = js[js.index("function applyMailPref") : js.index("function applyServerLang")]
     assert "innerHTML" not in fn and "/api/preferences/mail" in fn
-    assert "applyMailPref(data.lifecycle_mails)" in js
+    assert "applyMailPref(data.lifecycle_mails" in js
