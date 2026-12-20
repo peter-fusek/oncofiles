@@ -1224,9 +1224,11 @@ class _Target:
     lang: str
 
 
-async def _eligible(db, patient_id: str) -> _Target | None:
+async def _eligible(db, patient_id: str, *, functional: bool = False) -> _Target | None:
     """The patient and recipient when every gate holds, else None. Reads
-    nothing while the feature is off."""
+    nothing while the feature is off. Unless ``functional`` (reauth), an
+    account that turned lifecycle mails off in the dashboard (#1136 phase 2)
+    gets nothing: code ``opted_out``."""
     if not enabled() or not patient_id:
         return None
     cutoff = since()
@@ -1271,8 +1273,14 @@ async def _eligible(db, patient_id: str) -> _Target | None:
     wanted = recipient_hash(to)
     if not stored or not wanted or not hmac.compare_digest(stored, wanted):
         _count("recipient_unverified")
-        logger.info("lifecycle mail: recipient_unverified patient %s", patient_id[:4])
+        logger.info("lifecycle mail: recipient_unverified")  # a code only (CodeQL)
         return None
+    if not functional:
+        from oncofiles import account_prefs
+
+        if await account_prefs.lifecycle_mails_off(db, to):
+            _count("opted_out")
+            return None
     return _Target(patient_id, to, await _recipient_lang(db, to, patient))
 
 
@@ -1436,6 +1444,10 @@ async def operator_send(
     wanted = recipient_hash(to)
     if not stored or not wanted or not hmac.compare_digest(stored, wanted):
         return {"result": "refused", "code": "recipient_unverified"}
+    from oncofiles import account_prefs
+
+    if await account_prefs.lifecycle_mails_off(db, to):  # #1136: the person said no
+        return {"result": "refused", "code": "opted_out"}
     state = await db.lifecycle_mail_state(patient_id=patient_id, kind="welcome")
     again = bool(state and state.get("sent_at"))
     if again and not resend:
@@ -1646,7 +1658,7 @@ async def send_reauth(db, patient_id: str, reason: str) -> str:
     try:
         if reason not in REAUTH_REASONS:
             reason = "needs_reauth"
-        target = await _eligible(db, patient_id)
+        target = await _eligible(db, patient_id, functional=True)  # never opted out
         if target is None:
             return "not_eligible"
         ctx = MailContext(recipient=target.to, reason=reason)

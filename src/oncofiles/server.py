@@ -7187,6 +7187,7 @@ async def api_list_patients(request: Request) -> JSONResponse:
         from oncofiles import account_prefs
 
         ui_pref = await account_prefs.get_pref(db_inst, email) if email else None
+        mail_pref = await account_prefs.lifecycle_mails_state(db_inst, email) if email else None
         own_ids = {p.patient_id for p in own}
         admin_patients = []
         if is_admin:
@@ -7225,6 +7226,8 @@ async def api_list_patients(request: Request) -> JSONResponse:
                 # the account's stored language (the dashboard language on return)
                 "ui_lang": ui_pref["lang"] if ui_pref else None,
                 "ui_lang_source": ui_pref["lang_source"] if ui_pref else None,
+                # #1136 phase 2: the account's lifecycle e-mails toggle (null: no row yet)
+                "lifecycle_mails": mail_pref,
             }
         )
     except Exception:
@@ -11293,6 +11296,49 @@ async def api_preferences_lang(request: Request) -> JSONResponse:
     )
     _lang_choice_cookie(resp, lang)
     return resp
+
+
+@mcp.custom_route("/api/preferences/mail", methods=["POST"])
+async def api_preferences_mail(request: Request) -> JSONResponse:
+    """Turn the signed-in account's lifecycle e-mails on or off
+    (``{"lifecycle_mails": true|false}``, #1136 phase 2).
+
+    Dashboard session only (the operator bearer has no account: 403), a
+    cross-origin request is refused, body capped. Stored per account in
+    ``account_preferences`` (keyed hash of the canonical address). Off skips
+    the welcome, first-ready, digest, attention and next-step mails; the
+    reconnect-Google-Drive mail is functional and always sent. Logs a code only.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    caller = _get_dashboard_email(request)
+    if not caller:
+        return JSONResponse({"error": "session_required"}, status_code=403)
+    cross = _cross_origin(request)
+    if cross:
+        return cross
+    raw = await _read_capped_body(request, PREFERENCES_MAX_BODY_BYTES)
+    if raw is None:
+        return JSONResponse({"error": "body_too_large"}, status_code=413)
+    try:
+        body = json.loads(bytes(raw) or b"{}")
+    except ValueError:
+        return JSONResponse({"error": "invalid_json"}, status_code=400)
+    on = body.get("lifecycle_mails") if isinstance(body, dict) else None
+    if not isinstance(on, bool):
+        return JSONResponse({"error": "lifecycle_mails must be true or false"}, status_code=400)
+    from oncofiles import account_prefs
+
+    try:
+        db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+        stored = await account_prefs.set_lifecycle_mails(db_inst, caller, request, on)
+    except Exception:
+        logger.exception("API preferences/mail error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    if not stored:
+        return JSONResponse({"error": "not_stored"}, status_code=500)
+    return JSONResponse({"ok": True, "lifecycle_mails": on}, headers={"Cache-Control": "no-store"})
 
 
 async def _read_capped_body(request: Request, limit: int) -> bytearray | None:
