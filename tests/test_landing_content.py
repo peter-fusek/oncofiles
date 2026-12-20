@@ -724,7 +724,7 @@ def test_demo_js_renders_english_twins():
 
 # ── Roadmap (honest status labels) ─────────────────────────────────────
 
-_DEVICES = ("Withings", "Apple Health", "Google Health Connect", "Garmin", "Strava")
+_DEVICES = ("Withings", "Google Health Connect", "Garmin")  # planned only
 
 
 def _roadmap() -> str:
@@ -759,6 +759,13 @@ def test_roadmap_device_names_appear_only_under_planned():
     planned = _roadmap_column("planned")
     for name in _DEVICES:
         assert LANDING.count(name) == planned.count(name) >= 2, name  # SK + EN attrs
+
+
+def test_roadmap_lists_apple_health_as_live_and_strava_nowhere():
+    # Apple Health import shipped (#1305); Strava's API policy forbids AI use (#1308)
+    assert "Apple Health" in _roadmap_column("live")
+    assert "Apple Health" not in _roadmap_column("planned")
+    assert "Strava" not in LANDING
 
 
 def test_roadmap_does_not_claim_live_hospital_connections():
@@ -797,7 +804,7 @@ def test_vision_sits_above_the_roadmap_and_labels_connections_as_roadmap():
     for piece in ("pz-chat", "pz-docs", "pz-core", "pz-std", "pz-hosp"):
         assert f'class="pz {piece}"' in block, piece
     hosp = block[block.index('class="pz pz-hosp"') :]
-    assert 'data-en="roadmap"' in hosp and "No hospital or app is connected yet." in hosp
+    assert 'data-en="roadmap"' in hosp and "No hospital is connected yet" in hosp
     # devices are named only in the roadmap's planned column
     for name in _DEVICES:
         assert name not in block
