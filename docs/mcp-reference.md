@@ -1853,6 +1853,10 @@ clinical values in the summary.
 ```text
 Open outreach leads whose next step is due on or before ``until``
 (default today, UTC), earliest first. Closed leads are never due.
+``flagged``: other open leads with a read-time ``signals`` entry: a new
+document naming the lead's institution, or (``trigger_type`` state) a
+treatment / diagnosis / imaging change since the lead's last stage
+change. Signals carry kind, date and document id only.
 ```
 
 | Parameter | Type | Required | Default | Description |
@@ -1967,7 +1971,9 @@ the draft_subject / draft_text included) with its full communication
 history (``messages``, oldest first; at most the newest
 ``SUMMARY_MESSAGES_PER_LEAD`` per lead, ``messages_omitted`` counts the
 rest) and its ``last_message``, counts by stage (every stage, zeros
-included) and how many open leads are due today. The change history of a
+included), how many open leads are due today and how many carry
+``signals`` (``flagged``: a new document naming the lead's institution, or
+a record change for a lead waiting on a state trigger). The change history of a
 lead (who changed what) is in ``outreach_get``.
 ```
 
