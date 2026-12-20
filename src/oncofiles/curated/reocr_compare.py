@@ -14,10 +14,9 @@ only, never a value, a date or a line of text.
 from __future__ import annotations
 
 import hashlib
-import re
-import unicodedata
 from datetime import UTC, datetime
 
+from oncofiles.curated import extract as extract_mod
 from oncofiles.curated import reocr
 from oncofiles.curated.fact_review_journal import content_sha
 from oncofiles.curated.indexer import parse_sidecar
@@ -120,20 +119,8 @@ def compare_facts(today_text: str, new_text: str, vocab) -> dict:
     }
 
 
-_WORD = re.compile(r"[^\W\d_]+")
-
-
-def _script(ch: str) -> str:
-    """The script of one letter by its Unicode name (LATIN, CYRILLIC, GREEK…)."""
-    name = unicodedata.name(ch, "")
-    return name.split(" ", 1)[0] if name else ""
-
-
-def mixed_script_words(text: str) -> int:
-    """#1516: words whose letters come from more than one script (a Cyrillic
-    look-alike letter inside a Latin word). A Unicode property, no word list;
-    counted only, never a value or a word."""
-    return sum(1 for w in _WORD.findall(text or "") if len({_script(c) for c in w}) > 1)
+# #1516: the one counter lives in ``extract`` (shared with the re-read)
+mixed_script_words = extract_mod.mixed_script_words
 
 
 def _totals(pages: list[dict]) -> dict:
@@ -224,6 +211,12 @@ def compare_one(
             # Latin word) in today's sidecar body and in the new reading
             "mixed_script_words_today": mixed_script_words("\n".join(today_pages)),
             "mixed_script_words_new": mixed_script_words("\n".join(rr.pages)),
+            # the #1516 re-read (ocr_prompt "script-retry"): pages read again,
+            # mixed words before / after on those pages and the extra seconds
+            "script_retry_pages": len(getattr(rr, "script_retry_pages", None) or []),
+            "script_mixed_before": int(getattr(rr, "script_mixed_before", 0) or 0),
+            "script_mixed_after": int(getattr(rr, "script_mixed_after", 0) or 0),
+            "script_seconds": float(getattr(rr, "script_seconds", 0.0) or 0.0),
         },
         # check-reader fallback (counts only): pages read, and pages whose pass 2
         # by a different check reader was read again by the pass-1 model

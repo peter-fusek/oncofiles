@@ -194,6 +194,17 @@ OCR_TURNED_READ: bool = (
 OCR_STRICT_HANDWRITING: bool = (
     os.environ.get("LOCAL_LLM_OCR_STRICT_HANDWRITING", "").strip().lower() == "true"
 )
+# #1516 (maintainer 2026-12-20, LLM-first): the local OCR model sometimes writes
+# a look-alike letter of another script (a Cyrillic one) inside a Slovak word.
+# ``OCR_SCRIPT_RULE`` adds one sentence to the OCR prompt (the recorded OCR
+# version gets ``+script``); ``OCR_SCRIPT_RETRY`` has the same model read a page ONCE more
+# when its reading holds a word mixing scripts (``extract.retry_mixed_script``:
+# the reading with fewer such words stands; code never changes a letter).
+# Runtime env, default off (every request and sidecar byte-identical); only the
+# exact value ``true`` turns them on; ``LOCAL_LLM_`` reaches the re-OCR child.
+# Bench first: ``curated_reocr_compare(ocr_prompt="script" | "script-retry")``.
+OCR_SCRIPT_RULE: bool = os.environ.get("LOCAL_LLM_OCR_SCRIPT_RULE", "").strip().lower() == "true"
+OCR_SCRIPT_RETRY: bool = os.environ.get("LOCAL_LLM_OCR_SCRIPT_RETRY", "").strip().lower() == "true"
 # Word-level agreement in the two-pass re-OCR guard (#1096): with ``true`` a
 # first-pass line is also marked ``[?]`` when one of its words (letters only,
 # at least ``reocr.WORD_AGREE_MIN_LEN``) is missing from the second pass's

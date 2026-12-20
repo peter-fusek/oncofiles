@@ -184,11 +184,13 @@ REOCR_TAIL = (
 REOCR_SYSTEM_PROMPT = extract_mod.OCR_SYSTEM_PROMPT + REOCR_TAIL
 
 
-def reocr_system_prompt(stamp: bool | None = None, hand: bool | None = None) -> str:
+def reocr_system_prompt(
+    stamp: bool | None = None, hand: bool | None = None, script: bool | None = None
+) -> str:
     """The re-OCR system prompt: ``extract.ocr_system_prompt`` (stamp variant
-    when ``stamp``, strict handwriting rule when ``hand``, #1096; None = the
-    runtime env) plus the careful-reading tail."""
-    return extract_mod.ocr_system_prompt(stamp, hand) + REOCR_TAIL
+    when ``stamp``, strict handwriting rule when ``hand``, #1096, script rule
+    when ``script``, #1516; None = the runtime env) plus the careful-reading tail."""
+    return extract_mod.ocr_system_prompt(stamp, hand, script) + REOCR_TAIL
 
 
 # Dry re-OCR compare only (#1059): ``ocr_prompt="plain"`` sends this minimal
@@ -201,7 +203,11 @@ PLAIN_OCR_PROMPT = "Transcribe this page as plain text / markdown. Output only t
 # (bench before ``LOCAL_LLM_OCR_STAMP_MARKER`` is switched on); "handwriting":
 # the strict handwriting rule (#1096, bench before
 # ``LOCAL_LLM_OCR_STRICT_HANDWRITING``); "stamp+handwriting": both.
-OCR_PROMPTS = ("plain", "stamp", "handwriting", "stamp+handwriting")
+# #1516: "script" = the script rule (bench before ``LOCAL_LLM_OCR_SCRIPT_RULE``),
+# "script-retry" = a pass-1 page holding a word that mixes scripts is read once
+# more (bench before ``LOCAL_LLM_OCR_SCRIPT_RETRY``), "script+script-retry": both.
+OCR_PROMPTS = ("plain", "stamp", "handwriting", "stamp+handwriting",
+               "script", "script-retry", "script+script-retry")  # fmt: skip
 
 
 def prompt_variant(ocr_prompt: str | None) -> tuple[bool | None, bool | None]:
@@ -210,6 +216,13 @@ def prompt_variant(ocr_prompt: str | None) -> tuple[bool | None, bool | None]:
     runtime env decides, as in production)."""
     parts = set((ocr_prompt or "").split("+"))
     return (True if "stamp" in parts else None, True if "handwriting" in parts else None)
+
+
+def script_variant(ocr_prompt: str | None) -> tuple[bool | None, bool | None]:
+    """(script rule, script re-read) of a per-job ``ocr_prompt`` (#1516): True
+    when it names the variant, else None (the runtime env decides)."""
+    parts = set((ocr_prompt or "").split("+"))
+    return (True if "script" in parts else None, True if "script-retry" in parts else None)
 
 
 def pass_marker(reasoning_marker: bool | None = None) -> str:
@@ -711,10 +724,14 @@ def _vision_passes(
                            if reasoning_marker is not None else {})}  # fmt: skip
     plain = ocr_prompt == "plain"
     stamp, hand = prompt_variant(ocr_prompt)  # None = the runtime env
+    script_rule, script_again = script_variant(ocr_prompt)
+    script_retry = not plain and extract_mod.script_retry_on(script_again)
+    script_pages: set[int] = set()  # 1-based, pass 1 read again (#1516)
+    script_counts = {"before": 0, "after": 0, "seconds": 0.0}
     if ocr_prompt in OCR_PROMPTS:
         rec_over["ocr_prompt"] = ocr_prompt
     # plain: no system message at all, the prompt is the user text only
-    system_prompt = "" if plain else reocr_system_prompt(stamp, hand)
+    system_prompt = "" if plain else reocr_system_prompt(stamp, hand, script_rule)
     plain_kw = {"system_role": False} if plain else {}
     # #1076: pass 2 to another model, plain prompt, no system message. #1162: the
     # production second reader (LOCAL_LLM_MODEL_OCR_CHECK) takes the same branch;
@@ -819,12 +836,31 @@ def _vision_passes(
         answer, _ = extract_mod.retry_near_empty(text, tokens, again, where=where)
         return answer
 
+    def ask_page(part: dict, i: int, total: int, k: int = 0, meta=None) -> str:
+        """A whole-page call; on pass 1 with the #1516 re-read on, a reading
+        holding a word that mixes scripts is read once more by the same model
+        (``extract.retry_mixed_script``: fewer such words stand)."""
+        answer = ask(part, i, total, k, meta=meta)
+        if k != 0 or not script_retry:
+            return answer
+        answer, sr = extract_mod.retry_mixed_script(
+            answer, lambda: ask(part, i, total, k, meta=meta),
+            where=f"re-OCR page={i + 1} pass={k + 1}",
+        )  # fmt: skip
+        if sr.tried:
+            with lock:
+                script_pages.add(i + 1)
+                script_counts["before"] += sr.before
+                script_counts["after"] += sr.after
+                script_counts["seconds"] += sr.seconds
+        return answer
+
     def read(images: list[tuple[dict, dict]], i: int, total: int, k: int = 0) -> str:
         """One pass over one page: one call per image (a whole page, or the
         halves of a pass-2 split, #883), answers joined top to bottom."""
         n = len(images)
         if n == 1:
-            return ask(images[0][0], i, total, k, meta=images[0][1])
+            return ask_page(images[0][0], i, total, k, meta=images[0][1])
         return "\n".join(
             ask(part, i, total, k, tile=(t, n), meta=meta)
             for t, (part, meta) in enumerate(images, start=1)
@@ -1020,6 +1056,10 @@ def _vision_passes(
     if diag is not None:
         diag.update(page_ink=inks, page_text_layer=layers, retried_pages=sorted(retried),
                     check_fallback_pages=sorted(fallback_pages),
+                    script_retry_pages=sorted(script_pages),
+                    script_mixed_before=script_counts["before"],
+                    script_mixed_after=script_counts["after"],
+                    script_seconds=round(script_counts["seconds"], 1),
                     rotation=recorded, rotation_source=sources,
                     orientation=orientation.tally(sources, asked[0], asked_usage,
                                                   per_call=False))  # fmt: skip
@@ -1090,6 +1130,11 @@ class Reread:
     page_ink: list[float | None] = field(default_factory=list)
     page_text_layer: list[bool | None] = field(default_factory=list)
     retried_pages: list[int] = field(default_factory=list)  # 1-based, thinking-off retry
+    # #1516: pass-1 pages read again for a word mixing scripts (counts, seconds)
+    script_retry_pages: list[int] = field(default_factory=list)
+    script_mixed_before: int = 0
+    script_mixed_after: int = 0
+    script_seconds: float = 0.0
     # #609, vision only: per page the clockwise rotation applied before reading
     # and how it was decided; 1-based pages with a chart block / rotated region
     rotation: list[int] = field(default_factory=list)
@@ -1202,6 +1247,7 @@ def reread(
             engine = _routed_engine(usage, engine)
         first, hand_flagged = _strip_handwritten_pages(answers[0])
         stamp_v, hand_v = prompt_variant(ocr_prompt)
+        script_v, script_retry_v = script_variant(ocr_prompt)
         # #1096: the model's own reading decides the sanity check (before reconcile)
         hand_pages, hand_doubtful = extract_mod.split_handwriting(hand_flagged, first, hand_v)
         charts = [i for i, p in enumerate(first, start=1) if ocr_markers.has_chart(p)]
@@ -1222,6 +1268,10 @@ def reread(
                       page_ink=diag.get("page_ink", []),
                       page_text_layer=diag.get("page_text_layer", []),
                       retried_pages=diag.get("retried_pages", []),
+                      script_retry_pages=diag.get("script_retry_pages", []),
+                      script_mixed_before=diag.get("script_mixed_before", 0),
+                      script_mixed_after=diag.get("script_mixed_after", 0),
+                      script_seconds=diag.get("script_seconds", 0.0),
                       check_fallback_pages=diag.get("check_fallback_pages", []),
                       rotation=diag.get("rotation", []),
                       rotation_source=diag.get("rotation_source", []),
@@ -1230,7 +1280,8 @@ def reread(
                       rotated_stamp_pages=stamps,
                       handwritten_flagged_pages=hand_flagged,
                       handwritten_doubtful_pages=hand_doubtful, word_flag_lines=word_lines,
-                      ocr_version=extract_mod.ocr_version(stamp_v, hand_v))  # fmt: skip
+                      ocr_version=extract_mod.ocr_version(stamp_v, hand_v, script_v,
+                                                          script_retry_v))  # fmt: skip
     except llm.LocalLLMError as exc:
         return Reread([], "none", engine, error=str(exc),
                       llm_passes=_by_page_and_pass(usage))  # fmt: skip

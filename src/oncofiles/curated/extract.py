@@ -29,6 +29,9 @@ from __future__ import annotations
 
 import base64
 import logging
+import re
+import time
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -148,6 +151,17 @@ _HAND_RULE_STRICT = (
 )
 assert OCR_SYSTEM_PROMPT.count(_HAND_RULE) == 1
 
+# #1516 (maintainer 2026-12-20, LLM-first): the script rule, one sentence after
+# the digits rule (``config.OCR_SCRIPT_RULE``); the default prompt stays
+# byte-identical. The model is asked; code never rewrites a letter.
+_DIGITS_RULE_END = "write the value followed by [?].\n"
+_SCRIPT_RULE = (
+    "Letters: write every word only with the letters of its own alphabet. A Slovak or "
+    "Czech word is written in Latin letters only, never with a look-alike Cyrillic or "
+    "Greek letter inside it.\n"
+)
+assert OCR_SYSTEM_PROMPT.count(_DIGITS_RULE_END) == 1
+
 
 def stamp_marker_on(stamp: bool | None = None) -> bool:
     return config.OCR_STAMP_MARKER if stamp is None else bool(stamp)
@@ -157,14 +171,27 @@ def strict_handwriting_on(hand: bool | None = None) -> bool:
     return config.OCR_STRICT_HANDWRITING if hand is None else bool(hand)
 
 
-def ocr_system_prompt(stamp: bool | None = None, hand: bool | None = None) -> str:
+def script_rule_on(script: bool | None = None) -> bool:
+    return config.OCR_SCRIPT_RULE if script is None else bool(script)
+
+
+def script_retry_on(retry: bool | None = None) -> bool:
+    return config.OCR_SCRIPT_RETRY if retry is None else bool(retry)
+
+
+def ocr_system_prompt(
+    stamp: bool | None = None, hand: bool | None = None, script: bool | None = None
+) -> str:
     """The OCR system prompt: the stamp variant when ``stamp`` (None = the
     runtime env ``LOCAL_LLM_OCR_STAMP_MARKER``), with the strict handwriting
-    rule when ``hand`` (None = ``LOCAL_LLM_OCR_STRICT_HANDWRITING``); with
-    both off the default, unchanged."""
+    rule when ``hand`` (None = ``LOCAL_LLM_OCR_STRICT_HANDWRITING``) and the
+    script rule when ``script`` (None = ``LOCAL_LLM_OCR_SCRIPT_RULE``, #1516);
+    with all off the default, unchanged."""
     prompt = OCR_SYSTEM_PROMPT_STAMP if stamp_marker_on(stamp) else OCR_SYSTEM_PROMPT
     if strict_handwriting_on(hand):
         prompt = prompt.replace(_HAND_RULE, _HAND_RULE_STRICT)
+    if script_rule_on(script):
+        prompt = prompt.replace(_DIGITS_RULE_END, _DIGITS_RULE_END + _SCRIPT_RULE)
     return prompt
 
 
@@ -173,14 +200,23 @@ def turned_read_on() -> bool:
     return bool(config.OCR_TURNED_READ)
 
 
-def ocr_version(stamp: bool | None = None, hand: bool | None = None) -> str:
+def ocr_version(
+    stamp: bool | None = None,
+    hand: bool | None = None,
+    script: bool | None = None,
+    script_retry: bool | None = None,
+) -> str:
     """``OCR_VERSION`` (``OCR_VERSION_NO_TURNED_READ`` while the turned read is
-    switched off), with ``+stamp`` when the stamp variant read the page and
-    ``+hand`` when the strict handwriting rule did."""
+    switched off), with ``+stamp`` when the stamp variant read the page,
+    ``+hand`` when the strict handwriting rule did, ``+script`` when the
+    script rule did and ``+script-retry`` when a mixed-script page may be read
+    again (#1516)."""
     return (
         (OCR_VERSION if turned_read_on() else OCR_VERSION_NO_TURNED_READ)
         + ("+stamp" if stamp_marker_on(stamp) else "")
         + ("+hand" if strict_handwriting_on(hand) else "")
+        + ("+script" if script_rule_on(script) else "")
+        + ("+script-retry" if script_retry_on(script_retry) else "")
     )
 
 
@@ -291,6 +327,14 @@ class Extraction:
     # the turned readings' transcription calls of THIS extraction (telemetry,
     # counts only: never written to a sidecar, zero for a reused reading)
     turned_calls: int = 0
+    # #1516: pages read once more for a word mixing scripts (each one extra
+    # transcription call, counted against the daily page budget), the mixed
+    # words before / after and the extra seconds; telemetry only, zero for a
+    # reused reading, never written to a sidecar
+    script_retry_pages: list[int] = field(default_factory=list)
+    script_mixed_before: int = 0
+    script_mixed_after: int = 0
+    script_seconds: float = 0.0
 
     @property
     def ok(self) -> bool:
@@ -401,6 +445,61 @@ def retry_near_empty(
     return text, True
 
 
+_WORD = re.compile(r"[^\W\d_]+")
+# #1516: a retried reading stands only when it keeps at least this share of the
+# first reading's characters (a short answer never wins by having fewer words)
+SCRIPT_RETRY_MIN_LENGTH = 0.9
+
+
+def _script(ch: str) -> str:
+    """The script of one letter by its Unicode name (LATIN, CYRILLIC, GREEK…)."""
+    name = unicodedata.name(ch, "")
+    return name.split(" ", 1)[0] if name else ""
+
+
+def mixed_script_words(text: str | None) -> int:
+    """#1516: words whose letters come from more than one script (a Cyrillic
+    look-alike letter inside a Latin word). A Unicode property, no word list;
+    counted only, never a value or a word."""
+    return sum(1 for w in _WORD.findall(text or "") if len({_script(c) for c in w}) > 1)
+
+
+@dataclass
+class ScriptRetry:
+    """One page's #1516 re-read (counts and seconds only, never a word)."""
+
+    tried: bool = False
+    before: int = 0
+    after: int = 0
+    seconds: float = 0.0
+
+
+def retry_mixed_script(
+    text: str | None, again: Callable[[], str | None], *, where: str = ""
+) -> tuple[str | None, ScriptRetry]:
+    """#1516, shared by ingest and re-OCR: when the reading holds a word whose
+    letters mix scripts, ``again()`` reads the page ONCE more with the same
+    model and request. The re-read stands only with fewer such words and at
+    least ``SCRIPT_RETRY_MIN_LENGTH`` of the first reading's characters; a tie,
+    a shorter answer or a failed call keeps the first reading. The model does
+    the reading; code never changes a letter."""
+    before = mixed_script_words(text)
+    if not before:
+        return text, ScriptRetry()
+    t0 = time.monotonic()
+    try:
+        other = again()
+    except Exception as exc:
+        logger.warning("OCR script re-read failed: %s %s", where, type(exc).__name__)
+        return text, ScriptRetry(True, before, before, round(time.monotonic() - t0, 1))
+    seconds = round(time.monotonic() - t0, 1)
+    after = mixed_script_words(other)
+    long_enough = len((other or "").strip()) >= SCRIPT_RETRY_MIN_LENGTH * len((text or "").strip())
+    if after < before and long_enough:
+        return other, ScriptRetry(True, before, after, seconds)
+    return text, ScriptRetry(True, before, before, seconds)
+
+
 @dataclass
 class VisionRead:
     text: str
@@ -422,6 +521,11 @@ class VisionRead:
     turned_read_pages: list[int] = field(default_factory=list)
     turned_tried_pages: list[int] = field(default_factory=list)
     turned_calls: int = 0
+    # #1516: pages read once more for a mixed-script word, with counts / seconds
+    script_retry_pages: list[int] = field(default_factory=list)
+    script_mixed_before: int = 0
+    script_mixed_after: int = 0
+    script_seconds: float = 0.0
 
 
 def _vision_pages(
@@ -480,6 +584,9 @@ def _vision_pages(
     turned_tried: list[int] = []
     turned_done: list[int] = []
     turned_calls = 0
+    script_pages: list[int] = []
+    script_before = script_after = 0
+    script_seconds = 0.0
     for i, png in enumerate(png_pages, start=1):
         page_no[0] = i
 
@@ -522,6 +629,13 @@ def _vision_pages(
             if (again := orientation.settle(page, answer, read, ask=ask_again)) is not None:
                 page = again
                 answer = again.text if again.text is not None else read(again.png)
+        if script_retry_on():
+            answer, sr = retry_mixed_script(answer, lambda p=page: read(p.png), where=f"page={i}")
+            if sr.tried:
+                script_pages.append(i)
+                script_before += sr.before
+                script_after += sr.after
+                script_seconds += sr.seconds
         rotation.append(page.rotation)
         sources.append(page.source)
         if answer.lower().startswith("[handwritten]"):
@@ -550,7 +664,9 @@ def _vision_pages(
                       handwritten_pages=hand_pages, rotated_stamp_pages=stamps,
                       handwritten_doubtful_pages=doubtful, routed_models=routed,
                       turned_read_pages=turned_done, turned_tried_pages=turned_tried,
-                      turned_calls=turned_calls)  # fmt: skip
+                      turned_calls=turned_calls, script_retry_pages=script_pages,
+                      script_mixed_before=script_before, script_mixed_after=script_after,
+                      script_seconds=round(script_seconds, 1))  # fmt: skip
 
 
 def vision_engine(routed: dict[str, int] | None) -> str:
@@ -584,7 +700,9 @@ def _vision_extraction(
                                       v.orientation_usage),
         retried_pages=v.retried_pages, text_layer_ignored=layer_ignored,
         turned_read_pages=v.turned_read_pages, turned_tried_pages=v.turned_tried_pages,
-        turned_calls=v.turned_calls,
+        turned_calls=v.turned_calls, script_retry_pages=v.script_retry_pages,
+        script_mixed_before=v.script_mixed_before, script_mixed_after=v.script_mixed_after,
+        script_seconds=v.script_seconds,
     )  # fmt: skip
 
 

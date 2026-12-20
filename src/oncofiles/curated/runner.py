@@ -251,6 +251,17 @@ class RunReport:
         calls = getattr(extraction, "turned_calls", 0)
         if isinstance(calls, int) and calls > 0:  # extra OCR calls of this run
             self.ocr["turned_read_calls"] = self.ocr.get("turned_read_calls", 0) + calls
+        # #1516: pages read again for a mixed-script word (keys only when one was)
+        script = getattr(extraction, "script_retry_pages", None)
+        if isinstance(script, list) and script:
+            self.ocr["script_retry_pages"] = self.ocr.get("script_retry_pages", 0) + len(script)
+            for key in ("script_mixed_before", "script_mixed_after"):
+                value = getattr(extraction, key, 0)
+                if isinstance(value, int):
+                    self.ocr[key] = self.ocr.get(key, 0) + value
+            secs = getattr(extraction, "script_seconds", 0.0)
+            if isinstance(secs, int | float):
+                self.ocr["script_seconds"] = round(self.ocr.get("script_seconds", 0.0) + secs, 1)
 
 
 class RunAbortError(Exception):
