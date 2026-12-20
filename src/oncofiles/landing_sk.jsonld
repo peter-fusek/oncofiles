@@ -27,6 +27,12 @@
       "Nikdy nič nemaže, nanajvýš presunie súbor do koša",
       "Lokálny model na prečítanie skenov a zatriedenie na vlastnom serveri v EÚ (Slovensko)",
       "Viac pacientov pod jedným účtom a prístup pre blízkych, ktorí sa o pacienta starajú",
+      "Chat v dashboarde, ktorý odpovedá len z dokumentov pacienta, na lokálnom modeli",
+      "Diagnózy, biomarkery, liečba, zákroky a závery vyšetrení automaticky so zdrojom",
+      "Prehľad pred návštevou lekára na jednu stranu: čo je nové od poslednej návštevy",
+      "Prepisy nahrávok z návštev a videá z rehabilitácie ako dokumenty",
+      "Import z Apple Health",
+      "Stiahnutie všetkých údajov ako ZIP",
       "Funguje s Claude a ChatGPT cez MCP"
     ]
   },
@@ -208,6 +214,30 @@
         "acceptedAnswer": {
           "@type": "Answer",
           "text": "Áno. Zdravomat je slovenská verzia služby Oncofiles, ktorej kód je otvorený pod licenciou MIT. Potrebujete Python 3.12+, vlastné prístupové údaje ku Google API a lokálny model s rozhraním kompatibilným s OpenAI (napríklad LM Studio). Zdrojový kód na GitHube: https://github.com/peter-fusek/oncofiles"
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Potrebujem na to ChatGPT alebo iného AI asistenta?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Nie. V dashboarde je chat, ktorý odpovedá len z vašich dokumentov. Odpoveď píše lokálny model na našom serveri v EÚ (Slovensko), pri každej odpovedi sú zdroje a neoverené hodnoty sú označené. ChatGPT ani Claude na to nepotrebujete."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Čo s nahrávkou z návštevy u lekára?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Textový prepis nahrávky (súbor .txt alebo .md s rečníkmi a časmi) dajte do priečinka Inbox. Zaradí sa ako „Prepis návštevy“ podľa dátumu v názve súboru. Hodnoty povedané nahlas sú vždy neoverené, kým ich nepotvrdíte, a vytlačená hodnota z dokumentu má prednosť."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Viem si stiahnuť alebo vymazať všetky svoje údaje?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Áno. V dashboarde si všetky údaje kedykoľvek stiahnete ako jeden ZIP súbor. Originály a prepisy máte aj tak vo svojom Google Drive. Ak chcete údaje vymazať z nášho servera, napíšte nám; vymažeme ich do 30 dní."
         }
       },
       {

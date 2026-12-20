@@ -767,7 +767,7 @@ def test_faq_json_ld_equals_the_visible_faq_of_the_site(on, site):
     visible = [(q, " ".join(parts)) for q, parts in parser.items]
     faq = next(i for i in _ld(html) if i["@type"] == "FAQPage")
     structured = [(q["name"], q["acceptedAnswer"]["text"]) for q in faq["mainEntity"]]
-    assert len(visible) == 16
+    assert len(visible) == 19
     assert visible == structured
 
 

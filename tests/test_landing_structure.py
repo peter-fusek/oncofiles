@@ -327,7 +327,7 @@ def _faq_json_ld() -> list[tuple[str, str]]:
 
 def test_faq_json_ld_equals_the_visible_faq():
     visible, structured = _visible_faq(), _faq_json_ld()
-    assert len(visible) == 16
+    assert len(visible) == 19
     assert visible == structured
 
 
@@ -357,7 +357,7 @@ def test_faq_keeps_every_question_of_both_earlier_lists():
         assert q in questions, q
     start = LANDING.index('<div class="faq">')
     faq = LANDING[start : LANDING.index("<!-- /faq -->", start)]
-    assert faq.count("<details") == 16 == faq.count("<summary>")
+    assert faq.count("<details") == 19 == faq.count("<summary>")
     assert len(re.findall(r"\sdata-sk=", faq)) == len(re.findall(r"\sdata-en=", faq))
     # one answer (the Claude.ai address + the Claude Code command, #1172): SK, EN, shown text
     assert html.unescape(faq).count("oncofiles.com/mcp") == 6
@@ -630,10 +630,10 @@ def test_email_section_is_a_step_of_how_it_works():
     tag = LANDING[LANDING.rindex("<", 0, _at("email")) : LANDING.index(">", _at("email"))]
     assert tag == '<section class="block" id="email"'
     assert re.search(r"<h3\b", block) and not re.search(r"<h2\b", block)
-    # the steps stay numbered 1..5 in page order
+    # the steps stay numbered 1..6 in page order
     chapter = LANDING[_at("how-it-works") : _at("setup")]
     steps = re.findall(r'<span class="step-n">.*?</span> (\d)</span>', chapter)
-    ids = ["folder", "email", "reading", "provenance", "vision"]
+    ids = ["folder", "email", "reading", "provenance", "more-than-labs", "vision"]
     assert steps == [str(ids.index(name) + True) for name in ids]
 
 
