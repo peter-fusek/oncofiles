@@ -54,6 +54,7 @@ _STUBS = [
     "loadAppleHealth",
     "loadWithings",
     "loadSources",
+    "syncVisitBrief",
     "loadExerciseProgram",
     "loadGenetics",
     "loadArtifacts",

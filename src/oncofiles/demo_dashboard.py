@@ -18,6 +18,7 @@ for every API path the dashboard calls an answer of the same shape:
     builder_keys ~ GET /api/builder-keys   (#1386, one invented key + legacy token)
     apple_health ~ GET /api/apple-health   (#1305, invented import state, never a token)
     exercise_program ~ GET /api/exercise-program   (#1353, an invented program)
+    visit_brief      ~ GET /api/visit-brief        (#1258, an invented brief)
     genetics   ~ GET /api/genetics   (#1459, invented consumer DNA test results)
     artifacts  ~ GET /api/artifacts   (#1408, two invented registered artifacts)
     gmail_labels ~ GET /api/gmail/labels   (#1318, invented labels, "Zdravie" chosen)
@@ -905,6 +906,194 @@ def _artifacts_demo() -> dict:
     }
 
 
+# #1258: the demo twin of GET /api/visit-brief (invented, 2027). "Today" is
+# 10 Apr 2027; the last visit is the invented discharge of 28 Jan 2027 (doc 7),
+# so the window starts on 29 Jan. Built from the showcase rows without the
+# store or ``source_refs.build``; a test keeps its keys equal to the real
+# route's answer (``tests/test_1258_visit_brief_card.py``).
+_BRIEF_TODAY = "2027-04-10"
+_BRIEF_VISIT = ("2027-01-28", 7)
+_BRIEF_START = "2027-01-29"
+_BRIEF_DOCS = (  # (id, date, category, received)
+    (9, "2027-04-06", "prescription", "2027-04-07"),
+    (6, "2027-04-02", "report", "2027-04-03"),
+    (4, "2027-03-17", "labs", "2027-03-17"),
+    (3, "2027-03-10", "labs", "2027-03-10"),
+    (5, "2027-02-20", "imaging", "2027-02-21"),
+    (2, "2027-02-11", "labs", "2027-02-11"),
+)
+_BRIEF_STATE = {"machine": "machine", "human": "verified", "unverified": "unverified"}
+_BRIEF_QUESTIONS = (
+    (
+        "Q-01",
+        "Krvný obraz",
+        "Blood count",
+        "Čo znamená, že leukocyty z 9. 2. boli bližšie k dolnej hranici?",
+        "What does it mean that the white cells of 9 Feb were close to the lower limit?",
+        "2027-04-08",
+        [2],
+    ),
+    (
+        "Q-02",
+        "Ďalší postup",
+        "Next steps",
+        "Kedy presne je kontrola, ktorú správa z 2. 4. odporúča o 3 týždne?",
+        "When exactly is the follow-up the report of 2 Apr advises in 3 weeks?",
+        "2027-04-08",
+        [6],
+    ),
+)
+
+
+def _brief_ref(
+    doc_id: int,
+    category: str,
+    date: str,
+    *,
+    date_kind: str = "document",
+    page: int | None = None,
+    verification: str | None = None,
+) -> dict:
+    from oncofiles import source_refs, vocab
+    from oncofiles.fact_labels import verification_label
+
+    ref = {key: None for key in source_refs.SOURCE_KEYS}
+    ref.update(
+        document_id=doc_id, category=category, date=date, date_kind=date_kind,
+        date_precision="day", page=page,
+        label={lang: vocab.label("document_category", category, lang) for lang in ("sk", "en")},
+        verification=verification,
+        verification_label=verification_label(verification, None) if verification else None,
+        dashboard_url=source_refs.dashboard_url(doc_id, page, demo=True),
+    )  # fmt: skip
+    return ref
+
+
+def _brief_label(category: str) -> dict:
+    from oncofiles import vocab
+
+    return {lang: vocab.label("document_category", category, lang) for lang in ("sk", "en")}
+
+
+def _visit_brief_demo() -> dict:
+    """The demo twin of GET /api/visit-brief (see the block comment above)."""
+    from oncofiles.demo_data import showcase
+    from oncofiles.tools.visit_brief import NOTE, NOTE_SK
+
+    docs_by_cat: dict[str, list[dict]] = {}
+    for doc_id, day, cat, received in _BRIEF_DOCS:
+        docs_by_cat.setdefault(cat, []).append({
+            "document_id": doc_id,
+            "date": day,
+            "date_precision": "day",
+            "received": received,
+            "new_by": "document_date",
+            "source_ref": _brief_ref(doc_id, cat, day),
+        })  # fmt: skip
+    by_category = [
+        {"category": cat, "label": _brief_label(cat), "count": len(items), "omitted": 0,
+         "documents": items}
+        for cat, items in sorted(docs_by_cat.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    ]  # fmt: skip
+
+    def point(series: dict, p: dict) -> dict:
+        verification = _BRIEF_STATE.get(p["state"], "machine")
+        return {
+            "at": p["date"],
+            "value": p["value"],
+            "unit": series["unit"],
+            "original": f"{series['code']} {p['value_text']} {series['unit']}",
+            "ref": [series["low"], series["high"]],
+            "flag": None,
+            "flag_source": None,
+            "verification": verification,
+            "unverified": verification == "unverified",
+            "fact_id": None,
+            "source_ref": _brief_ref(p["doc"], "labs", p["date"], date_kind="sample",
+                                     page=p.get("page"), verification=verification),
+            "unit_source": "printed",
+        }  # fmt: skip
+
+    codes = []
+    for series in showcase()["series"]:
+        pts = sorted(series["points"], key=lambda p: p["date"], reverse=True)
+        after = [p for p in pts if p["date"] >= _BRIEF_START]
+        before = [p for p in pts if p["date"] < _BRIEF_START]
+        if not after:
+            continue
+        codes.append({
+            "code": series["code"],
+            "name_en": series["name_en"],
+            "name_sk": series["name_sk"],
+            "values": [point(series, p) for p in after[:5]],
+            "values_omitted": max(0, len(after) - 5),
+            "previous": point(series, before[0]) if before else None,
+        })  # fmt: skip
+
+    ct = _brief_ref(5, "imaging", "2027-02-20", date_kind="sample", page=1,
+                    verification="machine")  # fmt: skip
+    imaging = [{
+        "at": "2027-02-20",
+        "conclusion": "Stacionárny nález oproti predchádzajúcemu vyšetreniu.",
+        "conclusion_en": "Stable compared with the previous examination.",
+        "examination": "CT brucha a malej panvy",
+        "response_printed": None,
+        "verification": "machine",
+        "unverified": False,
+        "fact_id": None,
+        "source_ref": ct,
+    }]  # fmt: skip
+
+    questions = [{
+        "external_id": ext, "topic": topic, "topic_en": topic_en,
+        "question": q, "question_en": q_en, "answer": None, "status": "open",
+        "asked_date": asked,
+        "record_refs": {"document_ids": doc_ids, "facts": []},
+    } for ext, topic, topic_en, q, q_en, asked, doc_ids in _BRIEF_QUESTIONS]  # fmt: skip
+
+    visit_day, visit_doc = _BRIEF_VISIT
+    unverified = sum(1 for g in codes for p in g["values"] if p["unverified"])
+    return {
+        "today": _BRIEF_TODAY,
+        "since": visit_day,
+        "since_source": "last_visit",
+        "window_start": _BRIEF_START,
+        "last_visit": {
+            "at": visit_day,
+            "title": "Prepustenie z nemocnice",
+            "title_en": "Hospital discharge",
+            "source_ref": _brief_ref(
+                visit_doc, "discharge", visit_day, date_kind="event", page=1, verification="machine"
+            ),
+        },  # fmt: skip
+        "new_documents": {"count": len(_BRIEF_DOCS), "omitted": 0, "by_category": by_category},
+        "lab_values": {
+            "codes": codes,
+            "count": len(codes),
+            "omitted": 0,
+            "duplicates_hidden": 0,
+        },  # fmt: skip
+        "imaging_conclusions": {
+            "items": imaging,
+            "count": 1,
+            "omitted": 0,
+            "duplicates_hidden": 0,
+        },  # fmt: skip
+        "planned": {
+            "items": [],
+            "count": 0,
+            "omitted": 0,
+            "duplicates_hidden": 0,
+            "more_not_counted": False,
+        },  # fmt: skip
+        "needs_review": {"items": [], "count": 0, "omitted": 0},
+        "my_questions": questions,
+        "unverified_items": unverified,
+        "note": NOTE,
+        "note_sk": NOTE_SK,
+    }
+
+
 def _exercise_program_demo() -> dict:
     """The demo twin of GET /api/exercise-program (invented, 2027).
 
@@ -1191,6 +1380,9 @@ def build(showcase_documents: list[dict], version: str) -> dict:
         # program; confirming and correcting only explain themselves, reading
         # aloud works: it is local to the browser)
         "exercise_program": _exercise_program_demo(),
+        # #1258: the demo twin of GET /api/visit-brief (invented brief,
+        # "today" 10 Apr 2027; reading and printing work, nothing is sent)
+        "visit_brief": _visit_brief_demo(),
         # #1459: the demo twin of GET /api/genetics (invented results; the
         # card is read-only, so nothing to block)
         "genetics": _genetics_demo(),
