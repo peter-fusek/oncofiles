@@ -167,11 +167,18 @@ async def test_window_count_sees_only_caller_rows(two_db):
 
 
 async def test_json_each_over_another_table_sees_only_caller_rows(two_db):
-    out = await _run(
-        two_db,
+    sql = (
         "SELECT value AS patient_id FROM json_each("
-        "(SELECT json_group_array(patient_id) FROM documents))",
+        "(SELECT json_group_array(patient_id) FROM documents))"
     )
+    try:
+        out = await _run(two_db, sql)
+    except sqlite3.OperationalError as exc:
+        # #1537: an older SQLite (3.40) refuses the json_each table under the
+        # read-only scoped connection ("vtable constructor failed"): that
+        # fails closed, no row of another patient. Newer ones answer it.
+        assert "json_each" in str(exc)
+        return
     assert [r["patient_id"] for r in out["rows"]] == [PID_A] * N_A
 
 
