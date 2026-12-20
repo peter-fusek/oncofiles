@@ -10891,6 +10891,40 @@ async def api_exercise_program(request: Request) -> JSONResponse:
         return JSONResponse({"error": "internal error"}, status_code=500)
 
 
+@mcp.custom_route("/api/visit-brief", methods=["GET"])
+async def api_visit_brief(request: Request) -> JSONResponse:
+    """The visit brief for the dashboard card (#1258 phase 2).
+
+    The #867 ACL (``_dashboard_patient_or_refusal``: the caregiver, or an admin
+    / the operator for a named patient; unknown and foreign are the same 404).
+    Not in ``sharing.VIEWER_DASHBOARD_ROUTES``: a read-only viewer does not get
+    it (the brief carries the caregiver's own doctor questions). Body = the
+    ``visit_brief`` tool's answer (``tools.visit_brief.build_brief``); optional
+    ``since`` (YYYY-MM-DD) and ``institution`` query parameters, a bad value is
+    a 400 with the tool's error code. Read-only.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    from oncofiles.tools import visit_brief as visit_brief_tool
+
+    since = request.query_params.get("since") or None
+    institution = request.query_params.get("institution") or None
+    try:
+        out = await visit_brief_tool.build_brief(
+            db_inst, patient_id, since=since, institution=institution, include_questions=True
+        )
+    except Exception as exc:
+        logger.warning("API visit brief failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    status = 400 if "error" in out else 200
+    return JSONResponse(out, status_code=status, headers={"Cache-Control": "no-store"})
+
+
 @mcp.custom_route("/api/exercise-program/link", methods=["POST"])
 async def api_exercise_program_link(request: Request) -> JSONResponse:
     """The caregiver links one of the patient's videos (or transcripts) to an

@@ -502,6 +502,21 @@
  </div>
  </section>
 
+ <!-- #1258: one page to read (and print) before a doctor's visit: what is new since the last visit, facts only -->
+ <section class="panel brief-card" id="visit-brief-card" aria-labelledby="brief-title">
+ <div class="section-head">
+ <h2 id="brief-title" data-sk="Pred návštevou lekára" data-en="Before a doctor's visit">Pred návštevou lekára</h2>
+ </div>
+ <p class="section-lead" data-sk="Čo je nové od poslednej návštevy: nové dokumenty, hodnoty vedľa predchádzajúcich, závery vyšetrení a vaše otázky. Len to, čo je v záznamoch, každá položka so zdrojom; nič nehodnotí." data-en="What is new since the last visit: new documents, values next to the previous ones, examination conclusions and your questions. Only what the records hold, each item with its source; nothing is assessed.">Čo je nové od poslednej návštevy: nové dokumenty, hodnoty vedľa predchádzajúcich, závery vyšetrení a vaše otázky. Len to, čo je v záznamoch, každá položka so zdrojom; nič nehodnotí.</p>
+ <div class="brief-controls">
+ <label class="brief-since"><span data-sk="Od dátumu (nepovinné)" data-en="Since (optional)">Od dátumu (nepovinné)</span> <input type="date" id="brief-since"></label>
+ <button type="button" class="copy-btn" data-action="loadVisitBrief" data-sk="Zobraziť prehľad" data-en="Show the brief">Zobraziť prehľad</button>
+ <button type="button" class="copy-btn" id="brief-print-btn" data-action="printVisitBrief" hidden data-sk="Vytlačiť" data-en="Print">Vytlačiť</button>
+ </div>
+ <p id="brief-status" class="inbound-status" role="status" hidden></p>
+ <div id="brief-body" class="brief-body" hidden></div>
+ </section>
+
  <!-- #1353: the exercise program as the therapist said it (hidden while empty) -->
  <section class="panel exercise-card" id="exercise-card" hidden aria-labelledby="exercise-title">
  <div class="section-head">
