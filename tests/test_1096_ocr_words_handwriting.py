@@ -342,4 +342,6 @@ def test_compare_reports_handwriting_and_word_counts(vocab):
     assert res["vision"]["handwritten_doubtful_pages"] == 1
     assert res["words"] == {"word_flag_lines": 3, "word_agreement_on": False,
                             "word_overlap": 1.0, "mixed_script_words_today": 0,
-                            "mixed_script_words_new": 0}  # fmt: skip
+                            "mixed_script_words_new": 0, "script_retry_pages": 0,
+                            "script_mixed_before": 0, "script_mixed_after": 0,
+                            "script_seconds": 0.0}  # fmt: skip

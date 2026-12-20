@@ -136,7 +136,17 @@ ENUM_VALUES: dict[str, frozenset[str]] = {
     "sampling": frozenset({"greedy", "qwen"}),
     "reasoning_marker": frozenset({"on", "off"}),
     # the dry re-OCR compare's per-job prompt (#1059), mirrored from reocr.OCR_PROMPTS
-    "ocr_prompt": frozenset({"plain", "stamp", "handwriting", "stamp+handwriting"}),
+    "ocr_prompt": frozenset(
+        {
+            "plain",
+            "stamp",
+            "handwriting",
+            "stamp+handwriting",
+            "script",
+            "script-retry",
+            "script+script-retry",
+        }
+    ),
     # outreach CRM codes (#1175), mirrored from oncofiles.outreach (a test keeps them equal)
     "stage": frozenset(
         {"candidate", "proposed", "sent_waiting", "replied", "waiting_trigger", "closed"}

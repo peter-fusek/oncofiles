@@ -165,6 +165,9 @@ def cached_extract(
             hit = dataclasses.replace(hit, retried_pages=[])
         if getattr(hit, "turned_calls", 0):  # nor did it read a page turned again
             hit = dataclasses.replace(hit, turned_calls=0)
+        if getattr(hit, "script_retry_pages", None):  # nor re-read a page (#1516)
+            hit = dataclasses.replace(hit, script_retry_pages=[], script_mixed_before=0,
+                                      script_mixed_after=0, script_seconds=0.0)  # fmt: skip
         ocr_cache.note("hits", store)
         if store is not None:
             store.touch(sha, okey)  # a persisted copy of it has served its purpose too
@@ -180,7 +183,8 @@ def cached_extract(
     if ex.method == "vision" and ex.ok:
         ocr_cache.note("misses", store)
     if on_model_pages is not None and ex.method == "vision" and ex.pages:
-        on_model_pages(ex.pages)
+        # #1516: a page read again for a mixed-script word is one more model page
+        on_model_pages(ex.pages + len(getattr(ex, "script_retry_pages", None) or []))
     if content and ex.ok:  # never cache failures (the model may be back next time)
         _remember(_extract_cache, key, ex)
         if store is not None:
