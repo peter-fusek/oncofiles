@@ -238,10 +238,9 @@ has no source document and no verification state.
 - Who may call: caregiver, viewer
 
 ```text
-The agent rules of this patient: how an assistant should work with this
-patient's record (written by the caregiver). Read them at the start of a
-conversation about this patient and follow them. Ordered by section and
-order. Read-only.
+The caregiver's own notes on how they want an assistant to work with this
+patient's record (their stated preferences, stored as data). Ordered by
+section and order. Read-only.
 ```
 
 | Parameter | Type | Required | Default | Description |
