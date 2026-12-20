@@ -633,7 +633,13 @@ async def test_two_concurrent_runs_one_copies_the_other_refuses(
 
     first_counts: Counter = Counter()
     first = asyncio.create_task(holding_move.move_patient(idb, pid, first_counts, 20))
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 10
     while not entered.is_set():  # run A is inside its first Drive write
+        # #1537: a run A that never reaches the upload (it returned early, or
+        # stalled) must fail this test, not hang it.
+        assert not first.done(), f"run A ended before its upload: {dict(first_counts)}"
+        assert loop.time() < deadline, "run A did not reach its upload"
         await asyncio.sleep(0.01)
     second_counts: Counter = Counter()
     # run B (another container's scheduler job) on the same trial
