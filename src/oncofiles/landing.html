@@ -14,7 +14,7 @@
   <!-- Analytics only after opt-in consent (#700); see /consent.js -->
   <script src="/consent.js" defer></script>
   <title data-sk="Zdravomat – lekárske správy pre onkologických pacientov aj zdravých" data-en="Oncofiles – medical records for cancer patients and healthy people">Zdravomat – lekárske správy pre onkologických pacientov aj zdravých</title>
-  <meta name="description" data-sk="Lekárske správy a výsledky krvi usporiadané vo vašom Google Drive, čitateľné aj bez nás. Pri každej laboratórnej hodnote vidíte dátum odberu, správu, stranu a riadok. Skeny číta lokálny model na našom serveri v EÚ (Slovensko). Pýtajte sa AI asistenta v Claude alebo ChatGPT. Pre onkologických pacientov aj pre bežné nálezy." data-en="Your Google Drive folder of medical reports, organized and readable even without us. Every lab value has its sample date, source document, page and line. OCR runs on a local model on our own server, hosted in the EU (Slovakia). Ask in Claude or ChatGPT. For cancer patients and for everyday findings too." content="Lekárske správy a výsledky krvi usporiadané vo vašom Google Drive, čitateľné aj bez nás. Pri každej laboratórnej hodnote vidíte dátum odberu, správu, stranu a riadok. Skeny číta lokálny model na našom serveri v EÚ (Slovensko). Pýtajte sa AI asistenta v Claude alebo ChatGPT. Pre onkologických pacientov aj pre bežné nálezy.">
+  <meta name="description" data-sk="Lekárske správy a výsledky krvi usporiadané vo vašom Google Drive, čitateľné aj bez nás. Pri každej laboratórnej hodnote vidíte dátum odberu, správu, stranu a riadok. Skeny číta lokálny model na našom serveri v EÚ (Slovensko). Pýtajte sa priamo v Zdravomate alebo AI asistenta v Claude či ChatGPT. Pre onkologických pacientov aj pre bežné nálezy." data-en="Your Google Drive folder of medical reports, organized and readable even without us. Every lab value has its sample date, source document, page and line. OCR runs on a local model on our own server, hosted in the EU (Slovakia). Ask right in Oncofiles or in Claude or ChatGPT. For cancer patients and for everyday findings too." content="Lekárske správy a výsledky krvi usporiadané vo vašom Google Drive, čitateľné aj bez nás. Pri každej laboratórnej hodnote vidíte dátum odberu, správu, stranu a riadok. Skeny číta lokálny model na našom serveri v EÚ (Slovensko). Pýtajte sa priamo v Zdravomate alebo AI asistenta v Claude či ChatGPT. Pre onkologických pacientov aj pre bežné nálezy.">
   <meta property="og:title" content="Oncofiles – medical records for cancer patients and healthy people" data-sk="Zdravomat – lekárske správy pre onkologických pacientov aj zdravých" data-en="Oncofiles – medical records for cancer patients and healthy people">
   <meta property="og:description" content="Every lab value traced to its sample date, source document, page and line. Local OCR model on our own server, hosted in the EU (Slovakia). Works with Claude and ChatGPT via MCP." data-sk="Pri každej laboratórnej hodnote je dátum odberu, zdrojová správa, strana a riadok. Skeny číta lokálny model na našom serveri v EÚ (Slovensko). Funguje s Claude a ChatGPT." data-en="Every lab value traced to its sample date, source document, page and line. Local OCR model on our own server, hosted in the EU (Slovakia). Works with Claude and ChatGPT via MCP.">
   <meta property="og:type" content="website">
@@ -69,6 +69,12 @@
         "Never deletes files, only moves to trash",
         "Local OCR and classification model on own server hosted in the EU (Slovakia)",
         "Multiple patients and caregiver access",
+        "Chat in the dashboard that answers only from the patient's documents, on the local model",
+        "Diagnoses, biomarkers, treatment, procedures and imaging conclusions extracted automatically with their source",
+        "One-page brief before a doctor's visit: what is new since the last visit",
+        "Visit recording transcripts and rehabilitation videos as documents",
+        "Apple Health import",
+        "Download of all data as a ZIP",
         "Works with Claude and ChatGPT via MCP"
       ]
     },
@@ -179,6 +185,21 @@
           "@type": "Question",
           "name": "Can I self-host Oncofiles?",
           "acceptedAnswer": { "@type": "Answer", "text": "Yes. The code is open under the MIT license. You need Python 3.12+, your own Google API credentials and a local model with an OpenAI-compatible endpoint (for example LM Studio). Source code on GitHub: https://github.com/peter-fusek/oncofiles" }
+        },
+        {
+          "@type": "Question",
+          "name": "Do I need ChatGPT or another AI assistant?",
+          "acceptedAnswer": { "@type": "Answer", "text": "No. The dashboard has a chat that answers only from your documents. A local model on our own server in the EU (Slovakia) writes the answer, every answer lists its sources and unverified values are marked. You do not need ChatGPT or Claude for it." }
+        },
+        {
+          "@type": "Question",
+          "name": "What about a recording of a doctor's visit?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Put the text export of the recording (a .txt or .md file with speakers and times) into the Inbox folder. It is filed as a visit transcript by the date in its file name. Values said out loud are always unverified until you confirm them, and a printed value from a document wins." }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I download or delete all my data?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Yes. In the dashboard you can download all your data as one ZIP file at any time. The originals and transcripts are in your own Google Drive anyway. If you want your data deleted from our server, write to us; we delete it within 30 days." }
         },
         {
           "@type": "Question",
@@ -710,6 +731,20 @@
     .art-src li { display: flex; flex-wrap: wrap; gap: 4px 10px; padding: 6px 0; border-top: 1px solid #e2e8f0; }
     .art-src .lnk { color: #000059; text-decoration: underline; text-underline-offset: 2px; }
     .ok-m { color: #0b7373; } .ok-h { color: #3538cd; } .ok-u { color: #b54708; }
+    .app-chat .chat-q { margin: 0 0 0 auto; max-width: 80%; background: #000059; color: #fff; border-radius: 12px 12px 2px 12px; padding: 9px 12px; font-size: 0.9rem; }
+    .app-chat .chat-a { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px 12px 12px 2px; padding: 10px 12px; font-size: 0.9rem; }
+    .app-chat .chat-a > * + * { margin-top: 8px; }
+    .app-chat .chat-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .app-chat .chip { font-size: 0.75rem; border: 1px solid #cbd5e1; border-radius: 999px; padding: 2px 9px; color: #000059; }
+    .app-chat .chat-disc { font-size: 0.75rem; color: #475569; }
+    .brief-mock h4 { margin: 0 0 4px; font: 600 0.85rem/1.35 var(--num); }
+    .brief-mock p { margin: 0; font-size: 0.85rem; }
+    .brief-mock .bm-when { font-weight: 600; }
+    .bm-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    .bm-table td { border-top: 1px solid #e2e8f0; padding: 4px 8px 4px 0; }
+    .bm-table .bm-prev { color: #475569; }
+    .brief-mock .bm-line { border-bottom: 1px solid #94a3b8; height: 18px; }
+    .more-list li + li { margin-top: 10px; }
     @media (max-width: 520px) { .art-cards { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .art-cards .art-card:last-child { grid-column: 1 / -1; } }
 
     /* "Not only oncology": the movement-atlas showcase (#830). A real case of
@@ -1160,7 +1195,7 @@
       <div class="wrap chapter-head">
         <p class="chapter-label"><span class="num" aria-hidden="true">2</span><span data-sk="Príklady" data-en="Use cases">Príklady</span></p>
         <h2 data-sk="Ako to vyzerá v praxi" data-en="What you can do with it">Ako to vyzerá v praxi</h2>
-        <p class="lead" data-sk="Dve ukážky na vymyslených údajoch a jeden skutočný prípad." data-en="Two examples on invented data and one real case.">Dve ukážky na vymyslených údajoch a jeden skutočný prípad.</p>
+        <p class="lead" data-sk="Ukážky na vymyslených údajoch a jeden skutočný prípad." data-en="Examples on invented data and one real case.">Ukážky na vymyslených údajoch a jeden skutočný prípad.</p>
       </div>
 
       <!-- Ask in your own words: the processed folder inside an AI conversation.
@@ -1257,6 +1292,34 @@
            screenshot of a real patient's dashboard). Swap slot: replace the
            .art-mock div inside #artifact-shot with one <img> of the artifact run
            against the sandbox patient; keep the figcaption. -->
+      <!-- Chat inside Oncofiles (#1023): local model, answers only from the documents -->
+      <section class="block" id="chat-app">
+        <div class="wrap pad sep row flip">
+          <div class="row-head">
+            <p class="proof"><span data-sk="V dashboarde" data-en="In the dashboard">V dashboarde</span><span data-sk="bez ChatGPT a Claude" data-en="no ChatGPT or Claude needed">bez ChatGPT a Claude</span></p>
+            <h3 data-sk="Pýtajte sa priamo v Zdravomate" data-en="Ask right in Oncofiles">Pýtajte sa priamo v Zdravomate</h3>
+            <p data-sk="Nemáte ChatGPT ani Claude, alebo ich nechcete pripájať? V dashboarde je chat, ktorý odpovedá len z vašich dokumentov. Odpoveď píše lokálny model na našom serveri v EÚ, takže otázka ani odpoveď neodchádzajú do cloudu. Pri každej odpovedi sú zdroje, kliknutím sa otvorí dokument." data-en="No ChatGPT or Claude, or you do not want to connect them? The dashboard has a chat that answers only from your documents. A local model on our own server in the EU writes the answer, so neither the question nor the answer goes to a cloud. Every answer lists its sources; a click opens the document.">Nemáte ChatGPT ani Claude, alebo ich nechcete pripájať? V dashboarde je chat, ktorý odpovedá len z vašich dokumentov. Odpoveď píše lokálny model na našom serveri v EÚ, takže otázka ani odpoveď neodchádzajú do cloudu. Pri každej odpovedi sú zdroje, kliknutím sa otvorí dokument.</p>
+          </div>
+          <figure class="artifact-shot">
+          <div class="art-mock app-chat" role="img" aria-label="Ukážka chatu v Zdravomate s vymyslenou pacientkou" data-sk-label="Ukážka chatu v Zdravomate s vymyslenou pacientkou" data-en-label="Example of the chat in Oncofiles with an invented patient">
+            <div class="art-bar"><b data-sk="Chat · Jana Testová" data-en="Chat · Jane Doe">Chat · Jana Testová</b><span class="art-tag" data-sk="Odpovedá len z dokumentov" data-en="Answers only from the documents">Odpovedá len z dokumentov</span></div>
+            <div class="art-body">
+              <p class="chat-q" data-sk="Aký bol hemoglobín pri poslednom odbere?" data-en="What was the haemoglobin at the last sample?">Aký bol hemoglobín pri poslednom odbere?</p>
+              <div class="chat-a">
+                <p data-sk="Hemoglobín z odberu 15. 3. 2027 je 131 g/L (rozsah laboratória 120–160 g/L). Predtým, 9. 3. 2027, bol 119 g/L." data-en="Haemoglobin from the sample of 15 Mar 2027 is 131 g/L (the lab&#x27;s range 120–160 g/L). Before that, on 9 Mar 2027, it was 119 g/L.">Hemoglobín z odberu 15. 3. 2027 je 131 g/L (rozsah laboratória 120–160 g/L). Predtým, 9. 3. 2027, bol 119 g/L.</p>
+                <p class="chat-chips"><span class="chip" data-sk="Lab. výsledok 17. 3. 2027 · s. 1" data-en="Lab report 17 Mar 2027 · p. 1">Lab. výsledok 17. 3. 2027 · s. 1</span><span class="chip" data-sk="Lab. výsledok 10. 3. 2027 · s. 1" data-en="Lab report 10 Mar 2027 · p. 1">Lab. výsledok 10. 3. 2027 · s. 1</span></p>
+                <p class="chat-disc" data-sk="Informácie z vašich dokumentov, nie lekárska rada." data-en="Information from your documents, not medical advice.">Informácie z vašich dokumentov, nie lekárska rada.</p>
+              </div>
+            </div>
+          </div>
+          <figcaption data-sk="Ukážka s vymyslenou pacientkou. Rovnaký chat si môžete vyskúšať v ukážke bez prihlásenia." data-en="Example with an invented patient. You can try the same chat in the demo without signing in.">Ukážka s vymyslenou pacientkou. Rovnaký chat si môžete vyskúšať v ukážke bez prihlásenia.</figcaption>
+        </figure>
+          <div class="row-foot">
+            <p class="lede-note" data-sk="Neoverené hodnoty chat označí. Na otázky o iných ľuďoch neodpovedá. Rozhovory si môžete znova otvoriť alebo zmazať." data-en="The chat marks unverified values. It does not answer questions about other people. You can reopen or delete your conversations.">Neoverené hodnoty chat označí. Na otázky o iných ľuďoch neodpovedá. Rozhovory si môžete znova otvoriť alebo zmazať.</p>
+          </div>
+        </div>
+      </section>
+
       <section class="block" id="dashboard">
         <div class="wrap pad sep row flip">
           <div class="row-head">
@@ -1322,6 +1385,33 @@
         </div>
         </div>
       </section>
+
+      <!-- Visit brief (#1258): what is new since the last visit, on one printable page -->
+      <section class="block" id="visit-brief">
+        <div class="wrap pad sep row flip">
+          <div class="row-head">
+            <p class="proof"><span data-sk="Pred kontrolou" data-en="Before a check-up">Pred kontrolou</span><span data-sk="jedna strana A4" data-en="one A4 page">jedna strana A4</span></p>
+            <h3 data-sk="Pred návštevou lekára na jednej strane" data-en="Before a doctor&#x27;s visit, on one page">Pred návštevou lekára na jednej strane</h3>
+            <p data-sk="Čo je nové od poslednej návštevy: nové dokumenty, výsledky vedľa predchádzajúcich hodnôt, závery vyšetrení, plánované termíny a vaše otázky na lekára. Prehľad nájdete v dashboarde, vytlačíte ho na jednu stranu a rovnaký prehľad si vypýtate aj v Claude alebo ChatGPT." data-en="What is new since the last visit: new documents, results next to the previous values, examination conclusions, planned dates and your questions for the doctor. The brief is in the dashboard, prints on one page, and you can ask Claude or ChatGPT for the same brief.">Čo je nové od poslednej návštevy: nové dokumenty, výsledky vedľa predchádzajúcich hodnôt, závery vyšetrení, plánované termíny a vaše otázky na lekára. Prehľad nájdete v dashboarde, vytlačíte ho na jednu stranu a rovnaký prehľad si vypýtate aj v Claude alebo ChatGPT.</p>
+          </div>
+          <figure class="artifact-shot">
+          <div class="art-mock brief-mock" role="img" aria-label="Ukážka prehľadu pred návštevou lekára s vymyslenou pacientkou" data-sk-label="Ukážka prehľadu pred návštevou lekára s vymyslenou pacientkou" data-en-label="Example of the before-the-visit brief with an invented patient">
+            <div class="art-bar"><b data-sk="Pred návštevou lekára · Jana Testová" data-en="Before a doctor&#x27;s visit · Jane Doe">Pred návštevou lekára · Jana Testová</b><span class="art-tag" data-sk="Vytlačiť" data-en="Print">Vytlačiť</span></div>
+            <div class="art-body">
+              <p class="bm-when" data-sk="Od poslednej návštevy: 28. 1. 2027 (prepustenie z nemocnice)" data-en="Since the last visit: 28 Jan 2027 (hospital discharge)">Od poslednej návštevy: 28. 1. 2027 (prepustenie z nemocnice)</p>
+              <div><h4 data-sk="Nové dokumenty (6)" data-en="New documents (6)">Nové dokumenty (6)</h4><p data-sk="Laboratórne výsledky 3 · Zobrazovanie 1 · Lekárske správy 1 · Recepty 1" data-en="Lab results 3 · Imaging 1 · Doctors&#x27; reports 1 · Prescriptions 1">Laboratórne výsledky 3 · Zobrazovanie 1 · Lekárske správy 1 · Recepty 1</p></div>
+              <div><h4 data-sk="Hodnoty vedľa predchádzajúcich" data-en="Values next to the previous ones">Hodnoty vedľa predchádzajúcich</h4>
+                <table class="bm-table"><tr><td data-sk="Hemoglobín" data-en="Haemoglobin">Hemoglobín</td><td>131 g/L</td><td class="bm-prev" data-sk="predtým 138 g/L" data-en="before 138 g/L">predtým 138 g/L</td></tr><tr><td data-sk="Leukocyty" data-en="White cells">Leukocyty</td><td data-sk="6,3 ×10⁹/L" data-en="6.3 ×10⁹/L">6,3 ×10⁹/L</td><td class="bm-prev" data-sk="predtým 6,1" data-en="before 6.1">predtým 6,1</td></tr><tr><td>CEA</td><td class="ok-u" data-sk="2,7 µg/L ○ neoverené" data-en="2.7 µg/L ○ unverified">2,7 µg/L ○ neoverené</td><td class="bm-prev" data-sk="predtým 3,1" data-en="before 3.1">predtým 3,1</td></tr></table></div>
+              <div><h4 data-sk="Moje otázky" data-en="My questions">Moje otázky</h4><p data-sk="1. Kedy presne je kontrola o 3 týždne?" data-en="1. When exactly is the follow-up in 3 weeks?">1. Kedy presne je kontrola o 3 týždne?</p><p class="bm-line" aria-hidden="true"></p></div>
+            </div>
+          </div>
+          <figcaption data-sk="Ukážka s vymyslenou pacientkou. Len fakty zo záznamov, každá položka so zdrojom." data-en="Example with an invented patient. Facts from the records only, each item with its source.">Ukážka s vymyslenou pacientkou. Len fakty zo záznamov, každá položka so zdrojom.</figcaption>
+        </figure>
+          <div class="row-foot">
+            <p class="lede-note" data-sk="Prehľad nič nehodnotí: hodnota stojí vedľa predchádzajúcej a príznaku laboratória, posúdenie patrí lekárovi." data-en="The brief assesses nothing: a value stands next to the previous one and the lab&#x27;s own flag; the assessment belongs to your doctor.">Prehľad nič nehodnotí: hodnota stojí vedľa predchádzajúcej a príznaku laboratória, posúdenie patrí lekárovi.</p>
+          </div>
+        </div>
+      </section>
     </section>
 
     <!-- Chapter 3: how it works, four steps. -->
@@ -1376,6 +1466,7 @@
           <h4 data-sk="Nie ste nikde viazaní. Kedykoľvek môžete prestať a odísť." data-en="No lock-in. Stop any time and walk away.">Nie ste nikde viazaní. Kedykoľvek môžete prestať a odísť.</h4>
           <p data-sk="Všetko je vo vašom vlastnom Google Drive: originály s jednotnými názvami a vedľa každého súboru textový prepis (.md) s textom prečítaným zo skenu alebo fotky a s údajmi o dokumente (dátum, nemocnica či ambulancia, typ, lekár, diagnózy, krátke zhrnutie). Keď Zdravomat odpojíte, všetko vo vašom priečinku zostane a prečítate to aj bez nás." data-en="Your data lives in your own Google Drive: the originals under standard names, and next to each one a .md transcript with the text read from the scan or photo and the document details (date, institution, type, doctor, diagnoses, a short summary). If you disconnect Oncofiles, all of it stays in your folder and stays readable without us.">Všetko je vo vašom vlastnom Google Drive: originály s jednotnými názvami a vedľa každého súboru textový prepis (.md) s textom prečítaným zo skenu alebo fotky a s údajmi o dokumente (dátum, nemocnica či ambulancia, typ, lekár, diagnózy, krátke zhrnutie). Keď Zdravomat odpojíte, všetko vo vašom priečinku zostane a prečítate to aj bez nás.</p>
           <p class="fine" data-sk="Tabuľka laboratórnych hodnôt so stavmi overenia je v našej databáze; text, z ktorého boli hodnoty prečítané, máte v Drive." data-en="The lab-value table with its verification states is kept in our database; the text the values were read from is in your Drive.">Tabuľka laboratórnych hodnôt so stavmi overenia je v našej databáze; text, z ktorého boli hodnoty prečítané, máte v Drive.</p>
+          <p class="fine" data-sk="Všetky údaje si kedykoľvek stiahnete z dashboardu ako jeden ZIP súbor. Ak chcete, aby sme ich vymazali, napíšte nám; vymažeme ich do 30 dní." data-en="You can download all your data from the dashboard as one ZIP file at any time. If you want us to delete it, write to us; we delete it within 30 days.">Všetky údaje si kedykoľvek stiahnete z dashboardu ako jeden ZIP súbor. Ak chcete, aby sme ich vymazali, napíšte nám; vymažeme ich do 30 dní.</p>
         </div>
           <div class="folder-more">
             <ul class="rules">
@@ -1579,11 +1670,33 @@ Nič sa nemaže, len presúva do koša.
       </section>
 
       <!-- Step 5: Oncofiles as the missing piece between your AI chat and your records -->
+
+      <!-- More than lab values: what else is read (automatic extraction, transcripts, videos, Apple Health) -->
+      <section class="block" id="more-than-labs">
+        <div class="wrap pad">
+          <div class="step-head">
+            <span class="step-n"><span class="sr-only" data-sk="Krok" data-en="Step">Krok</span> 5</span>
+            <div>
+              <h3 data-sk="Nielen laboratórne hodnoty" data-en="Not only lab values">Nielen laboratórne hodnoty</h3>
+              <p class="lead" data-sk="Čo ešte Zdravomat prečíta a zaradí?" data-en="What else does Oncofiles read and file?">Čo ešte Zdravomat prečíta a zaradí?</p>
+              <p data-sk="Rovnako ako pri krvných výsledkoch: všetko číta lokálny model na našom serveri a pri každej položke je zdroj a stav overenia." data-en="Just like blood results: the local model on our own server reads everything, and every item has its source and verification state.">Rovnako ako pri krvných výsledkoch: všetko číta lokálny model na našom serveri a pri každej položke je zdroj a stav overenia.</p>
+            </div>
+          </div>
+          <ul class="rules more-list">
+            <li><b data-sk="Diagnózy, liečba a zákroky." data-en="Diagnoses, treatment and procedures.">Diagnózy, liečba a zákroky.</b> <span data-sk="Diagnózy, biomarkery, cykly liečby, lieky a zákroky sa z nových správ čítajú automaticky, každý so stranou a stavom overenia." data-en="Diagnoses, biomarkers, treatment cycles, medicines and procedures are read from new reports automatically, each with its page and verification state.">Diagnózy, biomarkery, cykly liečby, lieky a zákroky sa z nových správ čítajú automaticky, každý so stranou a stavom overenia.</span></li>
+            <li><b data-sk="Závery CT a MR." data-en="CT and MRI conclusions.">Závery CT a MR.</b> <span data-sk="Záver rádiológa doslovne a veľkosti ložísk spolu s predchádzajúcou veľkosťou, ak ju správa uvádza." data-en="The radiologist&#x27;s conclusion word for word, and lesion sizes with the previous size when the report prints it.">Záver rádiológa doslovne a veľkosti ložísk spolu s predchádzajúcou veľkosťou, ak ju správa uvádza.</span></li>
+            <li><b data-sk="Nahrávky z návštev." data-en="Recordings of visits.">Nahrávky z návštev.</b> <span data-sk="Textový prepis nahrávky z ambulancie sa zaradí ako „Prepis návštevy“. Hodnoty povedané nahlas zostávajú neoverené, kým ich nepotvrdíte; vytlačená hodnota má vždy prednosť." data-en="The text export of a recording from the clinic is filed as a visit transcript. Values said out loud stay unverified until you confirm them; a printed value always wins.">Textový prepis nahrávky z ambulancie sa zaradí ako „Prepis návštevy“. Hodnoty povedané nahlas zostávajú neoverené, kým ich nepotvrdíte; vytlačená hodnota má vždy prednosť.</span></li>
+            <li><b data-sk="Videá z rehabilitácie." data-en="Rehabilitation videos.">Videá z rehabilitácie.</b> <span data-sk="Video cvičení z telefónu sa zaradí podľa dátumu nahrávky. Lokálny model opíše niekoľko záberov a prepíše, čo zaznelo. Nič nehodnotí." data-en="An exercise video from your phone is filed by its recording date. The local model describes a few frames and transcribes what was said. It assesses nothing.">Video cvičení z telefónu sa zaradí podľa dátumu nahrávky. Lokálny model opíše niekoľko záberov a prepíše, čo zaznelo. Nič nehodnotí.</span></li>
+            <li><b data-sk="Apple Health." data-en="Apple Health.">Apple Health.</b> <span data-sk="Nahrajte export z iPhonu, alebo nechajte telefón posielať údaje sám: kroky, spánok, váha, krvný tlak, pokojový pulz a saturácia kyslíkom." data-en="Upload the export from your iPhone, or let the phone send data by itself: steps, sleep, weight, blood pressure, resting heart rate and oxygen saturation.">Nahrajte export z iPhonu, alebo nechajte telefón posielať údaje sám: kroky, spánok, váha, krvný tlak, pokojový pulz a saturácia kyslíkom.</span></li>
+          </ul>
+        </div>
+      </section>
+
       <section class="block" id="vision">
         <div class="band">
         <div class="wrap pad">
           <div class="step-head">
-            <span class="step-n"><span class="sr-only" data-sk="Krok" data-en="Step">Krok</span> 5</span>
+            <span class="step-n"><span class="sr-only" data-sk="Krok" data-en="Step">Krok</span> 6</span>
             <div>
               <h3 data-sk="Pripojenie k Claude alebo ChatGPT" data-en="Your AI connects through MCP">Pripojenie k Claude alebo ChatGPT</h3>
               <p class="lead" data-sk="Váš AI asistent potom odpovedá z vašich dokumentov, nie z pamäti" data-en="Your AI assistant then answers from your documents, not from memory">Váš AI asistent potom odpovedá z vašich dokumentov, nie z pamäti</p>
@@ -1595,7 +1708,7 @@ Nič sa nemaže, len presúva do koša.
           <div class="pz pz-docs"><h4 data-sk="Vaše dokumenty vo vašom Drive" data-en="Your documents in your Drive">Vaše dokumenty vo vašom Drive</h4><p data-sk="Originály a prepisy .md zostávajú u vás. Odísť môžete kedykoľvek." data-en="Originals and .md transcripts stay with you. You can leave any time.">Originály a prepisy .md zostávajú u vás. Odísť môžete kedykoľvek.</p></div>
           <div class="pz pz-core"><h4 data-sk="Zdravomat" data-en="Oncofiles">Zdravomat</h4><p data-sk="vaše správy prečítané a roztriedené: každý údaj s dokumentom, stranou a stavom overenia" data-en="your reports read and filed: every fact with its document, page and verification state">vaše správy prečítané a roztriedené: každý údaj s dokumentom, stranou a stavom overenia</p></div>
           <div class="pz pz-std"><h4 data-sk="Zdravotnícke štandardy" data-en="Medical standards">Zdravotnícke štandardy</h4><p data-sk="Medzinárodné formáty FHIR R4 a kódy LOINC pre laboratórne hodnoty, aby sa údaje dali preniesť inam; ICD-10 pre diagnózy, ako pribúdajú." data-en="FHIR R4 and LOINC codes for lab values; ICD-10 for diagnoses as they are added.">Medzinárodné formáty FHIR R4 a kódy LOINC pre laboratórne hodnoty, aby sa údaje dali preniesť inam; ICD-10 pre diagnózy, ako pribúdajú.</p></div>
-          <div class="pz pz-hosp"><h4><span data-sk="Nemocnice a zdravotné aplikácie" data-en="Hospitals and health apps">Nemocnice a zdravotné aplikácie</span><span class="pz-chip" data-sk="plánujeme" data-en="roadmap">plánujeme</span></h4><p data-sk="Prepojenie cez FHIR R4 a EHDS a údaje zo zariadení. Zatiaľ nie je pripojená žiadna nemocnica ani aplikácia." data-en="Connections via FHIR R4 and EHDS, plus data from devices. No hospital or app is connected yet.">Prepojenie cez FHIR R4 a EHDS a údaje zo zariadení. Zatiaľ nie je pripojená žiadna nemocnica ani aplikácia.</p></div>
+          <div class="pz pz-hosp"><h4><span data-sk="Nemocnice a zdravotné aplikácie" data-en="Hospitals and health apps">Nemocnice a zdravotné aplikácie</span><span class="pz-chip" data-sk="plánujeme" data-en="roadmap">plánujeme</span></h4><p data-sk="Prepojenie cez FHIR R4 a EHDS a ďalšie zariadenia. Zatiaľ nie je pripojená žiadna nemocnica; zo zdravotných aplikácií funguje Apple Health." data-en="Connections via FHIR R4 and EHDS, plus more devices. No hospital is connected yet; of the health apps, Apple Health works today.">Prepojenie cez FHIR R4 a EHDS a ďalšie zariadenia. Zatiaľ nie je pripojená žiadna nemocnica; zo zdravotných aplikácií funguje Apple Health.</p></div>
         </div>
           <p class="vz-note"><a href="#roadmap" data-sk="Čo funguje dnes a čo plánujeme" data-en="What works today and what is planned">Čo funguje dnes a čo plánujeme</a></p>
         </div>
@@ -1615,7 +1728,7 @@ Nič sa nemaže, len presúva do koša.
               <span class="step-n" aria-hidden="true">1</span>
               <div>
                 <h3 data-sk="Dajte správy do Zdravomatu" data-en="Have your reports in Oncofiles">Dajte správy do Zdravomatu</h3>
-                <p><span data-sk="Prihláste sa cez Google a vyberte priečinok na Google Drive, v ktorom už správy máte." data-en="Sign in with Google and pick the Google Drive folder that already holds your documents.">Prihláste sa cez Google a vyberte priečinok na Google Drive, v ktorom už správy máte.</span> <a href="#join" data-sk="Ako sa prihlásiť" data-en="How to start">Ako sa prihlásiť</a></p>
+                <p><span data-sk="Prihláste sa cez Google a vyberte priečinok na Google Drive, v ktorom už správy máte. Ďalšie súbory nahráte priamo v dashboarde alebo ich pošlete e-mailom." data-en="Sign in with Google and pick the Google Drive folder that already holds your documents. Add more files right in the dashboard or send them by e-mail.">Prihláste sa cez Google a vyberte priečinok na Google Drive, v ktorom už správy máte. Ďalšie súbory nahráte priamo v dashboarde alebo ich pošlete e-mailom.</span> <a href="#join" data-sk="Ako sa prihlásiť" data-en="How to start">Ako sa prihlásiť</a></p>
               </div>
             </li>
             <li>
@@ -1765,6 +1878,12 @@ Nič sa nemaže, len presúva do koša.
               <li data-sk="Každá hodnota so zdrojovým dokumentom, stranou a presným textom, z ktorého pochádza" data-en="Every value with its source document, page and the exact text it came from">Každá hodnota so zdrojovým dokumentom, stranou a presným textom, z ktorého pochádza</li>
               <li data-sk="Pripojenie ku Claude a ChatGPT cez MCP (stav každej aplikácie je uvedený vyššie)" data-en="Connectors for Claude and ChatGPT via MCP (each client's status is shown above)">Pripojenie ku Claude a ChatGPT cez MCP (stav každej aplikácie je uvedený vyššie)</li>
               <li data-sk="FHIR R4 (medzinárodný formát zdravotných záznamov): čítanie, vyhľadávanie a export všetkých záznamov pacienta" data-en="FHIR R4: read, search and export of a patient's full record">FHIR R4 (medzinárodný formát zdravotných záznamov): čítanie, vyhľadávanie a export všetkých záznamov pacienta</li>
+              <li data-sk="Chat v dashboarde, ktorý odpovedá len z vašich dokumentov, na lokálnom modeli" data-en="A chat in the dashboard that answers only from your documents, on the local model">Chat v dashboarde, ktorý odpovedá len z vašich dokumentov, na lokálnom modeli</li>
+              <li data-sk="Diagnózy, biomarkery, liečba, zákroky a závery vyšetrení ako fakty so zdrojom, automaticky z nových správ" data-en="Diagnoses, biomarkers, treatment, procedures and examination conclusions as facts with a source, automatically from new reports">Diagnózy, biomarkery, liečba, zákroky a závery vyšetrení ako fakty so zdrojom, automaticky z nových správ</li>
+              <li data-sk="Prehľad pred návštevou lekára: čo je nové od poslednej návštevy, na jednu stranu" data-en="A brief before a doctor&#x27;s visit: what is new since the last visit, on one page">Prehľad pred návštevou lekára: čo je nové od poslednej návštevy, na jednu stranu</li>
+              <li data-sk="Prepisy nahrávok z návštev a videá z rehabilitácie ako dokumenty" data-en="Visit recording transcripts and rehabilitation videos as documents">Prepisy nahrávok z návštev a videá z rehabilitácie ako dokumenty</li>
+              <li data-sk="Apple Health: import exportu z iPhonu alebo automatické posielanie z telefónu" data-en="Apple Health: import of the iPhone export or automatic sending from the phone">Apple Health: import exportu z iPhonu alebo automatické posielanie z telefónu</li>
+              <li data-sk="Stiahnutie všetkých údajov ako ZIP" data-en="Download of all data as a ZIP">Stiahnutie všetkých údajov ako ZIP</li>
               <li class="rm-note" data-sk="V prevádzke od novembra 2026: prihlásenie cez Google a výber vlastného priečinka na Drive." data-en="Live since November 2026: sign in with Google and pick your own Drive folder.">V prevádzke od novembra 2026: prihlásenie cez Google a výber vlastného priečinka na Drive.</li>
             </ul>
           </li>
@@ -1773,7 +1892,7 @@ Nič sa nemaže, len presúva do koša.
             <span class="rm-status" data-sk="Rozpracované" data-en="In progress">Rozpracované</span>
             <h4 data-sk="Na čom pracujeme" data-en="What we are building">Na čom pracujeme</h4>
             <ul>
-              <li data-sk="Diagnózy, liečba a návštevy ako fakty so zdrojom, rovnako ako laboratórne hodnoty" data-en="Diagnoses, treatments and visits as facts with a source, just like lab values">Diagnózy, liečba a návštevy ako fakty so zdrojom, rovnako ako laboratórne hodnoty</li>
+              <li data-sk="Cvičebný program z rehabilitácie tak, ako ho povedal terapeut, s potvrdením a úpravou dávok" data-en="The rehabilitation exercise program as the therapist said it, with confirming and correcting the doses">Cvičebný program z rehabilitácie tak, ako ho povedal terapeut, s potvrdením a úpravou dávok</li>
               <li data-sk="Prepojenie s nemocničnými systémami cez FHIR R4 a európsky priestor zdravotných údajov (EHDS)" data-en="Connection to hospital systems via FHIR R4 and the European Health Data Space (EHDS)">Prepojenie s nemocničnými systémami cez FHIR R4 a európsky priestor zdravotných údajov (EHDS)</li>
               <li class="rm-note" data-sk="Návrh prepojenia je hotový; žiadna nemocnica zatiaľ pripojená nie je." data-en="The design is done; no hospital is connected yet.">Návrh prepojenia je hotový; žiadna nemocnica zatiaľ pripojená nie je.</li>
             </ul>
@@ -1783,7 +1902,7 @@ Nič sa nemaže, len presúva do koša.
             <span class="rm-status" data-sk="Plánujeme" data-en="Planned">Plánujeme</span>
             <h4 data-sk="Čo príde neskôr" data-en="What comes later">Čo príde neskôr</h4>
             <ul>
-              <li data-sk="Osobné zdravotné údaje zo zariadení a platforiem: najprv Withings, potom Apple Health, Google Health Connect, Garmin, Strava a ďalšie" data-en="Personal health data from devices and platforms: Withings first, then Apple Health, Google Health Connect, Garmin, Strava and more to come">Osobné zdravotné údaje zo zariadení a platforiem: najprv Withings, potom Apple Health, Google Health Connect, Garmin, Strava a ďalšie</li>
+              <li data-sk="Ďalšie zariadenia a platformy: Withings, Google Health Connect a Garmin" data-en="More devices and platforms: Withings, Google Health Connect and Garmin">Ďalšie zariadenia a platformy: Withings, Google Health Connect a Garmin</li>
               <li data-sk="Gmail a Kalendár (po Drive; synchronizácia je zatiaľ pozastavená)" data-en="Gmail and Calendar (after Drive; sync is paused for now)">Gmail a Kalendár (po Drive; synchronizácia je zatiaľ pozastavená)</li>
               <li data-sk="Rozpoznanie viacerých dokumentov v jednom PDF" data-en="Detecting several documents inside one PDF">Rozpoznanie viacerých dokumentov v jednom PDF</li>
               <li data-sk="Lepšie čítanie starých rukou písaných záznamov" data-en="Better reading of old handwritten records">Lepšie čítanie starých rukou písaných záznamov</li>
@@ -1856,6 +1975,18 @@ Nič sa nemaže, len presúva do koša.
           <details>
             <summary><h4 data-sk="Môžem si to prevádzkovať na vlastnom serveri?" data-en="Can I self-host Oncofiles?">Môžem si to prevádzkovať na vlastnom serveri?</h4></summary>
             <div class="a"><p><span data-sk="Áno. Zdravomat je slovenská verzia služby Oncofiles, ktorej kód je otvorený pod licenciou MIT. Potrebujete Python 3.12+, vlastné prístupové údaje ku Google API a lokálny model s rozhraním kompatibilným s OpenAI (napríklad LM Studio)." data-en="Yes. The code is open under the MIT license. You need Python 3.12+, your own Google API credentials and a local model with an OpenAI-compatible endpoint (for example LM Studio).">Áno. Zdravomat je slovenská verzia služby Oncofiles, ktorej kód je otvorený pod licenciou MIT. Potrebujete Python 3.12+, vlastné prístupové údaje ku Google API a lokálny model s rozhraním kompatibilným s OpenAI (napríklad LM Studio).</span> <a href="https://github.com/peter-fusek/oncofiles" rel="noreferrer noopener" data-sk="Zdrojový kód na GitHube" data-en="Source code on GitHub">Zdrojový kód na GitHube</a></p></div>
+          </details>
+          <details>
+            <summary><h4 data-sk="Potrebujem na to ChatGPT alebo iného AI asistenta?" data-en="Do I need ChatGPT or another AI assistant?">Potrebujem na to ChatGPT alebo iného AI asistenta?</h4></summary>
+            <div class="a"><p data-sk="Nie. V dashboarde je chat, ktorý odpovedá len z vašich dokumentov. Odpoveď píše lokálny model na našom serveri v EÚ (Slovensko), pri každej odpovedi sú zdroje a neoverené hodnoty sú označené. ChatGPT ani Claude na to nepotrebujete." data-en="No. The dashboard has a chat that answers only from your documents. A local model on our own server in the EU (Slovakia) writes the answer, every answer lists its sources and unverified values are marked. You do not need ChatGPT or Claude for it.">Nie. V dashboarde je chat, ktorý odpovedá len z vašich dokumentov. Odpoveď píše lokálny model na našom serveri v EÚ (Slovensko), pri každej odpovedi sú zdroje a neoverené hodnoty sú označené. ChatGPT ani Claude na to nepotrebujete.</p></div>
+          </details>
+          <details>
+            <summary><h4 data-sk="Čo s nahrávkou z návštevy u lekára?" data-en="What about a recording of a doctor&#x27;s visit?">Čo s nahrávkou z návštevy u lekára?</h4></summary>
+            <div class="a"><p data-sk="Textový prepis nahrávky (súbor .txt alebo .md s rečníkmi a časmi) dajte do priečinka Inbox. Zaradí sa ako „Prepis návštevy“ podľa dátumu v názve súboru. Hodnoty povedané nahlas sú vždy neoverené, kým ich nepotvrdíte, a vytlačená hodnota z dokumentu má prednosť." data-en="Put the text export of the recording (a .txt or .md file with speakers and times) into the Inbox folder. It is filed as a visit transcript by the date in its file name. Values said out loud are always unverified until you confirm them, and a printed value from a document wins.">Textový prepis nahrávky (súbor .txt alebo .md s rečníkmi a časmi) dajte do priečinka Inbox. Zaradí sa ako „Prepis návštevy“ podľa dátumu v názve súboru. Hodnoty povedané nahlas sú vždy neoverené, kým ich nepotvrdíte, a vytlačená hodnota z dokumentu má prednosť.</p></div>
+          </details>
+          <details>
+            <summary><h4 data-sk="Viem si stiahnuť alebo vymazať všetky svoje údaje?" data-en="Can I download or delete all my data?">Viem si stiahnuť alebo vymazať všetky svoje údaje?</h4></summary>
+            <div class="a"><p data-sk="Áno. V dashboarde si všetky údaje kedykoľvek stiahnete ako jeden ZIP súbor. Originály a prepisy máte aj tak vo svojom Google Drive. Ak chcete údaje vymazať z nášho servera, napíšte nám; vymažeme ich do 30 dní." data-en="Yes. In the dashboard you can download all your data as one ZIP file at any time. The originals and transcripts are in your own Google Drive anyway. If you want your data deleted from our server, write to us; we delete it within 30 days.">Áno. V dashboarde si všetky údaje kedykoľvek stiahnete ako jeden ZIP súbor. Originály a prepisy máte aj tak vo svojom Google Drive. Ak chcete údaje vymazať z nášho servera, napíšte nám; vymažeme ich do 30 dní.</p></div>
           </details>
           <details>
             <summary><h4 data-sk="Funguje to aj bez onkologickej diagnózy?" data-en="Is Oncofiles only for oncology patients?">Funguje to aj bez onkologickej diagnózy?</h4></summary>

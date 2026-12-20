@@ -3618,6 +3618,14 @@ async def llms_txt(request: Request) -> HTMLResponse:
         f"- Every lab value carries its sample date, source document, page and line, and a\n"
         f"  verification state: machine-verified, unverified or confirmed in review.\n"
         f"- FHIR R4: read, search and export of a patient's record.\n"
+        f"- A chat in the dashboard answers only from the patient's documents, with\n"
+        f"  sources, on the same local model; no ChatGPT or Claude needed.\n"
+        f"- Diagnoses, biomarkers, treatment, procedures and imaging conclusions are read\n"
+        f"  from new reports automatically, each with its source and verification state.\n"
+        f"- A one-page brief before a doctor's visit: what is new since the last visit.\n"
+        f"- Visit recording transcripts and rehabilitation videos are filed as documents;\n"
+        f"  values said out loud stay unverified.\n"
+        f"- Apple Health import; download of all data as a ZIP.\n"
         f"- Several patients per account; a caregiver sees only the patients assigned\n"
         f"  to them.\n"
         f"- Free up to 500 documents per patient.\n"
@@ -3726,6 +3734,14 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
         f"  a stav overenia: overené strojom, neoverené alebo potvrdené pri kontrole.\n"
         f"- FHIR R4 (medzinárodný formát zdravotných záznamov): čítanie, vyhľadávanie\n"
         f"  a export záznamov pacienta.\n"
+        f"- Chat v dashboarde odpovedá len z dokumentov pacienta, so zdrojmi, na tom istom\n"
+        f"  lokálnom modeli; ChatGPT ani Claude na to netreba.\n"
+        f"- Diagnózy, biomarkery, liečba, zákroky a závery vyšetrení sa z nových správ čítajú\n"
+        f"  automaticky, každá položka so zdrojom a stavom overenia.\n"
+        f"- Prehľad pred návštevou lekára na jednu stranu: čo je nové od poslednej návštevy.\n"
+        f"- Prepisy nahrávok z návštev a videá z rehabilitácie sa zaradia ako dokumenty;\n"
+        f"  hodnoty povedané nahlas zostávajú neoverené.\n"
+        f"- Import z Apple Health; stiahnutie všetkých údajov ako ZIP.\n"
         f"- Viac pacientov pod jedným účtom; kto sa o pacienta stará, vidí len pacientov,\n"
         f"  ku ktorým má prístup.\n"
         f"\n"
@@ -10873,6 +10889,40 @@ async def api_exercise_program(request: Request) -> JSONResponse:
     except Exception as exc:
         logger.warning("API exercise program failed (%s)", type(exc).__name__)
         return JSONResponse({"error": "internal error"}, status_code=500)
+
+
+@mcp.custom_route("/api/visit-brief", methods=["GET"])
+async def api_visit_brief(request: Request) -> JSONResponse:
+    """The visit brief for the dashboard card (#1258 phase 2).
+
+    The #867 ACL (``_dashboard_patient_or_refusal``: the caregiver, or an admin
+    / the operator for a named patient; unknown and foreign are the same 404).
+    Not in ``sharing.VIEWER_DASHBOARD_ROUTES``: a read-only viewer does not get
+    it (the brief carries the caregiver's own doctor questions). Body = the
+    ``visit_brief`` tool's answer (``tools.visit_brief.build_brief``); optional
+    ``since`` (YYYY-MM-DD) and ``institution`` query parameters, a bad value is
+    a 400 with the tool's error code. Read-only.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    from oncofiles.tools import visit_brief as visit_brief_tool
+
+    since = request.query_params.get("since") or None
+    institution = request.query_params.get("institution") or None
+    try:
+        out = await visit_brief_tool.build_brief(
+            db_inst, patient_id, since=since, institution=institution, include_questions=True
+        )
+    except Exception as exc:
+        logger.warning("API visit brief failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    status = 400 if "error" in out else 200
+    return JSONResponse(out, status_code=status, headers={"Cache-Control": "no-store"})
 
 
 @mcp.custom_route("/api/exercise-program/link", methods=["POST"])

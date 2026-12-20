@@ -1878,6 +1878,7 @@
       if (path === '/api/builder-keys') return d.builder_keys;  // #1386: invented keys, never a secret
       if (path === '/api/apple-health') return d.apple_health;  // #1305: invented import state
       if (path === '/api/exercise-program') return d.exercise_program;  // #1353: invented program
+      if (path === '/api/visit-brief') return d.visit_brief;  // #1258: invented brief
       if (path === '/api/genetics') return d.genetics;  // #1459: invented DNA test results
       if (path === '/api/artifacts') return d.artifacts;  // #1408: invented registered artifacts
       if (path === '/api/gmail/labels') return d.gmail_labels;  // #1318: invented labels
@@ -7692,6 +7693,380 @@
 
     function rerenderExercises() { renderExerciseProgram(exerciseData); }
 
+    // ── Visit brief (#1258) ──────────────────────────────────────────────
+    // GET /api/visit-brief[?since=YYYY-MM-DD]: the visit_brief tool's answer
+    // (what is new since the last visit, facts only, each item with its
+    // source_ref). Loaded only when the person asks (never by the 60 s
+    // refresh), caregiver and admin only (a #1173 viewer gets no card).
+    // "Vytlačiť" clones the card into #brief-print and prints one A4 page:
+    // the print stylesheet hides everything else and the source chips print
+    // as text. Values carry no judgement words; a generic flag and an
+    // unverified item say so in words and shape, never colour alone.
+    var briefData = null;
+    var briefFor = null;
+
+    function briefStatus(sk, en) {
+      var el = document.getElementById('brief-status');
+      if (!el) return;
+      if (!sk) { el.hidden = true; el.textContent = ''; return; }
+      setI18n(el, sk, en);
+      el.hidden = false;
+    }
+
+    var BRIEF_MONTHS_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    // [sk, en] text of an ISO day ("28. 1. 2027" / "28 Jan 2027"); "YYYY-MM" stays a month
+    function briefDay(value) {
+      var s = value == null ? '' : String(value);
+      var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+      if (m) {
+        var d = Number(m[3]), mo = Number(m[2]);
+        return [d + '. ' + mo + '. ' + m[1], d + ' ' + BRIEF_MONTHS_EN[mo - 1] + ' ' + m[1]];
+      }
+      var mm = /^(\d{4})-(\d{2})$/.exec(s);
+      if (mm) return [Number(mm[2]) + '/' + mm[1], Number(mm[2]) + '/' + mm[1]];
+      return ['–', '–'];
+    }
+
+    function briefNum(v) {
+      if (v == null || v === '') return ['', ''];
+      var s = String(v);
+      return [typeof v === 'number' ? s.replace('.', ',') : s, s];
+    }
+
+    function briefText(tag, sk, en, cls) {
+      var el = document.createElement(tag);
+      if (cls) el.className = cls;
+      setI18n(el, sk, en == null ? sk : en);
+      return el;
+    }
+
+    function briefSection(sk, en) {
+      var sec = document.createElement('section');
+      sec.className = 'brief-section';
+      sec.appendChild(briefText('h3', sk, en));
+      return sec;
+    }
+
+    function briefMore(n, sk, en) {
+      if (!n) return null;
+      return briefText('p', sk.replace('{n}', n), en.replace('{n}', n), 'brief-more');
+    }
+
+    function briefMark(unverified, vlabel) {
+      var wrap = document.createElement('span');
+      wrap.className = 'brief-mark';
+      var mark = document.createElement('span');
+      mark.className = unverified ? 'state-mark progress' : 'state-mark ready';
+      mark.setAttribute('aria-hidden', 'true');
+      wrap.appendChild(mark);
+      var t = document.createElement('span');
+      if (unverified) setI18n(t, 'neoverené', 'unverified');
+      else setI18n(t, (vlabel && vlabel.sk) || 'overené', (vlabel && vlabel.en) || 'verified');
+      wrap.appendChild(t);
+      return wrap;
+    }
+
+    // a source chip (opens the document) plus its text twin for the print.
+    // mode 'doc': the document itself (date · label); 'compact': a short
+    // "Zdroj" chip next to a value whose date is already shown (full text in
+    // its aria-label, label + page in the print); default: the full source.
+    function briefSource(ref, mode) {
+      var frag = document.createDocumentFragment();
+      if (!ref || !(Number(ref.document_id) > 0)) return frag;
+      var label = ref.label || {};
+      var day = briefDay(ref.date);
+      var pageSk = Number(ref.page) > 0 ? ' · s. ' + Number(ref.page) : '';
+      var pageEn = Number(ref.page) > 0 ? ' · p. ' + Number(ref.page) : '';
+      var sk = (label.sk || 'Dokument') + ', ' + day[0] + pageSk;
+      var en = (label.en || 'Document') + ', ' + day[1] + pageEn;
+      var chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'copy-btn brief-source';
+      chip.setAttribute('data-action', 'openBriefSource|' + String(Number(ref.document_id)) + '|@this');
+      var twinSk = '(' + sk + ')';
+      var twinEn = '(' + en + ')';
+      if (mode === 'doc') {
+        setI18n(chip, day[0] + ' · ' + (label.sk || 'Dokument'), day[1] + ' · ' + (label.en || 'Document'));
+        twinSk = ''; twinEn = '';
+      } else if (mode === 'compact') {
+        setI18n(chip, 'Zdroj', 'Source');
+        chip.setAttribute('aria-label', (dashLang === 'sk' ? 'Zdroj: ' + sk : 'Source: ' + en));
+        chip.setAttribute('title', dashLang === 'sk' ? sk : en);
+        twinSk = '(' + (label.sk || 'Dokument') + pageSk + ')';
+        twinEn = '(' + (label.en || 'Document') + pageEn + ')';
+      } else {
+        setI18n(chip, 'Zdroj: ' + sk, 'Source: ' + en);
+      }
+      frag.appendChild(chip);
+      if (twinSk) frag.appendChild(briefText('span', twinSk, twinEn, 'brief-source-text'));
+      return frag;
+    }
+
+    function openBriefSource(id, btn) { openDocById(id, null, btn); }
+
+    function briefWindowLine(data) {
+      var day = briefDay(data.since);
+      var start = briefDay(data.window_start);
+      var src = data.since_source;
+      if ((src === 'last_visit' || src === 'last_visit_institution') && data.last_visit) {
+        var v = data.last_visit;
+        var title = v.title || '';
+        var titleEn = v.title_en || title;
+        return briefText('p',
+          'Od poslednej návštevy: ' + day[0] + (title ? ' (' + title + ')' : ''),
+          'Since the last visit: ' + day[1] + (titleEn ? ' (' + titleEn + ')' : ''), 'brief-window');
+      }
+      if (src === 'argument') {
+        return briefText('p', 'Od zvoleného dátumu: ' + start[0], 'Since the chosen date: ' + start[1], 'brief-window');
+      }
+      return briefText('p', 'Posledných 90 dní (od ' + start[0] + '): návšteva sa v záznamoch nenašla',
+        'The last 90 days (since ' + start[1] + '): no visit found in the records', 'brief-window');
+    }
+
+    function briefDocuments(data) {
+      var nd = data.new_documents || {};
+      var sec = briefSection('Nové dokumenty (' + (nd.count || 0) + ')', 'New documents (' + (nd.count || 0) + ')');
+      if (!nd.count) { sec.appendChild(briefText('p', 'Žiadne nové dokumenty.', 'No new documents.', 'brief-empty')); return sec; }
+      (nd.by_category || []).forEach(function (g) {
+        var lab = g.label || {};
+        sec.appendChild(briefText('h4', (lab.sk || g.category) + ' (' + g.count + ')', (lab.en || g.category) + ' (' + g.count + ')'));
+        var ul = document.createElement('ul');
+        ul.className = 'brief-list';
+        (g.documents || []).forEach(function (doc) {
+          var li = document.createElement('li');
+          li.appendChild(briefSource(doc.source_ref, 'doc'));
+          ul.appendChild(li);
+        });
+        sec.appendChild(ul);
+        var more = briefMore(g.omitted, 'A ďalšie: {n}', 'And {n} more');
+        if (more) sec.appendChild(more);
+      });
+      return sec;
+    }
+
+    function briefValue(p) {
+      var span = document.createElement('span');
+      span.className = 'brief-value';
+      var num = briefNum(p.value);
+      var unit = p.unit ? ' ' + p.unit : '';
+      var day = briefDay(p.at);
+      var flagSk = '', flagEn = '';
+      if (p.flag) {
+        flagSk = ' [' + p.flag + (p.flag_source === 'generic' ? ', všeobecný rozsah' : '') + ']';
+        flagEn = ' [' + p.flag + (p.flag_source === 'generic' ? ', generic range' : '') + ']';
+      }
+      span.appendChild(briefText('span', num[0] + unit + flagSk + ' · ' + day[0], num[1] + unit + flagEn + ' · ' + day[1]));
+      span.appendChild(briefMark(p.unverified, p.verification_label || (p.source_ref || {}).verification_label));
+      span.appendChild(briefSource(p.source_ref, 'compact'));
+      return span;
+    }
+
+    function briefLabs(data) {
+      var lv = data.lab_values || {};
+      var codes = lv.codes || [];
+      var sec = briefSection('Laboratórne hodnoty', 'Lab values');
+      if (!codes.length) { sec.appendChild(briefText('p', 'Žiadne nové laboratórne hodnoty.', 'No new lab values.', 'brief-empty')); return sec; }
+      var wrap = document.createElement('div');
+      wrap.className = 'brief-table-wrap';
+      var table = document.createElement('table');
+      table.className = 'brief-table';
+      var head = document.createElement('tr');
+      head.appendChild(briefText('th', 'Ukazovateľ', 'Test'));
+      head.appendChild(briefText('th', 'Od návštevy (najnovšie hore)', 'Since the visit (newest first)'));
+      head.appendChild(briefText('th', 'Predchádzajúca hodnota', 'Previous value'));
+      var thead = document.createElement('thead');
+      thead.appendChild(head);
+      table.appendChild(thead);
+      var tbody = document.createElement('tbody');
+      codes.forEach(function (c) {
+        var tr = document.createElement('tr');
+        tr.appendChild(briefText('td', c.name_sk || c.code, c.name_en || c.code));
+        var now = document.createElement('td');
+        (c.values || []).forEach(function (p) { now.appendChild(briefValue(p)); });
+        var moreVals = briefMore(c.values_omitted, 'a ďalšie hodnoty: {n}', 'and {n} more values');
+        if (moreVals) now.appendChild(moreVals);
+        tr.appendChild(now);
+        var prev = document.createElement('td');
+        if (c.previous) prev.appendChild(briefValue(c.previous));
+        else prev.textContent = '–';
+        tr.appendChild(prev);
+        tbody.appendChild(tr);
+      });
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      sec.appendChild(wrap);
+      var more = briefMore(lv.omitted, 'Ďalšie ukazovatele: {n}', 'More tests: {n}');
+      if (more) sec.appendChild(more);
+      return sec;
+    }
+
+    function briefImaging(data) {
+      var ic = data.imaging_conclusions || {};
+      var items = ic.items || [];
+      var sec = briefSection('Závery zobrazovacích vyšetrení', 'Imaging conclusions');
+      if (!items.length) { sec.appendChild(briefText('p', 'Žiadne nové závery.', 'No new conclusions.', 'brief-empty')); return sec; }
+      var ul = document.createElement('ul');
+      ul.className = 'brief-list';
+      items.forEach(function (it) {
+        var li = document.createElement('li');
+        var day = briefDay(it.at);
+        var box = document.createElement('div');
+        box.appendChild(briefText('strong', day[0] + (it.examination ? ' · ' + it.examination : ''), day[1] + (it.examination ? ' · ' + it.examination : '')));
+        box.appendChild(briefText('p', '„' + (it.conclusion || '') + '“', '“' + (it.conclusion_en || it.conclusion || '') + '”', 'brief-quote'));
+        li.appendChild(box);
+        li.appendChild(briefMark(it.unverified, it.verification_label || (it.source_ref || {}).verification_label));
+        li.appendChild(briefSource(it.source_ref));
+        ul.appendChild(li);
+      });
+      sec.appendChild(ul);
+      var more = briefMore(ic.omitted, 'A ďalšie: {n}', 'And {n} more');
+      if (more) sec.appendChild(more);
+      return sec;
+    }
+
+    function briefPlanned(data) {
+      var pl = data.planned || {};
+      var items = pl.items || [];
+      var sec = briefSection('Plánované termíny', 'Planned dates');
+      if (!items.length) {
+        sec.appendChild(briefText('p', 'V záznamoch nie je žiadny plánovaný termín od dnes.', 'The records hold no planned date from today on.', 'brief-empty'));
+        return sec;
+      }
+      var ul = document.createElement('ul');
+      ul.className = 'brief-list';
+      items.forEach(function (it) {
+        var li = document.createElement('li');
+        var day = briefDay(it.at);
+        var what = it.title || it.value || it.detail || '';
+        li.appendChild(briefText('span', day[0] + (what ? ' · ' + what : '') + (it.location ? ' · ' + it.location : ''),
+          day[1] + (what ? ' · ' + what : '') + (it.location ? ' · ' + it.location : '')));
+        if (it.unverified) li.appendChild(briefMark(true));
+        li.appendChild(briefSource(it.source_ref));
+        ul.appendChild(li);
+      });
+      sec.appendChild(ul);
+      var more = briefMore(pl.omitted, 'A ďalšie: {n}', 'And {n} more');
+      if (more) sec.appendChild(more);
+      return sec;
+    }
+
+    function briefReview(data) {
+      var nr = data.needs_review || {};
+      if (!nr.count) return null;
+      var sec = briefSection('Čaká na kontrolu (' + nr.count + ')', 'Waiting for review (' + nr.count + ')');
+      var ul = document.createElement('ul');
+      ul.className = 'brief-list';
+      (nr.items || []).forEach(function (it) {
+        var li = document.createElement('li');
+        li.appendChild(briefSource(it.source_ref, 'doc'));
+        ul.appendChild(li);
+      });
+      sec.appendChild(ul);
+      var more = briefMore(nr.omitted, 'A ďalšie: {n}', 'And {n} more');
+      if (more) sec.appendChild(more);
+      return sec;
+    }
+
+    function briefQuestions(data) {
+      var sec = briefSection('Moje otázky', 'My questions');
+      var qs = data.my_questions || [];
+      if (qs.length) {
+        var ol = document.createElement('ol');
+        qs.forEach(function (q) {
+          var li = document.createElement('li');
+          var topic = q.topic ? q.topic + ': ' : '';
+          var topicEn = (q.topic_en || q.topic) ? (q.topic_en || q.topic) + ': ' : '';
+          setI18n(li, topic + (q.question || ''), topicEn + (q.question_en || q.question || ''));
+          ol.appendChild(li);
+        });
+        sec.appendChild(ol);
+      }
+      var lines = document.createElement('div');
+      lines.className = 'brief-blank-lines';
+      for (var i = 0; i < 4; i++) {
+        var line = document.createElement('div');
+        line.className = 'brief-blank';
+        line.setAttribute('aria-hidden', 'true');
+        lines.appendChild(line);
+      }
+      sec.appendChild(lines);
+      return sec;
+    }
+
+    function renderVisitBrief(data) {
+      var body = document.getElementById('brief-body');
+      var printBtn = document.getElementById('brief-print-btn');
+      if (!body) return;
+      briefData = data;
+      clearEl(body);
+      body.appendChild(briefWindowLine(data));
+      [briefDocuments, briefLabs, briefImaging, briefPlanned, briefReview, briefQuestions].forEach(function (fn) {
+        var sec = fn(data);
+        if (sec) body.appendChild(sec);
+      });
+      body.appendChild(briefText('p', data.note_sk || '', data.note_sk || '', 'brief-note'));
+      body.hidden = false;
+      if (printBtn) printBtn.hidden = false;
+    }
+
+    function clearVisitBrief() {
+      var body = document.getElementById('brief-body');
+      var printBtn = document.getElementById('brief-print-btn');
+      if (body) { clearEl(body); body.hidden = true; }
+      if (printBtn) printBtn.hidden = true;
+      briefData = null;
+      briefStatus('', '');
+    }
+
+    // called by refresh(): hides the card for a viewer and forgets another patient's brief
+    function syncVisitBrief() {
+      var card = document.getElementById('visit-brief-card');
+      if (!card) return;
+      card.hidden = !!isSharedMode || (!DEMO && !currentPatientId);
+      if (briefFor !== currentPatientId) { briefFor = currentPatientId; clearVisitBrief(); }
+    }
+
+    async function loadVisitBrief() {
+      syncVisitBrief();
+      var input = document.getElementById('brief-since');
+      var since = input && input.value ? input.value : '';
+      if (since && !/^\d{4}-\d{2}-\d{2}$/.test(since)) {
+        briefStatus('Dátum zadajte ako deň.', 'Enter the date as a day.');
+        return;
+      }
+      briefStatus('Načítavam…', 'Loading…');
+      try {
+        var data = await apiFetch('/api/visit-brief' + (since ? '?since=' + encodeURIComponent(since) : ''));
+        if (!data || data.error) throw new Error((data && data.error) || 'no data');
+        briefStatus('', '');
+        renderVisitBrief(data);
+      } catch (e) {
+        briefStatus('Prehľad sa nepodarilo načítať. Skúste to znova.', 'The brief could not be loaded. Please try again.');
+      }
+    }
+
+    function printVisitBrief() {
+      var card = document.getElementById('visit-brief-card');
+      if (!card || !briefData) return;
+      var old = document.getElementById('brief-print');
+      if (old) old.remove();
+      var holder = document.createElement('div');
+      holder.id = 'brief-print';
+      var copy = card.cloneNode(true);
+      copy.removeAttribute('id');
+      copy.querySelectorAll('[id]').forEach(function (el) { el.removeAttribute('id'); });
+      holder.appendChild(copy);
+      document.body.appendChild(holder);
+      document.body.classList.add('print-brief');
+      var done = function () {
+        document.body.classList.remove('print-brief');
+        holder.remove();
+        window.removeEventListener('afterprint', done);
+      };
+      window.addEventListener('afterprint', done);
+      window.print();
+    }
+
     // ── Consumer DNA test results (#1459, personal use only) ──────────────
     // GET /api/genetics (owner only; asked only for ids in /api/patients
     // genetics_patients, never in an admin's read-only view or for a viewer):
@@ -8293,6 +8668,8 @@
       await loadWithings();
       // #1318: data sources (owner only; hides itself otherwise).
       await loadSources();
+      // #1258: the visit brief card (loaded on request; hidden for a viewer).
+      syncVisitBrief();
       // #1353: the exercise program (hidden while empty or for a viewer).
       await loadExerciseProgram();
       // #1459: consumer DNA test results (listed patients, owner only; hides itself otherwise).
