@@ -217,6 +217,36 @@ async def lifecycle_mails_off(db, email: str | None) -> bool:
     return bool(row and row.get("is_lifecycle_mail_opted_out"))
 
 
+async def set_tips(db, email: str | None, request, on: bool) -> bool:
+    """#1136 tips series: the account's opt-in (the dashboard toggle). An
+    account without a row first gets its initial language guess."""
+    h = account_hash(email)
+    if not h:
+        return False
+    await ensure_initial(db, email, request)
+    stored = await db.set_tips_opt_in(h, on)
+    logger.info("account prefs: tips=%s stored=%s", "on" if on else "off", stored)
+    return stored
+
+
+async def tips_state(db, email: str | None) -> bool | None:
+    """The tips toggle: True (opted in), False, None (no row yet). Never raises."""
+    h = account_hash(email)
+    if not h:
+        return None
+    try:
+        row = await db.get_account_pref(h)
+    except Exception:  # noqa: BLE001
+        return None
+    return None if not row else bool(row.get("is_tips_opted_in"))
+
+
+async def tips_on(db, email: str | None) -> bool:
+    """True only when the account opted in AND did not turn lifecycle mails
+    off; a failed lookup is False (never mail someone who did not ask)."""
+    return bool(await tips_state(db, email)) and not await lifecycle_mails_off(db, email)
+
+
 async def follow_patients(db, email: str | None, lang: str) -> int:
     """Set ``preferred_lang`` of the patients whose FIRST caregiver address is
     canonically this account; returns how many changed (never raises)."""

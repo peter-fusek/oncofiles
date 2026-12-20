@@ -7188,6 +7188,7 @@ async def api_list_patients(request: Request) -> JSONResponse:
 
         ui_pref = await account_prefs.get_pref(db_inst, email) if email else None
         mail_pref = await account_prefs.lifecycle_mails_state(db_inst, email) if email else None
+        tips_pref = await account_prefs.tips_state(db_inst, email) if email else None
         own_ids = {p.patient_id for p in own}
         admin_patients = []
         if is_admin:
@@ -7228,6 +7229,7 @@ async def api_list_patients(request: Request) -> JSONResponse:
                 "ui_lang_source": ui_pref["lang_source"] if ui_pref else None,
                 # #1136 phase 2: the account's lifecycle e-mails toggle (null: no row yet)
                 "lifecycle_mails": mail_pref,
+                "tips": tips_pref,  # #1136 tips series (opt-in; null: no row yet)
             }
         )
     except Exception:
@@ -11325,20 +11327,32 @@ async def api_preferences_mail(request: Request) -> JSONResponse:
         body = json.loads(bytes(raw) or b"{}")
     except ValueError:
         return JSONResponse({"error": "invalid_json"}, status_code=400)
-    on = body.get("lifecycle_mails") if isinstance(body, dict) else None
-    if not isinstance(on, bool):
-        return JSONResponse({"error": "lifecycle_mails must be true or false"}, status_code=400)
+    body = body if isinstance(body, dict) else {}
+    on = body.get("lifecycle_mails")
+    tips = body.get("tips")  # #1136 tips series (opt-in)
+    if (on is None and tips is None) or any(
+        v is not None and not isinstance(v, bool) for v in (on, tips)
+    ):
+        return JSONResponse(
+            {"error": "lifecycle_mails / tips must be true or false"}, status_code=400
+        )
     from oncofiles import account_prefs
 
+    out: dict = {"ok": True}
     try:
         db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
-        stored = await account_prefs.set_lifecycle_mails(db_inst, caller, request, on)
+        if on is not None:
+            if not await account_prefs.set_lifecycle_mails(db_inst, caller, request, on):
+                return JSONResponse({"error": "not_stored"}, status_code=500)
+            out["lifecycle_mails"] = on
+        if tips is not None:
+            if not await account_prefs.set_tips(db_inst, caller, request, tips):
+                return JSONResponse({"error": "not_stored"}, status_code=500)
+            out["tips"] = tips
     except Exception:
         logger.exception("API preferences/mail error")
         return JSONResponse({"error": "internal error"}, status_code=500)
-    if not stored:
-        return JSONResponse({"error": "not_stored"}, status_code=500)
-    return JSONResponse({"ok": True, "lifecycle_mails": on}, headers={"Cache-Control": "no-store"})
+    return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
 
 async def _read_capped_body(request: Request, limit: int) -> bytearray | None:

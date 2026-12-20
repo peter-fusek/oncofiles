@@ -184,24 +184,37 @@
     // #1136 phase 2: the account's lifecycle e-mails toggle in the footer
     // (app only; hidden for the operator bearer and until the server knows the
     // account). POST /api/preferences/mail; a failure puts the box back.
-    function applyMailPref(on) {
+    function applyMailPref(on, tips) {
       var row = document.getElementById('mail-pref');
       var box = document.getElementById('mail-pref-box');
+      var tipsBox = document.getElementById('tips-pref-box');
       if (!row || !box) return;
       if (DEMO || authMode !== 'session' || typeof on !== 'boolean') { row.hidden = true; return; }
       box.checked = on;
+      if (tipsBox) { tipsBox.checked = tips === true; tipsBox.disabled = !on; }
       row.hidden = false;
     }
 
+    // #1136 tips series: opt-in only; off while lifecycle mails are off
+    function setTipsPref(box) { saveMailPref(box, 'tips'); }
+
     function setLifecycleMails(box) {
+      var tipsBox = document.getElementById('tips-pref-box');
+      if (tipsBox) tipsBox.disabled = !box.checked;
+      saveMailPref(box, 'lifecycle_mails');
+    }
+
+    function saveMailPref(box, key) {
       var status = document.getElementById('mail-pref-status');
       var want = !!box.checked;
+      var payload = {};
+      payload[key] = want;
       if (status) status.textContent = '';
       fetch('/api/preferences/mail', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ lifecycle_mails: want })
+        body: JSON.stringify(payload)
       }).then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         if (status) setI18n(status, 'Uložené.', 'Saved.');
@@ -5587,7 +5600,7 @@
         withingsPatientIds = new Set(data.withings_patients || []);  // #1306
         geneticsPatientIds = new Set(data.genetics_patients || []);  // #1459
         applyServerLang(data.ui_lang, data.ui_lang_source);
-        applyMailPref(data.lifecycle_mails);  // #1136 phase 2
+        applyMailPref(data.lifecycle_mails, data.tips);  // #1136 phase 2
 
         // Build combined cache (own + shared + admin)
         patientsCache = ownPatients.concat(sharedPatients, adminPatients);

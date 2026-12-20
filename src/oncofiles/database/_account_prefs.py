@@ -29,7 +29,8 @@ class AccountPrefsMixin(DatabaseBase):
             return None
         async with self.db.execute(
             "SELECT lang, lang_source, updated_at, is_lifecycle_mail_opted_out, "
-            "lifecycle_mail_opt_out_at FROM account_preferences WHERE account_hash = ?",
+            "lifecycle_mail_opt_out_at, is_tips_opted_in, tips_opt_in_at "
+            "FROM account_preferences WHERE account_hash = ?",
             (account_hash,),
         ) as cursor:
             row = await cursor.fetchone()
@@ -69,6 +70,20 @@ class AccountPrefsMixin(DatabaseBase):
             "UPDATE account_preferences SET is_lifecycle_mail_opted_out = ?, "
             f"lifecycle_mail_opt_out_at = {_NOW}, updated_at = {_NOW} WHERE account_hash = ?",
             (1 if opted_out else 0, account_hash),
+        ) as cursor:
+            written = cursor.rowcount > 0
+        await self.db.commit()
+        return written
+
+    async def set_tips_opt_in(self, account_hash: str, opted_in: bool) -> bool:
+        """#1136 tips series: the account's opt-in (True) or out. Only an
+        existing row is changed; True when a row was updated."""
+        if not account_hash:
+            return False
+        async with self.db.execute(
+            "UPDATE account_preferences SET is_tips_opted_in = ?, "
+            f"tips_opt_in_at = {_NOW}, updated_at = {_NOW} WHERE account_hash = ?",
+            (1 if opted_in else 0, account_hash),
         ) as cursor:
             written = cursor.rowcount > 0
         await self.db.commit()

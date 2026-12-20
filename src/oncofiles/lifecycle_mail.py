@@ -661,6 +661,10 @@ def _welcome(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
             ),
             _h("Čo môžete používať"),
             _ul(*uses),
+            _p(
+                "Chcete občas krátky tip, ako Zdravomat využiť? Zapnite si tipy v päte "
+                "prehľadu (najviac jeden týždenne, spolu päť)."
+            ),
             _p("Máte otázku? Odpovedzte na tento e-mail."),
         ]
         return (
@@ -771,6 +775,10 @@ def _welcome(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
         ),
         _h("What you can use"),
         _ul(*uses),
+        _p(
+            "Would you like an occasional short tip on using Oncofiles? Turn tips on at the "
+            "bottom of the dashboard (at most one a week, five in all)."
+        ),
         _p("Questions? Just reply to this e-mail."),
     ]
     return (
@@ -1154,6 +1162,91 @@ def _nudge_ask(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
     )
 
 
+# ── the opt-in tips series (#1136 phase 2, copy approved 2026-12-20) ────────
+# Five tips, at most one a week, only for an account that opted in (when and
+# which: ``lifecycle_nudges.choose_tip``). Facts about the product only.
+TIP_KINDS = ("tip_chat", "tip_brief", "tip_email", "tip_verified", "tip_data")
+
+_TIPS = {
+    "tip_chat": {
+        "sk": ("Tip: pýtajte sa priamo v Zdravomate",
+               "Chat odpovedá len z vašich dokumentov, so zdrojom.",
+               ["V dashboarde je chat, ktorý odpovedá len z vašich dokumentov. Pri každej "
+                "odpovedi sú zdroje, kliknutím otvoríte stranu, z ktorej je.",
+                "Skúste: „Aký bol posledný hemoglobín?“"]),
+        "en": ("Tip: ask right in Oncofiles",
+               "The chat answers only from your documents, with sources.",
+               ["The dashboard has a chat that answers only from your documents. Every "
+                "answer lists its sources; a click opens the page it came from.",
+                "Try: \"What was my latest haemoglobin?\""]),
+    },
+    "tip_brief": {
+        "sk": ("Tip: pred návštevou lekára na jednej strane",
+               "Čo je nové od poslednej návštevy, na jednu stranu.",
+               ["Karta „Pred návštevou lekára“ ukáže, čo je nové od poslednej návštevy, "
+                "hodnoty vedľa predchádzajúcich a vaše otázky. Vytlačíte ju na jednu stranu."]),
+        "en": ("Tip: before a doctor's visit, on one page",
+               "What is new since the last visit, on one page.",
+               ["The \"Before a doctor's visit\" card shows what is new since the last visit, "
+                "values next to the previous ones, and your questions. It prints on one page."]),
+    },
+    "tip_email": {
+        "sk": ("Tip: správy aj e-mailom",
+               "Prepošlite výsledok zo svojej adresy.",
+               ["Prepošlite výsledok zo svojej adresy na súkromnú adresu pacienta (je "
+                "v dashboarde); dajte ju do poľa Komu alebo Kópia. Príloha príde do priečinka "
+                "Inbox a prečíta sa ako každý iný súbor."]),
+        "en": ("Tip: documents by e-mail",
+               "Forward a result from your own address.",
+               ["Forward a result from your own address to the patient's private address "
+                "(in the dashboard), in To or Cc. The attachment arrives in the Inbox folder "
+                "and is read like any other file."]),
+    },
+    "tip_verified": {
+        "sk": ("Tip: čo znamená „neoverené“",
+               "Neoverenú hodnotu porovnáte so zdrojom.",
+               ["Hodnota je overená strojom, keď ju druhé nezávislé čítanie potvrdí "
+                "s rovnakým číslom aj dátumom. Neoverenú si porovnáte so zdrojom a potvrdíte "
+                "alebo opravíte. Do štatistík a trendov sa nepočíta."]),
+        "en": ("Tip: what \"unverified\" means",
+               "Compare an unverified value with its source.",
+               ["A value is machine-verified when a second independent reading confirms the "
+                "same number and date. You can compare an unverified one with its source and "
+                "confirm or correct it. It is left out of statistics and trends."]),
+    },
+    "tip_data": {
+        "sk": ("Tip: vaše údaje sú vaše",
+               "Všetko si stiahnete ako jeden ZIP súbor.",
+               ["Originály a prepisy sú vo vašom Google Drive. Všetko ostatné si kedykoľvek "
+                "stiahnete z dashboardu ako jeden ZIP súbor."]),
+        "en": ("Tip: your data is yours",
+               "Download everything as one ZIP file.",
+               ["Originals and transcripts are in your Google Drive. Everything else can be "
+                "downloaded from the dashboard as one ZIP file at any time."]),
+    },
+}  # fmt: skip
+
+
+def _tip_builder(kind: str):
+    def build(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
+        subject, preheader, paragraphs = _TIPS[kind]["sk" if lang == "sk" else "en"]
+        brand = "Zdravomat" if lang == "sk" else "Oncofiles"
+        greeting = "Dobrý deň," if lang == "sk" else "Hello,"
+        button = "Otvoriť Zdravomat" if lang == "sk" else "Open Oncofiles"
+        stop = (
+            "Tipy si vypnete v päte prehľadu."
+            if lang == "sk"
+            else "You can turn tips off at the bottom of the dashboard."
+        )
+        return (
+            f"{brand}: {subject}",
+            preheader,
+            [_p(greeting), *(_p(t) for t in paragraphs), _button(button, ln.dashboard), _p(stop)],
+        )
+
+    return build
+
+
 NUDGE_KINDS = ("nudge_drive", "nudge_documents", "nudge_ask")
 
 
@@ -1166,6 +1259,7 @@ _BUILDERS = {
     "digest": _digest,
     "attention": _attention,
     "reauth": _reauth,
+    **{kind: _tip_builder(kind) for kind in TIP_KINDS},
 }
 
 
@@ -1646,6 +1740,33 @@ async def send_nudge(db, patient_id: str, kind: str) -> str:
             ),
             chat=_chat_for(target.to),
         )
+        return await _send(db, target, kind, ctx, window_s=None)
+    except Exception as exc:  # noqa: BLE001 - never into the caller
+        _count("error")
+        logger.warning("lifecycle mail: %s failed (%s)", kind, type(exc).__name__)
+        return "error"
+
+
+async def send_tip(db, patient_id: str, kind: str) -> str:
+    """One tip of the opt-in series (``TIP_KINDS``), once per patient and kind.
+    Every lifecycle gate holds (``_eligible``: verified recipient, not opted
+    out of lifecycle mails) and the recipient's account must have opted in to
+    tips. The caller (``lifecycle_nudges``) decides which one is due and
+    enforces the weekly gap. Never raises."""
+    try:
+        if kind not in TIP_KINDS:
+            return "unknown_kind"
+        target = await _eligible(db, patient_id)
+        if target is None:
+            return "not_eligible"
+        from oncofiles import account_prefs
+
+        if not await account_prefs.tips_on(db, target.to):
+            _count("tips_not_opted_in")
+            return "not_opted_in"
+        if await db.get_trial(patient_id=patient_id) is not None:
+            return "trial_skipped"
+        ctx = MailContext(recipient=target.to, chat=_chat_for(target.to))
         return await _send(db, target, kind, ctx, window_s=None)
     except Exception as exc:  # noqa: BLE001 - never into the caller
         _count("error")
