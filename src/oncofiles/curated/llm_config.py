@@ -21,6 +21,13 @@ each alias named in ``LLM_MODEL_SLOTS``. The result stays in memory:
 Startup is never refused (the app serves much more than the model), and the
 check never changes routing (#1162 keeps its own validation).
 
+An ``unchecked`` result whose code may pass (every code but ``not_configured``
+and ``host_refused``, which only an env change fixes) is checked again after
+``RECHECK_DELAYS_S``, then every ``RECHECK_INTERVAL_S``, until the result is
+``ok`` or ``model_unknown`` (#1535: a container that starts while the gateway
+restarts must not report ``unreachable`` until its next restart). ``attempts``
+counts the checks run since startup.
+
 ``note_gateway_refusal`` counts HTTP 400 (not a context overflow) / 401 / 403
 / 404 answers of the gateway per ``llm.CALLERS`` code (``llm.chat`` calls it;
 the request body is unchanged). Both are served on operator ``/readiness``
@@ -41,6 +48,9 @@ logger = logging.getLogger(__name__)
 
 CHECK_TIMEOUT_S = 5.0
 STARTUP_DELAY_S = 5.0
+RECHECK_DELAYS_S = (30.0, 60.0, 120.0, 300.0)
+RECHECK_INTERVAL_S = 900.0
+FINAL_CODES = frozenset({"not_configured", "host_refused"})
 SLOTS_ENV_PREFIX = "LLM_MODEL_SLOTS"
 
 _LOCK = threading.Lock()
@@ -117,12 +127,34 @@ def check(*, client=None, timeout: float = CHECK_TIMEOUT_S) -> dict:
         return _record({"state": "unchecked", "code": "error"})
 
 
-async def check_at_startup(delay: float = STARTUP_DELAY_S) -> dict:
-    """The lifespan's one background check: waits ``delay`` seconds, then
-    ``check`` in a worker thread. Never blocks startup, never retries."""
+def needs_recheck(result: dict) -> bool:
+    """True for an ``unchecked`` result that a later check may turn into a
+    real answer (a gateway down or restarting, a bad answer)."""
+    return result.get("state") == "unchecked" and result.get("code") not in FINAL_CODES
+
+
+async def check_at_startup(
+    delay: float = STARTUP_DELAY_S,
+    recheck_delays: tuple[float, ...] = RECHECK_DELAYS_S,
+    recheck_interval: float = RECHECK_INTERVAL_S,
+) -> dict:
+    """The lifespan's background check: waits ``delay`` seconds, then
+    ``check`` in a worker thread; a transient ``unchecked`` result is checked
+    again (``recheck_delays``, then every ``recheck_interval``) until it is
+    final. Never blocks startup; cancelled with the lifespan."""
     if delay:
         await asyncio.sleep(delay)
-    return await asyncio.to_thread(check)
+    attempts = 0
+    waits = iter(recheck_delays)
+    while True:
+        result = await asyncio.to_thread(check)
+        attempts += 1
+        with _LOCK:
+            _STATE["attempts"] = attempts
+        result = {**result, "attempts": attempts}
+        if not needs_recheck(result):
+            return result
+        await asyncio.sleep(next(waits, recheck_interval))
 
 
 def status() -> dict:
