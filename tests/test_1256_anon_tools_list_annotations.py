@@ -34,7 +34,10 @@ async def test_anonymous_list_names_match_user_tools(live_server):  # noqa: F811
     assert r.status_code == 200, r.text
     [listed] = _payloads(r.text)
     names = {t["name"] for t in listed["result"]["tools"]}
-    assert names == set(USER_TOOLS)
+    from oncofiles.health_facts import TOOLS as HEALTH_FACTS_TOOLS
+
+    # #1560: the health-facts tools are never in the anonymous catalogue
+    assert names == set(USER_TOOLS) - set(HEALTH_FACTS_TOOLS)
 
 
 async def test_every_tool_has_non_empty_title(live_server):  # noqa: F811

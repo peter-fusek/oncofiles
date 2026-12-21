@@ -89,6 +89,9 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset(
         "list_tool_definitions",
         "qa_analysis",
         "system_health",
+        # health facts (#1560): preview stores nothing, the summary only reads
+        "health_facts_preview",
+        "health_record_summary",
         # integrations
         "get_calendar_event",
         "get_email",
@@ -134,6 +137,8 @@ DESTRUCTIVE_TOOLS: frozenset[str] = frozenset(
         "revoke_patient_tokens",
         # #856: admin, operator surface; hard-deletes ONE patient's rows on request
         "erase_patient",
+        # #1560: withdraws chat statements (soft, unconfirmed assistant rows only)
+        "health_facts_retract",
     }
 )
 
@@ -184,6 +189,7 @@ WRITE_TOOLS: frozenset[str] = frozenset(
         "gdrive_set_folder",
         "gdrive_sync",
         "gmail_auth_enable",
+        "health_facts_save",  # #1560: no hints on purpose, the client asks first
         "log_conversation",
         "reconcile_gdrive",
         "rename_documents_to_standard",

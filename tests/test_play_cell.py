@@ -494,6 +494,16 @@ async def test_any_other_patient_slug_is_not_accessible(play_server_url):
         ("select_patient", {"patient_id": DEMO_SLUG}),
         ("view_document", {"file_id": "x"}),
         ("export_document_package", {}),
+        # #1560: the health-facts writes, before any DB call
+        (
+            "health_facts_save",
+            {
+                "items": [
+                    {"external_id": "x", "kind": "symptom", "name_as_said": "x", "said_span": "x"}
+                ]
+            },
+        ),
+        ("health_facts_retract", {"reason": "wrong", "statement_ids": ["x"]}),
     ],
 )
 async def test_write_and_other_tools_answer_demo_read_only(play_server_url, play_db, tool, args):
@@ -634,7 +644,11 @@ def test_play_mcp_has_no_audit_or_patient_middleware():
 
 def test_answered_tools_are_read_only_viewer_user_tools():
     assert cells.PLAY_READ_TOOLS <= USER_TOOLS
-    assert cells.PLAY_READ_TOOLS <= VIEWER_TOOLS
+    # #1560: the health-facts preview and summary are answered on the demo record but
+    # stay owner-only in production (an explicit, listed exception)
+    assert cells.PLAY_READ_NOT_VIEWER_TOOLS <= cells.PLAY_READ_TOOLS
+    assert not cells.PLAY_READ_NOT_VIEWER_TOOLS & VIEWER_TOOLS
+    assert cells.PLAY_READ_TOOLS - cells.PLAY_READ_NOT_VIEWER_TOOLS <= VIEWER_TOOLS
     assert "select_patient" not in cells.PLAY_READ_TOOLS
 
 

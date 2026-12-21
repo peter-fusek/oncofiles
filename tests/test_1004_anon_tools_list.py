@@ -24,6 +24,7 @@ import httpx
 import pytest
 
 from oncofiles import mcp_anon
+from oncofiles.health_facts import TOOLS as HEALTH_FACTS_TOOLS
 from oncofiles.tool_surface import OPERATOR_TOOLS, OPS_MCP_PATH, USER_TOOLS
 from tests.test_tool_surface import OPERATOR_TOKEN, _client, live_server  # noqa: F401
 
@@ -167,7 +168,8 @@ async def test_anonymous_tools_list_without_initialize(live_server):  # noqa: F8
     assert r.status_code == 200, r.text
     [listed] = _payloads(r.text)
     names = {t["name"] for t in listed["result"]["tools"]}
-    assert names == set(USER_TOOLS)
+    # #1560: the health-facts tools are never in the anonymous catalogue
+    assert names == set(USER_TOOLS) - set(HEALTH_FACTS_TOOLS)
     assert names & OPERATOR_TOOLS == set()
 
 

@@ -258,6 +258,7 @@ async def _post(url, body, host, token=None):
 
 
 async def test_initialize_names_zdravomat_on_the_slovak_host(live_server, monkeypatch):  # noqa: F811
+    from oncofiles.health_facts import instructions_with
     from oncofiles.server import _MCP_INSTRUCTIONS
 
     monkeypatch.setattr(config, "SK_SITE_URL", SK_URL)
@@ -273,7 +274,8 @@ async def test_initialize_names_zdravomat_on_the_slovak_host(live_server, monkey
     en = await _post(f"{live_server}/mcp", INIT, "oncofiles.com", OPERATOR_TOKEN)
     [res_en] = _payloads(en.text)
     assert res_en["result"]["serverInfo"]["name"] == "Oncofiles"
-    assert res_en["result"]["instructions"] == _MCP_INSTRUCTIONS
+    # #1560: plus the HEALTH FACTS section while its switch is on (tests: on)
+    assert res_en["result"]["instructions"] == instructions_with(_MCP_INSTRUCTIONS)
 
 
 MODERN = "2026-07-28"
@@ -300,6 +302,7 @@ async def test_server_discover_names_zdravomat_on_the_slovak_host(live_server, m
     """fastmcp 4: a client on protocol 2026-07-28 never sends ``initialize``;
     ``server/discover`` and the serverInfo stamp of every result must carry
     the same Slovak brand, and the English host must not change."""
+    from oncofiles.health_facts import instructions_with
     from oncofiles.server import _MCP_INSTRUCTIONS
 
     monkeypatch.setattr(config, "SK_SITE_URL", SK_URL)
@@ -317,7 +320,8 @@ async def test_server_discover_names_zdravomat_on_the_slovak_host(live_server, m
     )
     [res_en] = _payloads(en.text)
     assert res_en["result"]["_meta"][SERVER_INFO_KEY]["name"] == "Oncofiles"
-    assert res_en["result"]["instructions"] == _MCP_INSTRUCTIONS
+    # #1560: plus the HEALTH FACTS section while its switch is on (tests: on)
+    assert res_en["result"]["instructions"] == instructions_with(_MCP_INSTRUCTIONS)
 
     # every modern result carries the stamp: tools/list too
     sk_list = _payloads(
@@ -371,7 +375,10 @@ async def test_tool_titles_are_slovak_only_on_the_slovak_host(live_server, monke
     en = _payloads((await _post(f"{live_server}/mcp", LIST, "oncofiles.com")).text)[0]
     sk_tools = {t["name"]: t for t in sk["result"]["tools"]}
     en_tools = {t["name"]: t for t in en["result"]["tools"]}
-    assert set(sk_tools) == set(en_tools) == set(USER_TOOLS)
+    from oncofiles.health_facts import TOOLS as HEALTH_FACTS_TOOLS
+
+    # anonymous lists: never the health-facts tools (#1560)
+    assert set(sk_tools) == set(en_tools) == set(USER_TOOLS) - set(HEALTH_FACTS_TOOLS)
     for name, tool in sk_tools.items():
         assert tool["title"] == USER_TOOL_TITLES_SK[name]
         assert tool["annotations"]["title"] == USER_TOOL_TITLES_SK[name]

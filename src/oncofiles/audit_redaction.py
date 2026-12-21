@@ -48,6 +48,9 @@ _PYDANTIC_INPUT_RE = re.compile(r"input_value=.*?(?=, input_type=|\]|$)", re.MUL
 _PYDANTIC_INPUT_DICT_RE = re.compile(r"'input': .*?(?=, 'ctx': |\}(?:, \{|\]|$))", re.DOTALL)
 
 SLUG_KEYS = frozenset({"patient_slug", "target_patient_slug"})
+# a record's public reference (#1557 record_target: rec_ + 10 Crockford chars)
+REF_KEYS = frozenset({"record_ref"})
+_RECORD_REF_RE = re.compile(r"rec_[0-9a-z]{10}")
 # Keys redacted for one tool even where they are otherwise safe. ``erase_patient``
 # (#856): the erased patient's slug must not survive in the SYSTEM_NO_PATIENT
 # audit row the middleware writes (dry runs included).
@@ -171,6 +174,10 @@ ENUM_VALUES: dict[str, frozenset[str]] = {
             "whole_body",
         }
     ),
+    # health facts tools (#1560): only focus and detail (+ record_ref below) are
+    # kept; items are always <redacted:len=N>
+    "focus": frozenset({"all", "labs", "medications", "conditions", "visits"}),
+    "detail": frozenset({"standard", "brief", "quotes"}),
 }
 # expected_version of the outreach tools (#1175) is a counter, safe as an int.
 INT_KEYS = INT_KEYS | {"expected_version"}
@@ -195,6 +202,8 @@ def _token_ok(key: str, v: Any) -> bool:
         return False
     if key in SLUG_KEYS:
         return bool(_SLUG_RE.fullmatch(tok))
+    if key in REF_KEYS:
+        return bool(_RECORD_REF_RE.fullmatch(tok))
     if key in CODE_KEYS:
         return all(_CODE_RE.fullmatch(p.strip()) for p in tok.split(","))
     allowed = ENUM_VALUES.get(key)

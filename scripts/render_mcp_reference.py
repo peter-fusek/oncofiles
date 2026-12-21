@@ -25,6 +25,8 @@ def main(argv: list[str] | None = None) -> int:
     import os
 
     os.environ["ARTIFACT_REGISTRY_ENABLED"] = "true"
+    os.environ["HEALTH_FACTS_ENABLED"] = "true"
+    os.environ.pop("HEALTH_FACTS_ALLOWED_EMAILS", None)
     from oncofiles import builders_docs, mcp_reference
 
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])

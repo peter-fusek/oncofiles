@@ -42,14 +42,22 @@ def _feature_gated_tools_on():
     import os
 
     from oncofiles.artifacts import ENABLED_ENV
+    from oncofiles.health_facts import ALLOWLIST_ENV as HEALTH_FACTS_ALLOWLIST
+    from oncofiles.health_facts import ENABLED_ENV as HEALTH_FACTS_ENV
 
-    old = os.environ.get(ENABLED_ENV)
+    # #1560: the health-facts tools too (their switched-off behaviour is locked
+    # in tests/test_health_facts_tools.py)
+    names = (ENABLED_ENV, HEALTH_FACTS_ENV, HEALTH_FACTS_ALLOWLIST)
+    old = {name: os.environ.get(name) for name in names}
     os.environ[ENABLED_ENV] = "true"
+    os.environ[HEALTH_FACTS_ENV] = "true"
+    os.environ.pop(HEALTH_FACTS_ALLOWLIST, None)
     yield
-    if old is None:
-        os.environ.pop(ENABLED_ENV, None)
-    else:
-        os.environ[ENABLED_ENV] = old
+    for name, value in old.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
 
 
 @pytest.fixture(scope="session", autouse=True)

@@ -415,6 +415,9 @@ _REFUSALS = (
     # #1415: the converted modules answer a closed code instead of a sentence
     '"error": "feature_disabled"',
     '"error": "oauth_not_configured"',
+    # #1560: the health-facts tools resolve only the caller's OWN records
+    '"error": "write_not_allowed"',
+    '"error": "record_required"',
 )
 
 

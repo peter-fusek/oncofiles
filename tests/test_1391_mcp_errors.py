@@ -113,6 +113,9 @@ _COMPUTED_CODES = {
     ("gdrive.py", "_FOLDER_REFUSALS.get(kind, 'internal')"),
     ("_helpers.py", "category"),  # _safe_error: every call passes a code
     ("conversations.py", "code"),  # _error: every call passes a code
+    # health_facts._error: every call passes a REASONS code
+    # (tests/test_health_facts_tools.py::test_every_error_call_passes_a_reason_code)
+    ("health_facts.py", "code"),
     ("hygiene.py", "code"),  # _audit_error: an AUDIT_* code
     ("hygiene.py", "_audit_drive_error_code(exc)"),
     ("hygiene.py", "abort.code"),  # _RepairListingError carries an AUDIT_* code

@@ -783,6 +783,81 @@ async def save(
     return {"results": results, "counts": counts}
 
 
+async def preview(
+    db,
+    *,
+    patient_id: str,
+    items: list,
+    grant_key_hash: str | None = None,
+) -> dict:
+    """What :func:`save` would do with these items, writing NOTHING (#1560).
+
+    The same validation, idempotency lookup, content dedupe and printed
+    comparison as ``save``, read-only. Without a hash key (no
+    ``HOLDING_STORE_SECRET``, e.g. the play cell) or without a grant key the
+    idempotency and content dedupe cannot be checked: the receipt then says
+    ``dedupe: "unchecked"``. A per-item validation failure is that item's
+    ``result: "invalid"`` (``error`` + ``field``), never a raised error.
+
+    Returns ``{"results": [...]}``; ``result`` is ``would_store`` |
+    ``duplicate`` | ``replayed`` | ``external_id_reused`` | ``invalid``."""
+    if not isinstance(items, list) or not items:
+        raise ChatStoreError("invalid_input")
+    if len(items) > MAX_ITEMS_PER_CALL:
+        raise ChatStoreError("too_many_items")
+    await _require_patient(db, patient_id)
+    codes = await _codes(db)
+    now = _now()
+    keyed = bool(grant_key_hash) and storage_available()
+    results: list[dict] = []
+    seen_ext: set[str] = set()
+    seen_content: set[str] = set()
+    for i, item in enumerate(items):
+        try:
+            v = _validate(item, i, codes, now)
+        except ChatStoreError as exc:
+            results.append({"index": i, "result": "invalid", "error": exc.code, "field": exc.field})
+            continue
+        relation, record_id = await _document_relation(db, patient_id, v)
+        out: dict = {"index": i, "result": "would_store", "document_relation": relation,
+                     "document_record_id": record_id,
+                     "dedupe": "checked" if keyed else "unchecked"}  # fmt: skip
+        if keyed:
+            payload_hash = _keyed(_payload(v), "payload")
+            content_hash = _keyed(_content(v), "content")
+            ext = v["external_id"]
+            if ext is not None and ext in seen_ext:
+                out["result"] = "external_id_reused"
+            elif (
+                ext is not None
+                and (
+                    earlier := await db.chat_statement_by_external(
+                        patient_id=patient_id, grant_key_hash=grant_key_hash, external_id=ext
+                    )
+                )
+                is not None
+            ):
+                same = hmac.compare_digest(earlier["payload_hash"], payload_hash)
+                out["result"] = "replayed" if same else "external_id_reused"
+                if same:
+                    out["statement_id"] = earlier["statement_uuid"]
+            elif (
+                content_hash in seen_content
+                or (
+                    await db.chat_statement_by_content(
+                        patient_id=patient_id, content_hash=content_hash
+                    )
+                )
+                is not None
+            ):
+                out["result"] = "duplicate"
+            if ext is not None:
+                seen_ext.add(ext)
+            seen_content.add(content_hash)
+        results.append(out)
+    return {"results": results}
+
+
 async def _insert(
     db,
     patient_id: str,

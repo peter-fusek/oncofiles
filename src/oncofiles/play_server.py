@@ -101,6 +101,7 @@ _TOOL_MODULES = (
     "exercise_videos",
     "artifacts",
     "assistant_rows",
+    "health_facts",
 )
 
 

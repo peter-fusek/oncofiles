@@ -129,6 +129,16 @@ class ChatStatementsMixin:
             (patient_id, code),
         )
 
+    async def chat_printed_source(self, *, patient_id: str, record_id: int) -> dict | None:
+        """The document and page of one printed value (a said value differs from
+        it, #1560 receipts and summary): ids only, this patient's live row."""
+        return await self._cs_one(
+            "SELECT source_document_id, page_number FROM clinical_records "
+            "WHERE patient_id = ? AND id = ? AND deleted_at IS NULL "
+            "AND source_document_id IS NOT NULL",
+            (patient_id, record_id),
+        )
+
     async def chat_derived_row(self, *, patient_id: str, statement_id: int) -> dict | None:
         """The live fact derived from one statement (at most one)."""
         return await self._cs_one(

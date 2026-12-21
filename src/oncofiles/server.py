@@ -2746,8 +2746,14 @@ mcp = _OncofilesMCP(
     lifespan=lifespan,
     auth=auth,
 )
+# #1560: the HEALTH FACTS section of the instructions, only while its switch is
+# on (installed first, so the Zdravomat branding below wraps it)
+from oncofiles import health_facts as _health_facts  # noqa: E402
 from oncofiles.patient_middleware import PatientResolutionMiddleware  # noqa: E402
 from oncofiles.sk_connector import discover_middleware, install_init_brand  # noqa: E402
+
+_health_facts.install_instructions(mcp._mcp_server)
+mcp.add_middleware(_health_facts.discover_middleware())
 
 # #1310: initialize / server/discover on the Zdravomat host answer Zdravomat +
 # the Slovak-edition instructions (both protocol eras)
@@ -12632,6 +12638,11 @@ artifact_tools.register(mcp)
 from oncofiles.tools import assistant_rows as assistant_rows_tools  # noqa: E402
 
 assistant_rows_tools.register(mcp)
+
+# #1560: health facts said in a conversation (save / preview / summary / retract)
+from oncofiles.tools import health_facts as health_facts_tools  # noqa: E402
+
+health_facts_tools.register(mcp)
 
 # #608: readOnlyHint / destructiveHint from the declarative classification.
 from oncofiles.tool_annotations import ToolAnnotationTransform  # noqa: E402
