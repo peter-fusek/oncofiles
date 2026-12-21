@@ -69,6 +69,20 @@ DEVICE_FAMILY = "device:"
 ASSISTANT_FAMILY = "assistant:"
 
 
+# timeline_v entity → (table, metadata column, has extracted_by) for
+# ``assistant_entity_ids`` (#1554); fixed literals, never caller input
+_ASSISTANT_ENTITY_TABLES = {
+    "fact": ("clinical_records", "metadata_json", True),
+    "encounter": ("encounters", "metadata_json", True),
+    "condition": ("conditions", "metadata_json", True),
+    "treatment_course": ("treatment_courses", "metadata_json", True),
+    "treatment_cycle": ("treatment_cycles", "metadata_json", True),
+    "medication_event": ("medication_events", "metadata_json", True),
+    "procedure": ("procedures", "metadata_json", True),
+    "treatment_event": ("treatment_events", "metadata", False),
+}
+
+
 def not_llm_sql(column: str = "extracted_by") -> str:
     """SQL condition: a row of the rule parsers (or manual / legacy), not of an
     LLM writer family, a device (#1304) nor the assistant (#1387)."""
@@ -727,6 +741,85 @@ class FactsMixin:
             calendar_extras(r)
         return rows
 
+    async def assistant_timeline_rows(
+        self,
+        *,
+        patient_id: str,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        kinds: list[str] | None = None,
+        limit: int = 50,
+    ) -> tuple[list[dict], int]:
+        """Facts an assistant entered (#1387 ``assistant:`` family) for the
+        ``timeline`` tool's separate ``entered_by_assistant`` section (#1554):
+        ``timeline_v`` leaves them out. Newest first, at most ``limit`` rows,
+        shaped like ``timeline_v`` fact rows, plus the total count (so the
+        caller can say how many were omitted). Patient-scoped in SQL."""
+        where = (
+            f"s.patient_id = ? AND s.extracted_by LIKE '{ASSISTANT_FAMILY}%' "
+            "AND s.effective_at IS NOT NULL"
+        )
+        params: list = [patient_id]
+        if date_from:
+            where += " AND s.effective_at >= ?"
+            params.append(date_from)
+        if date_to:
+            where += " AND s.effective_at <= ?"
+            params.append(date_to + "~")  # include the whole end day
+        if kinds:
+            where += f" AND s.category IN ({','.join('?' * len(kinds))})"
+            params += kinds
+        async with self.db.execute(
+            f"SELECT COUNT(*) FROM fact_series_v s WHERE {where}",  # noqa: S608
+            tuple(params),
+        ) as cur:
+            total = int((await cur.fetchone())[0])
+        sql = (
+            "SELECT s.patient_id, s.effective_at AS at, s.category AS kind, s.name_en AS title, "
+            "COALESCE(s.value_text, CAST(s.value_num AS TEXT)) AS value, s.unit, s.flag, "
+            "s.verification, s.source_document_id, 'fact' AS entity, s.id AS entity_id, "
+            "s.organization_id, s.practitioner_id, s.page_number, NULL AS date_source, "
+            "s.label_original AS detail, s.extracted_by, f.updated_by "
+            "FROM fact_series_v s JOIN clinical_records f ON f.id = s.id "
+            f"AND f.patient_id = s.patient_id WHERE {where} "  # noqa: S608
+            "ORDER BY s.effective_at DESC, s.id DESC LIMIT ?"
+        )
+        async with self.db.execute(sql, (*params, max(0, int(limit)))) as cur:
+            rows = _rows(await cur.fetchall())
+        return rows, total
+
+    async def assistant_entity_ids(
+        self, *, patient_id: str, refs: dict[str, list[int]]
+    ) -> set[tuple[str, int]]:
+        """``(entity, id)`` of the given ``timeline_v`` rows that belong to the
+        assistant family (#1554): ``extracted_by`` starting with ``assistant:``
+        or metadata ``authored_by: assistant`` (``add_treatment_event`` marks
+        only its metadata). ``timeline_v`` carries no metadata, so the public
+        page asks here. Patient-scoped in SQL; unknown entities are ignored."""
+        out: set[tuple[str, int]] = set()
+        for entity, ids in refs.items():
+            spec = _ASSISTANT_ENTITY_TABLES.get(entity)
+            clean = sorted({i for i in ids if isinstance(i, int)})
+            if not spec or not clean:
+                continue
+            table, meta_col, has_eb = spec
+            authored = (
+                f"CASE WHEN json_valid({meta_col}) THEN "
+                f"json_extract({meta_col}, '$.authored_by') END = 'assistant'"
+            )
+            cond = (
+                f"(extracted_by LIKE '{ASSISTANT_FAMILY}%' OR {authored})" if has_eb else authored
+            )
+            for start in range(0, len(clean), 500):
+                chunk = clean[start : start + 500]
+                async with self.db.execute(
+                    f"SELECT id FROM {table} WHERE patient_id = ? "  # noqa: S608
+                    f"AND id IN ({','.join('?' * len(chunk))}) AND {cond}",
+                    (patient_id, *chunk),
+                ) as cur:
+                    out |= {(entity, r[0]) for r in await cur.fetchall()}
+        return out
+
     async def imaging_fact_extra_rows(self, *, patient_id: str, ids: list[int]) -> list[dict]:
         """#1095: ``id``, ``code``, ``label_original`` (``param``) and
         ``metadata_json`` of this patient's imaging facts among ``ids`` (the
@@ -1126,11 +1219,20 @@ class FactsMixin:
         )
 
     async def latest_any_rows(self, *, patient_id: str) -> list[dict]:
-        """Newest value per code, whatever its verification (shown with it)."""
+        """Newest value per code, whatever its verification (shown with it).
+
+        #1554: a row an assistant entered (``assistant:`` family) is never the
+        newest value of a code, confirmed or not: it is left out of the row and
+        of the MAX, so a later typed value never hides the newest printed one
+        (it stays visible, labelled, in ``fact_series`` and the clinical
+        records list)."""
+        not_assistant = f"COALESCE({{}}.extracted_by, '') NOT LIKE '{ASSISTANT_FAMILY}%'"
         async with self.db.execute(
             "SELECT s.* FROM fact_series_v s WHERE s.patient_id = ? AND s.code IS NOT NULL "
+            f"AND {not_assistant.format('s')} "
             "AND s.effective_at = (SELECT MAX(s2.effective_at) FROM fact_series_v s2 "
-            "WHERE s2.patient_id = s.patient_id AND s2.code = s.code) "
+            "WHERE s2.patient_id = s.patient_id AND s2.code = s.code "
+            f"AND {not_assistant.format('s2')}) "
             "ORDER BY s.category, s.code",
             (patient_id,),
         ) as cur:

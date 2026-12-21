@@ -2327,6 +2327,9 @@ of an examination whose report is in the record are hidden behind it (see
 imaging_overview). A visit imported from the caregiver's chosen Google
 calendar has ``source: "calendar"`` (title and ``location`` as typed there,
 time in ``at``, never verified); a cancelled calendar event is not shown.
+Values an AI assistant entered through a tool are never timeline rows: they
+are listed apart in ``entered_by_assistant`` (``rows``, newest first, at most
+50, ``omitted`` = how many more), each labelled ``method: assistant``.
 Read-only.
 ```
 

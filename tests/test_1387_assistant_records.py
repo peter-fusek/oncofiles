@@ -204,7 +204,9 @@ async def test_timeline_labels_it_as_assistant(db: Database):
     await _add(db, record_type="biomarker", param="KRAS", value_num=None, value_text="G12S",
                unit=None)  # fmt: skip
     tl = json.loads(await cf.timeline(_Ctx(db)))
-    rows = [r for r in tl["rows"] if r.get("entity") == "fact"]
+    # #1554: never a timeline row; listed apart in entered_by_assistant
+    assert not [r for r in tl["rows"] if r.get("entity") == "fact"]
+    rows = tl["entered_by_assistant"]["rows"]
     assert rows
     for r in rows:
         assert r["method"] == "assistant"
