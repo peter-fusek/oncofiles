@@ -9,14 +9,19 @@ Rule (``decide``, pure):
 
 * implicit only when the account has exactly one record AND that record is
   ``self`` (``record_ref`` absent; ``about`` absent or ``self``);
-* otherwise ``record_ref`` (the record's ``public_ref``) plus ``about``
-  (self | cared_for | child) equal to the record's ``subject_kind`` is
-  required;
+* ``about`` without ``record_ref`` resolves when exactly ONE of the account's
+  records has that ``subject_kind`` (the person said whose record it is,
+  e.g. "my record"); several of that kind need ``record_ref``;
+* otherwise ``record_ref`` (the record's ``public_ref``, or the slug of one of
+  the account's OWN records) plus ``about`` (self | cared_for | child) equal
+  to the record's ``subject_kind`` is required;
 * else a needs-info refusal: ``record_required`` (no / unknown / foreign
   ``record_ref``, or ``about`` missing), ``record_mismatch`` (``about``
   differs from the record's ``subject_kind``), ``subject_unknown`` (the
   record's ``subject_kind`` is still ``unknown``: the owner sets it in the
-  dashboard first). Each carries the dashboard link.
+  dashboard first). Each carries the dashboard link, the account's own
+  records (``record_ref``, ``label``, ``about``; never a name, slug or id)
+  and a ``hint``, so the assistant can ask the person and call again.
 
 Who may write (``caller_records``):
 
@@ -39,7 +44,7 @@ from __future__ import annotations
 
 import re
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 SUBJECT_KINDS: tuple[str, ...] = ("self", "cared_for", "child", "unknown")
@@ -172,6 +177,17 @@ class Record:
     subject_kind: str
     public_ref: str
     record_label: str  # effective (owner's label or the subject_kind default)
+    # The record's slug, only to match a ``record_ref`` an assistant took from
+    # list_patients; never shown to an assistant.
+    slug: str = field(default="", repr=False, compare=False)
+
+    def agent_view(self) -> dict[str, str]:
+        """One entry of a refusal's ``records`` list: never the id, slug or name."""
+        return {
+            "record_ref": self.public_ref,
+            "label": self.record_label,
+            "about": self.subject_kind,
+        }
 
 
 @dataclass(frozen=True)
@@ -185,15 +201,44 @@ class Target:
         return {"record_ref": self.public_ref, "record_label": self.record_label}
 
 
+NEEDS_INFO_CODES: tuple[str, ...] = (RECORD_REQUIRED, RECORD_MISMATCH, SUBJECT_UNKNOWN)
+RECORD_HINT = "Ask the person which record, then call again with record_ref and about."
+
+
 @dataclass(frozen=True)
 class Refusal:
     reason: str
+    # The caller's own records (agent views), set on a needs-info refusal.
+    records: tuple[dict[str, str], ...] = field(default=(), compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"error": self.reason}
-        if self.reason in (RECORD_REQUIRED, RECORD_MISMATCH, SUBJECT_UNKNOWN):
+        if self.reason in NEEDS_INFO_CODES:
             out["dashboard_url"] = dashboard_link()
+            out["records"] = [dict(r) for r in self.records]
+            out["hint"] = RECORD_HINT
         return out
+
+
+def with_records(refusal: Refusal, records) -> Refusal:
+    """``refusal`` carrying the agent views of ``records`` (needs-info codes only)."""
+    if refusal.reason not in NEEDS_INFO_CODES:
+        return refusal
+    return Refusal(refusal.reason, tuple(r.agent_view() for r in records))
+
+
+def find_record(records, record_ref: object) -> Record | None:
+    """The caller's own record a ``record_ref`` names: its ``public_ref``, else
+    the slug of one of THESE records. Only the caller's own records are
+    searched, so an unknown and a foreign reference (slug or ref) both give
+    None."""
+    if not isinstance(record_ref, str) or not record_ref.strip():
+        return None
+    ref = normalize_public_ref(record_ref)
+    if ref is not None:
+        return next((r for r in records if r.public_ref == ref), None)
+    slug = record_ref.strip().lower()
+    return next((r for r in records if r.slug and r.slug.lower() == slug), None)
 
 
 def decide(
@@ -203,6 +248,11 @@ def decide(
     about: str | None = None,
 ) -> Target | Refusal:
     """The write rule over the account's own records (pure, no I/O)."""
+    out = _decide(records, record_ref=record_ref, about=about)
+    return with_records(out, records) if isinstance(out, Refusal) else out
+
+
+def _decide(records, *, record_ref, about) -> Target | Refusal:
     if about is not None and about not in ABOUT_VALUES:
         return Refusal(INVALID_INPUT)
     if record_ref is None or (isinstance(record_ref, str) and not record_ref.strip()):
@@ -214,9 +264,16 @@ def decide(
                 return Refusal(RECORD_MISMATCH)
             if only.subject_kind == "unknown":
                 return Refusal(SUBJECT_UNKNOWN)
+        if about is not None:
+            # the person said whose record it is: one record of that kind resolves
+            kind = [r for r in records if r.subject_kind == about]
+            if len(kind) == 1:
+                r = kind[0]
+                return Target(r.patient_id, r.public_ref, r.record_label)
+            if len(records) == 1:
+                return Refusal(RECORD_MISMATCH)
         return Refusal(RECORD_REQUIRED)
-    ref = normalize_public_ref(record_ref)
-    record = next((r for r in records if ref is not None and r.public_ref == ref), None)
+    record = find_record(records, record_ref)
     if record is None:
         # unknown and foreign references answer the same (no oracle)
         return Refusal(RECORD_REQUIRED)
@@ -269,6 +326,7 @@ async def caller_records(db: Any, caller: Caller) -> list[Record] | Refusal:
                 subject_kind=p.subject_kind,
                 public_ref=ref,
                 record_label=labels[p.patient_id],
+                slug=p.slug or "",
             )
         )
     return records

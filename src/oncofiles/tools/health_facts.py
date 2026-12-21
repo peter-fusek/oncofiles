@@ -98,7 +98,8 @@ RecordRefParam = Annotated[
     str | None,
     Field(
         description="The record (rec_…) when the account has more than one record, or the "
-        "record is not the person's own."
+        "record is not the person's own. Take it from the `records` list a refusal returns, "
+        "or from whoami / list_patients."
     ),
 ]
 AboutParam = Annotated[
@@ -351,7 +352,9 @@ async def health_facts_save(
     allergies, medications, vaccinations, procedures, visits. Not for general health
     questions, hypotheticals, or other people unless the person cares for them and names
     their record. One fact per item with the person's own words for it; saved items are
-    marked as said in a conversation and not verified. Returns one receipt per item."""
+    marked as said in a conversation and not verified. Pass `about` (self, cared_for,
+    child); when the account has several records of that kind, record_ref comes from the
+    `records` list returned by a refusal, or from whoami. Returns one receipt per item."""
     if refusal := hf.call_refusal():
         return _error(refusal)
     resolved, err = await _resolve(

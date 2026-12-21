@@ -730,3 +730,100 @@ async def test_a_fuzzy_code_match_is_never_saved(hdb):
     assert pre["data"]["items"][0]["would_save"] is False
     assert await _all(hdb, "SELECT id FROM chat_statements") == []
     assert "name_unrecognised" in mcp_errors.REASONS
+
+
+# ── #1560 live finding: an agent must be able to learn the record ───────────
+
+D = "00000000-0000-4000-8000-000000001562"
+RECORD_VIEW_KEYS = {"record_ref", "label", "about"}
+
+
+async def _family(db: Database) -> None:
+    """The owner holds three records: A self, C cared_for, D child."""
+    for pid, slug, kind in ((C, "second-1560", "cared_for"), (D, "third-1560", "child")):
+        await db.insert_patient(
+            Patient(patient_id=pid, slug=slug, display_name=f"Invented {slug}",
+                    caregiver_email=OWNER)
+        )  # fmt: skip
+        await db.set_patient_subject(pid, subject_kind=kind)
+
+
+def _assert_clean_records(out: dict, db_slugs: list[str]) -> None:
+    raw = json.dumps(out, ensure_ascii=False)
+    assert out["hint"] == record_target.RECORD_HINT
+    for entry in out["records"]:
+        assert set(entry) == RECORD_VIEW_KEYS and entry["record_ref"].startswith("rec_")
+    for forbidden in (A, B, C, D, "Invented", *db_slugs):
+        assert forbidden not in raw
+
+
+async def test_about_self_resolves_on_a_three_record_account(hdb):
+    await _family(hdb)
+    with oauth(OWNER):
+        out = await save(hdb, [hgb_item("e-self")], about="self")
+    assert out["data"]["items"][0]["outcome"] == "stored"
+    assert out["record"]["record_ref"] == (await hdb.get_patient(A)).public_ref
+    rows = await _all(hdb, "SELECT patient_id FROM chat_statements")
+    assert [r["patient_id"] for r in rows] == [A]
+
+
+async def test_several_of_a_kind_need_record_ref_and_list_own_records(hdb):
+    await _family(hdb)
+    await hdb.set_patient_subject(D, subject_kind="cared_for")  # two cared_for now
+    with oauth(OWNER):
+        out = await save(hdb, [hgb_item("e-cf")], about="cared_for")
+        assert out["error"] == "record_required"
+        _assert_clean_records(out, ["second-1560", "third-1560", "other-1560"])
+        refs = {e["record_ref"]: e["about"] for e in out["records"]}
+        assert len(refs) == 3 and sorted(refs.values()) == ["cared_for", "cared_for", "self"]
+        foreign_ref = await hdb.ensure_public_ref(B)
+        assert foreign_ref not in refs  # never another account's record
+        # the agent then names one of the listed records
+        target = next(r for r, kind in refs.items() if kind == "cared_for")
+        ok = await save(hdb, [hgb_item("e-cf")], about="cared_for", record_ref=target)
+        assert ok["data"]["items"][0]["outcome"] == "stored"
+        # every needs-info answer of the four tools carries the list
+        for answer in (
+            await preview(hdb, [hgb_item()]),
+            await summary(hdb),
+            await retract(hdb, reason="wrong", statement_ids=["x"]),
+            await save(hdb, [hgb_item()], record_ref=target, about="child"),
+        ):
+            assert answer["error"] in record_target.NEEDS_INFO_CODES
+            assert len(answer["records"]) == 3
+
+
+async def test_own_slug_is_accepted_and_foreign_slug_answers_like_unknown(hdb):
+    await _family(hdb)
+    with oauth(OWNER):
+        own = await save(hdb, [hgb_item("e-slug")], record_ref="second-1560", about="cared_for")
+        assert own["data"]["items"][0]["outcome"] == "stored"
+        assert own["record"]["record_ref"] == (await hdb.get_patient(C)).public_ref
+        assert (await summary(hdb, record_ref="third-1560"))["record"]["record_ref"] == (
+            await hdb.get_patient(D)
+        ).public_ref
+        foreign = await save(hdb, [hgb_item("e-f")], record_ref="other-1560", about="self")
+        unknown = await save(hdb, [hgb_item("e-f")], record_ref="nobody-1560", about="self")
+        assert foreign == unknown and foreign["error"] == "record_required"
+        assert await summary(hdb, record_ref="other-1560") == await summary(
+            hdb, record_ref="nobody-1560"
+        )
+    rows = await _all(hdb, "SELECT patient_id FROM chat_statements")
+    assert [r["patient_id"] for r in rows] == [C]
+
+
+async def test_list_patients_and_whoami_give_refs_for_own_records_only(hdb):
+    from oncofiles.tools.patient import list_patients, whoami
+
+    with oauth(OWNER):
+        listed = json.loads(await list_patients(_Ctx(hdb, "streamable-http")))
+        who = json.loads(await whoami(_Ctx(hdb, "streamable-http")))
+    ref_a = (await hdb.get_patient(A)).public_ref
+    assert [(p["patient_id"], p["record_ref"]) for p in listed] == [(A, ref_a)]
+    assert all(p["record_label"] for p in listed)
+    assert [p["record_ref"] for p in who["patients"]] == [ref_a]
+    with bearer():  # the operator bearer lists every patient but owns none
+        listed = json.loads(await list_patients(_Ctx(hdb, "streamable-http")))
+        who = json.loads(await whoami(_Ctx(hdb, "streamable-http")))
+    assert {p["patient_id"] for p in listed} >= {A, B}
+    assert "record_ref" not in json.dumps(listed) and "record_ref" not in json.dumps(who)

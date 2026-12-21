@@ -154,6 +154,7 @@ Use this for any structured clinical data you want queryable + audited:
 labs (param='CEA', value_num=5.2), biomarkers (param='KRAS', value_text='G12S'),
 findings, medications, procedures, etc. Every insert generates a matching
 audit row so the caregiver can see who recorded what and when.
+To save facts the person said in this conversation, use health_facts_save instead.
 
 A record added here is stored as ``unverified`` with
 ``method = "assistant"`` (entered by the assistant, not checked against a
@@ -1660,7 +1661,7 @@ Stores nothing. Same items and record rules as health_facts_save.
 | Parameter | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `items` | array of object | yes |  | The facts to save, at most 20, one fact per item. |
-| `record_ref` | string or null | no | `null` | The record (rec_…) when the account has more than one record, or the record is not the person's own. |
+| `record_ref` | string or null | no | `null` | The record (rec_…) when the account has more than one record, or the record is not the person's own. Take it from the `records` list a refusal returns, or from whoami / list_patients. |
 | `about` | one of `self`, `cared_for`, `child` or null | no | `null` | Whom the facts are about: self, cared_for or child (with record_ref). |
 
 ## health_facts_retract
@@ -1682,7 +1683,7 @@ stay. The item is marked withdrawn, nothing is erased.
 | `reason` | one of `wrong`, `duplicate`, `not_mine`, `outdated` | yes |  | Why: wrong, duplicate, not_mine or outdated. |
 | `statement_ids` | array of string or null | no | `null` | Statement ids from a save receipt or the summary. |
 | `external_ids` | array of string or null | no | `null` | Your own item ids from the same connection's earlier save. |
-| `record_ref` | string or null | no | `null` | The record (rec_…) when the account has more than one record, or the record is not the person's own. |
+| `record_ref` | string or null | no | `null` | The record (rec_…) when the account has more than one record, or the record is not the person's own. Take it from the `records` list a refusal returns, or from whoami / list_patients. |
 
 ## health_facts_save
 
@@ -1697,13 +1698,15 @@ shared in this conversation: lab results, blood tests, vital signs, diagnoses,
 allergies, medications, vaccinations, procedures, visits. Not for general health
 questions, hypotheticals, or other people unless the person cares for them and names
 their record. One fact per item with the person's own words for it; saved items are
-marked as said in a conversation and not verified. Returns one receipt per item.
+marked as said in a conversation and not verified. Pass `about` (self, cared_for,
+child); when the account has several records of that kind, record_ref comes from the
+`records` list returned by a refusal, or from whoami. Returns one receipt per item.
 ```
 
 | Parameter | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `items` | array of object | yes |  | The facts to save, at most 20, one fact per item. |
-| `record_ref` | string or null | no | `null` | The record (rec_…) when the account has more than one record, or the record is not the person's own. |
+| `record_ref` | string or null | no | `null` | The record (rec_…) when the account has more than one record, or the record is not the person's own. Take it from the `records` list a refusal returns, or from whoami / list_patients. |
 | `about` | one of `self`, `cared_for`, `child` or null | no | `null` | Whom the facts are about: self, cared_for or child (with record_ref). |
 
 ## health_record_summary
@@ -1726,7 +1729,7 @@ symptoms. Says when the record holds nothing of a kind. Read-only.
 | `focus` | one of `all`, `labs`, `medications`, `conditions`, `visits` | no | `"all"` | Which part of the record to return. |
 | `since` | string or null | no | `null` | Only items on or after this date (YYYY-MM-DD). |
 | `detail` | one of `standard`, `brief`, `quotes` | no | `"standard"` | standard; brief (shorter); quotes (also the person's own words, for the record's owner). |
-| `record_ref` | string or null | no | `null` | The record (rec_…) when the account has more than one record, or the record is not the person's own. |
+| `record_ref` | string or null | no | `null` | The record (rec_…) when the account has more than one record, or the record is not the person's own. Take it from the `records` list a refusal returns, or from whoami / list_patients. |
 
 ## imaging_overview
 
@@ -1850,7 +1853,9 @@ Scoping (#487 / #483 / #590): never more than the caller's own access.
 OAuth callers (admin or not) see only patients whose `caregiver_email`
 matches their Google email; patient-bearer (`onco_*`) and stdio callers
 see only their bound patient; the static operator bearer keeps the full
-list for server-to-server use. See `_accessible_patients`.
+list for server-to-server use. See `_accessible_patients`. Your OWN
+records also carry `record_ref` + `record_label` (what the health_facts
+tools take); a record shared with you read-only does not.
 ```
 
 No parameters.

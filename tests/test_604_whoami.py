@@ -93,6 +93,15 @@ def _no_phi(raw: str) -> None:
         assert forbidden not in raw
 
 
+def _assert_own_entry(patients: list[dict]) -> None:
+    # #1560: an own record also carries record_ref + record_label
+    assert len(patients) == 1
+    entry = patients[0]
+    assert {k: entry[k] for k in ("slug", "name")} == {"slug": OWN_SLUG, "name": OWN_NAME}
+    assert entry["record_ref"].startswith("rec_") and entry["record_label"]
+    assert set(entry) == {"slug", "name", "record_ref", "record_label"}
+
+
 async def test_whoami_oauth_caregiver(pdb):
     provider = PersistentOAuthProvider(db=pdb)
     tok = await _mint_oauth_token_with_email(provider, email=OWN_EMAIL, challenge="w1")
@@ -103,7 +112,7 @@ async def test_whoami_oauth_caregiver(pdb):
     assert data["email"] == OWN_EMAIL
     assert data["is_admin"] is False
     assert data["bound_patient"] == {"slug": OWN_SLUG, "name": OWN_NAME}
-    assert data["patients"] == [{"slug": OWN_SLUG, "name": OWN_NAME}]
+    _assert_own_entry(data["patients"])
     assert FOREIGN_SLUG not in raw and FOREIGN_NAME not in raw
     _no_phi(raw)
 
@@ -180,6 +189,7 @@ async def test_whoami_patient_bearer(pdb):
     assert data["email"] is None
     assert data["is_admin"] is False
     assert data["bound_patient"] == {"slug": OWN_SLUG, "name": OWN_NAME}
+    # an onco_ patient token owns no record (#1560): no record_ref
     assert data["patients"] == [{"slug": OWN_SLUG, "name": OWN_NAME}]
     assert FOREIGN_SLUG not in raw
     _no_phi(raw)
@@ -196,6 +206,7 @@ async def test_whoami_static_bearer(pdb):
     # Multi-patient deployment: the operator token is not bound to anyone.
     assert data["bound_patient"] is None
     assert {p["slug"] for p in data["patients"]} == {OWN_SLUG, FOREIGN_SLUG}
+    assert "record_ref" not in raw  # the operator bearer owns no record (#1560)
     _no_phi(raw)
 
 
@@ -207,7 +218,7 @@ async def test_whoami_stdio(pdb):
     assert data["email"] is None
     assert data["is_admin"] is False
     assert data["bound_patient"] == {"slug": OWN_SLUG, "name": OWN_NAME}
-    assert data["patients"] == [{"slug": OWN_SLUG, "name": OWN_NAME}]
+    _assert_own_entry(data["patients"])
     assert FOREIGN_SLUG not in raw
 
 

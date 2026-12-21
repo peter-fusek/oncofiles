@@ -21,8 +21,12 @@ module holds what they share:
   stdio). No admin bypass, never the stored patient selection, the static
   operator bearer / ``onco_`` tokens / builder keys / viewers never resolve.
   A write (preview, save) follows ``record_target.decide`` (implicit only for
-  one ``self`` record, else ``record_ref`` + a matching ``about``); summary
-  and retract take ``record_ref`` or the account's single record. Inside the
+  one ``self`` record, or ``about`` naming exactly one record of that kind,
+  else ``record_ref`` + a matching ``about``); summary and retract take
+  ``record_ref`` or the account's single record. ``record_ref`` is the
+  record's ``public_ref`` or the slug of one of the caller's OWN records. A
+  needs-info refusal lists the caller's own records (``record_ref``,
+  ``label``, ``about``) with a ``hint``. Inside the
   play cell's fixed demo scope (``chat.scope``) the two read tools answer on
   the demo record; save and retract never resolve there.
 * **Idempotency per grant.** :func:`grant_key_hash` = keyed hash of the OAuth
@@ -196,11 +200,11 @@ def _own(records, record_ref: str | None):
         if len(records) == 1:
             r = records[0]
             return rt.Target(r.patient_id, r.public_ref, r.record_label)
-        return rt.Refusal(rt.RECORD_REQUIRED)
-    ref = rt.normalize_public_ref(record_ref)
-    hit = next((r for r in records if ref is not None and r.public_ref == ref), None)
+        return rt.with_records(rt.Refusal(rt.RECORD_REQUIRED), records)
+    hit = rt.find_record(records, record_ref)
     if hit is None:
-        return rt.Refusal(rt.RECORD_REQUIRED)  # unknown and foreign answer the same
+        # unknown and foreign answer the same
+        return rt.with_records(rt.Refusal(rt.RECORD_REQUIRED), records)
     return rt.Target(hit.patient_id, hit.public_ref, hit.record_label)
 
 
