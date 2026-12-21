@@ -717,3 +717,16 @@ def chat_statement_key() -> bytes:
 def chat_statement_hash_key() -> bytes:
     """HMAC key of ``chat_statements.payload_hash`` / ``content_hash``."""
     return hmac.new(holding_store_key(), _CHAT_STATEMENT_HASH_PURPOSE, hashlib.sha256).digest()
+
+
+# #1562 the confirmation card's step-up: the nonce the page passes to Google
+# Identity Services binds the fresh ID token to ONE decision (session, record,
+# statement, action, version, corrections, expiry). From the MANDATORY
+# ``HOLDING_STORE_SECRET`` (never the bearer, so not a BEARER_DERIVED_KEYS
+# entry); unset = no nonce, the card answers ``step_up_unavailable``.
+_HEALTH_FACT_STEP_UP_PURPOSE = b"oncofiles.health_facts.step_up_nonce.v1"
+
+
+def health_fact_step_up_key() -> bytes:
+    """HMAC key of the confirmation card's step-up nonce."""
+    return hmac.new(holding_store_key(), _HEALTH_FACT_STEP_UP_PURPOSE, hashlib.sha256).digest()

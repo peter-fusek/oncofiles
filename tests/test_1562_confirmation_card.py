@@ -65,13 +65,20 @@ OPERATOR = {"authorization": "Bearer synthetic-operator"}
 OWNER_GMAIL = "Owner.Person1562@gmail.com"
 
 
+TID = "tid-1562-synthetic"
+_GOOGLE: dict = {}
+
+
 @pytest.fixture(autouse=True)
 def _setup(monkeypatch):
     monkeypatch.setattr("oncofiles.config.MCP_BEARER_TOKEN", "synthetic-bearer-1562")
     monkeypatch.setattr(server, "GOOGLE_OAUTH_CLIENT_ID", CLIENT_ID)
     step_up.reset_for_tests()
+    server._rate_limits.clear()
+    _GOOGLE.clear()
     yield
     step_up.reset_for_tests()
+    server._rate_limits.clear()
 
 
 @pytest.fixture
@@ -91,6 +98,7 @@ def google(monkeypatch):
 
     monkeypatch.setattr(google_id_token, "verify", fake_verify)
     monkeypatch.setattr(step_up.time, "time", lambda: CLOCK)
+    _GOOGLE["state"] = state
     return state
 
 
@@ -101,16 +109,19 @@ def _request(db, patient_id=None, *, body=None, headers=None) -> MagicMock:
     request.headers = {"authorization": "Bearer session:synthetic", **(headers or {})}
     request.app.state.fastmcp_server._lifespan_result = {"db": db, "files": None}
     request.json = AsyncMock(return_value=body if body is not None else {})
+    request.scope = {"type": "http", "client": ("203.0.113.62", 4000), "headers": []}
     return request
 
 
 @contextmanager
-def _caller(email, *, bearer=False, admin=False):
+def _caller(email, *, bearer=False, admin=False, tid=TID, sub=None):
     unauthorized = JSONResponse({"error": "unauthorized"}, status_code=401)
     with (
         patch.object(server, "_get_dashboard_email", return_value=email),
         patch.object(server, "_check_bearer", return_value=None if bearer else unauthorized),
         patch.object(server, "_is_admin_email", return_value=admin),
+        patch.object(server, "_dashboard_session_tid", return_value=tid if email else ""),
+        patch.object(server, "_get_dashboard_sub_hash", return_value=sub),
     ):
         yield
 
@@ -120,7 +131,20 @@ async def _get(db, patient_id=A, *, headers=None, email=OWNER, **who):
         return await server.api_health_facts_pending(_request(db, patient_id, headers=headers))
 
 
-async def _post(db, body, *, headers=None, email=OWNER, **who):
+async def _step(db, body, *, headers=None, email=OWNER, **who):
+    """Step one: the nonce route (the body without the token)."""
+    plain = {k: v for k, v in body.items() if k != "id_token"}
+    with _caller(email, **who):
+        return await server.api_health_facts_step_up(_request(db, body=plain, headers=headers))
+
+
+async def _post(db, body, *, headers=None, email=OWNER, step=True, **who):
+    """Step two. With ``step`` (default) step one runs first for the same body
+    and the fake Google token then carries the nonce it issued."""
+    if step and "state" in _GOOGLE:
+        resp = await _step(db, body, headers=headers, email=email, **who)
+        if resp.status_code == 200:
+            _GOOGLE["state"]["claims"]["nonce"] = _json(resp)["nonce"]
     with _caller(email, **who):
         return await server.api_health_facts_confirm(_request(db, body=body, headers=headers))
 
@@ -233,7 +257,7 @@ async def test_confirm_with_a_fresh_token(hdb, google):
     assert fact["verification"] == "verified"
     (row,) = await _activity(hdb)
     summary = json.loads(row["input_summary"])
-    assert summary["action"] == "confirm" and summary["step_up"] == "google_id_token"
+    assert summary["action"] == "confirm" and summary["step_up"] == "google_id_token_nonce"
     assert TOKEN not in json.dumps(row) and OWNER not in json.dumps(row)
     assert (await _get(hdb)).status_code == 200 and not _json(await _get(hdb))["items"]
 
@@ -426,6 +450,131 @@ async def test_a_person_confirm_of_a_split_part_counts_once(hdb, model, switch_o
     assert again.status_code == 409 and await _confirmations(hdb) == 1
 
 
+# ── the nonce binding (security review of #1587) ─────────────────────────────
+
+
+async def test_a_token_without_a_nonce_is_refused(hdb, google):
+    (sid,) = await _saved(hdb, [hgb_item()])
+    google["claims"].pop("nonce", None)
+    resp = await _post(hdb, _body(sid), step=False)
+    assert resp.status_code == 401 and _json(resp)["error"] == "step_up_required"
+    assert (await _stmt(hdb, sid))["confirmation_state"] == "none"
+
+
+@pytest.mark.parametrize("swap", ["statement", "action", "corrections", "session", "patient"])
+async def test_a_nonce_binds_one_decision(hdb, google, swap):
+    one, two = await _saved(
+        hdb, [hgb_item(), hgb_item("e-hgb-2", value=128, when_iso="2027-06-21")]
+    )
+    asked = _body(one, "correct", corrections={"value": "130", "unit": "g/L"})
+    resp = await _step(hdb, asked)
+    assert resp.status_code == 200, resp.body
+    google["claims"]["nonce"] = _json(resp)["nonce"]
+    sent, who = dict(asked), {}
+    if swap == "statement":
+        sent["statement_id"] = two
+    elif swap == "action":
+        sent = _body(one, "dismiss")
+    elif swap == "corrections":
+        sent["corrections"] = {"value": "90", "unit": "g/L"}
+    elif swap == "session":
+        who = {"tid": "another-session-tid"}
+    if swap == "patient":
+        # the same nonce, recomputed for another record, never matches
+        binding = ("tid-x", B, one, "correct", 1, step_up.corrections_digest(None))
+        assert not step_up.nonce_ok(google["claims"]["nonce"], binding, now=CLOCK)
+        return
+    out = await _post(hdb, sent, step=False, **who)
+    assert out.status_code == 401 and _json(out)["error"] == "step_up_required"
+    for sid in (one, two):
+        assert (await _stmt(hdb, sid))["confirmation_state"] == "none"
+    assert await _activity(hdb) == []
+
+
+async def test_an_expired_nonce_is_refused(hdb, google, monkeypatch):
+    (sid,) = await _saved(hdb, [hgb_item()])
+    resp = await _step(hdb, _body(sid))
+    google["claims"]["nonce"] = _json(resp)["nonce"]
+    later = CLOCK + step_up.MAX_AGE_S + 30
+    monkeypatch.setattr(step_up.time, "time", lambda: later)
+    google["claims"]["iat"] = int(later) - 5  # a fresh token, an old nonce
+    out = await _post(hdb, _body(sid), step=False)
+    assert out.status_code == 401 and _json(out)["error"] == "step_up_required"
+    assert (await _stmt(hdb, sid))["confirmation_state"] == "none"
+
+
+async def test_a_sub_mismatch_is_refused(hdb, google, monkeypatch):
+    from oncofiles import sharing
+
+    monkeypatch.setattr(sharing, "sub_hash", lambda sub: f"h-{sub}" if sub else None)
+    (sid,) = await _saved(hdb, [hgb_item()])
+    google["claims"]["sub"] = "google-sub-other"
+    out = await _post(hdb, _body(sid), sub="h-google-sub-mine")
+    assert out.status_code == 401 and _json(out)["error"] == "step_up_required"
+    assert (await _stmt(hdb, sid))["confirmation_state"] == "none"
+    step_up.reset_for_tests()
+    google["claims"]["sub"] = "google-sub-mine"
+    ok = await _post(hdb, _body(sid), sub="h-google-sub-mine")
+    assert ok.status_code == 200, ok.body
+
+
+async def test_a_bad_correction_is_refused_before_any_token(hdb, google):
+    (sid,) = await _saved(hdb, [hgb_item()])
+    body = _body(sid, "correct", corrections={"value": "9999", "unit": "g/L"})
+    step = await _step(hdb, body)
+    assert step.status_code == 400 and _json(step)["error"] == "implausible_value"
+    out = await _post(hdb, body, step=False)
+    assert out.status_code == 400 and google["calls"] == 0
+    # the token was never consumed: the fixed decision still passes with it
+    good = _body(sid, "correct", corrections={"value": "130", "unit": "g/L"})
+    assert (await _post(hdb, good)).status_code == 200
+
+
+async def test_no_key_means_unavailable(hdb, google, monkeypatch):
+    (sid,) = await _saved(hdb, [hgb_item()])
+    monkeypatch.delenv("HOLDING_STORE_SECRET", raising=False)
+    step = await _step(hdb, _body(sid))
+    assert step.status_code == 503 and _json(step)["error"] == "step_up_unavailable"
+
+
+async def test_both_routes_are_rate_limited(hdb, google):
+    (sid,) = await _saved(hdb, [hgb_item()])
+    limit = server._RATE_LIMITS["health-facts-step-up"]
+    codes = [(await _step(hdb, _body(sid))).status_code for _ in range(limit + 1)]
+    assert codes[:limit] == [200] * limit and codes[-1] == 429
+    limit = server._RATE_LIMITS["health-facts-confirm"]
+    codes = [(await _post(hdb, _body(sid), step=False)).status_code for _ in range(limit + 1)]
+    assert codes[-1] == 429
+
+
+async def test_a_malformed_token_never_reaches_the_verifier(hdb, google):
+    (sid,) = await _saved(hdb, [hgb_item()])
+    for bad in ("no-dots", "a.b", "a.b.c.d", "a.b.c!", "x" * 5000 + ".y.z", 12):
+        out = await _post(hdb, {**_body(sid), "id_token": bad})
+        assert out.status_code == 401, bad
+    assert google["calls"] == 0
+
+
+async def test_verify_refuses_a_credential_with_a_nonce(hdb, monkeypatch):
+    monkeypatch.setattr(server, "MCP_BEARER_TOKEN", "synthetic-bearer-1562")
+    claims = {"email": OWNER, "email_verified": True, "sub": "s-1562", "iat": 1}
+    monkeypatch.setattr(
+        google_id_token, "verify", lambda c, cid: google_id_token.Verified(claims=dict(claims))
+    )
+
+    async def verify(extra: dict):
+        claims.update(extra)
+        req = _request(hdb, body={"credential": TOKEN})
+        return await server.dashboard_verify(req)
+
+    with_nonce = await verify({"nonce": "v1.1.abc"})
+    assert with_nonce.status_code == 401
+    assert "set-cookie" not in {k.lower() for k in with_nonce.headers}
+    claims.pop("nonce")
+    plain = await verify({})
+    assert plain.status_code == 200, plain.body  # a normal sign-in still works
+
+
 # ── the tidy of a correction ────────────────────────────────────────────────
 
 
@@ -485,7 +634,11 @@ def test_card_script_uses_the_dispatcher_and_no_inner_html():
     assert "said in a conversation, confirmed by you" in block
     # the step-up is a fresh Google credential from a button, sent once as id_token
     assert "google.accounts.id.renderButton(host" in block
+    assert "nonce: req.nonce" in block and "'/api/health-facts/step-up'" in block
     assert "id_token: credential" in block
+    # one decision at a time; the box says what is authorised (textContent only)
+    assert "if (hfStepUpRequest) {" in block and "hfDecisionText(" in block
+    assert "hfStepUpTimer = setTimeout(" in block
     assert "if (path === '/api/health-facts/pending') return d.health_facts_pending;" in JS
     assert "await loadHealthFactsCard();" in JS
     demo_block = JS[JS.index("var DEMO_BLOCKED_ACTIONS = {") : JS.index("window._dispatch")]
@@ -541,3 +694,20 @@ async def test_demo_twin_has_the_real_route_shape(hdb):
 
 def test_pending_cap_is_bounded():
     assert 0 < confirmation_card.PENDING_MAX <= 100
+
+
+async def test_step_up_route_has_the_same_head(hdb, google):
+    (sid,) = await _saved(hdb, [hgb_item()])
+    admin = await _step(hdb, _body(sid), email="admin-1562@example.test", admin=True)
+    assert admin.status_code == 403 and _json(admin)["error"] == "read_only"
+    operator = await _step(hdb, _body(sid), email=None, bearer=True, headers=OPERATOR)
+    assert operator.status_code == 403
+    foreign = await _step(hdb, {**_body(sid), "patient_id": B})
+    unknown = await _step(hdb, _body("00000000-0000-4000-8000-0000000f1562"))
+    assert foreign.status_code == unknown.status_code == 404
+    assert foreign.body == unknown.body
+    legacy = await _step(hdb, _body(sid), tid="")
+    assert legacy.status_code == 401 and _json(legacy)["error"] == "step_up_required"
+    ok = await _step(hdb, _body(sid))
+    assert ok.status_code == 200 and _json(ok)["nonce"].startswith("v1.")
+    assert ok.headers["cache-control"] == "no-store"

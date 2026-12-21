@@ -3912,7 +3912,7 @@
     function hideHealthFactsCard() {
       var card = document.getElementById('hf-confirm-card');
       if (card) card.hidden = true;
-      hfHideStepUp();
+      cancelHfStepUp();
     }
 
     function hfValueText(v, unit, cmp, text) {
@@ -4088,24 +4088,82 @@
       hfAsk(statementId, 'correct', corrections);
     }
 
-    /** Remember the one decision, then ask Google for a fresh credential. */
+    var hfStepUpTimer = null;
+    var HF_ACTION_TEXT = {
+      confirm: ['Potvrdiť', 'Confirm'],
+      correct: ['Opraviť na', 'Correct to'],
+      dismiss: ['Zamietnuť', 'Dismiss']
+    };
+
+    /** What the person is about to authorise, in plain words (textContent only). */
+    function hfDecisionText(it, action, corrections) {
+      var name = it.label ? [it.label.sk || it.code, it.label.en || it.code]
+        : (it.name_as_said ? [String(it.name_as_said), String(it.name_as_said)]
+          : (HF_KIND_TEXT[it.kind] || [it.kind || '', it.kind || '']));
+      var a = HF_ACTION_TEXT[action] || [action, action];
+      var said = hfValueText(it.value_num, it.unit, it.value_comparator, it.value_text) +
+        ' · ' + (it.date ? String(it.date).slice(0, 10) : '–');
+      if (action === 'correct' && corrections) {
+        var v = corrections.value ? corrections.value + (corrections.unit ? ' ' + corrections.unit : '') : '';
+        var d = corrections.date || '';
+        var what = [v, d].filter(function (x) { return x; }).join(' · ');
+        return [name[0] + ' (' + said + '): ' + a[0] + ' ' + what,
+                name[1] + ' (' + said + '): ' + a[1] + ' ' + what];
+      }
+      return [a[0] + ': ' + name[0] + ' ' + said, a[1] + ': ' + name[1] + ' ' + said];
+    }
+
+    /** Check the one decision on the server (a bad correction is refused here,
+     *  before any Google window), get its nonce, then ask Google for a fresh
+     *  credential bound to it. One decision at a time. */
     async function hfAsk(statementId, action, corrections) {
       if (isAdminMode || isSharedMode || !currentPatientId) return;
+      if (hfStepUpRequest) {
+        hfStatus('Najprv dokončite alebo zrušte rozpracované potvrdenie.',
+          'Finish or cancel the decision you started first.');
+        return;
+      }
       var it = hfItem(statementId);
       if (!it) return;
       hfStatus('', '');
-      hfStepUpRequest = {
-        statement_id: statementId, action: action, corrections: corrections,
-        expected_version: it.version, patient_id: currentPatientId
+      var req = {
+        statement_id: statementId, action: action, expected_version: it.version,
+        patient_id: currentPatientId
       };
-      await hfShowStepUp();
+      if (corrections) req.corrections = corrections;
+      hfStepUpRequest = req;
+      try {
+        var resp = await fetch('/api/health-facts/step-up', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req)
+        });
+        var data = null;
+        try { data = await resp.json(); } catch (e) { data = null; }
+        if (resp.status === 401 && data && data.error === 'unauthorized') { hfStepUpRequest = null; logout(); return; }
+        if (!resp.ok || !data || !data.nonce) {
+          hfStepUpRequest = null;
+          hfError(data && data.error);
+          if (resp.status === 409) await loadHealthFactsCard();
+          return;
+        }
+        if (hfStepUpRequest !== req) return;  // cancelled meanwhile
+        req.nonce = String(data.nonce);
+        await hfShowStepUp(req, hfDecisionText(it, action, corrections), Number(data.expires_in) || 300);
+      } catch (e) {
+        hfStepUpRequest = null;
+        hfError('');
+      }
     }
 
-    async function hfShowStepUp() {
+    async function hfShowStepUp(req, what, expiresIn) {
       var box = document.getElementById('hf-stepup');
       var host = document.getElementById('hf-stepup-button');
-      if (!box || !host) return;
+      var whatEl = document.getElementById('hf-stepup-what');
+      if (!box || !host) { hfStepUpRequest = null; return; }
       clearEl(host);
+      if (whatEl) setI18n(whatEl, what[0], what[1]);
       box.hidden = false;
       try {
         if (!hfClientId) {
@@ -4115,18 +4173,26 @@
         }
       } catch (e) { hfClientId = null; }
       if (!hfClientId || typeof google === 'undefined' || !google.accounts) {
+        cancelHfStepUp();
         hfStatus('Prihlásenie cez Google sa nenačítalo. Obnovte stránku.', 'Google sign-in did not load. Reload the page.');
         return;
       }
-      // A new credential, minted when the person clicks this button (never the
-      // sign-in's one, never One Tap): the server checks it is fresh and yours.
+      // A new credential minted when the person clicks this button, carrying the
+      // server's nonce for exactly this decision (never the sign-in's one).
       google.accounts.id.initialize({
         client_id: hfClientId,
         callback: hfStepUpCredential,
+        nonce: req.nonce,
         ux_mode: 'popup',
         auto_select: false
       });
       google.accounts.id.renderButton(host, { theme: 'outline', size: 'medium', text: 'continue_with', shape: 'rectangular' });
+      if (hfStepUpTimer) clearTimeout(hfStepUpTimer);
+      hfStepUpTimer = setTimeout(function () {
+        if (hfStepUpRequest !== req) return;
+        cancelHfStepUp();
+        hfStatus('Čas na potvrdenie vypršal. Skúste to znova.', 'The time to confirm ran out. Try again.');
+      }, Math.max(10, expiresIn - 15) * 1000);
     }
 
     function hfHideStepUp() {
@@ -4134,6 +4200,9 @@
       if (box) box.hidden = true;
       var host = document.getElementById('hf-stepup-button');
       if (host) clearEl(host);
+      var whatEl = document.getElementById('hf-stepup-what');
+      if (whatEl) { whatEl.textContent = ''; whatEl.removeAttribute('data-sk'); whatEl.removeAttribute('data-en'); }
+      if (hfStepUpTimer) { clearTimeout(hfStepUpTimer); hfStepUpTimer = null; }
     }
 
     function cancelHfStepUp() {
@@ -4145,12 +4214,13 @@
       var req = hfStepUpRequest;
       hfStepUpRequest = null;
       hfHideStepUp();
-      if (!req || !response || !response.credential) return;
+      if (!req || !req.nonce || !response || !response.credential) return;
       if (req.patient_id !== currentPatientId) return;  // the patient changed meanwhile
       hfSend(req, response.credential);
     }
 
     async function hfSend(req, credential) {
+      // The very decision the nonce was issued for (never the nonce itself).
       var payload = {
         patient_id: req.patient_id, statement_id: req.statement_id, action: req.action,
         expected_version: req.expected_version, id_token: credential

@@ -720,6 +720,7 @@
     .hf-field input { min-height: 2.5rem; padding: 0.3125rem 0.5rem; font: inherit; color: var(--ink); border: 1px solid var(--rule); border-radius: 4px; width: 9rem; }
     .hf-stepup { margin-top: 0.75rem; padding: 0.75rem; border: 2px solid var(--navy); border-radius: 6px; display: flex; flex-direction: column; gap: 0.5rem; align-items: flex-start; }
     .hf-stepup-title { font-weight: 600; margin: 0; }
+    .hf-stepup-what { margin: 0; font-family: var(--num); color: var(--ink); overflow-wrap: anywhere; }
     /* #1217: the viewer's own AI connector, off unless the owner allows it */
     .members-ai { display: flex; flex-wrap: wrap; gap: 0.25rem 0.5rem; align-items: center; margin-bottom: 0.75rem; }
     .members-ai input { width: 1.125rem; height: 1.125rem; }

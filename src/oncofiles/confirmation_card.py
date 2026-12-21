@@ -13,10 +13,16 @@ record's owner decides on it here, one item per request:
 
 Every decision goes through the store's own API with channel ``dashboard``
 (``chat_store.CONFIRMED_CHANNELS``) and agent ``dashboard:<keyed caller hash
-prefix>`` (a person, ``fact_labels.review_channel``). The route asks for a
-fresh Google ID token first (``step_up``); only that route writes the
-``dashboard`` channel, so a ``dashboard`` confirmation always passed a
-step-up (recorded in the route's ``activity_log`` row).
+prefix>`` (a person, ``fact_labels.review_channel``). Any listed caregiver
+of the record may decide (``caregiver_email``; never an admin's read-only
+view, the operator or a viewer). The decision is first checked by
+:func:`prepare` (no write), then needs a step-up (``step_up``: a fresh Google
+sign-in in this browser, bound by a server nonce to this one decision), then
+:func:`apply` writes it. Only that route writes the ``dashboard`` channel, so
+a ``dashboard`` confirmation always passed a step-up (recorded in the route's
+``activity_log`` row). The step-up proves a fresh Google sign-in of the
+session's account for this decision; it does not prove a person is at the
+keyboard against software that controls the whole browser.
 
 :func:`pending` lists the active, undecided statements of one record, newest
 first, at most :data:`PENDING_MAX` (``omitted`` counts the rest): structured
@@ -37,6 +43,7 @@ the app's unknown-path 404. Logs carry codes and counts only.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
 from oncofiles import chat_store, chat_tidy
 from oncofiles import health_facts as hf
@@ -230,7 +237,21 @@ async def _correction(db, patient_id: str, stmt: dict, corrections: dict) -> dic
     return out
 
 
-async def decide(
+@dataclass(frozen=True)
+class Prepared:
+    """A decision checked before any step-up (so a typo costs no Google
+    sign-in): the live undecided statement, its stored version, the action,
+    the validated correction (store fields) and the digest of the corrections
+    as the person typed them (part of the step-up binding)."""
+
+    statement_id: str
+    version: int
+    action: str
+    correction: dict | None
+    corrections_digest: str
+
+
+async def prepare(
     db,
     patient_id: str,
     *,
@@ -238,12 +259,13 @@ async def decide(
     action: str,
     corrections: dict | None,
     expected_version: int | None,
-    agent: str,
-) -> dict:
-    """One person's decision through ``chat_store.set_confirmation``.
+) -> Prepared:
+    """Look the statement up and validate the decision; writes nothing.
     A foreign / unknown / retracted statement = ``not_found`` (404); one
     already decided = ``already_decided`` (409); another stored version =
-    ``conflict`` (409, ``current_version``)."""
+    ``conflict`` (409, ``current_version``); a bad correction = 400."""
+    from oncofiles import step_up
+
     stmt = await db.chat_statement_by_uuid(patient_id=patient_id, statement_uuid=statement_id)
     if stmt is None or stmt.get("status") != "active":
         raise CardError("not_found", 404)
@@ -252,16 +274,42 @@ async def decide(
     if expected_version is not None and stmt["version"] != expected_version:
         raise CardError("conflict", 409, current_version=stmt["version"])
     correction = await _correction(db, patient_id, stmt, corrections) if corrections else None
+    return Prepared(
+        statement_id=statement_id,
+        version=int(stmt["version"]),
+        action=action,
+        correction=correction,
+        corrections_digest=step_up.corrections_digest(corrections),
+    )
+
+
+def binding(prepared: Prepared, *, session_tid: str, patient_id: str) -> tuple:
+    """What a step-up nonce is bound to (``step_up.make_nonce``)."""
+    return (
+        session_tid,
+        patient_id,
+        prepared.statement_id,
+        prepared.action,
+        prepared.version,
+        prepared.corrections_digest,
+    )
+
+
+async def apply(db, patient_id: str, prepared: Prepared, *, agent: str) -> dict:
+    """The decision through ``chat_store.set_confirmation`` (dashboard channel),
+    on the version :func:`prepare` read (a change in between = ``conflict``).
+    Any listed caregiver of the record may decide (the route's ACL)."""
+    statement_id = prepared.statement_id
     try:
         result = await chat_store.set_confirmation(
             db,
             patient_id=patient_id,
             statement_id=statement_id,
-            state=_STATE_OF[action],
+            state=_STATE_OF[prepared.action],
             channel="dashboard",
             agent=agent,
-            correction=correction,
-            expected_version=stmt["version"],
+            correction=prepared.correction,
+            expected_version=prepared.version,
         )
     except ChatStoreError as exc:
         if exc.code == "not_found":
@@ -279,10 +327,10 @@ async def decide(
             "date_precision": "date",
         }.get(exc.field or "")
         raise CardError(exc.code, 400, field=field) from None
-    logger.info("confirmation card: action=%s fact=%s", action, result.get("fact"))
+    logger.info("confirmation card: action=%s fact=%s", prepared.action, result.get("fact"))
     return {
         "statement_id": statement_id,
         "result": result.get("result"),
         "fact": result.get("fact"),
-        "fields": sorted(correction or {}),
+        "fields": sorted(prepared.correction or {}),
     }

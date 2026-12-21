@@ -16,9 +16,12 @@ render it, and ``tests/test_1392_human_only.py`` enforces it:
   fact an assistant entered (``fact_labels.is_assistant``) with
   ``human_approval_required``; it stays "entered by the assistant, not
   verified". A health fact an assistant saved from a conversation is
-  confirmed, corrected or dismissed by its owner on the dashboard card
-  (``POST /api/health-facts/confirm``, a fresh Google sign-in per decision,
-  #1562).
+  confirmed, corrected or dismissed on the dashboard card by a listed
+  caregiver of the record (``POST /api/health-facts/confirm``, #1562), each
+  decision after a fresh Google sign-in in that browser bound to that one
+  decision by a server nonce. That proves a fresh sign-in of the account; it
+  does not prove a person is at the keyboard against software that controls
+  the whole browser.
 
 ``completers`` name the functions that complete an action: ``module.func``
 (an oncofiles module function) or ``.method`` (a ``Database`` method, matched
