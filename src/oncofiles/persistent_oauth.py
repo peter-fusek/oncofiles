@@ -1162,15 +1162,58 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         self._revoke_internal(refresh_token_str=old_refresh)
         result = self._issue_token_pair(client.client_id, scopes)
 
+        new_access = token_digest(result.access_token)
+        new_refresh = token_digest(result.refresh_token) if result.refresh_token else None
         await self._delete_tokens(old_access, old_refresh)
         await self._persist_token_pair(
-            token_digest(result.access_token),
-            token_digest(result.refresh_token) if result.refresh_token else None,
+            new_access,
+            new_refresh,
             user_email=old_email,
             user_sub_hash=old_sub_hash if old_email else None,
             grant=grant,
         )
+        # #1557: a revoke that landed between the read above and this write
+        # marked the OLD rows (kept: revoked rows are never deleted here) or,
+        # by grant id, the new ones. Either way the new pair must not live.
+        if await self._rotation_revoked(
+            grant.grant_uuid, [old_access, old_refresh], [new_access, new_refresh]
+        ):
+            self.forget_tokens([new_access, new_refresh])
+            logger.info("MCP OAuth refresh refused: code=grant_revoked_during_refresh")
+            raise TokenError("invalid_grant", "This connection was revoked. Connect again.")
         return result
+
+    async def _rotation_revoked(self, grant_uuid: str, old_keys, new_keys) -> bool:
+        """True when the grant (or the rotated-out pair) was revoked; then the
+        new pair is marked revoked too. A DB error raises (5xx): an unknown
+        state never hands out a live pair silently (the client retries)."""
+        if not self._db:
+            return False
+        old = [k for k in old_keys if k]
+        new = [k for k in new_keys if k]
+        old_marks = ",".join("?" * len(old)) or "NULL"
+        new_marks = ",".join("?" * len(new)) or "NULL"
+        try:
+            await self._db.db.execute(
+                f"UPDATE mcp_oauth_tokens SET revoked_at = ? WHERE revoked_at IS NULL "
+                f"AND token IN ({new_marks}) AND EXISTS (SELECT 1 FROM mcp_oauth_tokens "
+                f"WHERE revoked_at IS NOT NULL AND (grant_uuid = ? OR token IN ({old_marks})))",
+                (iso_now(), *new, grant_uuid, *old),
+            )
+            await self._db.db.commit()
+            async with self._db.db.execute(
+                f"SELECT 1 FROM mcp_oauth_tokens WHERE revoked_at IS NOT NULL "
+                f"AND (grant_uuid = ? OR token IN ({new_marks}) OR token IN ({old_marks})) LIMIT 1",
+                (grant_uuid, *new, *old),
+            ) as cursor:
+                return await cursor.fetchone() is not None
+        except Exception as exc:
+            logger.warning(
+                "MCP OAuth token store unavailable: code=rotation_check_failed (%s)",
+                type(exc).__name__,
+            )
+            self.forget_tokens(new)
+            raise OAuthStoreUnavailableError("token store unavailable") from exc
 
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
         """Revoke a token and its counterpart, in memory and in the DB."""
@@ -1347,12 +1390,16 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         try:
             for key in [access_key, refresh_key]:
                 if key:
+                    # #1557: a revoked row stays (the mark must survive a
+                    # concurrent refresh); the expiry cleanup removes it later
                     await self._db.db.execute(
-                        "DELETE FROM mcp_oauth_tokens WHERE token = ?", (key,)
+                        "DELETE FROM mcp_oauth_tokens WHERE token = ? AND revoked_at IS NULL",
+                        (key,),
                     )
             if refresh_key:
                 await self._db.db.execute(
-                    "DELETE FROM mcp_oauth_tokens WHERE token_type = 'access' AND linked_token = ?",
+                    "DELETE FROM mcp_oauth_tokens WHERE token_type = 'access' "
+                    "AND linked_token = ? AND revoked_at IS NULL",
                     (refresh_key,),
                 )
             await self._db.db.commit()

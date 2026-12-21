@@ -274,6 +274,57 @@ async def test_a_second_container_refuses_a_tool_call_of_a_revoked_grant(db, pro
     assert token_digest(tok.access_token) not in other_container.access_tokens
 
 
+@pytest.mark.parametrize("moment", ["before_write", "after_write"])
+async def test_a_revoke_racing_a_refresh_leaves_no_live_pair(db, provider, monkeypatch, moment):
+    """Security review: a revoke landing between the refresh's read of the old
+    row and its write of the new pair must not leave a live new pair."""
+    client, tok = await _grant(provider, OWNER)
+    grant_id = (await _row(db, tok.access_token))["grant_uuid"]
+    refresh = await provider.load_refresh_token(client, tok.refresh_token)
+    issued = []
+    real_issue = provider._issue_token_pair
+    real_delete = provider._delete_tokens
+    real_persist = provider._persist_token_pair
+
+    def issue(*a, **kw):
+        out = real_issue(*a, **kw)
+        issued.append(out)
+        return out
+
+    async def revoke():
+        res = await connected_assistants.revoke_grant(db, OWNER, grant_id, provider=provider)
+        assert res["status"] == "revoked"
+
+    async def delete(*a, **kw):  # the read is done, nothing written yet
+        if moment == "before_write":
+            await revoke()
+        return await real_delete(*a, **kw)
+
+    async def persist(*a, **kw):  # the new pair is written, not yet re-checked
+        await real_persist(*a, **kw)
+        if moment == "after_write":
+            await revoke()
+
+    monkeypatch.setattr(provider, "_issue_token_pair", issue)
+    monkeypatch.setattr(provider, "_delete_tokens", delete)
+    monkeypatch.setattr(provider, "_persist_token_pair", persist)
+    with pytest.raises(TokenError):
+        await provider.exchange_refresh_token(client, refresh, [])
+    monkeypatch.setattr(provider, "_issue_token_pair", real_issue)
+    monkeypatch.setattr(provider, "_delete_tokens", real_delete)
+    monkeypatch.setattr(provider, "_persist_token_pair", real_persist)
+    (new,) = issued
+    assert await provider.verify_token(new.access_token) is None
+    assert await provider.load_refresh_token(client, new.refresh_token) is None
+    rows = await _rows(db)
+    assert rows and all(r["revoked_at"] for r in rows)
+    # a second container that restores now gets nothing either
+    fresh = await _provider(db)
+    await fresh.restore_from_db()
+    assert not fresh.access_tokens and not fresh.refresh_tokens
+    assert await fresh.verify_token(new.access_token) is None
+
+
 @pytest.mark.parametrize("who", [OTHER, "nobody-1557@example.test"])
 async def test_another_accounts_grant_is_not_found(db, provider, who):
     _, tok = await _grant(provider, OWNER)

@@ -178,22 +178,38 @@ async def list_grants(db, email: str) -> list[dict]:
     return out[:MAX_GRANTS_LISTED]
 
 
-async def _mark_revoked(db, keys: list[str]) -> int:
-    if not keys:
+async def _mark_revoked(db, grant_ids: list[str]) -> int:
+    """Mark EVERY row of the grants revoked, by grant id (not only the digests
+    seen now: a pair a concurrent refresh writes later carries the same grant
+    id and is covered too; ``persistent_oauth`` re-checks after a rotation)."""
+    if not grant_ids:
         return 0
     stamp = iso_now()
     revoked = 0
-    for start in range(0, len(keys), 200):
-        chunk = keys[start : start + 200]
+    for start in range(0, len(grant_ids), 200):
+        chunk = grant_ids[start : start + 200]
         marks = ",".join("?" * len(chunk))
         async with db.db.execute(
             f"UPDATE mcp_oauth_tokens SET revoked_at = ? WHERE revoked_at IS NULL "
-            f"AND token IN ({marks})",
+            f"AND grant_uuid IN ({marks})",
             (stamp, *chunk),
         ) as cursor:
             revoked += cursor.rowcount
     await db.db.commit()
     return revoked
+
+
+async def _grant_keys(db, grant_ids: list[str]) -> list[str]:
+    """Every token digest of the grants (for the in-memory forget)."""
+    keys: list[str] = []
+    for start in range(0, len(grant_ids), 200):
+        chunk = grant_ids[start : start + 200]
+        marks = ",".join("?" * len(chunk))
+        async with db.db.execute(
+            f"SELECT token FROM mcp_oauth_tokens WHERE grant_uuid IN ({marks})", tuple(chunk)
+        ) as cursor:
+            keys += [r[0] for r in await cursor.fetchall()]
+    return keys
 
 
 def forget_in_memory(provider, keys: list[str]) -> None:
@@ -213,12 +229,10 @@ async def revoke_grant(db, email: str, grant_id: str, *, provider=None) -> dict:
     already revoked: one answer)."""
     if not is_grant_id(grant_id):
         return {"status": "not_found"}
-    rows = (await _grants(db, email)).get(grant_id, [])
-    keys = [r["token"] for r in rows]
-    if not keys:
+    if not (await _grants(db, email)).get(grant_id):
         return {"status": "not_found"}
-    n = await _mark_revoked(db, keys)
-    forget_in_memory(provider, keys)
+    n = await _mark_revoked(db, [grant_id])
+    forget_in_memory(provider, await _grant_keys(db, [grant_id]))
     logger.info("connected assistants: grant revoked, rows=%d", n)
     return {"status": "revoked", "grants": 1, "rows": n}
 
@@ -226,9 +240,9 @@ async def revoke_grant(db, email: str, grant_id: str, *, provider=None) -> dict:
 async def revoke_all(db, email: str, *, provider=None) -> dict:
     """Revoke every grant of the account ("sign out all assistants")."""
     by_grant = await _grants(db, email)
-    keys = [r["token"] for rs in by_grant.values() for r in rs]
-    n = await _mark_revoked(db, keys)
-    forget_in_memory(provider, keys)
+    ids = list(by_grant)
+    n = await _mark_revoked(db, ids)
+    forget_in_memory(provider, await _grant_keys(db, ids))
     logger.info("connected assistants: all grants revoked, grants=%d rows=%d", len(by_grant), n)
     return {"status": "revoked", "grants": len(by_grant), "rows": n}
 
