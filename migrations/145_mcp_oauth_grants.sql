@@ -28,3 +28,26 @@ ALTER TABLE mcp_oauth_tokens ADD COLUMN last_used_at TEXT;
 ALTER TABLE mcp_oauth_tokens ADD COLUMN revoked_at TEXT;
 ALTER TABLE mcp_oauth_tokens ADD COLUMN notice_sent_at TEXT;
 CREATE INDEX IF NOT EXISTS idx_mcp_oauth_tokens_grant ON mcp_oauth_tokens(grant_uuid);
+
+-- Revocation tombstones (#1557, security review): the durable record that a
+-- grant, or every grant of an account made before an instant, was revoked.
+-- Independent of the token rows, so a revoke that lands while a refresh
+-- rotates the pair (old rows gone, new rows not yet written) still wins:
+-- every token verification and every refresh checks this table. Credential
+-- state, never deleted.
+--   grant_uuid:   one revoked grant (mcp_oauth_tokens.grant_uuid), or NULL
+--   account_hash: keyed hash of the canonical account address ("sign out all
+--                 assistants", erasure of the account's last record), or NULL
+--   revoked_at:   the instant; for an account marker every grant of that
+--                 account granted at or before it is refused
+CREATE TABLE IF NOT EXISTS mcp_oauth_revocations (
+    id INTEGER PRIMARY KEY,
+    grant_uuid TEXT,
+    account_hash TEXT,
+    revoked_at TEXT NOT NULL,
+    CHECK ((grant_uuid IS NULL) <> (account_hash IS NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_mcp_oauth_revocations_grant
+    ON mcp_oauth_revocations(grant_uuid);
+CREATE INDEX IF NOT EXISTS idx_mcp_oauth_revocations_account
+    ON mcp_oauth_revocations(account_hash);

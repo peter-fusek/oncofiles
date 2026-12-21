@@ -274,10 +274,18 @@ async def test_a_second_container_refuses_a_tool_call_of_a_revoked_grant(db, pro
     assert token_digest(tok.access_token) not in other_container.access_tokens
 
 
-@pytest.mark.parametrize("moment", ["before_write", "after_write"])
-async def test_a_revoke_racing_a_refresh_leaves_no_live_pair(db, provider, monkeypatch, moment):
-    """Security review: a revoke landing between the refresh's read of the old
-    row and its write of the new pair must not leave a live new pair."""
+RACE_MOMENTS = ["before_new_pair", "between_new_pair_and_delete", "after_delete"]
+
+
+@pytest.mark.parametrize("scope", ["one", "all"])
+@pytest.mark.parametrize("moment", RACE_MOMENTS)
+async def test_a_revoke_racing_a_refresh_leaves_no_live_pair(
+    db, provider, monkeypatch, moment, scope
+):
+    """Security review: a revoke (one grant, or "sign out all") landing at any
+    point of the refresh rotation (after its read of the old row) must not
+    leave a live new pair. The new pair is written before the old one goes,
+    and the tombstones are checked after the rotation."""
     client, tok = await _grant(provider, OWNER)
     grant_id = (await _row(db, tok.access_token))["grant_uuid"]
     refresh = await provider.load_refresh_token(client, tok.refresh_token)
@@ -292,17 +300,22 @@ async def test_a_revoke_racing_a_refresh_leaves_no_live_pair(db, provider, monke
         return out
 
     async def revoke():
-        res = await connected_assistants.revoke_grant(db, OWNER, grant_id, provider=provider)
-        assert res["status"] == "revoked"
+        if scope == "one":
+            res = await connected_assistants.revoke_grant(db, OWNER, grant_id, provider=provider)
+            assert res["status"] == "revoked"
+        else:
+            await connected_assistants.revoke_all(db, OWNER, provider=provider)
 
-    async def delete(*a, **kw):  # the read is done, nothing written yet
-        if moment == "before_write":
+    async def persist(*a, **kw):
+        if moment == "before_new_pair":
             await revoke()
-        return await real_delete(*a, **kw)
-
-    async def persist(*a, **kw):  # the new pair is written, not yet re-checked
         await real_persist(*a, **kw)
-        if moment == "after_write":
+        if moment == "between_new_pair_and_delete":
+            await revoke()
+
+    async def delete(*a, **kw):
+        await real_delete(*a, **kw)
+        if moment == "after_delete":
             await revoke()
 
     monkeypatch.setattr(provider, "_issue_token_pair", issue)
@@ -316,13 +329,63 @@ async def test_a_revoke_racing_a_refresh_leaves_no_live_pair(db, provider, monke
     (new,) = issued
     assert await provider.verify_token(new.access_token) is None
     assert await provider.load_refresh_token(client, new.refresh_token) is None
-    rows = await _rows(db)
-    assert rows and all(r["revoked_at"] for r in rows)
+    new_rows = [r for r in await _rows(db) if r["token"] == token_digest(new.access_token)]
+    assert new_rows and all(r["revoked_at"] for r in new_rows)
     # a second container that restores now gets nothing either
     fresh = await _provider(db)
     await fresh.restore_from_db()
-    assert not fresh.access_tokens and not fresh.refresh_tokens
+    assert token_digest(new.access_token) not in fresh.access_tokens
     assert await fresh.verify_token(new.access_token) is None
+
+
+async def test_the_tombstone_alone_refuses_the_grant(db, provider):
+    """Even when a row was written live after the revoke (the race the rows
+    alone cannot close), the tombstone refuses it on every verification and
+    refresh."""
+    client, tok = await _grant(provider, OWNER)
+    grant_id = (await _row(db, tok.access_token))["grant_uuid"]
+    await connected_assistants.revoke_grant(db, OWNER, grant_id)
+    await db.db.execute("UPDATE mcp_oauth_tokens SET revoked_at = NULL")  # simulate the race
+    await db.db.commit()
+    assert await provider.verify_token(tok.access_token) is None
+    fresh = await _provider(db)
+    await fresh.restore_from_db()
+    fresh_client = await fresh.get_client(CLAUDE)
+    fresh_refresh = await fresh.load_refresh_token(fresh_client, tok.refresh_token)
+    assert fresh_refresh is not None
+    with pytest.raises(TokenError):
+        await fresh.exchange_refresh_token(fresh_client, fresh_refresh, [])
+
+
+async def test_the_account_marker_refuses_older_grants_but_not_a_new_one(db, provider):
+    _, old = await _grant(provider, OWNER, challenge="c1")
+    await connected_assistants.revoke_all(db, OWNER)
+    await db.db.execute(
+        "UPDATE mcp_oauth_tokens SET revoked_at = NULL, grant_uuid = ?",
+        ("00000000-0000-4000-8000-000000001557",),
+    )  # a grant id no tombstone names: only the account marker covers it
+    await db.db.commit()
+    assert await provider.verify_token(old.access_token) is None
+    await db.db.execute(
+        "UPDATE mcp_oauth_revocations SET revoked_at = ? WHERE account_hash IS NOT NULL",
+        (persistent_oauth.iso_now(time.time() - TWO_HOURS_S),),
+    )  # the marker is older than the next grant
+    await db.db.commit()
+    _, new = await _grant(provider, OWNER, challenge="c2")
+    assert await provider.verify_token(new.access_token) is not None
+
+
+async def test_a_tombstone_lookup_error_fails_closed(db, provider, monkeypatch):
+    _, tok = await _grant(provider, OWNER)
+    real_execute = db.db.execute
+
+    def failing(sql, *a, **kw):
+        if "mcp_oauth_revocations" in sql:
+            raise RuntimeError("database is locked")
+        return real_execute(sql, *a, **kw)
+
+    monkeypatch.setattr(db.db, "execute", failing)
+    assert await provider.verify_token(tok.access_token) is None
 
 
 @pytest.mark.parametrize("who", [OTHER, "nobody-1557@example.test"])

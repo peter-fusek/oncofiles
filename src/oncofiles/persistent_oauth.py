@@ -108,6 +108,27 @@ def new_grant_uuid() -> str:
     return str(uuid.uuid4())
 
 
+def account_revocation_hash(email: str | None) -> str | None:
+    """Key of an account-level revocation marker (#1557): the keyed caller
+    hash of the CANONICAL address (Gmail variants are one account), or, with
+    no audit key configured, a plain SHA-256 of it (the same table already
+    holds the address in ``mcp_oauth_tokens.user_email``)."""
+    from oncofiles.email_identity import canonical_email
+    from oncofiles.secrets_keys import caller_email_hash
+
+    canon = canonical_email(email or "").strip().lower()
+    if not canon:
+        return None
+    keyed = caller_email_hash(canon)
+    return keyed or _DIGEST_PREFIX + hashlib.sha256(canon.encode("utf-8")).hexdigest()
+
+
+_TOMBSTONE_SQL = (
+    "SELECT 1 FROM mcp_oauth_revocations WHERE grant_uuid = ? "
+    "OR (account_hash = ? AND revoked_at >= ?) LIMIT 1"
+)
+
+
 @dataclass(frozen=True)
 class GrantMeta:
     """The stable identity of one MCP OAuth grant (#1557), carried across
@@ -616,7 +637,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                 # #1557: one row read gives the bound account and whether the
                 # grant was revoked (also by another container).
                 row = await self._read_token_row(token_digest(token))
-                if row is not None and row.get("revoked_at"):
+                if row is not None and (row.get("revoked_at") or await self._tombstoned(row)):
                     self.forget_tokens([token_digest(token)])
                     logger.info("MCP OAuth token refused: code=grant_revoked")
                     return None
@@ -1135,7 +1156,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         old_row = await self._read_token_row(old_refresh, strict=True) or {}
         # #1557: a revoked grant never refreshes (also when another container
         # still holds the refresh token in memory).
-        if old_row.get("revoked_at"):
+        if old_row.get("revoked_at") or await self._tombstoned(old_row, strict=True):
             self.forget_tokens([old_refresh])
             logger.info("MCP OAuth refresh refused: code=grant_revoked")
             raise TokenError("invalid_grant", "This connection was revoked. Connect again.")
@@ -1164,7 +1185,8 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
 
         new_access = token_digest(result.access_token)
         new_refresh = token_digest(result.refresh_token) if result.refresh_token else None
-        await self._delete_tokens(old_access, old_refresh)
+        # #1557: the new pair is written BEFORE the old one goes, so a row of
+        # the grant exists at every moment of the rotation.
         await self._persist_token_pair(
             new_access,
             new_refresh,
@@ -1172,18 +1194,50 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
             user_sub_hash=old_sub_hash if old_email else None,
             grant=grant,
         )
+        await self._delete_tokens(old_access, old_refresh)
         # #1557: a revoke that landed between the read above and this write
         # marked the OLD rows (kept: revoked rows are never deleted here) or,
         # by grant id, the new ones. Either way the new pair must not live.
         if await self._rotation_revoked(
-            grant.grant_uuid, [old_access, old_refresh], [new_access, new_refresh]
+            old_email,
+            grant.granted_at,
+            grant.grant_uuid,
+            [old_access, old_refresh],
+            [new_access, new_refresh],
         ):
             self.forget_tokens([new_access, new_refresh])
             logger.info("MCP OAuth refresh refused: code=grant_revoked_during_refresh")
             raise TokenError("invalid_grant", "This connection was revoked. Connect again.")
         return result
 
-    async def _rotation_revoked(self, grant_uuid: str, old_keys, new_keys) -> bool:
+    async def _tombstoned(self, row: dict, *, strict: bool = False) -> bool:
+        """True when a revocation tombstone covers the row's grant (#1557):
+        the grant itself, or an account marker at or after its grant time.
+        A DB error is fail-closed: True (or, when ``strict``, a 5xx)."""
+        if not self._db:
+            return False
+        try:
+            async with self._db.db.execute(
+                _TOMBSTONE_SQL,
+                (
+                    row.get("grant_uuid") or "",
+                    account_revocation_hash(row.get("user_email")) or "",
+                    row.get("granted_at") or row.get("created_at") or "",
+                ),
+            ) as cursor:
+                return await cursor.fetchone() is not None
+        except Exception as exc:
+            logger.warning(
+                "MCP OAuth token store unavailable: code=tombstone_lookup_failed (%s)",
+                type(exc).__name__,
+            )
+            if strict:
+                raise OAuthStoreUnavailableError("token store unavailable") from exc
+            return True
+
+    async def _rotation_revoked(
+        self, email: str | None, granted_at: str, grant_uuid: str, old_keys, new_keys
+    ) -> bool:
         """True when the grant (or the rotated-out pair) was revoked; then the
         new pair is marked revoked too. A DB error raises (5xx): an unknown
         state never hands out a live pair silently (the client retries)."""
@@ -1194,13 +1248,26 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         old_marks = ",".join("?" * len(old)) or "NULL"
         new_marks = ",".join("?" * len(new)) or "NULL"
         try:
+            async with self._db.db.execute(
+                _TOMBSTONE_SQL, (grant_uuid, account_revocation_hash(email) or "", granted_at)
+            ) as cursor:
+                tombstoned = await cursor.fetchone() is not None
+            if tombstoned:
+                new_cond, new_args = f"token IN ({new_marks})", (iso_now(), *new)
+            else:
+                new_cond = (
+                    f"token IN ({new_marks}) AND EXISTS (SELECT 1 FROM mcp_oauth_tokens "
+                    f"WHERE revoked_at IS NOT NULL AND (grant_uuid = ? OR token IN ({old_marks})))"
+                )
+                new_args = (iso_now(), *new, grant_uuid, *old)
             await self._db.db.execute(
                 f"UPDATE mcp_oauth_tokens SET revoked_at = ? WHERE revoked_at IS NULL "
-                f"AND token IN ({new_marks}) AND EXISTS (SELECT 1 FROM mcp_oauth_tokens "
-                f"WHERE revoked_at IS NOT NULL AND (grant_uuid = ? OR token IN ({old_marks})))",
-                (iso_now(), *new, grant_uuid, *old),
+                f"AND {new_cond}",
+                new_args,
             )
             await self._db.db.commit()
+            if tombstoned:
+                return True
             async with self._db.db.execute(
                 f"SELECT 1 FROM mcp_oauth_tokens WHERE revoked_at IS NOT NULL "
                 f"AND (grant_uuid = ? OR token IN ({new_marks}) OR token IN ({old_marks})) LIMIT 1",

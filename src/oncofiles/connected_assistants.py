@@ -39,6 +39,7 @@ from datetime import UTC, datetime
 
 from oncofiles.persistent_oauth import (
     _email_matches_caregiver,
+    account_revocation_hash,
     client_kind_for_redirects,
     iso_now,
     new_grant_uuid,
@@ -178,13 +179,30 @@ async def list_grants(db, email: str) -> list[dict]:
     return out[:MAX_GRANTS_LISTED]
 
 
-async def _mark_revoked(db, grant_ids: list[str]) -> int:
-    """Mark EVERY row of the grants revoked, by grant id (not only the digests
-    seen now: a pair a concurrent refresh writes later carries the same grant
-    id and is covered too; ``persistent_oauth`` re-checks after a rotation)."""
+async def _mark_revoked(db, grant_ids: list[str], *, account: str | None = None) -> int:
+    """Record the revocation durably, then mark EVERY row of the grants.
+
+    First the tombstones (``mcp_oauth_revocations``): one per grant id and,
+    with ``account``, an account marker "every grant made at or before now".
+    Token verification and refresh check them, so a pair a concurrent refresh
+    writes later (same grant id, or an older grant of the account) is refused
+    whatever the order. Then the rows of the grants get ``revoked_at`` (by
+    grant id, not only the digests seen now)."""
+    stamp = iso_now()
+    marker = account_revocation_hash(account) if account else None
+    if marker:
+        await db.db.execute(
+            "INSERT INTO mcp_oauth_revocations (account_hash, revoked_at) VALUES (?, ?)",
+            (marker, stamp),
+        )
+    for grant_id in grant_ids:
+        await db.db.execute(
+            "INSERT INTO mcp_oauth_revocations (grant_uuid, revoked_at) VALUES (?, ?)",
+            (grant_id, stamp),
+        )
+    await db.db.commit()
     if not grant_ids:
         return 0
-    stamp = iso_now()
     revoked = 0
     for start in range(0, len(grant_ids), 200):
         chunk = grant_ids[start : start + 200]
@@ -241,7 +259,7 @@ async def revoke_all(db, email: str, *, provider=None) -> dict:
     """Revoke every grant of the account ("sign out all assistants")."""
     by_grant = await _grants(db, email)
     ids = list(by_grant)
-    n = await _mark_revoked(db, ids)
+    n = await _mark_revoked(db, ids, account=email)
     forget_in_memory(provider, await _grant_keys(db, ids))
     logger.info("connected assistants: all grants revoked, grants=%d rows=%d", len(by_grant), n)
     return {"status": "revoked", "grants": len(by_grant), "rows": n}
