@@ -116,7 +116,7 @@ def test_the_flag_is_off_unless_exactly_true(monkeypatch, value):
 def test_source_reason_with_the_flag_on(flag_on):
     assert tool._source_reason({"ocr_engine": "utf-8"}, "labs") == TYPED
     assert tool._source_reason({"ocr_engine": "UTF-8"}, "report") == TYPED
-    # a text note indexed as its own text, whatever engine its front matter claims
+    # a text note indexed as its own text, whatever engine a stored row may still hold
     assert tool._source_reason({"text_source": True, "ocr_engine": "qwen-local"}, "labs") == TYPED
     assert tool._source_reason({"text_source": True}, "labs") == TYPED
     # a visit transcript keeps its own reason
@@ -145,12 +145,14 @@ def test_index_version_bumped():
 # ── rule parsers (through the curated index) ────────────────────────────
 
 
-async def test_a_typed_note_stays_machine_with_the_flag_off(db, index_env, monkeypatch):
+async def test_a_typed_note_with_the_flag_off(db, index_env, monkeypatch):
+    # the engine its own front matter claims is not read (index v39): the note
+    # is as unverified as one that claims nothing; the flag only names the reason
     monkeypatch.delenv(ENV, raising=False)
     d = index_env
     _doc, facts = await _index_one(db, d, NOTE_NAME, d.folder[LABS], TYPED_NOTE.encode())
-    assert facts and {f["verification"] for f in facts} == {"machine"}
-    assert all(TYPED not in _reasons(f) for f in facts)
+    assert facts and {f["verification"] for f in facts} == {"unverified"}
+    assert all(_reasons(f) == ["cowork_ocr"] for f in facts)
 
 
 async def test_a_typed_note_is_unverified_typed_text_with_the_flag_on(db, index_env, flag_on):
