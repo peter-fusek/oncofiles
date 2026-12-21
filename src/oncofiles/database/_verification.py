@@ -37,6 +37,13 @@ from ._hard_facts import PROVENANCE_ACTIVITIES, PROVENANCE_AGENT_ROLES
 
 _NOW = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
 REVIEW_SOURCE = "fact-review"
+# #1554: rows add_clinical_record wrote before #1387 marked them as the
+# assistant's (``machine``, no extractor, no source document)
+PRE_1387_ASSISTANT_REASON = "assistant_entered_before_1387"
+PRE_1387_ASSISTANT_WHERE = (
+    "patient_id = ? AND verification = 'machine' "
+    "AND extracted_by IS NULL AND source_document_id IS NULL"
+)
 REVIEWABLE = ("machine", "unverified", "device")  # device: measured by a device (#1304)
 
 # Copied from the old row to its correction unchanged.
@@ -266,6 +273,59 @@ class FactVerificationMixin:
         await self.db.commit()
         fact = await self.find_reviewable_fact(fact["id"], patient_id=patient_id)
         return {"status": "unverified", "fact": fact}
+
+    # ── pre-#1387 assistant rows (#1554) ──────────────────────────────
+
+    async def count_pre_1387_assistant_rows(self, *, patient_id: str) -> int:
+        """Rows of ``patient_id`` written by ``add_clinical_record`` before
+        #1387: ``machine`` with no extractor and no source document (soft-
+        deleted rows included, so a later restore never brings one back as
+        machine)."""
+        if not patient_id:
+            raise ValueError("patient_id is required")
+        row = await self._vr_one(
+            f"SELECT COUNT(*) AS n FROM clinical_records WHERE {PRE_1387_ASSISTANT_WHERE}",
+            (patient_id,),
+        )
+        return int((row or {}).get("n") or 0)
+
+    async def unverify_pre_1387_assistant_rows(
+        self, *, patient_id: str, agent_user: str, batch_size: int
+    ) -> int:
+        """One batch (at most ``batch_size`` rows, one commit): each such row
+        becomes ``unverified`` with reason ``assistant_entered_before_1387``
+        in its metadata and gets an audit row. Values are never touched and
+        nothing is deleted. Returns the number of rows changed."""
+        if not patient_id:
+            raise ValueError("patient_id is required")
+        if not agent_user:
+            raise ValueError("agent_user is required")
+        async with self.db.execute(
+            f"SELECT id, metadata_json FROM clinical_records WHERE {PRE_1387_ASSISTANT_WHERE} "
+            "ORDER BY id LIMIT ?",
+            (patient_id, int(batch_size)),
+        ) as cur:
+            rows = [dict(r) for r in await cur.fetchall()]
+        for r in rows:
+            meta = _meta(r.get("metadata_json"))
+            reasons = list(meta.get("unverified_reasons") or [])
+            if PRE_1387_ASSISTANT_REASON not in reasons:
+                reasons.append(PRE_1387_ASSISTANT_REASON)
+            meta["unverified_reasons"] = reasons
+            await self.db.execute(
+                f"UPDATE clinical_records SET verification = 'unverified', metadata_json = ?, "
+                f"updated_at = {_NOW}, updated_by = ?, last_updated = {_NOW} "
+                f"WHERE id = ? AND {PRE_1387_ASSISTANT_WHERE}",
+                (json.dumps(meta, ensure_ascii=False), agent_user, r["id"], patient_id),
+            )
+            await self._vr_audit(
+                r["id"], "update",
+                before={"verification": "machine"}, after={"verification": "unverified"},
+                changed_fields="verification", reason=PRE_1387_ASSISTANT_REASON,
+                agent_user=agent_user,
+            )  # fmt: skip
+        await self.db.commit()
+        return len(rows)
 
     # ── correct ───────────────────────────────────────────────────────
 

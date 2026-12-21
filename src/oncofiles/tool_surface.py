@@ -194,6 +194,8 @@ OPERATOR_TOOLS: frozenset[str] = frozenset(
         "curated_exercise_extract",
         "curated_exercise_extract_preview",
         "curated_fact_review_backfill",
+        # #1554: pre-#1387 assistant rows -> unverified (admin, dry run by default)
+        "assistant_rows_backfill",
         # #1137: admin requeue / old-document backfill of the automatic extraction
         "auto_extract_requeue",
         "curated_folder_run",

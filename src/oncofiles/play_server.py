@@ -100,6 +100,7 @@ _TOOL_MODULES = (
     "genetics",
     "exercise_videos",
     "artifacts",
+    "assistant_rows",
 )
 
 

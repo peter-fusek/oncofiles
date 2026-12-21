@@ -50,6 +50,17 @@ def _truthy(v) -> bool:
     return v is True or (isinstance(v, str) and v.strip().lower() in ("true", "yes", "1"))
 
 
+def exclude_extract_set(meta) -> bool:
+    """``exclude_extract: true`` in a document's metadata or its curated part
+    (the settable opt-out; the rule parsers honour it too, #1554)."""
+    if not isinstance(meta, dict):
+        return False
+    cur = meta.get("curated") or {}
+    return _truthy(meta.get("exclude_extract")) or (
+        isinstance(cur, dict) and _truthy(cur.get("exclude_extract"))
+    )
+
+
 def extraction_exclusion(doc: dict, pages=()) -> str | None:
     """``raw_genotype_excluded`` when a document must never reach the model,
     else None. ``doc`` is a candidate row (filename, mime_type, category,
@@ -61,11 +72,7 @@ def extraction_exclusion(doc: dict, pages=()) -> str | None:
     page text (rsIDs); or (b) it carries ``exclude_extract: true``. Metadata
     that is not a mapping counts as unsure → excluded for a raw export."""
     meta = doc.get("structured_metadata")
-    cur = (meta.get("curated") if isinstance(meta, dict) else None) or {}
-    if isinstance(meta, dict) and (
-        _truthy(meta.get("exclude_extract")) or (isinstance(cur, dict)
-                                                 and _truthy(cur.get("exclude_extract")))
-    ):  # fmt: skip
+    if exclude_extract_set(meta):
         return EXCLUDED_RAW_GENOTYPE
     name = str(doc.get("filename") or "").lower()
     mime = str(doc.get("mime_type") or "").lower().split(";")[0].strip()
