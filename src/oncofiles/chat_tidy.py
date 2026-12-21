@@ -123,6 +123,7 @@ STORE_ITEM_FIELDS: tuple[str, ...] = (
     "symptom",
     "external_id",
     "split_of",
+    "unit_source",
 )
 
 DATE_SOURCES: tuple[str, ...] = ("said", "assistant_resolved", "unknown")
@@ -398,6 +399,8 @@ class TidiedItem:
     composite_key: str | None = None
     # the caller's external_id of the reading this part was split from (#1582)
     split_of: str | None = None
+    # "inferred" when the local model named the unit and the tidy checked it
+    unit_source: str | None = None
 
     @property
     def needs_info(self) -> str | None:
@@ -427,6 +430,7 @@ class TidiedItem:
             "symptom": self.text.get("name_as_said") if self.kind == "symptom" else None,
             "external_id": self.external_id,
             "split_of": self.split_of,
+            "unit_source": self.unit_source,
         }
 
     def to_dict(self) -> dict[str, Any]:
@@ -482,11 +486,15 @@ def tidy_item(item: Any, ctx: TidyContext) -> TidiedItem:
     return tidy_item_parts(item, ctx)[0]
 
 
-def tidy_item_parts(item: Any, ctx: TidyContext) -> list[TidiedItem]:
+def tidy_item_parts(
+    item: Any, ctx: TidyContext, *, units: dict[str, str] | None = None
+) -> list[TidiedItem]:
     """The tidy of one input item: one result, or one per component when the
     item names a LEARNED composite reading ("krvný tlak" 128/82, #1582) and
-    would otherwise end ``name_unrecognised`` / ``several_values``."""
-    first = _tidy_one(item, ctx)
+    would otherwise end ``name_unrecognised`` / ``several_values``.
+    ``units``: code → a unit the local model named for a number said without
+    one (checked here by ``unit_is_clear``, never trusted as given)."""
+    first = _tidy_one(item, ctx, units=units)
     if first.outcome != OUTCOME_NEEDS_INFO or first.reason not in SPLIT_REASONS:
         return [first]
     cand = split_candidate(item)
@@ -495,7 +503,7 @@ def tidy_item_parts(item: Any, ctx: TidyContext) -> list[TidiedItem]:
     composite = ctx.composite_for(cand[0]["name_as_said"])
     if composite is None:
         return [first]
-    parts = tidy_split(item, composite, ctx)
+    parts = tidy_split(item, composite, ctx, units=units)
     if parts and all(p.outcome == OUTCOME_TIDIED for p in parts):
         return parts
     if len(parts) == 1 and parts[0].outcome == OUTCOME_INVALID:
@@ -503,14 +511,14 @@ def tidy_item_parts(item: Any, ctx: TidyContext) -> list[TidiedItem]:
     return [first]
 
 
-def _tidy_one(item: Any, ctx: TidyContext) -> TidiedItem:
+def _tidy_one(item: Any, ctx: TidyContext, *, units: dict[str, str] | None = None) -> TidiedItem:
     ext = None
     if isinstance(item, dict) and isinstance(item.get("external_id"), str):
         ext = item["external_id"][:EXTERNAL_ID_MAX]
     try:
         clean = _structure(item)
         ext = clean["external_id"]
-        return _tidy(clean, ctx)
+        return _tidy(clean, ctx, units=units)
     except _Stop as stop:
         return _stopped(item, ext, stop)
 
@@ -582,6 +590,7 @@ def _tidy(
     ctx: TidyContext,
     *,
     part: tuple[dict, tuple[float, ...]] | None = None,
+    units: dict[str, str] | None = None,
 ) -> TidiedItem:
     """The tidy of one item. ``part`` = (component row, the sibling numbers of
     the same reading) for one component of a composite reading (#1582)."""
@@ -611,7 +620,7 @@ def _tidy(
     if kind in VALUE_REQUIRED_KINDS and not value_raw:
         raise _need("value_not_in_quote", "value_as_said")
     if value_raw:
-        _apply_value(out, item, row)
+        _apply_value(out, item, row, (units or {}).get(row["code"]) if row else None)
 
     eff, precision, source = _resolve_date(item.get("when_as_said"), item.get("when_iso"), ctx)
     out.effective_date, out.date_precision, out.date_source = eff, precision, source
@@ -673,7 +682,9 @@ def split_candidate(item: Any) -> tuple[dict[str, Any], SplitShape] | None:
     return (clean, shape) if shape is not None else None
 
 
-def tidy_split(item: Any, c: Composite, ctx: TidyContext) -> list[TidiedItem]:
+def tidy_split(
+    item: Any, c: Composite, ctx: TidyContext, *, units: dict[str, str] | None = None
+) -> list[TidiedItem]:
     """Split one reading by composite ``c``: one result per component
     (``<external_id>:<CODE>``), each through the normal tidy (unit rules,
     plausible range, date, every number in the person's words; the sibling
@@ -698,7 +709,7 @@ def tidy_split(item: Any, c: Composite, ctx: TidyContext) -> list[TidiedItem]:
         sub["value_as_said"] = f"{token} {trailing}".strip()
         siblings = tuple(v for v in values if v != number)
         try:
-            t = _tidy(sub, ctx, part=(comp, siblings))
+            t = _tidy(sub, ctx, part=(comp, siblings), units=units)
         except _Stop as stop:
             t = _stopped(sub, ext, stop)
             t.code = comp["code"]
@@ -710,6 +721,22 @@ def tidy_split(item: Any, c: Composite, ctx: TidyContext) -> list[TidiedItem]:
         t.flags.append("composite_split")
         out.append(t)
     return out
+
+
+def unit_question(item: Any, ctx: TidyContext) -> dict | None:
+    """The code row of a lab / vital item whose number was said WITHOUT a
+    unit (exact name match only, never a fuzzy one), or None. Pure."""
+    try:
+        clean = _structure(item)
+    except _Stop:
+        return None
+    if clean["kind"] not in LAB_SIDE_KINDS or clean.get("unit_as_said"):
+        return None
+    _, rest = _split_comparator(clean.get("value_as_said") or "")
+    if not _NUMBER.fullmatch(rest.strip()):
+        return None  # a unit in the value, words or several numbers
+    row, fuzzy = _match_name(clean["kind"], clean["name_as_said"], ctx.vocab)
+    return row if row is not None and not fuzzy and row.get("unit_canonical") else None
 
 
 def _match_name(kind: str, name: str, vocab: Vocabulary) -> tuple[dict | None, bool]:
@@ -770,7 +797,34 @@ def _unit_keys(row: dict) -> tuple[str, dict[str, float]]:
     return canonical, conv
 
 
-def _apply_value(out: TidiedItem, item: dict, row: dict | None) -> None:
+def unit_is_clear(row: dict, value: float, unit: str | None) -> bool:
+    """Is ``unit`` the one clear reading of a number said without a unit
+    (#1582, maintainer decision 2026-12-21)? Vocabulary data only: the unit
+    is the code's canonical unit or one ``unit_conversions`` converts from,
+    the value converted with it is inside ``plausible_range``, AND no OTHER
+    unit of the code would also give a plausible value (then the person is
+    asked). A code without a plausible range has every unit plausible, so it
+    is clear only when it has one unit."""
+    canonical_key, conv = _unit_keys(row)
+    options = dict(conv)
+    if canonical_key:
+        options[canonical_key] = 1.0
+    ukey = _unit_key(unit)
+    if not ukey or ukey not in options:
+        return False
+    bounds = plausible_range(row)
+
+    def plausible(factor: float) -> bool:
+        return bounds is None or bounds[0] <= round(value * factor, 6) <= bounds[1]
+
+    if not plausible(options[ukey]):
+        return False
+    return not any(plausible(f) for k, f in options.items() if k != ukey)
+
+
+def _apply_value(
+    out: TidiedItem, item: dict, row: dict | None, inferred_unit: str | None = None
+) -> None:
     comparator, rest = _split_comparator(item["value_as_said"])
     unit_given = item.get("unit_as_said")
     if unit_given and fold(rest).endswith(fold(unit_given)) and rest != unit_given:
@@ -805,6 +859,12 @@ def _apply_value(out: TidiedItem, item: dict, row: dict | None) -> None:
         if unit_said and _unit_key(unit_said) != tkey:
             raise _need("unit_missing", "unit_as_said")
         unit_said = trailing
+    inferred = False
+    if not _unit_key(unit_said) and inferred_unit and canonical_key:
+        # no unit said: the local model's unit, only when it is the one clear one
+        if not unit_is_clear(row, value, inferred_unit):
+            raise _need("unit_missing", "unit_as_said")
+        unit_said, inferred = inferred_unit, True
     ukey = _unit_key(unit_said)
     if canonical_key:
         if not ukey:
@@ -825,7 +885,10 @@ def _apply_value(out: TidiedItem, item: dict, row: dict | None) -> None:
     out.value_num = canonical
     out.value_comparator = comparator
     out.unit_canonical = row.get("unit_canonical") or None
-    if unit_said:
+    if inferred:
+        out.unit_source = "inferred"  # never shown as said
+        out.flags.append("unit_inferred_by_model")
+    elif unit_said:
         out.text["unit_as_said"] = unit_said
     if ukey and ukey != canonical_key:
         out.flags.append("unit_converted")

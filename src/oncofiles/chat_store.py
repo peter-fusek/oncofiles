@@ -99,6 +99,8 @@ TEXT_FIELDS: dict[str, int] = {
 }
 VALUE_TEXT_MAX = 40
 
+# vocab chat_unit_source: how the unit of a statement is known (#1582)
+UNIT_SOURCES: tuple[str, ...] = ("said", "inferred")
 MAX_ITEMS_PER_CALL = 20
 MAX_PER_DAY = 200
 LIVE_CAP_ENV = "CHAT_STATEMENTS_LIVE_CAP"
@@ -167,6 +169,9 @@ class TidyItem:
     external_id: str | None = None
     # #1582: the caller's external_id of the reading this item was split from
     split_of: str | None = None
+    # #1582: "inferred" when the local model named the unit (checked by the
+    # tidy), None when the person said it
+    unit_source: str | None = None
 
 
 # ── helpers ────────────────────────────────────────────────────────────────
@@ -371,6 +376,8 @@ def _validate(item: object, index: int, codes: dict[str, dict], now: datetime) -
         or not item.external_id.startswith(item.split_of + ":")
     ):
         raise ChatStoreError("invalid_item", index=index, field="split_of")
+    if item.unit_source is not None and item.unit_source not in UNIT_SOURCES:
+        raise ChatStoreError("invalid_item", index=index, field="unit_source")
     value = item.value_num
     if value is not None:
         if isinstance(value, bool) or not isinstance(value, int | float):
@@ -426,6 +433,7 @@ def _validate(item: object, index: int, codes: dict[str, dict], now: datetime) -
         "date_source": item.date_source,
         "external_id": item.external_id,
         "split_of": item.split_of,
+        "unit_source": item.unit_source,
         "_text": text,
     }
 
@@ -455,7 +463,9 @@ def _content(v: dict) -> dict:
 def _payload(v: dict) -> dict:
     """Everything the caller sent for the item except its external_id (and an
     unset ``split_of``, so an item saved before #1582 keeps its payload hash)."""
-    skip = ("external_id", "_text") + (("split_of",) if v.get("split_of") is None else ())
+    skip = ("external_id", "_text") + tuple(
+        k for k in ("split_of", "unit_source") if v.get(k) is None
+    )
     return {k: v[k] for k in v if k not in skip} | {"text": v["_text"]}
 
 
@@ -901,6 +911,7 @@ async def _insert(
                 "date_source",
                 "external_id",
                 "split_of",
+                "unit_source",
                 "payload_hash",
                 "content_hash",
             )

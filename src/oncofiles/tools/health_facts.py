@@ -75,7 +75,9 @@ class HealthFactItem(BaseModel):
         "the name as said; never split it yourself.",
     )
     unit_as_said: str | None = Field(
-        default=None, description="The unit as said; leave it empty when none was said."
+        default=None,
+        description="The unit as said; leave it empty when none was said (never add one "
+        "yourself: the server decides whether the unit is clear, or asks).",
     )
     when_as_said: str | None = Field(
         default=None, description="When, as the person said it (e.g. 'yesterday', 'in March')."
@@ -187,16 +189,17 @@ def _label(lang: str) -> str:
 async def _tidy(
     raw: list, ctx: chat_tidy.TidyContext
 ) -> tuple[list[chat_tidy.TidiedItem], list[chat_tidy.Composite]]:
-    """``chat_tidy.tidy_items``, then (#1582) a reading said as several numbers
-    with no learned composite may be split by the local model (switch
-    ``HEALTH_FACTS_LLM_SPLIT``), and a fuzzy ("proposed") code match is held
-    back: never saved, returned as needs_info ``name_unrecognised`` with the
-    proposed code so the assistant can ask the person. Returns the results and
-    the model composites that passed the validation (to learn on save)."""
+    """``chat_tidy.tidy_items``, then (#1582, switch ``HEALTH_FACTS_LLM_ASSIST``)
+    a reading said as several numbers with no trusted composite may be split
+    by the local model, and a number said without a unit may get its clear
+    unit. A fuzzy ("proposed") code match is held back: never saved, returned
+    as needs_info ``name_unrecognised`` with the proposed code so the assistant
+    can ask the person. Returns the results and the model composites that
+    passed the validation (to learn on save)."""
     out = chat_tidy.tidy_items(raw, ctx)
     learned: list[chat_tidy.Composite] = []
     if chat_split.enabled():
-        out, learned = await _model_split(raw, out, ctx)
+        out, learned = await _model_assist(raw, out, ctx)
     for t in out:
         if t.outcome == chat_tidy.OUTCOME_TIDIED and (
             "label_fuzzy" in t.flags
@@ -207,63 +210,93 @@ async def _tidy(
     return out, learned
 
 
-async def _model_split(
+async def _model_assist(
     raw: list, out: list[chat_tidy.TidiedItem], ctx: chat_tidy.TidyContext
 ) -> tuple[list[chat_tidy.TidiedItem], list[chat_tidy.Composite]]:
-    """Ask the local model for the parts of readings the tidy refused
-    (``chat_split``), at most ``MAX_CALLS_PER_REQUEST`` distinct names, and
-    keep a split only when every part passes the normal tidy. When every part
-    fails only for a missing unit, the parts come back as needs_info (the
-    assistant asks the person for the unit; nothing is learned)."""
+    """Switch ``HEALTH_FACTS_LLM_ASSIST`` (#1582): at most ONE local-model call
+    per refused item (``chat_split``), at most ``MAX_CALLS_PER_REQUEST`` per
+    tool call. A reading the tidy could not split gets its parts (and, with no
+    unit said, their units) proposed; a number said without a unit gets its
+    unit proposed. The tidy then decides deterministically (codes offered,
+    one per number, unit rules, ``unit_is_clear``, plausible range, numbers in
+    the person's words). Parts that fail only for a missing unit come back as
+    needs_info: the assistant asks the person. Returns the results and the
+    model composites that passed (to learn on save)."""
     by_index: dict[int, list[chat_tidy.TidiedItem]] = {}
     for t in out:
         by_index.setdefault(t.item_index, []).append(t)
-    asked: dict[str, chat_tidy.Composite | None] = {}
+    calls = 0
     learned: list[chat_tidy.Composite] = []
-    not_learned = 0
+    not_learned = units_inferred = 0
     for i, item in enumerate(raw):
         results = by_index.get(i) or []
         if len(results) != 1 or results[0].outcome != chat_tidy.OUTCOME_NEEDS_INFO:
             continue
-        if results[0].reason not in chat_tidy.SPLIT_REASONS:
-            continue
-        cand = chat_tidy.split_candidate(item)
-        if cand is None or ctx.composite_for(cand[0]["name_as_said"]) is not None:
-            continue  # no reading, or a learned row already decided (no guess)
-        clean, (sep, tokens, _trailing) = cand
-        key = chat_tidy.name_key(clean["name_as_said"])
-        if key not in asked:
-            if len(asked) >= chat_split.MAX_CALLS_PER_REQUEST:
+        if calls >= chat_split.MAX_CALLS_PER_REQUEST:
+            break
+        reason = results[0].reason
+        cand = chat_tidy.split_candidate(item) if reason in chat_tidy.SPLIT_REASONS else None
+        if cand is not None:
+            clean, (sep, tokens, trailing) = cand
+            unit = clean.get("unit_as_said") or trailing or None
+            trusted = ctx.composite_for(clean["name_as_said"])
+            if trusted is not None:
+                # a trusted row split it, but a number had no unit
+                if unit:
+                    continue
+                calls += 1
+                units = await chat_split.infer_units(
+                    clean["name_as_said"], clean["value_as_said"], list(trusted.components)
+                )
+                parts = chat_tidy.tidy_split(item, trusted, ctx, units=units)
+                comp = None
+            else:
+                calls += 1
+                comp, units = await chat_split.propose(
+                    clean["name_as_said"], clean["value_as_said"], unit, sep, len(tokens),
+                    ctx.vocab,
+                )  # fmt: skip
+                if comp is None:
+                    continue
+                parts = chat_tidy.tidy_split(item, comp, ctx, units=units)
+            if not parts:
                 continue
-            asked[key] = await chat_split.propose(
-                clean["name_as_said"], clean["value_as_said"], clean.get("unit_as_said"),
-                sep, len(tokens), ctx.vocab,
-            )  # fmt: skip
-        comp = asked[key]
-        if comp is None:
+            for p in parts:
+                p.item_index = i
+                if comp is not None:
+                    p.code_status = "proposed"
+                    p.flags.append("split_by_model")
+                    p.composite_key = None
+            if all(p.outcome == chat_tidy.OUTCOME_TIDIED for p in parts):
+                by_index[i] = parts
+                units_inferred += sum(p.unit_source == "inferred" for p in parts)
+                if comp is None:
+                    continue
+                if not chat_split.learnable(comp):
+                    # the name is free text, not vocabulary: used for this save only
+                    not_learned += 1
+                    for p in parts:
+                        p.flags.append("not_learned")
+                elif comp not in learned:
+                    learned.append(comp)
+            elif all(p.reason == "unit_missing" for p in parts):
+                by_index[i] = parts
             continue
-        parts = chat_tidy.tidy_split(item, comp, ctx)
-        if not parts:
+        if reason != "unit_missing":
             continue
-        for p in parts:
-            p.item_index = i
-            p.code_status = "proposed"
-            p.flags.append("split_by_model")
-            p.composite_key = None
-        if all(p.outcome == chat_tidy.OUTCOME_TIDIED for p in parts):
-            by_index[i] = parts
-            if not chat_split.learnable(comp):
-                # the name is free text, not vocabulary: used for this save only
-                not_learned += 1
-                for p in parts:
-                    p.flags.append("not_learned")
-            elif comp not in learned:
-                learned.append(comp)
-        elif all(p.reason == "unit_missing" for p in parts):
-            by_index[i] = parts
+        row = chat_tidy.unit_question(item, ctx)
+        if row is None:
+            continue
+        calls += 1
+        units = await chat_split.infer_units(item["name_as_said"], item["value_as_said"], [row])
+        again = chat_tidy.tidy_item_parts(item, ctx, units=units)
+        if len(again) == 1 and again[0].outcome == chat_tidy.OUTCOME_TIDIED:
+            again[0].item_index = i
+            by_index[i] = again
+            units_inferred += 1
     logger.info(
-        "health_facts_split: asked=%d learnable=%d not_learned=%d",
-        len(asked), len(learned), not_learned,
+        "health_facts_assist: calls=%d learnable=%d not_learned=%d units_inferred=%d",
+        calls, len(learned), not_learned, units_inferred,
     )  # fmt: skip
     return [t for i in sorted(by_index) for t in by_index[i]], learned
 

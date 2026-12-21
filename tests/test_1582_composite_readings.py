@@ -3,7 +3,7 @@
 
 No composite mapping is hardcoded: a learned row (``fact_code_composites``)
 splits deterministically; without one, the local model may propose the parts
-(switch ``HEALTH_FACTS_LLM_SPLIT``), and only a deterministic validation
+(switch ``HEALTH_FACTS_LLM_ASSIST``), and only a deterministic validation
 decides. The model here is a fake ``curated.llm.chat`` (no network).
 
 Everything is invented: values and dates (2027+).
@@ -404,3 +404,102 @@ def test_learnable_names_are_vocabulary_words():
         assert chat_split.learnable(comp(name, ["BP_SYS", "BP_DIA"], "/", ctx.vocab))
     for name in ("krvný tlak Jana", "blood pressure today", "BP 2"):
         assert not chat_split.learnable(comp(name, ["BP_SYS", "BP_DIA"], "/", ctx.vocab))
+
+
+# ── a clear unit decided by the local model (Peter, 2026-12-21) ─────────────
+
+BP_UNITS_ANSWER = json.dumps({"components": [
+    {"code": "BP_SYS", "unit": "mmHg", "clear": True},
+    {"code": "BP_DIA", "unit": "mmHg", "clear": True}]})  # fmt: skip
+
+
+async def test_no_unit_reading_is_saved_in_the_clear_unit(hdb, model, switch_on):
+    model.answer = BP_UNITS_ANSWER
+    with oauth("owner-1560@example.test"):
+        out = await save(hdb, [bp_item(span=SPAN_NO_UNIT, unit=None)])
+    items = out["data"]["items"]
+    assert [(i["code"], i["value"], i["unit"], i["outcome"]) for i in items] == [
+        ("BP_SYS", 128, "mmHg", "stored"), ("BP_DIA", 82, "mmHg", "stored")]  # fmt: skip
+    assert all("unit_inferred_by_model" in i["flags"] for i in items)
+    assert len(model.calls) == 1  # split and unit in ONE call
+    assert json.loads(model.calls[0]["user"])["candidates"][0]["units"]
+    stored = await _all(hdb, "SELECT unit_source, unit_canonical FROM chat_statements ORDER BY id")
+    assert stored == [{"unit_source": "inferred", "unit_canonical": "mmHg"}] * 2
+
+
+async def test_unit_said_unclear_by_the_model_asks_the_person(hdb, model, switch_on):
+    model.answer = json.dumps({"components": [
+        {"code": "BP_SYS", "unit": "mmHg", "clear": False},
+        {"code": "BP_DIA", "unit": "mmHg", "clear": False}]})  # fmt: skip
+    with oauth("owner-1560@example.test"):
+        out = await save(hdb, [bp_item(span=SPAN_NO_UNIT, unit=None)])
+    assert all(i["reason"] == "unit_missing" for i in out["data"]["items"])
+    assert await _stored(hdb) == []
+
+
+async def test_unit_not_of_the_code_is_refused(hdb, model, switch_on):
+    model.answer = json.dumps({"components": [
+        {"code": "BP_SYS", "unit": "kPa", "clear": True},
+        {"code": "BP_DIA", "unit": "kPa", "clear": True}]})  # fmt: skip
+    with oauth("owner-1560@example.test"):
+        out = await save(hdb, [bp_item(span=SPAN_NO_UNIT, unit=None)])
+    assert all(i["reason"] == "unit_missing" for i in out["data"]["items"])
+
+
+async def test_trusted_row_asks_only_the_unit(hdb, model, switch_on):
+    with oauth("owner-1560@example.test"):
+        await save(hdb, [bp_item()])
+    await hdb.db.execute("UPDATE fact_code_composites SET confirmations = 1")
+    await hdb.db.commit()
+    model.calls.clear()
+    model.answer = BP_UNITS_ANSWER
+    with oauth("owner-1560@example.test"):
+        out = await save(hdb, [bp_item("e-bp-2", span="krvný tlak večer 117/76",
+                                       value="117/76", unit=None)])  # fmt: skip
+    items = out["data"]["items"]
+    assert [i["outcome"] for i in items] == ["stored", "stored"]
+    assert all("composite_split" in i["flags"] and "unit_inferred_by_model" in i["flags"]
+               for i in items)  # fmt: skip
+    assert "Choose, for each number" not in model.calls[0]["system"]
+
+
+async def test_single_value_ambiguous_unit_asks_the_person(hdb, model, switch_on):
+    # glucose: mmol/L and mg/dl both read 5,8 plausibly, so it is never "clear"
+    model.answer = json.dumps({"components": [{"code": "GLU", "unit": "mmol/L", "clear": True}]})
+    item = {"external_id": "e-glu-1", "kind": "lab_result", "name_as_said": "glukóza",
+            "said_span": "glukóza mi ráno vyšla 5,8", "value_as_said": "5,8",
+            "when_iso": "2027-06-20"}  # fmt: skip
+    with oauth("owner-1560@example.test"):
+        out = await save(hdb, [item])
+    assert len(model.calls) == 1
+    assert out["data"]["items"][0]["reason"] == "unit_missing"
+    assert await _stored(hdb) == []
+
+
+async def test_switch_off_never_asks_for_a_unit(hdb, model, monkeypatch):
+    monkeypatch.delenv(chat_split.SWITCH_ENV, raising=False)
+    item = {"external_id": "e-glu-1", "kind": "lab_result", "name_as_said": "glukóza",
+            "said_span": "glukóza mi ráno vyšla 5,8", "value_as_said": "5,8"}  # fmt: skip
+    with oauth("owner-1560@example.test"):
+        out = await save(hdb, [item])
+    assert out["data"]["items"][0]["reason"] == "unit_missing" and model.calls == []
+
+
+def test_unit_is_clear_is_vocabulary_data_only():
+    glu = next(r for r in VOCAB_ROWS if r["code"] == "GLU")  # mmol/L, mg/dl, 0-60
+    assert chat_tidy.unit_is_clear(glu, 108, "mg/dl")  # 108 mmol/L is implausible
+    assert not chat_tidy.unit_is_clear(glu, 5.8, "mmol/L")  # both units plausible
+    assert not chat_tidy.unit_is_clear(glu, 108, "mmol/L")  # implausible in it
+    assert not chat_tidy.unit_is_clear(glu, 108, "kPa")  # not a unit of the code
+    assert chat_tidy.unit_is_clear(BP_ROWS[0], 128, "mmHg")  # the one unit
+
+
+def test_single_value_clear_unit_in_the_tidy():
+    item = {"external_id": "e-1", "kind": "lab_result", "name_as_said": "glukóza",
+            "said_span": "glukóza 108 včera", "value_as_said": "108"}  # fmt: skip
+    assert chat_tidy.unit_question(item, _ctx())["code"] == "GLU"
+    out = chat_tidy.tidy_item_parts(item, _ctx(), units={"GLU": "mg/dl"})
+    assert out[0].outcome == chat_tidy.OUTCOME_TIDIED
+    assert (out[0].unit_source, "unit_inferred_by_model" in out[0].flags) == ("inferred", True)
+    assert "unit_as_said" not in out[0].text  # never shown as said
+    assert round(out[0].value_num, 2) == 5.99
