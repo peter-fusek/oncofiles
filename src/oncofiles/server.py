@@ -2882,8 +2882,8 @@ async def privacy_policy(request: Request) -> HTMLResponse:
             "Privacy Policy",
             path="/privacy",
             body_html="""
-<p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
-Consent version 2026-12-14</p>
+<p class="meta">Effective: March 25, 2026 · Last updated: December 21, 2026 ·
+Consent version 2026-12-21</p>
 
 <p>Oncofiles is operated by <strong>Instarea s.r.o.</strong> ("we", "us").
 This policy describes how Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>)
@@ -2998,6 +2998,31 @@ of the values it shows and its versions. If you also store the tool's source cod
 encrypted on our server. Registering a tool gives it no access: what it can read always depends
 on your own sign-in. You can archive an entry at any time; it is included in your data export
 and erased with the patient's data.</p>
+<h3 id="health-facts">Health facts saved by your AI assistant</h3>
+<p>If you ask your AI assistant (for example Claude or ChatGPT, connected to your account) to
+save health information from your conversation, such as a lab value, a medication, a diagnosis,
+an allergy or a visit, Oncofiles stores it in the record you name, so that you and your
+assistant can find it again. Nothing is saved unless you ask for it. When your account manages
+more than one record, the assistant has to name the record and say whom it is about.</p>
+<p>For each item we store what it is, your own words for it, the value, unit and date as you
+said them and as tidied by fixed rules on our server, which kind of assistant saved it and when.
+Your words are stored encrypted. Tidying uses no AI model, and Oncofiles never sends these items
+to a cloud AI model.</p>
+<p>A saved item is marked as said in a conversation and not verified. When one of your
+documents prints a value for the same test on the same day, the printed value stands; a
+different value you said is shown as a conflict, not as a correction.</p>
+<p>The people who manage the record and the assistants they connect see the saved items.
+Saved lab values, vital signs and markers also appear among the record's values, marked the
+same way, so people you gave read-only access see them too.</p>
+<p>Saved items are kept as long as the record exists. You can ask an assistant connected to
+your account to withdraw an item saved by mistake; a withdrawn item is marked as withdrawn, not
+deleted. Saved items are part of your data export and are erased with the patient's data.</p>
+<p>What you tell your assistant, and what it reads from your record, is processed by the
+assistant's provider under that provider's own terms. Erasing your data in Oncofiles does not
+erase copies the provider keeps.</p>
+<p>The dashboard card "Connected assistants" lists the assistants connected to your account.
+You can disconnect one, or all of them; a disconnected assistant can no longer read or save
+anything, and what it saved stays until you withdraw it or have it erased.</p>
 <p>We do <strong>not</strong> use your data for advertising, profiling, or any purpose
 unrelated to managing your medical documents.</p>
 
@@ -3146,7 +3171,7 @@ async def terms_of_service(request: Request) -> HTMLResponse:
             path="/terms",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
-Consent version 2026-12-14</p>
+Consent version 2026-12-21</p>
 
 <p>These terms govern your use of Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>),
 operated by <strong>Instarea s.r.o.</strong> ("we", "us").</p>

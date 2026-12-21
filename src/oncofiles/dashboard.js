@@ -6422,7 +6422,7 @@
 
     // #857: version of the privacy + terms text the consent checkbox refers to.
     // Must equal oncofiles.patient_consent.CONSENT_VERSION (a test keeps them equal).
-    var CONSENT_VERSION = '2026-12-14';  // #1408: artifact registry
+    var CONSENT_VERSION = '2026-12-21';  // #1563: health facts saved by your AI assistant
 
     async function wizardStep1Submit() {
       var btn = document.getElementById('wiz-create-btn');
