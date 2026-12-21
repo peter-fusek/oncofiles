@@ -96,8 +96,100 @@ INSTRUCTIONS = (
     "an item saved by mistake. Saved items are marked as said in a conversation and not "
     "verified until the person confirms them; values printed in the person's documents take "
     "precedence over said ones and a difference is shown as a conflict. The person decides "
-    "what is saved."
+    "what is saved. Facts said in the conversation go through health_facts_save, not "
+    "add_clinical_record: an item it does not accept is not saved, and its receipt says what "
+    "to send again or what to ask the person. Only the person confirms a saved item, on the "
+    "confirmation card of their dashboard; verify_fact does not accept facts an assistant "
+    "entered."
 )
+
+# ── what a receipt tells the assistant (#1560) ──────────────────────────────
+
+# reason (and, where it differs, the field) -> what to do next. Fixed texts.
+ITEM_HINTS: dict[str, str] = {
+    "name_unrecognised": (
+        "No code matches this name, so the item is not saved. Ask the person what was "
+        "measured, then send the item again with that name."
+    ),
+    "name_unrecognised:candidates": (
+        "No code matches this name, so the item is not saved. If one of `candidates` is "
+        "what the person meant, send the item again with that candidate's name_sk or "
+        "name_en as name_as_said and the same said_span; if none is, or you are not sure, "
+        "ask the person what was measured."
+    ),
+    "name_unrecognised:proposed": (
+        "The name is close to `proposed_code` but not the same, so the item is not saved. "
+        "Ask the person whether they meant it, then send the item again with the name "
+        "they confirm."
+    ),
+    "name_unrecognised:said_span": (
+        "said_span does not match this item: it must be the person's own words for this "
+        "one fact (its value with its unit, or its name) and must not name another "
+        "measurement. Send the item again with those words."
+    ),
+    "unit_missing": (
+        "No unit was said, or the unit is not in said_span. Ask the person for the unit "
+        "and send the item again with their answer in said_span; never add a unit yourself."
+    ),
+    "value_not_in_quote": (
+        "The value must be one number that appears in said_span (the person's own words). "
+        "Send the item again with the words that hold it, or ask the person for the value."
+    ),
+    "several_values": (
+        "said_span holds more than one number. Send one fact per item, each with the "
+        "person's words for that one fact."
+    ),
+    "implausible_value": (
+        "The value is outside the plausible range of this measurement. Check the value "
+        "and the unit with the person."
+    ),
+    "date_ambiguous": (
+        "The date is unclear, in the future or not one day or month. Ask the person when it was."
+    ),
+    "not_personal": (
+        "These words read as a general statement, not a fact about the person. Nothing is saved."
+    ),
+}
+NOT_SAVED_GUIDANCE = (
+    "Items with outcome needs_info, refused or invalid were NOT saved. Follow each item's "
+    "`hint` or ask the person, then call health_facts_save again. Do not store them "
+    "another way: add_clinical_record is not a fallback for an item health_facts_save "
+    "did not accept."
+)
+CONFIRM_GUIDANCE = (
+    "Saved items are unverified until the person confirms them on the confirmation card "
+    "of their dashboard. You cannot confirm them and should not offer to mark anything "
+    "as verified: verify_fact answers human_approval_required for facts an assistant "
+    "entered."
+)
+_NOT_SAVED = frozenset({"needs_info", "refused", "invalid"})
+_SAVED = frozenset({"stored", "duplicate", "replayed"})
+
+
+def item_hint(reason: str | None, field: str | None, has_candidates: bool = False) -> str | None:
+    """The fixed next-step text of one needs_info receipt, or None."""
+    if not reason:
+        return None
+    if reason == "name_unrecognised":
+        if has_candidates:
+            return ITEM_HINTS["name_unrecognised:candidates"]
+        if field == "name":
+            return ITEM_HINTS["name_unrecognised:proposed"]
+        if field == "said_span":
+            return ITEM_HINTS["name_unrecognised:said_span"]
+    return ITEM_HINTS.get(reason)
+
+
+def guidance(receipts: list[dict[str, Any]]) -> list[str]:
+    """The fixed notes of a preview / save answer: what was not saved and may
+    not be stored another way; who confirms what was saved."""
+    outcomes = {r.get("outcome") for r in receipts}
+    out = []
+    if outcomes & _NOT_SAVED:
+        out.append(NOT_SAVED_GUIDANCE)
+    if outcomes & _SAVED:
+        out.append(CONFIRM_GUIDANCE)
+    return out
 
 
 # ── switches ────────────────────────────────────────────────────────────────

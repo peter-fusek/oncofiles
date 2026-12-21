@@ -60,6 +60,17 @@ fact). A correction changes the value, never the code (``correct_fact`` has no
 code), so it neither counts nor takes back. A confirmation for a mapping the
 unconfirmed row no longer holds (a newer proposal replaced it) never counts.
 
+**A name the vocabulary does not hold (#1560).** A single lab / vital value
+under a name no code matches ("ranná váha", a verb such as "vážil") is, with
+the same switch, put to the local model in the same one call per item
+(``propose_code``): the name, the value string, the unit and the candidates of
+``name_candidates`` (word overlap with the name; with none, the few codes the
+said unit converts to). It answers ONE offered code or none. The tidy then
+runs every normal rule under that code (``chat_tidy.tidy_with_code``); the
+result is kept with ``code_status: proposed`` + flag ``code_by_model``.
+Nothing is learned. With the switch off, or no answer, the refusal stands and
+its receipt lists the same candidates for the calling assistant.
+
 The person's value goes only to the local model (the #925 host check of
 ``llm.chat`` applies). Logs carry codes and counts only, never a name, a
 value or the person's words. No DB call here: the caller loads and writes.
@@ -89,6 +100,7 @@ LEARN_MAX_CHARS = 40
 LEARN_PREFIX_MIN = 4  # a name word may match a vocabulary word by a prefix this long
 MAX_CALLS_PER_REQUEST = 5  # model calls in one tool call (at most one per item)
 MAX_CANDIDATES = 12
+MAX_NAME_CANDIDATES = 5  # codes offered for one unrecognised name (#1560)
 ANSWER_TOKENS = 300
 TIMEOUT_S = 45.0
 SLOT_TIMEOUT_S = 20.0
@@ -110,6 +122,13 @@ asking; else "clear": false. Use only codes and units from the list. If you are
 not sure which code, answer an empty list.
 Answer with JSON only:
 {"components": [{"code": "<code>", "unit": "<unit>", "clear": true}, ...]}"""
+
+# one value under a name the vocabulary does not hold (#1560)
+CODE_PROMPT = """A person said one health value under a name the vocabulary does not
+hold. Choose the ONE code from the candidate list that this name means. Use only
+a code from the list. If you are not sure, or no candidate is what the name
+means, answer an empty list.
+Answer with JSON only: {"components": [{"code": "<code>"}]}"""
 
 # the person said a number and no unit: is the unit clear?
 UNITS_PROMPT = """A person said a health value without its unit. For each code
@@ -137,11 +156,34 @@ def candidates(vocab: Vocabulary, name: str, unit: str | None,
     for code, row in vocab.by_code.items():  # never the biomarker / gene side
         if unit and unit_factor(row, unit) is None:
             continue
-        score = _overlap(words, _row_words(row))
+        said = (_words(str(a)) for a in row.get("said_aliases") or [])
+        score = _overlap(words, _row_words(row).union(*said))
         if score > 0:
             ranked.append((-score, code, row))
     ranked.sort(key=lambda t: (t[0], t[1]))
     return [row for _, _, row in ranked[:limit]]
+
+
+def name_candidates(vocab: Vocabulary, name: str, unit: str | None,
+                    limit: int = MAX_NAME_CANDIDATES) -> list[dict]:  # fmt: skip
+    """Codes one unrecognised name may mean (#1560): ``candidates`` (word
+    overlap with the name, only codes a said unit converts to); when no code
+    shares a word and a unit was said, the codes that unit converts to, if
+    there are at most ``limit`` of them (a unit many codes share offers
+    nothing). Vocabulary data only."""
+    found = candidates(vocab, name, unit, limit)
+    if found or not unit:
+        return found
+    rows = [row for _, row in sorted(vocab.by_code.items())
+            if unit_factor(row, unit) is not None]  # fmt: skip
+    return rows if len(rows) <= limit else []
+
+
+def candidate_view(row: dict) -> dict:
+    """One candidate as a receipt shows it: code, names, canonical unit."""
+    return {"code": row["code"], "name_sk": row.get("name_sk") or None,
+            "name_en": row.get("name_en") or None,
+            "unit": row.get("unit_canonical") or None}  # fmt: skip
 
 
 def unit_options(row: dict) -> list[str]:
@@ -275,6 +317,24 @@ async def propose(
         return None, {}
     units = _clear_units(parts, offered) if want_units else {}
     return composite_from_codes(name, codes, separator, vocab), units
+
+
+async def propose_code(name: str, value: str, unit: str | None,
+                       vocab: Vocabulary) -> dict | None:  # fmt: skip
+    """The ONE offered code the model says this name means (#1560), or None
+    (no candidates, no answer, several codes, a code not offered). ONE call.
+    Never raises; the tidy checks everything else."""
+    cands = name_candidates(vocab, name, unit)
+    if not cands:
+        logger.info("health_facts_code: no_candidates")
+        return None
+    parts = await _ask(CODE_PROMPT, user_message(name, value, unit, cands))
+    if parts is None or len(parts) != 1:
+        return None
+    row = {r["code"]: r for r in cands}.get(parts[0]["code"])
+    if row is None:
+        logger.info("health_facts_code: proposal_refused")
+    return row
 
 
 async def infer_units(name: str, value: str, rows: list[dict]) -> dict[str, str]:

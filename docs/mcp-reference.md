@@ -153,12 +153,19 @@ Use this for any structured clinical data you want queryable + audited:
 labs (param='CEA', value_num=5.2), biomarkers (param='KRAS', value_text='G12S'),
 findings, medications, procedures, etc. Every insert generates a matching
 audit row so the caregiver can see who recorded what and when.
-To save facts the person said in this conversation, use health_facts_save instead.
+Not for facts the person said in this conversation (a weight, a blood
+pressure, a lab value, a medication): when health_facts_save is among your
+tools, those go through it, and this tool is not a fallback for an item
+health_facts_save did not accept (follow that receipt's hint or ask the
+person instead). A record added here does not appear on the person's
+confirmation card.
 
 A record added here is stored as ``unverified`` with
 ``method = "assistant"`` (entered by the assistant, not checked against a
-document) until a person verifies it with ``verify_fact``. Who entered it
-is taken from the verified connection, not from ``source``,
+document). Only the person can confirm it, in their dashboard: do not
+offer to mark it as verified, ``verify_fact`` answers
+``human_approval_required`` for a record an assistant entered. Who entered
+it is taken from the verified connection, not from ``source``,
 ``created_by`` or ``caller_identity``, which are kept as given.
 ```
 
@@ -1701,7 +1708,10 @@ their record. One fact per item with the person's own words for it; saved items 
 marked as said in a conversation and not verified. Send a reading such as a blood
 pressure 128/82 as ONE item with the name as said. Pass `about` (self, cared_for,
 child); when the account has several records of that kind, record_ref comes from the
-`records` list returned by a refusal, or from whoami. Returns one receipt per item.
+`records` list returned by a refusal, or from whoami. Returns one receipt per item. An
+item that comes back needs_info was not saved: follow its `hint` (or ask the person)
+and send it again; never store it with add_clinical_record instead. The person, not
+you, confirms saved items in their dashboard.
 ```
 
 | Parameter | Type | Required | Default | Description |
