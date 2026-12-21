@@ -7271,6 +7271,17 @@ async def api_list_patients(request: Request) -> JSONResponse:
         return JSONResponse({"error": "internal error"}, status_code=500)
 
 
+async def _account_patients(db_inst: Database, email: str) -> list:
+    """Every patient (archived too) whose caregiver list holds ``email``: the
+    account's own records, for numbering their labels (#1557). Not an ACL
+    check: the route has already passed the #867 helpers."""
+    return [
+        p
+        for p in await db_inst.list_patients(active_only=False)
+        if _email_matches_caregiver(email, p.caregiver_email)
+    ]
+
+
 def _account_record_labels(own: list) -> dict[str, str]:
     """#1557: effective record labels of one account, the same rule the
     assistant resolver uses (numbered over the ACTIVE records; an archived
@@ -7360,12 +7371,7 @@ async def api_patient_subject(request: Request) -> JSONResponse:
         )
         if patient is None:
             return _patient_not_found()
-        owner_email = _get_dashboard_email(request) or ""
-        own = [
-            q
-            for q in await db_inst.list_patients(active_only=False)
-            if _email_matches_caregiver(owner_email, q.caregiver_email)
-        ]
+        own = await _account_patients(db_inst, _get_dashboard_email(request) or "")
         entry = await _owner_patient_dict(
             db_inst, patient, {"patient_id": patient.patient_id}, _account_record_labels(own)
         )
