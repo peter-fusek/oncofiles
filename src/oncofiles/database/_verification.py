@@ -194,6 +194,31 @@ class FactVerificationMixin:
         )  # fmt: skip
         return cur.lastrowid
 
+    async def _vr_composite(
+        self, fact: dict, *, patient_id: str, agent_user: str, confirmed: bool
+    ) -> None:
+        """#1582: a fact derived from a chat statement that a learned composite
+        split (found by the derive provenance row ``chat_store`` wrote, never by
+        a metadata key a caller could copy). A verify counts one confirmation
+        of that composite only when a PERSON made it
+        (``fact_labels.review_channel`` = person: the dashboard or a journal
+        entry it wrote); an assistant's verify never does, so a model mapping
+        shared by every record never certifies itself. Any
+        unverify takes this fact's own confirmation back (never another's).
+        No commit: part of the caller's write. Other facts: nothing."""
+        from oncofiles.fact_labels import CHANNEL_PERSON, review_channel
+
+        if confirmed and review_channel(agent_user) != CHANNEL_PERSON:
+            return
+        statement_id = await self.chat_fact_statement_id(
+            patient_id=patient_id, record_id=fact["id"]
+        )
+        if statement_id is None:
+            return
+        await self.set_composite_confirmation(
+            patient_id=patient_id, statement_id=statement_id, confirmed=confirmed
+        )
+
     # ── verify / unverify ─────────────────────────────────────────────
 
     async def verify_fact(
@@ -229,6 +254,8 @@ class FactVerificationMixin:
         prov_id = await self._vr_provenance(
             fact, activity="verify", agent_role="verifier", agent_user=agent_user, reason=note
         )
+        await self._vr_composite(fact, patient_id=patient_id, agent_user=agent_user,
+                                 confirmed=True)  # fmt: skip
         await self.db.commit()
         fact = await self.find_reviewable_fact(fact["id"], patient_id=patient_id)
         return {"status": "verified", "fact": fact, "provenance_id": prov_id}
@@ -270,6 +297,8 @@ class FactVerificationMixin:
             changed_fields="verification", reason=f"unverify: {note}" if note else "unverify",
             agent_user=agent_user,
         )  # fmt: skip
+        await self._vr_composite(fact, patient_id=patient_id, agent_user=agent_user,
+                                 confirmed=False)  # fmt: skip
         await self.db.commit()
         fact = await self.find_reviewable_fact(fact["id"], patient_id=patient_id)
         return {"status": "unverified", "fact": fact}

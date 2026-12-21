@@ -144,10 +144,33 @@ async def test_preview_asks_but_learns_nothing(hdb, model, switch_on):
     assert await _rows(hdb) == [] and await _stored(hdb) == []
 
 
+PERSON = "dashboard:person-1582"  # fact_labels.review_channel → person
+ASSISTANT = "assistant:claude:asst-1582"  # → assistant
+
+
+async def _derived(db, pid: str = A) -> list[dict]:
+    """The live facts derived from split parts of ``pid``, oldest first."""
+    return await _all(
+        db,
+        "SELECT r.id, r.code, r.verification, s.id AS statement_id, s.composite_key, "
+        "s.composite_components, s.composite_confirmed_at FROM clinical_records r "
+        "JOIN chat_statements s ON s.id = json_extract(r.metadata_json, '$.source_statement_id') "
+        "AND s.patient_id = r.patient_id "
+        "WHERE r.patient_id = ? AND r.source = 'chat-statement' AND r.deleted_at IS NULL "
+        "AND s.split_of IS NOT NULL ORDER BY r.id",
+        (pid,),
+    )
+
+
+async def _confirmations(db) -> int:
+    return int((await _rows(db))[0]["confirmations"])
+
+
 async def _confirm_row(db) -> None:
-    # stands in for a person confirming a fact from the split (TODO #1582)
-    await db.db.execute("UPDATE fact_code_composites SET confirmations = 1")
-    await db.db.commit()
+    # a person confirms one fact from the split (the dashboard channel)
+    fact = (await _derived(db))[0]
+    out = await db.verify_fact(fact["id"], patient_id=A, agent_user=PERSON)
+    assert out["status"] == "verified"
 
 
 async def test_unconfirmed_model_row_is_never_reused_alone(hdb, model, switch_on, monkeypatch):
@@ -503,3 +526,200 @@ def test_single_value_clear_unit_in_the_tidy():
     assert (out[0].unit_source, "unit_inferred_by_model" in out[0].flags) == ("inferred", True)
     assert "unit_as_said" not in out[0].text  # never shown as said
     assert round(out[0].value_num, 2) == 5.99
+
+
+# ── a person's confirmation makes a learned row trusted ─────────────────────
+
+
+async def test_split_parts_carry_the_learned_row_and_its_mapping(hdb, model, switch_on):
+    with oauth("owner-1560@example.test"):
+        await save(hdb, [bp_item()])
+    facts = await _derived(hdb)
+    assert [f["code"] for f in facts] == ["BP_SYS", "BP_DIA"]
+    row = (await _rows(hdb))[0]
+    assert all(f["composite_key"] == "krvny tlak" for f in facts)
+    assert all(f["composite_components"] == row["components_json"] for f in facts)
+    assert all(f["composite_confirmed_at"] is None for f in facts)
+    assert row["uses"] == 0  # learning a model split is not a reuse
+
+
+async def test_person_verify_counts_once_and_is_idempotent(hdb, model, switch_on):
+    with oauth("owner-1560@example.test"):
+        await save(hdb, [bp_item()])
+    sys_fact, dia_fact = await _derived(hdb)
+    await hdb.verify_fact(sys_fact["id"], patient_id=A, agent_user=PERSON)
+    assert await _confirmations(hdb) == 1
+    again = await hdb.verify_fact(sys_fact["id"], patient_id=A, agent_user=PERSON)
+    assert again["status"] == "already_verified" and await _confirmations(hdb) == 1
+    # the statement mark is set once and never moves on a repeat
+    mark = (await _derived(hdb))[0]["composite_confirmed_at"]
+    await hdb.set_composite_confirmation(
+        patient_id=A, statement_id=sys_fact["statement_id"], confirmed=True
+    )
+    assert (await _derived(hdb))[0]["composite_confirmed_at"] == mark
+    assert await _confirmations(hdb) == 1
+    # another fact of the split is another confirmation
+    await hdb.verify_fact(dia_fact["id"], patient_id=A, agent_user=PERSON)
+    assert await _confirmations(hdb) == 2
+
+
+async def test_assistant_verify_never_counts(hdb, model, switch_on):
+    with oauth("owner-1560@example.test"):
+        await save(hdb, [bp_item()])
+    for fact in await _derived(hdb):
+        out = await hdb.verify_fact(fact["id"], patient_id=A, agent_user=ASSISTANT)
+        assert out["status"] == "verified"
+    assert await _confirmations(hdb) == 0
+    assert all(f["composite_confirmed_at"] is None for f in await _derived(hdb))
+    # still untrusted: the tidy never splits by this row alone
+    composites = await hdb.fact_code_composites()
+    assert not chat_tidy.TidyContext.from_rows(
+        VOCAB_ROWS, today=TIDY_TODAY, composites=composites
+    ).composites
+
+
+async def test_unverify_takes_back_only_its_own(hdb, model, switch_on):
+    with oauth("owner-1560@example.test"):
+        await save(hdb, [bp_item()])
+    sys_fact, dia_fact = await _derived(hdb)
+    for fact in (sys_fact, dia_fact):
+        await hdb.verify_fact(fact["id"], patient_id=A, agent_user=PERSON)
+    assert await _confirmations(hdb) == 2
+    out = await hdb.unverify_fact(sys_fact["id"], patient_id=A, agent_user=PERSON)
+    assert out["status"] == "unverified" and await _confirmations(hdb) == 1
+    again = await hdb.unverify_fact(sys_fact["id"], patient_id=A, agent_user=PERSON)
+    assert again["status"] == "not_verified" and await _confirmations(hdb) == 1
+    # re-verify counts it again, once
+    await hdb.verify_fact(sys_fact["id"], patient_id=A, agent_user=PERSON)
+    assert await _confirmations(hdb) == 2
+
+
+async def test_confirmed_row_splits_the_next_save_without_the_model(hdb, model, switch_on):
+    with oauth("owner-1560@example.test"):
+        await save(hdb, [bp_item()])
+    await _confirm_row(hdb)
+    assert await _confirmations(hdb) == 1
+    model.calls.clear()  # switch still on: a trusted row needs no model call
+    with oauth("owner-1560@example.test"):
+        out = await save(hdb, [bp_item("e-bp-2", value="131/85",
+                                       span="krvný tlak večer 131/85 mmHg")])  # fmt: skip
+    items = out["data"]["items"]
+    assert model.calls == []
+    assert [i["value"] for i in items] == [131, 85]
+    assert all("composite_split" in i["flags"] and "split_by_model" not in i["flags"]
+               for i in items)  # fmt: skip
+    row = (await _rows(hdb))[0]
+    assert (row["uses"], row["confirmations"]) == (1, 1)
+
+
+async def test_dashboard_confirmation_counts_assistant_channel_does_not(hdb, model, switch_on):
+    from oncofiles import chat_store
+
+    with oauth("owner-1560@example.test"):
+        out = await save(hdb, [bp_item()])
+    sys_id, dia_id = (i["statement_id"] for i in out["data"]["items"])
+    await chat_store.set_confirmation(
+        hdb, patient_id=A, statement_id=sys_id, state="confirmed", channel="assistant",
+        agent=ASSISTANT,
+    )  # fmt: skip
+    assert await _confirmations(hdb) == 0
+    await chat_store.set_confirmation(
+        hdb, patient_id=A, statement_id=dia_id, state="confirmed", channel="dashboard",
+        agent=PERSON,
+    )  # fmt: skip
+    assert await _confirmations(hdb) == 1
+    # a correction changes the value, never the code: no count, no take-back
+    await chat_store.set_confirmation(
+        hdb, patient_id=A, statement_id=dia_id, state="corrected", channel="dashboard",
+        agent=PERSON, correction={"value_num": 83},
+    )  # fmt: skip
+    assert await _confirmations(hdb) == 1
+    await chat_store.set_confirmation(
+        hdb, patient_id=A, statement_id=dia_id, state="dismissed", channel="dashboard",
+        agent=PERSON,
+    )  # fmt: skip
+    assert await _confirmations(hdb) == 0
+
+
+async def test_a_confirmation_counts_only_for_the_mapping_it_confirmed(hdb, model, switch_on):
+    with oauth("owner-1560@example.test"):
+        await save(hdb, [bp_item()])
+    first = (await _derived(hdb))[0]
+    # a newer validated proposal replaces the unconfirmed row's mapping
+    model.answer = json.dumps({"components": [{"code": "BP_DIA"}, {"code": "BP_SYS"}]})
+    with oauth("owner-1560@example.test"):
+        await save(hdb, [bp_item("e-bp-2", value="80/120", span="krvný tlak 80/120 mmHg")])
+    assert json.loads((await _rows(hdb))[0]["components_json"]) == ["BP_DIA", "BP_SYS"]
+    # confirming a fact of the OLD mapping never certifies the new one
+    await hdb.verify_fact(first["id"], patient_id=A, agent_user=PERSON)
+    assert await _confirmations(hdb) == 0
+
+
+@pytest.mark.parametrize("name", ["tlak ktorý som si meral na ruke ráno doma"])
+async def test_split_not_learned_carries_no_row(hdb, model, switch_on, name):
+    with oauth("owner-1560@example.test"):
+        await save(hdb, [bp_item(name=name, span=f"{name} 128/82 mmHg")])
+    facts = await _derived(hdb)
+    assert facts and all(f["composite_key"] is None for f in facts)
+    for fact in facts:
+        await hdb.verify_fact(fact["id"], patient_id=A, agent_user=PERSON)
+    assert await _rows(hdb) == []
+
+
+async def test_a_copied_statement_key_in_metadata_never_counts(hdb, model, switch_on):
+    with oauth("owner-1560@example.test"):
+        await save(hdb, [bp_item()])
+    stmt_id = (await _derived(hdb))[0]["statement_id"]
+    # an assistant-entered record whose metadata names a split statement
+    cur = await hdb.db.execute(
+        "INSERT INTO clinical_records (patient_id, record_type, param, value_num, "
+        "occurred_at, source, extracted_by, verification, metadata_json, code) "
+        "VALUES (?, 'vital', 'invented', 99, '2027-06-21', 'chat-statement', "
+        "'assistant:claude', 'unverified', ?, 'BP_SYS')",
+        (A, json.dumps({"source_statement_id": stmt_id})),
+    )
+    await hdb.db.commit()
+    await hdb.verify_fact(cur.lastrowid, patient_id=A, agent_user=PERSON)
+    assert await _confirmations(hdb) == 0
+
+
+async def test_another_record_only_touches_its_own_statements(hdb, model, switch_on):
+    """The learned row is SHARED vocabulary (a folded name and codes, no value):
+    a person's confirmation on record B counts for it, exactly like one on A,
+    and makes it trusted for every record. Nothing else of A changes: B's
+    review marks only B's statements, and a statement id of A named under B
+    is not found."""
+    from tests.test_health_facts_tools import OTHER, B
+
+    with oauth("owner-1560@example.test"):
+        await save(hdb, [bp_item()])
+    with oauth(OTHER, grant="grant-uuid-1560-b"):
+        await save(hdb, [bp_item("e-bp-b", value="131/85", span="krvný tlak 131/85 mmHg")])
+    a_facts, b_facts = await _derived(hdb, A), await _derived(hdb, B)
+    assert a_facts and b_facts
+    # A's statement id under B: not found, nothing changes
+    assert (
+        await hdb.set_composite_confirmation(
+            patient_id=B, statement_id=a_facts[0]["statement_id"], confirmed=True
+        )
+        is None
+    )
+    # A's fact id under B: not found
+    out = await hdb.verify_fact(a_facts[0]["id"], patient_id=B, agent_user=PERSON)
+    assert out["status"] == "not_found"
+    assert await _confirmations(hdb) == 0
+    await hdb.verify_fact(b_facts[0]["id"], patient_id=B, agent_user=PERSON)
+    assert await _confirmations(hdb) == 1  # the shared row
+    assert all(f["composite_confirmed_at"] is None for f in await _derived(hdb, A))
+    assert all(f["verification"] == "unverified" for f in await _derived(hdb, A))
+    # B taking its own back never removes an A confirmation
+    await hdb.verify_fact(a_facts[0]["id"], patient_id=A, agent_user=PERSON)
+    assert await _confirmations(hdb) == 2
+    await hdb.unverify_fact(b_facts[0]["id"], patient_id=B, agent_user=PERSON)
+    assert await _confirmations(hdb) == 1
+
+
+def test_components_signature_is_the_stored_one():
+    assert chat_tidy.composite_components_json(["BP_SYS", "BP_DIA"]) == json.dumps(
+        ["BP_SYS", "BP_DIA"]
+    )

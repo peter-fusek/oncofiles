@@ -637,6 +637,7 @@ STORE_FIELDS = (
     "kind", "code", "value_num", "value_text", "value_comparator", "unit_canonical",
     "effective_date", "date_precision", "date_source", "name_as_said", "said_span",
     "unit_as_said", "dose", "symptom", "external_id", "split_of", "unit_source",
+    "composite_key", "composite_components",
 )  # fmt: skip
 STORE_KINDS = {
     "lab_result", "vital_sign", "biomarker", "diagnosis", "medication", "allergy",

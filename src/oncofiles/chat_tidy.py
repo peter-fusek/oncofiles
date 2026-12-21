@@ -45,6 +45,7 @@ envelope. Tier 1 (local-model code proposals) is a separate, flagged step.
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -124,6 +125,8 @@ STORE_ITEM_FIELDS: tuple[str, ...] = (
     "external_id",
     "split_of",
     "unit_source",
+    "composite_key",
+    "composite_components",
 )
 
 DATE_SOURCES: tuple[str, ...] = ("said", "assistant_resolved", "unknown")
@@ -395,8 +398,11 @@ class TidiedItem:
     # the position of the input item this one came from (a composite reading
     # gives several tidied items of one input item, #1582)
     item_index: int | None = None
-    # the learned composite this part was split by (#1582), else None
+    # the learned composite this part was split by (#1582), else None; with
+    # its components as stored (``composite_components_json``), so a person's
+    # confirmation counts only for that very mapping
     composite_key: str | None = None
+    composite_components: str | None = None
     # the caller's external_id of the reading this part was split from (#1582)
     split_of: str | None = None
     # "inferred" when the local model named the unit and the tidy checked it
@@ -431,6 +437,8 @@ class TidiedItem:
             "external_id": self.external_id,
             "split_of": self.split_of,
             "unit_source": self.unit_source,
+            "composite_key": self.composite_key,
+            "composite_components": self.composite_components,
         }
 
     def to_dict(self) -> dict[str, Any]:
@@ -645,6 +653,13 @@ def name_key(name: str | None) -> str:
     return " ".join(fold(sanitize_text(name)).split())
 
 
+def composite_components_json(codes) -> str:
+    """The ordered component codes as ``fact_code_composites.components_json``
+    stores them (``json.dumps`` of the list): the signature a person's
+    confirmation is counted against (#1582)."""
+    return json.dumps(list(codes))
+
+
 def split_shape(value: str | None, unit: str | None = None) -> SplitShape | None:
     """``(separator, number tokens, trailing text)`` when ``value`` is two or
     more plain numbers joined by ONE separator of ``SPLIT_SEPARATORS`` (spaces
@@ -717,6 +732,7 @@ def tidy_split(
             continue
         t.text["value_as_said"] = clean["value_as_said"]  # the reading as said
         t.composite_key = c.name_key
+        t.composite_components = composite_components_json(r["code"] for r in c.components)
         t.split_of = clean["external_id"]
         t.flags.append("composite_split")
         out.append(t)
