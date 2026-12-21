@@ -218,6 +218,8 @@ NOT_PATIENT_WRITES = {
     "api_create_patient": "a NEW patient of the caller's own (onboarding gate)",
     "api_preferences_lang": "the caller's own account language (#1177), no patient",
     "api_preferences_mail": "the caller's own account mail toggle (#1136), no patient",
+    "api_connected_assistants_revoke": "the caller's OWN AI assistant grant (#1557), no patient",
+    "api_connected_assistants_revoke_all": "the caller's OWN AI grants (#1557), no patient",
     "api_invitations_accept": "the caller's OWN invitation (exact address), no patient write",
     "api_invitations_decline": "the caller's OWN invitation (exact address), no patient write",
     "inbound_email_webhook": "public webhook, own secret",

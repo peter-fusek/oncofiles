@@ -21,6 +21,7 @@ import logging
 import re
 import secrets
 import time
+import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -87,6 +88,35 @@ CONVERTED_REFRESH_MAX_TTL_S = 14 * 86400
 # Expired MCP OAuth rows are kept this long before the cleanup job removes them
 # (the constant and the predicate live in oauth_cleanup_sql, shared with job_dryrun).
 EXPIRED_TOKEN_GRACE_S = oauth_cleanup_sql.EXPIRED_TOKEN_GRACE_S
+
+
+# #1557: a grant's last_used_at is written at most this often (memory + a
+# conditional UPDATE), so a busy connector costs one write an hour, not one
+# per tool call.
+LAST_USED_INTERVAL_S = 3600
+_LAST_USED_CAP = 10_000
+_last_used_touch: OrderedDict[str, float] = OrderedDict()
+
+
+def iso_now(ts: float | None = None) -> str:
+    """ISO-8601 UTC instant (``YYYY-MM-DDTHH:MM:SSZ``), the repo's ``*_at`` form."""
+    moment = datetime.fromtimestamp(time.time() if ts is None else ts, UTC)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def new_grant_uuid() -> str:
+    return str(uuid.uuid4())
+
+
+@dataclass(frozen=True)
+class GrantMeta:
+    """The stable identity of one MCP OAuth grant (#1557), carried across
+    every refresh rotation onto the new token pair."""
+
+    grant_uuid: str
+    granted_at: str
+    last_used_at: str | None = None
+    notice_sent_at: str | None = None
 
 
 def refresh_token_ttl_seconds() -> int:
@@ -581,6 +611,15 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         # 2. MCP OAuth tokens (in-memory, restored from DB on startup — Claude.ai, ChatGPT)
         result = await self.load_access_token(token)
         if result:
+            row: dict | None = None
+            if self._db:
+                # #1557: one row read gives the bound account and whether the
+                # grant was revoked (also by another container).
+                row = await self._read_token_row(token_digest(token))
+                if row is not None and row.get("revoked_at"):
+                    self.forget_tokens([token_digest(token)])
+                    logger.info("MCP OAuth token refused: code=grant_revoked")
+                    return None
             _verified_auth_method.set("oauth")
             client = self.clients.get(result.client_id)
             _verified_client_kind.set(
@@ -591,7 +630,8 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
             # or a legacy token from before migration 064), fall back to the
             # safe single-patient / sentinel path.
             if self._db:
-                bound_email = await self._read_user_email(token)
+                bound_email = row.get("user_email") if row else None
+                await self._touch_last_used(token_digest(token), row)
                 if bound_email:
                     _verified_caller_email.set(bound_email)
                     # #487: admin scope for OAuth callers whose Google email
@@ -612,7 +652,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                     grants = await sharing.viewer_grants(
                         self._db,
                         bound_email,
-                        sub_hash=await self._read_user_sub_hash_by_digest(token_digest(token)),
+                        sub_hash=row.get("user_sub_hash") if row else None,
                         for_mcp=True,
                     )
                     _verified_viewer_grants.set(tuple(sorted(grants.items())))
@@ -751,7 +791,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
 
         async with self._db.db.execute(
             "SELECT token, token_type, client_id, scopes_json, expires_at, linked_token "
-            "FROM mcp_oauth_tokens"
+            "FROM mcp_oauth_tokens WHERE revoked_at IS NULL"
         ) as cursor:
             for row in await cursor.fetchall():
                 token_type = row["token_type"]
@@ -1061,11 +1101,13 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
             raise TokenError("invalid_grant", UNBOUND_REFUSAL_MESSAGE)
 
         result = self._issue_token_pair(client.client_id, authorization_code.scopes)
+        grant = GrantMeta(grant_uuid=new_grant_uuid(), granted_at=iso_now())
         await self._persist_token_pair(
             token_digest(result.access_token),
             token_digest(result.refresh_token) if result.refresh_token else None,
             user_email=user_email,
             user_sub_hash=user_sub_hash if user_email else None,
+            grant=grant,
         )
         return result
 
@@ -1090,7 +1132,14 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         # refresh token row BEFORE we delete it.
         # strict: a DB error raises (5xx, the client retries) instead of
         # reading as "unbound" and refusing a bound user's refresh.
-        old_email = await self._read_user_email_by_digest(old_refresh, strict=True)
+        old_row = await self._read_token_row(old_refresh, strict=True) or {}
+        # #1557: a revoked grant never refreshes (also when another container
+        # still holds the refresh token in memory).
+        if old_row.get("revoked_at"):
+            self.forget_tokens([old_refresh])
+            logger.info("MCP OAuth refresh refused: code=grant_revoked")
+            raise TokenError("invalid_grant", "This connection was revoked. Connect again.")
+        old_email = old_row.get("user_email")
         # #898: an unbound refresh token (minted before the fix) is refused,
         # not rotated, so legacy unbound connections end now instead of living
         # on for the refresh TTL. Bound tokens refresh exactly as before.
@@ -1099,7 +1148,15 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
             raise TokenError("invalid_grant", UNBOUND_REFUSAL_MESSAGE)
         # #1219: the Google-sub binding travels with the email (strict, so a DB
         # error never silently drops it from the rotated pair).
-        old_sub_hash = await self._read_user_sub_hash_by_digest(old_refresh, strict=True)
+        old_sub_hash = old_row.get("user_sub_hash")
+        # #1557: the grant's identity travels to the new pair; a row from
+        # before migration 145 gets its grant id now.
+        grant = GrantMeta(
+            grant_uuid=old_row.get("grant_uuid") or new_grant_uuid(),
+            granted_at=old_row.get("granted_at") or old_row.get("created_at") or iso_now(),
+            last_used_at=old_row.get("last_used_at"),
+            notice_sent_at=old_row.get("notice_sent_at"),
+        )
 
         # Rotation: the old pair is revoked when the new pair is issued.
         self._revoke_internal(refresh_token_str=old_refresh)
@@ -1111,6 +1168,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
             token_digest(result.refresh_token) if result.refresh_token else None,
             user_email=old_email,
             user_sub_hash=old_sub_hash if old_email else None,
+            grant=grant,
         )
         return result
 
@@ -1152,10 +1210,13 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         *,
         user_email: str | None = None,
         user_sub_hash: str | None = None,
+        grant: GrantMeta | None = None,
     ) -> None:
         """Write the pair's rows; both keys are ``token_digest`` values."""
         if not self._db:
             return
+        g = grant or GrantMeta(grant_uuid=new_grant_uuid(), granted_at=iso_now())
+        grant_values = (g.grant_uuid, g.granted_at, g.last_used_at, g.notice_sent_at)
         try:
             access_obj = self.access_tokens.get(access_key)
             if access_obj:
@@ -1163,8 +1224,9 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                     """
                     INSERT OR REPLACE INTO mcp_oauth_tokens
                         (token, token_type, client_id, scopes_json, expires_at,
-                         linked_token, user_email, user_sub_hash)
-                    VALUES (?, 'access', ?, ?, ?, ?, ?, ?)
+                         linked_token, user_email, user_sub_hash,
+                         grant_uuid, granted_at, last_used_at, notice_sent_at)
+                    VALUES (?, 'access', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         access_key,
@@ -1174,6 +1236,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                         refresh_key,
                         user_email,
                         user_sub_hash,
+                        *grant_values,
                     ),
                 )
 
@@ -1184,8 +1247,9 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                         """
                         INSERT OR REPLACE INTO mcp_oauth_tokens
                             (token, token_type, client_id, scopes_json, expires_at,
-                             linked_token, user_email, user_sub_hash)
-                        VALUES (?, 'refresh', ?, ?, ?, ?, ?, ?)
+                             linked_token, user_email, user_sub_hash,
+                             grant_uuid, granted_at, last_used_at, notice_sent_at)
+                        VALUES (?, 'refresh', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             refresh_key,
@@ -1195,6 +1259,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                             access_key,
                             user_email,
                             user_sub_hash,
+                            *grant_values,
                         ),
                     )
 
@@ -1202,71 +1267,74 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         except Exception:
             logger.warning("Failed to persist MCP tokens", exc_info=True)
 
-    async def _read_user_email(self, token_str: str | None) -> str | None:
-        """Bound Google account email for a token presented by a caller."""
-        if not token_str:
-            return None
-        return await self._read_user_email_by_digest(token_digest(token_str))
+    async def _read_token_row(self, key: str | None, *, strict: bool = False) -> dict | None:
+        """The persisted row of a token (digest key): bound account, Google-sub
+        hash and the #1557 grant columns.
 
-    async def _read_user_email_by_digest(
-        self, key: str | None, *, strict: bool = False
-    ) -> str | None:
-        """Look up the bound Google account email on a persisted MCP token row.
-
-        None for a missing row or a row with no email. A DB error returns None
-        too, unless ``strict``: then it raises ``OAuthStoreUnavailableError``
-        (a 5xx), so a transient DB error can never look like an unbound token
-        and force a bound user to reconnect (#898).
+        None for a missing row. A DB error returns None too, unless ``strict``:
+        then it raises ``OAuthStoreUnavailableError`` (a 5xx), so a transient DB
+        error can never look like an unbound token and force a bound user to
+        reconnect (#898). No sub hash means no viewer grant, never another one.
         """
         if not self._db or not key:
             return None
         try:
             async with self._db.db.execute(
-                "SELECT user_email FROM mcp_oauth_tokens WHERE token = ?",
+                "SELECT user_email, user_sub_hash, grant_uuid, granted_at, last_used_at, "
+                "revoked_at, notice_sent_at, created_at FROM mcp_oauth_tokens WHERE token = ?",
                 (key,),
             ) as cursor:
                 row = await cursor.fetchone()
-                if not row:
-                    return None
-                return row["user_email"] if isinstance(row, dict) else row[0]
+                return dict(row) if row else None
         except Exception as exc:
             if strict:
                 logger.warning(
-                    "MCP OAuth token store unavailable: code=user_email_lookup_failed (%s)",
+                    "MCP OAuth token store unavailable: code=token_row_lookup_failed (%s)",
                     type(exc).__name__,
                 )
                 raise OAuthStoreUnavailableError("token store unavailable") from exc
-            logger.debug("user_email lookup failed for token", exc_info=True)
+            logger.debug("token row lookup failed", exc_info=True)
             return None
 
-    async def _read_user_sub_hash_by_digest(
-        self, key: str | None, *, strict: bool = False
-    ) -> str | None:
-        """The keyed Google-sub hash bound to a persisted MCP token row (#1219).
-
-        None for a missing row, a row without one, or (unless ``strict``) a DB
-        error: no sub hash means no viewer grant, never another one.
-        """
-        if not self._db or not key:
-            return None
+    async def _touch_last_used(self, access_key: str, row: dict | None) -> None:
+        """Record a tool call on the grant (#1557): at most once an hour per
+        grant, in memory and by a conditional UPDATE (so a second container
+        writes nothing either). Never raises, never changes the answer."""
+        if not self._db or not row:
+            return
+        grant = row.get("grant_uuid")
+        mem_key = grant or access_key
+        now = time.time()
+        seen = _last_used_touch.get(mem_key)
+        if seen is not None and now - seen < LAST_USED_INTERVAL_S:
+            return
+        _last_used_touch[mem_key] = now
+        _last_used_touch.move_to_end(mem_key)
+        while len(_last_used_touch) > _LAST_USED_CAP:
+            _last_used_touch.popitem(last=False)
+        stamp, before = iso_now(now), iso_now(now - LAST_USED_INTERVAL_S)
         try:
-            async with self._db.db.execute(
-                "SELECT user_sub_hash FROM mcp_oauth_tokens WHERE token = ?",
-                (key,),
-            ) as cursor:
-                row = await cursor.fetchone()
-                if not row:
-                    return None
-                return row["user_sub_hash"] if isinstance(row, dict) else row[0]
-        except Exception as exc:
-            if strict:
-                logger.warning(
-                    "MCP OAuth token store unavailable: code=sub_hash_lookup_failed (%s)",
-                    type(exc).__name__,
-                )
-                raise OAuthStoreUnavailableError("token store unavailable") from exc
-            logger.debug("user_sub_hash lookup failed for token", exc_info=True)
-            return None
+            if grant:
+                where, params = "grant_uuid = ?", (grant,)
+            else:
+                where, params = "token = ?", (access_key,)
+            await self._db.db.execute(
+                f"UPDATE mcp_oauth_tokens SET last_used_at = ? WHERE {where} "
+                "AND revoked_at IS NULL AND (last_used_at IS NULL OR last_used_at < ?)",
+                (stamp, *params, before),
+            )
+            await self._db.db.commit()
+        except Exception as exc:  # noqa: BLE001 - telemetry only
+            logger.debug("last_used_at update failed (%s)", type(exc).__name__)
+
+    def forget_tokens(self, keys) -> int:
+        """Drop token digests and their counterparts from memory (#1557
+        revocation). Returns how many in-memory tokens were dropped."""
+        before = len(self.access_tokens) + len(self.refresh_tokens)
+        for key in keys:
+            if key:
+                self._revoke_internal(access_token_str=key, refresh_token_str=key)
+        return before - len(self.access_tokens) - len(self.refresh_tokens)
 
     async def _delete_tokens(self, access_key: str | None, refresh_key: str | None) -> None:
         """Delete the pair's rows (digest keys).

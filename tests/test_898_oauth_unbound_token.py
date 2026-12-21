@@ -1123,7 +1123,7 @@ async def test_refresh_db_error_is_a_server_error_not_invalid_grant(odb, provide
     real_execute = odb.db.execute
 
     def failing_execute(sql, *args, **kwargs):
-        if "SELECT user_email FROM mcp_oauth_tokens" in sql:
+        if sql.startswith("SELECT user_email") and "FROM mcp_oauth_tokens" in sql:
             raise RuntimeError("database is locked")
         return real_execute(sql, *args, **kwargs)
 

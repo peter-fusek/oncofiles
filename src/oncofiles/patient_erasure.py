@@ -232,6 +232,17 @@ def _forget_runtime(patient_id: str) -> None:
         pass
 
 
+def _oauth_provider():
+    """The running MCP OAuth provider (to drop revoked tokens from memory),
+    or None (CLI, tests without the server module)."""
+    try:
+        from oncofiles import server
+
+        return server.auth
+    except Exception:  # noqa: BLE001 - the DB mark alone already refuses them
+        return None
+
+
 async def erase_patient(
     db,
     *,
@@ -242,7 +253,7 @@ async def erase_patient(
     caller_email: str | None = None,
 ) -> dict:
     """Erase ONE patient (see the module docstring). Returns codes and counts."""
-    from oncofiles import inbound_email, inbound_quarantine, pre_store
+    from oncofiles import connected_assistants, inbound_email, inbound_quarantine, pre_store
     from oncofiles.constants import SYSTEM_NO_PATIENT
     from oncofiles.tools import curated
 
@@ -330,6 +341,11 @@ async def erase_patient(
             if code == "refused":
                 held_left.append(file_id)
         google = await data_rights.revoke_grants(grants)
+        # #1557: an account whose LAST record this was loses its AI assistant
+        # grants (MCP OAuth), after the commit like the Google grant.
+        assistants = await connected_assistants.revoke_for_erased_accounts(
+            db, patient.caregiver_email, provider=_oauth_provider()
+        )
     _forget_runtime(patient_id)
     leftover = {"quarantine_items": q.pop("refused_items", []), "held_files": held_left}
     if leftover["quarantine_items"] or leftover["held_files"]:
@@ -350,6 +366,7 @@ async def erase_patient(
         "held_files": held_codes,
         "leftover_files": leftover,
         "google_revoke": google,
+        "assistant_grants_revoked": assistants,
         "pre_store_copy": copy_name,
         "drive_files": "untouched",
     }

@@ -11300,6 +11300,110 @@ async def api_preferences_lang(request: Request) -> JSONResponse:
     return resp
 
 
+# ── Connected assistants (#1557) ─────────────────────────────────────────
+
+
+def _connected_assistants_caller(request: Request):
+    """``(email, None)`` for a signed-in dashboard session, else ``(None,
+    403)``. Account routes: no patient id; the operator bearer has no account.
+    Call after ``_check_dashboard_auth``."""
+    caller = _get_dashboard_email(request)
+    if not caller:
+        return None, JSONResponse({"error": "session_required"}, status_code=403)
+    return caller, None
+
+
+@mcp.custom_route("/api/connected-assistants", methods=["GET"])
+async def api_connected_assistants(request: Request) -> JSONResponse:
+    """The signed-in account's MCP OAuth grants (#1557): per grant an opaque
+    ``grant_id``, the client kind (from its registered redirect URIs), the
+    client name AS SUPPLIED by the app, ``connected_at``, ``last_used_at`` and
+    scopes. Never a token or a digest. ``no-store``."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    caller, err = _connected_assistants_caller(request)
+    if err:
+        return err
+    from oncofiles import connected_assistants
+
+    try:
+        db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+        grants = await connected_assistants.list_grants(db_inst, caller)
+    except Exception:
+        logger.exception("API connected-assistants error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse({"grants": grants}, headers={"Cache-Control": "no-store"})
+
+
+async def _connected_assistants_revoke(request: Request, *, all_grants: bool) -> JSONResponse:
+    """Shared body of the two revoke routes (they authenticate first)."""
+    caller, err = _connected_assistants_caller(request)
+    if err:
+        return err
+    cross = _cross_origin(request)
+    if cross:
+        return cross
+    raw = await _read_capped_body(request, PREFERENCES_MAX_BODY_BYTES)
+    if raw is None:
+        return JSONResponse({"error": "body_too_large"}, status_code=413)
+    try:
+        body = json.loads(bytes(raw) or b"{}")
+    except ValueError:
+        return JSONResponse({"error": "invalid_json"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "invalid_json"}, status_code=400)
+    from oncofiles import connected_assistants, data_rights
+    from oncofiles.constants import SYSTEM_NO_PATIENT
+
+    try:
+        db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+        if all_grants:
+            res = await connected_assistants.revoke_all(db_inst, caller, provider=auth)
+        else:
+            res = await connected_assistants.revoke_grant(
+                db_inst, caller, body.get("grant_id"), provider=auth
+            )
+    except Exception:
+        logger.exception("API connected-assistants revoke error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    await data_rights.audit(
+        db_inst,
+        patient_id=SYSTEM_NO_PATIENT,
+        tool="connected_assistants_revoke_all" if all_grants else "connected_assistant_revoke",
+        caller_email=caller,
+        data=res,
+    )
+    if res["status"] == "not_found":
+        return JSONResponse({"error": "not_found"}, status_code=404)
+    return JSONResponse(
+        {"ok": True, "grants_revoked": res["grants"]}, headers={"Cache-Control": "no-store"}
+    )
+
+
+@mcp.custom_route("/api/connected-assistants/revoke", methods=["POST"])
+async def api_connected_assistants_revoke(request: Request) -> JSONResponse:
+    """Revoke ONE grant of the signed-in account (``{"grant_id": "<uuid>"}``):
+    its access and refresh rows are marked revoked, so the next tool call and
+    the next refresh fail. Unknown, malformed, another account's or already
+    revoked = the same 404. One ``activity_log`` row (keyed caller hash,
+    counts)."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    return await _connected_assistants_revoke(request, all_grants=False)
+
+
+@mcp.custom_route("/api/connected-assistants/revoke-all", methods=["POST"])
+async def api_connected_assistants_revoke_all(request: Request) -> JSONResponse:
+    """ "Sign out all assistants": revoke every grant of the signed-in account.
+    One ``activity_log`` row (keyed caller hash, counts)."""
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    return await _connected_assistants_revoke(request, all_grants=True)
+
+
 @mcp.custom_route("/api/preferences/mail", methods=["POST"])
 async def api_preferences_mail(request: Request) -> JSONResponse:
     """Turn the signed-in account's lifecycle e-mails on or off

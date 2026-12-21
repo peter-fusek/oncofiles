@@ -1,0 +1,405 @@
+"""Connected assistants: the MCP OAuth grants of a signed-in account (#1557).
+
+A *grant* is one consented connection of an AI assistant (Claude.ai, ChatGPT,
+Claude Code, ...) to a Google account, made at ``/authorize/consent``. Its
+access / refresh pair rotates on every refresh; the rows of one grant share
+``mcp_oauth_tokens.grant_uuid`` (migration 145), the opaque grant id the
+dashboard shows. Nothing here ever returns, logs or stores a token or a
+digest.
+
+- :func:`list_grants`: the account's live grants (client kind from the
+  registered redirect URIs, the client name *as supplied by the app*,
+  connected at, last used at, scopes).
+- :func:`revoke_grant` / :func:`revoke_all`: soft revoke. Every row of the
+  grant gets ``revoked_at``; a revoked row never verifies, never refreshes and
+  is not restored at startup (``persistent_oauth``). Rows are marked, never
+  deleted here: credential cleanup by expiry stays the existing
+  ``oauth_token_cleanup`` job.
+- :func:`revoke_for_erased_accounts`: after ``erase_patient``, an account
+  that no longer has any record loses its grants.
+- The new-grant notice e-mail (:func:`send_due_grant_notices`, run by the
+  ``inbound_queue`` lifespan loop, never from the OAuth endpoints), behind
+  the runtime flag ``OAUTH_GRANT_NOTICE_ENABLED`` (exact ``true``, default
+  off): plain text, the account's language, no patient data, the plain
+  dashboard link, tag ``oauth_grant_notice``, once per grant
+  (``notice_sent_at`` is claimed by a conditional UPDATE before the send and
+  released when the relay refuses, so the next pass retries).
+
+Logs carry codes and counts only, never an address or a grant id.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import time
+import uuid
+from datetime import UTC, datetime
+
+from oncofiles.persistent_oauth import (
+    _email_matches_caregiver,
+    client_kind_for_redirects,
+    iso_now,
+    new_grant_uuid,
+)
+
+logger = logging.getLogger(__name__)
+
+NOTICE_TAG = "oauth_grant_notice"
+MAX_GRANTS_LISTED = 100
+
+_ROW_COLUMNS = (
+    "token, token_type, client_id, scopes_json, expires_at, linked_token, user_email, "
+    "grant_uuid, granted_at, last_used_at, created_at"
+)
+
+
+def is_grant_id(value: object) -> bool:
+    """True for a canonical (lower-case, hyphenated) UUID string."""
+    if not isinstance(value, str) or len(value) != 36:
+        return False
+    try:
+        return str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def _live(row, now: float) -> bool:
+    exp = row["expires_at"]
+    return exp is None or exp > now
+
+
+async def _account_rows(db, email: str) -> list[dict]:
+    """Unrevoked token rows bound to ``email`` (case-insensitive; Gmail by its
+    canonical form, the same rule as the caregiver match)."""
+    if not email or not email.strip():
+        return []
+    async with db.db.execute(
+        f"SELECT {_ROW_COLUMNS} FROM mcp_oauth_tokens "
+        "WHERE user_email IS NOT NULL AND revoked_at IS NULL"
+    ) as cursor:
+        rows = [dict(r) for r in await cursor.fetchall()]
+    return [r for r in rows if _email_matches_caregiver(email, r["user_email"])]
+
+
+async def _assign_missing_grant_ids(db, rows: list[dict]) -> bool:
+    """Give rows written before migration 145 a grant id (one per refresh row
+    and the access rows linked to it; a lone access row is its own grant).
+    Returns True when anything was written."""
+    legacy = [r for r in rows if not r["grant_uuid"]]
+    if not legacy:
+        return False
+    done: set[str] = set()
+    for r in sorted(legacy, key=lambda r: r["token_type"] != "refresh"):
+        if r["token"] in done:
+            continue
+        keys = {r["token"]}
+        if r["linked_token"]:
+            keys.add(r["linked_token"])
+        if r["token_type"] == "refresh":
+            keys |= {x["token"] for x in legacy if x["linked_token"] == r["token"]}
+        keys -= done
+        marks = ",".join("?" * len(keys))
+        await db.db.execute(
+            f"UPDATE mcp_oauth_tokens SET grant_uuid = ? WHERE grant_uuid IS NULL "
+            f"AND token IN ({marks})",
+            (new_grant_uuid(), *sorted(keys)),
+        )
+        done |= keys
+    await db.db.commit()
+    return True
+
+
+async def _client_info(db, client_ids: set[str]) -> dict[str, dict]:
+    if not client_ids:
+        return {}
+    marks = ",".join("?" * len(client_ids))
+    async with db.db.execute(
+        f"SELECT client_id, client_info_json FROM mcp_oauth_clients WHERE client_id IN ({marks})",
+        tuple(sorted(client_ids)),
+    ) as cursor:
+        rows = await cursor.fetchall()
+    out: dict[str, dict] = {}
+    for r in rows:
+        try:
+            info = json.loads(r["client_info_json"])
+        except (TypeError, ValueError):
+            info = {}
+        out[r["client_id"]] = info if isinstance(info, dict) else {}
+    return out
+
+
+def _supplied_name(info: dict) -> str | None:
+    name = info.get("client_name")
+    if not isinstance(name, str) or not name.strip():
+        return None
+    return name.strip()[:64]
+
+
+async def _grants(db, email: str) -> dict[str, list[dict]]:
+    rows = await _account_rows(db, email)
+    if await _assign_missing_grant_ids(db, rows):
+        rows = await _account_rows(db, email)
+    by_grant: dict[str, list[dict]] = {}
+    for r in rows:
+        if r["grant_uuid"]:
+            by_grant.setdefault(r["grant_uuid"], []).append(r)
+    return by_grant
+
+
+async def list_grants(db, email: str) -> list[dict]:
+    """The account's live grants, newest first (see the module docstring)."""
+    now = time.time()
+    by_grant = await _grants(db, email)
+    live = {g: rs for g, rs in by_grant.items() if any(_live(r, now) for r in rs)}
+    clients = await _client_info(db, {r["client_id"] for rs in live.values() for r in rs})
+    out = []
+    for grant_id, rs in live.items():
+        refresh = next((r for r in rs if r["token_type"] == "refresh"), rs[0])
+        info = clients.get(refresh["client_id"], {})
+        try:
+            scopes = json.loads(refresh["scopes_json"] or "[]")
+        except (TypeError, ValueError):
+            scopes = []
+        used = [r["last_used_at"] for r in rs if r["last_used_at"]]
+        out.append(
+            {
+                "grant_id": grant_id,
+                "client_kind": client_kind_for_redirects(info.get("redirect_uris")),
+                "client_name": _supplied_name(info),
+                "client_name_source": "supplied_by_app",
+                "connected_at": min((r["granted_at"] or r["created_at"]) for r in rs),
+                "last_used_at": max(used) if used else None,
+                "scopes": [s for s in scopes if isinstance(s, str)],
+            }
+        )
+    out.sort(key=lambda g: g["connected_at"] or "", reverse=True)
+    return out[:MAX_GRANTS_LISTED]
+
+
+async def _mark_revoked(db, keys: list[str]) -> int:
+    if not keys:
+        return 0
+    stamp = iso_now()
+    revoked = 0
+    for start in range(0, len(keys), 200):
+        chunk = keys[start : start + 200]
+        marks = ",".join("?" * len(chunk))
+        async with db.db.execute(
+            f"UPDATE mcp_oauth_tokens SET revoked_at = ? WHERE revoked_at IS NULL "
+            f"AND token IN ({marks})",
+            (stamp, *chunk),
+        ) as cursor:
+            revoked += cursor.rowcount
+    await db.db.commit()
+    return revoked
+
+
+def forget_in_memory(provider, keys: list[str]) -> None:
+    """Drop the revoked digests from the running provider's memory (the DB
+    mark alone already refuses them; this only frees memory at once)."""
+    forget = getattr(provider, "forget_tokens", None)
+    if callable(forget) and keys:
+        try:
+            forget(keys)
+        except Exception as exc:  # noqa: BLE001 - the DB mark is authoritative
+            logger.warning("connected assistants: in-memory forget failed (%s)", type(exc).__name__)
+
+
+async def revoke_grant(db, email: str, grant_id: str, *, provider=None) -> dict:
+    """Revoke ONE grant of the account. ``{"status": "revoked", "rows": n}``
+    or ``{"status": "not_found"}`` (unknown, malformed, another account's or
+    already revoked: one answer)."""
+    if not is_grant_id(grant_id):
+        return {"status": "not_found"}
+    rows = (await _grants(db, email)).get(grant_id, [])
+    keys = [r["token"] for r in rows]
+    if not keys:
+        return {"status": "not_found"}
+    n = await _mark_revoked(db, keys)
+    forget_in_memory(provider, keys)
+    logger.info("connected assistants: grant revoked, rows=%d", n)
+    return {"status": "revoked", "grants": 1, "rows": n}
+
+
+async def revoke_all(db, email: str, *, provider=None) -> dict:
+    """Revoke every grant of the account ("sign out all assistants")."""
+    by_grant = await _grants(db, email)
+    keys = [r["token"] for rs in by_grant.values() for r in rs]
+    n = await _mark_revoked(db, keys)
+    forget_in_memory(provider, keys)
+    logger.info("connected assistants: all grants revoked, grants=%d rows=%d", len(by_grant), n)
+    return {"status": "revoked", "grants": len(by_grant), "rows": n}
+
+
+async def revoke_for_erased_accounts(db, caregiver_email: str | None, *, provider=None) -> dict:
+    """After an erasure: every caregiver address of the erased record that now
+    has no record left (active or archived) loses all its grants. Never
+    raises; counts only."""
+    out = {"accounts": 0, "grants": 0}
+    addresses = [a.strip() for a in (caregiver_email or "").split(",") if a.strip()]
+    if not addresses:
+        return out
+    try:
+        patients = await db.list_patients(active_only=False)
+        for address in dict.fromkeys(a.lower() for a in addresses):
+            if any(_email_matches_caregiver(address, p.caregiver_email) for p in patients):
+                continue
+            res = await revoke_all(db, address, provider=provider)
+            if res["grants"]:
+                out["accounts"] += 1
+                out["grants"] += res["grants"]
+    except Exception as exc:  # noqa: BLE001 - the erasure is already committed
+        logger.warning("connected assistants: erasure revoke failed (%s)", type(exc).__name__)
+        out["error"] = "revoke_failed"
+    return out
+
+
+# ── new-grant notice ─────────────────────────────────────────────────────
+
+_KIND_LABELS = {
+    "sk": {
+        "claude": "Claude",
+        "chatgpt": "ChatGPT",
+        "loopback": "aplikácia vo vašom počítači",
+        "other": "iná aplikácia",
+    },
+    "en": {
+        "claude": "Claude",
+        "chatgpt": "ChatGPT",
+        "loopback": "an app on your computer",
+        "other": "another app",
+    },
+}
+
+# A notice is owed only for grants this recent (so enabling the flag later
+# never mails old grants), at most this many per loop pass.
+NOTICE_MAX_AGE_S = 24 * 3600
+NOTICE_BATCH = 20
+
+
+def notice_enabled() -> bool:
+    return os.environ.get("OAUTH_GRANT_NOTICE_ENABLED", "").strip() == "true"
+
+
+def dashboard_link(lang: str) -> str:
+    from oncofiles import site_lang
+
+    base = site_lang.en_base()
+    return f"{base}/dashboard?lang=sk" if lang == "sk" else f"{base}/dashboard"
+
+
+def notice_text(lang: str, client_kind: str, granted_at: str) -> tuple[str, str]:
+    """(subject, plain text) of the notice in ONE language. No patient data,
+    no client-supplied name, no token: the kind, the day and the link."""
+    lang = "sk" if lang == "sk" else "en"
+    labels = _KIND_LABELS[lang]
+    kind = labels.get(client_kind, labels["other"])
+    try:
+        day = datetime.strptime(granted_at[:10], "%Y-%m-%d").replace(tzinfo=UTC)
+    except (TypeError, ValueError):
+        day = datetime.now(UTC)
+    link = dashboard_link(lang)
+    if lang == "sk":
+        return (
+            "Nové pripojenie k vašim záznamom",
+            f"Dňa {day.day}. {day.month}. {day.year} bolo k vašim záznamom v Zdravomate "
+            f"pripojené: {kind}.\n\n"
+            f"Neboli ste to vy? Pripojenie zrušíte tu: {link}\n\n"
+            "Zdravomat\n",
+        )
+    return (
+        "New connection to your records",
+        f"On {day:%Y-%m-%d}, {kind} was connected to your Oncofiles records.\n\n"
+        f"Not you? Revoke it here: {link}\n\n"
+        "Oncofiles\n",
+    )
+
+
+async def send_due_grant_notices(db, *, limit: int = NOTICE_BATCH) -> dict[str, int]:
+    """Send the notices still owed (run by the ``inbound_queue`` lifespan
+    loop, never from the OAuth endpoints): grants made within
+    ``NOTICE_MAX_AGE_S`` that are bound to an account, not revoked and not yet
+    announced. Rows from before migration 145 (no ``granted_at``) are never
+    announced, and turning the flag on never mails old grants. Counts only."""
+    out = {"sent": 0, "failed": 0}
+    if not notice_enabled():
+        return out
+    cutoff = iso_now(time.time() - NOTICE_MAX_AGE_S)
+    try:
+        async with db.db.execute(
+            "SELECT grant_uuid, MIN(granted_at) AS g FROM mcp_oauth_tokens "
+            "WHERE grant_uuid IS NOT NULL AND notice_sent_at IS NULL AND revoked_at IS NULL "
+            "AND user_email IS NOT NULL AND granted_at IS NOT NULL AND granted_at >= ? "
+            "GROUP BY grant_uuid ORDER BY g LIMIT ?",
+            (cutoff, limit),
+        ) as cursor:
+            due = [r[0] for r in await cursor.fetchall()]
+    except Exception as exc:  # noqa: BLE001 - next pass tries again
+        logger.warning("connected assistants: notice scan failed (%s)", type(exc).__name__)
+        return out
+    for grant_uuid in due:
+        code = await send_grant_notice(db, grant_uuid)
+        if code == "sent":
+            out["sent"] += 1
+        elif code in ("send_failed", "failed"):
+            out["failed"] += 1
+    return out
+
+
+async def send_grant_notice(db, grant_uuid: str) -> str:
+    """Send the notice of one grant, at most once. Returns a code:
+    ``disabled`` | ``already`` | ``no_account`` | ``sent`` | ``send_failed`` |
+    ``failed``. Never raises."""
+    if not notice_enabled():
+        return "disabled"
+    from oncofiles import account_prefs, mailer
+
+    try:
+        stamp = iso_now()
+        async with db.db.execute(
+            "UPDATE mcp_oauth_tokens SET notice_sent_at = ? WHERE grant_uuid = ? "
+            "AND notice_sent_at IS NULL AND revoked_at IS NULL AND user_email IS NOT NULL",
+            (stamp, grant_uuid),
+        ) as cursor:
+            claimed = cursor.rowcount
+        await db.db.commit()
+        if not claimed:
+            return "already"
+        async with db.db.execute(
+            "SELECT user_email, client_id, granted_at, created_at FROM mcp_oauth_tokens "
+            "WHERE grant_uuid = ? AND user_email IS NOT NULL LIMIT 1",
+            (grant_uuid,),
+        ) as cursor:
+            row = await cursor.fetchone()
+        if row is None:
+            return "no_account"
+        info = (await _client_info(db, {row["client_id"]})).get(row["client_id"], {})
+        kind = client_kind_for_redirects(info.get("redirect_uris"))
+        lang = await account_prefs.mail_lang(db, row["user_email"])
+        sender = mailer.sender_for(lang)
+        subject, text = notice_text(sender.lang, kind, row["granted_at"] or row["created_at"])
+        ok = await mailer.send_mail(
+            [row["user_email"]],
+            subject,
+            text,
+            tags=[NOTICE_TAG],
+            headers={"Auto-Submitted": "auto-generated"},
+            sender=sender,
+        )
+        if not ok:
+            # released: the next loop pass tries again (within NOTICE_MAX_AGE_S)
+            await db.db.execute(
+                "UPDATE mcp_oauth_tokens SET notice_sent_at = NULL "
+                "WHERE grant_uuid = ? AND notice_sent_at = ?",
+                (grant_uuid, stamp),
+            )
+            await db.db.commit()
+            logger.info("connected assistants: grant notice code=send_failed")
+            return "send_failed"
+        logger.info("connected assistants: grant notice code=sent kind=%s", kind)
+        return "sent"
+    except Exception as exc:  # noqa: BLE001 - a notice never breaks a sign-in
+        logger.warning("connected assistants: grant notice failed (%s)", type(exc).__name__)
+        return "failed"
