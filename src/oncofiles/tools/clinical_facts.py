@@ -41,6 +41,13 @@ UNVERIFIED_NOTE = (
     "([?], rotated page, chart, or an older transcription). Do not state them as facts: "
     "say they are unverified and link the source page."
 )
+# #1554: the timeline tool's separate section of rows an assistant entered
+ASSISTANT_SECTION_MAX = 50
+ASSISTANT_SECTION_NOTE = (
+    "Entered by an AI assistant through a tool, not printed in a document: never a "
+    "machine-read or printed fact, even when a person confirmed it. Shown apart from the "
+    "timeline on purpose; say so when you mention one."
+)
 
 # ── dashboard feed (#726) ──
 # Every kind a dashboard may ask for. Observation kinds read clinical_records
@@ -1092,6 +1099,9 @@ async def timeline(
     imaging_overview). A visit imported from the caregiver's chosen Google
     calendar has ``source: "calendar"`` (title and ``location`` as typed there,
     time in ``at``, never verified); a cancelled calendar event is not shown.
+    Values an AI assistant entered through a tool are never timeline rows: they
+    are listed apart in ``entered_by_assistant`` (``rows``, newest first, at most
+    50, ``omitted`` = how many more), each labelled ``method: assistant``.
     Read-only.
 
     Args:
@@ -1157,17 +1167,31 @@ async def timeline(
             rows.append(r)
     await _timeline_imaging_extras(db, pid, rows)
     rows = group_llm(rows, _timeline_key, page_key="page_number", id_key="entity_id")
-    doc_ids = {r.get("source_document_id") for r in rows}
+    # #1554: timeline_v leaves assistant-entered rows out; they come back only
+    # here, from their own bounded query, each labelled
+    typed, typed_total = await db.assistant_timeline_rows(
+        patient_id=pid, date_from=date_from, date_to=date_to, kinds=kinds,
+        limit=min(ASSISTANT_SECTION_MAX, lim),
+    )  # fmt: skip
+    typed = [label_row(r) for r in typed]
+    doc_ids = {r.get("source_document_id") for r in [*rows, *typed]}
     doc_ids |= {s.get("document_id") for r in rows for s in r.get("sources") or []}
     docs, tokens = await _ref_context(db, pid, doc_ids)
     fact_ids = await db.fact_ids_for_rows(
-        patient_id=pid, row_ids=[r["entity_id"] for r in rows if r.get("entity") == "fact"]
+        patient_id=pid,
+        row_ids=[r["entity_id"] for r in [*rows, *typed] if r.get("entity") == "fact"],
     )
     _timeline_sources(rows, docs, tokens, fact_ids)
+    _timeline_sources(typed, docs, tokens, fact_ids)
     return _dump({
         "rows": rows,
         "duplicates_removed": len(duplicates),
         "duplicates": duplicates,  # what was hidden, why, and which row was kept
+        "entered_by_assistant": {
+            "rows": typed,
+            "omitted": max(0, typed_total - len(typed)),
+            "note": ASSISTANT_SECTION_NOTE,
+        },
         "note": UNVERIFIED_NOTE,
         "llm_note": LLM_NOTE,
     })  # fmt: skip

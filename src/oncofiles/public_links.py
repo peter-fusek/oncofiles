@@ -575,6 +575,28 @@ def _probe(doc, name) -> dict:
     }
 
 
+def _assistant_row(row: dict) -> bool:
+    """A row of the assistant family (#1387 / #1554): ``extracted_by`` starts
+    with ``assistant:`` or its metadata says ``authored_by: assistant``. Such a
+    row was typed through a user tool, not printed, so a public page never
+    shows it, whatever its verification. Device and calendar rows are not of
+    this family and are unaffected."""
+    from oncofiles.fact_labels import is_assistant
+
+    if is_assistant(row.get("extracted_by")):
+        return True
+    for key in ("metadata_json", "metadata"):
+        meta = row.get(key)
+        if isinstance(meta, str):
+            try:
+                meta = json.loads(meta or "{}")
+            except ValueError:
+                meta = None
+        if isinstance(meta, dict) and meta.get("authored_by") == "assistant":
+            return True
+    return False
+
+
 async def _excluded_docs(db, pid: str, docs) -> set[int]:
     """Ids of documents that must never show on a public page (#1220): what
     ``llm_input.extraction_exclusion`` refuses for the stored or the original
@@ -638,7 +660,17 @@ async def render_page(db, link: dict, lang: str) -> str:
     excluded |= await _excluded_docs(db, pid, list(extra.values()))
     known = listed | set(extra)
 
+    # #1554: timeline rows carry no metadata; their assistant marks are read here
+    refs: dict[str, list[int]] = {}
+    for t in timeline:
+        if isinstance(t.get("entity_id"), int):
+            refs.setdefault(str(t.get("entity")), []).append(t["entity_id"])
+    typed = await db.assistant_entity_ids(patient_id=pid, refs=refs)
+
     def _shown(row: dict) -> bool:
+        # #1554: typed by an assistant, never published (whatever its verification)
+        if _assistant_row(row) or (row.get("entity"), row.get("entity_id")) in typed:
+            return False
         src = row.get("source_document_id")
         if src is not None and (src in excluded or src not in known):
             return False
