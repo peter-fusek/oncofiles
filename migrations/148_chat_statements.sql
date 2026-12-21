@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS chat_statements (
     content_hash        TEXT    NOT NULL,
     kind                TEXT    NOT NULL CHECK (kind IN ('lab_result', 'vital_sign',
                             'biomarker', 'diagnosis', 'medication', 'allergy', 'symptom',
-                            'procedure', 'vaccination', 'visit', 'note')),
+                            'procedure', 'vaccination', 'visit')),
     code                TEXT,
     value_num           REAL,
     value_text          TEXT,

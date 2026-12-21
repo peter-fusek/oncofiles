@@ -635,6 +635,7 @@ async def test_every_write_goes_through_require_patient_id(seeded, bad):
     ("change", "field"),
     [
         ({"kind": "gossip"}, "kind"),
+        ({"kind": "note"}, "kind"),  # #1560: never a whole utterance
         ({"code": "NOT_A_CODE"}, "code"),
         ({"unit_canonical": "mg/dL"}, "unit_canonical"),
         ({"value_num": float("nan")}, "value_num"),
@@ -737,6 +738,13 @@ async def test_erasure_through_the_registry(seeded):
     await db.db.commit()
     counts = await data_rights.count_rows(db, PRIMARY_TEST_UUID)
     assert counts["chat_statements"] == 0 and counts["clinical_records"] == 0
+
+
+def test_there_is_no_note_kind():
+    assert "note" not in chat_store.KINDS
+    assert "note" not in {c.code for c in vocab.domain("chat_statement_kind").codes}
+    sql = (SRC.parent.parent / "migrations" / "148_chat_statements.sql").read_text()
+    assert "'note'" not in sql
 
 
 def test_store_map_and_vocabulary():

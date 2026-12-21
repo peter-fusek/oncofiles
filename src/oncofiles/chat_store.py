@@ -70,8 +70,9 @@ logger = logging.getLogger(__name__)
 
 KINDS = (
     "lab_result", "vital_sign", "biomarker", "diagnosis", "medication", "allergy",
-    "symptom", "procedure", "vaccination", "visit", "note",
+    "symptom", "procedure", "vaccination", "visit",
 )  # fmt: skip
+# no "note" kind (#1560, red-team rule): a statement is never a whole utterance
 # kind → fact_codes categories a derived fact of that kind may carry (MVP)
 DERIVED_KINDS: dict[str, frozenset[str]] = {
     "lab_result": frozenset({"lab", "tumor_marker"}),

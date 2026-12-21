@@ -1261,7 +1261,6 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "procedure": ("Výkon", "Procedure"),
         "vaccination": ("Očkovanie", "Vaccination"),
         "visit": ("Návšteva", "Visit"),
-        "note": ("Poznámka", "Note"),
     },
     "chat_statement_date_source": {
         "said": ("Povedaný dátum", "Date as said"),
