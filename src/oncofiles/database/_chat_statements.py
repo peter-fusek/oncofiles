@@ -188,9 +188,11 @@ class ChatStatementsMixin:
 
     async def chat_printed_source(self, *, patient_id: str, record_id: int) -> dict | None:
         """The document and page of one printed value (a said value differs from
-        it, #1560 receipts and summary): ids only, this patient's live row."""
+        it, #1560 receipts and summary; #1562 the confirmation card also shows
+        the printed value and unit): this patient's live row."""
         return await self._cs_one(
-            "SELECT source_document_id, page_number FROM clinical_records "
+            "SELECT source_document_id, page_number, value_num, value_text, value_comparator, "
+            "unit, value_canonical, unit_canonical FROM clinical_records "
             "WHERE patient_id = ? AND id = ? AND deleted_at IS NULL "
             "AND source_document_id IS NOT NULL",
             (patient_id, record_id),

@@ -15,7 +15,13 @@ render it, and ``tests/test_1392_human_only.py`` enforces it:
 * ``confirm_assistant_record``: ``verify_fact`` / ``correct_fact`` refuse a
   fact an assistant entered (``fact_labels.is_assistant``) with
   ``human_approval_required``; it stays "entered by the assistant, not
-  verified".
+  verified". A health fact an assistant saved from a conversation is
+  confirmed, corrected or dismissed on the dashboard card by a listed
+  caregiver of the record (``POST /api/health-facts/confirm``, #1562), each
+  decision after a fresh Google sign-in in that browser bound to that one
+  decision by a server nonce. That proves a fresh sign-in of the account; it
+  does not prove a person is at the keyboard against software that controls
+  the whole browser.
 
 ``completers`` name the functions that complete an action: ``module.func``
 (an oncofiles module function) or ``.method`` (a ``Database`` method, matched
@@ -142,7 +148,10 @@ HUMAN_ONLY: tuple[HumanOnlyAction, ...] = (
         "confirm_assistant_record",
         "Confirm or correct a record an assistant entered",
         "Potvrdiť alebo opraviť záznam, ktorý zadal asistent",
-        NOT_AVAILABLE,
+        DASHBOARD,
+        routes=("POST /api/health-facts/confirm",),
+        completers=("oncofiles.chat_store.set_confirmation",),
+        live=False,  # off in production until the health facts switch is set
     ),
     HumanOnlyAction(
         "cell_change",

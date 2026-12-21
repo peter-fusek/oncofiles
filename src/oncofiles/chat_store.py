@@ -1075,10 +1075,13 @@ async def set_confirmation(
     channel: str,
     agent: str,
     correction: dict | None = None,
+    expected_version: int | None = None,
 ) -> dict:
     """A person's decision on one statement (the confirmation card, #1552):
     ``confirmed`` | ``corrected`` (with ``correction``: the corrected
-    structured fields) | ``dismissed``; its derived fact follows at once."""
+    structured fields) | ``dismissed``; its derived fact follows at once.
+    ``expected_version`` (the dashboard card, #1562): the version the person
+    saw; another stored version is ``conflict`` and nothing is written."""
     if state not in CONFIRMATION_STATES or state == "none":
         raise ChatStoreError("invalid_input", field="state")
     if channel not in CONFIRMED_CHANNELS:
@@ -1095,6 +1098,8 @@ async def set_confirmation(
         stmt = await db.chat_statement_by_uuid(patient_id=patient_id, statement_uuid=statement_id)
         if stmt is None or stmt["status"] != "active":
             raise ChatStoreError("not_found")
+        if expected_version is not None and stmt["version"] != expected_version:
+            raise ChatStoreError("conflict")
         codes = await _codes(db)
         if state == "corrected":
             merged = {**_effective_value(stmt), **correction}
