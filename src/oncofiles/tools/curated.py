@@ -2303,6 +2303,7 @@ def _mark_handwritten_pages(facts: list[dict], pages: set[int]) -> None:
 async def _extract_facts(db, pid: str, doc_id: int, rec, entities: dict, vocab) -> int:
     """Rule-based lab facts from the sidecar text (no model call)."""
     from oncofiles.curated.facts_rules import INLINE_CATEGORIES, extract_lab_facts
+    from oncofiles.curated.llm_input import exclude_extract_set
 
     engine = str(rec.metadata.get("ocr_engine") or "")
     local = any(k in engine.lower() for k in _LOCAL_ENGINES)
@@ -2315,8 +2316,9 @@ async def _extract_facts(db, pid: str, doc_id: int, rec, entities: dict, vocab) 
         source_reason == "handwritten" and hand_pages is not None
     )
     day = _lendable_day(rec.metadata, rec.document_date.isoformat() if rec.document_date else None)
-    if rec.category.value == "video":
-        # frame descriptions by the local model (curated/video.py): never a fact
+    if rec.category.value == "video" or exclude_extract_set(rec.metadata):
+        # frame descriptions by the local model (curated/video.py), or a
+        # document marked exclude_extract (#1554): never a fact
         facts, extractor = [], "rule:none"
     else:
         facts, extractor = extract_lab_facts(
@@ -3811,16 +3813,39 @@ def _source_reason_pages(meta: dict) -> list[int] | None:
     return sorted(set(pages))
 
 
+TYPED_TEXT_REASON = "typed_text"
+TYPED_TEXT_ENV = "CURATED_TYPED_TEXT_UNVERIFIED"
+
+
+def typed_text_unverified() -> bool:
+    """Runtime env ``CURATED_TYPED_TEXT_UNVERIFIED`` (#1554): only the exact
+    value ``true`` turns it on; default off = every output as before."""
+    return os.environ.get(TYPED_TEXT_ENV, "") == "true"
+
+
+def is_typed_text(meta: dict) -> bool:
+    """A text source somebody typed (``.md`` / ``.txt`` read as UTF-8, engine
+    ``utf-8``, or a text note indexed as its own text, ``text_source``): its
+    lines were never printed by a lab or a hospital, whatever its front
+    matter says about an engine."""
+    engine = str(meta.get("ocr_engine") or "").strip().lower()
+    return engine == "utf-8" or meta.get("text_source") is True
+
+
 def _source_reason(meta: dict, category=None) -> str | None:
     """Same source rule as ``_extract_facts``: a visit transcript (speech to
     text, ``category`` transcript), a handwritten page or a non-local
     (Cowork-era) transcription is never trusted as machine
-    (``_source_reason_pages``: on which pages a handwritten one is)."""
+    (``_source_reason_pages``: on which pages a handwritten one is). With
+    ``CURATED_TYPED_TEXT_UNVERIFIED`` on, a typed text source that is not a
+    visit transcript is ``typed_text`` (#1554)."""
     from oncofiles.curated import transcript
 
     if str(category or "") == transcript.CATEGORY:
         return transcript.SOURCE_REASON
     engine = str(meta.get("ocr_engine") or "")
+    if typed_text_unverified() and is_typed_text(meta):
+        return TYPED_TEXT_REASON
     if meta.get("handwritten") is True:
         return "handwritten"
     if not any(k in engine.lower() for k in _LOCAL_ENGINES):

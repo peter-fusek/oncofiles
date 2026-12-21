@@ -80,7 +80,10 @@ INDEX_ENGINE = "curated-sidecar"
 # v37: the unit key reads every power-of-ten spelling ("x10^9/l", "10*9/l",
 #      "10E 9/l", "10⁹/l", "10¹²/l") as the canonical "10^N/l" (#1362), so such
 #      WBC / PLT / RBC (and other 10^N/L) facts gain their canonical value
-INDEX_VERSION = 37
+# v38: a sidecar's ``exclude_extract`` is kept and stops the rule parsers too;
+#      with CURATED_TYPED_TEXT_UNVERIFIED on, facts of a typed text source are
+#      unverified ``typed_text`` (#1554)
+INDEX_VERSION = 38
 TEXT_SOURCE_EXTS = {"md", "txt", "csv", "json"}
 MAX_TEXT_SOURCE_BYTES = 512 * 1024
 _PAGE_RE = re.compile(r"^<!-- page (\d+) -->\s*$", re.M)
@@ -417,6 +420,9 @@ def _apply_sidecar(rec: IndexRecord, front: dict, pages: list[str], text: str = 
         # #1353 (videos, optional): the recording's wall-clock start and the
         # state of its local speech-to-text (metadata only, never a fact)
         "recorded_at", "recorded_at_source", "audio_transcript",
+        # #1554: the settable opt-out; no rule parser and no model reads the
+        # document (llm_input.exclude_extract_set)
+        "exclude_extract",
     )  # fmt: skip
     rec.metadata = {k: front[k] for k in keep if k in front and front[k] not in (None, "")}
     rec.review_reasons = codes_of(front.get("review_reasons"))

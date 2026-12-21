@@ -44,6 +44,8 @@ SELF_MANAGED_MODULES = (
     "oncofiles.tools.genetics",
     # #1496: the care workspace tools set explicit read / non-destructive write annotations.
     "oncofiles.tools.care_workspace",
+    # #1554: assistant_rows_backfill registers with explicit non-destructive write annotations.
+    "oncofiles.tools.assistant_rows",
 )
 
 

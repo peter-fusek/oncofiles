@@ -475,11 +475,15 @@ def reindex_changed(patient: dict) -> bool:
     return any(section.get(k) for k in REINDEX_KEYS)
 
 
-def run(db_path: str | Path, migrations_dir: Path = MIGRATIONS_DIR) -> dict:
-    """The whole diff as a JSON-ready dict (counts and codes only)."""
+def run(db_path: str | Path, migrations_dir: Path = MIGRATIONS_DIR, *,
+        typed_text: bool = False) -> dict:  # fmt: skip
+    """The whole diff as a JSON-ready dict (counts and codes only).
+    ``typed_text`` mirrors CURATED_TYPED_TEXT_UNVERIFIED=true (#1554): a typed
+    text source is unreliable (``--typed-text-unverified``)."""
     from oncofiles.curated import verifier
     from oncofiles.curated.facts_rules import INLINE_CATEGORIES, Vocabulary, extract_lab_facts
     from oncofiles.curated.indexer import INDEX_VERSION
+    from oncofiles.curated.llm_input import exclude_extract_set
 
     conn = open_readonly(db_path)
     try:
@@ -499,18 +503,22 @@ def run(db_path: str | Path, migrations_dir: Path = MIGRATIONS_DIR) -> dict:
             acc["documents_with_text"] += 1
             meta = doc["meta"]
             engine = str(meta.get("ocr_engine") or "").lower()
+            # #1554: no rule parser reads a document marked exclude_extract
+            pages = [] if exclude_extract_set(meta) else doc["pages"]
+            typed = typed_text and (engine.strip() == "utf-8" or meta.get("text_source") is True)
             kwargs = {
                 # tools.curated._source_reason: a transcript, a handwritten page
                 # or a non-local transcription is never machine
                 "unreliable": doc["category"] == "transcript"
+                or typed
                 or meta.get("handwritten") is True
                 or not any(k in engine for k in LOCAL_ENGINES),
                 "report_date": doc["day"],
                 "inline": doc["category"] in INLINE_CATEGORIES,
                 "sex": sexes.get(doc["patient_id"]),
             }
-            old, old_x = extract_lab_facts(doc["pages"], old_vocab, **kwargs)
-            new, new_x = extract_lab_facts(doc["pages"], new_vocab, **kwargs)
+            old, old_x = extract_lab_facts(pages, old_vocab, **kwargs)
+            new, new_x = extract_lab_facts(pages, new_vocab, **kwargs)
             if old_x != new_x:
                 acc["extractor_changed_documents"] += 1
             _rule_diff(acc, old, new)
@@ -524,6 +532,7 @@ def run(db_path: str | Path, migrations_dir: Path = MIGRATIONS_DIR) -> dict:
         "tool": "oncofiles.index_diff",
         "tool_version": TOOL_VERSION,
         "index_version": INDEX_VERSION,
+        "typed_text_unverified": typed_text,
         "verifier_version": verifier.VERIFIER_VERSION,
         "pending_migrations": [m.stem for m in pending],
         "migration_statements_skipped": failed,
@@ -569,8 +578,12 @@ def main(argv: list[str] | None = None) -> int:
         help="exit 2 if the re-index would change any stored rule fact of this patient "
         "(section 'reindex': also catches a parser code change)",
     )  # fmt: skip
+    ap.add_argument(
+        "--typed-text-unverified", action="store_true",
+        help="recompute as with CURATED_TYPED_TEXT_UNVERIFIED=true (#1554)",
+    )  # fmt: skip
     args = ap.parse_args(argv)
-    report = run(args.db)
+    report = run(args.db, typed_text=args.typed_text_unverified)
     json.dump(report, sys.stdout, indent=2, sort_keys=True)
     sys.stdout.write("\n")
     if set(args.stop_if_changed) & set(report["patients_changed"]):

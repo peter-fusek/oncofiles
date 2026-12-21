@@ -12345,6 +12345,11 @@ from oncofiles.tools import artifacts as artifact_tools  # noqa: E402
 
 artifact_tools.register(mcp)
 
+# #1554: operator backfill of assistant-entered rows written before #1387
+from oncofiles.tools import assistant_rows as assistant_rows_tools  # noqa: E402
+
+assistant_rows_tools.register(mcp)
+
 # #608: readOnlyHint / destructiveHint from the declarative classification.
 from oncofiles.tool_annotations import ToolAnnotationTransform  # noqa: E402
 

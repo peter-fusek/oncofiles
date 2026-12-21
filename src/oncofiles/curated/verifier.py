@@ -170,8 +170,10 @@ def from_reasoning_channel(fact_or_candidate: dict) -> bool:
 # ``spoken_transcript``: the text of a recorded visit (speech to text, a
 # curated ``Transcript``), never a printed record; no re-read confirms it.
 TEXT_PATH_NEVER_UPGRADES_TRANSCRIPTION_REASONS = True
+# ``typed_text``: a typed note (``.md`` / ``.txt``), never printed by a lab or
+# a hospital (#1554, behind CURATED_TYPED_TEXT_UNVERIFIED).
 TRANSCRIPTION_REASONS = frozenset({"cowork_ocr", "ocr_uncertain", "handwritten",
-                                   "spoken_transcript"})  # fmt: skip
+                                   "spoken_transcript", "typed_text"})  # fmt: skip
 
 
 def stored_reasons(row: dict) -> list[str]:

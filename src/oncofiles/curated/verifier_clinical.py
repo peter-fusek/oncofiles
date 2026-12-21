@@ -263,6 +263,7 @@ REASONS = (
     "handwritten",  # source reasons, carried from the document
     "cowork_ocr",
     "spoken_transcript",  # a visit transcript (speech to text), never machine
+    "typed_text",  # a typed text note, never printed (#1554)
 )
 # a transcript date with one of these reasons is not kept (#1473)
 SPOKEN_DATE_FAILS = frozenset({"date_not_printed", "date_not_in_evidence", "birth_date"})
