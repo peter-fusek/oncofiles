@@ -418,6 +418,33 @@ REASONS: dict[str, ErrorCode] = {
     "storage_key_missing": E.TEMPORARILY_UNAVAILABLE,
 }
 
+BUILDER_DOCS_URL = "https://oncofiles.com/docs/builders"
+
+
+@dataclass(frozen=True)
+class ReasonText:
+    """Fixed texts of ONE reason that say more than its code's (static, like
+    ``SPECS``; ``docs_url`` replaces the code's anchor)."""
+
+    message: str
+    hint: str
+    docs_url: str
+
+
+# #1588: the read-only demo (play cell). The code stays TOOL_NOT_AVAILABLE; the
+# texts tell a first-time client what does work there and how to get the rest.
+REASON_TEXTS: dict[str, ReasonText] = {
+    "demo_read_only": ReasonText(
+        "This tool is listed but not served on the read-only demo.",
+        "The demo answers read tools on one invented patient: whoami, list_patients, "
+        "patient_overview, fact_catalog, fact_series, timeline, visit_brief, dashboard_feed, "
+        "search_documents, document_detail, document_text. For your own records add "
+        "https://oncofiles.com/mcp as a custom connector and sign in with Google.",
+        BUILDER_DOCS_URL,
+    ),
+}
+assert set(REASON_TEXTS) <= set(REASONS)  # noqa: S101 - only known reasons have texts
+
 _REASON_SHAPE = re.compile(r"[a-z][a-z0-9_]{0,48}")
 _PARAMETER = re.compile(r"[a-z][a-z0-9_]{0,40}")
 _CORRELATION = re.compile(r"req_[0-9a-f]{20}")
@@ -566,12 +593,13 @@ def envelope(
     name and numbers only."""
     code = ErrorCode(code)
     spec = SPECS[code]
+    own = REASON_TEXTS.get(reason) if isinstance(reason, str) else None
     body: dict[str, Any] = {
         "code": code.value,
-        "message": spec.message,
+        "message": own.message if own else spec.message,
         "retryable": spec.retryable,
-        "hint": spec.hint,
-        "docs_url": docs_url(code),
+        "hint": own.hint if own else spec.hint,
+        "docs_url": own.docs_url if own else docs_url(code),
         "correlation_id": correlation_id
         if valid_correlation_id(correlation_id)
         else new_correlation_id(),
@@ -782,6 +810,22 @@ def render_markdown() -> str:
         if reasons:
             lines += ["", "Reasons: " + ", ".join(f"`{r}`" for r in reasons)]
         lines.append("")
+    lines += [
+        "## Reasons with their own texts",
+        "",
+        "A few reasons answer their own `message`, `hint` and `docs_url` in place of the "
+        "code's; `code` and `retryable` are the code's.",
+        "",
+        "| Reason | Code | Message | Hint | docs_url |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for reason in sorted(REASON_TEXTS):
+        text = REASON_TEXTS[reason]
+        lines.append(
+            f"| `{reason}` | `{REASONS[reason].value}` | {text.message} | {text.hint} | "
+            f"{text.docs_url} |"
+        )
+    lines.append("")
     return "\n".join(lines)
 
 

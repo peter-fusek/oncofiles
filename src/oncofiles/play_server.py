@@ -19,14 +19,23 @@ else:
 * **Anonymous**: no auth provider, so ``initialize``, ``tools/list`` and
   ``tools/call`` need no credential. Production keeps its 401 on anonymous
   ``initialize`` (``mcp_anon``); only this process answers it.
-* **Same tool list as production's user surface** (operator tools hidden, the
-  same titles, hints and schemas), so an artifact built on the demo moves to
-  real data by changing only URL and auth. Only ``cells.PLAY_READ_TOOLS``
-  answer; every other user tool answers ``demo_read_only`` before any DB call.
+* **Same tool list as production's user surface** (operator tools hidden,
+  feature-gated tools hidden by the same ``tool_surface.feature_hidden`` rule,
+  the same titles, hints and schemas), so an artifact built on the demo moves
+  to real data by changing only URL and auth. Only ``cells.PLAY_READ_TOOLS``
+  answer from the DB; ``whoami`` and ``list_patients`` get a fixed demo answer
+  (``demo_identity``); every other user tool answers ``demo_read_only`` before
+  any DB call.
+* **Same error contract as production** (#1391): ``mcp_errors.ErrorContract``
+  outermost of the tool middlewares, ``RequestIdMiddleware`` on ``/mcp``.
+* **Demo links and a pinned "today"** (#1588): while the cell runs,
+  ``dashboard_url`` opens the public demo page (``source_refs.set_demo_links``)
+  and "today" is ``demo_data.DEMO_TODAY`` (``chat.clock.pin_today``), because
+  the invented record is dated 2027.
 * **Nothing in the background**: no audit middleware (its INSERT cannot run on
   a read-only DB), no patient middleware, no scheduler, no curated loop, no
   lifespan loops, no Drive / Gmail / Calendar / Files API / model / mail
-  client. The lifespan context holds only the DB.
+  client. The lifespan context holds only the DB and the demo patient.
 * **HTTP**: only ``/mcp`` and ``/health``; any other path is a plain 404
   before the rate limiter. Own anonymous ``mcp`` buckets
   (``play_rate_config``), ``/health`` minimal and contract-compatible.
@@ -53,17 +62,46 @@ PLAY_PATIENT_KEY = "play_patient_id"
 PLAY_ROUTES: frozenset[str] = frozenset({"/mcp", "/health"})
 DEMO_READ_ONLY = "demo_read_only"
 
+DEMO_SIGN_IN = (
+    "This is the public Oncofiles demo: one invented patient, read-only, no account. For "
+    "your own records add https://oncofiles.com/mcp (Slovak edition: "
+    "https://zdravomat.sk/mcp) as a custom connector in your AI assistant and sign in with "
+    "Google."
+)
+# answered by the demo itself (no account exists here), never by the tool code
+PLAY_IDENTITY_TOOLS: frozenset[str] = frozenset({"whoami", "list_patients"})
+
 PLAY_INSTRUCTIONS = """\
 Oncofiles demo: a read-only copy of ONE invented patient (all names, values and \
-dates are made up, dated 2027 or later). It answers the same read tools as the \
-real Oncofiles connector (patient_overview, fact_series, timeline, \
-dashboard_feed, search_documents, document_detail, …), so a tool built here \
-works on real data by changing only the server URL and signing in.
+dates are made up, dated 2027; the demo's "today" is fixed in April 2027). It \
+lists the same tools as the real Oncofiles connector, so a tool built here works \
+on real data by changing only the server URL and signing in.
 
+WHERE TO START
+- patient_overview: who the record is about, the newest key values, diagnoses, \
+what is planned.
+- fact_catalog, then fact_series: fact_catalog lists the codes this record has \
+(for example HGB, CEA); fact_series takes those codes in `codes` and returns \
+each value with its date and source.
+- visit_brief: what is new since the last visit.
+- search_documents, document_detail, document_text: the documents, the facts of \
+one document, and its page text.
+- dashboard_feed: every fact with its source in pages, for a dashboard.
+- whoami, list_patients: the demo's one record (there is no account here).
+
+WHAT THE DATA IS
 Every value carries its source (document, page, evidence, stable fact id, \
-verification). Write tools are listed but answer `demo_read_only`. There is no \
-sign-in, nothing is stored and nothing is interpreted: Oncofiles returns facts \
-with their source, never medical advice.\
+verification). `dashboard_url` opens the document on the public demo page. \
+Nothing is interpreted: Oncofiles returns what the documents print, never \
+medical advice. Write tools are listed but answer the error `demo_read_only`; \
+nothing is stored.
+
+WHAT TO TELL THE PERSON
+Say that this is invented demo data. For their own records they add \
+https://oncofiles.com/mcp (Slovak edition: https://zdravomat.sk/mcp) as a \
+custom connector in their AI assistant and sign in with Google; it is free up \
+to 500 documents per patient. Notes for builders: \
+https://oncofiles.com/docs/builders\
 """
 
 # The same tool modules production registers (server.py), so the listed user
@@ -106,47 +144,89 @@ _TOOL_MODULES = (
 
 
 def demo_read_only_result(tool: str):
-    """The answer of every listed tool the demo does not run.
-
-    TODO(#1391): move into the ``mcp_errors`` envelope (code DEMO_READ_ONLY)
-    once it is on main."""
+    """What every listed tool the demo does not run returns: the lowercase
+    code, which ``mcp_errors.ErrorContract`` answers in the envelope
+    (``TOOL_NOT_AVAILABLE``, reason ``demo_read_only`` with its own hint and
+    docs link, ``isError: true``); ``tool`` stays next to ``error``."""
     from fastmcp.tools import ToolResult
     from mcp.types import TextContent
 
-    body = {
-        "error": DEMO_READ_ONLY,
-        "message": (
-            "This is the read-only Oncofiles demo: this tool works only with a "
-            "signed-in connector on real data."
-        ),
-        "tool": tool,
-    }
-    return ToolResult(content=[TextContent(type="text", text=json.dumps(body))], is_error=True)
+    body = {"error": DEMO_READ_ONLY, "tool": tool}
+    return ToolResult(content=[TextContent(type="text", text=json.dumps(body))])
+
+
+async def demo_identity(tool: str, db, pid: str) -> str:
+    """The fixed, honest answer of ``whoami`` / ``list_patients`` on the demo:
+    production's keys, the one invented record, no account, and how to get the
+    real thing. Reads only the demo patient's row and its document count."""
+    from oncofiles import patient_context
+    from oncofiles.mcp_errors import BUILDER_DOCS_URL
+
+    patient = await db.get_patient(pid)
+    slug = patient.slug if patient else ""
+    name = patient.display_name if patient else ""
+    if tool == "whoami":
+        body: Any = {
+            "demo": True,
+            "auth_method": "none",
+            "email": None,
+            "is_admin": False,
+            "bound_patient": {"slug": slug, "name": name},
+            "patients": [{"slug": slug, "name": name, "invented": True}],
+            "guidance": DEMO_SIGN_IN,
+            "docs_url": BUILDER_DOCS_URL,
+        }
+    else:
+        context = patient_context.get_context(pid) or {}
+        body = {
+            "demo": True,
+            "patients": [
+                {
+                    "patient_id": pid,
+                    "slug": slug,
+                    "name": name,
+                    "patient_type": context.get("patient_type", "oncology"),
+                    "documents": await db.count_documents(patient_id=pid),
+                    "is_current": True,
+                    "invented": True,
+                }
+            ],
+            "guidance": DEMO_SIGN_IN,
+            "docs_url": BUILDER_DOCS_URL,
+        }
+    return json.dumps(body, ensure_ascii=False, indent=2)
 
 
 def _play_middleware_cls():
     from fastmcp.server.middleware.middleware import Middleware
 
     class PlayCallMiddleware(Middleware):
-        """Runs an allowed read tool in the demo patient's fixed scope; every
-        other listed tool answers ``demo_read_only`` before any DB call; any
-        unlisted name is an unknown tool."""
+        """Runs an allowed read tool in the demo patient's fixed scope;
+        ``whoami`` / ``list_patients`` get the fixed demo answer; every other
+        listed tool answers ``demo_read_only`` before any DB call; any unlisted
+        (or feature-hidden) name is an unknown tool."""
 
         async def on_call_tool(self, context, call_next):
             from fastmcp.exceptions import NotFoundError
+            from fastmcp.tools import ToolResult
+            from mcp.types import TextContent
 
             from oncofiles.chat.scope import chat_scope
             from oncofiles.patient_middleware import _current_tool_name
-            from oncofiles.tool_surface import USER_TOOLS
+            from oncofiles.tool_surface import USER_TOOLS, feature_hidden
 
             name = str(getattr(context.message, "name", "") or "")
-            if name not in USER_TOOLS:
+            if name not in USER_TOOLS or feature_hidden(name):
                 raise NotFoundError(f"Unknown tool: {name!r}")
+            lifespan = context.fastmcp_context.request_context.lifespan_context
+            pid = lifespan[PLAY_PATIENT_KEY]
+            if name in PLAY_IDENTITY_TOOLS:
+                text = await demo_identity(name, lifespan["db"], pid)
+                logger.info("play: tool=%s result=ok", name)
+                return ToolResult(content=[TextContent(type="text", text=text)])
             if name not in cells.PLAY_READ_TOOLS:
                 logger.info("play: tool=%s result=%s", name, DEMO_READ_ONLY)
                 return demo_read_only_result(name)
-            lifespan = context.fastmcp_context.request_context.lifespan_context
-            pid = lifespan[PLAY_PATIENT_KEY]
             tool_token = _current_tool_name.set(name)
             try:
                 with chat_scope(pid):
@@ -162,17 +242,22 @@ def _play_middleware_cls():
 def _play_transform_cls():
     from fastmcp.server.transforms import Transform
 
-    from oncofiles.tool_surface import USER_TOOLS, with_meta
+    from oncofiles.tool_surface import USER_TOOLS, feature_hidden, with_meta
 
     class PlaySurfaceTransform(Transform):
         """The production user surface on every request (HTTP or not): operator
-        and unclassified tools are never listed nor resolved."""
+        and unclassified tools are never listed nor resolved, and a
+        feature-gated tool is hidden by production's own rule
+        (``feature_hidden``: its switch is off in this process, or the tool is
+        never in an anonymous catalogue)."""
 
         async def list_tools(self, tools):
-            return [with_meta(t) for t in tools if t.name in USER_TOOLS]
+            return [
+                with_meta(t) for t in tools if t.name in USER_TOOLS and not feature_hidden(t.name)
+            ]
 
         async def get_tool(self, name, call_next, *, version=None):
-            if name not in USER_TOOLS:
+            if name not in USER_TOOLS or feature_hidden(name):
                 return None
             tool = await call_next(name, version=version)
             return None if tool is None else with_meta(tool)
@@ -205,8 +290,12 @@ async def verify_play_db(db) -> str:
 
 @asynccontextmanager
 async def play_lifespan(_server) -> AsyncIterator[dict[str, Any]]:
-    """Open the play DB read-only and pin its one patient. Starts nothing."""
-    from oncofiles import patient_context
+    """Open the play DB read-only and pin its one patient. Starts nothing.
+
+    While it runs, document links open the public demo page and "today" is the
+    invented record's (``demo_data.DEMO_TODAY``); both are undone at the end."""
+    from oncofiles import demo_data, patient_context, source_refs
+    from oncofiles.chat import clock
     from oncofiles.database import Database
 
     path = cells.boot_guard()
@@ -215,9 +304,13 @@ async def play_lifespan(_server) -> AsyncIterator[dict[str, Any]]:
     try:
         pid = await verify_play_db(db)
         await patient_context.load_from_db(db.db, pid)
+        source_refs.set_demo_links(True)
+        clock.pin_today(demo_data.DEMO_TODAY)
         logger.info("play: cell ready (one patient, read-only DB)")
         yield {"db": db, "transport": "play", PLAY_PATIENT_KEY: pid}
     finally:
+        source_refs.set_demo_links(False)
+        clock.pin_today(None)
         await db.close()
 
 
@@ -229,6 +322,8 @@ def build_play_mcp():
     from starlette.requests import Request
     from starlette.responses import JSONResponse
 
+    from oncofiles import mcp_errors
+    from oncofiles.config import VERSION
     from oncofiles.tool_annotations import ToolAnnotationTransform
 
     class _PlayMCP(FastMCP):
@@ -237,12 +332,18 @@ def build_play_mcp():
             kwargs.setdefault("output_schema", None)
             return super().tool(name_or_fn, **kwargs)
 
-    play = _PlayMCP("Oncofiles demo", instructions=PLAY_INSTRUCTIONS, lifespan=play_lifespan)
+    play = _PlayMCP(
+        "Oncofiles demo",
+        instructions=PLAY_INSTRUCTIONS,
+        version=VERSION,  # the app's version, as /health; not the MCP library's
+        lifespan=play_lifespan,
+    )
     for module_name in _TOOL_MODULES:
         importlib.import_module(f"oncofiles.tools.{module_name}").register(play)
     play.add_transform(ToolAnnotationTransform())
     play.add_transform(_play_transform_cls()())
     play.add_middleware(_play_middleware_cls()())
+    mcp_errors.install(play)  # #1391: the error envelope, outermost as in production
 
     @play.custom_route("/health", methods=["GET"])
     async def health(_request: Request) -> JSONResponse:
@@ -365,11 +466,14 @@ def play_rate_config():
 
 
 def build_play_stack():
-    """What ``main`` serves: path gate + headers, then the demo's own rate
-    limiter, then the play app."""
+    """What ``main`` serves: path gate + headers, then the request id of
+    ``/mcp``, the demo's own rate limiter, then the play app."""
+    from oncofiles.mcp_errors import RequestIdMiddleware
     from oncofiles.ratelimit import RateLimitMiddleware
 
-    return PlayPathGate(RateLimitMiddleware(build_play_app(), config=play_rate_config()))
+    limited = RateLimitMiddleware(build_play_app(), config=play_rate_config())
+    # #1391: the correlation id of /mcp, outside the limiter (its 429 carries it too)
+    return PlayPathGate(RequestIdMiddleware(limited))
 
 
 def _setup_logging() -> None:

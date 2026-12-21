@@ -155,6 +155,9 @@ def test_every_seeded_date_is_2027_or_later(seeded):
         ("clinical_records", "occurred_at"),
         ("encounters", "start_at"),
         ("procedures", "performed_at"),
+        ("conditions", "asserted_at"),
+        ("treatment_courses", "start_at"),
+        ("medication_events", "effective_start"),
         ("exercise_prescriptions", "prescribed_date"),
     ):
         years |= {int(v[:4]) for (v,) in _rows(seeded, f"SELECT {col} FROM {table}") if v}
@@ -174,8 +177,9 @@ def test_seeded_names_are_the_demo_ones(seeded):
 def test_documents_keep_the_demo_ids_and_texts(seeded):
     rows = _rows(seeded, "SELECT id, document_date, category FROM documents ORDER BY id")
     show = {d["id"]: d for d in demo_data.showcase()["documents"]}
-    extra = {e[0]: e for e in demo_data.EXTRA_DOCUMENTS}
-    assert [r[0] for r in rows] == sorted({*show, *extra}) == list(range(1, 13))
+    # ids 1-12 are the web demo's; 13 exists only in the play database (#1588)
+    extra = {e[0]: e for e in (*demo_data.EXTRA_DOCUMENTS, *demo_data.SEED_ONLY_DOCUMENTS)}
+    assert [r[0] for r in rows] == sorted({*show, *extra}) == list(range(1, 14))
     for doc_id, day, category in rows:
         src = show.get(doc_id)
         if src is None:
@@ -267,7 +271,7 @@ async def test_search_documents(ctx):
     out = json.loads(await docs_tools.search_documents(ctx, text="CT"))
     assert 5 in {d["id"] for d in out["documents"]}
     by_inst = json.loads(await docs_tools.search_documents(ctx, institution=demo_data.HOSPITAL))
-    assert len(by_inst["documents"]) == 10
+    assert len(by_inst["documents"]) == 11
 
 
 async def test_document_detail(ctx):
@@ -280,9 +284,98 @@ async def test_dashboard_feed(ctx):
     out = json.loads(await cf.dashboard_feed(ctx))
     assert len(out["facts"]) == len(
         _rows(
-            Path(ctx.request_context.lifespan_context["db"].path), "SELECT id FROM clinical_records"
+            Path(ctx.request_context.lifespan_context["db"].path),
+            "SELECT id FROM clinical_records WHERE record_type != 'imaging'",
         )
     )
+
+
+# ── the fuller record of the play cell (#1588) ──
+
+
+def test_seed_only_data_is_not_in_the_web_demo_payload():
+    """The /api/demo-data payload is locked byte for byte: document 13 and the
+    clinical rows exist only in the play database."""
+    from oncofiles.server import _demo_payload
+
+    payload = json.dumps(_demo_payload(), ensure_ascii=False)
+    assert demo_data.SEED_DIAGNOSIS["text"] not in payload
+    assert "Report_TreatmentPlan" not in payload
+    web_ids = {row[0] for row in demo_data.EXTRA_DOCUMENTS}
+    web_ids |= {d["id"] for d in demo_data.showcase()["documents"]}
+    assert {row[0] for row in demo_data.SEED_ONLY_DOCUMENTS}.isdisjoint(web_ids)
+
+
+def test_seeded_diagnosis_stage_course_medications(seeded):
+    dx = demo_data.SEED_DIAGNOSIS
+    assert _rows(
+        seeded,
+        "SELECT printed_text, is_primary_cancer, verification, source_document_id, evidence "
+        "FROM conditions WHERE deleted_at IS NULL",
+    ) == [(dx["text"], 1, "machine", 13, dx["evidence"])]
+    assert _rows(seeded, "SELECT code FROM codings WHERE owner_type = 'condition'") == [
+        (dx["code"],)
+    ]
+    assert _rows(seeded, "SELECT printed, t, n, m, evidence FROM cancer_stages") == [
+        (dx["stage"], *dx["tnm"], dx["stage_evidence"])
+    ]
+    plan = demo_data.SEED_COURSE
+    assert _rows(seeded, "SELECT regimen_printed, start_at, evidence FROM treatment_courses") == [
+        (plan["regimen"], plan["start"], plan["evidence"])
+    ]
+    assert _rows(
+        seeded,
+        "SELECT ingredient_printed, route, timing_text, evidence FROM medication_events "
+        "ORDER BY id",
+    ) == [tuple(m) for m in demo_data.SEED_MEDICATIONS]
+
+
+def test_seeded_imaging_examination_and_planned_date(seeded):
+    img, ahead = demo_data.SEED_IMAGING, demo_data.SEED_PLANNED
+    ((proc_id, printed, meta),) = _rows(
+        seeded, "SELECT id, printed_text, metadata_json FROM procedures WHERE kind = 'imaging'"
+    )
+    key = json.loads(meta)["examination_key"]
+    assert printed == img["exam"] and key.startswith("CT|2027-02-20|")
+    ((value, code, at, rec_meta, verification),) = _rows(
+        seeded,
+        "SELECT value_text, code, occurred_at, metadata_json, verification "
+        "FROM clinical_records WHERE record_type = 'imaging'",
+    )
+    rec_meta = json.loads(rec_meta)
+    assert (value, code, at, verification) == (
+        img["conclusion"], "IMAGING_CONCLUSION", img["day"], "machine"
+    )  # fmt: skip
+    assert rec_meta["examination_key"] == key and rec_meta["imaging_procedure_id"] == proc_id
+    assert _rows(
+        seeded,
+        "SELECT start_at, kind, title, source_document_id, evidence FROM encounters "
+        "WHERE status = 'planned'",
+    ) == [(ahead["day"], ahead["kind"], ahead["title"], 13, ahead["evidence"])]
+    assert ahead["day"] > demo_data.DEMO_TODAY > "2027-04-13"  # ahead of the pinned today
+
+
+def test_every_seeded_evidence_is_printed_on_its_page(seeded):
+    pages = dict(_rows(seeded, "SELECT document_id, extracted_text FROM document_pages"))
+    checked = 0
+    for table in (
+        "conditions", "cancer_stages", "treatment_courses", "medication_events", "procedures",
+        "encounters",
+    ):  # fmt: skip
+        for doc_id, evidence in _rows(
+            seeded,
+            f"SELECT source_document_id, evidence FROM {table} WHERE evidence IS NOT NULL",  # noqa: S608
+        ):
+            assert evidence in pages[doc_id], (table, evidence)
+            checked += 1
+    assert checked >= 7
+
+
+async def test_overview_and_imaging_tools_are_non_empty(ctx):
+    overview = json.loads(await cf.patient_overview(ctx))
+    assert overview["diagnoses_and_markers"] and overview["upcoming"]
+    imaging = json.loads(await cf.imaging_overview(ctx))
+    assert imaging["examinations"][0]["conclusion"]
 
 
 # ── no client is imported ──

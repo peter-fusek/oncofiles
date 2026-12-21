@@ -7,7 +7,11 @@ up, dates in 2027). It is written through the real database writers
 (``update_patient``, ``insert_document``, ``save_ocr_page``,
 ``replace_document_facts``, ``verify_fact``, ``upsert_encounter``,
 ``set_document_entities``, ``insert_procedure``,
-``insert_exercise_prescription``, ``patient_context.save_to_db``); lab facts
+``insert_exercise_prescription``, ``patient_context.save_to_db``, and for the
+play cell's fuller record, #1588: ``insert_condition``, ``add_coding``,
+``insert_cancer_stage``, ``insert_treatment_course``,
+``insert_medication_event``, ``insert_extracted_record``,
+``insert_planned_encounter``); lab facts
 are built by the rule parsers' own item builder (``facts_rules._fact``) from
 the printed lines of the invented pages, so codes, canonical values and flags
 are what the indexer would store.
@@ -20,8 +24,9 @@ Deterministic: two builds give an identical ``.dump``. The patient id is fixed,
 fact ids come from ``fact_identity`` (stable by construction), and after the
 writers ran every instant a writer took from the clock is pinned to
 ``SEED_INSTANT`` (a fixed 2027 time) and every random UUID (procedure,
-provenance, exercise ``fhir_id``) is replaced by a UUIDv5 of its table and row
-id (``_pin``). Documents keep their invented upload time as ``created_at``.
+provenance, exercise, condition, stage, course, medication and imaging-fact
+``fhir_id``, the planned encounter's key) is replaced by a UUIDv5 of its table
+and row id (``_pin``). Documents keep their invented upload time as ``created_at``.
 
 Not seeded, because no real writer exists for it outside a secret or a
 running server: the inbox file (an in-memory probe snapshot), the saved chat
@@ -34,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
 import re
 import sqlite3
@@ -42,9 +48,20 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from oncofiles import demo_data, patient_context
+from oncofiles.curated import imaging_exam
 from oncofiles.curated.facts_rules import Vocabulary, _fact
 from oncofiles.database import Database
-from oncofiles.models import Document, DocumentCategory, ExercisePrescription, Procedure
+from oncofiles.models import (
+    CancerStage,
+    Coding,
+    Condition,
+    Document,
+    DocumentCategory,
+    ExercisePrescription,
+    MedicationEvent,
+    Procedure,
+    TreatmentCourse,
+)
 
 # the id migration 035 gives the bootstrap row, see ``_adopt_bootstrap_patient``
 SEED_PATIENT_ID = "00000000-0000-4000-8000-000000000001"
@@ -58,6 +75,18 @@ CLOCK_COLUMNS = frozenset(
 EXTRACTED_BY = "demo-seed-v1"
 _UUID_NAMESPACE = uuid.UUID("6f1c2a52-1393-5d5e-9e1d-0000000d3e00")
 ORG_CODE = "NemPrikladov"
+MKCH10_SYSTEM = "urn:oid:1.3.158.00165387.100.10.25"  # as curated.clinical_store stores it
+# tables whose rows get a random ``fhir_id`` from their writer (pinned by ``_pin``)
+_UUID_TABLES = (
+    "procedures",
+    "provenance",
+    "exercise_prescriptions",
+    "devices",
+    "conditions",
+    "cancer_stages",
+    "treatment_courses",
+    "medication_events",
+)
 
 _SAMPLED = re.compile(r"Odber:\s*(\d{2})\.(\d{2})\.(\d{4})\s+(\d{1,2}:\d{2})")
 _FROM_SAMPLE = re.compile(r"Výsledok z odberu\s*(\d{2})\.(\d{2})\.(\d{4})")
@@ -116,7 +145,7 @@ def _documents() -> list[dict]:
                 "states": states.get(d["id"], {}),
             }
         )
-    for row in demo_data.EXTRA_DOCUMENTS:
+    for row in (*demo_data.EXTRA_DOCUMENTS, *demo_data.SEED_ONLY_DOCUMENTS):
         doc_id, doc_date, up, cat, name, _en, s_sk, _s_en, pages, named, _f, _a = row
         docs.append(
             {
@@ -219,7 +248,7 @@ async def _pin(db: Database) -> None:
                 f'WHERE "{column}" IS NOT NULL',
                 (SEED_INSTANT, SEED_INSTANT[:-1], SEED_INSTANT[:-1].replace("T", " ")),
             )
-    for table in ("procedures", "provenance", "exercise_prescriptions", "devices"):
+    for table in _UUID_TABLES:
         async with conn.execute(f'SELECT id FROM "{table}" ORDER BY id') as cur:
             ids = [r[0] for r in await cur.fetchall()]
         for row_id in ids:
@@ -227,6 +256,28 @@ async def _pin(db: Database) -> None:
                 f'UPDATE "{table}" SET fhir_id = ? WHERE id = ?',
                 (str(uuid.uuid5(_UUID_NAMESPACE, f"{table}:{row_id}")), row_id),
             )
+    # imaging rows written by ``insert_extracted_record`` (a random fhir_id; the
+    # lab facts keep their stable ``fact_identity`` ids) and the planned
+    # encounter's natural key (it ends with a random UUID)
+    async with conn.execute(
+        "SELECT id FROM clinical_records WHERE record_type = 'imaging' ORDER BY id"
+    ) as cur:
+        ids = [r[0] for r in await cur.fetchall()]
+    for row_id in ids:
+        await conn.execute(
+            "UPDATE clinical_records SET fhir_id = ? WHERE id = ?",
+            (str(uuid.uuid5(_UUID_NAMESPACE, f"clinical_records:{row_id}")), row_id),
+        )
+    async with conn.execute(
+        "SELECT id, start_at, kind FROM encounters WHERE status = 'planned' ORDER BY id"
+    ) as cur:
+        planned = [tuple(r) for r in await cur.fetchall()]
+    for row_id, start_at, kind in planned:
+        key = uuid.uuid5(_UUID_NAMESPACE, f"encounters:{row_id}")
+        await conn.execute(
+            "UPDATE encounters SET natural_key = ? WHERE id = ?",
+            (f"planned|{start_at}|{kind}|{key}", row_id),
+        )
     await conn.commit()
 
 
@@ -251,6 +302,156 @@ async def _adopt_bootstrap_patient(db: Database) -> None:
         (SEED_SLUG, demo_data.PATIENT_NAMES[0], SEED_PATIENT_ID),
     )
     await db.db.commit()
+
+
+def _meta(**extra) -> str:
+    return json.dumps({"seed": EXTRACTED_BY, **extra}, ensure_ascii=False)
+
+
+async def _seed_clinical(db: Database, pid: str, org_id: int) -> dict:
+    """The play cell's fuller record (#1588), every row through its real
+    writer and every evidence a printed line of its invented page: the CT's
+    examination with the radiologist's conclusion (document 5), and from the
+    treatment-plan report (document 13) the diagnosis with its stage, the
+    treatment course with its two medicines and one planned date."""
+    img = demo_data.SEED_IMAGING
+    ident = imaging_exam.identity(img["exam"], img["day"], "day")
+    exam_meta = {
+        "context": "this_examination",
+        "examination_key": ident["key"],
+        "examination": ident,
+        "exam_date": img["day"],
+        "exam_date_precision": "day",
+    }
+    procedure = await db.insert_procedure(
+        Procedure(
+            kind="imaging",
+            printed_text=img["exam"],
+            performed_at=img["day"],
+            organization_id=org_id,
+            source_document_id=img["document"],
+            page_number=1,
+            evidence=img["exam_evidence"],
+            extracted_by=EXTRACTED_BY,
+            verification="machine",
+            metadata_json=_meta(derived_from="report_examination", **exam_meta),
+        ),
+        patient_id=pid,
+    )
+    await db.insert_extracted_record(
+        patient_id=pid,
+        document_id=img["document"],
+        record={
+            "record_type": "imaging",
+            "code": "IMAGING_CONCLUSION",
+            "value_text": img["conclusion"],
+            "occurred_at": img["day"],
+            "page_number": 1,
+            "evidence": img["conclusion"],
+            "effective_precision": "day",
+            "verification": "machine",
+            "metadata": {
+                "seed": EXTRACTED_BY,
+                "date_source": "examination",
+                "imaging_procedure_id": procedure.id,
+                **exam_meta,
+            },
+        },
+        extracted_by=EXTRACTED_BY,
+    )
+
+    dx = demo_data.SEED_DIAGNOSIS
+
+    def common(evidence: str, **extra) -> dict:
+        return {
+            "source_document_id": dx["document"],
+            "page_number": 1,
+            "evidence": evidence,
+            "extracted_by": EXTRACTED_BY,
+            "verification": "machine",
+            "metadata_json": _meta(**extra),
+        }
+
+    condition = await db.insert_condition(
+        Condition(
+            printed_text=dx["text"],
+            asserted_at=dx["day"],
+            recorded_at=dx["day"],
+            is_primary_cancer=True,
+            clinical_certainty="confirmed",
+            **common(dx["evidence"], role="primary", code_printed=dx["code"]),
+        ),
+        patient_id=pid,
+    )
+    await db.add_coding(
+        Coding(
+            owner_type="condition",
+            owner_id=str(condition.id),
+            system=MKCH10_SYSTEM,
+            code=dx["code"],
+            display=dx["text"],
+            is_original=True,
+        ),
+        patient_id=pid,
+    )
+    await db.insert_cancer_stage(
+        CancerStage(
+            condition_id=condition.id,
+            printed=dx["stage"],
+            prefix="p",
+            t=dx["tnm"][0],
+            n=dx["tnm"][1],
+            m=dx["tnm"][2],
+            assessed_at=dx["day"],
+            **common(dx["stage_evidence"]),
+        ),
+        patient_id=pid,
+    )
+    plan = demo_data.SEED_COURSE
+    course = await db.insert_treatment_course(
+        TreatmentCourse(
+            regimen_printed=plan["regimen"],
+            intent=plan["intent"],
+            start_at=plan["start"],
+            status="active",
+            condition_id=condition.id,
+            **common(plan["evidence"]),
+        ),
+        patient_id=pid,
+    )
+    for ingredient, route, timing, evidence in demo_data.SEED_MEDICATIONS:
+        await db.insert_medication_event(
+            MedicationEvent(
+                kind="request",
+                course_id=course.id,
+                ingredient_printed=ingredient,
+                route=route,
+                timing_text=timing,
+                effective_start=plan["start"],
+                authored_at=dx["day"],
+                **common(evidence),
+            ),
+            patient_id=pid,
+        )
+    ahead = demo_data.SEED_PLANNED
+    await db.insert_planned_encounter(
+        patient_id=pid,
+        document_id=ahead["document"],
+        start_at=ahead["day"],
+        kind=ahead["kind"],
+        title=ahead["title"],
+        page_number=1,
+        evidence=ahead["evidence"],
+        extracted_by=EXTRACTED_BY,
+        verification="machine",
+        metadata={"seed": EXTRACTED_BY},
+    )
+    return {
+        "conditions": 1,
+        "medications": len(demo_data.SEED_MEDICATIONS),
+        "imaging_conclusions": 1,
+        "planned": 1,
+    }
 
 
 async def seed(db: Database) -> dict:
@@ -342,21 +543,7 @@ async def seed(db: Database) -> dict:
                 if code in verify_codes:
                     await db.verify_fact(row_id, patient_id=pid, agent_user=SEED_AGENT)
                     counts["verified"] += 1
-    # 2027-02-20: the CT the radiology report describes (document 5)
-    await db.insert_procedure(
-        Procedure(
-            kind="imaging",
-            printed_text="CT brucha a malej panvy s kontrastnou látkou",
-            performed_at="2027-02-20",
-            organization_id=org_id,
-            source_document_id=5,
-            page_number=1,
-            evidence="Vyšetrenie: CT brucha a malej panvy s kontrastnou látkou",
-            extracted_by=EXTRACTED_BY,
-            verification="machine",
-        ),
-        patient_id=pid,
-    )
+    counts.update(await _seed_clinical(db, pid, org_id))
     counts["exercises"] = 0
     for n, row in enumerate(demo_data.EXERCISE_ROWS):
         item = {
