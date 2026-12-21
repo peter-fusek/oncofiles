@@ -103,6 +103,8 @@ _RATE_LIMITS = {
     "share-redeem": 20,  # max 20 redemption attempts per minute (brute-force protection)
     "dashboard-verify": 10,  # max 10 Google sign-in attempts per minute
     "dashboard-logout": 30,  # max 30 logouts per minute (#510)
+    "health-facts-step-up": 20,  # #1562: nonces for confirmation-card decisions
+    "health-facts-confirm": 20,  # #1562: decisions (each needs a Google step-up)
     "oauth-authorize": 10,  # max 10 OAuth starts per minute
     "oauth-callback": 10,  # max 10 OAuth callbacks per minute
 }
@@ -6197,6 +6199,10 @@ async def dashboard_verify(request: Request) -> JSONResponse:
     if verified.claims is None:
         return JSONResponse({"error": "invalid Google token"}, status_code=401)
     token_info = verified.claims
+    # #1562: a step-up token (it carries our nonce) is bound to one decision on
+    # the confirmation card; it can never start a session. GIS sign-in sends none.
+    if "nonce" in token_info:
+        return JSONResponse({"error": "invalid Google token"}, status_code=401)
 
     # Check email is in allowed list
     email = token_info.get("email", "").lower()
@@ -11612,6 +11618,260 @@ async def api_connected_assistants_revoke_all(request: Request) -> JSONResponse:
     if err:
         return err
     return await _connected_assistants_revoke(request, all_grants=True)
+
+
+# ── Waiting for your confirmation (#1562): health facts an assistant saved ──
+
+
+def _health_facts_hidden(request: Request) -> bool:
+    """True while the confirmation card does not exist for this caller: the
+    MCP tools' gate (``HEALTH_FACTS_ENABLED`` off, or
+    ``HEALTH_FACTS_ALLOWED_EMAILS`` set without the session's account). The
+    routes then raise the app's unknown-path 404 before anything else: only
+    the session header is read, never the body, no DB."""
+    from oncofiles import confirmation_card
+
+    return confirmation_card.hidden(_get_dashboard_email(request))
+
+
+@mcp.custom_route("/api/health-facts/pending", methods=["GET"])
+async def api_health_facts_pending(request: Request) -> JSONResponse:
+    """The record's health facts an AI assistant saved that wait for the
+    owner's decision (#1562), newest first, capped (``confirmation_card``).
+    Flag → auth → the #867 ACL → the #921 write refusal (owner only: an
+    admin's read-only view and the operator bearer get 403 ``read_only``;
+    viewers never pass the ACL). Never the sealed quote."""
+    if _health_facts_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    from oncofiles import confirmation_card
+
+    try:
+        data = await confirmation_card.pending(db_inst, patient_id)
+    except Exception as exc:
+        logger.warning("API health-facts pending failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+
+def _dashboard_session_tid(request: Request) -> str:
+    """The signed-in session's tid (``''`` for the operator bearer, a legacy
+    3-part token or no valid session): the step-up nonce binds to it."""
+    token = _dashboard_session_token(request)
+    if not token or not _verify_session_token(token, log=False):
+        return ""
+    parsed = _parse_session_token(token)
+    return parsed[2] if parsed is not None else ""
+
+
+async def _health_facts_decision_head(
+    request: Request,
+) -> tuple[Database | None, str | None, dict | None, JSONResponse | None]:
+    """The shared head of the two decision routes after the gate, the rate
+    limit and auth: Origin, the JSON body, ``_dashboard_body_patient`` (#867),
+    the #921 write refusal (owner only: any listed caregiver of the record;
+    never an admin's read-only view, the operator or a viewer)."""
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return None, None, None, bad_origin
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        body = await request.json()
+    except Exception:
+        return None, None, None, JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return None, None, None, JSONResponse({"error": "bad_request"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(
+        request, db_inst, str(body.get("patient_id") or "")
+    )
+    if acl_err is not None:
+        return None, None, None, acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return None, None, None, ro_err
+    return db_inst, patient_id, body, None
+
+
+async def _health_facts_prepare(db_inst: Database, patient_id: str, body: dict):
+    """(prepared decision, None) or (None, refusal): the body checked, the
+    statement looked up, the version and the correction validated. No write,
+    no Google call, so a typo never costs a sign-in."""
+    from oncofiles import confirmation_card
+
+    no_store = {"Cache-Control": "no-store"}
+    try:
+        statement_id, action, corrections, version = confirmation_card.check_request(body)
+        prepared = await confirmation_card.prepare(
+            db_inst,
+            patient_id,
+            statement_id=statement_id,
+            action=action,
+            corrections=corrections,
+            expected_version=version,
+        )
+    except confirmation_card.CardError as exc:
+        if exc.code == "not_found":
+            return None, _patient_not_found()
+        return None, JSONResponse(exc.body(), status_code=exc.status, headers=no_store)
+    return prepared, None
+
+
+@mcp.custom_route("/api/health-facts/step-up", methods=["POST"])
+async def api_health_facts_step_up(request: Request) -> JSONResponse:
+    """Step one of a decision on the confirmation card (#1562): check the
+    decision and issue the nonce the page passes to Google Identity Services.
+
+    Body ``{patient_id, statement_id, action, corrections?, expected_version?}``.
+    Gate, rate limit, auth, then the decision head (Origin, #867 ACL, #921
+    write refusal: any listed caregiver of the record may decide), then the
+    decision is validated exactly as the confirm route will (statement,
+    version, correction: a bad correction is refused here, before any Google
+    window opens). Answer ``{nonce, expires_in}``: an HMAC over the session
+    tid, patient, statement, action, stored version, the corrections' digest
+    and an expiry at most five minutes ahead (``step_up.make_nonce``).
+    Without ``HOLDING_STORE_SECRET`` 503 ``step_up_unavailable``. Nothing is
+    written. The fresh sign-in it leads to proves a Google sign-in of this
+    account in this browser for this one decision, not that a person is at
+    the keyboard against software that controls the whole browser."""
+    if _health_facts_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    rate_err = _check_rate_limit("health-facts-step-up", request=request)
+    if rate_err:
+        return rate_err
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    db_inst, patient_id, body, head_err = await _health_facts_decision_head(request)
+    if head_err is not None:
+        return head_err
+    from oncofiles import confirmation_card, step_up
+
+    no_store = {"Cache-Control": "no-store"}
+    prepared, refusal = await _health_facts_prepare(db_inst, patient_id, body)
+    if refusal is not None:
+        return refusal
+    tid = _dashboard_session_tid(request)
+    if not tid:
+        return JSONResponse({"error": step_up.REQUIRED}, status_code=401, headers=no_store)
+    try:
+        nonce = step_up.make_nonce(
+            confirmation_card.binding(prepared, session_tid=tid, patient_id=patient_id)
+        )
+    except step_up.KeyUnavailableError:
+        return JSONResponse({"error": step_up.UNAVAILABLE}, status_code=503, headers=no_store)
+    return JSONResponse(
+        {"nonce": nonce, "expires_in": step_up.MAX_AGE_S, "version": prepared.version},
+        headers=no_store,
+    )
+
+
+@mcp.custom_route("/api/health-facts/confirm", methods=["POST"])
+async def api_health_facts_confirm(request: Request) -> JSONResponse:
+    """Step two: the owner confirms, corrects (value / unit / date) or
+    dismisses ONE health fact an assistant saved (#1562).
+
+    Body ``{patient_id, statement_id, action, corrections?, expected_version?,
+    id_token}``. Gate, rate limit, auth, the decision head (Origin, #867 ACL,
+    #921 write refusal: any listed caregiver of the record may decide), then
+    the decision is validated (statement, version, correction) BEFORE the
+    token is looked at, so a typo never consumes it. Then the step-up
+    (``step_up.check``): ``id_token`` must have the right shape, verify
+    locally, be issued at most five minutes ago for the session's account
+    (same canonical e-mail; the same Google ``sub`` when the session carries
+    one) and carry the nonce of exactly THIS decision in this session
+    (step one), never used before; else 401 ``step_up_required`` and nothing
+    is written. What that proves: a fresh Google sign-in of this account in
+    this browser for this one decision; not that a person is at the keyboard
+    against software that controls the whole browser. Then
+    ``chat_store.set_confirmation`` with channel ``dashboard``. A foreign or
+    unknown statement = the one ``_patient_not_found()``. One
+    ``activity_log`` row (ids, action, field names, keyed caller hash,
+    ``step_up``). The token is never logged."""
+    if _health_facts_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    rate_err = _check_rate_limit("health-facts-confirm", request=request)
+    if rate_err:
+        return rate_err
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    db_inst, patient_id, body, head_err = await _health_facts_decision_head(request)
+    if head_err is not None:
+        return head_err
+    from oncofiles import confirmation_card, step_up
+    from oncofiles.models import ActivityLogEntry
+    from oncofiles.secrets_keys import caller_email_hash
+
+    no_store = {"Cache-Control": "no-store"}
+    prepared, refusal = await _health_facts_prepare(db_inst, patient_id, body)
+    if refusal is not None:
+        return refusal
+    credential = body.get("id_token")
+    tid = _dashboard_session_tid(request)
+    email = _get_dashboard_email(request)
+    if not step_up.shape_ok(credential) or not tid:
+        return JSONResponse({"error": step_up.REQUIRED}, status_code=401, headers=no_store)
+    code = await asyncio.to_thread(
+        step_up.check,
+        credential,
+        email,
+        GOOGLE_OAUTH_CLIENT_ID or "",
+        binding=confirmation_card.binding(prepared, session_tid=tid, patient_id=patient_id),
+        session_sub_hash=_get_dashboard_sub_hash(request),
+    )
+    if code is not None:
+        status = 503 if code == step_up.UNAVAILABLE else 401
+        return JSONResponse({"error": code}, status_code=status, headers=no_store)
+    caller_hash = caller_email_hash(email or "") or ""
+    try:
+        result = await confirmation_card.apply(
+            db_inst, patient_id, prepared, agent=f"dashboard:{caller_hash[:12]}"
+        )
+    except confirmation_card.CardError as exc:
+        if exc.code == "not_found":
+            return _patient_not_found()
+        return JSONResponse(exc.body(), status_code=exc.status, headers=no_store)
+    except Exception as exc:
+        logger.warning("API health-facts confirm failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    try:
+        await db_inst.insert_activity_log(
+            ActivityLogEntry(
+                patient_id=patient_id,
+                session_id="dashboard",
+                agent_id="dashboard",
+                tool_name="health_fact_confirm",
+                input_summary=json.dumps(
+                    {
+                        "statement_id": prepared.statement_id,
+                        "action": prepared.action,
+                        "fields": result["fields"],
+                        "step_up": "google_id_token_nonce",
+                        "caller_email_hash": caller_hash or None,
+                    }
+                ),
+                output_summary=json.dumps({"result": result["result"], "fact": result["fact"]}),
+                caller_email_hash=caller_hash or None,
+            )
+        )
+    except Exception as exc:  # noqa: BLE001 - the audit never changes the answer
+        logger.warning("health-facts confirm: audit row failed (%s)", type(exc).__name__)
+    return JSONResponse(result, headers=no_store)
 
 
 @mcp.custom_route("/api/preferences/mail", methods=["POST"])

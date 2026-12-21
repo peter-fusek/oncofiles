@@ -73,6 +73,9 @@
       createBuilderKey: 1, copyBuilderKey: 1, revokeBuilderKey: 1, revokeLegacyToken: 1,
       // #1562: revoking a connected assistant (one or all) writes on the server
       revokeAssistant: 1, revokeAllAssistants: 1,
+      // #1562: confirming, correcting and dismissing a saved health fact write
+      // (and ask Google for a fresh sign-in); opening the form only shows it
+      confirmHealthFact: 1, dismissHealthFact: 1, saveHealthFactCorrection: 1,
       // #1305: Apple Health token, settings, disconnect and the export upload write
       createAppleHealthToken: 1, copyAppleHealthToken: 1, disconnectAppleHealth: 1,
       saveAppleHealthSettings: 1, uploadAppleHealthExport: 1, sendAppleHealthExport: 1,
@@ -1924,6 +1927,7 @@
       if (path === '/api/public-links') return d.public_links;  // #1173 slice B: invented links
       if (path === '/api/builder-keys') return d.builder_keys;  // #1386: invented keys, never a secret
       if (path === '/api/connected-assistants') return d.connected_assistants;  // #1562: invented grants
+      if (path === '/api/health-facts/pending') return d.health_facts_pending;  // #1562: invented saved facts
       if (path === '/api/apple-health') return d.apple_health;  // #1305: invented import state
       if (path === '/api/exercise-program') return d.exercise_program;  // #1353: invented program
       if (path === '/api/visit-brief') return d.visit_brief;  // #1258: invented brief
@@ -3834,6 +3838,418 @@
       }
     }
 
+
+    // ── Waiting for your confirmation (#1562) ───────────────────────────
+    // GET /api/health-facts/pending: health facts an AI assistant saved from a
+    // conversation that wait for the owner's decision (404 while the health
+    // facts switch is off or the account is not listed: the card stays
+    // hidden). Confirm, correct (value / unit / date) or dismiss ONE item per
+    // request (POST /api/health-facts/confirm); each decision first asks for a
+    // fresh Google sign-in (the same Google Identity Services library and
+    // client id as the sign-in): its credential is sent once as id_token.
+    var hfData = null;
+    var hfOff = false;          // the route answered 404: the feature is off for this account
+    var hfStepUpRequest = null; // the one decision waiting for its Google credential
+    var hfClientId = null;
+    var hfEditing = null;       // statement_id whose correction form is open
+
+    var HF_KIND_TEXT = {
+      lab_result: ['Laboratórny výsledok', 'Lab result'],
+      vital_sign: ['Meranie', 'Measurement'],
+      biomarker: ['Biomarker', 'Biomarker'],
+      diagnosis: ['Diagnóza', 'Diagnosis'],
+      medication: ['Liek', 'Medication'],
+      allergy: ['Alergia', 'Allergy'],
+      symptom: ['Príznak', 'Symptom'],
+      procedure: ['Výkon', 'Procedure'],
+      vaccination: ['Očkovanie', 'Vaccination'],
+      visit: ['Návšteva', 'Visit']
+    };
+    var HF_CLIENT_TEXT = {
+      claude: ['Claude', 'Claude'],
+      chatgpt: ['ChatGPT', 'ChatGPT'],
+      loopback: ['aplikácia na počítači', 'app on this computer'],
+      bearer: ['token', 'token'],
+      stdio: ['lokálne', 'local'],
+      other: ['iný asistent', 'another assistant']
+    };
+    var HF_FLAG_TEXT = {
+      unit_inferred: ['jednotku doplnil model, nepovedali ste ju', 'unit added by the model, not said'],
+      differs_from_document: ['líši sa od hodnoty v dokumente', 'differs from the value in a document'],
+      date_resolved_by_assistant: ['dátum určil asistent', 'date worked out by the assistant'],
+      no_date: ['bez dátumu', 'no date']
+    };
+    var HF_ERROR_TEXT = {
+      step_up_required: ['Overenie cez Google neprešlo (iný účet alebo staré prihlásenie). Skúste to znova.', 'The Google check did not pass (another account or an old sign-in). Try again.'],
+      step_up_unavailable: ['Google teraz nevieme overiť. Skúste to o chvíľu.', 'Google cannot be checked right now. Try again in a moment.'],
+      conflict: ['Položka sa medzitým zmenila. Zoznam je obnovený.', 'The item changed meanwhile. The list is refreshed.'],
+      already_decided: ['O tejto položke už je rozhodnuté.', 'This item is already decided.'],
+      not_found: ['Táto položka už nečaká na potvrdenie.', 'This item is no longer waiting.'],
+      read_only: ['Tento záznam je pre vás len na čítanie.', 'This record is read-only for you.'],
+      unit_missing: ['Zadajte jednotku, ktorú pozná slovník (napr. g/L).', 'Enter a unit the vocabulary knows (e.g. g/L).'],
+      implausible_value: ['Táto hodnota nie je pre tento údaj možná.', 'This value is not possible for this item.'],
+      several_values: ['Zadajte jedno číslo.', 'Enter one number.'],
+      value_not_in_quote: ['Zadajte hodnotu ako číslo.', 'Enter the value as a number.'],
+      date_ambiguous: ['Dátum zadajte ako RRRR-MM-DD alebo RRRR-MM (nie v budúcnosti).', 'Enter the date as YYYY-MM-DD or YYYY-MM (not in the future).'],
+      invalid_item: ['Takto to uložiť nejde. Skontrolujte hodnotu, jednotku a dátum.', 'That cannot be saved. Check the value, unit and date.']
+    };
+    var HF_CONFIRMED_LABEL = ['povedané v rozhovore, potvrdené vami', 'said in a conversation, confirmed by you'];
+
+    function hfStatus(sk, en) {
+      var el = document.getElementById('hf-confirm-status');
+      if (!el) return;
+      if (!sk) { el.hidden = true; el.textContent = ''; return; }
+      setI18n(el, sk, en);
+      el.hidden = false;
+    }
+
+    function hfError(code) {
+      var e = HF_ERROR_TEXT[code || ''];
+      if (e) hfStatus(e[0], e[1]);
+      else hfStatus('Nepodarilo sa to uložiť.', 'That could not be saved.');
+    }
+
+    function hideHealthFactsCard() {
+      var card = document.getElementById('hf-confirm-card');
+      if (card) card.hidden = true;
+      cancelHfStepUp();
+    }
+
+    function hfValueText(v, unit, cmp, text) {
+      if (text) return String(text);
+      if (v === null || v === undefined) return '–';
+      return (cmp || '') + String(v) + (unit ? ' ' + unit : '');
+    }
+
+    function hfButton(label, action) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'copy-btn';
+      btn.setAttribute('data-action', action);
+      setI18n(btn, label[0], label[1]);
+      return btn;
+    }
+
+    function hfCorrectionForm(it) {
+      var form = document.createElement('div');
+      form.className = 'hf-correct-form';
+      function field(id, sk, en, value, placeholder) {
+        var lab = document.createElement('label');
+        lab.className = 'hf-field';
+        var span = document.createElement('span');
+        setI18n(span, sk, en);
+        var input = document.createElement('input');
+        input.type = 'text';
+        input.id = id;
+        input.value = value || '';
+        if (placeholder) input.placeholder = placeholder;
+        input.autocomplete = 'off';
+        lab.appendChild(span);
+        lab.appendChild(input);
+        form.appendChild(lab);
+      }
+      var numeric = it.value_num !== null && it.value_num !== undefined;
+      field('hf-c-value', 'Hodnota', 'Value', numeric ? String(it.value_num) : (it.value_text || ''), '');
+      if (it.code) field('hf-c-unit', 'Jednotka', 'Unit', it.unit || '', '');
+      field('hf-c-date', 'Dátum', 'Date', it.date ? String(it.date).slice(0, 10) : '', 'RRRR-MM-DD');
+      var row = document.createElement('div');
+      row.className = 'members-actions';
+      row.appendChild(hfButton(['Uložiť opravu', 'Save correction'], 'saveHealthFactCorrection|' + it.statement_id));
+      row.appendChild(hfButton(['Zrušiť', 'Cancel'], 'closeHealthFactCorrection'));
+      form.appendChild(row);
+      return form;
+    }
+
+    function renderHealthFactsCard(data) {
+      var card = document.getElementById('hf-confirm-card');
+      var list = document.getElementById('hf-confirm-list');
+      var more = document.getElementById('hf-confirm-more');
+      if (!card || !list) return;
+      var items = (data && data.items) || [];
+      if (!data || isAdminMode || isSharedMode || !items.length) { hideHealthFactsCard(); return; }
+      clearEl(list);
+      items.forEach(function (it) {
+        var row = document.createElement('div');
+        row.className = 'members-row hf-row';
+        var mark = document.createElement('span');
+        mark.className = 'state-mark progress';  // a hollow ring: not verified yet (the words say it)
+        mark.setAttribute('aria-hidden', 'true');
+        row.appendChild(mark);
+        var name = document.createElement('span');
+        name.className = 'members-email-cell hf-name';
+        var kind = HF_KIND_TEXT[it.kind] || [it.kind || '', it.kind || ''];
+        if (it.label) setI18n(name, it.label.sk || it.code, it.label.en || it.code);
+        else if (it.name_as_said) setI18n(name, String(it.name_as_said), String(it.name_as_said));
+        else setI18n(name, kind[0], kind[1]);
+        row.appendChild(name);
+        var value = document.createElement('span');
+        value.className = 'members-state hf-value';
+        var v = hfValueText(it.value_num, it.unit, it.value_comparator, it.value_text);
+        var when = it.date ? String(it.date).slice(0, 10) : '–';
+        setI18n(value, v + ' · ' + when, v + ' · ' + when);
+        row.appendChild(value);
+        var src = document.createElement('span');
+        src.className = 'members-times';
+        var client = HF_CLIENT_TEXT[it.client_kind] || HF_CLIENT_TEXT.other;
+        var day = memberDay(it.saved_day);
+        setI18n(src,
+          kind[0] + ' · povedané v rozhovore, neoverené · uložil ' + client[0] + ' ' + day,
+          kind[1] + ' · said in a conversation, not verified · saved by ' + client[1] + ' ' + day);
+        row.appendChild(src);
+        (it.flags || []).forEach(function (f) {
+          var t = HF_FLAG_TEXT[f];
+          if (!t) return;
+          var flag = document.createElement('span');
+          flag.className = 'hf-flag';
+          setI18n(flag, t[0], t[1]);
+          row.appendChild(flag);
+        });
+        if (it.conflict) {
+          var c = it.conflict;
+          var pv = hfValueText(c.value_num, c.unit, c.value_comparator, c.value_text);
+          var conflict = document.createElement('span');
+          conflict.className = 'members-times hf-conflict';
+          var lead = document.createElement('span');
+          setI18n(lead, 'V dokumente: ' + pv + ' ', 'In a document: ' + pv + ' ');
+          conflict.appendChild(lead);
+          if (c.document_id) {
+            var open = document.createElement('button');
+            open.type = 'button';
+            open.className = 'copy-btn';
+            open.setAttribute('data-action', 'openDocById|' + String(c.document_id));
+            setI18n(open, 'Otvoriť dokument' + (c.page ? ' (s. ' + c.page + ')' : ''),
+              'Open the document' + (c.page ? ' (p. ' + c.page + ')' : ''));
+            conflict.appendChild(open);
+          }
+          row.appendChild(conflict);
+        }
+        var actions = document.createElement('span');
+        actions.className = 'members-actions';
+        actions.appendChild(hfButton(['Potvrdiť', 'Confirm'], 'confirmHealthFact|' + it.statement_id));
+        actions.appendChild(hfButton(['Opraviť', 'Correct'], 'openHealthFactCorrection|' + it.statement_id));
+        actions.appendChild(hfButton(['Zamietnuť', 'Dismiss'], 'dismissHealthFact|' + it.statement_id));
+        row.appendChild(actions);
+        if (hfEditing === it.statement_id) row.appendChild(hfCorrectionForm(it));
+        list.appendChild(row);
+      });
+      if (more) {
+        if (data.omitted) {
+          setI18n(more, 'Ďalšie položky: ' + data.omitted + '. Zobrazia sa, keď rozhodnete o týchto.',
+            'More items: ' + data.omitted + '. They show once you decide on these.');
+          more.hidden = false;
+        } else more.hidden = true;
+      }
+      card.hidden = false;
+    }
+
+    async function loadHealthFactsCard() {
+      if (!document.getElementById('hf-confirm-card')) return;
+      if (hfOff || isAdminMode || isSharedMode || (!DEMO && !currentPatientId)) { hideHealthFactsCard(); return; }
+      try {
+        hfData = await apiFetch('/api/health-facts/pending');
+        renderHealthFactsCard(hfData);
+      } catch (e) {
+        if (e && e.status === 404) hfOff = true;
+        hfData = null;
+        hideHealthFactsCard();
+      }
+    }
+
+    function hfItem(statementId) {
+      var items = (hfData && hfData.items) || [];
+      for (var i = 0; i < items.length; i++) if (items[i].statement_id === statementId) return items[i];
+      return null;
+    }
+
+    function openHealthFactCorrection(statementId) {
+      if (isAdminMode || isSharedMode) return;
+      hfEditing = statementId;
+      renderHealthFactsCard(hfData);
+    }
+
+    function closeHealthFactCorrection() {
+      hfEditing = null;
+      renderHealthFactsCard(hfData);
+    }
+
+    function confirmHealthFact(statementId) { hfAsk(statementId, 'confirm', null); }
+    function dismissHealthFact(statementId) { hfAsk(statementId, 'dismiss', null); }
+
+    function saveHealthFactCorrection(statementId) {
+      var corrections = {};
+      ['value', 'unit', 'date'].forEach(function (k) {
+        var el = document.getElementById('hf-c-' + k);
+        if (el && el.value.trim()) corrections[k] = el.value.trim();
+      });
+      if (!corrections.value && !corrections.date) {
+        hfStatus('Zadajte opravenú hodnotu alebo dátum.', 'Enter the corrected value or date.');
+        return;
+      }
+      hfAsk(statementId, 'correct', corrections);
+    }
+
+    var hfStepUpTimer = null;
+    var HF_ACTION_TEXT = {
+      confirm: ['Potvrdiť', 'Confirm'],
+      correct: ['Opraviť na', 'Correct to'],
+      dismiss: ['Zamietnuť', 'Dismiss']
+    };
+
+    /** What the person is about to authorise, in plain words (textContent only). */
+    function hfDecisionText(it, action, corrections) {
+      var name = it.label ? [it.label.sk || it.code, it.label.en || it.code]
+        : (it.name_as_said ? [String(it.name_as_said), String(it.name_as_said)]
+          : (HF_KIND_TEXT[it.kind] || [it.kind || '', it.kind || '']));
+      var a = HF_ACTION_TEXT[action] || [action, action];
+      var said = hfValueText(it.value_num, it.unit, it.value_comparator, it.value_text) +
+        ' · ' + (it.date ? String(it.date).slice(0, 10) : '–');
+      if (action === 'correct' && corrections) {
+        var v = corrections.value ? corrections.value + (corrections.unit ? ' ' + corrections.unit : '') : '';
+        var d = corrections.date || '';
+        var what = [v, d].filter(function (x) { return x; }).join(' · ');
+        return [name[0] + ' (' + said + '): ' + a[0] + ' ' + what,
+                name[1] + ' (' + said + '): ' + a[1] + ' ' + what];
+      }
+      return [a[0] + ': ' + name[0] + ' ' + said, a[1] + ': ' + name[1] + ' ' + said];
+    }
+
+    /** Check the one decision on the server (a bad correction is refused here,
+     *  before any Google window), get its nonce, then ask Google for a fresh
+     *  credential bound to it. One decision at a time. */
+    async function hfAsk(statementId, action, corrections) {
+      if (isAdminMode || isSharedMode || !currentPatientId) return;
+      if (hfStepUpRequest) {
+        hfStatus('Najprv dokončite alebo zrušte rozpracované potvrdenie.',
+          'Finish or cancel the decision you started first.');
+        return;
+      }
+      var it = hfItem(statementId);
+      if (!it) return;
+      hfStatus('', '');
+      var req = {
+        statement_id: statementId, action: action, expected_version: it.version,
+        patient_id: currentPatientId
+      };
+      if (corrections) req.corrections = corrections;
+      hfStepUpRequest = req;
+      try {
+        var resp = await fetch('/api/health-facts/step-up', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req)
+        });
+        var data = null;
+        try { data = await resp.json(); } catch (e) { data = null; }
+        if (resp.status === 401 && data && data.error === 'unauthorized') { hfStepUpRequest = null; logout(); return; }
+        if (!resp.ok || !data || !data.nonce) {
+          hfStepUpRequest = null;
+          hfError(data && data.error);
+          if (resp.status === 409) await loadHealthFactsCard();
+          return;
+        }
+        if (hfStepUpRequest !== req) return;  // cancelled meanwhile
+        req.nonce = String(data.nonce);
+        await hfShowStepUp(req, hfDecisionText(it, action, corrections), Number(data.expires_in) || 300);
+      } catch (e) {
+        hfStepUpRequest = null;
+        hfError('');
+      }
+    }
+
+    async function hfShowStepUp(req, what, expiresIn) {
+      var box = document.getElementById('hf-stepup');
+      var host = document.getElementById('hf-stepup-button');
+      var whatEl = document.getElementById('hf-stepup-what');
+      if (!box || !host) { hfStepUpRequest = null; return; }
+      clearEl(host);
+      if (whatEl) setI18n(whatEl, what[0], what[1]);
+      box.hidden = false;
+      try {
+        if (!hfClientId) {
+          var r = await fetch('/dashboard/config', { credentials: 'same-origin' });
+          var cfg = await r.json();
+          hfClientId = cfg.client_id || null;
+        }
+      } catch (e) { hfClientId = null; }
+      if (!hfClientId || typeof google === 'undefined' || !google.accounts) {
+        cancelHfStepUp();
+        hfStatus('Prihlásenie cez Google sa nenačítalo. Obnovte stránku.', 'Google sign-in did not load. Reload the page.');
+        return;
+      }
+      // A new credential minted when the person clicks this button, carrying the
+      // server's nonce for exactly this decision (never the sign-in's one).
+      google.accounts.id.initialize({
+        client_id: hfClientId,
+        callback: hfStepUpCredential,
+        nonce: req.nonce,
+        ux_mode: 'popup',
+        auto_select: false
+      });
+      google.accounts.id.renderButton(host, { theme: 'outline', size: 'medium', text: 'continue_with', shape: 'rectangular' });
+      if (hfStepUpTimer) clearTimeout(hfStepUpTimer);
+      hfStepUpTimer = setTimeout(function () {
+        if (hfStepUpRequest !== req) return;
+        cancelHfStepUp();
+        hfStatus('Čas na potvrdenie vypršal. Skúste to znova.', 'The time to confirm ran out. Try again.');
+      }, Math.max(10, expiresIn - 15) * 1000);
+    }
+
+    function hfHideStepUp() {
+      var box = document.getElementById('hf-stepup');
+      if (box) box.hidden = true;
+      var host = document.getElementById('hf-stepup-button');
+      if (host) clearEl(host);
+      var whatEl = document.getElementById('hf-stepup-what');
+      if (whatEl) { whatEl.textContent = ''; whatEl.removeAttribute('data-sk'); whatEl.removeAttribute('data-en'); }
+      if (hfStepUpTimer) { clearTimeout(hfStepUpTimer); hfStepUpTimer = null; }
+    }
+
+    function cancelHfStepUp() {
+      hfStepUpRequest = null;
+      hfHideStepUp();
+    }
+
+    function hfStepUpCredential(response) {
+      var req = hfStepUpRequest;
+      hfStepUpRequest = null;
+      hfHideStepUp();
+      if (!req || !req.nonce || !response || !response.credential) return;
+      if (req.patient_id !== currentPatientId) return;  // the patient changed meanwhile
+      hfSend(req, response.credential);
+    }
+
+    async function hfSend(req, credential) {
+      // The very decision the nonce was issued for (never the nonce itself).
+      var payload = {
+        patient_id: req.patient_id, statement_id: req.statement_id, action: req.action,
+        expected_version: req.expected_version, id_token: credential
+      };
+      if (req.corrections) payload.corrections = req.corrections;
+      try {
+        var resp = await fetch('/api/health-facts/confirm', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        var data = null;
+        try { data = await resp.json(); } catch (e) { data = null; }
+        var code = data && data.error;
+        if (resp.status === 401 && code === 'unauthorized') { logout(); return; }
+        if (!resp.ok) {
+          hfError(code);
+        } else if (req.action === 'dismiss') {
+          hfStatus('Zamietnuté: údaj sa v zázname nepoužije.', 'Dismissed: the value is not used in the record.');
+        } else {
+          hfStatus('Uložené: ' + HF_CONFIRMED_LABEL[0] + '.', 'Saved: ' + HF_CONFIRMED_LABEL[1] + '.');
+        }
+        if (resp.ok) hfEditing = null;
+      } catch (e) {
+        hfError('');
+      }
+      await loadHealthFactsCard();
+    }
 
     // #856 data rights: the export ZIP (caregiver, or an admin for the selected
     // patient; the one export button, in the docs toolbar) and the caregiver's
@@ -5947,6 +6363,7 @@
       var dataRights = document.getElementById('data-rights-card');
       if (dataRights) dataRights.hidden = isSharedMode;
       if (isAdminMode) { hideMembersCard(); hideLinksBlock(); hideSourcesCard(); hideKeysCard(); hideAssistantsCard(); }
+      if (isAdminMode) hideHealthFactsCard();  // #1562: owner only
       // Disable modify controls in admin mode
       var archiveBtn = document.getElementById('archive-patient-btn');
       if (archiveBtn) archiveBtn.style.display = isAdminMode ? 'none' : '';
@@ -9065,6 +9482,8 @@
       await loadBuilderKeys();
       // #1562: connected assistants of the account (fetched once per page; hidden for a viewer / admin view).
       await loadConnectedAssistants(false);
+      // #1562: health facts an assistant saved, waiting for the owner (hidden while empty / off / viewer / admin view).
+      await loadHealthFactsCard();
       // #1305: Apple Health (owner only; hides itself otherwise).
       await loadAppleHealth();
       // #1306: Withings (listed patients only; hides itself otherwise).

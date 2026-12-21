@@ -1124,3 +1124,60 @@ def _other_values(
             hay = re.sub(rf"(?<![^\W_]){re.escape(n)}(?![^\W_])", " ", hay)
     others = {_to_float(m.group()) for m in _VALUE_NUMBER.finditer(hay)} - {value, *siblings}
     return bool(others)
+
+
+# ── a person's correction (the confirmation card, #1562) ────────────────────
+
+CORRECTION_DATE_MAX = len("YYYY-MM-DD")
+
+
+def tidy_correction(
+    *,
+    kind: str,
+    code_row: dict | None,
+    value: str | None,
+    unit: str | None,
+    when_iso: str | None,
+    ctx: TidyContext,
+) -> TidiedItem:
+    """The value (with its unit) and / or the date a person corrects on the
+    dashboard, through the SAME rules as a save: sanitised, the refusal shapes,
+    ``_apply_value`` (a comparator, one number, the unit converted to the
+    code's canonical one, the plausible range) and ``_resolve_date`` (an ISO
+    day or month, never ahead, never the birth date). There is no quote check:
+    the person types the value, nobody reports it. Only the fields given are
+    set; nothing else is read. ``outcome`` tidied, else needs_info / refused /
+    invalid with ``reason`` and ``field`` (the input name)."""
+    out = TidiedItem(external_id=None, outcome=OUTCOME_TIDIED, kind=kind)
+    try:
+        if kind not in KINDS:
+            raise _Stop(OUTCOME_INVALID, "invalid_value", "kind")
+        clean: dict[str, str] = {}
+        limits = {"value_as_said": SHORT_FIELD_MAX, "unit_as_said": SHORT_FIELD_MAX,
+                  "when_iso": CORRECTION_DATE_MAX}  # fmt: skip
+        for name, raw in (("value_as_said", value), ("unit_as_said", unit), ("when_iso", when_iso)):
+            if raw is None:
+                continue
+            if not isinstance(raw, str):
+                raise _Stop(OUTCOME_INVALID, "invalid_value", name)
+            text = sanitize_text(raw)
+            if not text:
+                continue
+            if len(text) > limits[name]:
+                raise _Stop(OUTCOME_INVALID, "too_long", name)
+            if code := refusal_code(text):
+                raise _Stop(OUTCOME_REFUSED, code, name)
+            clean[name] = text
+        if "value_as_said" not in clean and "when_iso" not in clean:
+            raise _Stop(OUTCOME_INVALID, "missing_field", "value_as_said")
+        if "unit_as_said" in clean and "value_as_said" not in clean:
+            raise _Stop(OUTCOME_INVALID, "missing_field", "value_as_said")
+        if "value_as_said" in clean:
+            _apply_value(out, clean, code_row)
+        if "when_iso" in clean:
+            eff, precision, _source = _resolve_date(None, clean["when_iso"], ctx)
+            out.effective_date, out.date_precision = eff, precision
+    except _Stop as stop:
+        return _stopped(None, None, stop)
+    out.text = {}
+    return out

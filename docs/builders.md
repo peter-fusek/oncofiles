@@ -47,7 +47,6 @@ These actions change who can reach the records, or remove them. No tool on the c
 | Connect a Google Drive folder | a person, signed in, in the dashboard |
 | Disconnect Google Drive | a person, signed in, in the dashboard |
 | Erase a patient's data | the maintainer, on the person's request |
-| Confirm or correct a record an assistant entered | nobody yet: the record stays marked as entered by the assistant, not verified |
 
 Tools that write say `read-only: no` in the reference, and most clients ask before running them. An entry an assistant adds stays unverified.
 
