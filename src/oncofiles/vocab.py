@@ -1098,6 +1098,8 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "export": ("Export údajov", "Data export"),
         "chat_turn": ("Otázka v chate", "Chat question"),
         "inbound_mail_filed": ("Zaradený e-mail s dokumentmi", "E-mail with documents filed"),
+        "health_facts_save": ("Uložené zdravotné údaje z rozhovoru", "Health facts saved"),
+        "health_facts_summary": ("Súhrn záznamu pre asistenta", "Record summary for an assistant"),
     },
     "llm_caller": {
         "ocr_ingest": ("Prepis strany (OCR)", "Page transcription (OCR)"),
@@ -1131,6 +1133,9 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "consent_shown": ("Zobrazený súhlas", "Consent page shown"),
         "consent_accepted": ("Potvrdený súhlas", "Consent accepted"),
         "grant_issued": ("Vydaný prístup", "Grant issued"),
+        "health_fact_stored": ("Uložený zdravotný údaj", "Health fact stored"),
+        "health_fact_needs_info": ("Zdravotný údaj potrebuje doplniť", "Health fact needs info"),
+        "health_fact_refused": ("Odmietnutý zdravotný údaj", "Health fact refused"),
     },
     "discovery_class": {
         "claude": ("Claude", "Claude"),

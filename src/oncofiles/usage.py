@@ -17,7 +17,9 @@ Signals (``SIGNALS``, vocab domain ``usage_signal``):
 * ``upload_file``: one file stored by ``/api/upload``;
 * ``export``: one ZIP export started (``/api/patient-export``);
 * ``chat_turn``: one dashboard chat turn accepted (``/api/chat``);
-* ``inbound_mail_filed``: one e-mail whose files were filed for the patient.
+* ``inbound_mail_filed``: one e-mail whose files were filed for the patient;
+* ``health_facts_save`` / ``health_facts_summary``: one MCP save / summary of
+  health facts by the record's owner (#1560).
 
 The dashboard signals are counted only for the patient's own caregiver
 signed in to the dashboard (``server._note_dashboard_usage``): an admin's
@@ -44,6 +46,8 @@ SIGNALS = (
     "export",
     "chat_turn",
     "inbound_mail_filed",
+    "health_facts_save",
+    "health_facts_summary",
 )
 DASHBOARD_SIGNALS = SIGNALS[:6]
 

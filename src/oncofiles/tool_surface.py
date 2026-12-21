@@ -124,6 +124,13 @@ USER_TOOLS: frozenset[str] = frozenset(
         "artifact_get",
         "artifact_add_version",
         "artifact_archive",
+        # health facts said in a conversation (#1560; hidden while
+        # HEALTH_FACTS_ENABLED is off and from accounts off its allowlist,
+        # FEATURE_GATED_TOOLS)
+        "health_facts_preview",
+        "health_facts_save",
+        "health_record_summary",
+        "health_facts_retract",
         # clinical records
         "add_clinical_record",
         "add_clinical_record_note",
@@ -336,6 +343,27 @@ FEATURE_GATED_TOOLS: dict[str, Callable[[], bool]] = {
 }
 
 
+def _health_facts_visible() -> bool:
+    from oncofiles.health_facts import surface_visible
+
+    return surface_visible()
+
+
+# #1560: the health-facts tools; their gate also sees the verified caller (the
+# account allowlist) and keeps them out of the anonymous catalogue
+FEATURE_GATED_TOOLS.update(
+    {
+        name: _health_facts_visible
+        for name in (
+            "health_facts_preview",
+            "health_facts_save",
+            "health_record_summary",
+            "health_facts_retract",
+        )
+    }
+)
+
+
 def feature_hidden(name: str) -> bool:
     gate = FEATURE_GATED_TOOLS.get(name)
     return gate is not None and not gate()
@@ -400,6 +428,10 @@ USER_TOOL_TITLES: dict[str, str] = {
     "get_related_documents": "Related documents",
     "get_treatment_event": "Get a treatment event",
     "gmail_auth_enable": "Connect Gmail",
+    "health_facts_preview": "Preview health facts before saving",
+    "health_facts_retract": "Withdraw saved health facts",
+    "health_facts_save": "Save health facts from this conversation",
+    "health_record_summary": "Summary of my health record",
     "imaging_overview": "Imaging examinations overview",
     "integration_status": "Connected services",
     "list_clinical_record_notes": "List notes of a clinical record",

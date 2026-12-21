@@ -267,6 +267,19 @@ def _note_channel(signal: str, redirect_uris) -> None:
         pass
 
 
+# #1560: the OAuth grant family of the verified token (``grant_uuid``, the
+# same across refresh rotation), set by verify_token; '' for every other path.
+# The health-facts tools key their idempotency on a keyed hash of it.
+_verified_grant_uuid: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "verified_grant_uuid", default=""
+)
+
+
+def caller_grant_uuid() -> str:
+    """The current call's OAuth grant uuid, or ''."""
+    return _verified_grant_uuid.get()
+
+
 def caller_client_kind(transport: str = "") -> str:
     """The current call's MCP client kind; ``stdio`` without a token on stdio, else ''."""
     kind = _verified_client_kind.get()
@@ -636,6 +649,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         _verified_client_kind.set("")
         _verified_viewer_grants.set(())
         _verified_builder_key.set(None)
+        _verified_grant_uuid.set("")
 
         # 0. Builder keys (#1386): anything in the ofk_ family takes this path
         # only; every refusal (bad shape or checksum, test key, unknown,
@@ -688,6 +702,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                     logger.info("MCP OAuth token refused: code=grant_revoked")
                     return None
             _verified_auth_method.set("oauth")
+            _verified_grant_uuid.set(str((row or {}).get("grant_uuid") or ""))
             client = self.clients.get(result.client_id)
             _verified_client_kind.set(
                 client_kind_for_redirects(getattr(client, "redirect_uris", None))

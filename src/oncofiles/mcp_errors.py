@@ -408,6 +408,14 @@ REASONS: dict[str, ErrorCode] = {
     # #1559: chat tidy refusals (nothing of the item is kept)
     "insurance_number": E.INVALID_PARAMETER,
     "credential_in_text": E.INVALID_PARAMETER,
+    # #1560 health facts tools (chat_store.ChatStoreError codes + gating)
+    "feature_not_enabled_for_account": E.FEATURE_DISABLED,
+    "too_many_items": E.INVALID_PARAMETER,
+    "invalid_item": E.INVALID_PARAMETER,
+    "external_id_reused": E.PRECONDITION_FAILED,
+    "live_cap_reached": E.QUOTA_EXCEEDED,
+    "not_retractable": E.NOT_PERMITTED,
+    "storage_key_missing": E.TEMPORARILY_UNAVAILABLE,
 }
 
 _REASON_SHAPE = re.compile(r"[a-z][a-z0-9_]{0,48}")

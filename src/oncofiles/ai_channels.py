@@ -17,6 +17,10 @@ Signals (``SIGNALS``), each counted by a class code (``CLASSES``):
   kind. Abandoned = shown minus accepted of the same day (read time only).
 * ``grant_issued``: an authorization code exchanged for a token pair, by
   client kind.
+* ``health_fact_stored`` / ``health_fact_needs_info`` / ``health_fact_refused``:
+  one item of a ``health_facts_save`` call by its outcome (stored, duplicate
+  or replayed / a needs_info question / refused or invalid), by client kind
+  (#1560).
 
 Aggregation in memory keyed by (UTC day, signal, class). :func:`record` never
 raises. The lifespan loop ``discovery_flush`` (every ``FLUSH_INTERVAL_S``) and
@@ -49,6 +53,9 @@ SIGNALS: tuple[str, ...] = (
     "consent_shown",
     "consent_accepted",
     "grant_issued",
+    "health_fact_stored",
+    "health_fact_needs_info",
+    "health_fact_refused",
 )
 # ``persistent_oauth.client_kind_for_redirects`` answers one of these.
 CLIENT_KINDS: tuple[str, ...] = ("claude", "chatgpt", "loopback", "other")

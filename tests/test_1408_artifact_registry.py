@@ -162,7 +162,10 @@ def test_switch_off_hides_the_tools_from_tools_list(monkeypatch):
 
 
 def test_gated_tools_are_exactly_the_registry_tools():
-    assert set(FEATURE_GATED_TOOLS) == tools.ARTIFACT_TOOLS
+    from oncofiles.health_facts import TOOLS as HEALTH_FACTS_TOOLS
+
+    # #1560: the health-facts tools are gated too (their own switch)
+    assert set(FEATURE_GATED_TOOLS) == tools.ARTIFACT_TOOLS | set(HEALTH_FACTS_TOOLS)
 
 
 # ── register / list / get ─────────────────────────────────────────────────

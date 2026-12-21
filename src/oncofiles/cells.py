@@ -171,6 +171,8 @@ PLAY_READ_TOOLS: frozenset[str] = frozenset(
         "get_preventive_care_status",
         "get_related_documents",
         "get_treatment_event",
+        "health_facts_preview",
+        "health_record_summary",
         "imaging_overview",
         "list_clinical_record_notes",
         "list_clinical_records",
@@ -182,6 +184,13 @@ PLAY_READ_TOOLS: frozenset[str] = frozenset(
         "timeline",
         "visit_brief",
     }
+)
+
+# Answered by the demo, yet NOT viewer tools (sharing.VIEWER_TOOLS): the health
+# facts preview and summary (#1560) are the record owner's in production; the
+# demo answers them on its one invented record.
+PLAY_READ_NOT_VIEWER_TOOLS: frozenset[str] = frozenset(
+    {"health_facts_preview", "health_record_summary"}
 )
 
 # Credential / grant tables a play DB must hold no row of (checked at start).
