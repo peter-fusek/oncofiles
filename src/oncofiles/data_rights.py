@@ -284,6 +284,7 @@ NOT_PATIENT_DATA: dict[str, str] = {
     "exercise_codes": "shared vocabulary of exercises (#1353), seeded by migrations",
     "mcp_oauth_clients": "registered MCP OAuth apps",
     "mcp_oauth_tokens": "MCP connector tokens of a Google account, not of a patient",
+    "mcp_oauth_revocations": "revoked MCP grants / accounts (credential state, #1557)",
     "newsletter_subscribers": "waitlist addresses, per e-mail, not per patient",
     "llm_usage_system_daily": "local-model call counts that belong to no patient (#1423)",
     "session_revocations": "dashboard logout denylist",

@@ -13,7 +13,9 @@ connection), in the ``local_only_task`` zone ``inbound_queue``:
    old pending items, the purge (encrypted files after the 30-day trash;
    approved copies only with ``QUARANTINE_PURGE_APPROVED``) and the digests;
 4. ``sharing.retry_deferred_mails``: #1173 invitation mails still owed
-   (global per-address budget full or the relay refused), until expiry.
+   (global per-address budget full or the relay refused), until expiry;
+5. ``connected_assistants.send_due_grant_notices``: #1557 "an assistant
+   connected" notices (only with ``OAUTH_GRANT_NOTICE_ENABLED``).
 
 It was an APScheduler job, which never starts in production
 (``SYNC_ENABLED=false``, #784), so none of the above ran there except through
@@ -60,6 +62,8 @@ def summarize(c: dict[str, int]) -> dict[str, int]:
     }
     if c.get("sharing_retry_sent"):  # #1173, only when a mail went
         out["invitation_mails_retried"] = c["sharing_retry_sent"]
+    if c.get("grant_notice_sent"):  # #1557, only when a mail went
+        out["grant_notices_sent"] = c["grant_notice_sent"]
     return out
 
 
@@ -78,6 +82,12 @@ async def inbound_iteration(db, semaphore: asyncio.Semaphore):
         for key, value in (await sharing.retry_deferred_mails(db)).items():
             if value:
                 counts[f"sharing_{key}"] += value
+        # #1557: new-grant notices of AI assistants (OAUTH_GRANT_NOTICE_ENABLED)
+        from oncofiles import connected_assistants
+
+        for key, value in (await connected_assistants.send_due_grant_notices(db)).items():
+            if value:
+                counts[f"grant_notice_{key}"] += value
         return counts
 
 

@@ -209,6 +209,7 @@ TABLES: dict[str, tuple[str, str]] = {
     "patient_tokens": (_A, "patient bearer token hashes (credential)"),
     "mcp_oauth_clients": (_A, "registered MCP OAuth apps"),
     "mcp_oauth_tokens": (_A, "MCP connector token digests (credential)"),
+    "mcp_oauth_revocations": (_A, "MCP grant revocation tombstones (credential, #1557)"),
     "newsletter_subscribers": (_A, "waitlist addresses"),
     # ── operational ──────────────────────────────────────────────────────
     "inbound_jobs": (_O, "durable inbound mail queue (#952); done rows kept"),

@@ -104,7 +104,7 @@ is the one source, not repeated here.
   AES-GCM sealed, pull checkpoints; disconnect = status + sealed tokens
   cleared, row and measurements kept), and the
   credentials `oauth_tokens`,
-  `patient_tokens`, `mcp_oauth_clients`, `mcp_oauth_tokens`, plus
+  `patient_tokens`, `mcp_oauth_clients`, `mcp_oauth_tokens`, `mcp_oauth_revocations`, plus
   `newsletter_subscribers`.
 - **`operational`**: `inbound_jobs` (durable mail queue #952; no row deleted
   yet, a lifecycle entry is a maintainer TODO), `inbound_claimed_jobs`,
