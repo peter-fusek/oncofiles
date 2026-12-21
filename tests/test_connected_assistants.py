@@ -174,7 +174,7 @@ async def test_list_shows_only_the_accounts_grants_without_secrets(db, provider)
     assert by_kind["claude"]["last_used_at"] is None
     assert set(by_kind["claude"]) == {
         "grant_id", "client_kind", "client_name", "client_name_source",
-        "connected_at", "last_used_at", "scopes",
+        "connected_at", "last_used_at", "last_used_known", "scopes",
     }  # fmt: skip
     blob = json.dumps(grants)
     for tok in (tok_claude, tok_gpt, tok_other):

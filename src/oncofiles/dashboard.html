@@ -600,8 +600,9 @@
  <p class="section-lead" data-sk="AI asistenti (Claude, ChatGPT, aplikácie na vašom počítači), ktorým ste cez prihlásenie povolili prístup k vašim záznamom. Platí to pre celý váš účet, nie len pre tohto pacienta. Asistenta, ktorého nepoznáte alebo nepoužívate, odpojte: pri ďalšej požiadavke už nič neprečíta." data-en="AI assistants (Claude, ChatGPT, apps on your computer) you allowed to access your records by signing in. This applies to your whole account, not only to this patient. Disconnect an assistant you do not recognise or no longer use: its next request reads nothing.">AI asistenti (Claude, ChatGPT, aplikácie na vašom počítači), ktorým ste cez prihlásenie povolili prístup k vašim záznamom. Platí to pre celý váš účet, nie len pre tohto pacienta. Asistenta, ktorého nepoznáte alebo nepoužívate, odpojte: pri ďalšej požiadavke už nič neprečíta.</p>
  <div id="assistants-list" class="members-list"></div>
  <div class="inbound-actions" id="assistants-all-row" hidden>
- <button type="button" class="copy-btn" id="assistants-revoke-all-btn" data-action="revokeAllAssistants|@this" data-sk="Odpojiť všetkých" data-en="Sign out all assistants">Odpojiť všetkých</button>
+ <button type="button" class="copy-btn assistant-revoke assistant-revoke-all" id="assistants-revoke-all-btn" data-arm-key="all" data-action="revokeAllAssistants|@this" data-sk="Odpojiť všetkých" data-en="Sign out all assistants">Odpojiť všetkých</button>
  </div>
+ <p class="inbound-terms assistants-orphan-note" data-sk="Odpojenie v Claude.ai alebo ChatGPT tu prístup nezruší: asistenta odpojte aj tu." data-en="Disconnecting in Claude.ai or ChatGPT does not remove access here: disconnect the assistant here too.">Odpojenie v Claude.ai alebo ChatGPT tu prístup nezruší: asistenta odpojte aj tu.</p>
  <p class="inbound-terms" data-sk="Názov v úvodzovkách si zadala sama aplikácia; Zdravomat ho neoveruje." data-en="The name in quotes was supplied by the app itself; Oncofiles does not check it.">Názov v úvodzovkách si zadala sama aplikácia; Zdravomat ho neoveruje.</p>
  <p id="assistants-status" class="inbound-status" role="status" hidden></p>
  </section>

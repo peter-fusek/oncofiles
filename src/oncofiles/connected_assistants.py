@@ -9,7 +9,8 @@ digest.
 
 - :func:`list_grants`: the account's live grants (client kind from the
   registered redirect URIs, the client name *as supplied by the app*,
-  connected at, last used at, scopes).
+  connected at, last used at, whether a missing last use is only
+  unknown (connected before migration 145 started tracking it), scopes).
 - :func:`revoke_grant` / :func:`revoke_all`: soft revoke. Every row of the
   grant gets ``revoked_at``; a revoked row never verifies, never refreshes and
   is not restored at startup (``persistent_oauth``). Rows are marked, never
@@ -149,10 +150,51 @@ async def _grants(db, email: str) -> dict[str, list[dict]]:
     return by_grant
 
 
+TRACKING_MIGRATION = "145_mcp_oauth_grants"
+
+
+def _instant(value: object) -> datetime | None:
+    """An ISO-8601 instant, or SQLite's ``YYYY-MM-DD HH:MM:SS`` (UTC)."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip().replace(" ", "T", 1)
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+async def _tracking_start(db) -> datetime | None:
+    """When ``last_used_at`` started to be recorded (migration 145 applied)."""
+    try:
+        async with db.db.execute(
+            "SELECT applied_at FROM schema_migrations WHERE version = ?",
+            (TRACKING_MIGRATION,),
+        ) as cursor:
+            row = await cursor.fetchone()
+    except Exception as exc:  # no tracking table: nothing to say
+        logger.debug("tracking start unavailable (%s)", type(exc).__name__)
+        return None
+    return _instant(row["applied_at"]) if row else None
+
+
+def _last_use_known(connected_at: object, last_used_at: object, start: datetime | None) -> bool:
+    """False only for a grant never seen in use that was connected before
+    tracking started: it may well have been used, we just cannot tell."""
+    if last_used_at or start is None:
+        return True
+    connected = _instant(connected_at)
+    return connected is None or connected >= start
+
+
 async def list_grants(db, email: str) -> list[dict]:
     """The account's live grants, newest first (see the module docstring)."""
     now = time.time()
     by_grant = await _grants(db, email)
+    tracking_start = await _tracking_start(db)
     live = {g: rs for g, rs in by_grant.items() if any(_live(r, now) for r in rs)}
     clients = await _client_info(db, {r["client_id"] for rs in live.values() for r in rs})
     out = []
@@ -164,14 +206,18 @@ async def list_grants(db, email: str) -> list[dict]:
         except (TypeError, ValueError):
             scopes = []
         used = [r["last_used_at"] for r in rs if r["last_used_at"]]
+        connected_at = min((r["granted_at"] or r["created_at"]) for r in rs)
+        last_used_at = max(used) if used else None
         out.append(
             {
                 "grant_id": grant_id,
                 "client_kind": client_kind_for_redirects(info.get("redirect_uris")),
                 "client_name": _supplied_name(info),
                 "client_name_source": "supplied_by_app",
-                "connected_at": min((r["granted_at"] or r["created_at"]) for r in rs),
-                "last_used_at": max(used) if used else None,
+                "connected_at": connected_at,
+                "last_used_at": last_used_at,
+                # False: connected before last use was tracked, never seen since.
+                "last_used_known": _last_use_known(connected_at, last_used_at, tracking_start),
                 "scopes": [s for s in scopes if isinstance(s, str)],
             }
         )
