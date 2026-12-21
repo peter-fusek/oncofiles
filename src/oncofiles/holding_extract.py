@@ -198,6 +198,10 @@ def lm_busy(now_mono: float | None = None) -> str | None:
     now_mono = time.monotonic() if now_mono is None else now_mono
     if llm_lanes.interactive_active():
         return "interactive_chat"  # #1021: a person is chatting; the trial reader waits
+    from oncofiles.curated import quiet_window
+
+    if quiet_window.active():
+        return quiet_window.REASON  # infra holds the local model for itself
     if curated.run_active():
         return "curated_run_active"
     if any(j.get("state") == "running" for j in curated._reocr_jobs.values()):

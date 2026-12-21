@@ -1563,6 +1563,12 @@ async def continuous_round(
     queued = [p for p in pids if p in found and p in _onboarding and p != active]
     order = first + steady + queued
     progressed_any = False
+    from oncofiles.curated import quiet_window
+
+    if order and quiet_window.active():  # infra holds the local model: probe only
+        logger.info("curated auto: %d patient(s) wait (%s)", len(order), quiet_window.REASON)
+        _refresh_onboarding_stats()
+        return False
     for pid in order:  # phase 2: turns (queued onboarding patients log "onboarding_queue")
         if _stopping.is_set():
             break
@@ -1586,8 +1592,10 @@ def scheduling_detail() -> dict:
     """Operator/admin view of the fair scheduler (ids and counts only)."""
     budget, min_pending = scheduling_settings()
     from oncofiles import config
+    from oncofiles.curated import quiet_window
 
     return {
+        "quiet_window": quiet_window.state(),
         "onboarding_active": _onboarding_active,
         "onboarding_queue": onboarding_queue(),
         "onboarding_min_pending": min_pending,
@@ -1793,6 +1801,30 @@ async def _nightly_sweep(db, pids: list[str], *, max_runs: int, reuse_preview: b
     return deferred
 
 
+def nightly_slot(
+    *, enabled: bool, due: bool, daily: bool, slot: str, last_night: str | None,
+    held_night: str | None, quiet: bool, in_grace: bool,
+) -> tuple[str | None, str | None]:  # fmt: skip
+    """``(slot to sweep now or None, held slot)`` of one loop iteration.
+
+    A daily sweep whose slot falls inside the quiet window
+    (``curated.quiet_window``) is held and runs once the window has ended, the
+    same night or later; hourly mode simply skips the quiet hours."""
+    if not enabled:
+        return None, held_night
+    if quiet:
+        if due and daily and last_night != slot:
+            return None, slot
+        return None, held_night
+    if in_grace:
+        return None, held_night
+    if due and last_night != slot:
+        return slot, None
+    if held_night and held_night != last_night:
+        return held_night, None
+    return None, None
+
+
 async def curated_nightly_loop(
     db,
     *,
@@ -1818,8 +1850,11 @@ async def curated_nightly_loop(
     """
     from zoneinfo import ZoneInfo
 
+    from oncofiles.curated import quiet_window
+
     tz = ZoneInfo("Europe/Bratislava")
     last_night: str | None = None
+    held_night: str | None = None  # a nightly slot that fell inside the quiet window
     try:
         if n := await db.mark_interrupted_curated_runs():
             logger.warning("curated: marked %d run(s) interrupted by the last restart", n)
@@ -1842,8 +1877,18 @@ async def curated_nightly_loop(
             now = datetime.now(tz)
             slot = now.strftime("%Y-%m-%d") if hour is not None else now.strftime("%Y-%m-%dT%H")
             due = hour is None or now.hour == hour
-            if enabled and due and last_night != slot and not in_grace:
-                last_night = slot
+            quiet = quiet_window.active()
+            run_slot, held = nightly_slot(
+                enabled=enabled, due=due, daily=hour is not None, slot=slot,
+                last_night=last_night, held_night=held_night, quiet=quiet, in_grace=in_grace,
+            )  # fmt: skip
+            if held and held != held_night:
+                logger.info("curated nightly: held until the %s ends", quiet_window.REASON)
+            held_night = held
+            if quiet:
+                pass  # no sweep, no retry, no continuous turn inside the window
+            elif run_slot is not None:
+                last_night = run_slot
                 _end_nightly_retry(None)  # a new night starts clean
                 deferred = await _nightly_sweep(
                     db,
@@ -5829,6 +5874,11 @@ async def auto_extract_pass(db) -> Counter:
         return counts
     if _stopping.is_set():
         counts["stopped"] += 1
+        return counts
+    from oncofiles.curated import quiet_window
+
+    if quiet_window.active():  # no state row is written: no attempt, no backoff
+        counts[quiet_window.REASON] += 1
         return counts
     patient_ids = None
     if cfg.patients:
