@@ -603,11 +603,14 @@ def test_zero_llm_usage(monkeypatch):
     def boom(*a, **k):
         raise AssertionError("llm_usage.record called")
 
-    monkeypatch.setattr(llm_usage, "record", boom)
-    before = llm_usage.export_rows()
+    calls: list = []
+    monkeypatch.setattr(llm_usage, "record", lambda *a, **k: calls.append(a))
+    from oncofiles.curated import llm
+
+    monkeypatch.setattr(llm, "chat", boom)
     for case in CASES:
         _run(case)
-    assert llm_usage.export_rows() == before
+    assert calls == []  # no local-model call was recorded
 
 
 def test_p95_under_300_ms_per_twenty_items():
