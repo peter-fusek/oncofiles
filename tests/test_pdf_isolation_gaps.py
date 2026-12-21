@@ -364,7 +364,8 @@ def test_cut_refuses_a_range_outside_the_document(isolated):
 def test_the_parent_stops_reading_at_the_cap(isolated, monkeypatch):
     data = _pdf(pages=3)
     assert len(pdf_child.run("render", data)["pngs"]) == 3  # normal answer unchanged
-    monkeypatch.setattr(pdf_child, "MAX_OUTPUT_BYTES", 200)  # the parent's copy only
+    real_read = pdf_child._read_capped  # the parent's read only: the child keeps its cap
+    monkeypatch.setattr(pdf_child, "_read_capped", lambda stream, _cap: real_read(stream, 200))
     with pytest.raises(pdf_child.IsolatedRenderError) as exc:
         pdf_child.run("render", data)
     assert exc.value.code == "output_too_large"
@@ -374,13 +375,15 @@ def test_the_parent_stops_reading_at_the_cap(isolated, monkeypatch):
 
 def test_the_child_refuses_to_write_more_than_the_cap(monkeypatch):
     class _Stdin:
-        buffer = io.BytesIO(json.dumps({"op": "render"}).encode() + b"\n" + _pdf(pages=2))
+        buffer = io.BytesIO(
+            json.dumps({"op": "render", "cap": 200}).encode() + b"\n" + _pdf(pages=2)
+        )
 
     written = io.StringIO()
     monkeypatch.setattr(sys, "stdin", _Stdin)
     monkeypatch.setattr(sys, "stdout", written)
-    monkeypatch.setattr(pdf_child, "_limits", lambda: None)
-    monkeypatch.setattr(pdf_child, "MAX_OUTPUT_BYTES", 200)
+    monkeypatch.setattr(pdf_child, "_limits", lambda *_a: None)
+    monkeypatch.setattr(sys, "argv", ["pdf_child"])
     assert pdf_child.main() == 0
     assert json.loads(written.getvalue()) == {"error": "output_too_large"}
 
