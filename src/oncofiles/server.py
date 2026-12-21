@@ -13769,6 +13769,11 @@ def main() -> None:
             known = getattr(auth, "knows_access_token", None)
             return bool(known is not None and known(token))
 
+        _limiter_verifiers = {
+            "session_verifier": _quiet_session_verifier,
+            "token_verifier": _quiet_token_verifier,
+        }
+
         mcp.run(
             transport=MCP_TRANSPORT,
             host=MCP_HOST,
@@ -13817,11 +13822,7 @@ def main() -> None:
                 # A live MCP OAuth token is trusted from its first request (the
                 # provider's in-memory map, no DB); any other bearer is counted
                 # by client address until /mcp has answered it 2xx.
-                Middleware(
-                    RateLimitMiddleware,
-                    session_verifier=_quiet_session_verifier,
-                    token_verifier=_quiet_token_verifier,
-                ),
+                Middleware(RateLimitMiddleware, **_limiter_verifiers),
                 # #478/#898: consent + binding for /authorize. INSIDE the rate
                 # limiter (auth class, incl. /authorize/consent), so its early
                 # returns (consent page, refusals) are throttled too, and still

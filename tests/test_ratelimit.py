@@ -620,9 +620,10 @@ def test_registered_in_server_main_with_session_verifier():
 
     src = inspect.getsource(server.main)
     flat = " ".join(src.split())
+    assert "Middleware(RateLimitMiddleware, **_limiter_verifiers)" in src
     assert (
-        "Middleware( RateLimitMiddleware, session_verifier=_quiet_session_verifier,"
-        " token_verifier=_quiet_token_verifier, )"
+        '_limiter_verifiers = { "session_verifier": _quiet_session_verifier,'
+        ' "token_verifier": _quiet_token_verifier, }'
     ) in flat
     assert "_verify_session_token(token, log=False)" in src
     # the token lookup is the provider's in-memory one (no DB, no log)
