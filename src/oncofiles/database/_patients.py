@@ -118,6 +118,7 @@ class PatientsMixin:
         consent_by_admin: bool = False,
         consent_kind: str = "wizard",
         trial: dict[str, str] | None = None,
+        signup_limit: int | None = None,
     ) -> Patient:
         """Create a new patient.
 
@@ -133,7 +134,15 @@ class PatientsMixin:
         (#950 phase 2). ``trial`` (``sender_hash``, ``source``,
         ``trial_ends_at``) also writes the ``trial_accounts`` row in the same
         transaction, so a welcome@ trial patient never exists without it.
+
+        ``signup_limit`` (#1555, from ``capacity_limits.signup_limit``): the
+        patient row is inserted only while fewer than that many patients were
+        created in the rolling 24 hours, in ONE conditional statement (so two
+        containers cannot both take the last slot); otherwise nothing is
+        written and ``capacity_limits.SignupCapacityError`` is raised. None =
+        no cap (the default).
         """
+        from oncofiles import capacity_limits
         from oncofiles.patient_consent import CONSENT_KINDS
 
         if consent_kind not in CONSENT_KINDS:
@@ -158,22 +167,32 @@ class PatientsMixin:
         # `patients.profile` (migration 039) is deliberately not written: it is a
         # legacy, unused column (#824). The patient type lives only in
         # `patient_context.patient_type`.
-        async with self.db.execute(
-            """INSERT INTO patients
+        values = (
+            pid,
+            slug,
+            patient.display_name,
+            patient.caregiver_email,
+            patient.diagnosis_summary,
+            int(patient.is_active),
+            patient.preferred_lang,
+        )
+        columns = """INSERT INTO patients
                (patient_id, slug, display_name, caregiver_email, diagnosis_summary,
-                is_active, preferred_lang)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (
-                pid,
-                slug,
-                patient.display_name,
-                patient.caregiver_email,
-                patient.diagnosis_summary,
-                int(patient.is_active),
-                patient.preferred_lang,
-            ),
-        ):
-            pass
+                is_active, preferred_lang)"""
+        if signup_limit is None:
+            async with self.db.execute(f"{columns} VALUES (?, ?, ?, ?, ?, ?, ?)", values):
+                pass
+        else:
+            since = capacity_limits.window_start()
+            async with self.db.execute(
+                f"""{columns} SELECT ?, ?, ?, ?, ?, ?, ?
+                   WHERE (SELECT COUNT(*) FROM patients WHERE created_at >= ?) < ?""",
+                (*values, since, int(signup_limit)),
+            ) as cursor:
+                inserted = cursor.rowcount
+            if not inserted:  # nothing was written
+                capacity_limits.note_refused("signup")
+                raise capacity_limits.SignupCapacityError()
         if consent_version:
             try:
                 await self.db.execute(
@@ -203,7 +222,22 @@ class PatientsMixin:
                 await self.db.rollback()  # no trial patient without its trial row
                 raise
         await self.db.commit()
+        if signup_limit is not None:
+            try:
+                count = await self.count_patients_created_since(capacity_limits.window_start())
+                capacity_limits.note_count("signup", count, capacity_limits.signup_daily_max())
+            except Exception:
+                capacity_limits.note_count_failed("signup")
         return (await self.get_patient(pid)) or patient
+
+    async def count_patients_created_since(self, since: str) -> int:
+        """Patient rows created at or after ``since`` (``created_at`` text), any
+        state: the #1555 sign-up budget's window."""
+        async with self.db.execute(
+            "SELECT COUNT(*) FROM patients WHERE created_at >= ?", (since,)
+        ) as cursor:
+            row = await cursor.fetchone()
+        return int(row[0] or 0)
 
     async def count_patients_created_by(self, *, caller_hash: str, since: str | None = None) -> int:
         """Patients whose creation consent was given by this keyed caller hash

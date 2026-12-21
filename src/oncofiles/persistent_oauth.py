@@ -44,7 +44,7 @@ from mcp.server.auth.provider import (
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyHttpUrl
 
-from oncofiles import oauth_cleanup_sql
+from oncofiles import oauth_cleanup_sql, oauth_client_sql
 from oncofiles.constants import NO_PATIENT_ACCESS_SENTINEL
 
 if TYPE_CHECKING:
@@ -541,6 +541,42 @@ def _email_matches_caregiver(email: str, caregiver_email: str | None) -> bool:
         return False
     canon = canonical_email(email)
     return any(is_gmail(e) and canonical_email(e) == canon for e in caregiver_email.split(","))
+
+
+# #1555: the newest client rows of the window the dedupe compares against.
+DEDUPE_SCAN_LIMIT = 1000
+# The SDK's RegistrationError takes only RFC 7591 codes; the capacity refusal
+# rides in the description and ``register_guard`` answers it as 429 with
+# ``error: registration_capacity`` (without the guard it is still a 400).
+REGISTRATION_CAPACITY_DESCRIPTION = (
+    "registration_capacity: the daily client registration capacity is reached; retry later"
+)
+
+
+class RegistrationCapacityError(RegistrationError):
+    """``DCR_REGISTRATION_DAILY_MAX`` is reached (#1555)."""
+
+    def __init__(self) -> None:
+        super().__init__("invalid_client_metadata", REGISTRATION_CAPACITY_DESCRIPTION)
+
+
+_CREDENTIAL_FIELDS = frozenset(
+    {"client_id", "client_id_issued_at", "client_secret", "client_secret_expires_at"}
+)
+
+
+def _is_public_client(info: OAuthClientInformationFull) -> bool:
+    """#1555 dedupe guard: no client secret and auth method ``none``."""
+    return info.token_endpoint_auth_method == "none" and not info.client_secret
+
+
+def _registration_key(info: OAuthClientInformationFull) -> str:
+    """The registered metadata without the minted credentials, redirect URIs
+    as a sorted set of normalised URIs: equal keys = an identical registration."""
+    data = info.model_dump(mode="json", exclude=set(_CREDENTIAL_FIELDS))
+    uris = data.get("redirect_uris") or []
+    data["redirect_uris"] = sorted({normalize_redirect_uri(str(u)) for u in uris})
+    return json.dumps(data, sort_keys=True, separators=(",", ":"))
 
 
 class PersistentOAuthProvider(InMemoryOAuthProvider):
@@ -1040,8 +1076,105 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                 "client_name must be plain ASCII (letters, digits, basic punctuation, "
                 "at most 64 characters) and must not name a first party this client is not",
             )
+        # #1555: an identical registration within 24 h reuses that client
+        # (DCR_DEDUPE_ENABLED), and DCR_REGISTRATION_DAILY_MAX caps new rows.
+        from oncofiles import capacity_limits
+
+        if capacity_limits.dcr_dedupe_enabled() and await self._reuse_identical_client(client_info):
+            capacity_limits.note_dcr_deduped()
+            return
+        cap = capacity_limits.dcr_daily_max()
+        if cap is not None and self._db:
+            await self._persist_client_capped(client_info, cap)
+            await super().register_client(client_info)
+            return
         await super().register_client(client_info)
         await self._persist_client(client_info)
+
+    async def _reuse_identical_client(self, client_info: OAuthClientInformationFull) -> bool:
+        """#1555 dedupe: a client registered within the window whose metadata
+        (redirect URI set, client name, auth method, grants, scope …; so also
+        the client kind, which follows from the redirect URIs) equals this
+        request's. When found, ``client_info`` (the very object the SDK
+        handler answers with) takes its id and credentials, it is put into
+        memory and no new row is written. Read from the DB, so a client
+        registered by the other container of a rolling deploy counts too.
+        A DB error, or no DB, means no dedupe (a new client, as before).
+
+        Only PUBLIC clients are deduped (``token_endpoint_auth_method ==
+        "none"`` and no secret, on the request AND the stored row): DCR is
+        open and the vendor callbacks are public, so handing a stored
+        client_secret to an anonymous registrant with identical metadata
+        would disclose another client's secret."""
+        if not self._db or not _is_public_client(client_info):
+            return False  # a confidential client always gets its own secret
+        key = _registration_key(client_info)
+        now = int(time.time())
+        try:
+            async with self._db.db.execute(
+                "SELECT client_id, client_info_json FROM mcp_oauth_clients "
+                f"WHERE {oauth_client_sql.REGISTERED_SINCE_WHERE} "
+                "ORDER BY created_at DESC LIMIT ?",
+                (oauth_client_sql.window_start(datetime.now(UTC)), DEDUPE_SCAN_LIMIT),
+            ) as cursor:
+                rows = await cursor.fetchall()
+        except Exception as exc:
+            logger.warning("MCP OAuth register: dedupe lookup failed (%s)", type(exc).__name__)
+            return False
+        for row in rows:
+            try:
+                existing = OAuthClientInformationFull.model_validate_json(row["client_info_json"])
+            except Exception:
+                continue
+            expires = existing.client_secret_expires_at
+            if (expires and expires < now) or not _is_public_client(existing):
+                continue
+            if _registration_key(existing) != key:
+                continue
+            for field in (
+                "client_id",
+                "client_id_issued_at",
+                "client_secret",
+                "client_secret_expires_at",
+            ):
+                setattr(client_info, field, getattr(existing, field))
+            self.clients[existing.client_id] = existing
+            logger.info("MCP OAuth register: identical registration reused (dedupe)")
+            return True
+        return False
+
+    async def _persist_client_capped(
+        self, client_info: OAuthClientInformationFull, cap: int
+    ) -> None:
+        """Insert the client row only while the rolling-window count is under
+        ``cap`` (ONE conditional statement, so it holds across containers).
+        Over the cap, or when the count cannot be read (fail closed), raise
+        ``RegistrationCapacityError``; nothing is written or kept in memory."""
+        from oncofiles import capacity_limits
+
+        start = oauth_client_sql.window_start(datetime.now(UTC))
+        try:
+            async with self._db.db.execute(
+                oauth_client_sql.CAPPED_INSERT_SQL,
+                (client_info.client_id, client_info.model_dump_json(), start, int(cap)),
+            ) as cursor:
+                inserted = cursor.rowcount
+            await self._db.db.commit()
+            async with self._db.db.execute(
+                "SELECT COUNT(*) FROM mcp_oauth_clients "
+                f"WHERE {oauth_client_sql.REGISTERED_SINCE_WHERE}",
+                (start,),
+            ) as cursor:
+                count = int((await cursor.fetchone())[0] or 0)
+        except Exception as exc:
+            capacity_limits.note_count_failed("dcr")
+            logger.warning("MCP OAuth register: capped insert failed (%s)", type(exc).__name__)
+            raise RegistrationCapacityError() from None
+        capacity_limits.note_count("dcr", count, cap)
+        if not inserted:
+            capacity_limits.note_refused("dcr")
+            logger.info("MCP OAuth register refused: code=registration_capacity")
+            raise RegistrationCapacityError()
 
     async def authorize(
         self, client: OAuthClientInformationFull, params: AuthorizationParams

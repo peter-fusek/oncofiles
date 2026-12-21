@@ -101,6 +101,14 @@ def _invited(email: str | None) -> bool:
     return normalised in {str(e).strip().lower() for e in invites}
 
 
+def is_invitee(email: str | None) -> bool:
+    """Is this address on ``ONBOARDING_INVITE_EMAILS`` (whatever the mode)?
+
+    #1555: invitees (and admins) may use the reserved slice of the daily
+    sign-up budget (``capacity_limits.signup_limit(reserved=True)``)."""
+    return _invited(email)
+
+
 def onboarding_allowed(email: str | None, *, is_admin: bool) -> bool:
     """May this caller create a patient / connect Google / set a folder?"""
     if is_admin:

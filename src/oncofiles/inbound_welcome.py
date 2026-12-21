@@ -385,6 +385,11 @@ async def _create_trial(db, sender: str, key: str) -> str:
     if not slug:
         raise RuntimeError("no free trial slug")
     ends = datetime.now(UTC) + timedelta(days=TRIAL_DAYS)
+    # #1555: the global daily sign-up budget (off while unset); an onboarding
+    # invitee may use the reserved slice. Over it SignupCapacityError (admit lists it).
+    from oncofiles import capacity_limits, onboarding_gate
+
+    limit = capacity_limits.signup_limit(reserved=onboarding_gate.is_invitee(sender))
     created = await db.insert_patient(
         Patient(
             patient_id=str(uuid.uuid4()),
@@ -402,6 +407,7 @@ async def _create_trial(db, sender: str, key: str) -> str:
             "source": TRIAL_SOURCE,
             "trial_ends_at": ends.strftime("%Y-%m-%dT%H:%M:%SZ"),
         },
+        signup_limit=limit,
     )
     pid = created.patient_id
     try:  # the default patient type; the name shown is the generic one
@@ -523,7 +529,13 @@ async def admit(db, msg: inbound_email.InboundMessage) -> tuple[str, str, bool] 
                 _count("welcome_trial_cap")
                 logger.info("inbound: welcome dropped reason=welcome_trial_cap")
                 return None
-            pid = await _create_trial(db, sender, key)
+            from oncofiles.capacity_limits import SIGNUP_CAPACITY, SignupCapacityError
+
+            try:
+                pid = await _create_trial(db, sender, key)
+            except SignupCapacityError:  # #1555: listed only, never answered
+                _listed(sender, SIGNUP_CAPACITY, files)
+                return None
         token = await _token_of(db, pid)
     if token is None:  # cannot happen: our own address always carries a token
         return None

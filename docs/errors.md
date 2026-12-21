@@ -134,7 +134,7 @@ Reasons: `busy`, `export_busy`, `stopping`
 
 A per-patient or per-day limit of the tool (documents, turns, pages) is used up.
 
-Reasons: `daily_limit`, `document_limit`
+Reasons: `daily_limit`, `document_limit`, `signup_capacity`
 
 ### CONTENT_EXCLUDED
 

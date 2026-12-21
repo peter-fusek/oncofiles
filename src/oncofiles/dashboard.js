@@ -6228,6 +6228,14 @@
           wizardResetCreateBtn(btn);
           return;
         }
+        if (resp.status === 429 && data.message_sk && data.message_en) {
+          // #1555: the daily sign-up budget is spent ("try later").
+          wizSetBi(errEl, data.message_sk, data.message_en);
+          errEl.style.display = 'block';
+          btn.disabled = false;
+          wizardResetCreateBtn(btn);
+          return;
+        }
         if (resp.status === 400 && data.error_sk && data.error_en) {
           // Consent refusal (#857): bilingual message from the server.
           wizSetBi(errEl, data.error_sk, data.error_en);
