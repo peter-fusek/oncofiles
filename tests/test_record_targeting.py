@@ -69,10 +69,12 @@ def test_one_self_record_with_another_about_is_a_mismatch():
     assert decide([_rec(PID_A, "self", REF_A)], about="child") == Refusal("record_mismatch")
 
 
-def test_one_cared_for_record_needs_record_ref_and_about():
+def test_one_cared_for_record_needs_an_explicit_about():
     recs = [_rec(PID_A, "cared_for", REF_A)]
     assert decide(recs) == Refusal("record_required")
-    assert decide(recs, about="cared_for") == Refusal("record_required")
+    # #1560: `about` naming exactly one record of that kind resolves
+    assert decide(recs, about="cared_for") == Target(PID_A, REF_A, "L-cared_for")
+    assert decide(recs, about="self") == Refusal("record_mismatch")
     assert decide(recs, record_ref=REF_A) == Refusal("record_required")
     assert decide(recs, record_ref=REF_A, about="cared_for") == Target(PID_A, REF_A, "L-cared_for")
 
@@ -80,7 +82,10 @@ def test_one_cared_for_record_needs_record_ref_and_about():
 def test_two_records_need_record_ref():
     recs = [_rec(PID_A, "self", REF_A), _rec(PID_B, "child", REF_B)]
     assert decide(recs) == Refusal("record_required")
-    assert decide(recs, about="self") == Refusal("record_required")
+    # #1560: one record of the stated kind resolves without record_ref
+    assert decide(recs, about="self") == Target(PID_A, REF_A, "L-self")
+    assert decide(recs, about="child") == Target(PID_B, REF_B, "L-child")
+    assert decide(recs, about="cared_for") == Refusal("record_required")
     assert decide(recs, record_ref=REF_B, about="child") == Target(PID_B, REF_B, "L-child")
     assert decide(recs, record_ref=REF_A, about="self").patient_id == PID_A
 
@@ -539,3 +544,25 @@ def test_card_states_the_unknown_rule():
     html = (SRC / "dashboard.html").read_text()
     assert "Kým nenastavíte, komu záznam patrí, asistent doň nič nezapíše." in html
     assert "Until you set whose record this is, no assistant can save into it." in html
+
+
+def test_needs_info_refusals_list_own_records_without_names_and_slugs():
+    recs = [
+        Record(PID_A, "cared_for", REF_A, "L-a", slug="alpha-slug"),
+        Record(PID_B, "cared_for", REF_B, "L-b", slug="beta-slug"),
+    ]
+    d = decide(recs, about="cared_for").to_dict()
+    assert d["error"] == "record_required" and d["hint"] == record_target.RECORD_HINT
+    assert d["records"] == [
+        {"record_ref": REF_A, "label": "L-a", "about": "cared_for"},
+        {"record_ref": REF_B, "label": "L-b", "about": "cared_for"},
+    ]
+    raw = str(d)
+    assert "slug" not in raw and PID_A not in raw
+    # an own slug names the record; a foreign one answers like an unknown one
+    assert decide(recs, record_ref="beta-slug", about="cared_for").patient_id == PID_B
+    assert (
+        decide(recs, record_ref="gamma-slug", about="cared_for").to_dict()
+        == decide(recs, record_ref="rec_zzzzzzzzzz", about="cared_for").to_dict()
+    )
+    assert "records" not in Refusal("write_not_allowed").to_dict()

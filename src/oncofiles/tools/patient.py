@@ -123,6 +123,25 @@ ADMIN_EMPTY_LIST_GUIDANCE = (
 )
 
 
+async def _own_record_refs(ctx: Context, db) -> dict[str, dict[str, str]]:
+    """``{patient_id: {record_ref, record_label}}`` for the caller's OWN
+    writable records (record_target.caller_records: the OAuth account's
+    caregiver records, or stdio), so an assistant can target a write.
+    Viewed records, operator and patient-token callers get nothing."""
+    from oncofiles import record_target as rt
+
+    try:
+        transport = ctx.request_context.lifespan_context.get("transport", "") or ""
+    except Exception:  # noqa: BLE001 - a fake / missing context is "no transport"
+        transport = ""
+    records = await rt.caller_records(db, rt.Caller.from_context(transport))
+    if isinstance(records, rt.Refusal):
+        return {}
+    return {
+        r.patient_id: {"record_ref": r.public_ref, "record_label": r.record_label} for r in records
+    }
+
+
 async def list_patients(ctx: Context) -> str:
     """List the patients you can access.
 
@@ -130,7 +149,9 @@ async def list_patients(ctx: Context) -> str:
     OAuth callers (admin or not) see only patients whose `caregiver_email`
     matches their Google email; patient-bearer (`onco_*`) and stdio callers
     see only their bound patient; the static operator bearer keeps the full
-    list for server-to-server use. See `_accessible_patients`.
+    list for server-to-server use. See `_accessible_patients`. Your OWN
+    records also carry `record_ref` + `record_label` (what the health_facts
+    tools take); a record shared with you read-only does not.
     """
     from oncofiles.persistent_oauth import caller_auth_method
     from oncofiles.tools._helpers import _accessible_patients, _caller_email, _is_admin_caller
@@ -166,6 +187,7 @@ async def list_patients(ctx: Context) -> str:
     from oncofiles.persistent_oauth import viewer_grants_for_caller
 
     viewed = viewer_grants_for_caller()
+    own = await _own_record_refs(ctx, db)
     result = []
     for p in patients:
         doc_count = await db.count_documents(patient_id=p.patient_id)
@@ -180,6 +202,8 @@ async def list_patients(ctx: Context) -> str:
         }
         if p.patient_id in viewed:
             entry["access"] = "viewer"  # #1173: shared with you read-only
+        elif p.patient_id in own:
+            entry.update(own[p.patient_id])  # record_ref + record_label (#1560)
         result.append(entry)
     return json.dumps(result, ensure_ascii=False, indent=2)
 
@@ -289,7 +313,8 @@ async def whoami(ctx: Context) -> str:
         is_admin: whether admin-only tools are available to this caller.
         bound_patient: slug + name of the patient tool calls default to, or null.
         patients: slug + display name of every patient you may list
-            (the same scope as list_patients).
+            (the same scope as list_patients); your OWN records also carry
+            record_ref + record_label, the values the health_facts tools take.
     """
     from oncofiles.constants import NO_PATIENT_ACCESS_SENTINEL
     from oncofiles.patient_middleware import get_current_patient_id
@@ -312,12 +337,18 @@ async def whoami(ctx: Context) -> str:
     bound = next((p for p in patients if p.patient_id == bound_pid), None)
 
     is_admin = _is_admin_caller()
+    from oncofiles.persistent_oauth import viewer_grants_for_caller
+
+    viewed = viewer_grants_for_caller()
+    own = {pid: v for pid, v in (await _own_record_refs(ctx, db)).items() if pid not in viewed}
     result: dict = {
         "auth_method": auth_method,
         "email": _caller_email().strip() or None,
         "is_admin": is_admin,
         "bound_patient": {"slug": bound.slug, "name": bound.display_name} if bound else None,
-        "patients": [{"slug": p.slug, "name": p.display_name} for p in patients],
+        "patients": [
+            {"slug": p.slug, "name": p.display_name, **own.get(p.patient_id, {})} for p in patients
+        ],
     }
     if auth_method == "oauth" and not result["email"]:
         # #898: a connection made before the fix (or with the single-user

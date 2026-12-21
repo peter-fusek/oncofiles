@@ -65,6 +65,7 @@ async def add_clinical_record(
     labs (param='CEA', value_num=5.2), biomarkers (param='KRAS', value_text='G12S'),
     findings, medications, procedures, etc. Every insert generates a matching
     audit row so the caregiver can see who recorded what and when.
+    To save facts the person said in this conversation, use health_facts_save instead.
 
     A record added here is stored as ``unverified`` with
     ``method = "assistant"`` (entered by the assistant, not checked against a
