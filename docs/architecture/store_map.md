@@ -120,7 +120,8 @@ is the one source, not repeated here.
   `onboarding_events`, `activity_log` (raw rows 180 days, #709 retention job), `usage_daily`
   (daily usage counters per patient and signal, 13 months, #709), `llm_usage_daily` /
   `llm_usage_system_daily` (local-model calls and tokens per day, model, caller and patient /
-  of no patient, 13 months, #1423), `prompt_log` (90 days),
+  of no patient, 13 months, #1423), `discovery_daily` (AI-channel funnel counts per day,
+  signal and class code, no patient, 13 months, #1556), `prompt_log` (90 days),
   `dashboard_access_log` (90 days, #868), `patient_selection`,
   `session_revocations`, `signal_sender_limits`, `schema_migrations`,
   `ocr_cache_entries` (#1137: encrypted OCR readings kept from the curated

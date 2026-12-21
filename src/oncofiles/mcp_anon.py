@@ -33,6 +33,12 @@ Fail closed:
 Off-switch: runtime env ``MCP_ANON_TOOLS_LIST`` (default on; ``false`` /
 ``0`` / ``no`` / ``off`` = every anonymous request gets today's 401). The
 anonymous ``mcp`` rate-limit buckets (#591) apply to these requests.
+
+Counters (#1556): every served anonymous catalogue request is counted by its
+User-Agent CLASS only (``UA_CLASSES``, :func:`ua_class`); the header itself is
+never kept or logged. Plain stdlib, in memory, pending until
+``oncofiles.ai_channels`` takes them (:func:`take_anon_hits`) for its daily
+flush; this module imports nothing from ``oncofiles``.
 """
 
 from __future__ import annotations
@@ -49,6 +55,73 @@ ANON_METHODS: frozenset[str] = frozenset({"tools/list"})
 ANON_MAX_BODY_BYTES = 64 * 1024
 ENV_SWITCH = "MCP_ANON_TOOLS_LIST"
 _OFF = frozenset({"0", "false", "no", "off"})
+
+# #1556: User-Agent classes of anonymous tools/list callers (codes only).
+UA_CLASSES: tuple[str, ...] = (
+    "claude",
+    "openai",
+    "mistral",
+    "perplexity",
+    "registry_checker",
+    "other",
+)
+# First match wins (lower-cased substring of the User-Agent header).
+_UA_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("perplexity", ("perplexity",)),
+    ("mistral", ("mistral",)),
+    ("openai", ("openai", "chatgpt", "gptbot", "oai-")),
+    ("claude", ("claude", "anthropic")),
+    (
+        "registry_checker",
+        (
+            "smithery",
+            "glama",
+            "pulsemcp",
+            "mcp.so",
+            "mcpso",
+            "mcp-registry",
+            "modelcontextprotocol",
+            "mcpservers",
+            "lobehub",
+            "registry",
+        ),
+    ),
+)
+# Only the first bytes of the header are looked at.
+_UA_MAX_CHARS = 512
+# Served anonymous catalogue requests since the last take, by UA class. One
+# event loop serves the gate and ``take_anon_hits`` swaps the dict without an
+# await, so no lock is needed.
+_anon_hits: dict[str, int] = {}
+
+
+def ua_class(scope: Scope) -> str:
+    """The User-Agent class of a request (one of ``UA_CLASSES``)."""
+    raw = b""
+    for key, value in scope.get("headers") or []:
+        if key.lower() == b"user-agent":
+            raw = value
+            break
+    ua = raw[:_UA_MAX_CHARS].decode("latin-1", errors="replace").lower()
+    if not ua:
+        return "other"
+    for cls, needles in _UA_RULES:
+        if any(n in ua for n in needles):
+            return cls
+    return "other"
+
+
+def note_anon_hit(cls: str) -> None:
+    """Count one served anonymous ``tools/list`` request. Never raises."""
+    key = cls if cls in UA_CLASSES else "other"
+    _anon_hits[key] = _anon_hits.get(key, 0) + 1
+
+
+def take_anon_hits() -> dict[str, int]:
+    """Hand over the pending counts and start again (``ai_channels``)."""
+    global _anon_hits
+    taken, _anon_hits = _anon_hits, {}
+    return taken
 
 
 def anon_enabled() -> bool:
@@ -154,6 +227,10 @@ class AnonCatalogGate:
         messages, body, complete = await _read_bounded(receive, ANON_MAX_BODY_BYTES)
         replay = _replay(messages, receive)
         if complete and anonymous_allowed(body):
+            try:  # noqa: SIM105 - contextlib is outside this module's import lock
+                note_anon_hit(ua_class(scope))
+            except Exception:  # noqa: BLE001 - a counter never breaks the catalogue
+                pass
             await self.inner(scope, replay, send)
             return
         await self.app(scope, replay, send)

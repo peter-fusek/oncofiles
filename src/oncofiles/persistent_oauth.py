@@ -257,6 +257,16 @@ def client_kind_for_redirects(redirect_uris) -> str:
     return kinds.pop() if len(kinds) == 1 else "other"
 
 
+def _note_channel(signal: str, redirect_uris) -> None:
+    """#1556: count an OAuth funnel event by client kind (never raises)."""
+    try:
+        from oncofiles import ai_channels
+
+        ai_channels.record_client(signal, redirect_uris)
+    except Exception:  # noqa: BLE001 - telemetry never breaks the OAuth flow
+        pass
+
+
 def caller_client_kind(transport: str = "") -> str:
     """The current call's MCP client kind; ``stdio`` without a token on stdio, else ''."""
     kind = _verified_client_kind.get()
@@ -1064,6 +1074,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
                     "MCP OAuth register refused: code=redirect_uri_not_allowed host=%s",
                     redirect_host_for_log(uri),
                 )
+                _note_channel("dcr_refused", client_info.redirect_uris)
                 raise RegistrationError(
                     "invalid_redirect_uri",
                     "redirect_uri is not allowed on this server",
@@ -1071,6 +1082,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         name_code = client_name_refusal(client_info.client_name, client_info.redirect_uris)
         if name_code:
             logger.info("MCP OAuth register refused: code=%s", name_code)
+            _note_channel("dcr_refused", client_info.redirect_uris)
             raise RegistrationError(
                 "invalid_client_metadata",
                 "client_name must be plain ASCII (letters, digits, basic punctuation, "
@@ -1090,6 +1102,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
             return
         await super().register_client(client_info)
         await self._persist_client(client_info)
+        _note_channel("dcr_registered", client_info.redirect_uris)
 
     async def _reuse_identical_client(self, client_info: OAuthClientInformationFull) -> bool:
         """#1555 dedupe: a client registered within the window whose metadata
@@ -1263,6 +1276,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
             user_sub_hash=user_sub_hash if user_email else None,
             grant=grant,
         )
+        _note_channel("grant_issued", client.redirect_uris)
         return result
 
     async def exchange_refresh_token(

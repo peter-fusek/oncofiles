@@ -34,6 +34,7 @@ from oncofiles import (
     access_log_loop,
     adoption_digest,
     adoption_retention,
+    ai_channels,
     auto_extract_loop,
     calendar_import,
     chat_retention,
@@ -113,6 +114,16 @@ CATALOGUE: dict[str, tuple[str, str, str, str, str]] = {
         "Tier transition",
         "Po 30 dňoch presunie pacientov z onboarding tarify na bežnú",
         "Move patients from the onboarding tier to free after 30 days",
+    ),
+    # Lifespan loop (oncofiles.ai_channels), not an APScheduler job (#1556).
+    ai_channels.JOB_ID: (
+        "infra",
+        "Zápis počtov kanálov AI",
+        "AI channel counters flush",
+        "Počty anonymných zoznamov nástrojov, registrácií OAuth, súhlasov a prístupov "
+        "z pamäte do databázy, každých 5 minút (beží aj pri SYNC_ENABLED=false)",
+        "Write the counts of anonymous tool lists, OAuth registrations, consents and grants "
+        "from memory to the database every 5 minutes (runs also with SYNC_ENABLED=false)",
     ),
     # Lifespan loop (oncofiles.llm_usage), not an APScheduler job (#1423).
     llm_usage.JOB_ID: (
@@ -354,6 +365,7 @@ INTERVAL_LOOPS = {
     **calendar_import.JOBS,
     **withings.JOBS,
     **llm_usage.JOBS,
+    **ai_channels.JOBS,
     **lifecycle_nudges.JOBS,
 }
 BACKGROUND_LOOP_JOBS = {erase_retention.JOB_ID, *INTERVAL_LOOPS}

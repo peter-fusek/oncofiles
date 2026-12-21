@@ -287,6 +287,7 @@ NOT_PATIENT_DATA: dict[str, str] = {
     "mcp_oauth_revocations": "revoked MCP grants / accounts (credential state, #1557)",
     "newsletter_subscribers": "waitlist addresses, per e-mail, not per patient",
     "llm_usage_system_daily": "local-model call counts that belong to no patient (#1423)",
+    "discovery_daily": "AI-channel funnel counts per day and class code, no patient (#1556)",
     "session_revocations": "dashboard logout denylist",
     "account_preferences": "language of an account, keyed hash of its address, no patient",
     "signal_sender_limits": "per-sender Signal throttle counters, keyed phone hash, no patient",

@@ -711,6 +711,22 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
         ),
     )
 
+    # #1556: the AI-channel funnel counters (in memory: anonymous tools/list
+    # by User-Agent class, OAuth registrations, consent, grants by client kind)
+    # are upserted into discovery_daily every 5 min under the DB semaphore and
+    # once more at shutdown.
+    from oncofiles import ai_channels
+    from oncofiles.ai_channels import JOB_ID as DISCOVERY_FLUSH_JOB
+    from oncofiles.ai_channels import discovery_flush_loop
+
+    discovery_task, _ = scheduler_singleton.ensure_background_loop(
+        DISCOVERY_FLUSH_JOB,
+        lambda: asyncio.create_task(
+            # literal job name: the #925 lock reads it (== DISCOVERY_FLUSH_JOB, tested)
+            local_only_task("discovery_flush", discovery_flush_loop)(db, _sync_semaphore)
+        ),
+    )
+
     # #1162: per-task model routing. Each configured LOCAL_LLM_MODEL_<TASK> alias
     # is checked once against the LiteLLM model list (a GET of /models, never a
     # completion, so nothing is warmed up or loaded); until it is confirmed the
@@ -808,6 +824,7 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
             (CALENDAR_IMPORT_JOB, calendar_import_task),
             (WITHINGS_PULL_JOB, withings_task),
             (LLM_USAGE_FLUSH_JOB, llm_usage_task),
+            (DISCOVERY_FLUSH_JOB, discovery_task),
             (signal_channel.JOB_ID, signal_task),
         ):
             if scheduler_singleton.release_background_loop(_name, _task):
@@ -817,6 +834,11 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
             await llm_usage.flush(db)
         except Exception as exc:  # noqa: BLE001
             logger.warning("llm usage: shutdown flush failed (%s)", type(exc).__name__)
+        try:
+            # #1556: the last AI-channel counters before the DB closes
+            await ai_channels.flush(db)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("ai channels: shutdown flush failed (%s)", type(exc).__name__)
         if scheduler and scheduler_singleton.release_scheduler(scheduler):
             scheduler.shutdown(wait=False)
             logger.info("Sync scheduler stopped")
@@ -4769,6 +4791,11 @@ async def readiness(request: Request) -> JSONResponse:
         from oncofiles import llm_usage as _llm_usage
 
         result["llm_usage"] = _llm_usage.today_status()
+        # #1556: AI-channel funnel counters today (in memory since process
+        # start, counts and class codes only) and the flush state.
+        from oncofiles import ai_channels as _ai_channels
+
+        result["ai_channels"] = _ai_channels.today_status()
         # #1026: chat turns per day, refusals, grounding failures, not-found
         # reasons, errors by code, p50/p95 seconds and the grounding alert;
         # in memory since process start, codes and counts only (never text).
@@ -12976,6 +13003,9 @@ class MCPAuthorizeEmailCaptureMiddleware:
         )
         page = _consent_page_sk if sk else _consent_page
         body = page(client, redirect_uri, account, qs, nonce)
+        from oncofiles import ai_channels
+
+        ai_channels.record_client("consent_shown", client.redirect_uris)  # #1556
         await _send_simple(send, 200, body, b"text/html; charset=utf-8")
 
     async def _consent_post(self, scope, receive, send) -> None:
@@ -13022,6 +13052,9 @@ class MCPAuthorizeEmailCaptureMiddleware:
             logger.info("MCP consent refused: code=%s", err)
             await _send_authorize_refusal(send, err, status=403, sk=sk)
             return
+        from oncofiles import ai_channels
+
+        ai_channels.record_client("consent_accepted", client.redirect_uris)  # #1556
         logger.info(
             "MCP consent granted caller=%s host=%s",
             _acl_caller_log_id(account),

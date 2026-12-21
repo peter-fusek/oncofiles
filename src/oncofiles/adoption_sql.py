@@ -3,7 +3,8 @@
 Maintainer decision 2026-12-04 (#709): raw ``activity_log`` rows are deleted
 180 days after they were written; the daily usage rollups (``usage_daily``)
 are kept 13 months, and so are the local-model usage rollups
-(``llm_usage_daily`` and ``llm_usage_system_daily``, #1423).
+(``llm_usage_daily`` and ``llm_usage_system_daily``, #1423), and so is the
+AI-channel funnel rollup (``discovery_daily``, #1556).
 ``database._adoption`` runs these statements for the ``adoption_retention``
 loop (``oncofiles.adoption_retention``), and
 ``oncofiles.job_dryrun adoption_retention`` counts the SAME rows on a
@@ -36,6 +37,9 @@ USAGE_WHERE = "usage_date < ?"
 # Step 3 (#1423): the local-model usage rollups, same 13 months, same predicate.
 LLM_USAGE_TABLES = ("llm_usage_daily", "llm_usage_system_daily")
 LLM_USAGE_WHERE = "usage_date < ?"
+# Step 4 (#1556): the AI-channel funnel rollup, same 13 months, same predicate.
+DISCOVERY_TABLES = ("discovery_daily",)
+DISCOVERY_WHERE = "usage_date < ?"
 
 # Status / poll tools: most of the volume, no person behind them (#709 snapshot).
 POLL_TOOLS = ("curated_reocr_status", "curated_folder_status")
@@ -110,4 +114,12 @@ def delete_llm_usage_sql(table: str) -> str:
     return (
         "DELETE FROM llm_usage_system_daily WHERE id IN "
         f"(SELECT id FROM llm_usage_system_daily WHERE {LLM_USAGE_WHERE} ORDER BY id LIMIT ?)"
+    )
+
+
+def delete_discovery_sql() -> str:
+    """One chunk of step 4 (#1556; params: usage cutoff, chunk)."""
+    return (
+        "DELETE FROM discovery_daily WHERE id IN "
+        f"(SELECT id FROM discovery_daily WHERE {DISCOVERY_WHERE} ORDER BY id LIMIT ?)"
     )
