@@ -32,6 +32,9 @@ def _row_to_patient(row: Any) -> Patient:
         onboarding_ends_at=_dt(d.get("onboarding_ends_at")),
         upgraded_at=_dt(d.get("upgraded_at")),
         tier_notes=d.get("tier_notes"),
+        subject_kind=d.get("subject_kind") or "unknown",
+        public_ref=d.get("public_ref"),
+        record_label=d.get("record_label"),
         created_at=_dt(row["created_at"]),
         updated_at=_dt(row["updated_at"]),
     )
@@ -319,6 +322,65 @@ class PatientsMixin:
                 patient_id=patient_id,
                 at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             )
+        return await self.get_patient(patient_id)
+
+    # ── Record targeting (#1557, migration 147) ─────────────────────────
+
+    async def ensure_public_ref(self, patient_id: str) -> str | None:
+        """The patient's ``public_ref``, generated on first read (never in bulk).
+
+        A conditional UPDATE (``public_ref IS NULL``) so two readers never
+        overwrite each other; a UNIQUE collision retries with a new value.
+        None for an unknown patient.
+        """
+        import sqlite3
+
+        from oncofiles.record_target import new_public_ref
+
+        for _ in range(5):
+            async with self.db.execute(
+                "SELECT public_ref FROM patients WHERE patient_id = ?", (patient_id,)
+            ) as cursor:
+                row = await cursor.fetchone()
+            if row is None:
+                return None
+            if row["public_ref"]:
+                return row["public_ref"]
+            try:
+                async with self.db.execute(
+                    "UPDATE patients SET public_ref = ? "
+                    "WHERE patient_id = ? AND public_ref IS NULL",
+                    (new_public_ref(), patient_id),
+                ):
+                    pass
+                await self.db.commit()
+            except sqlite3.IntegrityError:
+                await self.db.rollback()
+        raise RuntimeError("public_ref could not be generated")
+
+    async def set_patient_subject(
+        self, patient_id: str, *, subject_kind: str, record_label: str | None = None
+    ) -> Patient | None:
+        """Set ``subject_kind`` and (when not None) ``record_label`` ('' clears it).
+
+        Owner action from the dashboard only; callers validate the values
+        (``record_target.subject_kind_error`` / ``clean_record_label``).
+        """
+        from oncofiles.record_target import SUBJECT_KINDS
+
+        if subject_kind not in SUBJECT_KINDS:
+            raise ValueError("subject_kind must be one of the vocabulary codes")
+        sets = ["subject_kind = ?"]
+        params: list[Any] = [subject_kind]
+        if record_label is not None:
+            sets.append("record_label = ?")
+            params.append(record_label or None)
+        sets.append("updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')")
+        params.append(patient_id)
+        async with self.db.execute(
+            f"UPDATE patients SET {', '.join(sets)} WHERE patient_id = ?", params
+        ):
+            await self.db.commit()
         return await self.get_patient(patient_id)
 
     # ── Token management ─────────────────────────────────────────────────

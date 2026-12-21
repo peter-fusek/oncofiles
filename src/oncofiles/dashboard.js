@@ -85,6 +85,8 @@
       confirmExercise: 1, saveExerciseCorrection: 1, saveExerciseLink: 1, unlinkExerciseVideo: 1,
       // #1408: archiving a registered artifact writes
       archiveArtifact: 1,
+      // #1557: setting whose record this is writes
+      saveRecordSubject: 1,
       // #1024: sendChat is NOT here: in the demo it answers from the scripted
       // set inside the page (demoSendChat) and never sends anything
       // #1022: deleting and restoring a saved conversation write on the server
@@ -5711,6 +5713,99 @@
       dataRightsStatus('', '');
       // #1023: the chat is the caregiver's only (an admin's read-only view has none).
       updateChatVisibility();
+      renderRecordCard();  // #1557: whose record this is (owner only)
+    }
+
+    // ── #1557: whose record this is (the owner's settings) ──────────────────
+    // An assistant's write lands in a record only when the record says whose
+    // it is (self / someone I care for / my child). Set here by the owner,
+    // never over MCP. The fields come with the owner's /api/patients entry;
+    // POST /api/patient-subject saves them. Hidden in every read-only view.
+    // The select names the choice; the default labels themselves live in
+    // the subject_kind vocab domain (the server sends record_label_effective).
+    var SUBJECT_KIND_TEXT = {
+      unknown: ['Nenastavené', 'Not set'],
+      self: ['Moje vlastné záznamy', 'My own records'],
+      cared_for: ['Blízka osoba, o ktorú sa starám', 'Someone I care for'],
+      child: ['Moje dieťa', 'My child']
+    };
+
+    function recordStatus(sk, en) {
+      var el = document.getElementById('record-status');
+      if (!el) return;
+      if (!sk) { el.hidden = true; el.textContent = ''; return; }
+      setI18n(el, sk, en);
+      el.hidden = false;
+    }
+
+    function renderRecordCard() {
+      var card = document.getElementById('record-card');
+      if (!card) return;
+      var p = patientsCache.find(function (x) { return x.patient_id === currentPatientId; }) || null;
+      if (!p || isAdminMode || !p.subject_kind) { card.hidden = true; return; }
+      var sel = document.getElementById('record-subject');
+      if (sel) {
+        clearEl(sel);
+        ['unknown', 'self', 'cared_for', 'child'].forEach(function (code) {
+          var opt = document.createElement('option');
+          opt.value = code;
+          var t = SUBJECT_KIND_TEXT[code];
+          setI18n(opt, t[0], t[1]);
+          sel.appendChild(opt);
+        });
+        sel.value = p.subject_kind;
+      }
+      var label = document.getElementById('record-label');
+      if (label) {
+        label.value = p.record_label || '';
+        if (p.record_label_effective) label.placeholder = p.record_label_effective;
+      }
+      // #1557 (maintainer decision 2026-12-21): the always-visible rule
+      var unknownNote = document.getElementById('record-unknown-note');
+      if (unknownNote) unknownNote.classList.toggle('is-emphasis', p.subject_kind === 'unknown');
+      var ref = document.getElementById('record-ref');
+      if (ref) ref.textContent = p.public_ref || '–';
+      recordStatus('', '');
+      card.hidden = false;
+    }
+
+    async function saveRecordSubject() {
+      if (isAdminMode || !currentPatientId) return;
+      var sel = document.getElementById('record-subject');
+      var label = document.getElementById('record-label');
+      try {
+        var resp = await fetch('/api/patient-subject', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            patient_id: currentPatientId,
+            subject_kind: sel ? sel.value : 'unknown',
+            record_label: label ? String(label.value || '').trim() : ''
+          })
+        });
+        if (resp.status === 401) { logout(); return; }
+        var data = null;
+        try { data = await resp.json(); } catch (e) { data = null; }
+        if (!resp.ok || !data) {
+          if (data && data.field === 'record_label') {
+            recordStatus('Označenie má najviac 40 znakov.', 'The label has at most 40 characters.');
+          } else {
+            recordStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
+          }
+          return;
+        }
+        var p = patientsCache.find(function (x) { return x.patient_id === currentPatientId; });
+        if (p) {
+          p.subject_kind = data.subject_kind;
+          p.record_label = data.record_label;
+          p.public_ref = data.public_ref;
+          p.record_label_effective = data.record_label_effective;
+        }
+        renderRecordCard();
+        recordStatus('Uložené.', 'Saved.');
+      } catch (e) {
+        recordStatus('Nepodarilo sa to. Skúste to znova neskôr.', 'That did not work. Try again later.');
+      }
     }
 
     function switchPatient(patientId) {

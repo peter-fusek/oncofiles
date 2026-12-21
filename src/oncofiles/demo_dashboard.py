@@ -1315,6 +1315,11 @@ def build(showcase_documents: list[dict], version: str) -> dict:
                     "diagnosis_summary": "vymyslená pacientka (ukážka)",
                     "diagnosis_summary_en": "invented patient (demo)",
                     "is_active": True,
+                    # #1557: the owner's record-targeting fields (invented ref)
+                    "subject_kind": "self",
+                    "public_ref": "rec_7k2m9q4x1d",
+                    "record_label": "",
+                    "record_label_effective": "Môj záznam",
                 }
             ],
             "admin": [],

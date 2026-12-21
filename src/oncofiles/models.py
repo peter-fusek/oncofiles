@@ -209,6 +209,11 @@ class Patient(BaseModel):
     onboarding_ends_at: datetime | None = None
     upgraded_at: datetime | None = None
     tier_notes: str | None = None
+    # #1557 record targeting (migration 147): whose record it is, a random
+    # non-identifying reference (generated on first read) and the owner's label
+    subject_kind: str = "unknown"
+    public_ref: str | None = None
+    record_label: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
