@@ -17,6 +17,7 @@ for every API path the dashboard calls an answer of the same shape:
     public_links ~ GET /api/public-links   (#1173 slice B, one invented link)
     builder_keys ~ GET /api/builder-keys   (#1386, one invented key + legacy token)
     connected_assistants ~ GET /api/connected-assistants   (#1562, two invented grants)
+    health_facts_pending ~ GET /api/health-facts/pending   (#1562, two invented saved facts)
     apple_health ~ GET /api/apple-health   (#1305, invented import state, never a token)
     exercise_program ~ GET /api/exercise-program   (#1353, an invented program)
     visit_brief      ~ GET /api/visit-brief        (#1258, an invented brief)
@@ -1229,6 +1230,70 @@ def _connected_assistants_demo() -> dict:
     }
 
 
+def _health_facts_pending_demo() -> dict:
+    """Two invented health facts an assistant saved, waiting for confirmation
+    (#1562), in the shape of ``confirmation_card.pending``: one that differs
+    from a printed value of a demo document (its link opens the demo
+    document), one with a unit the model added. Confirming, correcting and
+    dismissing only explain themselves in the demo."""
+    from oncofiles import source_refs
+
+    return {
+        "items": [
+            {
+                "statement_id": "5c2d8e41-9a7b-4f36-b1e0-3d4c5b6a7f80",
+                "version": 1,
+                "kind": "lab_result",
+                "code": "HGB",
+                "label": {"sk": "Hemoglobín", "en": "Hemoglobin"},
+                "name_as_said": None,
+                "value_num": 121.0,
+                "value_text": None,
+                "value_comparator": None,
+                "unit": "g/L",
+                "date": "2027-03-17",
+                "date_precision": "day",
+                "date_source": "said",
+                "client_kind": "claude",
+                "saved_day": "2027-03-20",
+                "unit_source": "said",
+                "flags": ["differs_from_document"],
+                "conflict": {
+                    "document_id": 4,
+                    "page": 1,
+                    "value_num": 112.0,
+                    "value_text": None,
+                    "value_comparator": None,
+                    "unit": "g/L",
+                    "dashboard_url": source_refs.dashboard_url(4, 1, demo=True),
+                    "source_ref": None,
+                },
+            },
+            {
+                "statement_id": "8a1f3c27-6d4e-4b9a-a2c5-7e0f1d2b3c94",
+                "version": 1,
+                "kind": "vital_sign",
+                "code": "WEIGHT",
+                "label": {"sk": "Hmotnosť", "en": "Body weight"},
+                "name_as_said": None,
+                "value_num": 64.5,
+                "value_text": None,
+                "value_comparator": None,
+                "unit": "kg",
+                "date": "2027-03-19",
+                "date_precision": "day",
+                "date_source": "assistant_resolved",
+                "client_kind": "chatgpt",
+                "saved_day": "2027-03-19",
+                "unit_source": "inferred",
+                "flags": ["unit_inferred", "date_resolved_by_assistant"],
+                "conflict": None,
+            },
+        ],
+        "omitted": 0,
+    }
+
+
 def build(showcase_documents: list[dict], version: str) -> dict:
     """The ``dashboard`` section of ``/api/demo-data``."""
     rows: list[dict] = []
@@ -1432,6 +1497,9 @@ def build(showcase_documents: list[dict], version: str) -> dict:
         # #1562: the demo twin of GET /api/connected-assistants (two invented
         # grants, never a token; revoking only explains itself)
         "connected_assistants": _connected_assistants_demo(),
+        # #1562: the demo twin of GET /api/health-facts/pending (two invented
+        # saved facts; confirming / correcting / dismissing only explain themselves)
+        "health_facts_pending": _health_facts_pending_demo(),
         # #1386: the demo twin of GET /api/builder-keys (one invented key and
         # one invented legacy token, never a secret; creating and revoking only
         # explain themselves)

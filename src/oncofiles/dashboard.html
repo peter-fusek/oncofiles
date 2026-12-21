@@ -607,6 +607,24 @@
  <p id="assistants-status" class="inbound-status" role="status" hidden></p>
  </section>
 
+ <!-- #1562: health facts an AI assistant saved from a conversation, waiting for the owner's decision; hidden while empty, in an admin's read-only view and for a viewer -->
+ <section class="panel members-card hf-confirm-card" id="hf-confirm-card" hidden aria-labelledby="hf-confirm-title">
+ <div class="section-head">
+ <h2 id="hf-confirm-title" data-sk="Čaká na vaše potvrdenie" data-en="Waiting for your confirmation">Čaká na vaše potvrdenie</h2>
+ </div>
+ <p class="section-lead" data-sk="Údaje, ktoré si váš AI asistent uložil z rozhovoru. Kým ich nepotvrdíte, sú označené ako povedané v rozhovore, neoverené. Každé rozhodnutie potvrdíte novým prihlásením cez Google." data-en="Values your AI assistant saved from a conversation. Until you confirm them they are marked as said in a conversation, not verified. You confirm each decision by signing in with Google again.">Údaje, ktoré si váš AI asistent uložil z rozhovoru. Kým ich nepotvrdíte, sú označené ako povedané v rozhovore, neoverené. Každé rozhodnutie potvrdíte novým prihlásením cez Google.</p>
+ <div id="hf-confirm-list" class="members-list"></div>
+ <p id="hf-confirm-more" class="inbound-terms" hidden></p>
+ <div id="hf-stepup" class="hf-stepup" hidden role="group" aria-labelledby="hf-stepup-title">
+ <p id="hf-stepup-title" class="hf-stepup-title" data-sk="Potvrďte svoju identitu" data-en="Confirm it is you">Potvrďte svoju identitu</p>
+ <p class="inbound-terms" data-sk="Prihláste sa znova cez Google tým istým účtom. Platí to len pre túto jednu položku." data-en="Sign in with Google again with the same account. It applies to this one item only.">Prihláste sa znova cez Google tým istým účtom. Platí to len pre túto jednu položku.</p>
+ <div id="hf-stepup-button"></div>
+ <button type="button" class="copy-btn" data-action="cancelHfStepUp" data-sk="Zrušiť" data-en="Cancel">Zrušiť</button>
+ </div>
+ <p class="inbound-terms" data-sk="Hodnota vytlačená v dokumente má vždy prednosť pred hodnotou povedanou v rozhovore." data-en="A value printed in a document always takes precedence over a value said in a conversation.">Hodnota vytlačená v dokumente má vždy prednosť pred hodnotou povedanou v rozhovore.</p>
+ <p id="hf-confirm-status" class="inbound-status" role="status" hidden></p>
+ </section>
+
 
  <!--app-only-->
  <!-- Administration: only for DASHBOARD_ADMIN_EMAILS sessions; every panel loads on first open -->

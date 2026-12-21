@@ -129,6 +129,7 @@ FEATURE_OFF_CHECKS = {
     "_withings_hidden",
     "_builder_keys_hidden",
     "_dtc_genetics_hidden",
+    "_health_facts_hidden",
 }
 
 # ── allowlists (may only shrink) ─────────────────────────────────────────

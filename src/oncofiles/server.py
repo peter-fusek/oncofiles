@@ -11614,6 +11614,150 @@ async def api_connected_assistants_revoke_all(request: Request) -> JSONResponse:
     return await _connected_assistants_revoke(request, all_grants=True)
 
 
+# ── Waiting for your confirmation (#1562): health facts an assistant saved ──
+
+
+def _health_facts_hidden(request: Request) -> bool:
+    """True while the confirmation card does not exist for this caller: the
+    MCP tools' gate (``HEALTH_FACTS_ENABLED`` off, or
+    ``HEALTH_FACTS_ALLOWED_EMAILS`` set without the session's account). The
+    routes then raise the app's unknown-path 404 before anything else: only
+    the session header is read, never the body, no DB."""
+    from oncofiles import confirmation_card
+
+    return confirmation_card.hidden(_get_dashboard_email(request))
+
+
+@mcp.custom_route("/api/health-facts/pending", methods=["GET"])
+async def api_health_facts_pending(request: Request) -> JSONResponse:
+    """The record's health facts an AI assistant saved that wait for the
+    owner's decision (#1562), newest first, capped (``confirmation_card``).
+    Flag → auth → the #867 ACL → the #921 write refusal (owner only: an
+    admin's read-only view and the operator bearer get 403 ``read_only``;
+    viewers never pass the ACL). Never the sealed quote."""
+    if _health_facts_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    patient_id, refusal = await _dashboard_patient_or_refusal(request)
+    if refusal is not None:
+        return refusal
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    from oncofiles import confirmation_card
+
+    try:
+        data = await confirmation_card.pending(db_inst, patient_id)
+    except Exception as exc:
+        logger.warning("API health-facts pending failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+
+@mcp.custom_route("/api/health-facts/confirm", methods=["POST"])
+async def api_health_facts_confirm(request: Request) -> JSONResponse:
+    """The owner confirms, corrects (value / unit / date) or dismisses ONE
+    health fact an assistant saved (#1562).
+
+    Body ``{patient_id, statement_id, action, corrections?, expected_version?,
+    id_token}``. Flag, auth, Origin, ``_dashboard_body_patient`` (#867), the
+    #921 write refusal, then the step-up: ``id_token`` must be a fresh Google
+    ID token of the signed-in account (``step_up.check``: verified locally,
+    issued at most five minutes ago, the same canonical e-mail, never used
+    before), else 401 ``step_up_required`` and nothing is written. Then
+    ``chat_store.set_confirmation`` with channel ``dashboard``. A foreign or
+    unknown statement = the one ``_patient_not_found()``. One ``activity_log``
+    row (ids, action, field names, keyed caller hash, ``step_up``). The token
+    is never logged."""
+    if _health_facts_hidden(request):
+        from oncofiles.hidden_routes import unknown_path
+
+        raise unknown_path()
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(
+        request, db_inst, str(body.get("patient_id") or "")
+    )
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    from oncofiles import confirmation_card, step_up
+    from oncofiles.models import ActivityLogEntry
+    from oncofiles.secrets_keys import caller_email_hash
+
+    no_store = {"Cache-Control": "no-store"}
+    try:
+        statement_id, action, corrections, version = confirmation_card.check_request(body)
+    except confirmation_card.CardError as exc:
+        return JSONResponse(exc.body(), status_code=exc.status, headers=no_store)
+    email = _get_dashboard_email(request)
+    code = await asyncio.to_thread(
+        step_up.check, body.get("id_token"), email, GOOGLE_OAUTH_CLIENT_ID or ""
+    )
+    if code is not None:
+        status = 503 if code == step_up.UNAVAILABLE else 401
+        return JSONResponse({"error": code}, status_code=status, headers=no_store)
+    caller_hash = caller_email_hash(email or "") or ""
+    try:
+        result = await confirmation_card.decide(
+            db_inst,
+            patient_id,
+            statement_id=statement_id,
+            action=action,
+            corrections=corrections,
+            expected_version=version,
+            agent=f"dashboard:{caller_hash[:12]}",
+        )
+    except confirmation_card.CardError as exc:
+        if exc.code == "not_found":
+            return _patient_not_found()
+        return JSONResponse(exc.body(), status_code=exc.status, headers=no_store)
+    except Exception as exc:
+        logger.warning("API health-facts confirm failed (%s)", type(exc).__name__)
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    try:
+        await db_inst.insert_activity_log(
+            ActivityLogEntry(
+                patient_id=patient_id,
+                session_id="dashboard",
+                agent_id="dashboard",
+                tool_name="health_fact_confirm",
+                input_summary=json.dumps(
+                    {
+                        "statement_id": statement_id,
+                        "action": action,
+                        "fields": result["fields"],
+                        "step_up": "google_id_token",
+                        "caller_email_hash": caller_hash or None,
+                    }
+                ),
+                output_summary=json.dumps({"result": result["result"], "fact": result["fact"]}),
+                caller_email_hash=caller_hash or None,
+            )
+        )
+    except Exception as exc:  # noqa: BLE001 - the audit never changes the answer
+        logger.warning("health-facts confirm: audit row failed (%s)", type(exc).__name__)
+    return JSONResponse(result, headers=no_store)
+
+
 @mcp.custom_route("/api/preferences/mail", methods=["POST"])
 async def api_preferences_mail(request: Request) -> JSONResponse:
     """Turn the signed-in account's lifecycle e-mails on or off
