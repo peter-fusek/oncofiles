@@ -446,8 +446,10 @@ async def run_pending(db, *, limit: int = MAX_DOCS_PER_RUN) -> Counter:
                 try:
                     batch = await asyncio.to_thread(_batch, data, mime, pages, index, allowance)
                 except BatchError as exc:
-                    # the same file gives the same answer: no retry
-                    ext, error, cut_failed = None, exc.code, True
+                    # over the allowance the same file gives the same answer (no
+                    # retry); a timeout or a killed child is retried like a read
+                    ext, error = None, exc.code
+                    cut_failed = exc.code == "batches_too_large"
                     break
                 except Exception as exc:  # noqa: BLE001 - one document never stops the run
                     ext, error = None, type(exc).__name__
