@@ -92,13 +92,13 @@ async def test_fact_code_plausibility_is_seeded_only_by_094_and_later_vocab(db):
     the full snapshot is in tests/test_929_flag_source_plausible.py). The
     device-only codes of migration 124 (#1304) carry their own ranges, and
     later lab vocabulary migrations add ranges for their new codes only (126:
-    four codes, #1248)."""
+    four codes, #1248; 152: the spot heart rate said in a conversation, #1560)."""
     async with db.db.execute(
         "SELECT COUNT(*) FROM fact_codes "
         "WHERE (plausible_low IS NOT NULL OR plausible_high IS NOT NULL) "
         "AND category != 'device_metric'"
     ) as cur:
-        assert (await cur.fetchone())[0] == 28 + 4  # 094 + 126 (#1248)
+        assert (await cur.fetchone())[0] == 28 + 4 + 1  # 094 + 126 (#1248) + 152 (#1560)
     async with db.db.execute(
         "SELECT COUNT(*) FROM fact_codes WHERE category = 'device_metric' "
         "AND plausible_low IS NOT NULL AND plausible_high IS NOT NULL"
