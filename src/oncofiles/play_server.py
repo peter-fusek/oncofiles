@@ -326,7 +326,8 @@ class PlayPathGate:
 
 
 # Anonymous buckets of the demo's own ``mcp`` class: every caller is keyed by
-# IP and never trusted. Runtime env PLAY_RATE_LIMIT_* overrides the defaults.
+# IP only (``ip_only``: no Authorization header or cookie is ever looked at)
+# and never trusted. Runtime env PLAY_RATE_LIMIT_* overrides the defaults.
 PLAY_MCP_PER_MIN = 30
 PLAY_MCP_BURST = 15
 PLAY_MCP_GLOBAL_PER_MIN = 300
@@ -360,6 +361,7 @@ def play_rate_config():
         enabled=True,
         classes=classes,
         static_bearer="",
+        ip_only=True,
         mcp_concurrency=PLAY_MCP_CONCURRENCY,
     )
 
