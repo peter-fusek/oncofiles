@@ -392,6 +392,17 @@ REASONS: dict[str, ErrorCode] = {
     "not_utf8": E.PRECONDITION_FAILED,  # #1415 part 3
     "not_tesseract_sidecar": E.PRECONDITION_FAILED,  # #1415 part 3
     "near_empty_unknown_ink": E.PRECONDITION_FAILED,  # #1415 part 3: restore refusal (reocr)
+    # #1559: chat tidy needs_info codes (the item is not kept; ask the person)
+    "unit_missing": E.INVALID_PARAMETER,
+    "date_ambiguous": E.INVALID_PARAMETER,
+    "name_unrecognised": E.INVALID_PARAMETER,
+    "value_not_in_quote": E.INVALID_PARAMETER,
+    "implausible_value": E.INVALID_PARAMETER,
+    "several_values": E.INVALID_PARAMETER,
+    "not_personal": E.INVALID_PARAMETER,
+    # #1559: chat tidy refusals (nothing of the item is kept)
+    "insurance_number": E.INVALID_PARAMETER,
+    "credential_in_text": E.INVALID_PARAMETER,
 }
 
 _REASON_SHAPE = re.compile(r"[a-z][a-z0-9_]{0,48}")

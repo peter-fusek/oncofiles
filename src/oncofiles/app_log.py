@@ -94,6 +94,18 @@ _REDACTIONS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"/api/share-link/[A-Za-z0-9_-]{4,128}"), "/api/share-link/[redacted]"),
 ]
 
+# Every pattern above except the first (e-mail addresses): the credential and
+# capability-link shapes. ``contains_credential`` is their one reader outside
+# logging (the chat tidy of #1559 refuses an item holding one).
+_CREDENTIAL_PATTERNS: tuple[re.Pattern, ...] = tuple(p for p, _ in _REDACTIONS[1:])
+
+
+def contains_credential(text: str | None) -> bool:
+    """``text`` holds a credential-shaped string (a bearer value, a token of a
+    known shape, a secret-named ``key=value``, a capability link)."""
+    return bool(text) and any(p.search(text) for p in _CREDENTIAL_PATTERNS)
+
+
 # At a cut, a value must never appear without its line context (a cut between
 # "Bearer " and its value leaves a bare value no pattern recognises). So a
 # head-side cut drops back to the last newline, a tail-side cut drops forward to

@@ -46,6 +46,13 @@ _RSID = re.compile(r"\brs\d{3,}\b", re.I)
 GENETICS_CATEGORIES = frozenset({"genetics"})
 
 
+def has_rsid(text: str | None) -> bool:
+    """``text`` names an rsID (``rs`` + three or more digits): genotype data.
+    The one rsID shape for every caller (the chat tidy of #1559 refuses such
+    an item before anything is kept)."""
+    return bool(text) and _RSID.search(text) is not None
+
+
 def _truthy(v) -> bool:
     return v is True or (isinstance(v, str) and v.strip().lower() in ("true", "yes", "1"))
 

@@ -1,0 +1,773 @@
+"""Deterministic tidy of health facts an assistant reports from a chat (#1559 Tier 0).
+
+Epic #1552: when the person asks, their AI assistant sends the facts they
+said ("my glucose was 6,2 yesterday"). Before anything is kept, this module
+tidies each item at once, with **no model call, no I/O and no DB write**:
+
+* **Name.** The vocabulary (``facts_rules.Vocabulary``) first: the lab side
+  for ``lab_result`` / ``vital_sign``, the biomarker side for ``biomarker``.
+  A one-typo fuzzy hit is returned only as ``code_status: proposed`` and the
+  item carries the flag ``label_fuzzy`` (never a silent match). The other
+  kinds (medication, condition, …) keep their name as said, uncoded.
+* **Value.** ``value_as_said`` is always a string: decimal comma, a leading
+  comparator (``<``, ``≥``, ``pod``, ``less than`` …), one number only
+  (two numbers = ``several_values``; a number said in words, "6 a pol", is
+  never parsed: ``value_not_in_quote``). The unit converts to the code's
+  canonical unit through the vocabulary's ``unit_conversions``; an unknown or
+  missing unit = ``unit_missing``. The canonical value must be inside
+  ``facts_rules.plausible_range``, else ``implausible_value``.
+* **Date.** ``when_as_said`` through ``chat.dates.parse`` (one day), or a
+  month on its own ("v marci", "03/2027", month precision kept), in the
+  patient zone (``chat.clock``). ``when_iso`` from the assistant is taken only
+  when the words give no date (``date_source: assistant_resolved``) and never
+  against them. More than one day ahead, before 1900, or the record's known
+  birth date = ``date_ambiguous``. No date said = ``date_source: unknown``.
+* **Consistency.** The name (or one of the code's aliases), the value (its
+  digits, or the ``value_as_said`` words as whole words) and the unit must
+  appear in ``said_span``: "the value must appear in the words the assistant
+  reports the person said". This proves self-consistency only, never that the
+  person said it. There is no parser for number words.
+* **Refusals.** A birth number (with or without its slash), a date written
+  after a birth word, an insurance number, an rsID, or a credential-shaped
+  string anywhere in the item: the item is refused and nothing of it is kept.
+  The shapes are the shared ones (``outreach`` birth patterns,
+  ``llm_input.has_rsid``, ``app_log.contains_credential``).
+
+``needs_info`` codes (registered in ``mcp_errors.REASONS``): ``unit_missing``,
+``date_ambiguous``, ``name_unrecognised``, ``value_not_in_quote``,
+``implausible_value``, ``several_values``, ``not_personal``.
+
+``sanitize_text`` removes control, zero-width and bidi characters (used on
+every input field before matching and storage); ``sanitize_output`` also
+neutralises markdown links and images and HTML tags, for the later output
+envelope. Tier 1 (local-model code proposals) is a separate, flagged step.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass
+from dataclasses import field as dc_field
+from datetime import date, timedelta
+from typing import Any
+
+from oncofiles.app_log import contains_credential
+from oncofiles.chat import clock
+from oncofiles.chat import dates as chat_dates
+from oncofiles.chat.grounding import fold
+from oncofiles.curated.facts_rules import Vocabulary, _unit_key, plausible_range
+from oncofiles.curated.llm_input import has_rsid
+from oncofiles.outreach import _BIRTH_DATE_TEXT_RE as BIRTH_DATE_TEXT_RE
+from oncofiles.outreach import _BIRTH_NUMBER_RE as BIRTH_NUMBER_RE
+
+# ── vocabulary of the module ────────────────────────────────────────────────
+
+KINDS: tuple[str, ...] = (
+    "lab_result",
+    "vital_sign",
+    "biomarker",
+    "medication",
+    "condition",
+    "allergy",
+    "symptom",
+    "visit",
+    "vaccination",
+    "procedure",
+)
+LAB_SIDE_KINDS = frozenset({"lab_result", "vital_sign"})
+CODED_KINDS = LAB_SIDE_KINDS | {"biomarker"}
+VALUE_REQUIRED_KINDS = LAB_SIDE_KINDS
+
+NEEDS_INFO_CODES: tuple[str, ...] = (
+    "unit_missing",
+    "date_ambiguous",
+    "name_unrecognised",
+    "value_not_in_quote",
+    "implausible_value",
+    "several_values",
+    "not_personal",
+)
+# refusals: nothing of the item is kept (codes in mcp_errors.REASONS)
+REFUSAL_CODES: tuple[str, ...] = (
+    "birth_number",
+    "birth_date_text",
+    "insurance_number",
+    "raw_genotype_excluded",
+    "credential_in_text",
+)
+# structure errors of one item (existing mcp_errors.REASONS codes)
+INVALID_CODES: tuple[str, ...] = ("invalid_value", "missing_field", "too_long", "unknown_field")
+
+OUTCOME_TIDIED = "tidied"
+OUTCOME_NEEDS_INFO = "needs_info"
+OUTCOME_REFUSED = "refused"
+OUTCOME_INVALID = "invalid"
+
+DATE_SOURCES: tuple[str, ...] = ("said", "assistant_resolved", "unknown")
+DATE_PRECISIONS: tuple[str, ...] = ("day", "month")
+
+# Receipt label of every chat item (issue #1559). Keys are ISO 639-1
+# codes: "cs" is Czech.
+VERIFICATION_LABEL: dict[str, str] = {
+    "en": "said in a conversation, not verified",
+    "sk": "povedané v rozhovore, neoverené",
+    "cs": "řečeno v rozhovoru, neověřeno",
+}
+VERIFICATION_LABEL_EN = VERIFICATION_LABEL["en"]
+VERIFICATION_LABEL_SK = VERIFICATION_LABEL["sk"]
+VERIFICATION_LABEL_CS = VERIFICATION_LABEL["cs"]
+
+# field limits (characters, after sanitising)
+SAID_SPAN_MAX = 120
+SYMPTOM_NAME_MAX = 80
+NAME_MAX = 120
+SHORT_FIELD_MAX = 60
+WHEN_MAX = 80
+EXTERNAL_ID_MAX = 64
+REQUIRED_FIELDS: tuple[str, ...] = ("external_id", "kind", "name_as_said", "said_span")
+OPTIONAL_FIELDS: tuple[str, ...] = (
+    "value_as_said",
+    "unit_as_said",
+    "when_as_said",
+    "when_iso",
+    "dose_as_said",
+    "status",
+)
+ITEM_FIELDS = frozenset(REQUIRED_FIELDS + OPTIONAL_FIELDS)
+# the free-text fields kept (sealed) by the store
+TEXT_FIELDS: tuple[str, ...] = (
+    "name_as_said",
+    "said_span",
+    "value_as_said",
+    "unit_as_said",
+    "when_as_said",
+    "dose_as_said",
+)
+
+MIN_YEAR = 1900
+MAX_DAYS_AHEAD = 1
+STEM_MIN_WORD = 5  # a name word this long matches by its stem (declension)
+STEM_DROP = 2  # letters a stem may drop at the end
+STEM_MIN = 4  # a stem is never shorter
+_EXTERNAL_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,64}")
+_STATUS_RE = re.compile(r"[a-z_]{1,24}")
+
+
+# ── text sanitising ─────────────────────────────────────────────────────────
+
+_LINE_BREAKS = frozenset("\t\n\r\x0b\x0c\x85\u2028\u2029")
+
+
+def sanitize_text(value: str | None) -> str:
+    """``value`` without control (Cc), format (Cf: zero-width, bidi, soft
+    hyphen) or unassigned characters; line breaks and tabs become a space,
+    runs of spaces collapse, NFC, trimmed. The one cleaning step of every
+    input field before matching and storage."""
+    if not value:
+        return ""
+    out = []
+    for ch in unicodedata.normalize("NFC", str(value)):
+        if ch in _LINE_BREAKS:
+            out.append(" ")
+        elif unicodedata.category(ch) in ("Cc", "Cf", "Cn", "Cs", "Co"):
+            continue
+        else:
+            out.append(ch)
+    return re.sub(r"\s+", " ", "".join(out)).strip()
+
+
+_MD_IMAGE = re.compile(r"!\[([^\]\n]{0,500})\]\s*(?:\([^)\n]*\)|\[[^\]\n]*\])")
+_MD_LINK = re.compile(r"\[([^\]\n]{0,500})\]\s*(?:\([^)\n]*\)|\[[^\]\n]*\])")
+_MD_REF_DEF = re.compile(r"\[[^\]\n]{0,200}\]:\s*\S+")
+_MD_AUTOLINK = re.compile(r"<((?:https?|ftp|mailto|data|javascript):[^>\s]*)>", re.I)
+_HTML_TAG = re.compile(r"</?[A-Za-z!][^>]{0,500}>")
+
+
+def sanitize_output(value: str | None) -> str:
+    """``sanitize_text`` plus neutralised markup, for user text placed in an
+    output envelope: a markdown image keeps only its alt text, a markdown link
+    only its label (the target is dropped), a reference definition and an
+    autolink lose their URL, HTML tags are removed, and any ``![`` / ``](``
+    left over is broken up so no client renders it."""
+    text = sanitize_text(value)
+    if not text:
+        return ""
+    for _ in range(3):  # nested forms ("[![x](u)](v)") peel off in turn
+        before = text
+        text = _MD_IMAGE.sub(lambda m: m.group(1), text)
+        text = _MD_LINK.sub(lambda m: m.group(1), text)
+        if text == before:
+            break
+    text = _MD_REF_DEF.sub("", text)
+    text = _MD_AUTOLINK.sub("", text)
+    text = _HTML_TAG.sub("", text)
+    text = text.replace("![", "! [").replace("](", "] (")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+# ── refusals ────────────────────────────────────────────────────────────────
+
+# a Slovak / Czech birth number written without its slash: YYMMDD + 3-4 digits
+# (month 01-12, 51-62, +20 / +70 forms; day 01-31), a run of exactly 9-10 digits
+_BIRTH_NUMBER_NO_SLASH = re.compile(
+    r"(?<![\d.,])\d{2}(?:[05][1-9]|[16][0-2]|[27][1-9]|[38][0-2])"
+    r"(?:0[1-9]|[12]\d|3[01])\d{3,4}(?![\d.,])"
+)
+# an insurance / card number: an insurance word followed by a number, or a
+# European health insurance card number (a run of 20 digits)
+_INSURANCE_RE = re.compile(
+    r"(?:poist\w*|pojist\w*|poji[sš]t\w*|insurance|insured|ehic|preukaz\w*|pr[uů]kaz\w*"
+    r"|kart\w* poist\w*)\D{0,30}\d[\d\s/-]{5,}"
+    r"|(?<!\d)\d{20}(?!\d)",
+    re.I,
+)
+
+
+def refusal_code(text: str) -> str | None:
+    """The refusal code of ``text`` (already sanitised), or None."""
+    if not text:
+        return None
+    if BIRTH_NUMBER_RE.search(text) or _BIRTH_NUMBER_NO_SLASH.search(text):
+        return "birth_number"
+    if BIRTH_DATE_TEXT_RE.search(text):
+        return "birth_date_text"
+    if _INSURANCE_RE.search(fold(text)):
+        return "insurance_number"
+    if has_rsid(text):
+        return "raw_genotype_excluded"
+    if contains_credential(text):
+        return "credential_in_text"
+    return None
+
+
+# A general statement, not a fact about the person: a norm or reference range,
+# what is "usually" or "in general" true (folded phrases, conservative list).
+_NOT_PERSONAL = re.compile(
+    r"\b(?:norma je|normalna hodnota|normalne hodnoty|normalni hodnota|referencn\w* rozsah"
+    r"|referencn\w* hodnot\w*|normal range|reference range|normal value|normal is"
+    r"|in general|generally|vseobecne|obecne plati|obvykle by mal\w*|should be below"
+    r"|should be under|ma byt pod|mala by byt|by mal\w* byt)\b"
+)
+
+
+# ── context and result ──────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class TidyContext:
+    """What a tidy call needs: the loaded vocabulary (its rows carry
+    ``unit_conversions`` and the plausible range), today in the patient zone,
+    and the record's known birth date (or None)."""
+
+    vocab: Vocabulary
+    today: date
+    birth_date: date | None = None
+
+    @classmethod
+    def from_rows(
+        cls,
+        rows: list[dict],
+        *,
+        birth_date: date | str | None = None,
+        today: date | str | None = None,
+    ) -> TidyContext:
+        """Build from ``db.fact_code_vocabulary()`` rows. ``today`` defaults to
+        ``chat.clock.today()`` (Europe/Bratislava unless ``CHAT_TIMEZONE``)."""
+        t = today or clock.today()
+        b = birth_date
+        return cls(
+            vocab=Vocabulary.from_rows(rows),
+            today=t if isinstance(t, date) else date.fromisoformat(t),
+            birth_date=b if isinstance(b, date) or b is None else _iso_date(b),
+        )
+
+
+@dataclass
+class TidiedItem:
+    """One item after the tidy. ``outcome`` is tidied | needs_info | refused |
+    invalid; ``reason`` is the code of anything but tidied. ``text`` holds the
+    sanitised free-text fields for sealed storage (empty for a refused or an
+    invalid item: nothing of it is kept)."""
+
+    external_id: str | None
+    outcome: str
+    reason: str | None = None
+    field: str | None = None
+    kind: str | None = None
+    code: str | None = None
+    code_status: str | None = None  # matched | proposed | None
+    value_num: float | None = None
+    value_text: str | None = None
+    value_comparator: str | None = None
+    unit_canonical: str | None = None
+    effective_date: str | None = None
+    date_precision: str | None = None
+    date_source: str = "unknown"
+    status: str | None = None
+    flags: list[str] = dc_field(default_factory=list)
+    text: dict[str, str] = dc_field(default_factory=dict)
+
+    @property
+    def needs_info(self) -> str | None:
+        return self.reason if self.outcome == OUTCOME_NEEDS_INFO else None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "external_id": self.external_id,
+            "outcome": self.outcome,
+            "reason": self.reason,
+            "field": self.field,
+            "kind": self.kind,
+            "code": self.code,
+            "code_status": self.code_status,
+            "value_num": self.value_num,
+            "value_text": self.value_text,
+            "value_comparator": self.value_comparator,
+            "unit_canonical": self.unit_canonical,
+            "effective_date": self.effective_date,
+            "date_precision": self.date_precision,
+            "date_source": self.date_source,
+            "status": self.status,
+            "flags": list(self.flags),
+            "text": dict(self.text),
+        }
+
+
+class _Stop(Exception):  # noqa: N818 - internal control flow, never escapes
+    def __init__(self, outcome: str, reason: str, field_name: str | None = None):
+        super().__init__(reason)
+        self.outcome, self.reason, self.field_name = outcome, reason, field_name
+
+
+def _need(reason: str, field_name: str | None = None) -> _Stop:
+    return _Stop(OUTCOME_NEEDS_INFO, reason, field_name)
+
+
+# ── public entry points ─────────────────────────────────────────────────────
+
+
+def tidy_items(items: list[Any], ctx: TidyContext) -> list[TidiedItem]:
+    """Tidy every item, in order. Pure: no I/O, no model, no DB."""
+    return [tidy_item(item, ctx) for item in items]
+
+
+def tidy_item(item: Any, ctx: TidyContext) -> TidiedItem:
+    ext = None
+    if isinstance(item, dict) and isinstance(item.get("external_id"), str):
+        ext = item["external_id"][:EXTERNAL_ID_MAX]
+    try:
+        clean = _structure(item)
+        ext = clean["external_id"]
+        return _tidy(clean, ctx)
+    except _Stop as stop:
+        out = TidiedItem(external_id=ext, outcome=stop.outcome, reason=stop.reason)
+        out.field = stop.field_name
+        if stop.outcome == OUTCOME_NEEDS_INFO and isinstance(item, dict):
+            # a needs_info item may be asked again: keep its kind for the receipt
+            out.kind = item.get("kind") if item.get("kind") in KINDS else None
+        return out
+
+
+# ── structure ───────────────────────────────────────────────────────────────
+
+
+def _structure(item: Any) -> dict[str, Any]:
+    if not isinstance(item, dict):
+        raise _Stop(OUTCOME_INVALID, "invalid_value")
+    unknown = sorted(str(k) for k in item if k not in ITEM_FIELDS)
+    if unknown:
+        raise _Stop(OUTCOME_INVALID, "unknown_field", unknown[0][:64])
+    clean: dict[str, Any] = {}
+    for name in REQUIRED_FIELDS + OPTIONAL_FIELDS:
+        raw = item.get(name)
+        if raw is None:
+            if name in REQUIRED_FIELDS:
+                raise _Stop(OUTCOME_INVALID, "missing_field", name)
+            continue
+        if isinstance(raw, int | float) and not isinstance(raw, bool) and name == "value_as_said":
+            raise _Stop(OUTCOME_INVALID, "invalid_value", name)  # always a string
+        if not isinstance(raw, str):
+            raise _Stop(OUTCOME_INVALID, "invalid_value", name)
+        text = sanitize_text(raw)
+        if not text:
+            if name in REQUIRED_FIELDS:
+                raise _Stop(OUTCOME_INVALID, "missing_field", name)
+            continue
+        clean[name] = text
+    if not _EXTERNAL_ID_RE.fullmatch(clean["external_id"]):
+        raise _Stop(OUTCOME_INVALID, "invalid_value", "external_id")
+    if clean["kind"] not in KINDS:
+        raise _Stop(OUTCOME_INVALID, "invalid_value", "kind")
+    limits = {
+        "said_span": SAID_SPAN_MAX,
+        "name_as_said": SYMPTOM_NAME_MAX if clean["kind"] == "symptom" else NAME_MAX,
+        "value_as_said": SHORT_FIELD_MAX,
+        "unit_as_said": SHORT_FIELD_MAX,
+        "dose_as_said": SHORT_FIELD_MAX,
+        "when_as_said": WHEN_MAX,
+        "when_iso": len("YYYY-MM-DD"),
+    }
+    for name, limit in limits.items():
+        if name in clean and len(clean[name]) > limit:
+            raise _Stop(OUTCOME_INVALID, "too_long", name)
+    if "status" in clean and not _STATUS_RE.fullmatch(clean["status"]):
+        raise _Stop(OUTCOME_INVALID, "invalid_value", "status")
+    for name in REQUIRED_FIELDS + OPTIONAL_FIELDS:
+        if name in clean and (code := refusal_code(clean[name])):
+            raise _Stop(OUTCOME_REFUSED, code, name)
+    return clean
+
+
+# ── the tidy ────────────────────────────────────────────────────────────────
+
+
+def _tidy(item: dict[str, Any], ctx: TidyContext) -> TidiedItem:
+    kind = item["kind"]
+    span = item["said_span"]
+    span_f = fold(span)
+    if _NOT_PERSONAL.search(span_f):
+        raise _need("not_personal", "said_span")
+    out = TidiedItem(external_id=item["external_id"], outcome=OUTCOME_TIDIED, kind=kind)
+    out.status = item.get("status")
+    out.text = {k: item[k] for k in TEXT_FIELDS if k in item}
+
+    row = None
+    if kind in CODED_KINDS:
+        row, fuzzy = _match_name(kind, item["name_as_said"], ctx.vocab)
+        if row is None:
+            raise _need("name_unrecognised", "name_as_said")
+        out.code = row["code"]
+        out.code_status = "proposed" if fuzzy else "matched"
+        if fuzzy:
+            out.flags.append("label_fuzzy")
+
+    value_raw = item.get("value_as_said")
+    if kind in VALUE_REQUIRED_KINDS and not value_raw:
+        raise _need("value_not_in_quote", "value_as_said")
+    if value_raw:
+        _apply_value(out, item, row)
+
+    eff, precision, source = _resolve_date(item.get("when_as_said"), item.get("when_iso"), ctx)
+    out.effective_date, out.date_precision, out.date_source = eff, precision, source
+
+    _check_consistency(out, item, row, span, span_f)
+    return out
+
+
+def _match_name(kind: str, name: str, vocab: Vocabulary) -> tuple[dict | None, bool]:
+    if kind == "biomarker":
+        hit = vocab.match_biomarker(name)
+        if hit is None and (hit := vocab.match_biomarker_fuzzy(name)) is not None:
+            return hit, True
+        return hit, False
+    hit = vocab.match(name)
+    if hit is None and (hit := vocab.match_fuzzy(name)) is not None:
+        return hit, True
+    return hit, False
+
+
+# ── values and units ────────────────────────────────────────────────────────
+
+# a number not part of a longer number: "6,2" "6.2" "120"
+_NUMBER = re.compile(r"(?<![\d.,])\d+(?:[.,]\d+)?(?!\d|[.,]\d)")
+_SYMBOL_COMPARATORS: tuple[tuple[str, str], ...] = (
+    ("<=", "<="), ("=<", "<="), ("≤", "<="), (">=", ">="), ("=>", ">="), ("≥", ">="),
+    ("<", "<"), (">", ">"),
+)  # fmt: skip
+# folded comparator words at the start of the value, longest first
+_WORD_COMPARATORS: tuple[tuple[str, str], ...] = tuple(
+    sorted(
+        {
+            "menej ako": "<", "menej nez": "<", "mene nez": "<", "mene jak": "<",
+            "less than": "<", "below": "<", "under": "<", "pod": "<",
+            "viac ako": ">", "viac nez": ">", "vic nez": ">", "vice nez": ">",
+            "more than": ">", "above": ">", "over": ">", "nad": ">",
+            "najviac": "<=", "nanajvys": "<=", "at most": "<=",
+            "najmenej": ">=", "aspon": ">=", "at least": ">=",
+        }.items(),
+        key=lambda kv: -len(kv[0]),
+    )
+)  # fmt: skip
+
+
+def _split_comparator(value: str) -> tuple[str | None, str]:
+    for sym, op in _SYMBOL_COMPARATORS:
+        if value.startswith(sym):
+            return op, value[len(sym) :].strip()
+    folded = fold(value)
+    if len(folded) == len(value):
+        for words, op in _WORD_COMPARATORS:
+            if folded.startswith(words + " ") or folded == words:
+                return op, value[len(words) :].strip()
+    return None, value
+
+
+def _to_float(token: str) -> float:
+    return float(token.replace(",", "."))
+
+
+def _unit_keys(row: dict) -> tuple[str, dict[str, float]]:
+    canonical = _unit_key(row.get("unit_canonical"))
+    conv = {_unit_key(k): float(f) for k, f in (row.get("unit_conversions") or {}).items()}
+    return canonical, conv
+
+
+def _apply_value(out: TidiedItem, item: dict, row: dict | None) -> None:
+    comparator, rest = _split_comparator(item["value_as_said"])
+    unit_given = item.get("unit_as_said")
+    if unit_given and fold(rest).endswith(fold(unit_given)) and rest != unit_given:
+        rest = rest[: len(rest) - len(unit_given)].strip()  # "2,1 10^9/l" with that unit
+    numbers = list(_NUMBER.finditer(rest))
+    if len(numbers) > 1:
+        raise _need("several_values", "value_as_said")
+    if not numbers:
+        if out.kind in VALUE_REQUIRED_KINDS:
+            raise _need("value_not_in_quote", "value_as_said")
+        out.value_text = item["value_as_said"]  # a qualitative result ("pozitívny")
+        return
+    if out.kind == "biomarker":
+        # a biomarker result is kept as said ("20 %", "TPS 50"): no unit conversion
+        out.value_text = item["value_as_said"]
+        return
+    m = numbers[0]
+    if rest[: m.start()].strip():
+        raise _need("value_not_in_quote", "value_as_said")
+    trailing = rest[m.end() :].strip()
+    value = _to_float(m.group())
+    if row is None:
+        # an uncoded kind with a number (a dose said as the value): kept as text
+        out.value_text = item["value_as_said"]
+        return
+    canonical_key, conv = _unit_keys(row)
+    unit_said = item.get("unit_as_said")
+    if trailing:
+        tkey = _unit_key(trailing)
+        if tkey != canonical_key and tkey not in conv:
+            raise _need("value_not_in_quote", "value_as_said")  # "6 a pol": words
+        if unit_said and _unit_key(unit_said) != tkey:
+            raise _need("unit_missing", "unit_as_said")
+        unit_said = trailing
+    ukey = _unit_key(unit_said)
+    if canonical_key:
+        if not ukey:
+            raise _need("unit_missing", "unit_as_said")
+        if ukey == canonical_key:
+            canonical = value
+        elif ukey in conv:
+            canonical = round(value * conv[ukey], 6)
+        else:
+            raise _need("unit_missing", "unit_as_said")
+    else:
+        if ukey and ukey not in conv:
+            raise _need("unit_missing", "unit_as_said")
+        canonical = round(value * conv[ukey], 6) if ukey else value
+    bounds = plausible_range(row)
+    if bounds is not None and not (bounds[0] <= canonical <= bounds[1]):
+        raise _need("implausible_value", "value_as_said")
+    out.value_num = canonical
+    out.value_comparator = comparator
+    out.unit_canonical = row.get("unit_canonical") or None
+    if unit_said:
+        out.text["unit_as_said"] = unit_said
+    if ukey and ukey != canonical_key:
+        out.flags.append("unit_converted")
+
+
+# ── dates ───────────────────────────────────────────────────────────────────
+
+_MONTH_ALT = "|".join(sorted(chat_dates.MONTHS, key=len, reverse=True))
+_MONTH_WORD = re.compile(rf"(?<![a-z])({_MONTH_ALT})(?![a-z])(?:\s+(\d{{4}}))?")
+_MONTH_NUMERIC = re.compile(
+    r"(?<![\d.])(\d{1,2})\s*[./]\s*(\d{4})(?![\d.])|(?<!\d)(\d{4})-(\d{2})(?![\d-])"
+)
+_LAST_YEAR = re.compile(r"\b(?:loni|vlani|vloni|minuly rok|minuleho roku|lonsk\w*|last year)\b")
+_THIS_YEAR = re.compile(r"\b(?:tento rok|tohto roku|letos|letosn\w*|this year)\b")
+_ISO_DAY = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
+_ISO_MONTH = re.compile(r"(\d{4})-(\d{2})")
+
+
+def _iso_date(value: str) -> date | None:
+    m = _ISO_DAY.fullmatch(value.strip())
+    if not m:
+        return None
+    try:
+        return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+
+
+_Parsed = tuple[str, Any]  # ("day", date) | ("month", (year, month)) | ("ambiguous", None)
+_AMBIGUOUS: _Parsed = ("ambiguous", None)
+
+
+def _parse_iso(value: str | None) -> _Parsed | None:
+    if not value:
+        return None
+    if (d := _iso_date(value)) is not None:
+        return ("day", d)
+    m = _ISO_MONTH.fullmatch(value.strip())
+    if m and 1 <= int(m.group(2)) <= 12:
+        return ("month", (int(m.group(1)), int(m.group(2))))
+    return _AMBIGUOUS
+
+
+def _parse_said(text: str | None, today: date) -> _Parsed | None:
+    if not text:
+        return None
+    if chat_dates.since(text, today) is not None:
+        return _AMBIGUOUS  # "od 15. 3.": an open window, not a day
+    windows = chat_dates.parse(text, today)
+    if windows:
+        if len(windows) == 1 and windows[0].single:
+            return ("day", windows[0].start)
+        return _AMBIGUOUS
+    folded = fold(text)
+    months: list[tuple[int, int | None]] = []
+    for m in _MONTH_WORD.finditer(folded):
+        months.append((chat_dates.MONTHS[m.group(1)], int(m.group(2)) if m.group(2) else None))
+    for m in _MONTH_NUMERIC.finditer(folded):
+        if m.group(1):
+            months.append((int(m.group(1)), int(m.group(2))))
+        else:
+            months.append((int(m.group(4)), int(m.group(3))))
+    if len(months) != 1 or not 1 <= months[0][0] <= 12:
+        return _AMBIGUOUS
+    month, year = months[0]
+    if year is None:
+        if _LAST_YEAR.search(folded):
+            year = today.year - 1
+        elif _THIS_YEAR.search(folded):
+            year = today.year
+        else:  # the most recent such month, never a future one
+            year = today.year if month <= today.month else today.year - 1
+    return ("month", (year, month))
+
+
+def _resolve_date(
+    when_as_said: str | None, when_iso: str | None, ctx: TidyContext
+) -> tuple[str | None, str | None, str]:
+    said = _parse_said(when_as_said, ctx.today)
+    iso = _parse_iso(when_iso)
+    if iso == _AMBIGUOUS:
+        raise _need("date_ambiguous", "when_iso")
+    if said is not None and said != _AMBIGUOUS:
+        if iso is not None and not _agrees(said, iso):
+            raise _need("date_ambiguous", "when_iso")
+        chosen, source = said, "said"
+    elif iso is not None:
+        chosen, source = iso, "assistant_resolved"
+    elif said == _AMBIGUOUS:
+        raise _need("date_ambiguous", "when_as_said")
+    else:
+        return None, None, "unknown"
+    kind, value = chosen
+    latest = ctx.today + timedelta(days=MAX_DAYS_AHEAD)
+    if kind == "day":
+        if value > latest or value.year < MIN_YEAR or value == ctx.birth_date:
+            raise _need("date_ambiguous", "when_as_said" if source == "said" else "when_iso")
+        return value.isoformat(), "day", source
+    year, month = value
+    if date(year, month, 1) > latest or year < MIN_YEAR:
+        raise _need("date_ambiguous", "when_as_said" if source == "said" else "when_iso")
+    return f"{year:04d}-{month:02d}", "month", source
+
+
+def _agrees(said: _Parsed, iso: _Parsed) -> bool:
+    """The assistant's ISO date says the same as the words (a day inside a
+    said month agrees; the said precision is kept)."""
+    if said[0] == "day" and iso[0] == "day":
+        return said[1] == iso[1]
+    s_month = (said[1].year, said[1].month) if said[0] == "day" else said[1]
+    i_month = (iso[1].year, iso[1].month) if iso[0] == "day" else iso[1]
+    if said[0] == "day" and iso[0] == "month":
+        return False  # the words name a day the assistant did not
+    return s_month == i_month
+
+
+# ── consistency with the quote ──────────────────────────────────────────────
+
+_WORD = re.compile(r"[^\W_]+")
+_DATE_SHAPES = re.compile(
+    r"\d{4}-\d{1,2}(?:-\d{1,2})?|\d{1,2}\s*\.\s*\d{1,2}\s*\.(?:\s*\d{4})?"
+    r"|\d{1,2}\s*/\s*\d{4}|(?<!\d)(?:19|20)\d{2}(?!\d)"
+    rf"|\d{{1,2}}\s*\.?\s*(?:{_MONTH_ALT})(?![a-z])"
+)
+# a standalone value-like number of the quote (not a time, not one side of
+# "120/80", not glued to letters before it: "HbA1c")
+_VALUE_NUMBER = re.compile(r"(?<![\w.,:/])(?<!\d-)\d+(?:[.,]\d+)?(?!\d|[.,]\d|[:/]\d)")
+
+
+def _word_re(token: str) -> str:
+    if len(token) >= STEM_MIN_WORD and token.isalpha():
+        stem = token[: max(STEM_MIN, len(token) - STEM_DROP)]
+        return rf"(?<![^\W_]){re.escape(stem)}[^\W_]*"
+    return rf"(?<![^\W_]){re.escape(token)}(?![^\W_])"
+
+
+def _name_in(name: str, span_f: str) -> bool:
+    tokens = _WORD.findall(fold(name))
+    return bool(tokens) and all(re.search(_word_re(t), span_f) for t in tokens)
+
+
+def _names_of(item: dict, row: dict | None) -> list[str]:
+    names = [item["name_as_said"]]
+    if row:
+        names += [row["code"], *(row.get("aliases") or [])]
+        names += [row[k] for k in ("name_sk", "name_en") if row.get(k)]
+    return names
+
+
+def _unit_in(unit: str, span: str) -> bool:
+    norm = unit.lower().replace("µ", "u").replace("μ", "u").replace(" ", "")
+    if not norm:
+        return False
+    pattern = r"\s*".join(re.escape(c) for c in norm)
+    hay = span.lower().replace("µ", "u").replace("μ", "u")
+    return re.search(rf"(?<![^\W\d_]){pattern}(?![^\W\d_])", hay) is not None
+
+
+def _check_consistency(out: TidiedItem, item: dict, row: dict | None, span: str, span_f: str):
+    names = _names_of(item, row)
+    if not any(_name_in(n, span_f) for n in names):
+        raise _need("name_unrecognised", "said_span")
+    value_raw = item.get("value_as_said")
+    if out.value_num is not None and value_raw:
+        _, rest = _split_comparator(value_raw)
+        said_value = _to_float(_NUMBER.search(rest).group())
+        in_digits = any(_to_float(m.group()) == said_value for m in _NUMBER.finditer(span))
+        if not in_digits and not _value_words_in(value_raw, span_f):
+            raise _need("value_not_in_quote", "said_span")
+        unit = out.text.get("unit_as_said")
+        if unit and not _unit_in(unit, span):
+            raise _need("unit_missing", "said_span")
+        if _other_values(item, names, unit, span, said_value):
+            raise _need("several_values", "said_span")
+    elif out.value_text and value_raw and not _value_words_in(value_raw, span_f):
+        raise _need("value_not_in_quote", "said_span")
+
+
+def _value_words_in(value: str, span_f: str) -> bool:
+    words = _WORD.findall(fold(value))
+    if not words:
+        return False
+    pattern = r"\W+".join(re.escape(w) for w in words)
+    return re.search(rf"(?<![^\W_]){pattern}(?![^\W_])", span_f) is not None
+
+
+def _other_values(item: dict, names: list[str], unit: str | None, span: str, value: float) -> bool:
+    """The quote holds another standalone number next to the value (after the
+    date, the unit, the name and its aliases are blanked): two values in one
+    quote."""
+    hay = fold(span)
+    if unit and any(ch.isdigit() for ch in unit):  # "10^9/l"
+        hay = hay.replace(fold(unit), " ")
+    when = item.get("when_as_said")
+    if when:
+        hay = hay.replace(fold(when), " ")
+    hay = _DATE_SHAPES.sub(" ", hay)
+    for n in sorted({fold(x) for x in names if x}, key=len, reverse=True):
+        if any(ch.isdigit() for ch in n):
+            hay = re.sub(rf"(?<![^\W_]){re.escape(n)}(?![^\W_])", " ", hay)
+    others = {_to_float(m.group()) for m in _VALUE_NUMBER.finditer(hay)} - {value}
+    return bool(others)
