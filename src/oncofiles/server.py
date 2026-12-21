@@ -3438,10 +3438,7 @@ async def dashboard_js(request: Request) -> Response:
     return Response(_DASHBOARD_JS, media_type="application/javascript; charset=utf-8")
 
 
-# Only the two photos the landing uses, as crops (Nov 2026): the full-size
-# originals showed an ID-like number, a phone number and an e-mail on a
-# contract (02) and a third person's name in a table row (04). The
-# originals stay in the repo history but are no longer served.
+# Only the two cropped photos the landing uses are in the repository.
 _PILE_PHOTO_NAMES = {
     "02": "02-papers-pile-crop-web.jpg",
     "04": "04-handwritten-ocr-crop-web.jpg",
