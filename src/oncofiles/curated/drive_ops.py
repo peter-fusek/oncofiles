@@ -57,8 +57,10 @@ CANARY_NAME = "_healthcheck.tmp"
 
 # A sidecar is one document's page text plus front matter. The pipeline's own
 # largest are a few hundred KiB (hundreds of OCR'd pages); every one is parsed
-# whole and stored as page text.
-MAX_SIDECAR_BYTES = 4 * 1024 * 1024
+# whole and stored as page text. The same limit holds for a filed text note
+# read as its own text when its name is checked (exported logs of a few MiB
+# exist), and for a re-OCR backup or candidate in the logs folder.
+MAX_SIDECAR_BYTES = 8 * 1024 * 1024
 # The README contract: a folder table and vocabulary lines, tens of KiB.
 MAX_README_BYTES = 1024 * 1024
 # ``_actions.jsonl``, ``_changelog.md`` and a day's report grow by appending
