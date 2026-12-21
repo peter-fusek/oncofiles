@@ -18,10 +18,13 @@ menus are never invented here. Change the modal and this module together.
 from __future__ import annotations
 
 MCP_URL = "https://oncofiles.com/mcp"
+# The same server on the Slovak site (#1310); the Slovak texts name this one.
+SK_MCP_URL = "https://zdravomat.sk/mcp"
 
 # Claude Code: a remote server needs the http transport; without a token
 # Claude Code signs in through /mcp (OAuth).
 CLAUDE_CODE_CMD = f"claude mcp add --transport http oncofiles {MCP_URL}"
+SK_CLAUDE_CODE_CMD = f"claude mcp add --transport http zdravomat {SK_MCP_URL}"
 
 # Claude.ai custom connector (dashboard modal, Claude.ai tab).
 CLAUDE_AI_PATH = {"en": "Settings → Connectors", "sk": "Settings (Nastavenia) → Connectors"}
@@ -50,24 +53,26 @@ def llms_lines(lang: str) -> list[str]:
     if lang == "sk":
         return [
             f"- Claude.ai: {CLAUDE_AI_PATH['sk']} → „{CLAUDE_AI_BUTTON}“, Remote MCP server URL",
-            f"  {MCP_URL}, polia OAuth nechajte prázdne, Add, potom Connect",
+            f"  {SK_MCP_URL}, polia OAuth nechajte prázdne, Add, potom Connect",
             "  a prihlásenie cez Google.",
             "  Konektor pridaný na claude.ai funguje aj v aplikácii Claude v počítači a v mobile.",
-            f"- ChatGPT: {CHATGPT_PATH['sk']} → zapnite {CHATGPT_TOGGLE};",
-            "  Create, MCP server URL ako vyššie, Authentication: OAuth, prihlásenie cez Google.",
-            f"- Claude Code: {CLAUDE_CODE_CMD}",
+            f"- Claude Code: {SK_CLAUDE_CODE_CMD}",
             "  a potom /mcp a prihlásenie cez Google v prehliadači.",
             "- Ostatné MCP klienty: tá istá adresa s prístupovým tokenom z prehľadu po prihlásení.",
+            "- ChatGPT (pripravujeme, spojenie sme ešte znova neoverili; plánovaný postup):",
+            f"  {CHATGPT_PATH['sk']} → zapnite {CHATGPT_TOGGLE};",
+            "  Create, MCP server URL ako vyššie, Authentication: OAuth, prihlásenie cez Google.",
         ]
     return [
         f"- Claude.ai: {CLAUDE_AI_PATH['en']} → “{CLAUDE_AI_BUTTON}”, Remote MCP server URL",
         f"  {MCP_URL}, leave the OAuth fields blank, Add, then Connect and sign in with Google.",
         "  A connector added on claude.ai also works in the Claude desktop and mobile apps.",
-        f"- ChatGPT: {CHATGPT_PATH['en']} → turn on {CHATGPT_TOGGLE};",
-        "  Create, MCP server URL as above, Authentication: OAuth, sign in with Google.",
         f"- Claude Code: {CLAUDE_CODE_CMD}",
         "  then type /mcp and sign in with Google in the browser.",
         "- Other MCP clients: the same address with an access token from the dashboard.",
+        "- ChatGPT (coming soon, the connection is not re-verified yet; planned steps):",
+        f"  {CHATGPT_PATH['en']} → turn on {CHATGPT_TOGGLE};",
+        "  Create, MCP server URL as above, Authentication: OAuth, sign in with Google.",
     ]
 
 

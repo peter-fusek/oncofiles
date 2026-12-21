@@ -674,7 +674,9 @@ def test_every_flag_and_error_code_has_both_languages():
 
 
 def test_demo_twin_is_invented():
-    twin = demo_dashboard.build([], "0")["health_facts_pending"]
+    # #1591: no card in the public demo while the feature is off or limited
+    assert demo_dashboard.build([], "0", features={})["health_facts_pending"] is None
+    twin = demo_dashboard.build([], "0", features={"health_facts": True})["health_facts_pending"]
     assert len(twin["items"]) == 2
     for it in twin["items"]:
         assert it["date"].startswith("2027") and it["saved_day"].startswith("2027")

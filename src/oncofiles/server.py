@@ -3716,7 +3716,7 @@ async def llms_txt(request: Request) -> HTMLResponse:
         f"Claude works today through MCP. ChatGPT and Gemini CLI are marked coming soon:\n"
         f"their connection has not been re-verified on the new server yet.\n"
         f"Connect via streamable-http transport at https://oncofiles.com/mcp.\n"
-        f"Claude.ai, ChatGPT and Claude Code sign in with Google; other MCP clients\n"
+        f"Claude.ai and Claude Code sign in with Google; other MCP clients\n"
         f"use an access token.\n"
         f"{guide}"
         f"Only what the user asks about inside the assistant goes to that assistant.\n"
@@ -3745,6 +3745,9 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
     """
     from oncofiles.connect_guide import llms_lines
     from oncofiles.mcp_reference import REFERENCE_URL, user_tool_count
+
+    # #1591: the Slovak file names the Slovak connector address
+    from oncofiles.connect_guide import SK_MCP_URL  # isort: skip
 
     tools_count = user_tool_count()
     guide = "".join(line + "\n" for line in llms_lines("sk"))
@@ -3828,8 +3831,9 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
         f"## Pripojenie k Claude alebo ChatGPT\n"
         f"Claude funguje už dnes cez MCP. ChatGPT a Gemini CLI označujeme „pripravujeme“:\n"
         f"ich spojenie sme na novom serveri ešte znova neoverili.\n"
-        f"Adresa konektora (streamable-http): https://oncofiles.com/mcp.\n"
-        f"Claude.ai, ChatGPT a Claude Code sa prihlasujú cez Google; ostatné MCP klienty\n"
+        f"Adresa konektora (streamable-http): {SK_MCP_URL}\n"
+        f"(ten istý server po anglicky: https://oncofiles.com/mcp).\n"
+        f"Claude.ai a Claude Code sa prihlasujú cez Google; ostatné MCP klienty\n"
         f"používajú prístupový token.\n"
         f"{guide}"
         f"\n"
