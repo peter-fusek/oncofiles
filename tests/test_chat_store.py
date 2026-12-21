@@ -760,7 +760,7 @@ def test_tidy_item_fields_are_the_contract():
     assert chat_store.item_fields() == (
         "kind", "code", "value_num", "value_text", "value_comparator", "unit_canonical",
         "effective_date", "date_precision", "date_source", "name_as_said", "said_span",
-        "unit_as_said", "dose", "symptom", "external_id", "split_of",
+        "unit_as_said", "dose", "symptom", "external_id", "split_of", "unit_source",
     )  # fmt: skip
     assert set(chat_store.TEXT_FIELDS) <= set(chat_store.item_fields())
     assert date.fromisoformat(DAY).year >= 2027

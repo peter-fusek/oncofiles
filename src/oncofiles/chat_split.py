@@ -12,7 +12,7 @@ decision (2026-12-21): no composite mapping is written by hand. Instead:
    learned during some other save (possibly another record's) and is never
    trusted alone: the model is asked again, and the newest validated proposal
    replaces it (a trusted row is never overwritten).
-2. Else, only with the runtime switch ``HEALTH_FACTS_LLM_SPLIT`` (exact
+2. Else, only with the runtime switch ``HEALTH_FACTS_LLM_ASSIST`` (exact
    ``true``, default off): ONE call to the LOCAL model (``curated.llm.chat``,
    caller ``health_facts_split`` on the lab extractor's task, the interactive
    lane, thinking off with the reasoning marker, a short budget and timeout,
@@ -30,6 +30,16 @@ decision (2026-12-21): no composite mapping is written by hand. Instead:
    part is stored with ``split_of`` = the reading's id, so retracting that id
    retracts exactly its parts.
    Anything else keeps today's refusal; never a guess.
+
+**A clear unit (Peter, 2026-12-21).** A coded number said WITHOUT a unit
+(a split part or a single value) is, with the same switch, put to the local
+model in the same one call per item: per code the unit and whether it is
+clear. The tidy then checks it deterministically (``chat_tidy.unit_is_clear``:
+the unit is the code's canonical one or converts to it, the value is
+plausible in it, and no OTHER unit of the code would also be plausible); only
+then the value is kept, flag ``unit_inferred_by_model``, ``unit_source:
+inferred`` on the statement (still unverified). Anything else is
+``unit_missing``: the assistant asks the person.
 
 ``confirmations`` counts facts from a learned split a person confirmed.
 TODO(#1582): not wired to the review path yet, so it is never incremented.
@@ -57,11 +67,11 @@ logger = logging.getLogger(__name__)
 SOURCES: tuple[str, ...] = ("llm", "user")
 SOURCE_LLM = "llm"
 CALLER = "health_facts_split"
-SWITCH_ENV = "HEALTH_FACTS_LLM_SPLIT"
+SWITCH_ENV = "HEALTH_FACTS_LLM_ASSIST"
 LEARN_MAX_WORDS = 4  # a learnable name: at most this many words
 LEARN_MAX_CHARS = 40
 LEARN_PREFIX_MIN = 4  # a name word may match a vocabulary word by a prefix this long
-MAX_CALLS_PER_REQUEST = 3  # distinct names asked of the model in one tool call
+MAX_CALLS_PER_REQUEST = 5  # model calls in one tool call (at most one per item)
 MAX_CANDIDATES = 12
 ANSWER_TOKENS = 300
 TIMEOUT_S = 45.0
@@ -74,10 +84,29 @@ Use only codes from the list. If you are not sure, or no candidate fits every
 number, answer an empty list.
 Answer with JSON only: {"components": [{"code": "<code>"}, ...]}"""
 
+# the same split, when the person said no unit: also the unit of each part
+SPLIT_UNITS_PROMPT = """You split one health reading a person said into its parts.
+The person said ONE name and several numbers joined by a separator, and no unit.
+Choose, for each number in the order said, the one code from the candidate list
+it is, and the unit that number is in: one of that code's "units". Say
+"clear": true only when anyone would read that number in that unit without
+asking; else "clear": false. Use only codes and units from the list. If you are
+not sure which code, answer an empty list.
+Answer with JSON only:
+{"components": [{"code": "<code>", "unit": "<unit>", "clear": true}, ...]}"""
+
+# the person said a number and no unit: is the unit clear?
+UNITS_PROMPT = """A person said a health value without its unit. For each code
+given, in the order given, say the unit the value is in: one of that code's
+"units". Say "clear": true only when anyone would read that value in that unit
+without asking; else "clear": false. Use only units from the list.
+Answer with JSON only:
+{"components": [{"code": "<code>", "unit": "<unit>", "clear": true}, ...]}"""
+
 
 def enabled() -> bool:
-    """The model step is on only with ``HEALTH_FACTS_LLM_SPLIT`` = ``true``
-    (read at call time, runtime env)."""
+    """The model steps (split + unit) are on only with ``HEALTH_FACTS_LLM_ASSIST``
+    = ``true`` (read at call time, runtime env)."""
     return os.environ.get(SWITCH_ENV, "") == "true"
 
 
@@ -99,10 +128,20 @@ def candidates(vocab: Vocabulary, name: str, unit: str | None,
     return [row for _, _, row in ranked[:limit]]
 
 
-def _candidate_json(row: dict) -> dict:
+def unit_options(row: dict) -> list[str]:
+    """The units a value of this code may be in: the canonical unit, then the
+    ones ``unit_conversions`` converts from (vocabulary data)."""
+    out = [row["unit_canonical"]] if row.get("unit_canonical") else []
+    out += [u for u in (row.get("unit_conversions") or {}) if u not in out]
+    return out
+
+
+def _candidate_json(row: dict, *, units: bool = False) -> dict:
     out = {"code": row["code"], "name_sk": row.get("name_sk") or None,
            "name_en": row.get("name_en") or None,
            "unit": row.get("unit_canonical") or None}  # fmt: skip
+    if units:
+        out["units"] = unit_options(row)
     if (bounds := plausible_range(row)) is not None:
         lo, hi = bounds
         out["plausible"] = [None if lo == float("-inf") else lo,
@@ -110,21 +149,22 @@ def _candidate_json(row: dict) -> dict:
     return out
 
 
-def user_message(name: str, value: str, unit: str | None, cands: list[dict]) -> str:
+def user_message(name: str, value: str, unit: str | None, cands: list[dict],
+                 *, units: bool = False) -> str:  # fmt: skip
     return json.dumps(
         {"name_as_said": name, "value_as_said": value, "unit_as_said": unit or None,
-         "candidates": [_candidate_json(r) for r in cands]},
+         "candidates": [_candidate_json(r, units=units) for r in cands]},
         ensure_ascii=False,
     )  # fmt: skip
 
 
-def ask_model(name: str, value: str, unit: str | None, cands: list[dict]) -> str:
+def ask_model(system: str, user: str) -> str:
     """The one local-model call (blocking; run in a worker thread, no DB)."""
     from oncofiles.curated import llm
 
     return llm.chat(
-        SYSTEM_PROMPT,
-        user_message(name, value, unit, cands),
+        system,
+        user,
         max_tokens=ANSWER_TOKENS,
         timeout=TIMEOUT_S,
         thinking=False,
@@ -135,9 +175,10 @@ def ask_model(name: str, value: str, unit: str | None, cands: list[dict]) -> str
     )
 
 
-def parse_answer(text: str) -> list[str] | None:
-    """The ordered codes of the answer, or None when it is not the strict
-    shape (one JSON object with a ``components`` list of ``{"code": str}``)."""
+def parse_answer(text: str) -> list[dict] | None:
+    """The ordered components of the answer (``{"code", "unit", "clear"}``,
+    unit and clear only when given as a string / a boolean), or None when it
+    is not the strict shape."""
     from oncofiles.curated import llm
 
     try:
@@ -147,12 +188,29 @@ def parse_answer(text: str) -> list[str] | None:
     comps = obj.get("components")
     if not isinstance(comps, list) or not comps:
         return None
-    codes = []
+    out = []
     for c in comps:
         if not isinstance(c, dict) or not isinstance(c.get("code"), str):
             return None
-        codes.append(c["code"].strip())
-    return codes
+        part = {"code": c["code"].strip()}
+        if isinstance(c.get("unit"), str) and isinstance(c.get("clear"), bool):
+            part["unit"], part["clear"] = c["unit"].strip(), c["clear"]
+        out.append(part)
+    return out
+
+
+def _clear_units(parts: list[dict], rows: dict[str, dict]) -> dict[str, str]:
+    """code → unit the model called clear and that is one of the code's
+    units. The deterministic check (plausible here, no other unit plausible)
+    is ``chat_tidy.unit_is_clear``, run by the tidy itself."""
+    out = {}
+    for p in parts:
+        row = rows.get(p["code"])
+        if row is None or p.get("clear") is not True:
+            continue
+        if p.get("unit") in unit_options(row):
+            out[p["code"]] = p["unit"]
+    return out
 
 
 def model_alias() -> str | None:
@@ -164,29 +222,55 @@ def model_alias() -> str | None:
         return None
 
 
+async def _ask(system: str, user: str) -> list[dict] | None:
+    try:
+        text = await asyncio.to_thread(ask_model, system, user)
+    except Exception as exc:  # noqa: BLE001 - model down = today's refusal
+        logger.info("health_facts_assist: model_error type=%s", type(exc).__name__)
+        return None
+    parts = parse_answer(text)
+    if parts is None:
+        logger.info("health_facts_assist: answer_invalid")
+    return parts
+
+
 async def propose(
-    name: str, value: str, unit: str | None, separator: str, count: int, vocab: Vocabulary
-) -> Composite | None:
+    name: str, value: str, unit: str | None, separator: str, count: int, vocab: Vocabulary,
+) -> tuple[Composite | None, dict[str, str]]:  # fmt: skip
     """The model's composite for this reading, checked against the offer
-    (every code offered and known, one per number), or None. Never raises."""
+    (every code offered and known, one per number), or None; with no unit
+    said, the same ONE call also answers each part's unit (code → unit the
+    model called clear). Never raises."""
     cands = candidates(vocab, name, unit)
     if len(cands) < 2:
         logger.info("health_facts_split: no_candidates")
-        return None
-    try:
-        text = await asyncio.to_thread(ask_model, name, value, unit, cands)
-    except Exception as exc:  # noqa: BLE001 - model down = today's refusal
-        logger.info("health_facts_split: model_error type=%s", type(exc).__name__)
-        return None
-    codes = parse_answer(text)
-    offered = {r["code"] for r in cands}
-    if codes is None:
-        logger.info("health_facts_split: answer_invalid")
-        return None
-    if len(codes) != count or len(set(codes)) != len(codes) or not set(codes) <= offered:
+        return None, {}
+    want_units = not unit
+    parts = await _ask(
+        SPLIT_UNITS_PROMPT if want_units else SYSTEM_PROMPT,
+        user_message(name, value, unit, cands, units=want_units),
+    )
+    if parts is None:
+        return None, {}
+    codes = [p["code"] for p in parts]
+    offered = {r["code"]: r for r in cands}
+    if len(codes) != count or len(set(codes)) != len(codes) or not set(codes) <= set(offered):
         logger.info("health_facts_split: proposal_refused codes=%d numbers=%d", len(codes), count)
-        return None
-    return composite_from_codes(name, codes, separator, vocab)
+        return None, {}
+    units = _clear_units(parts, offered) if want_units else {}
+    return composite_from_codes(name, codes, separator, vocab), units
+
+
+async def infer_units(name: str, value: str, rows: list[dict]) -> dict[str, str]:
+    """No unit said for these codes (in order): ONE call, code → unit the
+    model called clear (only the codes asked, only their units). Never raises."""
+    asked = [r for r in rows if unit_options(r)]
+    if not asked:
+        return {}
+    parts = await _ask(UNITS_PROMPT, user_message(name, value, None, asked, units=True))
+    if parts is None:
+        return {}
+    return _clear_units(parts, {r["code"]: r for r in asked})
 
 
 _LETTERS_AND_SPACES = re.compile(r"[^\W\d_]+(?: [^\W\d_]+)*")

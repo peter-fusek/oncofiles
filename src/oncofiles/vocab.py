@@ -496,6 +496,7 @@ _SPECS: dict[str, _Spec] = {
     "exercise_source_role": _from("oncofiles.exercises", "SOURCE_ROLES"),
     # learned composite readings (#1582)
     "composite_source": _from("oncofiles.chat_split", "SOURCES"),
+    "chat_unit_source": _from("oncofiles.chat_store", "UNIT_SOURCES"),
     # artifact registry (#1408)
     "artifact_status": _from("oncofiles.artifacts", "STATUSES"),
     # chat statements (#1558)
@@ -659,6 +660,7 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("exercise_prescriptions", "body_region"): "body_region",
     ("exercise_prescriptions", "side"): "exercise_side",
     ("fact_code_composites", "source"): "composite_source",
+    ("chat_statements", "unit_source"): "chat_unit_source",
     ("exercise_sources", "role"): "exercise_source_role",
     ("artifacts", "status"): "artifact_status",
     ("artifacts", "client_kind"): "mcp_client_kind",
@@ -1595,6 +1597,10 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "shoulder": ("Rameno", "Shoulder"),
         "elbow_wrist_hand": ("Lakeť, zápästie a ruka", "Elbow, wrist and hand"),
         "whole_body": ("Celé telo", "Whole body"),
+    },
+    "chat_unit_source": {
+        "said": ("Jednotku povedal človek", "Unit said by the person"),
+        "inferred": ("Jednotku určil lokálny model", "Unit inferred by the local model"),
     },
     "composite_source": {
         "llm": ("Navrhol lokálny model", "Proposed by the local model"),

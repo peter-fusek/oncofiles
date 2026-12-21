@@ -361,7 +361,7 @@ MODEL_CALLERS = {
         "llm_input.extraction_exclusion and any result with rsIDs",
     ("chat_split.py", "ask_model"):
         "#1582: only a name, a value string and a unit the person said in a chat (no "
-        "document text) plus vocabulary candidates; behind HEALTH_FACTS_LLM_SPLIT",
+        "document text) plus vocabulary candidates; behind HEALTH_FACTS_LLM_ASSIST",
 }  # fmt: skip
 
 

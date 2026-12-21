@@ -23,7 +23,8 @@ CHAT_AUDIT_SOURCE = "chat-store"
 
 # chat_statements columns chat_store fills on insert (everything else defaults)
 STATEMENT_COLUMNS = (
-    "row_uuid", "statement_uuid", "grant_key_hash", "external_id", "split_of", "payload_hash",
+    "row_uuid", "statement_uuid", "grant_key_hash", "external_id", "split_of", "unit_source",
+    "payload_hash",
     "content_hash", "kind", "code", "value_num", "value_text", "value_comparator",
     "unit_canonical", "effective_date", "date_precision", "date_source", "text_enc",
     "client_kind", "created_by", "status", "duplicate_of_id", "confirmation_state",
