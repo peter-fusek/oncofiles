@@ -253,6 +253,53 @@ class FactsMixin:
             r["unit_conversions"] = json.loads(r["unit_conversions"] or "{}")
         return rows
 
+    async def fact_code_composites(self) -> list[dict]:
+        """Learned composite readings (#1582): the folded name said, its ordered
+        component fact codes and the separator ("krvny tlak" → BP_SYS, BP_DIA)."""
+        async with self.db.execute(
+            "SELECT name_key, components_json, separator, source, uses, confirmations, model "
+            "FROM fact_code_composites ORDER BY id"
+        ) as cur:
+            rows = _rows(await cur.fetchall())
+        for r in rows:
+            r["components"] = json.loads(r.pop("components_json") or "[]")
+        return rows
+
+    async def learn_fact_code_composite(
+        self, *, name_key: str, components: list[str], separator: str, source: str,
+        model: str | None,
+    ) -> bool:  # fmt: skip
+        """Store a validated composite (#1582). A new name adds a row. An
+        existing UNCONFIRMED model row (source llm, confirmations 0) takes the
+        newest validated proposal (``uses`` + 1 when it is the same split, else
+        reset to 0). A trusted row (source user, or confirmed by a person) is
+        never changed. True when a row was added or changed."""
+        cur = await self.db.execute(
+            "INSERT INTO fact_code_composites (name_key, components_json, separator, source, "
+            "model, last_used_at) VALUES (?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')) "
+            "ON CONFLICT(name_key) DO UPDATE SET "
+            "uses = CASE WHEN fact_code_composites.components_json = excluded.components_json "
+            "AND fact_code_composites.separator = excluded.separator "
+            "THEN fact_code_composites.uses + 1 ELSE 0 END, "
+            "components_json = excluded.components_json, separator = excluded.separator, "
+            "model = excluded.model, last_used_at = excluded.last_used_at "
+            "WHERE fact_code_composites.source = 'llm' "
+            "AND fact_code_composites.confirmations = 0",
+            (name_key, json.dumps(list(components)), separator, source, model),
+        )
+        await self.db.commit()
+        return (cur.rowcount or 0) > 0
+
+    async def note_fact_code_composite_use(self, *, name_key: str) -> None:
+        """A learned composite split again and passed the validation (#1582):
+        ``uses`` + 1. Never ``confirmations`` (a person's confirmation only)."""
+        await self.db.execute(
+            "UPDATE fact_code_composites SET uses = uses + 1, "
+            "last_used_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE name_key = ?",
+            (name_key,),
+        )
+        await self.db.commit()
+
     # ── facts ─────────────────────────────────────────────────────────
 
     async def _audit(self, record_id: int, action: str, after: dict | None, reason: str) -> None:

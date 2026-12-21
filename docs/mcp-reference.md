@@ -1655,7 +1655,8 @@ WARNING: This grants read access to ALL emails in the Gmail account.
 Use this to check, before saving, how health information the person shared in
 this conversation would be kept: each item comes back tidied (code, canonical unit,
 date) with would_save, its outcome and any needs_info question to ask the person.
-Stores nothing. Same items and record rules as health_facts_save.
+Stores nothing. Same items and record rules as health_facts_save (a reading such as
+128/82 is ONE item with the name as said).
 ```
 
 | Parameter | Type | Required | Default | Description |
@@ -1698,7 +1699,8 @@ shared in this conversation: lab results, blood tests, vital signs, diagnoses,
 allergies, medications, vaccinations, procedures, visits. Not for general health
 questions, hypotheticals, or other people unless the person cares for them and names
 their record. One fact per item with the person's own words for it; saved items are
-marked as said in a conversation and not verified. Pass `about` (self, cared_for,
+marked as said in a conversation and not verified. Send a reading such as a blood
+pressure 128/82 as ONE item with the name as said. Pass `about` (self, cared_for,
 child); when the account has several records of that kind, record_ref comes from the
 `records` list returned by a refusal, or from whoami. Returns one receipt per item.
 ```

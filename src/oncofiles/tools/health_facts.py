@@ -25,7 +25,7 @@ from typing import Annotated, Any, Literal
 from fastmcp import Context
 from pydantic import BaseModel, ConfigDict, Field
 
-from oncofiles import chat_store, chat_tidy
+from oncofiles import chat_split, chat_store, chat_tidy
 from oncofiles import health_facts as hf
 from oncofiles.chat import clock
 from oncofiles.chat_store import ChatStoreError, TidyItem
@@ -69,9 +69,14 @@ class HealthFactItem(BaseModel):
         "value must appear in these words."
     )
     value_as_said: str | None = Field(
-        default=None, description="The value as said, as text (e.g. '6,2' or '< 5')."
+        default=None,
+        description="The value as said, as text (e.g. '6,2' or '< 5'). A reading said as "
+        "one name and several numbers, such as a blood pressure '128/82', is ONE item with "
+        "the name as said; never split it yourself.",
     )
-    unit_as_said: str | None = Field(default=None, description="The unit as said.")
+    unit_as_said: str | None = Field(
+        default=None, description="The unit as said; leave it empty when none was said."
+    )
     when_as_said: str | None = Field(
         default=None, description="When, as the person said it (e.g. 'yesterday', 'in March')."
     )
@@ -166,28 +171,143 @@ async def _tidy_context(db, pid: str) -> chat_tidy.TidyContext:
     except Exception:  # noqa: BLE001 - no context: no known birth date
         dob = None
     rows = await db.fact_code_vocabulary()
+    composites = await db.fact_code_composites()
     try:
-        return chat_tidy.TidyContext.from_rows(rows, birth_date=dob, today=_today())
+        return chat_tidy.TidyContext.from_rows(
+            rows, birth_date=dob, today=_today(), composites=composites
+        )
     except ValueError:
-        return chat_tidy.TidyContext.from_rows(rows, today=_today())
+        return chat_tidy.TidyContext.from_rows(rows, today=_today(), composites=composites)
 
 
 def _label(lang: str) -> str:
     return chat_tidy.VERIFICATION_LABEL.get(lang, chat_tidy.VERIFICATION_LABEL_EN)
 
 
-def _tidy(raw: list, ctx: chat_tidy.TidyContext) -> list[chat_tidy.TidiedItem]:
-    """``chat_tidy.tidy_items``, then a fuzzy ("proposed") code match is held
+async def _tidy(
+    raw: list, ctx: chat_tidy.TidyContext
+) -> tuple[list[chat_tidy.TidiedItem], list[chat_tidy.Composite]]:
+    """``chat_tidy.tidy_items``, then (#1582) a reading said as several numbers
+    with no learned composite may be split by the local model (switch
+    ``HEALTH_FACTS_LLM_SPLIT``), and a fuzzy ("proposed") code match is held
     back: never saved, returned as needs_info ``name_unrecognised`` with the
-    proposed code so the assistant can ask the person."""
+    proposed code so the assistant can ask the person. Returns the results and
+    the model composites that passed the validation (to learn on save)."""
     out = chat_tidy.tidy_items(raw, ctx)
+    learned: list[chat_tidy.Composite] = []
+    if chat_split.enabled():
+        out, learned = await _model_split(raw, out, ctx)
     for t in out:
         if t.outcome == chat_tidy.OUTCOME_TIDIED and (
-            t.code_status == "proposed" or "label_fuzzy" in t.flags
+            "label_fuzzy" in t.flags
+            or (t.code_status == "proposed" and "split_by_model" not in t.flags)
         ):
             t.proposed_code = t.code  # type: ignore[attr-defined]
             t.outcome, t.reason, t.field = chat_tidy.OUTCOME_NEEDS_INFO, NAME_UNRECOGNISED, "name"
-    return out
+    return out, learned
+
+
+async def _model_split(
+    raw: list, out: list[chat_tidy.TidiedItem], ctx: chat_tidy.TidyContext
+) -> tuple[list[chat_tidy.TidiedItem], list[chat_tidy.Composite]]:
+    """Ask the local model for the parts of readings the tidy refused
+    (``chat_split``), at most ``MAX_CALLS_PER_REQUEST`` distinct names, and
+    keep a split only when every part passes the normal tidy. When every part
+    fails only for a missing unit, the parts come back as needs_info (the
+    assistant asks the person for the unit; nothing is learned)."""
+    by_index: dict[int, list[chat_tidy.TidiedItem]] = {}
+    for t in out:
+        by_index.setdefault(t.item_index, []).append(t)
+    asked: dict[str, chat_tidy.Composite | None] = {}
+    learned: list[chat_tidy.Composite] = []
+    not_learned = 0
+    for i, item in enumerate(raw):
+        results = by_index.get(i) or []
+        if len(results) != 1 or results[0].outcome != chat_tidy.OUTCOME_NEEDS_INFO:
+            continue
+        if results[0].reason not in chat_tidy.SPLIT_REASONS:
+            continue
+        cand = chat_tidy.split_candidate(item)
+        if cand is None or ctx.composite_for(cand[0]["name_as_said"]) is not None:
+            continue  # no reading, or a learned row already decided (no guess)
+        clean, (sep, tokens, _trailing) = cand
+        key = chat_tidy.name_key(clean["name_as_said"])
+        if key not in asked:
+            if len(asked) >= chat_split.MAX_CALLS_PER_REQUEST:
+                continue
+            asked[key] = await chat_split.propose(
+                clean["name_as_said"], clean["value_as_said"], clean.get("unit_as_said"),
+                sep, len(tokens), ctx.vocab,
+            )  # fmt: skip
+        comp = asked[key]
+        if comp is None:
+            continue
+        parts = chat_tidy.tidy_split(item, comp, ctx)
+        if not parts:
+            continue
+        for p in parts:
+            p.item_index = i
+            p.code_status = "proposed"
+            p.flags.append("split_by_model")
+            p.composite_key = None
+        if all(p.outcome == chat_tidy.OUTCOME_TIDIED for p in parts):
+            by_index[i] = parts
+            if not chat_split.learnable(comp):
+                # the name is free text, not vocabulary: used for this save only
+                not_learned += 1
+                for p in parts:
+                    p.flags.append("not_learned")
+            elif comp not in learned:
+                learned.append(comp)
+        elif all(p.reason == "unit_missing" for p in parts):
+            by_index[i] = parts
+    logger.info(
+        "health_facts_split: asked=%d learnable=%d not_learned=%d",
+        len(asked), len(learned), not_learned,
+    )  # fmt: skip
+    return [t for i in sorted(by_index) for t in by_index[i]], learned
+
+
+async def _learn(db, tidied: list[chat_tidy.TidiedItem], learned: list) -> None:
+    """On save (#1582): store model composites that passed the validation, and
+    count one ``uses`` for each learned composite that split again. Never
+    ``confirmations`` (a person's confirmation; TODO #1582)."""
+    try:
+        for c in learned:
+            await db.learn_fact_code_composite(
+                name_key=c.name_key,
+                components=[r["code"] for r in c.components],
+                separator=c.separator,
+                source=chat_split.SOURCE_LLM,
+                model=chat_split.model_alias(),
+            )
+        reused = {
+            t.composite_key
+            for t in tidied
+            if t.composite_key and t.outcome == chat_tidy.OUTCOME_TIDIED
+        }
+        for key in sorted(reused):
+            await db.note_fact_code_composite_use(name_key=key)
+    except Exception as exc:  # noqa: BLE001 - learning never changes a receipt
+        logger.warning("health_facts_split: learn_failed type=%s", type(exc).__name__)
+
+
+async def _in_chunks(store_items: list, call) -> dict[str, Any]:
+    """``call`` over the store items in chunks of the store's per-call cap (a
+    split reading of #1582 turns one item into several), results joined in
+    order. A ``ChatStoreError`` index is made relative to the whole list."""
+    results: list = []
+    size = chat_store.MAX_ITEMS_PER_CALL
+    for start in range(0, len(store_items), size):
+        chunk = [s for _, s in store_items[start : start + size]]
+        try:
+            out = await call(chunk)
+        except ChatStoreError as exc:
+            if exc.index is not None:
+                exc.index += start
+            raise
+        results.extend(out["results"])
+    return {"results": results}
 
 
 def _store_item(t: chat_tidy.TidiedItem) -> TidyItem | None:
@@ -198,7 +318,8 @@ def _store_item(t: chat_tidy.TidiedItem) -> TidyItem | None:
 def _base_receipt(index: int, t: chat_tidy.TidiedItem, lang: str) -> dict[str, Any]:
     value = t.value_num if t.value_num is not None else hf.clean_text(t.value_text)
     out: dict[str, Any] = {
-        "index": index,
+        # the input item's position (a split reading gives several receipts, #1582)
+        "index": t.item_index if t.item_index is not None else index,
         "external_id": hf.clean_text(t.external_id),
         "kind": t.kind,
     }
@@ -285,7 +406,8 @@ async def health_facts_preview(
     """Use this to check, before saving, how health information the person shared in
     this conversation would be kept: each item comes back tidied (code, canonical unit,
     date) with would_save, its outcome and any needs_info question to ask the person.
-    Stores nothing. Same items and record rules as health_facts_save."""
+    Stores nothing. Same items and record rules as health_facts_save (a reading such as
+    128/82 is ONE item with the name as said)."""
     if refusal := hf.call_refusal():
         return _error(refusal)
     resolved, err = await _resolve(
@@ -297,7 +419,7 @@ async def health_facts_preview(
     if bad := _check_items(raw):
         return bad
     db = _get_db(ctx)
-    tidied = _tidy(raw, await _tidy_context(db, resolved.patient_id))
+    tidied, learned = await _tidy(raw, await _tidy_context(db, resolved.patient_id))
     receipts = [_base_receipt(i, t, resolved.lang) for i, t in enumerate(tidied)]
     store_items = [(i, _store_item(t)) for i, t in enumerate(tidied)]
     store_items = [(i, s) for i, s in store_items if s is not None]
@@ -309,11 +431,14 @@ async def health_facts_preview(
             grant = None
     if store_items:
         try:
-            out = await chat_store.preview(
-                db,
-                patient_id=resolved.patient_id,
-                items=[s for _, s in store_items],
-                grant_key_hash=grant,
+            out = await _in_chunks(
+                store_items,
+                lambda chunk: chat_store.preview(
+                    db,
+                    patient_id=resolved.patient_id,
+                    items=chunk,
+                    grant_key_hash=grant,
+                ),
             )
         except ChatStoreError as exc:
             return _error(exc.code)
@@ -352,7 +477,8 @@ async def health_facts_save(
     allergies, medications, vaccinations, procedures, visits. Not for general health
     questions, hypotheticals, or other people unless the person cares for them and names
     their record. One fact per item with the person's own words for it; saved items are
-    marked as said in a conversation and not verified. Pass `about` (self, cared_for,
+    marked as said in a conversation and not verified. Send a reading such as a blood
+    pressure 128/82 as ONE item with the name as said. Pass `about` (self, cared_for,
     child); when the account has several records of that kind, record_ref comes from the
     `records` list returned by a refusal, or from whoami. Returns one receipt per item."""
     if refusal := hf.call_refusal():
@@ -375,25 +501,28 @@ async def health_facts_save(
         return _error(exc.code)
     if not grant:
         return _error("write_not_allowed")
-    tidied = _tidy(raw, await _tidy_context(db, resolved.patient_id))
+    tidied, learned = await _tidy(raw, await _tidy_context(db, resolved.patient_id))
     receipts = [_base_receipt(i, t, resolved.lang) for i, t in enumerate(tidied)]
     store_items = [(i, _store_item(t)) for i, t in enumerate(tidied)]
     store_items = [(i, s) for i, s in store_items if s is not None]
     client_kind = po.caller_client_kind(_transport(ctx)) or "other"
     if store_items:
         try:
-            out = await chat_store.save(
-                db,
-                patient_id=resolved.patient_id,
-                items=[s for _, s in store_items],
-                grant_key_hash=grant,
-                client_kind=client_kind,
-                created_by=_review_agent(),
+            out = await _in_chunks(
+                store_items,
+                lambda chunk: chat_store.save(
+                    db,
+                    patient_id=resolved.patient_id,
+                    items=chunk,
+                    grant_key_hash=grant,
+                    client_kind=client_kind,
+                    created_by=_review_agent(),
+                ),
             )
         except ChatStoreError as exc:
             extra: dict[str, Any] = {}
             if exc.index is not None and exc.index < len(store_items):
-                extra["index"] = store_items[exc.index][0]
+                extra["index"] = receipts[store_items[exc.index][0]]["index"]
             if exc.field:
                 extra["field"] = exc.field
             return _error(exc.code, **extra)
@@ -410,6 +539,7 @@ async def health_facts_save(
                 r["printed_source"] = await _printed_source(
                     db, resolved.patient_id, (stmt or {}).get("document_record_id")
                 )
+    await _learn(db, tidied, learned)
     from oncofiles import usage
 
     await usage.record(db, resolved.patient_id, "health_facts_save")
@@ -702,14 +832,6 @@ async def health_facts_retract(
         return _error("too_many_items", param="statement_ids")
     db = _get_db(ctx)
     pid = resolved.patient_id
-    day_start = datetime.now(UTC).strftime("%Y-%m-%dT00:00:00Z")
-    done_today = sum(
-        1
-        for s in await db.chat_statements_of_patient(patient_id=pid)
-        if s.get("status") == "retracted" and (s.get("retracted_at") or "") >= day_start
-    )
-    if done_today + len(sids) + len(eids) > hf.MAX_RETRACT_PER_DAY:
-        return _error("daily_limit")
     from oncofiles.tools.fact_review import _review_agent
 
     actor = _review_agent()
@@ -725,7 +847,29 @@ async def health_facts_retract(
                 row = await db.chat_statement_by_external(
                     patient_id=pid, grant_key_hash=grant, external_id=e
                 )
+            if row is None and grant:
+                # a reading split into parts (#1582): the base id retracts exactly
+                # the statements the split marked with split_of = that id
+                parts = await db.chat_statements_split_of(
+                    patient_id=pid, grant_key_hash=grant, split_of=e
+                )
+                if parts:
+                    targets.extend(
+                        ("external_id", p["external_id"], p["statement_uuid"]) for p in parts
+                    )
+                    continue
             targets.append(("external_id", e, row["statement_uuid"] if row else None))
+    # the caps count what is retracted: every part of a split reading
+    if len(targets) > hf.MAX_RETRACT_PER_CALL:
+        return _error("too_many_items", param="external_ids")
+    day_start = datetime.now(UTC).strftime("%Y-%m-%dT00:00:00Z")
+    done_today = sum(
+        1
+        for s in await db.chat_statements_of_patient(patient_id=pid)
+        if s.get("status") == "retracted" and (s.get("retracted_at") or "") >= day_start
+    )
+    if done_today + len(targets) > hf.MAX_RETRACT_PER_DAY:
+        return _error("daily_limit")
     results = []
     for field, given, uuid_ in targets:
         out: dict[str, Any] = {field: hf.clean_text(given, 64)}

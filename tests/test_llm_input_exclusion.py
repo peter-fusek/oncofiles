@@ -359,6 +359,9 @@ MODEL_CALLERS = {
         "the chat core (#1020): only the caller's question and this patient's read-tool "
         "results (no page text); chat.tools drops raw genotype documents by "
         "llm_input.extraction_exclusion and any result with rsIDs",
+    ("chat_split.py", "ask_model"):
+        "#1582: only a name, a value string and a unit the person said in a chat (no "
+        "document text) plus vocabulary candidates; behind HEALTH_FACTS_LLM_SPLIT",
 }  # fmt: skip
 
 

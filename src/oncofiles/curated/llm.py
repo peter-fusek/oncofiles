@@ -85,6 +85,7 @@ CALLERS = frozenset(
         "classify",  # curated classification (#926)
         "extract_lab",  # LLM lab extractor (#714)
         "extract_lab_code",  # a model-proposed code for unmapped lab labels (#814)
+        "health_facts_split",  # components of a reading said as "128/82" (#1582)
         "extract_clinical",  # LLM clinical extractor (#726)
         "extract_exercise",  # exercise programs from visit transcripts (#1353)
         "chat",  # the dashboard / Signal chat core (#1020)
@@ -130,6 +131,7 @@ CALLER_TASKS: dict[str, str | None] = {
     "classify": "classify",
     "extract_lab": "extract_lab",
     "extract_lab_code": "extract_lab",  # the lab extractor's model
+    "health_facts_split": "extract_lab",  # the lab extractor's model (#1582)
     "extract_clinical": "extract_clinical",
     "extract_exercise": "extract_clinical",  # the clinical extractor's model (#1353)
     "chat": "chat",
