@@ -330,6 +330,11 @@ REASONS: dict[str, ErrorCode] = {
     # permission
     "forbidden": E.NOT_PERMITTED,
     "read_only": E.NOT_PERMITTED,
+    # #1557 record targeting (record_target): which record a write lands in
+    "record_required": E.PATIENT_REQUIRED,
+    "record_mismatch": E.PRECONDITION_FAILED,
+    "subject_unknown": E.PRECONDITION_FAILED,
+    "write_not_allowed": E.NOT_PERMITTED,
     "unauthorized": E.NOT_PERMITTED,
     "session_required": E.NOT_PERMITTED,
     "onboarding_closed": E.NOT_PERMITTED,

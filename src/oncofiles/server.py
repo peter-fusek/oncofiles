@@ -7216,6 +7216,7 @@ async def api_list_patients(request: Request) -> JSONResponse:
             )
 
         own = [p for p in all_patients if _email_matches_caregiver(email or "", p.caregiver_email)]
+        own_entries = [await _owner_patient_dict(db_inst, p, _to_dict(p)) for p in own]
         from oncofiles import account_prefs
 
         ui_pref = await account_prefs.get_pref(db_inst, email) if email else None
@@ -7242,7 +7243,7 @@ async def api_list_patients(request: Request) -> JSONResponse:
 
         return JSONResponse(
             {
-                "own": [_to_dict(p) for p in own],
+                "own": own_entries,
                 "admin": [_to_dict(p) for p in admin_patients],
                 "shared": shared,
                 "is_admin": is_admin,
@@ -7267,6 +7268,105 @@ async def api_list_patients(request: Request) -> JSONResponse:
     except Exception:
         logger.exception("API list-patients error")
         return JSONResponse({"error": "internal error"}, status_code=500)
+
+
+async def _owner_patient_dict(db_inst: Database, p, base: dict) -> dict:
+    """#1557: the owner's entry adds the record-targeting fields.
+
+    ``public_ref`` is generated here on first read (never by a bulk
+    migration); ``record_label`` is the owner's text (empty = the
+    ``subject_kind`` default, ``record_label_effective``). Owner entries only:
+    never in the admin or shared lists.
+    """
+    from oncofiles import record_target
+
+    ref = p.public_ref
+    if not ref:
+        try:
+            ref = await db_inst.ensure_public_ref(p.patient_id)
+        except Exception:
+            logger.warning("public_ref generation failed for patient %s", p.patient_id[:8])
+            ref = None
+    return base | {
+        "subject_kind": p.subject_kind,
+        "public_ref": ref,
+        "record_label": p.record_label or "",
+        "record_label_effective": record_target.effective_label(
+            p.subject_kind, p.record_label, p.preferred_lang
+        ),
+    }
+
+
+@mcp.custom_route("/api/patient-subject", methods=["POST"])
+async def api_patient_subject(request: Request) -> JSONResponse:
+    """Set whose record this is (#1557): ``{patient_id, subject_kind, record_label?}``.
+
+    Owner only (#867 body ACL, then the #921 write refusal: an admin's
+    read-only view, a viewer and the operator bearer are refused), same-origin.
+    Never over MCP: an assistant cannot re-label a record to make its write
+    land there. ``record_label`` absent keeps the label, '' clears it.
+    """
+    err = _check_dashboard_auth(request)
+    if err:
+        return err
+    db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "bad_request"}, status_code=400)
+    patient_id, acl_err = await _dashboard_body_patient(
+        request, db_inst, str(body.get("patient_id") or "")
+    )
+    if acl_err is not None:
+        return acl_err
+    ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
+    if ro_err is not None:
+        return ro_err
+    bad_origin = _cross_origin(request)
+    if bad_origin is not None:
+        return bad_origin
+    from oncofiles import record_target
+
+    kind = body.get("subject_kind")
+    if record_target.subject_kind_error(kind):
+        return JSONResponse({"error": "invalid_input", "field": "subject_kind"}, status_code=400)
+    label: str | None = None
+    if "record_label" in body:
+        label, label_err = record_target.clean_record_label(body.get("record_label"))
+        if label_err:
+            return JSONResponse({"error": label_err, "field": "record_label"}, status_code=400)
+    try:
+        patient = await db_inst.set_patient_subject(
+            patient_id, subject_kind=kind, record_label=label
+        )
+        if patient is None:
+            return _patient_not_found()
+        entry = await _owner_patient_dict(db_inst, patient, {"patient_id": patient.patient_id})
+    except Exception:
+        logger.exception("API patient-subject error")
+        return JSONResponse({"error": "internal error"}, status_code=500)
+    from oncofiles.models import ActivityLogEntry
+    from oncofiles.secrets_keys import caller_email_hash
+
+    try:
+        await db_inst.insert_activity_log(
+            ActivityLogEntry(
+                patient_id=patient_id,
+                session_id="dashboard",
+                agent_id="dashboard",
+                tool_name="patient_subject_set",
+                input_summary=json.dumps(
+                    {"subject_kind": kind, "label_changed": label is not None}
+                ),
+                output_summary=json.dumps({"status": "ok"}),
+                caller_email_hash=caller_email_hash(_get_dashboard_email(request) or "") or None,
+            )
+        )
+    except Exception as exc:  # noqa: BLE001 - the audit never changes the answer
+        logger.warning("patient subject: audit row failed (%s)", type(exc).__name__)
+    return JSONResponse({"ok": True} | entry)
 
 
 @mcp.custom_route("/api/patient-context", methods=["GET"])

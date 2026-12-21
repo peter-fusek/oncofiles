@@ -407,6 +407,7 @@ _SPECS: dict[str, _Spec] = {
     ),
     "patient_tier": _from("oncofiles.budget", "TIER_CAPS_EUR", list),
     "patient_type": _here(("oncology", "general"), "patient_context (patient_type)"),
+    "subject_kind": _from("oncofiles.record_target", "SUBJECT_KINDS"),  # #1557
     "language": _from("oncofiles.i18n", "STRINGS", list),
     "newsletter_status": _here(
         ("pending", "verified", "unsubscribed"), "migration 055 (column default + timestamps)"
@@ -576,6 +577,7 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     # Legacy, unused column (#824): the type lives in patient_context.patient_type.
     ("patients", "profile"): "patient_type",
     ("patients", "preferred_lang"): "language",
+    ("patients", "subject_kind"): "subject_kind",
     ("account_preferences", "lang"): "language",
     ("account_preferences", "lang_source"): "lang_source",
     ("device_ingest_tokens", "source"): "device_source",
@@ -1157,6 +1159,12 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "general": ("Všeobecné zdravie", "General health"),
     },
     "language": {"en": ("Angličtina", "English"), "sk": ("Slovenčina", "Slovak")},
+    "subject_kind": {
+        "self": ("Moje vlastné záznamy", "My own records"),
+        "cared_for": ("Blízka osoba, o ktorú sa starám", "Someone I care for"),
+        "child": ("Moje dieťa", "My child"),
+        "unknown": ("Nenastavené", "Not set"),
+    },
     "newsletter_status": {
         "pending": ("Čaká na potvrdenie", "Pending"),
         "verified": ("Potvrdený", "Verified"),
