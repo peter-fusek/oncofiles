@@ -1319,7 +1319,7 @@ def build(showcase_documents: list[dict], version: str) -> dict:
                     "subject_kind": "self",
                     "public_ref": "rec_7k2m9q4x1d",
                     "record_label": "",
-                    "record_label_effective": "Moje záznamy",
+                    "record_label_effective": "Môj záznam",
                 }
             ],
             "admin": [],

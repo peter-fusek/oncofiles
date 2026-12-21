@@ -134,8 +134,9 @@ def test_public_ref_shape_and_normalisation():
 
 
 def test_labels_and_validation():
-    assert record_target.effective_label("self", None, "sk") == "Moje záznamy"
-    assert record_target.effective_label("child", "", "en") == "My child's records"
+    assert record_target.effective_label("self", None, "sk") == "Môj záznam"
+    assert record_target.effective_label("child", "", "en") == "Child's record"
+    assert record_target.effective_label("cared_for", None, "de") == "Family member's record"
     assert record_target.effective_label("child", " Ema ", "en") == "Ema"
     assert record_target.clean_record_label("x" * 41) == (None, "invalid_input")
     assert record_target.clean_record_label("a\x00b") == (None, "invalid_input")
@@ -234,7 +235,7 @@ async def test_resolver_one_self_record_implicit(rdb):
     out = await record_target.resolve_write_target(rdb, caller=_oauth(OWNER))
     assert isinstance(out, Target) and out.patient_id == A
     assert out.public_ref == (await rdb.get_patient(A)).public_ref
-    assert out.record_label == "Moje záznamy"  # preferred_lang sk
+    assert out.record_label == "Môj záznam"  # preferred_lang sk
 
 
 async def test_resolver_unknown_subject(rdb):
@@ -473,3 +474,68 @@ def test_dashboard_control_and_demo_twin():
     own = demo_dashboard.build([], "test")["patients"]["own"][0]
     assert own["subject_kind"] in record_target.SUBJECT_KINDS
     assert record_target.normalize_public_ref(own["public_ref"]) == own["public_ref"]
+
+
+# ── maintainer decisions 2026-12-21 ──────────────────────────────────────
+
+
+def test_default_labels_come_from_the_vocab_domain():
+    expected = {
+        "self": ("Môj záznam", "My record"),
+        "cared_for": ("Záznam blízkeho", "Family member's record"),
+        "child": ("Záznam dieťaťa", "Child's record"),
+        "unknown": ("Záznam", "Record"),
+    }
+    assert expected == record_target.DEFAULT_LABELS
+    for code, (sk, en) in expected.items():
+        assert vocab.label("subject_kind", code, "sk") == sk
+        assert vocab.label("subject_kind", code, "en") == en
+    text = (SRC / "record_target.py").read_text()
+    assert "Môj záznam" not in text, "no second copy of the labels"
+
+
+CREATED_FIRST = "2039-11-17T06:13:41Z"  # invented creation instants, in order
+CREATED_SECOND = "2039-12-23T19:47:05Z"
+CREATED_THIRD = "2041-04-09T02:31:58Z"
+
+
+async def test_same_default_labels_are_numbered_by_created_at(rdb):
+    await rdb.db.execute(
+        "UPDATE patients SET created_at = ?, display_name = ? WHERE patient_id = ?",
+        (CREATED_FIRST, "Invented Firstname", A),
+    )
+    await rdb.db.commit()
+    await rdb.set_patient_subject(A, subject_kind="cared_for")
+    b = await _add(rdb, "rt-second", OWNER, "cared_for")
+    c = await _add(rdb, "rt-third", OWNER, "cared_for")
+    d = await _add(rdb, "rt-named", OWNER, "cared_for")
+    await rdb.set_patient_subject(d, subject_kind="cared_for", record_label="Babka")
+    for pid, ts in ((b, CREATED_SECOND), (c, CREATED_THIRD)):
+        await rdb.db.execute("UPDATE patients SET created_at = ? WHERE patient_id = ?", (ts, pid))
+    await rdb.db.commit()
+    records = await record_target.caller_records(rdb, _oauth(OWNER))
+    labels = {r.patient_id: r.record_label for r in records}
+    assert labels[A] == "Záznam blízkeho"
+    assert labels[b] == "Záznam blízkeho 2"
+    assert labels[c] == "Záznam blízkeho 3"
+    assert labels[d] == "Babka"  # the owner's label is never changed
+    assert all("Invented" not in v for v in labels.values())
+    # the dashboard shows the same effective labels
+    async with _client(rdb) as client:
+        _sign(client, OWNER)
+        own = (await client.get("/api/patients")).json()["own"]
+    shown = {p["patient_id"]: p["record_label_effective"] for p in own}
+    assert shown == labels
+
+
+async def test_another_accounts_records_are_not_counted(rdb):
+    await rdb.set_patient_subject(A, subject_kind="self")
+    await _add(rdb, "rt-foreign-self", OTHER, "self")
+    records = await record_target.caller_records(rdb, _oauth(OWNER))
+    assert [r.record_label for r in records] == ["Môj záznam"]
+
+
+def test_card_states_the_unknown_rule():
+    html = (SRC / "dashboard.html").read_text()
+    assert "Kým nenastavíte, komu záznam patrí, asistent doň nič nezapíše." in html
+    assert "Until you set whose record this is, no assistant can save into it." in html

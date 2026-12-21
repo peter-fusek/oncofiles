@@ -5721,6 +5721,8 @@
     // it is (self / someone I care for / my child). Set here by the owner,
     // never over MCP. The fields come with the owner's /api/patients entry;
     // POST /api/patient-subject saves them. Hidden in every read-only view.
+    // The select names the choice; the default labels themselves live in
+    // the subject_kind vocab domain (the server sends record_label_effective).
     var SUBJECT_KIND_TEXT = {
       unknown: ['Nenastavené', 'Not set'],
       self: ['Moje vlastné záznamy', 'My own records'],
@@ -5754,7 +5756,13 @@
         sel.value = p.subject_kind;
       }
       var label = document.getElementById('record-label');
-      if (label) label.value = p.record_label || '';
+      if (label) {
+        label.value = p.record_label || '';
+        if (p.record_label_effective) label.placeholder = p.record_label_effective;
+      }
+      // #1557 (maintainer decision 2026-12-21): the always-visible rule
+      var unknownNote = document.getElementById('record-unknown-note');
+      if (unknownNote) unknownNote.classList.toggle('is-emphasis', p.subject_kind === 'unknown');
       var ref = document.getElementById('record-ref');
       if (ref) ref.textContent = p.public_ref || '–';
       recordStatus('', '');
@@ -5791,6 +5799,7 @@
           p.subject_kind = data.subject_kind;
           p.record_label = data.record_label;
           p.public_ref = data.public_ref;
+          p.record_label_effective = data.record_label_effective;
         }
         renderRecordCard();
         recordStatus('Uložené.', 'Saved.');

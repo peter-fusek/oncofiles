@@ -7216,7 +7216,8 @@ async def api_list_patients(request: Request) -> JSONResponse:
             )
 
         own = [p for p in all_patients if _email_matches_caregiver(email or "", p.caregiver_email)]
-        own_entries = [await _owner_patient_dict(db_inst, p, _to_dict(p)) for p in own]
+        own_labels = _account_record_labels(own)
+        own_entries = [await _owner_patient_dict(db_inst, p, _to_dict(p), own_labels) for p in own]
         from oncofiles import account_prefs
 
         ui_pref = await account_prefs.get_pref(db_inst, email) if email else None
@@ -7270,7 +7271,24 @@ async def api_list_patients(request: Request) -> JSONResponse:
         return JSONResponse({"error": "internal error"}, status_code=500)
 
 
-async def _owner_patient_dict(db_inst: Database, p, base: dict) -> dict:
+def _account_record_labels(own: list) -> dict[str, str]:
+    """#1557: effective record labels of one account, the same rule the
+    assistant resolver uses (numbered over the ACTIVE records; an archived
+    record keeps its plain label)."""
+    from oncofiles import record_target
+
+    labels = record_target.account_labels([p for p in own if p.is_active])
+    for p in own:
+        labels.setdefault(
+            p.patient_id,
+            record_target.effective_label(p.subject_kind, p.record_label, p.preferred_lang),
+        )
+    return labels
+
+
+async def _owner_patient_dict(
+    db_inst: Database, p, base: dict, labels: dict[str, str] | None = None
+) -> dict:
     """#1557: the owner's entry adds the record-targeting fields.
 
     ``public_ref`` is generated here on first read (never by a bulk
@@ -7291,9 +7309,8 @@ async def _owner_patient_dict(db_inst: Database, p, base: dict) -> dict:
         "subject_kind": p.subject_kind,
         "public_ref": ref,
         "record_label": p.record_label or "",
-        "record_label_effective": record_target.effective_label(
-            p.subject_kind, p.record_label, p.preferred_lang
-        ),
+        "record_label_effective": (labels or {}).get(p.patient_id)
+        or record_target.effective_label(p.subject_kind, p.record_label, p.preferred_lang),
     }
 
 
@@ -7343,7 +7360,15 @@ async def api_patient_subject(request: Request) -> JSONResponse:
         )
         if patient is None:
             return _patient_not_found()
-        entry = await _owner_patient_dict(db_inst, patient, {"patient_id": patient.patient_id})
+        owner_email = _get_dashboard_email(request) or ""
+        own = [
+            q
+            for q in await db_inst.list_patients(active_only=False)
+            if _email_matches_caregiver(owner_email, q.caregiver_email)
+        ]
+        entry = await _owner_patient_dict(
+            db_inst, patient, {"patient_id": patient.patient_id}, _account_record_labels(own)
+        )
     except Exception:
         logger.exception("API patient-subject error")
         return JSONResponse({"error": "internal error"}, status_code=500)

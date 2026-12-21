@@ -1159,11 +1159,13 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "general": ("Všeobecné zdravie", "General health"),
     },
     "language": {"en": ("Angličtina", "English"), "sk": ("Slovenčina", "Slovak")},
+    # #1557 (maintainer decision 2026-12-21): also the default record label
+    # (record_target.DEFAULT_LABELS reads it from here)
     "subject_kind": {
-        "self": ("Moje vlastné záznamy", "My own records"),
-        "cared_for": ("Blízka osoba, o ktorú sa starám", "Someone I care for"),
-        "child": ("Moje dieťa", "My child"),
-        "unknown": ("Nenastavené", "Not set"),
+        "self": ("Môj záznam", "My record"),
+        "cared_for": ("Záznam blízkeho", "Family member's record"),
+        "child": ("Záznam dieťaťa", "Child's record"),
+        "unknown": ("Záznam", "Record"),
     },
     "newsletter_status": {
         "pending": ("Čaká na potvrdenie", "Pending"),

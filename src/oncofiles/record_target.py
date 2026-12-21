@@ -52,13 +52,17 @@ _PUBLIC_REF_RE = re.compile(r"rec_[0-9abcdefghjkmnpqrstvwxyz]{10}")
 
 RECORD_LABEL_MAX = 40
 
-# The label a record shows when its owner set none (sk, en).
-DEFAULT_LABELS: dict[str, tuple[str, str]] = {
-    "self": ("Moje záznamy", "My records"),
-    "cared_for": ("Záznamy blízkej osoby", "Records of someone I care for"),
-    "child": ("Záznamy dieťaťa", "My child's records"),
-    "unknown": ("Záznamy", "Records"),
-}
+
+# The label a record shows when its owner set none (sk, en): the labels of
+# the ``subject_kind`` vocab domain (maintainer decision 2026-12-21), never a
+# copy. A default label never holds the patient's name.
+def _vocab_labels() -> dict[str, tuple[str, str]]:
+    from oncofiles.vocab import _LABELS
+
+    return dict(_LABELS["subject_kind"])
+
+
+DEFAULT_LABELS: dict[str, tuple[str, str]] = _vocab_labels()
 
 # Refusal codes (all in mcp_errors.REASONS).
 RECORD_REQUIRED = "record_required"
@@ -121,11 +125,37 @@ def clean_record_label(value: object) -> tuple[str | None, str | None]:
 
 
 def effective_label(subject_kind: str, record_label: str | None, lang: str = "en") -> str:
-    """The owner's label, else the default label of ``subject_kind`` in ``lang``."""
+    """The owner's label, else the default label of ``subject_kind``.
+
+    ``lang`` is the record's ``preferred_lang``: ``sk`` gives the Slovak
+    label, anything else the English one.
+    """
     if record_label and record_label.strip():
         return record_label.strip()
     sk, en = DEFAULT_LABELS.get(subject_kind, DEFAULT_LABELS["unknown"])
     return sk if lang == "sk" else en
+
+
+def account_labels(patients) -> dict[str, str]:
+    """``{patient_id: effective label}`` over ONE account's records.
+
+    Records that share the same default label get " 2", " 3", … in
+    ``created_at`` order (the oldest keeps the plain label). A label the owner
+    set is never changed.
+    """
+    out: dict[str, str] = {}
+    groups: dict[str, list] = {}
+    for p in patients:
+        if p.record_label and p.record_label.strip():
+            out[p.patient_id] = p.record_label.strip()
+            continue
+        base = effective_label(p.subject_kind, None, p.preferred_lang)
+        groups.setdefault(base, []).append(p)
+    for base, members in groups.items():
+        members.sort(key=lambda p: (p.created_at is None, p.created_at or 0, p.patient_id))
+        for i, p in enumerate(members):
+            out[p.patient_id] = base if i == 0 else f"{base} {i + 1}"
+    return out
 
 
 def dashboard_link() -> str:
@@ -229,6 +259,7 @@ async def caller_records(db: Any, caller: Caller) -> list[Record] | Refusal:
         patients = [
             p for p in patients if _email_matches_caregiver(caller.email, p.caregiver_email)
         ]
+    labels = account_labels(patients)
     records: list[Record] = []
     for p in patients:  # sequential: one DB connection
         ref = p.public_ref or await db.ensure_public_ref(p.patient_id)
@@ -237,7 +268,7 @@ async def caller_records(db: Any, caller: Caller) -> list[Record] | Refusal:
                 patient_id=p.patient_id,
                 subject_kind=p.subject_kind,
                 public_ref=ref,
-                record_label=effective_label(p.subject_kind, p.record_label, p.preferred_lang),
+                record_label=labels[p.patient_id],
             )
         )
     return records
