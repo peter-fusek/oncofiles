@@ -122,6 +122,7 @@ STORE_ITEM_FIELDS: tuple[str, ...] = (
     "dose",
     "symptom",
     "external_id",
+    "split_of",
 )
 
 DATE_SOURCES: tuple[str, ...] = ("said", "assistant_resolved", "unknown")
@@ -283,6 +284,7 @@ class TidyContext:
     vocab: Vocabulary
     today: date
     birth_date: date | None = None
+    composites: tuple[Composite, ...] = ()
 
     @classmethod
     def from_rows(
@@ -291,16 +293,78 @@ class TidyContext:
         *,
         birth_date: date | str | None = None,
         today: date | str | None = None,
+        composites: list[dict] | None = None,
     ) -> TidyContext:
-        """Build from ``db.fact_code_vocabulary()`` rows. ``today`` defaults to
+        """Build from ``db.fact_code_vocabulary()`` rows (and, optionally, the
+        learned ``db.fact_code_composites()`` rows, #1582; none = no split). ``today`` defaults to
         ``chat.clock.today()`` (Europe/Bratislava unless ``CHAT_TIMEZONE``)."""
         t = today or clock.today()
         b = birth_date
+        vocab = Vocabulary.from_rows(rows)
         return cls(
-            vocab=Vocabulary.from_rows(rows),
+            vocab=vocab,
             today=t if isinstance(t, date) else date.fromisoformat(t),
             birth_date=b if isinstance(b, date) or b is None else _iso_date(b),
+            composites=Composite.from_rows(composites or [], vocab),
         )
+
+    def composite_for(self, name: str) -> Composite | None:
+        """The learned composite of the name as said (folded exact), or None."""
+        key = name_key(name)
+        return next((c for c in self.composites if c.name_key == key), None)
+
+
+@dataclass(frozen=True)
+class Composite:
+    """One LEARNED composite reading (#1582, table ``fact_code_composites``):
+    the folded name said (``name_key``), its component fact codes rows in the
+    order the numbers are said, and the separator ("128/82")."""
+
+    name_key: str
+    components: tuple[dict, ...]
+    separator: str
+
+    @classmethod
+    def from_rows(cls, rows: list[dict], vocab: Vocabulary) -> tuple[Composite, ...]:
+        """TRUSTED rows only (security review of #1582): source ``user``, or a
+        row a person confirmed a fact from (``confirmations`` >= 1). A model
+        proposal nobody confirmed was learned during some other save and is
+        never reused alone. Rows whose components are not all known lab-side
+        codes are left out too (a composite that cannot be split is none)."""
+        out = []
+        for r in rows:
+            if not is_trusted_row(r):
+                continue
+            comp = composite_from_codes(
+                r.get("name_key") or "", r.get("components") or [], r.get("separator"), vocab
+            )
+            if comp is not None:
+                out.append(comp)
+        return tuple(out)
+
+
+def is_trusted_row(row: dict) -> bool:
+    """A learned composite row may split without the model (#1582)."""
+    try:
+        confirmations = int(row.get("confirmations") or 0)
+    except (TypeError, ValueError):
+        confirmations = 0
+    return row.get("source") == "user" or confirmations >= 1
+
+
+def composite_from_codes(
+    name: str, codes: list[str], separator: str | None, vocab: Vocabulary
+) -> Composite | None:
+    """A composite for ``name`` (folded here) from component ``codes``, or None
+    when a code is unknown on the lab side, there are fewer than two, or the
+    separator is not one of ``SPLIT_SEPARATORS``."""
+    rows = [vocab.by_code.get(c) if isinstance(c, str) else None for c in codes]
+    key = name_key(name)
+    if len(rows) < 2 or any(r is None for r in rows) or separator not in SPLIT_SEPARATORS:
+        return None
+    if not key:
+        return None
+    return Composite(name_key=key, components=tuple(rows), separator=separator)
 
 
 @dataclass
@@ -327,6 +391,13 @@ class TidiedItem:
     status: str | None = None
     flags: list[str] = dc_field(default_factory=list)
     text: dict[str, str] = dc_field(default_factory=dict)
+    # the position of the input item this one came from (a composite reading
+    # gives several tidied items of one input item, #1582)
+    item_index: int | None = None
+    # the learned composite this part was split by (#1582), else None
+    composite_key: str | None = None
+    # the caller's external_id of the reading this part was split from (#1582)
+    split_of: str | None = None
 
     @property
     def needs_info(self) -> str | None:
@@ -355,6 +426,7 @@ class TidiedItem:
             "dose": self.text.get("dose_as_said"),
             "symptom": self.text.get("name_as_said") if self.kind == "symptom" else None,
             "external_id": self.external_id,
+            "split_of": self.split_of,
         }
 
     def to_dict(self) -> dict[str, Any]:
@@ -393,11 +465,45 @@ def _need(reason: str, field_name: str | None = None) -> _Stop:
 
 
 def tidy_items(items: list[Any], ctx: TidyContext) -> list[TidiedItem]:
-    """Tidy every item, in order. Pure: no I/O, no model, no DB."""
-    return [tidy_item(item, ctx) for item in items]
+    """Tidy every item, in order. Pure: no I/O, no model, no DB. A composite
+    reading ("128/82", #1582) gives one tidied item per component, in order;
+    every result carries ``item_index``, the position of its input item."""
+    out: list[TidiedItem] = []
+    for i, item in enumerate(items):
+        for t in tidy_item_parts(item, ctx):
+            t.item_index = i
+            out.append(t)
+    return out
 
 
 def tidy_item(item: Any, ctx: TidyContext) -> TidiedItem:
+    """One input item, one result (a composite reading: its first part; use
+    ``tidy_item_parts`` for every part)."""
+    return tidy_item_parts(item, ctx)[0]
+
+
+def tidy_item_parts(item: Any, ctx: TidyContext) -> list[TidiedItem]:
+    """The tidy of one input item: one result, or one per component when the
+    item names a LEARNED composite reading ("krvný tlak" 128/82, #1582) and
+    would otherwise end ``name_unrecognised`` / ``several_values``."""
+    first = _tidy_one(item, ctx)
+    if first.outcome != OUTCOME_NEEDS_INFO or first.reason not in SPLIT_REASONS:
+        return [first]
+    cand = split_candidate(item)
+    if cand is None:
+        return [first]
+    composite = ctx.composite_for(cand[0]["name_as_said"])
+    if composite is None:
+        return [first]
+    parts = tidy_split(item, composite, ctx)
+    if parts and all(p.outcome == OUTCOME_TIDIED for p in parts):
+        return parts
+    if len(parts) == 1 and parts[0].outcome == OUTCOME_INVALID:
+        return parts  # a part id over the external-id limit: nothing is kept
+    return [first]
+
+
+def _tidy_one(item: Any, ctx: TidyContext) -> TidiedItem:
     ext = None
     if isinstance(item, dict) and isinstance(item.get("external_id"), str):
         ext = item["external_id"][:EXTERNAL_ID_MAX]
@@ -406,12 +512,16 @@ def tidy_item(item: Any, ctx: TidyContext) -> TidiedItem:
         ext = clean["external_id"]
         return _tidy(clean, ctx)
     except _Stop as stop:
-        out = TidiedItem(external_id=ext, outcome=stop.outcome, reason=stop.reason)
-        out.field = stop.field_name
-        if stop.outcome == OUTCOME_NEEDS_INFO and isinstance(item, dict):
-            # a needs_info item may be asked again: keep its kind for the receipt
-            out.kind = item.get("kind") if item.get("kind") in KINDS else None
-        return out
+        return _stopped(item, ext, stop)
+
+
+def _stopped(item: Any, ext: str | None, stop: _Stop) -> TidiedItem:
+    out = TidiedItem(external_id=ext, outcome=stop.outcome, reason=stop.reason)
+    out.field = stop.field_name
+    if stop.outcome == OUTCOME_NEEDS_INFO and isinstance(item, dict):
+        # a needs_info item may be asked again: keep its kind for the receipt
+        out.kind = item.get("kind") if item.get("kind") in KINDS else None
+    return out
 
 
 # ── structure ───────────────────────────────────────────────────────────────
@@ -467,7 +577,14 @@ def _structure(item: Any) -> dict[str, Any]:
 # ── the tidy ────────────────────────────────────────────────────────────────
 
 
-def _tidy(item: dict[str, Any], ctx: TidyContext) -> TidiedItem:
+def _tidy(
+    item: dict[str, Any],
+    ctx: TidyContext,
+    *,
+    part: tuple[dict, tuple[float, ...]] | None = None,
+) -> TidiedItem:
+    """The tidy of one item. ``part`` = (component row, the sibling numbers of
+    the same reading) for one component of a composite reading (#1582)."""
     kind = item["kind"]
     span = item["said_span"]
     span_f = fold(span)
@@ -478,7 +595,10 @@ def _tidy(item: dict[str, Any], ctx: TidyContext) -> TidiedItem:
     out.text = {k: item[k] for k in TEXT_FIELDS if k in item}
 
     row = None
-    if kind in CODED_KINDS:
+    if part is not None:
+        row = part[0]
+        out.code, out.code_status = row["code"], "matched"
+    elif kind in CODED_KINDS:
         row, fuzzy = _match_name(kind, item["name_as_said"], ctx.vocab)
         if row is None:
             raise _need("name_unrecognised", "name_as_said")
@@ -496,7 +616,99 @@ def _tidy(item: dict[str, Any], ctx: TidyContext) -> TidiedItem:
     eff, precision, source = _resolve_date(item.get("when_as_said"), item.get("when_iso"), ctx)
     out.effective_date, out.date_precision, out.date_source = eff, precision, source
 
-    _check_consistency(out, item, row, span, span_f)
+    _check_consistency(out, item, row, span, span_f, part=part)
+    return out
+
+
+# ── composite readings (#1582) ──────────────────────────────────────────────
+
+# Characters that join the numbers of one reading ("128/82"). A dash never:
+# "120-130" is a range.
+SPLIT_SEPARATORS: tuple[str, ...] = ("/", "|", ";")
+SPLIT_REASONS: tuple[str, ...] = ("name_unrecognised", "several_values")
+_SPLIT_NUM = r"\d+(?:[.,]\d+)?"
+SplitShape = tuple[str, tuple[str, ...], str]  # separator, number tokens, trailing unit
+
+
+def name_key(name: str | None) -> str:
+    """The folded name as said (lower case, no diacritics, single spaces):
+    the key of a learned composite."""
+    return " ".join(fold(sanitize_text(name)).split())
+
+
+def split_shape(value: str | None, unit: str | None = None) -> SplitShape | None:
+    """``(separator, number tokens, trailing text)`` when ``value`` is two or
+    more plain numbers joined by ONE separator of ``SPLIT_SEPARATORS`` (spaces
+    around it allowed), then at most a unit; else None. No comparator."""
+    rest = sanitize_text(value)
+    if not rest:
+        return None
+    if unit and fold(rest).endswith(fold(unit)) and rest != unit:
+        rest = rest[: len(rest) - len(unit)].strip()
+    for sep in SPLIT_SEPARATORS:
+        if sep not in rest:
+            continue
+        pattern = rf"\s*({_SPLIT_NUM})((?:\s*{re.escape(sep)}\s*{_SPLIT_NUM})+)"
+        m = re.match(pattern, rest)
+        if m is None:
+            continue
+        tokens = (m.group(1), *re.findall(_SPLIT_NUM, m.group(2)))
+        trailing = rest[m.end() :].strip()
+        if trailing and (any(ch.isdigit() for ch in trailing) or not _unit_key(trailing)):
+            return None
+        return sep, tokens, trailing
+    return None
+
+
+def split_candidate(item: Any) -> tuple[dict[str, Any], SplitShape] | None:
+    """``(clean item, split shape)`` of a well-formed lab / vital item whose
+    value is a reading of several numbers, else None. Never raises."""
+    try:
+        clean = _structure(item)
+    except _Stop:
+        return None
+    if clean["kind"] not in LAB_SIDE_KINDS:
+        return None
+    shape = split_shape(clean.get("value_as_said"), clean.get("unit_as_said"))
+    return (clean, shape) if shape is not None else None
+
+
+def tidy_split(item: Any, c: Composite, ctx: TidyContext) -> list[TidiedItem]:
+    """Split one reading by composite ``c``: one result per component
+    (``<external_id>:<CODE>``), each through the normal tidy (unit rules,
+    plausible range, date, every number in the person's words; the sibling
+    numbers of the reading are not "several values"). An empty list when the
+    item is no reading of ``c`` (other separator or number count); a result
+    that is not tidied carries its own reason. Pure."""
+    cand = split_candidate(item)
+    if cand is None:
+        return []
+    clean, (sep, tokens, trailing) = cand
+    if sep != c.separator or len(tokens) != len(c.components):
+        return []
+    values = tuple(_to_float(t) for t in tokens)
+    out = []
+    for comp, token, number in zip(c.components, tokens, values, strict=True):
+        ext = f"{clean['external_id']}:{comp['code']}"
+        if len(ext) > EXTERNAL_ID_MAX or not _EXTERNAL_ID_RE.fullmatch(ext):
+            return [_stopped(item, clean["external_id"],
+                             _Stop(OUTCOME_INVALID, "invalid_value", "external_id"))]  # fmt: skip
+        sub = dict(clean)
+        sub["external_id"] = ext
+        sub["value_as_said"] = f"{token} {trailing}".strip()
+        siblings = tuple(v for v in values if v != number)
+        try:
+            t = _tidy(sub, ctx, part=(comp, siblings))
+        except _Stop as stop:
+            t = _stopped(sub, ext, stop)
+            t.code = comp["code"]
+            out.append(t)
+            continue
+        t.text["value_as_said"] = clean["value_as_said"]  # the reading as said
+        t.composite_key = c.name_key
+        t.split_of = clean["external_id"]
+        t.flags.append("composite_split")
+        out.append(t)
     return out
 
 
@@ -772,8 +984,16 @@ def _unit_in(unit: str, span: str) -> bool:
     return re.search(rf"(?<![^\W\d_]){pattern}(?![^\W\d_])", hay) is not None
 
 
-def _check_consistency(out: TidiedItem, item: dict, row: dict | None, span: str, span_f: str):
-    names = _names_of(item, row)
+def _check_consistency(
+    out: TidiedItem,
+    item: dict,
+    row: dict | None,
+    span: str,
+    span_f: str,
+    *,
+    part: tuple[dict, tuple[float, ...]] | None = None,
+):
+    names = _names_of(item, row)  # the name as said ("krvný tlak") names both parts
     if not any(_name_in(n, span_f) for n in names):
         raise _need("name_unrecognised", "said_span")
     value_raw = item.get("value_as_said")
@@ -786,7 +1006,8 @@ def _check_consistency(out: TidiedItem, item: dict, row: dict | None, span: str,
         unit = out.text.get("unit_as_said")
         if unit and not _unit_in(unit, span):
             raise _need("unit_missing", "said_span")
-        if _other_values(item, names, unit, span, said_value):
+        siblings = part[1] if part is not None else ()
+        if _other_values(item, names, unit, span, said_value, siblings):
             raise _need("several_values", "said_span")
     elif out.value_text and value_raw and not _value_words_in(value_raw, span_f):
         raise _need("value_not_in_quote", "said_span")
@@ -800,10 +1021,18 @@ def _value_words_in(value: str, span_f: str) -> bool:
     return re.search(rf"(?<![^\W_]){pattern}(?![^\W_])", span_f) is not None
 
 
-def _other_values(item: dict, names: list[str], unit: str | None, span: str, value: float) -> bool:
+def _other_values(
+    item: dict,
+    names: list[str],
+    unit: str | None,
+    span: str,
+    value: float,
+    siblings: tuple[float, ...] = (),
+) -> bool:
     """The quote holds another standalone number next to the value (after the
     date, the unit, the name and its aliases are blanked): two values in one
-    quote."""
+    quote. ``siblings`` are the other numbers of the same composite reading
+    ("128 / 82"), never a second value."""
     hay = fold(span)
     if unit and any(ch.isdigit() for ch in unit):  # "10^9/l"
         hay = hay.replace(fold(unit), " ")
@@ -814,5 +1043,5 @@ def _other_values(item: dict, names: list[str], unit: str | None, span: str, val
     for n in sorted({fold(x) for x in names if x}, key=len, reverse=True):
         if any(ch.isdigit() for ch in n):
             hay = re.sub(rf"(?<![^\W_]){re.escape(n)}(?![^\W_])", " ", hay)
-    others = {_to_float(m.group()) for m in _VALUE_NUMBER.finditer(hay)} - {value}
+    others = {_to_float(m.group()) for m in _VALUE_NUMBER.finditer(hay)} - {value, *siblings}
     return bool(others)

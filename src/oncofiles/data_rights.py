@@ -290,6 +290,7 @@ NOT_PATIENT_DATA: dict[str, str] = {
     "devices": "shared list of extractor software and device models (no serial numbers)",
     "fact_codes": "shared vocabulary of fact codes",
     "exercise_codes": "shared vocabulary of exercises (#1353), seeded by migrations",
+    "fact_code_composites": "learned composite readings (#1582): folded names, no patient value",
     "mcp_oauth_clients": "registered MCP OAuth apps",
     "mcp_oauth_tokens": "MCP connector tokens of a Google account, not of a patient",
     "mcp_oauth_revocations": "revoked MCP grants / accounts (credential state, #1557)",

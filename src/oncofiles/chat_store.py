@@ -165,6 +165,8 @@ class TidyItem:
     dose: str | None = None
     symptom: str | None = None
     external_id: str | None = None
+    # #1582: the caller's external_id of the reading this item was split from
+    split_of: str | None = None
 
 
 # ── helpers ────────────────────────────────────────────────────────────────
@@ -362,6 +364,13 @@ def _validate(item: object, index: int, codes: dict[str, dict], now: datetime) -
         not isinstance(item.external_id, str) or not _EXTERNAL_ID_RE.match(item.external_id)
     ):
         raise ChatStoreError("invalid_item", index=index, field="external_id")
+    if item.split_of is not None and (
+        not isinstance(item.split_of, str)
+        or not _EXTERNAL_ID_RE.match(item.split_of)
+        or not isinstance(item.external_id, str)
+        or not item.external_id.startswith(item.split_of + ":")
+    ):
+        raise ChatStoreError("invalid_item", index=index, field="split_of")
     value = item.value_num
     if value is not None:
         if isinstance(value, bool) or not isinstance(value, int | float):
@@ -416,6 +425,7 @@ def _validate(item: object, index: int, codes: dict[str, dict], now: datetime) -
         "date_precision": item.date_precision,
         "date_source": item.date_source,
         "external_id": item.external_id,
+        "split_of": item.split_of,
         "_text": text,
     }
 
@@ -443,8 +453,10 @@ def _content(v: dict) -> dict:
 
 
 def _payload(v: dict) -> dict:
-    """Everything the caller sent for the item except its external_id."""
-    return {k: v[k] for k in v if k not in ("external_id", "_text")} | {"text": v["_text"]}
+    """Everything the caller sent for the item except its external_id (and an
+    unset ``split_of``, so an item saved before #1582 keeps its payload hash)."""
+    skip = ("external_id", "_text") + (("split_of",) if v.get("split_of") is None else ())
+    return {k: v[k] for k in v if k not in skip} | {"text": v["_text"]}
 
 
 def value_key(code_value: dict) -> str:
@@ -888,6 +900,7 @@ async def _insert(
                 "date_precision",
                 "date_source",
                 "external_id",
+                "split_of",
                 "payload_hash",
                 "content_hash",
             )

@@ -23,7 +23,7 @@ CHAT_AUDIT_SOURCE = "chat-store"
 
 # chat_statements columns chat_store fills on insert (everything else defaults)
 STATEMENT_COLUMNS = (
-    "row_uuid", "statement_uuid", "grant_key_hash", "external_id", "payload_hash",
+    "row_uuid", "statement_uuid", "grant_key_hash", "external_id", "split_of", "payload_hash",
     "content_hash", "kind", "code", "value_num", "value_text", "value_comparator",
     "unit_canonical", "effective_date", "date_precision", "date_source", "text_enc",
     "client_kind", "created_by", "status", "duplicate_of_id", "confirmation_state",
@@ -86,6 +86,17 @@ class ChatStatementsMixin:
             "SELECT * FROM chat_statements WHERE patient_id = ? AND grant_key_hash = ? "
             "AND external_id = ? AND deleted_at IS NULL",
             (patient_id, grant_key_hash, external_id),
+        )
+
+    async def chat_statements_split_of(
+        self, *, patient_id: str, grant_key_hash: str, split_of: str
+    ) -> list[dict]:
+        """The parts this grant saved from one reading (``split_of`` = the
+        caller's external_id of the reading, #1582), oldest first."""
+        return await self._cs_all(
+            "SELECT * FROM chat_statements WHERE patient_id = ? AND grant_key_hash = ? "
+            "AND split_of = ? AND deleted_at IS NULL ORDER BY id",
+            (patient_id, grant_key_hash, split_of),
         )
 
     async def chat_statement_by_content(self, *, patient_id: str, content_hash: str) -> dict | None:

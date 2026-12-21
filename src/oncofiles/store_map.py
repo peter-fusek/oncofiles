@@ -85,6 +85,7 @@ TABLES: dict[str, tuple[str, str]] = {
     "lab_values": (_R, "legacy cloud lab extraction; read only for patients without coded facts"),
     "fact_codes": (_R, "vocabulary seeded by migrations (git)"),
     "exercise_codes": (_R, "exercise vocabulary seeded by migrations (git), #1353"),
+    "fact_code_composites": (_R, "learned composite readings (local model + validation), #1582"),
     # ── read model: other sources ────────────────────────────────────────
     "email_entries": (
         _R,

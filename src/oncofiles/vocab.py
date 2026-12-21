@@ -494,6 +494,8 @@ _SPECS: dict[str, _Spec] = {
     "body_region": _from("oncofiles.exercises", "BODY_REGIONS"),
     "exercise_side": _from("oncofiles.exercises", "SIDES"),
     "exercise_source_role": _from("oncofiles.exercises", "SOURCE_ROLES"),
+    # learned composite readings (#1582)
+    "composite_source": _from("oncofiles.chat_split", "SOURCES"),
     # artifact registry (#1408)
     "artifact_status": _from("oncofiles.artifacts", "STATUSES"),
     # chat statements (#1558)
@@ -656,6 +658,7 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("exercise_prescriptions", "verification"): "verification",
     ("exercise_prescriptions", "body_region"): "body_region",
     ("exercise_prescriptions", "side"): "exercise_side",
+    ("fact_code_composites", "source"): "composite_source",
     ("exercise_sources", "role"): "exercise_source_role",
     ("artifacts", "status"): "artifact_status",
     ("artifacts", "client_kind"): "mcp_client_kind",
@@ -1113,6 +1116,7 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "classify": ("Zatriedenie dokumentu", "Document classification"),
         "extract_lab": ("Extrakcia laboratórnych hodnôt", "Lab value extraction"),
         "extract_lab_code": ("Návrh kódu laboratórnej položky", "Lab code proposal"),
+        "health_facts_split": ("Rozdelenie hodnoty z rozhovoru", "Split of a value from a chat"),
         "extract_clinical": ("Extrakcia klinických údajov", "Clinical extraction"),
         "extract_exercise": ("Extrakcia cvičení", "Exercise extraction"),
         "chat": ("Chat", "Chat"),
@@ -1591,6 +1595,10 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "shoulder": ("Rameno", "Shoulder"),
         "elbow_wrist_hand": ("Lakeť, zápästie a ruka", "Elbow, wrist and hand"),
         "whole_body": ("Celé telo", "Whole body"),
+    },
+    "composite_source": {
+        "llm": ("Navrhol lokálny model", "Proposed by the local model"),
+        "user": ("Zadal človek", "Entered by a person"),
     },
     "exercise_side": {
         "left": ("Ľavá strana", "Left side"),
