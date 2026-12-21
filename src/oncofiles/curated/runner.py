@@ -243,6 +243,11 @@ class RunReport:
             self.ocr["retried_pages"] += len(retried)
         if getattr(extraction, "text_layer_ignored", False) is True:
             self.ocr["text_layer_ignored"] += 1
+        # #1589: pages whose kept transcription was cut at the answer budget
+        # (key only when one was; with the guard on that document is an error)
+        cut = getattr(extraction, "truncated_pages", None)
+        if isinstance(cut, list) and cut:
+            self.ocr["truncated_pages"] = self.ocr.get("truncated_pages", 0) + len(cut)
         # turned read of rotated regions: keys only when a page had one
         for key in ("turned_tried_pages", "turned_read_pages"):
             pages = getattr(extraction, key, None)
@@ -1745,6 +1750,11 @@ class Runner:
             try:
                 reading = self.video_describe_fn(fh, info, video_mod.frame_count())
                 ex.frames, ex.frames_skipped = reading.frames, reading.skipped
+                # #1589: frame descriptions cut at their answer budget (count only)
+                if cut := sum(1 for f in ex.frames if getattr(f, "truncated", False)):
+                    self.report.ocr["truncated_frames"] = (
+                        self.report.ocr.get("truncated_frames", 0) + cut
+                    )
             except llm.LocalLLMError as exc:
                 if _llm_down(exc.failure):
                     raise RunAbortError(f"local model unavailable — {exc}") from exc
