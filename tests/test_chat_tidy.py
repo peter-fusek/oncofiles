@@ -186,7 +186,7 @@ CASES: list[tuple] = [
      "too_long", {}),
     ("lab_result", "glukóza", "glukóza 5,9 mmol/l", "5,9", "mmol/l", None, "2027/06/01",
      "date_ambiguous", {}),
-    ("lab_result", "glukóza", "glukóza 5,9 mmol/l 12.4.1981", "5,9", "mmol/l", "12.4.1981",
+    ("lab_result", "glukóza", "glukóza 5,9 mmol/l 12.1.2027", "5,9", "mmol/l", "12.1.2027",
      None, "date_ambiguous", {}),
     ("lab_result", "glukóza", "glukóza 5,9 mmol/l od 1.3.", "5,9", "mmol/l", "od 1.3.", None,
      "date_ambiguous", {}),
@@ -262,7 +262,7 @@ CASES: list[tuple] = [
      T, {"code": None}),
     ("medication", "metformín", "beriem aspirín", None, None, None, None,
      "name_unrecognised", {}),
-    ("condition", "cukrovka 2. typu", "mám cukrovku 2. typu od roku 2027", None, None, None,
+    ("diagnosis", "cukrovka 2. typu", "mám cukrovku 2. typu od roku 2027", None, None, None,
      None, T, {"code": None}),
     ("allergy", "penicilín", "som alergická na penicilín", None, None, None, None, T, {}),
     ("allergy", "penicillin", "I am allergic to penicillin", None, None, None, None, T, {}),
@@ -290,23 +290,23 @@ CASES: list[tuple] = [
      None, None, "birth_number", {}),
     ("lab_result", "glukóza", "glukóza 5,6 mmol/l 8154121234", "5,6", "mmol/l", None, None,
      "birth_number", {}),
-    ("condition", "astma", "astma, narodená 12.4.1981", None, None, None, None,
+    ("diagnosis", "astma", "astma, narodená 12.1.2027", None, None, None, None,
      "birth_date_text", {}),
-    ("condition", "astma", "astma, číslo poistenca 1234567890", None, None, None, None,
+    ("diagnosis", "astma", "astma, číslo poistenca 1234567890", None, None, None, None,
      "insurance_number", {}),
-    ("condition", "astma", "astma, poistenec č. 9988 77 66", None, None, None, None,
+    ("diagnosis", "astma", "astma, poistenec č. 9988 77 66", None, None, None, None,
      "insurance_number", {}),
-    ("condition", "astma", "astma, insurance number 445566778", None, None, None, None,
+    ("diagnosis", "astma", "astma, insurance number 445566778", None, None, None, None,
      "insurance_number", {}),
-    ("condition", "astma", "astma, karta 12345678901234567890", None, None, None, None,
+    ("diagnosis", "astma", "astma, karta 12345678901234567890", None, None, None, None,
      "insurance_number", {}),
     ("biomarker", "rs429358", "rs429358 CT", "CT", None, None, None,
      "raw_genotype_excluded", {}),
-    ("condition", "astma", "astma, token Bearer abcdefgh12345678", None, None, None, None,
+    ("diagnosis", "astma", "astma, token Bearer abcdefgh12345678", None, None, None, None,
      "credential_in_text", {}),
-    ("condition", "astma", "astma password=hunter22x", None, None, None, None,
+    ("diagnosis", "astma", "astma password=hunter22x", None, None, None, None,
      "credential_in_text", {}),
-    ("condition", "astma", "astma ofk_live_abcdefgh1234", None, None, None, None,
+    ("diagnosis", "astma", "astma ofk_live_abcdefgh1234", None, None, None, None,
      "credential_in_text", {}),
     # ── more SK / CZ / EN items ──
     ("lab_result", "glukóza", "glukóza nalačno 4,9 mmol/l", "4,9", "mmol/l", None, None,
@@ -340,7 +340,7 @@ CASES: list[tuple] = [
     ("biomarker", "PD-L1", "PD-L1 skóre TPS 35", "TPS 35", None, None, None,
      T, {"code": "PDL1", "value_text": "TPS 35"}),
     ("medication", "metformin", "I take metformin twice a day", None, None, None, None, T, {}),
-    ("condition", "hypertenzia", "liečim sa na hypertenziu od marca", None, None, "od marca",
+    ("diagnosis", "hypertenzia", "liečim sa na hypertenziu od marca", None, None, "od marca",
      None, T, {"effective_date": "2027-03", "date_precision": "month"}),
 ]  # fmt: skip
 
@@ -463,7 +463,7 @@ def test_structure_errors(raw, reason, field):
 def test_symptom_name_limit_is_eighty_but_other_names_longer():
     long_name = "bolesť " * 12
     ok = tidy_item(
-        item(kind="condition", name_as_said=long_name.strip(), said_span=long_name.strip()), CTX
+        item(kind="diagnosis", name_as_said=long_name.strip(), said_span=long_name.strip()), CTX
     )
     assert ok.outcome == "tidied"
 
@@ -473,14 +473,14 @@ def test_birth_date_unknown_accepts_that_day():
     out = tidy_item(
         item(
             name_as_said="glukóza",
-            said_span="glukóza 5,9 mmol/l 12.4.1981",
+            said_span="glukóza 5,9 mmol/l 12.1.2027",
             value_as_said="5,9",
             unit_as_said="mmol/l",
-            when_as_said="12.4.1981",
+            when_as_said="12.1.2027",
         ),
         ctx,
     )
-    assert out.outcome == "tidied" and out.effective_date == "1981-04-12"
+    assert out.outcome == "tidied" and out.effective_date == "2027-01-12"
 
 
 def test_birth_date_refused_also_as_assistant_resolved():
@@ -500,7 +500,7 @@ def test_context_today_defaults_to_patient_zone(monkeypatch):
     from oncofiles.chat import clock
 
     monkeypatch.setattr(clock, "today", lambda now=None: "2027-08-01")
-    ctx = TidyContext.from_rows(VOCAB_ROWS, birth_date="1981-04-12")
+    ctx = TidyContext.from_rows(VOCAB_ROWS, birth_date="2027-01-12")
     assert ctx.today == date(2027, 8, 1)
     assert ctx.birth_date == BIRTH
 
@@ -626,3 +626,48 @@ def test_p95_under_300_ms_per_twenty_items():
     timings.sort()
     p95 = timings[int(len(timings) * 0.95) - 1]
     assert p95 < 0.3, p95
+
+
+# ── store contract (chat_store.TidyItem of #1558) ──────────────────────────
+
+STORE_FIELDS = (
+    "kind", "code", "value_num", "value_text", "value_comparator", "unit_canonical",
+    "effective_date", "date_precision", "date_source", "name_as_said", "said_span",
+    "unit_as_said", "dose", "symptom", "external_id",
+)  # fmt: skip
+STORE_KINDS = {
+    "lab_result", "vital_sign", "biomarker", "diagnosis", "medication", "allergy",
+    "symptom", "procedure", "vaccination", "visit",
+}  # fmt: skip
+
+
+def test_store_item_fields_and_kinds_are_pinned():
+    assert chat_tidy.STORE_ITEM_FIELDS == STORE_FIELDS
+    assert set(chat_tidy.KINDS) == STORE_KINDS
+    assert "note" not in chat_tidy.KINDS
+    out = tidy_item(
+        item(name_as_said="glukóza", said_span="glukóza 108 mg/dl včera",
+             value_as_said="108", unit_as_said="mg/dl", when_as_said="včera"),
+        CTX,
+    )  # fmt: skip
+    store = out.to_store_item()
+    assert tuple(store) == STORE_FIELDS
+    assert store["code"] == "GLU" and store["unit_canonical"] == "mmol/L"
+    assert store["unit_as_said"] == "mg/dl" and store["date_source"] == "said"
+    assert store["dose"] is None and store["symptom"] is None
+
+
+def test_store_item_symptom_and_dose():
+    sym = tidy_item(item(kind="symptom", name_as_said="kašeľ", said_span="mám kašeľ"), CTX)
+    assert sym.to_store_item()["symptom"] == "kašeľ"
+    med = tidy_item(
+        item(kind="medication", name_as_said="metformín", dose_as_said="500 mg",
+             said_span="metformín 500 mg"),
+        CTX,
+    )  # fmt: skip
+    assert med.to_store_item()["dose"] == "500 mg"
+
+
+def test_store_item_is_none_unless_tidied():
+    needs = tidy_item(item(name_as_said="cukor", said_span="cukor 6 a pol"), CTX)
+    assert needs.to_store_item() is None

@@ -10,7 +10,7 @@ from datetime import date
 from oncofiles.chat_tidy import TidyContext
 
 TODAY = date(2027, 6, 15)  # a Tuesday
-BIRTH = date(1981, 4, 12)
+BIRTH = date(2027, 1, 12)  # an infant record: synthetic years only
 
 VOCAB_ROWS: list[dict] = [
     {"code": "GLU", "category": "lab", "name_sk": "Glukóza", "name_en": "Glucose",

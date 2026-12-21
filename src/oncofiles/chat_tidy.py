@@ -8,7 +8,7 @@ tidies each item at once, with **no model call, no I/O and no DB write**:
   for ``lab_result`` / ``vital_sign``, the biomarker side for ``biomarker``.
   A one-typo fuzzy hit is returned only as ``code_status: proposed`` and the
   item carries the flag ``label_fuzzy`` (never a silent match). The other
-  kinds (medication, condition, …) keep their name as said, uncoded.
+  kinds (medication, diagnosis, …) keep their name as said, uncoded.
 * **Value.** ``value_as_said`` is always a string: decimal comma, a leading
   comparator (``<``, ``≥``, ``pod``, ``less than`` …), one number only
   (two numbers = ``several_values``; a number said in words, "6 a pol", is
@@ -63,17 +63,18 @@ from oncofiles.outreach import _BIRTH_NUMBER_RE as BIRTH_NUMBER_RE
 
 # ── vocabulary of the module ────────────────────────────────────────────────
 
+# the store's kinds (chat_store.TidyItem, #1558): there is no "note" kind
 KINDS: tuple[str, ...] = (
     "lab_result",
     "vital_sign",
     "biomarker",
+    "diagnosis",
     "medication",
-    "condition",
     "allergy",
     "symptom",
-    "visit",
-    "vaccination",
     "procedure",
+    "vaccination",
+    "visit",
 )
 LAB_SIDE_KINDS = frozenset({"lab_result", "vital_sign"})
 CODED_KINDS = LAB_SIDE_KINDS | {"biomarker"}
@@ -103,6 +104,25 @@ OUTCOME_TIDIED = "tidied"
 OUTCOME_NEEDS_INFO = "needs_info"
 OUTCOME_REFUSED = "refused"
 OUTCOME_INVALID = "invalid"
+
+# the field names of chat_store.TidyItem (#1558), in its order
+STORE_ITEM_FIELDS: tuple[str, ...] = (
+    "kind",
+    "code",
+    "value_num",
+    "value_text",
+    "value_comparator",
+    "unit_canonical",
+    "effective_date",
+    "date_precision",
+    "date_source",
+    "name_as_said",
+    "said_span",
+    "unit_as_said",
+    "dose",
+    "symptom",
+    "external_id",
+)
 
 DATE_SOURCES: tuple[str, ...] = ("said", "assistant_resolved", "unknown")
 DATE_PRECISIONS: tuple[str, ...] = ("day", "month")
@@ -311,6 +331,31 @@ class TidiedItem:
     @property
     def needs_info(self) -> str | None:
         return self.reason if self.outcome == OUTCOME_NEEDS_INFO else None
+
+    def to_store_item(self) -> dict[str, Any] | None:
+        """The store's input (``chat_store.TidyItem`` of #1558, the same field
+        names, ``STORE_ITEM_FIELDS``), or None for an item that is not tidied
+        (nothing of it may be stored). ``dose`` is the dose as said; ``symptom``
+        is the symptom name as said (symptom kind only)."""
+        if self.outcome != OUTCOME_TIDIED:
+            return None
+        return {
+            "kind": self.kind,
+            "code": self.code,
+            "value_num": self.value_num,
+            "value_text": self.value_text,
+            "value_comparator": self.value_comparator,
+            "unit_canonical": self.unit_canonical,
+            "effective_date": self.effective_date,
+            "date_precision": self.date_precision,
+            "date_source": self.date_source,
+            "name_as_said": self.text.get("name_as_said"),
+            "said_span": self.text.get("said_span"),
+            "unit_as_said": self.text.get("unit_as_said"),
+            "dose": self.text.get("dose_as_said"),
+            "symptom": self.text.get("name_as_said") if self.kind == "symptom" else None,
+            "external_id": self.external_id,
+        }
 
     def to_dict(self) -> dict[str, Any]:
         return {
