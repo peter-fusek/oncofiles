@@ -86,6 +86,7 @@ STATUSES = ("active", "retracted", "superseded")
 RETRACT_REASONS = ("wrong", "duplicate", "not_mine", "outdated")
 CONFIRMATION_STATES = ("none", "confirmed", "corrected", "dismissed")
 CONFIRMED_CHANNELS = ("dashboard", "assistant")
+CHANNEL_PERSON_CONFIRMATION = "dashboard"  # the person's own channel (#1582)
 DOCUMENT_RELATIONS = ("same_as_document", "differs_from_document")
 # usage.CLIENT_KINDS; anything unverified is 'other'
 CLIENT_KINDS = ("claude", "chatgpt", "loopback", "bearer", "stdio", "other")
@@ -101,6 +102,7 @@ VALUE_TEXT_MAX = 40
 
 # vocab chat_unit_source: how the unit of a statement is known (#1582)
 UNIT_SOURCES: tuple[str, ...] = ("said", "inferred")
+COMPOSITE_KEY_MAX = 80  # a learned composite's folded name (#1582)
 MAX_ITEMS_PER_CALL = 20
 MAX_PER_DAY = 200
 LIVE_CAP_ENV = "CHAT_STATEMENTS_LIVE_CAP"
@@ -172,6 +174,11 @@ class TidyItem:
     # #1582: "inferred" when the local model named the unit (checked by the
     # tidy), None when the person said it
     unit_source: str | None = None
+    # #1582: the learned composite (``fact_code_composites.name_key``) that
+    # split this part, and its ordered component codes as a JSON list; only
+    # with ``split_of``. A person's confirmation counts for that very mapping.
+    composite_key: str | None = None
+    composite_components: str | None = None
 
 
 # ── helpers ────────────────────────────────────────────────────────────────
@@ -378,6 +385,7 @@ def _validate(item: object, index: int, codes: dict[str, dict], now: datetime) -
         raise ChatStoreError("invalid_item", index=index, field="split_of")
     if item.unit_source is not None and item.unit_source not in UNIT_SOURCES:
         raise ChatStoreError("invalid_item", index=index, field="unit_source")
+    components = _composite_components(item, index, codes)
     value = item.value_num
     if value is not None:
         if isinstance(value, bool) or not isinstance(value, int | float):
@@ -434,8 +442,42 @@ def _validate(item: object, index: int, codes: dict[str, dict], now: datetime) -
         "external_id": item.external_id,
         "split_of": item.split_of,
         "unit_source": item.unit_source,
+        "composite_key": item.composite_key if components else None,
+        "composite_components": components,
         "_text": text,
     }
+
+
+def _composite_components(item: TidyItem, index: int, codes: dict[str, dict]) -> str | None:
+    """The validated ``composite_components`` of a split part (#1582), or None.
+    Both composite fields together or neither, only on a part (``split_of``):
+    a folded key, a JSON list of known codes holding the item's own code, as
+    ``fact_code_composites.components_json`` stores it."""
+    key, raw = item.composite_key, item.composite_components
+    if key is None and raw is None:
+        return None
+    if (
+        not isinstance(key, str)
+        or not key
+        or len(key) > COMPOSITE_KEY_MAX
+        or key != " ".join(key.split())
+        or _CONTROL_RE.search(key)
+        or item.split_of is None
+    ):
+        raise ChatStoreError("invalid_item", index=index, field="composite_key")
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else None
+    except ValueError:
+        parsed = None
+    if (
+        not isinstance(parsed, list)
+        or len(parsed) < 2  # noqa: PLR2004 - a composite has two or more parts
+        or not all(isinstance(c, str) and c in codes for c in parsed)
+        or len(set(parsed)) != len(parsed)
+        or item.code not in parsed
+    ):
+        raise ChatStoreError("invalid_item", index=index, field="composite_components")
+    return json.dumps(parsed)
 
 
 def _day(effective: str | None, precision: str | None) -> str:
@@ -462,8 +504,10 @@ def _content(v: dict) -> dict:
 
 def _payload(v: dict) -> dict:
     """Everything the caller sent for the item except its external_id (and an
-    unset ``split_of``, so an item saved before #1582 keeps its payload hash)."""
-    skip = ("external_id", "_text") + tuple(
+    unset ``split_of``, so an item saved before #1582 keeps its payload hash).
+    The composite fields are never part of it: they say which learned row
+    split the reading, not what was said."""
+    skip = ("external_id", "_text", "composite_key", "composite_components") + tuple(
         k for k in ("split_of", "unit_source") if v.get(k) is None
     )
     return {k: v[k] for k in v if k not in skip} | {"text": v["_text"]}
@@ -912,6 +956,8 @@ async def _insert(
                 "external_id",
                 "split_of",
                 "unit_source",
+                "composite_key",
+                "composite_components",
                 "payload_hash",
                 "content_hash",
             )
@@ -1067,6 +1113,7 @@ async def set_confirmation(
             )  # fmt: skip
             if not ok:
                 raise ChatStoreError("conflict")
+            await _composite_review(db, patient_id, stmt["id"], state, channel)
             stmt = await db.chat_statement_by_id(patient_id=patient_id, statement_id=stmt["id"])
             outcome = await _reconcile(db, patient_id, stmt, codes, agent)
             await db.db.commit()
@@ -1074,6 +1121,28 @@ async def set_confirmation(
             await db.db.rollback()
             raise
     return {"statement_id": statement_id, "result": state, "fact": outcome}
+
+
+async def _composite_review(db, patient_id: str, statement_id: int, state: str,
+                            channel: str) -> None:  # fmt: skip
+    """#1582: a part of a learned composite split counts one confirmation of
+    that row when a PERSON (the dashboard channel) confirms it as is; a
+    dismissal takes its own back. An assistant's confirmation never counts (a
+    model mapping shared by every record must never certify itself), and a
+    correction neither counts nor takes back (it changes the value, never the
+    code)."""
+    if state == "confirmed" and channel == CHANNEL_PERSON_CONFIRMATION:
+        confirmed = True
+    elif state == "dismissed":
+        confirmed = False
+    else:
+        return
+    count = await db.set_composite_confirmation(
+        patient_id=patient_id, statement_id=statement_id, confirmed=confirmed
+    )
+    if count is not None:
+        outcome = f"state={state} confirmations={count}"  # codes and a count only
+        logger.info("chat_store: composite_confirmation %s", outcome)
 
 
 def item_fields() -> tuple[str, ...]:

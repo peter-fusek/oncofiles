@@ -24,7 +24,7 @@ CHAT_AUDIT_SOURCE = "chat-store"
 # chat_statements columns chat_store fills on insert (everything else defaults)
 STATEMENT_COLUMNS = (
     "row_uuid", "statement_uuid", "grant_key_hash", "external_id", "split_of", "unit_source",
-    "payload_hash",
+    "composite_key", "composite_components", "payload_hash",
     "content_hash", "kind", "code", "value_num", "value_text", "value_comparator",
     "unit_canonical", "effective_date", "date_precision", "date_source", "text_enc",
     "client_kind", "created_by", "status", "duplicate_of_id", "confirmation_state",
@@ -58,6 +58,51 @@ class ChatStatementsMixin:
     async def _cs_all(self, sql: str, params: tuple) -> list[dict]:
         async with self.db.execute(sql, params) as cur:
             return [dict(r) for r in await cur.fetchall()]
+
+    # ── learned composite confirmations (#1582) ──────────────────────
+
+    async def set_composite_confirmation(
+        self, *, patient_id: str, statement_id: int, confirmed: bool
+    ) -> int | None:
+        """A person confirmed (``confirmed``) or took back (not ``confirmed``)
+        the fact derived from one statement of ``patient_id`` that a learned
+        composite split. Marks the statement (``composite_confirmed_at``) and
+        recomputes the shared row's ``confirmations`` = active statements of
+        ANY record with this key and these components and a confirmation (one
+        per statement = one per fact, so a repeat never counts twice and a
+        take-back only removes its own). Returns the new count, or None when
+        nothing changed (no such statement, no composite, already in that
+        state). No commit: part of the caller's transaction. The channel rule
+        (a person only) is the caller's."""
+        require_patient_id(patient_id)
+        stmt = await self._cs_one(
+            "SELECT composite_key, composite_components, composite_confirmed_at "
+            "FROM chat_statements WHERE id = ? AND patient_id = ? AND status = 'active' "
+            "AND deleted_at IS NULL",
+            (statement_id, patient_id),
+        )
+        if stmt is None or not stmt["composite_key"] or not stmt["composite_components"]:
+            return None
+        if bool(stmt["composite_confirmed_at"]) == bool(confirmed):
+            return None
+        await self.db.execute(
+            f"UPDATE chat_statements SET composite_confirmed_at = "
+            f"{_NOW if confirmed else 'NULL'} WHERE id = ? AND patient_id = ?",
+            (statement_id, patient_id),
+        )
+        await self.db.execute(
+            "UPDATE fact_code_composites SET confirmations = ("
+            "SELECT COUNT(*) FROM chat_statements s WHERE s.composite_key = ? "
+            "AND s.composite_components = fact_code_composites.components_json "
+            "AND s.composite_confirmed_at IS NOT NULL AND s.status = 'active' "
+            "AND s.deleted_at IS NULL) WHERE name_key = ?",
+            (stmt["composite_key"], stmt["composite_key"]),
+        )
+        row = await self._cs_one(
+            "SELECT confirmations FROM fact_code_composites WHERE name_key = ?",
+            (stmt["composite_key"],),
+        )
+        return int(row["confirmations"]) if row else 0
 
     # ── reads ─────────────────────────────────────────────────────────
 
@@ -160,6 +205,20 @@ class ChatStatementsMixin:
             "ORDER BY version_id DESC, id DESC LIMIT 1",
             (patient_id, CHAT_FACT_SOURCE, statement_id),
         )
+
+    async def chat_fact_statement_id(self, *, patient_id: str, record_id: int) -> int | None:
+        """The statement a fact row of ``patient_id`` was derived from, by the
+        derive provenance row only ``insert_chat_fact`` writes (#1582), else
+        None. A metadata key alone is never trusted: any writer can set one."""
+        row = await self._cs_one(
+            "SELECT p.source_statement_id FROM provenance p JOIN clinical_records r "
+            "ON r.id = p.target_id AND r.patient_id = p.patient_id "
+            "WHERE p.patient_id = ? AND p.target_type = 'fact' AND p.target_id = ? "
+            "AND p.activity = 'derive' AND p.source_statement_id IS NOT NULL "
+            "AND r.source = ? ORDER BY p.id DESC LIMIT 1",
+            (patient_id, record_id, CHAT_FACT_SOURCE),
+        )
+        return int(row["source_statement_id"]) if row else None
 
     async def chat_fact_id_taken(self, *, patient_id: str, fhir_id: str) -> dict | None:
         return await self._cs_one(

@@ -264,9 +264,10 @@ async def _model_assist(
             for p in parts:
                 p.item_index = i
                 if comp is not None:
+                    # keeps composite_key: a learned model row is confirmed by
+                    # a person through this statement (#1582); not a reuse
                     p.code_status = "proposed"
                     p.flags.append("split_by_model")
-                    p.composite_key = None
             if all(p.outcome == chat_tidy.OUTCOME_TIDIED for p in parts):
                 by_index[i] = parts
                 units_inferred += sum(p.unit_source == "inferred" for p in parts)
@@ -277,6 +278,7 @@ async def _model_assist(
                     not_learned += 1
                     for p in parts:
                         p.flags.append("not_learned")
+                        p.composite_key = p.composite_components = None  # no row
                 elif comp not in learned:
                     learned.append(comp)
             elif all(p.reason == "unit_missing" for p in parts):
@@ -303,8 +305,10 @@ async def _model_assist(
 
 async def _learn(db, tidied: list[chat_tidy.TidiedItem], learned: list) -> None:
     """On save (#1582): store model composites that passed the validation, and
-    count one ``uses`` for each learned composite that split again. Never
-    ``confirmations`` (a person's confirmation; TODO #1582)."""
+    count one ``uses`` for each learned composite that split again (a trusted
+    row; a model split learns instead). Never ``confirmations``: only a
+    person's confirmation of a derived fact counts one
+    (``db.set_composite_confirmation``)."""
     try:
         for c in learned:
             await db.learn_fact_code_composite(
@@ -317,7 +321,9 @@ async def _learn(db, tidied: list[chat_tidy.TidiedItem], learned: list) -> None:
         reused = {
             t.composite_key
             for t in tidied
-            if t.composite_key and t.outcome == chat_tidy.OUTCOME_TIDIED
+            if t.composite_key
+            and t.outcome == chat_tidy.OUTCOME_TIDIED
+            and "split_by_model" not in t.flags
         }
         for key in sorted(reused):
             await db.note_fact_code_composite_use(name_key=key)

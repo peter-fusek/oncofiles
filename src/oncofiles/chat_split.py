@@ -41,8 +41,24 @@ then the value is kept, flag ``unit_inferred_by_model``, ``unit_source:
 inferred`` on the statement (still unverified). Anything else is
 ``unit_missing``: the assistant asks the person.
 
-``confirmations`` counts facts from a learned split a person confirmed.
-TODO(#1582): not wired to the review path yet, so it is never incremented.
+**Confirmations (a person only).** ``confirmations`` counts the facts from a
+learned split that a PERSON confirmed. Each part's statement carries the row's
+``name_key`` and its ``components_json`` at save time (``chat_statements.
+composite_key`` / ``composite_components``; a model split that was not learned
+carries none). A person's verify of the derived fact (``db.verify_fact`` with a
+``fact_labels.review_channel`` of ``person``: the dashboard) or a confirmation
+"as is" on the dashboard channel (``chat_store.set_confirmation``) marks that
+statement (``composite_confirmed_at``); an unverify or a dismissal clears it.
+The row's count is then recomputed as the active statements of ANY record with
+that key, those components and a mark (``db.set_composite_confirmation``):
+one per statement, which is one per fact, so a repeat never counts twice and
+a take-back removes only its own. The row is shared vocabulary, so one
+record's confirmation makes it trusted for every record: exactly why an
+assistant's confirmation never counts (a model mapping must never certify
+itself; ``verify_fact`` through an assistant also refuses an assistant-entered
+fact). A correction changes the value, never the code (``correct_fact`` has no
+code), so it neither counts nor takes back. A confirmation for a mapping the
+unconfirmed row no longer holds (a newer proposal replaced it) never counts.
 
 The person's value goes only to the local model (the #925 host check of
 ``llm.chat`` applies). Logs carry codes and counts only, never a name, a
