@@ -164,6 +164,10 @@ PAGES: tuple[Page, ...] = (
     Page("ezk_guide", "/guides/ezk", "/navody/ezk", priority="0.6"),
     # #1392: docs for builders (MCP), not linked from the landing navigation
     Page("builders_docs", "/docs/builders", "/dokumentacia/pre-tvorcov", priority="0.5"),
+    # #1592: release notes from one source (releases.toml) and their feeds
+    Page("changelog", "/changelog", "/novinky", priority="0.6", changefreq="weekly"),
+    Page("changelog_atom", "/changelog.atom", "/novinky.atom", render=False),
+    Page("changelog_json", "/changelog.json", "/novinky.json", render=False),
     Page(
         "movement_atlas_use_case",
         "/use-cases/movement-atlas",
