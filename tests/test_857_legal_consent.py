@@ -105,7 +105,7 @@ async def _consent_rows(db: Database) -> list[dict]:
 
 
 def test_consent_version_is_the_approved_one():
-    assert CONSENT_VERSION == "2026-12-14"  # #1408: artifact registry
+    assert CONSENT_VERSION == "2026-12-21"  # #1563: health facts saved by your AI assistant
 
 
 @pytest.mark.usefixtures("api")
@@ -292,7 +292,7 @@ async def test_privacy_matches_the_pipeline():
     assert "whole Google" in html and "only the folder you choose" in html
     assert "hasn't verified this app" in html and "at most 100" in html
     # consent record, access log, rights
-    assert "Consent version 2026-12-14" in html
+    assert "Consent version 2026-12-21" in html
     assert "keyed hash of your\ne-mail address" in html or "keyed hash of your e-mail" in html
     assert "GDPR Art. 9(2)(a)" in html
     assert "within 30 days" in html
@@ -326,7 +326,7 @@ async def test_privacy_numbers_match_the_code():
 
 async def test_terms_record_consent_and_manual_rights():
     html = await _text(server.terms_of_service)
-    assert "Consent version 2026-12-14" in html
+    assert "Consent version 2026-12-21" in html
     assert "legal guardian" in html
     assert "within 30 days" in html
     # #1110 (maintainer decision 2026-12-03): onboarding is open
@@ -376,8 +376,8 @@ async def test_terms_and_privacy_state_consent_by_sending():
     assert "odosielateľ nedostane žiadnu odpoveď" in privacy_sk
     # #950 (maintainer decision 2026-11-27): seven days to decide
     assert "for at most 7 days" in flat and "najviac 7 dní" in privacy_sk
-    assert "Consent version 2026-12-14" in terms and "Consent version 2026-12-14" in privacy
-    assert "Verzia súhlasu 2026-12-14" in terms_sk and "Verzia súhlasu 2026-12-14" in privacy_sk
+    assert "Consent version 2026-12-21" in terms and "Consent version 2026-12-21" in privacy
+    assert "Verzia súhlasu 2026-12-21" in terms_sk and "Verzia súhlasu 2026-12-21" in privacy_sk
 
 
 async def test_privacy_states_backup_restore_after_an_unclaimed_trial():
@@ -428,7 +428,7 @@ async def test_slovak_privacy_matches_the_pipeline():
 
 async def test_slovak_terms_record_consent_and_manual_rights():
     html = _flat(await _text(server.terms_of_service_sk))
-    assert "Verzia súhlasu 2026-12-14" in html
+    assert "Verzia súhlasu 2026-12-21" in html
     assert "zákonný zástupca" in html
     assert "do 30 dní" in html
     assert "Ktokoľvek s účtom Google sa môže prihlásiť, vytvoriť pacienta" in html  # #1110
@@ -475,3 +475,52 @@ async def test_privacy_states_the_chat_trace_rule():
         "Pre opravu chýb ukladáme 7 dní šifrovaný záznam krokov každej odpovede chatu; "
         "vidí ho len vlastník účtu."
     ) in sk
+
+
+async def test_privacy_states_the_health_facts_rules():
+    """#1563: what an AI assistant saves on request (chat_statements, #1558/#1560).
+    Each sentence is pinned to the code that makes it true."""
+    import inspect
+
+    from oncofiles import chat_store, data_rights, health_facts, store_map
+    from oncofiles.tools import health_facts as hf_tools
+
+    en = _flat(await _text(server.privacy_policy))
+    sk = _flat(await _text(server.privacy_policy_sk))
+    assert 'id="health-facts"' in en and 'id="health-facts"' in sk
+    assert "Health facts saved by your AI assistant" in en
+    assert "Zdravotné údaje, ktoré uloží váš AI asistent" in sk
+    # only on request, into the named record
+    assert "Nothing is saved unless you ask for it." in en
+    assert "Bez vašej žiadosti sa neuloží nič." in sk
+    assert "the assistant has to name the record and say whom it is about" in en
+    assert "asistent musí určiť záznam a povedať, koho sa týka" in sk
+    assert "record_ref" in inspect.getsource(health_facts.resolve_record)
+    # sealed words, fixed rules, no model
+    assert "Your words are stored encrypted." in en and "Vaše slová sú uložené zašifrované." in sk
+    assert "said_span" in chat_store.TEXT_FIELDS and "AES-GCM" in chat_store.__doc__
+    assert "Tidying uses no AI model" in en and "Úprava nepoužíva žiadny AI model" in sk
+    assert "nothing here calls a model" in chat_store.__doc__
+    # not verified, printed values win
+    assert "marked as said in a conversation and not verified" in en
+    assert "označená ako povedaná v rozhovore a neoverená" in sk
+    assert chat_store.SAID_IN_CHAT == "said_in_chat"
+    assert "the printed value stands" in en and "platí vytlačená hodnota" in sk
+    assert "differs_from_document" in chat_store.DOCUMENT_RELATIONS
+    # retention, soft withdrawal, export + erasure
+    assert "kept as long as the record exists" in en
+    assert "uchovávame, kým záznam existuje" in sk
+    assert "a withdrawn item is marked as withdrawn, not deleted" in en
+    assert "stiahnutá položka sa označí ako stiahnutá, nevymaže sa" in sk
+    assert "retracted" in chat_store.STATUSES
+    rule = next(r for r in data_rights.REGISTRY if r.table == "chat_statements")
+    assert rule.export and rule.decoder == "chat_statement"
+    assert "chat_statements" in store_map.TABLES
+    assert "health_facts_retract" in inspect.getsource(hf_tools)
+    # the provider's own terms; revoking an assistant
+    assert "under that provider's own terms" in en and "podľa vlastných podmienok" in sk
+    assert "does not erase copies the provider keeps" in en
+    assert "nevymaže kópie, ktoré si uchováva poskytovateľ" in sk
+    assert '"Connected assistants"' in en and "„Pripojení asistenti“" in sk
+    html = (Path(server.__file__).parent / "dashboard.html").read_text()
+    assert 'data-sk="Pripojení asistenti" data-en="Connected assistants"' in html
