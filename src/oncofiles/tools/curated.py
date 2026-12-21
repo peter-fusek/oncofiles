@@ -1425,6 +1425,17 @@ class _Found:
     work: set
 
 
+def _read_limit_code(exc: BaseException) -> str | None:
+    """The outcome code when ``exc`` says a curated folder is over a read limit
+    (``drive_ops``: a file's size, a listing's item count), else None."""
+    from oncofiles.curated.drive_ops import DownloadTooLargeError, ListingTooLargeError
+    from oncofiles.curated.runner import ReadmeTooLargeError
+
+    if isinstance(exc, DownloadTooLargeError | ListingTooLargeError | ReadmeTooLargeError):
+        return exc.code
+    return None
+
+
 async def _probe_for_work(db, pid: str, *, settle_s: int) -> tuple[object | None, set]:
     """Probe and update counters. Returns (probe, runnable work); the probe is
     None when there is nothing to run now (idle, unreachable or unsettled)."""
@@ -1432,9 +1443,17 @@ async def _probe_for_work(db, pid: str, *, settle_s: int) -> tuple[object | None
     st = _stats(pid)
     try:
         pr = await probe_patient(db, pid, w.idle_signature)
-    except Exception:
-        _bump(st.probes_skipped, "error")
-        raise
+    except Exception as exc:
+        code = _read_limit_code(exc)
+        if code is None:
+            _bump(st.probes_skipped, "error")
+            raise
+        # the folder is over a read limit (a file or a listing): nothing was
+        # read past it; this patient waits for a person, the round goes on
+        _bump(st.probes_skipped, code)
+        if st.probes_skipped[code] == 1:  # once per process, then only counted
+            logger.warning("curated auto: probe stopped at a read limit (code=%s)", code)
+        return None, set()
     if pr is None:
         _bump(st.probes_skipped, "drive_unavailable")
         return None, set()
@@ -2046,11 +2065,20 @@ async def _index_patient(db, pid: str, *, force_ids: set[int] | None = None) -> 
     from oncofiles.curated.facts_rules import Vocabulary
 
     t0 = time.monotonic()
-    scanned = await asyncio.to_thread(_blocking)
+    try:
+        scanned = await asyncio.to_thread(_blocking)
+    except Exception as exc:
+        code = _read_limit_code(exc)
+        if code is None:
+            raise
+        # over a read limit: nothing is indexed or removed for this patient
+        logger.warning("curated index: stopped at a read limit (code=%s)", code)
+        return {"status": "skipped", "reason": code, "code": code}
     _readme_births[pid] = set(scanned.birth_dates)  # DOB guard of the LLM extractors (#726)
     vocab = Vocabulary.from_rows(await db.fact_code_vocabulary())
     stats = {"created": 0, "updated": 0, "unchanged": 0, "removed": 0, "pages": 0, "errors": 0,
-             "facts": 0, "journal_unreadable": 0}  # fmt: skip
+             "facts": 0, "journal_unreadable": 0,
+             "oversize_sidecars": scanned.oversize_sidecars}  # fmt: skip
     seen: set[str] = set()
     ids: list[int] = []
     for rec in scanned.records:
@@ -2952,8 +2980,15 @@ def _reread_one(drive, d: dict, old: list[dict], vocab, *, fingerprint: bool = F
     res = {"document_id": d["id"], "confirmed": 0, "date_unconfirmed": 0, "unconfirmed": 0,
            "candidates": 0, "result": "previewed"}  # fmt: skip
     cur = (d.get("structured_metadata") or {}).get("curated") or {}
-    raw_side = drive.download(cur.get("sidecar_id") or "")
-    source = drive.download(d["gdrive_id"])
+    from oncofiles.curated import drive_ops
+
+    try:
+        raw_side = drive.download_capped(
+            cur.get("sidecar_id") or "", max_bytes=drive_ops.MAX_SIDECAR_BYTES
+        )
+        source = reocr.read_source(drive, d["gdrive_id"])
+    except drive_ops.DownloadTooLargeError:  # never read; the job goes on
+        return {**res, "result": "skipped", "error": "file_too_large"}
     from oncofiles.curated.fact_review_journal import content_sha
 
     # #1052: the journal line is not part of the re-read key (as in the index)
@@ -8595,7 +8630,7 @@ def _video_audio_work(own, docs: list[dict], *, dry_run: bool, today, stop) -> d
     holds for every video (``asr.STOP_CODES``) or a Drive error stops the call.
     Codes and counts only."""
     from oncofiles.cloud_guard import local_only
-    from oncofiles.curated import asr, llm_lanes, video, video_audio
+    from oncofiles.curated import asr, llm_lanes, reocr, video, video_audio
     from oncofiles.curated.drive_ops import DownloadTooLargeError, DriveOps
 
     entries: list[dict] = []
@@ -8622,9 +8657,9 @@ def _video_audio_work(own, docs: list[dict], *, dry_run: bool, today, stop) -> d
                         continue
                     scanned += 1
                     try:
-                        text = ops.download(doc["sidecar_id"]).decode("utf-8")
+                        text = reocr.read_sidecar_text(ops, doc["sidecar_id"])
                         code = video_audio.refusal(text, explicit=explicit)
-                    except UnicodeDecodeError:
+                    except (UnicodeDecodeError, DownloadTooLargeError):
                         text, code = "", "sidecar_unreadable"
                     if code:
                         if explicit:

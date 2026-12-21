@@ -17,7 +17,7 @@ from oncofiles.curated import reocr_compare as rc
 from oncofiles.curated.facts_rules import Vocabulary
 from oncofiles.curated.reocr import Reread
 from oncofiles.tools import curated as tool
-from tests.helpers import PRIMARY_TEST_UUID, TEST_PATIENT_UUID
+from tests.helpers import PRIMARY_TEST_UUID, TEST_PATIENT_UUID, CappedReads
 from tests.test_admin_reread_console import _doc, _fact
 from tests.test_curated_reocr import _scan_pdf
 
@@ -40,7 +40,7 @@ async def vocab(db):
     return Vocabulary.from_rows(await db.fact_code_vocabulary())
 
 
-class _Drive:
+class _Drive(CappedReads):
     """Download only; any other attribute is recorded as an attempted call."""
 
     def __init__(self, files: dict[str, bytes]):

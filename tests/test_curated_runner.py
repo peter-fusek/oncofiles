@@ -15,6 +15,7 @@ from oncofiles.curated import llm
 from oncofiles.curated.drive_ops import FOLDER_MIME, Item, WriteVerificationError
 from oncofiles.curated.extract import Extraction
 from oncofiles.curated.runner import CANARY, RunOptions, run_curated
+from tests.helpers import CappedReads
 
 README = (Path(__file__).parent / "fixtures" / "curated" / "README_oncology.md").read_text()
 NOW = datetime(2026, 11, 7, 6, 30, tzinfo=UTC)
@@ -27,7 +28,7 @@ INBOX, LABS, REPORT, DUPS, LOGS = (
 )
 
 
-class FakeDrive:
+class FakeDrive(CappedReads):
     def __init__(self):
         self.ids = itertools.count(1)
         self.items: dict[str, dict] = {}

@@ -25,6 +25,7 @@ from __future__ import annotations
 import re
 
 from oncofiles.curated import video
+from oncofiles.curated.drive_ops import MAX_SIDECAR_BYTES, DownloadTooLargeError
 from oncofiles.curated.runner import _front_value, _set_front, _split_sidecar
 
 STATE_KEY = "audio_transcript"
@@ -154,8 +155,8 @@ def write(
     error propagates. ``ops`` is a ``drive_ops.DriveOps`` inside
     ``contract_writes()``."""
     try:
-        current = ops.download(sidecar_id).decode("utf-8")
-    except UnicodeDecodeError:
+        current = ops.download_capped(sidecar_id, max_bytes=MAX_SIDECAR_BYTES).decode("utf-8")
+    except (UnicodeDecodeError, DownloadTooLargeError):
         raise AudioRefusedError("sidecar_unreadable") from None
     if current != read_before:
         raise AudioRefusedError("sidecar_changed")
