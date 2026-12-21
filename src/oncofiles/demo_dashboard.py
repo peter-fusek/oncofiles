@@ -1199,7 +1199,6 @@ def _exercise_program_demo() -> dict:
     }
 
 
-
 def _connected_assistants_demo() -> dict:
     """Two invented MCP OAuth grants of the demo account (#1562), in the shape
     of ``connected_assistants.list_grants``: no token, no digest, the client
@@ -1226,6 +1225,7 @@ def _connected_assistants_demo() -> dict:
             },
         ]
     }
+
 
 def build(showcase_documents: list[dict], version: str) -> dict:
     """The ``dashboard`` section of ``/api/demo-data``."""
