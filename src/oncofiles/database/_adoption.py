@@ -33,6 +33,7 @@ class AdoptionMixin:
                 q.LLM_USAGE_WHERE,
                 usage_cutoff,
             ),
+            ("would_delete_discovery", "discovery_daily", q.DISCOVERY_WHERE, usage_cutoff),
         ):
             async with self.db.execute(
                 f"SELECT COUNT(*) FROM {table} WHERE {where}", (cut,)
@@ -61,10 +62,14 @@ class AdoptionMixin:
 
     async def delete_expired_llm_usage(self, *, usage_cutoff: str) -> int:
         """#1423: local-model usage rollups older than 13 months (both tables),
-        in chunks; returns the count."""
+        and the #1556 AI-channel rollup ``discovery_daily``, in chunks; returns
+        the count."""
         total = 0
         for table in q.LLM_USAGE_TABLES:
             total += await self._delete_chunks(q.delete_llm_usage_sql(table), usage_cutoff)
+        # #1556: the AI-channel funnel rollup follows the same 13-month rule
+        # in the same step (no new deletion path reachable from the loop).
+        total += await self._delete_chunks(q.delete_discovery_sql(), usage_cutoff)
         return total
 
     # ── overview reads (admin only; counts, codes, ids of patients) ─────

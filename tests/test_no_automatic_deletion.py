@@ -106,6 +106,11 @@ SQL_DELETE_ALLOWLIST: dict[tuple[str, str], str] = {
         "adoption_retention: #1423, the #709 13-month rule for the local-model usage rollups of "
         "no patient (counts only), reached only from adoption_retention_iteration"
     ),
+    ("adoption_sql.py", "discovery_daily"): (
+        "adoption_retention: #1556, the #709 13-month rule for the AI-channel funnel rollup "
+        "(counts and codes only, not patient data), inside delete_expired_llm_usage, reached "
+        "only from adoption_retention_iteration"
+    ),
     ("database/_operational.py", "oauth_tokens"): (
         "delete_oauth_tokens: the caregiver's Drive disconnect (#856): removes the stored "
         "Google token of one patient (credential cleanup), Drive files untouched"

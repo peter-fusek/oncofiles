@@ -242,6 +242,10 @@ TABLES: dict[str, tuple[str, str]] = {
         _O,
         "local-model calls and token counts of no patient (#1423), 13 months",
     ),
+    "discovery_daily": (
+        _O,
+        "AI-channel funnel counters per day, signal and class code (#1556), 13 months",
+    ),
     "dashboard_access_log": (_O, "dashboard access audit, 90-day retention (#868)"),
     "patient_selection": (_O, "UI state: last selected patient"),
     "session_revocations": (_O, "dashboard logout denylist"),

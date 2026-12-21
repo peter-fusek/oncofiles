@@ -72,6 +72,7 @@ def summarize(c: dict[str, int]) -> dict[str, int]:
         "would_delete_usage": c.get("would_delete_usage", 0),
         "would_delete_llm_usage": c.get("would_delete_llm_usage", 0)
         + c.get("would_delete_llm_usage_system", 0),
+        "would_delete_discovery": c.get("would_delete_discovery", 0),  # #1556
     }
 
 
