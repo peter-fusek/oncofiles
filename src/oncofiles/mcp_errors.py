@@ -308,6 +308,9 @@ REASONS: dict[str, ErrorCode] = {
     "invalid_folder_id": E.INVALID_PARAMETER,
     "not_a_folder": E.INVALID_PARAMETER,
     "file_too_large": E.INVALID_PARAMETER,
+    # view_document: refused on the stored size / type, before any download
+    "document_too_large": E.PRECONDITION_FAILED,
+    "document_type_not_viewable": E.PRECONDITION_FAILED,
     "token_exchange_failed": E.INVALID_PARAMETER,
     "folder_owner_unknown": E.INVALID_PARAMETER,
     "override_on_write": E.INVALID_PARAMETER,

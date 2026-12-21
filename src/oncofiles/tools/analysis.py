@@ -6,6 +6,7 @@ from datetime import date
 
 from fastmcp import Context
 
+from oncofiles.mcp_errors import REASONS, McpError
 from oncofiles.models import DocumentCategory, SearchQuery
 from oncofiles.tools._helpers import (
     _check_baseline_labs,
@@ -18,6 +19,7 @@ from oncofiles.tools._helpers import (
     _parse_date,
     _patient_context_text,
     _try_download,
+    inline_refusal,
 )
 
 
@@ -36,6 +38,12 @@ async def view_document(ctx: Context, file_id: str) -> list:
     doc = await db.get_document_by_file_id(file_id, patient_id=_get_patient_id())
     if not doc:
         return [f"Document not found: {file_id}"]
+
+    # Refused on the stored type and size before anything is downloaded: a
+    # video or another binary type is never put inline, nor a file over the cap.
+    refusal = inline_refusal(doc)
+    if refusal:
+        raise McpError(REASONS[refusal], reason=refusal)
 
     ok, content, raw_bytes = await _try_download(files, doc, gdrive)
     if not ok:

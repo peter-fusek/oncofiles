@@ -186,7 +186,7 @@ async def test_download_never_tries_the_files_api_for_curated_rows(db, env):
     gdrive.download.return_value = real_pdf
     ok, _, raw = await _try_download(files, doc, gdrive)
     files.download.assert_not_called()
-    gdrive.download.assert_called_once_with(doc.gdrive_id)
+    gdrive.download.assert_called_once_with(doc.gdrive_id, max_bytes=50 * 1024 * 1024)
     assert ok and raw == real_pdf
 
 

@@ -10,13 +10,24 @@ behind a wall-clock timeout and resource limits; the server only waits on a
 pipe.
 
 Protocol: ``python -m oncofiles.curated.pdf_child`` reads ONE JSON header line
-(``{"op": "layer" | "render" | "image" | "thumb", ...}``) and then the file bytes on stdin, and
-writes ONE JSON object on stdout. The child gets no secret (``child_env``:
-PATH / HOME / LANG only), never touches the DB, Drive or the network.
+(``{"op": "layer" | "render" | "image" | "thumb" | "count" | "cut" | "text" |
+"jpegs" | "shrink", ...}``) and then the file bytes on stdin, and writes ONE
+JSON object on stdout, never more than ``MAX_OUTPUT_BYTES`` (the child answers
+``output_too_large`` instead, and the parent stops reading at the same cap).
+The child gets no secret (``child_env``: PATH / HOME / LANG only), never
+touches the DB, Drive or the network.
 
 Parent side: ``run(op, content, **params)`` → the decoded result, or raises
 ``IsolatedRenderError`` with a code: ``timeout`` | ``killed`` | ``failed`` |
-``bad_output`` | the child's own refusal code (``too_many_pages``, …).
+``bad_output`` | ``output_too_large`` | the child's own refusal code
+(``too_many_pages``, …).
+
+The helpers below ``call`` (``page_count``, ``cut``, ``page_texts``,
+``page_jpegs``, ``shrink_jpeg``) are what the other readers of user files use
+(the holding reader, the document view helpers, the legacy OCR path): the
+child when isolation is on, the same function in-process only with
+``PDF_RENDER_ISOLATION=off``. No other module opens a user file with MuPDF
+(lock: ``tests/test_pdf_isolation_lock.py``).
 """
 
 from __future__ import annotations
@@ -28,11 +39,21 @@ import os
 import resource
 import subprocess
 import sys
+import threading
 
 TIMEOUT_S = 180  # one document: up to MAX_VISION_PAGES renders + the text layer
 THUMB_TIMEOUT_S = 20
 MEMORY_LIMIT_BYTES = 3 * 1024 * 1024 * 1024  # RLIMIT_AS of the child (Linux)
 MAX_PDF_PAGES = 300  # the text layer of more pages is never walked
+# One answer of the child (the JSON on stdout, base64 included): the child
+# refuses to write more and the parent stops reading there. A scan of
+# MAX_VISION_PAGES colour pages at the render dpi stays well below it.
+MAX_OUTPUT_BYTES = 384 * 1024 * 1024
+# Pages as JPEG for a person's own view of a document (``page_jpegs``).
+VIEW_DPI = 200
+VIEW_MAX_PAGES = 40  # further pages are not rendered (the answer says how many exist)
+VIEW_PAGE_PIXELS = 8_000_000  # per page; a larger page box is rendered at a lower zoom
+VIEW_TOTAL_PIXELS = 160_000_000  # all rendered pages of one document together
 ENV_ALLOW = ("PATH", "HOME", "LANG", "LC_ALL", "PYTHONPATH", "VIRTUAL_ENV", "TMPDIR")
 # Tests (and a rollback) run the same functions in-process: ``off``.
 ISOLATION_ENV = "PDF_RENDER_ISOLATION"
@@ -53,26 +74,75 @@ def child_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k in ENV_ALLOW}
 
 
+def _read_capped(stream, limit: int) -> tuple[bytes, bool]:
+    """Up to ``limit`` bytes of ``stream``; (data, more was coming)."""
+    chunks: list[bytes] = []
+    size = 0
+    while True:
+        chunk = stream.read(1024 * 1024)
+        if not chunk:
+            return b"".join(chunks), False
+        size += len(chunk)
+        if size > limit:
+            return b"", True
+        chunks.append(chunk)
+
+
+def _feed(stream, data: bytes) -> None:
+    # a child that died or was killed closes the pipe: its exit code says why
+    with contextlib.suppress(OSError, ValueError):
+        stream.write(data)
+    with contextlib.suppress(OSError, ValueError):
+        stream.close()
+
+
 def run(op: str, content: bytes, *, timeout: float | None = None, **params) -> dict:
     """Run ``op`` on ``content`` in the child; the decoded JSON answer."""
     header = json.dumps({"op": op, **params}).encode() + b"\n"
+    limit = timeout or (THUMB_TIMEOUT_S if op == "thumb" else TIMEOUT_S)
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(  # noqa: S603 - our own module, fixed arguments
             [sys.executable, "-m", "oncofiles.curated.pdf_child"],
-            input=header + content,
-            capture_output=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             env=child_env(),
-            check=False,
-            timeout=timeout or (THUMB_TIMEOUT_S if op == "thumb" else TIMEOUT_S),
         )
-    except subprocess.TimeoutExpired:
-        raise IsolatedRenderError("timeout") from None
     except OSError:
         raise IsolatedRenderError("failed") from None
+    timed_out = threading.Event()
+
+    def _expire() -> None:
+        timed_out.set()
+        with contextlib.suppress(OSError):
+            proc.kill()
+
+    timer = threading.Timer(limit, _expire)
+    timer.daemon = True
+    feeder = threading.Thread(target=_feed, args=(proc.stdin, header + content), daemon=True)
+    timer.start()
+    feeder.start()
+    try:
+        stdout, too_large = _read_capped(proc.stdout, MAX_OUTPUT_BYTES)
+        if too_large:
+            with contextlib.suppress(OSError):
+                proc.kill()
+        proc.wait()
+    finally:
+        timer.cancel()
+        with contextlib.suppress(OSError):
+            proc.kill()
+        with contextlib.suppress(OSError, ValueError):
+            proc.stdout.close()
+        feeder.join(timeout=5)
+    if timed_out.is_set():
+        raise IsolatedRenderError("timeout")
+    if too_large:
+        raise IsolatedRenderError("output_too_large")
     if proc.returncode < 0:
         raise IsolatedRenderError("killed")  # a signal: memory / CPU limit
     try:
-        out = json.loads(proc.stdout or b"{}")
+        out = json.loads(stdout or b"{}")
     except ValueError:
         raise IsolatedRenderError("bad_output") from None
     if proc.returncode != 0 or not isinstance(out, dict):
@@ -80,6 +150,54 @@ def run(op: str, content: bytes, *, timeout: float | None = None, **params) -> d
     if out.get("error"):
         raise IsolatedRenderError(str(out["error"])[:40])
     return out
+
+
+def call(op: str, content: bytes, **params) -> dict:
+    """``op`` in the child, or (``PDF_RENDER_ISOLATION=off`` only) the same
+    function in this process; a refusal raises ``IsolatedRenderError`` either
+    way."""
+    if enabled():
+        return run(op, content, **params)
+    try:
+        out = _dispatch(op, content, params)
+    except MemoryError:
+        raise IsolatedRenderError("memory") from None
+    except Exception as exc:  # noqa: BLE001 - the same code the child would answer
+        raise IsolatedRenderError(f"render_{type(exc).__name__}"[:40]) from None
+    if out.get("error"):
+        raise IsolatedRenderError(str(out["error"])[:40])
+    return out
+
+
+def page_count(content: bytes) -> int:
+    """A PDF's page count (nothing is rendered or walked)."""
+    return int(call("count", content)["pages"])
+
+
+def cut(content: bytes, start: int, count: int, *, max_bytes: int = 0) -> bytes:
+    """Pages ``start`` … ``start + count - 1`` (zero-based) as a PDF of their
+    own; ``batch_too_large`` when it is longer than ``max_bytes`` (0 = no cap)."""
+    out = call("cut", content, start=int(start), count=int(count), max_bytes=int(max_bytes))
+    return base64.b64decode(out["pdf"])
+
+
+def page_texts(content: bytes) -> list[str]:
+    """The stripped text layer per page (``too_many_pages`` above
+    ``MAX_PDF_PAGES``)."""
+    return [str(t) for t in call("text", content)["pages"]]
+
+
+def page_jpegs(content: bytes) -> tuple[list[bytes], int]:
+    """The first ``VIEW_MAX_PAGES`` pages as JPEG within the view pixel caps,
+    and the document's page count."""
+    out = call("jpegs", content)
+    return [base64.b64decode(j) for j in out["jpegs"]], int(out["total"])
+
+
+def shrink_jpeg(content: bytes, scale: float) -> bytes:
+    """An image scaled by ``scale`` (0–1) as JPEG; ``image_too_large`` when its
+    header size is unknown or above ``image_header.MAX_DECODE_PIXELS``."""
+    return base64.b64decode(call("shrink", content, scale=float(scale))["jpeg"])
 
 
 # ── child side ──────────────────────────────────────────────────────────────
@@ -154,6 +272,102 @@ def _thumb(content: bytes, mime: str, width_px: int) -> dict:
     return {"jpeg": _b64(image) if image else None}
 
 
+def _count(content: bytes) -> dict:
+    import pymupdf
+
+    with pymupdf.open(stream=content, filetype="pdf") as doc:
+        return {"pages": int(doc.page_count)}
+
+
+def _cut(content: bytes, start: int, count: int, max_bytes: int) -> dict:
+    import pymupdf
+
+    with pymupdf.open(stream=content, filetype="pdf") as src:
+        if start < 0 or count < 1 or start >= src.page_count:
+            return {"error": "bad_range"}
+        with pymupdf.open() as part:
+            part.insert_pdf(src, from_page=start, to_page=min(start + count, src.page_count) - 1)
+            data = part.tobytes()
+    if max_bytes > 0 and len(data) > max_bytes:
+        return {"error": "batch_too_large"}
+    return {"pdf": _b64(data)}
+
+
+def _text(content: bytes) -> dict:
+    import pymupdf
+
+    refusal = _page_count_refusal(content)
+    if refusal:
+        return refusal
+    with pymupdf.open(stream=content, filetype="pdf") as doc:
+        return {"pages": [page.get_text().strip() for page in doc]}
+
+
+def _jpegs(content: bytes) -> dict:
+    import pymupdf
+
+    with pymupdf.open(stream=content, filetype="pdf") as doc:
+        total = int(doc.page_count)
+        zooms: list[float] = []
+        planned = 0.0
+        for index in range(min(total, VIEW_MAX_PAGES)):
+            rect = doc[index].rect
+            area = max(1.0, rect.width * rect.height)
+            zoom = min(VIEW_DPI / 72, (VIEW_PAGE_PIXELS / area) ** 0.5)
+            zooms.append(zoom)
+            planned += area * zoom * zoom
+        shrink = min(1.0, (VIEW_TOTAL_PIXELS / planned) ** 0.5) if planned else 1.0
+        jpegs: list[str] = []
+        for index, zoom in enumerate(zooms):
+            pix = doc[index].get_pixmap(matrix=pymupdf.Matrix(zoom * shrink, zoom * shrink))
+            try:
+                jpegs.append(_b64(pix.tobytes("jpeg")))
+            finally:
+                del pix
+    return {"jpegs": jpegs, "total": total}
+
+
+def _shrink(content: bytes, scale: float) -> dict:
+    import pymupdf
+
+    from oncofiles import image_header
+
+    size = image_header.dimensions(content)
+    if not size or size[0] * size[1] > image_header.MAX_DECODE_PIXELS:
+        return {"error": "image_too_large"}
+    scale = min(1.0, max(0.01, scale))
+    pix = pymupdf.Pixmap(content)
+    small = pymupdf.Pixmap(pix, max(1, int(pix.width * scale)), max(1, int(pix.height * scale)))
+    return {"jpeg": _b64(small.tobytes("jpeg"))}
+
+
+def _dispatch(op, content: bytes, header: dict) -> dict:
+    if op == "layer":
+        return _layer(content)
+    if op == "render":
+        return _render(content)
+    if op == "image":
+        return _image(content, str(header.get("ext") or ""))
+    if op == "thumb":
+        return _thumb(content, str(header.get("mime") or ""), int(header.get("width") or 320))
+    if op == "count":
+        return _count(content)
+    if op == "cut":
+        return _cut(
+            content,
+            int(header.get("start") or 0),
+            int(header.get("count") or 0),
+            int(header.get("max_bytes") or 0),
+        )
+    if op == "text":
+        return _text(content)
+    if op == "jpegs":
+        return _jpegs(content)
+    if op == "shrink":
+        return _shrink(content, float(header.get("scale") or 1.0))
+    return {"error": "unknown_op"}
+
+
 def main() -> int:
     _limits()
     data = sys.stdin.buffer.read()
@@ -163,23 +377,16 @@ def main() -> int:
         return 2
     header = json.loads(data[:nl])
     content = data[nl + 1 :]
-    op = header.get("op")
     try:
-        if op == "layer":
-            out = _layer(content)
-        elif op == "render":
-            out = _render(content)
-        elif op == "image":
-            out = _image(content, str(header.get("ext") or ""))
-        elif op == "thumb":
-            out = _thumb(content, str(header.get("mime") or ""), int(header.get("width") or 320))
-        else:
-            out = {"error": "unknown_op"}
+        out = _dispatch(header.get("op"), content, header)
     except MemoryError:
         out = {"error": "memory"}
     except Exception as exc:  # noqa: BLE001 - the parent maps it to a code
         out = {"error": f"render_{type(exc).__name__}"[:40]}
-    sys.stdout.write(json.dumps(out))
+    answer = json.dumps(out)
+    if len(answer) > MAX_OUTPUT_BYTES:
+        answer = json.dumps({"error": "output_too_large"})
+    sys.stdout.write(answer)
     return 0
 
 
