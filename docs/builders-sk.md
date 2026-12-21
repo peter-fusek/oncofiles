@@ -1,8 +1,46 @@
 # Zdravomat pre tvorcov
 
-Aktualizované 2026-12-19
+Aktualizované 2026-12-21
 
 Zdravomat (po anglicky Oncofiles) drží zdravotné záznamy vás a vašej rodiny: dokumenty vo vašom Google Drive a hodnoty z nich, každú s dokumentom a stranou, z ktorej je. Ak si nad nimi chcete postaviť vlastný nástroj, napríklad prehľad v Claude alebo skript, pripájate sa cez MCP server. Táto stránka opisuje len to, čo funguje dnes.
+
+## Vyskúšajte bez prihlásenia
+
+`https://demo.oncofiles.com/mcp` je verejná ukážka toho istého MCP servera. Netreba sa prihlásiť ani mať účet. Je v nej jedna vymyslená pacientka: všetky mená, hodnoty a dátumy sú vymyslené (z roku 2027). Ukážka je len na čítanie a nič neukladá. Opisy nástrojov sú po anglicky, dokumenty pacientky po slovensky.
+
+- **Čo odpovedá:** `initialize`, `tools/list` a nástroje na čítanie, napríklad `patient_overview`, `fact_catalog`, `fact_series`, `timeline`, `dashboard_feed`, `search_documents`, `document_detail` a `document_text`.
+- **Čo odmietne:** nástroje, ktoré zapisujú, a niekoľko nástrojov na čítanie, ktoré potrebujú účet. Odpovie chybou, že ukážka je len na čítanie (`demo_read_only`), a nič sa nezmení.
+- **Rovnaký tvar ako pri skutočných záznamoch:** hodnoty majú rovnaké stabilné identifikátory a odkazy na zdroj, takže to, čo postavíte na ukážke, funguje nad vašimi záznamami, keď zmeníte adresu a prihlásite sa.
+- **Limit:** ukážka má limit počtu požiadaviek na jednu IP adresu; po jeho prekročení odpovie HTTP 429 s kódom `RATE_LIMITED` a počtom sekúnd, koľko treba počkať.
+
+V Claude Code: `claude mcp add --transport http oncofiles-demo https://demo.oncofiles.com/mcp`. Prihlásenie nenasleduje.
+
+Cez curl (odskúšané 2026-12-21). Každá požiadavka je samostatná, server si nedrží reláciu. Posielajte obe hlavičky z príkladu: ak pošlete len `Accept: application/json`, server odpovie 406.
+
+```bash
+URL=https://demo.oncofiles.com/mcp
+post() { curl -sS "$URL" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d "$1"; }
+
+post '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'
+post '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+post '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"fact_series","arguments":{"codes":["HGB"]}}}'
+```
+
+Každá odpoveď je jedna udalosť (server-sent event): riadok `event: message` a riadok `data:` so správou JSON-RPC. Výsledok nástroja je text vo formáte JSON v `result.content[0].text`. Prvá hodnota zo `series.HGB.values` z posledného volania, niektoré polia sú vynechané:
+
+```json
+{
+  "at": "2027-01-12T07:10",
+  "value": 138.0,
+  "ref": [120.0, 160.0],
+  "verification": "machine",
+  "evidence": "HGB    138    g/L    120–160",
+  "fact_id": "6d5dcb07-d9f4-5990-8149-d28cc03e6e88",
+  "source_ref": {"document_id": 1, "page": 1, "date_kind": "sample"}
+}
+```
+
+**Ďalší krok, vaše vlastné záznamy:** prihláste sa do [prehľadu](https://oncofiles.com/dashboard?lang=sk) a pripojte priečinok na Google Drive, v ktorom máte dokumenty. Potom vo svojom klientovi pridajte konektor `https://zdravomat.sk/mcp` (alebo `https://oncofiles.com/mcp`), prihláste sa cez Google a potvrďte prístup na stránke so súhlasom; možnosti sú nižšie v časti „Prihlásenie“. Váš nástroj ostáva rovnaký: mení sa len adresa a prihlásenie.
 
 ## Adresa MCP servera
 

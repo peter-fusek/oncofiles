@@ -73,11 +73,13 @@ passes the synthetic-fixture test). Running the family's existing artifact as a 
 server sees is the first acceptance check.
 
 **Stage 1:**
-- **Play cell / demo MCP** at `demo.oncofiles.com/mcp`: a second container of the same image (proposal to the infra
-  session, which owns containers, networks and the RUNBOOK): boot guard that refuses to start with any production
-  secret, read-only DB baked in, fixed-patient scope, anonymous `initialize` allowed there only, its own rate limits,
-  no outbound network, an external scheduled probe. Write tools stay listed and answer `DEMO_READ_ONLY`, so an artifact
-  built on the demo moves to real data unchanged (only URL and auth change).
+- **Play cell / demo MCP** at `demo.oncofiles.com/mcp` (**live**, checked 2026-12-21; described for builders and
+  agents in the builder docs and `llms.txt`, #1588): a second container of the same image (run by the infra
+  session, which owns containers, networks and the RUNBOOK; see `docs/ops/play_cell.md`): boot guard that refuses to
+  start with any production secret, read-only DB built from code at start, fixed-patient scope, anonymous
+  `initialize` allowed there only, its own rate limits, no outbound network, an external scheduled probe. Write tools
+  stay listed and answer `demo_read_only`, so an artifact built on the demo moves to real data unchanged (only URL
+  and auth change).
 - **Builder keys** (built behind `BUILDER_KEYS_ENABLED`, migration 132, `builder_keys.py`): a new family `ofk_live_` / `ofk_test_` with a checksum (stored in the `patient_tokens` table,
   keyed HMAC at rest, key id, scope, expiry at most 90 days, `last_used_at`, soft revoke, creator hash), scope `read` =
   the viewer tool set (later `propose`; no key ever approves), one rate bucket per key, key id in `activity_log`. Minted
