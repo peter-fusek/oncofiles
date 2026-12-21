@@ -71,6 +71,8 @@
       createPublicLink: 1, revokePublicLink: 1, copyPublicLink: 1, renewPublicLink: 1,
       // #1386: builder keys and the legacy tokens write on the server
       createBuilderKey: 1, copyBuilderKey: 1, revokeBuilderKey: 1, revokeLegacyToken: 1,
+      // #1562: revoking a connected assistant (one or all) writes on the server
+      revokeAssistant: 1, revokeAllAssistants: 1,
       // #1305: Apple Health token, settings, disconnect and the export upload write
       createAppleHealthToken: 1, copyAppleHealthToken: 1, disconnectAppleHealth: 1,
       saveAppleHealthSettings: 1, uploadAppleHealthExport: 1, sendAppleHealthExport: 1,
@@ -1919,6 +1921,7 @@
       if (path === '/api/invitations') return { invitations: [] };  // #1173: none in the demo
       if (path === '/api/public-links') return d.public_links;  // #1173 slice B: invented links
       if (path === '/api/builder-keys') return d.builder_keys;  // #1386: invented keys, never a secret
+      if (path === '/api/connected-assistants') return d.connected_assistants;  // #1562: invented grants
       if (path === '/api/apple-health') return d.apple_health;  // #1305: invented import state
       if (path === '/api/exercise-program') return d.exercise_program;  // #1353: invented program
       if (path === '/api/visit-brief') return d.visit_brief;  // #1258: invented brief
@@ -3577,6 +3580,186 @@
     async function revokeBuilderKey(id, btn) { await revokeKeyLike('key', id, btn); }
 
     async function revokeLegacyToken(id, btn) { await revokeKeyLike('legacy', id, btn); }
+
+    // ── Connected assistants (#1562, backend #1557) ──
+    // The MCP OAuth grants of the signed-in ACCOUNT (not of a patient): loaded
+    // once per page (and again after a revoke), hidden in an admin's read-only
+    // view and for a viewer. Revoke and "sign out all" use the armed second
+    // click; the server answers the same 404 for an unknown or foreign grant.
+    var assistantsData = null;
+    var assistantsLoaded = false;
+    var assistantsArmed = null;
+    var ASSISTANT_KIND_TEXT = {
+      claude: ['Claude (claude.ai)', 'Claude (claude.ai)'],
+      chatgpt: ['ChatGPT', 'ChatGPT'],
+      loopback: ['Aplikácia na vašom počítači', 'An app on your computer'],
+      other: ['Iná aplikácia', 'Another app']
+    };
+    var ASSISTANT_ERROR_TEXT = {
+      not_found: ['Tento asistent už nie je pripojený.', 'This assistant is no longer connected.'],
+      session_required: ['Prihláste sa znova.', 'Please sign in again.'],
+      'bad origin': ['Požiadavka neprišla z tejto stránky. Obnovte stránku.', 'The request did not come from this page. Reload the page.'],
+      invalid_json: ['Nepodarilo sa to odoslať. Skúste to znova.', 'That could not be sent. Try again.'],
+      body_too_large: ['Nepodarilo sa to odoslať. Skúste to znova.', 'That could not be sent. Try again.']
+    };
+
+    function assistantsStatus(sk, en) {
+      var el = document.getElementById('assistants-status');
+      if (!el) return;
+      if (!sk) { el.hidden = true; el.textContent = ''; return; }
+      setI18n(el, sk, en);
+      el.hidden = false;
+    }
+
+    function assistantsError(code) {
+      var e = ASSISTANT_ERROR_TEXT[code || ''];
+      if (e) assistantsStatus(e[0], e[1]);
+      else assistantsStatus('Nepodarilo sa to odpojiť.', 'That could not be disconnected.');
+    }
+
+    function hideAssistantsCard() {
+      var card = document.getElementById('assistants-card');
+      if (card) card.hidden = true;
+    }
+
+    function assistantRevokeButton(grantId) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'copy-btn';
+      btn.setAttribute('data-action', 'revokeAssistant|' + String(grantId) + '|@this');
+      setI18n(btn, 'Odpojiť', 'Revoke');
+      return btn;
+    }
+
+    function renderConnectedAssistants(data) {
+      var card = document.getElementById('assistants-card');
+      var list = document.getElementById('assistants-list');
+      var allRow = document.getElementById('assistants-all-row');
+      if (!card || !list) return;
+      if (!data || isAdminMode || isSharedMode) { hideAssistantsCard(); return; }
+      clearEl(list);
+      var grants = data.grants || [];
+      if (!grants.length) {
+        var empty = document.createElement('p');
+        empty.className = 'members-empty';
+        setI18n(empty, 'Žiadny asistent nie je pripojený. Pripojíte ho tlačidlom „Pripojiť AI“.',
+          'No assistant is connected. Connect one with the “Connect AI” button.');
+        list.appendChild(empty);
+      }
+      grants.forEach(function (g) {
+        var row = document.createElement('div');
+        row.className = 'members-row assistant-row';
+        var mark = document.createElement('span');
+        mark.className = 'state-mark ready';
+        mark.setAttribute('aria-hidden', 'true');
+        row.appendChild(mark);
+        var kind = document.createElement('span');
+        kind.className = 'members-email-cell assistant-kind';
+        var k = ASSISTANT_KIND_TEXT[g.client_kind] || ASSISTANT_KIND_TEXT.other;
+        setI18n(kind, k[0], k[1]);
+        row.appendChild(kind);
+        if (g.client_name) {
+          var name = document.createElement('span');
+          name.className = 'members-state assistant-name';
+          setI18n(name, '„' + String(g.client_name) + '“ (názov zadala aplikácia)', '“' + String(g.client_name) + '” (supplied by the app)');
+          row.appendChild(name);
+        }
+        // The state is said in words ("Connected: <day>"), the dot only repeats it.
+        var times = document.createElement('span');
+        times.className = 'members-times';
+        var used = g.last_used_at ? memberDay(g.last_used_at) : null;
+        setI18n(times,
+          'Pripojený: ' + memberDay(g.connected_at) + ' · Naposledy použitý: ' + (used || 'zatiaľ nie'),
+          'Connected: ' + memberDay(g.connected_at) + ' · Last used: ' + (used || 'not yet'));
+        row.appendChild(times);
+        var actions = document.createElement('span');
+        actions.className = 'members-actions';
+        if (g.grant_id) actions.appendChild(assistantRevokeButton(g.grant_id));
+        row.appendChild(actions);
+        list.appendChild(row);
+      });
+      if (allRow) allRow.hidden = grants.length < 2;
+      card.hidden = false;
+    }
+
+    async function loadConnectedAssistants(force) {
+      if (!document.getElementById('assistants-card')) return;
+      if (isAdminMode || isSharedMode) { hideAssistantsCard(); return; }
+      if (assistantsLoaded && !force) { renderConnectedAssistants(assistantsData); return; }
+      try {
+        assistantsData = await apiFetch('/api/connected-assistants');
+        assistantsLoaded = true;
+        renderConnectedAssistants(assistantsData);
+      } catch (e) {
+        hideAssistantsCard();
+      }
+    }
+
+    async function postAssistants(path, payload) {
+      var resp = await fetch(path, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload || {})
+      });
+      if (resp.status === 401) { logout(); return null; }
+      var data = null;
+      try { data = await resp.json(); } catch (e) { data = null; }
+      return { ok: resp.ok, data: data };
+    }
+
+    /** Arm on the first click, act on the second (within six seconds). */
+    function armAssistants(armKey, btn, armSk, armEn, restSk, restEn) {
+      if (assistantsArmed === armKey) { assistantsArmed = null; return true; }
+      assistantsArmed = armKey;
+      if (btn) { btn.classList.add('armed'); setI18n(btn, armSk, armEn); }
+      setTimeout(function () {
+        if (assistantsArmed !== armKey) return;
+        assistantsArmed = null;
+        if (btn) { btn.classList.remove('armed'); setI18n(btn, restSk, restEn); }
+      }, 6000);
+      return false;
+    }
+
+    async function revokeAssistant(grantId, btn) {
+      if (isAdminMode || isSharedMode || !grantId) return;
+      if (!armAssistants('one:' + grantId, btn,
+        'Prestane fungovať hneď. Kliknite znova', 'Stops at once. Click again',
+        'Odpojiť', 'Revoke')) return;
+      if (btn) { btn.classList.remove('armed'); btn.disabled = true; }
+      assistantsStatus('', '');
+      try {
+        var res = await postAssistants('/api/connected-assistants/revoke', { grant_id: String(grantId) });
+        if (!res) return;
+        if (!res.ok) { assistantsError(res.data && res.data.error); }
+        else assistantsStatus('Asistent je odpojený.', 'The assistant is disconnected.');
+        await loadConnectedAssistants(true);
+      } catch (e) {
+        assistantsError('');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function revokeAllAssistants(btn) {
+      if (isAdminMode || isSharedMode) return;
+      if (!armAssistants('all', btn,
+        'Odpojí všetkých naraz. Kliknite znova', 'Disconnects all at once. Click again',
+        'Odpojiť všetkých', 'Sign out all assistants')) return;
+      if (btn) { btn.classList.remove('armed'); btn.disabled = true; }
+      assistantsStatus('', '');
+      try {
+        var res = await postAssistants('/api/connected-assistants/revoke-all', {});
+        if (!res) return;
+        if (!res.ok) { assistantsError(res.data && res.data.error); }
+        else assistantsStatus('Všetci asistenti sú odpojení.', 'All assistants are disconnected.');
+        await loadConnectedAssistants(true);
+      } catch (e) {
+        assistantsError('');
+      } finally {
+        if (btn) { btn.disabled = false; setI18n(btn, 'Odpojiť všetkých', 'Sign out all assistants'); }
+      }
+    }
 
 
     // #856 data rights: the export ZIP (caregiver, or an admin for the selected
@@ -5690,7 +5873,7 @@
       if (exportBtn) exportBtn.hidden = isSharedMode;
       var dataRights = document.getElementById('data-rights-card');
       if (dataRights) dataRights.hidden = isSharedMode;
-      if (isAdminMode) { hideMembersCard(); hideLinksBlock(); hideSourcesCard(); hideKeysCard(); }
+      if (isAdminMode) { hideMembersCard(); hideLinksBlock(); hideSourcesCard(); hideKeysCard(); hideAssistantsCard(); }
       // Disable modify controls in admin mode
       var archiveBtn = document.getElementById('archive-patient-btn');
       if (archiveBtn) archiveBtn.style.display = isAdminMode ? 'none' : '';
@@ -8714,6 +8897,8 @@
       await loadMembers();
       // #1386: apps and keys (owner only; hides itself otherwise).
       await loadBuilderKeys();
+      // #1562: connected assistants of the account (fetched once per page; hidden for a viewer / admin view).
+      await loadConnectedAssistants(false);
       // #1305: Apple Health (owner only; hides itself otherwise).
       await loadAppleHealth();
       // #1306: Withings (listed patients only; hides itself otherwise).
