@@ -55,7 +55,7 @@ def _scan_pdf(pages: int, *, side: int = 0) -> bytes:
         (TWO_GIB, GIB, TWO_GIB // TWELFTH),  # production today
         (3 * GIB, 1536 * MIB, 256 * MIB),
         (FOUR_GIB, TWO_GIB, FOUR_GIB // TWELFTH),
-        (6FOUR_GIB, 3 * GIB, 384 * MIB),  # never above the old fixed values
+        (64 * GIB, 3 * GIB, 384 * MIB),  # never above the old fixed values
         (1 * GIB, 768 * MIB, 1 * GIB // 12),  # the floor: enough to start and render
         (256 * MIB, 768 * MIB, 32 * MIB),
         (None, 1536 * MIB, 160 * MIB),  # no cgroup limit readable
@@ -67,7 +67,7 @@ def test_limits_follow_the_container_memory_limit(limit, address_space, output):
 
 
 def test_limits_never_leave_their_bounds():
-    for limit in (1, 100 * MIB, GIB, TWO_GIB, 8 * GIB, 102FOUR_GIB):
+    for limit in (1, 100 * MIB, GIB, TWO_GIB, 8 * GIB, 1024 * GIB):
         address_space, output = pdf_child.limits(limit)
         assert pdf_child.AS_LIMIT_FLOOR <= address_space <= pdf_child.AS_LIMIT_MAX
         assert pdf_child.OUTPUT_FLOOR <= output <= pdf_child.OUTPUT_MAX
@@ -162,21 +162,21 @@ def _spy_calls(monkeypatch):
 
 
 def test_a_long_scan_is_rendered_in_several_answers_with_the_same_result(isolated, monkeypatch):
-    pages = len("sixteen")
-    data = _scan_pdf(pages)
+    count = len("sixteen")
+    data = _scan_pdf(count)
     whole = pdf_child.render(data)  # today's budget: one answer
-    assert [len(whole[key]) for key in ("pngs", "hints", "blanks")] == [pages] * len("abc")
+    assert [len(whole[key]) for key in ("pngs", "hints", "blanks")] == [count] * len("abc")
 
     calls = _spy_calls(monkeypatch)
     two_pages = len(whole["pngs"][0]) + 1
     monkeypatch.setattr(pdf_child, "page_budget", lambda cap: two_pages)
     chunked = pdf_child.render(data)
     assert chunked == whole  # same pages, hints and blank flags, in order
-    assert calls == [("render", start) for start in range(0, pages, len("ab"))]
+    assert calls == [("render", start) for start in range(0, count, len("ab"))]
     # and the ingest caller sees exactly what the in-process render gives
     pages, hints, blanks = extract._pdf_render(data)
     assert pages == extract._render_pdf_pages(data) == whole["pngs"]
-    assert blanks == extract._pdf_blanks(data) and len(hints) == pages
+    assert blanks == extract._pdf_blanks(data) and len(hints) == count
 
 
 def test_view_pages_come_in_several_answers_too(isolated, monkeypatch):
