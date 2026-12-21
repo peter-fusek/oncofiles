@@ -58,15 +58,15 @@ async def odb():
     await database.close()
 
 
-def _client(name: str = "Synthetic Connector", uris=(CLAUDE_CALLBACK,)):
+def _client(name: str = "Synthetic Connector", uris=(CLAUDE_CALLBACK,), *, public=True):
     return OAuthClientInformationFull(
         client_id=str(uuid.uuid4()),
-        client_secret=uuid.uuid4().hex,
+        client_secret=None if public else uuid.uuid4().hex,
         client_id_issued_at=1,
         redirect_uris=list(uris),
         client_name=name,
         grant_types=["authorization_code", "refresh_token"],
-        token_endpoint_auth_method="client_secret_post",
+        token_endpoint_auth_method="none" if public else "client_secret_post",
     )
 
 
@@ -93,9 +93,29 @@ async def test_identical_registration_reuses_the_client(odb, monkeypatch):
     second = _client()
     await p.register_client(second)
     assert second.client_id == first.client_id
-    assert second.client_secret == first.client_secret
+    assert second.client_secret is None
     assert await _rows(odb) == 1
     assert capacity_limits.status()["dcr"]["deduped"] == 1
+
+
+async def test_confidential_registration_never_gets_an_existing_secret(odb, monkeypatch):
+    """Security: DCR is open and vendor callbacks are public, so identical
+    metadata must never hand out another client's id or secret."""
+    monkeypatch.setenv(capacity_limits.DCR_DEDUPE_ENV, "true")
+    p = PersistentOAuthProvider(db=odb)
+    first = _client(public=False)
+    await p.register_client(first)
+    second = _client(public=False)
+    minted_id, minted_secret = second.client_id, second.client_secret
+    await p.register_client(second)
+    assert second.client_id == minted_id != first.client_id
+    assert second.client_secret == minted_secret != first.client_secret
+    assert await _rows(odb) == 2
+    # a public request never reuses a confidential row either
+    public = _client()
+    await p.register_client(public)
+    assert public.client_id not in (first.client_id, second.client_id)
+    assert public.client_secret is None
 
 
 async def test_dedupe_works_across_containers(odb, monkeypatch):

@@ -514,6 +514,11 @@ _CREDENTIAL_FIELDS = frozenset(
 )
 
 
+def _is_public_client(info: OAuthClientInformationFull) -> bool:
+    """#1555 dedupe guard: no client secret and auth method ``none``."""
+    return info.token_endpoint_auth_method == "none" and not info.client_secret
+
+
 def _registration_key(info: OAuthClientInformationFull) -> str:
     """The registered metadata without the minted credentials, redirect URIs
     as a sorted set of normalised URIs: equal keys = an identical registration."""
@@ -1033,9 +1038,15 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         handler answers with) takes its id and credentials, it is put into
         memory and no new row is written. Read from the DB, so a client
         registered by the other container of a rolling deploy counts too.
-        A DB error, or no DB, means no dedupe (a new client, as before)."""
-        if not self._db:
-            return False
+        A DB error, or no DB, means no dedupe (a new client, as before).
+
+        Only PUBLIC clients are deduped (``token_endpoint_auth_method ==
+        "none"`` and no secret, on the request AND the stored row): DCR is
+        open and the vendor callbacks are public, so handing a stored
+        client_secret to an anonymous registrant with identical metadata
+        would disclose another client's secret."""
+        if not self._db or not _is_public_client(client_info):
+            return False  # a confidential client always gets its own secret
         key = _registration_key(client_info)
         now = int(time.time())
         try:
@@ -1055,7 +1066,7 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
             except Exception:
                 continue
             expires = existing.client_secret_expires_at
-            if expires and expires < now:
+            if (expires and expires < now) or not _is_public_client(existing):
                 continue
             if _registration_key(existing) != key:
                 continue
