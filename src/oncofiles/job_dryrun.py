@@ -693,7 +693,23 @@ def dry_adoption_retention(conn: sqlite3.Connection, *, now: datetime, **_opts) 
             if has
             else None
         )
+    # #1556: the AI-channel funnel rollup (None on a copy before migration 146)
+    discovery: dict[str, int | None] = {}
+    for table in q.DISCOVERY_TABLES:
+        has = _count(
+            conn, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        )
+        discovery[table] = (
+            _count(
+                conn,
+                f"SELECT COUNT(*) FROM {table} WHERE {q.DISCOVERY_WHERE}",
+                (q.usage_cutoff(now),),
+            )
+            if has
+            else None
+        )
     return {
+        "would_delete_discovery": discovery["discovery_daily"],
         "would_delete_llm_usage": llm_usage["llm_usage_daily"],
         "would_delete_llm_usage_system": llm_usage["llm_usage_system_daily"],
         "activity_keep_days": q.ACTIVITY_KEEP_DAYS,

@@ -24,6 +24,7 @@ from ._conversations import ConversationMixin
 from ._curated import CuratedMixin
 from ._device_facts import DeviceFactsMixin
 from ._device_sources import DeviceSourcesMixin
+from ._discovery import DiscoveryMixin
 from ._documents import DocumentMixin
 from ._dtc_genetics import DtcGeneticsMixin
 from ._exercises import ExercisesMixin
@@ -99,6 +100,7 @@ class Database(
     OcrCacheMixin,
     UsageDailyMixin,
     LlmUsageMixin,
+    DiscoveryMixin,
     AdoptionMixin,
     AccountPrefsMixin,
     DatabaseBase,

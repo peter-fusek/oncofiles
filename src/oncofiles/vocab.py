@@ -395,6 +395,8 @@ _SPECS: dict[str, _Spec] = {
     "usage_signal": _from("oncofiles.usage", "SIGNALS"),
     "llm_caller": _from("oncofiles.curated.llm", "CALLERS"),
     "llm_lane": _from("oncofiles.curated.llm_lanes", "LANES"),
+    "discovery_signal": _from("oncofiles.ai_channels", "SIGNALS"),
+    "discovery_class": _from("oncofiles.ai_channels", "CLASSES"),
     "tool_call_status": _here(("ok", "error"), "audit_middleware.py"),
     "prompt_call_type": _from("oncofiles.models", "PromptCallType", _values),
     "prompt_status": _here(
@@ -564,6 +566,8 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("llm_usage_daily", "lane"): "llm_lane",
     ("llm_usage_system_daily", "caller_code"): "llm_caller",
     ("llm_usage_system_daily", "lane"): "llm_lane",
+    ("discovery_daily", "signal"): "discovery_signal",
+    ("discovery_daily", "class_code"): "discovery_class",
     ("activity_log", "status"): "tool_call_status",
     ("prompt_log", "call_type"): "prompt_call_type",
     ("prompt_log", "status"): "prompt_status",
@@ -1096,6 +1100,24 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
     "llm_lane": {
         "interactive": ("Interaktívny (človek čaká)", "Interactive (a person waits)"),
         "background": ("Na pozadí", "Background"),
+    },
+    "discovery_signal": {
+        "anon_tools_list": ("Anonymný zoznam nástrojov", "Anonymous tool list"),
+        "dcr_registered": ("Registrácia klienta OAuth", "OAuth client registered"),
+        "dcr_refused": ("Odmietnutá registrácia klienta", "OAuth client registration refused"),
+        "consent_shown": ("Zobrazený súhlas", "Consent page shown"),
+        "consent_accepted": ("Potvrdený súhlas", "Consent accepted"),
+        "grant_issued": ("Vydaný prístup", "Grant issued"),
+    },
+    "discovery_class": {
+        "claude": ("Claude", "Claude"),
+        "openai": ("OpenAI", "OpenAI"),
+        "mistral": ("Mistral", "Mistral"),
+        "perplexity": ("Perplexity", "Perplexity"),
+        "registry_checker": ("Katalóg alebo kontrola registra", "Registry checker"),
+        "chatgpt": ("ChatGPT", "ChatGPT"),
+        "loopback": ("Aplikácia na počítači", "App on this computer"),
+        "other": ("Iné", "Other"),
     },
     "tool_call_status": {"ok": ("OK", "OK"), "error": ("Chyba", "Error")},
     "prompt_call_type": {
