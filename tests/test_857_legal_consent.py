@@ -105,7 +105,7 @@ async def _consent_rows(db: Database) -> list[dict]:
 
 
 def test_consent_version_is_the_approved_one():
-    assert CONSENT_VERSION == "2026-12-21"  # #1563: health facts saved by your AI assistant
+    assert CONSENT_VERSION == "2026-12-22"  # #1582: a local model may help tidy a saved health fact
 
 
 @pytest.mark.usefixtures("api")
@@ -292,7 +292,7 @@ async def test_privacy_matches_the_pipeline():
     assert "whole Google" in html and "only the folder you choose" in html
     assert "hasn't verified this app" in html and "at most 100" in html
     # consent record, access log, rights
-    assert "Consent version 2026-12-21" in html
+    assert "Consent version 2026-12-22" in html
     assert "keyed hash of your\ne-mail address" in html or "keyed hash of your e-mail" in html
     assert "GDPR Art. 9(2)(a)" in html
     assert "within 30 days" in html
@@ -326,7 +326,7 @@ async def test_privacy_numbers_match_the_code():
 
 async def test_terms_record_consent_and_manual_rights():
     html = await _text(server.terms_of_service)
-    assert "Consent version 2026-12-21" in html
+    assert "Consent version 2026-12-22" in html
     assert "legal guardian" in html
     assert "within 30 days" in html
     # #1110 (maintainer decision 2026-12-03): onboarding is open
@@ -376,8 +376,8 @@ async def test_terms_and_privacy_state_consent_by_sending():
     assert "odosielateľ nedostane žiadnu odpoveď" in privacy_sk
     # #950 (maintainer decision 2026-11-27): seven days to decide
     assert "for at most 7 days" in flat and "najviac 7 dní" in privacy_sk
-    assert "Consent version 2026-12-21" in terms and "Consent version 2026-12-21" in privacy
-    assert "Verzia súhlasu 2026-12-21" in terms_sk and "Verzia súhlasu 2026-12-21" in privacy_sk
+    assert "Consent version 2026-12-22" in terms and "Consent version 2026-12-22" in privacy
+    assert "Verzia súhlasu 2026-12-22" in terms_sk and "Verzia súhlasu 2026-12-22" in privacy_sk
 
 
 async def test_privacy_states_backup_restore_after_an_unclaimed_trial():
@@ -428,7 +428,7 @@ async def test_slovak_privacy_matches_the_pipeline():
 
 async def test_slovak_terms_record_consent_and_manual_rights():
     html = _flat(await _text(server.terms_of_service_sk))
-    assert "Verzia súhlasu 2026-12-21" in html
+    assert "Verzia súhlasu 2026-12-22" in html
     assert "zákonný zástupca" in html
     assert "do 30 dní" in html
     assert "Ktokoľvek s účtom Google sa môže prihlásiť, vytvoriť pacienta" in html  # #1110
@@ -499,8 +499,28 @@ async def test_privacy_states_the_health_facts_rules():
     # sealed words, fixed rules, no model
     assert "Your words are stored encrypted." in en and "Vaše slová sú uložené zašifrované." in sk
     assert "said_span" in chat_store.TEXT_FIELDS and "AES-GCM" in chat_store.__doc__
-    assert "Tidying uses no AI model" in en and "Úprava nepoužíva žiadny AI model" in sk
+    # #1582: true with HEALTH_FACTS_LLM_ASSIST off and on: fixed rules, and at most
+    # the local model's help with a split or a missing unit, checked by the rules
+    assert "Tidying follows fixed rules." in en and "Úprava sa riadi pevnými pravidlami." in sk
+    assert "no AI model" not in en and "žiadny AI model" not in sk
+    assert "a model that runs on our own server may help split it or decide the unit" in en
+    assert "môže ju pomôcť rozdeliť alebo určiť jednotku model, ktorý beží na našom vlastnom" in sk
+    assert "it gets only the name, the value and the unit as you said them" in en
+    assert "dostane len názov, hodnotu a jednotku tak, ako ste ich povedali" in sk
+    assert "the server checks its answer against the same rules" in en
+    assert "server jeho odpoveď skontroluje podľa tých istých pravidiel" in sk
+    assert "your assistant asks you when it is not clear" in en
+    assert "ak to nie je jasné, asistent sa vás opýta" in sk
+    assert "never sends these items to a cloud AI model" in en
+    assert "tieto položky nikdy neposiela cloudovému AI modelu" in sk
     assert "nothing here calls a model" in chat_store.__doc__
+    from oncofiles import chat_split
+
+    assert set(json.loads(chat_split.user_message("n", "1/2", None, []))) == {
+        "name_as_said", "value_as_said", "unit_as_said", "candidates"
+    }  # fmt: skip
+    assert chat_split.CALLER == "health_facts_split"
+    assert "said_span" not in inspect.getsource(chat_split)
     # not verified, printed values win
     assert "marked as said in a conversation and not verified" in en
     assert "označená ako povedaná v rozhovore a neoverená" in sk
