@@ -13,8 +13,8 @@ PRIVACY_TITLE = "Zásady ochrany osobných údajov"
 TERMS_TITLE = "Podmienky používania"
 
 PRIVACY_BODY = """
-<p class="meta">Účinné od: 25. marca 2026 · Naposledy aktualizované: 3. decembra 2026 ·
-Verzia súhlasu 2026-12-14</p>
+<p class="meta">Účinné od: 25. marca 2026 · Naposledy aktualizované: 21. decembra 2026 ·
+Verzia súhlasu 2026-12-21</p>
 
 <p>Zdravomat (slovenská verzia služby Oncofiles) prevádzkuje spoločnosť
 <strong>Instarea s.r.o.</strong> („my“). Tieto zásady opisujú, ako Zdravomat
@@ -127,6 +127,32 @@ identifikátory hodnôt, ktoré zobrazuje, a jeho verzie. Ak uložíte aj zdrojo
 uchovávame ho na našom serveri šifrovaný. Registrácia nástroju nedáva žiadny prístup: čo môže
 čítať, vždy závisí od vášho vlastného prihlásenia. Záznam môžete kedykoľvek archivovať; je
 súčasťou exportu vašich údajov a vymaže sa spolu s údajmi pacienta.</p>
+<h3 id="health-facts">Zdravotné údaje, ktoré uloží váš AI asistent</h3>
+<p>Ak požiadate svojho AI asistenta (napríklad Claude alebo ChatGPT pripojený k vášmu účtu), aby
+uložil zdravotný údaj z vášho rozhovoru, napríklad laboratórnu hodnotu, liek, diagnózu, alergiu
+alebo návštevu, Zdravomat ho uloží do záznamu, ktorý určíte, aby ste ho vy aj váš asistent vedeli
+znova nájsť. Bez vašej žiadosti sa neuloží nič. Ak váš účet spravuje viac záznamov, asistent
+musí určiť záznam a povedať, koho sa týka.</p>
+<p>Pri každej položke uchovávame, o aký údaj ide, vaše vlastné slová, hodnotu, jednotku a dátum
+tak, ako ste ich povedali a ako ich upravili pevné pravidlá na našom serveri, aký druh asistenta
+ju uložil a kedy. Vaše slová sú uložené zašifrované. Úprava nepoužíva žiadny AI model a Zdravomat
+tieto položky nikdy neposiela cloudovému AI modelu.</p>
+<p>Uložená položka je označená ako povedaná v rozhovore a neoverená. Ak niektorý z vašich
+dokumentov uvádza hodnotu toho istého vyšetrenia z toho istého dňa, platí vytlačená hodnota;
+iná hodnota, ktorú ste povedali, sa zobrazí ako rozpor, nie ako oprava.</p>
+<p>Uložené položky vidia ľudia, ktorí záznam spravujú, a asistenti, ktorých pripojili. Uložené
+laboratórne hodnoty, vitálne funkcie a markery sa zobrazujú aj medzi hodnotami záznamu,
+označené rovnako, takže ich vidia aj ľudia, ktorým ste dali prístup len na čítanie.</p>
+<p>Uložené položky uchovávame, kým záznam existuje. Asistenta pripojeného k vášmu účtu môžete
+požiadať, aby položku uloženú omylom stiahol; stiahnutá položka sa označí ako stiahnutá,
+nevymaže sa. Uložené položky sú súčasťou exportu vašich údajov a vymažú sa spolu s údajmi
+pacienta.</p>
+<p>To, čo poviete svojmu asistentovi, a to, čo si prečíta z vášho záznamu, spracúva
+poskytovateľ asistenta podľa vlastných podmienok. Vymazanie údajov v Zdravomate nevymaže kópie,
+ktoré si uchováva poskytovateľ.</p>
+<p>Karta „Pripojení asistenti“ v dashboarde zobrazuje asistentov pripojených k vášmu účtu.
+Môžete odpojiť jedného alebo všetkých; odpojený asistent už nič neprečíta ani neuloží a to, čo
+uložil, zostáva, kým to nestiahnete alebo nedáte vymazať.</p>
 <p>Vaše údaje <strong>nepoužívame</strong> na reklamu, profilovanie ani na žiadny účel, ktorý
 nesúvisí so správou vašich zdravotných dokumentov.</p>
 
@@ -260,7 +286,7 @@ Services User Data Policy</a> vrátane požiadaviek Limited Use.</p>
 
 TERMS_BODY = """
 <p class="meta">Účinné od: 25. marca 2026 · Naposledy aktualizované: 3. decembra 2026 ·
-Verzia súhlasu 2026-12-14</p>
+Verzia súhlasu 2026-12-21</p>
 
 <p>Tieto podmienky upravujú používanie služby Zdravomat
 (<a href="https://zdravomat.sk">zdravomat.sk</a>), slovenskej verzie služby Oncofiles
