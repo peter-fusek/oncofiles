@@ -16,6 +16,7 @@ for every API path the dashboard calls an answer of the same shape:
     members    ~ GET /api/members   (#1173, two invented people with access)
     public_links ~ GET /api/public-links   (#1173 slice B, one invented link)
     builder_keys ~ GET /api/builder-keys   (#1386, one invented key + legacy token)
+    connected_assistants ~ GET /api/connected-assistants   (#1562, two invented grants)
     apple_health ~ GET /api/apple-health   (#1305, invented import state, never a token)
     exercise_program ~ GET /api/exercise-program   (#1353, an invented program)
     visit_brief      ~ GET /api/visit-brief        (#1258, an invented brief)
@@ -1198,6 +1199,34 @@ def _exercise_program_demo() -> dict:
     }
 
 
+def _connected_assistants_demo() -> dict:
+    """Two invented MCP OAuth grants of the demo account (#1562), in the shape
+    of ``connected_assistants.list_grants``: no token, no digest, the client
+    name as supplied by the app."""
+    return {
+        "grants": [
+            {
+                "grant_id": "6f1c2e0a-7b3d-4c58-9e21-0a4d5b6c7e81",
+                "client_kind": "claude",
+                "client_name": "Claude",
+                "client_name_source": "supplied_by_app",
+                "connected_at": "2027-02-11T08:15:00Z",
+                "last_used_at": "2027-02-12T07:40:00Z",
+                "scopes": [],
+            },
+            {
+                "grant_id": "2b9e4d17-3a6c-4f02-8d55-1c7e9f0a3b42",
+                "client_kind": "loopback",
+                "client_name": "Ukážkový skript",
+                "client_name_source": "supplied_by_app",
+                "connected_at": "2027-01-28T18:05:00Z",
+                "last_used_at": None,
+                "scopes": [],
+            },
+        ]
+    }
+
+
 def build(showcase_documents: list[dict], version: str) -> dict:
     """The ``dashboard`` section of ``/api/demo-data``."""
     rows: list[dict] = []
@@ -1398,6 +1427,9 @@ def build(showcase_documents: list[dict], version: str) -> dict:
         # calendars; connecting, saving and stopping only explain themselves)
         "gmail_labels": _gmail_labels_demo(),
         "calendar_calendars": _calendar_calendars_demo(),
+        # #1562: the demo twin of GET /api/connected-assistants (two invented
+        # grants, never a token; revoking only explains itself)
+        "connected_assistants": _connected_assistants_demo(),
         # #1386: the demo twin of GET /api/builder-keys (one invented key and
         # one invented legacy token, never a secret; creating and revoking only
         # explain themselves)

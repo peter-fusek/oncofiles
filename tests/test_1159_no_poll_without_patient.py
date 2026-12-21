@@ -51,6 +51,7 @@ _STUBS = [
     "loadQuarantine",
     "loadMembers",
     "loadBuilderKeys",
+    "loadConnectedAssistants",
     "loadAppleHealth",
     "loadWithings",
     "loadSources",
@@ -108,7 +109,8 @@ def test_no_patient_selected_calls_no_patient_route():
     res = _run("patientsListOk = true; patientsCache = []; currentPatientId = '';")
     assert res["fetched"] == []
     for fn in ("loadInboundAddress", "loadOnboarding", "loadQuarantine", "loadMembers",
-               "loadBuilderKeys", "loadAppleHealth", "loadWithings", "loadSources",
+               "loadBuilderKeys", "loadConnectedAssistants", "loadAppleHealth", "loadWithings",
+               "loadSources",
                "loadExerciseProgram", "loadGenetics", "loadArtifacts", "loadChat",
                "updateBudgetPill", "loadPatients"):  # fmt: skip
         assert fn not in res["calls"]
