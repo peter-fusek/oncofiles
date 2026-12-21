@@ -896,7 +896,7 @@ class ProvenanceRecord(BaseModel):
     target_id: int
     target_version: int | None = None
     activity: str = Field(description="extract | reread | verify | correct | import | manual")
-    agent_role: str = Field(description="assembler | verifier | author | enterer")
+    agent_role: str = Field(description="assembler | verifier | author | enterer | informant")
     agent_device_id: int | None = None
     agent_user: str | None = None
     source_document_id: int | None = None
@@ -906,6 +906,7 @@ class ProvenanceRecord(BaseModel):
     quote: str | None = None
     confidence: float | None = None
     reason: str | None = Field(default=None, description="e.g. no_source_document")
+    source_statement_id: int | None = None  # chat_statements.id (#1558)
     recorded_at: str | None = None
     created_at: str | None = None
 

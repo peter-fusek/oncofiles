@@ -119,7 +119,8 @@ PROVENANCE_TARGET_TYPES = frozenset(FACT_ENTITIES) | {"fact", "encounter", "exer
 PROVENANCE_ACTIVITIES = frozenset(
     {"extract", "reread", "verify", "correct", "import", "manual", "derive"}
 )
-PROVENANCE_AGENT_ROLES = frozenset({"assembler", "verifier", "author", "enterer"})
+# informant (#1558): the person who said a value an assistant then entered
+PROVENANCE_AGENT_ROLES = frozenset({"assembler", "verifier", "author", "enterer", "informant"})
 
 # column → table for references that must belong to the same patient
 _PATIENT_REFS: dict[str, str] = {

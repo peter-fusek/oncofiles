@@ -177,6 +177,14 @@ REGISTRY: tuple[TableRule, ...] = (
     _direct("cancer_stages", True, "cancer stages"),
     _direct("procedures", True, "procedures, vaccinations, screenings"),
     _direct("clinical_records", True, "facts: lab values, markers, findings, device values"),
+    # #1558: what the person asked an assistant to save (after provenance, which
+    # points at it); the sealed free text is decrypted, the keyed hashes never leave
+    _direct(
+        "chat_statements",
+        True,
+        "statements saved from AI chats (text decrypted)",
+        decoder="chat_statement",
+    ),
     _direct("reports", True, "diagnostic reports"),
     _direct("specimens", True, "specimens"),
     _direct("conditions", True, "diagnoses, allergies"),
@@ -390,6 +398,12 @@ def _dtc_genetics_decoder(row: dict, patient_id: str) -> dict:
     return dtc_genetics.export_row(row, patient_id)
 
 
+def _chat_statement_decoder(row: dict, patient_id: str) -> dict:
+    from oncofiles import chat_store
+
+    return chat_store.export_row(row, patient_id)
+
+
 def _artifact_decoder(row: dict, patient_id: str) -> dict:
     from oncofiles import artifacts
 
@@ -401,6 +415,7 @@ _DECODERS = {
     "chat": (("conversation_id", "row_uuid", "body_enc"), _chat_decoder),
     "chat_trace": (("trace_uuid", "trace_enc"), _chat_trace_decoder),
     "artifact": (("row_uuid", "source_enc"), _artifact_decoder),
+    "chat_statement": (("row_uuid", "text_enc"), _chat_statement_decoder),
     "dtc_genetics": (("row_uuid", "payload_enc"), _dtc_genetics_decoder),
 }
 

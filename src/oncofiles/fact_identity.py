@@ -209,3 +209,29 @@ def device_fact_id(patient_id: str, *, source: str, code: str, when: str) -> str
         family=device_family(source),
     )
     return fact_uuid(f"{key}|at:{when}", 0)
+
+
+# id family of facts derived from chat statements (#1558, ``chat_store``)
+CHAT_FAMILY = "assistant-chat"
+
+
+def chat_fact_id(patient_id: str, *, code: str, when: str, value_key: str) -> str:
+    """Stable id of a fact derived from a chat statement (#1558).
+
+    ``when`` is the day (``YYYY-MM-DD``) or the exact UTC instant the person
+    gave; ``value_key`` the canonical value (comparator, number or result
+    token, canonical unit). The key is salted with the ``assistant-chat``
+    family, so it never equals a document or device fact id, and NOT with the
+    client: the same fact saved from two assistants of one account is one
+    fact. A different value of the same code and day is a different fact."""
+    key = natural_key(
+        patient_id,
+        None,
+        code=code,
+        label=None,
+        occurred_at=when,
+        page=None,
+        meta={},
+        family=CHAT_FAMILY,
+    )
+    return fact_uuid(f"{key}|at:{when}|value:{value_key}", 0)

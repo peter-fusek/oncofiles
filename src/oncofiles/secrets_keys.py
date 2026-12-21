@@ -697,3 +697,23 @@ _DTC_GENETICS_PAYLOAD_PURPOSE = b"oncofiles.dtc_genetics.payload_enc.v1"
 def dtc_genetics_payload_key() -> bytes:
     """32-byte AES-GCM key of ``genetic_test_snapshots.payload_enc``."""
     return hmac.new(holding_store_key(), _DTC_GENETICS_PAYLOAD_PURPOSE, hashlib.sha256).digest()
+
+
+# #1558 (epic #1552) chat statements: every free-text field of a statement an
+# assistant saved (name_as_said, said_span, unit_as_said, dose, symptom) is
+# sealed AES-GCM with a key derived from the MANDATORY ``HOLDING_STORE_SECRET``
+# (never from the bearer, so not a BEARER_DERIVED_KEYS entry); the payload and
+# content hashes (idempotency, dedupe) use a second key of their own purpose.
+# Unset = nothing is stored (``storage_key_missing``, fail closed).
+_CHAT_STATEMENT_PURPOSE = b"oncofiles.chat_statement.text_enc.v1"
+_CHAT_STATEMENT_HASH_PURPOSE = b"oncofiles.chat_statement.hash.v1"
+
+
+def chat_statement_key() -> bytes:
+    """32-byte AES-GCM key of ``chat_statements.text_enc``."""
+    return hmac.new(holding_store_key(), _CHAT_STATEMENT_PURPOSE, hashlib.sha256).digest()
+
+
+def chat_statement_hash_key() -> bytes:
+    """HMAC key of ``chat_statements.payload_hash`` / ``content_hash``."""
+    return hmac.new(holding_store_key(), _CHAT_STATEMENT_HASH_PURPOSE, hashlib.sha256).digest()
