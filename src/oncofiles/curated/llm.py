@@ -208,6 +208,9 @@ SAMPLING_PROFILES: dict[str, dict] = {
     "greedy": {"temperature": 0.0},
     "qwen_thinking": {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
     "qwen_non_thinking": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5},
+    # dry-run arm of the extraction scorecards only (never an env value): the
+    # non-thinking profile without the presence penalty
+    "qwen_pp0": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 0.0},
 }
 
 

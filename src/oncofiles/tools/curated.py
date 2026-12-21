@@ -3855,7 +3855,7 @@ def _source_reason(meta: dict, category=None) -> str | None:
 
 def _overrides(
     thinking, sampling, timeout_s, reasoning_marker, parallel_docs=None, model=None,
-    reasoning_effort=None, code_proposals=None,
+    reasoning_effort=None, code_proposals=None, answer_budget=None,
 ) -> dict:  # fmt: skip
     """The per-job A/B overrides as echoed in job and report (#767, #770);
     ``parallel_docs`` (#773), ``model`` and ``reasoning_effort`` (scorecards
@@ -3865,7 +3865,8 @@ def _overrides(
            "reasoning_marker": reasoning_marker}  # fmt: skip
     for key, value in (("parallel_docs", parallel_docs), ("model", model),
                        ("reasoning_effort", reasoning_effort),
-                       ("code_proposals", code_proposals)):  # fmt: skip
+                       ("code_proposals", code_proposals),
+                       ("answer_budget", answer_budget)):  # fmt: skip
         if value is not None:
             out[key] = value
     return out
@@ -4376,7 +4377,9 @@ async def curated_llm_extract_preview(
         thinking: "on" / "off" overrides LLM_EXTRACT_THINKING for this job
             only (A/B, #767); null keeps the env setting.
         sampling: "greedy" / "qwen" overrides LLM_EXTRACT_SAMPLING for this
-            job only; null keeps the env setting.
+            job only; null keeps the env setting. Also the dry-only
+            "qwen_pp0" (the non-thinking profile with presence_penalty 0;
+            never an env value).
         timeout_s: per-call timeout in seconds (int, 30-900) for this job only;
             null keeps LLM_EXTRACT_TIMEOUT_S.
         reasoning_marker: "on" / "off" overrides LLM_EXTRACT_REASONING_MARKER for this
@@ -5067,7 +5070,9 @@ async def curated_clinical_extract_preview(
         thinking: "on" / "off" overrides LLM_EXTRACT_THINKING for this preview
             only (A/B, #767); null keeps the env setting.
         sampling: "greedy" / "qwen" overrides LLM_EXTRACT_SAMPLING for this
-            preview only; null keeps the env setting.
+            preview only; null keeps the env setting. Also the dry-only
+            "qwen_pp0" (the non-thinking profile with presence_penalty 0;
+            never an env value).
         timeout_s: per-call timeout in seconds (int, 30-900) for this preview
             only; null keeps LLM_EXTRACT_TIMEOUT_S.
         reasoning_marker: "on" / "off" overrides LLM_EXTRACT_REASONING_MARKER for this
@@ -6341,6 +6346,7 @@ async def _scorecard_job(
     code_proposals: str | None = None,
     imaging_crop: str | None = None,
     diag_reasons: list[str] | None = None,
+    answer_budget: int | None = None,
 ) -> None:
     """Run the existing extractors + verifiers over a fixed document set and
     score them (#773). DRY RUN: no facts, no Drive; the only write is the
@@ -6367,7 +6373,8 @@ async def _scorecard_job(
     job = _reocr_jobs[pid]
     cfg = llm_extract_call.settings(thinking, sampling, timeout_s, reasoning_marker,
                                     model=model, reasoning_effort=reasoning_effort,
-                                    code_proposals=code_proposals)  # fmt: skip
+                                    code_proposals=code_proposals,
+                                    answer_budget=answer_budget)  # fmt: skip
     if imaging_crop is not None:  # #1137 v21, this dry job only
         cfg = dataclasses.replace(cfg, imaging_crop=imaging_crop == "on")
     crop_on = lx.IMAGING_CROP_DEFAULT if imaging_crop is None else imaging_crop == "on"
@@ -6418,6 +6425,8 @@ async def _scorecard_job(
             reasoning_effort=reasoning_effort, reasoning_marker=reasoning_marker,
             # #814: proposals on (env or override) are another definition
             code_proposals="on" if cfg.code_proposals and lab_docs else None,
+            # the sampling arms: another definition only when the job set them
+            sampling=sampling, answer_budget=answer_budget,
         )  # fmt: skip
         if cfg.code_proposals and lab_docs:
             totals["code_proposals"] = _proposal_totals(cards)
@@ -6434,7 +6443,8 @@ async def _scorecard_job(
                          "reasoning_effort": reasoning_effort or llm.DEFAULT_REASONING_EFFORT,
                          "overrides": {**_overrides(thinking, sampling, timeout_s,
                                                     reasoning_marker, parallel_docs, model,
-                                                    reasoning_effort, code_proposals),
+                                                    reasoning_effort, code_proposals,
+                                                    answer_budget),
                                        **({"imaging_crop": imaging_crop}
                                           if imaging_crop is not None else {})}},
             "totals": totals,
@@ -6484,6 +6494,7 @@ async def curated_extraction_scorecard(
     code_proposals: str | None = None,
     imaging_crop: str | None = None,
     diag_reasons: list[str] | None = None,
+    answer_budget: int | None = None,
 ) -> str:
     """DRY RUN extraction scorecard (#773): measure the LOCAL-model extractors
     on a fixed set of curated documents, as counts and codes only.
@@ -6559,6 +6570,22 @@ async def curated_extraction_scorecard(
             ``unverified_items_masked`` (see curated_llm_extract_preview);
             null = interleaved by reason. In-memory cards only; not a
             definition change.
+        answer_budget: int, 1000-8000, for this dry job only: the
+            ``max_tokens`` of every thinking-off extraction call instead of
+            LLM_EXTRACT_ANSWER_BUDGET (default 4000). Refused when thinking
+            is effectively on (``thinking: "on"`` or LLM_EXTRACT_THINKING).
+            The lab code-proposal step keeps the configured budget. Echoed as
+            ``settings.max_tokens`` and ``settings.overrides.answer_budget``;
+            recorded in ``versions.answer_budget`` (another definition).
+
+    ``sampling`` here also takes the dry-only profile "qwen_pp0" = the
+    model-card non-thinking profile with presence_penalty 0 (T 0.7, top_p 0.8,
+    top_k 20), whatever the thinking mode; never a value of
+    LLM_EXTRACT_SAMPLING. A ``sampling`` override ("greedy" | "qwen" |
+    "qwen_pp0") is echoed in ``settings.sampling`` with its parameters
+    (``temperature``, ``top_p``, ``top_k``, ``presence_penalty``) and
+    ``settings.overrides.sampling``, and recorded in ``versions.sampling``:
+    a baseline with another (or no) override is not comparable.
     """
     from oncofiles import config
     from oncofiles.curated import llm, llm_extract_call
@@ -6572,7 +6599,14 @@ async def curated_extraction_scorecard(
         model,
         reasoning_effort,
         code_proposals,
+        answer_budget,
     )
+    # the effective settings must resolve before any slot or run row (an
+    # ``answer_budget`` with thinking effectively on raises here)
+    llm_extract_call.settings(thinking, sampling, timeout_s, reasoning_marker,
+                              model=model, reasoning_effort=reasoning_effort,
+                              code_proposals=code_proposals,
+                              answer_budget=answer_budget)  # fmt: skip
     from oncofiles.curated.llm_extract import diag_reasons_error
 
     if diag_reasons_error(diag_reasons):
@@ -6615,7 +6649,7 @@ async def curated_extraction_scorecard(
         "state": "running", "kind": "extraction_scorecard", "dry_run": True, "label": label,
         "compare_to_label": compare_to_label, "started_at": datetime.now(UTC).isoformat(),
         "overrides": _overrides(thinking, sampling, timeout_s, reasoning_marker, parallel_docs,
-                                model, reasoning_effort, code_proposals),
+                                model, reasoning_effort, code_proposals, answer_budget),
         "parallel_docs": llm_extract_call.parallel_docs(parallel_docs),
         "documents": [{"document_id": d["id"], "category": d.get("category"),
                        "extractor": "clinical"} for d in clinical_docs]
@@ -6645,6 +6679,7 @@ async def curated_extraction_scorecard(
                 reasoning_marker=reasoning_marker, parallel_docs=parallel_docs,
                 model=model, reasoning_effort=reasoning_effort, code_proposals=code_proposals,
                 imaging_crop=imaging_crop, diag_reasons=diag_reasons,
+                answer_budget=answer_budget,
             )
         )  # fmt: skip
     return json.dumps(_public_job(pid), ensure_ascii=False)
@@ -6748,7 +6783,9 @@ async def _classify_scorecard_job(
                 runs.append(await asyncio.to_thread(
                     csc.run_once, contract, text, d.get("filename") or "",
                     prompt_variant=variant,
-                    sampling=request["sampling"] if variant == "v2" else None,
+                    # v2: the effective mode (env or override); v1: only the
+                    # job's own override (none = the legacy request)
+                    sampling=request["sampling"] if variant == "v2" else sampling,
                     auto_vocab=auto_vocab, model=model, reasoning_effort=reasoning_effort,
                     reasoning_marker=reasoning_marker,
                 ))  # fmt: skip
@@ -6778,6 +6815,8 @@ async def _classify_scorecard_job(
                          "reasoning_effort": reasoning_effort or llm.DEFAULT_REASONING_EFFORT,
                          # effective (#1059): override, else CURATED_CLASSIFY_REASONING_MARKER
                          "reasoning_marker": request.get("reasoning_marker") or "off",
+                         # effective request parameters (None = not sent)
+                         "sampling_params": csc.sampling_params(sampling, variant),
                          "overrides": {k: v for k, v in (("prompt_variant", prompt_variant),
                                                          ("sampling", sampling),
                                                          ("model", model),
@@ -6857,9 +6896,20 @@ async def curated_classify_scorecard(
         compare_to_label: compare with the newest classification scorecard
             whose label starts with this; null = the previous one.
         repeat: runs per document (1-3); 2 measures stability.
-        sampling: "thinking" | "greedy" for this job (#926 step 2); null =
-            CURATED_CLASSIFY_SAMPLING. Only with the v2 request (refused
-            under v1). Echoed in ``settings``.
+        sampling: "thinking" | "greedy" | "non_thinking" for this job (dry
+            run only), with either prompt variant; null = the request's own
+            (v1: legacy = temperature 0; v2: CURATED_CLASSIFY_SAMPLING).
+            "thinking" = model-card thinking profile (T 1.0, top_p 0.95,
+            top_k 20); "non_thinking" = model-card non-thinking profile
+            (T 0.7, top_p 0.8, top_k 20, presence_penalty 1.5), scorecard
+            only, never a value of the env; "greedy" = temperature 0 (under
+            v1 exactly today's request, reported as ``legacy``). Under v1 it
+            changes only the sampling parameters; whether the model reasons
+            is ``reasoning_marker``. Echoed in ``settings.sampling``,
+            ``settings.sampling_params`` (temperature, top_p, top_k,
+            presence_penalty; null = not sent), ``settings.overrides`` and
+            ``versions.sampling`` (listed in ``definition_changed``, the
+            delta and ``per_document_delta`` are still given).
         prompt_variant: "v1" | "v2" for this job (dry run only); null =
             CURATED_CLASSIFY_PROMPT. v1 = the request before #926, v2 =
             reasoning + sampling + worked examples. Echoed in ``settings``
@@ -6896,10 +6946,8 @@ async def curated_classify_scorecard(
             return json.dumps({"error": "invalid_value", "param": name})
     if prompt_variant is not None and prompt_variant not in classify.PROMPT_VARIANTS:
         return json.dumps({"error": "invalid_value", "param": "prompt_variant"})
-    if sampling is not None and sampling not in classify.SAMPLING_MODES:
+    if sampling is not None and sampling not in classify.SCORECARD_SAMPLING_MODES:
         return json.dumps({"error": "invalid_value", "param": "sampling"})
-    if sampling is not None and classify.prompt_variant(prompt_variant) != "v2":
-        return json.dumps({"error": "invalid_input", "param": "sampling"})
     if (
         isinstance(repeat, bool)
         or not isinstance(repeat, int)

@@ -69,8 +69,11 @@ _LEGACY_EXTRACTORS = {
 # differing value (also absent vs set) is another definition.
 # per-job overrides recorded in ``versions`` only when set (another definition);
 # ``reasoning_marker`` since #1059; ``code_proposals`` (#814) while the lab
-# model-proposed code step is on (env or override)
-OVERRIDE_FIELDS = ("model", "reasoning_effort", "reasoning_marker", "code_proposals")
+# model-proposed code step is on (env or override); ``sampling`` and
+# ``answer_budget`` (the sampling arms) only when the job overrode them, so
+# baselines recorded before stay comparable with a job that sets neither
+OVERRIDE_FIELDS = ("model", "reasoning_effort", "reasoning_marker", "code_proposals",
+                   "sampling", "answer_budget")  # fmt: skip
 REASONING_TOKENS_MAX = 50
 LAB_KIND = "lab"
 
@@ -626,13 +629,15 @@ def _version(value) -> str | int | None:
 
 def versions(
     *, extractor, verifier, clinical_extractor, clinical_verifier, model=None,
-    reasoning_effort=None, reasoning_marker=None, code_proposals=None,
+    reasoning_effort=None, reasoning_marker=None, code_proposals=None, sampling=None,
+    answer_budget=None,
 ) -> dict[str, str | int | None]:  # fmt: skip
     """The versions a scorecard's numbers were produced under: this module's,
     the lab extractor + generic verifier (``extractor_version``,
     ``verifier_version``) and the clinical pair; plus ``model`` /
     ``reasoning_effort`` / ``reasoning_marker`` (#1059) only when the job
-    overrode them, and ``code_proposals`` (#814) only while that step is on."""
+    overrode them, and ``code_proposals`` (#814) only while that step is on;
+    ``sampling`` / ``answer_budget`` likewise only when overridden (strings)."""
     out = {
         "scorecard_version": SCORECARD_VERSION,
         "extractor_version": _version(extractor),
@@ -642,7 +647,8 @@ def versions(
     }
     for key, value in (("model", model), ("reasoning_effort", reasoning_effort),
                        ("reasoning_marker", reasoning_marker),
-                       ("code_proposals", code_proposals)):  # fmt: skip
+                       ("code_proposals", code_proposals), ("sampling", sampling),
+                       ("answer_budget", answer_budget)):  # fmt: skip
         if value is not None:
             out[key] = str(value)[:200]
     return out
