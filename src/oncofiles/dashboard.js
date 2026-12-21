@@ -3624,13 +3624,55 @@
       if (card) card.hidden = true;
     }
 
+    // The revoke button keeps one width in both states (CSS min-width), so a
+    // second click aimed where the first one landed still hits it; a re-render
+    // while armed (the page refresh) keeps the armed state on the new button.
+    var ASSISTANT_REVOKE_REST = ['Odpojiť', 'Revoke'];
+    var ASSISTANT_REVOKE_ARMED = ['Kliknite znova', 'Click again'];
+    var ASSISTANT_ARM_MS = 6000;  // the same window as every other armed button
+
     function assistantRevokeButton(grantId) {
       var btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'copy-btn';
+      btn.className = 'copy-btn assistant-revoke';
+      var key = 'one:' + String(grantId);
+      btn.setAttribute('data-arm-key', key);
       btn.setAttribute('data-action', 'revokeAssistant|' + String(grantId) + '|@this');
-      setI18n(btn, 'Odpojiť', 'Revoke');
+      if (assistantsArmed === key) {
+        btn.classList.add('armed');
+        setI18n(btn, ASSISTANT_REVOKE_ARMED[0], ASSISTANT_REVOKE_ARMED[1]);
+      } else {
+        setI18n(btn, ASSISTANT_REVOKE_REST[0], ASSISTANT_REVOKE_REST[1]);
+      }
       return btn;
+    }
+
+    /** Day and time (HH:MM) in Europe/Bratislava, e.g. "2026-12-21 14:05";
+     *  several grants made on one day differ by the time. */
+    function assistantWhen(iso) {
+      if (!iso) return '–';
+      var d = new Date(String(iso));
+      if (isNaN(d.getTime())) return memberDay(iso);
+      try {
+        var parts = {};
+        new Intl.DateTimeFormat('en-GB', {
+          timeZone: 'Europe/Bratislava', year: 'numeric', month: '2-digit', day: '2-digit',
+          hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+        }).formatToParts(d).forEach(function (p) { parts[p.type] = p.value; });
+        return parts.year + '-' + parts.month + '-' + parts.day + ' ' + parts.hour + ':' + parts.minute;
+      } catch (e) {
+        return memberDay(iso);
+      }
+    }
+
+    /** "Last used" in words: a time, "not yet", or "unknown" for a grant
+     *  connected before last use was tracked (the server says so). */
+    function assistantLastUsed(g) {
+      if (g.last_used_at) { var t = assistantWhen(g.last_used_at); return [t, t]; }
+      if (g.last_used_known === false) {
+        return ['neznáme (pripojený pred začiatkom sledovania)', 'unknown (connected before tracking started)'];
+      }
+      return ['zatiaľ nie', 'not yet'];
     }
 
     function renderConnectedAssistants(data) {
@@ -3669,10 +3711,11 @@
         // The state is said in words ("Connected: <day>"), the dot only repeats it.
         var times = document.createElement('span');
         times.className = 'members-times';
-        var used = g.last_used_at ? memberDay(g.last_used_at) : null;
+        var when = assistantWhen(g.connected_at);
+        var used = assistantLastUsed(g);
         setI18n(times,
-          'Pripojený: ' + memberDay(g.connected_at) + ' · Naposledy použitý: ' + (used || 'zatiaľ nie'),
-          'Connected: ' + memberDay(g.connected_at) + ' · Last used: ' + (used || 'not yet'));
+          'Pripojený: ' + when + ' · Naposledy použitý: ' + used[0],
+          'Connected: ' + when + ' · Last used: ' + used[1]);
         row.appendChild(times);
         var actions = document.createElement('span');
         actions.className = 'members-actions';
@@ -3710,24 +3753,52 @@
       return { ok: resp.ok, data: data };
     }
 
-    /** Arm on the first click, act on the second (within six seconds). */
+    /** Arm on the first click, act on the second (within ASSISTANT_ARM_MS).
+     *  The disarm finds the button again by its arm key, so a list re-rendered
+     *  meanwhile is disarmed too. */
+    var assistantsArmTimer = null;
     function armAssistants(armKey, btn, armSk, armEn, restSk, restEn) {
-      if (assistantsArmed === armKey) { assistantsArmed = null; return true; }
-      assistantsArmed = armKey;
-      if (btn) { btn.classList.add('armed'); setI18n(btn, armSk, armEn); }
-      setTimeout(function () {
-        if (assistantsArmed !== armKey) return;
+      if (assistantsArmed === armKey) {
         assistantsArmed = null;
-        if (btn) { btn.classList.remove('armed'); setI18n(btn, restSk, restEn); }
-      }, 6000);
+        if (assistantsArmTimer) { clearTimeout(assistantsArmTimer); assistantsArmTimer = null; }
+        return true;
+      }
+      if (assistantsArmed) disarmAssistant(assistantsArmed);
+      assistantsArmed = armKey;
+      if (btn) { btn.setAttribute('data-arm-key', armKey); btn.classList.add('armed'); setI18n(btn, armSk, armEn); }
+      if (armKey === 'all') {
+        assistantsStatus('Odpojí všetkých asistentov naraz.', 'This disconnects every assistant at once.');
+      } else {
+        assistantsStatus('Po druhom kliknutí asistent prestane fungovať hneď.', 'A second click stops this assistant at once.');
+      }
+      if (assistantsArmTimer) clearTimeout(assistantsArmTimer);
+      assistantsArmTimer = setTimeout(function () {
+        assistantsArmTimer = null;
+        if (assistantsArmed !== armKey) return;
+        disarmAssistant(armKey, restSk, restEn);
+      }, ASSISTANT_ARM_MS);
       return false;
+    }
+
+    function disarmAssistant(armKey, restSk, restEn) {
+      if (assistantsArmed === armKey) assistantsArmed = null;
+      assistantsStatus('', '');
+      var card = document.getElementById('assistants-card');
+      if (!card) return;
+      var btns = card.querySelectorAll('[data-arm-key]');
+      for (var i = 0; i < btns.length; i++) {
+        if (btns[i].getAttribute('data-arm-key') !== armKey) continue;
+        btns[i].classList.remove('armed');
+        if (armKey === 'all') setI18n(btns[i], 'Odpojiť všetkých', 'Sign out all assistants');
+        else setI18n(btns[i], restSk || ASSISTANT_REVOKE_REST[0], restEn || ASSISTANT_REVOKE_REST[1]);
+      }
     }
 
     async function revokeAssistant(grantId, btn) {
       if (isAdminMode || isSharedMode || !grantId) return;
       if (!armAssistants('one:' + grantId, btn,
-        'Prestane fungovať hneď. Kliknite znova', 'Stops at once. Click again',
-        'Odpojiť', 'Revoke')) return;
+        ASSISTANT_REVOKE_ARMED[0], ASSISTANT_REVOKE_ARMED[1],
+        ASSISTANT_REVOKE_REST[0], ASSISTANT_REVOKE_REST[1])) return;
       if (btn) { btn.classList.remove('armed'); btn.disabled = true; }
       assistantsStatus('', '');
       try {
@@ -3746,7 +3817,7 @@
     async function revokeAllAssistants(btn) {
       if (isAdminMode || isSharedMode) return;
       if (!armAssistants('all', btn,
-        'Odpojí všetkých naraz. Kliknite znova', 'Disconnects all at once. Click again',
+        'Kliknite znova', 'Click again',
         'Odpojiť všetkých', 'Sign out all assistants')) return;
       if (btn) { btn.classList.remove('armed'); btn.disabled = true; }
       assistantsStatus('', '');

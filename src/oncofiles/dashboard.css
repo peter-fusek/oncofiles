@@ -706,6 +706,9 @@
     /* #1562: connected assistants (account level): the client name is the app's own words */
     .assistant-row .state-mark { align-self: center; }
     .assistant-name { font-style: italic; overflow-wrap: anywhere; }
+    /* #1562: one width for the rest and the armed label, so the second click lands on the button */
+    .members-actions .copy-btn.assistant-revoke, .inbound-actions .copy-btn.assistant-revoke { min-width: 8.5rem; text-align: center; }
+    .inbound-actions .copy-btn.assistant-revoke-all { min-width: 12rem; }
     .members-empty { font-size: 0.875rem; color: var(--ink-2); }
     /* #1217: the viewer's own AI connector, off unless the owner allows it */
     .members-ai { display: flex; flex-wrap: wrap; gap: 0.25rem 0.5rem; align-items: center; margin-bottom: 0.75rem; }

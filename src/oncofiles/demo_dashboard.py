@@ -1212,6 +1212,7 @@ def _connected_assistants_demo() -> dict:
                 "client_name_source": "supplied_by_app",
                 "connected_at": "2027-02-11T08:15:00Z",
                 "last_used_at": "2027-02-12T07:40:00Z",
+                "last_used_known": True,
                 "scopes": [],
             },
             {
@@ -1221,6 +1222,7 @@ def _connected_assistants_demo() -> dict:
                 "client_name_source": "supplied_by_app",
                 "connected_at": "2027-01-28T18:05:00Z",
                 "last_used_at": None,
+                "last_used_known": True,
                 "scopes": [],
             },
         ]

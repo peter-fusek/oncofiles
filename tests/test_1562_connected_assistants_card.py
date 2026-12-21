@@ -12,7 +12,11 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 from oncofiles import connected_assistants, demo_dashboard, server
 from tests.test_connected_assistants import OWNER, _grant, _provider, _request
@@ -78,8 +82,7 @@ def test_every_client_kind_and_error_code_has_both_languages():
 def test_state_is_not_colour_alone():
     block = _block()
     assert "mark.className = 'state-mark ready'" in block
-    assert "'Pripojený: ' + memberDay(g.connected_at)" in block
-    assert "'Connected: ' + memberDay(g.connected_at)" in block
+    assert "'Pripojený: ' + when" in block and "'Connected: ' + when" in block
 
 
 def test_demo_twin_is_wired_and_invented():
@@ -105,3 +108,104 @@ async def test_demo_twin_has_the_real_route_shape(db, monkeypatch):
     for g in twin["grants"]:
         assert set(g) == set(real["grants"][0])
         assert g["client_name_source"] == real["grants"][0]["client_name_source"]
+
+
+# ── click-through follow-ups (2026-12-21) ─────────────────────────────────
+
+
+def _fn(name: str) -> str:
+    start = JS.index(f"function {name}(")
+    depth = 0
+    for i in range(JS.index("{", start), len(JS)):
+        if JS[i] == "{":
+            depth += 1
+        elif JS[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return JS[start : i + 1]
+    raise AssertionError(name)
+
+
+def _node(script: str) -> str:
+    out = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=20)
+    assert out.returncode == 0, out.stderr
+    return out.stdout
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_connected_time_has_hours_in_bratislava():
+    src = _fn("memberDay") + _fn("assistantWhen")
+    script = src + (
+        "\nprocess.stdout.write([assistantWhen('2028-03-09T11:47:00Z'),"
+        " assistantWhen('2028-08-23T09:31:00Z'), assistantWhen(null),"
+        " assistantWhen('not a date')].join('|'));"
+    )
+    # Winter CET (+1), summer CEST (+2); missing = dash; unreadable = as given.
+    assert _node(script) == "2028-03-09 12:47|2028-08-23 11:31|–|not a date"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_last_used_is_unknown_for_a_grant_from_before_tracking():
+    src = _fn("memberDay") + _fn("assistantWhen") + _fn("assistantLastUsed")
+    script = src + (
+        "\nprocess.stdout.write(JSON.stringify(["
+        "assistantLastUsed({last_used_at: null, last_used_known: false}),"
+        "assistantLastUsed({last_used_at: null, last_used_known: true}),"
+        "assistantLastUsed({last_used_at: '2028-03-09T11:47:00Z', last_used_known: false})]));"
+    )
+    unknown, not_yet, used = json.loads(_node(script))
+    assert unknown[0].startswith("neznáme") and unknown[1].startswith("unknown")
+    assert not_yet == ["zatiaľ nie", "not yet"]
+    assert used == ["2028-03-09 12:47", "2028-03-09 12:47"]
+
+
+def test_revoke_button_keeps_its_width_and_its_armed_state():
+    block = _block()
+    css = (SRC / "dashboard.css").read_text(encoding="utf-8")
+    assert re.search(r"\.copy-btn\.assistant-revoke[^{]*\{[^}]*min-width:", css)
+    # Short armed label (the consequence goes to the status line), six seconds
+    # like every other armed button, and a re-render keeps the armed state.
+    assert "var ASSISTANT_REVOKE_ARMED = ['Kliknite znova', 'Click again'];" in block
+    assert "var ASSISTANT_ARM_MS = 6000;" in block
+    assert "if (assistantsArmed === key) {" in block
+    assert "querySelectorAll('[data-arm-key]')" in block
+    assert 'data-arm-key="all"' in _card_html()
+
+
+def test_card_says_a_vendor_disconnect_keeps_access_here():
+    card = _card_html()
+    assert "Odpojenie v Claude.ai alebo ChatGPT tu prístup nezruší" in card
+    assert "Disconnecting in Claude.ai or ChatGPT does not remove access here" in card
+
+
+async def test_last_use_is_unknown_only_for_grants_from_before_tracking(db, monkeypatch):
+    p = await _provider(db, monkeypatch)
+    await _grant(p, OWNER, challenge="new")
+    await _grant(p, OWNER, challenge="old")
+    grants = await connected_assistants.list_grants(db, OWNER)
+    assert [g["last_used_known"] for g in grants] == [True, True]
+    # Pretend the second grant was connected before migration 145 was applied.
+    await db.db.execute(
+        "UPDATE schema_migrations SET applied_at = '2028-04-17 06:12:00' WHERE version = ?",
+        (connected_assistants.TRACKING_MIGRATION,),
+    )
+    await db.db.execute(
+        "UPDATE mcp_oauth_tokens SET granted_at = '2028-03-21T04:44:00Z' WHERE grant_uuid = ?",
+        (grants[1]["grant_id"],),
+    )
+    await db.db.execute(
+        "UPDATE mcp_oauth_tokens SET granted_at = '2028-04-18T05:51:00Z' WHERE grant_uuid = ?",
+        (grants[0]["grant_id"],),
+    )
+    await db.db.commit()
+    by_id = {g["grant_id"]: g for g in await connected_assistants.list_grants(db, OWNER)}
+    assert by_id[grants[1]["grant_id"]]["last_used_known"] is False
+    assert by_id[grants[0]["grant_id"]]["last_used_known"] is True
+    # A recorded use is always known.
+    await db.db.execute(
+        "UPDATE mcp_oauth_tokens SET last_used_at = '2028-04-19T07:23:00Z' WHERE grant_uuid = ?",
+        (grants[1]["grant_id"],),
+    )
+    await db.db.commit()
+    by_id = {g["grant_id"]: g for g in await connected_assistants.list_grants(db, OWNER)}
+    assert by_id[grants[1]["grant_id"]]["last_used_known"] is True
