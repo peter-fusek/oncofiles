@@ -48,6 +48,7 @@ WAITING_ROWS = 15
 SECTION_ROWS = 40
 NAME_MAX = 80
 QUOTE_MAX = 120
+NAME_UNRECOGNISED = "name_unrecognised"
 
 
 class HealthFactItem(BaseModel):
@@ -174,6 +175,20 @@ def _label(lang: str) -> str:
     return chat_tidy.VERIFICATION_LABEL.get(lang, chat_tidy.VERIFICATION_LABEL_EN)
 
 
+def _tidy(raw: list, ctx: chat_tidy.TidyContext) -> list[chat_tidy.TidiedItem]:
+    """``chat_tidy.tidy_items``, then a fuzzy ("proposed") code match is held
+    back: never saved, returned as needs_info ``name_unrecognised`` with the
+    proposed code so the assistant can ask the person."""
+    out = chat_tidy.tidy_items(raw, ctx)
+    for t in out:
+        if t.outcome == chat_tidy.OUTCOME_TIDIED and (
+            t.code_status == "proposed" or "label_fuzzy" in t.flags
+        ):
+            t.proposed_code = t.code  # type: ignore[attr-defined]
+            t.outcome, t.reason, t.field = chat_tidy.OUTCOME_NEEDS_INFO, NAME_UNRECOGNISED, "name"
+    return out
+
+
 def _store_item(t: chat_tidy.TidiedItem) -> TidyItem | None:
     data = t.to_store_item()
     return TidyItem(**data) if data is not None else None
@@ -193,6 +208,8 @@ def _base_receipt(index: int, t: chat_tidy.TidiedItem, lang: str) -> dict[str, A
             out["field"] = t.field
         if t.outcome == chat_tidy.OUTCOME_NEEDS_INFO:
             out["needs_info"] = t.reason
+        if getattr(t, "proposed_code", None):
+            out["proposed_code"] = t.proposed_code
         return out
     out.update(
         {
@@ -279,7 +296,7 @@ async def health_facts_preview(
     if bad := _check_items(raw):
         return bad
     db = _get_db(ctx)
-    tidied = chat_tidy.tidy_items(raw, await _tidy_context(db, resolved.patient_id))
+    tidied = _tidy(raw, await _tidy_context(db, resolved.patient_id))
     receipts = [_base_receipt(i, t, resolved.lang) for i, t in enumerate(tidied)]
     store_items = [(i, _store_item(t)) for i, t in enumerate(tidied)]
     store_items = [(i, s) for i, s in store_items if s is not None]
@@ -355,7 +372,7 @@ async def health_facts_save(
         return _error(exc.code)
     if not grant:
         return _error("write_not_allowed")
-    tidied = chat_tidy.tidy_items(raw, await _tidy_context(db, resolved.patient_id))
+    tidied = _tidy(raw, await _tidy_context(db, resolved.patient_id))
     receipts = [_base_receipt(i, t, resolved.lang) for i, t in enumerate(tidied)]
     store_items = [(i, _store_item(t)) for i, t in enumerate(tidied)]
     store_items = [(i, s) for i, s in store_items if s is not None]

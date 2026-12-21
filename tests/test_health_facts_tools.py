@@ -715,3 +715,18 @@ def test_every_error_call_passes_a_reason_code():
 def chat_store_codes() -> list[str]:
     text = (SRC / "chat_store.py").read_text()
     return re.findall(r'ChatStoreError\("([a-z_]+)"', text)
+
+
+async def test_a_fuzzy_code_match_is_never_saved(hdb):
+    """A one-typo name match ("proposed" code) is held back: needs_info
+    ``name_unrecognised`` with ``proposed_code``, in preview and in save."""
+    fuzzy = hgb_item("e-fuzzy", name_as_said="hemoglobim", said_span=f"hemoglobim bol {HGB} g/L")
+    with oauth(OWNER):
+        pre = await preview(hdb, [fuzzy])
+        out = await save(hdb, [fuzzy])
+    for item in (pre["data"]["items"][0], out["data"]["items"][0]):
+        assert item["outcome"] == "needs_info" and item["needs_info"] == "name_unrecognised"
+        assert item["proposed_code"] == "HGB"
+    assert pre["data"]["items"][0]["would_save"] is False
+    assert await _all(hdb, "SELECT id FROM chat_statements") == []
+    assert "name_unrecognised" in mcp_errors.REASONS
