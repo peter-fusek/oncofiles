@@ -109,8 +109,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
 
 from oncofiles import config
-from oncofiles.curated import extract as extract_mod
 from oncofiles.curated import (
+    call_budget,
     fact_review_journal,
     llm,
     llm_lanes,
@@ -119,6 +119,7 @@ from oncofiles.curated import (
     orientation,
     roman_month,
 )
+from oncofiles.curated import extract as extract_mod
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +129,15 @@ CHILD_TIMEOUT_S = 3 * 60 * 60
 
 LOCAL_ENGINE_KEYS = ("qwen", "local", "google-export", "utf-8", "pymupdf")
 REOCR_BUDGET = 16_000
+
+
+def pass_budget() -> int:
+    """``max_tokens`` of one re-OCR / re-read transcription call:
+    ``LOCAL_LLM_OCR_ANSWER_BUDGET`` when set (#1589, ``call_budget``; read at
+    call time, inherited by the child), else ``REOCR_BUDGET`` as before."""
+    return call_budget.ocr_answer_budget() or REOCR_BUDGET
+
+
 _NUM = re.compile(r"\d+(?:[.,]\d+)?")
 _FRONT = re.compile(r"^---\n(.*?)\n---\n?", re.S)
 
@@ -538,7 +548,7 @@ def usage_summary(records: list[dict]) -> dict:
         "llm_passes": [dict(r) for r in records],
         "reasoning_tokens_max": peak("reasoning_tokens"),
         "completion_tokens_max": peak("completion_tokens"),
-        "budget": REOCR_BUDGET,
+        "budget": pass_budget(),
         # a pass-2 half also names its ``tile`` (#883)
         "truncated_passes": [{"page": r["page"], "pass": r["pass"]}
                              | ({"tile": r["tile"]} if r.get("tile") else {})
@@ -574,7 +584,7 @@ def log_passes(doc_ref, records: list[dict]) -> None:
             doc_ref, r.get("page"), r.get("pass"), r.get("tile"), r.get("dpi"),
             r.get("width"), r.get("height"), r.get("image_sha"), r.get("finish"),
             r.get("prompt_tokens"), r.get("completion_tokens"), r.get("reasoning_tokens"),
-            REOCR_BUDGET, r.get("seconds"), r.get("error"),
+            pass_budget(), r.get("seconds"), r.get("error"),
         )  # fmt: skip
         if r.get("retry"):
             logger.info("re-OCR llm pass retried: doc=%s page=%s pass=%s thinking=%s",
@@ -779,11 +789,13 @@ def _vision_passes(
             text = llm.chat(
                 system,
                 [{"type": "text", "text": lead}, part],
-                max_tokens=REOCR_BUDGET,
                 reasoning_effort="high",
                 client=client,
                 info=info,
                 caller=caller,
+                # #1589: the configured OCR budget / timeout, else as before
+                # (REOCR_BUDGET, the client's LOCAL_LLM_TIMEOUT_S)
+                **{"max_tokens": REOCR_BUDGET, **call_budget.ocr_kwargs()},
                 **mode,
                 **kw,
             )
