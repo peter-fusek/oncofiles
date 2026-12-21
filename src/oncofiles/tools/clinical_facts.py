@@ -1275,12 +1275,10 @@ async def fact_series(
     e.g. codes=["HGB","CEA"], oldest first, each value with its document, page and
     printed line; a name such as "hemoglobin" is accepted when it matches one code.
 
-    Values are in canonical units. A name that matched one code is reported in
-    ``resolved`` ({"hemoglobin": "HGB"}); ``unknown_codes`` lists what matched
-    no code (or several: then also ``ambiguous`` with the candidates),
-    ``no_values`` the known codes this patient has no value for; with no
-    series at all a ``hint`` points to fact_catalog. Never tell the person a
-    value does not exist because of an unknown name: check fact_catalog first.
+    Canonical units. ``resolved`` = names read as a code; ``unknown_codes`` = no
+    code matched (several: ``ambiguous``); ``no_values`` = a known code without
+    values here; an empty result has a ``hint``: check fact_catalog before
+    saying a value does not exist.
     Each value has its source (document, page, ``source_ref`` with ``drive_url``
     = "View original" and ``dashboard_url`` = "Open in Oncofiles") and a stable
     ``fact_id``. Statistics per code: min, max, first, last, change, out-of-range
@@ -1297,9 +1295,8 @@ async def fact_series(
     ``unit_document_id``: an offer, never converted). Read-only.
 
     Args:
-        codes: Fact codes to return, e.g. ["PLT", "CEA"] (case-insensitive),
-            or a name / alias that matches exactly one code ("hemoglobin");
-            fact_catalog lists the codes that exist.
+        codes: Fact codes, e.g. ["PLT", "CEA"] (case-insensitive), or a name
+            matching one code; fact_catalog lists the codes that exist.
         patient_slug: Optional patient slug; defaults to the connection's
             patient. Admins must pass it.
         date_from: Earliest sample day, ISO date YYYY-MM-DD.
