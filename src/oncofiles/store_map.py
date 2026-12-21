@@ -52,7 +52,8 @@ TABLES: dict[str, tuple[str, str]] = {
     "clinical_records": (
         _R,
         "rule / LLM facts re-derived from the sidecar text; device facts (#1304) are "
-        "re-delivered by their connector; " + _MOVING,
+        "re-delivered by their connector; assistant chat rows (source chat-statement) "
+        "re-derived from chat_statements by chat_store.rebuild (#1558); " + _MOVING,
     ),
     "fact_rereads": (_R, "verify-only re-read of the Drive original; " + _MOVING),
     "encounters": (
@@ -151,6 +152,11 @@ TABLES: dict[str, tuple[str, str]] = {
         _A,
         "builders' artifacts registered per patient through MCP (#1408): title, link, "
         "client kind, fact ids shown; soft delete (archived) only",
+    ),
+    "chat_statements": (
+        _A,
+        "health facts a person asked an AI assistant to save (#1558): the source of the "
+        "derived assistant chat facts; free text AES-GCM sealed",
     ),
     "artifact_versions": (
         _A,

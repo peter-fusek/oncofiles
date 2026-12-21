@@ -17,6 +17,7 @@ from ._calendar import CalendarMixin
 from ._calendar_sources import CalendarSourcesMixin
 from ._care_workspace import CareWorkspaceMixin
 from ._chat import ChatHistoryMixin
+from ._chat_statements import ChatStatementsMixin
 from ._chat_trace import ChatTraceMixin
 from ._clinical import ClinicalMixin
 from ._clinical_records import ClinicalRecordsMixin
@@ -63,6 +64,7 @@ class Database(
     FactsMixin,
     FactVerificationMixin,
     DeviceFactsMixin,
+    ChatStatementsMixin,
     DeviceSourcesMixin,
     WithingsMixin,
     DtcGeneticsMixin,

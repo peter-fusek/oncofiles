@@ -495,6 +495,14 @@ _SPECS: dict[str, _Spec] = {
     "exercise_source_role": _from("oncofiles.exercises", "SOURCE_ROLES"),
     # artifact registry (#1408)
     "artifact_status": _from("oncofiles.artifacts", "STATUSES"),
+    # chat statements (#1558)
+    "chat_statement_kind": _from("oncofiles.chat_store", "KINDS"),
+    "chat_statement_date_source": _from("oncofiles.chat_store", "DATE_SOURCES"),
+    "chat_statement_status": _from("oncofiles.chat_store", "STATUSES"),
+    "chat_statement_retract_reason": _from("oncofiles.chat_store", "RETRACT_REASONS"),
+    "chat_confirmation_state": _from("oncofiles.chat_store", "CONFIRMATION_STATES"),
+    "chat_confirmed_channel": _from("oncofiles.chat_store", "CONFIRMED_CHANNELS"),
+    "chat_document_relation": _from("oncofiles.chat_store", "DOCUMENT_RELATIONS"),
     # direct-to-consumer genetics (#1455, personal use)
     "dtc_provider": _from("oncofiles.dtc_genetics", "PROVIDERS"),
     "dtc_status": _from("oncofiles.dtc_genetics", "STATUSES"),
@@ -649,6 +657,16 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("exercise_sources", "role"): "exercise_source_role",
     ("artifacts", "status"): "artifact_status",
     ("artifacts", "client_kind"): "mcp_client_kind",
+    ("chat_statements", "kind"): "chat_statement_kind",
+    ("chat_statements", "value_comparator"): "value_comparator",
+    ("chat_statements", "date_precision"): "date_precision",
+    ("chat_statements", "date_source"): "chat_statement_date_source",
+    ("chat_statements", "client_kind"): "mcp_client_kind",
+    ("chat_statements", "status"): "chat_statement_status",
+    ("chat_statements", "retract_reason"): "chat_statement_retract_reason",
+    ("chat_statements", "confirmation_state"): "chat_confirmation_state",
+    ("chat_statements", "confirmed_channel"): "chat_confirmed_channel",
+    ("chat_statements", "document_relation"): "chat_document_relation",
     ("genetic_test_snapshots", "provider"): "dtc_provider",
     ("genetic_predispositions", "provider"): "dtc_provider",
     ("genetic_predispositions", "status"): "dtc_status",
@@ -663,6 +681,8 @@ REFERENCE_CODE_COLUMNS: dict[tuple[str, str], str] = {
     "(#1455; upper-case letters, digits, underscores), an open set per provider",
     ("fact_codes", "code"): "primary key of the fact-code reference table (seeded by migrations)",
     ("clinical_records", "code"): "fact_codes.code (no FK yet; legacy, see conventions doc)",
+    ("chat_statements", "code"): "fact_codes.code of a tidied chat statement (#1558); "
+    "checked against fact_codes on write",
     ("codings", "code"): "a code in the system named by codings.system (ICD-10, LOINC, HGVS …)",
     ("codings", "system"): "code-system URI / OID (FHIR Coding.system); open set, "
     "export filtered by fhir.terminology.allowed_system",
@@ -857,6 +877,7 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "verifier": ("Overovateľ", "Verifier"),
         "author": ("Autor", "Author"),
         "enterer": ("Zapisovateľ", "Enterer"),
+        "informant": ("Informátor (kto to povedal)", "Informant (who said it)"),
     },
     "concept_map_equivalence": {
         "relatedto": ("Súvisí", "Related to"),
@@ -1228,6 +1249,49 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
     "artifact_status": {
         "active": ("Aktívna", "Active"),
         "archived": ("Archivovaná", "Archived"),
+    },
+    "chat_statement_kind": {
+        "lab_result": ("Laboratórny výsledok", "Lab result"),
+        "vital_sign": ("Vitálna funkcia", "Vital sign"),
+        "biomarker": ("Biomarker", "Biomarker"),
+        "diagnosis": ("Diagnóza", "Diagnosis"),
+        "medication": ("Liek", "Medication"),
+        "allergy": ("Alergia", "Allergy"),
+        "symptom": ("Príznak", "Symptom"),
+        "procedure": ("Výkon", "Procedure"),
+        "vaccination": ("Očkovanie", "Vaccination"),
+        "visit": ("Návšteva", "Visit"),
+        "note": ("Poznámka", "Note"),
+    },
+    "chat_statement_date_source": {
+        "said": ("Povedaný dátum", "Date as said"),
+        "assistant_resolved": ("Dátum dopočítal asistent", "Date resolved by the assistant"),
+        "unknown": ("Dátum neznámy", "Date unknown"),
+    },
+    "chat_statement_status": {
+        "active": ("Platné", "Active"),
+        "retracted": ("Odvolané", "Retracted"),
+        "superseded": ("Opakovanie platného", "Repeat of an active statement"),
+    },
+    "chat_statement_retract_reason": {
+        "wrong": ("Nesprávne", "Wrong"),
+        "duplicate": ("Duplicita", "Duplicate"),
+        "not_mine": ("Nie je moje", "Not mine"),
+        "outdated": ("Zastarané", "Outdated"),
+    },
+    "chat_confirmation_state": {
+        "none": ("Nepotvrdené", "Not confirmed"),
+        "confirmed": ("Potvrdené", "Confirmed"),
+        "corrected": ("Opravené", "Corrected"),
+        "dismissed": ("Zamietnuté", "Dismissed"),
+    },
+    "chat_confirmed_channel": {
+        "dashboard": ("Dashboard", "Dashboard"),
+        "assistant": ("Cez asistenta", "Via the assistant"),
+    },
+    "chat_document_relation": {
+        "same_as_document": ("Rovnaké ako v dokumente", "Same as in a document"),
+        "differs_from_document": ("Líši sa od dokumentu", "Differs from a document"),
     },
     "dtc_provider": {"dnaera": ("DNAera", "DNAera")},
     "dtc_status": {

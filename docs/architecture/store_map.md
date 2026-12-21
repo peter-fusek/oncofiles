@@ -51,6 +51,15 @@ is the one source, not repeated here.
   audit row). Exported and erased with the patient through `clinical_records`.
   The `devices` row they name is shared reference data (a device model, never
   a serial number).
+- **Health facts saved from AI chats** (#1558, epic #1552): `chat_statements`
+  is authoritative (what the person asked an assistant to save, tidied; every
+  free-text field AES-GCM sealed; idempotent per grant + external id; retract
+  = status, nothing deleted). Coded lab / vital / biomarker statements are
+  derived into `clinical_records` (`source = chat-statement`, `extracted_by =
+  assistant:<client kind>`, unverified `said_in_chat` until a person confirms
+  on the statement) and `chat_store.rebuild` re-derives them at any time; a
+  printed value of the same code on a day of its span always wins. Exported
+  (text decrypted, hashes never) and erased with the patient.
 - **`authoritative_db`** (nothing else holds it): `patients`, `patient_context`,
   `patient_consents`, `curated_settings`, `calendar_sources` (the calendars the
   caregiver chose per patient and their Calendar API sync tokens, #1317; a
