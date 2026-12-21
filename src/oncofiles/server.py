@@ -4746,6 +4746,11 @@ async def readiness(request: Request) -> JSONResponse:
         from oncofiles.ratelimit import trusted_proxies_status
 
         result["trusted_proxies"] = trusted_proxies_status()
+        # #1555: the DCR and sign-up daily budgets (caps, last window counts,
+        # refusals, an 80 % alert flag). In-memory counts, no DB call.
+        from oncofiles import capacity_limits
+
+        result["capacity"] = capacity_limits.status()
         # #1021: local-model lanes (interactive first): per-lane active/waiting,
         # wait p50/p95, interactive turns per hour. In-memory counts, no DB.
         # #1162: ``models`` per routed model (its lanes + routed_fallbacks) and
@@ -7551,12 +7556,28 @@ async def api_create_patient(request: Request) -> JSONResponse:
             cap = await _patient_cap_refusal(db_inst, session_email, creator_is_admin)
             if cap is not None:
                 return cap
-            created = await db_inst.insert_patient(
-                patient,
-                consent_version=patient_consent.CONSENT_VERSION,
-                consent_caller_hash=caller_email_hash(_get_dashboard_email(request) or ""),
-                consent_by_admin=caller_is_admin,
+            # #1555: the global daily sign-up budget (off while unset); an
+            # invitee or an admin may use the reserved slice.
+            from oncofiles import capacity_limits, onboarding_gate
+
+            limit = capacity_limits.signup_limit(
+                reserved=creator_is_admin or onboarding_gate.is_invitee(session_email)
             )
+            try:
+                created = await db_inst.insert_patient(
+                    patient,
+                    consent_version=patient_consent.CONSENT_VERSION,
+                    consent_caller_hash=caller_email_hash(_get_dashboard_email(request) or ""),
+                    consent_by_admin=caller_is_admin,
+                    signup_limit=limit,
+                )
+            except capacity_limits.SignupCapacityError:
+                logger.info("patient create: refused reason=signup_capacity")
+                return JSONResponse(
+                    capacity_limits.signup_refusal_payload(),
+                    status_code=429,
+                    headers={"Retry-After": "3600"},
+                )
         # No bearer token is minted here (#824): tokens are opt-in via
         # /api/patient-tokens. NB: `created.patient_id` is the UUID; the
         # request-body `patient_id` is the slug.

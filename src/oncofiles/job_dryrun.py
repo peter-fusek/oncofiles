@@ -10,7 +10,9 @@ a copy of the data directory)::
 
 One subcommand per job (``memory_check`` touches no DB and has none).
 ``oauth_token_cleanup`` (the MCP OAuth token cleanup loop) needs no data
-directory and no option, nor does ``chat_history_retention`` (the #1022
+directory and no option, nor does ``oauth_client_gc`` (#1555: token-less
+DCR client rows older than 24 h; a count for the maintainer's lifecycle
+decision, no job deletes them), nor does ``chat_history_retention`` (the #1022
 chat history loop: rows it would move to the trash and purge with
 ``CHAT_RETENTION_MODE=on``) or ``adoption_retention`` (the #709 loop:
 raw ``activity_log`` rows past 180 days and ``usage_daily`` rollups past 13
@@ -39,7 +41,8 @@ quarantine files live under ``<data-dir>/quarantine``. Guarantees, like ``oncofi
   SMTP call is possible.
 * **The production predicates.** The SQL is ``oncofiles.holding_sql`` /
   ``oncofiles.inbound_sql`` / ``oncofiles.access_log_sql`` /
-  ``oncofiles.oauth_cleanup_sql`` / ``oncofiles.chat_retention_sql`` /
+  ``oncofiles.oauth_cleanup_sql`` / ``oncofiles.oauth_client_sql`` /
+  ``oncofiles.chat_retention_sql`` /
   ``oncofiles.adoption_sql``, the very
   statements the ``database`` helpers run for the jobs (and the purge's own
   path checks, ``purge_plan``), and the limits are the jobs' own constants,
@@ -705,6 +708,43 @@ def dry_adoption_retention(conn: sqlite3.Connection, *, now: datetime, **_opts) 
     }
 
 
+# ── oauth_client_gc (#1555, count only: no job deletes these rows yet) ──
+
+
+def dry_oauth_client_gc(conn: sqlite3.Connection, *, now: datetime, **_opts) -> dict:
+    """``mcp_oauth_clients`` rows older than the grace with no row in
+    ``mcp_oauth_tokens`` (``oncofiles.oauth_client_sql.TOKENLESS_WHERE``), the
+    candidates a future GC would remove once the maintainer approves a
+    lifecycle rule (#1555), plus the rows registered in the last 24 h (the
+    window ``DCR_REGISTRATION_DAILY_MAX`` counts). Counts only: never a client
+    id, name or redirect URI. Nothing runs that deletes them today."""
+    from oncofiles import oauth_client_sql as q
+
+    total = _count(conn, "SELECT COUNT(*) FROM mcp_oauth_clients")
+    tokenless = _count(
+        conn,
+        f"SELECT COUNT(*) FROM mcp_oauth_clients WHERE {q.TOKENLESS_WHERE}",
+        (q.gc_cutoff(now),),
+    )
+    with_tokens = _count(
+        conn,
+        "SELECT COUNT(*) FROM mcp_oauth_clients c WHERE EXISTS "
+        "(SELECT 1 FROM mcp_oauth_tokens t WHERE t.client_id = c.client_id)",
+    )
+    return {
+        "grace_hours": q.TOKENLESS_GRACE_S // 3600,
+        "gc_implemented": False,
+        "clients_total": total,
+        "would_count_tokenless": tokenless,
+        "clients_with_tokens": with_tokens,
+        "registered_last_24h": _count(
+            conn,
+            f"SELECT COUNT(*) FROM mcp_oauth_clients WHERE {q.REGISTERED_SINCE_WHERE}",
+            (q.window_start(now),),
+        ),
+    }
+
+
 # job name -> counting function (conn, now=, data_dir=, **options) -> dict
 JOBS: dict[str, Callable[..., dict]] = {
     "adoption_retention": dry_adoption_retention,
@@ -712,6 +752,7 @@ JOBS: dict[str, Callable[..., dict]] = {
     "holding_move": dry_holding_move,
     "inbound_maintenance": dry_inbound_maintenance,
     "dashboard_access_log_retention": dry_access_log_retention,
+    "oauth_client_gc": dry_oauth_client_gc,
     "oauth_token_cleanup": dry_oauth_token_cleanup,
 }
 
