@@ -83,8 +83,20 @@ INDEX_ENGINE = "curated-sidecar"
 # v38: a sidecar's ``exclude_extract`` is kept and stops the rule parsers too;
 #      with CURATED_TYPED_TEXT_UNVERIFIED on, facts of a typed text source are
 #      unverified ``typed_text`` (#1554)
-INDEX_VERSION = 38
+# v39: a text source indexed as its own text reads only the descriptive keys
+#      of TEXT_SOURCE_FRONT_KEYS from its front matter; engine, review state
+#      and journals come from a sidecar file only
+INDEX_VERSION = 39
 TEXT_SOURCE_EXTS = {"md", "txt", "csv", "json"}
+# The only front-matter keys read from a text source's OWN text: its date,
+# the opt-out from extraction, and a request for a person's attention
+# (``review_needed: true`` with its reason codes can only hold a row back,
+# never clear it). Everything else in a sidecar's front matter is pipeline
+# state (engine, review override, journals, classifier fields) and is read
+# from a sidecar file only; a text source's own lines are its author's.
+TEXT_SOURCE_FRONT_KEYS = (
+    "doc_date", PRECISION_KEY, "exclude_extract", "review_needed", "review_reasons",
+)  # fmt: skip
 MAX_TEXT_SOURCE_BYTES = 512 * 1024
 _PAGE_RE = re.compile(r"^<!-- page (\d+) -->\s*$", re.M)
 _DATE_PREFIX_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})[-_]")
@@ -496,7 +508,9 @@ def scan(
                 else:
                     text = drive.download(item.id).decode("utf-8", errors="replace")
                     front, pages = parse_sidecar(text)
-                    _apply_sidecar(rec, front, pages, text)
+                    own = {k: front[k] for k in TEXT_SOURCE_FRONT_KEYS if k in front}
+                    # no sidecar text: no journal and no override is read
+                    _apply_sidecar(rec, own, pages)
                     rec.metadata["text_source"] = True
             if rec.doc_month:
                 # #919: month precision: no fake day in document_date (facts,
