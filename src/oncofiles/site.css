@@ -401,7 +401,7 @@ ol.ans li::before { content: counter(q) "."; position: absolute; left: 0; top: 0
 .cw-warm .m-ai { font-size: 15px; }
 .cw-warm .cw-composer { margin: 8px 10px 4px; border-radius: 22px; }
 .home-ind { width: 134px; height: 5px; border-radius: 3px; background: #1c1c1e; margin: 12px auto 9px; }
-.dev-note { text-align: center; color: #b8b8bd; font: 11px/1.2 -apple-system, sans-serif; margin: 9px 0 0; max-width: none; }
+.cw .dev-note { text-align: center; color: #b8b8bd; font: 11px/1.2 -apple-system, sans-serif; margin: 9px 0 0; max-width: none; }
 .dev-note .cw-note { margin: 0; }
 @media (max-width: 760px) { .win-cols { grid-template-columns: minmax(0, 1fr); } .win-side { display: none; } }
 @media (max-width: 420px) {
@@ -548,7 +548,7 @@ dl.facts dd { color: var(--ink-2); font-size: 0.97rem; }
 @media (min-width: 760px) { .prov { grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr); align-items: start; gap: 0; } }
 .sheet { background: var(--paper); color: var(--paper-ink); padding: 26px 24px 32px; border-radius: 2px; box-shadow: var(--lift); font: 400 12.5px/1.5 var(--num); font-variant-numeric: tabular-nums; position: relative; overflow: hidden; }
 .sheet .ln { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 8px; padding: 1px 4px; margin: 0 -4px; border-radius: 2px; transition: background-color 0.25s; }
-.sheet .no { color: #6f6a5e; font-size: 10.5px; text-align: right; padding-top: 1px; }
+.sheet .no { color: #57534a; font-size: 10.5px; text-align: right; padding-top: 1px; }
 .sheet .cells { display: grid; grid-template-columns: 1fr 0.7fr 0.8fr 1fr; gap: 6px; }
 .sheet .cells span:nth-child(2) { text-align: right; padding-right: 10px; font-weight: 600; }
 .sheet .k-head { font: 14.5px Georgia, 'Times New Roman', serif; padding-bottom: 6px; margin-bottom: 4px; border-bottom: 1.5px solid #2c3036; }
@@ -580,14 +580,13 @@ dl.facts dd { color: var(--ink-2); font-size: 0.97rem; }
 .puzzle { margin: 40px auto 0; max-width: 940px; display: grid; gap: 26px; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, 1fr); grid-template-areas: ". chat ." "docs core std" ". hosp ."; align-items: stretch; }
 .pz { position: relative; border-radius: 14px; padding: 18px 18px 16px; border: 2px solid var(--pz-c); background: var(--pz-bg); min-width: 0; }
 .pz h4 { margin: 0 0 6px; }
+.pz h3, .pz h4 { color: var(--ink); }
 .pz p { margin: 0; color: var(--ink-2); font-size: 0.92rem; line-height: 1.45; }
 .pz::after { content: ''; position: absolute; width: 26px; height: 26px; border-radius: 50%; background: inherit; border: 2px solid var(--pz-c); z-index: 1; }
 .pz-chat { grid-area: chat; --pz-c: #ff4646; --pz-bg: #fff0f0; }
 .pz-docs { grid-area: docs; --pz-c: #2ab8b8; --pz-bg: #e9fbfb; }
 .pz-std { grid-area: std; --pz-c: #f0a868; --pz-bg: #fff4ea; }
 /* The three live pieces keep their light tint in every theme: fixed dark inks */
-.pz-chat h4, .pz-docs h4, .pz-std h4 { color: #000059; }
-.pz-chat p, .pz-docs p, .pz-std p { color: #475569; }
 .pz-hosp { grid-area: hosp; --pz-c: var(--ink-3); --pz-bg: var(--bg); border-style: dashed; }
 .pz-hosp::after { border-style: dashed; }
 .pz-chat::after { left: calc(50% - 13px); bottom: -27px; clip-path: inset(50% 0 0 0); }
@@ -596,8 +595,7 @@ dl.facts dd { color: var(--ink-2); font-size: 0.97rem; }
 .pz-std::after { top: calc(50% - 13px); left: -27px; clip-path: inset(0 50% 0 0); }
 .pz-core { grid-area: core; --pz-c: var(--turq-dark); background: #000059; color: #ffffff; display: flex; flex-direction: column; justify-content: center; text-align: center; }
 .pz-core::after { display: none; }
-.pz-core h4 { font: 700 1.8rem/1.1 var(--display); letter-spacing: -0.03em; color: #ffffff; }
-.pz-core p { color: #d6dcf0; }
+.pz-core h4 { font: 700 1.8rem/1.1 var(--display); letter-spacing: -0.03em; }
 .pz-chip { display: inline-block; margin-left: 6px; font-size: 0.75rem; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; color: var(--ink-3); vertical-align: 1px; }
 .vz-note { margin: 24px auto 0; max-width: none; font-size: 0.95rem; text-align: center; }
 @media (max-width: 760px) {
@@ -904,7 +902,6 @@ html:not(.js) .nav-links .panel-cta, html:not(.js) .nav-sep, html:not(.js) .nav-
 .dev-links a { display: inline-flex; min-height: 44px; align-items: center; font-weight: 700; }
 .legal-row { padding: 18px 0 0; border-top: 1px solid var(--rule); }
 .founder { margin: 6px 0 24px; }
-.founder .pending { display: inline-block; margin-left: 6px; font-size: 0.8rem; padding: 1px 8px; border: 1px dashed var(--warn); border-radius: 999px; color: var(--warn); }
 .q-h { font-size: clamp(1.15rem, 2vw, 1.4rem); margin: 18px 0 8px; }
 .sub-sec .voices { display: grid; gap: 18px; margin-top: 22px; }
 @media (min-width: 760px) { .sub-sec .voices { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; } }
@@ -1003,3 +1000,17 @@ html:not(.js) .nav-links .panel-cta, html:not(.js) .nav-sep, html:not(.js) .nav-
   .legend { font-size: 0.9rem; }
 }
 .prov-fig { margin: 0; }
+
+/* Contrast (#1593): a surface whose colour is fixed (light mock cards, the navy
+   puzzle core) carries its own text tokens, so generic rules such as
+   `.sub-sec p { color: var(--ink-2) }` and `h3 { color: var(--ink) }` resolve
+   to colours that pass WCAG AA on it in both colour schemes. */
+.art-mock, .phone-screen, .pz-chat, .pz-docs, .pz-std {
+  --ink: #000059; --ink-2: #475569; --ink-3: #5b6b82;
+  --rule: #e2e8f0; --rule-2: #cbd5e1; --link: #000059;
+}
+.pz-core {
+  --ink: #ffffff; --ink-2: #d6dcf0; --ink-3: #aab4d8;
+  --rule: #26267e; --rule-2: #3a3a94; --link: #ffffff;
+}
+.cw .dev-note .cw-note { color: inherit; }
