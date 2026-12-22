@@ -3,7 +3,7 @@
 of memory when decoded, a "decompression bomb"). Stdlib only.
 
 ``dimensions(data)`` returns ``(width, height)`` for PNG, JPEG, GIF, BMP,
-TIFF and WebP, else None (unknown format or an unreadable header). Callers
+TIFF, WebP and HEIC/HEIF, else None (unknown format or an unreadable header). Callers
 refuse an image whose pixel count is unknown or above their limit.
 """
 
@@ -106,9 +106,75 @@ def _webp(data: bytes):
     return None
 
 
+# HEIC / HEIF (ISO base media): ``ftyp`` with a HEIF brand, then the image
+# sizes in ``meta`` / ``iprp`` / ``ipco`` / ``ispe`` (#1618). Reads are bounded:
+# a fixed number of boxes per level, only that one path, and the LARGEST
+# declared size wins (a grid image lists its tiles and the full canvas).
+_HEIF_BRANDS = {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1", b"heif"}
+_HEIF_MAX_BOXES = 64  # per level
+_HEIF_MAX_SIZES = 64  # ispe boxes considered
+
+
+def _iso_boxes(data: bytes, start: int, end: int):
+    """(type, payload start, payload end) of the boxes in data[start:end];
+    stops at the first malformed box or after ``_HEIF_MAX_BOXES``."""
+    pos, seen = start, 0
+    while pos + 8 <= end and seen < _HEIF_MAX_BOXES:
+        size, kind = struct.unpack(">I4s", data[pos : pos + 8])
+        head = 8
+        if size == 1:
+            if pos + 16 > end:
+                return
+            (size,) = struct.unpack(">Q", data[pos + 8 : pos + 16])
+            head = 16
+        elif size == 0:
+            size = end - pos
+        if size < head or pos + size > end:
+            return
+        yield kind, pos + head, pos + size
+        pos += size
+        seen += 1
+
+
+def _heif(data: bytes):
+    end = len(data)
+    boxes = _iso_boxes(data, 0, end)
+    first = next(boxes, None)
+    if first is None or first[0] != b"ftyp":
+        return None
+    _kind, fs, fe = first
+    brands = {data[i : i + 4] for i in range(fs, fe - 3, 4) if i != fs + 4}
+    if not brands & _HEIF_BRANDS:
+        return None
+    best = None
+    seen = 0
+    for kind, ms, me in boxes:
+        if kind != b"meta":
+            continue
+        for sub, ps, pe in _iso_boxes(data, ms + 4, me):  # meta is a full box
+            if sub != b"iprp":
+                continue
+            for prop, cs, ce in _iso_boxes(data, ps, pe):
+                if prop != b"ipco":
+                    continue
+                for item, ss, se in _iso_boxes(data, cs, ce):
+                    if item != b"ispe" or se - ss < 12:
+                        continue
+                    seen += 1
+                    if seen > _HEIF_MAX_SIZES:
+                        return None
+                    width, height = struct.unpack(">II", data[ss + 4 : ss + 12])
+                    if not width or not height:
+                        return None
+                    if best is None or width * height > best[0] * best[1]:
+                        best = (width, height)
+        break  # one meta box (the file-level one)
+    return best
+
+
 def dimensions(data: bytes) -> tuple[int, int] | None:
     """(width, height) from the header, or None when unknown."""
-    for reader in (_png, _jpeg, _gif, _bmp, _tiff, _webp):
+    for reader in (_png, _jpeg, _gif, _bmp, _tiff, _webp, _heif):
         try:
             size = reader(data)
         except (struct.error, IndexError):

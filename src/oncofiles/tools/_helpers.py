@@ -774,7 +774,8 @@ async def _try_download(
                 )
             return await _served(doc, content_bytes)
         except Exception as e:
-            return False, [f"[GDrive download also failed: {e}]"], None
+            # #1618: the exception class only, never its text
+            return False, [f"[GDrive download also failed: {type(e).__name__}]"], None
 
     if not doc.gdrive_id:
         return False, ["[Not downloadable. No gdrive_id for fallback — see #35]"], None

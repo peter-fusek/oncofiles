@@ -249,7 +249,7 @@ def gmail_prefix(caregiver_email: str | None) -> str:
     if not at or domain != GMAIL_DOMAIN:
         return ""
     local = local.split("+", 1)[0]
-    if not _GMAIL_LOCAL_RE.match(local):
+    if not _GMAIL_LOCAL_RE.fullmatch(local):
         return ""
     return local
 
@@ -274,7 +274,7 @@ def token_from_address(address: str) -> str | None:
     local = local.split("+", 1)[0].lower()
     candidate = local.rsplit("-", 1)[-1]
     candidate = candidate.translate(str.maketrans({"o": "0", "i": "1", "l": "1"}))
-    return candidate if _TOKEN_RE.match(candidate) else None
+    return candidate if _TOKEN_RE.fullmatch(candidate) else None
 
 
 def _utcnow() -> datetime:
@@ -902,7 +902,7 @@ def _authserv_ids(headers: dict[str, list[str]]) -> tuple[Counter, int]:
     invalid = 0
     for line in headers.get("authentication-results", []):
         candidate = line.partition(";")[0].strip().lower()
-        if _HOSTNAME_RE.match(candidate):
+        if _HOSTNAME_RE.fullmatch(candidate):
             hosts[candidate] += 1
         else:
             invalid += 1
@@ -1049,7 +1049,7 @@ def _valid_names(names) -> list[str]:
     out: list[str] = []
     seen: set[str] = set()
     for name in names:
-        if not isinstance(name, str) or not FIELD_NAME_RE.match(name):
+        if not isinstance(name, str) or not FIELD_NAME_RE.fullmatch(name):
             _state.field_stats["invalid_names"] += 1
             continue
         if name in seen:
@@ -1177,7 +1177,7 @@ def _brevo_fetcher(token: str, api_key: str, limit: int):
         # security review 2026-12-15: checked again here, not only at parse
         # time (a token with "../" would be normalised by httpx into another
         # Brevo API path, sent with our api-key)
-        if not _DOWNLOAD_TOKEN_RE.match(token or ""):
+        if not _DOWNLOAD_TOKEN_RE.fullmatch(token or ""):
             return None
         url = BREVO_ATTACHMENT_URL.format(token=token)
         try:
@@ -1227,7 +1227,7 @@ def parse_brevo_item(item: dict) -> InboundMessage:
         if not isinstance(att, dict):
             continue
         token = str(att.get("DownloadToken") or "")
-        if not _DOWNLOAD_TOKEN_RE.match(token):
+        if not _DOWNLOAD_TOKEN_RE.fullmatch(token):
             skips["fetch_failed"] += 1
             continue
         try:
@@ -1264,7 +1264,7 @@ def parse_brevo_item(item: dict) -> InboundMessage:
     ctype = first("content-type").lower()
     sender = _mailbox(item.get("From"))
     eml_ref = str(item.get("EMLDownloadToken") or "")
-    if not _DOWNLOAD_TOKEN_RE.match(eml_ref):
+    if not _DOWNLOAD_TOKEN_RE.fullmatch(eml_ref):
         eml_ref = ""
     uuids = item.get("Uuid")
     delivery = uuids[0] if isinstance(uuids, list) and uuids else uuids
@@ -1280,7 +1280,7 @@ def parse_brevo_item(item: dict) -> InboundMessage:
         auth_mode="dkim",
         eml_ref=eml_ref,
         dkim_prefilter=payload_prefilter(headers.get("dkim-signature") or [], sender) or "",
-        delivery_id=delivery if _DELIVERY_ID_RE.match(delivery) else "",
+        delivery_id=delivery if _DELIVERY_ID_RE.fullmatch(delivery) else "",
         message_id=str(item.get("MessageId") or "").strip(),
         auto_submitted=first("auto-submitted"),
         precedence=first("precedence"),

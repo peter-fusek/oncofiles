@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 from oncofiles.config import DOC_QUERY_LIMIT
 from oncofiles.database import Database
-from oncofiles.files_api import FilesClient
+from oncofiles.files_api import FilesClient, name_len
 from oncofiles.gdrive_client import GDriveClient
 
 logger = logging.getLogger(__name__)
@@ -120,7 +120,7 @@ async def backfill_multi_document_splits(
                 logger.info(
                     "backfill_splits: doc %d (%s) has %d sub-documents",
                     doc.id,
-                    doc.filename,
+                    name_len(doc.filename),
                     len(sub_docs),
                 )
 
@@ -347,7 +347,7 @@ async def backfill_ai_classification(
                 logger.info(
                     "backfill_ai: doc %d (%s) — %s",
                     doc.id,
-                    doc.filename,
+                    name_len(doc.filename),
                     change["updates"],
                 )
 

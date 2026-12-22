@@ -15,12 +15,15 @@ venv/
 
 # Environment
 .env
+.env.*
+!.env.example
 credentials.json
 token.json
 *-sa-key.json
 
 # Local data
 data/
+*.db
 
 # IDE
 .vscode/

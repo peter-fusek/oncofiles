@@ -123,12 +123,14 @@ class FilesClient:
         """Upload a file and return its metadata."""
         sanitized = _sanitize_filename(filename)
         if sanitized != filename:
-            logger.info("Sanitized filename for upload: %r -> %r", filename, sanitized)
+            logger.info(
+                "Sanitized filename for upload: %s -> %s", name_len(filename), name_len(sanitized)
+            )
         filename = sanitized
         if len(filename) > 255:
             _, _, ext = filename.rpartition(".")
             filename = filename[: 255 - len(ext) - 1] + "." + ext if ext else filename[:255]
-            logger.warning("Truncated filename to 255 chars: %s...", filename[:50])
+            logger.warning("Truncated filename to 255 chars (%s)", name_len(filename))
         if mime_type is None:
             mime_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
         return self._guarded().beta.files.upload(file=(filename, file, mime_type))

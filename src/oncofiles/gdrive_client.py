@@ -18,6 +18,14 @@ from oncofiles.google_service import PerThreadServiceMixin, ThreadServices
 
 logger = logging.getLogger(__name__)
 
+
+def _name_len(name: str | None) -> str:
+    """Log stand-in for a file or folder name (#1618): its length only."""
+    from oncofiles.files_api import name_len  # imported on use: keeps this module light
+
+    return name_len(name)
+
+
 SCOPES = ["https://www.googleapis.com/auth/drive"]
 
 # Retry status codes for transient GDrive API failures
@@ -376,7 +384,7 @@ class GDriveClient(PerThreadServiceMixin):
             )
             .execute()
         )
-        logger.info("Uploaded %s to GDrive: %s", filename, result.get("id"))
+        logger.info("Uploaded %s to GDrive: %s", _name_len(filename), result.get("id"))
         self._auto_share(result["id"])
         return result
 
@@ -534,7 +542,7 @@ class GDriveClient(PerThreadServiceMixin):
             "parents": [parent_id],
         }
         result = self._service.files().create(body=file_metadata, fields="id").execute()
-        logger.info("Created folder '%s' in %s: %s", name, parent_id, result["id"])
+        logger.info("Created GDrive folder %s", result["id"])
         self._auto_share(result["id"])
         return result["id"]
 
@@ -680,9 +688,9 @@ class GDriveClient(PerThreadServiceMixin):
             .execute()
         )
         logger.info(
-            "Created GDrive shortcut %s → '%s' (target=%s, parent=%s)",
+            "Created GDrive shortcut %s → %s (target=%s, parent=%s)",
             result.get("id"),
-            name,
+            _name_len(name),
             target_file_id,
             parent_folder_id,
         )
@@ -711,7 +719,9 @@ class GDriveClient(PerThreadServiceMixin):
             )
             .execute()
         )
-        logger.info("Copied GDrive file %s → %s (%s)", file_id, result.get("id"), new_name)
+        logger.info(
+            "Copied GDrive file %s → %s (%s)", file_id, result.get("id"), _name_len(new_name)
+        )
         self._auto_share(result["id"])
         return result
 
@@ -724,7 +734,7 @@ class GDriveClient(PerThreadServiceMixin):
             body={"name": new_name},
             fields="id, name",
         ).execute()
-        logger.info("Renamed GDrive file %s → '%s'", file_id, new_name)
+        logger.info("Renamed GDrive file %s → %s", file_id, _name_len(new_name))
 
     @_retry_on_transient
     def trash_file(self, file_id: str) -> None:

@@ -1334,7 +1334,7 @@ async def resolve_link(db, token: str) -> dict | None:
     None. Reads only. A caregiver change also voids the patient's outstanding
     tokens when it is written (``db.update_patient``); this check is the
     second layer for any other path."""
-    if not configured() or not isinstance(token, str) or not _TOKEN_RE.match(token):
+    if not configured() or not isinstance(token, str) or not _TOKEN_RE.fullmatch(token):
         return None
     row = await db.find_quarantine_token(token_hash(token))
     if row is None or row["used_at"] or row["state"] != "pending":
@@ -1386,7 +1386,7 @@ async def act_on_link(db, token: str, csrf: str) -> str:
     one neutral answer)."""
     from oncofiles.secrets_keys import caller_email_hash
 
-    if not configured() or not isinstance(token, str) or not _TOKEN_RE.match(token):
+    if not configured() or not isinstance(token, str) or not _TOKEN_RE.fullmatch(token):
         return "invalid"
     if not isinstance(csrf, str) or not hmac.compare_digest(csrf_for(token), csrf):
         return "invalid"

@@ -457,6 +457,8 @@ def _trak(buf: bytes, s: int, e: int, info: ContainerInfo) -> None:
     if handler != b"vide" or tkhd is None or info.width:
         return
     ps, pe = tkhd
+    if pe - ps < 1:  # empty tkhd (#1618): unreadable dimensions, fail closed
+        return
     version = buf[ps]
     matrix_at = ps + (52 if version == 1 else 40)
     if matrix_at + 36 + 8 > pe:

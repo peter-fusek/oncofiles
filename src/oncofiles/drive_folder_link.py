@@ -226,7 +226,16 @@ async def connect_folder(
             return FolderLinkOutcome(
                 "not_found", 404, {"error": f"Folder '{folder_id}' not found. Check the ID."}
             )
-        return FolderLinkOutcome("no_access", 400, {"error": f"Cannot access folder: {exc}"})
+        # #1618: a fixed text, a reason code and the exception class, never its text
+        return FolderLinkOutcome(
+            "no_access",
+            400,
+            {
+                "error": "Cannot access folder. Check the ID and its sharing.",
+                "code": "folder_not_accessible",
+                "error_type": type(exc).__name__,
+            },
+        )
 
     # #835: isolation guard, fails closed. A folder is not connected when a
     # subfolder is another patient's curated folder, when it has too many

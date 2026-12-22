@@ -89,6 +89,11 @@ def _agent_user() -> str:
 # activity_log ``actor`` of the review tools (#1388): an MCP call is made by an
 # AI assistant on the signed-in person's behalf
 ACTOR_VIA_ASSISTANT = "via_assistant"
+# #1618: the fixed hint of an ``invalid_input`` answer (the exception text is never sent)
+INVALID_INPUT_HINT = (
+    "Check the arguments: a correction needs a reason and one of value_num or value_text "
+    "(not both), unit or occurred_at (an ISO date)."
+)
 _CLIENT_KINDS = ("claude", "chatgpt", "loopback", "bearer", "stdio", "other")  # usage.CLIENT_KINDS
 
 
@@ -189,7 +194,15 @@ async def _run(ctx, tool: str, fact_id, patient_slug, action, *, human_only=Fals
     except ValueError as exc:
         await _log(ctx, db, pid=pid, tool=tool, inputs=inputs, outputs={"error": "invalid"},
                    status="error", started=started, channel=channel)  # fmt: skip
-        return json.dumps({"error": "invalid_input", "detail": str(exc), "fact_id": fact_id})
+        # #1618: a fixed hint and the exception class, never the exception text
+        return json.dumps(
+            {
+                "error": "invalid_input",
+                "error_type": type(exc).__name__,
+                "detail": INVALID_INPUT_HINT,
+                "fact_id": fact_id,
+            }
+        )
     status = result["status"]
     fact = result.get("fact")
     drive_journal = await _journal(db, pid, result, agent)

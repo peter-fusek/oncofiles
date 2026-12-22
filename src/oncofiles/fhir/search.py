@@ -74,19 +74,41 @@ _CODE_ELEMENT = {
 }
 
 
+# FHIR issue code -> oncofiles reason code (mcp_errors.REASONS), #1618
+SEARCH_REASONS = {
+    "invalid": "invalid_input",
+    "not-supported": "invalid_request",
+    "not-found": "not_found",
+    "security": "patient_slug_required",
+}
+REASON_SYSTEM = "urn:oncofiles:reason"
+
+
 class SearchError(ValueError):
-    """A bad request: unknown type, parameter or token. Rendered as OperationOutcome."""
+    """A bad request: unknown type, parameter or token. Rendered as OperationOutcome.
+
+    ``diagnostics`` is the message written here in ``fhir/search.py`` (never the
+    text of another exception); ``reason`` is its reason code."""
 
     def __init__(self, message: str, code: str = "invalid"):
         super().__init__(message)
         self.code = code
+        self.diagnostics = message
+        self.reason = SEARCH_REASONS.get(code, "invalid_request")
 
 
-def operation_outcome(message: str, code: str = "invalid", severity: str = "error") -> dict:
-    return {
-        "resourceType": "OperationOutcome",
-        "issue": [{"severity": severity, "code": code, "diagnostics": message}],
-    }
+def operation_outcome(
+    message: str, code: str = "invalid", severity: str = "error", reason: str | None = None
+) -> dict:
+    issue: dict = {"severity": severity, "code": code, "diagnostics": message}
+    if reason:
+        issue["details"] = {"coding": [{"system": REASON_SYSTEM, "code": reason}]}
+    return {"resourceType": "OperationOutcome", "issue": [issue]}
+
+
+def search_error_outcome(exc: SearchError) -> dict:
+    """OperationOutcome of a SearchError: its own diagnostics and reason code."""
+    return operation_outcome(exc.diagnostics, exc.code, reason=exc.reason)
 
 
 def _now() -> str:
