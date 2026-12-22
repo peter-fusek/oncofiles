@@ -61,8 +61,12 @@ async def test_demo_has_canonical_description_and_social_tags():
     assert '<link rel="canonical" href="https://oncofiles.com/demo">' in html
     assert '<link rel="alternate" hreflang="sk" href="https://oncofiles.com/demo">' in html
     assert '<link rel="alternate" hreflang="en" href="https://oncofiles.com/demo?lang=en">' in html
-    desc = re.search(r'<meta name="description" content="([^"]+)">', html)
+    desc = re.search(r'<meta name="description" content="([^"]+)"([^>]*)>', html)
     assert desc and len(desc.group(1)) > 50
+    # #1591: the English host renders the English twin, never the Slovak text
+    twins = dict(re.findall(r'data-(sk|en)="([^"]+)"', desc.group(2)))
+    assert twins["sk"] == desc.group(1) and "Zdravomat" in twins["sk"]
+    assert twins["en"].startswith("Demo of Oncofiles") and "Zdravomat" not in twins["en"]
     for prop in ("og:title", "og:description", "og:url", "og:image", "og:type"):
         assert f'<meta property="{prop}"' in html, prop
     assert '<meta property="og:url" content="https://oncofiles.com/demo">' in html

@@ -16,6 +16,7 @@ import pytest
 
 from oncofiles import builders_docs
 from oncofiles.human_only import live_actions
+from oncofiles.mcp_reference import user_tool_count
 from oncofiles.site_lang import EN, PAGE_BY_KEY, SK
 from oncofiles.tool_surface import USER_TOOLS
 from tests.test_redirect_location import production_http_app
@@ -124,7 +125,8 @@ def test_generated_parts_follow_the_code(lang):
     from oncofiles.tools.clinical_facts import FEED_DEFAULT_LIMIT, FEED_MAX_LIMIT
 
     md = builders_docs.markdown(lang)
-    assert f" {len(USER_TOOLS)} " in md
+    # #1591: the count a caller sees before sign-in
+    assert f" {user_tool_count()} " in md and f" {len(USER_TOOLS)} " not in md
     for action in live_actions():
         assert f"| {getattr(action, lang)} |" in md
     assert "cell" not in md.lower().replace("excel", "")
@@ -167,8 +169,8 @@ async def test_llms_txt_lists_the_page_and_counts_user_tools(monkeypatch, off): 
     assert "https://oncofiles.com/docs/builders.md" in en
     assert "https://zdravomat.sk/dokumentacia/pre-tvorcov" in sk
     assert "docs/mcp-reference.md" in en and "docs/mcp-reference.md" in sk
-    assert f"It provides {len(USER_TOOLS)} tools" in en
-    assert f"poskytuje {len(USER_TOOLS)}\n" in sk
+    assert f"It provides {user_tool_count()} tools" in en
+    assert f"poskytuje {user_tool_count()}\n" in sk
 
 
 def test_not_in_the_landing_navigation():

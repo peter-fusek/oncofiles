@@ -350,18 +350,18 @@ def _health_facts_visible() -> bool:
 
 
 # #1560: the health-facts tools; their gate also sees the verified caller (the
-# account allowlist) and keeps them out of the anonymous catalogue
-FEATURE_GATED_TOOLS.update(
+# account allowlist) and keeps them out of the anonymous catalogue.
+# #1591: so they are never among the tools a caller is shown before sign-in;
+# public copy counts the catalogue without them (``mcp_reference``).
+SIGNED_IN_ONLY_TOOLS: frozenset[str] = frozenset(
     {
-        name: _health_facts_visible
-        for name in (
-            "health_facts_preview",
-            "health_facts_save",
-            "health_record_summary",
-            "health_facts_retract",
-        )
+        "health_facts_preview",
+        "health_facts_save",
+        "health_record_summary",
+        "health_facts_retract",
     }
 )
+FEATURE_GATED_TOOLS.update(dict.fromkeys(sorted(SIGNED_IN_ONLY_TOOLS), _health_facts_visible))
 
 
 def feature_hidden(name: str) -> bool:

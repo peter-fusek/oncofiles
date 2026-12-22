@@ -100,8 +100,31 @@ async def test_llms_texts_render_the_shared_guide():
         assert line in en
     for line in cg.llms_lines("sk"):
         assert line in sk
-    assert cg.CLAUDE_CODE_CMD in en and cg.CLAUDE_CODE_CMD in sk
-    assert cg.CHATGPT_PATH["en"] in en and cg.CHATGPT_PATH["sk"] in sk
+    assert cg.CLAUDE_CODE_CMD in en and cg.CHATGPT_PATH["en"] in en
+    assert cg.CHATGPT_PATH["sk"] in sk
+    # #1591: the Slovak file names the Slovak connector address and command
+    assert cg.SK_CLAUDE_CODE_CMD == (
+        "claude mcp add --transport http zdravomat https://zdravomat.sk/mcp"
+    )
+    assert cg.SK_CLAUDE_CODE_CMD in sk and cg.CLAUDE_CODE_CMD not in sk
+    assert f"Adresa konektora (streamable-http): {cg.SK_MCP_URL}" in sk
+    assert f"Remote MCP server URL\n  {cg.SK_MCP_URL}," in sk
+
+
+async def test_llms_texts_do_not_contradict_themselves_about_chatgpt():
+    """#1591: the files said ChatGPT is coming soon and then listed it among
+    the clients that sign in today. The ChatGPT steps are labelled as planned,
+    after the working clients."""
+    en, sk = await _llms()
+    assert "ChatGPT and Gemini CLI are marked coming soon" in en
+    assert "Claude.ai and Claude Code sign in with Google" in en
+    assert "Claude.ai, ChatGPT and Claude Code sign in" not in en
+    assert "- ChatGPT (coming soon, the connection is not re-verified yet; planned steps):" in en
+    assert en.index("- Claude Code:") < en.index("- ChatGPT (coming soon")
+    assert "Claude.ai a Claude Code sa prihlasujú cez Google" in sk
+    assert "Claude.ai, ChatGPT a Claude Code" not in sk
+    assert "- ChatGPT (pripravujeme, spojenie sme ešte znova neoverili; plánovaný postup):" in sk
+    assert not re.search(r"^- ChatGPT:", en + sk, flags=re.M)
 
 
 def test_share_link_instructions_use_the_shared_guide():

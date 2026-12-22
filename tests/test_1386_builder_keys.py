@@ -561,7 +561,9 @@ def test_dashboard_panel_rules():
 def test_demo_twin_has_no_secret():
     from oncofiles import demo_dashboard
 
-    twin = demo_dashboard.build([], "test")["builder_keys"]
+    # #1591: the twin is the switched-off answer unless the feature is on
+    assert demo_dashboard.build([], "test", features={})["builder_keys"] == {"enabled": False}
+    twin = demo_dashboard.build([], "test", features={"builder_keys": True})["builder_keys"]
     text = json.dumps(twin)
     assert "ofk_" not in text and "onco_" not in text
     assert twin["keys"] and twin["legacy_tokens"]

@@ -1,0 +1,431 @@
+# Release notes: the ONE source (#1592). Read and checked by oncofiles.releases.
+#
+# Rendered as /changelog (English, Oncofiles) and /novinky (Slovak, Zdravomat),
+# as Atom and JSON feeds, and as one pointer line in llms.txt / llms-sk.txt.
+#
+# Rules (tests/test_releases.py is the gate):
+# - Only status = "live" is published. Every other status (preview, flag_gated,
+#   personal_only, draft) stays in this file and reaches no page and no feed.
+# - A live entry says only what production already does AND what a public page
+#   already states: `claims` lists those pages (an English page path of
+#   site_lang.PAGES, or "/#anchor" on the landing).
+# - An entry that depends on a production switch names it in `flags` and, when
+#   live, carries `flag_confirmed = { on = <date>, by = "<who checked>" }`.
+# - `id` is "<date>-<slug>", never changes (page anchor and feed id).
+# - Entries are sorted newest first. Titles at most 90 characters, bodies plain
+#   text of one to three sentences (at most 600 characters): no links, no
+#   e-mail addresses, no markup. Links go into [[release.links]] (at most
+#   three, English page paths; the Slovak page maps them to its own pages).
+# - No names of people, no real values. An example value or date inside a text
+#   is invented and dated 2027 or later.
+# - `note` is for maintainers and is never published.
+
+schema = 1
+
+[[release]]
+id = "2026-12-21-connected-assistants"
+date = 2026-12-21
+status = "live"
+audience = ["patients", "builders"]
+claims = ["/privacy"]
+issues = [1557, 1562]
+title.en = "See which AI assistants can read your records, and disconnect them"
+title.sk = "Pozrite si, ktorí AI asistenti majú prístup k vašim záznamom, a odpojte ich"
+body.en = """The dashboard now lists every AI assistant connected to your account, with the day it was connected. You can disconnect one of them or all at once; a disconnected assistant can no longer read your records."""
+body.sk = """V prehľade teraz vidíte každého AI asistenta pripojeného k vášmu účtu, aj s dňom pripojenia. Odpojiť môžete jedného alebo všetkých naraz; odpojený asistent už vaše záznamy neprečíta."""
+
+[[release.links]]
+path = "/privacy"
+label.en = "What the privacy policy says about assistants"
+label.sk = "Čo o asistentoch hovoria zásady ochrany súkromia"
+
+[[release]]
+id = "2026-12-20-visit-brief"
+date = 2026-12-20
+status = "live"
+audience = ["patients", "builders"]
+claims = ["/#visit-brief"]
+issues = [1258]
+mcp_tools = ["visit_brief"]
+title.en = "Everything new since your last visit, on one page"
+title.sk = "Čo je nové od poslednej návštevy lekára, na jednej strane"
+body.en = """Before a check-up, open the visit brief: new documents, results next to the previous values, examination conclusions, planned dates and your own questions for the doctor. It prints on one page, and you can ask Claude or the dashboard chat for the same brief. The brief assesses nothing; that belongs to your doctor."""
+body.sk = """Pred kontrolou si otvorte prehľad pred návštevou: nové dokumenty, výsledky vedľa predchádzajúcich hodnôt, závery vyšetrení, naplánované termíny a vaše otázky na lekára. Vytlačíte ho na jednu stranu a o ten istý prehľad môžete požiadať aj Claude alebo chat v Zdravomate. Prehľad nič nehodnotí; hodnotenie patrí vášmu lekárovi."""
+
+[[release.links]]
+path = "/#visit-brief"
+label.en = "How the visit brief looks"
+label.sk = "Ako prehľad pred návštevou vyzerá"
+
+[[release.links]]
+path = "/demo"
+label.en = "See it on the invented patient"
+label.sk = "Pozrite si ho na vymyslenej pacientke"
+
+[[release]]
+id = "2026-12-19-visit-recordings"
+date = 2026-12-19
+status = "live"
+audience = ["patients"]
+claims = ["/#more-than-labs"]
+issues = [1473, 1495]
+title.en = "The transcript of a recorded doctor's visit becomes part of your record"
+title.sk = "Prepis nahrávky z návštevy lekára sa stane súčasťou vašich záznamov"
+body.en = """Put the text export of a visit recording into your folder and it is filed as a visit transcript. Values that were only said out loud are kept, but they stay unverified until you confirm them, and a printed lab result of the same day always comes first."""
+body.sk = """Textový prepis nahrávky z návštevy vložte do svojho priečinka a zaradí sa ako prepis návštevy. Hodnoty, ktoré zazneli len nahlas, sa uložia, ale zostanú neoverené, kým ich nepotvrdíte, a vytlačený výsledok z laboratória z toho istého dňa má vždy prednosť."""
+
+[[release.links]]
+path = "/#more-than-labs"
+label.en = "What else is read and filed"
+label.sk = "Čo všetko sa číta a zaraďuje"
+
+[[release]]
+id = "2026-12-19-builder-docs"
+date = 2026-12-19
+status = "live"
+audience = ["builders"]
+claims = ["/docs/builders"]
+issues = [1391, 1392]
+title.en = "Builder docs: what the connector returns, its limits, and what an agent may never do"
+title.sk = "Dokumentácia pre tvorcov: čo konektor vracia, aké má limity a čo agent nikdy neurobí"
+body.en = """One page covers the MCP address, signing in, stable value ids, verification states, source references and the limits, next to a reference of every tool generated from the code. Errors come in one shape: a code, a hint whether a retry makes sense, and a request id."""
+body.sk = """Na jednej stránke nájdete adresu MCP servera, prihlásenie, stabilné identifikátory hodnôt, stavy overenia, odkazy na zdroj aj limity a k tomu zoznam všetkých nástrojov vygenerovaný priamo z kódu. Chyby majú jeden tvar: kód, radu, či má zmysel skúsiť to znova, a identifikátor požiadavky."""
+
+[[release.links]]
+path = "/docs/builders"
+label.en = "Open the builder docs"
+label.sk = "Otvoriť dokumentáciu pre tvorcov"
+
+[[release]]
+id = "2026-12-18-facts-from-reports"
+date = 2026-12-18
+status = "live"
+audience = ["patients", "builders"]
+claims = ["/#more-than-labs"]
+issues = [1095, 1104, 1137]
+flags = ["AUTO_EXTRACT_ENABLED"]
+flag_confirmed = { on = 2026-12-21, by = "macmini" }
+mcp_tools = ["patient_overview", "imaging_overview"]
+note = "Wording stays 'from new reports'; never 'for every account' until macmini confirms AUTO_EXTRACT_PATIENTS is unset."
+title.en = "Diagnoses, treatment and CT or MRI conclusions are read from new reports by themselves"
+title.sk = "Diagnózy, liečba a závery CT či MR sa z nových správ prečítajú samy"
+body.en = """Once a new report is filed, the local model on our own server reads diagnoses, biomarkers, treatment, procedures and the radiologist's conclusion as printed. Every item keeps its source page and a verification state, just like a blood result."""
+body.sk = """Keď sa nová správa zaradí, lokálny model na našom serveri z nej prečíta diagnózy, biomarkery, liečbu, zákroky aj záver rádiológa tak, ako sú napísané. Každá položka má svoju zdrojovú stranu a stav overenia, rovnako ako výsledok krvi."""
+
+[[release.links]]
+path = "/#more-than-labs"
+label.en = "What is read besides blood results"
+label.sk = "Čo sa číta okrem výsledkov krvi"
+
+[[release]]
+id = "2026-12-11-zdravomat-connector"
+date = 2026-12-11
+status = "live"
+audience = ["patients", "builders"]
+claims = ["/docs/builders"]
+issues = [1310]
+title.en = "A Slovak connector address for Claude, on zdravomat.sk"
+title.sk = "Slovenská adresa konektora pre Claude na zdravomat.sk"
+body.en = """Slovak users can add the Zdravomat connector address in Claude instead of the English one. It is the same server with the same records and tools, but the tool titles and the sign-in consent page are in Slovak and the connector is called Zdravomat."""
+body.sk = """V Claude si namiesto anglickej adresy môžete pridať adresu konektora Zdravomat. Je to ten istý server s tými istými záznamami a nástrojmi, ale názvy nástrojov a stránka so súhlasom pri prihlásení sú po slovensky a konektor sa volá Zdravomat."""
+
+[[release.links]]
+path = "/#connect"
+label.en = "How to connect Claude"
+label.sk = "Ako pripojiť Claude"
+
+[[release.links]]
+path = "/docs/builders"
+label.en = "Both connector addresses"
+label.sk = "Obe adresy konektora"
+
+[[release]]
+id = "2026-12-11-ezk-guide"
+date = 2026-12-11
+status = "live"
+audience = ["patients"]
+claims = ["/guides/ezk"]
+issues = [1248]
+title.en = "A guide: get your records out of Slovakia's national health record and into your folder"
+title.sk = "Návod: ako dostať záznamy z elektronickej zdravotnej knižky do svojho priečinka"
+body.en = """A step-by-step guide shows how to print your records from the Slovak national electronic health record to PDF and add them to your folder. A record with one date, such as an examination or a test result, is then filed by itself; a list with many dates waits for your review. Oncofiles is not connected to the national record: only the PDFs you add reach it."""
+body.sk = """Návod krok za krokom ukáže, ako si záznamy z elektronickej zdravotnej knižky vytlačíte do PDF a pridáte do svojho priečinka. Záznam s jedným dátumom, napríklad vyšetrenie alebo výsledok, sa potom zaradí sám; zoznam s viacerými dátumami počká na vašu kontrolu. Zdravomat nie je na knižku napojený: dostanú sa doň len PDF, ktoré pridáte."""
+
+[[release.links]]
+path = "/guides/ezk"
+label.en = "Open the guide"
+label.sk = "Otvoriť návod"
+
+[[release]]
+id = "2026-12-10-apple-health"
+date = 2026-12-10
+status = "live"
+audience = ["patients"]
+claims = ["/#more-than-labs", "/privacy"]
+issues = [1304, 1305]
+title.en = "Apple Health: your measurements next to your reports"
+title.sk = "Apple Health: vaše merania vedľa lekárskych správ"
+body.en = """Upload the export from the Health app on your iPhone, or let the phone send new data by itself. Measurements such as steps, sleep, weight and blood pressure are stored with the device they came from and are never mixed with printed lab results. You choose what is imported and can switch the source off at any time."""
+body.sk = """Nahrajte export z aplikácie Zdravie v iPhone alebo nechajte telefón posielať nové údaje sám. Merania, napríklad kroky, spánok, váha a krvný tlak, sa uložia aj so zariadením, z ktorého pochádzajú, a nikdy sa nemiešajú s vytlačenými laboratórnymi výsledkami. Sami si vyberiete, čo sa importuje, a zdroj môžete kedykoľvek vypnúť."""
+
+[[release.links]]
+path = "/#more-than-labs"
+label.en = "What else is read and filed"
+label.sk = "Čo všetko sa číta a zaraďuje"
+
+[[release.links]]
+path = "/privacy#device-data"
+label.en = "How device data is handled"
+label.sk = "Ako zaobchádzame s údajmi zo zariadení"
+
+[[release]]
+id = "2026-12-09-tool-list"
+date = 2026-12-09
+status = "live"
+audience = ["builders"]
+claims = ["/docs/builders"]
+issues = [1004, 1256]
+title.en = "A clearer tool list that you can read before signing in"
+title.sk = "Prehľadnejší zoznam nástrojov, ktorý si pozriete ešte pred prihlásením"
+body.en = """Every tool of the connector has a plain title and says whether it only reads or can also write, so an assistant asks you before a write. The server answers the tool list without sign-in, so you can see what the connector offers before you connect; everything else needs your sign-in."""
+body.sk = """Každý nástroj konektora má zrozumiteľný názov a hovorí, či len číta, alebo vie aj zapisovať, takže asistent sa vás pred zápisom opýta. Zoznam nástrojov server vráti aj bez prihlásenia, takže ešte pred pripojením vidíte, čo konektor ponúka; všetko ostatné vyžaduje vaše prihlásenie."""
+
+[[release.links]]
+path = "/docs/builders"
+label.en = "The connector in the builder docs"
+label.sk = "Konektor v dokumentácii pre tvorcov"
+
+[[release]]
+id = "2026-12-04-zdravomat-site"
+date = 2026-12-04
+status = "live"
+audience = ["patients"]
+claims = ["/", "/privacy", "/terms"]
+issues = [1008]
+title.en = "Zdravomat: the Slovak site on its own address"
+title.sk = "Zdravomat: slovenská stránka na vlastnej adrese"
+body.en = """Slovak visitors now have zdravomat.sk: the same service in Slovak, with Slovak page addresses, Slovak legal pages and Slovak e-mails. English stays Oncofiles on oncofiles.com; signing in and the dashboard are on oncofiles.com for both."""
+body.sk = """Zdravomat má vlastnú adresu zdravomat.sk: tá istá služba po slovensky, so slovenskými adresami stránok, slovenskými právnymi stránkami aj e-mailmi. Anglická verzia zostáva Oncofiles na oncofiles.com; prihlásenie a prehľad sú pre obe na oncofiles.com."""
+
+[[release.links]]
+path = "/"
+label.en = "The home page"
+label.sk = "Úvodná stránka"
+
+[[release.links]]
+path = "/demo"
+label.en = "The demo with an invented patient"
+label.sk = "Ukážka s vymyslenou pacientkou"
+
+[[release]]
+id = "2026-12-03-open-sign-up"
+date = 2026-12-03
+status = "live"
+audience = ["patients"]
+claims = ["/#connect", "/#join"]
+issues = [852, 853, 1110]
+title.en = "Sign in with Google, pick a folder, and start: open to everyone"
+title.sk = "Prihláste sa cez Google, vyberte priečinok a začnite: otvorené pre všetkých"
+body.en = """Sign-up is open: sign in with Google, create a patient and pick the Google Drive folder that already holds the documents. The setup creates the folder's rules file and subfolders by itself. It is free up to 500 documents per patient, without a credit card."""
+body.sk = """Registrácia je otvorená: prihláste sa cez Google, vytvorte pacienta a vyberte priečinok na Google Drive, v ktorom už dokumenty máte. Súbor s pravidlami a podpriečinky si sprievodca v priečinku založí sám. Zdravomat je zadarmo do 500 dokumentov na pacienta, bez kreditnej karty."""
+
+[[release.links]]
+path = "/#join"
+label.en = "How to start"
+label.sk = "Ako začať"
+
+[[release.links]]
+path = "/demo"
+label.en = "Try the demo first, no sign-in"
+label.sk = "Najprv si pozrite ukážku, bez prihlásenia"
+
+[[release]]
+id = "2026-12-02-document-text"
+date = 2026-12-02
+status = "live"
+audience = ["builders"]
+claims = ["/docs/builders"]
+mcp_tools = ["document_text"]
+title.en = "Read the stored text of a page to check a value against it"
+title.sk = "Prečítaný text strany, na ktorom si hodnotu overíte"
+body.en = """The document_text tool returns the text that was read from each page of a document, so an assistant or your own tool can check a value against the page it came from. Birth numbers, dates of birth and addresses are masked in the answer."""
+body.sk = """Nástroj document_text vráti text prečítaný z každej strany dokumentu, takže asistent alebo váš vlastný nástroj si hodnotu overí na strane, z ktorej pochádza. Rodné čísla, dátumy narodenia a adresy sú v odpovedi zakryté."""
+
+[[release.links]]
+path = "/docs/builders"
+label.en = "What you read through the connector"
+label.sk = "Čo cez konektor čítate"
+
+[[release]]
+id = "2026-12-01-movement-atlas"
+date = 2026-12-01
+status = "live"
+audience = ["patients"]
+claims = ["/#atlas", "/use-cases/movement-atlas"]
+issues = [830, 841]
+title.en = "Not only oncology: a 3D movement atlas built from orthopaedic reports"
+title.sk = "Nielen onkológia: 3D pohybový atlas postavený z ortopedických správ"
+body.en = """A use case from the author's own reports, published by his decision: Claude read four orthopaedic documents and one MRI description through Oncofiles and built an interactive 3D atlas of the back, knee and shoulder. The model is schematic, built from the text of the reports, not from scans, and it is not medical advice."""
+body.sk = """Príklad použitia z vlastných správ autora, zverejnený z jeho rozhodnutia: Claude prečítal cez Zdravomat štyri ortopedické dokumenty a jeden popis MR a postavil interaktívny 3D atlas chrbta, kolena a ramena. Model je schematický, zostavený z textu správ, nie zo snímok, a nie je to lekárska rada."""
+
+[[release.links]]
+path = "/use-cases/movement-atlas"
+label.en = "Read the use case"
+label.sk = "Prečítať príklad použitia"
+
+[[release]]
+id = "2026-11-29-source-on-every-value"
+date = 2026-11-29
+status = "live"
+audience = ["patients", "builders"]
+claims = ["/#provenance", "/docs/builders"]
+issues = [1051, 1052]
+title.en = "Every value links back to the page it came from"
+title.sk = "Každá hodnota odkazuje na stranu, z ktorej pochádza"
+body.en = """Values, timeline rows and chat answers carry their source: the document, the page and the printed line, with a link to the original in your Google Drive and to the document in the dashboard. Unverified values are marked as unverified wherever they are shown."""
+body.sk = """Hodnoty, riadky časovej osi aj odpovede chatu majú svoj zdroj: dokument, stranu a vytlačený riadok, s odkazom na originál vo vašom Google Drive a na dokument v prehľade. Neoverené hodnoty sú označené ako neoverené všade, kde sa zobrazujú."""
+
+[[release.links]]
+path = "/#provenance"
+label.en = "How a value keeps its source"
+label.sk = "Ako si hodnota drží svoj zdroj"
+
+[[release]]
+id = "2026-11-28-dashboard-chat"
+date = 2026-11-28
+status = "live"
+audience = ["patients"]
+claims = ["/#chat-app"]
+issues = [1018]
+flags = ["CHAT_ENABLED"]
+flag_confirmed = { on = 2026-12-21, by = "macmini" }
+title.en = "Ask your records right in the dashboard, no other AI assistant needed"
+title.sk = "Pýtajte sa priamo v Zdravomate, iného AI asistenta nepotrebujete"
+body.en = """The dashboard has a chat that answers only from your documents. A local model on our own server in the EU writes the answer, and every answer lists its sources; a click opens the document. The chat marks unverified values, does not answer questions about other people, and you can reopen or delete your conversations."""
+body.sk = """V prehľade je chat, ktorý odpovedá len z vašich dokumentov. Odpoveď píše lokálny model na našom serveri v EÚ a pri každej odpovedi sú zdroje; kliknutím otvoríte dokument. Chat označí neoverené hodnoty, na otázky o iných ľuďoch neodpovedá a svoje rozhovory si môžete znova otvoriť alebo zmazať."""
+image = { name = "step-chat", alt = { en = "The dashboard chat answering a question about the invented patient, with source chips under the answer", sk = "Chat v prehľade odpovedá na otázku o vymyslenej pacientke, pod odpoveďou sú zdroje" } }
+
+[[release.links]]
+path = "/#chat-app"
+label.en = "How the chat works"
+label.sk = "Ako chat funguje"
+
+[[release.links]]
+path = "/demo"
+label.en = "Try it on the invented patient"
+label.sk = "Vyskúšajte ho na vymyslenej pacientke"
+
+[[release]]
+id = "2026-11-27-zip-export"
+date = 2026-11-27
+status = "live"
+audience = ["patients"]
+claims = ["/#no-lock-in", "/privacy"]
+issues = [856]
+title.en = "Download all your data as one ZIP file, and leave whenever you want"
+title.sk = "Stiahnite si všetky údaje ako jeden súbor ZIP a odíďte, kedy chcete"
+body.en = """One button in the dashboard downloads all your data as a ZIP file. Your originals and their text transcripts stay in your own Google Drive and remain readable without us. If you want your data deleted, write to us and we delete it within 30 days."""
+body.sk = """Jedným tlačidlom v prehľade si stiahnete všetky svoje údaje ako súbor ZIP. Originály a ich textové prepisy zostávajú vo vašom Google Drive a prečítate ich aj bez nás. Ak chcete údaje vymazať, napíšte nám a vymažeme ich do 30 dní."""
+
+[[release.links]]
+path = "/#no-lock-in"
+label.en = "No lock-in"
+label.sk = "Žiadne viazanie"
+
+[[release.links]]
+path = "/privacy"
+label.en = "Privacy policy"
+label.sk = "Zásady ochrany súkromia"
+
+[[release]]
+id = "2026-11-23-documents-by-email"
+date = 2026-11-23
+status = "live"
+audience = ["patients"]
+claims = ["/#email"]
+issues = [950]
+flags = ["INBOUND_GO_LIVE"]
+flag_confirmed = { on = 2026-12-21, by = "macmini" }
+note = "The welcome address itself is deliberately not written here (the landing prints it only while the route is live)."
+title.en = "Send documents by e-mail, even before you connect Google Drive"
+title.sk = "Dokumenty pošlite e-mailom, aj keď ešte nemáte pripojený Google Drive"
+body.en = """Every patient has a private address for documents: attachments sent from your own address arrive unchanged in the inbox folder of your Drive, and attachments from anyone else wait for your approval. Without Drive, a first e-mail with an attachment from a Gmail address starts a 30-day trial: the documents are read and you can search them and ask about them. Values with their source page are added after you connect Drive."""
+body.sk = """Každý pacient má súkromnú adresu na dokumenty: prílohy poslané z vašej vlastnej adresy prídu nezmenené do priečinka Inbox vo vašom Drive a prílohy od kohokoľvek iného čakajú na vaše schválenie. Bez Drive založí prvý e-mail s prílohou z adresy Gmail 30-dňovú skúšku: dokumenty sa prečítajú, môžete v nich hľadať a pýtať sa na ne. Hodnoty so zdrojovou stranou pribudnú po pripojení Drive."""
+
+[[release.links]]
+path = "/#email"
+label.en = "How sending by e-mail works"
+label.sk = "Ako funguje posielanie e-mailom"
+
+[[release]]
+id = "2026-11-20-document-list"
+date = 2026-11-20
+status = "live"
+audience = ["patients"]
+claims = ["/demo"]
+issues = [917, 921, 948]
+title.en = "A clearer document list: one status, page previews, upload from your phone"
+title.sk = "Prehľadnejší zoznam dokumentov: jeden stav, náhľady strán a nahrávanie z mobilu"
+body.en = """Each document shows one status (ready, in progress, needs attention) and a preview of its first page, in a list or a grid. Add files by drag and drop, with a file picker or with your phone camera; they go straight to the inbox folder in your Drive."""
+body.sk = """Pri každom dokumente je jeden stav (hotový, spracúva sa, treba pozrieť) a náhľad prvej strany, v zozname alebo v mriežke. Súbory pridáte potiahnutím, výberom alebo fotoaparátom v mobile; idú rovno do priečinka Inbox vo vašom Drive."""
+
+[[release.links]]
+path = "/demo"
+label.en = "See the list in the demo"
+label.sk = "Pozrite si zoznam v ukážke"
+
+[[release]]
+id = "2026-11-16-fhir-read"
+date = 2026-11-16
+status = "live"
+audience = ["builders"]
+claims = ["/#vision", "/#roadmap"]
+issues = [716]
+mcp_tools = ["fhir_read", "fhir_search", "patient_everything"]
+title.en = "Read, search and export a record as FHIR R4"
+title.sk = "Čítanie, vyhľadávanie a export záznamov vo formáte FHIR R4"
+body.en = """Besides the plain tools, the connector offers read tools in FHIR R4, the international format for health records: read one resource, search, or take the whole record of a patient at once. Lab values carry LOINC codes where the code is known. No hospital is connected; the data is what was read from your own documents."""
+body.sk = """Popri bežných nástrojoch ponúka konektor nástroje na čítanie vo formáte FHIR R4, medzinárodnom formáte zdravotných záznamov: prečítate jeden záznam, vyhľadávate alebo si vezmete celý záznam pacienta naraz. Laboratórne hodnoty majú kódy LOINC tam, kde je kód známy. Žiadna nemocnica nie je pripojená; údaje sú to, čo sa prečítalo z vašich vlastných dokumentov."""
+
+[[release.links]]
+path = "/docs/builders"
+label.en = "The connector in the builder docs"
+label.sk = "Konektor v dokumentácii pre tvorcov"
+
+[[release]]
+id = "2026-11-15-own-server-local-model"
+date = 2026-11-15
+status = "live"
+audience = ["patients", "builders"]
+claims = ["/#folder", "/#reading", "/#provenance"]
+issues = [562, 603]
+title.en = "A new start on our own server in the EU, with a local model"
+title.sk = "Nový začiatok na vlastnom serveri v EÚ s lokálnym modelom"
+body.en = """Your documents stay in your own Google Drive, under standard names and with a text transcript next to each file. A local model on our own server in the EU (Slovakia) reads, names and files every new document; document content does not go to a cloud AI model during this background processing. Every lab value keeps its sample date, source page and line, and a verification state."""
+body.sk = """Dokumenty zostávajú vo vašom Google Drive, s jednotnými názvami a s textovým prepisom vedľa každého súboru. Každý nový dokument prečíta, pomenuje a zaradí lokálny model na našom serveri v EÚ (Slovensko); obsah dokumentov pri tomto spracovaní na pozadí nejde do cloudového AI modelu. Každá laboratórna hodnota má dátum odberu, zdrojovú stranu a riadok a stav overenia."""
+image = { name = "step-folder", alt = { en = "A Google Drive folder of the invented patient with files under standard names", sk = "Priečinok vymyslenej pacientky na Google Drive so súbormi s jednotnými názvami" } }
+
+[[release.links]]
+path = "/#reading"
+label.en = "How the documents are read"
+label.sk = "Ako sa dokumenty čítajú"
+
+[[release.links]]
+path = "/#folder"
+label.en = "What your folder looks like"
+label.sk = "Ako vyzerá váš priečinok"
+
+# ── not published ─────────────────────────────────────────────────────────────
+# Kept here so the text is ready and reviewed; a test checks that none of these
+# reaches a page or a feed.
+
+[[release]]
+id = "2026-12-21-example-draft"
+date = 2026-12-21
+status = "draft"
+audience = ["patients"]
+note = "Template of an entry that is not published. Copy it, set the real id and date, write both languages; switch to live only once production does it and a public page says it."
+title.en = "Draft entry template"
+title.sk = "Šablóna rozpracovanej novinky"
+body.en = """A draft stays in the file and is never shown on a page or in a feed."""
+body.sk = """Rozpracovaná novinka zostáva v súbore a nikdy sa neukáže na stránke ani v kanáli."""

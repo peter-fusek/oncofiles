@@ -6,6 +6,10 @@ tidies each item at once, with **no model call, no I/O and no DB write**:
 
 * **Name.** The vocabulary (``facts_rules.Vocabulary``) first: the lab side
   for ``lab_result`` / ``vital_sign``, the biomarker side for ``biomarker``.
+  For the lab side also the code's own sk / en name and its SAID aliases
+  (``fact_codes.said_aliases_json``: words people say, e.g. "pulz"; never a
+  printed-label alias, so no document parser reads them), when that key
+  names one code only (``TidyContext.said``, #1560).
   A one-typo fuzzy hit is returned only as ``code_status: proposed`` and the
   item carries the flag ``label_fuzzy`` (never a silent match). The other
   kinds (medication, diagnosis, …) keep their name as said, uncoded.
@@ -27,6 +31,12 @@ tidies each item at once, with **no model call, no I/O and no DB write**:
   appear in ``said_span``: "the value must appear in the words the assistant
   reports the person said". This proves self-consistency only, never that the
   person said it. There is no parser for number words.
+  **A value said without its noun (#1560):** "dnes som vážil 97 kg" holds no
+  word of the weight's name. For a lab / vital item whose name matched a code
+  EXACTLY, the name need not be in the quote when the value AND its unit are
+  (the unit said, never an inferred one) and the quote names no OTHER code
+  (``_names_other_code``: vocabulary data, no word list); flag
+  ``name_not_in_quote``. The name is the assistant's own label either way.
 * **Refusals.** A birth number (with or without its slash), a date written
   after a birth word, an insurance number, an rsID, or a credential-shaped
   string anywhere in the item: the item is refused and nothing of it is kept.
@@ -57,7 +67,7 @@ from oncofiles.app_log import contains_credential
 from oncofiles.chat import clock
 from oncofiles.chat import dates as chat_dates
 from oncofiles.chat.grounding import fold
-from oncofiles.curated.facts_rules import Vocabulary, _unit_key, plausible_range
+from oncofiles.curated.facts_rules import Vocabulary, _unit_key, norm_label, plausible_range
 from oncofiles.curated.llm_input import has_rsid
 from oncofiles.outreach import _BIRTH_DATE_TEXT_RE as BIRTH_DATE_TEXT_RE
 from oncofiles.outreach import _BIRTH_NUMBER_RE as BIRTH_NUMBER_RE
@@ -289,6 +299,9 @@ class TidyContext:
     today: date
     birth_date: date | None = None
     composites: tuple[Composite, ...] = ()
+    # lab side only: norm_label(sk / en name or said alias) -> row, for keys
+    # the vocabulary's own aliases do not hold and that name ONE code (#1560)
+    said: dict[str, dict] = dc_field(default_factory=dict, compare=False)
 
     @classmethod
     def from_rows(
@@ -310,12 +323,33 @@ class TidyContext:
             today=t if isinstance(t, date) else date.fromisoformat(t),
             birth_date=b if isinstance(b, date) or b is None else _iso_date(b),
             composites=Composite.from_rows(composites or [], vocab),
+            said=said_names(rows, vocab),
         )
 
     def composite_for(self, name: str) -> Composite | None:
         """The learned composite of the name as said (folded exact), or None."""
         key = name_key(name)
         return next((c for c in self.composites if c.name_key == key), None)
+
+
+def said_names(rows: list[dict], vocab: Vocabulary) -> dict[str, dict]:
+    """Extra name keys of the LAB side for things a person says (#1560): each
+    code's ``name_sk`` / ``name_en`` ("Body weight") and its ``said_aliases``
+    (``fact_codes.said_aliases_json``: "pulz", "tep"). A key the vocabulary's
+    printed aliases already hold is left to them; a key two codes share names
+    neither. Read only by the chat tidy, never by a document parser."""
+    out: dict[str, dict | None] = {}
+    for r in rows:
+        row = vocab.by_code.get(r.get("code"))
+        if row is None:  # biomarker side, device-only codes
+            continue
+        for text in (r.get("name_sk"), r.get("name_en"), *(r.get("said_aliases") or [])):
+            key = norm_label(str(text or ""))
+            if not key or key in vocab.by_alias:
+                continue
+            other = out.get(key, row)
+            out[key] = row if other is not None and other["code"] == row["code"] else None
+    return {k: v for k, v in out.items() if v is not None}
 
 
 @dataclass(frozen=True)
@@ -616,7 +650,7 @@ def _tidy(
         row = part[0]
         out.code, out.code_status = row["code"], "matched"
     elif kind in CODED_KINDS:
-        row, fuzzy = _match_name(kind, item["name_as_said"], ctx.vocab)
+        row, fuzzy = _match_name(kind, item["name_as_said"], ctx)
         if row is None:
             raise _need("name_unrecognised", "name_as_said")
         out.code = row["code"]
@@ -633,7 +667,7 @@ def _tidy(
     eff, precision, source = _resolve_date(item.get("when_as_said"), item.get("when_iso"), ctx)
     out.effective_date, out.date_precision, out.date_source = eff, precision, source
 
-    _check_consistency(out, item, row, span, span_f, part=part)
+    _check_consistency(out, item, row, span, span_f, part=part, ctx=ctx)
     return out
 
 
@@ -739,6 +773,25 @@ def tidy_split(
     return out
 
 
+def code_question(item: Any) -> dict[str, Any] | None:
+    """The clean fields of a well-formed lab / vital item with ONE plain
+    number (a unit may follow it), else None: what may be asked about a name
+    no code matches (#1560). Never raises. Pure."""
+    try:
+        clean = _structure(item)
+    except _Stop:
+        return None
+    if clean["kind"] not in LAB_SIDE_KINDS:
+        return None
+    _, rest = _split_comparator(clean.get("value_as_said") or "")
+    numbers = list(_NUMBER.finditer(rest))
+    if len(numbers) != 1 or rest[: numbers[0].start()].strip():
+        return None
+    trailing = rest[numbers[0].end() :].strip()
+    clean["unit_for_code"] = clean.get("unit_as_said") or trailing or None
+    return clean
+
+
 def unit_question(item: Any, ctx: TidyContext) -> dict | None:
     """The code row of a lab / vital item whose number was said WITHOUT a
     unit (exact name match only, never a fuzzy one), or None. Pure."""
@@ -751,17 +804,40 @@ def unit_question(item: Any, ctx: TidyContext) -> dict | None:
     _, rest = _split_comparator(clean.get("value_as_said") or "")
     if not _NUMBER.fullmatch(rest.strip()):
         return None  # a unit in the value, words or several numbers
-    row, fuzzy = _match_name(clean["kind"], clean["name_as_said"], ctx.vocab)
+    row, fuzzy = _match_name(clean["kind"], clean["name_as_said"], ctx)
     return row if row is not None and not fuzzy and row.get("unit_canonical") else None
 
 
-def _match_name(kind: str, name: str, vocab: Vocabulary) -> tuple[dict | None, bool]:
+def tidy_with_code(
+    item: Any, row: dict, ctx: TidyContext, *, units: dict[str, str] | None = None
+) -> TidiedItem | None:
+    """The tidy of a lab / vital item under the code ``row`` that somebody
+    else chose for its name (the local model, from an offered list, #1560):
+    every other rule as usual (one value, unit, plausible range, date, the
+    value in the person's words). None for a malformed or other-kind item.
+    The caller marks the result (``code_status: proposed``). Pure."""
+    try:
+        clean = _structure(item)
+    except _Stop:
+        return None
+    if clean["kind"] not in LAB_SIDE_KINDS or ctx.vocab.by_code.get(row.get("code")) is None:
+        return None
+    try:
+        return _tidy(clean, ctx, part=(row, ()), units=units)
+    except _Stop as stop:
+        out = _stopped(clean, clean["external_id"], stop)
+        out.code = row["code"]
+        return out
+
+
+def _match_name(kind: str, name: str, ctx: TidyContext) -> tuple[dict | None, bool]:
+    vocab = ctx.vocab
     if kind == "biomarker":
         hit = vocab.match_biomarker(name)
         if hit is None and (hit := vocab.match_biomarker_fuzzy(name)) is not None:
             return hit, True
         return hit, False
-    hit = vocab.match(name)
+    hit = vocab.match(name) or ctx.said.get(norm_label(name))
     if hit is None and (hit := vocab.match_fuzzy(name)) is not None:
         return hit, True
     return hit, False
@@ -1049,7 +1125,7 @@ def _name_in(name: str, span_f: str) -> bool:
 def _names_of(item: dict, row: dict | None) -> list[str]:
     names = [item["name_as_said"]]
     if row:
-        names += [row["code"], *(row.get("aliases") or [])]
+        names += [row["code"], *(row.get("aliases") or []), *(row.get("said_aliases") or [])]
         names += [row[k] for k in ("name_sk", "name_en") if row.get(k)]
     return names
 
@@ -1071,9 +1147,11 @@ def _check_consistency(
     span_f: str,
     *,
     part: tuple[dict, tuple[float, ...]] | None = None,
+    ctx: TidyContext | None = None,
 ):
     names = _names_of(item, row)  # the name as said ("krvný tlak") names both parts
-    if not any(_name_in(n, span_f) for n in names):
+    named = any(_name_in(n, span_f) for n in names)
+    if not named and not _may_go_unnamed(out, row, span, span_f, ctx):
         raise _need("name_unrecognised", "said_span")
     value_raw = item.get("value_as_said")
     if out.value_num is not None and value_raw:
@@ -1090,6 +1168,42 @@ def _check_consistency(
             raise _need("several_values", "said_span")
     elif out.value_text and value_raw and not _value_words_in(value_raw, span_f):
         raise _need("value_not_in_quote", "said_span")
+    if not named:
+        out.flags.append("name_not_in_quote")
+
+
+OTHER_NAME_MIN = 3  # a shorter alias ("K", "Na") is also an everyday word
+
+
+def _may_go_unnamed(
+    out: TidiedItem, row: dict | None, span: str, span_f: str, ctx: TidyContext | None
+) -> bool:
+    """A value said without its noun ("dnes som vážil 97 kg", #1560): a lab /
+    vital item under an exactly matched code, a number, and (for a code with a
+    unit) the unit SAID in the quote, never an inferred one. And the quote
+    must not name another code. The value / unit checks that follow still
+    apply."""
+    if row is None or ctx is None or out.kind not in LAB_SIDE_KINDS:
+        return False
+    if out.code_status != "matched" or out.value_num is None:
+        return False
+    if row.get("unit_canonical"):
+        unit = out.text.get("unit_as_said")
+        if out.unit_source == "inferred" or not unit or not _unit_in(unit, span):
+            return False
+    return not _names_other_code(row, span_f, ctx)
+
+
+def _names_other_code(row: dict, span_f: str, ctx: TidyContext) -> bool:
+    """The quote holds a name of a lab-side code other than ``row`` (its code,
+    a printed alias, a said name; vocabulary data only). Names shorter than
+    ``OTHER_NAME_MIN`` letters are not looked for."""
+    for key, other in (*ctx.vocab.by_alias.items(), *ctx.said.items()):
+        if other["code"] == row["code"] or len(key) < OTHER_NAME_MIN:
+            continue
+        if _name_in(key, span_f):
+            return True
+    return False
 
 
 def _value_words_in(value: str, span_f: str) -> bool:

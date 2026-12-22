@@ -369,7 +369,7 @@ async def test_try_download_reads_drive_only_doc_from_drive(cloud_off):
     assert ok is True
     assert raw == SYNTH_PDF
     _assert_no_files_api(files)
-    gdrive.download.assert_called_once_with("gd_synth_1")
+    gdrive.download.assert_called_once_with("gd_synth_1", max_bytes=50 * 1024 * 1024)
 
 
 async def test_try_download_exports_a_google_doc_registered_as_pdf(cloud_off):
@@ -399,7 +399,10 @@ async def test_enhance_reads_drive_only_doc_without_files_api(db: Database):
     gdrive = _gdrive([])
     with (
         patch("oncofiles.server._extract_pdf_text", return_value=None),
-        patch("fitz.open", side_effect=RuntimeError("synthetic: no OCR here")),
+        patch(
+            "oncofiles.tools._helpers._pdf_to_images",
+            side_effect=RuntimeError("synthetic: no OCR here"),
+        ),
     ):
         await _enhance_document(db, doc, files, gdrive, patient_id=PRIMARY_TEST_UUID)
 
