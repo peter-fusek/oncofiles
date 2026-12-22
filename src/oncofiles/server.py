@@ -2885,7 +2885,7 @@ async def privacy_policy(request: Request) -> HTMLResponse:
             path="/privacy",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 21, 2026 ·
-Consent version 2026-12-21</p>
+Consent version 2026-12-22</p>
 
 <p>Oncofiles is operated by <strong>Instarea s.r.o.</strong> ("we", "us").
 This policy describes how Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>)
@@ -3008,8 +3008,11 @@ assistant can find it again. Nothing is saved unless you ask for it. When your a
 more than one record, the assistant has to name the record and say whom it is about.</p>
 <p>For each item we store what it is, your own words for it, the value, unit and date as you
 said them and as tidied by fixed rules on our server, which kind of assistant saved it and when.
-Your words are stored encrypted. Tidying uses no AI model, and Oncofiles never sends these items
-to a cloud AI model.</p>
+Your words are stored encrypted. Tidying follows fixed rules. When you give a reading as several
+numbers (for example a blood pressure) or without a unit, a model that runs on our own server
+may help split it or decide the unit: it gets only the name, the value and the unit as you said
+them, the server checks its answer against the same rules, and your assistant asks you when it
+is not clear. Oncofiles never sends these items to a cloud AI model.</p>
 <p>A saved item is marked as said in a conversation and not verified. When one of your
 documents prints a value for the same test on the same day, the printed value stands; a
 different value you said is shown as a conflict, not as a correction.</p>
@@ -3173,7 +3176,7 @@ async def terms_of_service(request: Request) -> HTMLResponse:
             path="/terms",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
-Consent version 2026-12-21</p>
+Consent version 2026-12-22</p>
 
 <p>These terms govern your use of Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>),
 operated by <strong>Instarea s.r.o.</strong> ("we", "us").</p>

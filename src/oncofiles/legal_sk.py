@@ -14,7 +14,7 @@ TERMS_TITLE = "Podmienky používania"
 
 PRIVACY_BODY = """
 <p class="meta">Účinné od: 25. marca 2026 · Naposledy aktualizované: 21. decembra 2026 ·
-Verzia súhlasu 2026-12-21</p>
+Verzia súhlasu 2026-12-22</p>
 
 <p>Zdravomat (slovenská verzia služby Oncofiles) prevádzkuje spoločnosť
 <strong>Instarea s.r.o.</strong> („my“). Tieto zásady opisujú, ako Zdravomat
@@ -135,8 +135,12 @@ znova nájsť. Bez vašej žiadosti sa neuloží nič. Ak váš účet spravuje 
 musí určiť záznam a povedať, koho sa týka.</p>
 <p>Pri každej položke uchovávame, o aký údaj ide, vaše vlastné slová, hodnotu, jednotku a dátum
 tak, ako ste ich povedali a ako ich upravili pevné pravidlá na našom serveri, aký druh asistenta
-ju uložil a kedy. Vaše slová sú uložené zašifrované. Úprava nepoužíva žiadny AI model a Zdravomat
-tieto položky nikdy neposiela cloudovému AI modelu.</p>
+ju uložil a kedy. Vaše slová sú uložené zašifrované. Úprava sa riadi pevnými pravidlami. Ak hodnotu
+poviete ako viac čísel (napríklad krvný tlak) alebo bez jednotky, môže ju pomôcť rozdeliť alebo
+určiť jednotku model, ktorý beží na našom vlastnom serveri: dostane len názov, hodnotu a
+jednotku tak, ako ste ich povedali, server jeho odpoveď skontroluje podľa tých istých pravidiel
+a ak to nie je jasné, asistent sa vás opýta. Zdravomat tieto položky nikdy neposiela cloudovému
+AI modelu.</p>
 <p>Uložená položka je označená ako povedaná v rozhovore a neoverená. Ak niektorý z vašich
 dokumentov uvádza hodnotu toho istého vyšetrenia z toho istého dňa, platí vytlačená hodnota;
 iná hodnota, ktorú ste povedali, sa zobrazí ako rozpor, nie ako oprava.</p>
@@ -286,7 +290,7 @@ Services User Data Policy</a> vrátane požiadaviek Limited Use.</p>
 
 TERMS_BODY = """
 <p class="meta">Účinné od: 25. marca 2026 · Naposledy aktualizované: 3. decembra 2026 ·
-Verzia súhlasu 2026-12-21</p>
+Verzia súhlasu 2026-12-22</p>
 
 <p>Tieto podmienky upravujú používanie služby Zdravomat
 (<a href="https://zdravomat.sk">zdravomat.sk</a>), slovenskej verzie služby Oncofiles
