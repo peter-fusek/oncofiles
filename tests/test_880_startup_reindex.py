@@ -123,6 +123,7 @@ async def test_startup_index_covers_non_enrolled_stale_patients(world):
         assert pid not in indexed
     assert not targets
     stats = tool.startup_index_stats()
+    timing = {k: stats.pop(k) for k in ("state", "started_at", "finished_at", "duration_s")}
     assert stats == {
         "index_version": INDEX_VERSION,
         "enrolled": 2,
@@ -131,9 +132,14 @@ async def test_startup_index_covers_non_enrolled_stale_patients(world):
         "due": 3,
         "indexed": 3,
         "failed": 0,
+        "skipped": 0,
+        "lock_deferrals": 0,
         "pending": 0,
     }
     assert all(isinstance(v, int) for v in stats.values())  # counts only, no ids
+    assert timing["state"] == "done"
+    assert timing["started_at"] <= timing["finished_at"]
+    assert isinstance(timing["duration_s"], float) and timing["duration_s"] >= 0
 
 
 async def test_locked_patient_is_retried_next_iteration_without_waiting(world):
@@ -185,3 +191,94 @@ async def test_the_loop_indexes_a_non_enrolled_stale_patient_after_the_grace(wor
         tool._stopping.clear()
     assert indexed == [ENROLLED_STALE, LOOSE_STALE]  # sorted ids; stopped after it
     assert tool.startup_index_stats()["stale_not_enrolled"] == 1
+
+
+# ── #1619: start / end lines with timing ─────────────────────────────
+
+
+def _fields(line: str) -> dict[str, str]:
+    return dict(part.split("=", 1) for part in line.replace(",", " ").split() if "=" in part)
+
+
+async def test_start_and_end_lines_carry_counts_and_seconds_only(world, caplog):
+    async def fake_index(_db, pid, **_kw):
+        return {}
+
+    caplog.set_level("INFO", logger=tool.logger.name)
+    with patch.object(tool, "index_patient", fake_index):
+        targets = await tool._startup_index_targets(world)
+        await tool._startup_index(world, targets)
+    lines = [r.getMessage() for r in caplog.records if "curated startup index:" in r.getMessage()]
+    assert len(lines) == 2
+    start, end = _fields(lines[0]), _fields(lines[1])
+    assert lines[0].startswith("curated startup index: start,")
+    assert start["patients"] == "3" and start["stale"] == "2"
+    assert lines[1].startswith("curated startup index: end,")
+    assert end["state"] == "done"
+    assert end["patients"] == end["indexed"] == start["patients"]
+    assert int(end["skipped"]) == int(end["failed"]) == 0
+    assert float(end["seconds"]) >= 0
+    for line in lines:  # codes and counts only, never a patient id
+        for pid in (ENROLLED_STALE, ENROLLED_CURRENT, LOOSE_STALE, LOOSE_CURRENT):
+            assert pid not in line
+
+
+async def test_end_line_is_written_once_after_a_lock_wait(world, caplog):
+    async def fake_index(_db, pid, **_kw):
+        return {}
+
+    caplog.set_level("INFO", logger=tool.logger.name)
+    with patch.object(tool, "index_patient", fake_index):
+        targets = await tool._startup_index_targets(world)
+        async with tool.patient_lock(LOOSE_STALE):
+            await tool._startup_index(world, targets)
+        stats = tool.startup_index_stats()
+        assert stats["state"] == "running" and stats["finished_at"] is None
+        assert stats["lock_deferrals"] == 1
+        await tool._startup_index(world, targets)
+        await tool._startup_index(world, targets)  # nothing left: no second end line
+    ends = [r for r in caplog.records if "curated startup index: end" in r.getMessage()]
+    assert len(ends) == 1
+    assert tool.startup_index_stats()["state"] == "done"
+
+
+async def test_a_stop_before_the_end_counts_the_rest_as_skipped(world):
+    async def fake_index(_db, pid, **_kw):
+        tool._stopping.set()
+        return {}
+
+    tool._stopping.clear()
+    try:
+        with patch.object(tool, "index_patient", fake_index):
+            targets = await tool._startup_index_targets(world)
+            await tool._startup_index(world, targets)
+    finally:
+        tool._stopping.clear()
+    stats = tool.startup_index_stats()
+    assert stats["state"] == "stopped"
+    counts = {k: stats[k] for k in ("indexed", "skipped", "failed")}
+    assert counts == {"indexed": 1, "skipped": len(targets), "failed": 0}
+    assert len(targets) == 2
+    assert stats["duration_s"] is not None
+
+
+async def test_nothing_due_still_writes_both_lines(db, caplog):
+    tool._startup_index_stats.clear()
+    caplog.set_level("INFO", logger=tool.logger.name)
+    targets = await tool._startup_index_targets(db)
+    assert not targets
+    assert tool.startup_index_stats()["state"] == "done"
+    msgs = [r.getMessage() for r in caplog.records]
+    assert any(m.startswith("curated startup index: start, patients=0") for m in msgs)
+    assert any(m.startswith("curated startup index: end, state=done patients=0") for m in msgs)
+
+
+def test_readiness_exposes_the_timing_and_health_does_not():
+    import inspect
+
+    from oncofiles import server
+
+    src = inspect.getsource(server)
+    assert 'result["curated_startup_index"] = startup_index_stats()' in src
+    health = inspect.getsource(server.health) if hasattr(server, "health") else ""
+    assert "startup_index" not in health
