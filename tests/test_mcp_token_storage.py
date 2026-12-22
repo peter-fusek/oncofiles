@@ -410,3 +410,51 @@ async def test_cleanup_removes_only_long_expired_rows(db):
     assert await delete_expired_oauth_tokens(db) == 1
     remaining = set(await _rows(db))
     assert remaining == {r[0] for r in rows} - {"sha256:" + "b" * 64}
+
+
+# ── knows_access_token: the rate limiter's silent, DB-free lookup ────────────
+
+
+async def test_restored_and_refreshed_tokens_are_known_to_the_limiter(db, provider, caplog):
+    from oncofiles import ratelimit
+
+    tok = await _mint(provider, challenge="chal-known", email=EMAIL)
+    restarted = PersistentOAuthProvider(db=db)
+    await restarted.restore_from_db()
+
+    # Right after a restart, without any DB call and without a log line.
+    statements: list[str] = []
+    await db.db.set_trace_callback(statements.append)
+    with caplog.at_level("DEBUG"):
+        assert restarted.knows_access_token(tok.access_token) is True
+        assert restarted.knows_access_token(tok.refresh_token) is False  # not an access token
+        assert restarted.knows_access_token(token_digest(tok.access_token)) is False
+        assert restarted.knows_access_token("synthetic-unknown-token") is False
+    await db.db.set_trace_callback(None)
+    assert statements == [] and caplog.records == []
+
+    # The limiter trusts it on its first request.
+    cfg = ratelimit.RateLimitConfig(trusted_proxies=ratelimit.parse_networks("172.16.0.0/12"))
+    scope = {
+        "type": "http",
+        "path": "/mcp",
+        "client": ("203.0.113.9", 1),
+        "headers": [(b"authorization", f"Bearer {tok.access_token}".encode())],
+    }
+    principal = ratelimit.principal_for(
+        scope, ratelimit.MCP, cfg, token_verifier=restarted.knows_access_token
+    )
+    assert principal.trusted and tok.access_token not in principal.key
+
+    # A refresh: the new access token is known at once, the old one is not.
+    new = await _refresh(restarted, tok.refresh_token)
+    assert restarted.knows_access_token(new.access_token) is True
+    assert restarted.knows_access_token(tok.access_token) is False
+
+
+async def test_expired_access_token_is_not_known_and_is_left_in_place(provider):
+    tok = await _mint(provider, challenge="chal-known-exp", email=EMAIL)
+    key = token_digest(tok.access_token)
+    provider.access_tokens[key].expires_at = int(time.time()) - 5
+    assert provider.knows_access_token(tok.access_token) is False
+    assert key in provider.access_tokens  # no state change in the limiter's lookup

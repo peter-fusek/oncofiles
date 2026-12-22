@@ -1020,6 +1020,19 @@ class PersistentOAuthProvider(InMemoryOAuthProvider):
         if refresh_key and self._refresh_to_access_map.get(refresh_key) == access_key:
             self._refresh_to_access_map.pop(refresh_key, None)
 
+    def knows_access_token(self, token: str) -> bool:
+        """True when ``token`` is an unexpired access token held in memory.
+
+        For the rate limiter, before any auth work: no DB call, no log line,
+        no change of state (an expired entry is left for ``load_access_token``
+        to drop). It grants nothing: ``verify_token`` still decides the
+        request, including a grant revoked by another process.
+        """
+        token_obj = self.access_tokens.get(token_digest(token))
+        if token_obj is None:
+            return False
+        return token_obj.expires_at is None or token_obj.expires_at >= time.time()
+
     async def load_access_token(self, token: str) -> AccessToken | None:  # type: ignore[override]
         key = token_digest(token)
         token_obj = self.access_tokens.get(key)

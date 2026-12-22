@@ -584,6 +584,28 @@ async def test_own_anonymous_rate_limit(play_db, monkeypatch):
     assert health == [200] * 5  # /health is never limited
 
 
+async def test_rate_limit_is_by_address_whatever_header_is_sent(play_db, monkeypatch):
+    """A changing Authorization header or cookie opens no bucket of its own."""
+    from oncofiles import play_server
+
+    path, _doc_id = play_db
+    _play_env(monkeypatch, path, PLAY_RATE_LIMIT_PER_MIN="1", PLAY_RATE_LIMIT_BURST="2")
+    listing = {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
+    stack = play_server.build_play_stack()
+    async with _serve(stack) as url, httpx.AsyncClient() as http:
+        codes = []
+        for i in range(5):
+            headers = {**ACCEPT, "authorization": f"Bearer synthetic-{i}"}
+            if i % 2:
+                headers = {**ACCEPT, "cookie": f"oncofiles_session=synthetic-{i}"}
+            r = await http.post(f"{url}/mcp", content=json.dumps(listing), headers=headers)
+            codes.append(r.status_code)
+    assert codes[:2] == [200, 200] and codes[2:] == [429, 429, 429]
+    limiter = stack.app
+    assert limiter.config.ip_only and not limiter._known_good
+    assert {k[1].split(":")[0] for k in limiter._principal} == {"ip"}
+
+
 def test_play_rate_config_defaults(monkeypatch):
     from oncofiles import play_server
     from oncofiles.ratelimit import MCP

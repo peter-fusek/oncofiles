@@ -37,6 +37,17 @@ and a smaller **anonymous** global bucket for everyone else (no credential,
 or a credential not yet seen to be valid). An anonymous flood therefore can
 never exhaust the bucket authenticated users draw from.
 
+**Every untrusted caller is keyed by its client address**, whatever
+credential it sends: a bearer or session the limiter cannot verify shares the
+``ip:<address>`` bucket with credential-less callers of that address, so
+changing the token never opens a fresh bucket. That per-address bucket is at
+most ``anon_address_share`` (default one half, ``RATE_LIMIT_ANON_ADDRESS_SHARE``)
+of the class's anonymous global bucket, so one address can never use up the
+budget every other untrusted caller draws from; a caller refused by its own
+address bucket spends nothing of the shared one. The share applies only when
+a trusted proxy is configured (without one every client may share one
+address). Trusted callers keep the class's own per-principal limit.
+
 Principals are derived without any DB lookup, so limiting stays O(1) and runs
 before any auth or DB work:
 
@@ -48,12 +59,22 @@ before any auth or DB work:
   invalid or unverifiable session is keyed by the hash of the *whole* token,
   so a forged token carrying a victim's email never touches the victim's
   bucket.
-* ``patient`` / ``oauth`` — an ``onco_*`` patient token / any other bearer,
-  keyed by the hash of the whole token. These can only be verified against
-  the DB, so they start untrusted; once a ``/mcp`` response for that exact
-  token comes back 2xx (``/mcp`` always requires auth), the principal is
-  remembered as trusted (LRU-bounded set).
-* ``ip``      — no credential: the client address. Never trusted.
+* ``oauth`` — an MCP OAuth access token. The injected ``token_verifier``
+  (silent, no DB: the OAuth provider's in-memory token map, restored at
+  startup) says whether the token is live; a live one is trusted from its
+  first request, also right after a restart or a token refresh, and keyed by
+  the hash of the whole token.
+* ``patient`` / other bearers — tokens that can only be verified against the
+  DB (``onco_*``, builder keys) start untrusted and are counted by client
+  address; once a ``/mcp`` response for that exact token comes back 2xx
+  (``/mcp`` always requires auth), the token is remembered as trusted
+  (LRU-bounded set) and gets a bucket of its own, keyed by the hash of the
+  whole token. A later 401 for it forgets it again.
+* ``ip``      — no credential, or one that is not trusted: the client
+  address. Never trusted.
+
+With ``ip_only`` (the anonymous demo cell) no credential is looked at: every
+caller is its client address.
 
 The ``auth`` class is always keyed by client IP. ``X-Forwarded-For`` is
 honoured **only** when the direct peer is in ``TRUSTED_PROXIES`` (CIDRs,
@@ -336,6 +357,7 @@ DEFAULTS: dict[str, ClassLimits] = {
     ),
 }
 DEFAULT_MCP_CONCURRENCY = 4
+DEFAULT_ANON_ADDRESS_SHARE = 0.5
 # Classes whose path carries a credential (#950 /q/<token>, #1173 /s/<token>):
 # their refusals answer 200 with the neutral page (the proxy logs 4xx paths).
 CAPABILITY_LINK_CLASSES = frozenset({QLINK, SLINK})
@@ -396,6 +418,12 @@ class RateLimitConfig:
     trusted_proxy_names: tuple[str, ...] = ()
     max_principals: int = DEFAULT_MAX_PRINCIPALS
     static_bearer: str = ""
+    # Share of a class's anonymous global bucket one untrusted address may
+    # use (0 = no share rule). Only applied behind a trusted proxy.
+    anon_address_share: float = DEFAULT_ANON_ADDRESS_SHARE
+    # Key every caller by client address only and never trust or learn a
+    # credential (the anonymous demo cell).
+    ip_only: bool = False
     upload_max_body_bytes: int = DEFAULT_UPLOAD_MAX_BODY_BYTES
     chat_max_body_bytes: int = DEFAULT_CHAT_MAX_BODY_BYTES
     device_import_max_body_bytes: int = DEFAULT_DEVICE_IMPORT_MAX_BODY_BYTES
@@ -408,7 +436,8 @@ class RateLimitConfig:
         ``RATE_LIMIT_X_GLOBAL_PER_MIN``, ``RATE_LIMIT_X_GLOBAL_BURST``,
         ``RATE_LIMIT_X_ANON_PER_MIN``, ``RATE_LIMIT_X_ANON_BURST``,
         ``RATE_LIMIT_X_MAX_BODY_BYTES``. Plus ``RATE_LIMIT_ENABLED``,
-        ``RATE_LIMIT_MCP_CONCURRENCY``, ``RATE_LIMIT_MAX_PRINCIPALS`` and
+        ``RATE_LIMIT_MCP_CONCURRENCY``, ``RATE_LIMIT_MAX_PRINCIPALS``,
+        ``RATE_LIMIT_ANON_ADDRESS_SHARE`` (0 to 1; 0 = off) and
         ``TRUSTED_PROXIES`` (CIDRs, IPs and host names; set it to an empty
         string to trust none)."""
         classes = {}
@@ -439,6 +468,9 @@ class RateLimitConfig:
             max_principals=int(_env_num("RATE_LIMIT_MAX_PRINCIPALS", DEFAULT_MAX_PRINCIPALS))
             or DEFAULT_MAX_PRINCIPALS,
             static_bearer=static_bearer,
+            anon_address_share=min(
+                1.0, _env_num("RATE_LIMIT_ANON_ADDRESS_SHARE", DEFAULT_ANON_ADDRESS_SHARE)
+            ),
             upload_max_body_bytes=int(
                 _env_num("RATE_LIMIT_UPLOAD_MAX_BODY_BYTES", DEFAULT_UPLOAD_MAX_BODY_BYTES)
             ),
@@ -616,11 +648,17 @@ def client_ip(
 @dataclass(frozen=True)
 class Principal:
     key: str
-    trusted: bool  # credential verified without the DB (static bearer / valid session)
+    trusted: bool  # credential verified without the DB (static bearer / valid session / live token)
     learnable: bool = False  # token-hash principal that may be learned as valid
+    ip: str = ""  # client address: the bucket key while the principal is untrusted
 
 
 SessionVerifier = Callable[[str], "str | None"]
+# True when the bearer is a live access token. Must be silent, free of side
+# effects and must not touch the DB (it runs before any auth work).
+TokenVerifier = Callable[[str], bool]
+# Longer bearers are never hashed for the verifier (issued tokens are short).
+MAX_BEARER_TOKEN_LEN = 512
 
 
 _HEX = frozenset("0123456789abcdef")
@@ -643,7 +681,7 @@ def looks_like_session_token(token: str) -> bool:
     return bool(email) and expiry.isdigit() and bool(tid) and len(sig) == 32 and set(sig) <= _HEX
 
 
-def _session_principal(token: str, verifier: SessionVerifier | None) -> Principal:
+def _session_principal(token: str, verifier: SessionVerifier | None, ip: str = "") -> Principal:
     email = None
     if verifier is not None and looks_like_session_token(token):
         try:
@@ -651,9 +689,19 @@ def _session_principal(token: str, verifier: SessionVerifier | None) -> Principa
         except Exception:
             email = None  # never log: the token is attacker-controlled
     if email:
-        return Principal("session:" + _h(email.strip().lower()), trusted=True)
-    # Unverified: key on the whole token, never on the (forgeable) email field.
-    return Principal("session-unverified:" + _h(token), trusted=False)
+        return Principal("session:" + _h(email.strip().lower()), trusted=True, ip=ip)
+    # Unverified: never the (forgeable) email field. The middleware counts it
+    # by client address, like every untrusted caller.
+    return Principal("session-unverified:" + _h(token), trusted=False, ip=ip)
+
+
+def _token_live(token: str, verifier: TokenVerifier | None) -> bool:
+    if verifier is None or not token or len(token) > MAX_BEARER_TOKEN_LEN:
+        return False
+    try:
+        return bool(verifier(token))
+    except Exception:
+        return False  # never log: the token is attacker-controlled
 
 
 def principal_for(
@@ -661,31 +709,39 @@ def principal_for(
     route_class: str,
     cfg: RateLimitConfig,
     session_verifier: SessionVerifier | None = None,
+    token_verifier: TokenVerifier | None = None,
 ) -> Principal:
-    """Return the bucket principal for this request (no DB)."""
+    """Return the principal of this request (no DB). An untrusted principal
+    is counted under ``"ip:" + principal.ip`` by the middleware
+    (``RateLimitMiddleware.bucket_key``), never under a key of its own."""
     ip = client_ip(scope, cfg.trusted_proxies, cfg.trusted_proxy_names)
-    if route_class in (AUTH, INBOUND, QLINK, SLINK, INGEST):
-        return Principal("ip:" + ip, trusted=False)
+    if cfg.ip_only or route_class in (AUTH, INBOUND, QLINK, SLINK, INGEST):
+        return Principal("ip:" + ip, trusted=False, ip=ip)
     auth = _header(scope, b"authorization").strip()
     if auth[:7].lower() == "bearer ":
         token = auth[7:].strip()
         if token.startswith("session:"):
-            return _session_principal(token.removeprefix("session:"), session_verifier)
+            return _session_principal(token.removeprefix("session:"), session_verifier, ip)
         if cfg.static_bearer and hmac.compare_digest(
             token.encode("utf-8", "replace"), cfg.static_bearer.encode("utf-8", "replace")
         ):
-            return Principal("static", trusted=True)
+            return Principal("static", trusted=True, ip=ip)
         if token.startswith("onco_"):
-            return Principal("patient:" + _h(token), trusted=False, learnable=True)
+            return Principal("patient:" + _h(token), trusted=False, learnable=True, ip=ip)
         if token:
-            return Principal("oauth:" + _h(token), trusted=False, learnable=True)
+            return Principal(
+                "oauth:" + _h(token),
+                trusted=_token_live(token, token_verifier),
+                learnable=True,
+                ip=ip,
+            )
     cookie = _header(scope, b"cookie")
     if cookie:
         for pair in cookie.split(";"):
             name, sep, value = pair.strip().partition("=")
             if sep and name == "oncofiles_session" and value.strip():
-                return _session_principal(unquote(value.strip()), session_verifier)
-    return Principal("ip:" + ip, trusted=False)
+                return _session_principal(unquote(value.strip()), session_verifier, ip)
+    return Principal("ip:" + ip, trusted=False, ip=ip)
 
 
 # ── Middleware ───────────────────────────────────────────────────────────────
@@ -704,6 +760,7 @@ class RateLimitMiddleware:
         config: RateLimitConfig | None = None,
         clock=time.monotonic,
         session_verifier: SessionVerifier | None = None,
+        token_verifier: TokenVerifier | None = None,
     ) -> None:
         self.app = app
         if config is None:
@@ -713,6 +770,7 @@ class RateLimitMiddleware:
         self.config = config
         self.clock = clock
         self.session_verifier = session_verifier
+        self.token_verifier = token_verifier
         limits = dict(config.classes)
         if not config.trusted_proxies and not config.trusted_proxy_names:
             # No trusted proxy → every client may share one address; a strict
@@ -724,6 +782,21 @@ class RateLimitMiddleware:
             )
             limits[AUTH] = replace(a, principal=raised)
         self.limits = limits
+        # Per-address limit of untrusted callers: at most a share of the
+        # class's anonymous global bucket, so one address cannot empty it.
+        # Not behind "no trusted proxy" (every client may share one address).
+        share = config.anon_address_share
+        proxied = bool(config.trusted_proxies or config.trusted_proxy_names)
+        self._untrusted: dict[str, Limit] = {}
+        for name, c in limits.items():
+            lim = c.principal
+            anon = c.anon_global
+            if proxied and share > 0 and lim.per_minute > 0 and anon.per_minute > 0:
+                lim = Limit(
+                    min(lim.per_minute, anon.per_minute * share),
+                    min(lim.burst, max(1.0, anon.burst * share)),
+                )
+            self._untrusted[name] = lim
         self._global: dict[tuple[str, bool], TokenBucket] = {}
         self._principal: OrderedDict[tuple[str, str], TokenBucket] = OrderedDict()
         self._known_good: OrderedDict[str, None] = OrderedDict()
@@ -772,8 +845,15 @@ class RateLimitMiddleware:
             b = self._global[k] = TokenBucket(limit, now)
         return b
 
-    def _principal_bucket(self, route_class: str, key: str, now: float) -> TokenBucket | None:
-        limit = self.limits[route_class].principal
+    def _untrusted_limit(self, route_class: str) -> Limit:
+        return self._untrusted[route_class]
+
+    def _principal_bucket(
+        self, route_class: str, key: str, now: float, trusted: bool = False
+    ) -> TokenBucket | None:
+        # Trusted keys (static / session: / learned or live token hash) and
+        # untrusted keys (ip:) never coincide, so one map holds both.
+        limit = self.limits[route_class].principal if trusted else self._untrusted[route_class]
         if limit.per_minute <= 0:
             return None
         k = (route_class, key)
@@ -786,7 +866,18 @@ class RateLimitMiddleware:
             self._principal.move_to_end(k)
         return b
 
+    @staticmethod
+    def bucket_key(principal: Principal, trusted: bool) -> str:
+        """The key a request is counted under: the principal's own key only
+        once it is trusted, else its client address. A caller that changes its
+        credential on every request therefore stays in one bucket."""
+        if trusted or principal.key.startswith("ip:"):
+            return principal.key
+        return "ip:" + (principal.ip or "unknown")
+
     def is_trusted(self, principal: Principal) -> bool:
+        if self.config.ip_only:
+            return False
         if principal.trusted:
             return True
         if principal.learnable and principal.key in self._known_good:
@@ -808,7 +899,7 @@ class RateLimitMiddleware:
         buckets = [
             b
             for b in (
-                self._principal_bucket(route_class, key, now),
+                self._principal_bucket(route_class, key, now, trusted),
                 self._global_bucket(route_class, trusted, now),
             )
             if b is not None
@@ -927,9 +1018,11 @@ class RateLimitMiddleware:
                     return
 
         # 2. Token buckets.
-        principal = principal_for(scope, route_class, self.config, self.session_verifier)
-        key = principal.key
+        principal = principal_for(
+            scope, route_class, self.config, self.session_verifier, self.token_verifier
+        )
         trusted = self.is_trusted(principal)
+        key = self.bucket_key(principal, trusted)
         if route_class == SLINK and not well_formed_link(path):
             # #1173: a malformed link token never spends the GLOBAL bucket
             # (the route answers it without any lookup); the per-IP one still
@@ -971,14 +1064,21 @@ class RateLimitMiddleware:
         #    (/mcp requires a valid bearer whenever an Authorization header is
         #    sent, so 2xx proves the token; the #1004 anonymous catalogue only
         #    answers requests WITHOUT one, and the ip principal is never learnt).
+        #    Until then the token is counted under its client address; a
+        #    learnt token that is answered 401 later is forgotten again.
         out_send = send
-        if route_class == MCP and principal.learnable and not trusted:
+        learnable = route_class == MCP and principal.learnable and not self.config.ip_only
+        if learnable and not principal.trusted:
+            token_key = principal.key
 
             async def out_send(message):
-                if message.get("type") == "http.response.start" and (
-                    200 <= int(message.get("status", 0)) < 300
-                ):
-                    self.mark_good(key)
+                if message.get("type") == "http.response.start":
+                    status = int(message.get("status", 0))
+                    if 200 <= status < 300:
+                        if not trusted:
+                            self.mark_good(token_key)
+                    elif status == 401:
+                        self._known_good.pop(token_key, None)
                 await send(message)
 
         try:

@@ -110,6 +110,11 @@ def _bearer(token: str) -> dict[str, str]:
     return {"authorization": f"Bearer {token}"}
 
 
+def _scope_with(headers: dict[str, str], ip: str = "203.0.113.7") -> dict:
+    raw = [(k.encode(), v.encode()) for k, v in headers.items()]
+    return {"type": "http", "path": "/mcp", "client": (ip, 1), "headers": raw}
+
+
 # ── classification + principals ──────────────────────────────────────────────
 
 
@@ -326,10 +331,13 @@ async def test_global_bucket_caps_all_trusted_principals():
 
 
 async def test_anon_global_bucket_caps_unknown_principals():
+    # unknown tokens are counted by address; one address gets at most a share
+    # of the anonymous global bucket, so three addresses are needed to fill it
     app = _mw(classes={MCP: _cl(Limit(60, 50), Limit(6000, 1000), 1000, anon=Limit(60, 3))})
-    async with _client(app) as c:
-        for i in range(3):
+    for i in range(3):
+        async with _client(app, ip=f"198.51.100.{i + 1}") as c:
             assert (await c.post("/mcp", headers=_bearer(f"onco_user{i}"))).status_code == 200
+    async with _client(app, ip="198.51.100.9") as c:
         r = await c.post("/mcp", headers=_bearer("onco_userz"))
     assert r.status_code == 429
 
@@ -391,12 +399,14 @@ async def test_zero_rate_disables_bucket():
 
 async def test_one_principal_burst_does_not_block_another():
     app = _mw()
-    async with _client(app) as c:
-        for _ in range(3):
+    async with _client(app) as c, _client(app, ip="198.51.100.2") as elsewhere:
+        # the first 2xx teaches the limiter alice's token: a bucket of her own
+        for _ in range(4):
             await c.post("/mcp", headers=_bearer("onco_alice"))
         assert (await c.post("/mcp", headers=_bearer("onco_alice"))).status_code == 429
         assert (await c.post("/mcp", headers=_bearer("onco_bob"))).status_code == 200
         assert (await c.post("/mcp", headers=_bearer(STATIC))).status_code == 200
+        assert (await elsewhere.post("/mcp", headers=_bearer("onco_carol"))).status_code == 200
 
 
 async def test_unauthenticated_ips_are_isolated():
@@ -514,6 +524,8 @@ async def test_mcp_concurrency_cap_per_principal():
     roomy = Limit(6000, 100)
     mw = _mw(app=slow_app, mcp_concurrency=2, classes={MCP: _cl(roomy, roomy, 1000)})
     alice = _bearer("onco_alice")
+    mw.mark_good(principal_for(_scope_with(alice), MCP, mw.config).key)
+    mw.mark_good(principal_for(_scope_with(_bearer("onco_bob")), MCP, mw.config).key)
     async with _client(mw) as c:
         first = asyncio.create_task(c.post("/mcp", headers=alice))
         second = asyncio.create_task(c.post("/mcp", headers=alice))
@@ -607,8 +619,15 @@ def test_registered_in_server_main_with_session_verifier():
     from oncofiles import server
 
     src = inspect.getsource(server.main)
-    assert "Middleware(RateLimitMiddleware, session_verifier=_quiet_session_verifier)" in src
+    flat = " ".join(src.split())
+    assert "Middleware(RateLimitMiddleware, **_limiter_verifiers)" in src
+    assert (
+        '_limiter_verifiers = { "session_verifier": _quiet_session_verifier,'
+        ' "token_verifier": _quiet_token_verifier, }'
+    ) in flat
     assert "_verify_session_token(token, log=False)" in src
+    # the token lookup is the provider's in-memory one (no DB, no log)
+    assert 'getattr(auth, "knows_access_token", None)' in src
 
 
 # ── XFF hardening + log flooding (review round 2) ─────────────────────────────
