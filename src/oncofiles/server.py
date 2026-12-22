@@ -3609,6 +3609,14 @@ async def sitemap_xml(request: Request) -> HTMLResponse:
             "</url>\n"
             for loc in ("/dokumentacia/pre-tvorcov", "/docs/builders")
         )
+        + "".join(
+            f"  <url><loc>https://oncofiles.com{loc}</loc><lastmod>{today}</lastmod>"
+            "<priority>0.6</priority><changefreq>weekly</changefreq>"
+            '<xhtml:link rel="alternate" hreflang="sk" href="https://oncofiles.com/novinky"/>'
+            '<xhtml:link rel="alternate" hreflang="en" href="https://oncofiles.com/changelog"/>'
+            "</url>\n"
+            for loc in ("/novinky", "/changelog")
+        )
         + f"  <url><loc>https://oncofiles.com/eu</loc><lastmod>{today}</lastmod>"
         "<priority>0.8</priority><changefreq>monthly</changefreq>"
         '<xhtml:link rel="alternate" hreflang="en" href="https://oncofiles.com/eu"/>'
@@ -3643,6 +3651,7 @@ async def sitemap_xml(request: Request) -> HTMLResponse:
 @mcp.custom_route("/llms.txt", methods=["GET"])
 async def llms_txt(request: Request) -> HTMLResponse:
     """LLM-readable site description following the llms.txt standard."""
+    from oncofiles import releases
     from oncofiles.connect_guide import llms_lines
     from oncofiles.mcp_reference import REFERENCE_URL, user_tool_count
 
@@ -3731,6 +3740,7 @@ async def llms_txt(request: Request) -> HTMLResponse:
         f"- Sign in: https://oncofiles.com/dashboard\n"
         f"- Slovak version: https://oncofiles.com/llms-sk.txt\n"
         f"- Health: https://oncofiles.com/health\n"
+        f"{releases.llms_line('en')}"
         f"- GitHub: https://github.com/peter-fusek/oncofiles\n",
         media_type="text/plain; charset=utf-8",
     )
@@ -3743,6 +3753,7 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
     Zdravomat is the Slovak version of Oncofiles (maintainer decision
     2026-12-03); this file says only what the Slovak landing says.
     """
+    from oncofiles import releases
     from oncofiles.connect_guide import llms_lines
     from oncofiles.mcp_reference import REFERENCE_URL, user_tool_count
 
@@ -3851,6 +3862,7 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
         f"- Zoznam nástrojov MCP: {REFERENCE_URL}\n"
         f"- Oncofiles (tá istá služba po anglicky): https://oncofiles.com\n"
         f"- Anglická verzia tohto súboru: https://oncofiles.com/llms.txt\n"
+        f"{releases.llms_line('sk')}"
         f"- GitHub: https://github.com/peter-fusek/oncofiles\n",
         media_type="text/plain; charset=utf-8",
     )
@@ -4187,6 +4199,82 @@ async def builders_docs_en_md(request: Request) -> Response:
 async def builders_docs_sk_md(request: Request) -> Response:
     """Markdown copy of /dokumentacia/pre-tvorcov (#1392)."""
     return _builders_docs_md("sk")
+
+
+# ── Release notes (#1592): /changelog (EN) + /novinky (SK) and their feeds ───
+
+
+def _releases_page(lang: str, request: Request) -> HTMLResponse:
+    """The page of ``lang`` from ``releases.toml`` (static text, no DB call).
+    ``?for=patients|builders`` only filters the list; the canonical address
+    stays the unfiltered page."""
+    import html
+
+    from oncofiles import releases
+
+    other = "en" if lang == "sk" else "sk"
+    path = {"sk": releases.SK_PATH, "en": releases.EN_PATH}
+    page = _topic_page_html(
+        lang=lang,
+        title=html.escape(releases.TITLE[lang]),
+        description=html.escape(releases.DESCRIPTION[lang]),
+        canonical=f"https://oncofiles.com{path[lang]}",
+        alt_hreflang=other,
+        alt_href=f"https://oncofiles.com{path[other]}",
+        body_html=releases.page_html(lang, request.query_params.get("for")),
+    )
+    page = page.replace("</head>", f"{releases.head_html(lang)}</head>", 1)
+    return HTMLResponse(page, headers={"Cache-Control": releases.CACHE_CONTROL})
+
+
+@mcp.custom_route("/changelog", methods=["GET"])
+async def changelog_en(request: Request) -> HTMLResponse:
+    """What is new, English (Oncofiles): the published entries of releases.toml."""
+    return _releases_page("en", request)
+
+
+@mcp.custom_route("/novinky", methods=["GET"])
+async def changelog_sk(request: Request) -> HTMLResponse:
+    """What is new, Slovak (Zdravomat): the twin of /changelog."""
+    return _releases_page("sk", request)
+
+
+def _releases_feed(kind: str, lang: str) -> Response:
+    from oncofiles import releases
+
+    if kind == "atom":
+        body, media_type = releases.atom(lang), releases.ATOM_TYPE
+    else:
+        body, media_type = releases.json_feed(lang), releases.JSON_TYPE
+    return Response(
+        body,
+        media_type=media_type,
+        headers={"Cache-Control": releases.CACHE_CONTROL, "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@mcp.custom_route("/changelog.atom", methods=["GET"])
+async def changelog_atom_en(request: Request) -> Response:
+    """Atom feed of /changelog (#1592)."""
+    return _releases_feed("atom", "en")
+
+
+@mcp.custom_route("/novinky.atom", methods=["GET"])
+async def changelog_atom_sk(request: Request) -> Response:
+    """Atom feed of /novinky (#1592)."""
+    return _releases_feed("atom", "sk")
+
+
+@mcp.custom_route("/changelog.json", methods=["GET"])
+async def changelog_json_en(request: Request) -> Response:
+    """JSON Feed of /changelog, with the fields an agent needs (#1592)."""
+    return _releases_feed("json", "en")
+
+
+@mcp.custom_route("/novinky.json", methods=["GET"])
+async def changelog_json_sk(request: Request) -> Response:
+    """JSON Feed of /novinky (#1592)."""
+    return _releases_feed("json", "sk")
 
 
 # ── EU positioning pages: /eu (EN) + /sk (SK with press angles) ──────────────
