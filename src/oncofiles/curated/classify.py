@@ -51,7 +51,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from oncofiles import config
-from oncofiles.curated import llm, roman_month
+from oncofiles.curated import call_budget, llm, roman_month
 from oncofiles.curated.contract import Contract
 from oncofiles.curated.naming import (
     UNKNOWN,
@@ -630,7 +630,11 @@ def propose(
     curated run's request is unchanged. ``reasoning_marker`` ("on" | "off",
     #1059): the same scorecard's per-job marker, see ``marker_kwargs``; without
     it ``CURATED_CLASSIFY_REASONING_MARKER`` applies (``reasoning_marker_mode``;
-    unset = no keyword, the request unchanged)."""
+    unset = no keyword, the request unchanged).
+    #1589: ``CURATED_CLASSIFY_ANSWER_BUDGET`` / ``CURATED_CLASSIFY_TIMEOUT_S``
+    (``call_budget``; unset = ``llm.chat`` defaults, no keyword) size the first
+    call; the one retry doubles both and is dropped when its timeout would
+    exceed ``LOCAL_LLM_GATEWAY_TIMEOUT_S`` (``stats["retry_dropped"]``)."""
     chosen = prompt_variant(variant)
     system = system_prompt(contract, chosen)
     user = f"TEXT:\n{text[:MAX_TEXT_CHARS]}"
@@ -645,8 +649,13 @@ def propose(
     info: dict = {}
     if stats is not None:
         stats.update(prompt_variant=chosen, sampling=mode, retried=False)
+    # #1589: the first call's budget / timeout, only when configured (nothing
+    # while unset: the request is unchanged)
+    first = call_budget.classify_kwargs()
+    budget = first.get("max_tokens", llm.REASONING_BUDGET)
+    timeout_s = first.get("timeout", config.LOCAL_LLM_TIMEOUT_S)
     try:
-        answer = llm.chat(system, user, info=info, caller="classify", **kwargs)
+        answer = llm.chat(system, user, info=info, caller="classify", **first, **kwargs)
     except llm.LocalLLMError as exc:
         if "truncated" not in str(exc) or "overflow" in str(exc):
             raise  # an overflowing prompt does not fit any better with a bigger budget
@@ -654,9 +663,15 @@ def propose(
         # with twice the budget (and time) before the document goes to review,
         # but only if the context window actually leaves more room than before.
         est = llm.estimate_prompt_tokens(system, user)
-        if llm.clamp_budget(2 * llm.REASONING_BUDGET, est) <= llm.clamp_budget(
-            llm.REASONING_BUDGET, est
-        ):
+        if llm.clamp_budget(2 * budget, est) <= llm.clamp_budget(budget, est):
+            raise
+        # #1589: a retry whose doubled timeout exceeds the gateway's request
+        # limit (``LOCAL_LLM_GATEWAY_TIMEOUT_S``; unset = no ceiling) is
+        # dropped: cut by the gateway it would end as a transport error and
+        # abort the whole run. The first (per-document) error stands.
+        if not call_budget.retry_within_gateway(2 * timeout_s):
+            if stats is not None:
+                stats["retry_dropped"] = True
             raise
         if stats is not None:
             stats["retried"] = True
@@ -664,8 +679,8 @@ def propose(
         answer = llm.chat(
             system,
             user,
-            max_tokens=2 * llm.REASONING_BUDGET,
-            timeout=2 * config.LOCAL_LLM_TIMEOUT_S,
+            max_tokens=2 * budget,
+            timeout=2 * timeout_s,
             info=info,
             caller="classify",
             **kwargs,

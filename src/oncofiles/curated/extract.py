@@ -36,7 +36,15 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from oncofiles import cloud_guard, config
-from oncofiles.curated import llm, llm_input, ocr_markers, ocr_mode, orientation, turned_read
+from oncofiles.curated import (
+    call_budget,
+    llm,
+    llm_input,
+    ocr_markers,
+    ocr_mode,
+    orientation,
+    turned_read,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -224,7 +232,9 @@ def ingest_config() -> dict:
     """What an ingest reading made NOW depends on besides the file (#1137 OCR
     cache key): the OCR version with its variant suffixes, the per-call
     request mode (with the #1044 rollback env folded in), the retry mode, the
-    orientation mode, the model and the render dpi. JSON-serialisable.
+    orientation mode, the model and the render dpi; plus, only when set, the
+    OCR answer budget and the truncation guard (#1589, ``call_budget``).
+    JSON-serialisable.
     #1162: ``model`` is the ingest transcription's model (``llm.model_for``:
     LOCAL_LLM_MODEL unless ``LOCAL_LLM_MODEL_OCR`` routes it); an
     ``orientation_model`` key is added only when the direction question goes
@@ -239,6 +249,9 @@ def ingest_config() -> dict:
         "model": model,
         **({"orientation_model": orient} if orient != model else {}),
         "dpi": RENDER_DPI,
+        # #1589: a set OCR answer budget and the truncation guard, each only
+        # when set (the key is unchanged while both are unset)
+        **call_budget.cache_config(),
     }
 
 
@@ -335,6 +348,12 @@ class Extraction:
     script_mixed_before: int = 0
     script_mixed_after: int = 0
     script_seconds: float = 0.0
+    # #1589: 1-based pages whose kept transcription was cut at the answer
+    # budget (``finish_reason=length``). Telemetry of THIS extraction, counts
+    # only: never written to a sidecar, empty for a reused reading. With the
+    # guard on (``call_budget.truncation_guard_on``) such a document carries
+    # no text and ``error`` = ``call_budget.TRUNCATED_CODE``.
+    truncated_pages: list[int] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -526,6 +545,8 @@ class VisionRead:
     script_mixed_before: int = 0
     script_mixed_after: int = 0
     script_seconds: float = 0.0
+    # #1589: pages whose kept transcription was cut at ``finish_reason=length``
+    truncated_pages: list[int] = field(default_factory=list)
 
 
 def _vision_pages(
@@ -548,7 +569,22 @@ def _vision_pages(
     takes the normal path. Images are never measured (unknown = not blank).
     A page whose reading holds a ``[rotated region]`` is read again turned
     (``turned_read.read_turned``, same request, ``turned_read_on``); the text
-    found there replaces the marker and the page is no review reason."""
+    found there replaces the marker and the page is no review reason.
+    #1589: every transcription call's ``finish_reason`` is read; a page whose
+    KEPT reading was cut at the answer budget is reported in
+    ``truncated_pages`` (the near-empty retry: the finish of the answer that
+    stands counts, so a cut first answer replaced by a whole retry is not a
+    truncation; a discarded orientation probe never counts). With the guard on
+    (``call_budget.truncation_guard_on``) reading stops at the first such page
+    (the caller turns it into a per-document error) and a cut turned reading
+    adds nothing, so the page stays a rotated-region review as before the
+    turned read; with the guard off a page that took turned text while one of
+    its turned readings was cut is counted too. Budget and timeout:
+    ``call_budget.ocr_kwargs`` (nothing while unset)."""
+    guard = call_budget.truncation_guard_on()
+    budget_kw = call_budget.ocr_kwargs()  # {} while unset: the request unchanged
+    cut: set[str] = set()  # this page's answers cut at the budget (never stored)
+    truncated: list[int] = []
     calls = 0
     usage: list[dict] = []  # #882: one counts-only record per direction question
     page_no = [0]  # the page the next question belongs to
@@ -589,30 +625,44 @@ def _vision_pages(
     script_seconds = 0.0
     for i, png in enumerate(png_pages, start=1):
         page_no[0] = i
+        cut.clear()  # per page: another page with the same text is not cut
 
         def read(image: bytes, i=i) -> str:
             content = [{"type": "text", "text": f"Page {i} of {len(png_pages)}."},
                        llm.image_part(image)]  # fmt: skip
 
-            def once(retry: bool = False) -> tuple[str, tuple]:
+            def once(retry: bool = False) -> tuple[str, tuple, bool]:
                 # #1044: thinking off through the marker (ocr_mode), per call
                 mode = dict(RETRY_MODE) if retry else ocr_mode.ingest_mode()
                 info: dict = {}
                 try:
                     text = llm.chat(system_prompt, content, info=info,
-                                    caller="ocr_retry" if retry else ingest, **mode)  # fmt: skip
+                                    caller="ocr_retry" if retry else ingest,
+                                    **mode, **budget_kw)  # fmt: skip
                     if isinstance(used := info.get("model_used"), str):  # routed only
                         routed[used] = routed.get(used, 0) + 1
-                    return text, (info.get("reasoning_tokens"), info.get("completion_tokens"))
+                    return (
+                        text,
+                        (info.get("reasoning_tokens"), info.get("completion_tokens")),
+                        info.get("finish_reason") == "length",  # #1589
+                    )
                 finally:
                     info.clear()  # the raw answer channels never outlive the call
 
-            text, tokens = once()
-            answer, again = retry_near_empty(
-                text, tokens, lambda: once(retry=True)[0], where=f"page={i}"
-            )
+            text, tokens, was_cut = once()
+            second: dict = {}
+
+            def retry_once() -> str | None:
+                second["text"], _, second["cut"] = once(retry=True)
+                return second["text"]
+
+            answer, again = retry_near_empty(text, tokens, retry_once, where=f"page={i}")
             if again:
                 retried.add(i)
+                if "text" in second and answer is second["text"]:
+                    was_cut = second["cut"]  # the retry's answer stands
+            if was_cut and (answer or "").strip():
+                cut.add(answer)
             return answer or ""
 
         hint = hints[i - 1] if hints and i - 1 < len(hints) else None
@@ -636,6 +686,10 @@ def _vision_pages(
                 script_before += sr.before
                 script_after += sr.after
                 script_seconds += sr.seconds
+        if answer in cut:  # #1589: the page's kept reading was cut at the budget
+            truncated.append(i)
+            if guard:  # the document fails: no further page is read
+                break
         rotation.append(page.rotation)
         sources.append(page.source)
         if answer.lower().startswith("[handwritten]"):
@@ -643,11 +697,25 @@ def _vision_pages(
             answer = answer.split("\n", 1)[1] if "\n" in answer else ""
         if ocr_markers.has_rotated_region(answer) and turned_read_on() and orientation.enabled():
             turned_tried.append(i)
-            turned = turned_read.read_turned(page.png, answer, read)
+            turn_cut = [False]
+
+            def read_turn(image: bytes, turn_cut=turn_cut) -> str:
+                # #1589: a cut turned reading adds nothing while the guard is on
+                reading = read(image)
+                if reading not in cut:
+                    return reading
+                turn_cut[0] = True
+                return "" if guard else reading
+
+            turned = turned_read.read_turned(page.png, answer, read_turn)
             turned_calls += turned.calls
             if turned.read:
                 answer = turned.text
                 turned_done.append(i)
+                if (
+                    turn_cut[0] and i not in truncated
+                ):  # guard off: text of a cut turned reading may be in
+                    truncated.append(i)
         if ocr_markers.has_chart(answer):
             charts.append(i)
         if ocr_markers.has_rotated_region(answer):
@@ -666,7 +734,8 @@ def _vision_pages(
                       turned_read_pages=turned_done, turned_tried_pages=turned_tried,
                       turned_calls=turned_calls, script_retry_pages=script_pages,
                       script_mixed_before=script_before, script_mixed_after=script_after,
-                      script_seconds=round(script_seconds, 1))  # fmt: skip
+                      script_seconds=round(script_seconds, 1),
+                      truncated_pages=truncated)  # fmt: skip
 
 
 def vision_engine(routed: dict[str, int] | None) -> str:
@@ -689,6 +758,20 @@ def _vision_extraction(
     blanks: list | None = None,
 ) -> Extraction:
     v = _vision_pages(png_pages, hints, blanks)
+    if v.truncated_pages and call_budget.truncation_guard_on():
+        # #1589: a cut transcription is never kept as page text. A
+        # per-document answer failure (review), never "model down"; an error
+        # extraction is never cached. Page numbers only, never text.
+        logger.info("extract: transcription cut at the answer budget (pages=%d)",
+                    len(v.truncated_pages))  # fmt: skip
+        return Extraction(
+            "", "none", pages, vision_engine(v.routed_models),
+            error=f"{call_budget.TRUNCATED_CODE}: page {_pages(v.truncated_pages)}",
+            llm_failure=llm.ANSWER,
+            orientation=orientation.tally(v.rotation_source, v.orientation_calls,
+                                          v.orientation_usage),
+            retried_pages=v.retried_pages, truncated_pages=v.truncated_pages,
+        )  # fmt: skip
     return Extraction(
         v.text, "vision", pages, vision_engine(v.routed_models), handwritten=v.handwritten,
         handwritten_pages=v.handwritten_pages,
@@ -702,7 +785,7 @@ def _vision_extraction(
         turned_read_pages=v.turned_read_pages, turned_tried_pages=v.turned_tried_pages,
         turned_calls=v.turned_calls, script_retry_pages=v.script_retry_pages,
         script_mixed_before=v.script_mixed_before, script_mixed_after=v.script_mixed_after,
-        script_seconds=v.script_seconds,
+        script_seconds=v.script_seconds, truncated_pages=v.truncated_pages,
     )  # fmt: skip
 
 

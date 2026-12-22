@@ -168,6 +168,8 @@ def cached_extract(
         if getattr(hit, "script_retry_pages", None):  # nor re-read a page (#1516)
             hit = dataclasses.replace(hit, script_retry_pages=[], script_mixed_before=0,
                                       script_mixed_after=0, script_seconds=0.0)  # fmt: skip
+        if getattr(hit, "truncated_pages", None):  # nor was an answer cut in this run (#1589)
+            hit = dataclasses.replace(hit, truncated_pages=[])
         ocr_cache.note("hits", store)
         if store is not None:
             store.touch(sha, okey)  # a persisted copy of it has served its purpose too

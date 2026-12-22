@@ -678,6 +678,18 @@ def _series_text(
         lines += [_point_row(p, s.get("unit"), cols) for p in keep.get(code, full[code])]
     if not series:
         lines.append("(no values)")
+    # #1588: what the requested names became (codes and the caller's own words)
+    if isinstance(data.get("resolved"), dict) and data["resolved"]:
+        lines.append(
+            "Names read as codes: "
+            + ", ".join(f"{name} = {code}" for name, code in data["resolved"].items())
+        )
+    for key, label in (
+        ("unknown_codes", "No such code (fact_catalog lists the codes that exist)"),
+        ("no_values", "Known code, no value for this patient"),
+    ):
+        if isinstance(data.get(key), list) and data[key]:
+            lines.append(f"{label}: " + ", ".join(str(x) for x in data[key]))
     dup = data.get("duplicates_removed")
     if isinstance(dup, int) and dup:
         lines.append(
