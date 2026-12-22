@@ -8937,8 +8937,8 @@ async def curated_folder_status(ctx: Context, patient_slug: str | None = None) -
     """Status and report of the latest curated-folder run for a patient (#562).
 
     The numbers inside ``run`` (files waiting, filed, held for review) are a
-    snapshot taken when that run ended: ``as_of`` is that time (UTC), so say
-    "as of ..." when quoting them. ``live``, when present, is newer: the number
+    snapshot taken when that run ended: ``as_of`` is that time (UTC), and the
+    numbers are as of that time. ``live``, when present, is newer: the number
     of inbox files the next automatic run would process (``pending_inbox_count``)
     as seen by the server's last folder probe at ``live.as_of`` (UTC). It is
     absent until the server has probed the folder since its last restart.

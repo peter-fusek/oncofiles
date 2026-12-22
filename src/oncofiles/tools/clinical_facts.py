@@ -1277,8 +1277,8 @@ async def fact_series(
 
     Canonical units. ``resolved`` = names read as a code; ``unknown_codes`` = no
     code matched (several: ``ambiguous``); ``no_values`` = a known code without
-    values here; an empty result has a ``hint``: check fact_catalog before
-    saying a value does not exist.
+    values here; an empty result has a ``hint`` that points to fact_catalog,
+    which lists every code measured for the patient.
     Each value has its source (document, page, ``source_ref`` with ``drive_url``
     = "View original" and ``dashboard_url`` = "Open in Oncofiles") and a stable
     ``fact_id``. Statistics per code: min, max, first, last, change, out-of-range

@@ -2742,11 +2742,18 @@ class _OncofilesMCP(FastMCP):
         return app
 
 
+from oncofiles import server_info as _server_info  # noqa: E402
+
+# #1256: serverInfo names the app version (never the library's), the website
+# and absolute icon URLs; the Zdravomat host gets its own (sk_connector)
 mcp = _OncofilesMCP(
     "Oncofiles",
     instructions=_MCP_INSTRUCTIONS,
     lifespan=lifespan,
     auth=auth,
+    version=_server_info.version(),
+    website_url=_server_info.en_base(),
+    icons=_server_info.icons(_server_info.en_base()),
 )
 # #1560: the HEALTH FACTS section of the instructions, only while its switch is
 # on (installed first, so the Zdravomat branding below wraps it)
@@ -13632,6 +13639,9 @@ class MCPAuthorizeEmailCaptureMiddleware:
             await self.app(forward, empty_receive, send)
 
 
+from oncofiles.server_info import SERVER_ICON_PATHS as _SERVER_ICON_PATHS  # noqa: E402
+
+
 class SecurityHeadersMiddleware:
     """Add baseline security headers to every HTTP response.
 
@@ -13681,9 +13691,18 @@ class SecurityHeadersMiddleware:
                         csp = _ERROR_CSP
                     if csp:
                         headers.append((b"content-security-policy", csp.encode("latin-1")))
+                # #1256: the serverInfo / server.json icons are fetched by the
+                # connector directories from another origin: cross-origin CORP
+                # on exactly those paths, nothing else.
+                if (
+                    path in _SERVER_ICON_PATHS
+                    and status < 400
+                    and "cross-origin-resource-policy" not in existing
+                ):
+                    headers.append((b"cross-origin-resource-policy", b"cross-origin"))
                 # COOP / CORP on HTML documents only: images, og cards, mail
-                # assets, icons and atlas media never get CORP, so other sites
-                # and webmail clients can still load them.
+                # assets and atlas media never get CORP, so other sites and
+                # webmail clients can still load them.
                 if is_html:
                     coop = _coop_for_path(path, query)
                     if coop and "cross-origin-opener-policy" not in existing:

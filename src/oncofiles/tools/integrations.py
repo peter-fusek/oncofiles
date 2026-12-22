@@ -99,12 +99,12 @@ async def integration_status(ctx: Context, patient_slug: str | None = None) -> s
 
 
 async def gmail_auth_enable(ctx: Context, patient_slug: str | None = None) -> str:
-    """Start Gmail authorization flow. Returns a URL the user must visit.
+    """Start the Gmail authorization flow. Returns the Google consent URL.
 
     After visiting the URL and completing Google's consent screen, Gmail
     read access will be enabled; integration_status() shows the result.
 
-    WARNING: This grants read access to ALL emails in the Gmail account.
+    Scope: read access to all e-mails in the Gmail account.
 
     Args:
         patient_slug: Optional — explicit patient slug per Option A (#429).
@@ -151,12 +151,12 @@ async def gmail_auth_enable(ctx: Context, patient_slug: str | None = None) -> st
 
 
 async def calendar_auth_enable(ctx: Context, patient_slug: str | None = None) -> str:
-    """Start Calendar authorization flow. Returns a URL the user must visit.
+    """Start the Calendar authorization flow. Returns the Google consent URL.
 
     After visiting the URL and completing Google's consent screen, Calendar
     read access will be enabled; integration_status() shows the result.
 
-    WARNING: This grants read access to ALL events in Google Calendar.
+    Scope: read access to all events in Google Calendar.
 
     Args:
         patient_slug: Optional — explicit patient slug per Option A (#429).

@@ -508,6 +508,45 @@ OPEN_WORLD_USER_TOOLS: frozenset[str] = frozenset(
 )
 
 
+# idempotentHint for the user tools whose registration leaves it unset (#1256,
+# connector directory review: every listed tool states all four hints). True =
+# calling it again with the same arguments changes nothing more (a read, a set
+# to a given value, a move to or from the trash); False = every call adds
+# something new or spends a one-time value. The read-only and destructive
+# hints stay as they are: the write and egress tools are still never marked
+# read-only, so clients keep asking. A module that set the hint itself keeps
+# it; tests/test_1256_four_hints.py checks every user tool ends up with all four.
+USER_TOOL_IDEMPOTENT: dict[str, bool] = {
+    "add_clinical_record": False,  # every call inserts a new record
+    "add_clinical_record_note": False,  # every call attaches a new note
+    "add_treatment_event": False,  # every call inserts a new event
+    "calendar_auth_enable": True,  # returns a consent URL, stores nothing
+    "curated_folder_status": True,  # read-only status
+    "delete_clinical_record": True,  # soft delete: already deleted stays deleted
+    "delete_document": True,  # to the trash: already there stays there
+    "delete_treatment_event": True,  # soft delete
+    "export_document_package": True,  # read-only export
+    "export_manifest": True,  # read-only export
+    "export_patient_summary": True,  # read-only export
+    "gdrive_auth_callback": False,  # spends a one-time authorization code
+    "gdrive_auth_url": True,  # returns a consent URL, stores nothing
+    "gmail_auth_enable": True,  # returns a consent URL, stores nothing
+    "health_facts_retract": True,  # withdrawn rows stay withdrawn
+    "health_facts_save": False,  # every call may store new statements
+    "patient_everything": True,  # read-only export
+    "restore_clinical_record": True,  # restored stays restored
+    "restore_document": True,  # restored stays restored
+    "restore_treatment_event": True,  # restored stays restored
+    "select_patient": True,  # sets the connection's patient to the given one
+    "update_clinical_record": True,  # sets the given fields to the given values
+    "update_document_category": True,  # sets the given category
+    "update_patient_context": True,  # merges the given values
+    "update_treatment_event": True,  # sets the given fields to the given values
+    "upload_document": False,  # every call stores a new file
+    "view_document": True,  # reads; a first call may cache the page text
+}
+
+
 def with_meta(tool):
     """The tool as clients see it: a title (user tools) and explicit hints."""
     from mcp.types import ToolAnnotations
@@ -526,6 +565,8 @@ def with_meta(tool):
         update.update(read_only_hint=False, destructive_hint=True)
     if tool.name in USER_TOOLS and (current is None or current.open_world_hint is None):
         update["open_world_hint"] = tool.name in OPEN_WORLD_USER_TOOLS
+    if tool.name in USER_TOOL_IDEMPOTENT and (current is None or current.idempotent_hint is None):
+        update["idempotent_hint"] = USER_TOOL_IDEMPOTENT[tool.name]
     if title is not None:
         update["title"] = title
     if not update:
