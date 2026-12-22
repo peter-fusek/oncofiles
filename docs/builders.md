@@ -1,8 +1,46 @@
 # Oncofiles for builders
 
-Updated 2026-12-19
+Updated 2026-12-21
 
 Oncofiles keeps the health records of you and your family: the documents in your own Google Drive and the values read from them, each with the document and page it came from. If you want to build your own tool on top, for example an overview in Claude or a script, you connect through the MCP server. This page describes only what works today.
+
+## Try it without signing in
+
+`https://demo.oncofiles.com/mcp` is a public demo of the same MCP server. It needs no sign-in and no account. It holds one invented patient: every name, value and date in it is made up (dated 2027). It is read-only and stores nothing.
+
+- **What answers:** `initialize`, `tools/list` and read tools such as `patient_overview`, `fact_catalog`, `fact_series`, `timeline`, `dashboard_feed`, `search_documents`, `document_detail` and `document_text`.
+- **What it refuses:** tools that write, and a few read tools that need an account. They answer a read-only error (`demo_read_only`) and nothing changes.
+- **Same shape as real records:** values carry the same stable ids and source references, so what you build on the demo works on your own records after you change the address and sign in.
+- **Limit:** the demo is rate limited per IP address; over the limit it answers HTTP 429 with the code `RATE_LIMITED` and the number of seconds to wait.
+
+In Claude Code: `claude mcp add --transport http oncofiles-demo https://demo.oncofiles.com/mcp`. No sign-in follows.
+
+With curl (tested 2026-12-21). Each request stands alone; no session is kept. Send both headers from the example: with `Accept: application/json` alone the server answers 406.
+
+```bash
+URL=https://demo.oncofiles.com/mcp
+post() { curl -sS "$URL" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d "$1"; }
+
+post '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'
+post '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+post '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"fact_series","arguments":{"codes":["HGB"]}}}'
+```
+
+Each answer is one server-sent event: a line `event: message`, then a line `data:` with the JSON-RPC message. A tool's result is JSON text in `result.content[0].text`. The first value of `series.HGB.values` from the last call, with some fields left out:
+
+```json
+{
+  "at": "2027-01-12T07:10",
+  "value": 138.0,
+  "ref": [120.0, 160.0],
+  "verification": "machine",
+  "evidence": "HGB    138    g/L    120–160",
+  "fact_id": "6d5dcb07-d9f4-5990-8149-d28cc03e6e88",
+  "source_ref": {"document_id": 1, "page": 1, "date_kind": "sample"}
+}
+```
+
+**Next step, your own records:** sign in at the [dashboard](https://oncofiles.com/dashboard) and connect the Google Drive folder that holds your documents. Then add the connector `https://oncofiles.com/mcp` (or `https://zdravomat.sk/mcp`) in your client, sign in with Google and confirm on the consent page; the options are under "Signing in" below. Your tool stays the same: only the address and the sign-in change.
 
 ## The MCP address
 

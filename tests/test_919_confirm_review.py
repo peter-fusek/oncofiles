@@ -494,15 +494,13 @@ def test_confirm_module_writes_only_through_update_text():
 
 
 def test_update_text_refuses_an_original_so_the_action_can_never_write_one():
+    from tests.helpers import fake_download_capped
     from tests.test_curated_originals_invariant import FakeGDrive
 
     g = FakeGDrive()
     pdf = g._service.add(FILED, "folder1", b"%PDF original")
     with (
-        patch(
-            "oncofiles.curated.drive_ops.download",
-            lambda gd, fid: gd._service.items[fid]["content"],
-        ),  # fmt: skip
+        patch("oncofiles.curated.drive_ops.download_capped", fake_download_capped),
         pytest.raises(Exception, match="not a text state file"),
     ):
         from oncofiles.curated.drive_ops import DriveOps

@@ -47,6 +47,48 @@ _FIELDS = "id,name,mimeType,parents,size,md5Checksum,sha256Checksum,modifiedTime
 # The run's own canary / write-ahead journal (``runner.CANARY`` is this name).
 CANARY_NAME = "_healthcheck.tmp"
 
+# ── read limits ──────────────────────────────────────────────────────────
+# A curated folder is the user's own Drive: every file in it, also one named
+# like a sidecar or a state file, is theirs to make as large as they like, and
+# the app is one process. So every read names how many bytes it will take
+# (``download_capped``) and every listing how many items (``list_children``).
+# The limits are far above what the pipeline itself writes; a file over its
+# limit is never read, it ends as a per-item outcome with a code.
+
+# A sidecar is one document's page text plus front matter. The pipeline's own
+# largest are a few hundred KiB (hundreds of OCR'd pages); every one is parsed
+# whole and stored as page text. The same limit holds for a filed text note
+# read as its own text when its name is checked (exported logs of a few MiB
+# exist), and for a re-OCR backup or candidate in the logs folder.
+MAX_SIDECAR_BYTES = 8 * 1024 * 1024
+# The README contract: a folder table and vocabulary lines, tens of KiB.
+MAX_README_BYTES = 1024 * 1024
+# ``_actions.jsonl``, ``_changelog.md`` and a day's report grow by appending
+# (Drive has no append: the file is read, extended and written back), a few
+# hundred bytes per action. 16 MiB is years of daily runs; over it the run
+# stops before its first write so a person can archive the file.
+MAX_STATE_LOG_BYTES = 16 * 1024 * 1024
+# The canary is one run's journal: one line per action of a bounded run.
+MAX_CANARY_BYTES = 4 * 1024 * 1024
+# A text file compared or indexed as its own text keeps its existing limits
+# (``indexer.MAX_TEXT_SOURCE_BYTES``, ``text_twin.MAX_BYTES``), an original
+# read for OCR ``extract.MAX_FILE_BYTES``, a video ``video.max_bytes()``.
+
+# One folder: a DocumentType folder holds at most the document cap times two
+# (source + sidecar); the logs folder gains a few files a day.
+MAX_FOLDER_ITEMS = 5000
+# One walk of a tree: its items in all, and how many folders it lists (each is
+# one Drive request; the contract's tree has a few dozen folders, a chapter
+# subfolder here and there).
+MAX_TREE_ITEMS = 20000
+MAX_TREE_FOLDERS = 1000
+# Folders directly under a curated root (README §2 fixes about two dozen);
+# every probe lists each of them.
+MAX_ROOT_FOLDERS = 200
+
+CODE_FILE_TOO_LARGE = "file_too_large"
+CODE_LISTING_TOO_LARGE = "drive_listing_too_large"
+
 # ``update_text`` may only overwrite files with one of these extensions…
 # sidecars and README/CHANGELOG (.md), ``_index.json``, ``_actions.jsonl``,
 # plain-text notes (.txt) and the canary (.tmp).
@@ -151,7 +193,42 @@ def _item(f: dict, parent: str) -> Item:
     )
 
 
-def list_children(gdrive, folder_id: str) -> list[Item]:
+class ListingTooLargeError(RuntimeError):
+    """A folder or a tree holds more items than the limit (listing stopped)."""
+
+    code = CODE_LISTING_TOO_LARGE
+
+
+class TreeBudget:
+    """Counts the folder listings and the items of one tree walk; over a limit
+    the walk stops with ``ListingTooLargeError``."""
+
+    def __init__(self) -> None:
+        self.items = 0
+        self.listings = 0
+
+    def listed(self, count: int) -> None:
+        """One folder listing returned ``count`` items."""
+        self.listings += 1
+        self.items += count
+        if count > MAX_FOLDER_ITEMS:
+            raise ListingTooLargeError(f"folder over {MAX_FOLDER_ITEMS} items")
+        if self.items > MAX_TREE_ITEMS:
+            raise ListingTooLargeError(f"tree over {MAX_TREE_ITEMS} items")
+        if self.listings > MAX_TREE_FOLDERS:
+            raise ListingTooLargeError(f"tree over {MAX_TREE_FOLDERS} folders")
+
+
+def list_children(
+    gdrive, folder_id: str, *, max_items: int = 0, folders_only: bool = False
+) -> list[Item]:
+    """Every live child of a folder. Stops with ``ListingTooLargeError`` once
+    more than ``max_items`` (default ``MAX_FOLDER_ITEMS``) arrived: the rest is
+    never asked for. ``folders_only`` lists child folders only."""
+    max_items = max_items or MAX_FOLDER_ITEMS
+    query = f"'{folder_id}' in parents and trashed = false"
+    if folders_only:
+        query += f" and mimeType = '{FOLDER_MIME}'"
     items: list[Item] = []
     page_token = None
     while True:
@@ -160,7 +237,7 @@ def list_children(gdrive, folder_id: str) -> list[Item]:
             lambda page_token=page_token: (
                 gdrive._service.files()
                 .list(
-                    q=f"'{folder_id}' in parents and trashed = false",
+                    q=query,
                     fields=f"nextPageToken, files({_FIELDS})",
                     pageSize=1000,
                     pageToken=page_token,
@@ -171,6 +248,8 @@ def list_children(gdrive, folder_id: str) -> list[Item]:
             ),
         )
         items.extend(_item(f, folder_id) for f in resp.get("files", []))
+        if len(items) > max_items:
+            raise ListingTooLargeError(f"folder over {max_items} items")
         page_token = resp.get("nextPageToken")
         if not page_token:
             return items
@@ -187,25 +266,54 @@ def get(gdrive, file_id: str) -> dict:
     )
 
 
-def download(gdrive, file_id: str) -> bytes:
+class DownloadTooLargeError(RuntimeError):
+    """A file is larger than the caller's byte limit (nothing is kept)."""
+
+    code = CODE_FILE_TOO_LARGE
+
+
+DOWNLOAD_CHUNK = 8 << 20  # bytes per ranged request of a streamed download
+
+
+def check_listed_size(listed_size, max_bytes: int) -> None:
+    """Refuse by the size Drive's listing gave, before any byte is asked for.
+    A missing or zero size passes here (Google-native files have none, and a
+    listing can be stale): the streamed read enforces the limit itself."""
+    if int(listed_size or 0) > max_bytes:
+        raise DownloadTooLargeError(f"listed size over {max_bytes} bytes")
+
+
+def _stream_capped(gdrive, request, max_bytes: int) -> bytes:
+    """Read a media request in ranged chunks, never more than one chunk past
+    ``max_bytes`` in memory; a connection error restarts on a fresh connection."""
     from googleapiclient.http import MediaIoBaseDownload
 
-    def _once() -> bytes:  # a retry restarts the whole download on a fresh connection
+    chunk = min(DOWNLOAD_CHUNK, max_bytes + 1)
+
+    def _once() -> bytes:
         buf = io.BytesIO()
-        downloader = MediaIoBaseDownload(buf, gdrive._service.files().get_media(fileId=file_id))
+        downloader = MediaIoBaseDownload(buf, request(), chunksize=chunk)
         done = False
         while not done:
             _, done = downloader.next_chunk()
+            if buf.tell() > max_bytes:
+                raise DownloadTooLargeError(f"download over {max_bytes} bytes")
         return buf.getvalue()
 
     return _read(gdrive, _once)
 
 
-class DownloadTooLargeError(RuntimeError):
-    """A streamed download passed its byte cap (nothing is kept)."""
+def download_capped(gdrive, file_id: str, *, max_bytes: int, listed_size=0) -> bytes:
+    """A file's content, at most ``max_bytes`` of it: THE read of curated code.
 
-
-DOWNLOAD_CHUNK = 8 << 20  # bytes per ranged request of a streamed download
+    Refused by ``listed_size`` (the listing's ``size``) before any request when
+    that is already over the limit, and stopped while streaming as soon as more
+    than ``max_bytes`` arrived (a listed size can be missing or wrong). Either
+    way ``DownloadTooLargeError`` and nothing is kept."""
+    check_listed_size(listed_size, max_bytes)
+    return _stream_capped(
+        gdrive, lambda: gdrive._service.files().get_media(fileId=file_id), max_bytes
+    )
 
 
 def download_to(gdrive, file_id: str, fh, *, max_bytes: int) -> int:
@@ -230,20 +338,16 @@ def download_to(gdrive, file_id: str, fh, *, max_bytes: int) -> int:
     return _read(gdrive, _once)
 
 
-def export(gdrive, file_id: str, mime_type: str) -> bytes:
-    """Drive's export of a Google-native file (Docs → text). A read: no write guard."""
-    from googleapiclient.http import MediaIoBaseDownload
-
-    def _once() -> bytes:
-        buf = io.BytesIO()
-        request = gdrive._service.files().export_media(fileId=file_id, mimeType=mime_type)
-        downloader = MediaIoBaseDownload(buf, request)
-        done = False
-        while not done:
-            _, done = downloader.next_chunk()
-        return buf.getvalue()
-
-    return _read(gdrive, _once)
+def export_capped(gdrive, file_id: str, mime_type: str, *, max_bytes: int) -> bytes:
+    """Drive's export of a Google-native file (Docs → text), at most
+    ``max_bytes``. A read: no write guard. Such a file has no listed size, so
+    the limit is enforced while the export arrives (Drive itself refuses an
+    export above its own limit)."""
+    return _stream_capped(
+        gdrive,
+        lambda: gdrive._service.files().export_media(fileId=file_id, mimeType=mime_type),
+        max_bytes,
+    )
 
 
 def _nfc(value: str) -> str:
@@ -254,6 +358,15 @@ def _nfc(value: str) -> str:
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _read_back(gdrive, file_id: str, expected: int) -> bytes | None:
+    """The content just written, or None when Drive holds more than was written
+    (a mismatch for the caller; never read further than the expected length)."""
+    try:
+        return download_capped(gdrive, file_id, max_bytes=expected)
+    except DownloadTooLargeError:
+        return None
 
 
 def _names_in(gdrive, folder_id: str) -> set[str]:
@@ -283,7 +396,7 @@ def create_text(gdrive, folder_id: str, name: str, text: str, mime: str = "text/
     meta = get(gdrive, fid)
     if meta.get("name") != name or folder_id not in (meta.get("parents") or []):
         raise WriteVerificationError(f"create {name!r}: metadata read-back mismatch")
-    if download(gdrive, fid) != data:
+    if _read_back(gdrive, fid, len(data)) != data:
         raise WriteVerificationError(f"create {name!r}: content read-back mismatch")
     return fid
 
@@ -435,7 +548,7 @@ def update_text(gdrive, file_id: str, text: str, mime: str = "text/markdown") ->
     gdrive._service.files().update(
         fileId=file_id, media_body=media, fields="id", supportsAllDrives=True
     ).execute()
-    if download(gdrive, file_id) != data:
+    if _read_back(gdrive, file_id, len(data)) != data:
         raise WriteVerificationError(f"update {file_id}: content read-back mismatch")
 
 
@@ -534,20 +647,22 @@ class DriveOps:
         return list_children(self.gdrive, folder_id)
 
     def list_my_drive_root(self) -> list[Item]:
+        """The FOLDERS at the top of My Drive (the only thing its one caller,
+        the preflight, looks at; a person's loose files there are not listed)."""
         self._fresh()
-        return list_children(self.gdrive, "root")
+        return list_children(self.gdrive, "root", folders_only=True)
 
-    def download(self, file_id: str) -> bytes:
+    def download_capped(self, file_id: str, *, max_bytes: int, listed_size=0) -> bytes:
         self._fresh()
-        return download(self.gdrive, file_id)
+        return download_capped(self.gdrive, file_id, max_bytes=max_bytes, listed_size=listed_size)
 
     def download_to(self, file_id: str, fh, *, max_bytes: int) -> int:
         self._fresh()
         return download_to(self.gdrive, file_id, fh, max_bytes=max_bytes)
 
-    def export(self, file_id: str, mime_type: str) -> bytes:
+    def export_capped(self, file_id: str, mime_type: str, *, max_bytes: int) -> bytes:
         self._fresh()
-        return export(self.gdrive, file_id, mime_type)
+        return export_capped(self.gdrive, file_id, mime_type, max_bytes=max_bytes)
 
     def create_text(self, folder_id: str, name: str, text: str, mime: str = "text/markdown") -> str:
         self._fresh()

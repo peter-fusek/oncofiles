@@ -325,7 +325,9 @@ async def test_tool_passes_local_reread_through(db):
 def test_compare_reports_handwriting_and_word_counts(vocab):
     today = FRONT + "<!-- page 1 -->\n" + OLD_BODY
     drive = MagicMock()
-    drive.download.side_effect = lambda fid: today.encode() if fid == "side" else b"%PDF"
+    drive.download_capped.side_effect = lambda fid, **kw: (
+        today.encode() if fid == "side" else b"%PDF"
+    )
     d = {"id": 5, "filename": "a.pdf", "gdrive_id": "src", "mime_type": "application/pdf",
          "structured_metadata": {"curated": {"sidecar_id": "side"}}}  # fmt: skip
     seen = {}

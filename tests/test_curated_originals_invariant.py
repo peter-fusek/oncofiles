@@ -27,6 +27,7 @@ from oncofiles.curated.drive_ops import CANARY_NAME, FOLDER_MIME, DriveOps, Writ
 from oncofiles.curated.extract import Extraction
 from oncofiles.curated.runner import CANARY, RunOptions, run_curated
 from oncofiles.gdrive_client import DriveWriteRefusedError
+from tests.helpers import fake_download_capped
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "oncofiles"
 README = (Path(__file__).parent / "fixtures" / "curated" / "README_oncology.md").read_text()
@@ -171,9 +172,7 @@ class FakeGDrive:
 @pytest.fixture(autouse=True)
 def _download_from_fake(monkeypatch):
     # googleapiclient's MediaIoBaseDownload needs a real HTTP request; read the store.
-    monkeypatch.setattr(
-        drive_ops, "download", lambda g, fid: g._service.items[fid]["content"], raising=True
-    )
+    monkeypatch.setattr(drive_ops, "download_capped", fake_download_capped, raising=True)
 
 
 @pytest.fixture

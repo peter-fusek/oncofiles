@@ -9,14 +9,25 @@ A page pair in ``site_lang.PAGES``: ``/docs/builders`` (English, Oncofiles) and
 reference by ``scripts/render_mcp_reference.py --check``).
 
 The Markdown below is the ONE source; :func:`page_html` renders it with a small
-converter (headings, paragraphs, lists, tables, code, bold, links; everything
-escaped), so the HTML and the ``.md`` copy never differ in content.
+converter (headings, paragraphs, lists, tables, fenced code blocks, inline
+code, bold, links; everything escaped), so the HTML and the ``.md`` copy never
+differ in content.
 
 Rules for the copy (maintainer review before merge): only what is live today
-(no keys for apps, no demo MCP, no price); dated (:data:`UPDATED`); the tool
-count, the limits and the ``HUMAN_ONLY`` list are rendered from the code.
+(no keys for apps, no price); dated (:data:`UPDATED`); the tool count, the
+limits and the ``HUMAN_ONLY`` list are rendered from the code.
 Not linked from the landing navigation (listed in ``/llms.txt`` and
 ``/llms-sk.txt``). Lock tests: ``tests/test_1392_builders_docs.py``.
+
+The demo MCP server (#1411, live; described since #1588): its address and
+Claude Code command come from ``connect_guide``; the curl example
+(:data:`DEMO_CURL`) was run as written against the live demo on
+:data:`DEMO_TESTED`, and the JSON value shown is checked by a test against
+what the demo seed returns. The section states no tool count, shows no error
+body and names no link field of the demo, so it stays true while the demo is
+brought closer to production. The demo address is shown as text, never as a
+link or a loaded resource (no CSP change, and the page's link hosts stay
+pinned).
 """
 
 from __future__ import annotations
@@ -24,10 +35,57 @@ from __future__ import annotations
 import html
 import re
 
+from oncofiles.connect_guide import (
+    DEMO_CLAUDE_CODE_CMD,
+    DEMO_MCP_URL,
+    DEMO_READ_ONLY_CODE,
+    MCP_URL,
+    SK_MCP_URL,
+)
 from oncofiles.human_only import WHERE_TEXT, live_actions
 from oncofiles.mcp_reference import REFERENCE_URL, REPO_ROOT, user_tool_count
 
-UPDATED = "2026-12-19"
+UPDATED = "2026-12-21"
+
+# The day the curl example below was last run, as written, against the live demo.
+DEMO_TESTED = "2026-12-21"
+
+# initialize, tools/list and one tools/call; each request stands alone. The
+# script exactly as it was run (a test checks the address and both headers
+# against ``connect_guide``).
+DEMO_CURL = """\
+URL=https://demo.oncofiles.com/mcp
+post() { curl -sS "$URL" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d "$1"; }
+
+post '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'
+post '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+post '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"fact_series","arguments":{"codes":["HGB"]}}}'"""
+
+# The first value of ``series.HGB.values`` the demo returns, some fields left
+# out (invented data of ``demo_data``; a test compares it with the seed).
+DEMO_VALUE_JSON = """\
+{
+  "at": "2027-01-12T07:10",
+  "value": 138.0,
+  "ref": [120.0, 160.0],
+  "verification": "machine",
+  "evidence": "HGB    138    g/L    120–160",
+  "fact_id": "6d5dcb07-d9f4-5990-8149-d28cc03e6e88",
+  "source_ref": {"document_id": 1, "page": 1, "date_kind": "sample"}
+}"""
+
+# Read tools named in the demo section (all answered by the demo: a test checks
+# them against ``cells.PLAY_READ_TOOLS``).
+DEMO_READ_TOOLS = (
+    "patient_overview",
+    "fact_catalog",
+    "fact_series",
+    "timeline",
+    "dashboard_feed",
+    "search_documents",
+    "document_detail",
+    "document_text",
+)
 
 EN_PATH = "/docs/builders"
 SK_PATH = "/dokumentacia/pre-tvorcov"
@@ -107,12 +165,39 @@ def markdown(lang: str) -> str:
     n = user_tool_count()
     lim = _limits()
     rows = _human_only_rows(lang)
+    reads = [f"`{name}`" for name in DEMO_READ_TOOLS]
     if lang == "sk":
+        demo_reads = ", ".join(reads[:-1]) + " a " + reads[-1]
         text = f"""# Zdravomat pre tvorcov
 
 Aktualizované {UPDATED}
 
 Zdravomat (po anglicky Oncofiles) drží zdravotné záznamy vás a vašej rodiny: dokumenty vo vašom Google Drive a hodnoty z nich, každú s dokumentom a stranou, z ktorej je. Ak si nad nimi chcete postaviť vlastný nástroj, napríklad prehľad v Claude alebo skript, pripájate sa cez MCP server. Táto stránka opisuje len to, čo funguje dnes.
+
+## Vyskúšajte bez prihlásenia
+
+`{DEMO_MCP_URL}` je verejná ukážka toho istého MCP servera. Netreba sa prihlásiť ani mať účet. Je v nej jedna vymyslená pacientka: všetky mená, hodnoty a dátumy sú vymyslené (z roku 2027). Ukážka je len na čítanie a nič neukladá. Opisy nástrojov sú po anglicky, dokumenty pacientky po slovensky.
+
+- **Čo odpovedá:** `initialize`, `tools/list` a nástroje na čítanie, napríklad {demo_reads}.
+- **Čo odmietne:** nástroje, ktoré zapisujú, a niekoľko nástrojov na čítanie, ktoré potrebujú účet. Odpovie chybou, že ukážka je len na čítanie (`{DEMO_READ_ONLY_CODE}`), a nič sa nezmení.
+- **Rovnaký tvar ako pri skutočných záznamoch:** hodnoty majú rovnaké stabilné identifikátory a odkazy na zdroj, takže to, čo postavíte na ukážke, funguje nad vašimi záznamami, keď zmeníte adresu a prihlásite sa.
+- **Limit:** ukážka má limit počtu požiadaviek na jednu IP adresu; po jeho prekročení odpovie HTTP 429 s kódom `RATE_LIMITED` a počtom sekúnd, koľko treba počkať.
+
+V Claude Code: `{DEMO_CLAUDE_CODE_CMD}`. Prihlásenie nenasleduje.
+
+Cez curl (odskúšané {DEMO_TESTED}). Každá požiadavka je samostatná, server si nedrží reláciu. Posielajte obe hlavičky z príkladu: ak pošlete len `Accept: application/json`, server odpovie 406.
+
+```bash
+{DEMO_CURL}
+```
+
+Každá odpoveď je jedna udalosť (server-sent event): riadok `event: message` a riadok `data:` so správou JSON-RPC. Výsledok nástroja je text vo formáte JSON v `result.content[0].text`. Prvá hodnota zo `series.HGB.values` z posledného volania, niektoré polia sú vynechané:
+
+```json
+{DEMO_VALUE_JSON}
+```
+
+**Ďalší krok, vaše vlastné záznamy:** prihláste sa do [prehľadu](https://oncofiles.com/dashboard?lang=sk) a pripojte priečinok na Google Drive, v ktorom máte dokumenty. Potom vo svojom klientovi pridajte konektor `{SK_MCP_URL}` (alebo `{MCP_URL}`), prihláste sa cez Google a potvrďte prístup na stránke so súhlasom; možnosti sú nižšie v časti „Prihlásenie“. Váš nástroj ostáva rovnaký: mení sa len adresa a prihlásenie.
 
 ## Adresa MCP servera
 
@@ -168,11 +253,37 @@ Nástroje, ktoré zapisujú, majú v zozname `read-only: no` a väčšina klient
 - [Zápis v katalógu konektorov Glama]({GLAMA_URL})
 """
     else:
+        demo_reads = ", ".join(reads[:-1]) + " and " + reads[-1]
         text = f"""# Oncofiles for builders
 
 Updated {UPDATED}
 
 Oncofiles keeps the health records of you and your family: the documents in your own Google Drive and the values read from them, each with the document and page it came from. If you want to build your own tool on top, for example an overview in Claude or a script, you connect through the MCP server. This page describes only what works today.
+
+## Try it without signing in
+
+`{DEMO_MCP_URL}` is a public demo of the same MCP server. It needs no sign-in and no account. It holds one invented patient: every name, value and date in it is made up (dated 2027). It is read-only and stores nothing.
+
+- **What answers:** `initialize`, `tools/list` and read tools such as {demo_reads}.
+- **What it refuses:** tools that write, and a few read tools that need an account. They answer a read-only error (`{DEMO_READ_ONLY_CODE}`) and nothing changes.
+- **Same shape as real records:** values carry the same stable ids and source references, so what you build on the demo works on your own records after you change the address and sign in.
+- **Limit:** the demo is rate limited per IP address; over the limit it answers HTTP 429 with the code `RATE_LIMITED` and the number of seconds to wait.
+
+In Claude Code: `{DEMO_CLAUDE_CODE_CMD}`. No sign-in follows.
+
+With curl (tested {DEMO_TESTED}). Each request stands alone; no session is kept. Send both headers from the example: with `Accept: application/json` alone the server answers 406.
+
+```bash
+{DEMO_CURL}
+```
+
+Each answer is one server-sent event: a line `event: message`, then a line `data:` with the JSON-RPC message. A tool's result is JSON text in `result.content[0].text`. The first value of `series.HGB.values` from the last call, with some fields left out:
+
+```json
+{DEMO_VALUE_JSON}
+```
+
+**Next step, your own records:** sign in at the [dashboard](https://oncofiles.com/dashboard) and connect the Google Drive folder that holds your documents. Then add the connector `{MCP_URL}` (or `{SK_MCP_URL}`) in your client, sign in with Google and confirm on the consent page; the options are under "Signing in" below. Your tool stays the same: only the address and the sign-in change.
 
 ## The MCP address
 
@@ -255,8 +366,38 @@ def _cells(line: str) -> list[str]:
     return [c.strip() for c in line.strip().strip("|").split("|")]
 
 
+_FENCE = "```"
+
+
+def _segments(md: str) -> list[tuple[bool, str]]:
+    """Split the Markdown at fenced code blocks: ``(is_code, text)`` in order.
+
+    A fence line starts with three backticks (a language name after the opening
+    one is ignored); the lines between two fences are kept exactly."""
+    parts: list[tuple[bool, str]] = []
+    is_code, buf = False, []
+    for line in md.strip().splitlines():
+        if line.startswith(_FENCE):
+            parts.append((is_code, "\n".join(buf)))
+            is_code, buf = not is_code, []
+        else:
+            buf.append(line)
+    parts.append((is_code, "\n".join(buf)))
+    return [(code, text) for code, text in parts if code or text.strip()]
+
+
 def to_html(md: str) -> str:
     """Render the page Markdown (headings, paragraphs, lists, tables, code)."""
+    out: list[str] = []
+    for is_code, text in _segments(md):
+        if is_code:
+            out.append(f"<pre><code>{html.escape(text, quote=False)}</code></pre>")
+        else:
+            out.extend(_text_blocks(text))
+    return "\n".join(out) + "\n"
+
+
+def _text_blocks(md: str) -> list[str]:
     out: list[str] = []
     blocks = re.split(r"\n\s*\n", md.strip())
     for block in blocks:
@@ -288,7 +429,7 @@ def to_html(md: str) -> str:
             )
         else:
             out.append(f"<p>{_inline(' '.join(x.strip() for x in lines))}</p>")
-    return "\n".join(out) + "\n"
+    return out
 
 
 def page_html(lang: str) -> str:

@@ -3649,12 +3649,14 @@ async def sitemap_xml(request: Request) -> HTMLResponse:
 async def llms_txt(request: Request) -> HTMLResponse:
     """LLM-readable site description following the llms.txt standard."""
     from oncofiles import releases
-    from oncofiles.connect_guide import llms_lines
+    from oncofiles.connect_guide import DEMO_MCP_URL, demo_llms_lines, llms_lines
     from oncofiles.mcp_reference import REFERENCE_URL, user_tool_count
 
     # #1392: the tools the public connector lists, never the operator surface
     tools_count = user_tool_count()
     guide = "".join(line + "\n" for line in llms_lines("en"))
+    # #1588: the anonymous demo MCP server, so an agent can try without sign-in
+    demo = "".join(line + "\n" for line in demo_llms_lines("en"))
     return HTMLResponse(
         f"# Oncofiles\n"
         f"> Find any result in your medical reports in seconds,"
@@ -3718,6 +3720,9 @@ async def llms_txt(request: Request) -> HTMLResponse:
         f"- License: MIT\n"
         f"- Repository: https://github.com/peter-fusek/oncofiles\n"
         f"\n"
+        f"## Try without sign-in (for agents)\n"
+        f"{demo}"
+        f"\n"
         f"## Integration\n"
         f"Claude works today through MCP. ChatGPT and Gemini CLI are marked coming soon:\n"
         f"their connection has not been re-verified on the new server yet.\n"
@@ -3730,6 +3735,7 @@ async def llms_txt(request: Request) -> HTMLResponse:
         f"## Links\n"
         f"- Homepage: https://oncofiles.com\n"
         f"- Demo with an invented patient: https://oncofiles.com/demo\n"
+        f"- Demo MCP server (no sign-in, invented patient): {DEMO_MCP_URL}\n"
         f"- Topic page: https://oncofiles.com/oncology\n"
         f"- For builders (MCP): https://oncofiles.com/docs/builders"
         f" (Markdown: https://oncofiles.com/docs/builders.md)\n"
@@ -3751,7 +3757,7 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
     2026-12-03); this file says only what the Slovak landing says.
     """
     from oncofiles import releases
-    from oncofiles.connect_guide import llms_lines
+    from oncofiles.connect_guide import DEMO_MCP_URL, demo_llms_lines, llms_lines
     from oncofiles.mcp_reference import REFERENCE_URL, user_tool_count
 
     # #1591: the Slovak file names the Slovak connector address
@@ -3759,6 +3765,7 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
 
     tools_count = user_tool_count()
     guide = "".join(line + "\n" for line in llms_lines("sk"))
+    demo = "".join(line + "\n" for line in demo_llms_lines("sk"))
     return HTMLResponse(
         f"# Zdravomat\n"
         f"> Každý výsledok zo svojich lekárskych správ nájdete za pár sekúnd,"
@@ -3836,6 +3843,9 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
         f"- Pacienti sú v databáze od seba oddelení a každý prístup sa overuje.\n"
         f"- Do AI asistenta ide len to, na čo sa v ňom používateľ sám spýta.\n"
         f"\n"
+        f"## Vyskúšanie bez prihlásenia (pre agentov)\n"
+        f"{demo}"
+        f"\n"
         f"## Pripojenie k Claude alebo ChatGPT\n"
         f"Claude funguje už dnes cez MCP. ChatGPT a Gemini CLI označujeme „pripravujeme“:\n"
         f"ich spojenie sme na novom serveri ešte znova neoverili.\n"
@@ -3856,6 +3866,7 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
         f"## Odkazy\n"
         f"- Domovská stránka: https://zdravomat.sk/\n"
         f"- Ukážka s vymyslenou pacientkou: https://zdravomat.sk/demo\n"
+        f"- Ukážkový MCP server (bez prihlásenia, vymyslená pacientka): {DEMO_MCP_URL}\n"
         f"- Ochrana osobných údajov: https://zdravomat.sk/ochrana-sukromia\n"
         f"- Podmienky používania: https://zdravomat.sk/podmienky\n"
         f"- Pre tvorcov (MCP): https://zdravomat.sk/dokumentacia/pre-tvorcov"

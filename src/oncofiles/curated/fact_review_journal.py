@@ -66,6 +66,7 @@ import json
 import re
 from datetime import date
 
+from oncofiles.curated.drive_ops import MAX_SIDECAR_BYTES, DownloadTooLargeError
 from oncofiles.curated.runner import _split_sidecar
 
 JOURNAL_KEY = "fact_review"
@@ -556,9 +557,11 @@ def write(ops, sidecar_id: str, entries) -> str:
     and any Drive error propagates (the caller keeps the outbox row pending).
     """
     try:
-        text = ops.download(sidecar_id).decode("utf-8")
+        text = ops.download_capped(sidecar_id, max_bytes=MAX_SIDECAR_BYTES).decode("utf-8")
     except UnicodeDecodeError:
         # re-encoding a replaced text would change bytes of the sidecar
+        raise JournalRefusedError("sidecar_unreadable") from None
+    except DownloadTooLargeError:  # over the sidecar size limit: never read
         raise JournalRefusedError("sidecar_unreadable") from None
     new_text = with_entries(text, entries)
     if new_text is None:

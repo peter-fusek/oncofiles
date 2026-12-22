@@ -111,6 +111,7 @@ from datetime import UTC, date, datetime
 from oncofiles import config
 from oncofiles.curated import (
     call_budget,
+    drive_ops,
     fact_review_journal,
     llm,
     llm_lanes,
@@ -120,6 +121,7 @@ from oncofiles.curated import (
     roman_month,
 )
 from oncofiles.curated import extract as extract_mod
+from oncofiles.curated.drive_ops import DownloadTooLargeError
 
 logger = logging.getLogger(__name__)
 
@@ -2097,9 +2099,14 @@ def run_reocr(
             res.result, res.error = "skipped", f"rss {now_rss:.0f} MB > {rss_limit_mb:.0f} MB"
             continue
         try:
-            old = drive.download(d["sidecar_id"]).decode("utf-8", errors="replace")
+            try:
+                old = read_sidecar_text(drive, d["sidecar_id"], errors="replace")
+                source = read_source(drive, d["gdrive_id"])
+            except DownloadTooLargeError as exc:  # never read; the batch goes on
+                res.result, res.error = "skipped", exc.code
+                continue
             res.uncertain_before = old.count("[?]")
-            rr = reader(d["filename"], drive.download(d["gdrive_id"]), d.get("mime") or "",
+            rr = reader(d["filename"], source, d.get("mime") or "",
                         passes=passes, doc_ref=d["document_id"])  # fmt: skip
             # #800: usage is reported also for a failed read; report only, the
             # rewrite/review decision below is unchanged
@@ -2211,19 +2218,35 @@ def run_reocr(
 # ── restore a re-OCR backup (#806) ──────────────────────────────────────
 
 
+def read_sidecar_text(drive, file_id: str, *, listed_size=0, errors: str = "strict") -> str:
+    """A sidecar (or a sidecar-shaped file of the logs folder: a backup, a
+    candidate) by id, within ``drive_ops.MAX_SIDECAR_BYTES``. A larger file
+    raises ``DownloadTooLargeError`` and is never read."""
+    data = drive.download_capped(
+        file_id, max_bytes=drive_ops.MAX_SIDECAR_BYTES, listed_size=listed_size
+    )
+    return data.decode("utf-8", errors=errors)
+
+
+def read_source(drive, file_id: str) -> bytes:
+    """An original to read again, within the extractor's own file limit
+    (``extract.MAX_FILE_BYTES``); a larger file raises ``DownloadTooLargeError``."""
+    return drive.download_capped(file_id, max_bytes=extract_mod.MAX_FILE_BYTES)
+
+
 class RestoreRefusedError(ValueError):
     """The restore request is not allowed; the message is a reason code."""
 
 
 def _logs_folder_id(drive, root_id: str) -> str:
     from oncofiles.curated.contract import parse_contract
-    from oncofiles.curated.runner import nfc, walk
+    from oncofiles.curated.runner import nfc, read_readme, walk
 
     tree = walk(drive, root_id)
     readme = next((i for i in tree.root_files if nfc(i.name) == "README.md"), None)
     if readme is None:
         raise RuntimeError("not a curated folder (no README.md)")
-    contract = parse_contract(drive.download(readme.id).decode("utf-8"))
+    contract = parse_contract(read_readme(drive, readme))
     logs = tree.folders.get(contract.logs)
     if logs is None:
         raise RuntimeError("the contract's logs folder is missing")
@@ -2319,10 +2342,12 @@ def restore_sidecar(
     else:
         raise RestoreRefusedError("backup_not_of_this_document")
     try:
-        current = drive.download(doc["sidecar_id"]).decode("utf-8")
-        restored = drive.download(backup_id).decode("utf-8")
+        current = read_sidecar_text(drive, doc["sidecar_id"])
+        restored = read_sidecar_text(drive, backup_id, listed_size=backup.size)
     except UnicodeDecodeError as exc:
         raise RestoreRefusedError("not_utf8") from exc
+    except DownloadTooLargeError as exc:
+        raise RestoreRefusedError("file_too_large") from exc
     if kind == CANDIDATE_KIND:
         restored = candidate_sidecar_text(restored)
         if restored is None:
@@ -2431,7 +2456,7 @@ def promote_candidates(
         entry["candidate"] = cands[-1].id
         try:
             try:
-                old = drive.download(d["sidecar_id"]).decode("utf-8")
+                old = read_sidecar_text(drive, d["sidecar_id"])
                 if not is_tesseract_engine(sidecar_engine(old)):
                     if explicit:
                         raise RestoreRefusedError("not_tesseract_sidecar")
@@ -2439,10 +2464,12 @@ def promote_candidates(
                     continue
                 if guard_profile(old) is None:
                     raise RestoreRefusedError("tesseract_profile_disabled")
-                raw = drive.download(cands[-1].id).decode("utf-8")
+                raw = read_sidecar_text(drive, cands[-1].id, listed_size=cands[-1].size)
                 new = candidate_sidecar_text(raw)
             except UnicodeDecodeError as exc:
                 raise RestoreRefusedError("not_utf8") from exc
+            except DownloadTooLargeError as exc:
+                raise RestoreRefusedError("file_too_large") from exc
             if new is None:
                 raise RestoreRefusedError("candidate_malformed")
             ink, layer = candidate_page_ink(raw)
