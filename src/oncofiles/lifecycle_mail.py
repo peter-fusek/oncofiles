@@ -395,8 +395,8 @@ def _guide(lang: str, c: MailContext, ln: Links):
             )
             ask_step = Step(
                 5,
-                "Pripojte Claude alebo ChatGPT (voliteľné, pre pokročilých)",
-                "Ak už Claude alebo ChatGPT používate, pridajte k nim Zdravomat ako konektor a "
+                "Pripojte Claude (voliteľné, pre pokročilých)",
+                "Ak už Claude používate, pridajte k nemu Zdravomat ako konektor a "
                 "pýtajte sa tam. Aj tam odpoveď uvádza dokument a stranu, z ktorej je.",
                 img("step-ask"),
                 "Rozhovor v Claude, odpovede s odkazom na stranu a riadok (vymyslené údaje)",
@@ -409,7 +409,7 @@ def _guide(lang: str, c: MailContext, ln: Links):
                 Step(
                     4,
                     "Pýtajte sa vlastnými slovami",
-                    "Pýtajte sa v Claude alebo ChatGPT, keď k nim pripojíte Zdravomat. "
+                    "Pýtajte sa v Claude, keď k nemu pripojíte Zdravomat. "
                     "Odpoveď uvádza dokument a stranu, z ktorej je.",
                     img("step-ask"),
                     "Rozhovor v Claude, odpovede s odkazom na stranu a riadok (vymyslené údaje)",
@@ -466,8 +466,8 @@ def _guide(lang: str, c: MailContext, ln: Links):
             ),
             Step(
                 5,
-                "Connect Claude or ChatGPT (optional, for advanced users)",
-                "If you already use Claude or ChatGPT, add Oncofiles to it as a connector and ask "
+                "Connect Claude (optional, for advanced users)",
+                "If you already use Claude, add Oncofiles to it as a connector and ask "
                 "there. Those answers name the document and page too.",
                 img("step-ask"),
                 "A conversation in Claude with answers that cite page and line (invented data)",
@@ -480,7 +480,7 @@ def _guide(lang: str, c: MailContext, ln: Links):
             Step(
                 4,
                 "Ask in your own words",
-                "Ask in Claude or ChatGPT once you connect Oncofiles. Every answer names the "
+                "Ask in Claude once you connect Oncofiles. Every answer names the "
                 "document and page it comes from.",
                 img("step-ask"),
                 "A conversation in Claude with answers that cite page and line (invented data)",
@@ -1106,7 +1106,7 @@ def _nudge_ask(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
             )
         where.append(
             _p(
-                "Alebo pripojte Zdravomat ku Claude alebo ChatGPT ako konektor s adresou ",
+                "Alebo pripojte Zdravomat ku Claude ako konektor s adresou ",
                 Code(ln.mcp),
                 ". ",
                 A("Návod krok za krokom", ln.setup),
@@ -1138,7 +1138,7 @@ def _nudge_ask(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
         )
     where.append(
         _p(
-            "Or connect Oncofiles to Claude or ChatGPT as a connector with the address ",
+            "Or connect Oncofiles to Claude as a connector with the address ",
             Code(ln.mcp),
             ". ",
             A("Step-by-step guide", ln.setup),
