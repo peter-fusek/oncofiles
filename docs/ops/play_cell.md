@@ -27,6 +27,7 @@ started with `ONCOFILES_CELL=play`; production is unchanged.
 | `MCP_PORT` / `MCP_HOST` | as for production |
 | `TRUSTED_PROXIES` | the proxy's network in CIDR form (no host names: no DNS lookups needed) |
 | `PLAY_RATE_LIMIT_*` | optional overrides of the demo's anonymous `mcp` buckets |
+| `ARTIFACT_REGISTRY_ENABLED` | `true` while production has it on, so the demo lists the same tools (#1588) |
 
 The process **refuses to start** (exit code 2, variable names only) when any production secret or setting is
 present: `MCP_BEARER_TOKEN`, `HOLDING_STORE_SECRET`, `DATABASE_PATH`, any `GOOGLE_*`, `BREVO*`, `SMTP_*`,
@@ -41,6 +42,28 @@ present: `MCP_BEARER_TOKEN`, `HOLDING_STORE_SECRET`, `DATABASE_PATH`, any `GOOGL
 - At start it must hold exactly one active patient and no row in any credential / grant table, and no non-empty
   `-wal` file next to it; otherwise the process does not start.
 - No volume with data, no backup needed: it is rebuilt from code.
+
+## What a client sees (#1588)
+
+- **Tool list = production's anonymous `tools/list`**: the user surface with the same feature gating
+  (`tool_surface.feature_hidden`). The artifact tools follow `ARTIFACT_REGISTRY_ENABLED` of THIS container (set
+  it as production has it); the health-facts tools are never in an anonymous catalogue, so never here.
+- **Errors = production's envelope** (`docs/errors.md`): `isError`, `error.code`, `correlation_id`, and the
+  `x-request-id` header on every `/mcp` answer (the 429 too). A listed tool the demo does not run answers
+  `TOOL_NOT_AVAILABLE` with reason `demo_read_only`, its own hint and the builder docs link.
+- `whoami` and `list_patients` answer a fixed demo answer (`demo: true`, one invented record, no account, how
+  to connect the real thing).
+- `dashboard_url` opens the public demo page (`https://oncofiles.com/demo#doc=<id>`), never the sign-in.
+  Document 13 (diagnosis and treatment plan) exists only in the play database; the web demo page does not
+  show it yet (its payload is locked), so that one link opens the demo's "document not found" notice.
+- **"Today" is pinned** to `demo_data.DEMO_TODAY` (the record is dated 2027), so `visit_brief` finds the last
+  visit and shows the April lab sheets as new. `patient_overview.upcoming` still reads the real clock
+  (not changed here); it shows the planned date until that day passes.
+- `serverInfo.version` is the app version (as `/health`).
+- **Host root:** `GET /` on the demo host is the proxy's business. The app answers a plain JSON 404 for every
+  path but `/mcp` and `/health`; today the proxy answers 503 there. A small static JSON at `/` (what this
+  host is, `/mcp`, the builder docs link) served by the proxy would help people who open the host in a
+  browser. Not implemented in the app.
 
 ## Network and resources
 
@@ -59,7 +82,7 @@ present: `MCP_BEARER_TOKEN`, `HOLDING_STORE_SECRET`, `DATABASE_PATH`, any `GOOGL
 - Coolify health check: `GET /health` (no DB, compact JSON with `"commit"` and `"curated_run_active":false`).
 - An **external scheduled probe** (outside the home network, e.g. a scheduled GitHub Actions run): an anonymous
   `initialize`, then `tools/call patient_overview` (or `fact_series`) must return a known invented value of the
-  seed; on failure it opens an issue.
+  seed (HGB 127.0 sampled 2027-04-13; a test keeps it true); on failure it opens an issue.
 - An uptime monitor on `/health` (the standing rule for every public project).
 - A separate deploy job with its own kill switch, never blocking the production deploy; its smoke test is the
   same probe.

@@ -497,6 +497,103 @@ EXTRA_DOCUMENTS = [
 ]
 
 
+# ── Play cell only (#1588): NOT part of ``/api/demo-data`` (that payload is locked
+#    byte for byte), read only by ``demo_seed`` and ``play_server``. ─────────────
+# "Today" of the play cell: two days after the newest invented lab sheet, so
+# "new since the last visit" (the visit of 2027-04-09) shows the April sheets
+# and the planned date below is still ahead. The seed is dated 2027 and the real
+# clock is not, so the demo MCP pins it (``chat.clock.pin_today``).
+DEMO_TODAY = "2027-04-15"
+
+# One more invented document (id 13) that prints what the showcase pages do not:
+# the diagnosis with its stage, the treatment and its two medicines, and one
+# planned date. Same tuple shape as ``EXTRA_DOCUMENTS``.
+SEED_ONLY_DOCUMENTS = [
+    (
+        13,
+        "2027-02-04",
+        "2027-02-05T10:30:00",
+        "report",
+        _demo_filename("2027-02-04", "Report_TreatmentPlan"),
+        _demo_filename("2027-02-04", "Report_TreatmentPlan", en=True),
+        "Správa z onkologickej ambulancie: diagnóza a plán liečby.",
+        "Oncology clinic report: diagnosis and treatment plan.",
+        [
+            (
+                "Nemocnica Príkladov – Onkologická ambulancia\nSpráva z prvého vyšetrenia\n"
+                "Pacientka: Jana Testová (vymyslená)\nDátum: 04.02.2027\n"
+                "Ošetrujúci lekár: MUDr. Ján Ukážkový\n\n"
+                "Diagnóza\n"
+                "C18.7 Zhubný nádor esovitej časti hrubého čreva, stav po resekcii\n"
+                "Štádium: pT3 pN1 cM0\n\n"
+                "Liečba\n"
+                "Adjuvantná chemoterapia CAPOX, začiatok 08.02.2027\n"
+                "Oxaliplatina i.v. v 1. deň cyklu, od 08.02.2027\n"
+                "Kapecitabín p.o. 2x denne, od 08.02.2027\n\n"
+                "Plán\n"
+                "Kontrolné CT brucha a malej panvy: 28.04.2027\n\n"
+                "Vymyslená správa pre ukážku.",
+                "Example Hospital – Oncology Clinic\nReport of the first visit\n"
+                "Patient: Jane Doe (invented)\nDate: 4 Feb 2027\n"
+                "Physician: Dr John Sample\n\n"
+                "Diagnosis\n"
+                "C18.7 Malignant neoplasm of the sigmoid colon, after resection\n"
+                "Stage: pT3 pN1 cM0\n\n"
+                "Treatment\n"
+                "Adjuvant chemotherapy CAPOX, start 8 Feb 2027\n"
+                "Oxaliplatin i.v. on day 1 of the cycle, from 8 Feb 2027\n"
+                "Capecitabine p.o. twice a day, from 8 Feb 2027\n\n"
+                "Plan\n"
+                "Follow-up CT of abdomen and pelvis: 28 Apr 2027\n\n"
+                "Invented report for the demo.",
+            )
+        ],
+        True,
+        True,
+        None,
+    ),
+]
+# What the seed stores from that page (every evidence is a line of the page).
+SEED_DIAGNOSIS = {
+    "document": 13,
+    "code": "C18.7",
+    "text": "Zhubný nádor esovitej časti hrubého čreva, stav po resekcii",
+    "evidence": "C18.7 Zhubný nádor esovitej časti hrubého čreva, stav po resekcii",
+    "stage": "pT3 pN1 cM0",
+    "tnm": ("T3", "N1", "M0"),
+    "stage_evidence": "Štádium: pT3 pN1 cM0",
+    "day": "2027-02-04",
+}
+SEED_COURSE = {
+    "document": 13,
+    "regimen": "CAPOX",
+    "intent": "adjuvant",
+    "start": "2027-02-08",
+    "evidence": "Adjuvantná chemoterapia CAPOX, začiatok 08.02.2027",
+}
+# (ingredient as printed, route, timing as printed, evidence)
+SEED_MEDICATIONS = [
+    ("Oxaliplatina", "i.v.", "v 1. deň cyklu", "Oxaliplatina i.v. v 1. deň cyklu, od 08.02.2027"),
+    ("Kapecitabín", "p.o.", "2x denne", "Kapecitabín p.o. 2x denne, od 08.02.2027"),
+]
+SEED_PLANNED = {
+    "document": 13,
+    "day": "2027-04-28",
+    "kind": "imaging",
+    "title": "Kontrolné CT brucha a malej panvy",
+    "evidence": "Kontrolné CT brucha a malej panvy: 28.04.2027",
+}
+# The CT report (document 5): its examination and the radiologist's conclusion.
+SEED_IMAGING = {
+    "document": 5,
+    "exam": "CT brucha a malej panvy s kontrastnou látkou",
+    "exam_evidence": "Vyšetrenie: CT brucha a malej panvy s kontrastnou látkou",
+    "day": "2027-02-20",
+    "date_evidence": "Dátum vyšetrenia: 20.02.2027",
+    "conclusion": "Stacionárny nález oproti predchádzajúcemu vyšetreniu.",
+}
+
+
 # #1353: the invented exercise program. Source = the invented discharge summary
 # (id 7, its follow-up visit; a one-page PDF, so the source is cited by page,
 # never by a recording time). The free-text fields are the therapist's words in

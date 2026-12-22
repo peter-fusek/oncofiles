@@ -7,10 +7,15 @@
   production ``/mcp`` stays 401;
 * the play process over real HTTP (uvicorn on 127.0.0.1, the exact stack
   ``play_server.main`` serves): anonymous ``initialize`` / ``tools/list`` /
-  ``tools/call``, the production user surface listed, read tools answering from
-  the read-only DB in the fixed patient scope, write tools ``demo_read_only``,
-  operator tools unknown, ``/health`` minimal, any other path 404, own rate
-  limits;
+  ``tools/call``, the production user surface listed (the names of
+  production's own anonymous ``tools/list``), read tools answering from the
+  read-only DB in the fixed patient scope, write tools ``demo_read_only`` in
+  production's error envelope (#1391) with a correlation id, ``whoami`` /
+  ``list_patients`` with a fixed demo answer, operator tools unknown,
+  ``/health`` minimal, any other path 404, own rate limits;
+* #1588: document links open the public demo page, "today" is pinned to the
+  invented record's (``demo_data.DEMO_TODAY``), ``serverInfo.version`` is the
+  app's; all of it only while the play cell runs (production untouched);
 * the read-only DB: writes fail, a ``-wal`` file or a second patient or a
   credential row refuses the start;
 * locks: the answered tools read only the DB (AST: no Drive, Files API, model
@@ -28,7 +33,7 @@ import os
 import socket
 import sqlite3
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import httpx
@@ -45,6 +50,9 @@ from tests.helpers import make_doc
 SRC = Path(__file__).resolve().parent.parent / "src" / "oncofiles"
 DEMO_SLUG = "play-demo-test"
 DEMO_VALUE = 7.31  # invented
+HEALTH_FACTS_TOOLS = frozenset(
+    {"health_facts_preview", "health_facts_save", "health_record_summary", "health_facts_retract"}
+)
 ACCEPT = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
 INIT = {
     "jsonrpc": "2.0",
@@ -441,12 +449,75 @@ async def test_anonymous_initialize_and_the_user_surface(play_server_url):
     payload = r.text.strip()
     if not payload.startswith("{"):
         payload = next(ln[5:] for ln in payload.splitlines() if ln.startswith("data:"))
-    assert json.loads(payload)["result"]["serverInfo"]["name"] == "Oncofiles demo"
+    result = json.loads(payload)["result"]
+    assert result["serverInfo"]["name"] == "Oncofiles demo"
+    from oncofiles.config import VERSION
+
+    assert result["serverInfo"]["version"] == VERSION  # the app's, not the library's
+    instructions = result["instructions"]
+    for needle in (
+        "patient_overview",
+        "fact_catalog",
+        "fact_series",
+        "visit_brief",
+        "document_text",
+        "dashboard_feed",
+        "https://oncofiles.com/mcp",
+        "https://zdravomat.sk/mcp",
+        "500 documents",
+        "https://oncofiles.com/docs/builders",
+        "demo_read_only",
+    ):
+        assert needle in instructions, needle
     async with _anon_client(play_server_url) as c:
         tools = await c.list_tools()
     names = {t.name for t in tools}
-    assert names == set(USER_TOOLS)
+    # the health-facts tools are never in an anonymous catalogue (#1560)
+    assert names == set(USER_TOOLS) - HEALTH_FACTS_TOOLS
     assert names & OPERATOR_TOOLS == set()
+
+
+async def test_listed_names_equal_productions_anonymous_tools_list(
+    play_server_url, monkeypatch, db
+):
+    """#1588: the demo lists exactly what production's public /mcp lists for an
+    anonymous ``tools/list`` (same feature gating, ``tool_surface.feature_hidden``)."""
+    from tests.test_tool_surface import live_server  # noqa: F401  (fixture factory)
+
+    listing = {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
+
+    async def names_of(url: str) -> list[str]:
+        async with httpx.AsyncClient() as http:
+            r = await http.post(f"{url}/mcp", content=json.dumps(listing), headers=ACCEPT)
+        assert r.status_code == 200
+        return sorted(t["name"] for t in _rpc(r)["result"]["tools"])
+
+    agen = live_server.__wrapped__(db, monkeypatch)
+    prod_url = await agen.__anext__()
+    try:
+        prod = await names_of(prod_url)
+    finally:
+        with pytest.raises(StopAsyncIteration):
+            await agen.__anext__()
+    assert await names_of(play_server_url) == prod
+    assert len(prod) == len(USER_TOOLS) - len(HEALTH_FACTS_TOOLS)
+
+
+async def test_feature_switched_off_hides_the_tools_as_in_production(play_db, monkeypatch):
+    """Production's default: the artifact registry is off, its five tools are
+    neither listed nor callable; the demo follows the same switch."""
+    from oncofiles import play_server
+    from oncofiles.artifacts import ENABLED_ENV
+
+    _play_env(monkeypatch, play_db[0])
+    monkeypatch.delenv(ENABLED_ENV, raising=False)
+    async with _serve(play_server.build_play_stack()) as url, _anon_client(url) as c:
+        names = {t.name for t in await c.list_tools()}
+        gone = await c.call_tool("artifact_list", {}, raise_on_error=False)
+    assert not {n for n in names if n.startswith("artifact_")}
+    assert len(names) == len(USER_TOOLS) - len(HEALTH_FACTS_TOOLS) - 5
+    assert gone.is_error
+    assert json.loads(_text(gone))["error"]["code"] == "TOOL_NOT_AVAILABLE"
 
 
 async def test_listed_tools_match_production(play_server_url):
@@ -454,7 +525,11 @@ async def test_listed_tools_match_production(play_server_url):
     from oncofiles import server
     from oncofiles.tool_surface import with_meta
 
-    prod = {t.name: with_meta(t) for t in await server.mcp.list_tools() if t.name in USER_TOOLS}
+    prod = {
+        t.name: with_meta(t)
+        for t in await server.mcp.list_tools()
+        if t.name in USER_TOOLS and t.name not in HEALTH_FACTS_TOOLS
+    }
     async with _anon_client(play_server_url) as c:
         play = {t.name: t for t in await c.list_tools()}
     assert set(prod) == set(play)
@@ -494,31 +569,181 @@ async def test_any_other_patient_slug_is_not_accessible(play_server_url):
         ("select_patient", {"patient_id": DEMO_SLUG}),
         ("view_document", {"file_id": "x"}),
         ("export_document_package", {}),
-        # #1560: the health-facts writes, before any DB call
-        (
-            "health_facts_save",
-            {
-                "items": [
-                    {"external_id": "x", "kind": "symptom", "name_as_said": "x", "said_span": "x"}
-                ]
-            },
-        ),
-        ("health_facts_retract", {"reason": "wrong", "statement_ids": ["x"]}),
     ],
 )
 async def test_write_and_other_tools_answer_demo_read_only(play_server_url, play_db, tool, args):
+    """In production's envelope (#1391): ``isError``, the same object as text and
+    as structured content, a correlation id, and the demo's own hint + docs."""
+    from oncofiles import mcp_errors
+
     async with _anon_client(play_server_url) as c:
         result = await c.call_tool(tool, args, raise_on_error=False)
     assert result.is_error
     body = json.loads(_text(result))
-    assert body["error"] == "demo_read_only" and body["tool"] == tool
+    assert result.structured_content == body
+    assert body["tool"] == tool
+    err = body["error"]
+    assert set(err) == {
+        "code", "message", "retryable", "hint", "docs_url", "correlation_id", "reason"
+    }  # fmt: skip
+    assert err["code"] == "TOOL_NOT_AVAILABLE" and err["reason"] == "demo_read_only"
+    assert err["retryable"] is False
+    assert mcp_errors.valid_correlation_id(err["correlation_id"])
+    assert "https://oncofiles.com/mcp" in err["hint"] and "patient_overview" in err["hint"]
+    assert err["docs_url"] == "https://oncofiles.com/docs/builders"
 
 
-async def test_operator_tool_is_unknown(play_server_url):
+@pytest.mark.parametrize("tool", sorted(HEALTH_FACTS_TOOLS))
+async def test_health_facts_tools_are_unknown_as_for_productions_anonymous_caller(
+    play_server_url, tool
+):
+    """#1560: never in an anonymous catalogue, so not on the demo either."""
     async with _anon_client(play_server_url) as c:
-        result = await c.call_tool("query_db", {"sql": "SELECT 1"}, raise_on_error=False)
+        result = await c.call_tool(tool, {}, raise_on_error=False)
     assert result.is_error
-    assert "unknown tool" in _text(result).lower() or "not found" in _text(result).lower()
+    err = json.loads(_text(result))["error"]
+    assert err["code"] == "TOOL_NOT_AVAILABLE" and "reason" not in err
+
+
+def _rpc(response: httpx.Response) -> dict:
+    text = response.text.strip()
+    if not text.startswith("{"):
+        text = [ln[5:].strip() for ln in text.splitlines() if ln.startswith("data:")][-1]
+    return json.loads(text)
+
+
+async def _raw_call(url: str, name: str, arguments: dict, headers: dict | None = None):
+    body = {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {"name": name, "arguments": arguments},
+    }
+    async with httpx.AsyncClient() as http:
+        r = await http.post(
+            f"{url}/mcp", content=json.dumps(body), headers={**ACCEPT, **(headers or {})}
+        )
+    assert r.status_code == 200, r.text
+    return r, _rpc(r)["result"]
+
+
+async def test_not_found_envelope_equals_productions(play_server_url, monkeypatch, db):
+    """#1588: the same tool call, the same miss, the same answer on the demo and
+    on production (only the correlation id differs), each with its
+    ``x-request-id`` header."""
+    from tests.test_tool_surface import OPERATOR_TOKEN, live_server  # noqa: F401
+
+    call = ("get_treatment_event", {"event_id": 987654})
+    r_play, play = await _raw_call(play_server_url, *call)
+    agen = live_server.__wrapped__(db, monkeypatch)
+    prod_url = await agen.__anext__()
+    try:
+        _r, prod = await _raw_call(
+            prod_url, *call, headers={"Authorization": f"Bearer {OPERATOR_TOKEN}"}
+        )
+    finally:
+        with pytest.raises(StopAsyncIteration):
+            await agen.__anext__()
+    assert play["isError"] is True and prod["isError"] is True
+    play_err, prod_err = play["structuredContent"]["error"], prod["structuredContent"]["error"]
+    assert play_err["code"] == "NOT_FOUND" and play_err["reason"] == "not_found"
+    assert json.loads(play["content"][0]["text"]) == play["structuredContent"]
+    cid = play_err.pop("correlation_id")
+    prod_err.pop("correlation_id")
+    assert play_err == prod_err
+    assert r_play.headers["x-request-id"] == cid
+
+
+async def test_validation_and_unknown_tool_use_the_envelope(play_server_url):
+    _r, bad = await _raw_call(play_server_url, "fact_series", {"codes": 5})
+    assert bad["isError"] is True
+    assert bad["structuredContent"]["error"]["code"] == "INVALID_PARAMETER"
+    assert bad["structuredContent"]["error"].get("param") == "codes"
+    r, unknown = await _raw_call(play_server_url, "no_such_tool", {})
+    assert unknown["isError"] is True
+    err = unknown["structuredContent"]["error"]
+    assert err["code"] == "TOOL_NOT_AVAILABLE"
+    assert err["correlation_id"] == r.headers["x-request-id"]
+
+
+async def test_other_patient_is_the_envelope_too(play_server_url):
+    _r, result = await _raw_call(play_server_url, "patient_overview", {"patient_slug": "x-y"})
+    err = result["structuredContent"]["error"]
+    assert err["code"] == "PATIENT_NOT_ACCESSIBLE"
+    assert err["message"].startswith("Patient not found or access denied")
+
+
+async def test_whoami_and_list_patients_give_the_demo_answer(play_server_url, play_db):
+    """Production's error hints send a client to whoami / list_patients first:
+    on the demo they answer honestly (one invented record, no account)."""
+    async with _anon_client(play_server_url) as c:
+        who = await c.call_tool("whoami", {}, raise_on_error=False)
+        listed = await c.call_tool("list_patients", {}, raise_on_error=False)
+    assert not who.is_error and not listed.is_error
+    me = json.loads(_text(who))
+    assert me["demo"] is True and me["email"] is None and me["is_admin"] is False
+    assert me["auth_method"] == "none"
+    assert me["bound_patient"] == {"slug": DEMO_SLUG, "name": "Demo Patient"}
+    assert me["patients"] == [{"slug": DEMO_SLUG, "name": "Demo Patient", "invented": True}]
+    assert "https://oncofiles.com/mcp" in me["guidance"] and "Google" in me["guidance"]
+    assert me["docs_url"] == "https://oncofiles.com/docs/builders"
+    patients = json.loads(_text(listed))
+    assert patients["demo"] is True and len(patients["patients"]) == 1
+    row = patients["patients"][0]
+    assert row["slug"] == DEMO_SLUG and row["patient_id"] == PRIMARY_TEST_UUID
+    assert row["documents"] == 1 and row["is_current"] is True and row["invented"] is True
+    assert "https://oncofiles.com/mcp" in patients["guidance"]
+    # the slug they return works on every read tool
+    async with _anon_client(play_server_url) as c:
+        own = await c.call_tool("patient_overview", {"patient_slug": row["slug"]})
+    assert not own.is_error
+
+
+async def test_document_links_open_the_public_demo_page(play_server_url, play_db):
+    """#1588: on the demo a ``dashboard_url`` is the public demo page, never the
+    sign-in wall; production's links are unchanged (and restored afterwards)."""
+    from oncofiles import source_refs
+
+    _path, doc_id = play_db
+    async with _anon_client(play_server_url) as c:
+        series = await c.call_tool("fact_series", {"codes": ["WBC"]}, raise_on_error=False)
+        detail = await c.call_tool("document_detail", {"document_id": doc_id})
+        found = await c.call_tool("search_documents", {}, raise_on_error=False)
+    for result in (series, detail, found):
+        text = _text(result)
+        assert f"https://oncofiles.com/demo#doc={doc_id}" in text
+        assert "oncofiles.com/dashboard" not in text
+    assert source_refs.dashboard_url(doc_id, 2) == f"https://oncofiles.com/demo#doc={doc_id}&page=2"
+
+
+def test_demo_links_and_pinned_today_are_off_outside_the_play_cell():
+
+    from oncofiles import source_refs
+    from oncofiles.chat import clock
+    from oncofiles.tools import visit_brief
+
+    doc, page = 7, 2
+    link = f"https://oncofiles.com/dashboard#doc={doc}&page={page}"
+    assert source_refs.dashboard_url(doc, page) == link
+    assert clock.pinned_today() is None
+    assert visit_brief._today() == datetime.now(UTC).date()
+
+
+async def test_lifespan_pins_and_restores_links_and_today(play_db, monkeypatch):
+    from oncofiles import demo_data, play_server, source_refs
+    from oncofiles.chat import clock
+    from oncofiles.tools import visit_brief
+
+    _play_env(monkeypatch, play_db[0])
+    async with play_server.play_lifespan(None):
+        assert clock.today() == demo_data.DEMO_TODAY
+        assert visit_brief._today().isoformat() == demo_data.DEMO_TODAY
+        assert source_refs.dashboard_url(3) == "https://oncofiles.com/demo#doc=3"
+        # an explicit instant is still converted, never the pin
+        later = datetime.fromisoformat("2031-05-06T12:00:00+00:00")
+        assert clock.today(later) == later.date().isoformat()
+    assert clock.pinned_today() is None
+    assert source_refs.dashboard_url(3) == "https://oncofiles.com/dashboard#doc=3"
 
 
 async def test_every_answered_tool_without_required_args_runs_read_only(play_server_url):
@@ -527,7 +752,7 @@ async def test_every_answered_tool_without_required_args_runs_read_only(play_ser
     async with _anon_client(play_server_url) as c:
         tools = {t.name: t for t in await c.list_tools()}
         ran = 0
-        for name in sorted(cells.PLAY_READ_TOOLS):
+        for name in sorted(cells.PLAY_READ_TOOLS - HEALTH_FACTS_TOOLS):
             if (tools[name].inputSchema or {}).get("required"):
                 continue
             result = await c.call_tool(name, {}, raise_on_error=False)
@@ -575,12 +800,17 @@ async def test_own_anonymous_rate_limit(play_db, monkeypatch):
     _play_env(monkeypatch, path, PLAY_RATE_LIMIT_PER_MIN="1", PLAY_RATE_LIMIT_BURST="2")
     listing = {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
     async with _serve(play_server.build_play_stack()) as url, httpx.AsyncClient() as http:
-        codes = [
-            (await http.post(f"{url}/mcp", content=json.dumps(listing), headers=ACCEPT)).status_code
+        answers = [
+            await http.post(f"{url}/mcp", content=json.dumps(listing), headers=ACCEPT)
             for _ in range(4)
         ]
         health = [(await http.get(f"{url}/health")).status_code for _ in range(5)]
+    codes = [r.status_code for r in answers]
     assert codes[:2] == [200, 200] and 429 in codes[2:]
+    refused = next(r for r in answers if r.status_code == 429)
+    err = refused.json()["error"]  # #1391: the envelope, with the header's id
+    assert err["code"] == "RATE_LIMITED"
+    assert err["correlation_id"] == refused.headers["x-request-id"]
     assert health == [200] * 5  # /health is never limited
 
 
@@ -657,8 +887,113 @@ def test_play_mcp_has_no_audit_or_patient_middleware():
 
     play = play_server.build_play_mcp()
     names = {type(m).__name__ for m in play.middleware} - {"DereferenceRefsMiddleware"}
-    assert names == {"PlayCallMiddleware"}
+    assert names == {"PlayCallMiddleware", "ErrorContract"}
+    assert type(play.middleware[0]).__name__ == "ErrorContract"  # outermost (#1391)
     assert play.auth is None
+
+
+def test_play_stack_has_the_request_id_layer_outside_the_limiter(monkeypatch, play_db):
+    from oncofiles import play_server
+    from oncofiles.mcp_errors import RequestIdMiddleware
+    from oncofiles.ratelimit import RateLimitMiddleware
+
+    _play_env(monkeypatch, play_db[0])
+    stack = play_server.build_play_stack()
+    assert isinstance(stack, play_server.PlayPathGate)
+    assert isinstance(stack.app, RequestIdMiddleware)
+    assert isinstance(stack.app.app, RateLimitMiddleware)
+
+
+# ── the seeded demo record over the play server (#1588) ──────────────────────
+
+
+@pytest.fixture(scope="module")
+def seeded_db(tmp_path_factory) -> Path:
+    from oncofiles import demo_seed
+
+    path = tmp_path_factory.mktemp("play-seed") / "play.db"
+    asyncio.run(demo_seed.build(path))
+    return path
+
+
+@pytest.fixture
+async def seeded_url(seeded_db, monkeypatch):
+    from oncofiles import play_server
+
+    _play_env(monkeypatch, seeded_db, PLAY_RATE_LIMIT_PER_MIN="6000", PLAY_RATE_LIMIT_BURST="1000")
+    async with _serve(play_server.build_play_stack()) as url:
+        yield url
+
+
+async def _json_call(client, tool: str, args: dict | None = None) -> dict:
+    result = await client.call_tool(tool, args or {}, raise_on_error=False)
+    assert not result.is_error, _text(result)
+    return json.loads(_text(result))
+
+
+async def test_seeded_visit_brief_uses_the_pinned_today(seeded_url):
+    """The record is dated 2027: with the pinned "today" the brief finds the last
+    visit and shows the newest lab sheets as new since then, and what is planned."""
+    from oncofiles import demo_data
+
+    async with _anon_client(seeded_url) as c:
+        brief = await _json_call(c, "visit_brief")
+    assert brief["today"] == demo_data.DEMO_TODAY
+    assert brief["since_source"] == "last_visit" and brief["last_visit"]["at"] == "2027-04-09"
+    new_labs = next(g for g in brief["new_documents"]["by_category"] if g["category"] == "labs")
+    assert {d["document_id"] for d in new_labs["documents"]} == {10, 11}
+    hgb = next(c_ for c_ in brief["lab_values"]["codes"] if c_["code"] == "HGB")
+    assert 127.0 in [v["value"] for v in hgb["values"]] and hgb["previous"]
+    planned = brief["planned"]["items"]
+    assert [p_["at"] for p_ in planned] == [demo_data.SEED_PLANNED["day"]]
+    assert brief["imaging_conclusions"]["items"] == []  # the CT is older than the last visit
+    assert "https://oncofiles.com/demo#doc=11" in json.dumps(brief)
+    assert "oncofiles.com/dashboard" not in json.dumps(brief)
+
+
+async def test_seeded_overview_imaging_and_the_probe_value(seeded_url):
+    from oncofiles import demo_data
+
+    async with _anon_client(seeded_url) as c:
+        overview = await _json_call(c, "patient_overview")
+        imaging = await _json_call(c, "imaging_overview")
+        since_ct = await _json_call(c, "visit_brief", {"since": "2027-02-01"})
+        timeline = await _json_call(c, "timeline")
+        text = await _json_call(c, "document_text", {"document_id": 13})
+        who = await _json_call(c, "whoami")
+        rules = await _json_call(c, "agent_rules")
+    # the hourly external probe (.github/workflows/play-probe.yml) checks exactly this
+    assert [
+        v
+        for v in overview["latest_key_values"]
+        if v["code"] == "HGB" and v["value"] == 127.0 and str(v["at"]).startswith("2027-04-13")
+    ]
+    dx = overview["diagnoses_and_markers"]
+    assert [d["code"] for d in dx if d["kind"] == "condition"] == [demo_data.SEED_DIAGNOSIS["code"]]
+    assert dx[0]["value"] == demo_data.SEED_DIAGNOSIS["stage"] and dx[0]["source_document_id"] == 13
+    assert [u["at"] for u in overview["upcoming"]] == [demo_data.SEED_PLANNED["day"]]
+    (exam,) = imaging["examinations"]
+    assert exam["modality"] == "CT" and exam["date"] == demo_data.SEED_IMAGING["day"]
+    assert exam["shown_from"] == "result" and not exam["flags"]["result_only_quoted"]
+    (conclusion,) = exam["conclusion"]
+    assert conclusion["text"] == demo_data.SEED_IMAGING["conclusion"]
+    assert imaging["rows_without_examination"] == 0
+    assert [i["conclusion"] for i in since_ct["imaging_conclusions"]["items"]] == [
+        demo_data.SEED_IMAGING["conclusion"]
+    ]
+    kinds = {r["kind"] for r in timeline["rows"]}
+    assert {"condition", "treatment", "medication", "imaging", "planned"} <= kinds
+    page = text["pages"][0]["text"]
+    for evidence in (
+        demo_data.SEED_DIAGNOSIS["evidence"],
+        demo_data.SEED_DIAGNOSIS["stage_evidence"],
+        demo_data.SEED_COURSE["evidence"],
+        demo_data.SEED_PLANNED["evidence"],
+        *(m[3] for m in demo_data.SEED_MEDICATIONS),
+    ):
+        assert evidence in page  # every stored evidence is a printed line of the page
+    assert who["bound_patient"]["slug"] == "jana-testova" and who["demo"] is True
+    assert rules == {"rules": [], "count": 0}
 
 
 # ── locks ────────────────────────────────────────────────────────────────────

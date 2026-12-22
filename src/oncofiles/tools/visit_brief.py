@@ -106,7 +106,10 @@ NOTE_SK = (
 
 
 def _today() -> date:
-    return datetime.now(UTC).date()
+    from oncofiles.chat import clock
+
+    pinned = clock.pinned_today()  # the play cell's invented "today" (#1588), else None
+    return date.fromisoformat(pinned) if pinned else datetime.now(UTC).date()
 
 
 def _parse_day(value: str) -> date | None:
