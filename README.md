@@ -113,6 +113,8 @@ MCP_BEARER_TOKEN=...
 
 The hosted server is a remote connector: add `https://oncofiles.com/mcp` as a custom connector in Claude.ai (it then also works in the Claude desktop and mobile apps) or in Claude Code. Sign in with Google. Step-by-step setup and troubleshooting: **[docs/connectors.md](docs/connectors.md)**.
 
+Oncofiles is listed in the Claude connector directory as a community connector: https://claude.ai/directory/connectors/oncofiles.
+
 To run your own copy locally over stdio, add it to your Claude Desktop config (`~/Library/Application Support/Claude/claude_desktop_config.json`):
 
 ```json

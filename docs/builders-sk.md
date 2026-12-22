@@ -1,6 +1,6 @@
 # Zdravomat pre tvorcov
 
-Aktualizované 2026-12-21
+Aktualizované 2026-12-22
 
 Zdravomat (po anglicky Oncofiles) drží zdravotné záznamy vás a vašej rodiny: dokumenty vo vašom Google Drive a hodnoty z nich, každú s dokumentom a stranou, z ktorej je. Ak si nad nimi chcete postaviť vlastný nástroj, napríklad prehľad v Claude alebo skript, pripájate sa cez MCP server. Táto stránka opisuje len to, čo funguje dnes.
 
@@ -48,6 +48,8 @@ Každá odpoveď je jedna udalosť (server-sent event): riadok `event: message` 
 - `https://oncofiles.com/mcp` (Oncofiles, po anglicky)
 
 Je to ten istý server s tými istými údajmi a nástrojmi. Prenos je streamable HTTP. Konektor ponúka 106 nástrojov ([zoznam nástrojov](https://github.com/peter-fusek/oncofiles/blob/main/docs/mcp-reference.md)); nástroje na údržbu v ňom nie sú. Bez prihlásenia server odpovie len na `tools/list`, takže zoznam nástrojov si viete pozrieť vopred.
+
+Zdravomat nájdete v adresári konektorov Claude ako komunitný konektor (pod menom Oncofiles): [https://claude.ai/directory/connectors/oncofiles](https://claude.ai/directory/connectors/oncofiles).
 
 ## Prihlásenie
 

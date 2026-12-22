@@ -23,6 +23,28 @@
 schema = 1
 
 [[release]]
+id = "2026-12-22-claude-connector-directory"
+date = 2026-12-22
+status = "live"
+audience = ["patients", "builders"]
+claims = ["/#connect", "/docs/builders"]
+issues = [1256]
+title.en = "Oncofiles is in the Claude connector directory"
+title.sk = "Oncofiles je v adresári konektorov Claude"
+body.en = """Anthropic approved Oncofiles as a community connector in the Claude connector directory. Anyone using Claude can add it from the directory and sign in with Google; the listing describes only what runs today."""
+body.sk = """Anthropic schválil Oncofiles ako komunitný konektor v adresári konektorov Claude. Ktokoľvek, kto používa Claude, ho môže pridať priamo z adresára a prihlásiť sa cez Google; zápis opisuje len to, čo dnes naozaj funguje."""
+
+[[release.links]]
+path = "/#connect"
+label.en = "How to connect Claude"
+label.sk = "Ako pripojiť Claude"
+
+[[release.links]]
+path = "/docs/builders"
+label.en = "Builder docs with the directory link"
+label.sk = "Dokumentácia pre tvorcov s odkazom na adresár"
+
+[[release]]
 id = "2026-12-21-connected-assistants"
 date = 2026-12-21
 status = "live"

@@ -1,6 +1,6 @@
 # Oncofiles for builders
 
-Updated 2026-12-21
+Updated 2026-12-22
 
 Oncofiles keeps the health records of you and your family: the documents in your own Google Drive and the values read from them, each with the document and page it came from. If you want to build your own tool on top, for example an overview in Claude or a script, you connect through the MCP server. This page describes only what works today.
 
@@ -48,6 +48,8 @@ Each answer is one server-sent event: a line `event: message`, then a line `data
 - `https://zdravomat.sk/mcp` (Zdravomat, Slovak)
 
 It is the same server with the same data and tools. The transport is streamable HTTP. The connector offers 106 tools ([tool reference](https://github.com/peter-fusek/oncofiles/blob/main/docs/mcp-reference.md)); maintenance tools are not on it. Without sign-in the server answers only `tools/list`, so you can see the tool list before you connect.
+
+Oncofiles is listed in the Claude connector directory as a community connector: [https://claude.ai/directory/connectors/oncofiles](https://claude.ai/directory/connectors/oncofiles).
 
 ## Signing in
 
