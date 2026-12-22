@@ -103,9 +103,12 @@ def test_slovak_landing_strings_say_zdravomat():
     values = _sk_values(site_source.everything())
     assert sum("Zdravomat" in v for v in values) >= 30
     with_origin = [v for v in values if "Oncofiles" in v]
-    # the self-host answer names the origin; the sign-in answer names the English address
+    # the self-host answer names the origin; the sign-in answer names the English address;
+    # the release note on the Claude directory listing (#1624) names the listing's own name
     assert with_origin and all(
-        v.startswith("Áno. " + ORIGIN) or v.startswith("Oncofiles je anglická adresa")
+        v.startswith("Áno. " + ORIGIN)
+        or v.startswith("Oncofiles je anglická adresa")
+        or v == "Oncofiles je v adresári konektorov Claude"
         for v in with_origin
     ), with_origin
     assert "Zdravomat" in " ".join(_sk_values(LANDING))
