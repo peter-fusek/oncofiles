@@ -32,6 +32,9 @@ SK_MCP_URL = "https://zdravomat.sk/mcp"
 CLAUDE_CODE_CMD = f"claude mcp add --transport http oncofiles {MCP_URL}"
 SK_CLAUDE_CODE_CMD = f"claude mcp add --transport http zdravomat {SK_MCP_URL}"
 
+# The Claude Connectors Directory listing (community connector, approved 2026-12-22, #1256).
+CLAUDE_DIRECTORY_URL = "https://claude.ai/directory/connectors/oncofiles"
+
 # The public demo: anonymous, read-only, ONE invented patient (the play cell,
 # #1411). No sign-in follows the Claude Code command.
 DEMO_MCP_URL = "https://demo.oncofiles.com/mcp"
@@ -79,6 +82,8 @@ def llms_lines(lang: str) -> list[str]:
             f"  {SK_MCP_URL}, polia OAuth nechajte prázdne, Add, potom Connect",
             "  a prihlásenie cez Google.",
             "  Konektor pridaný na claude.ai funguje aj v aplikácii Claude v počítači a v mobile.",
+            "  Zdravomat nájdete v adresári konektorov Claude ako komunitný konektor:",
+            f"  {CLAUDE_DIRECTORY_URL}",
             f"- Claude Code: {SK_CLAUDE_CODE_CMD}",
             "  a potom /mcp a prihlásenie cez Google v prehliadači.",
             "- Ostatné MCP klienty: tá istá adresa s prístupovým tokenom z prehľadu po prihlásení.",
@@ -90,6 +95,8 @@ def llms_lines(lang: str) -> list[str]:
         f"- Claude.ai: {CLAUDE_AI_PATH['en']} → “{CLAUDE_AI_BUTTON}”, Remote MCP server URL",
         f"  {MCP_URL}, leave the OAuth fields blank, Add, then Connect and sign in with Google.",
         "  A connector added on claude.ai also works in the Claude desktop and mobile apps.",
+        "  Oncofiles is listed in the Claude connector directory as a community connector:",
+        f"  {CLAUDE_DIRECTORY_URL}",
         f"- Claude Code: {CLAUDE_CODE_CMD}",
         "  then type /mcp and sign in with Google in the browser.",
         "- Other MCP clients: the same address with an access token from the dashboard.",

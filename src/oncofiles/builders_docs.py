@@ -36,6 +36,7 @@ import html
 import re
 
 from oncofiles.connect_guide import (
+    CLAUDE_DIRECTORY_URL,
     DEMO_CLAUDE_CODE_CMD,
     DEMO_MCP_URL,
     DEMO_READ_ONLY_CODE,
@@ -45,7 +46,7 @@ from oncofiles.connect_guide import (
 from oncofiles.human_only import WHERE_TEXT, live_actions
 from oncofiles.mcp_reference import REFERENCE_URL, REPO_ROOT, user_tool_count
 
-UPDATED = "2026-12-21"
+UPDATED = "2026-12-22"
 
 # The day the curl example below was last run, as written, against the live demo.
 DEMO_TESTED = "2026-12-21"
@@ -206,6 +207,8 @@ Každá odpoveď je jedna udalosť (server-sent event): riadok `event: message` 
 
 Je to ten istý server s tými istými údajmi a nástrojmi. Prenos je streamable HTTP. Konektor ponúka {n} nástrojov ([zoznam nástrojov]({REFERENCE_URL})); nástroje na údržbu v ňom nie sú. Bez prihlásenia server odpovie len na `tools/list`, takže zoznam nástrojov si viete pozrieť vopred.
 
+Zdravomat nájdete v adresári konektorov Claude ako komunitný konektor (pod menom Oncofiles): [{CLAUDE_DIRECTORY_URL}]({CLAUDE_DIRECTORY_URL}).
+
 ## Prihlásenie
 
 - **Claude.ai a ChatGPT:** OAuth. Pridajte vlastný konektor s adresou vyššie a prihláste sa Google účtom, ktorý je opatrovateľom pacienta. Stránka so súhlasom ukáže, ktorá aplikácia žiada o prístup, kam vás vráti a pod akým účtom ste prihlásení. Prijímajú sa len známe návratové adresy (claude.ai, claude.com, chatgpt.com, chat.openai.com).
@@ -291,6 +294,8 @@ Each answer is one server-sent event: a line `event: message`, then a line `data
 - `https://zdravomat.sk/mcp` (Zdravomat, Slovak)
 
 It is the same server with the same data and tools. The transport is streamable HTTP. The connector offers {n} tools ([tool reference]({REFERENCE_URL})); maintenance tools are not on it. Without sign-in the server answers only `tools/list`, so you can see the tool list before you connect.
+
+Oncofiles is listed in the Claude connector directory as a community connector: [{CLAUDE_DIRECTORY_URL}]({CLAUDE_DIRECTORY_URL}).
 
 ## Signing in
 

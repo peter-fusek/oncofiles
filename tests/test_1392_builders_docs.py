@@ -112,8 +112,14 @@ def test_page_is_dated_and_describes_only_what_is_live(lang):
     md = builders_docs.markdown(lang)
     stamp = "Aktualizované" if lang == SK else "Updated"
     assert f"{stamp} {builders_docs.UPDATED}" in md
-    assert builders_docs.UPDATED == "2026-12-21"
+    assert builders_docs.UPDATED == "2026-12-22"
     assert builders_docs.GLAMA_URL in md  # the directory listing's backlink
+    # #1256: the Claude connector directory listing, worded as a community
+    # connector (never "verified" / "official"); the URL is never fetched here.
+    from oncofiles.connect_guide import CLAUDE_DIRECTORY_URL
+
+    assert CLAUDE_DIRECTORY_URL in md
+    assert ("komunitný konektor" if lang == SK else "community connector") in md
     low = md.lower()
     for word in ("€", "eur ", "price", "cena", "api key", "api kľúč",
                  "ofk_", "pricing", "subscription", "predplatné"):  # fmt: skip
@@ -284,8 +290,9 @@ def test_markup_is_csp_safe_and_escaped(lang):
     assert '<p class="updated">' in body
     hosts = set(re.findall(r'href="https?://([^/"]+)', body))
     # plain links only (no resource is loaded, so no CSP change); glama.ai = the
-    # connector directory listing the awesome-remote-mcp-servers list requires
-    assert hosts <= {"github.com", "oncofiles.com", "glama.ai"}, hosts
+    # connector directory listing the awesome-remote-mcp-servers list requires;
+    # claude.ai = the Claude connector directory listing (community connector, #1256)
+    assert hosts <= {"github.com", "oncofiles.com", "glama.ai", "claude.ai"}, hosts
     # #1588: the demo MCP address is text (an endpoint, not a page to open):
     # never a link, an image or any other loaded resource
     assert f"<code>{cg.DEMO_MCP_URL}</code>" in body
