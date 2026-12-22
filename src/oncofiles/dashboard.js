@@ -3863,11 +3863,16 @@
     // request (POST /api/health-facts/confirm); each decision first asks for a
     // fresh Google sign-in (the same Google Identity Services library and
     // client id as the sign-in): its credential is sent once as id_token.
+    // The session's own address goes to Google as login_hint; a refusal is an
+    // alert next to the item (role="alert"), kept until the next action.
     var hfData = null;
     var hfOff = false;          // the route answered 404: the feature is off for this account
     var hfStepUpRequest = null; // the one decision waiting for its Google credential
     var hfClientId = null;
     var hfEditing = null;       // statement_id whose correction form is open
+    var hfAlert = null;         // {statement_id, sk, en}: the refusal shown until the next action
+    var hfDoneNote = false;     // a decision was just saved: the card stays to say so, even when empty
+    var hfShownFor = null;      // the patient the alert / saved note belong to
 
     var HF_KIND_TEXT = {
       lab_result: ['Laboratórny výsledok', 'Lab result'],
@@ -3896,7 +3901,8 @@
       no_date: ['bez dátumu', 'no date']
     };
     var HF_ERROR_TEXT = {
-      step_up_required: ['Overenie cez Google neprešlo (iný účet alebo staré prihlásenie). Skúste to znova.', 'The Google check did not pass (another account or an old sign-in). Try again.'],
+      step_up_other_account: ['Prihlásili ste sa iným účtom Google. Skúste to znova a vyberte účet, ktorým ste prihlásení v Zdravomate.', 'You signed in with another Google account. Try again and choose the account you are signed in to Oncofiles with.'],
+      step_up_required: ['Overenie cez Google neprešlo. Nič sa neuložilo. Skúste to znova.', 'The Google check did not pass. Nothing was saved. Try again.'],
       step_up_unavailable: ['Google teraz nevieme overiť. Skúste to o chvíľu.', 'Google cannot be checked right now. Try again in a moment.'],
       conflict: ['Položka sa medzitým zmenila. Zoznam je obnovený.', 'The item changed meanwhile. The list is refreshed.'],
       already_decided: ['O tejto položke už je rozhodnuté.', 'This item is already decided.'],
@@ -3919,10 +3925,54 @@
       el.hidden = false;
     }
 
-    function hfError(code) {
-      var e = HF_ERROR_TEXT[code || ''];
-      if (e) hfStatus(e[0], e[1]);
-      else hfStatus('Nepodarilo sa to uložiť.', 'That could not be saved.');
+    /** A refusal the person must see: an alert in the item's own row (the
+     *  card-level alert when the item is no longer listed), kept until the
+     *  next action. textContent only. */
+    function hfShowAlert(statementId, sk, en) {
+      hfAlert = sk ? { statement_id: statementId || '', sk: sk, en: en } : null;
+      hfRenderAlert();
+    }
+
+    function hfRenderAlert() {
+      var list = document.getElementById('hf-confirm-list');
+      var fallback = document.getElementById('hf-confirm-alert');
+      var row = null;
+      var rows = (list && list.children) || [];
+      for (var i = 0; i < rows.length; i++) {
+        var kids = rows[i].children || [];
+        for (var j = kids.length - 1; j >= 0; j--) {
+          if (kids[j].className === 'hf-alert') rows[i].removeChild(kids[j]);
+        }
+        if (hfAlert && hfAlert.statement_id && rows[i].getAttribute('data-statement') === hfAlert.statement_id) row = rows[i];
+      }
+      if (fallback) { fallback.hidden = true; fallback.textContent = ''; }
+      if (!hfAlert) return;
+      if (row) {
+        var p = document.createElement('p');
+        p.className = 'hf-alert';
+        p.setAttribute('role', 'alert');
+        row.appendChild(setI18n(p, hfAlert.sk, hfAlert.en));
+      } else if (fallback) {
+        setI18n(fallback, hfAlert.sk, hfAlert.en);
+        fallback.hidden = false;
+      }
+    }
+
+    function hfError(code, statementId) {
+      var e = HF_ERROR_TEXT[code || ''] || ['Nepodarilo sa to uložiť.', 'That could not be saved.'];
+      hfShowAlert(statementId, e[0], e[1]);
+    }
+
+    /** The one refusal with its own words: Google returned another account.
+     *  The address is the session's own (from the step-up answer). */
+    function hfOtherAccountText(account) {
+      var a = String(account || '');
+      if (!a) {
+        return ['Prihlásili ste sa iným účtom Google. Potvrdenie platí len z účtu, ktorým ste prihlásení v Zdravomate. Skúste to znova a vyberte tento účet.',
+                'You signed in with another Google account. The confirmation only counts from the account you are signed in to Oncofiles with. Try again and choose that account.'];
+      }
+      return ['Prihlásili ste sa iným účtom Google. Potvrdenie platí len z účtu ' + a + '. Skúste to znova a vyberte tento účet.',
+              'You signed in with another Google account. The confirmation only counts from the account ' + a + '. Try again and choose that account.'];
     }
 
     function hideHealthFactsCard() {
@@ -3982,11 +4032,13 @@
       var more = document.getElementById('hf-confirm-more');
       if (!card || !list) return;
       var items = (data && data.items) || [];
-      if (!data || isAdminMode || isSharedMode || !items.length) { hideHealthFactsCard(); return; }
+      // Empty right after a saved decision: the card stays to say so (hfDoneNote).
+      if (!data || isAdminMode || isSharedMode || (!items.length && !hfDoneNote && !hfAlert)) { hideHealthFactsCard(); return; }
       clearEl(list);
       items.forEach(function (it) {
         var row = document.createElement('div');
         row.className = 'members-row hf-row';
+        row.setAttribute('data-statement', String(it.statement_id));
         var mark = document.createElement('span');
         mark.className = 'state-mark progress';  // a hollow ring: not verified yet (the words say it)
         mark.setAttribute('aria-hidden', 'true');
@@ -4055,12 +4107,16 @@
           more.hidden = false;
         } else more.hidden = true;
       }
+      hfRenderAlert();
       card.hidden = false;
     }
 
     async function loadHealthFactsCard() {
       if (!document.getElementById('hf-confirm-card')) return;
       if (hfOff || isAdminMode || isSharedMode || (!DEMO && !currentPatientId)) { hideHealthFactsCard(); return; }
+      if (hfShownFor !== currentPatientId) {  // another patient: nothing of the last one stays
+        hfShownFor = currentPatientId; hfAlert = null; hfDoneNote = false; hfStatus('', '');
+      }
       try {
         hfData = await apiFetch('/api/health-facts/pending');
         renderHealthFactsCard(hfData);
@@ -4098,7 +4154,7 @@
         if (el && el.value.trim()) corrections[k] = el.value.trim();
       });
       if (!corrections.value && !corrections.date) {
-        hfStatus('Zadajte opravenú hodnotu alebo dátum.', 'Enter the corrected value or date.');
+        hfShowAlert(statementId, 'Zadajte opravenú hodnotu alebo dátum.', 'Enter the corrected value or date.');
         return;
       }
       hfAsk(statementId, 'correct', corrections);
@@ -4135,13 +4191,15 @@
     async function hfAsk(statementId, action, corrections) {
       if (isAdminMode || isSharedMode || !currentPatientId) return;
       if (hfStepUpRequest) {
-        hfStatus('Najprv dokončite alebo zrušte rozpracované potvrdenie.',
+        hfShowAlert(statementId, 'Najprv dokončite alebo zrušte rozpracované potvrdenie.',
           'Finish or cancel the decision you started first.');
         return;
       }
       var it = hfItem(statementId);
       if (!it) return;
       hfStatus('', '');
+      hfDoneNote = false;
+      hfShowAlert('', '', '');
       var req = {
         statement_id: statementId, action: action, expected_version: it.version,
         patient_id: currentPatientId
@@ -4160,17 +4218,26 @@
         if (resp.status === 401 && data && data.error === 'unauthorized') { hfStepUpRequest = null; logout(); return; }
         if (!resp.ok || !data || !data.nonce) {
           hfStepUpRequest = null;
-          hfError(data && data.error);
+          hfError(data && data.error, statementId);
           if (resp.status === 409) await loadHealthFactsCard();
           return;
         }
         if (hfStepUpRequest !== req) return;  // cancelled meanwhile
         req.nonce = String(data.nonce);
+        req.account = typeof data.account === 'string' ? data.account : '';  // the caller's own address
         await hfShowStepUp(req, hfDecisionText(it, action, corrections), Number(data.expires_in) || 300);
       } catch (e) {
         hfStepUpRequest = null;
-        hfError('');
+        hfError('', statementId);
       }
+    }
+
+    function hfStepUpAlert(sk, en) {
+      var el = document.getElementById('hf-stepup-alert');
+      if (!el) return;
+      if (!sk) { el.hidden = true; el.textContent = ''; el.removeAttribute('data-sk'); el.removeAttribute('data-en'); return; }
+      setI18n(el, sk, en);
+      el.hidden = false;
     }
 
     async function hfShowStepUp(req, what, expiresIn) {
@@ -4190,30 +4257,39 @@
       } catch (e) { hfClientId = null; }
       if (!hfClientId || typeof google === 'undefined' || !google.accounts) {
         cancelHfStepUp();
-        hfStatus('Prihlásenie cez Google sa nenačítalo. Obnovte stránku.', 'Google sign-in did not load. Reload the page.');
+        hfShowAlert(req.statement_id, 'Prihlásenie cez Google sa nenačítalo. Obnovte stránku.', 'Google sign-in did not load. Reload the page.');
         return;
       }
       // A new credential minted when the person clicks this button, carrying the
       // server's nonce for exactly this decision (never the sign-in's one).
-      google.accounts.id.initialize({
+      // login_hint = the session's own address, so Google offers that account
+      // and not another one signed in to this browser.
+      var gisConfig = {
         client_id: hfClientId,
         callback: hfStepUpCredential,
         nonce: req.nonce,
         ux_mode: 'popup',
         auto_select: false
+      };
+      if (req.account) gisConfig.login_hint = req.account;
+      google.accounts.id.initialize(gisConfig);
+      // The button speaks the page's language (not the browser's or the Google account's).
+      google.accounts.id.renderButton(host, {
+        theme: 'outline', size: 'medium', text: 'continue_with', shape: 'rectangular',
+        locale: dashLang === 'sk' ? 'sk' : 'en'
       });
-      google.accounts.id.renderButton(host, { theme: 'outline', size: 'medium', text: 'continue_with', shape: 'rectangular' });
       if (hfStepUpTimer) clearTimeout(hfStepUpTimer);
       hfStepUpTimer = setTimeout(function () {
         if (hfStepUpRequest !== req) return;
         cancelHfStepUp();
-        hfStatus('Čas na potvrdenie vypršal. Skúste to znova.', 'The time to confirm ran out. Try again.');
+        hfShowAlert(req.statement_id, 'Čas na potvrdenie vypršal. Skúste to znova.', 'The time to confirm ran out. Try again.');
       }, Math.max(10, expiresIn - 15) * 1000);
     }
 
     function hfHideStepUp() {
       var box = document.getElementById('hf-stepup');
       if (box) box.hidden = true;
+      hfStepUpAlert('', '');
       var host = document.getElementById('hf-stepup-button');
       if (host) clearEl(host);
       var whatEl = document.getElementById('hf-stepup-what');
@@ -4226,12 +4302,14 @@
       hfHideStepUp();
     }
 
+    /** Google's answer. The box stays open (button disabled by req.sending)
+     *  until the server answered: another account keeps it open for a retry. */
     function hfStepUpCredential(response) {
       var req = hfStepUpRequest;
-      hfStepUpRequest = null;
-      hfHideStepUp();
-      if (!req || !req.nonce || !response || !response.credential) return;
-      if (req.patient_id !== currentPatientId) return;  // the patient changed meanwhile
+      if (!req || !req.nonce || req.sending || !response || !response.credential) return;
+      if (req.patient_id !== currentPatientId) { cancelHfStepUp(); return; }  // the patient changed meanwhile
+      req.sending = true;
+      hfStepUpAlert('', '');
       hfSend(req, response.credential);
     }
 
@@ -4252,17 +4330,32 @@
         var data = null;
         try { data = await resp.json(); } catch (e) { data = null; }
         var code = data && data.error;
-        if (resp.status === 401 && code === 'unauthorized') { logout(); return; }
+        if (resp.status === 401 && code === 'unauthorized') { cancelHfStepUp(); logout(); return; }
+        if (resp.status === 401 && code === 'step_up_other_account' && hfStepUpRequest === req) {
+          // Another Google account answered: nothing was saved and the nonce is
+          // still good, so the box stays open for a new sign-in with the right one.
+          req.sending = false;
+          var other = hfOtherAccountText(req.account);
+          hfStepUpAlert(other[0], other[1]);
+          return;
+        }
+        if (hfStepUpRequest === req) cancelHfStepUp();
         if (!resp.ok) {
-          hfError(code);
+          if (code === 'step_up_other_account') {
+            var t = hfOtherAccountText(req.account);
+            hfShowAlert(req.statement_id, t[0], t[1]);
+          } else hfError(code, req.statement_id);
         } else if (req.action === 'dismiss') {
+          hfDoneNote = true;
           hfStatus('Zamietnuté: údaj sa v zázname nepoužije.', 'Dismissed: the value is not used in the record.');
         } else {
+          hfDoneNote = true;
           hfStatus('Uložené: ' + HF_CONFIRMED_LABEL[0] + '.', 'Saved: ' + HF_CONFIRMED_LABEL[1] + '.');
         }
         if (resp.ok) hfEditing = null;
       } catch (e) {
-        hfError('');
+        if (hfStepUpRequest === req) cancelHfStepUp();
+        hfError('', req.statement_id);
       }
       await loadHealthFactsCard();
     }
