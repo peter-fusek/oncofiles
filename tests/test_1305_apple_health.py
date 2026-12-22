@@ -10,6 +10,7 @@ import asyncio
 import io
 import json
 import logging
+import struct
 import threading
 import tracemalloc
 import zipfile
@@ -1543,3 +1544,76 @@ async def test_superseded_import_stores_nothing(adb, monkeypatch):
     assert await _facts(adb) == []
     # the row now names the other import, which this task never touches
     assert (await _import_state(adb))["state"] == "running"
+
+
+# ── the zip central directory is bounded before zipfile builds it ────────
+
+
+def _empty_records(n: int) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", allowZip64=True) as zf:
+        for i in range(n):
+            zf.writestr(f"r{i}", b"")
+    return buf.getvalue()
+
+
+def _never_constructed(monkeypatch):
+    def _boom(*a, **kw):
+        raise AssertionError("zipfile.ZipFile must not be built")
+
+    monkeypatch.setattr(apple_health.zipfile, "ZipFile", _boom)
+
+
+def test_declared_member_count_is_refused_before_zipfile(monkeypatch):
+    data = _empty_records(5)
+    monkeypatch.setattr(apple_health, "ZIP_MAX_MEMBERS", 4)
+    _never_constructed(monkeypatch)
+    with pytest.raises(apple_health.ExportError) as exc:
+        _parse(data)
+    assert exc.value.args[0] == "zip_too_many_members"
+
+
+def test_zip64_member_count_is_refused_before_zipfile(monkeypatch):
+    data = _empty_records(0x10000 + 1)  # past the 16-bit count: zip64 record
+    assert b"PK\x06\x06" in data[-200:]
+    monkeypatch.setattr(apple_health, "ZIP_MAX_MEMBERS", 0x10000)
+    _never_constructed(monkeypatch)
+    with pytest.raises(apple_health.ExportError) as exc:
+        _parse(data)
+    assert exc.value.args[0] == "zip_too_many_members"
+
+
+def test_directory_size_is_refused_before_zipfile(monkeypatch):
+    data = _empty_records(50)
+    monkeypatch.setattr(apple_health, "ZIP_MAX_CENTRAL_DIR_BYTES", 1024)
+    _never_constructed(monkeypatch)
+    with pytest.raises(apple_health.ExportError) as exc:
+        _parse(data)
+    assert exc.value.args[0] == "zip_too_many_members"
+
+
+def test_understated_count_is_caught_by_walking_the_records(monkeypatch):
+    data = bytearray(_empty_records(6))
+    eocd = data.rfind(b"PK\x05\x06")
+    counts_at = eocd + len(b"PK\x05\x06") + 4  # after the signature and disk numbers
+    one_record = struct.pack("<HH", 1, 1)  # on this disk, in total
+    data[counts_at : counts_at + len(one_record)] = one_record
+    monkeypatch.setattr(apple_health, "ZIP_MAX_MEMBERS", 3)
+    _never_constructed(monkeypatch)
+    with pytest.raises(apple_health.ExportError) as exc:
+        _parse(bytes(data))
+    assert exc.value.args[0] == "zip_too_many_members"
+
+
+def test_directory_check_counts_an_ordinary_export_and_rewinds():
+    fh = io.BytesIO(_zip({"apple_health_export/export.xml": EXPORT_XML, "x/a.gpx": b"1"}))
+    assert apple_health.check_zip_directory(fh) == 2
+    assert fh.tell() == 0
+
+
+def test_zip_without_an_end_record_is_unreadable():
+    data = _zip({"apple_health_export/export.xml": EXPORT_XML})
+    broken = data[: data.rfind(b"PK\x05\x06")]
+    with pytest.raises(apple_health.ExportError) as exc:
+        _parse(broken)
+    assert exc.value.args[0] == "zip_unreadable"

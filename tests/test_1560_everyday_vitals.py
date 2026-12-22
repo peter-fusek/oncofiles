@@ -363,8 +363,12 @@ def test_tidy_with_code_refuses_other_kinds_and_unknown_codes():
 
 def test_add_clinical_record_texts():
     doc = " ".join((clinical_records.add_clinical_record.__doc__ or "").split())
-    assert "this tool is not a fallback" in doc and "health_facts_save" in doc
-    assert "human_approval_required" in doc and "do not offer to mark it as verified" in doc
+    # #1256 (directory review): the description states what the tool takes and
+    # answers; the guidance for the model stays in the server instructions and
+    # in the result's note (ASSISTANT_RECORD_NOTE)
+    assert "does not take an item health_facts_save refused" in doc
+    assert "human_approval_required" in doc
+    assert "do not offer" not in doc.lower()
     assert "until a person verifies it with" not in doc
     note = clinical_records.ASSISTANT_RECORD_NOTE
     assert "human_approval_required" in note and "health_facts_save" in note

@@ -2742,11 +2742,18 @@ class _OncofilesMCP(FastMCP):
         return app
 
 
+from oncofiles import server_info as _server_info  # noqa: E402
+
+# #1256: serverInfo names the app version (never the library's), the website
+# and absolute icon URLs; the Zdravomat host gets its own (sk_connector)
 mcp = _OncofilesMCP(
     "Oncofiles",
     instructions=_MCP_INSTRUCTIONS,
     lifespan=lifespan,
     auth=auth,
+    version=_server_info.version(),
+    website_url=_server_info.en_base(),
+    icons=_server_info.icons(_server_info.en_base()),
 )
 # #1560: the HEALTH FACTS section of the instructions, only while its switch is
 # on (installed first, so the Zdravomat branding below wraps it)
@@ -10409,9 +10416,22 @@ async def quarantine_link_page(request: Request) -> HTMLResponse:
             '<p class="warn">Odosielateľa sa nepodarilo overiť. / '
             "The sender could not be verified.</p>"
         )
+    elif view["reason"] == "unknown_sender":
+        warn = (
+            f'<p class="warn">{esc(inbound_quarantine.UNVERIFIED_TEXT["sk"])} / '
+            f"{esc(inbound_quarantine.UNVERIFIED_TEXT['en'])}</p>"
+        )
+    if view.get("sender_shown", True):
+        who = esc(view["sender"])
+    else:
+        who = esc(
+            inbound_quarantine.SENDER_NOT_SHOWN_TEXT["sk"]
+            + " / "
+            + inbound_quarantine.SENDER_NOT_SHOWN_TEXT["en"]
+        )
     inner = (
         f"<h1>{head}</h1>"
-        f'<p>Odosielateľ / Sender: <span class="sender">{esc(view["sender"])}</span></p>'
+        f'<p>Odosielateľ / Sender: <span class="sender">{who}</span></p>'
         f"<p>Príloh / Attachments: {int(view['count'])} ({files})</p>"
         f"{warn}{what}"
         '<form method="post" action="/q">'
@@ -13647,6 +13667,9 @@ class MCPAuthorizeEmailCaptureMiddleware:
             await self.app(forward, empty_receive, send)
 
 
+from oncofiles.server_info import SERVER_ICON_PATHS as _SERVER_ICON_PATHS  # noqa: E402
+
+
 class SecurityHeadersMiddleware:
     """Add baseline security headers to every HTTP response.
 
@@ -13696,9 +13719,18 @@ class SecurityHeadersMiddleware:
                         csp = _ERROR_CSP
                     if csp:
                         headers.append((b"content-security-policy", csp.encode("latin-1")))
+                # #1256: the serverInfo / server.json icons are fetched by the
+                # connector directories from another origin: cross-origin CORP
+                # on exactly those paths, nothing else.
+                if (
+                    path in _SERVER_ICON_PATHS
+                    and status < 400
+                    and "cross-origin-resource-policy" not in existing
+                ):
+                    headers.append((b"cross-origin-resource-policy", b"cross-origin"))
                 # COOP / CORP on HTML documents only: images, og cards, mail
-                # assets, icons and atlas media never get CORP, so other sites
-                # and webmail clients can still load them.
+                # assets and atlas media never get CORP, so other sites and
+                # webmail clients can still load them.
                 if is_html:
                     coop = _coop_for_path(path, query)
                     if coop and "cross-origin-opener-policy" not in existing:
