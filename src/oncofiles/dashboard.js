@@ -9264,6 +9264,18 @@
     }
 
     /** The "In the exercise program" box of a transcript / video detail. */
+    // #1137: the automatic extraction gave up on this document's values.
+    // One plain line; the document itself stays stored and "Ready".
+    function buildValuesNote(data) {
+      if (!data || data.values_state !== 'gave_up') return null;
+      var p = document.createElement('p');
+      p.className = 'doc-values-note';
+      setI18n(p,
+        'Hodnoty z tohto dokumentu sa nepodarilo prečítať automaticky. Dokument je uložený a dá sa otvoriť.',
+        'Values from this document could not be read automatically. The document is stored and can be opened.');
+      return p;
+    }
+
     function buildExerciseBackLinks(data) {
       var list = (data && data.exercises) || [];
       if (!list.length || isSharedMode) return null;
@@ -10504,6 +10516,8 @@
       closeBtn.onclick = function(e) { e.stopPropagation(); closeDocDetail(); };
       if (!overlay) panel.appendChild(closeBtn);
       panel.appendChild(buildStepList(doc, data));
+      var valuesNote = buildValuesNote(data);
+      if (valuesNote) panel.appendChild(valuesNote);
       var confirmBox = buildConfirmReview(doc);
       if (confirmBox) panel.appendChild(confirmBox);
       var exBox = buildExerciseBackLinks(data);

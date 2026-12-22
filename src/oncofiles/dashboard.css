@@ -1726,6 +1726,7 @@
 /* #1353: a transcript / video detail names the exercises it backs */
 .doc-exercises { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin: 0.6rem 0 0.2rem; }
 .doc-exercises-title { margin: 0 0.4rem 0 0; font-weight: 600; color: var(--ink); }
+.doc-values-note { margin: 0.6rem 0 0.2rem; color: var(--ink); }
 .exercise-link-proposed { border-style: dashed; }
 .exercise-item.exercise-flash { outline: 3px solid var(--turq); outline-offset: 4px; border-radius: 6px; }
 @media (prefers-reduced-motion: no-preference) { .exercise-item { transition: outline-color 0.4s; } }
