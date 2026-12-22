@@ -6659,10 +6659,12 @@ async def api_doc_detail(request: Request) -> JSONResponse:
 
         # what the automatic post-filing extraction (#1137) made of the values:
         # a code only; "gave_up" gets one plain line in the detail
-        from oncofiles import auto_extract_loop
+        # (never ``from oncofiles import auto_extract_loop`` here: the name is the
+        # lifespan's loop function, which the #734 job walker follows)
+        from oncofiles.auto_extract_loop import values_state as auto_values_state
 
         try:
-            values_state = auto_extract_loop.values_state(
+            values_state = auto_values_state(
                 await db.auto_extract_states(patient_id=patient_id, document_id=doc_id)
             )
         except Exception as exc:
