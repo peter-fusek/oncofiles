@@ -308,12 +308,55 @@ def _free_bytes() -> int:
     return shutil.disk_usage(probe).free
 
 
+# Stored instead of an address that cannot be shown exactly as received;
+# every view renders it as "address not shown (unusual characters)".
+SENDER_NOT_SHOWN = "?"
+SENDER_MAX_CHARS = 254
+
+
 def safe_sender(sender: str) -> str:
     """The From address as plain text for the caregiver: the bare address,
-    characters outside an address dropped, at most 254 characters."""
+    exactly as received, or ``SENDER_NOT_SHOWN``.
+
+    Nothing is ever deleted from an address for display: an address holding a
+    character outside the display set (or longer than ``SENDER_MAX_CHARS``)
+    is not shown at all, because a shortened form could read as somebody
+    else's address."""
     addr = parseaddr(sender or "")[1] or ""
-    addr = _SENDER_SAFE.sub("", addr)[:254]
-    return addr or "?"
+    if not addr or len(addr) > SENDER_MAX_CHARS or _SENDER_SAFE.search(addr):
+        return SENDER_NOT_SHOWN
+    return addr
+
+
+SENDER_NOT_SHOWN_TEXT = {
+    "sk": "adresa nezobrazená (nezvyčajné znaky)",
+    "en": "address not shown (unusual characters)",
+}
+UNVERIFIED_TEXT = {
+    "sk": "Adresa odosielateľa nie je overená: môže byť sfalšovaná.",
+    "en": "The sender's address is not verified: it may be forged.",
+}
+
+
+def sender_display(sender: str, lang: str) -> str:
+    """The sender line's text in one language (``sk`` or anything else = en)."""
+    if sender_shown(sender):
+        return sender
+    return SENDER_NOT_SHOWN_TEXT["sk" if lang == "sk" else "en"]
+
+
+def sender_shown(sender: str) -> bool:
+    """False for ``SENDER_NOT_SHOWN`` (the views render a neutral text)."""
+    return bool(sender) and sender != SENDER_NOT_SHOWN
+
+
+def lookalike_sender(sender: str) -> str:
+    """The bare address with every character outside the display set removed.
+
+    Not for display: the sender rule uses it to notice a From that only
+    differs from the caregiver's address by such characters."""
+    addr = parseaddr(sender or "")[1] or (sender or "")
+    return _SENDER_SAFE.sub("", addr.strip())
 
 
 def sender_hash(sender: str) -> str:
@@ -580,10 +623,14 @@ def notice_text(entries: list[dict], more: int, lang: str = "en") -> tuple[str, 
         ]
     for e in entries:
         types = ", ".join(f"{t} {human_size(s)}" for t, s in e["files"])
+        who = sender_display(e["sender"], lang)
         if sk:
-            lines += ["", f"Odosielateľ: {e['sender']}", f"Príloh: {e['count']} ({types})"]
+            lines += ["", f"Odosielateľ: {who}", f"Príloh: {e['count']} ({types})"]
         else:
-            lines += ["", f"Sender: {e['sender']}", f"Attachments: {e['count']} ({types})"]
+            lines += ["", f"Sender: {who}", f"Attachments: {e['count']} ({types})"]
+        if e["reason"] == "unknown_sender":
+            # L2: the From of an unknown sender is never authenticated
+            lines.append(UNVERIFIED_TEXT["sk" if sk else "en"])
         if e["reason"] == "auth_failed":
             # infra review of #970: the From may be the caregiver's OWN address
             # (forged). No approve link: only reject here; approving needs the
@@ -668,7 +715,7 @@ async def _issue_tokens(db, item: dict, recipient: str) -> dict[str, str]:
 
 def _item_view(item: dict) -> tuple[str, list[dict]]:
     pid, uid = item["patient_id"], item["item_uuid"]
-    sender = unseal(item["sender_enc"], pid, uid, "sender").get("sender") or "?"
+    sender = unseal(item["sender_enc"], pid, uid, "sender").get("sender") or SENDER_NOT_SHOWN
     files = unseal(item["files_enc"], pid, uid, "files")
     return sender, files
 
@@ -1325,6 +1372,7 @@ async def link_view(db, token: str) -> dict | None:
     return {
         "action": row["action"],
         "sender": sender,
+        "sender_shown": sender_shown(sender),
         "count": len(files),
         "files": [(file_type(f["name"]), human_size(int(f["size"]))) for f in files],
         "reason": item["refusal_reason"],
@@ -1440,6 +1488,7 @@ def _card_item(item: dict) -> dict | None:
     return {
         "id": item["id"],
         "sender": sender,
+        "sender_shown": sender_shown(sender),
         "received_at": item["received_at"],
         "reason": item["refusal_reason"],
         "files": [

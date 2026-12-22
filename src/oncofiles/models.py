@@ -6,7 +6,7 @@ from datetime import date, datetime
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class DocumentCategory(StrEnum):
@@ -129,16 +129,42 @@ class ParsedFilename(BaseModel):
     extension: str = ""
 
 
-class SearchQuery(BaseModel):
-    """Search parameters for document lookup."""
+SEARCH_TEXT_MAX_CHARS = 200  # free text of a document search
+SEARCH_MAX_TERMS = 10  # distinct whitespace-separated terms (= SAME_PAGE_MAX_TERMS)
 
-    text: str | None = Field(default=None, description="Full-text search query")
+
+def search_terms(text: str | None) -> list[str]:
+    """The distinct terms of a search text, in their first order."""
+    return list(dict.fromkeys((text or "").split()))
+
+
+class SearchQuery(BaseModel):
+    """Search parameters for document lookup.
+
+    Each term adds LIKE conditions over every searched field and the page
+    text, so the text is bounded: at most ``SEARCH_TEXT_MAX_CHARS`` characters
+    and ``SEARCH_MAX_TERMS`` distinct terms (a repeated term counts once).
+    Beyond that the model refuses (a ValueError), before any SQL is built.
+    """
+
+    text: str | None = Field(
+        default=None,
+        max_length=SEARCH_TEXT_MAX_CHARS,
+        description="Full-text search query",
+    )
     institution: str | None = None
     category: DocumentCategory | None = None
     date_from: date | None = None
     date_to: date | None = None
     limit: int = Field(default=50, ge=1, le=200)
     offset: int = Field(default=0, ge=0)
+
+    @field_validator("text")
+    @classmethod
+    def _bounded_terms(cls, value: str | None) -> str | None:
+        if value is not None and len(search_terms(value)) > SEARCH_MAX_TERMS:
+            raise ValueError("too many search terms")
+        return value
 
 
 # ── Conversation archive (#37) ───────────────────────────────────────────────

@@ -880,8 +880,11 @@ async def test_reject_after_a_partial_approve_reports_what_was_filed(idb, drive,
     assert out == {"result": "rejected", "already_filed": 1}
 
 
-def test_safe_sender_drops_url_shaping_characters():
-    assert inbound_quarantine.safe_sender("a/b?c=d&e%f@example.test") == "abcdef@example.test"
+def test_safe_sender_never_shortens_an_address():
+    # an address with URL-shaping characters is not shown at all (never a
+    # shortened form, which could read as somebody else's address)
+    assert inbound_quarantine.safe_sender("a/b?c=d&e%f@example.test") == "?"
+    assert inbound_quarantine.safe_sender("abcdef@example.test") == "abcdef@example.test"
 
 
 # ── trash and restore (maintainer decision 2026-11-22) ───────────────────

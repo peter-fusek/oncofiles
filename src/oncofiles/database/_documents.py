@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from oncofiles.models import Document, SearchQuery
+from oncofiles.models import Document, SearchQuery, search_terms
 
 from ._converters import _row_to_document
 from ._tenant import require_patient_id
@@ -1021,7 +1021,8 @@ def _search_sql(
         # Use LIKE for substring matching — works reliably on both SQLite
         # and Turso/libSQL (FTS5 content-sync triggers are unreliable on
         # Turso and FTS5 tokenization misses CamelCase substrings).
-        terms = query.text.split()
+        # distinct terms only; SearchQuery caps their count (input bound)
+        terms = search_terms(query.text)
         for term in terms:
             like_param = f"%{term}%"
             field_checks = " OR ".join(_like(f) for f, _ in search_fields)
@@ -1042,7 +1043,7 @@ def _search_sql(
         # newer lab sheet with "krvný obraz" on page one and "skupina" on
         # page three). The AND filter above is unchanged.
         # bounded like the snippet scan: the first SAME_PAGE_MAX_TERMS terms
-        page_terms = list(dict.fromkeys(terms))[:SAME_PAGE_MAX_TERMS]
+        page_terms = terms[:SAME_PAGE_MAX_TERMS]
         if len(page_terms) >= 2:
             same_page = " AND ".join("dp.extracted_text LIKE ?" for _ in page_terms)
             score_parts.append(
