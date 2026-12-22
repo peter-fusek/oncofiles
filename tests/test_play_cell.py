@@ -831,7 +831,11 @@ async def test_rate_limit_is_by_address_whatever_header_is_sent(play_db, monkeyp
             r = await http.post(f"{url}/mcp", content=json.dumps(listing), headers=headers)
             codes.append(r.status_code)
     assert codes[:2] == [200, 200] and codes[2:] == [429, 429, 429]
-    limiter = stack.app
+    from oncofiles.ratelimit import RateLimitMiddleware
+
+    limiter = stack.app  # the gate wraps the request-id middleware, which wraps the limiter
+    while not isinstance(limiter, RateLimitMiddleware):
+        limiter = limiter.app
     assert limiter.config.ip_only and not limiter._known_good
     assert {k[1].split(":")[0] for k in limiter._principal} == {"ip"}
 
