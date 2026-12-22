@@ -1681,6 +1681,7 @@ def build(
                 {
                     "id": 1,
                     "sender": "ambulancia@example.test",
+                    "sender_shown": True,
                     "received_at": "2027-04-14T08:12:00Z",
                     "reason": "unknown_sender",
                     "files": [
@@ -1711,6 +1712,7 @@ def build(
                 {
                     "id": 2,
                     "sender": "neznamy@example.test",
+                    "sender_shown": True,
                     "received_at": "2027-04-09T17:40:00Z",
                     "reason": "unknown_sender",
                     "files": [

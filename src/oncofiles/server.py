@@ -10401,9 +10401,22 @@ async def quarantine_link_page(request: Request) -> HTMLResponse:
             '<p class="warn">Odosielateľa sa nepodarilo overiť. / '
             "The sender could not be verified.</p>"
         )
+    elif view["reason"] == "unknown_sender":
+        warn = (
+            f'<p class="warn">{esc(inbound_quarantine.UNVERIFIED_TEXT["sk"])} / '
+            f"{esc(inbound_quarantine.UNVERIFIED_TEXT['en'])}</p>"
+        )
+    if view.get("sender_shown", True):
+        who = esc(view["sender"])
+    else:
+        who = esc(
+            inbound_quarantine.SENDER_NOT_SHOWN_TEXT["sk"]
+            + " / "
+            + inbound_quarantine.SENDER_NOT_SHOWN_TEXT["en"]
+        )
     inner = (
         f"<h1>{head}</h1>"
-        f'<p>Odosielateľ / Sender: <span class="sender">{esc(view["sender"])}</span></p>'
+        f'<p>Odosielateľ / Sender: <span class="sender">{who}</span></p>'
         f"<p>Príloh / Attachments: {int(view['count'])} ({files})</p>"
         f"{warn}{what}"
         '<form method="post" action="/q">'

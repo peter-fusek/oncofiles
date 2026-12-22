@@ -4731,6 +4731,30 @@
       return seen.join(', ');
     }
 
+    /** The sender as received (code), or a neutral text when the address
+     *  holds unusual characters (never a shortened address); an unknown
+     *  sender's address is labelled as not verified. */
+    function quarantineSenderNodes(item) {
+      var nodes = [];
+      if (item.sender_shown === false || !item.sender || item.sender === '?') {
+        var hidden = document.createElement('span');
+        hidden.className = 'quarantine-sender-hidden';
+        setI18n(hidden, 'adresa nezobrazená (nezvyčajné znaky)', 'address not shown (unusual characters)');
+        nodes.push(hidden);
+      } else {
+        var code = document.createElement('code');
+        code.textContent = item.sender;
+        nodes.push(code);
+      }
+      if (item.reason === 'unknown_sender') {
+        var note = document.createElement('span');
+        note.className = 'quarantine-unverified section-meta';
+        setI18n(note, ' · adresa neoverená', ' · address not verified');
+        nodes.push(note);
+      }
+      return nodes;
+    }
+
     function quarantineWarning(item) {
       var warn = document.createElement('p');
       warn.className = 'quarantine-warn';
@@ -4833,9 +4857,7 @@
       body.className = 'doc-card-body';
       var head = document.createElement('p');
       head.className = 'quarantine-sender';
-      var addr = document.createElement('code');
-      addr.textContent = item.sender || '?';
-      head.appendChild(addr);
+      quarantineSenderNodes(item).forEach(function (n) { head.appendChild(n); });
       body.appendChild(head);
       var meta = document.createElement('p');
       meta.className = 'doc-card-meta quarantine-meta';
@@ -4958,9 +4980,7 @@
       document.getElementById('ql-title').textContent = f.name || '?';
       var meta = document.getElementById('ql-meta');
       clearEl(meta);
-      var addr = document.createElement('code');
-      addr.textContent = item.sender || '?';
-      meta.appendChild(addr);
+      quarantineSenderNodes(item).forEach(function (n) { meta.appendChild(n); });
       var info = document.createElement('span');
       info.className = 'ql-date';
       info.textContent = (f.type || '?') + ' · ' + quarantineSize(f.size) + ' · ' + quarantineWhen(item);
@@ -4986,10 +5006,8 @@
       who.className = 'quarantine-sender';
       var lead = document.createElement('span');
       setI18n(lead, 'Odosielateľ: ', 'Sender: ');
-      var code = document.createElement('code');
-      code.textContent = item.sender || '?';
       who.appendChild(lead);
-      who.appendChild(code);
+      quarantineSenderNodes(item).forEach(function (n) { who.appendChild(n); });
       panel.appendChild(who);
       if (item.reason === 'auth_failed') panel.appendChild(quarantineWarning(item));
       var ul = document.createElement('ul');

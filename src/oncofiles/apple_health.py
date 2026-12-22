@@ -46,6 +46,7 @@ import json
 import logging
 import re
 import secrets
+import struct
 import zipfile
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
@@ -79,6 +80,9 @@ UPLOAD_MAX_BYTES = 512 * 1024 * 1024  # = the device import cap of the rate limi
 XML_MAX_BYTES = 4 * 1024 * 1024 * 1024  # decompressed export.xml
 ZIP_MAX_RATIO = 100  # declared decompressed / compressed size of the member
 ZIP_MAX_MEMBERS = 200_000
+# bytes of the zip central directory read before zipfile builds one ZipInfo
+# per record (checked first, so a huge directory never reaches the heap)
+ZIP_MAX_CENTRAL_DIR_BYTES = 32 * 1024 * 1024
 MAX_DAY_KEYS = 50_000  # (code, day) accumulators held while parsing
 MAX_POINT_ITEMS = 100_000
 MAX_SOURCES_PER_DAY = 20
@@ -1169,12 +1173,92 @@ def _export_member(zf: zipfile.ZipFile) -> zipfile.ZipInfo:
     return info
 
 
+_EOCD_SIG = b"PK\x05\x06"
+_EOCD_SIZE = 22
+_ZIP64_LOCATOR_SIG = b"PK\x06\x07"
+_ZIP64_LOCATOR_SIZE = 20
+_ZIP64_EOCD_SIG = b"PK\x06\x06"
+_ZIP64_EOCD_SIZE = 56
+_CD_ENTRY_SIG = b"PK\x01\x02"
+_CD_ENTRY_SIZE = 46
+_MAX_ZIP_COMMENT = 0xFFFF
+
+
+def check_zip_directory(fh) -> int:
+    """Count the central directory records of a zip before ``zipfile`` reads it.
+
+    ``zipfile.ZipFile`` materialises one ``ZipInfo`` per directory record, so
+    the record count is bounded here first from the end-of-central-directory
+    record (and its zip64 form): a declared count above ``ZIP_MAX_MEMBERS`` or
+    a directory above ``ZIP_MAX_CENTRAL_DIR_BYTES`` is refused, then the
+    records are walked by their headers (``zipfile`` reads until the directory
+    size is used up, whatever count is declared). Returns the record count.
+    Raises ``ExportError``. Leaves ``fh`` at offset zero."""
+    try:
+        fh.seek(0, 2)
+        size = fh.tell()
+        tail_len = min(size, _EOCD_SIZE + _MAX_ZIP_COMMENT)
+        fh.seek(size - tail_len)
+        tail = fh.read(tail_len)
+        pos = tail.rfind(_EOCD_SIG)
+        if pos < 0 or len(tail) - pos < _EOCD_SIZE:
+            raise ExportError("zip_unreadable")
+        eocd_at = size - tail_len + pos
+        (_, _, _, count_disk, count_total, cd_size, _, _) = struct.unpack(
+            "<4sHHHHIIH", tail[pos : pos + _EOCD_SIZE]
+        )
+        dir_end = eocd_at
+        counts = [count_disk, count_total]
+        locator_at = eocd_at - _ZIP64_LOCATOR_SIZE
+        if locator_at >= 0:
+            fh.seek(locator_at)
+            locator = fh.read(_ZIP64_LOCATOR_SIZE)
+            if locator[:4] == _ZIP64_LOCATOR_SIG:
+                record_at = locator_at - _ZIP64_EOCD_SIZE
+                if record_at < 0:
+                    raise ExportError("zip_unreadable")
+                fh.seek(record_at)
+                record = fh.read(_ZIP64_EOCD_SIZE)
+                if record[:4] != _ZIP64_EOCD_SIG:
+                    raise ExportError("zip_unreadable")
+                count_disk64, count_total64, cd_size = struct.unpack("<QQQ", record[24:48])
+                counts += [count_disk64, count_total64]
+                dir_end = record_at
+        if max(counts) > ZIP_MAX_MEMBERS or cd_size > ZIP_MAX_CENTRAL_DIR_BYTES:
+            raise ExportError("zip_too_many_members")
+        dir_start = dir_end - cd_size
+        if dir_start < 0:
+            raise ExportError("zip_unreadable")
+        fh.seek(dir_start)
+        directory = fh.read(cd_size)
+    finally:
+        fh.seek(0)
+    if len(directory) != cd_size:
+        raise ExportError("zip_unreadable")
+    records = 0
+    offset = 0
+    while offset < cd_size:
+        header = directory[offset : offset + _CD_ENTRY_SIZE]
+        if len(header) < _CD_ENTRY_SIZE or header[:4] != _CD_ENTRY_SIG:
+            raise ExportError("zip_unreadable")
+        name_len, extra_len, comment_len = struct.unpack("<HHH", header[28:34])
+        offset += _CD_ENTRY_SIZE + name_len + extra_len + comment_len
+        records += 1
+        if records > ZIP_MAX_MEMBERS:
+            raise ExportError("zip_too_many_members")
+    return records
+
+
 def parse_export_file(fh, codes: frozenset[str]) -> ExportAggregator:
     """An uploaded export (zip or plain XML) from a seekable binary file.
     Runs in a worker thread: no DB, no network."""
     head = fh.read(4)
     fh.seek(0)
     if head.startswith(b"PK\x03\x04"):
+        try:
+            check_zip_directory(fh)  # bound the directory before zipfile builds it
+        except OSError as exc:
+            raise ExportError("zip_unreadable") from exc
         try:
             with zipfile.ZipFile(fh) as zf:
                 info = _export_member(zf)
