@@ -258,6 +258,20 @@ def _hostname(host: str) -> str:
     return host.rsplit(":", 1)[0].rstrip(".") if ":" in host else host.rstrip(".")
 
 
+def _numeric_port(host: str) -> str:
+    """The port of a Host header value when it is a plain number 1-65535,
+    else "" (#1618: anything else is dropped from the www redirect)."""
+    host = (host or "").strip()
+    if host.startswith("["):  # IPv6 literal: the port follows "]:"
+        host = host.split("]", 1)[1] if "]" in host else ""
+    if ":" not in host:
+        return ""
+    port = host.rsplit(":", 1)[1]
+    if not (port.isascii() and port.isdigit()) or len(port) > 5:
+        return ""
+    return port if 1 <= int(port) <= 65535 else ""
+
+
 def sk_hostnames() -> frozenset[str]:
     """Host names that are the Slovak site (apex and www), empty while off."""
     base = sk_base()
@@ -453,7 +467,7 @@ def resolve(method: str, host: str, path: str, query: str = "") -> Action:
         apex = name.removeprefix("www.")
         base = sk_base()
         if _hostname(urlsplit(base).netloc).removeprefix("www.") != apex:
-            port = host.strip().rsplit(":", 1)[1] if ":" in host.strip() else ""
+            port = _numeric_port(host)
             base = f"{urlsplit(base).scheme}://{apex}" + (f":{port}" if port else "")
         location = _with_query(base + quote(path, safe=_PATH_SAFE), query)
         return Action("redirect", site, 301, location)

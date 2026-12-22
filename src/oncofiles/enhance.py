@@ -11,6 +11,7 @@ import anthropic
 
 from oncofiles.ai_preamble import get_shared_preamble_block
 from oncofiles.config import ANTHROPIC_API_KEY
+from oncofiles.files_api import name_len
 from oncofiles.prompt_logger import log_ai_call
 
 logger = logging.getLogger(__name__)
@@ -558,7 +559,7 @@ def _check_filename_date_agreement(
             logger.warning(
                 "date disagree doc=%s filename=%s AI=%s filename_date=%s diff=%dd",
                 document_id,
-                filename,
+                name_len(filename),
                 ai_document_date,
                 filename_date.isoformat(),
                 diff,

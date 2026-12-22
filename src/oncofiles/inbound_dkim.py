@@ -455,7 +455,7 @@ async def fetch_eml(token: str, api_key: str) -> bytes | str:
     """
     import httpx
 
-    if not inbound_email._DOWNLOAD_TOKEN_RE.match(token or ""):
+    if not inbound_email._DOWNLOAD_TOKEN_RE.fullmatch(token or ""):
         return "eml_unavailable"
     url = BREVO_EML_URL.format(token=token)
     try:

@@ -49,7 +49,7 @@ from oncofiles.curated import (
 logger = logging.getLogger(__name__)
 
 TEXT_EXTS = {"md", "txt", "csv", "json"}
-IMAGE_EXTS = {"jpg", "jpeg", "png", "heic", "tif", "tiff", "webp", "bmp", "gif"}
+IMAGE_EXTS = {"jpg", "jpeg", "png", "heic", "heif", "tif", "tiff", "webp", "bmp", "gif"}
 GOOGLE_NATIVE_PREFIX = "application/vnd.google-apps."
 # Google-native type → the format Drive exports it to (a read, never a write).
 NATIVE_EXPORT = {
@@ -1024,6 +1024,7 @@ def extract(
     except llm.LocalLLMError as exc:
         return Extraction("", "none", 0, llm.model_id(), error=str(exc), llm_failure=exc.failure)
     except Exception as exc:  # corrupt file, unsupported image codec, …
-        logger.warning("extract failed for %s", name, exc_info=True)
+        # #1618: the exception class and a name length only (no file name, no traceback text)
+        logger.warning("extract failed: %s <name len=%d>", type(exc).__name__, len(name or ""))
         return Extraction("", "none", 0, "pymupdf", error=f"{type(exc).__name__}")
     return Extraction("", "none", 0, "-", error=f"unsupported file type .{ext}")

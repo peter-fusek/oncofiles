@@ -24,10 +24,10 @@ from oncofiles.fhir.search import (
     SearchError,
     capability_statement,
     everything,
-    operation_outcome,
     patient_summary,
     read,
     search,
+    search_error_outcome,
 )
 from oncofiles.fhir.store import load_patient
 from oncofiles.tools._helpers import _get_db, _is_admin_caller, _resolve_patient_id
@@ -113,7 +113,7 @@ async def fhir_search(
         index = await _index(ctx, patient_slug)
         return _dump(search(index, type, params, count=_count, page_token=page_token))
     except SearchError as exc:
-        return _dump(operation_outcome(str(exc), exc.code))
+        return _dump(search_error_outcome(exc))
 
 
 async def fhir_read(ctx: Context, type: str, id: str, patient_slug: str | None = None) -> str:
@@ -132,7 +132,7 @@ async def fhir_read(ctx: Context, type: str, id: str, patient_slug: str | None =
         index = await _index(ctx, patient_slug)
         return _dump(read(index, type, id))
     except SearchError as exc:
-        return _dump(operation_outcome(str(exc), exc.code))
+        return _dump(search_error_outcome(exc))
 
 
 async def patient_everything(
@@ -171,7 +171,7 @@ async def patient_everything(
             )  # fmt: skip
         )
     except SearchError as exc:
-        return _dump(operation_outcome(str(exc), exc.code))
+        return _dump(search_error_outcome(exc))
 
 
 async def export_patient_summary(
@@ -194,7 +194,7 @@ async def export_patient_summary(
     try:
         index = await _index(ctx, patient_slug)
     except SearchError as exc:
-        return _dump(operation_outcome(str(exc), exc.code))
+        return _dump(search_error_outcome(exc))
     return _dump(patient_summary(index, include_unverified=include_unverified))
 
 

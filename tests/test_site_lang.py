@@ -268,6 +268,24 @@ async def test_www_redirects_to_the_apex_with_path_and_query(monkeypatch, on):
     assert r.headers["location"] == "https://zdravomat.localhost:8766/demo"
 
 
+@pytest.mark.parametrize(
+    ("host", "location"),
+    [
+        ("www.zdravomat.localhost:8766", "https://zdravomat.localhost:8766/demo"),
+        ("www.zdravomat.localhost:65535", "https://zdravomat.localhost:65535/demo"),
+        ("www.zdravomat.localhost:0", "https://zdravomat.localhost/demo"),
+        ("www.zdravomat.localhost:99999", "https://zdravomat.localhost/demo"),
+        ("www.zdravomat.localhost:80x", "https://zdravomat.localhost/demo"),
+        ("www.zdravomat.localhost:", "https://zdravomat.localhost/demo"),
+        ("www.zdravomat.localhost:\u0661\u0662", "https://zdravomat.localhost/demo"),
+    ],
+)
+def test_www_redirect_keeps_only_a_numeric_port(on, host, location):
+    """#1618: only a plain port 1-65535 is carried into the apex redirect."""
+    action = site_lang.resolve("GET", host, "/demo")
+    assert (action.kind, action.location) == ("redirect", location)
+
+
 async def test_dashboard_on_the_slovak_host_goes_to_the_english_host(monkeypatch, on):
     app = production_http_app(monkeypatch)
     r = await get(app, "zdravomat.sk", "/dashboard")
