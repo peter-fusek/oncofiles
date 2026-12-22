@@ -63,6 +63,14 @@ def _canon(bodies: list[dict]) -> list[str]:
     return [json.dumps(b, sort_keys=True) for b in bodies]
 
 
+def _untimed(records: list[dict]) -> list[dict]:
+    """The usage records without ``seconds``: it is wall-clock time (rounded to
+    a tenth), so two reads differ under CPU load (#1572), never by what was
+    sent or recorded."""
+    assert all(isinstance(r.get("seconds"), float) for r in records)
+    return [{k: v for k, v in r.items() if k != "seconds"} for r in records]
+
+
 # ── the read ────────────────────────────────────────────────────────────
 
 
@@ -73,7 +81,7 @@ def test_without_it_every_request_body_is_byte_for_byte_unchanged(lmstudio):  # 
     base_bodies, lmstudio.bodies = lmstudio.bodies, []
     same = _read(second_pass_model=None)
     assert _canon(lmstudio.bodies) == _canon(base_bodies)
-    assert same.llm_passes == base.llm_passes
+    assert _untimed(same.llm_passes) == _untimed(base.llm_passes)
     for body in base_bodies:
         assert body["model"] == PROD_MODEL
         assert _roles(body) == ["system", "user"]
