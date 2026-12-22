@@ -1225,6 +1225,53 @@ async def _state_of(db, doc_id):
         return json.loads((await cur.fetchone())[0])["holding"]
 
 
+async def test_a_pdf_over_the_page_budget_is_refused_before_any_split(idb, monkeypatch, model):
+    """The page count comes first: a long PDF whose pages share one image is
+    failed ``too_many_pages`` and never cut into batches."""
+    import os
+
+    import pymupdf
+
+    from oncofiles.curated import pdf_child
+
+    pix = pymupdf.Pixmap(pymupdf.csRGB, 64, 64, os.urandom(64 * 64 * 3), False)
+    doc = pymupdf.open()
+    xref = 0
+    for _ in range(40):
+        page = doc.new_page(width=100, height=100)
+        xref = page.insert_image(page.rect, pixmap=pix, xref=xref)
+    shared = doc.tobytes()
+    doc.close()
+
+    await make_trial(idb)
+    monkeypatch.setattr("oncofiles.tools.curated.run_active", lambda: False)
+    monkeypatch.setattr(holding_extract, "GLOBAL_DAILY_PAGES", 30)
+    cuts = []
+    monkeypatch.setattr(pdf_child, "cut", lambda *a, **k: cuts.append(a) or b"")
+    monkeypatch.setattr(holding_extract, "_batch", lambda *a, **k: cuts.append(a) or b"")
+    doc_id = await holding_store.store_document(
+        idb, PID, "SynthShared.pdf", shared, "application/pdf"
+    )
+    assert await holding_extract.run_pending(idb) == {"failed": 1}
+    state = await _state_of(idb, doc_id)
+    assert (state["extract"], state["error"]) == ("failed", "too_many_pages")
+    assert cuts == [] and model == []
+
+
+async def test_batches_over_the_byte_allowance_fail_the_document_at_once(idb, monkeypatch, model):
+    await make_trial(idb)
+    monkeypatch.setattr("oncofiles.tools.curated.run_active", lambda: False)
+    monkeypatch.setattr(holding_extract, "batch_allowance", lambda size: 10)
+    doc_id = await holding_store.store_document(
+        idb, PID, "SynthLong.pdf", _pdf_of(holding_extract.PAGE_BATCH + 2), "application/pdf"
+    )
+    assert await holding_extract.run_pending(idb) == {"failed": 1}
+    state = await _state_of(idb, doc_id)
+    assert (state["extract"], state["error"]) == ("failed", "batches_too_large")
+    assert model == []  # no retry, nothing read
+    assert await holding_extract.run_pending(idb) == {}  # not picked up again
+
+
 async def test_set_holding_state_lease_is_in_the_update(idb):
     await make_trial(idb)
     doc_id = await holding_store.store_document(idb, PID, "S.jpg", jpeg(40_000), "image/jpeg")

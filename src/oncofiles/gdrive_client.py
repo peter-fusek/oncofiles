@@ -38,6 +38,11 @@ FOLDER_MIME = "application/vnd.google-apps.folder"
 TEXT_EXPORT_EXTS = (".md", ".txt", ".json", ".jsonl")
 
 
+class DownloadTooLargeError(RuntimeError):
+    """A capped download (``GDriveClient.download(max_bytes=…)``) met a file
+    longer than its cap; nothing of it is returned."""
+
+
 class DriveWriteRefusedError(RuntimeError):
     """A legacy write that would overwrite or trash an original. Never retried."""
 
@@ -322,8 +327,12 @@ class GDriveClient(PerThreadServiceMixin):
         return count
 
     @_retry_on_transient
-    def download(self, gdrive_id: str) -> bytes:
-        """Download a file's content by its Google Drive file ID."""
+    def download(self, gdrive_id: str, *, max_bytes: int | None = None) -> bytes:
+        """Download a file's content by its Google Drive file ID.
+
+        With ``max_bytes`` the download stops as soon as more has arrived and
+        raises ``DownloadTooLargeError`` (never retried), so memory is bounded
+        whatever size the row or Drive reported."""
         from googleapiclient.http import MediaIoBaseDownload
 
         request = self._service.files().get_media(fileId=gdrive_id)
@@ -333,6 +342,8 @@ class GDriveClient(PerThreadServiceMixin):
         done = False
         while not done:
             _, done = downloader.next_chunk()
+            if max_bytes is not None and buf.tell() > max_bytes:
+                raise DownloadTooLargeError(gdrive_id)
 
         return buf.getvalue()
 

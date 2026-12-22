@@ -13,7 +13,7 @@ from fastmcp.utilities.types import Image
 from oncofiles import patient_context, source_refs
 from oncofiles.database import Database
 from oncofiles.files_api import FilesClient
-from oncofiles.gdrive_client import GDriveClient
+from oncofiles.gdrive_client import DownloadTooLargeError, GDriveClient
 from oncofiles.models import Document
 from oncofiles.ocr import OCR_MODEL, extract_text_from_image
 
@@ -615,32 +615,53 @@ def _doc_header(doc: Document) -> str:
     )
 
 
-def _pdf_to_images(content_bytes: bytes) -> list[Image]:
-    """Convert PDF pages to JPEG images using pymupdf.
+# A document is put inline (the view tool, the lab tools, OCR) only when it is
+# an image, a PDF or text, and no longer than the largest file ingest accepts.
+# Checked on the STORED size and type before any download, and again on the
+# bytes that arrive.
+INLINE_MAX_BYTES = 50 * 1024 * 1024
+TOO_LARGE = "document_too_large"
+NOT_VIEWABLE = "document_type_not_viewable"
 
-    #426 cleanup: explicitly `del pix` after extracting bytes. A 200-DPI A4
-    pixmap is 4-8 MB of native (MuPDF C-heap) memory that Python GC can't
-    reclaim until the Python wrapper goes out of scope. Without the explicit
-    del, a 10-page PDF view can leave ~50 MB pinned until the surrounding
-    function returns, and on a long-running process with many view_document
-    calls this accumulates. The nightly pipeline's own fitz path in sync.py
-    already does this; this brings the view path to parity.
-    """
-    import pymupdf
 
-    images: list[Image] = []
-    doc = pymupdf.open(stream=content_bytes, filetype="pdf")
+def _inline_kind(doc: Document) -> str | None:
+    """``image`` | ``pdf`` | ``text`` for a type that may be put inline, else
+    None (video, audio, archives, anything unknown)."""
+    mime = (doc.mime_type or "").split(";", 1)[0].strip().lower()
+    if mime == "application/pdf":
+        return "pdf"
+    if mime.startswith("image/"):
+        return "image"
+    if mime.startswith("text/"):
+        return "text"
+    return None
+
+
+def inline_refusal(doc: Document) -> str | None:
+    """Why this document is never downloaded for an inline view (a reason code
+    of ``mcp_errors.REASONS``), or None. Reads the stored row only."""
+    if _inline_kind(doc) is None:
+        return NOT_VIEWABLE
+    if int(doc.size_bytes or 0) > INLINE_MAX_BYTES:
+        return TOO_LARGE
+    return None
+
+
+def _pdf_to_images(content_bytes: bytes) -> list[str | Image]:
+    """A PDF's pages as JPEG images, rendered in the isolated child
+    (``pdf_child.page_jpegs``: page and pixel caps); blocking, so callers run
+    it in a worker thread. Pages past the cap are named in a closing note; a
+    render that is refused gives one note and no image."""
+    from oncofiles.curated import pdf_child
+
     try:
-        for page in doc:
-            pix = page.get_pixmap(dpi=200)
-            try:
-                jpeg_bytes = pix.tobytes("jpeg")
-            finally:
-                del pix
-            images.append(Image(data=jpeg_bytes, format="jpeg"))
-    finally:
-        doc.close()
-    return images
+        jpegs, total = pdf_child.page_jpegs(content_bytes)
+    except pdf_child.IsolatedRenderError as exc:
+        return [f"[PDF pages not rendered: {exc.code}]"]
+    items: list[str | Image] = [Image(data=jpeg, format="jpeg") for jpeg in jpegs]
+    if total > len(jpegs):
+        items.append(f"[Pages {len(jpegs) + 1}-{total} of {total} are not rendered]")
+    return items
 
 
 def _inline_content(doc: Document, content_bytes: bytes) -> list[str | Image]:
@@ -648,14 +669,31 @@ def _inline_content(doc: Document, content_bytes: bytes) -> list[str | Image]:
 
     Returns a list of content items. PDFs are converted to per-page JPEG images
     since Claude.ai connectors don't support EmbeddedResource (PDF) content.
+    Blocking for a PDF (a child process): call it through ``_inline``.
     """
-    if doc.mime_type and doc.mime_type.startswith("image/"):
-        fmt = doc.mime_type.split("/")[1]  # jpeg, png, etc.
+    kind = _inline_kind(doc)
+    if len(content_bytes) > INLINE_MAX_BYTES:
+        return [f"[Not shown inline: {TOO_LARGE}]"]
+    if kind == "image":
+        fmt = doc.mime_type.split("/")[1].split(";", 1)[0].strip().lower()
         return [Image(data=content_bytes, format=fmt)]
-    elif doc.mime_type == "application/pdf":
+    if kind == "pdf":
         return _pdf_to_images(content_bytes)
-    else:
+    if kind == "text":
         return [content_bytes.decode("utf-8", errors="replace")]
+    return [f"[Not shown inline: {NOT_VIEWABLE}]"]
+
+
+async def _served(
+    doc: Document, content_bytes: bytes
+) -> tuple[bool, list[str | Image], bytes | None]:
+    """The ``_try_download`` answer for downloaded bytes: refused when longer
+    than the cap (whatever size was stored), else ``_inline_content`` run off
+    the event loop."""
+    if len(content_bytes) > INLINE_MAX_BYTES:
+        return False, [f"[Not shown inline: {TOO_LARGE}]"], None
+    items = await asyncio.to_thread(_inline_content, doc, content_bytes)
+    return True, items, content_bytes
 
 
 async def _try_download(
@@ -667,6 +705,11 @@ async def _try_download(
 
     Returns (success, content_items, raw_bytes).
     """
+    # Refused on the stored type and size, before anything is downloaded.
+    refusal = inline_refusal(doc)
+    if refusal:
+        return False, [f"[Not shown inline: {refusal}]"], None
+
     # 0. A holding-store document (#950 phase 2): the held bytes, never the
     #    Files API or Drive.
     from oncofiles import holding_store
@@ -679,10 +722,14 @@ async def _try_download(
             if gdrive is None:
                 return False, ["[In Google Drive: Drive client not configured]"], None
             try:
-                content_bytes = await asyncio.to_thread(gdrive.download, moved)
+                content_bytes = await asyncio.to_thread(
+                    gdrive.download, moved, max_bytes=INLINE_MAX_BYTES
+                )
+            except DownloadTooLargeError:
+                return False, [f"[Not shown inline: {TOO_LARGE}]"], None
             except Exception as e:
                 return False, [f"[GDrive download failed: {type(e).__name__}]"], None
-            return True, _inline_content(doc, content_bytes), content_bytes
+            return await _served(doc, content_bytes)
         # the request's patient: the row was loaded scoped to it, and the
         # file's associated data binds it to that patient (another one's id
         # never decrypts).
@@ -696,7 +743,7 @@ async def _try_download(
             content_bytes = await asyncio.to_thread(holding_store.read, doc.file_id, pid)
         except Exception as e:
             return False, [f"[Holding store read failed: {type(e).__name__}]"], None
-        return True, _inline_content(doc, content_bytes), content_bytes
+        return await _served(doc, content_bytes)
 
     # 1. Try Files API — curated documents are never uploaded there (#603)
     from oncofiles.curated.indexer import is_curated_file_id
@@ -704,7 +751,7 @@ async def _try_download(
     if not is_curated_file_id(doc.file_id):
         try:
             content_bytes = files.download(doc.file_id)
-            return True, _inline_content(doc, content_bytes), content_bytes
+            return await _served(doc, content_bytes)
         except Exception:
             logger.debug("Files API download failed for %s", doc.file_id)
 
@@ -712,7 +759,11 @@ async def _try_download(
     if gdrive and doc.gdrive_id:
         try:
             try:
-                content_bytes = await asyncio.to_thread(gdrive.download, doc.gdrive_id)
+                content_bytes = await asyncio.to_thread(
+                    gdrive.download, doc.gdrive_id, max_bytes=INLINE_MAX_BYTES
+                )
+            except DownloadTooLargeError:
+                return False, [f"[Not shown inline: {TOO_LARGE}]"], None
             except Exception:
                 # A Google Doc/Sheet/Slides has no binary content: the sync import
                 # registers it as a PDF, so export it as one (as _enhance_document does).
@@ -721,7 +772,7 @@ async def _try_download(
                 content_bytes = await asyncio.to_thread(
                     gdrive.export_google_doc, doc.gdrive_id, "application/pdf"
                 )
-            return True, _inline_content(doc, content_bytes), content_bytes
+            return await _served(doc, content_bytes)
         except Exception as e:
             return False, [f"[GDrive download also failed: {e}]"], None
 
@@ -731,48 +782,48 @@ async def _try_download(
 
 
 def _extract_pdf_text(content_bytes: bytes) -> list[str] | None:
-    """Try to extract embedded text from a PDF using pymupdf.
+    """Try to extract embedded text from a PDF.
 
     Returns list of per-page text if PDF has substantial embedded text,
-    or None if the PDF appears to be scanned (no text).
+    or None if the PDF appears to be scanned (no text) or cannot be read
+    within the limits. The PDF is opened in the isolated child
+    (``pdf_child.page_texts``); blocking, so async callers run it in a worker
+    thread.
     """
-    import pymupdf
+    from oncofiles.curated import pdf_child
 
-    doc = pymupdf.open(stream=content_bytes, filetype="pdf")
     try:
-        texts = []
-        pages_with_text = 0
-        for page in doc:
-            text = page.get_text().strip()
-            texts.append(text)
-            if len(text) > 50:  # non-trivial text content
-                pages_with_text += 1
-        # If majority of pages have text, it's a text PDF
-        if pages_with_text > len(texts) / 2:
-            return texts
+        texts = pdf_child.page_texts(content_bytes)
+    except pdf_child.IsolatedRenderError:
         return None
-    finally:
-        doc.close()
+    pages_with_text = sum(1 for text in texts if len(text) > 50)  # non-trivial text
+    # If majority of pages have text, it's a text PDF
+    return texts if pages_with_text > len(texts) / 2 else None
 
 
 def _resize_image_if_needed(image: Image, max_b64_bytes: int = 5_200_000) -> Image:
     """Resize image if its base64 encoding would exceed API limit (5MB).
 
     JPEG recompression bloats sizes, so we scale aggressively to stay under limit.
+    The size comes from the file header first (``image_header``: an unknown or
+    oversized canvas raises ``ValueError`` before anything is decoded) and the
+    decode itself runs in the isolated child (``pdf_child.shrink_jpeg``);
+    blocking, so async callers run it in a worker thread.
     """
-    import base64
-
-    if len(base64.b64encode(image.data)) <= max_b64_bytes:
+    if (len(image.data) + 2) // 3 * 4 <= max_b64_bytes:
         return image
-    import pymupdf
+    from oncofiles import image_header
+    from oncofiles.curated import pdf_child
 
-    pix = pymupdf.Pixmap(image.data)
+    size = image_header.dimensions(image.data)
+    if not size or size[0] * size[1] > image_header.MAX_DECODE_PIXELS:
+        raise ValueError("image_too_large")
     # Target 3MB raw JPEG (well under 5MB b64 even after recompression bloat)
     scale = min(0.7, (3_000_000 / len(image.data)) ** 0.5)
-    new_w = int(pix.width * scale)
-    new_h = int(pix.height * scale)
-    pix2 = pymupdf.Pixmap(pix, new_w, new_h)
-    return Image(data=pix2.tobytes("jpeg"), format="jpeg")
+    try:
+        return Image(data=pdf_child.shrink_jpeg(image.data, scale), format="jpeg")
+    except pdf_child.IsolatedRenderError as exc:
+        raise ValueError(exc.code) from None
 
 
 async def _ensure_ocr_text(
@@ -792,7 +843,7 @@ async def _ensure_ocr_text(
 
     # 2. For PDFs, try native text extraction first (free, fast)
     if doc.mime_type == "application/pdf" and content_bytes:
-        pdf_texts = _extract_pdf_text(content_bytes)
+        pdf_texts = await asyncio.to_thread(_extract_pdf_text, content_bytes)
         if pdf_texts:
             for page_num, text in enumerate(pdf_texts, start=1):
                 await db.save_ocr_page(doc.id, page_num, text, "pymupdf-native")
@@ -812,7 +863,10 @@ async def _ensure_ocr_text(
 
     texts = []
     for page_num, image in enumerate(images, start=1):
-        resized = _resize_image_if_needed(image)
+        try:
+            resized = await asyncio.to_thread(_resize_image_if_needed, image)
+        except ValueError:
+            continue  # an image that cannot be decoded within the limits: no OCR
         text = extract_text_from_image(resized, db=db, document_id=doc.id)
         await db.save_ocr_page(doc.id, page_num, text, OCR_MODEL)
         texts.append(text)

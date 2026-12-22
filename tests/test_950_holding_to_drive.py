@@ -403,6 +403,7 @@ async def test_dashboard_shows_each_document_once(idb, mails, brevo, model, inbo
 
 
 async def test_a_moved_row_is_served_from_drive(idb, mails, brevo, model, inbox, monkeypatch):
+    from oncofiles.tools import _helpers as helpers
     from oncofiles.tools._helpers import _try_download
 
     pid = await trial_with_two(idb, brevo)
@@ -418,7 +419,7 @@ async def test_a_moved_row_is_served_from_drive(idb, mails, brevo, model, inbox,
     gdrive.download.return_value = inbox.files[drive_id][1]
     ok, _content, raw = await _try_download(MagicMock(), doc, gdrive)
     assert ok and raw == inbox.files[drive_id][1]
-    gdrive.download.assert_called_once_with(drive_id)
+    gdrive.download.assert_called_once_with(drive_id, max_bytes=helpers.INLINE_MAX_BYTES)
     ok, content, raw = await _try_download(MagicMock(), doc, None)
     assert not ok and raw is None
 

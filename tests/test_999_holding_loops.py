@@ -225,9 +225,7 @@ async def test_dry_run_reader_backlog_matches_one_real_reader_pass(seeded, monke
     monkeypatch.setattr(holding_store, "configured", lambda: True)
     monkeypatch.setattr(llm, "configured", lambda: True)
     monkeypatch.setattr(holding_extract, "lm_busy", lambda now_mono=None: None)
-    monkeypatch.setattr(
-        holding_extract, "_decrypt_and_split", lambda file_id, pid, mime: ([b"x"], 1)
-    )
+    monkeypatch.setattr(holding_extract, "_decrypt_and_count", lambda file_id, pid, mime: (b"x", 1))
     monkeypatch.setattr(holding_extract, "_budgets", AsyncMock(return_value=None))
     monkeypatch.setattr(
         holding_extract,

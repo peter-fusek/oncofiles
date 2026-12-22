@@ -282,7 +282,7 @@ async def test_fallback_files_api_fails_gdrive_succeeds(db: Database):
     result = await view_document(ctx, file_id="file_fb1")
     assert any(isinstance(item, Image) for item in result)  # PDF pages as images
     assert "--- Extracted Text ---" in result  # OCR text present
-    mock_gdrive.download.assert_called_once_with("gdrive_abc123")
+    mock_gdrive.download.assert_called_once_with("gdrive_abc123", max_bytes=50 * 1024 * 1024)
 
 
 async def test_fallback_both_fail(db: Database):
@@ -295,6 +295,7 @@ async def test_fallback_both_fail(db: Database):
     mock_files.download.side_effect = Exception("not downloadable")
     mock_gdrive = MagicMock()
     mock_gdrive.download.side_effect = Exception("GDrive 403 forbidden")
+    mock_gdrive.export_google_doc.side_effect = Exception("GDrive 403 forbidden")
     ctx = _mock_ctx(db, mock_files, mock_gdrive)
 
     result = await view_document(ctx, file_id="file_fb2")
@@ -353,7 +354,7 @@ async def test_analyze_labs_gdrive_fallback(db: Database):
     # patient context + header + page image(s) + instructions (no error)
     assert len(result) >= 4
     assert "Instructions" in result[-1]
-    mock_gdrive.download.assert_called_once_with("gdrive_lab1")
+    mock_gdrive.download.assert_called_once_with("gdrive_lab1", max_bytes=50 * 1024 * 1024)
 
 
 # ── OCR integration ──────────────────────────────────────────────────────────

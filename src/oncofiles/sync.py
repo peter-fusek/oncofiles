@@ -2026,7 +2026,7 @@ async def extract_all_metadata(
 
                 if content_bytes and doc.mime_type == "application/pdf":
                     try:
-                        pdf_texts = _extract_pdf_text(content_bytes)
+                        pdf_texts = await asyncio.to_thread(_extract_pdf_text, content_bytes)
                     except Exception:
                         pdf_texts = None
                     if pdf_texts:
@@ -2128,7 +2128,7 @@ async def _enhance_document(
 
         if content_bytes and doc.mime_type == "application/pdf":
             try:
-                pdf_texts = _extract_pdf_text(content_bytes)
+                pdf_texts = await asyncio.to_thread(_extract_pdf_text, content_bytes)
             except Exception:
                 pdf_texts = None
             if pdf_texts:
@@ -2136,33 +2136,26 @@ async def _enhance_document(
                     await db.save_ocr_page(doc.id, page_num, text, "pymupdf-native")
                 text_parts = pdf_texts
             else:
-                # Scanned PDF: fall back to Vision OCR
-                import fitz
+                # Scanned PDF: fall back to Vision OCR. The pages are rendered
+                # in the isolated child (page and pixel caps), never here.
                 from fastmcp.utilities.types import Image as MImage
 
                 from oncofiles.ocr import OCR_MODEL, extract_text_from_image
-                from oncofiles.tools._helpers import _resize_image_if_needed
+                from oncofiles.tools._helpers import _pdf_to_images, _resize_image_if_needed
 
-                pdf_doc = None
                 try:
-                    pdf_doc = fitz.open(stream=content_bytes, filetype="pdf")
-                    # fitz copies the stream internally; drop our reference so
-                    # the caller's bytes can be collected mid-OCR (#426).
+                    rendered = await asyncio.to_thread(_pdf_to_images, content_bytes)
+                    # drop our reference so the bytes can be collected mid-OCR (#426)
                     del content_bytes
                     content_bytes = None
-                    for page_num, page in enumerate(pdf_doc, start=1):
-                        pix = page.get_pixmap(dpi=200)
-                        img = None
-                        try:
-                            img = MImage(data=pix.tobytes("jpeg"), format="jpeg")
-                            img = _resize_image_if_needed(img)
-                            text = extract_text_from_image(img, db=db, document_id=doc.id)
-                            await db.save_ocr_page(doc.id, page_num, text, OCR_MODEL)
-                            text_parts.append(text)
-                        finally:
-                            del pix
-                            if img is not None:
-                                del img
+                    page_images = [item for item in rendered if isinstance(item, MImage)]
+                    del rendered
+                    for page_num, img in enumerate(page_images, start=1):
+                        img = await asyncio.to_thread(_resize_image_if_needed, img)
+                        text = extract_text_from_image(img, db=db, document_id=doc.id)
+                        await db.save_ocr_page(doc.id, page_num, text, OCR_MODEL)
+                        text_parts.append(text)
+                        page_images[page_num - 1] = None
                     if text_parts:
                         logger.info(
                             "enhance: Vision OCR for doc %d (%d pages)",
@@ -2171,15 +2164,6 @@ async def _enhance_document(
                         )
                 except Exception:
                     logger.warning("enhance: Vision OCR failed for doc %d", doc.id, exc_info=True)
-                finally:
-                    # Always release MuPDF's C-level buffer — on any exception
-                    # (Vision timeout, API error), leaving pdf_doc open leaks
-                    # ~10 MB/doc of MuPDF memory that GC cannot reclaim. #426.
-                    if pdf_doc is not None:
-                        import contextlib as _contextlib
-
-                        with _contextlib.suppress(Exception):
-                            pdf_doc.close()
         elif content_bytes and doc.mime_type and doc.mime_type.startswith("image/"):
             # Image files: Vision OCR
             from fastmcp.utilities.types import Image as MImage
@@ -2194,7 +2178,7 @@ async def _enhance_document(
                 # Drop caller's bytes — MImage holds its own reference. #426
                 del content_bytes
                 content_bytes = None
-                img = _resize_image_if_needed(img)
+                img = await asyncio.to_thread(_resize_image_if_needed, img)
                 text = extract_text_from_image(img, db=db, document_id=doc.id)
                 await db.save_ocr_page(doc.id, 1, text, OCR_MODEL)
                 text_parts = [text]
