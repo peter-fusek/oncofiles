@@ -6664,6 +6664,20 @@ async def api_doc_detail(request: Request) -> JSONResponse:
             except Exception as exc:
                 logger.warning("doc-detail: exercise links failed (%s)", type(exc).__name__)
 
+        # what the automatic post-filing extraction (#1137) made of the values:
+        # a code only; "gave_up" gets one plain line in the detail
+        # (never ``from oncofiles import auto_extract_loop`` here: the name is the
+        # lifespan's loop function, which the #734 job walker follows)
+        from oncofiles.auto_extract_loop import values_state as auto_values_state
+
+        try:
+            values_state = auto_values_state(
+                await db.auto_extract_states(patient_id=patient_id, document_id=doc_id)
+            )
+        except Exception as exc:
+            logger.warning("doc-detail: values state failed (%s)", type(exc).__name__)
+            values_state = "none"
+
         await _note_dashboard_usage(request, db, patient_id, "doc_detail_open")  # #709
         return JSONResponse(
             {
@@ -6688,6 +6702,7 @@ async def api_doc_detail(request: Request) -> JSONResponse:
                 "structured_metadata": structured_metadata,
                 "pages": pages,
                 "exercises": exercise_links,
+                "values_state": values_state,
             }
         )
     except Exception:

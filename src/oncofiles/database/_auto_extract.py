@@ -110,24 +110,42 @@ class AutoExtractMixin(DatabaseBase):
         result_code: str | None,
         extractor_version: str | None,
         next_attempt_at: str | None = None,
+        count_attempt: bool = True,
     ) -> None:
-        """Upsert the stage row of one document; ``attempts`` goes up by one."""
+        """Upsert the stage row of one document; ``attempts`` goes up by one,
+        unless ``count_attempt`` is false (the local model was unavailable:
+        not the document's attempt, the row only gets its next time)."""
         require_patient_id(patient_id)
         if stage not in AUTO_EXTRACT_STAGES or state not in AUTO_EXTRACT_STATES:
             raise ValueError("unknown auto extract stage or state")
+        step = 1 if count_attempt else 0
         await self.db.execute(
             "INSERT INTO auto_extract_state (patient_id, document_id, stage, state, result_code, "
             "extractor_version, attempts, next_attempt_at) "
-            "SELECT ?, id, ?, ?, ?, ?, 1, ? FROM documents WHERE id = ? AND patient_id = ? "
+            "SELECT ?, id, ?, ?, ?, ?, ?, ? FROM documents WHERE id = ? AND patient_id = ? "
             "ON CONFLICT (document_id, stage) DO UPDATE SET state = excluded.state, "
             "result_code = excluded.result_code, extractor_version = excluded.extractor_version, "
-            "attempts = auto_extract_state.attempts + 1, "
+            "attempts = auto_extract_state.attempts + ?, "
             f"next_attempt_at = excluded.next_attempt_at, updated_at = {_NOW} "
             "WHERE auto_extract_state.patient_id = excluded.patient_id",
-            (patient_id, stage, state, result_code, extractor_version, next_attempt_at,
-             document_id, patient_id),
+            (patient_id, stage, state, result_code, extractor_version, step, next_attempt_at,
+             document_id, patient_id, step),
         )  # fmt: skip
         await self.db.commit()
+
+    async def auto_extract_gave_up_counts(self, *, max_attempts: int) -> dict[str, int]:
+        """Stage → number of live documents whose automatic stage gave up
+        (``failed`` with ``attempts`` at or above ``max_attempts``). A
+        system-level count for the operator (counts only, no ids)."""
+        async with self.db.execute(
+            "SELECT s.stage, COUNT(*) AS n FROM auto_extract_state s "
+            "JOIN documents d ON d.id = s.document_id AND d.patient_id = s.patient_id "
+            "WHERE s.state = 'failed' AND s.attempts >= ? AND d.deleted_at IS NULL "
+            "GROUP BY s.stage",
+            (int(max_attempts),),
+        ) as cur:
+            got = {r["stage"]: int(r["n"]) for r in await cur.fetchall()}
+        return {stage: got.get(stage, 0) for stage in AUTO_EXTRACT_STAGES}
 
     async def auto_extract_requeue_targets(
         self,

@@ -98,6 +98,25 @@ def error_kind(exc: BaseException) -> str:
     return "other"
 
 
+_HTTP_STATUS = re.compile(r"HTTP (\d{3})")
+
+
+def model_unavailable(exc: BaseException) -> bool:
+    """Did the call fail because the local model was not there (not because of
+    this page)? A transport error (unreachable, timeout, lane busy, HTTP 5xx,
+    408 or 429, no usable payload); never an answer error, never a plain
+    ``LocalLLMError`` or another HTTP 4xx (configuration or request problem).
+    Decided by the exception type; the status code is read from the
+    transport error's fixed message."""
+    if not isinstance(exc, llm.LocalLLMTransportError):
+        return False
+    m = _HTTP_STATUS.search(str(exc))
+    if m is None:
+        return True
+    status = int(m.group(1))
+    return status >= 500 or status in (408, 429)
+
+
 def sampling_params(sampling: str, thinking: bool) -> dict:
     """Request parameters of a sampling profile (``greedy`` sends only
     ``temperature=0``, as every call did before #767)."""
@@ -337,6 +356,8 @@ class PageResult:
     finish_reason: str | None = None
     error_kind: str | None = None
     error_class: str | None = None
+    # the error was the local model being unavailable (``model_unavailable``)
+    unavailable: bool = False
     structured_output: str | None = None  # accepted | rejected (HTTP 400) | off
     answer: dict | None = None  # answer_shape() of the lab extractor: masked, in memory only
     answer_source: str | None = None  # content | reasoning
@@ -371,6 +392,8 @@ class PageResult:
                "reasoning_marker": self.reasoning_marker}  # fmt: skip
         if self.error:
             out.update(error_kind=self.error_kind, error_class=self.error_class)
+            if self.unavailable:
+                out["model_unavailable"] = True
         if self.answer:
             out["answer"] = self.answer
         out["split"] = self.split
@@ -468,6 +491,7 @@ def call_and_parse(
         res.finish_reason = res.finish_reason or info.get("finish_reason")
         res.error = str(exc)[:200]
         res.error_kind = error_kind(exc)
+        res.unavailable = model_unavailable(exc)
         res.error_class = type(exc.__cause__ or exc).__name__
         if shape is not None and res.answer is None:
             raw = info.get("raw_content") or info.get("reasoning_content")
@@ -1043,6 +1067,7 @@ def _call_chunks(
         res.finish_reason = failed.finish_reason
         res.error = f"split chunk {len(called)}/{len(chunks)} not assessed: {failed.error}"[:200]
         res.error_kind, res.error_class = failed.error_kind, failed.error_class
+        res.unavailable = failed.unavailable
         res.answer, res.answer_source = failed.answer, None
         logger.warning(
             "%s: page %s split (%s, %s), chunk %s/%s not assessed (%s, finish=%s)",
@@ -1052,6 +1077,7 @@ def _call_chunks(
         return None
     res.finish_reason = called[-1].finish_reason
     res.error = res.error_kind = res.error_class = None
+    res.unavailable = False
     res.answer = called[0].answer
     sources = {p.answer_source for p in parts}
     res.answer_source = "reasoning" if "reasoning" in sources else "content"
