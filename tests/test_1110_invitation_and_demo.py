@@ -15,7 +15,9 @@ from pathlib import Path
 import pytest
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "oncofiles"
-LANDING = (SRC / "landing.html").read_text(encoding="utf-8")
+from tests import site_source  # noqa: E402  (landing-v2: the shipped site)
+
+LANDING = site_source.landing()
 DASH_HTML = (SRC / "dashboard.html").read_text(encoding="utf-8")
 DASH_JS = (SRC / "dashboard.js").read_text(encoding="utf-8")
 DEMO_JS = (SRC / "demo.js").read_text(encoding="utf-8")
@@ -65,9 +67,11 @@ def test_open_elements_carry_no_hidden_and_closed_lines_are_empty():
     for _before, after, inner in closed:
         assert inner == "" and " hidden" in after and "data-closed-note" in after
     # the demo CTA's static class is the open state's (the script sets it so when open)
+    # landing-v2: the hero's demo link is a text link, every demo button is
+    # drawn as the second action in the markup itself (no class toggling)
     for tag in re.findall(r"<a\b[^>]*\sdata-demo-cta[^>]*>", LANDING):
-        assert 'class="btn btn-ghost"' in tag
-    assert "a.classList.toggle('btn-ghost', open);" in _landing_script()
+        assert 'class="btn btn-ghost"' in tag or 'class="text-link"' in tag or 'class="btn"' in tag
+    assert "classList.toggle('btn-ghost'" not in _landing_script()
 
 
 def test_landing_script_keeps_the_open_state_when_the_config_fails():

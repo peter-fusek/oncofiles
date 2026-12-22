@@ -209,8 +209,20 @@ def _as_date(value) -> date | None:
 
 @lru_cache(maxsize=1)
 def landing_anchors() -> frozenset[str]:
-    text = (_PKG / "landing.html").read_text(encoding="utf-8")
-    return frozenset(re.findall(r'\sid="([A-Za-z][A-Za-z0-9_-]*)"', text))
+    """Ids of the rendered landing (shared-shell includes resolved)."""
+    from oncofiles import site_pages
+
+    return site_pages.ids_of(site_pages.body_of("landing"))
+
+
+@lru_cache(maxsize=16)
+def page_anchors(key: str) -> frozenset[str] | None:
+    """Ids of a shared-shell subpage (landing-v2), None for any other page."""
+    from oncofiles import site_pages
+
+    if key not in site_pages.SHELL_PAGES:
+        return None
+    return site_pages.ids_of(site_pages.body_of(key))
 
 
 _PAGE_BY_EN = {p.en: p for p in site_lang.PAGES if p.en and p.render}
@@ -226,6 +238,10 @@ def path_problem(path: str) -> str | None:
         return "unknown_page"
     if base == "/" and anchor and anchor not in landing_anchors():
         return "unknown_landing_anchor"
+    if anchor and base != "/":
+        ids = page_anchors(_PAGE_BY_EN[base].key)
+        if ids is not None and anchor not in ids:
+            return "unknown_page_anchor"
     return None
 
 

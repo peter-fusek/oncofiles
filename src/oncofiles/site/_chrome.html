@@ -1,0 +1,20 @@
+  <div class="cookie-banner" id="cookie-banner" role="region" aria-labelledby="cookie-text" hidden>
+    <p id="cookie-text"><span data-sk="Analytické cookies (Google Analytics) použijeme len s vaším súhlasom, aby sme videli, ktoré časti stránky ľudia čítajú. Bez súhlasu sa nič nenačíta." data-en="We use analytics cookies (Google Analytics) only with your consent, to see which parts of the page people read. Without consent nothing is loaded.">Analytické cookies (Google Analytics) použijeme len s vaším súhlasom, aby sme videli, ktoré časti stránky ľudia čítajú. Bez súhlasu sa nič nenačíta.</span> <a href="@privacy" data-sk="Ochrana osobných údajov" data-en="Privacy policy">Ochrana osobných údajov</a></p>
+    <div class="cookie-actions">
+      <button type="button" class="cookie-btn" data-consent="decline" data-sk="Odmietnuť" data-en="Decline">Odmietnuť</button>
+      <button type="button" class="cookie-btn" data-consent="accept" data-sk="Prijať analytické cookies" data-en="Accept analytics cookies">Prijať analytické cookies</button>
+    </div>
+  </div>
+  <button id="bug-fab" type="button" data-action="openBug" aria-label="Nahlásiť chybu" title="Nahlásiť chybu" data-sk-label="Nahlásiť chybu" data-en-label="Report a bug" data-sk-title="Nahlásiť chybu" data-en-title="Report a bug"><svg class="ic"><use href="#i-bug"/></svg></button>
+  <div id="bug-overlay" role="dialog" aria-modal="true" aria-labelledby="bug-h">
+    <div class="bug-box">
+      <p class="bug-h" id="bug-h" data-sk="Nahlásiť chybu" data-en="Report a bug">Nahlásiť chybu</p>
+      <input id="bug-title" type="text" maxlength="120" data-placeholder-sk="Čo nefunguje? (jeden riadok)" data-placeholder-en="What went wrong? (one line)" placeholder="Čo nefunguje? (jeden riadok)">
+      <textarea id="bug-desc" rows="3" data-placeholder-sk="Ďalšie podrobnosti (voliteľné)" data-placeholder-en="More details (optional)" placeholder="Ďalšie podrobnosti (voliteľné)"></textarea>
+      <div class="bug-actions">
+        <button type="button" class="linkbtn" data-action="closeBug" data-sk="Zrušiť" data-en="Cancel">Zrušiť</button>
+        <a id="bug-submit" class="btn" href="https://github.com/peter-fusek/oncofiles/issues/new" target="_blank" rel="noreferrer" data-sk="Otvoriť na GitHube" data-en="Open on GitHub">Otvoriť na GitHube</a>
+      </div>
+    </div>
+  </div>
+  <p class="sr-only" id="live-note" aria-live="polite"></p>

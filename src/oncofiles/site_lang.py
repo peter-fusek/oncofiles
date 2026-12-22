@@ -175,6 +175,15 @@ PAGES: tuple[Page, ...] = (
         legacy=("/pouzitie/pohybovy-atlas",),
         priority="0.7",
     ),
+    # landing-v2: the single landing split into subpages (one shared shell,
+    # site_pages.py). Both paths of each pair are real app routes.
+    Page("start", "/start", "/zacat", priority="0.9"),
+    Page("how_it_works", "/how-it-works", "/ako-to-funguje", priority="0.8"),
+    Page("ask", "/ask", "/pytajte-sa", priority="0.8"),
+    Page("use_cases", "/use-cases", "/pouzitie", priority="0.7"),
+    Page("your_data", "/your-data", "/vase-udaje", priority="0.6"),
+    Page("faq", "/faq", "/otazky", priority="0.7"),
+    Page("about", "/about", "/o-nas", priority="0.5"),
     # The interactive atlas has one (Slovak) interface and its own canonical:
     # served as it is on both hosts, listed once.
     Page(
@@ -712,7 +721,10 @@ def _toggle_hooks(src: str, site: str, alt: str | None) -> str:
     if not alt:
         return src
     other = EN if site == SK else SK
+    host = _hostname(urlsplit(alt).netloc) if alt.startswith("http") else ""
     label = "English" if other == EN else "Slovensky"
+    if host:
+        label = f"{label} – {host}"
     link = (
         f'<a id="lang-toggle" class="lang site-switch" href="{_html.escape(alt)}" '
         f'hreflang="{other}" lang="{other}" aria-label="{label}">{other.upper()}</a>'
@@ -773,36 +785,56 @@ def _collect(src: str, sc: _Scanner, ctx: _Ctx) -> None:
                 ctx.og[el.attrs["property"]] = value
     if ctx.site != SK:
         return
-    faq_div = next(
-        (e for e in sc.elements if e.tag == "div" and e.attrs.get("class") == "faq"), None
-    )
-    if faq_div is None or faq_div.close_start is None:
-        return
-    inside = [e for e in sc.elements if faq_div.start < e.start < faq_div.close_start]
+    ctx.faq = _faq_from(src, sc, SK)
+
+
+_HEADINGS = frozenset({"h2", "h3", "h4", "h5"})
+
+
+def _faq_from(src: str, sc: _Scanner, lang: str) -> list[tuple[str, str]]:
+    """Every visible FAQ item of a page in ``lang``: each ``<details class="qa">``
+    (question = the heading inside ``<summary>``, at any level; answer = the
+    texts of its ``div.a``, a link as "label: absolute URL"). The ONE FAQ
+    builder of the FAQPage JSON-LD (site_pages uses it for both languages)."""
     items: list[list] = []
+    end = -1
     where = ""
-    for e in inside:
-        if e.tag == "details":
+    for e in sc.elements:
+        classes = (e.attrs.get("class") or "").split()
+        if e.tag == "details" and "qa" in classes:
             items.append(["", []])
+            end = e.close_start if e.close_start is not None else len(src)
             where = ""
-        elif e.tag == "summary":
-            where = "q"
-        elif e.tag == "div" and e.attrs.get("class") == "a":
-            where = "a"
-        value = _lang_value(e, SK)
-        if value is None or not items:
             continue
-        if where == "q" and e.tag == "h4":
+        if not items or e.start > end:
+            continue
+        if e.tag == "summary":
+            where = "q"
+        elif e.tag == "div" and "a" in classes:
+            where = "a"
+        value = _lang_value(e, lang)
+        if value is None:
+            continue
+        if where == "q" and e.tag in _HEADINGS:
             items[-1][0] = value
         elif where == "a":
             if e.tag == "a":
-                url = e.attrs.get("data-sk-href") or e.attrs.get("href") or ""
-                mapped = map_href(url, SK) or url
+                url = e.attrs.get(f"data-{lang}-href") or e.attrs.get("href") or ""
+                mapped = map_href(url, lang) or url
                 if mapped.startswith("/"):
-                    mapped = sk_base() + mapped
+                    origin = (sk_base() or "https://zdravomat.sk") if lang == SK else en_base()
+                    mapped = origin + mapped
                 value += ": " + mapped
             items[-1][1].append(value)
-    ctx.faq = [(q, " ".join(parts)) for q, parts in items if q]
+    return [(q, " ".join(parts)) for q, parts in items if q]
+
+
+def faq_entries(src: str, lang: str) -> list[tuple[str, str]]:
+    """``(question, answer)`` of every ``details.qa`` of ``src`` in ``lang``."""
+    sc = _Scanner(src)
+    sc.feed(src)
+    sc.close()
+    return _faq_from(src, sc, lang)
 
 
 _BRAND_TYPES = {"SoftwareApplication", "Organization", "WebSite"}
@@ -810,10 +842,10 @@ _PAGE_TYPES = {"WebPage", "MedicalWebPage"}
 _URL_KEYS = {"url", "@id", "image", "logo", "thumbnailUrl", "contentUrl", "embedUrl"}
 
 
-def _ld_node(node, ctx: _Ctx):
+def _ld_node(node, ctx: _Ctx, localized: bool = False):
     site = ctx.site or EN
     if isinstance(node, list):
-        return [_ld_node(n, ctx) for n in node]
+        return [_ld_node(n, ctx, localized) for n in node]
     if not isinstance(node, dict):
         return node
     out = {}
@@ -823,10 +855,12 @@ def _ld_node(node, ctx: _Ctx):
         elif key == "inLanguage":
             out[key] = site
         else:
-            out[key] = _ld_node(value, ctx)
+            out[key] = _ld_node(value, ctx, localized)
     types = out.get("@type")
     types = set(types) if isinstance(types, list) else {types}
-    if site == SK:
+    # a block written in one language (data-ld-lang) is already localized:
+    # only its addresses and language move to the site
+    if site == SK and not localized:
         if types & _BRAND_TYPES and out.get("name") == BRAND[EN]:
             out["name"] = BRAND[SK]
             out.setdefault("alternateName", BRAND[EN])
@@ -849,12 +883,14 @@ def _ld_node(node, ctx: _Ctx):
     return out
 
 
-def _json_ld(text: str, ctx: _Ctx) -> str | None:
+def _json_ld(text: str, ctx: _Ctx, localized: bool = False) -> str | None:
     try:
         data = json.loads(text)
     except ValueError:
         return None
-    body = json.dumps(_ld_node(data, ctx), ensure_ascii=False, indent=2).replace("</", "<\\/")
+    body = json.dumps(_ld_node(data, ctx, localized), ensure_ascii=False, indent=2).replace(
+        "</", "<\\/"
+    )
     lead = text[: len(text) - len(text.lstrip())]
     trail = text[len(text.rstrip()) :]
     return lead + body + trail
@@ -1002,13 +1038,22 @@ def _transform(src: str, ctx: _Ctx) -> str:
                 removed.append(_line_extend(src, el.start, el.tag_end))
                 continue
         is_ld = el.tag == "script" and a.get("type") == "application/ld+json"
+        ld_lang = a.get("data-ld-lang") if is_ld else None
+        if site and ld_lang and ld_lang != lang and el.close_end is not None:
+            # landing-v2: one JSON-LD block per language; keep the page's own
+            a_, b_ = _line_extend(src, el.start, el.close_end)
+            edits.append((a_, b_, ""))
+            continue
         if site and is_ld and el.close_start is not None:
             body = src[el.tag_end : el.close_start]
             sk_ld = None
             is_landing = site == SK and page is not None and page.key == "landing"
-            if is_landing and '"SoftwareApplication"' in body:
+            if is_landing and not ld_lang and '"SoftwareApplication"' in body:
                 sk_ld = landing_jsonld_sk()
-            new = _json_ld(body, ctx) if sk_ld is None else _json_ld_file(body, sk_ld)
+            if sk_ld is None:
+                new = _json_ld(body, ctx, localized=bool(ld_lang))
+            else:
+                new = _json_ld_file(body, sk_ld)
             if new is not None:
                 edits.append((el.tag_end, el.close_start, new))
         if changes:

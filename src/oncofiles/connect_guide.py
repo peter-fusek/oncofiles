@@ -86,10 +86,8 @@ def llms_lines(lang: str) -> list[str]:
             f"  {CLAUDE_DIRECTORY_URL}",
             f"- Claude Code: {SK_CLAUDE_CODE_CMD}",
             "  a potom /mcp a prihlásenie cez Google v prehliadači.",
-            "- Ostatné MCP klienty: tá istá adresa s prístupovým tokenom z prehľadu po prihlásení.",
-            "- ChatGPT (pripravujeme, spojenie sme ešte znova neoverili; plánovaný postup):",
-            f"  {CHATGPT_PATH['sk']} → zapnite {CHATGPT_TOGGLE};",
-            "  Create, MCP server URL ako vyššie, Authentication: OAuth, prihlásenie cez Google.",
+            "- Ostatné MCP klienty: pozri https://zdravomat.sk/dokumentacia/pre-tvorcov.md",
+            "- ChatGPT pripravujeme (spojenie sme na novom serveri ešte znova neoverili).",
         ]
     return [
         f"- Claude.ai: {CLAUDE_AI_PATH['en']} → “{CLAUDE_AI_BUTTON}”, Remote MCP server URL",
@@ -99,10 +97,8 @@ def llms_lines(lang: str) -> list[str]:
         f"  {CLAUDE_DIRECTORY_URL}",
         f"- Claude Code: {CLAUDE_CODE_CMD}",
         "  then type /mcp and sign in with Google in the browser.",
-        "- Other MCP clients: the same address with an access token from the dashboard.",
-        "- ChatGPT (coming soon, the connection is not re-verified yet; planned steps):",
-        f"  {CHATGPT_PATH['en']} → turn on {CHATGPT_TOGGLE};",
-        "  Create, MCP server URL as above, Authentication: OAuth, sign in with Google.",
+        "- Other MCP clients: see https://oncofiles.com/docs/builders.md",
+        "- ChatGPT is coming soon (the connection has not been re-verified on the new server yet).",
     ]
 
 

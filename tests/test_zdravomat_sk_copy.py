@@ -26,9 +26,29 @@ from pathlib import Path
 from oncofiles import server
 
 SRC = Path(server.__file__).parent
-LANDING = (SRC / "landing.html").read_text(encoding="utf-8")
-JSONLD_SK = json.loads((SRC / "landing_sk.jsonld").read_text(encoding="utf-8"))
+from tests import site_source  # noqa: E402  (landing-v2: the shipped site)
+
+LANDING = site_source.landing()
 SK_SITE = "https://zdravomat.sk"
+
+
+def _rendered_sk_jsonld() -> list[dict]:
+    """landing-v2: the Slovak graph is generated from the page (data-ld-lang
+    blocks) and rendered for zdravomat.sk by site_lang."""
+    from unittest.mock import patch
+
+    from oncofiles import config, site_lang
+
+    with patch.object(config, "SK_SITE_URL", SK_SITE):
+        html = site_lang.render_page(
+            LANDING,
+            site_lang.Action("serve", "sk", page=site_lang.PAGE_BY_KEY["landing"], lang="sk"),
+        )
+    blocks = re.findall(r'<script type="application/ld\+json"[^>]*>(.*?)</script>', html, re.S)
+    return [i for b in blocks for i in json.loads(b)]
+
+
+JSONLD_SK = _rendered_sk_jsonld()
 ORIGIN = "Zdravomat je slovenská verzia služby Oncofiles"
 
 
@@ -47,7 +67,7 @@ class _SkFaq(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
-        if tag == "details":
+        if tag == "details" and "qa" in (a.get("class") or "").split():
             self.items.append(["", []])
         elif tag == "summary":
             self.where = "q"
@@ -55,7 +75,7 @@ class _SkFaq(HTMLParser):
             self.where = "a"
         if "data-sk" not in a or not self.items:
             return
-        if self.where == "q" and tag == "h4":
+        if self.where == "q" and tag in ("h3", "h4"):
             self.items[-1][0] = a["data-sk"]
         elif self.where == "a":
             text = a["data-sk"]
@@ -66,9 +86,8 @@ class _SkFaq(HTMLParser):
 
 
 def _visible_sk_faq() -> list[tuple[str, str]]:
-    start = LANDING.index('<div class="faq">')
     parser = _SkFaq()
-    parser.feed(LANDING[start : LANDING.index("<!-- /faq -->", start)])
+    parser.feed(LANDING[LANDING.index('<details class="qa"') : LANDING.rindex("</details>") + 10])
     return [(q, " ".join(parts)) for q, parts in parser.items]
 
 
@@ -80,12 +99,19 @@ def _item(kind: str) -> dict:
 
 
 def test_slovak_landing_strings_say_zdravomat():
-    values = _sk_values(LANDING)
+    # landing-v2: the whole site (home + subpages) speaks of Zdravomat
+    values = _sk_values(site_source.everything())
     assert sum("Zdravomat" in v for v in values) >= 30
     with_origin = [v for v in values if "Oncofiles" in v]
-    assert len(with_origin) == 1 and with_origin[0].startswith("Áno. " + ORIGIN)
-    # the visible Slovak default text repeats it once (the FAQ answer)
-    assert LANDING.count(ORIGIN) == 2
+    # the self-host answer names the origin; the sign-in answer names the English address;
+    # the release note on the Claude directory listing (#1624) names the listing's own name
+    assert with_origin and all(
+        v.startswith("Áno. " + ORIGIN)
+        or v.startswith("Oncofiles je anglická adresa")
+        or v == "Oncofiles je v adresári konektorov Claude"
+        for v in with_origin
+    ), with_origin
+    assert "Zdravomat" in " ".join(_sk_values(LANDING))
 
 
 def test_english_landing_strings_still_say_oncofiles():
@@ -114,7 +140,7 @@ def test_social_meta_tags_have_slovak_twins():
 def test_slovak_json_ld_faq_equals_the_visible_slovak_faq():
     visible = _visible_sk_faq()
     structured = [(q["name"], q["acceptedAnswer"]["text"]) for q in _item("FAQPage")["mainEntity"]]
-    assert len(visible) == 20  # #1596: connected assistants question
+    assert len(visible) == 6  # landing-v2: the short home FAQ; all 23 are on /otazky
     assert visible == structured
 
 
@@ -123,7 +149,7 @@ def test_slovak_json_ld_names_zdravomat_on_its_own_domain():
         item = _item(kind)
         assert item["name"] == "Zdravomat" and item["alternateName"] == "Oncofiles", kind
         assert item["url"] == f"{SK_SITE}/", kind
-    for kind in ("SoftwareApplication", "WebSite", "MedicalWebPage", "FAQPage"):
+    for kind in ("WebSite", "WebPage"):
         assert _item(kind)["inLanguage"] == "sk", kind
     assert "https://oncofiles.com/" in _item("Organization")["sameAs"]
     # every URL is the Slovak site, the code repository or the English site

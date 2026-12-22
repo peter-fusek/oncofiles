@@ -46,8 +46,14 @@ def _demo_section(lang: str) -> str:
     head = "## Vyskúšajte bez prihlásenia\n" if lang == SK else "## Try it without signing in\n"
     nxt = "## Adresa MCP servera\n" if lang == SK else "## The MCP address\n"
     assert md.count(head) == 1 and md.count(nxt) == 1
-    # near the top: right after the intro, before the first reference section
-    assert md.index("\n## ") + 1 == md.index(head) < md.index(nxt)
+    # near the top: right after the agent step (landing-v2), before the reference sections
+    human = (
+        "## Jediný krok, ktorý musí urobiť človek\n"
+        if lang == SK
+        else "## The one step only a person can do\n"
+    )
+    assert md.index("\n## ") + 1 == md.index(human) < md.index(head) < md.index(nxt)
+    assert md[md.index(human) + len(human) : md.index(head)].count("\n## ") == 0
     return md[md.index(head) : md.index(nxt)]
 
 
@@ -417,6 +423,18 @@ def test_readme_names_the_demo_and_links_the_example():
 
 
 def test_not_in_the_landing_navigation():
-    landing = (SRC / "landing.html").read_text(encoding="utf-8")
-    assert "/docs/builders" not in landing
-    assert "/dokumentacia/pre-tvorcov" not in landing
+    """D2: no builder link on the landing. landing-v2: neither in the shared
+    header, footer or closing block; the door is /ask#developers."""
+    from tests import site_source
+
+    for text in (
+        (SRC / "landing.html").read_text(encoding="utf-8"),
+        (SRC / "site" / "_header.html").read_text(encoding="utf-8"),
+        (SRC / "site" / "_footer.html").read_text(encoding="utf-8"),
+        site_source.landing(),
+    ):
+        assert "/docs/builders" not in text
+        assert "/dokumentacia/pre-tvorcov" not in text
+        assert "builders_docs" not in text
+    ask = site_source.page("ask")
+    assert 'data-en-href="/docs/builders"' in ask[ask.index('id="developers"') :]

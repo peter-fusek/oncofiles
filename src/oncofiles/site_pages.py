@@ -1,0 +1,802 @@
+# ruff: noqa: E501  (page copy and HTML templates: one string per sentence)
+"""One shared shell for the public pages (landing-v2 prototype).
+
+The single long landing is split into the home page and seven subpages, each a
+page pair of ``site_lang.PAGES`` (English path, Slovak slug). Every page is ONE
+bilingual template (``data-sk`` / ``data-en`` twins), rendered per site by
+``site_lang`` exactly like the landing; this module only assembles the HTML:
+
+* shell partials in ``site/`` (``_header``, ``_footer``, ``_sticky``,
+  ``_chrome``, ``_sprite``), page bodies in ``site/pages/<key>.html`` and
+  single-source fragments in ``site/fragments/`` (the FAQ items, the Google
+  data block, the provenance widget, the visit-brief mock, the EZK lines);
+* ``<!--include:name-->`` markers (``<!--include:faq/<id> h=3-->`` sets the
+  heading level of one FAQ item, so no page skips a level);
+* ``href="@<page key>#frag"`` macros: a link to a page pair, written once,
+  becomes ``href`` + the ``data-sk-href`` / ``data-en-href`` twins (correct
+  with the Slovak site on or off, and for the client-side language switch);
+* JSON-LD per page and language (``data-ld-lang`` blocks, ``site_lang`` keeps
+  the page's own), the FAQPage always built from the visible ``details.qa``
+  items (``site_lang.faq_entries``);
+* ``/site.css`` and ``/site.js`` with a content-hash ``?v=`` (no inline style,
+  no inline handler; the only inline script is the hashed early-language one).
+
+No route lives here; ``server.py`` serves the pages and assets.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import html as _html
+import json
+import re
+from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
+
+from oncofiles import site_lang
+
+_PKG = Path(__file__).parent
+SITE_DIR = _PKG / "site"
+ORIGIN = site_lang.LEGACY_ORIGIN  # JSON-LD and head URLs; site_lang maps them per host
+
+ASSETS = {
+    "/site.css": ("site.css", "text/css; charset=utf-8"),
+    "/site.js": ("site.js", "application/javascript; charset=utf-8"),
+}
+
+_INCLUDE_RE = re.compile(r"<!--include:([a-z0-9_/-]+)(?:\s+h=([2-5]))?-->")
+_HREF_RE = re.compile(r'href="@([a-z_]+)(#[A-Za-z0-9_-]*)?"')
+_SECTION_RE = re.compile(
+    r'<section class="sub-sec[^"]*" id="([a-z0-9-]+)"[^>]*>\s*'
+    r'<h2[^>]*?data-sk="([^"]*)" data-en="([^"]*)"'
+)
+_ID_RE = re.compile(r'\sid="([A-Za-z][A-Za-z0-9_-]*)"')
+
+# The early-language script of every public page (hashed by csp_hashes, so its
+# text is identical everywhere): restores a stored language before paint and
+# marks scripting as available (the menu disclosure needs it).
+EARLY_SCRIPT = """  <script>
+    (function(){
+      var d=document.documentElement;d.className+=(d.className?' ':'')+'js';
+      var url=null;try{var p=new URLSearchParams(location.search).get('lang');if(p==='en'||p==='sk')url=p;}catch(e){}
+      var l=url;try{l=l||localStorage.getItem('oncofiles_lang');}catch(e){}
+      if(l==='en')d.lang='en';
+    })();
+  </script>"""
+
+
+# ── assets ───────────────────────────────────────────────────────────────────
+
+
+@lru_cache(maxsize=8)
+def asset_bytes(path: str) -> tuple[bytes, str]:
+    name, media = ASSETS[path]
+    return (_PKG / name).read_bytes(), media
+
+
+@lru_cache(maxsize=8)
+def asset_version(path: str) -> str:
+    return hashlib.sha256(asset_bytes(path)[0]).hexdigest()[:10]
+
+
+# ── includes and link macros ─────────────────────────────────────────────────
+
+
+@lru_cache(maxsize=128)
+def _read(name: str) -> str:
+    """A shell partial or page body (``site/``), else a fragment
+    (``site/fragments/``)."""
+    path = SITE_DIR / f"{name}.html"
+    if not path.is_file():
+        path = SITE_DIR / "fragments" / f"{name}.html"
+    return path.read_text(encoding="utf-8")
+
+
+def _href_twins(m: re.Match) -> str:
+    key, frag = m.group(1), m.group(2) or ""
+    page = site_lang.PAGE_BY_KEY[key]
+    en = page.en or "/"
+    sk = page.route_sk or page.sk or en
+    if en == sk:
+        return f'href="{en}{frag}"'
+    return f'href="{sk}{frag}" data-sk-href="{sk}{frag}" data-en-href="{en}{frag}"'
+
+
+def expand(text: str, depth: int = 0) -> str:
+    """Includes (recursively, at most three levels) and ``@`` link macros."""
+
+    def include(m: re.Match) -> str:
+        name, level = m.group(1), m.group(2)
+        part = _read(name)
+        if "{h}" in part:
+            part = part.replace("{h}", level or ("3" if name.startswith("faq/") else "4"))
+        return expand(part, depth + 1) if depth < 3 else part
+
+    text = _INCLUDE_RE.sub(include, text)
+    return _HREF_RE.sub(_href_twins, text)
+
+
+def ids_of(text: str) -> frozenset[str]:
+    return frozenset(_ID_RE.findall(text))
+
+
+# ── registry ─────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class ShellPage:
+    key: str
+    nav: str | None
+    crumb: tuple[str, str]  # (sk, en) breadcrumb / nav label
+    title: tuple[str, str]
+    description: tuple[str, str]
+    h1: tuple[str, str]
+    lead: str  # bilingual HTML (twins inside)
+    sticky: bool = True
+    faq: tuple[str, ...] = ()
+    next_step: tuple[str, str, str] | None = None  # (href macro, sk, en)
+    ld_type: str = "WebPage"
+    closing: bool = True
+    extra_ids: tuple[str, ...] = field(default_factory=tuple)
+
+
+def _t(sk: str, en: str, tag: str = "span", cls: str = "") -> str:
+    c = f' class="{cls}"' if cls else ""
+    return (
+        f'<{tag}{c} data-sk="{_html.escape(sk)}" data-en="{_html.escape(en)}">'
+        f"{_html.escape(sk, quote=False)}</{tag}>"
+    )
+
+
+SHELL_PAGES: dict[str, ShellPage] = {
+    "start": ShellPage(
+        key="start",
+        nav="start",
+        crumb=("Vyskúšať", "Try it"),
+        title=(
+            "Ako poslať lekárske správy: e-mailom alebo cez Google Drive",
+            "Send medical reports by e-mail or Google Drive – Oncofiles",
+        ),
+        description=(
+            "Odfoťte správu a pošlite ju z Gmailu, alebo si dajte vytvoriť priečinok na Google "
+            "Drive. Čo ukáže Google a čo platí po 30-dňovom skúšobnom období.",
+            "Photograph a report and send it from Gmail, or let us create a Google Drive folder. "
+            "What Google shows at sign-in and what applies after the 30-day trial.",
+        ),
+        h1=("Ako začať so svojimi správami", "How to start with your own reports"),
+        lead=_t(
+            "Najprv pošlite dokumenty: e-mailom z Gmailu, alebo do priečinka na Google Drive. "
+            "Začnite s tromi až piatimi poslednými správami a pozrite si, ako sa prečítali. "
+            "Zadarmo do 500 dokumentov na pacienta, bez kreditnej karty.",
+            "First send documents: by e-mail from Gmail, or into a Google Drive folder. Start with "
+            "three to five recent reports and see how they were read. Free up to 500 documents "
+            "per patient, no credit card.",
+            "p",
+            "page-lead",
+        ),
+        sticky=False,
+        closing=False,
+    ),
+    "how_it_works": ShellPage(
+        key="how_it_works",
+        nav="how_it_works",
+        crumb=("Ako to funguje", "How it works"),
+        title=(
+            "Ako Zdravomat číta správy a odkiaľ je každá hodnota",
+            "How Oncofiles reads reports and where each value comes from",
+        ),
+        description=(
+            "Lokálny model na našom serveri na Slovensku správy prečíta, pomenuje a zaradí. Pri "
+            "každej hodnote je dátum odberu, strana, riadok a stav overenia.",
+            "A local model on our own server in Slovakia reads, names and files your reports. "
+            "Every value has its sample date, page, line and verification state.",
+        ),
+        h1=(
+            "Od fotky správy po odpoveď so zdrojom",
+            "From a photo of a report to an answer with its source",
+        ),
+        lead=_t(
+            "Čo sa stane s dokumentom odkedy ho pošlete, až kým sa naň spýtate: kam príde, kto ho "
+            "prečíta, ako dostane názov a ako si overíte každé číslo.",
+            "What happens to a document from the moment you send it until you ask about it: where "
+            "it goes, who reads it, how it gets its name and how you check every number.",
+            "p",
+            "page-lead",
+        ),
+        faq=("ask-verified", "ask-states", "delete-drive", "slovak-reports", "visit-recording"),
+        next_step=("@ask", "Ďalej: ako sa pýtať ›", "Next: how to ask ›"),
+    ),
+    "ask": ShellPage(
+        key="ask",
+        nav="ask",
+        crumb=("Pýtajte sa", "Ask"),
+        title=(
+            "Pýtajte sa na svoje lekárske správy v chate – Zdravomat",
+            "Ask about your medical reports, with sources – Oncofiles",
+        ),
+        description=(
+            "Chat na webe odpovedá len z vašich správ a pri odpovedi ukáže zdroj; ChatGPT netreba. "
+            "Claude pripojíte cez konektor zdravomat.sk/mcp.",
+            "The chat on the web answers only from your reports and shows the source; no ChatGPT "
+            "needed. Connect Claude with oncofiles.com/mcp.",
+        ),
+        h1=(
+            "Pýtajte sa v chate na webe alebo v Claude",
+            "Ask in the chat on the web, or in Claude",
+        ),
+        lead=_t(
+            "Na chat na webe netreba žiadnu inú AI aplikáciu: po prihlásení sa pýtate vlastnými "
+            "slovami a pri každej odpovedi vidíte dokument a stranu. Ak používate Claude, pripojíte "
+            "doň Zdravomat za pár minút. ChatGPT pripravujeme.",
+            "The chat on the web needs no other AI app: after signing in you ask in your own words "
+            "and see the document and page with every answer. If you use Claude, you connect "
+            "Oncofiles to it in a few minutes. ChatGPT is coming soon.",
+            "p",
+            "page-lead",
+        ),
+        faq=("connect-claude", "disconnect", "need-chatgpt"),
+        next_step=(
+            "@use_cases",
+            "Ďalej: na čo to ľudia používajú ›",
+            "Next: what people use it for ›",
+        ),
+    ),
+    "use_cases": ShellPage(
+        key="use_cases",
+        nav="use_cases",
+        crumb=("Príklady", "Examples"),
+        title=(
+            "Príklady použitia Zdravomatu: pred kontrolou aj bežné nálezy",
+            "Oncofiles examples: visit brief, charts, everyday findings",
+        ),
+        description=(
+            "Prehľad pred návštevou lekára na jednu stranu, graf hodnôt v Claude a skutočný "
+            "prípad autora: nielen onkológia, aj bežné nálezy.",
+            "A one-page brief before a doctor's visit, a chart of your values in Claude, and the "
+            "author's real case: not only oncology.",
+        ),
+        h1=("Na čo ľudia Zdravomat používajú", "What people use Oncofiles for"),
+        lead=_t(
+            "Ukážky na vymyslenej pacientke a jeden skutočný prípad autora: pred kontrolou "
+            "u lekára, dlhodobý prehľad hodnôt v Claude a nielen onkológia.",
+            "Examples on an invented patient and one real case from the author: before a doctor's "
+            "visit, a long-term view of values in Claude, and not only oncology.",
+            "p",
+            "page-lead",
+        ),
+        faq=("not-only-oncology", "treatment-advice"),
+        next_step=("@your_data", "Ďalej: kde sú vaše údaje ›", "Next: where your data is ›"),
+    ),
+    "your_data": ShellPage(
+        key="your_data",
+        nav="your_data",
+        crumb=("Vaše údaje", "Your data"),
+        title=(
+            "Kde sú vaše lekárske správy a kto ich vidí – Zdravomat",
+            "Where your records are stored and who sees them – Oncofiles",
+        ),
+        description=(
+            "Originály zostanú vo vašom Google Drive, čítanie beží na našom serveri na Slovensku. "
+            "Všetko si stiahnete ako ZIP a na požiadanie údaje vymažeme.",
+            "The originals stay in your Google Drive; reading runs on our own server in Slovakia. "
+            "Download everything as a ZIP; we delete data on request.",
+        ),
+        h1=(
+            "Kde sú vaše údaje, kto ich vidí a ako odísť",
+            "Where your data is, who sees it, and how to leave",
+        ),
+        lead=(
+            '<p class="page-lead">'
+            + _t(
+                "V skratke a bez právničiny: originály sú vo vašom Google Drive, čítanie beží na "
+                "našom vlastnom serveri v EÚ (Slovensko) a do Claude ide len to, na čo sa tam sami "
+                "spýtate. Presné znenie je v",
+                "In short and in plain words: the originals are in your Google Drive, reading runs "
+                "on our own server in the EU (Slovakia), and only what you ask about in Claude goes "
+                "to Claude. The exact wording is in the",
+            )
+            + ' <a href="@privacy" data-sk="zásadách ochrany osobných údajov" '
+            'data-en="privacy policy">zásadách ochrany osobných údajov</a>' + _t(".", ".") + "</p>"
+        ),
+        faq=("where-stored", "cloud-ai", "delete-drive", "download-delete", "self-host"),
+        next_step=("@start", "Ďalej: ako začať ›", "Next: how to start ›"),
+    ),
+    "faq": ShellPage(
+        key="faq",
+        nav="faq",
+        crumb=("Otázky", "FAQ"),
+        title=(
+            "Časté otázky o Zdravomate: cena, údaje, ChatGPT, EZK",
+            "Oncofiles FAQ: cost, your data, AI assistants, deletion",
+        ),
+        description=(
+            "Odpovede na to, na čo sa ľudia pýtajú najčastejšie: či treba ChatGPT, kde sú údaje, "
+            "koľko to stojí, EZK a ako všetko vymazať.",
+            "Answers to what people ask most: whether you need ChatGPT, where the data is, what it "
+            "costs, Slovak EZK records, deleting everything.",
+        ),
+        h1=("Časté otázky", "Frequently asked questions"),
+        lead=(
+            '<p class="page-lead">'
+            + _t(
+                "Odpovede na to, na čo sa ľudia pýtajú najčastejšie. Nenašli ste odpoveď? "
+                "Napíšte nám na",
+                "Answers to what people ask us most often. Didn't find yours? Write to us at",
+            )
+            + ' <a href="mailto:peter.fusek@instarea.sk">peter.fusek@instarea.sk</a>'
+            + _t(".", ".")
+            + "</p>"
+        ),
+        next_step=(
+            "mailto:peter.fusek@instarea.sk",
+            "Nenašli ste odpoveď? Napíšte nám ›",
+            "Didn't find your answer? Write to us ›",
+        ),
+        ld_type="FAQPage",
+    ),
+    "about": ShellPage(
+        key="about",
+        nav="about",
+        crumb=("O nás", "About"),
+        title=(
+            "Kto stojí za Zdravomatom a čo pripravujeme",
+            "Who builds Oncofiles and what comes next",
+        ),
+        description=(
+            "Prečo Zdravomat vznikol, kto ho vyvíja a prevádzkuje, čo funguje dnes a čo plánujeme. "
+            "Plány, nie sľuby.",
+            "Why Oncofiles exists, who builds and runs it, what works today and what is planned. "
+            "Plans, not promises.",
+        ),
+        h1=("Kto Zdravomat robí a čo pripravujeme", "Who makes Oncofiles and what comes next"),
+        lead=_t(
+            "Prečo Zdravomat vznikol, kto ho vyvíja a prevádzkuje, čo funguje dnes a čo plánujeme.",
+            "Why Oncofiles exists, who builds and runs it, what works today and what is planned.",
+            "p",
+            "page-lead",
+        ),
+        sticky=False,
+        faq=("cost",),
+        next_step=("@start", "Ďalej: ako začať ›", "Next: how to start ›"),
+        ld_type="AboutPage",
+    ),
+}
+
+
+# ── page pieces ──────────────────────────────────────────────────────────────
+
+
+def _head(p: ShellPage) -> str:
+    page = site_lang.PAGE_BY_KEY[p.key]
+    url = ORIGIN + (page.en or "/")
+    sk_url = ORIGIN + (page.route_sk or page.sk or "/")
+    e = _html.escape
+    title_sk, title_en = p.title
+    desc_sk, desc_en = p.description
+    return f"""<!DOCTYPE html>
+<html lang="sk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+{EARLY_SCRIPT}
+  <script src="/consent.js" defer></script>
+  <title data-sk="{e(title_sk)}" data-en="{e(title_en)}">{e(title_sk, quote=False)}</title>
+  <meta name="description" content="{e(desc_en)}" data-sk="{e(desc_sk)}" data-en="{e(desc_en)}">
+  <meta property="og:title" content="{e(title_en)}" data-sk="{e(title_sk)}" data-en="{e(title_en)}">
+  <meta property="og:description" content="{e(desc_en)}" data-sk="{e(desc_sk)}" data-en="{e(desc_en)}">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="{url}">
+  <meta property="og:site_name" content="Oncofiles">
+  <meta property="og:image" content="{ORIGIN}/og-image.png">
+  <meta property="og:locale" content="sk_SK">
+  <meta property="og:locale:alternate" content="en_US">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="{ORIGIN}/og-image.png">
+  <meta name="twitter:title" content="{e(title_en)}" data-sk="{e(title_sk)}" data-en="{e(title_en)}">
+  <meta name="twitter:description" content="{e(desc_en)}" data-sk="{e(desc_sk)}" data-en="{e(desc_en)}">
+  <meta name="theme-color" content="#000059">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" href="/favicon.svg">
+  <link rel="canonical" href="{url}">
+  <link rel="alternate" hreflang="sk" href="{sk_url}">
+  <link rel="alternate" hreflang="en" href="{url}">
+  <link rel="alternate" hreflang="x-default" href="{url}">
+  <link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt">
+  <link rel="preload" href="/fonts/dm-sans-v17-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/outfit-v15-latin-700.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/fonts/fonts.css">
+  <link rel="stylesheet" href="/site.css?v={{{{CSS_V}}}}">
+  <script src="/site.js?v={{{{JS_V}}}}" defer></script>
+<!--jsonld-->
+</head>
+<body data-page="{p.key}">
+"""
+
+
+def _band(p: ShellPage) -> str:
+    sk, en = p.crumb
+    return f"""  <section class="page-band tone-navy" id="band">
+    <div class="wrap">
+      <nav class="crumbs" aria-label="Navigačná cesta" data-sk-label="Navigačná cesta" data-en-label="Breadcrumb">
+        <ol>
+          <li class="crumb-home"><a href="/"><span class="crumb-back" aria-hidden="true">‹ </span>{_t("Zdravomat", "Oncofiles")}</a></li>
+          <li class="crumb-here" aria-current="page">{_t(sk, en)}</li>
+        </ol>
+      </nav>
+      {_t(p.h1[0], p.h1[1], "h1")}
+      {p.lead}
+    </div>
+  </section>
+"""
+
+
+def _toc(body: str) -> str:
+    rows = _SECTION_RE.findall(body)
+    if not rows:
+        return "", ""
+    items = "".join(
+        f'<li><a href="#{sid}" data-sk="{sk}" data-en="{en}">{sk}</a></li>' for sid, sk, en in rows
+    )
+    label = _t("Na tejto stránke", "On this page")
+    rail = (
+        '<aside class="toc-rail"><nav class="toc" aria-label="Na tejto stránke" '
+        'data-sk-label="Na tejto stránke" data-en-label="On this page">'
+        f'<p class="toc-h">{label}</p><ol>{items}</ol></nav></aside>'
+    )
+    mobile = f'<details class="toc-m"><summary>{label}</summary><ol>{items}</ol></details>'
+    return rail, mobile
+
+
+def _questions(p: ShellPage) -> str:
+    if not p.faq:
+        return ""
+    items = "\n".join(f"<!--include:faq/{fid} h=3-->" for fid in p.faq)
+    return f"""      <section class="sub-sec" id="questions">
+        {_t("Otázky k tejto téme", "Questions on this topic", "h2")}
+        <div class="faq">
+{items}
+        </div>
+      </section>
+"""
+
+
+def _closing(p: ShellPage) -> str:
+    if not p.closing:
+        return ""
+    nxt = ""
+    if p.next_step:
+        href, sk, en = p.next_step
+        href_attr = f'href="{href}"'
+        nxt = f'<p class="closing-next"><a {href_attr} data-sk="{sk}" data-en="{en}">{sk}</a></p>'
+    text = _t(
+        "Vyskúšajte to s vlastnými správami alebo si najprv pozrite ukážku s vymyslenou pacientkou.",
+        "Try it with your own reports, or first look at the demo with an invented patient.",
+        "p",
+    )
+    return f"""  <section class="closing tone-navy" id="closing">
+    <div class="wrap">
+      {nxt}
+      {text}
+      <p class="try-actions">
+        <a class="btn" href="@start" data-sk="Vyskúšať" data-en="Try it">Vyskúšať</a>
+        <a class="btn btn-ghost" href="/demo" data-demo-cta data-sk="Pozrieť ukážku" data-en="See the demo">Pozrieť ukážku</a>
+      </p>
+    </div>
+  </section>
+"""
+
+
+def _header(nav: str | None) -> str:
+    text = _read("_header")
+    if nav:
+        text = text.replace(f'data-nav="{nav}"', f'data-nav="{nav}" aria-current="page"')
+    return text
+
+
+def _releases_strip(n: int) -> str:
+    from oncofiles import releases
+
+    rows = []
+    for entry in releases.published(audience="patients")[:n]:
+        sk_day = releases.format_day(entry.day, "sk")
+        en_day = releases.format_day(entry.day, "en")
+        rows.append(
+            f'<li><a href="@changelog#{entry.id}">'
+            f'<span class="rel-day" data-sk="{sk_day}" data-en="{en_day}">{sk_day}</span> '
+            f"{_t(entry.title['sk'], entry.title['en'])}</a></li>"
+        )
+    return '<ol class="rel-strip">' + "".join(rows) + "</ol>"
+
+
+def _newest() -> tuple[str, str]:
+    from oncofiles import releases
+
+    entries = releases.published()
+    if not entries:
+        return "", ""
+    day = entries[0].day
+    return releases.format_day(day, "sk"), releases.format_day(day, "en")
+
+
+def finish(text: str) -> str:
+    """Placeholders of an expanded page (asset versions, footer date,
+    release strip)."""
+    sk_day, en_day = _newest()
+    text = text.replace("{{CSS_V}}", asset_version("/site.css"))
+    text = text.replace("{{JS_V}}", asset_version("/site.js"))
+    text = text.replace("{{NEWEST_SK}}", sk_day).replace("{{NEWEST_EN}}", en_day)
+    text = re.sub(r"<!--releases:(\d)-->", lambda m: expand(_releases_strip(int(m.group(1)))), text)
+    return text
+
+
+# ── JSON-LD ──────────────────────────────────────────────────────────────────
+
+BRAND = {"sk": "Zdravomat", "en": "Oncofiles"}
+OTHER_SITE = {"sk": ORIGIN + "/", "en": "https://zdravomat.sk/"}
+APP_DESCRIPTION = {
+    "en": (
+        "Send medical reports and lab results by e-mail or into a Google Drive folder, then ask "
+        "about them in the chat on the website or in Claude (ChatGPT coming soon). Every number "
+        "comes with the report and page it is from. A local model on our own server in the EU "
+        "(Slovakia) reads the documents. Oncofiles does not interpret results, diagnose or "
+        "recommend treatment."
+    ),
+    "sk": (
+        "Lekárske správy a výsledky krvi pošlete e-mailom alebo do priečinka na Google Drive "
+        "a potom sa na ne spýtate v chate na webe alebo v Claude (ChatGPT pripravujeme). Pri "
+        "každom čísle uvidíte správu a stranu, z ktorej je. Dokumenty číta lokálny model na našom "
+        "serveri v EÚ (Slovensko). Zdravomat výsledky nehodnotí, nestanovuje diagnózy "
+        "a nenavrhuje liečbu."
+    ),
+}
+FEATURES = {
+    "en": [
+        "Documents by e-mail (a free 30-day trial from a Gmail address) or from a Google Drive folder",
+        "Local model on our own server in the EU (Slovakia); no cloud AI in background processing",
+        "Every lab value with its sample date, source document, page, printed line and verification state",
+        "Chat on the website that answers only from the patient's documents, with sources",
+        "One-page brief before a doctor's visit: what is new since the last visit",
+        "Connector for Claude via MCP; ChatGPT coming soon",
+        "Apple Health import; FHIR R4 read, search and export through the tools",
+        "Download of all data as a ZIP; deletion on request",
+    ],
+    "sk": [
+        "Dokumenty e-mailom (30-dňové skúšobné obdobie zadarmo z adresy Gmail) alebo z priečinka na Google Drive",
+        "Lokálny model na našom serveri v EÚ (Slovensko); pri spracovaní na pozadí žiadna cloudová AI",
+        "Každá laboratórna hodnota s dátumom odberu, zdrojovým dokumentom, stranou, vytlačeným riadkom a stavom overenia",
+        "Chat na webe, ktorý odpovedá len z dokumentov pacienta, so zdrojmi",
+        "Prehľad pred návštevou lekára na jednu stranu: čo je nové od poslednej návštevy",
+        "Konektor pre Claude cez MCP; ChatGPT pripravujeme",
+        "Import z Apple Health; FHIR R4 (čítanie, vyhľadávanie a export cez nástroje)",
+        "Stiahnutie všetkých údajov ako ZIP; vymazanie na požiadanie",
+    ],
+}
+OFFER = {
+    "en": "Free up to 500 documents per patient",
+    "sk": "Zadarmo do 500 dokumentov na pacienta, bez kreditnej karty.",
+}
+AUDIENCE = {"en": "patients and caregivers", "sk": "pacienti a ich blízki"}
+HOME = {"en": "Home", "sk": "Úvod"}
+
+
+def _faq_node(html_text: str, lang: str) -> dict | None:
+    entries = site_lang.faq_entries(html_text, lang)
+    if not entries:
+        return None
+    return {
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "mainEntity": [
+            {"@type": "Question", "name": q, "acceptedAnswer": {"@type": "Answer", "text": a}}
+            for q, a in entries
+        ],
+    }
+
+
+def _block(nodes: list[dict], lang: str) -> str:
+    body = json.dumps(nodes, ensure_ascii=False, indent=2).replace("</", "<\\/")
+    return f'  <script type="application/ld+json" data-ld-lang="{lang}">\n{body}\n  </script>'
+
+
+def landing_jsonld(html_text: str, title: dict[str, str], description: dict[str, str]) -> str:
+    out = []
+    for lang in ("en", "sk"):
+        nodes = [
+            {
+                "@context": "https://schema.org",
+                "@type": "WebSite",
+                "@id": ORIGIN + "/#website",
+                "name": BRAND[lang],
+                "alternateName": BRAND["en" if lang == "sk" else "sk"],
+                "url": ORIGIN + "/",
+                "inLanguage": lang,
+                "publisher": {"@id": ORIGIN + "/#org"},
+            },
+            {
+                "@context": "https://schema.org",
+                "@type": "Organization",
+                "@id": ORIGIN + "/#org",
+                "name": BRAND[lang],
+                **({"alternateName": BRAND["en"]} if lang == "sk" else {}),
+                "url": ORIGIN + "/",
+                "logo": ORIGIN + "/og-image.png",
+                "sameAs": [OTHER_SITE[lang], "https://github.com/peter-fusek/oncofiles"],
+                "founder": {
+                    "@type": "Person",
+                    "name": "Peter Fusek",
+                    "url": "https://github.com/peter-fusek",
+                },
+                "contactPoint": {
+                    "@type": "ContactPoint",
+                    "contactType": "customer support",
+                    "email": "peter.fusek@instarea.sk",
+                    "availableLanguage": ["Slovak", "English"],
+                },
+            },
+            {
+                "@context": "https://schema.org",
+                "@type": "SoftwareApplication",
+                "@id": ORIGIN + "/#app",
+                "name": BRAND[lang],
+                **({"alternateName": BRAND["en"]} if lang == "sk" else {}),
+                "inLanguage": lang,
+                "applicationCategory": "HealthApplication",
+                "operatingSystem": "Web",
+                "url": ORIGIN + "/",
+                "image": ORIGIN + "/og-image.png",
+                "description": APP_DESCRIPTION[lang],
+                "featureList": FEATURES[lang],
+                "offers": {
+                    "@type": "Offer",
+                    "price": "0",
+                    "priceCurrency": "EUR",
+                    "description": OFFER[lang],
+                },
+                "license": "https://opensource.org/licenses/MIT",
+                "codeRepository": "https://github.com/peter-fusek/oncofiles",
+                "sameAs": [OTHER_SITE[lang], "https://github.com/peter-fusek/oncofiles"],
+            },
+            {
+                "@context": "https://schema.org",
+                "@type": "WebPage",
+                "@id": ORIGIN + "/#webpage",
+                "url": ORIGIN + "/",
+                "name": title[lang],
+                "description": description[lang],
+                "isPartOf": {"@id": ORIGIN + "/#website"},
+                "about": {"@id": ORIGIN + "/#app"},
+                "audience": {"@type": "Audience", "audienceType": AUDIENCE[lang]},
+                "inLanguage": lang,
+            },
+        ]
+        faq = _faq_node(html_text, lang)
+        if faq:
+            nodes.append(faq)
+        out.append(_block(nodes, lang))
+    return "\n".join(out)
+
+
+def page_jsonld(p: ShellPage, html_text: str) -> str:
+    page = site_lang.PAGE_BY_KEY[p.key]
+    url = ORIGIN + (page.en or "/")
+    out = []
+    for lang in ("sk", "en"):
+        idx = 0 if lang == "sk" else 1
+        crumbs = {
+            "@context": "https://schema.org",
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+                {"@type": "ListItem", "position": 1, "name": BRAND[lang], "item": ORIGIN + "/"},
+                {"@type": "ListItem", "position": 2, "name": p.crumb[idx], "item": url},
+            ],
+        }
+        faq = _faq_node(html_text, lang)
+        nodes: list[dict] = []
+        if p.ld_type == "FAQPage":
+            if faq:
+                faq["url"] = url
+                faq["name"] = p.h1[idx]
+                faq["inLanguage"] = lang
+                nodes.append(faq)
+            nodes.append(crumbs)
+        else:
+            main = {
+                "@context": "https://schema.org",
+                "@type": p.ld_type,
+                "@id": url + "#webpage",
+                "url": url,
+                "name": p.h1[idx],
+                "description": p.description[idx],
+                "isPartOf": {"@id": ORIGIN + "/#website"},
+                "inLanguage": lang,
+            }
+            if p.ld_type == "AboutPage":
+                main["about"] = {"@id": ORIGIN + "/#org"}
+            nodes += [main, crumbs]
+            if faq:
+                nodes.append(faq)
+        out.append(_block(nodes, lang))
+    return "\n".join(out)
+
+
+def strip_ld(text: str, lang: str) -> str:
+    """The page without its JSON-LD block of ``lang`` (served while the Slovak
+    site is off: the template then carries only the English graph)."""
+    return re.sub(
+        rf'\s*<script type="application/ld\+json" data-ld-lang="{lang}">.*?</script>',
+        "",
+        text,
+        flags=re.S,
+    )
+
+
+# ── whole pages ──────────────────────────────────────────────────────────────
+
+
+@lru_cache(maxsize=16)
+def render(key: str) -> str:
+    """The bilingual template of one shell page (site_lang renders it per site)."""
+    p = SHELL_PAGES[key]
+    body = _page_body(p)
+    rail, mobile_toc = _toc(body)
+    parts = [
+        _head(p),
+        '  <a class="skip" href="#main" data-sk="Preskočiť na obsah" data-en="Skip to content">'
+        "Preskočiť na obsah</a>\n",
+        _read("_sprite"),
+        _header(p.nav),
+        '  <main id="main">\n',
+        _band(p),
+        f'  <div class="wrap page-grid">\n    {rail}\n    <div class="page-body">\n      {mobile_toc}\n',
+        body,
+        "    </div>\n  </div>\n",
+        _closing(p),
+        "  </main>\n",
+        _read("_footer"),
+        _read("_sticky") if p.sticky else "",
+        _read("_chrome"),
+        "</body>\n</html>\n",
+    ]
+    text = finish(expand("".join(parts)))
+    return text.replace("<!--jsonld-->", page_jsonld(p, text), 1)
+
+
+def body_of(key: str) -> str:
+    """The expanded body of a page, for anchor checks (no JSON-LD, no releases)."""
+    if key == "landing":
+        return expand((_PKG / "landing.html").read_text(encoding="utf-8"))
+    p = SHELL_PAGES[key]
+    return _page_body(p) + _closing(p)
+
+
+def _page_body(p: ShellPage) -> str:
+    """The page's own body with its "Questions on this topic" block, placed at
+    the body's ``<!--questions-->`` marker, else at its end."""
+    body = _read(f"pages/{p.key}")
+    questions = _questions(p)
+    if "<!--questions-->" in body:
+        body = body.replace("<!--questions-->", questions, 1)
+    else:
+        body += questions
+    return expand(body)
+
+
+def render_landing(raw: str, version: str) -> str:
+    """landing.html with its includes, release strip and JSON-LD."""
+    text = finish(expand(raw.replace("{{VERSION}}", version)))
+    title = {
+        "sk": "Zdravomat – lekárske správy a výsledky krvi na jednom mieste",
+        "en": "Oncofiles – medical reports and lab results in one place",
+    }
+    description = {
+        "sk": (
+            "Lekárske správy a výsledky krvi pošlite e-mailom alebo cez Google Drive a pýtajte sa "
+            "v chate či AI asistenta. Pre onkologických pacientov aj bežné nálezy."
+        ),
+        "en": (
+            "Send medical reports and lab results by e-mail or Google Drive, then ask in the chat "
+            "or your AI assistant. For cancer patients and everyday findings."
+        ),
+    }
+    return text.replace("<!--jsonld-->", landing_jsonld(text, title, description), 1)

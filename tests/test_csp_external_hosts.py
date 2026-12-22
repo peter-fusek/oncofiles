@@ -244,6 +244,10 @@ ASSET_POLICIES = {
     # Zdravomat/SK language switch, injected into public pages (site_lang.py)
     "site_lang.js": ("public_html",),
     "site_lang.css": ("public_html",),
+    # landing-v2: one stylesheet, one script and the shared-shell templates
+    "site.css": ("public_html",),
+    "site.js": ("public_html",),
+    **{str(p.relative_to(SRC)): ("public_html",) for p in sorted((SRC / "site").rglob("*.html"))},
     "atlas/index.html": ("atlas",),
     "atlas/app.js": ("atlas",),
     "atlas/atlas.css": ("atlas",),
@@ -343,6 +347,7 @@ def test_asset_list_is_complete() -> None:
     served |= {p.name for p in SRC.glob("*.css")}
     served |= {"atlas/" + p.name for p in (SRC / "atlas").glob("*.html")}
     served |= {"atlas/app.js", "atlas/atlas.css"}
+    served |= {str(p.relative_to(SRC)) for p in (SRC / "site").rglob("*.html")}
     assert served == set(ASSET_POLICIES), "classify every served asset in ASSET_POLICIES"
 
 

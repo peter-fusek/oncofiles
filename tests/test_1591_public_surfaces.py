@@ -23,7 +23,9 @@ import pytest
 from oncofiles import config, demo_dashboard, site_lang
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "oncofiles"
-LANDING = (SRC / "landing.html").read_text(encoding="utf-8")
+from tests import site_source  # noqa: E402  (landing-v2: the shipped site)
+
+LANDING = site_source.landing()
 DEMO_HTML = (SRC / "demo.html").read_text(encoding="utf-8")
 JS = (SRC / "dashboard.js").read_text(encoding="utf-8")
 
@@ -50,16 +52,19 @@ def _tab(html: str, frame_id: str) -> str:
 
 
 def _client_ref(html: str, client: str) -> str | None:
-    m = re.search(rf'<div data-client-ref="{client}">.*?</div>', html, flags=re.S)
+    m = re.search(rf'<div [^>]*data-client-ref="{client}"[^>]*>.*?</div>', html, flags=re.S)
     return m.group(0) if m else None
 
 
-def _check_labels(html: str, *, refs: bool) -> None:
+def _check_labels(html: str, *, refs: bool, clients=("claude", "chatgpt", "gemini-cli")) -> None:
     frames = _frames(html)
-    assert set(frames) == {"claude", "chatgpt", "gemini-cli"}
+    assert set(frames) == set(clients)
     assert frames["claude"][0] == "true"
     for client, (flag, frame_id, frame) in frames.items():
-        parts = [frame, _tab(html, frame_id)]
+        parts = [frame]
+        tab = re.search(rf'<button [^>]*aria-controls="{frame_id}"[^>]*>.*?</button>', html)
+        if tab:
+            parts.append(tab.group(0))
         if refs and _client_ref(html, client):
             parts.append(_client_ref(html, client))
         for part in parts:
@@ -72,21 +77,38 @@ def _check_labels(html: str, *, refs: bool) -> None:
 
 
 def test_templates_print_no_coming_soon_for_a_verified_client():
-    _check_labels(LANDING, refs=True)
-    assert _client_ref(LANDING, "claude") and "<h4>Claude.ai</h4>" in _client_ref(LANDING, "claude")
-    assert 'class="soon"' in _client_ref(LANDING, "chatgpt")
+    # landing-v2: only the Claude frame survives, on /ask (ChatGPT and Gemini
+    # mocks are gone); the home page names ChatGPT with its "coming soon" chip
+    ask = site_source.page("ask")
+    _check_labels(ask, refs=True, clients=("claude",))
+    assert _client_ref(ask, "claude") and "<h3>Claude.ai</h3>" in _client_ref(ask, "claude")
+    chip = re.search(r'<p class="soon-line" data-client-ref="chatgpt"[^>]*>.*?</p>', LANDING, re.S)
+    assert chip and 'class="soon"' in chip.group(0) and 'data-verified="false"' in chip.group(0)
+    assert "Gemini" not in site_source.everything()
     _check_labels(DEMO_HTML, refs=False)
 
 
 @pytest.mark.parametrize("host,lang", [("oncofiles.com", "en"), ("zdravomat.sk", "sk")])
-@pytest.mark.parametrize("path,template", [("/", "landing.html"), ("/demo/assistant", "demo.html")])
+@pytest.mark.parametrize("path,template", [("/ask", "ask"), ("/demo/assistant", "demo.html")])
 def test_rendered_pages_on_both_hosts_say_the_same(monkeypatch, host, lang, path, template):
     monkeypatch.setattr(config, "SK_SITE_URL", "https://zdravomat.sk")
+    if lang == "sk" and path == "/ask":
+        path = "/pytajte-sa"
     action = site_lang.resolve("GET", host, path, "")
     assert action.kind == "serve" and action.lang == lang
-    html = site_lang.render_page((SRC / template).read_text(encoding="utf-8"), action)
-    _check_labels(html, refs=template == "landing.html")
-    # the unverified clients keep the label in the page's language
+    src = (
+        site_source.page("ask")
+        if template == "ask"
+        else (SRC / template).read_text(encoding="utf-8")
+    )
+    html = site_lang.render_page(src, action)
+    if template == "ask":
+        _check_labels(html, refs=True, clients=("claude",))
+        home = site_lang.render_page(LANDING, site_lang.resolve("GET", host, "/", ""))
+        word = "coming soon" if lang == "en" else "pripravujeme"
+        assert f'data-en="coming soon">{word}</span>' in home
+        return
+    _check_labels(html, refs=False)
     word = "coming soon" if lang == "en" else "pripravujeme"
     assert f">{word}</span>" in _tab(html, "chat-gpt")
 

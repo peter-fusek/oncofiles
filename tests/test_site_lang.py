@@ -705,7 +705,7 @@ async def test_slovak_links_point_to_slovak_pages_and_out_to_english_with_lang(m
 
 
 def _ld(html: str) -> list[dict]:
-    blocks = re.findall(r'<script type="application/ld\+json">(.*?)</script>', html, re.S)
+    blocks = re.findall(r'<script type="application/ld\+json"[^>]*>(.*?)</script>', html, re.S)
     out: list[dict] = []
     for b in blocks:
         data = json.loads(b)
@@ -720,7 +720,8 @@ def test_json_ld_brand_per_language(on):
         org = next(i for i in items if i["@type"] == "Organization")
         assert app["name"] == org["name"] == site_lang.BRAND[site]
         assert app["url"] == site_lang.base_url(site) + "/"
-        assert app["inLanguage"] == site
+        page = next(i for i in items if i["@type"] == "WebPage")
+        assert page["inLanguage"] == site  # landing-v2: one graph per language
         if site == SK:
             assert app["alternateName"] == org["alternateName"] == "Oncofiles"
         else:
@@ -739,7 +740,7 @@ class _Faq(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
-        if tag == "details":
+        if tag == "details" and "qa" in (a.get("class") or "").split():
             self.items.append(["", []])
         elif tag == "summary":
             self.where = "q"
@@ -748,7 +749,7 @@ class _Faq(HTMLParser):
         key = f"data-{self.lang}"
         if key not in a or not self.items:
             return
-        if self.where == "q" and tag == "h4":
+        if self.where == "q" and tag in ("h3", "h4"):
             self.items[-1][0] = a[key]
         elif self.where == "a":
             text = a[key]
@@ -761,13 +762,13 @@ class _Faq(HTMLParser):
 @pytest.mark.parametrize("site", [SK, EN])
 def test_faq_json_ld_equals_the_visible_faq_of_the_site(on, site):
     html = _landing(site)
-    start = html.index('<div class="faq">')
     parser = _Faq(site, EN_URL if site == EN else SK_URL)
-    parser.feed(html[start : html.index("<!-- /faq -->", start)])
+    parser.feed(html[html.index('<details class="qa"') : html.rindex("</details>") + 10])
     visible = [(q, " ".join(parts)) for q, parts in parser.items]
-    faq = next(i for i in _ld(html) if i["@type"] == "FAQPage")
-    structured = [(q["name"], q["acceptedAnswer"]["text"]) for q in faq["mainEntity"]]
-    assert len(visible) == 20  # #1596: connected assistants question
+    faqs = [i for i in _ld(html) if i["@type"] == "FAQPage"]
+    assert len(faqs) == 1  # only the page's own language is served
+    structured = [(q["name"], q["acceptedAnswer"]["text"]) for q in faqs[0]["mainEntity"]]
+    assert len(visible) == 6  # landing-v2: the short home FAQ
     assert visible == structured
 
 
@@ -820,28 +821,19 @@ def test_www_redirect_location_is_ascii(on):
 # ── Slovak assets of the copy PR (#1120): used once their files exist ────────
 
 
-def test_slovak_landing_json_ld_comes_from_its_file(monkeypatch, on, tmp_path):
-    (tmp_path / "landing_sk.jsonld").write_text(
-        '[{"@type": "SoftwareApplication", "name": "Zdravomat", '
-        '"softwareVersion": "{{VERSION}}", "x": "</script>"}]',
-        encoding="utf-8",
-    )
+def test_slovak_landing_json_ld_is_generated_from_the_page(monkeypatch, on, tmp_path):
+    """landing-v2: the landing carries one JSON-LD graph per language
+    (data-ld-lang), generated from the visible page; landing_sk.jsonld is no
+    longer read for it (a file there changes nothing)."""
+    (tmp_path / "landing_sk.jsonld").write_text('[{"@type": "SoftwareApplication", "name": "X"}]')
     monkeypatch.setattr(site_lang, "_PKG", tmp_path)
-    monkeypatch.setattr(config, "VERSION", "9.9.9-test")
-    sk = _landing(SK)
-    items = _ld(sk)
-    assert items[0]["softwareVersion"] == "9.9.9-test" and items[0]["x"] == "</script>"
-    assert sum(1 for i in items if i["@type"] == "SoftwareApplication") == 1
-    # the English site keeps the template block
-    en_app = next(i for i in _ld(_landing(EN)) if i["@type"] == "SoftwareApplication")
-    assert en_app["name"] == "Oncofiles"
-
-
-def test_slovak_landing_json_ld_falls_back_without_its_file(monkeypatch, on, tmp_path):
-    monkeypatch.setattr(site_lang, "_PKG", tmp_path)
-    assert site_lang.landing_jsonld_sk() is None
+    for site in (SK, EN):
+        items = _ld(_landing(site))
+        apps = [i for i in items if i["@type"] == "SoftwareApplication"]
+        assert len(apps) == 1 and apps[0]["name"] == site_lang.BRAND[site]
+        assert sum(1 for i in items if i["@type"] == "FAQPage") == 1
     app = next(i for i in _ld(_landing(SK)) if i["@type"] == "SoftwareApplication")
-    assert app["name"] == "Zdravomat" and app["alternateName"] == "Oncofiles"
+    assert app["alternateName"] == "Oncofiles" and "Zdravomat" in app["description"]
 
 
 def test_twitter_cards_follow_the_og_twins_on_the_slovak_site(on):
