@@ -1974,11 +1974,18 @@ async def sender_refusal(db, patient_id: str, msg: InboundMessage) -> str | None
     auth verdict must pass. Used by the processing core and, at enqueue, by
     the #952 queue to mark a job ``trusted`` (separate queue caps).
     """
+    from oncofiles.inbound_quarantine import lookalike_sender
     from oncofiles.persistent_oauth import _email_matches_caregiver
 
     patient = await db.get_patient(patient_id)
     caregiver = getattr(patient, "caregiver_email", None) if patient else None
-    if patient is None or not _email_matches_caregiver(msg.sender, caregiver):
+    if patient is None:
+        return "unknown_sender"
+    if not _email_matches_caregiver(msg.sender, caregiver):
+        # A From that reads as the caregiver's address once unusual characters
+        # are left out is a claim to be the caregiver: no approve link.
+        if _email_matches_caregiver(lookalike_sender(msg.sender), caregiver):
+            return "auth_failed"
         return "unknown_sender"
     if not msg.auth_pass:
         return "auth_failed"
