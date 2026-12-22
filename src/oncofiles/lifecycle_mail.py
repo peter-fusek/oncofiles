@@ -1205,13 +1205,15 @@ _TIPS = {
     "tip_verified": {
         "sk": ("Tip: čo znamená „neoverené“",
                "Neoverenú hodnotu porovnáte so zdrojom.",
-               ["Hodnota je overená strojom, keď ju druhé nezávislé čítanie potvrdí "
-                "s rovnakým číslom aj dátumom. Neoverenú si porovnáte so zdrojom a potvrdíte "
+               ["Hodnota je overená strojom, keď sa jej číslo a jednotka našli vytlačené "
+                "na jej riadku, dátum odberu na tej istej strane a prešla automatickými "
+                "kontrolami. Neoverenú si porovnáte so zdrojom a potvrdíte "
                 "alebo opravíte. Do štatistík a trendov sa nepočíta."]),
         "en": ("Tip: what \"unverified\" means",
                "Compare an unverified value with its source.",
-               ["A value is machine-verified when a second independent reading confirms the "
-                "same number and date. You can compare an unverified one with its source and "
+               ["A value is machine-verified when its number and unit were found printed on "
+                "its line, its sample date on the same page, and it passed the automatic "
+                "checks. You can compare an unverified one with its source and "
                 "confirm or correct it. It is left out of statistics and trends."]),
     },
     "tip_data": {

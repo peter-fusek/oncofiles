@@ -327,7 +327,7 @@ def _faq_json_ld() -> list[tuple[str, str]]:
 
 def test_faq_json_ld_equals_the_visible_faq():
     visible, structured = _visible_faq(), _faq_json_ld()
-    assert len(visible) == 19
+    assert len(visible) == 20  # #1596: connected assistants question
     assert visible == structured
 
 
@@ -353,11 +353,13 @@ def test_faq_keeps_every_question_of_both_earlier_lists():
         "How do I connect Oncofiles to Claude or ChatGPT?",
         # documents by e-mail (#950)
         "Can I send documents by e-mail?",
+        # connected assistants card (#1596)
+        "Which AI assistants can read my records, and how do I disconnect one?",
     ):
         assert q in questions, q
     start = LANDING.index('<div class="faq">')
     faq = LANDING[start : LANDING.index("<!-- /faq -->", start)]
-    assert faq.count("<details") == 19 == faq.count("<summary>")
+    assert faq.count("<details") == 20 == faq.count("<summary>")
     assert len(re.findall(r"\sdata-sk=", faq)) == len(re.findall(r"\sdata-en=", faq))
     # one answer (the Claude.ai address + the Claude Code command, #1172): SK, EN, shown text
     assert html.unescape(faq).count("oncofiles.com/mcp") == 6
@@ -539,7 +541,7 @@ def test_open_state_is_the_static_page_and_closed_lines_are_empty():
     # #1110 (maintainer decision 2026-12-03): onboarding is open; the static
     # HTML is the open state, the closed state is the rollback switch only
     opens = _when("open")
-    assert len(opens) == 4  # hero button + note, closing steps + button
+    assert len(opens) == 5  # hero button + note, closing steps + Google consent note + button
     assert not any(" hidden" in tag for tag in opens), opens
     closed = re.findall(r'<p\b[^>]*\sdata-when="closed"[^>]*>(.*?)</p>', LANDING, re.S)
     assert closed == ["", ""]  # hero + #join placeholders, filled by the script
@@ -551,9 +553,16 @@ def test_open_state_is_the_static_page_and_closed_lines_are_empty():
 
 def test_email_cta_is_gated_and_the_address_is_not_in_the_markup():
     mails = _when("mail")
-    assert len(mails) == 3 and all(" hidden" in t for t in mails)  # hero, #email, #join
+    # hero button + note, #email, #join step + "start by e-mail" (#1596)
+    assert len(mails) == 5 and all(" hidden" in t for t in mails)
     hero = LANDING[_at("top") : _at("photos")]
-    assert "send your first e-mail with an attachment from Gmail to" in hero
+    # #1596 (maintainer decision 2026-12-22): e-mail first, then Drive
+    assert hero.index('data-when="mail"') < hero.index('href="/dashboard" data-when="open"')
+    assert "from an @gmail.com address to" in hero
+    assert "Mail from another address gets no reply." in hero
+    assert "appear once you connect a Google Drive folder" in hero
+    mailto = re.search(r"<a [^>]*data-welcome-mailto[^>]*>", hero).group(0)
+    assert "href" not in mailto  # the script sets mailto: only while the trial is live
     body = LANDING[LANDING.index("<body>") : LANDING.rindex("<script>")]
     assert "welcome@" not in body and "docs.oncofiles.com" not in body
     assert "<a data-welcome-address></a>" in body
@@ -721,3 +730,87 @@ def test_privacy_pages_keep_the_google_api_anchor():
         assert text.count('<h2 id="google-api">') == 1
         assert "api-services-user-data-policy" in text
         assert "Limited Use" in text
+
+
+# ── #1596: entry order, Google consent note, what "machine-verified" means ──
+
+
+def test_join_steps_send_first_then_ask_on_the_web_or_in_an_assistant():
+    join = LANDING[_at("join") :]
+    steps = join[join.index('<ol class="try-steps"') : join.index("</ol>")]
+    first = steps[steps.index("<li>") : steps.index("</li>")]
+    # e-mail (gated) before Drive inside the first step
+    assert first.index('data-when="mail"') < first.index("With Google Drive:")
+    assert "<a data-welcome-address></a>" in first
+    assert "in the chat on the web after sign-in" in steps
+    assert "Claude works today, ChatGPT is coming soon." in steps
+
+
+def test_google_consent_note_is_honest_in_both_languages():
+    join = LANDING[_at("join") :]
+    note = re.search(r'<p class="fine" id="google-consent"[^>]*>.*?</p>', join, re.S).group(0)
+    assert 'data-when="open"' in note
+    for text in (
+        "Sign-in happens on oncofiles.com.",
+        "Google may warn that it has not verified the app yet",
+        "asks for access to your whole Drive",
+        "reads and sorts only the folder you pick and deletes nothing",
+        "Prihlásenie prebehne na oncofiles.com",
+        "spýta na prístup k celému vášmu Drive",
+    ):
+        assert text in note, text
+    # the e-mail alternative is shown only while the e-mail trial is live
+    mail_alt = '<span data-when="mail" hidden data-sk="Ak sa vám to nepozdáva, začnite e-mailom."'
+    assert mail_alt in note
+    assert 'href="#google-consent"' in LANDING[_at("top") : _at("photos")]
+
+
+def test_welcome_mailto_button_is_filled_only_by_the_gated_script():
+    trial = _script()[_script().index("function applyTrialConfig") :]
+    assert "document.querySelectorAll('[data-welcome-mailto]')" in trial
+    assert "if (mail) a.setAttribute('href', 'mailto:' + addr);" in trial
+
+
+@pytest.mark.parametrize(
+    "name", ["landing.html", "landing_sk.jsonld", "demo.js", "lifecycle_mail.py"]
+)
+def test_machine_verified_is_not_called_a_second_reading_of_every_document(name):
+    # New documents are read once; "machine-verified" means the value was found
+    # printed on its page and passed the checks. Only a re-read is a second reading.
+    text = (SRC / name).read_text(encoding="utf-8")
+    for old in (
+        "second independent reading confirm",
+        "second independent local reading confirms",
+        "second, independent local reading confirms",
+        "Double reading",
+        "Dvojité čítanie",
+        "druhé, nezávislé čítanie našlo",
+        "Druhé nezávislé čítanie",
+        "druhé nezávislé čítanie potvrdí",
+        "second reading did not confirm",
+        "druhé čítanie dátum nepotvrdilo",
+    ):
+        assert old not in text, (name, old)
+
+
+def test_chatgpt_is_never_described_as_working_in_metadata():
+    # Maintainer decision (#1588): ChatGPT stays "coming soon" until re-verified.
+    for name in ("landing.html", "landing_sk.jsonld"):
+        text = (SRC / name).read_text(encoding="utf-8")
+        for old in (
+            "Works with Claude and ChatGPT",
+            "available in Claude and ChatGPT",
+            "in Claude or ChatGPT.",
+            "Funguje s Claude a ChatGPT",
+            "v Claude a ChatGPT cez MCP",
+            "v Claude či ChatGPT.",
+        ):
+            assert old not in text, (name, old)
+
+
+def test_email_trial_line_says_read_only_and_nothing_deleted():
+    block = LANDING[_at("email") : _at("reading")]
+    trial = re.search(r'<li data-when="mail" hidden>.*?</li>', block, re.S).group(0)
+    assert "for at most 30 days" not in trial and "najviac 30 dní" not in trial
+    assert "After 30 days the trial becomes read-only and nothing is deleted automatically" in trial
+    assert "Po 30 dňoch sa skúška zmení len na čítanie a nič sa automaticky nezmaže" in trial
