@@ -15,6 +15,9 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
+import textwrap
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -58,6 +61,7 @@ from tests.test_health_facts_tools import (  # noqa: F401 - fixtures
 SRC = Path(__file__).resolve().parents[1] / "src" / "oncofiles"
 JS = (SRC / "dashboard.js").read_text(encoding="utf-8")
 HTML = (SRC / "dashboard.html").read_text(encoding="utf-8")
+CSS = (SRC / "dashboard.css").read_text(encoding="utf-8")
 CLIENT_ID = "synthetic-client-1562.apps.googleusercontent.com"
 CLOCK = 1_900_000_000.0  # a fixed "now" (2030), the iat below counts from it
 TOKEN = "synthetic.id.token-1562"
@@ -264,7 +268,7 @@ async def test_confirm_with_a_fresh_token(hdb, google):
 
 @pytest.mark.parametrize(
     "case",
-    ["missing", "bad", "stale", "future", "other_account", "unverified_email", "no_iat"],
+    ["missing", "bad", "stale", "future", "unverified_email", "no_iat"],
 )
 async def test_step_up_refusals_write_nothing(hdb, google, case):
     (sid,) = await _saved(hdb, [hgb_item()])
@@ -277,8 +281,6 @@ async def test_step_up_refusals_write_nothing(hdb, google, case):
         google["claims"]["iat"] = int(CLOCK) - step_up.MAX_AGE_S - 60
     elif case == "future":
         google["claims"]["iat"] = int(CLOCK) + 120
-    elif case == "other_account":
-        google["claims"]["email"] = "someone-else-1562@example.test"
     elif case == "unverified_email":
         google["claims"]["email_verified"] = False
     else:
@@ -287,6 +289,65 @@ async def test_step_up_refusals_write_nothing(hdb, google, case):
     assert resp.status_code == 401 and _json(resp) == {"error": "step_up_required"}
     assert (await _stmt(hdb, sid))["confirmation_state"] == "none"
     assert await _activity(hdb) == []
+
+
+OTHER = "someone-else-1562@example.com"
+
+
+async def test_another_account_has_its_own_code_and_keeps_the_nonce(hdb, google, caplog):
+    """A fresh token with THIS decision's nonce, but of another Google account:
+    401 ``step_up_other_account``, nothing written, the other address never
+    echoed or logged. Nothing is consumed: the same nonce passes with a token
+    of the session's own account within its lifetime."""
+    (sid,) = await _saved(hdb, [hgb_item()])
+    google["claims"]["email"] = OTHER
+    with caplog.at_level("INFO"):
+        resp = await _post(hdb, _body(sid))
+    assert resp.status_code == 401 and _json(resp) == {"error": "step_up_other_account"}
+    assert resp.headers["cache-control"] == "no-store"
+    assert OTHER not in resp.body.decode() and OTHER not in caplog.text
+    assert "step-up refused (other_account)" in caplog.text
+    assert (await _stmt(hdb, sid))["confirmation_state"] == "none"
+    assert await _activity(hdb) == []
+    again = await _post(hdb, _body(sid), step=False)  # the same answer, still nothing consumed
+    assert _json(again) == {"error": "step_up_other_account"}
+    google["claims"]["email"] = OWNER  # the retry: the right account, the SAME nonce
+    ok = await _post(hdb, _body(sid), step=False)
+    assert ok.status_code == 200 and _json(ok)["result"] == "confirmed"
+    replay = await _post(hdb, _body(sid), step=False)
+    assert replay.status_code != 200
+
+
+@pytest.mark.parametrize("case", ["stale", "no_nonce", "other_decision", "unverified", "no_iat"])
+async def test_another_account_that_would_not_pass_anyway_stays_generic(hdb, google, case):
+    """The distinct code is only for a token that fails on the account alone."""
+    one, two = await _saved(
+        hdb, [hgb_item(), hgb_item("e-hgb-2", value=128, when_iso="2027-06-21")]
+    )
+    google["claims"]["email"] = OTHER
+    step = True
+    if case == "stale":
+        google["claims"]["iat"] = int(CLOCK) - step_up.MAX_AGE_S - 60
+    elif case == "no_nonce":
+        step = False
+    elif case == "other_decision":
+        nonce = _json(await _step(hdb, _body(two)))["nonce"]
+        google["claims"]["nonce"] = nonce
+        step = False
+    elif case == "unverified":
+        google["claims"]["email_verified"] = False
+    else:
+        google["claims"].pop("iat")
+    resp = await _post(hdb, _body(one), step=step)
+    assert resp.status_code == 401 and _json(resp) == {"error": "step_up_required"}
+    assert (await _stmt(hdb, one))["confirmation_state"] == "none"
+
+
+async def test_step_up_names_the_callers_own_account(hdb, google):
+    (sid,) = await _saved(hdb, [hgb_item()])
+    data = _json(await _step(hdb, _body(sid)))
+    assert data["account"] == OWNER
+    assert set(data) == {"nonce", "expires_in", "version", "account"}
 
 
 async def test_a_token_is_one_decision(hdb, google):
@@ -649,8 +710,8 @@ def test_card_script_uses_the_dispatcher_and_no_inner_html():
 def test_hidden_in_admin_view_and_for_a_viewer():
     block = _block()
     assert (
-        "if (!data || isAdminMode || isSharedMode || !items.length) { hideHealthFactsCard();"
-        in block
+        "if (!data || isAdminMode || isSharedMode || (!items.length && !hfDoneNote && !hfAlert))"
+        " { hideHealthFactsCard();" in block
     )
     assert "if (isAdminMode) hideHealthFactsCard();" in JS
 
@@ -663,6 +724,7 @@ def test_every_flag_and_error_code_has_both_languages():
         "date_resolved_by_assistant",
         "no_date",
         "step_up_required",
+        "step_up_other_account",
         "step_up_unavailable",
         "conflict",
         "already_decided",
@@ -713,3 +775,349 @@ async def test_step_up_route_has_the_same_head(hdb, google):
     ok = await _step(hdb, _body(sid))
     assert ok.status_code == 200 and _json(ok)["nonce"].startswith("v1.")
     assert ok.headers["cache-control"] == "no-store"
+
+
+# ── the hidden attribute wins; alerts; the Google options (#1562 click-through) ──
+
+
+def _rules(css: str) -> list[tuple[str, str]]:
+    plain = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    return [(sel.strip(), body) for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", plain)]
+
+
+def test_hidden_always_wins_inside_the_card():
+    """`.hf-stepup` sets `display: flex`, which used to show the identity box
+    although it carried `hidden`. One scoped rule makes the attribute win for
+    every element of the card, and no other rule may fight it."""
+    rules = _rules(CSS)
+    winners = [
+        body for sel, body in rules
+        if {p.strip() for p in sel.split(",")}
+        == {".hf-confirm-card[hidden]", ".hf-confirm-card [hidden]"}
+    ]  # fmt: skip
+    assert len(winners) == 1
+    assert re.fullmatch(r"\s*display:\s*none\s*!important;?\s*", winners[0])
+    card = _card_html()
+    hidden_tags = re.findall(r"<[a-z]+ [^>]*\bhidden\b[^>]*>", card)
+    assert any('id="hf-stepup"' in t for t in hidden_tags)
+    assert any('id="hf-stepup-alert"' in t for t in hidden_tags)
+    classes = set()
+    for tag in re.findall(r"<[a-z]+ [^>]*>", card):
+        for group in re.findall(r'class="([^"]+)"', tag):
+            classes.update(group.split())
+    block = _block()
+    classes.update(re.findall(r"className = '([a-z-]+)", block))
+    conflicts = []
+    for sel, body in rules:
+        used = set(re.findall(r"\.([A-Za-z][\w-]*)", sel))
+        if not used & classes or "[hidden]" in sel:
+            continue
+        m = re.search(r"display:\s*([^;]+)", body)
+        # an !important display other than none would beat the hidden rule
+        # (a print rule hiding shared buttons with none is no conflict)
+        if m and "!important" in m.group(1) and not m.group(1).strip().startswith("none"):
+            conflicts.append(sel)
+    assert conflicts == [], conflicts
+    # the conflict that caused the defect is real (so the rule above is needed)
+    assert any(sel == ".hf-stepup" and "display: flex" in body for sel, body in rules)
+
+
+def test_alerts_are_role_alert_and_the_google_options():
+    card = _card_html()
+    assert '<p id="hf-confirm-alert" class="hf-alert" role="alert" hidden></p>' in card
+    assert '<p id="hf-stepup-alert" class="hf-alert" role="alert" hidden></p>' in card
+    block = _block()
+    assert "p.setAttribute('role', 'alert');" in block
+    assert "if (req.account) gisConfig.login_hint = req.account;" in block
+    assert "locale: dashLang === 'sk' ? 'sk' : 'en'" in block
+    assert "Potvrdenie platí len z účtu ' + a + '. Skúste to znova a vyberte tento účet." in block
+    assert "only counts from the account ' + a + '. Try again and choose that account." in block
+    assert "innerHTML" not in block
+
+
+_FAKE_DOM = r"""
+function El(tag, id) {
+  this.tagName = tag.toUpperCase(); this.id = id || ''; this.children = [];
+  this.attrs = {}; this.className = ''; this._text = ''; this.hidden = false;
+  this.disabled = false; this.value = ''; this.type = '';
+}
+El.prototype.appendChild = function (c) { this.children.push(c); return c; };
+El.prototype.removeChild = function (c) { this.children.splice(this.children.indexOf(c), 1); };
+Object.defineProperty(El.prototype, 'firstChild', {
+  get: function () { return this.children[0] || null; }
+});
+El.prototype.setAttribute = function (k, v) { this.attrs[k] = String(v); };
+El.prototype.getAttribute = function (k) { return k in this.attrs ? this.attrs[k] : null; };
+El.prototype.removeAttribute = function (k) { delete this.attrs[k]; };
+Object.defineProperty(El.prototype, 'textContent', {
+  get: function () {
+    return this._text + this.children.map(function (c) { return c.textContent; }).join('');
+  },
+  set: function (v) { this._text = String(v); this.children = []; }
+});
+var ids = {};
+['hf-confirm-card', 'hf-confirm-list', 'hf-confirm-more', 'hf-confirm-alert', 'hf-stepup',
+ 'hf-stepup-button', 'hf-stepup-what', 'hf-stepup-alert', 'hf-confirm-status'
+].forEach(function (id) { ids[id] = new El('div', id); ids[id].hidden = true; });
+ids['hf-confirm-list'].hidden = false; ids['hf-stepup-button'].hidden = false;
+ids['hf-stepup-what'].hidden = false;
+var document = { createElement: function (t) { return new El(t); },
+  getElementById: function (id) { return ids[id] || null; } };
+var dashLang = 'sk', isAdminMode = false, isSharedMode = false, DEMO = false;
+var currentPatientId = 'pid-a';
+var timers = 0, loggedOut = 0;
+var setTimeout = function () { timers += 1; return timers; };
+var clearTimeout = function () {};
+function clearEl(el) { while (el.firstChild) el.removeChild(el.firstChild); }
+function memberDay(v) { return String(v || ''); }
+function logout() { loggedOut += 1; }
+var gis = { init: [], buttons: [] };
+var google = { accounts: { id: {
+  initialize: function (c) { gis.init.push(c); },
+  renderButton: function (host, o) { gis.buttons.push(o); host.appendChild(new El('button')); }
+} } };
+var pending = { items: [], omitted: 0 };
+var calls = [], answers = {};
+async function apiFetch(url) {
+  calls.push(['GET', url]);
+  return JSON.parse(JSON.stringify(pending));
+}
+async function fetch(url, opts) {
+  var sentBody = opts && opts.body ? JSON.parse(opts.body) : null;
+  calls.push([(opts && opts.method) || 'GET', url, sentBody]);
+  if (url === '/dashboard/config') {
+    return { ok: true, status: 200,
+      json: async function () { return { client_id: 'synthetic-client' }; } };
+  }
+  var a = (answers[url] || []).shift() || { status: 500, body: {} };
+  return { ok: a.status < 400, status: a.status, json: async function () { return a.body; } };
+}
+function dump(e) { return { tag: e.tagName, id: e.id, cls: e.className, text: e.textContent,
+  hidden: e.hidden, attrs: e.attrs, children: e.children.map(dump) }; }
+function out() {
+  var o = { gis: { init: gis.init.map(function (c) {
+      return { login_hint: c.login_hint, nonce: c.nonce, ux_mode: c.ux_mode,
+        auto_select: c.auto_select,
+        client_id: c.client_id, has_callback: typeof c.callback === 'function' }; }),
+    buttons: gis.buttons }, calls: calls, loggedOut: loggedOut,
+    hfStepUpRequest: !!hfStepUpRequest };
+  Object.keys(ids).forEach(function (k) { o[k] = dump(ids[k]); });
+  return o;
+}
+"""
+
+ITEM = {
+    "statement_id": "00000000-0000-4000-8000-00000a1562aa",
+    "kind": "lab_result",
+    "code": "HGB",
+    "label": {"sk": "Hemoglobín", "en": "Haemoglobin"},
+    "value_num": 131,
+    "unit": "g/L",
+    "date": "2027-06-20",
+    "saved_day": "2027-06-21",
+    "client_kind": "claude",
+    "version": 1,
+    "flags": [],
+}
+ACCOUNT = "owner-1562@example.com"
+needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+
+
+def _run_card(script: str) -> dict:
+    start = JS.index("    function setI18n(el, sk, en) {")
+    set_i18n = JS[start : JS.index("\n    }\n", start) + 7]
+    src = _FAKE_DOM + textwrap.dedent(set_i18n) + textwrap.dedent(_block())
+    src += "\n(async function () {\n" + script
+    src += "\nprocess.stdout.write(JSON.stringify(out()));\n})();"
+    res = subprocess.run(["node", "-e", src], capture_output=True, text=True, timeout=20)
+    assert res.returncode == 0, res.stderr
+    return json.loads(res.stdout)
+
+
+def _start(lang: str = "sk", account: str = ACCOUNT) -> str:
+    step = {"status": 200, "body": {"nonce": "v1.1.abc", "expires_in": 300, "account": account}}
+    return (
+        f"dashLang = {json.dumps(lang)};\n"
+        f"pending = {json.dumps({'items': [ITEM], 'omitted': 0})};\n"
+        "await loadHealthFactsCard();\n"
+        f"answers['/api/health-facts/step-up'] = [{json.dumps(step)}];\n"
+    )
+
+
+def _texts(node: dict, cls: str) -> list[str]:
+    found = [node["text"]] if node["cls"] == cls and not node["hidden"] else []
+    for c in node["children"]:
+        found += _texts(c, cls)
+    return found
+
+
+@needs_node
+def test_the_identity_box_is_hidden_until_a_decision():
+    tree = _run_card(_start())
+    assert tree["hf-confirm-card"]["hidden"] is False
+    assert tree["hf-stepup"]["hidden"] is True and tree["gis"]["init"] == []
+    row = tree["hf-confirm-list"]["children"][0]
+    assert row["attrs"]["data-statement"] == ITEM["statement_id"]
+
+
+@needs_node
+@pytest.mark.parametrize(("lang", "locale"), [("sk", "sk"), ("en", "en")])
+def test_step_up_passes_the_session_account_and_the_page_language(lang, locale):
+    tree = _run_card(
+        _start(lang) + f"await hfAsk({json.dumps(ITEM['statement_id'])}, 'confirm', null);"
+    )
+    (init,) = tree["gis"]["init"]
+    assert init == {
+        "login_hint": ACCOUNT,
+        "nonce": "v1.1.abc",
+        "ux_mode": "popup",
+        "auto_select": False,
+        "client_id": "synthetic-client",
+        "has_callback": True,
+    }
+    (button,) = tree["gis"]["buttons"]
+    assert button["locale"] == locale and button["text"] == "continue_with"
+    assert tree["hf-stepup"]["hidden"] is False
+
+
+@needs_node
+def test_no_account_in_the_answer_means_no_login_hint():
+    tree = _run_card(
+        _start(account="") + f"await hfAsk({json.dumps(ITEM['statement_id'])}, 'confirm', null);"
+    )
+    assert "login_hint" not in tree["gis"]["init"][0]
+
+
+@needs_node
+def test_another_account_keeps_the_box_open_with_a_named_alert():
+    script = (
+        _start()
+        + f"""
+await hfAsk({json.dumps(ITEM["statement_id"])}, 'confirm', null);
+answers['/api/health-facts/confirm'] = [{{status: 401, body: {{error: 'step_up_other_account'}}}}];
+hfStepUpCredential({{credential: 'synthetic.wrong.token'}});
+await new Promise(function (r) {{ setImmediate(r); }});
+await new Promise(function (r) {{ setImmediate(r); }});
+"""
+    )
+    tree = _run_card(script)
+    alert = tree["hf-stepup-alert"]
+    assert alert["hidden"] is False
+    assert alert["text"] == (
+        "Prihlásili ste sa iným účtom Google. Potvrdenie platí len z účtu "
+        f"{ACCOUNT}. Skúste to znova a vyberte tento účet."
+    )
+    assert alert["attrs"]["data-en"] == (
+        "You signed in with another Google account. The confirmation only counts from the "
+        f"account {ACCOUNT}. Try again and choose that account."
+    )
+    # the box, its button and the pending decision stay: a retry needs no new nonce
+    assert tree["hf-stepup"]["hidden"] is False and tree["hfStepUpRequest"] is True
+    assert len(tree["hf-stepup-button"]["children"]) == 1
+    assert [c[1] for c in tree["calls"]].count("/api/health-facts/step-up") == 1
+    assert len(tree["hf-confirm-list"]["children"]) == 1
+
+
+@needs_node
+def test_retry_with_the_right_account_confirms_and_the_card_says_so():
+    script = (
+        _start()
+        + f"""
+await hfAsk({json.dumps(ITEM["statement_id"])}, 'confirm', null);
+answers['/api/health-facts/confirm'] = [
+  {{status: 401, body: {{error: 'step_up_other_account'}}}},
+  {{status: 200, body: {{result: 'confirmed'}}}}];
+hfStepUpCredential({{credential: 'synthetic.wrong.token'}});
+await new Promise(function (r) {{ setImmediate(r); }});
+await new Promise(function (r) {{ setImmediate(r); }});
+pending = {{items: [], omitted: 0}};
+hfStepUpCredential({{credential: 'synthetic.right.token'}});
+for (var i = 0; i < 6; i++) await new Promise(function (r) {{ setImmediate(r); }});
+"""
+    )
+    tree = _run_card(script)
+    sent = [c[2] for c in tree["calls"] if c[1] == "/api/health-facts/confirm"]
+    assert [b["id_token"] for b in sent] == ["synthetic.wrong.token", "synthetic.right.token"]
+    assert all("nonce" not in b for b in sent)
+    # the item left the list; the card stays to say what happened
+    assert tree["hf-confirm-list"]["children"] == []
+    assert tree["hf-confirm-card"]["hidden"] is False
+    status = tree["hf-confirm-status"]
+    assert status["hidden"] is False
+    assert status["text"] == "Uložené: povedané v rozhovore, potvrdené vami."
+    assert status["attrs"]["data-en"] == "Saved: said in a conversation, confirmed by you."
+    assert tree["hf-stepup"]["hidden"] is True and tree["hf-stepup-alert"]["hidden"] is True
+    assert tree["hfStepUpRequest"] is False
+
+
+@needs_node
+@pytest.mark.parametrize(
+    ("code", "status", "text"),
+    [
+        (
+            "step_up_required",
+            401,
+            "Overenie cez Google neprešlo. Nič sa neuložilo. Skúste to znova.",
+        ),
+        ("step_up_unavailable", 503, "Google teraz nevieme overiť. Skúste to o chvíľu."),
+        ("", 500, "Nepodarilo sa to uložiť."),
+    ],
+)
+def test_a_refusal_is_a_persistent_alert_in_the_items_row(code, status, text):
+    script = (
+        _start()
+        + f"""
+await hfAsk({json.dumps(ITEM["statement_id"])}, 'confirm', null);
+answers['/api/health-facts/confirm'] = [{{status: {status}, body: {{error: {json.dumps(code)}}}}}];
+hfStepUpCredential({{credential: 'synthetic.some.token'}});
+for (var i = 0; i < 6; i++) await new Promise(function (r) {{ setImmediate(r); }});
+await loadHealthFactsCard();  // the 60 s refresh: the alert survives a re-render
+"""
+    )
+    tree = _run_card(script)
+    (row,) = tree["hf-confirm-list"]["children"]
+    alerts = [c for c in row["children"] if c["cls"] == "hf-alert"]
+    assert len(alerts) == 1 and alerts[0]["text"] == text
+    assert alerts[0]["attrs"]["role"] == "alert"
+    assert "data-en" in alerts[0]["attrs"] and alerts[0]["tag"] == "P"
+    assert tree["hf-stepup"]["hidden"] is True and tree["hf-confirm-status"]["hidden"] is True
+    assert tree["hf-confirm-alert"]["hidden"] is True
+
+
+@needs_node
+def test_the_next_action_clears_the_alert():
+    sid = json.dumps(ITEM["statement_id"])
+    script = (
+        _start()
+        + f"""
+await hfAsk({sid}, 'confirm', null);
+answers['/api/health-facts/confirm'] = [{{status: 401, body: {{error: 'step_up_required'}}}}];
+hfStepUpCredential({{credential: 'synthetic.some.token'}});
+for (var i = 0; i < 6; i++) await new Promise(function (r) {{ setImmediate(r); }});
+answers['/api/health-facts/step-up'] = [{{status: 200,
+  body: {{nonce: 'v1.2.def', expires_in: 300, account: {json.dumps(ACCOUNT)}}}}}];
+await hfAsk({sid}, 'dismiss', null);
+"""
+    )
+    tree = _run_card(script)
+    (row,) = tree["hf-confirm-list"]["children"]
+    assert [c for c in row["children"] if c["cls"] == "hf-alert"] == []
+    assert tree["hf-stepup"]["hidden"] is False and len(tree["gis"]["init"]) == 2
+
+
+@needs_node
+def test_an_alert_for_an_item_that_left_the_list_uses_the_card_alert():
+    script = (
+        _start()
+        + f"""
+await hfAsk({json.dumps(ITEM["statement_id"])}, 'confirm', null);
+answers['/api/health-facts/confirm'] = [{{status: 409, body: {{error: 'already_decided'}}}}];
+pending = {{items: [], omitted: 0}};
+hfStepUpCredential({{credential: 'synthetic.some.token'}});
+for (var i = 0; i < 6; i++) await new Promise(function (r) {{ setImmediate(r); }});
+"""
+    )
+    tree = _run_card(script)
+    assert tree["hf-confirm-card"]["hidden"] is False
+    assert tree["hf-confirm-alert"]["hidden"] is False
+    assert tree["hf-confirm-alert"]["text"] == "O tejto položke už je rozhodnuté."

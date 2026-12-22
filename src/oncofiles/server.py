@@ -11842,7 +11842,9 @@ async def api_health_facts_step_up(request: Request) -> JSONResponse:
     version, correction: a bad correction is refused here, before any Google
     window opens). Answer ``{nonce, expires_in}``: an HMAC over the session
     tid, patient, statement, action, stored version, the corrections' digest
-    and an expiry at most five minutes ahead (``step_up.make_nonce``).
+    and an expiry at most five minutes ahead (``step_up.make_nonce``), plus
+    ``account``: the caller's OWN session address, which the page passes to
+    Google as ``login_hint`` and names when another account answered.
     Without ``HOLDING_STORE_SECRET`` 503 ``step_up_unavailable``. Nothing is
     written. The fresh sign-in it leads to proves a Google sign-in of this
     account in this browser for this one decision, not that a person is at
@@ -11876,7 +11878,12 @@ async def api_health_facts_step_up(request: Request) -> JSONResponse:
     except step_up.KeyUnavailableError:
         return JSONResponse({"error": step_up.UNAVAILABLE}, status_code=503, headers=no_store)
     return JSONResponse(
-        {"nonce": nonce, "expires_in": step_up.MAX_AGE_S, "version": prepared.version},
+        {
+            "nonce": nonce,
+            "expires_in": step_up.MAX_AGE_S,
+            "version": prepared.version,
+            "account": _get_dashboard_email(request) or "",
+        },
         headers=no_store,
     )
 
@@ -11896,8 +11903,13 @@ async def api_health_facts_confirm(request: Request) -> JSONResponse:
     (same canonical e-mail; the same Google ``sub`` when the session carries
     one) and carry the nonce of exactly THIS decision in this session
     (step one), never used before; else 401 ``step_up_required`` and nothing
-    is written. What that proves: a fresh Google sign-in of this account in
-    this browser for this one decision; not that a person is at the keyboard
+    is written. One refusal has its own code, 401 ``step_up_other_account``: a
+    token that is fresh and carries this decision's nonce but belongs to
+    another Google account than the session's (it tells the caller only what
+    they did; the other address is never echoed; the nonce is not consumed, so
+    a retry with the right account passes within its lifetime). What that
+    proves: a fresh Google sign-in of this account in this browser for this
+    one decision; not that a person is at the keyboard
     against software that controls the whole browser. Then
     ``chat_store.set_confirmation`` with channel ``dashboard``. A foreign or
     unknown statement = the one ``_patient_not_found()``. One
