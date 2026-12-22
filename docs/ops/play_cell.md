@@ -1,8 +1,14 @@
-# Play cell: anonymous read-only demo MCP (infra proposal)
+# Play cell: anonymous read-only demo MCP
 
-Status: proposal for the infra session (it owns containers, networks, DNS and the RUNBOOK). Part of epic #1386,
-stage 1. The in-repo part (`src/oncofiles/cells.py`, `src/oncofiles/play_server.py`) is OFF unless a process is
-started with `ONCOFILES_CELL=play`; production is unchanged.
+Status: **live** at `https://demo.oncofiles.com/mcp` (checked 2026-12-21: `/health` answers `cell: play`, an
+anonymous `initialize` and `tools/list` answer, reads return the one invented patient, tools that write are
+refused with a read-only error). Part of epic #1386, stage 1. This file began as the proposal for the infra session, which owns
+containers, networks, DNS and the RUNBOOK; it stays the in-repo description of what the demo must be, and host
+details stay in the RUNBOOK. The in-repo part (`src/oncofiles/cells.py`, `src/oncofiles/play_server.py`) is OFF
+unless a process is started with `ONCOFILES_CELL=play`; production is unchanged.
+
+Where people and agents find it (#1588): the builder docs (`/docs/builders`, section "Try it without signing in",
+with a tested curl example), `/llms.txt` and `/llms-sk.txt`, and the README.
 
 ## What runs
 
@@ -14,7 +20,8 @@ started with `ONCOFILES_CELL=play`; production is unchanged.
 - Host `demo.oncofiles.com`, path `/mcp` (streamable HTTP) and `/health`. Every other path answers 404.
   Its own host on purpose: on `oncofiles.com` it would receive the dashboard session cookie and sit under the
   production OAuth discovery, and production must keep answering 401 to an anonymous `initialize`.
-- Not listed in the MCP registry or a connector directory; linked from the builder docs and `llms.txt` only.
+- Not listed in the MCP registry or a connector directory; named in the builder docs, both `llms` files and the
+  README only (as text: the host is never a resource a page loads, so no CSP names it).
 
 ## Environment (only these)
 

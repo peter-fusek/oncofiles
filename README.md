@@ -105,6 +105,10 @@ MCP_PORT=8080
 MCP_BEARER_TOKEN=...
 ```
 
+### Try the demo server (no sign-in)
+
+`https://demo.oncofiles.com/mcp` is a public, read-only demo of the same MCP server with one invented patient: every name, value and date in it is made up. It needs no account: `claude mcp add --transport http oncofiles-demo https://demo.oncofiles.com/mcp`, or plain curl. Read tools answer; tools that write are refused with a read-only error. Curl example and the step to your own records: **[docs/builders.md](docs/builders.md#try-it-without-signing-in)**.
+
 ### Connect to Claude Desktop
 
 The hosted server is a remote connector: add `https://oncofiles.com/mcp` as a custom connector in Claude.ai (it then also works in the Claude desktop and mobile apps) or in Claude Code. Sign in with Google. Step-by-step setup and troubleshooting: **[docs/connectors.md](docs/connectors.md)**.

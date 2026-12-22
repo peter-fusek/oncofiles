@@ -13,6 +13,12 @@ Mode" under "Settings, Connectors, Advanced", "Project Settings").
 
 Only menu names the dashboard modal already states are used; third-party app
 menus are never invented here. Change the modal and this module together.
+
+The public demo MCP server (#1411, #1588) is named here too
+(:data:`DEMO_MCP_URL`, :func:`demo_llms_lines`): the builder docs
+(``builders_docs.py``) and both llms files take the address, the Claude Code
+command and the facts from this module. The demo host is only ever text or a
+link, never a resource a page loads, so it is in no CSP.
 """
 
 from __future__ import annotations
@@ -25,6 +31,23 @@ SK_MCP_URL = "https://zdravomat.sk/mcp"
 # Claude Code signs in through /mcp (OAuth).
 CLAUDE_CODE_CMD = f"claude mcp add --transport http oncofiles {MCP_URL}"
 SK_CLAUDE_CODE_CMD = f"claude mcp add --transport http zdravomat {SK_MCP_URL}"
+
+# The public demo: anonymous, read-only, ONE invented patient (the play cell,
+# #1411). No sign-in follows the Claude Code command.
+DEMO_MCP_URL = "https://demo.oncofiles.com/mcp"
+DEMO_CLAUDE_CODE_CMD = f"claude mcp add --transport http oncofiles-demo {DEMO_MCP_URL}"
+DEMO_READ_ONLY_CODE = "demo_read_only"
+# Headers of the streamable HTTP transport (with ``Accept: application/json``
+# alone the server answers 406).
+MCP_HEADERS = ("Content-Type: application/json", "Accept: application/json, text/event-stream")
+# Read tools named as examples wherever the demo is described.
+DEMO_EXAMPLE_TOOLS = (
+    "patient_overview",
+    "fact_series",
+    "timeline",
+    "dashboard_feed",
+    "search_documents",
+)
 
 # Claude.ai custom connector (dashboard modal, Claude.ai tab).
 CLAUDE_AI_PATH = {"en": "Settings → Connectors", "sk": "Settings (Nastavenia) → Connectors"}
@@ -73,6 +96,46 @@ def llms_lines(lang: str) -> list[str]:
         "- ChatGPT (coming soon, the connection is not re-verified yet; planned steps):",
         f"  {CHATGPT_PATH['en']} → turn on {CHATGPT_TOGGLE};",
         "  Create, MCP server URL as above, Authentication: OAuth, sign in with Google.",
+    ]
+
+
+def demo_llms_lines(lang: str) -> list[str]:
+    """The "try without sign-in" block of /llms.txt (``en``) and /llms-sk.txt (``sk``).
+
+    Says only what the builder docs say (``builders_docs.py``)."""
+    tools = ", ".join(DEMO_EXAMPLE_TOOLS)
+    if lang == "sk":
+        return [
+            f"- Ukážkový MCP server bez prihlásenia a bez účtu: {DEMO_MCP_URL}",
+            "  (streamable-http). Je v ňom jedna vymyslená pacientka: všetky mená, hodnoty",
+            "  a dátumy sú vymyslené (z roku 2027). Je len na čítanie a nič neukladá.",
+            "- Odpovedá na initialize, tools/list a na nástroje na čítanie, napríklad",
+            f"  {tools}.",
+            "  Nástroje, ktoré zapisujú, odmietne chybou, že ukážka je len na čítanie",
+            f"  ({DEMO_READ_ONLY_CODE}); nič sa nezmení.",
+            f"- Hlavičky požiadavky: {MCP_HEADERS[0]}",
+            f"  a {MCP_HEADERS[1]}. Každá požiadavka je samostatná.",
+            f"- Claude Code: {DEMO_CLAUDE_CODE_CMD}",
+            f"- Skutočné záznamy: {SK_MCP_URL} (po anglicky {MCP_URL}).",
+            "  Tam bez prihlásenia odpovie len tools/list; initialize a každé volanie nástroja",
+            "  vyžadujú prihlásenie (cez Google so stránkou súhlasu, alebo prístupový token).",
+            "- Príklad cez curl a podrobnosti: https://zdravomat.sk/dokumentacia/pre-tvorcov.md",
+        ]
+    return [
+        f"- Demo MCP server, no sign-in and no account: {DEMO_MCP_URL}",
+        "  (streamable-http). It holds one invented patient: every name, value and date",
+        "  in it is made up (dated 2027). It is read-only and stores nothing.",
+        "- It answers initialize, tools/list and read tools such as",
+        f"  {tools}.",
+        f"  Tools that write are refused with a read-only error ({DEMO_READ_ONLY_CODE});",
+        "  nothing changes.",
+        f"- Request headers: {MCP_HEADERS[0]}",
+        f"  and {MCP_HEADERS[1]}. Each request stands alone.",
+        f"- Claude Code: {DEMO_CLAUDE_CODE_CMD}",
+        f"- Real records: {MCP_URL} (Slovak: {SK_MCP_URL}).",
+        "  There only tools/list answers without sign-in; initialize and every tool call",
+        "  need sign-in (Google sign-in with a consent page, or an access token).",
+        "- Curl example and details: https://oncofiles.com/docs/builders.md",
     ]
 
 
