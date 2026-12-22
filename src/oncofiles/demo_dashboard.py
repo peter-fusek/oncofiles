@@ -576,6 +576,7 @@ def _detail(row: dict, summary: tuple[str, str], pages: list[tuple[str, str]]) -
             {"page_number": n, "text": sk, "text_en": en, "char_count": len(sk)}
             for n, (sk, en) in enumerate(pages, 1)
         ],
+        "values_state": "done",  # the automatic extraction read the values (#1137)
     }
 
 

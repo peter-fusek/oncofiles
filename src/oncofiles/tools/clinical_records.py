@@ -68,22 +68,20 @@ async def add_clinical_record(
 ) -> str:
     """Insert a canonical clinical fact (#450 Phase 1).
 
-    Use this for any structured clinical data you want queryable + audited:
+    Stores structured clinical data, queryable and audited:
     labs (param='CEA', value_num=5.2), biomarkers (param='KRAS', value_text='G12S'),
     findings, medications, procedures, etc. Every insert generates a matching
     audit row so the caregiver can see who recorded what and when.
-    Not for facts the person said in this conversation (a weight, a blood
-    pressure, a lab value, a medication): when health_facts_save is among your
-    tools, those go through it, and this tool is not a fallback for an item
-    health_facts_save did not accept (follow that receipt's hint or ask the
-    person instead). A record added here does not appear on the person's
-    confirmation card.
+    Facts the person stated in a conversation (a weight, a blood pressure, a
+    lab value, a medication) are stored by health_facts_save where that tool
+    is available; this tool does not take an item health_facts_save refused.
+    A record added here does not appear on the person's confirmation card.
 
     A record added here is stored as ``unverified`` with
     ``method = "assistant"`` (entered by the assistant, not checked against a
-    document). Only the person can confirm it, in their dashboard: do not
-    offer to mark it as verified, ``verify_fact`` answers
-    ``human_approval_required`` for a record an assistant entered. Who entered
+    document). Only the person can confirm it, in their dashboard:
+    ``verify_fact`` answers ``human_approval_required`` for a record an
+    assistant entered. Who entered
     it is taken from the verified connection, not from ``source``,
     ``created_by`` or ``caller_identity``, which are kept as given.
 
@@ -350,8 +348,7 @@ async def update_clinical_record(
     Every update writes an audit row with the before/after snapshots and the
     list of changed field names, so the caregiver or an AI client can later
     inspect who changed what and why. Fields not passed (left as None) are
-    untouched; pass an explicit value to clear a field is not supported here
-    — use the DB layer if you need that edge case.
+    untouched; clearing a field is not supported.
 
     Facts read from a document or already checked (verification machine /
     verified / corrected, or written by an extractor) are not edited in place

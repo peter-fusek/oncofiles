@@ -2742,11 +2742,18 @@ class _OncofilesMCP(FastMCP):
         return app
 
 
+from oncofiles import server_info as _server_info  # noqa: E402
+
+# #1256: serverInfo names the app version (never the library's), the website
+# and absolute icon URLs; the Zdravomat host gets its own (sk_connector)
 mcp = _OncofilesMCP(
     "Oncofiles",
     instructions=_MCP_INSTRUCTIONS,
     lifespan=lifespan,
     auth=auth,
+    version=_server_info.version(),
+    website_url=_server_info.en_base(),
+    icons=_server_info.icons(_server_info.en_base()),
 )
 # #1560: the HEALTH FACTS section of the instructions, only while its switch is
 # on (installed first, so the Zdravomat branding below wraps it)
@@ -6657,6 +6664,20 @@ async def api_doc_detail(request: Request) -> JSONResponse:
             except Exception as exc:
                 logger.warning("doc-detail: exercise links failed (%s)", type(exc).__name__)
 
+        # what the automatic post-filing extraction (#1137) made of the values:
+        # a code only; "gave_up" gets one plain line in the detail
+        # (never ``from oncofiles import auto_extract_loop`` here: the name is the
+        # lifespan's loop function, which the #734 job walker follows)
+        from oncofiles.auto_extract_loop import values_state as auto_values_state
+
+        try:
+            values_state = auto_values_state(
+                await db.auto_extract_states(patient_id=patient_id, document_id=doc_id)
+            )
+        except Exception as exc:
+            logger.warning("doc-detail: values state failed (%s)", type(exc).__name__)
+            values_state = "none"
+
         await _note_dashboard_usage(request, db, patient_id, "doc_detail_open")  # #709
         return JSONResponse(
             {
@@ -6681,6 +6702,7 @@ async def api_doc_detail(request: Request) -> JSONResponse:
                 "structured_metadata": structured_metadata,
                 "pages": pages,
                 "exercises": exercise_links,
+                "values_state": values_state,
             }
         )
     except Exception:
@@ -13645,6 +13667,9 @@ class MCPAuthorizeEmailCaptureMiddleware:
             await self.app(forward, empty_receive, send)
 
 
+from oncofiles.server_info import SERVER_ICON_PATHS as _SERVER_ICON_PATHS  # noqa: E402
+
+
 class SecurityHeadersMiddleware:
     """Add baseline security headers to every HTTP response.
 
@@ -13694,9 +13719,18 @@ class SecurityHeadersMiddleware:
                         csp = _ERROR_CSP
                     if csp:
                         headers.append((b"content-security-policy", csp.encode("latin-1")))
+                # #1256: the serverInfo / server.json icons are fetched by the
+                # connector directories from another origin: cross-origin CORP
+                # on exactly those paths, nothing else.
+                if (
+                    path in _SERVER_ICON_PATHS
+                    and status < 400
+                    and "cross-origin-resource-policy" not in existing
+                ):
+                    headers.append((b"cross-origin-resource-policy", b"cross-origin"))
                 # COOP / CORP on HTML documents only: images, og cards, mail
-                # assets, icons and atlas media never get CORP, so other sites
-                # and webmail clients can still load them.
+                # assets and atlas media never get CORP, so other sites and
+                # webmail clients can still load them.
                 if is_html:
                     coop = _coop_for_path(path, query)
                     if coop and "cross-origin-opener-policy" not in existing:

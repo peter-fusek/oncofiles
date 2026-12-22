@@ -5771,6 +5771,18 @@ def _auto_code(text: str | None) -> str:
     return code or "unknown"
 
 
+MODEL_UNAVAILABLE = "model_unavailable"  # result code of a model outage (no attempt)
+
+
+def _auto_outage(entry: dict) -> bool:
+    """Was every failed model call of this document a model outage
+    (``llm_extract_call.model_unavailable``: unreachable, timeout, lane busy,
+    HTTP 5xx), so the document itself was never really tried?"""
+    diags = [v for v in (entry.get("page_diagnostics") or {}).values()
+             if isinstance(v, dict) and v.get("error_kind")]  # fmt: skip
+    return bool(diags) and all(v.get("model_unavailable") is True for v in diags)
+
+
 def _auto_outcome(entry: dict | None, job: dict) -> tuple[str, str] | None:
     """(state, code) of one document after a job; None = not attempted (stopping)."""
     if entry is None:
@@ -5781,7 +5793,7 @@ def _auto_outcome(entry: dict | None, job: dict) -> tuple[str, str] | None:
     if result == "skipped" and error == "stopping":
         return None
     if result == "skipped" and _auto_code(error) == "page_not_assessed":
-        return "failed", "page_not_assessed"
+        return "failed", MODEL_UNAVAILABLE if _auto_outage(entry) else "page_not_assessed"
     if result == "skipped":
         return "skipped", _auto_code(entry.get("reason") or error)
     return "failed", _auto_code(error or result)
@@ -5856,12 +5868,17 @@ async def _auto_record(db, pid: str, docs: list[dict], stage: str, job: dict, co
         state, code = outcome
         before = (await db.auto_extract_states(patient_id=pid, document_id=d["id"])).get(stage)
         tries = int((before or {}).get("attempts") or 0)
+        outage = code == MODEL_UNAVAILABLE
         await db.record_auto_extract(
             patient_id=pid, document_id=d["id"], stage=stage, state=state, result_code=code,
             extractor_version=job.get("version"),
             next_attempt_at=ax.next_attempt_at(tries, now) if state == "failed" else None,
+            count_attempt=not outage,  # a model outage is not the document's attempt
         )  # fmt: skip
-        counts[f"{stage}_{state}"] += 1
+        if outage:
+            counts[MODEL_UNAVAILABLE] += 1
+        else:
+            counts[f"{stage}_{state}"] += 1
         logger.info("auto_extract %s doc %s %s: %s/%s", pid[:8], d["id"], stage, state, code)
 
 
@@ -5888,7 +5905,8 @@ async def _auto_ready_patients(db, plan: list, counts) -> list[tuple[str, list[d
 async def _auto_patient(db, pid: str, picked: list[dict], *, pre_store: str, parallel: int,
                         now: datetime, counts) -> bool:  # fmt: skip
     """One patient of a pass: a lab job, then a clinical job, for the picked
-    documents still due. False when the pass must stop (shutdown)."""
+    documents still due. False when the pass must stop (shutdown, or the local
+    model was unavailable)."""
     from oncofiles import auto_extract_loop as ax
     from oncofiles import config
     from oncofiles.curated import llm_lanes
@@ -5917,7 +5935,11 @@ async def _auto_patient(db, pid: str, picked: list[dict], *, pre_store: str, par
             counts[f"deferred_{reason}"] += 1
             return True
         job = await _auto_job(db, pid, todo, stage, pre_store=pre_store, parallel=parallel)
+        outages_before = counts[MODEL_UNAVAILABLE]
         await _auto_record(db, pid, todo, stage, job, counts)
+        if counts[MODEL_UNAVAILABLE] > outages_before:  # the model is down: try again later
+            counts["stopped_model_unavailable"] += 1
+            return False
     return True
 
 
@@ -5961,6 +5983,10 @@ async def auto_extract_pass(db) -> Counter:
         max_attempts=ax.MAX_ATTEMPTS, patient_ids=patient_ids,
     )  # fmt: skip
     counts["candidates"] = len(rows)
+    # documents whose stage gave up (out of attempts): counted every pass, so
+    # the operator sees them on /readiness (they are never candidates again)
+    for stage, n in (await db.auto_extract_gave_up_counts(max_attempts=ax.MAX_ATTEMPTS)).items():
+        counts[f"gave_up_{stage}"] = n
     if not rows:
         return counts
     plan = ax.plan(rows, now=now, active_onboarding=_onboarding_active, onboarding=set(_onboarding))
@@ -8937,8 +8963,8 @@ async def curated_folder_status(ctx: Context, patient_slug: str | None = None) -
     """Status and report of the latest curated-folder run for a patient (#562).
 
     The numbers inside ``run`` (files waiting, filed, held for review) are a
-    snapshot taken when that run ended: ``as_of`` is that time (UTC), so say
-    "as of ..." when quoting them. ``live``, when present, is newer: the number
+    snapshot taken when that run ended: ``as_of`` is that time (UTC), and the
+    numbers are as of that time. ``live``, when present, is newer: the number
     of inbox files the next automatic run would process (``pending_inbox_count``)
     as seen by the server's last folder probe at ``live.as_of`` (UTC). It is
     absent until the server has probed the folder since its last restart.
