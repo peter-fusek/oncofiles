@@ -37,7 +37,9 @@ from oncofiles.server import (
 
 SRC = Path(__file__).parent.parent / "src" / "oncofiles"
 ATLAS_DIR = SRC / "atlas"
-LANDING = (SRC / "landing.html").read_text(encoding="utf-8")
+from tests import site_source  # noqa: E402  (landing-v2: the shipped site)
+
+LANDING = site_source.landing()
 SK_PATH = "/pouzitie/pohybovy-atlas"
 EN_PATH = "/use-cases/movement-atlas"
 
@@ -73,8 +75,12 @@ async def _send(response, headers: list[tuple[bytes, bytes]] | None = None):
 
 
 def _section(section_id: str) -> str:
-    start = LANDING.index(f'<section class="block" id="{section_id}">')
-    return LANDING[start : LANDING.index("</section>", start)]
+    """landing-v2: the atlas section lives on /use-cases (home keeps a card);
+    the short FAQ stays on home."""
+    html = site_source.page("use_cases") if section_id == "atlas" else LANDING
+    start = html.index(f'id="{section_id}"')
+    start = html.rindex("<section", 0, start)
+    return html[start : html.index("\n      </section>", start)]
 
 
 class _LooseText(HTMLParser):
@@ -551,7 +557,12 @@ def test_landing_video_markup_and_language_switch():
     block = _section("atlas")
     assert block.count("<video") == 1
     video = re.search(r"<video\b[^>]*>", block).group(0)
-    for attr in ("controls", "muted", "playsinline", 'preload="metadata"'):
+    for attr in (
+        "controls",
+        "muted",
+        "playsinline",
+        'preload="none"',
+    ):  # spec: no video weight up front
         assert attr in video, attr
     # Playback is script-driven (so reduced motion can be honoured): the
     # markup carries no autoplay and no loop ATTRIBUTE, only the start point.
@@ -571,15 +582,15 @@ def test_landing_video_markup_and_language_switch():
     # the video element itself must not be a data-sk element: applyLang would
     # replace its content with text
     assert not re.search(r"\sdata-sk=", video)
-    script = LANDING[LANDING.rindex("<script>") :]
+    script = site_source.JS  # landing-v2: /site.js
     apply_lang = script[script.index("function applyLang") : script.index("function toggleLang")]
     assert "video[data-' + l + '-src]" in apply_lang and "v.load()" in apply_lang
-    assert "[data-' + l + '-href]" in apply_lang
+    assert "'href'].forEach" in apply_lang and "'data-' + l + '-' + kind" in apply_lang
     assert "<style>" in LANDING and "aspect-ratio: 1 / 1" in LANDING  # no layout shift
 
 
 def _landing_video_script() -> str:
-    script = LANDING[LANDING.rindex("<script>") :]
+    script = site_source.JS
     start = script.index("/* Showcase video (#830)")
     return script[start : script.index("var urlLang", start)]
 
@@ -596,7 +607,7 @@ def test_landing_video_plays_by_script_when_visible_from_the_start_point():
     # not allowed with reduced motion or save-data: no observer, no play()
     assert "var auto = !reduceMotion && !saveData" in js
     assert "conn.saveData" in js
-    assert js.index("if (!auto) return;\n      new IntersectionObserver") > 0
+    assert re.search(r"if \(!auto\) return;\s*new IntersectionObserver", js)
     try_play = js[js.index("function tryPlay") : js.index("v.addEventListener")]
     assert "if (!auto || !visible || userPaused || !v.paused) return;" in try_play
     # a manual pause is respected: only a `pause` we did not cause sets the flag
@@ -616,7 +627,7 @@ def test_landing_video_plays_by_script_when_visible_from_the_start_point():
     # every play() promise is caught: a blocked start or a swap is not an error
     assert js.count("v.play()") == js.count("p.catch(function ()") == 2
     # the reduced-motion flag is the page's one, defined before this block
-    whole = LANDING[LANDING.rindex("<script>") :]
+    whole = site_source.JS
     assert whole.index("var reduceMotion = ") < whole.index("/* Showcase video (#830)")
     assert "prefers-reduced-motion: reduce" in whole
     # set up before the initial applyLang('en'), so the first swap is covered
@@ -643,7 +654,7 @@ def test_landing_faq_and_json_ld_answer_the_oncology_only_question():
     assert 'data-en="Is Oncofiles only for oncology patients?"' in faq
     assert f'data-en-href="{EN_PATH}"' in faq
     blocks = re.findall(
-        r'<script type="application/ld\+json">(.*?)</script>', _load_landing_html(), re.S
+        r'<script type="application/ld\+json"[^>]*>(.*?)</script>', _load_landing_html(), re.S
     )
     items = [item for b in blocks for item in json.loads(b)]
     faq_ld = next(i for i in items if i["@type"] == "FAQPage")
@@ -657,16 +668,18 @@ def test_landing_faq_and_json_ld_answer_the_oncology_only_question():
 
 def test_landing_meta_description_is_not_oncology_only():
     tag = re.search(r'<meta name="description"[^>]*>', LANDING).group(0)
-    assert "aj pre bežné nálezy" in tag and "everyday findings" in tag
-    assert tag.count("aj pre bežné nálezy") == 2  # data-sk and the default content
+    # landing-v2 (spec §2.2): oncology first, everyday findings named too
+    assert "aj bežné nálezy" in tag and "everyday findings" in tag
+    assert tag.index("onkologických pacientov") < tag.index("aj bežné nálezy")
 
 
 def test_nav_links_to_the_chapter_that_holds_the_section():
-    """#849: the bar links the five chapters; the atlas is the third use case."""
+    """landing-v2: the atlas card sits in the home chapter "what you get" and
+    links to /use-cases#atlas; the phone menu and the footer link /use-cases."""
     nav = LANDING[LANDING.index('<nav class="top"') : LANDING.index("</nav>")]
-    assert '<a class="wide" href="#use-cases"' in nav
-    chapter = LANDING[LANDING.index('id="use-cases"') : LANDING.index('id="how-it-works"')]
-    assert '<section class="block" id="atlas">' in chapter
+    assert 'data-en-href="/use-cases"' in nav
+    chapter = LANDING[LANDING.index('id="use-cases"') : LANDING.index('id="trust"')]
+    assert 'id="atlas"' in chapter and 'data-en-href="/use-cases#atlas"' in chapter
 
 
 # ── Sitemap and llms.txt ─────────────────────────────────────────────────
@@ -834,16 +847,15 @@ def test_lead_count_equals_the_entries_in_the_source_list(lang):
 
 def test_landing_titles_put_cancer_patients_first_and_add_healthy_people():
     title = re.search(r"<title[^>]*>([^<]+)</title>", LANDING).group(1)
-    # 2026-12-03: the Slovak page is Zdravomat (the Slovak version of Oncofiles)
-    assert title == "Zdravomat – lekárske správy pre onkologických pacientov aj zdravých"
-    en = "Oncofiles – medical records for cancer patients and healthy people"
+    # landing-v2 (spec §2.2): the title names the task; the description keeps
+    # cancer patients first and adds everyday findings
+    assert title == "Zdravomat – lekárske správy a výsledky krvi na jednom mieste"
+    en = "Oncofiles – medical reports and lab results in one place"
     assert f'data-en="{en}"' in LANDING
-    # the static card stays English; the Slovak twin is swapped in like any META
     assert f'<meta property="og:title" content="{en}" data-sk="{title}" data-en="{en}">' in LANDING
-    assert f'<meta name="twitter:title" content="{en}">' in LANDING
-    assert len(en) <= 70 and len(title) <= 70  # 66 and 67 characters
-    assert en.index("cancer patients") < en.index("healthy people")
-    assert title.index("onkologických pacientov") < title.index("zdravých")
+    assert len(en) <= 60 and len(title) <= 60
+    desc = re.search(r'<meta name="description"[^>]*>', LANDING).group(0)
+    assert desc.index("cancer patients") < desc.index("everyday findings")
 
 
 def test_atlas_heading_font_is_self_hosted_and_atlas_only():

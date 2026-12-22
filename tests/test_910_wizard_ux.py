@@ -36,7 +36,7 @@ def test_narrow_desktop_bar_gives_patient_controls_their_own_row():
 
 
 def test_landing_decorative_bands_cannot_be_scrolled_sideways():
-    html = (SRC / "landing.html").read_text(encoding="utf-8")
-    for selector in (".join-band", ".hero", "#photos"):
+    html = (SRC / "site.css").read_text(encoding="utf-8")  # landing-v2: one stylesheet
+    for selector in (".join-band", ".hero", "#photos", ".page-band", ".closing"):
         rule = re.search(re.escape(selector) + r" \{[^}]*\}", html).group(0)
         assert "overflow: clip" in rule, selector

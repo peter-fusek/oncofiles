@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from oncofiles import ezk_guide, site_lang
+from oncofiles import ezk_guide
 from oncofiles.site_lang import EN, PAGE_BY_KEY, SK
 from tests.test_redirect_location import production_http_app
 from tests.test_site_lang import EN_URL, SK_URL, _links, get, off, on  # noqa: F401
@@ -155,12 +155,17 @@ def test_examples_are_invented_and_markup_is_csp_safe(lang):
 
 
 def test_landing_faq_links_the_guide_in_both_languages():
-    landing = (SRC / "landing.html").read_text(encoding="utf-8")
+    # landing-v2: the EZK question is on /faq; /start and /use-cases link the guide
+    from tests import site_source
+
+    landing = site_source.page("faq")
     assert '<a href="/navody/ezk" data-sk-href="/navody/ezk" data-en-href="/guides/ezk"' in landing
     assert "Can you pull my data from EZK (npz.sk)?" in landing
     assert "https://oncofiles.com/guides/ezk" in landing
-    sk_ld = (SRC / site_lang.LANDING_JSONLD_SK).read_text(encoding="utf-8")
+    sk_ld = landing[landing.index('data-ld-lang="sk"') :]
     assert "https://zdravomat.sk/navody/ezk" in sk_ld
+    for key in ("start", "use_cases"):
+        assert 'data-en-href="/guides/ezk"' in site_source.page(key)
     # the answer never promises that every saved page is filed (#1248 run 1)
     assert "a list with many dates, such as the vaccination card, waits for your review" in landing
     assert "zoznam s mnohými dátumami, napríklad očkovací preukaz, čaká na vašu kontrolu" in sk_ld

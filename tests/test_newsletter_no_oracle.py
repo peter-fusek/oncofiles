@@ -14,7 +14,9 @@ from pathlib import Path
 import pytest
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "oncofiles"
-LANDING = (SRC / "landing.html").read_text(encoding="utf-8")
+from tests import site_source  # noqa: E402  (landing-v2: the shipped site)
+
+LANDING = site_source.landing()
 # Every browser-side source the app serves (landing, dashboard, demo, atlas).
 CLIENT_FILES = sorted(
     p for p in SRC.rglob("*") if p.suffix in {".html", ".js"} and "__pycache__" not in p.parts

@@ -18,12 +18,21 @@ from starlette.requests import Request
 from oncofiles.server import _load_landing_html, api_demo_data, demo_assistant, demo_dashboard
 
 SRC = Path(__file__).parent.parent / "src" / "oncofiles"
-LANDING = (SRC / "landing.html").read_text(encoding="utf-8")
+from tests import site_source  # noqa: E402  (landing-v2: the shipped site)
+
+LANDING = site_source.landing()
+SITE = site_source.everything()  # landing-v2: home + the seven subpages
+
+
+def _page(key: str) -> str:
+    return site_source.page(key)
+
+
 MIN_SYNTHETIC_YEAR = 2027  # CLAUDE.md: invented fixtures use year 2027 or later
 
 
 def _json_ld_blocks(html: str) -> list:
-    blocks = re.findall(r'<script type="application/ld\+json">(.*?)</script>', html, re.S)
+    blocks = re.findall(r'<script type="application/ld\+json"[^>]*>(.*?)</script>', html, re.S)
     return [json.loads(b) for b in blocks]
 
 
@@ -68,8 +77,9 @@ def test_landing_has_one_h1_and_the_trial_cta():
     # now the "try it" section.
     hero = LANDING[LANDING.index('id="top"') : LANDING.index('id="photos"')]
     # #1110: the static page is the open state (no `hidden` on the sign-in)
-    assert 'href="/dashboard" data-when="open" data-sk=' in hero
-    assert 'data-en="Sign in with Google and pick your Drive folder"' in hero
+    # landing-v2: the Drive path goes through /start#drive (Google's screens announced first)
+    assert 'data-en-href="/start#drive" data-when="open" data-sk=' in hero
+    assert 'data-en="Start with Google Drive"' in hero
     assert 'href="/demo" data-demo-cta' in hero and "<form" not in hero
     join = LANDING[LANDING.index('<section class="block" id="join">') :]
     join = join[: join.index("</section>")]
@@ -379,7 +389,7 @@ def test_landing_hero_pile_animation():
         assert name in hero, name
     assert hero.count('class="paper ') == 5
     assert len(re.findall(r'class="gd-row" data-k="\d"', hero)) == 5
-    assert "OCR + AI" in hero
+    assert 'data-en="Read by a local model"' in hero
     style = LANDING[LANDING.index("<style>") : LANDING.index("</style>")]
     assert "@keyframes fly" in style and "@keyframes land" in style
     assert "prefers-reduced-motion: reduce" in style
@@ -403,11 +413,12 @@ def test_pile_photos_are_served_as_crops_only():
 
 
 def test_drive_mock_uses_invented_patient():
-    folder = LANDING[LANDING.index('id="folder"') : LANDING.index('id="privacy"')]
+    how = _page("how_it_works")  # landing-v2: the Drive and README mocks moved here
+    folder = how[how.index('id="folder"') : how.index('id="reading"')]
     assert "Jana Testová" in folder
     assert "README.md" in folder
     assert ".md</span>" in folder
-    names = re.findall(r"(\d{8})_JanaTestova_", LANDING)
+    names = re.findall(r"(\d{8})_JanaTestova_", SITE)
     assert names and all(int(n[:4]) >= MIN_SYNTHETIC_YEAR for n in names)
 
 
@@ -425,23 +436,32 @@ def test_every_client_frame_carries_a_verified_flag(page):
     """A client is shown as working only after an E2E check: each frame has
     exactly one data-verified flag (true/false), and an unverified frame
     shows the "pripravujeme / coming soon" label via CSS."""
-    html = LANDING if page == "landing" else DEMO_HTML
+    # landing-v2: only the verified Claude frame survives, on /ask
+    html = _page("ask") if page == "landing" else DEMO_HTML
+    clients = {"claude"} if page == "landing" else CLIENTS
     frames = _frames(html)
-    assert {c for c, _ in frames} == CLIENTS
-    assert len(frames) == len(CLIENTS)
+    assert {c for c, _ in frames} == clients
+    assert len(frames) == len(clients)
     for client, flag in frames:
         assert flag in {"true", "false"}, (client, flag)
-    css = LANDING if page == "landing" else DEMO_CSS
+    css = site_source.CSS if page == "landing" else DEMO_CSS
     assert '[data-verified="true"] .soon { display: none; }' in css
-    assert html.count('class="soon"') >= len(CLIENTS)
+    soon_page = LANDING if page == "landing" else html  # home carries the ChatGPT chip
+    assert soon_page.count('class="soon"') >= (1 if page == "landing" else len(CLIENTS))
 
 
 def test_landing_chat_source_chips_resolve_to_provenance_lines():
-    chips = re.findall(r'data-action="showSource\|(\w+)"', LANDING)
-    assert len(chips) >= 10
-    sheet = LANDING[LANDING.index('<div class="sheet"') : LANDING.index('<div class="app"')]
-    lines = set(re.findall(r'class="ln[^"]*" data-src="(\w+)"', sheet))
-    assert set(chips) <= lines, set(chips) - lines
+    # landing-v2 (C33): the source sheet is on home and /how-it-works; there a
+    # chip resolves to a line. On /ask (no sheet) every chip is a plain link.
+    for html in (LANDING, _page("how_it_works")):
+        chips = re.findall(r'data-action="showSource\|(\w+)"', html)
+        sheet = html[html.index('<div class="sheet"') : html.index('<div class="app"')]
+        lines = set(re.findall(r'class="ln[^"]*" data-src="(\w+)"', sheet))
+        assert set(chips) <= lines, set(chips) - lines
+    ask = _page("ask")
+    assert 'data-action="showSource' not in ask
+    links = re.findall(r'<a class="chip" ([^>]*)>', ask)
+    assert len(links) >= 4 and all('data-en-href="/how-it-works#provenance"' in a for a in links)
 
 
 def test_chat_examples_only_use_real_mcp_tools():
@@ -481,19 +501,15 @@ def test_no_external_images_on_public_pages():
         assert not re.search(r"url\(\s*['\"]?https?:", text), name
 
 
-def test_landing_chat_carousel_starts_on_claude():
-    """Peter (Nov 2026): the chat previews rotate Claude -> ChatGPT -> Gemini
-    CLI and always start on Claude; reduced motion means no rotation."""
-    tabs = re.findall(r'role="tab" id="tab-(\w+)"[^>]*aria-selected="(true|false)"', LANDING)
-    assert tabs[0] == ("claude", "true")
-    assert [t for t, sel in tabs if sel == "true"] == ["claude"]
-    assert 'class="cw cw-warm is-active" id="chat-claude"' in LANDING
-    assert LANDING.count(' is-active" id="chat-') == 1
-    assert '<div class="chat-stage" id="chat-stage" aria-live="off">' in LANDING
-    assert "var ROTATE_ORDER = ['claude', 'gpt', 'gemini'];" in LANDING
-    assert "if (!stageEl || !tablist || reduceMotion) return;" in LANDING
-    assert "visibilitychange" in LANDING
-    assert not re.search(r"\son[a-z]+\s*=", LANDING)
+def test_no_chatgpt_or_gemini_mock_on_any_page():
+    """landing-v2 (C16, C17): the ChatGPT and Gemini CLI mocks and the rotating
+    tabs are gone; ChatGPT is named only as "coming soon", Gemini nowhere."""
+    for html in (LANDING, *site_source.subpages().values()):
+        assert 'data-client="chatgpt"' not in html and 'data-client="gemini-cli"' not in html
+        assert 'role="tablist"' not in html and "chat-stage" not in html
+        assert "Gemini" not in html
+        assert not re.search(r"\son[a-z]+\s*=", html[html.index("<body") :])
+    assert "ROTATE_ORDER" not in site_source.JS
 
 
 # ── #700: analytics only with consent on public pages, never on the dashboard ──
@@ -577,7 +593,15 @@ _NEUTRAL = re.compile(
 )
 
 
-def _mock_regions(html: str) -> list[str]:
+def _site_mock_regions() -> list[str]:
+    """landing-v2: the mocks live on several pages; collect each page's own."""
+    out = []
+    for html in (LANDING, *site_source.subpages().values()):
+        out += _mock_regions(html, missing_ok=True)
+    return out
+
+
+def _mock_regions(html: str, missing_ok: bool = False) -> list[str]:
     starts = [
         'id="stage"',
         'class="sheet"',
@@ -589,6 +613,8 @@ def _mock_regions(html: str) -> list[str]:
     ]
     out = []
     for marker in starts:
+        if missing_ok and marker not in html:
+            continue
         i = html.rindex("<", 0, html.index(marker))
         open_divs: list[str] = []
         j = i
@@ -608,7 +634,7 @@ def test_landing_mockups_have_no_untranslated_text():
     """Hero pile + Drive mock, provenance sheet, folder mock, README and chat
     frames: every visible text node is either inside an element carrying
     data-sk/data-en or a language-neutral token (code, unit, number)."""
-    for region in _mock_regions(LANDING):
+    for region in _site_mock_regions():
         parser = _TextWithoutI18n()
         parser.feed(region)
         loose = [t for t in parser.offenders if not _NEUTRAL.match(t)]
@@ -618,7 +644,7 @@ def test_landing_mockups_have_no_untranslated_text():
 def test_landing_english_variants_contain_no_slovak():
     """EN mode must not show Slovak filenames, folders, names or diacritics in
     the mockups (Peter Čapkovič in the team line is a real name)."""
-    for region in _mock_regions(LANDING):
+    for region in _site_mock_regions():
         for attr in re.findall(r'\sdata-en(?:-label|-title)?="([^"]*)"', region):
             assert not _SK_IN_EN.search(attr), attr
 
@@ -649,9 +675,7 @@ def test_mock_filenames_follow_the_convention_in_both_languages():
         r"_(?P<desc>[A-Za-z0-9]+)\.(?P<ext>pdf|jpg|md)$"
     )
     shared = ("date", "cat", "desc", "ext")
-    pairs = re.findall(
-        r'data-sk="(\d{8}_JanaTestova_[^"]+)" data-en="(\d{8}_JaneDoe_[^"]+)"', LANDING
-    )
+    pairs = re.findall(r'data-sk="(\d{8}_JanaTestova_[^"]+)" data-en="(\d{8}_JaneDoe_[^"]+)"', SITE)
     assert len(pairs) >= 12
     for sk, en in pairs:
         ms, me = std.match(sk), std.match(en)
@@ -662,28 +686,33 @@ def test_mock_filenames_follow_the_convention_in_both_languages():
         assert ms.group(*shared) == me.group(*shared)
         assert int(ms.group("date")[:4]) >= MIN_SYNTHETIC_YEAR
     # every visible SK standard name has an EN twin (no bare SK filename left)
-    shown = re.findall(r">(\d{8}_JanaTestova_[^<]*)</", LANDING)
-    assert shown and all(f'data-sk="{m}" data-en=' in LANDING for m in shown)
+    shown = re.findall(r">(\d{8}_JanaTestova_[^<]*)</", SITE)
+    assert shown and all(f'data-sk="{m}" data-en=' in SITE for m in shown)
 
 
 def test_landing_language_switch_updates_labels_titles_and_restarts_hero():
-    script = LANDING[LANDING.rindex("<script>") :]
-    assert "data-' + l + '-label" in script
-    assert "data-' + l + '-title" in script
+    script = site_source.JS  # landing-v2: /site.js
+    assert "['placeholder', 'alt', 'label', 'title', 'href'].forEach" in script
+    assert "'data-' + l + '-' + kind" in script
     assert "restartStage();" in script[script.index("function applyLang") :]
 
 
 def test_no_lock_in_callout_and_eu_first_hosting():
-    block = LANDING[LANDING.index('id="no-lock-in"') :]
-    block = block[: block.index("</div>")]
+    # landing-v2: the home line names what is in Drive and what is in our
+    # database; the full callout is /your-data#no-lock-in
+    home = LANDING[LANDING.index('id="no-lock-in"') :]
+    home = home[: home.index("</li>")]
+    assert "our database" in home and "našej databáze" in home
+    assert 'data-en-href="/your-data#no-lock-in"' in home
+    data = _page("your_data")
+    block = data[data.index('id="no-lock-in"') :]
+    block = block[: block.index("</section>")]
     assert "No lock-in" in block and "Nie ste nikde viazaní" in block
-    assert ".md" in block
-    # honest about what is not in Drive
-    assert "our database" in block and "našej databáze" in block
+    assert ".md" in block and "our database" in block and "našej databáze" in block
     assert "Slovakia (EU)" not in LANDING and "Slovensku (EÚ)" not in LANDING
     assert "in the EU (Slovakia)" in LANDING and "v EÚ (Slovensko)" in LANDING
     assert '<symbol id="g-eu"' in LANDING
-    assert LANDING.count('<use href="#g-eu"/>') >= 2
+    assert SITE.count('<use href="#g-eu"/>') >= 2
 
 
 async def test_demo_payload_has_english_twins():
@@ -724,12 +753,14 @@ def test_demo_js_renders_english_twins():
 
 # ── Roadmap (honest status labels) ─────────────────────────────────────
 
-_DEVICES = ("Withings", "Google Health Connect", "Garmin")  # planned only
+# landing-v2: devices of personal use or not announced are named nowhere
+_DEVICES = ("Withings", "Google Health Connect", "Garmin")
 
 
 def _roadmap() -> str:
-    start = LANDING.index('<section class="block" id="roadmap">')
-    return LANDING[start : LANDING.index("</section>", start)]
+    about = _page("about")  # landing-v2: the roadmap columns live on /about
+    start = about.index('<section class="sub-sec" id="roadmap">')
+    return about[start : about.index("</section>", start)]
 
 
 def _roadmap_column(status: str) -> str:
@@ -740,7 +771,7 @@ def _roadmap_column(status: str) -> str:
 
 def test_roadmap_section_is_bilingual_with_three_statuses():
     block = _roadmap()
-    assert 'href="#roadmap"' in LANDING
+    assert 'data-en-href="/about#roadmap"' in LANDING
     assert [m for m in re.findall(r'data-status="([\w-]+)"', block)] == [
         "live",
         "in-progress",
@@ -757,15 +788,16 @@ def test_roadmap_section_is_bilingual_with_three_statuses():
 
 def test_roadmap_device_names_appear_only_under_planned():
     planned = _roadmap_column("planned")
+    assert "More devices and health platforms" in planned
     for name in _DEVICES:
-        assert LANDING.count(name) == planned.count(name) >= 2, name  # SK + EN attrs
+        assert name not in SITE, name
 
 
 def test_roadmap_lists_apple_health_as_live_and_strava_nowhere():
     # Apple Health import shipped (#1305); Strava's API policy forbids AI use (#1308)
     assert "Apple Health" in _roadmap_column("live")
     assert "Apple Health" not in _roadmap_column("planned")
-    assert "Strava" not in LANDING
+    assert "Strava" not in SITE
 
 
 def test_roadmap_does_not_claim_live_hospital_connections():
@@ -780,9 +812,14 @@ def test_roadmap_does_not_claim_live_hospital_connections():
 # ── Vision (puzzle) and "your dashboard, built on Oncofiles" ───────────
 
 
+_SECTION_PAGE = {"vision": "ask", "dashboard": "use_cases"}  # landing-v2
+
+
 def _section(section_id: str) -> str:
-    start = LANDING.index(f'<section class="block" id="{section_id}">')
-    return LANDING[start : LANDING.index("</section>", start)]
+    html = _page(_SECTION_PAGE[section_id])
+    start = html.index(f'<section class="sub-sec" id="{section_id}">')
+    end = html.index("\n      </section>", start)
+    return html[start:end]
 
 
 @pytest.mark.parametrize("section_id", ["vision", "dashboard"])
@@ -800,7 +837,7 @@ def test_vision_sits_above_the_roadmap_and_labels_connections_as_roadmap():
     assert (
         LANDING.index('id="photos"') < LANDING.index('id="vision"') < LANDING.index('id="roadmap"')
     )
-    block = _section("vision")
+    block = _section("vision")  # the puzzle lives on /ask#vision
     for piece in ("pz-chat", "pz-docs", "pz-core", "pz-std", "pz-hosp"):
         assert f'class="pz {piece}"' in block, piece
     hosp = block[block.index('class="pz pz-hosp"') :]
@@ -819,9 +856,10 @@ async def test_dashboard_section_is_a_mock_with_the_invented_patient():
         if k.startswith("tool:")
     }
     block = _section("dashboard")
-    assert "dashboard_feed" in block and "dashboard_feed" in registered
-    assert "It loads the data from Oncofiles through the dashboard_feed tool" in block
-    assert "Údaje si načíta zo Zdravomatu cez nástroj dashboard_feed" in block
+    # landing-v2: a tool name is builder vocabulary, not patient copy
+    assert "dashboard_feed" not in block and "dashboard_feed" in registered
+    assert "It loads the data from Oncofiles:" in block
+    assert "Údaje si načíta zo Zdravomatu:" in block
     shot = block[block.index('id="artifact-shot"') :]
     # public page: a mock with the invented demo patient, never a real screenshot
     assert "<img" not in shot
