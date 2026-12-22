@@ -41,8 +41,8 @@ from datetime import UTC, datetime
 
 from oncofiles.curated import asr as asr_mod
 from oncofiles.curated import classify as classify_mod
+from oncofiles.curated import drive_ops, llm, llm_input, llm_lanes, review_codes, text_twin
 from oncofiles.curated import extract as extract_mod
-from oncofiles.curated import llm, llm_input, llm_lanes, review_codes, text_twin
 from oncofiles.curated import naming as naming_mod
 from oncofiles.curated import normalise as normalise_mod
 from oncofiles.curated import orientation as orientation_mod
@@ -61,8 +61,11 @@ from oncofiles.curated.contract import (
 )
 from oncofiles.curated.drive_ops import (
     CANARY_NAME,
+    CODE_FILE_TOO_LARGE,
     DownloadTooLargeError,
     Item,
+    ListingTooLargeError,
+    TreeBudget,
     WriteVerificationError,
     is_text_state_mime,
 )
@@ -230,6 +233,9 @@ class RunReport:
     orphan_sidecars: dict = field(
         default_factory=lambda: {"planned": [], "moved": [], "deferred": [], "count": 0}
     )
+    # files over a read limit (``drive_ops``): never read, each with its code;
+    # the run goes on with the other documents
+    over_limit: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -291,6 +297,9 @@ class Tree:
     folders: dict[str, Item]  # NFC name -> folder item (top level)
     files: dict[str, list[Item]]  # NFC folder name -> direct child files
     subfolders: dict[str, list[Item]]  # NFC folder name -> direct child folders
+    # the listings of the walk that built this tree; a reader that lists more
+    # of it (subfolders) keeps counting here
+    budget: TreeBudget = field(default_factory=TreeBudget)
 
     def names_in(self, folder: str) -> set[str]:
         return {nfc(i.name) for i in self.files.get(folder, [])}
@@ -307,27 +316,87 @@ class Tree:
 
 
 def walk(drive, root_id: str) -> Tree:
+    """The root and its top-level folders, one listing each. Bounded
+    (``drive_ops`` read limits): more top-level folders, more items in one
+    folder or in all than the limits raises ``ListingTooLargeError``."""
+    budget = TreeBudget()
     root_items = drive.list_children(root_id)
+    budget.listed(len(root_items))
     folders = {nfc(i.name): i for i in root_items if i.is_folder}
+    if len(folders) > drive_ops.MAX_ROOT_FOLDERS:
+        raise ListingTooLargeError(f"root over {drive_ops.MAX_ROOT_FOLDERS} folders")
     root_files = [i for i in root_items if not i.is_folder]
     files: dict[str, list[Item]] = {}
     subfolders: dict[str, list[Item]] = {}
     for name, folder in folders.items():
         children = drive.list_children(folder.id)
+        budget.listed(len(children))
         files[name] = [c for c in children if not c.is_folder]
         subfolders[name] = [c for c in children if c.is_folder]
-    return Tree(root_id, root_files, folders, files, subfolders)
+    return Tree(root_id, root_files, folders, files, subfolders, budget)
 
 
-def _walk_all(drive, folder_id: str, prefix: str = "") -> list[tuple[str, Item]]:
+def _walk_all(
+    drive, folder_id: str, prefix: str = "", budget: TreeBudget | None = None
+) -> list[tuple[str, Item]]:
+    """Every file below a folder, all depths, within one ``TreeBudget``."""
+    budget = budget or TreeBudget()
+    children = drive.list_children(folder_id)
+    budget.listed(len(children))
     out: list[tuple[str, Item]] = []
-    for item in drive.list_children(folder_id):
+    for item in children:
         path = f"{prefix}{nfc(item.name)}"
         if item.is_folder:
-            out.extend(_walk_all(drive, item.id, path + "/"))
+            out.extend(_walk_all(drive, item.id, path + "/", budget))
         else:
             out.append((path, item))
     return out
+
+
+class ReadmeTooLargeError(ContractError):
+    """The README is over ``drive_ops.MAX_README_BYTES``: never read, a
+    contract problem for a person like any unreadable README."""
+
+    code = "readme_too_large"
+
+
+def read_readme(drive, readme: Item) -> str:
+    """The README contract's text, read within its size limit."""
+    try:
+        data = drive.download_capped(
+            readme.id, max_bytes=drive_ops.MAX_README_BYTES, listed_size=readme.size
+        )
+    except DownloadTooLargeError as exc:
+        raise ReadmeTooLargeError("README.md is larger than the size limit") from exc
+    return data.decode("utf-8")
+
+
+def read_sidecar(drive, sidecar: Item) -> bytes:
+    """A sidecar's bytes within ``drive_ops.MAX_SIDECAR_BYTES``; a larger file
+    raises ``DownloadTooLargeError`` (the caller holds that one document)."""
+    return drive.download_capped(
+        sidecar.id, max_bytes=drive_ops.MAX_SIDECAR_BYTES, listed_size=sidecar.size
+    )
+
+
+def oversize_state_files(root_files: list[Item]) -> list[str]:
+    """Names of the append-only state files already over their size limit."""
+    return sorted(
+        i.name
+        for i in root_files
+        if i.name in STATE_LOG_FILES and int(i.size or 0) > drive_ops.MAX_STATE_LOG_BYTES
+    )
+
+
+# the root files a run reads whole, extends and writes back
+STATE_LOG_FILES = ("_actions.jsonl", "_changelog.md")
+STATE_FILE_TOO_LARGE = "state_file_too_large"
+SIDECAR_TOO_LARGE = "sidecar_too_large"
+
+
+def _too_large_extraction():
+    limit = extract_mod.MAX_FILE_BYTES >> 20
+    return extract_mod.Extraction("", "none", 0, "-", error=f"file larger than {limit} MB")
 
 
 def _llm_down(failure: str | None) -> bool:
@@ -463,8 +532,8 @@ def orphan_sidecar_reason(drive, item: Item, tree_shas: set[str]) -> str | None:
     Everything else, an unreadable sidecar included, fails closed with a code.
     """
     try:
-        text = drive.download(item.id).decode("utf-8")
-    except Exception:  # unreadable → a human looks
+        text = read_sidecar(drive, item).decode("utf-8")
+    except Exception:  # unreadable or over the size limit → a human looks
         return "sidecar_unreadable"
     parts = _split_sidecar(text)
     if parts is None:
@@ -1135,21 +1204,37 @@ class Runner:
         except ContractError as exc:
             self.report.status = "aborted"
             self.report.message = f"contract: {exc}"
+            self.report.code = getattr(exc, "code", None) or self.report.code
+        except (DownloadTooLargeError, ListingTooLargeError) as exc:
+            self._abort_over_limit(exc)
         except Exception as exc:  # never report an unexpected crash as a clean run
             logger.exception("curated run crashed")
             self.report.status = "aborted"
             self.report.message = f"unexpected error ({type(exc).__name__})"
         return self.report
 
+    def _abort_over_limit(self, exc: Exception) -> None:
+        """A file or a listing over a read limit stops the run with its code
+        (for a person; the message carries the limit, never a name)."""
+        logger.warning("curated %s: stopped, code=%s", self.run_id, exc.code)
+        self.report.status = "aborted"
+        self.report.code = exc.code
+        self.report.message = f"{exc.code}: {exc}"
+
     def _run(self) -> None:
         tree = walk(self.drive, self.root_id)
         readme = next((i for i in tree.root_files if i.name == "README.md"), None)
         if readme is None or "_index.json" not in {i.name for i in tree.root_files}:
             raise RunAbortError("not a curated folder (README.md + _index.json missing)")
-        readme_text = self.drive.download(readme.id).decode("utf-8")
+        readme_text = read_readme(self.drive, readme)
         contract = parse_contract(readme_text)
         self._contract = contract
         self._readme, self._readme_text = readme, readme_text
+        if over := oversize_state_files(tree.root_files):
+            # read whole and written back at the end of every run: stop before
+            # the first write, a person archives the file
+            self.report.code = STATE_FILE_TOO_LARGE
+            raise RunAbortError(f"{STATE_FILE_TOO_LARGE}: {', '.join(over)} over the size limit")
         self._set_auto_vocab(readme_text, contract)
         self._shadow_text, self._shadow_contract = readme_text, contract
         # A dry run previews documents held only for vocabulary even with the
@@ -1237,6 +1322,8 @@ class Runner:
         except RunAbortError as exc:
             self.report.status = "aborted"
             self.report.message = str(exc)
+        except (DownloadTooLargeError, ListingTooLargeError) as exc:
+            self._abort_over_limit(exc)
         except Exception as exc:  # a crash is logged as an abort, never as a clean run
             logger.exception("curated run crashed")
             self.report.status = "aborted"
@@ -1365,7 +1452,7 @@ class Runner:
 
         def _write() -> None:
             # Someone edited the README since this run read it: never overwrite that.
-            current = self.drive.download(readme_id).decode("utf-8")
+            current = read_readme(self.drive, self._readme)
             if current != self._readme_text:
                 raise WriteVerificationError("README changed during the run — not overwritten")
             self.drive.update_text(readme_id, text)
@@ -1460,7 +1547,13 @@ class Runner:
             sidecar = self._existing_sidecar(tree, folder, item)
             override = None
             if sidecar is not None:
-                side_text = self._sidecar_text(sidecar)
+                try:
+                    side_text = self._sidecar_text(sidecar)
+                except DownloadTooLargeError:
+                    # never read: the pair waits for a person, the run goes on
+                    self._note_oversize(label, SIDECAR_TOO_LARGE)
+                    self.report.awaiting_review.append(label)
+                    continue
                 if self._awaiting_review(sidecar, item, side_text):
                     self.report.awaiting_review.append(label)
                     continue
@@ -1498,10 +1591,13 @@ class Runner:
     def _twin_print(self, item: Item) -> str | None:
         """``text_twin.fingerprint`` of a text file, read once per run."""
         if item.id not in self._twin_prints:
-            too_big = int(item.size or 0) > text_twin.MAX_BYTES
-            self._twin_prints[item.id] = (
-                None if too_big else text_twin.fingerprint(self.drive.download(item.id))
-            )
+            try:
+                data = self.drive.download_capped(
+                    item.id, max_bytes=text_twin.MAX_BYTES, listed_size=item.size
+                )
+            except DownloadTooLargeError:  # larger text files are not compared
+                data = None
+            self._twin_prints[item.id] = None if data is None else text_twin.fingerprint(data)
         return self._twin_prints[item.id]
 
     def _text_twin(self, tree: Tree, contract: Contract, item: Item) -> tuple[str, str] | None:
@@ -1552,16 +1648,34 @@ class Runner:
         return self.opts.ocr_gate() if ocr and self.opts.ocr_gate else None
 
     def _content(self, item: Item) -> bytes:
-        """Bytes to extract from: Drive's text export for Google Docs/Sheets/Slides."""
+        """Bytes to extract from: Drive's text export for Google Docs/Sheets/Slides.
+
+        At most ``extract.MAX_FILE_BYTES`` (the extractor's own limit); a
+        larger file raises ``DownloadTooLargeError`` and is never held whole."""
+        limit = extract_mod.MAX_FILE_BYTES
         export_mime = extract_mod.NATIVE_EXPORT.get(item.mime)
         if export_mime:
-            return self.drive.export(item.id, export_mime)
+            return self.drive.export_capped(item.id, export_mime, max_bytes=limit)
         if item.mime.startswith(extract_mod.GOOGLE_NATIVE_PREFIX):
             return b""  # Forms, Drawings…: nothing to read
-        return self.drive.download(item.id)
+        return self.drive.download_capped(item.id, max_bytes=limit, listed_size=item.size)
+
+    def _content_or_empty(self, item: Item) -> bytes:
+        """``_content``, or nothing for a file over the limit (as for a listed
+        size over it: the extractor then reports no text)."""
+        try:
+            return self._content(item)
+        except DownloadTooLargeError:
+            self._note_oversize(item.name, CODE_FILE_TOO_LARGE)
+            return b""
 
     def _sidecar_text(self, sidecar: Item) -> str:
-        return self.drive.download(sidecar.id).decode("utf-8", errors="replace")
+        """A sidecar's text (also a text note read as its own sidecar), within
+        the sidecar size limit; raises ``DownloadTooLargeError`` over it."""
+        return read_sidecar(self.drive, sidecar).decode("utf-8", errors="replace")
+
+    def _note_oversize(self, source: str, code: str) -> None:
+        self.report.over_limit.append({"source": source, "code": code})
 
     def _override_for(self, sidecar_text: str, item: Item) -> _Override | None:
         """An active maintainer override (#900) for an unchanged source, or None."""
@@ -1815,14 +1929,19 @@ class Runner:
             kind = "family names" if item.id in self._family_requeue else "export stamp"
             logger.info("curated %s: %s requeue for one document", self.run_id, kind)
         elif item.size > extract_mod.MAX_FILE_BYTES:  # never download it
-            limit = extract_mod.MAX_FILE_BYTES >> 20
-            ex = extract_mod.Extraction("", "none", 0, "-", error=f"file larger than {limit} MB")
+            ex = _too_large_extraction()
         else:
-            content = self._content(item)
-            ex = self.extract_fn(
-                item.name, content, item.mime, min_text_chars=self.opts.min_text_chars
-            )
-            self.report.count_orientation(ex)
+            try:
+                content = self._content(item)
+            except DownloadTooLargeError:  # the listed size was missing or wrong
+                content = None
+            if content is None:
+                ex = _too_large_extraction()
+            else:
+                ex = self.extract_fn(
+                    item.name, content, item.mime, min_text_chars=self.opts.min_text_chars
+                )
+                self.report.count_orientation(ex)
         if not video:
             cls = None
         raw = None
@@ -2207,7 +2326,11 @@ class Runner:
                 if over and real:  # a real run stays short: read nothing more
                     rep["deferred"].append({"source": label})
                     continue
-                raw = self._sidecar_text(sidecar or item)
+                try:
+                    raw = self._sidecar_text(sidecar or item)
+                except DownloadTooLargeError:
+                    rep["skipped"].append({"source": label, "code": CODE_FILE_TOO_LARGE})
+                    continue
                 front, pages = parse_sidecar(raw)
                 own = {n} | ({nfc(sidecar.name)} if sidecar else set())
                 kw = {
@@ -2226,7 +2349,7 @@ class Runner:
                 ):
                     # a pre-runner Google Doc sidecar may hold no text: read the
                     # document's own text export (a read, never a write)
-                    exported = self._content(item).decode("utf-8", errors="replace")
+                    exported = self._content_or_empty(item).decode("utf-8", errors="replace")
                     plan = normalise_mod.plan_name(text=f"{body}\n{exported}", **kw)
                 if plan.code in normalise_mod.GUARD_CODES:  # #946: never planned
                     rep["skipped"].append({"source": label, "code": plan.code})
@@ -2460,7 +2583,11 @@ class Runner:
 
     def _recheck_one(self, contract, folder, doc_type, item, sidecar, label) -> None:
         rep = self.report.stale_review
-        raw_text = self._sidecar_text(sidecar)
+        try:
+            raw_text = self._sidecar_text(sidecar)
+        except DownloadTooLargeError:
+            rep["skipped"].append({"source": label, "code": CODE_FILE_TOO_LARGE})
+            return
         if skip := stale_review_skip(raw_text):
             rep["skipped"].append({"source": label, "code": skip})
             return
@@ -2474,7 +2601,7 @@ class Runner:
         if not text.strip() and item.mime in extract_mod.NATIVE_EXPORT:
             # a pre-runner Google Doc sidecar may hold no text: read the
             # document's own text export (a read, never a write; no OCR)
-            text = self._content(item).decode("utf-8", errors="replace").strip()
+            text = self._content_or_empty(item).decode("utf-8", errors="replace").strip()
         note = ""
         cls = None
         if not text.strip():
@@ -2565,7 +2692,9 @@ class Runner:
                 if self.opts.ocr_gate and (hold := self.opts.ocr_gate()):
                     self.report.held.append({"source": f"{folder}/{item.name}", "reason": hold})
                     continue
-                content = b"" if item.size > extract_mod.MAX_FILE_BYTES else self._content(item)
+                content = (
+                    b"" if item.size > extract_mod.MAX_FILE_BYTES else self._content_or_empty(item)
+                )
                 ex = self.extract_fn(
                     item.name, content, item.mime, min_text_chars=self.opts.min_text_chars
                 )
@@ -2765,7 +2894,17 @@ class Runner:
         old = next((i for i in tree.root_files if i.name == CANARY), None)
         if old is None:
             return
-        lines = self.drive.download(old.id).decode("utf-8", errors="replace").splitlines()
+        try:
+            raw = self.drive.download_capped(
+                old.id, max_bytes=drive_ops.MAX_CANARY_BYTES, listed_size=old.size
+            )
+        except DownloadTooLargeError as exc:
+            # no journal of ours is that large: never read, a person decides
+            raise RunAbortError(
+                "canary in the root is over the size limit (not a run journal) — "
+                "check the folder, then trash the canary"
+            ) from exc
+        lines = raw.decode("utf-8", errors="replace").splitlines()
         head = (lines[0] if lines else "").split()
         old_run = head[0] if head else "?"
         if len(head) < 2 or head[1] != JOURNAL_MARK:
@@ -2824,29 +2963,37 @@ class Runner:
             root = {i.name: i for i in self.drive.list_children(self.root_id)}
             if self.report.actions and "_actions.jsonl" in root:
                 f = root["_actions.jsonl"]
-                old = self.drive.download(f.id).decode("utf-8")
+                old = self._state_log(f)
                 lines = "".join(
                     json.dumps(a, ensure_ascii=False) + "\n" for a in self.report.actions
                 )
                 self.drive.update_text(f.id, old + lines, "application/x-ndjson")
             if "_changelog.md" in root:
                 f = root["_changelog.md"]
-                old = self.drive.download(f.id).decode("utf-8")
+                old = self._state_log(f)
                 self.drive.update_text(f.id, old + self._changelog_entry())
-            index = [
-                {
-                    "path": path,
-                    "size": i.size,
-                    "mtime": i.modified,
-                    "sha256": i.sha256 or None,
-                    "cloud_only": False,
-                    "placeholder": False,
-                }
-                for path, i in _walk_all(self.drive, self.root_id)
-                if path != CANARY
-            ]
-            text = json.dumps(index, ensure_ascii=False, indent=1)
-            if "_index.json" in root:
+            try:
+                listing = _walk_all(self.drive, self.root_id)
+            except ListingTooLargeError as exc:
+                # the tree is over a listing limit: the index file stays as it
+                # was; the logs above and the canary below are still handled
+                listing = None
+                self.report.code = self.report.code or exc.code
+                self.report.flags.append(f"{exc.code}: _index.json not rewritten")
+            if listing is not None and "_index.json" in root:
+                index = [
+                    {
+                        "path": path,
+                        "size": i.size,
+                        "mtime": i.modified,
+                        "sha256": i.sha256 or None,
+                        "cloud_only": False,
+                        "placeholder": False,
+                    }
+                    for path, i in listing
+                    if path != CANARY
+                ]
+                text = json.dumps(index, ensure_ascii=False, indent=1)
                 self.drive.update_text(root["_index.json"].id, text, "application/json")
             logs_id = tree.folders[contract.logs].id if contract.logs in tree.folders else None
             if logs_id:
@@ -2854,7 +3001,7 @@ class Runner:
                 existing = {i.name: i for i in self.drive.list_children(logs_id)}
                 body = self._report_markdown()
                 if name in existing:
-                    old = self.drive.download(existing[name].id).decode("utf-8")
+                    old = self._state_log(existing[name])
                     self.drive.update_text(existing[name].id, old + "\n\n" + body)
                 else:
                     self.drive.create_text(logs_id, name, body)
@@ -2866,6 +3013,13 @@ class Runner:
             self.report.message = (self.report.message + "; " if self.report.message else "") + (
                 f"state files not written ({type(exc).__name__}) — canary left in root"
             )
+
+    def _state_log(self, item: Item) -> str:
+        """An append-only state file's current text (read whole to be extended
+        and written back), within ``drive_ops.MAX_STATE_LOG_BYTES``."""
+        return self.drive.download_capped(
+            item.id, max_bytes=drive_ops.MAX_STATE_LOG_BYTES, listed_size=item.size
+        ).decode("utf-8")
 
     def _changelog_entry(self) -> str:
         r = self.report
@@ -2980,6 +3134,8 @@ class Probe:
     # Every inbox/root document with its review flag; None when this probe read
     # no sidecars (an idle repeat of an unchanged tree, or no README).
     inbox: list[InboxEntry] | None = None
+    # inbox sidecars over the size limit (never read; held for a person)
+    over_limit: int = 0
 
 
 # #1331: review codes whose ONLY precondition is a README §2 property (the
@@ -3119,8 +3275,8 @@ def _our_sourceless_inbox_sidecars(drive, tree: Tree, contract: Contract) -> set
         if not (n.endswith(".md") and SOURCE_EXT_RE.search(n[:-3])) or _is_sidecar(n, siblings):
             continue
         try:
-            parts = _split_sidecar(drive.download(item.id).decode("utf-8"))
-        except Exception:  # unreadable: left as it was (the run decides)
+            parts = _split_sidecar(read_sidecar(drive, item).decode("utf-8"))
+        except Exception:  # unreadable or too large: left as it was (the run decides)
             continue
         if parts and _front_value(parts[0], "processed_by") == PROCESSED_BY:
             out.add(item.id)
@@ -3150,7 +3306,7 @@ def probe(
     readme = next((i for i in tree.root_files if i.name == "README.md"), None)
     if readme is None:
         return result
-    readme_text = drive.download(readme.id).decode("utf-8")
+    readme_text = read_readme(drive, readme)
     contract = parse_contract(readme_text)
     inbox_items = [
         i
@@ -3182,8 +3338,14 @@ def probe(
             review = True
         else:
             side = r._existing_sidecar(tree, folder, item)
-            text = r._sidecar_text(side) if side is not None else None
-            review = side is not None and r._awaiting_review(side, item, text)
+            try:
+                text = r._sidecar_text(side) if side is not None else None
+            except DownloadTooLargeError:
+                # never read: waits for a person (the run holds it the same way)
+                result.over_limit += 1
+                text, review = "", True
+            else:
+                review = side is not None and r._awaiting_review(side, item, text)
             if review:
                 from oncofiles.curated.review_codes import codes_of
 

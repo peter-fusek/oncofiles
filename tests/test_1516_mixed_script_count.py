@@ -19,7 +19,9 @@ def test_compare_reports_both_sides():
     today_body = "Vysledok he\u043coglobin v norme"
     today = FRONT + "<!-- page 1 -->\n" + today_body
     drive = MagicMock()
-    drive.download.side_effect = lambda fid: today.encode() if fid == "side" else b"%PDF"
+    drive.download_capped.side_effect = lambda fid, **kw: (
+        today.encode() if fid == "side" else b"%PDF"
+    )
     d = {"id": 7, "filename": "a.pdf", "gdrive_id": "src", "mime_type": "application/pdf",
          "structured_metadata": {"curated": {"sidecar_id": "side"}}}  # fmt: skip
 

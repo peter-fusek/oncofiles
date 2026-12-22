@@ -16,6 +16,7 @@ from oncofiles.curated import verifier as v
 from oncofiles.curated import verifier_clinical as vc
 from oncofiles.curated.facts_rules import Vocabulary, parse_bory, parse_inline_results
 from oncofiles.curated.reocr import Reread
+from tests.helpers import CappedReads
 
 # ── the shared helper ───────────────────────────────────────────────────
 
@@ -220,7 +221,7 @@ def test_baseline_kind_flags_a_summary():
     assert reocr.baseline_kind(with_engine) == ("summary", ["no_raw_ocr_kept"])
 
 
-class _Drive:
+class _Drive(CappedReads):
     def __init__(self, files):
         self.files = files
 

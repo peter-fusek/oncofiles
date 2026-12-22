@@ -36,6 +36,7 @@ from oncofiles.database import Database
 from oncofiles.gdrive_client import GDriveClient
 from oncofiles.models import OAuthToken, Patient
 from oncofiles.patient_consent import CONSENT_VERSION
+from tests.helpers import CappedReads
 
 SRC = Path(server.__file__).parent
 TODAY = date(2027, 3, 4)
@@ -136,7 +137,7 @@ def test_plan_refusals(kwargs, reason):
 # ── fake Drive ───────────────────────────────────────────────────────────
 
 
-class FakeDrive:
+class FakeDrive(CappedReads):
     """In-memory Drive with the bootstrap ops, the runner's DriveOps and contract_writes()."""
 
     def __init__(self):

@@ -24,11 +24,11 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from oncofiles.curated.contract import ContractError, nfc, parse_contract
-from oncofiles.curated.drive_ops import Item
+from oncofiles.curated.drive_ops import DownloadTooLargeError, Item
 from oncofiles.curated.fact_review_journal import content_sha, read_journal, read_lesion_journal
 from oncofiles.curated.naming import PRECISION_KEY, PRECISION_MONTH, date_precision
-from oncofiles.curated.review_codes import codes_of
-from oncofiles.curated.runner import _is_sidecar, review_override, walk
+from oncofiles.curated.review_codes import OTHER, codes_of
+from oncofiles.curated.runner import _is_sidecar, read_readme, read_sidecar, review_override, walk
 from oncofiles.models import DocumentCategory
 
 CURATED_FILE_PREFIX = "gdrive:"
@@ -337,6 +337,8 @@ class IndexScan:
     skipped_folders: list[str]
     # the patient's birth date(s) from the README contract, ISO (never a fact date)
     birth_dates: frozenset[str] = frozenset()
+    # sidecars over the size limit: never read, their documents held for review
+    oversize_sidecars: int = 0
 
 
 def _iso_births(contract) -> frozenset[str]:
@@ -356,7 +358,40 @@ def read_contract(drive, root_id: str):
     readme = next((i for i in root if not i.is_folder and nfc(i.name) == "README.md"), None)
     if readme is None:
         raise ContractError("no README.md in the curated root")
-    return parse_contract(drive.download(readme.id).decode("utf-8"))
+    return parse_contract(read_readme(drive, readme))
+
+
+# metadata key of a row whose sidecar was over the size limit and never read
+SIDECAR_TOO_LARGE_KEY = "sidecar_too_large"
+
+
+def _sidecar_bytes(drive, side: Item) -> bytes | None:
+    """A sidecar's bytes, or None when it is over the size limit (never read)."""
+    try:
+        return read_sidecar(drive, side)
+    except DownloadTooLargeError:
+        return None
+
+
+def _hold_oversize(rec: IndexRecord) -> None:
+    """A document whose sidecar is over the size limit: indexed from its file
+    name only (no page text, no facts) and held for a person. The stored
+    sidecar ``modified`` keeps later indexes from looking at it again until
+    the file changes."""
+    rec.metadata = {"review_needed": True, SIDECAR_TOO_LARGE_KEY: True}
+    rec.review_reasons = [OTHER]
+
+
+def _text_source(drive, item: Item) -> str:
+    """A text source's own text; empty when the file turns out larger than its
+    listed size said (the limit holds while reading too)."""
+    try:
+        data = drive.download_capped(
+            item.id, max_bytes=MAX_TEXT_SOURCE_BYTES, listed_size=item.size
+        )
+    except DownloadTooLargeError:
+        return ""
+    return data.decode("utf-8", errors="replace")
 
 
 def _record(folder: str, category: DocumentCategory, item: Item) -> IndexRecord:
@@ -468,9 +503,10 @@ def scan(
     readme = next((i for i in tree.root_files if nfc(i.name) == "README.md"), None)
     if readme is None:
         raise ContractError("no README.md in the curated root")
-    contract = parse_contract(drive.download(readme.id).decode("utf-8"))
+    contract = parse_contract(read_readme(drive, readme))
     records: list[IndexRecord] = []
     skipped: list[str] = []
+    oversize = 0
     for folder, doc_type in contract.folders.items():
         if doc_type is None:  # inbox, logs, duplicates
             skipped.append(folder)
@@ -480,7 +516,9 @@ def scan(
         category = category_for(doc_type)
         items = list(tree.files.get(folder, []))
         for sub in tree.subfolders.get(folder, []):  # e.g. a book chapter of scans
-            items += [c for c in drive.list_children(sub.id) if not c.is_folder]
+            children = drive.list_children(sub.id)
+            tree.budget.listed(len(children))  # the walk's limits cover these too
+            items += [c for c in children if not c.is_folder]
         names = {nfc(i.name) for i in items}
         by_name = {nfc(i.name): i for i in items}
         for item in items:
@@ -494,8 +532,10 @@ def scan(
                 rec.sidecar_id, rec.sidecar_modified = side.id, side.modified
                 if known.get(item.id) == side.modified and same_source(item):
                     rec.unchanged = True
+                elif (raw := _sidecar_bytes(drive, side)) is None:
+                    _hold_oversize(rec)
+                    oversize += 1
                 else:
-                    raw = drive.download(side.id)
                     rec.sidecar_sha = content_sha(raw)
                     side_text = raw.decode("utf-8", errors="replace")
                     front, pages = parse_sidecar(side_text)
@@ -506,7 +546,7 @@ def scan(
                 if known.get(item.id) == item.modified:
                     rec.unchanged = True
                 else:
-                    text = drive.download(item.id).decode("utf-8", errors="replace")
+                    text = _text_source(drive, item)
                     front, pages = parse_sidecar(text)
                     own = {k: front[k] for k in TEXT_SOURCE_FRONT_KEYS if k in front}
                     # no sidecar text: no journal and no override is read
@@ -523,4 +563,4 @@ def scan(
                     # the index only reads it, nothing is ever renamed for it
                     rec.metadata.setdefault("doc_date_source", "filename")
             records.append(rec)
-    return IndexScan(records, contract.version, skipped, _iso_births(contract))
+    return IndexScan(records, contract.version, skipped, _iso_births(contract), oversize)
