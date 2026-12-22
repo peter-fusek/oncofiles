@@ -205,6 +205,43 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     ("/dokumentacia/pre-tvorcov", "builders_docs_sk"): "static HTML from constants (#1392)",
     ("/docs/builders.md", "builders_docs_en_md"): "static Markdown from constants (#1392)",
     ("/dokumentacia/pre-tvorcov.md", "builders_docs_sk_md"): "static Markdown (#1392)",
+    ("/start", "shell_page_start_en"): "static HTML from the shared-shell templates (landing-v2)",
+    ("/zacat", "shell_page_start_sk"): "static HTML from the shared-shell templates (landing-v2)",
+    (
+        "/how-it-works",
+        "shell_page_how_it_works_en",
+    ): "static HTML from the shared-shell templates (landing-v2)",
+    (
+        "/ako-to-funguje",
+        "shell_page_how_it_works_sk",
+    ): "static HTML from the shared-shell templates (landing-v2)",
+    ("/ask", "shell_page_ask_en"): "static HTML from the shared-shell templates (landing-v2)",
+    (
+        "/pytajte-sa",
+        "shell_page_ask_sk",
+    ): "static HTML from the shared-shell templates (landing-v2)",
+    (
+        "/use-cases",
+        "shell_page_use_cases_en",
+    ): "static HTML from the shared-shell templates (landing-v2)",
+    (
+        "/pouzitie",
+        "shell_page_use_cases_sk",
+    ): "static HTML from the shared-shell templates (landing-v2)",
+    (
+        "/your-data",
+        "shell_page_your_data_en",
+    ): "static HTML from the shared-shell templates (landing-v2)",
+    (
+        "/vase-udaje",
+        "shell_page_your_data_sk",
+    ): "static HTML from the shared-shell templates (landing-v2)",
+    ("/faq", "shell_page_faq_en"): "static HTML from the shared-shell templates (landing-v2)",
+    ("/otazky", "shell_page_faq_sk"): "static HTML from the shared-shell templates (landing-v2)",
+    ("/about", "shell_page_about_en"): "static HTML from the shared-shell templates (landing-v2)",
+    ("/o-nas", "shell_page_about_sk"): "static HTML from the shared-shell templates (landing-v2)",
+    ("/site.css", "site_css"): "static file of the package (landing-v2)",
+    ("/site.js", "site_js"): "static file of the package (landing-v2)",
     ("/changelog", "changelog_en"): "static HTML from releases.toml (#1592)",
     ("/novinky", "changelog_sk"): "static HTML from releases.toml (#1592)",
     ("/changelog.atom", "changelog_atom_en"): "static Atom feed from releases.toml (#1592)",

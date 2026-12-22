@@ -2829,26 +2829,81 @@ async def landing(request: Request) -> HTMLResponse:
 # the language per host and maps the links); one bilingual template each.
 
 
-def _shell_page_route(key: str):
-    async def handler(request: Request) -> HTMLResponse:
-        from oncofiles import site_pages
+def _shell_page(key: str) -> HTMLResponse:
+    """One subpage of the shared shell (static templates, no DB call)."""
+    from oncofiles import site_pages
 
-        return _shell_response(site_pages.render(key))
-
-    handler.__name__ = f"shell_page_{key}"
-    return handler
+    return _shell_response(site_pages.render(key))
 
 
-def _register_shell_pages() -> None:
-    from oncofiles import site_lang, site_pages
-
-    for key in site_pages.SHELL_PAGES:
-        page = site_lang.PAGE_BY_KEY[key]
-        for path in (page.en, page.sk):
-            mcp.custom_route(path, methods=["GET"])(_shell_page_route(key))
+@mcp.custom_route("/start", methods=["GET"])
+async def shell_page_start_en(request: Request) -> HTMLResponse:
+    return _shell_page("start")
 
 
-_register_shell_pages()
+@mcp.custom_route("/zacat", methods=["GET"])
+async def shell_page_start_sk(request: Request) -> HTMLResponse:
+    return _shell_page("start")
+
+
+@mcp.custom_route("/how-it-works", methods=["GET"])
+async def shell_page_how_it_works_en(request: Request) -> HTMLResponse:
+    return _shell_page("how_it_works")
+
+
+@mcp.custom_route("/ako-to-funguje", methods=["GET"])
+async def shell_page_how_it_works_sk(request: Request) -> HTMLResponse:
+    return _shell_page("how_it_works")
+
+
+@mcp.custom_route("/ask", methods=["GET"])
+async def shell_page_ask_en(request: Request) -> HTMLResponse:
+    return _shell_page("ask")
+
+
+@mcp.custom_route("/pytajte-sa", methods=["GET"])
+async def shell_page_ask_sk(request: Request) -> HTMLResponse:
+    return _shell_page("ask")
+
+
+@mcp.custom_route("/use-cases", methods=["GET"])
+async def shell_page_use_cases_en(request: Request) -> HTMLResponse:
+    return _shell_page("use_cases")
+
+
+@mcp.custom_route("/pouzitie", methods=["GET"])
+async def shell_page_use_cases_sk(request: Request) -> HTMLResponse:
+    return _shell_page("use_cases")
+
+
+@mcp.custom_route("/your-data", methods=["GET"])
+async def shell_page_your_data_en(request: Request) -> HTMLResponse:
+    return _shell_page("your_data")
+
+
+@mcp.custom_route("/vase-udaje", methods=["GET"])
+async def shell_page_your_data_sk(request: Request) -> HTMLResponse:
+    return _shell_page("your_data")
+
+
+@mcp.custom_route("/faq", methods=["GET"])
+async def shell_page_faq_en(request: Request) -> HTMLResponse:
+    return _shell_page("faq")
+
+
+@mcp.custom_route("/otazky", methods=["GET"])
+async def shell_page_faq_sk(request: Request) -> HTMLResponse:
+    return _shell_page("faq")
+
+
+@mcp.custom_route("/about", methods=["GET"])
+async def shell_page_about_en(request: Request) -> HTMLResponse:
+    return _shell_page("about")
+
+
+@mcp.custom_route("/o-nas", methods=["GET"])
+async def shell_page_about_sk(request: Request) -> HTMLResponse:
+    return _shell_page("about")
 
 
 def _site_asset(path: str, request: Request) -> Response:
