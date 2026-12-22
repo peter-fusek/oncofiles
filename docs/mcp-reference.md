@@ -69,8 +69,8 @@ No tool on this list completes these actions. A person does them:
 | [`export_document_package`](#export_document_package) | Export a document package | no | caregiver |
 | [`export_manifest`](#export_manifest) | Export the document list | no | caregiver |
 | [`export_patient_summary`](#export_patient_summary) | Export a patient summary | no | caregiver |
-| [`fact_catalog`](#fact_catalog) | List recorded values | yes | caregiver, viewer |
-| [`fact_series`](#fact_series) | Values over time | yes | caregiver, viewer |
+| [`fact_catalog`](#fact_catalog) | Which lab values and markers exist | yes | caregiver, viewer |
+| [`fact_series`](#fact_series) | Lab values over time (blood tests, markers) | yes | caregiver, viewer |
 | [`fhir_capabilities`](#fhir_capabilities) | FHIR capabilities | yes | caregiver, viewer |
 | [`fhir_read`](#fhir_read) | Read a FHIR resource | yes | caregiver, viewer |
 | [`fhir_search`](#fhir_search) | Search FHIR resources | yes | caregiver, viewer |
@@ -1101,7 +1101,7 @@ quotation) and verification tag. Unverified facts are EXCLUDED unless
 
 ## fact_catalog
 
-**List recorded values**
+**Which lab values and markers exist**
 
 - Hints: read-only: yes, destructive: no, idempotent: yes, open-world: no
 - Who may call: caregiver, viewer
@@ -1120,14 +1120,20 @@ codes fact_series accepts. Read-only.
 
 ## fact_series
 
-**Values over time**
+**Lab values over time (blood tests, markers)**
 
 - Hints: read-only: yes, destructive: no, idempotent: yes, open-world: no
 - Who may call: caregiver, viewer
 
 ```text
-How values developed over time, e.g. codes=["PLT","CEA"], in canonical units.
+Lab values over time (blood tests, tumour markers, vitals) for the codes you name,
+e.g. codes=["HGB","CEA"], oldest first, each value with its document, page and
+printed line; a name such as "hemoglobin" is accepted when it matches one code.
 
+Canonical units. ``resolved`` = names read as a code; ``unknown_codes`` = no
+code matched (several: ``ambiguous``); ``no_values`` = a known code without
+values here; an empty result has a ``hint``: check fact_catalog before
+saying a value does not exist.
 Each value has its source (document, page, ``source_ref`` with ``drive_url``
 = "View original" and ``dashboard_url`` = "Open in Oncofiles") and a stable
 ``fact_id``. Statistics per code: min, max, first, last, change, out-of-range
@@ -1146,7 +1152,7 @@ not a sample date. ``unit_source``: ``printed``, or ``inferred_same_lab``
 
 | Parameter | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `codes` | array of string | yes |  | Fact codes to return, e.g. ["PLT", "CEA"] (case-insensitive); fact_catalog lists the codes that exist. |
+| `codes` | array of string | yes |  | Fact codes, e.g. ["PLT", "CEA"] (case-insensitive), or a name matching one code; fact_catalog lists the codes that exist. |
 | `patient_slug` | string or null | no | `null` | Optional patient slug; defaults to the connection's patient. Admins must pass it. |
 | `date_from` | string or null | no | `null` | Earliest sample day, ISO date YYYY-MM-DD. |
 | `date_to` | string or null | no | `null` | Latest sample day (the whole day), ISO date YYYY-MM-DD. |
@@ -2165,6 +2171,8 @@ marker carries ``specimen`` (tumour_tissue, bone_marrow, peripheral_blood,
 other) and ``test_method`` (ngs, pcr, fish, cytogenetics, ihc, other) when
 the report printed them; results of another specimen are separate rows,
 and tumour-tissue results come first.
+``latest_key_values`` rows carry a stable ``fact_id`` and a ``source_ref``
+(document, page, ``drive_url``, ``dashboard_url``).
 ``latest_device_values`` is the newest value per code a device
 measured (``method: device``, ``device_source``, ``device``; #1304).
 Every row says how it was obtained (``method``, ``verification_label``):
