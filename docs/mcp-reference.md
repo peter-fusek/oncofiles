@@ -1370,6 +1370,15 @@ Session-diary stats for one patient: counts, topics, monthly breakdown. Read-onl
 
 Shows how much of the patient's journey is noted in the session diary
 and where the gaps are (#462, #455). Entries in the trash are not counted.
+
+Returns JSON with:
+    - total: total live diary entries (respects date filters)
+    - by_entry_type: {type: count}
+    - by_participant: {participant: count}
+    - by_month: ordered [{month: YYYY-MM, count}]
+    - top_tags: [{tag, count}] capped at top_tags_limit
+    - date_range: {first, last} as YYYY-MM-DD or None
+    - recency: {last_7_days, last_30_days}
 ```
 
 | Parameter | Type | Required | Default | Description |

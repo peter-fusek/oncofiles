@@ -64,7 +64,7 @@ jobs:
           [ "$main_tree" = "$head_tree" ] \
             || decide false "main tree ${main_tree:0:7} != PR #${pr} head ${head:0:7} tree ${head_tree:0:7}"
           conclusion=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${head}/check-runs?check_name=test&per_page=100" \
-                --jq '[.check_runs[]] | sort_by(.id) | last | .conclusion // "none"') \
+                --jq '[.check_runs[] | select(.app.id == 15368)] | sort_by(.id) | last | .conclusion // "none"') \
             || decide false "check-runs API error"
           [ "$conclusion" = "success" ] \
             || decide false "PR #${pr} head ${head:0:7}: test check is ${conclusion}"
