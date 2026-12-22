@@ -22,8 +22,13 @@
     return realFetch(input, init);
   };
 
-  var lang = 'sk';
-  try { lang = localStorage.getItem('oncofiles_lang') === 'en' ? 'en' : 'sk'; } catch (e) { /* private mode */ }
+  // #1591: nothing stored = the language the server rendered (<html lang>),
+  // else English; a stored choice wins.
+  var lang = String(document.documentElement.getAttribute('lang') || '').toLowerCase() === 'sk' ? 'sk' : 'en';
+  try {
+    var storedLang = localStorage.getItem('oncofiles_lang');
+    if (storedLang === 'sk' || storedLang === 'en') lang = storedLang;
+  } catch (e) { /* private mode */ }
   try {
     var qp = new URLSearchParams(window.location.search).get('lang');
     if (qp === 'en' || qp === 'sk') lang = qp;

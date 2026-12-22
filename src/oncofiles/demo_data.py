@@ -601,7 +601,7 @@ SEED_IMAGING = {
 # card shows in English. Real rows stay as spoken and never have them.
 EXERCISE_SOURCE_DOC = 7
 EXERCISE_NOTE = (
-    "Ukážka: vymyslený program. Oncofiles cviky ani dávky neodporúča.",
+    "Ukážka: vymyslený program. Zdravomat cviky ani dávky neodporúča.",
     "Demo: an invented program. Oncofiles does not recommend exercises or doses.",
 )
 EXERCISE_TWIN_KEYS = ("position_en", "equipment_en", "instructions_en", "mistakes_en")

@@ -77,7 +77,13 @@ def test_callers_follow_the_viewer_set():
 
 def test_reference_lists_human_only_and_the_count():
     text = mcp_reference.REFERENCE_PATH.read_text(encoding="utf-8")
-    assert f"lists **{len(USER_TOOLS)} tools**" in text
+    # #1591: the count a caller sees before sign-in, and how many more the
+    # reference describes (the signed-in-only tools), both generated
+    assert f"lists **{mcp_reference.user_tool_count()} tools** before sign-in" in text
+    extra = mcp_reference.signed_in_only_tools()
+    assert extra and f"describes {len(USER_TOOLS)}: {len(extra)} more" in text
+    for name in extra:
+        assert f"`{name}`" in text
     for action in live_actions():
         assert f"| {action.en} |" in text
 
@@ -85,5 +91,18 @@ def test_reference_lists_human_only_and_the_count():
 def test_hand_written_tool_counts_in_public_copy_match_the_user_surface():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     counts = re.findall(r"(\d+) MCP tools", readme)
-    assert counts and all(int(c) == len(USER_TOOLS) for c in counts), counts
-    assert mcp_reference.user_tool_count() == len(USER_TOOLS)
+    assert counts and all(int(c) == mcp_reference.user_tool_count() for c in counts), counts
+
+
+def test_the_public_count_is_the_catalogue_before_sign_in():
+    """#1591: public copy said 110 tools while an anonymous ``tools/list``
+    listed 106. The count is the user surface without the tools that are
+    listed only after sign-in (the same set the anonymous-catalogue test
+    uses, ``tests/test_1004_anon_tools_list.py``)."""
+    from oncofiles import health_facts
+    from oncofiles.tool_surface import FEATURE_GATED_TOOLS, SIGNED_IN_ONLY_TOOLS
+
+    assert set(health_facts.TOOLS) == SIGNED_IN_ONLY_TOOLS <= USER_TOOLS
+    assert set(FEATURE_GATED_TOOLS) >= SIGNED_IN_ONLY_TOOLS
+    assert mcp_reference.user_tool_count() == len(USER_TOOLS) - len(SIGNED_IN_ONLY_TOOLS)
+    assert mcp_reference.signed_in_only_tools() == sorted(SIGNED_IN_ONLY_TOOLS)

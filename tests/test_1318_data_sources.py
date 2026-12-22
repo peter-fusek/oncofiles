@@ -170,7 +170,7 @@ async def test_feature_off_calendar_says_disabled_and_gmail_is_unknown(sdb, monk
 
 
 def test_demo_twins_have_the_shape_of_the_routes():
-    d = demo_dashboard.build([], "0.0.0-test")
+    d = demo_dashboard.build([], "0.0.0-test", features=demo_dashboard.ALL_FEATURES_ON)
     labels = d["gmail_labels"]
     assert set(labels) == {"labels", "selected", "selected_missing", "import"}
     assert set(labels["import"]) == {
@@ -273,9 +273,12 @@ def test_block_uses_no_html_sinks_and_every_action_has_a_function():
     for name in actions:
         assert re.search(rf"function {name}\(", JS), name
     assert "console." not in block  # nothing about a label or calendar is logged
-    # every text the block writes goes through setI18n (both languages) or is
-    # the user's own label / calendar name
-    assert block.count(".textContent = ") == 2
+    # every text the block writes goes through setI18n (both languages); the
+    # user's own label / calendar name is the same text in both, except an
+    # invented demo label, which has an English twin (demoEn, #1591)
+    assert block.count(".textContent = ") == 0
+    assert "setI18n(o, String(lb.name), demoEn(lb.name));" in block
+    assert "setI18n(lab, String(cal.name), demoEn(cal.name));" in block
 
 
 def test_refresh_admin_mode_and_patient_switch_hide_or_load_the_card():
@@ -342,6 +345,7 @@ function clearEl(el) { while (el.firstChild) el.removeChild(el.firstChild); }
 function stateMark(kind) { var m = new El('span'); m.className = 'state-mark ' + kind; return m; }
 function fmtDateTime(v) { return 'T(' + v + ')'; }
 function loc(o, k) { return o[k]; }
+function demoEn(t) { return String(t == null ? '' : t); }
 function logout() {}
 function dump(e) { return { tag: e.tagName, id: e.id, cls: e.className, text: e._text,
   hidden: e.hidden, checked: e.checked, disabled: e.disabled, attrs: e.attrs,
@@ -392,7 +396,7 @@ def _i18n_ok(node: dict) -> bool:
 
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 
-DEMO = demo_dashboard.build([], "0.0.0-test")
+DEMO = demo_dashboard.build([], "0.0.0-test", features=demo_dashboard.ALL_FEATURES_ON)
 DRIVE_ON = {"google_services": {"drive": True, "folder_id": "synth-1318", "folder_name": "Zdravie"}}
 
 

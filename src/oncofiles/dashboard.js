@@ -158,7 +158,18 @@
     }
 
     // ── Language toggle (SK/EN) ─────────────────────────────────────────
-    var dashLang = localStorage.getItem('oncofiles_lang') || 'sk';
+    // #1591: a first visit (nothing stored) opens in the language the server
+    // rendered the page in (<html lang>): English on oncofiles.com, Slovak for
+    // ?lang=sk and on the Slovak site. Anything else is English, never a
+    // Slovak page for an English browser.
+    function initialDashLang() {
+      var stored = null;
+      try { stored = localStorage.getItem('oncofiles_lang'); } catch (e) { /* private mode */ }
+      if (stored === 'sk' || stored === 'en') return stored;
+      var rendered = String(document.documentElement.getAttribute('lang') || '').toLowerCase();
+      return rendered === 'sk' ? 'sk' : 'en';
+    }
+    var dashLang = initialDashLang();
     // ?lang=sk|en of the entry URL (the Slovak site and the site switch link
     // here with it): the "domain" signal of a new account's initial language.
     var entryLang = null;
@@ -342,7 +353,12 @@
       }
       // ?lang=sk|en picks the language (the demo's hreflang links use it)
       var wantLang = params.get('lang');
-      if (wantLang === 'sk' || wantLang === 'en') { dashLang = wantLang; entryLang = wantLang; applyDashLang(); }
+      if (wantLang === 'sk' || wantLang === 'en') {
+        dashLang = wantLang; entryLang = wantLang;
+        // remembered on this device, so a later visit without ?lang keeps it
+        try { localStorage.setItem('oncofiles_lang', wantLang); } catch (e) { /* private mode */ }
+        applyDashLang();
+      }
       if (DEMO) {
         ensureDemoData().then(showDashboard).catch(function () {
           document.getElementById('dashboard').style.display = 'block';
@@ -3251,7 +3267,7 @@
         row.className = 'members-row';
         var name = document.createElement('span');
         name.className = 'members-email-cell';
-        name.textContent = l.label || '–';
+        setI18n(name, l.label || '–', demoEn(l.label || '–'));
         row.appendChild(name);
         var st = document.createElement('span');
         st.className = 'members-state';
@@ -3444,7 +3460,7 @@
         row.className = 'members-row';
         var name = document.createElement('span');
         name.className = 'members-email-cell';
-        name.textContent = (k.label || '–') + ' · ' + String(k.key_id || '');
+        setI18n(name, (k.label || '–') + ' · ' + String(k.key_id || ''), demoEn(k.label || '–') + ' · ' + String(k.key_id || ''));
         row.appendChild(name);
         var st = document.createElement('span');
         st.className = 'members-state';
@@ -3709,7 +3725,7 @@
         if (g.client_name) {
           var name = document.createElement('span');
           name.className = 'members-state assistant-name';
-          setI18n(name, '„' + String(g.client_name) + '“ (názov zadala aplikácia)', '“' + String(g.client_name) + '” (supplied by the app)');
+          setI18n(name, '„' + String(g.client_name) + '“ (názov zadala aplikácia)', '“' + demoEn(g.client_name) + '” (supplied by the app)');
           row.appendChild(name);
         }
         // The state is said in words ("Connected: <day>"), the dot only repeats it.
@@ -5024,9 +5040,9 @@
     };
     // The consent step, one text per source (what we read, where it goes).
     var SOURCE_CONSENT_TEXT = {
-      gmail: ['Oncofiles bude čítať len e-maily s jedným štítkom, ktorý si vyberiete. Prílohy z nich uložíme do vášho priečinka na Google Drive a prečítame ich na našom serveri lokálnym modelom, ako každý iný dokument. Text e-mailov neukladáme. Nič z toho nejde do cloudovej AI a nepoužíva sa na trénovanie modelov.',
+      gmail: ['Zdravomat bude čítať len e-maily s jedným štítkom, ktorý si vyberiete. Prílohy z nich uložíme do vášho priečinka na Google Drive a prečítame ich na našom serveri lokálnym modelom, ako každý iný dokument. Text e-mailov neukladáme. Nič z toho nejde do cloudovej AI a nepoužíva sa na trénovanie modelov.',
         'Oncofiles will read only the e-mails with the one label you choose. Their attachments go to your Google Drive folder and are read on our server by a local model, like any other document. We do not store the text of the e-mails. Nothing of it goes to a cloud AI or is used to train models.'],
-      calendar: ['Oncofiles bude čítať len kalendáre, ktoré si vyberiete. Z udalostí, ktorých sa zúčastňujete, uložíme názov, miesto a čas ako návštevy (plánované alebo minulé) s označením, že pochádzajú z kalendára a nie sú overené. Popis a účastníkov neukladáme. Spracúvame ich na našom serveri, nič z toho nejde do cloudovej AI a nepoužíva sa na trénovanie modelov.',
+      calendar: ['Zdravomat bude čítať len kalendáre, ktoré si vyberiete. Z udalostí, ktorých sa zúčastňujete, uložíme názov, miesto a čas ako návštevy (plánované alebo minulé) s označením, že pochádzajú z kalendára a nie sú overené. Popis a účastníkov neukladáme. Spracúvame ich na našom serveri, nič z toho nejde do cloudovej AI a nepoužíva sa na trénovanie modelov.',
         'Oncofiles will read only the calendars you choose. For events you take part in we store the title, place and time as visits (planned or past), marked as coming from the calendar and not verified. We do not store the description or the attendees. They are processed on our server; nothing of it goes to a cloud AI or is used to train models.']
     };
     var SOURCE_CONSENT_GOOGLE = {
@@ -5195,7 +5211,7 @@
       var li = sourceRow('gmail', 'Gmail', 'Gmail', reading ? 'ready' : (d.selected_missing ? 'attention' : 'progress'),
         reading ? 'Číta sa' : 'Pripojené, nič sa nečíta', reading ? 'Reading' : 'Connected, nothing is read');
       if (reading && chosen) {
-        sourceDetail(li, 'Čítame len e-maily so štítkom „' + chosen.name + '“.', 'We read only e-mails labelled “' + chosen.name + '”.');
+        sourceDetail(li, 'Čítame len e-maily so štítkom „' + chosen.name + '“.', 'We read only e-mails labelled “' + demoEn(chosen.name) + '”.');
       } else if (d.selected_missing) {
         sourceDetail(li, 'Vybraný štítok už v Gmaile nie je. Vyberte iný.', 'The chosen label is no longer in Gmail. Choose another one.');
       }
@@ -5227,7 +5243,7 @@
         labels.forEach(function (lb) {
           var o = document.createElement('option');
           o.value = lb.id;
-          o.textContent = lb.name;
+          setI18n(o, String(lb.name), demoEn(lb.name));
           if (lb.id === d.selected) o.selected = true;
           sel.appendChild(o);
         });
@@ -5282,7 +5298,7 @@
         box.checked = !!cal.chosen;
         var lab = document.createElement('label');
         lab.setAttribute('for', box.id);
-        if (cal.name) lab.textContent = cal.name;
+        if (cal.name) setI18n(lab, String(cal.name), demoEn(cal.name));
         else setI18n(lab, cal.primary ? 'Hlavný kalendár' : 'Kalendár bez názvu', cal.primary ? 'Main calendar' : 'Untitled calendar');
         row.appendChild(box);
         row.appendChild(lab);
@@ -9078,10 +9094,10 @@
           anchor.href = link;
           anchor.target = '_blank';
           anchor.rel = 'noopener noreferrer';
-          anchor.textContent = String(a.title || '');
+          setI18n(anchor, String(a.title || ''), demoEn(a.title));
           name.appendChild(anchor);
         } else {
-          name.textContent = String(a.title || '');
+          setI18n(name, String(a.title || ''), demoEn(a.title));
         }
         li.appendChild(name);
         var meta = document.createElement('span');
@@ -9683,6 +9699,15 @@
       if (!obj) return '';
       if (dashLang === 'en' && obj[key + '_en']) return obj[key + '_en'];
       return obj[key] == null ? '' : obj[key];
+    }
+
+    // #1591: an invented label of the demo (an artifact's title, a link's
+    // label, a Gmail label …) has its English twin in the demo payload
+    // (dashboard.text_en). Outside the demo a stored text is shown as it is.
+    function demoEn(text) {
+      var s = String(text == null ? '' : text);
+      var map = DEMO && demoData && demoData.dashboard && demoData.dashboard.text_en;
+      return map && Object.prototype.hasOwnProperty.call(map, s) ? String(map[s]) : s;
     }
 
     function parseTs(value) {

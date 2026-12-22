@@ -253,7 +253,7 @@
  <h2 id="sources-title" data-sk="Zdroje dát" data-en="Data sources">Zdroje dát</h2>
  <button type="button" class="copy-btn" id="sources-reload-btn" data-action="loadSources" data-sk="Obnoviť" data-en="Refresh">Obnoviť</button>
  </div>
- <p class="section-lead" data-sk="Odkiaľ Oncofiles berie vaše dokumenty a návštevy. Gmail a Kalendár čítame len v rozsahu, ktorý si tu vyberiete, a všetko spracúvame na našom serveri bez cloudovej AI." data-en="Where Oncofiles takes your documents and visits from. Gmail and Calendar are read only as far as you choose here, and everything is processed on our server without a cloud AI.">Odkiaľ Oncofiles berie vaše dokumenty a návštevy. Gmail a Kalendár čítame len v rozsahu, ktorý si tu vyberiete, a všetko spracúvame na našom serveri bez cloudovej AI.</p>
+ <p class="section-lead" data-sk="Odkiaľ Zdravomat berie vaše dokumenty a návštevy. Gmail a Kalendár čítame len v rozsahu, ktorý si tu vyberiete, a všetko spracúvame na našom serveri bez cloudovej AI." data-en="Where Oncofiles takes your documents and visits from. Gmail and Calendar are read only as far as you choose here, and everything is processed on our server without a cloud AI.">Odkiaľ Zdravomat berie vaše dokumenty a návštevy. Gmail a Kalendár čítame len v rozsahu, ktorý si tu vyberiete, a všetko spracúvame na našom serveri bez cloudovej AI.</p>
  <ul id="sources-list" class="sources-list"></ul>
  <div id="sources-consent" class="sources-consent" role="group" aria-labelledby="sources-consent-title" hidden>
  <h3 id="sources-consent-title" class="sources-consent-title" data-sk="Skôr než vás pošleme na Google" data-en="Before we send you to Google">Skôr než vás pošleme na Google</h3>
@@ -261,14 +261,14 @@
  <p id="sources-consent-google" class="inbound-terms"></p>
  <div class="members-ai">
  <input type="checkbox" id="sources-consent-check" data-change="sourceConsentChecked|@this">
- <label for="sources-consent-check" data-sk="Súhlasím, aby Oncofiles čítal tento zdroj takto." data-en="I agree that Oncofiles reads this source this way.">Súhlasím, aby Oncofiles čítal tento zdroj takto.</label>
+ <label for="sources-consent-check" data-sk="Súhlasím, aby Zdravomat čítal tento zdroj takto." data-en="I agree that Oncofiles reads this source this way.">Súhlasím, aby Zdravomat čítal tento zdroj takto.</label>
  </div>
  <div class="inbound-actions">
  <button type="button" class="btn-primary btn-small" id="sources-consent-go" data-action="sourceConsentContinue" disabled data-sk="Pokračovať na Google" data-en="Continue to Google">Pokračovať na Google</button>
  <button type="button" class="copy-btn" data-action="sourceConsentCancel" data-sk="Zrušiť" data-en="Cancel">Zrušiť</button>
  </div>
  </div>
- <p class="inbound-terms" data-sk="Ak čítanie zastavíte, dokumenty a návštevy, ktoré už sú v Oncofiles, zostanú. Ak ich chcete vymazať, napíšte nám. Prístup aplikácie zrušíte aj v nastaveniach svojho účtu Google." data-en="If you stop reading, the documents and visits already in Oncofiles stay. If you want them deleted, write to us. You can also remove the app's access in your Google Account settings.">Ak čítanie zastavíte, dokumenty a návštevy, ktoré už sú v Oncofiles, zostanú. Ak ich chcete vymazať, napíšte nám. Prístup aplikácie zrušíte aj v nastaveniach svojho účtu Google.</p>
+ <p class="inbound-terms" data-sk="Ak čítanie zastavíte, dokumenty a návštevy, ktoré už sú v Zdravomate, zostanú. Ak ich chcete vymazať, napíšte nám. Prístup aplikácie zrušíte aj v nastaveniach svojho účtu Google." data-en="If you stop reading, the documents and visits already in Oncofiles stay. If you want them deleted, write to us. You can also remove the app's access in your Google Account settings.">Ak čítanie zastavíte, dokumenty a návštevy, ktoré už sú v Zdravomate, zostanú. Ak ich chcete vymazať, napíšte nám. Prístup aplikácie zrušíte aj v nastaveniach svojho účtu Google.</p>
  <p id="sources-status" class="inbound-status" role="status" hidden></p>
  </section>
 
@@ -308,7 +308,7 @@
  <li data-sk="Hmotnosť, teplotu, pokojový pulz, HRV a saturáciu nahrajte exportom: v aplikácii Zdravie ťuknite na svoj profil, zvoľte Exportovať všetky zdravotné údaje a súbor export.zip nahrajte tu." data-en="Upload weight, temperature, resting heart rate, HRV and oxygen saturation with the export: in the Health app tap your profile, choose Export All Health Data and upload the export.zip file here.">Hmotnosť, teplotu, pokojový pulz, HRV a saturáciu nahrajte exportom: v aplikácii Zdravie ťuknite na svoj profil, zvoľte Exportovať všetky zdravotné údaje a súbor export.zip nahrajte tu.</li>
  </ol>
  <div class="inbound-row"><code id="ah-url" class="inbound-address"></code></div>
- <p class="inbound-terms" data-sk="Health Auto Export je aplikácia tretej strany; s Oncofiles nemá nič spoločné. Údaje posiela priamo z vášho telefónu na náš server." data-en="Health Auto Export is a third-party app, not part of Oncofiles. It sends the data straight from your phone to our server.">Health Auto Export je aplikácia tretej strany; s Oncofiles nemá nič spoločné. Údaje posiela priamo z vášho telefónu na náš server.</p>
+ <p class="inbound-terms" data-sk="Health Auto Export je aplikácia tretej strany; so Zdravomatom nemá nič spoločné. Údaje posiela priamo z vášho telefónu na náš server." data-en="Health Auto Export is a third-party app, not part of Oncofiles. It sends the data straight from your phone to our server.">Health Auto Export je aplikácia tretej strany; so Zdravomatom nemá nič spoločné. Údaje posiela priamo z vášho telefónu na náš server.</p>
  </details>
  <p id="ah-status" class="inbound-status" role="status" hidden></p>
  </section>
@@ -384,7 +384,7 @@
  <div class="members-ai">
  <input type="checkbox" id="member-ai-connector">
  <label for="member-ai-connector" data-sk="Povoliť aj pripojenie vlastného AI asistenta (Claude, ChatGPT)" data-en="Also allow connecting their own AI assistant (Claude, ChatGPT)">Povoliť aj pripojenie vlastného AI asistenta (Claude, ChatGPT)</label>
- <p class="members-ai-note" id="member-ai-note" data-sk="Bez tohto povolenia vidí táto osoba záznamy len v Oncofiles. S ním si môže pripojiť vlastného AI asistenta a text dokumentov potom odchádza do jej AI účtu (nie do vášho), kde platia pravidlá toho poskytovateľa. Môžete to kedykoľvek vypnúť." data-en="Without this, the person sees the records only in Oncofiles. With it, they can connect their own AI assistant, and the text of the documents then goes to their AI account (not yours), under that provider's rules. You can switch it off at any time.">Bez tohto povolenia vidí táto osoba záznamy len v Oncofiles. S ním si môže pripojiť vlastného AI asistenta a text dokumentov potom odchádza do jej AI účtu (nie do vášho), kde platia pravidlá toho poskytovateľa. Môžete to kedykoľvek vypnúť.</p>
+ <p class="members-ai-note" id="member-ai-note" data-sk="Bez tohto povolenia vidí táto osoba záznamy len v Zdravomate. S ním si môže pripojiť vlastného AI asistenta a text dokumentov potom odchádza do jej AI účtu (nie do vášho), kde platia pravidlá toho poskytovateľa. Môžete to kedykoľvek vypnúť." data-en="Without this, the person sees the records only in Oncofiles. With it, they can connect their own AI assistant, and the text of the documents then goes to their AI account (not yours), under that provider's rules. You can switch it off at any time.">Bez tohto povolenia vidí táto osoba záznamy len v Zdravomate. S ním si môže pripojiť vlastného AI asistenta a text dokumentov potom odchádza do jej AI účtu (nie do vášho), kde platia pravidlá toho poskytovateľa. Môžete to kedykoľvek vypnúť.</p>
  </div>
  <div id="members-list" class="members-list"></div>
  <p id="members-status" class="inbound-status" role="status" hidden></p>
@@ -540,7 +540,7 @@
  <div class="section-head">
  <h2 id="exercise-title" data-sk="Cvičebný program" data-en="Exercise program">Cvičebný program</h2>
  </div>
- <p class="section-lead" data-sk="Cviky, ako ich terapeut uviedol. Oncofiles cviky ani dávky neodporúča; pri pochybnosti sa opýtajte terapeuta. Neoverené položky skontrolujte a potvrďte alebo upravte." data-en="The exercises as the therapist gave them. Oncofiles does not recommend exercises or doses; ask the therapist about any doubt. Check unverified items, then confirm or edit them.">Cviky, ako ich terapeut uviedol. Oncofiles cviky ani dávky neodporúča; pri pochybnosti sa opýtajte terapeuta. Neoverené položky skontrolujte a potvrďte alebo upravte.</p>
+ <p class="section-lead" data-sk="Cviky, ako ich terapeut uviedol. Zdravomat cviky ani dávky neodporúča; pri pochybnosti sa opýtajte terapeuta. Neoverené položky skontrolujte a potvrďte alebo upravte." data-en="The exercises as the therapist gave them. Oncofiles does not recommend exercises or doses; ask the therapist about any doubt. Check unverified items, then confirm or edit them.">Cviky, ako ich terapeut uviedol. Zdravomat cviky ani dávky neodporúča; pri pochybnosti sa opýtajte terapeuta. Neoverené položky skontrolujte a potvrďte alebo upravte.</p>
  <div id="exercise-groups" class="exercise-groups"></div>
  <p id="exercise-status" class="inbound-status" role="status" hidden></p>
  </section>
@@ -711,7 +711,7 @@
  <div class="admin-panel">
  <button type="button" class="admin-head" data-action="toggleAdminPanel|adoption|@this" aria-expanded="false" aria-controls="admin-body-adoption"><span class="chevron" aria-hidden="true"></span><span data-sk="Adopcia" data-en="Adoption">Adopcia</span></button>
  <div class="admin-body" id="admin-body-adoption" hidden>
- <p class="section-lead" data-sk="Kto Oncofiles používa a cez aký kanál (posledných 8 týždňov). Len počty z nášho servera: volania MCP od ľudí (bez prevádzkového tokenu a bez dopytov na stav), otázky v chate, návštevy dashboardu. Nikdy dokument, hodnota ani adresa." data-en="Who uses Oncofiles and through which channel (last 8 weeks). Counts from our own server only: people's MCP calls (no operator token, no status polls), chat questions, dashboard visits. Never a document, a value or an address.">Kto Oncofiles používa a cez aký kanál (posledných 8 týždňov). Len počty z nášho servera: volania MCP od ľudí (bez prevádzkového tokenu a bez dopytov na stav), otázky v chate, návštevy dashboardu. Nikdy dokument, hodnota ani adresa.</p>
+ <p class="section-lead" data-sk="Kto Zdravomat používa a cez aký kanál (posledných 8 týždňov). Len počty z nášho servera: volania MCP od ľudí (bez prevádzkového tokenu a bez dopytov na stav), otázky v chate, návštevy dashboardu. Nikdy dokument, hodnota ani adresa." data-en="Who uses Oncofiles and through which channel (last 8 weeks). Counts from our own server only: people's MCP calls (no operator token, no status polls), chat questions, dashboard visits. Never a document, a value or an address.">Kto Zdravomat používa a cez aký kanál (posledných 8 týždňov). Len počty z nášho servera: volania MCP od ľudí (bez prevádzkového tokenu a bez dopytov na stav), otázky v chate, návštevy dashboardu. Nikdy dokument, hodnota ani adresa.</p>
  <p class="curated-ops-note" id="adoption-totals"></p>
  <div id="adoption-body" class="curated-ops-report"></div>
  </div>

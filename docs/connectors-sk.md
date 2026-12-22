@@ -34,6 +34,8 @@ Otvorte **Settings → Connectors → Zdravomat → `…` → Refresh tools list
 
 ## ChatGPT
 
+Pripravujeme: toto pripojenie sme na súčasnom serveri ešte znova neoverili, preto ho neuvádzame ako funkčné. Plánovaný postup:
+
 1. Zapnite Developer mode v **Settings → Apps & Connectors → Advanced settings**.
 2. Vytvorte konektor s URL `https://zdravomat.sk/mcp` a overením OAuth.
 3. Prihláste sa podľa postupu vyššie.

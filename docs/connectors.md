@@ -32,6 +32,8 @@ To fix it, go to **Settings → Connectors → Oncofiles → `…` → Refresh t
 
 ## ChatGPT
 
+Coming soon: this connection has not been re-verified on the current server yet, so we do not list it as working. The planned steps:
+
 1. Turn on Developer mode under **Settings → Apps & Connectors → Advanced settings**.
 2. Create a connector with the URL `https://oncofiles.com/mcp` and OAuth authentication.
 3. Sign in as described above.
