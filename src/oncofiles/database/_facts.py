@@ -253,6 +253,24 @@ class FactsMixin:
             r["unit_conversions"] = json.loads(r["unit_conversions"] or "{}")
         return rows
 
+    async def fact_code_said_aliases(self) -> dict[str, list[str]]:
+        """code → the names people SAY for it (#1560, migration 152,
+        ``fact_codes.said_aliases_json``). Read only by the chat tidy: never a
+        printed-label alias, so no document parser may read it."""
+        async with self.db.execute(
+            "SELECT code, said_aliases_json FROM fact_codes WHERE said_aliases_json IS NOT NULL"
+        ) as cur:
+            rows = _rows(await cur.fetchall())
+        out: dict[str, list[str]] = {}
+        for r in rows:
+            try:
+                names = json.loads(r["said_aliases_json"] or "[]")
+            except ValueError:
+                continue
+            if isinstance(names, list):
+                out[r["code"]] = [n for n in names if isinstance(n, str) and n.strip()]
+        return out
+
     async def fact_code_composites(self) -> list[dict]:
         """Learned composite readings (#1582): the folded name said, its ordered
         component fact codes and the separator ("krvny tlak" → BP_SYS, BP_DIA)."""

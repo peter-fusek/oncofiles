@@ -173,6 +173,9 @@ async def _tidy_context(db, pid: str) -> chat_tidy.TidyContext:
     except Exception:  # noqa: BLE001 - no context: no known birth date
         dob = None
     rows = await db.fact_code_vocabulary()
+    said = await db.fact_code_said_aliases()
+    for r in rows:
+        r["said_aliases"] = said.get(r["code"], [])  # #1560: words people say
     composites = await db.fact_code_composites()
     try:
         return chat_tidy.TidyContext.from_rows(
@@ -191,10 +194,13 @@ async def _tidy(
 ) -> tuple[list[chat_tidy.TidiedItem], list[chat_tidy.Composite]]:
     """``chat_tidy.tidy_items``, then (#1582, switch ``HEALTH_FACTS_LLM_ASSIST``)
     a reading said as several numbers with no trusted composite may be split
-    by the local model, and a number said without a unit may get its clear
-    unit. A fuzzy ("proposed") code match is held back: never saved, returned
+    by the local model, a number said without a unit may get its clear
+    unit, and a name no code matches may get one offered code (#1560). A fuzzy
+    ("proposed") code match is held back: never saved, returned
     as needs_info ``name_unrecognised`` with the proposed code so the assistant
-    can ask the person. Returns the results and the model composites that
+    can ask the person. A name no code matches comes back with the codes it
+    may mean (``candidates``, vocabulary data), for the assistant to choose
+    from or to ask about. Returns the results and the model composites that
     passed the validation (to learn on save)."""
     out = chat_tidy.tidy_items(raw, ctx)
     learned: list[chat_tidy.Composite] = []
@@ -203,11 +209,24 @@ async def _tidy(
     for t in out:
         if t.outcome == chat_tidy.OUTCOME_TIDIED and (
             "label_fuzzy" in t.flags
-            or (t.code_status == "proposed" and "split_by_model" not in t.flags)
+            or (t.code_status == "proposed" and not _MODEL_FLAGS.intersection(t.flags))
         ):
             t.proposed_code = t.code  # type: ignore[attr-defined]
             t.outcome, t.reason, t.field = chat_tidy.OUTCOME_NEEDS_INFO, NAME_UNRECOGNISED, "name"
+        elif (
+            t.outcome == chat_tidy.OUTCOME_NEEDS_INFO
+            and t.reason == NAME_UNRECOGNISED
+            and t.field == "name_as_said"
+            and t.item_index is not None
+            and (q := chat_tidy.code_question(raw[t.item_index])) is not None
+        ):
+            rows = chat_split.name_candidates(ctx.vocab, q["name_as_said"], q["unit_for_code"])
+            t.candidates = [chat_split.candidate_view(r) for r in rows]  # type: ignore[attr-defined]
     return out, learned
+
+
+# a "proposed" code the local model chose and the tidy validated: kept
+_MODEL_FLAGS = frozenset({"split_by_model", "code_by_model"})
 
 
 async def _model_assist(
@@ -227,7 +246,7 @@ async def _model_assist(
         by_index.setdefault(t.item_index, []).append(t)
     calls = 0
     learned: list[chat_tidy.Composite] = []
-    not_learned = units_inferred = 0
+    not_learned = units_inferred = codes_named = 0
     for i, item in enumerate(raw):
         results = by_index.get(i) or []
         if len(results) != 1 or results[0].outcome != chat_tidy.OUTCOME_NEEDS_INFO:
@@ -284,6 +303,23 @@ async def _model_assist(
             elif all(p.reason == "unit_missing" for p in parts):
                 by_index[i] = parts
             continue
+        if reason == NAME_UNRECOGNISED and results[0].field == "name_as_said":
+            # #1560: a name no code matches; the model may name ONE offered code
+            q = chat_tidy.code_question(item)
+            if q is None:
+                continue
+            calls += 1
+            row = await chat_split.propose_code(
+                q["name_as_said"], q["value_as_said"], q["unit_for_code"], ctx.vocab
+            )
+            t = chat_tidy.tidy_with_code(item, row, ctx) if row is not None else None
+            if t is not None and t.outcome == chat_tidy.OUTCOME_TIDIED:
+                t.item_index = i
+                t.code_status = "proposed"
+                t.flags.append("code_by_model")
+                by_index[i] = [t]
+                codes_named += 1
+            continue
         if reason != "unit_missing":
             continue
         row = chat_tidy.unit_question(item, ctx)
@@ -297,8 +333,9 @@ async def _model_assist(
             by_index[i] = again
             units_inferred += 1
     logger.info(
-        "health_facts_assist: calls=%d learnable=%d not_learned=%d units_inferred=%d",
-        calls, len(learned), not_learned, units_inferred,
+        "health_facts_assist: calls=%d learnable=%d not_learned=%d units_inferred=%d "
+        "codes_named=%d",
+        calls, len(learned), not_learned, units_inferred, codes_named,
     )  # fmt: skip
     return [t for i in sorted(by_index) for t in by_index[i]], learned
 
@@ -371,6 +408,10 @@ def _base_receipt(index: int, t: chat_tidy.TidiedItem, lang: str) -> dict[str, A
             out["needs_info"] = t.reason
         if getattr(t, "proposed_code", None):
             out["proposed_code"] = t.proposed_code
+        if getattr(t, "candidates", None):
+            out["candidates"] = t.candidates
+        if hint := hf.item_hint(t.reason, t.field, bool(out.get("candidates"))):
+            out["hint"] = hint
         return out
     out.update(
         {
@@ -499,6 +540,8 @@ async def health_facts_preview(
     for r in receipts:
         r["would_save"] = r.get("outcome") == "would_store"
     data = {"items": receipts, "link_template": hf.link_template()}
+    if guidance := hf.guidance(receipts):
+        data["guidance"] = guidance
     return hf.dumps(hf.envelope("preview", resolved, data))
 
 
@@ -519,7 +562,10 @@ async def health_facts_save(
     marked as said in a conversation and not verified. Send a reading such as a blood
     pressure 128/82 as ONE item with the name as said. Pass `about` (self, cared_for,
     child); when the account has several records of that kind, record_ref comes from the
-    `records` list returned by a refusal, or from whoami. Returns one receipt per item."""
+    `records` list returned by a refusal, or from whoami. Returns one receipt per item. An
+    item that comes back needs_info was not saved: follow its `hint` (or ask the person)
+    and send it again; never store it with add_clinical_record instead. The person, not
+    you, confirms saved items in their dashboard."""
     if refusal := hf.call_refusal():
         return _error(refusal)
     resolved, err = await _resolve(
@@ -588,6 +634,8 @@ async def health_facts_save(
         counts[r.get("outcome") or "unknown"] = counts.get(r.get("outcome") or "unknown", 0) + 1
     logger.info("health_facts_save: %s", ",".join(f"{k}={v}" for k, v in sorted(counts.items())))
     data = {"items": receipts, "counts": counts, "link_template": hf.link_template()}
+    if guidance := hf.guidance(receipts):
+        data["guidance"] = guidance
     return hf.dumps(hf.envelope("receipts", resolved, data))
 
 

@@ -38,6 +38,13 @@ from oncofiles.tools._helpers import (
     _with_actor_marks,
 )
 
+ASSISTANT_RECORD_NOTE = (
+    "Entered by the assistant, not verified. Only the person can confirm it, in their "
+    "dashboard; verify_fact answers human_approval_required for it, so do not offer to "
+    "mark it as verified. Facts the person says in a conversation go through "
+    "health_facts_save when that tool is available."
+)
+
 
 async def add_clinical_record(
     ctx: Context,
@@ -65,12 +72,19 @@ async def add_clinical_record(
     labs (param='CEA', value_num=5.2), biomarkers (param='KRAS', value_text='G12S'),
     findings, medications, procedures, etc. Every insert generates a matching
     audit row so the caregiver can see who recorded what and when.
-    To save facts the person said in this conversation, use health_facts_save instead.
+    Not for facts the person said in this conversation (a weight, a blood
+    pressure, a lab value, a medication): when health_facts_save is among your
+    tools, those go through it, and this tool is not a fallback for an item
+    health_facts_save did not accept (follow that receipt's hint or ask the
+    person instead). A record added here does not appear on the person's
+    confirmation card.
 
     A record added here is stored as ``unverified`` with
     ``method = "assistant"`` (entered by the assistant, not checked against a
-    document) until a person verifies it with ``verify_fact``. Who entered it
-    is taken from the verified connection, not from ``source``,
+    document). Only the person can confirm it, in their dashboard: do not
+    offer to mark it as verified, ``verify_fact`` answers
+    ``human_approval_required`` for a record an assistant entered. Who entered
+    it is taken from the verified connection, not from ``source``,
     ``created_by`` or ``caller_identity``, which are kept as given.
 
     Args:
@@ -134,6 +148,7 @@ async def add_clinical_record(
             "verification": stored.verification,
             "method": method_of(stored.extracted_by),
             "created_at": stored.created_at,
+            "note": ASSISTANT_RECORD_NOTE,
         },
         ensure_ascii=False,
     )

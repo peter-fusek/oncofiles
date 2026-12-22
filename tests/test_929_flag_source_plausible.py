@@ -95,6 +95,7 @@ async def test_loaded_ranges_equal_the_old_constant(db):
               if plausible_range(r) is not None}  # fmt: skip
     # ranges set by later vocabulary migrations (data, #929), never by 094
     later = {"PSA", "PSA_FREE", "PSA_FREE_RATIO", "TESTO"}  # migration 126 (#1248)
+    later |= {"HR_SPOT"}  # migration 152 (#1560): a new code no printed label maps to
     assert seeded == set(OLD_PLAUSIBLE) | later  # no other code got a range
 
 
