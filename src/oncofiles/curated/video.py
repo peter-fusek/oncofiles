@@ -728,6 +728,9 @@ class Frame:
     at_s: float
     description: str | None = None
     error: str | None = None  # a code: decode_failed | answer_failed
+    # #1589: the description call was cut at its answer budget
+    # (``finish_reason=length``); a flag only, noted in the sidecar front matter
+    truncated: bool = False
 
 
 def _png_from_frame(frame, rotation: int) -> bytes:
@@ -861,10 +864,16 @@ def describe_frames(fh, info: ContainerInfo, k: int, *, clock=None) -> FrameRead
     (``video_dimensions``, no frames). ``CURATED_VIDEO_DECODE_BUDGET_S`` bounds
     the whole reading (decode and model calls): frames left when it runs out
     are ``decode_budget``. The local model being down raises
-    ``llm.LocalLLMError`` (the runner aborts, as for OCR)."""
+    ``llm.LocalLLMError`` (the runner aborts, as for OCR).
+    #1589: a description cut at ``finish_reason=length`` is flagged
+    (``Frame.truncated``, sidecar key ``frames_truncated``); with
+    ``LOCAL_LLM_OCR_TRUNCATION_GUARD`` on it is not kept (``answer_failed``,
+    noted in the sidecar like any bad answer, never a review)."""
     import time
 
-    from oncofiles.curated import llm, ocr_mode
+    from oncofiles.curated import call_budget, llm, ocr_mode
+
+    guard = call_budget.truncation_guard_on()
 
     clock = clock or time.monotonic
     deadline = clock() + decode_budget_s()
@@ -894,21 +903,31 @@ def describe_frames(fh, info: ContainerInfo, k: int, *, clock=None) -> FrameRead
             {"type": "text", "text": f"Frame {i} of {len(times)}, at {stamp(t)} of the video."},
             llm.image_part(png),
         ]
+        call: dict = {}
         try:
             answer = llm.chat(
                 SYSTEM_PROMPT,
                 content,
                 max_tokens=ANSWER_BUDGET,
                 caller="video_frames",  # = CALLER
+                info=call,
                 **ocr_mode.ingest_mode(),
             )
         except llm.LocalLLMError as exc:
             if exc.failure != llm.ANSWER:
                 raise
-            frames.append(Frame(t, error="answer_failed"))
+            # #1589: an empty answer whose budget went to reasoning is cut too
+            cut = call.get("finish_reason") == "length"
+            frames.append(Frame(t, error="answer_failed", truncated=cut))
             continue
+        finally:
+            cut = call.get("finish_reason") == "length"  # #1589
+            call.clear()  # the raw answer channels never outlive the call
         text = _clean(answer)
-        frames.append(Frame(t, description=text) if text else Frame(t, error="answer_failed"))
+        if text and not (cut and guard):
+            frames.append(Frame(t, description=text, truncated=cut))
+        else:
+            frames.append(Frame(t, error="answer_failed", truncated=cut))
     return FrameReading(frames, skipped)
 
 
@@ -1183,6 +1202,9 @@ class VideoExtraction:
         failed = [i for i, f in enumerate(self.frames, start=1) if f.error]
         if failed:
             keys["frames_not_described"] = failed
+        cut = [i for i, f in enumerate(self.frames, start=1) if f.truncated]
+        if cut:  # #1589, only then: every other sidecar stays byte-identical
+            keys["frames_truncated"] = cut
         return keys
 
     def review_notes(self) -> list[str]:

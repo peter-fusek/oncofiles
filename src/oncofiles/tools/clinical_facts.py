@@ -17,7 +17,7 @@ from datetime import UTC, date, datetime
 from fastmcp import Context
 
 from oncofiles import imaging_exams, lesion_links, source_refs
-from oncofiles.curated.facts_rules import _unit_key, range_window
+from oncofiles.curated.facts_rules import _unit_key, norm_label, range_window
 from oncofiles.database._facts import LLM_LAB_FAMILY
 from oncofiles.fact_labels import (
     FLAG_GENERIC,
@@ -928,6 +928,8 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
     other) and ``test_method`` (ngs, pcr, fish, cytogenetics, ihc, other) when
     the report printed them; results of another specimen are separate rows,
     and tumour-tissue results come first.
+    ``latest_key_values`` rows carry a stable ``fact_id`` and a ``source_ref``
+    (document, page, ``drive_url``, ``dashboard_url``).
     ``latest_device_values`` is the newest value per code a device
     measured (``method: device``, ``device_source``, ``device``; #1304).
     Every row says how it was obtained (``method``, ``verification_label``):
@@ -947,6 +949,9 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
     db = _get_db(ctx)
     latest = await db.latest_any_rows(patient_id=pid)  # newest, with its verification
     key = [r for r in latest if r["code"] in KEY_CODES]
+    # #1588: every key value with its stable id and SourceRef (sequential reads)
+    key_docs, key_tokens = await _ref_context(db, pid, {r["source_document_id"] for r in key})
+    key_ids = await db.fact_ids_for_rows(patient_id=pid, row_ids=[r["id"] for r in key])
     visits = group_llm(
         await db.timeline_rows(patient_id=pid, kinds=["encounter"], limit=5), _timeline_key,
         page_key="page_number", id_key="entity_id",
@@ -1039,6 +1044,8 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
                         "source_document_id": r["source_document_id"],
                         "page": r["page_number"],
                         "extracted_by": r["extracted_by"],
+                        "fact_id": key_ids.get(r["id"]),
+                        "source_ref": _source_ref(r, key_docs, key_tokens, key_ids),
                     }
                 )
                 for r in key
@@ -1197,6 +1204,45 @@ async def timeline(
     })  # fmt: skip
 
 
+# fact_series (#1588): a requested string that is no code is looked up among the
+# vocabulary's names and aliases (folded like a printed label, ``norm_label``)
+EMPTY_SERIES_HINT = "No such code for this patient. fact_catalog lists the codes that exist."
+
+
+def _resolve_codes(requested: list[str], vocab: list[dict]) -> tuple[list[str], dict, dict]:
+    """Requested strings → (codes to read, resolved, ambiguous).
+
+    A string that is a code (case-insensitive) is that code, as before. Any
+    other string is folded and compared with every code's sk/en name and
+    aliases: exactly one code → ``resolved[string] = code``; several →
+    ``ambiguous[string] = [codes]`` (none is read). A string matching nothing
+    is still read as an upper-cased code, so a code outside the vocabulary
+    behaves as it always did."""
+    known = {r["code"] for r in vocab if r.get("code")}
+    names: dict[str, set[str]] = {}
+    for r in vocab:
+        if not r.get("code"):
+            continue
+        for name in (r["code"], r.get("name_sk"), r.get("name_en"), *(r.get("aliases") or [])):
+            if isinstance(name, str) and (key := norm_label(name)):
+                names.setdefault(key, set()).add(r["code"])
+    codes: list[str] = []
+    resolved: dict[str, str] = {}
+    ambiguous: dict[str, list[str]] = {}
+    for raw in requested:
+        code = raw.upper()
+        if code not in known:
+            hits = names.get(norm_label(raw), set())
+            if len(hits) == 1:
+                code = resolved[raw] = next(iter(hits))
+            elif hits:
+                ambiguous[raw] = sorted(hits)
+                continue
+        if code not in codes:
+            codes.append(code)
+    return codes, resolved, ambiguous
+
+
 async def fact_catalog(ctx: Context, patient_slug: str | None = None) -> str:
     """What has been measured for this patient: every code with count, first/last date.
 
@@ -1225,8 +1271,14 @@ async def fact_series(
     date_to: str | None = None,
     include_unverified: bool = False,
 ) -> str:
-    """How values developed over time, e.g. codes=["PLT","CEA"], in canonical units.
+    """Lab values over time (blood tests, tumour markers, vitals) for the codes you name,
+    e.g. codes=["HGB","CEA"], oldest first, each value with its document, page and
+    printed line; a name such as "hemoglobin" is accepted when it matches one code.
 
+    Canonical units. ``resolved`` = names read as a code; ``unknown_codes`` = no
+    code matched (several: ``ambiguous``); ``no_values`` = a known code without
+    values here; an empty result has a ``hint``: check fact_catalog before
+    saying a value does not exist.
     Each value has its source (document, page, ``source_ref`` with ``drive_url``
     = "View original" and ``dashboard_url`` = "Open in Oncofiles") and a stable
     ``fact_id``. Statistics per code: min, max, first, last, change, out-of-range
@@ -1243,8 +1295,8 @@ async def fact_series(
     ``unit_document_id``: an offer, never converted). Read-only.
 
     Args:
-        codes: Fact codes to return, e.g. ["PLT", "CEA"] (case-insensitive);
-            fact_catalog lists the codes that exist.
+        codes: Fact codes, e.g. ["PLT", "CEA"] (case-insensitive), or a name
+            matching one code; fact_catalog lists the codes that exist.
         patient_slug: Optional patient slug; defaults to the connection's
             patient. Admins must pass it.
         date_from: Earliest sample day, ISO date YYYY-MM-DD.
@@ -1254,15 +1306,20 @@ async def fact_series(
     """
     pid = await _resolve_patient_id(patient_slug, ctx)
     db = _get_db(ctx)
-    codes = [c.upper() for c in codes]
-    rows = await db.fact_series_rows(
-        patient_id=pid, codes=codes, date_from=date_from, date_to=date_to
-    )
+    requested = [c for c in codes if isinstance(c, str) and c.strip()]
     vocab = await db.fact_code_vocabulary()
+    codes, resolved, ambiguous = _resolve_codes(requested, vocab)
+    rows = (
+        await db.fact_series_rows(patient_id=pid, codes=codes, date_from=date_from, date_to=date_to)
+        if codes
+        else []
+    )
     conversions, canon = _conversions(vocab), _canonical_units(vocab)
     # unit donors may sit outside the date window (#672): look at every row of these codes
     donors = (
-        await db.fact_series_rows(patient_id=pid, codes=codes) if date_from or date_to else rows
+        await db.fact_series_rows(patient_id=pid, codes=codes)
+        if codes and (date_from or date_to)
+        else rows
     )
     offers, _ = _unit_sources(donors, conversions, canon)
     rows, duplicates = _dedupe(rows)
@@ -1341,14 +1398,33 @@ async def fact_series(
             if newest
             else None
         )
-    return _dump(
-        {
-            "series": out,
-            "duplicates_removed": len(duplicates),
-            "duplicates": duplicates,  # what was hidden, why, and which value was kept
-            "note": UNVERIFIED_NOTE + " " + RANGE_AT_NOTE,
-        }
-    )
+    result: dict = {
+        "series": out,
+        "duplicates_removed": len(duplicates),
+        "duplicates": duplicates,  # what was hidden, why, and which value was kept
+        "note": UNVERIFIED_NOTE + " " + RANGE_AT_NOTE,
+    }
+    # #1588: what each requested string became (added keys only, and only when
+    # there is something to say, so a plain code request answers as before)
+    known = {r["code"] for r in vocab}
+    by_code = {code: name for name, code in resolved.items()}
+    unknown = [
+        raw for raw in requested
+        if raw in ambiguous or (raw not in resolved and raw.upper() not in known
+                                and raw.upper() not in out)
+    ]  # fmt: skip
+    no_values = [by_code.get(c, c) for c in codes if c in known and c not in out]
+    if resolved:
+        result["resolved"] = resolved
+    if unknown:
+        result["unknown_codes"] = list(dict.fromkeys(unknown))
+    if ambiguous:
+        result["ambiguous"] = ambiguous
+    if no_values:
+        result["no_values"] = no_values
+    if not out:
+        result["hint"] = EMPTY_SERIES_HINT
+    return _dump(result)
 
 
 # document_text: bounds of one answer (a page of a long report is a few KB)
