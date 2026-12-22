@@ -11896,8 +11896,9 @@ async def api_health_facts_confirm(request: Request) -> JSONResponse:
     token that is fresh and carries this decision's nonce but belongs to
     another Google account than the session's (it tells the caller only what
     they did; the other address is never echoed; the nonce is not consumed, so
-    a retry with the right account passes within its lifetime). What that proves: a fresh Google sign-in of this account in
-    this browser for this one decision; not that a person is at the keyboard
+    a retry with the right account passes within its lifetime). What that
+    proves: a fresh Google sign-in of this account in this browser for this
+    one decision; not that a person is at the keyboard
     against software that controls the whole browser. Then
     ``chat_store.set_confirmation`` with channel ``dashboard``. A foreign or
     unknown statement = the one ``_patient_not_found()``. One

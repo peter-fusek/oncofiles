@@ -878,10 +878,17 @@ var google = { accounts: { id: {
 } } };
 var pending = { items: [], omitted: 0 };
 var calls = [], answers = {};
-async function apiFetch(url) { calls.push(['GET', url]); return JSON.parse(JSON.stringify(pending)); }
+async function apiFetch(url) {
+  calls.push(['GET', url]);
+  return JSON.parse(JSON.stringify(pending));
+}
 async function fetch(url, opts) {
-  calls.push([(opts && opts.method) || 'GET', url, opts && opts.body ? JSON.parse(opts.body) : null]);
-  if (url === '/dashboard/config') return { ok: true, status: 200, json: async function () { return { client_id: 'synthetic-client' }; } };
+  var sentBody = opts && opts.body ? JSON.parse(opts.body) : null;
+  calls.push([(opts && opts.method) || 'GET', url, sentBody]);
+  if (url === '/dashboard/config') {
+    return { ok: true, status: 200,
+      json: async function () { return { client_id: 'synthetic-client' }; } };
+  }
   var a = (answers[url] || []).shift() || { status: 500, body: {} };
   return { ok: a.status < 400, status: a.status, json: async function () { return a.body; } };
 }
@@ -889,9 +896,11 @@ function dump(e) { return { tag: e.tagName, id: e.id, cls: e.className, text: e.
   hidden: e.hidden, attrs: e.attrs, children: e.children.map(dump) }; }
 function out() {
   var o = { gis: { init: gis.init.map(function (c) {
-      return { login_hint: c.login_hint, nonce: c.nonce, ux_mode: c.ux_mode, auto_select: c.auto_select,
+      return { login_hint: c.login_hint, nonce: c.nonce, ux_mode: c.ux_mode,
+        auto_select: c.auto_select,
         client_id: c.client_id, has_callback: typeof c.callback === 'function' }; }),
-    buttons: gis.buttons }, calls: calls, loggedOut: loggedOut, hfStepUpRequest: !!hfStepUpRequest };
+    buttons: gis.buttons }, calls: calls, loggedOut: loggedOut,
+    hfStepUpRequest: !!hfStepUpRequest };
   Object.keys(ids).forEach(function (k) { o[k] = dump(ids[k]); });
   return o;
 }
@@ -1085,7 +1094,8 @@ await hfAsk({sid}, 'confirm', null);
 answers['/api/health-facts/confirm'] = [{{status: 401, body: {{error: 'step_up_required'}}}}];
 hfStepUpCredential({{credential: 'synthetic.some.token'}});
 for (var i = 0; i < 6; i++) await new Promise(function (r) {{ setImmediate(r); }});
-answers['/api/health-facts/step-up'] = [{{status: 200, body: {{nonce: 'v1.2.def', expires_in: 300, account: {json.dumps(ACCOUNT)}}}}}];
+answers['/api/health-facts/step-up'] = [{{status: 200,
+  body: {{nonce: 'v1.2.def', expires_in: 300, account: {json.dumps(ACCOUNT)}}}}}];
 await hfAsk({sid}, 'dismiss', null);
 """
     )
