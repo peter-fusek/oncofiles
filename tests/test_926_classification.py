@@ -233,7 +233,9 @@ def test_v1_request_and_prompt_version_are_mains(local_llm, bodies, monkeypatch,
     cache key and PROMPT_VERSION are main's."""
     monkeypatch.setattr(config, "CURATED_CLASSIFY_PROMPT", env)
     text = classify.EXAMPLES[0][0]
-    classify.propose(CONTRACT, text, sampling="thinking")  # sampling ignored under v1
+    # production passes no ``sampling``; a scorecard job's per-job value under
+    # v1 is locked in tests/test_scorecard_sampling_arms.py
+    classify.propose(CONTRACT, text)
     main_system = classify.SYSTEM_TEMPLATE.format(
         readme=CONTRACT.readme_text, doc_types=", ".join(sorted(CONTRACT.doc_types)))  # fmt: skip
     llm.chat(main_system, f"TEXT:\n{text[: classify.MAX_TEXT_CHARS]}")
@@ -354,18 +356,13 @@ async def test_scorecard_refuses_an_unknown_sampling(seeded, scorecard_env):  # 
     assert out == {"error": "invalid_value", "param": "sampling"}
 
 
-async def test_scorecard_refuses_sampling_under_v1_and_an_unknown_variant(
+async def test_scorecard_refuses_an_unknown_variant(
     seeded,  # noqa: F811
     scorecard_env,  # noqa: F811
-    monkeypatch,
 ):
+    """``sampling`` under v1 is accepted since the sampling arms
+    (tests/test_scorecard_sampling_arms.py)."""
     ctx = _ctx(seeded)
-    out = json.loads(await tool.curated_classify_scorecard(
-        ctx, [DOC_A], prompt_variant="v1", sampling="greedy"))  # fmt: skip
-    assert out == {"error": "invalid_input", "param": "sampling"}
-    monkeypatch.setattr(config, "CURATED_CLASSIFY_PROMPT", "v1")
-    out = json.loads(await tool.curated_classify_scorecard(ctx, [DOC_A], sampling="greedy"))
-    assert out == {"error": "invalid_input", "param": "sampling"}
     out = json.loads(await tool.curated_classify_scorecard(ctx, [DOC_A], prompt_variant="v3"))
     assert out == {"error": "invalid_value", "param": "prompt_variant"}
 

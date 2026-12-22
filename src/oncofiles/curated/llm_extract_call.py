@@ -44,7 +44,19 @@ from oncofiles.curated import llm
 logger = logging.getLogger(__name__)
 
 THINKING_MODES = ("on", "off")
-SAMPLING_MODES = ("greedy", "qwen")
+SAMPLING_MODES = ("greedy", "qwen")  # the valid LLM_EXTRACT_SAMPLING values
+# Dry-run-only profiles a per-job ``sampling`` override may also name (never
+# an env value): ``qwen_pp0`` = the model-card non-thinking profile with
+# presence_penalty 0, whatever the thinking mode.
+DRY_SAMPLING_PROFILES = {"qwen_pp0": "qwen_pp0"}
+OVERRIDE_SAMPLING_MODES = (*SAMPLING_MODES, *DRY_SAMPLING_PROFILES)
+# Per-job ``answer_budget`` (dry run only) over LLM_EXTRACT_ANSWER_BUDGET, the
+# ``max_tokens`` of a thinking-off call. Lower bound: under about 1000 tokens
+# even one dense chunk (~1.5k answer tokens, DENSE_SEGMENTS_PER_CHUNK) is cut.
+# Upper bound: the clinical context guard (largest system prompt ~4.2k tokens
+# + a 10k-token page + the answer inside the 32k window) leaves room for 8000;
+# ``llm.chat`` still clamps a budget the context cannot hold.
+ANSWER_BUDGET_MIN, ANSWER_BUDGET_MAX = 1000, 8000
 # Qwen3.8 model-card recommendations (#770): greedy decoding makes Qwen3-family
 # models repeat endlessly, especially in non-thinking mode (#767).
 QWEN_NON_THINKING = llm.SAMPLING_PROFILES["qwen_non_thinking"]
@@ -91,6 +103,8 @@ def sampling_params(sampling: str, thinking: bool) -> dict:
     ``temperature=0``, as every call did before #767)."""
     if sampling == "qwen":
         return dict(QWEN_THINKING if thinking else QWEN_NON_THINKING)
+    if sampling in DRY_SAMPLING_PROFILES:
+        return llm.sampling_profile(DRY_SAMPLING_PROFILES[sampling])
     return dict(GREEDY)
 
 
@@ -103,11 +117,23 @@ def validate_overrides(
     model: str | None = None,
     reasoning_effort: str | None = None,
     code_proposals: str | None = None,
+    answer_budget: int | None = None,
 ) -> None:
     """Per-job overrides must be one of the known modes, ``timeout_s`` an
     int of seconds in [30, 900], ``parallel_docs`` an int in [1, 3],
-    ``model`` / ``reasoning_effort`` valid per ``llm.model_override_error``
-    and ``code_proposals`` "on" / "off" (#814) (ValueError otherwise)."""
+    ``model`` / ``reasoning_effort`` valid per ``llm.model_override_error``,
+    ``code_proposals`` "on" / "off" (#814) and ``answer_budget`` an int in
+    [``ANSWER_BUDGET_MIN``, ``ANSWER_BUDGET_MAX``] (ValueError otherwise).
+    ``sampling`` may also name a dry-only profile (``OVERRIDE_SAMPLING_MODES``)."""
+    if answer_budget is not None and (
+        isinstance(answer_budget, bool)
+        or not isinstance(answer_budget, int)
+        or not ANSWER_BUDGET_MIN <= answer_budget <= ANSWER_BUDGET_MAX
+    ):
+        raise ValueError(
+            f"answer_budget must be an int of tokens, {ANSWER_BUDGET_MIN} <= answer_budget <= "
+            f"{ANSWER_BUDGET_MAX}, or null, got {answer_budget!r}"
+        )
     if code_proposals is not None and code_proposals not in CODE_PROPOSAL_MODES:
         raise ValueError(
             f"code_proposals must be one of {CODE_PROPOSAL_MODES} or null, got {code_proposals!r}"
@@ -130,8 +156,10 @@ def validate_overrides(
         )
     if thinking is not None and thinking not in THINKING_MODES:
         raise ValueError(f"thinking must be one of {THINKING_MODES} or null, got {thinking!r}")
-    if sampling is not None and sampling not in SAMPLING_MODES:
-        raise ValueError(f"sampling must be one of {SAMPLING_MODES} or null, got {sampling!r}")
+    if sampling is not None and sampling not in OVERRIDE_SAMPLING_MODES:
+        raise ValueError(
+            f"sampling must be one of {OVERRIDE_SAMPLING_MODES} or null, got {sampling!r}"
+        )
     if timeout_s is not None and (
         isinstance(timeout_s, bool)
         or not isinstance(timeout_s, int)
@@ -154,6 +182,7 @@ def refuse_overrides_on_write(
     model: str | None = None,
     reasoning_effort: str | None = None,
     code_proposals: str | None = None,
+    answer_budget: int | None = None,
 ) -> None:
     """Overrides are for the dry-run A/B only: a write path never takes them."""
     validate_overrides(
@@ -165,16 +194,18 @@ def refuse_overrides_on_write(
         model,
         reasoning_effort,
         code_proposals,
+        answer_budget,
     )
     values = (thinking, sampling, timeout_s, reasoning_marker, parallel_docs, model,
-              reasoning_effort, code_proposals)  # fmt: skip
+              reasoning_effort, code_proposals, answer_budget)  # fmt: skip
     if write and any(v is not None for v in values):
         raise ValueError(
             "thinking/sampling/timeout_s/reasoning_marker/parallel_docs/model/reasoning_effort/"
-            "code_proposals overrides are allowed only on a dry run; a write always uses the "
+            "code_proposals/answer_budget overrides are allowed only on a dry run; a write "
+            "always uses the "
             "configured LLM_EXTRACT_THINKING / LLM_EXTRACT_SAMPLING / LLM_EXTRACT_TIMEOUT_S / "
             "LLM_EXTRACT_REASONING_MARKER / LLM_EXTRACT_PARALLEL_DOCS / LOCAL_LLM_MODEL / "
-            "LLM_LAB_CODE_PROPOSALS"
+            "LLM_LAB_CODE_PROPOSALS / LLM_EXTRACT_ANSWER_BUDGET"
         )
 
 
@@ -247,6 +278,7 @@ def settings(
     model: str | None = None,
     reasoning_effort: str | None = None,
     code_proposals: str | None = None,
+    answer_budget: int | None = None,
 ) -> CallSettings:
     """Effective call settings: per-job overrides over the env defaults.
 
@@ -262,18 +294,28 @@ def settings(
     132/133: thinking off, qwen sampling, marker on, 300 s timeout.
     ``model`` / ``reasoning_effort``: the extraction scorecard's dry-run
     overrides (never a write: ``refuse_overrides_on_write``). ``code_proposals``
-    ("on" / "off", #814) overrides ``LLM_LAB_CODE_PROPOSALS`` for a dry run."""
+    ("on" / "off", #814) overrides ``LLM_LAB_CODE_PROPOSALS`` for a dry run.
+    ``answer_budget`` (the extraction scorecard's dry-run override, bounded by
+    ``validate_overrides``) replaces ``LLM_EXTRACT_ANSWER_BUDGET`` for the
+    job; it is the thinking-OFF budget, so with thinking effectively on it
+    raises ValueError instead of being silently ignored. A dry-only
+    ``sampling`` profile comes only from the override, never from the env."""
     from oncofiles import config
     from oncofiles.curated import llm_code_proposals
 
     validate_overrides(thinking, sampling, timeout_s, reasoning_marker, model=model,
                        reasoning_effort=reasoning_effort,
-                       code_proposals=code_proposals)  # fmt: skip
+                       code_proposals=code_proposals,
+                       answer_budget=answer_budget)  # fmt: skip
     on = (thinking or config.LLM_EXTRACT_THINKING) == "on"
     mode = sampling or config.LLM_EXTRACT_SAMPLING
-    if mode not in SAMPLING_MODES:
-        mode = "qwen"  # an unknown env value falls back to the default
+    if sampling is None and mode not in SAMPLING_MODES:
+        mode = "qwen"  # an unknown env value (a dry-only profile too) = the default
+    if answer_budget is not None and on:
+        raise ValueError("answer_budget applies only with thinking off")
     budget = llm.REASONING_BUDGET if on else config.LLM_EXTRACT_ANSWER_BUDGET
+    if answer_budget is not None:
+        budget = answer_budget
     timeout = timeout_s if timeout_s is not None else config.LLM_EXTRACT_TIMEOUT_S
     marker = (
         reasoning_marker == "on"
