@@ -1627,10 +1627,13 @@ def scheduling_detail() -> dict:
 
 # #880: startup index telemetry for operator /readiness (counts only).
 _startup_index_stats: dict = {}
+_startup_index_clock: dict[str, float] = {}  # monotonic start, for duration_s (#1619)
 
 
 def startup_index_stats() -> dict:
-    """Counts of the startup index (#880): who was due and how many were done."""
+    """Counts of the startup index (#880): who was due and how many were done,
+    plus ``state`` (running | done | stopped), ``started_at`` / ``finished_at``
+    (UTC ISO) and ``duration_s`` (#1619). Operator /readiness only."""
     return dict(_startup_index_stats)
 
 
@@ -1642,6 +1645,7 @@ async def _startup_index_targets(db) -> set[str]:
 
     enrolled = set(await db.list_curated_nightly_patients())
     stale = set(await db.list_stale_curated_index_patients(INDEX_VERSION))
+    due = enrolled | stale
     _startup_index_stats.clear()
     _startup_index_stats.update(
         {
@@ -1649,13 +1653,52 @@ async def _startup_index_targets(db) -> set[str]:
             "enrolled": len(enrolled),
             "stale_index": len(stale),
             "stale_not_enrolled": len(stale - enrolled),
-            "due": len(enrolled | stale),
+            "due": len(due),
             "indexed": 0,
             "failed": 0,
-            "pending": len(enrolled | stale),
+            "skipped": 0,
+            "lock_deferrals": 0,
+            "pending": len(due),
+            "state": "running",
+            "started_at": _utc_iso(),
+            "finished_at": None,
+            "duration_s": None,
         }
     )
-    return enrolled | stale
+    _startup_index_clock["started"] = time.monotonic()
+    logger.info(
+        "curated startup index: start, patients=%d stale=%d stale_not_enrolled=%d index_version=%s",
+        len(due), len(stale), len(stale - enrolled), INDEX_VERSION,
+    )  # fmt: skip
+    if not due:
+        _finish_startup_index("done")
+    return due
+
+
+def _utc_iso() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _finish_startup_index(state: str) -> None:
+    """End line of the startup index (#1619): once, codes and counts only."""
+    if _startup_index_stats.get("finished_at"):
+        return
+    started = _startup_index_clock.get("started")
+    seconds = round(time.monotonic() - started, 1) if started is not None else None
+    _startup_index_stats["state"] = state
+    _startup_index_stats["finished_at"] = _utc_iso()
+    _startup_index_stats["duration_s"] = seconds
+    logger.info(
+        "curated startup index: end, state=%s patients=%d indexed=%d skipped=%d failed=%d "
+        "lock_deferrals=%d seconds=%s",
+        state,
+        _startup_index_stats.get("due", 0),
+        _startup_index_stats.get("indexed", 0),
+        _startup_index_stats.get("skipped", 0),
+        _startup_index_stats.get("failed", 0),
+        _startup_index_stats.get("lock_deferrals", 0),
+        seconds,
+    )
 
 
 async def _startup_index(db, pending: set[str]) -> None:
@@ -1666,12 +1709,21 @@ async def _startup_index(db, pending: set[str]) -> None:
         if _stopping.is_set():
             break
         if patient_lock(pid).locked():
+            _startup_index_stats["lock_deferrals"] = (
+                _startup_index_stats.get("lock_deferrals", 0) + 1
+            )
             continue
         ok = await _index_quietly(db, pid)
         pending.discard(pid)
         key = "indexed" if ok else "failed"
         _startup_index_stats[key] = _startup_index_stats.get(key, 0) + 1
     _startup_index_stats["pending"] = len(pending)
+    if not pending:
+        _finish_startup_index("done")
+    elif _stopping.is_set():
+        # the process stops first: what is left is skipped, not failed (#1619)
+        _startup_index_stats["skipped"] = len(pending)
+        _finish_startup_index("stopped")
 
 
 # ── nightly sweep + same-night retry on a network outage (#979) ───────

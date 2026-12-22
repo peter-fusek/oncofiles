@@ -632,7 +632,7 @@ def test_card_shows_progress_the_next_step_as_a_ring_and_its_action():
     assert "onboarding-step-help" in classes(nxt)  # the next step explains itself
     assert "onboarding-step-help" not in classes(_li(tree, "first_question"))  # a later one not
     title = _find(nxt, "onboarding-step-title")
-    assert title["attrs"]["data-en"] == "Connect your AI (Claude or ChatGPT)"
+    assert title["attrs"]["data-en"] == "Connect your AI assistant (for example Claude)"
 
 
 @needs_node
@@ -655,7 +655,7 @@ def test_first_question_points_to_the_chat_or_explains_claude():
     tree = _render(_state("first_question", done))
     li = _li(tree, "first_question")
     assert _actions(li) == []
-    assert any("V Claude alebo ChatGPT" in t for t in _texts(li))
+    assert any("V Claude sa opýtajte" in t for t in _texts(li))
     tree = _render(_state("first_question", done), pre="chatEnabled = true;")
     assert _actions(_li(tree, "first_question")) == ["onboardingAsk"]
 
