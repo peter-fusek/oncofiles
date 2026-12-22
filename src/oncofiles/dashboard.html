@@ -21,7 +21,7 @@
  <div class="gate-body">
  <div class="logo">oncofiles<span class="logo-dot">.</span><span class="logo-sub">dashboard</span></div>
  <p class="gate-tagline" data-sk="Každý výsledok z lekárskych správ nájdete za pár sekúnd" data-en="Find any result in your medical reports in seconds">Find any result in your medical reports in seconds</p>
- <p id="auth-connect-note" class="gate-tagline" style="display:none" data-sk="Prihláste sa, aby sa konektor (Claude.ai, ChatGPT) prepojil s vaším účtom. Potom sa vrátite späť automaticky." data-en="Sign in so the connector (Claude.ai, ChatGPT) is linked to your account. You will be sent back automatically.">Sign in so the connector (Claude.ai, ChatGPT) is linked to your account. You will be sent back automatically.</p>
+ <p id="auth-connect-note" class="gate-tagline" style="display:none" data-sk="Prihláste sa, aby sa váš AI asistent (napríklad Claude) prepojil s vaším účtom. Potom sa vrátite späť automaticky." data-en="Sign in so your AI assistant (for example Claude) is linked to your account. You will then return automatically.">Sign in so your AI assistant (for example Claude) is linked to your account. You will then return automatically.</p>
  <div id="g_id_signin"></div>
  <div id="auth-error" class="auth-error" role="alert"></div>
 
@@ -383,7 +383,7 @@
  <!-- #1217: the viewer's own AI assistant over MCP, off unless the owner allows it -->
  <div class="members-ai">
  <input type="checkbox" id="member-ai-connector">
- <label for="member-ai-connector" data-sk="Povoliť aj pripojenie vlastného AI asistenta (Claude, ChatGPT)" data-en="Also allow connecting their own AI assistant (Claude, ChatGPT)">Povoliť aj pripojenie vlastného AI asistenta (Claude, ChatGPT)</label>
+ <label for="member-ai-connector" data-sk="Povoliť aj pripojenie vlastného AI asistenta (napríklad Claude)" data-en="Also allow connecting their own AI assistant (for example Claude)">Povoliť aj pripojenie vlastného AI asistenta (napríklad Claude)</label>
  <p class="members-ai-note" id="member-ai-note" data-sk="Bez tohto povolenia vidí táto osoba záznamy len v Zdravomate. S ním si môže pripojiť vlastného AI asistenta a text dokumentov potom odchádza do jej AI účtu (nie do vášho), kde platia pravidlá toho poskytovateľa. Môžete to kedykoľvek vypnúť." data-en="Without this, the person sees the records only in Oncofiles. With it, they can connect their own AI assistant, and the text of the documents then goes to their AI account (not yours), under that provider's rules. You can switch it off at any time.">Bez tohto povolenia vidí táto osoba záznamy len v Zdravomate. S ním si môže pripojiť vlastného AI asistenta a text dokumentov potom odchádza do jej AI účtu (nie do vášho), kde platia pravidlá toho poskytovateľa. Môžete to kedykoľvek vypnúť.</p>
  </div>
  <div id="members-list" class="members-list"></div>
@@ -902,7 +902,7 @@
  <p id="wiz-context-warning" role="alert" style="color:var(--amber);font-size:0.8125rem;margin-bottom:1rem;display:none" data-sk="Pacient bol vytvorený, ale typ pacienta a dátum narodenia sa nepodarilo uložiť. Nastavte ich prosím neskôr znova." data-en="The patient was created, but the patient type and date of birth could not be saved. Please set them again later.">Pacient bol vytvorený, ale typ pacienta a dátum narodenia sa nepodarilo uložiť. Nastavte ich prosím neskôr znova.</p>
  <!-- Bearer token is opt-in (#824): nothing is minted until the button is clicked -->
  <div id="wiz-token-section" style="margin-bottom:1rem">
- <p style="color:var(--text-muted);font-size:0.75rem;margin-bottom:0.5rem" data-sk="Bearer token (voliteľné): potrebný iba pre Claude Desktop, Cursor alebo vlastné skripty. Claude.ai a ChatGPT sa pripájajú prihlásením cez Google, bez tokenu." data-en="Bearer token (optional): only needed for Claude Desktop, Cursor or your own scripts. Claude.ai and ChatGPT connect by signing in with Google, without a token.">Bearer token (voliteľné): potrebný iba pre Claude Desktop, Cursor alebo vlastné skripty. Claude.ai a ChatGPT sa pripájajú prihlásením cez Google, bez tokenu.</p>
+ <p style="color:var(--text-muted);font-size:0.75rem;margin-bottom:0.5rem" data-sk="Bearer token (voliteľné): potrebný iba pre Claude Desktop, Cursor alebo vlastné skripty. Claude.ai sa pripája prihlásením cez Google, bez tokenu." data-en="Bearer token (optional): only needed for Claude Desktop, Cursor or your own scripts. Claude.ai connects by signing in with Google, without a token.">Bearer token (voliteľné): potrebný iba pre Claude Desktop, Cursor alebo vlastné skripty. Claude.ai sa pripája prihlásením cez Google, bez tokenu.</p>
  <button class="wizard-btn-secondary" id="wiz-token-gen" data-action="wizardGenerateToken" data-sk="Vygenerovať token" data-en="Generate token">Vygenerovať token</button>
  <div class="wizard-token-box" id="wiz-token-display" style="display:none"></div>
  <p id="wiz-token-warning" style="color:var(--amber);font-size:0.75rem;display:none" data-sk="Uložte si tento bearer token — znova sa nezobrazí." data-en="Save this bearer token now — it will not be shown again.">Uložte si tento bearer token — znova sa nezobrazí.</p>
@@ -1009,7 +1009,7 @@
  </div>
  <div style="margin:1.5rem 0;padding:1rem;border:1px solid var(--border);border-radius:10px">
  <h3 style="font-size:1rem;margin-bottom:0.5rem" data-sk="Pripojiť AI asistenta (voliteľné)" data-en="Connect an AI assistant (optional)">Pripojiť AI asistenta (voliteľné)</h3>
- <p role="note" class="wizard-warn-box" style="font-size:0.8125rem;margin-bottom:0.5rem;font-weight:600" data-sk="Pozor: toto NEVKLADAJTE do chatu — patrí do nastavení (Settings) v Claude.ai alebo ChatGPT." data-en="Heads-up: do NOT paste this into the chat — it goes into Settings in Claude.ai or ChatGPT.">Pozor: toto NEVKLADAJTE do chatu — patrí do nastavení (Settings) v Claude.ai alebo ChatGPT.</p>
+ <p role="note" class="wizard-warn-box" style="font-size:0.8125rem;margin-bottom:0.5rem;font-weight:600" data-sk="Pozor: toto NEVKLADAJTE do chatu — patrí do nastavení (Settings) vášho AI asistenta, napríklad Claude.ai." data-en="Heads-up: do NOT paste this into the chat — it goes into the Settings of your AI assistant, for example Claude.ai.">Pozor: toto NEVKLADAJTE do chatu — patrí do nastavení (Settings) vášho AI asistenta, napríklad Claude.ai.</p>
  <p style="color:var(--text-muted);font-size:0.75rem;margin-bottom:0.75rem" data-sk="Ak AI chat používať nechcete, kliknite nižšie na „Prejsť na Dashboard“. Dashboard funguje aj bez pripojenia." data-en="If you do not want to use an AI chat, click “Go to Dashboard” below. The dashboard works without this.">Ak AI chat používať nechcete, kliknite nižšie na „Prejsť na Dashboard“. Dashboard funguje aj bez pripojenia.</p>
  <div style="display:flex;gap:0.5rem;align-items:center;margin-bottom:0.5rem">
  <span style="font-size:0.75rem;color:var(--text-muted);min-width:70px">Server URL</span>
@@ -1031,7 +1031,7 @@
  <li data-sk="OAuth Client ID / Secret nechajte prázdne – Claude.ai sa na serveri zaregistruje sám" data-en="Leave OAuth Client ID / Secret blank — Claude.ai registers itself with the server">OAuth Client ID / Secret nechajte prázdne – Claude.ai sa na serveri zaregistruje sám</li>
  <li data-sk="Add → prihláste sa cez Google účet → povoľte v projekte" data-en="Add → sign in with your Google account → enable in the project">Add → prihláste sa cez Google účet → povoľte v projekte</li>
  </ol>
- <p style="font-weight:600;margin-bottom:0.25rem" data-sk="ChatGPT – tiež prihlásenie cez Google:" data-en="ChatGPT – also sign in with Google:">ChatGPT – tiež prihlásenie cez Google:</p>
+ <p style="font-weight:600;margin-bottom:0.25rem" data-sk="ChatGPT (pripravujeme) – tiež prihlásenie cez Google:" data-en="ChatGPT (coming soon) – also sign in with Google:">ChatGPT (pripravujeme) – tiež prihlásenie cez Google:</p>
  <ol style="padding-left:1.25rem;margin-bottom:0.75rem">
  <li data-sk="Settings → Apps alebo Connectors → Advanced settings → zapnite Developer mode" data-en="Settings → Apps or Connectors → Advanced settings → turn on Developer mode">Settings → Apps alebo Connectors → Advanced settings → zapnite Developer mode</li>
  <li data-sk="Create → vložte adresu vyššie, Authentication: OAuth → prihláste sa cez Google" data-en="Create → paste the Server URL above, Authentication: OAuth → sign in with Google">Create → vložte adresu vyššie, Authentication: OAuth → prihláste sa cez Google</li>
@@ -1052,7 +1052,7 @@
  <div id="share-overlay" class="wizard-overlay" role="dialog" aria-modal="true" aria-labelledby="share-title">
  <div class="wizard-panel" style="max-width:36rem">
  <h2 id="share-title" style="margin-bottom:0.5rem" data-sk="Pripojiť AI asistenta" data-en="Connect an AI assistant">Pripojiť AI asistenta</h2>
- <p class="share-lead" data-sk="Asistent potom odpovedá z dokumentov tohto pacienta. Claude.ai a ChatGPT sa pripájajú prihlásením cez Google, token nepotrebujú." data-en="The assistant then answers from this patient's documents. Claude.ai and ChatGPT connect by signing in with Google; they need no token.">Asistent potom odpovedá z dokumentov tohto pacienta. Claude.ai a ChatGPT sa pripájajú prihlásením cez Google, token nepotrebujú.</p>
+ <p class="share-lead" data-sk="Asistent potom odpovedá z dokumentov tohto pacienta. Claude.ai sa pripája prihlásením cez Google, token nepotrebuje." data-en="The assistant then answers from this patient's documents. Claude.ai connects by signing in with Google; it needs no token.">Asistent potom odpovedá z dokumentov tohto pacienta. Claude.ai sa pripája prihlásením cez Google, token nepotrebuje.</p>
  <!-- #1172: one "Connected ✓ (client, date)" line per AI client the server has seen for this patient (dashboard.js renderShareConnected) -->
  <ul class="share-connected" id="share-connected" hidden></ul>
  <p role="note" class="share-note share-warn" data-sk="Adresu nevkladajte do chatu: patrí do nastavení (Settings) vašej AI aplikácie." data-en="Do not paste the address into a chat: it goes into the Settings of your AI app.">Adresu nevkladajte do chatu: patrí do nastavení (Settings) vašej AI aplikácie.</p>

@@ -141,8 +141,8 @@ CHAT_TITLE = {
     "en": "Ask right in Oncofiles, no ChatGPT needed",
 }
 OPTIONAL_TITLE = {
-    "sk": "Pripojte Claude alebo ChatGPT (voliteľné, pre pokročilých)",
-    "en": "Connect Claude or ChatGPT (optional, for advanced users)",
+    "sk": "Pripojte Claude (voliteľné, pre pokročilých)",
+    "en": "Connect Claude (optional, for advanced users)",
 }
 
 

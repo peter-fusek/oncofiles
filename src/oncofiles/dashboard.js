@@ -5601,7 +5601,7 @@
       signed_in: ['Prihláste sa do prehľadu', 'Sign in to the dashboard'],
       documents_in: ['Dajte sem prvé dokumenty', 'Add your first documents'],
       first_ready: ['Počkajte, kým prečítame prvý dokument', 'Wait until the first document is read'],
-      ai_connected: ['Pripojte svoju AI (Claude alebo ChatGPT)', 'Connect your AI (Claude or ChatGPT)'],
+      ai_connected: ['Pripojte svojho AI asistenta (napríklad Claude)', 'Connect your AI assistant (for example Claude)'],
       first_question: ['Položte prvú otázku', 'Ask your first question']
     };
     var ONBOARDING_HELP = {
@@ -5609,10 +5609,10 @@
         'Pick one way: connect a Google Drive folder, send documents by e-mail to your private address, or upload them here.'],
       first_ready: ['Dokumenty čítame na našom serveri lokálnym modelom; jedna strana trvá niekoľko minút. Medzitým si môžete pripojiť AI.',
         'We read your documents on our own server with a local model; one page takes a few minutes. Meanwhile you can connect your AI.'],
-      ai_connected: ['Claude.ai a ChatGPT sa pripájajú prihlásením cez Google, bez tokenu. Návod krok za krokom je v okne Pripojiť AI.',
-        'Claude.ai and ChatGPT connect by signing in with Google, no token needed. The step-by-step guide is in the Connect AI window.'],
-      first_question: ['V Claude alebo ChatGPT sa opýtajte napríklad: „Aké boli moje posledné odbery krvi?“ Pri odpovedi uvidíte, z ktorej správy a strany je.',
-        'In Claude or ChatGPT ask, for example: “What were my latest blood results?” The answer shows the report and the page it comes from.']
+      ai_connected: ['Claude.ai sa pripája prihlásením cez Google, bez tokenu. Návod krok za krokom je v okne Pripojiť AI.',
+        'Claude.ai connects by signing in with Google, no token needed. The step-by-step guide is in the Connect AI window.'],
+      first_question: ['V Claude sa opýtajte napríklad: „Aké boli moje posledné odbery krvi?“ Pri odpovedi uvidíte, z ktorej správy a strany je.',
+        'In Claude ask, for example: “What were my latest blood results?” The answer shows the report and the page it comes from.']
     };
     var ONBOARDING_CLIENTS = {
       claude: ['Claude.ai', 'Claude.ai'],
@@ -5774,8 +5774,8 @@
           // the explanation only for the next step; a later one keeps its action
           var help = isNext ? ONBOARDING_HELP[step.code] : null;
           if (isNext && step.code === 'first_question' && (chatEnabled || DEMO)) {
-            help = ['Opýtajte sa v chate nižšie alebo v Claude či ChatGPT, napríklad: „Aké boli moje posledné odbery krvi?“',
-              'Ask in the chat below or in Claude or ChatGPT, for example: “What were my latest blood results?”'];
+            help = ['Opýtajte sa v chate nižšie alebo v Claude, napríklad: „Aké boli moje posledné odbery krvi?“',
+              'Ask in the chat below or in Claude, for example: “What were my latest blood results?”'];
           }
           if (help) {
             var hp = document.createElement('p');

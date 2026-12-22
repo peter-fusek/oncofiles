@@ -13615,13 +13615,14 @@ async def _send_authorize_refusal(send, code: str, status: int = 400, *, sk: boo
         # #1310: the Zdravomat host (user-facing copy; the code stays English)
         body = (
             f"Táto žiadosť o pripojenie bola odmietnutá ({code}). Prihláste sa a potom "
-            "pripojte Zdravomat znova z Claude.ai alebo ChatGPT."
+            "pripojte Zdravomat znova zo svojho AI asistenta (napríklad Claude.ai)."
         ).encode()
         await _send_simple(send, status, body, b"text/plain; charset=utf-8")
         return
     body = (
         f"This connection request was refused ({code}). Sign in at "
-        "https://oncofiles.com/dashboard, then connect again from Claude.ai or ChatGPT."
+        "https://oncofiles.com/dashboard, then connect again from your AI assistant "
+        "(for example Claude.ai)."
     ).encode("ascii")
     await _send_simple(send, status, body, b"text/plain; charset=utf-8")
 
