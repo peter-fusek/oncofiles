@@ -22,7 +22,7 @@
     "featureList": [
       "Laboratórne hodnoty s dátumom odberu, zdrojovým dokumentom, stranou a presným riadkom",
       "Stav overenia pri každej hodnote: overené strojom, neoverené, potvrdené pri kontrole",
-      "Druhé, nezávislé čítanie na našom serveri potvrdí hodnotu len vtedy, keď sedí číslo aj dátum",
+      "Každá hodnota overená podľa svojej strany: číslo a jednotka na jej riadku, dátum odberu na tej istej strane; dokument čítaný znova dostane druhé, nezávislé čítanie",
       "Priečinok na Google Drive čitateľný aj bez Zdravomatu: jednotné názvy súborov, pravidlá v README, textový prepis (.md) vedľa každého súboru",
       "Nikdy nič nemaže, nanajvýš presunie súbor do koša",
       "Lokálny model na prečítanie skenov a zatriedenie na vlastnom serveri v EÚ (Slovensko)",
@@ -125,7 +125,7 @@
         "name": "Ako si overím, že číslo z mojich výsledkov je v Zdravomate správne?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Pri každej laboratórnej hodnote je dátum odberu (nie dátum správy), odkaz na zdrojový dokument, strana a presný riadok, z ktorého bola prečítaná, a stav overenia: overené strojom, neoverené alebo potvrdené pri kontrole. Druhé, nezávislé čítanie na našom serveri hodnotu potvrdí len vtedy, keď sedí číslo aj dátum. Neoverené hodnoty sa do štatistík nepočítajú."
+          "text": "Pri každej laboratórnej hodnote je dátum odberu (nie dátum správy), odkaz na zdrojový dokument, strana a presný riadok, z ktorého bola prečítaná, a stav overenia: overené strojom, neoverené alebo potvrdené pri kontrole. Server každú hodnotu porovná s textom jej strany: ako overená strojom sa počíta len vtedy, keď sú jej číslo a jednotka vytlačené na tom riadku, dátum odberu na tej istej strane a prejde automatickými kontrolami. Neoverené hodnoty sa do štatistík nepočítajú."
         }
       },
       {
@@ -133,7 +133,7 @@
         "name": "Čo znamená „overené strojom“, „neoverené“ a „potvrdené pri kontrole“?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Overené strojom: hodnotu prečítal model a druhé, nezávislé čítanie našlo rovnaké číslo aj dátum. Neoverené: potvrdenie chýba alebo nesedí, preto sa taká hodnota do štatistík nepočíta. Potvrdené pri kontrole: hodnotu ste porovnali so zdrojovým dokumentom a potvrdili alebo opravili, buď priamo, alebo cez svojho AI asistenta na váš pokyn. Pri hodnote je uvedené, ktorou cestou to bolo."
+          "text": "Overené strojom: číslo a jednotka hodnoty sa našli vytlačené na jej riadku, dátum odberu na tej istej strane a hodnota prešla automatickými kontrolami (známy test, vierohodná hodnota, čitateľný riadok). Dokument, ktorý čítame znova, dostane druhé, nezávislé čítanie, a číslo, na ktorom sa dve čítania nezhodnú, ostáva neoverené. Neoverené: niektorá kontrola nevyšla, riadok bol zle čitateľný alebo je strana písaná rukou; taká hodnota sa do štatistík nepočíta. Potvrdené pri kontrole: hodnotu ste porovnali so zdrojovým dokumentom a potvrdili alebo opravili, buď priamo, alebo cez svojho AI asistenta na váš pokyn. Pri hodnote je uvedené, ktorou cestou to bolo."
         }
       },
       {
@@ -157,7 +157,7 @@
         "name": "Ako začnem so svojimi správami?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Prihláste sa na zdravomat.sk cez Google, vytvorte pacienta a vyberte priečinok na Google Drive, v ktorom už správy máte. Ak sa vám nedarí prihlásiť alebo máte otázky, napíšte nám na peter.fusek@instarea.sk. Ukážku s vymyslenou pacientkou si môžete pozrieť hneď, bez prihlásenia."
+          "text": "Najprv pošlete dokumenty, a to dvoma spôsobmi. E-mailom: fotky alebo PDF pošlite ako prílohu z adresy @gmail.com na adresu uvedenú v časti „Vyskúšajte to“ na tejto stránke; v odpovedi dostanete odkaz na prihlásenie tou istou adresou. Dokumenty sa prečítajú a dajú sa vyhľadávať; hodnoty so zdrojovou stranou a prehľad pred návštevou lekára pribudnú, keď pripojíte priečinok na Google Drive. Skúška trvá 30 dní a je zadarmo. Cez Google Drive: prihláste sa cez Google (prihlásenie prebehne na oncofiles.com), vytvorte pacienta a nechajte si vytvoriť nový priečinok na Drive, alebo vyberte ten, v ktorom už správy máte. Potom sa na dokumenty pýtate v chate na webe alebo vo vlastnom AI asistentovi. Ak sa vám nedarí prihlásiť alebo máte otázky, napíšte nám na peter.fusek@instarea.sk. Ukážku s vymyslenou pacientkou si môžete pozrieť hneď, bez prihlásenia."
         }
       },
       {
@@ -182,6 +182,14 @@
         "acceptedAnswer": {
           "@type": "Answer",
           "text": "V Claude.ai otvorte Settings (Nastavenia) → Connectors, kliknite „Add custom connector“, vložte https://oncofiles.com/mcp, polia OAuth nechajte prázdne a prihláste sa cez Google; konektor potom funguje aj v aplikácii Claude v počítači a v mobile. V ChatGPT otvorte Settings (Nastavenia) → Apps alebo Connectors → Advanced settings, zapnite Developer mode, vytvorte konektor s tou istou adresou a Authentication: OAuth a prihláste sa cez Google. V Claude Code spustite claude mcp add --transport http oncofiles https://oncofiles.com/mcp, potom napíšte /mcp a prihláste sa cez Google. Ďalšie aplikácie s podporou MCP použijú tú istú adresu s prístupovým tokenom z prehľadu po prihlásení. Aplikácie, ktorých pripojenie sme na novom serveri ešte znova neoverili, sú v postupe nastavenia označené „pripravujeme“."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Ktorí AI asistenti môžu čítať moje záznamy a ako niektorého odpojím?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "V dashboarde karta „Pripojení asistenti“ ukazuje každého AI asistenta, ktorému ste cez prihlásenie povolili čítať vaše záznamy, napríklad Claude.ai alebo Claude Code. Tam ho odpojíte a pri ďalšej požiadavke už nič neprečíta. Odpojenie priamo v asistentovi prístup u nás nezruší, preto ho odpojte aj v dashboarde."
         }
       },
       {
