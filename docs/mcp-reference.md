@@ -143,28 +143,26 @@ No tool on this list completes these actions. A person does them:
 
 **Add a clinical record**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: no
+- Hints: read-only: no, destructive: yes, idempotent: no, open-world: no
 - Who may call: caregiver
 
 ```text
 Insert a canonical clinical fact (#450 Phase 1).
 
-Use this for any structured clinical data you want queryable + audited:
+Stores structured clinical data, queryable and audited:
 labs (param='CEA', value_num=5.2), biomarkers (param='KRAS', value_text='G12S'),
 findings, medications, procedures, etc. Every insert generates a matching
 audit row so the caregiver can see who recorded what and when.
-Not for facts the person said in this conversation (a weight, a blood
-pressure, a lab value, a medication): when health_facts_save is among your
-tools, those go through it, and this tool is not a fallback for an item
-health_facts_save did not accept (follow that receipt's hint or ask the
-person instead). A record added here does not appear on the person's
-confirmation card.
+Facts the person stated in a conversation (a weight, a blood pressure, a
+lab value, a medication) are stored by health_facts_save where that tool
+is available; this tool does not take an item health_facts_save refused.
+A record added here does not appear on the person's confirmation card.
 
 A record added here is stored as ``unverified`` with
 ``method = "assistant"`` (entered by the assistant, not checked against a
-document). Only the person can confirm it, in their dashboard: do not
-offer to mark it as verified, ``verify_fact`` answers
-``human_approval_required`` for a record an assistant entered. Who entered
+document). Only the person can confirm it, in their dashboard:
+``verify_fact`` answers ``human_approval_required`` for a record an
+assistant entered. Who entered
 it is taken from the verified connection, not from ``source``,
 ``created_by`` or ``caller_identity``, which are kept as given.
 ```
@@ -193,7 +191,7 @@ it is taken from the verified connection, not from ``source``,
 
 **Add a note to a clinical record**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: no
+- Hints: read-only: no, destructive: yes, idempotent: no, open-world: no
 - Who may call: caregiver
 
 ```text
@@ -221,7 +219,7 @@ in the dashboard + future clinical-timeline view.
 
 **Add a treatment event**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: no
+- Hints: read-only: no, destructive: yes, idempotent: no, open-world: no
 - Who may call: caregiver
 
 ```text
@@ -419,16 +417,16 @@ access; access always comes from the caller's own sign-in.
 
 **Connect Google Calendar**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: yes
+- Hints: read-only: no, destructive: yes, idempotent: yes, open-world: yes
 - Who may call: caregiver
 
 ```text
-Start Calendar authorization flow. Returns a URL the user must visit.
+Start the Calendar authorization flow. Returns the Google consent URL.
 
 After visiting the URL and completing Google's consent screen, Calendar
 read access will be enabled; integration_status() shows the result.
 
-WARNING: This grants read access to ALL events in Google Calendar.
+Scope: read access to all events in Google Calendar.
 ```
 
 | Parameter | Type | Required | Default | Description |
@@ -696,15 +694,15 @@ assistant: the answer is ``human_approval_required`` and nothing changes.
 
 **Folder processing status**
 
-- Hints: read-only: yes, destructive: no, idempotent: not set, open-world: no
+- Hints: read-only: yes, destructive: no, idempotent: yes, open-world: no
 - Who may call: caregiver
 
 ```text
 Status and report of the latest curated-folder run for a patient (#562).
 
 The numbers inside ``run`` (files waiting, filed, held for review) are a
-snapshot taken when that run ended: ``as_of`` is that time (UTC), so say
-"as of ..." when quoting them. ``live``, when present, is newer: the number
+snapshot taken when that run ended: ``as_of`` is that time (UTC), and the
+numbers are as of that time. ``live``, when present, is newer: the number
 of inbox files the next automatic run would process (``pending_inbox_count``)
 as seen by the server's last folder probe at ``live.as_of`` (UTC). It is
 absent until the server has probed the folder since its last restart.
@@ -756,7 +754,7 @@ Admin callers must pass patient_slug. Read-only.
 
 **Delete a clinical record**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: no
+- Hints: read-only: no, destructive: yes, idempotent: yes, open-world: no
 - Who may call: caregiver
 
 ```text
@@ -802,7 +800,7 @@ entries are never hard-deleted.
 
 **Move a document to the trash**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: yes
+- Hints: read-only: no, destructive: yes, idempotent: yes, open-world: yes
 - Who may call: caregiver
 
 ```text
@@ -822,7 +820,7 @@ The Files API copy is also deleted; the Google Drive original is untouched.
 
 **Delete a treatment event**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: no
+- Hints: read-only: no, destructive: yes, idempotent: yes, open-world: no
 - Who may call: caregiver
 
 ```text
@@ -1034,7 +1032,7 @@ Read-only.
 
 **Export a document package**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: no
+- Hints: read-only: no, destructive: yes, idempotent: yes, open-world: no
 - Who may call: caregiver
 
 ```text
@@ -1062,7 +1060,7 @@ no facts-model rows it lists the legacy treatment events instead;
 
 **Export the document list**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: no
+- Hints: read-only: no, destructive: yes, idempotent: yes, open-world: no
 - Who may call: caregiver
 
 ```text
@@ -1081,7 +1079,7 @@ single patient — never the whole database.
 
 **Export a patient summary**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: no
+- Hints: read-only: no, destructive: yes, idempotent: yes, open-world: no
 - Who may call: caregiver
 
 ```text
@@ -1132,8 +1130,8 @@ printed line; a name such as "hemoglobin" is accepted when it matches one code.
 
 Canonical units. ``resolved`` = names read as a code; ``unknown_codes`` = no
 code matched (several: ``ambiguous``); ``no_values`` = a known code without
-values here; an empty result has a ``hint``: check fact_catalog before
-saying a value does not exist.
+values here; an empty result has a ``hint`` that points to fact_catalog,
+which lists every code measured for the patient.
 Each value has its source (document, page, ``source_ref`` with ``drive_url``
 = "View original" and ``dashboard_url`` = "Open in Oncofiles") and a stable
 ``fact_id``. Statistics per code: min, max, first, last, change, out-of-range
@@ -1238,7 +1236,7 @@ Read-only.
 
 **Finish connecting Google Drive**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: yes
+- Hints: read-only: no, destructive: yes, idempotent: no, open-world: yes
 - Who may call: caregiver
 
 ```text
@@ -1266,15 +1264,14 @@ No parameters.
 
 **Connect Google Drive**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: yes
+- Hints: read-only: no, destructive: yes, idempotent: yes, open-world: yes
 - Who may call: caregiver
 
 ```text
 Get the Google OAuth authorization URL for the user to visit.
 
-Returns a URL that the user should open in their browser to authorize
-Google Drive access. After authorization, Google redirects to the callback
-URL which stores the tokens automatically.
+Returns the URL of Google's consent screen for Drive access. After
+consent, Google redirects to the callback URL, which stores the tokens.
 ```
 
 No parameters.
@@ -1410,7 +1407,7 @@ Returns the file_id that can be used to reference the document in conversation.
 ```text
 Get a document's metadata by its integer database ID.
 
-Use this when you have the numeric document ID (e.g. from search results or lab values).
+Takes the numeric document ID found in search results or lab values.
 ```
 
 | Parameter | Type | Required | Default | Description |
@@ -1640,16 +1637,16 @@ Get full details of a treatment event by ID.
 
 **Connect Gmail**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: yes
+- Hints: read-only: no, destructive: yes, idempotent: yes, open-world: yes
 - Who may call: caregiver
 
 ```text
-Start Gmail authorization flow. Returns a URL the user must visit.
+Start the Gmail authorization flow. Returns the Google consent URL.
 
 After visiting the URL and completing Google's consent screen, Gmail
 read access will be enabled; integration_status() shows the result.
 
-WARNING: This grants read access to ALL emails in the Gmail account.
+Scope: read access to all e-mails in the Gmail account.
 ```
 
 | Parameter | Type | Required | Default | Description |
@@ -1681,7 +1678,7 @@ Stores nothing. Same items and record rules as health_facts_save (a reading such
 
 **Withdraw saved health facts**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: no
+- Hints: read-only: no, destructive: yes, idempotent: yes, open-world: no
 - Who may call: caregiver
 
 ```text
@@ -1702,7 +1699,7 @@ stay. The item is marked withdrawn, nothing is erased.
 
 **Save health facts from this conversation**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: no
+- Hints: read-only: no, destructive: yes, idempotent: no, open-world: no
 - Who may call: caregiver
 
 ```text
@@ -2130,7 +2127,7 @@ returned as ``contact_unverified``, never as an address.
 
 **All records of the patient (FHIR)**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: no
+- Hints: read-only: no, destructive: yes, idempotent: yes, open-world: no
 - Who may call: caregiver
 
 ```text
@@ -2210,7 +2207,7 @@ Read-only.
 
 **Restore a clinical record**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: no
+- Hints: read-only: no, destructive: yes, idempotent: yes, open-world: no
 - Who may call: caregiver
 
 ```text
@@ -2247,7 +2244,7 @@ Restore a session-diary entry from the trash (undo delete_conversation).
 
 **Restore a document from the trash**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: no
+- Hints: read-only: no, destructive: yes, idempotent: yes, open-world: no
 - Who may call: caregiver
 
 ```text
@@ -2263,7 +2260,7 @@ Restore a soft-deleted document from trash.
 
 **Restore a treatment event**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: no
+- Hints: read-only: no, destructive: yes, idempotent: yes, open-world: no
 - Who may call: caregiver
 
 ```text
@@ -2396,7 +2393,7 @@ until per-patient note count exceeds ~500 (see #450).
 
 **Choose the patient**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: no
+- Hints: read-only: no, destructive: yes, idempotent: yes, open-world: no
 - Who may call: caregiver, viewer
 
 ```text
@@ -2478,7 +2475,7 @@ cannot be unverified (only corrected again).
 
 **Update a clinical record**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: no
+- Hints: read-only: no, destructive: yes, idempotent: yes, open-world: no
 - Who may call: caregiver
 
 ```text
@@ -2487,8 +2484,7 @@ Partial update on a clinical record — only provided fields change.
 Every update writes an audit row with the before/after snapshots and the
 list of changed field names, so the caregiver or an AI client can later
 inspect who changed what and why. Fields not passed (left as None) are
-untouched; pass an explicit value to clear a field is not supported here
-— use the DB layer if you need that edge case.
+untouched; clearing a field is not supported.
 
 Facts read from a document or already checked (verification machine /
 verified / corrected, or written by an extractor) are not edited in place
@@ -2522,13 +2518,13 @@ verified / corrected, or written by an extractor) are not edited in place
 
 **Change a document's category**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: yes
+- Hints: read-only: no, destructive: yes, idempotent: yes, open-world: yes
 - Who may call: caregiver
 
 ```text
 Update the category of a document.
 
-Use this to recategorize documents (e.g. from 'other' to 'reference').
+Changes the category, e.g. from 'other' to 'reference'.
 ```
 
 | Parameter | Type | Required | Default | Description |
@@ -2541,7 +2537,7 @@ Use this to recategorize documents (e.g. from 'other' to 'reference').
 
 **Update the patient profile**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: no
+- Hints: read-only: no, destructive: yes, idempotent: yes, open-world: no
 - Who may call: caregiver
 
 ```text
@@ -2561,7 +2557,7 @@ Persisted to database for durability.
 
 **Update a treatment event**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: no
+- Hints: read-only: no, destructive: yes, idempotent: yes, open-world: no
 - Who may call: caregiver
 
 ```text
@@ -2580,13 +2576,13 @@ Update a treatment event's title, notes, or metadata.
 
 **Upload a document**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: yes
+- Hints: read-only: no, destructive: yes, idempotent: no, open-world: yes
 - Who may call: caregiver
 
 ```text
 Upload a medical document to persistent storage.
 
-The filename should follow the standard convention:
+A filename in the standard convention is parsed into its fields:
 YYYYMMDD_PatientName_Institution_Category_DescriptionEN.ext
 (e.g. 20260227_PatientName_NOU_Labs_BloodResultsBeforeCycle2.pdf)
 
@@ -2629,7 +2625,7 @@ is ``human_approval_required`` and nothing changes.
 
 **View a document**
 
-- Hints: read-only: no, destructive: yes, idempotent: not set, open-world: yes
+- Hints: read-only: no, destructive: yes, idempotent: yes, open-world: yes
 - Who may call: caregiver
 
 ```text
