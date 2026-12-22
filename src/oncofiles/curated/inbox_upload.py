@@ -58,15 +58,20 @@ class InboxFile:
 
 def resolve_inbox(gdrive, root_id: str) -> str:
     """The inbox folder id from the root's README contract (one listing + one read)."""
-    items = drive_ops.list_children(gdrive, root_id)
+    try:
+        items = drive_ops.list_children(gdrive, root_id)
+    except drive_ops.ListingTooLargeError as exc:  # over the listing limit
+        raise InboxUnavailableError(exc.code) from exc
     files = {nfc(i.name): i for i in items if not i.is_folder}
     readme = files.get("README.md")
     if readme is None or "_index.json" not in files:
         raise InboxUnavailableError("not_curated")
     try:
-        contract = parse_contract(drive_ops.download(gdrive, readme.id).decode("utf-8"))
-        inbox_name = contract.inbox
-    except (ContractError, UnicodeDecodeError) as exc:
+        text = drive_ops.download_capped(
+            gdrive, readme.id, max_bytes=drive_ops.MAX_README_BYTES, listed_size=readme.size
+        ).decode("utf-8")
+        inbox_name = parse_contract(text).inbox
+    except (ContractError, UnicodeDecodeError, drive_ops.DownloadTooLargeError) as exc:
         raise InboxUnavailableError("contract_unreadable") from exc
     folder = next((i for i in items if i.is_folder and nfc(i.name) == inbox_name), None)
     if folder is None:
@@ -152,7 +157,10 @@ def upload_to_inbox(gdrive, root_id: str, files: list[InboxFile]) -> list[dict]:
     own = gdrive.dedicated_copy()  # own connection and contract_writes() scope
     try:
         inbox_id = resolve_inbox(own, root_id)
-        taken = {nfc(i.name) for i in drive_ops.list_children(own, inbox_id)}
+        try:
+            taken = {nfc(i.name) for i in drive_ops.list_children(own, inbox_id)}
+        except drive_ops.ListingTooLargeError as exc:  # nothing is written into it
+            raise InboxUnavailableError(exc.code) from exc
         results: list[dict] = []
         stopped = False
         with own.contract_writes():

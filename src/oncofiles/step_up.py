@@ -43,8 +43,13 @@ Two steps:
 
 ``/dashboard/verify`` refuses any credential with a ``nonce`` claim, so a
 step-up token can never start a session. Codes: ``None`` (passed),
-:data:`REQUIRED` (any refusal), :data:`UNAVAILABLE` (Google's certificates or
-our key missing). The token and the nonce are never logged.
+:data:`REQUIRED` (any refusal but the next), :data:`OTHER_ACCOUNT` (the ONE
+case the card explains: a token that would pass for this very decision (fresh,
+this decision's nonce) but belongs to another Google account than the
+session's; nothing is consumed, so the same nonce still takes a token of the
+right account within its lifetime), :data:`UNAVAILABLE` (Google's
+certificates or our key missing). The other account's address is never
+returned or logged. The token and the nonce are never logged.
 """
 
 from __future__ import annotations
@@ -68,6 +73,7 @@ TOKEN_MAX_CHARS = 4096
 USED_CAP = 10_000
 NONCE_VERSION = "v1"
 REQUIRED = "step_up_required"
+OTHER_ACCOUNT = "step_up_other_account"
 UNAVAILABLE = "step_up_unavailable"
 
 _SHAPE = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
@@ -181,10 +187,12 @@ def check(
         logger.info("step-up refused (email_not_verified)")
         return REQUIRED
     mine = canonical_email(session_email)
-    if not mine or canonical_email(str(claims.get("email") or "")) != mine:
-        logger.info("step-up refused (other_account)")
+    if not mine:
         return REQUIRED
-    if session_sub_hash:
+    other_account = canonical_email(str(claims.get("email") or "")) != mine
+    if other_account:
+        logger.info("step-up refused (other_account)")
+    elif session_sub_hash:
         from oncofiles import sharing
 
         if sharing.sub_hash(claims.get("sub")) != session_sub_hash:
@@ -192,20 +200,27 @@ def check(
             return REQUIRED
     iat = claims.get("iat")
     if isinstance(iat, bool) or not isinstance(iat, int | float):
-        logger.info("step-up refused (no_iat)")
+        if not other_account:
+            logger.info("step-up refused (no_iat)")
         return REQUIRED
     t = time.time() if now is None else now
     skew = google_id_token.CLOCK_SKEW_S
     if iat > t + skew or t - iat > MAX_AGE_S + skew:
-        logger.info("step-up refused (stale)")
+        if not other_account:
+            logger.info("step-up refused (stale)")
         return REQUIRED
     claimed = claims.get("nonce")
     try:
         if not nonce_ok(claimed, binding, now=t):
-            logger.info("step-up refused (nonce)")
+            if not other_account:
+                logger.info("step-up refused (nonce)")
             return REQUIRED
     except KeyUnavailableError:
         return UNAVAILABLE
+    if other_account:
+        # A fresh sign-in for exactly this decision, with another account: the
+        # one refusal the card can explain. Nothing is marked used.
+        return OTHER_ACCOUNT
     if not _claim([_digest(credential), "n:" + _digest(str(claimed))], t):
         logger.info("step-up refused (reused)")
         return REQUIRED

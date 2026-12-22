@@ -16,6 +16,10 @@ for every API path the dashboard calls an answer of the same shape:
     members    ~ GET /api/members   (#1173, two invented people with access)
     public_links ~ GET /api/public-links   (#1173 slice B, one invented link)
     builder_keys ~ GET /api/builder-keys   (#1386, one invented key + legacy token)
+    (the three above, health_facts_pending, genetics, gmail_labels and
+    calendar_calendars are optional features: each twin is the switched-off
+    answer unless its production switch is on, see ``live_features``, #1591)
+    text_en    English twins of the invented free-text labels (``TEXT_EN``)
     connected_assistants ~ GET /api/connected-assistants   (#1562, two invented grants)
     health_facts_pending ~ GET /api/health-facts/pending   (#1562, two invented saved facts)
     apple_health ~ GET /api/apple-health   (#1305, invented import state, never a token)
@@ -68,6 +72,66 @@ PATIENT_ID = "demo-patient"
 # Invented, never derived from any key: the demo address cannot reach a patient.
 DEMO_INBOUND_TOKEN = "7mq3x9k2ta"
 _HOSPITAL = ("Nemocnica Príkladov", "Example Hospital")
+
+
+# ── optional features: the demo shows only what is switched on (#1591) ────────
+# The public demo must not show a card as working while the feature is off in
+# production. Each optional twin follows the SAME switch its real route reads.
+# Environment / config only: no database, no request, so ``/api/demo-data``
+# stays a constant-cost route (tests/test_unauth_cost_lock.py).
+
+DEMO_SLUG = "jana-testova"
+
+FEATURES = (
+    "sharing",  # members: SHARING_ENABLED (+ the key secret), sharing.available
+    "public_links",  # PUBLIC_LINKS_ENABLED (+ the key secret)
+    "builder_keys",  # BUILDER_KEYS_ENABLED
+    "gmail_calendar",  # GMAIL_CALENDAR_ENABLED: Gmail and Calendar sources
+    "genetics",  # DTC_GENETICS_ENABLED and the demo slug on its patient allowlist
+    "health_facts",  # HEALTH_FACTS_ENABLED and open to every account (no allowlist)
+)
+ALL_FEATURES_ON = dict.fromkeys(FEATURES, True)
+
+# English twins of the invented free-text labels the demo shows (a real route
+# returns such a text as stored, in one language). ``dashboard.js`` ``demoEn``.
+TEXT_EN = {
+    "Prehľad markerov (ukážka)": "Marker overview (demo)",
+    "Denník cvičení (ukážka)": "Exercise diary (demo)",
+    "Ukážkový skript": "Demo script",
+    "skript na notebooku (ukážka)": "script on a laptop (demo)",
+    "onkológ (ukážka)": "oncologist (demo)",
+    "Jana (ukážka)": "Jane (demo)",
+    "Zdravie": "Health",
+    "Rodina": "Family",
+    "Faktúry": "Invoices",
+}
+
+
+def live_features() -> dict[str, bool]:
+    """Which optional cards the demo shows right now: the production switches.
+
+    A feature limited to listed accounts or patients (health facts from chats,
+    consumer DNA tests) is not public, so the demo shows it only when it is
+    open to everyone (health facts) or lists the demo patient (DNA tests)."""
+    from oncofiles import (
+        builder_keys,
+        config,
+        confirmation_card,
+        dtc_genetics,
+        public_links,
+        sharing,
+    )
+
+    return {
+        "sharing": sharing.available(),
+        "public_links": public_links.available(),
+        "builder_keys": builder_keys.enabled(),
+        # what calendar_import.enabled() reads (that module holds a Google
+        # client, which a public route must not import)
+        "gmail_calendar": config.gmail_calendar_enabled(),
+        "genetics": dtc_genetics.enabled() and DEMO_SLUG in dtc_genetics.allowed_slugs(),
+        "health_facts": not confirmation_card.hidden(None),
+    }
 
 
 def _cite(doc_id: int, date: str, sk: str, en: str, *, unverified: bool = False) -> dict:
@@ -512,6 +576,7 @@ def _detail(row: dict, summary: tuple[str, str], pages: list[tuple[str, str]]) -
             {"page_number": n, "text": sk, "text_en": en, "char_count": len(sk)}
             for n, (sk, en) in enumerate(pages, 1)
         ],
+        "values_state": "done",  # the automatic extraction read the values (#1137)
     }
 
 
@@ -1294,8 +1359,16 @@ def _health_facts_pending_demo() -> dict:
     }
 
 
-def build(showcase_documents: list[dict], version: str) -> dict:
-    """The ``dashboard`` section of ``/api/demo-data``."""
+def build(
+    showcase_documents: list[dict], version: str, *, features: dict[str, bool] | None = None
+) -> dict:
+    """The ``dashboard`` section of ``/api/demo-data``.
+
+    ``features``: which optional cards are shown (``FEATURES``); None = the
+    production switches (``live_features``). A feature that is off gets the
+    answer its real route gives while switched off, so its card stays hidden
+    (Gmail and Calendar read "coming soon", as in the app)."""
+    on = live_features() if features is None else {**dict.fromkeys(FEATURES, False), **features}
     rows: list[dict] = []
     details: dict[str, dict] = {}
     pictures: list[dict] = []
@@ -1405,7 +1478,7 @@ def build(showcase_documents: list[dict], version: str) -> dict:
             "own": [
                 {
                     "patient_id": PATIENT_ID,
-                    "slug": "jana-testova",
+                    "slug": DEMO_SLUG,
                     "display_name": "Jana Testová",
                     "display_name_en": "Jane Doe",
                     "diagnosis_summary": "vymyslená pacientka (ukážka)",
@@ -1486,24 +1559,32 @@ def build(showcase_documents: list[dict], version: str) -> dict:
         "visit_brief": _visit_brief_demo(),
         # #1459: the demo twin of GET /api/genetics (invented results; the
         # card is read-only, so nothing to block)
-        "genetics": _genetics_demo(),
+        "genetics": _genetics_demo() if on["genetics"] else {"available": False},
         # #1408: the demo twin of GET /api/artifacts (two invented artifacts
         # built over the demo patient; archiving only explains itself)
         "artifacts": _artifacts_demo(),
         # #1318: the demo twins of the data sources card (invented labels and
         # calendars; connecting, saving and stopping only explain themselves)
-        "gmail_labels": _gmail_labels_demo(),
-        "calendar_calendars": _calendar_calendars_demo(),
+        # (#1591: while GMAIL_CALENDAR_ENABLED is off the calendar route says
+        # {"enabled": false} and the Gmail route does not exist)
+        "gmail_labels": _gmail_labels_demo() if on["gmail_calendar"] else None,
+        "calendar_calendars": (
+            _calendar_calendars_demo() if on["gmail_calendar"] else {"enabled": False}
+        ),
         # #1562: the demo twin of GET /api/connected-assistants (two invented
         # grants, never a token; revoking only explains itself)
         "connected_assistants": _connected_assistants_demo(),
         # #1562: the demo twin of GET /api/health-facts/pending (two invented
         # saved facts; confirming / correcting / dismissing only explain themselves)
-        "health_facts_pending": _health_facts_pending_demo(),
+        # (#1591: while the feature is off or limited to listed accounts the
+        # route does not exist, so the card stays hidden)
+        "health_facts_pending": _health_facts_pending_demo() if on["health_facts"] else None,
         # #1386: the demo twin of GET /api/builder-keys (one invented key and
         # one invented legacy token, never a secret; creating and revoking only
         # explain themselves)
-        "builder_keys": {
+        "builder_keys": {"enabled": False}
+        if not on["builder_keys"]
+        else {
             "enabled": True,
             "available": True,
             "scopes": ["read"],
@@ -1532,7 +1613,9 @@ def build(showcase_documents: list[dict], version: str) -> dict:
         },
         # #1173 slice B: the demo twin of GET /api/public-links (one invented
         # link, never a token; creating and revoking only explain themselves)
-        "public_links": {
+        "public_links": {"enabled": False}
+        if not on["public_links"]
+        else {
             "enabled": True,
             "expiry_days": [7, 30, 90],
             "default_expiry_days": 7,
@@ -1551,7 +1634,9 @@ def build(showcase_documents: list[dict], version: str) -> dict:
         },
         # #1173: the demo twin of GET /api/members (two invented people with
         # access; inviting, resending and revoking only explain themselves).
-        "members": {
+        "members": {"enabled": False}
+        if not on["sharing"]
+        else {
             "enabled": True,
             "roles": ["viewer"],
             "invite_ttl_days": 14,
@@ -1597,6 +1682,7 @@ def build(showcase_documents: list[dict], version: str) -> dict:
                 {
                     "id": 1,
                     "sender": "ambulancia@example.test",
+                    "sender_shown": True,
                     "received_at": "2027-04-14T08:12:00Z",
                     "reason": "unknown_sender",
                     "files": [
@@ -1627,6 +1713,7 @@ def build(showcase_documents: list[dict], version: str) -> dict:
                 {
                     "id": 2,
                     "sender": "neznamy@example.test",
+                    "sender_shown": True,
                     "received_at": "2027-04-09T17:40:00Z",
                     "reason": "unknown_sender",
                     "files": [
@@ -1645,6 +1732,8 @@ def build(showcase_documents: list[dict], version: str) -> dict:
         # "<item_id>:<n>" (invented drawings; the real route answers a JPEG)
         "inbound_quarantine_previews": _quarantine_previews(),
         "thumbnails": demo_thumbnails.build(pictures),
+        # #1591: English twins of the invented labels (dashboard.js demoEn)
+        "text_en": dict(TEXT_EN),
         "activity": {
             "events": [
                 run("2027-04-13T19:05:00", "auto", 1, 0, waiting=1),

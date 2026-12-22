@@ -82,12 +82,25 @@ def _positive_int(value) -> int | None:
     return value
 
 
+# #1588: the play cell (the anonymous demo MCP) serves one invented patient, whose
+# documents open on the public demo page, never behind the sign-in. Its lifespan
+# turns this on for the whole process; production never does.
+_demo_links = False
+
+
+def set_demo_links(on: bool) -> None:
+    """Process-wide: every ``dashboard_url`` points at the public demo page.
+    Only ``play_server.play_lifespan`` calls it."""
+    global _demo_links
+    _demo_links = bool(on)
+
+
 def dashboard_url(document_id, page=None, *, demo: bool = False) -> str | None:
     """The deep link of one document (``#doc=<id>``, plus ``&page=<n>``)."""
     did = _positive_int(document_id)
     if did is None:
         return None
-    url = f"{DEMO_URL if demo else DASHBOARD_URL}#doc={did}"
+    url = f"{DEMO_URL if demo or _demo_links else DASHBOARD_URL}#doc={did}"
     pg = _positive_int(page)
     return f"{url}&page={pg}" if pg else url
 

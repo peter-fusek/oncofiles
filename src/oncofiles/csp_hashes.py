@@ -34,6 +34,24 @@ import re
 # Pages served with the hashed policy (route path after any Zdravomat rewrite).
 HASHED_PATHS: frozenset[str] = frozenset(
     {"/", "/privacy", "/terms", "/sk/privacy", "/sk/terms", "/demo"}
+    # landing-v2: the subpages of the shared shell (site_lang.PAGES keys
+    # start, how_it_works, ask, use_cases, your_data, faq, about), both paths
+    | {
+        "/start",
+        "/zacat",
+        "/how-it-works",
+        "/ako-to-funguje",
+        "/ask",
+        "/pytajte-sa",
+        "/use-cases",
+        "/pouzitie",
+        "/your-data",
+        "/vase-udaje",
+        "/faq",
+        "/otazky",
+        "/about",
+        "/o-nas",
+    }
 )
 
 # Script types a browser never executes (data blocks).

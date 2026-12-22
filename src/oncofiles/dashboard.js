@@ -158,7 +158,18 @@
     }
 
     // ── Language toggle (SK/EN) ─────────────────────────────────────────
-    var dashLang = localStorage.getItem('oncofiles_lang') || 'sk';
+    // #1591: a first visit (nothing stored) opens in the language the server
+    // rendered the page in (<html lang>): English on oncofiles.com, Slovak for
+    // ?lang=sk and on the Slovak site. Anything else is English, never a
+    // Slovak page for an English browser.
+    function initialDashLang() {
+      var stored = null;
+      try { stored = localStorage.getItem('oncofiles_lang'); } catch (e) { /* private mode */ }
+      if (stored === 'sk' || stored === 'en') return stored;
+      var rendered = String(document.documentElement.getAttribute('lang') || '').toLowerCase();
+      return rendered === 'sk' ? 'sk' : 'en';
+    }
+    var dashLang = initialDashLang();
     // ?lang=sk|en of the entry URL (the Slovak site and the site switch link
     // here with it): the "domain" signal of a new account's initial language.
     var entryLang = null;
@@ -342,7 +353,12 @@
       }
       // ?lang=sk|en picks the language (the demo's hreflang links use it)
       var wantLang = params.get('lang');
-      if (wantLang === 'sk' || wantLang === 'en') { dashLang = wantLang; entryLang = wantLang; applyDashLang(); }
+      if (wantLang === 'sk' || wantLang === 'en') {
+        dashLang = wantLang; entryLang = wantLang;
+        // remembered on this device, so a later visit without ?lang keeps it
+        try { localStorage.setItem('oncofiles_lang', wantLang); } catch (e) { /* private mode */ }
+        applyDashLang();
+      }
       if (DEMO) {
         ensureDemoData().then(showDashboard).catch(function () {
           document.getElementById('dashboard').style.display = 'block';
@@ -3251,7 +3267,7 @@
         row.className = 'members-row';
         var name = document.createElement('span');
         name.className = 'members-email-cell';
-        name.textContent = l.label || '–';
+        setI18n(name, l.label || '–', demoEn(l.label || '–'));
         row.appendChild(name);
         var st = document.createElement('span');
         st.className = 'members-state';
@@ -3444,7 +3460,7 @@
         row.className = 'members-row';
         var name = document.createElement('span');
         name.className = 'members-email-cell';
-        name.textContent = (k.label || '–') + ' · ' + String(k.key_id || '');
+        setI18n(name, (k.label || '–') + ' · ' + String(k.key_id || ''), demoEn(k.label || '–') + ' · ' + String(k.key_id || ''));
         row.appendChild(name);
         var st = document.createElement('span');
         st.className = 'members-state';
@@ -3709,7 +3725,7 @@
         if (g.client_name) {
           var name = document.createElement('span');
           name.className = 'members-state assistant-name';
-          setI18n(name, '„' + String(g.client_name) + '“ (názov zadala aplikácia)', '“' + String(g.client_name) + '” (supplied by the app)');
+          setI18n(name, '„' + String(g.client_name) + '“ (názov zadala aplikácia)', '“' + demoEn(g.client_name) + '” (supplied by the app)');
           row.appendChild(name);
         }
         // The state is said in words ("Connected: <day>"), the dot only repeats it.
@@ -3847,11 +3863,16 @@
     // request (POST /api/health-facts/confirm); each decision first asks for a
     // fresh Google sign-in (the same Google Identity Services library and
     // client id as the sign-in): its credential is sent once as id_token.
+    // The session's own address goes to Google as login_hint; a refusal is an
+    // alert next to the item (role="alert"), kept until the next action.
     var hfData = null;
     var hfOff = false;          // the route answered 404: the feature is off for this account
     var hfStepUpRequest = null; // the one decision waiting for its Google credential
     var hfClientId = null;
     var hfEditing = null;       // statement_id whose correction form is open
+    var hfAlert = null;         // {statement_id, sk, en}: the refusal shown until the next action
+    var hfDoneNote = false;     // a decision was just saved: the card stays to say so, even when empty
+    var hfShownFor = null;      // the patient the alert / saved note belong to
 
     var HF_KIND_TEXT = {
       lab_result: ['Laboratórny výsledok', 'Lab result'],
@@ -3880,7 +3901,8 @@
       no_date: ['bez dátumu', 'no date']
     };
     var HF_ERROR_TEXT = {
-      step_up_required: ['Overenie cez Google neprešlo (iný účet alebo staré prihlásenie). Skúste to znova.', 'The Google check did not pass (another account or an old sign-in). Try again.'],
+      step_up_other_account: ['Prihlásili ste sa iným účtom Google. Skúste to znova a vyberte účet, ktorým ste prihlásení v Zdravomate.', 'You signed in with another Google account. Try again and choose the account you are signed in to Oncofiles with.'],
+      step_up_required: ['Overenie cez Google neprešlo. Nič sa neuložilo. Skúste to znova.', 'The Google check did not pass. Nothing was saved. Try again.'],
       step_up_unavailable: ['Google teraz nevieme overiť. Skúste to o chvíľu.', 'Google cannot be checked right now. Try again in a moment.'],
       conflict: ['Položka sa medzitým zmenila. Zoznam je obnovený.', 'The item changed meanwhile. The list is refreshed.'],
       already_decided: ['O tejto položke už je rozhodnuté.', 'This item is already decided.'],
@@ -3903,10 +3925,54 @@
       el.hidden = false;
     }
 
-    function hfError(code) {
-      var e = HF_ERROR_TEXT[code || ''];
-      if (e) hfStatus(e[0], e[1]);
-      else hfStatus('Nepodarilo sa to uložiť.', 'That could not be saved.');
+    /** A refusal the person must see: an alert in the item's own row (the
+     *  card-level alert when the item is no longer listed), kept until the
+     *  next action. textContent only. */
+    function hfShowAlert(statementId, sk, en) {
+      hfAlert = sk ? { statement_id: statementId || '', sk: sk, en: en } : null;
+      hfRenderAlert();
+    }
+
+    function hfRenderAlert() {
+      var list = document.getElementById('hf-confirm-list');
+      var fallback = document.getElementById('hf-confirm-alert');
+      var row = null;
+      var rows = (list && list.children) || [];
+      for (var i = 0; i < rows.length; i++) {
+        var kids = rows[i].children || [];
+        for (var j = kids.length - 1; j >= 0; j--) {
+          if (kids[j].className === 'hf-alert') rows[i].removeChild(kids[j]);
+        }
+        if (hfAlert && hfAlert.statement_id && rows[i].getAttribute('data-statement') === hfAlert.statement_id) row = rows[i];
+      }
+      if (fallback) { fallback.hidden = true; fallback.textContent = ''; }
+      if (!hfAlert) return;
+      if (row) {
+        var p = document.createElement('p');
+        p.className = 'hf-alert';
+        p.setAttribute('role', 'alert');
+        row.appendChild(setI18n(p, hfAlert.sk, hfAlert.en));
+      } else if (fallback) {
+        setI18n(fallback, hfAlert.sk, hfAlert.en);
+        fallback.hidden = false;
+      }
+    }
+
+    function hfError(code, statementId) {
+      var e = HF_ERROR_TEXT[code || ''] || ['Nepodarilo sa to uložiť.', 'That could not be saved.'];
+      hfShowAlert(statementId, e[0], e[1]);
+    }
+
+    /** The one refusal with its own words: Google returned another account.
+     *  The address is the session's own (from the step-up answer). */
+    function hfOtherAccountText(account) {
+      var a = String(account || '');
+      if (!a) {
+        return ['Prihlásili ste sa iným účtom Google. Potvrdenie platí len z účtu, ktorým ste prihlásení v Zdravomate. Skúste to znova a vyberte tento účet.',
+                'You signed in with another Google account. The confirmation only counts from the account you are signed in to Oncofiles with. Try again and choose that account.'];
+      }
+      return ['Prihlásili ste sa iným účtom Google. Potvrdenie platí len z účtu ' + a + '. Skúste to znova a vyberte tento účet.',
+              'You signed in with another Google account. The confirmation only counts from the account ' + a + '. Try again and choose that account.'];
     }
 
     function hideHealthFactsCard() {
@@ -3966,11 +4032,13 @@
       var more = document.getElementById('hf-confirm-more');
       if (!card || !list) return;
       var items = (data && data.items) || [];
-      if (!data || isAdminMode || isSharedMode || !items.length) { hideHealthFactsCard(); return; }
+      // Empty right after a saved decision: the card stays to say so (hfDoneNote).
+      if (!data || isAdminMode || isSharedMode || (!items.length && !hfDoneNote && !hfAlert)) { hideHealthFactsCard(); return; }
       clearEl(list);
       items.forEach(function (it) {
         var row = document.createElement('div');
         row.className = 'members-row hf-row';
+        row.setAttribute('data-statement', String(it.statement_id));
         var mark = document.createElement('span');
         mark.className = 'state-mark progress';  // a hollow ring: not verified yet (the words say it)
         mark.setAttribute('aria-hidden', 'true');
@@ -4039,12 +4107,16 @@
           more.hidden = false;
         } else more.hidden = true;
       }
+      hfRenderAlert();
       card.hidden = false;
     }
 
     async function loadHealthFactsCard() {
       if (!document.getElementById('hf-confirm-card')) return;
       if (hfOff || isAdminMode || isSharedMode || (!DEMO && !currentPatientId)) { hideHealthFactsCard(); return; }
+      if (hfShownFor !== currentPatientId) {  // another patient: nothing of the last one stays
+        hfShownFor = currentPatientId; hfAlert = null; hfDoneNote = false; hfStatus('', '');
+      }
       try {
         hfData = await apiFetch('/api/health-facts/pending');
         renderHealthFactsCard(hfData);
@@ -4082,7 +4154,7 @@
         if (el && el.value.trim()) corrections[k] = el.value.trim();
       });
       if (!corrections.value && !corrections.date) {
-        hfStatus('Zadajte opravenú hodnotu alebo dátum.', 'Enter the corrected value or date.');
+        hfShowAlert(statementId, 'Zadajte opravenú hodnotu alebo dátum.', 'Enter the corrected value or date.');
         return;
       }
       hfAsk(statementId, 'correct', corrections);
@@ -4119,13 +4191,15 @@
     async function hfAsk(statementId, action, corrections) {
       if (isAdminMode || isSharedMode || !currentPatientId) return;
       if (hfStepUpRequest) {
-        hfStatus('Najprv dokončite alebo zrušte rozpracované potvrdenie.',
+        hfShowAlert(statementId, 'Najprv dokončite alebo zrušte rozpracované potvrdenie.',
           'Finish or cancel the decision you started first.');
         return;
       }
       var it = hfItem(statementId);
       if (!it) return;
       hfStatus('', '');
+      hfDoneNote = false;
+      hfShowAlert('', '', '');
       var req = {
         statement_id: statementId, action: action, expected_version: it.version,
         patient_id: currentPatientId
@@ -4144,17 +4218,26 @@
         if (resp.status === 401 && data && data.error === 'unauthorized') { hfStepUpRequest = null; logout(); return; }
         if (!resp.ok || !data || !data.nonce) {
           hfStepUpRequest = null;
-          hfError(data && data.error);
+          hfError(data && data.error, statementId);
           if (resp.status === 409) await loadHealthFactsCard();
           return;
         }
         if (hfStepUpRequest !== req) return;  // cancelled meanwhile
         req.nonce = String(data.nonce);
+        req.account = typeof data.account === 'string' ? data.account : '';  // the caller's own address
         await hfShowStepUp(req, hfDecisionText(it, action, corrections), Number(data.expires_in) || 300);
       } catch (e) {
         hfStepUpRequest = null;
-        hfError('');
+        hfError('', statementId);
       }
+    }
+
+    function hfStepUpAlert(sk, en) {
+      var el = document.getElementById('hf-stepup-alert');
+      if (!el) return;
+      if (!sk) { el.hidden = true; el.textContent = ''; el.removeAttribute('data-sk'); el.removeAttribute('data-en'); return; }
+      setI18n(el, sk, en);
+      el.hidden = false;
     }
 
     async function hfShowStepUp(req, what, expiresIn) {
@@ -4174,30 +4257,39 @@
       } catch (e) { hfClientId = null; }
       if (!hfClientId || typeof google === 'undefined' || !google.accounts) {
         cancelHfStepUp();
-        hfStatus('Prihlásenie cez Google sa nenačítalo. Obnovte stránku.', 'Google sign-in did not load. Reload the page.');
+        hfShowAlert(req.statement_id, 'Prihlásenie cez Google sa nenačítalo. Obnovte stránku.', 'Google sign-in did not load. Reload the page.');
         return;
       }
       // A new credential minted when the person clicks this button, carrying the
       // server's nonce for exactly this decision (never the sign-in's one).
-      google.accounts.id.initialize({
+      // login_hint = the session's own address, so Google offers that account
+      // and not another one signed in to this browser.
+      var gisConfig = {
         client_id: hfClientId,
         callback: hfStepUpCredential,
         nonce: req.nonce,
         ux_mode: 'popup',
         auto_select: false
+      };
+      if (req.account) gisConfig.login_hint = req.account;
+      google.accounts.id.initialize(gisConfig);
+      // The button speaks the page's language (not the browser's or the Google account's).
+      google.accounts.id.renderButton(host, {
+        theme: 'outline', size: 'medium', text: 'continue_with', shape: 'rectangular',
+        locale: dashLang === 'sk' ? 'sk' : 'en'
       });
-      google.accounts.id.renderButton(host, { theme: 'outline', size: 'medium', text: 'continue_with', shape: 'rectangular' });
       if (hfStepUpTimer) clearTimeout(hfStepUpTimer);
       hfStepUpTimer = setTimeout(function () {
         if (hfStepUpRequest !== req) return;
         cancelHfStepUp();
-        hfStatus('Čas na potvrdenie vypršal. Skúste to znova.', 'The time to confirm ran out. Try again.');
+        hfShowAlert(req.statement_id, 'Čas na potvrdenie vypršal. Skúste to znova.', 'The time to confirm ran out. Try again.');
       }, Math.max(10, expiresIn - 15) * 1000);
     }
 
     function hfHideStepUp() {
       var box = document.getElementById('hf-stepup');
       if (box) box.hidden = true;
+      hfStepUpAlert('', '');
       var host = document.getElementById('hf-stepup-button');
       if (host) clearEl(host);
       var whatEl = document.getElementById('hf-stepup-what');
@@ -4210,12 +4302,14 @@
       hfHideStepUp();
     }
 
+    /** Google's answer. The box stays open (button disabled by req.sending)
+     *  until the server answered: another account keeps it open for a retry. */
     function hfStepUpCredential(response) {
       var req = hfStepUpRequest;
-      hfStepUpRequest = null;
-      hfHideStepUp();
-      if (!req || !req.nonce || !response || !response.credential) return;
-      if (req.patient_id !== currentPatientId) return;  // the patient changed meanwhile
+      if (!req || !req.nonce || req.sending || !response || !response.credential) return;
+      if (req.patient_id !== currentPatientId) { cancelHfStepUp(); return; }  // the patient changed meanwhile
+      req.sending = true;
+      hfStepUpAlert('', '');
       hfSend(req, response.credential);
     }
 
@@ -4236,17 +4330,32 @@
         var data = null;
         try { data = await resp.json(); } catch (e) { data = null; }
         var code = data && data.error;
-        if (resp.status === 401 && code === 'unauthorized') { logout(); return; }
+        if (resp.status === 401 && code === 'unauthorized') { cancelHfStepUp(); logout(); return; }
+        if (resp.status === 401 && code === 'step_up_other_account' && hfStepUpRequest === req) {
+          // Another Google account answered: nothing was saved and the nonce is
+          // still good, so the box stays open for a new sign-in with the right one.
+          req.sending = false;
+          var other = hfOtherAccountText(req.account);
+          hfStepUpAlert(other[0], other[1]);
+          return;
+        }
+        if (hfStepUpRequest === req) cancelHfStepUp();
         if (!resp.ok) {
-          hfError(code);
+          if (code === 'step_up_other_account') {
+            var t = hfOtherAccountText(req.account);
+            hfShowAlert(req.statement_id, t[0], t[1]);
+          } else hfError(code, req.statement_id);
         } else if (req.action === 'dismiss') {
+          hfDoneNote = true;
           hfStatus('Zamietnuté: údaj sa v zázname nepoužije.', 'Dismissed: the value is not used in the record.');
         } else {
+          hfDoneNote = true;
           hfStatus('Uložené: ' + HF_CONFIRMED_LABEL[0] + '.', 'Saved: ' + HF_CONFIRMED_LABEL[1] + '.');
         }
         if (resp.ok) hfEditing = null;
       } catch (e) {
-        hfError('');
+        if (hfStepUpRequest === req) cancelHfStepUp();
+        hfError('', req.statement_id);
       }
       await loadHealthFactsCard();
     }
@@ -4622,6 +4731,30 @@
       return seen.join(', ');
     }
 
+    /** The sender as received (code), or a neutral text when the address
+     *  holds unusual characters (never a shortened address); an unknown
+     *  sender's address is labelled as not verified. */
+    function quarantineSenderNodes(item) {
+      var nodes = [];
+      if (item.sender_shown === false || !item.sender || item.sender === '?') {
+        var hidden = document.createElement('span');
+        hidden.className = 'quarantine-sender-hidden';
+        setI18n(hidden, 'adresa nezobrazená (nezvyčajné znaky)', 'address not shown (unusual characters)');
+        nodes.push(hidden);
+      } else {
+        var code = document.createElement('code');
+        code.textContent = item.sender;
+        nodes.push(code);
+      }
+      if (item.reason === 'unknown_sender') {
+        var note = document.createElement('span');
+        note.className = 'quarantine-unverified section-meta';
+        setI18n(note, ' · adresa neoverená', ' · address not verified');
+        nodes.push(note);
+      }
+      return nodes;
+    }
+
     function quarantineWarning(item) {
       var warn = document.createElement('p');
       warn.className = 'quarantine-warn';
@@ -4724,9 +4857,7 @@
       body.className = 'doc-card-body';
       var head = document.createElement('p');
       head.className = 'quarantine-sender';
-      var addr = document.createElement('code');
-      addr.textContent = item.sender || '?';
-      head.appendChild(addr);
+      quarantineSenderNodes(item).forEach(function (n) { head.appendChild(n); });
       body.appendChild(head);
       var meta = document.createElement('p');
       meta.className = 'doc-card-meta quarantine-meta';
@@ -4849,9 +4980,7 @@
       document.getElementById('ql-title').textContent = f.name || '?';
       var meta = document.getElementById('ql-meta');
       clearEl(meta);
-      var addr = document.createElement('code');
-      addr.textContent = item.sender || '?';
-      meta.appendChild(addr);
+      quarantineSenderNodes(item).forEach(function (n) { meta.appendChild(n); });
       var info = document.createElement('span');
       info.className = 'ql-date';
       info.textContent = (f.type || '?') + ' · ' + quarantineSize(f.size) + ' · ' + quarantineWhen(item);
@@ -4877,10 +5006,8 @@
       who.className = 'quarantine-sender';
       var lead = document.createElement('span');
       setI18n(lead, 'Odosielateľ: ', 'Sender: ');
-      var code = document.createElement('code');
-      code.textContent = item.sender || '?';
       who.appendChild(lead);
-      who.appendChild(code);
+      quarantineSenderNodes(item).forEach(function (n) { who.appendChild(n); });
       panel.appendChild(who);
       if (item.reason === 'auth_failed') panel.appendChild(quarantineWarning(item));
       var ul = document.createElement('ul');
@@ -5024,9 +5151,9 @@
     };
     // The consent step, one text per source (what we read, where it goes).
     var SOURCE_CONSENT_TEXT = {
-      gmail: ['Oncofiles bude čítať len e-maily s jedným štítkom, ktorý si vyberiete. Prílohy z nich uložíme do vášho priečinka na Google Drive a prečítame ich na našom serveri lokálnym modelom, ako každý iný dokument. Text e-mailov neukladáme. Nič z toho nejde do cloudovej AI a nepoužíva sa na trénovanie modelov.',
+      gmail: ['Zdravomat bude čítať len e-maily s jedným štítkom, ktorý si vyberiete. Prílohy z nich uložíme do vášho priečinka na Google Drive a prečítame ich na našom serveri lokálnym modelom, ako každý iný dokument. Text e-mailov neukladáme. Nič z toho nejde do cloudovej AI a nepoužíva sa na trénovanie modelov.',
         'Oncofiles will read only the e-mails with the one label you choose. Their attachments go to your Google Drive folder and are read on our server by a local model, like any other document. We do not store the text of the e-mails. Nothing of it goes to a cloud AI or is used to train models.'],
-      calendar: ['Oncofiles bude čítať len kalendáre, ktoré si vyberiete. Z udalostí, ktorých sa zúčastňujete, uložíme názov, miesto a čas ako návštevy (plánované alebo minulé) s označením, že pochádzajú z kalendára a nie sú overené. Popis a účastníkov neukladáme. Spracúvame ich na našom serveri, nič z toho nejde do cloudovej AI a nepoužíva sa na trénovanie modelov.',
+      calendar: ['Zdravomat bude čítať len kalendáre, ktoré si vyberiete. Z udalostí, ktorých sa zúčastňujete, uložíme názov, miesto a čas ako návštevy (plánované alebo minulé) s označením, že pochádzajú z kalendára a nie sú overené. Popis a účastníkov neukladáme. Spracúvame ich na našom serveri, nič z toho nejde do cloudovej AI a nepoužíva sa na trénovanie modelov.',
         'Oncofiles will read only the calendars you choose. For events you take part in we store the title, place and time as visits (planned or past), marked as coming from the calendar and not verified. We do not store the description or the attendees. They are processed on our server; nothing of it goes to a cloud AI or is used to train models.']
     };
     var SOURCE_CONSENT_GOOGLE = {
@@ -5195,7 +5322,7 @@
       var li = sourceRow('gmail', 'Gmail', 'Gmail', reading ? 'ready' : (d.selected_missing ? 'attention' : 'progress'),
         reading ? 'Číta sa' : 'Pripojené, nič sa nečíta', reading ? 'Reading' : 'Connected, nothing is read');
       if (reading && chosen) {
-        sourceDetail(li, 'Čítame len e-maily so štítkom „' + chosen.name + '“.', 'We read only e-mails labelled “' + chosen.name + '”.');
+        sourceDetail(li, 'Čítame len e-maily so štítkom „' + chosen.name + '“.', 'We read only e-mails labelled “' + demoEn(chosen.name) + '”.');
       } else if (d.selected_missing) {
         sourceDetail(li, 'Vybraný štítok už v Gmaile nie je. Vyberte iný.', 'The chosen label is no longer in Gmail. Choose another one.');
       }
@@ -5227,7 +5354,7 @@
         labels.forEach(function (lb) {
           var o = document.createElement('option');
           o.value = lb.id;
-          o.textContent = lb.name;
+          setI18n(o, String(lb.name), demoEn(lb.name));
           if (lb.id === d.selected) o.selected = true;
           sel.appendChild(o);
         });
@@ -5282,7 +5409,7 @@
         box.checked = !!cal.chosen;
         var lab = document.createElement('label');
         lab.setAttribute('for', box.id);
-        if (cal.name) lab.textContent = cal.name;
+        if (cal.name) setI18n(lab, String(cal.name), demoEn(cal.name));
         else setI18n(lab, cal.primary ? 'Hlavný kalendár' : 'Kalendár bez názvu', cal.primary ? 'Main calendar' : 'Untitled calendar');
         row.appendChild(box);
         row.appendChild(lab);
@@ -9078,10 +9205,10 @@
           anchor.href = link;
           anchor.target = '_blank';
           anchor.rel = 'noopener noreferrer';
-          anchor.textContent = String(a.title || '');
+          setI18n(anchor, String(a.title || ''), demoEn(a.title));
           name.appendChild(anchor);
         } else {
-          name.textContent = String(a.title || '');
+          setI18n(name, String(a.title || ''), demoEn(a.title));
         }
         li.appendChild(name);
         var meta = document.createElement('span');
@@ -9155,6 +9282,18 @@
     }
 
     /** The "In the exercise program" box of a transcript / video detail. */
+    // #1137: the automatic extraction gave up on this document's values.
+    // One plain line; the document itself stays stored and "Ready".
+    function buildValuesNote(data) {
+      if (!data || data.values_state !== 'gave_up') return null;
+      var p = document.createElement('p');
+      p.className = 'doc-values-note';
+      setI18n(p,
+        'Hodnoty z tohto dokumentu sa nepodarilo prečítať automaticky. Dokument je uložený a dá sa otvoriť.',
+        'Values from this document could not be read automatically. The document is stored and can be opened.');
+      return p;
+    }
+
     function buildExerciseBackLinks(data) {
       var list = (data && data.exercises) || [];
       if (!list.length || isSharedMode) return null;
@@ -9683,6 +9822,15 @@
       if (!obj) return '';
       if (dashLang === 'en' && obj[key + '_en']) return obj[key + '_en'];
       return obj[key] == null ? '' : obj[key];
+    }
+
+    // #1591: an invented label of the demo (an artifact's title, a link's
+    // label, a Gmail label …) has its English twin in the demo payload
+    // (dashboard.text_en). Outside the demo a stored text is shown as it is.
+    function demoEn(text) {
+      var s = String(text == null ? '' : text);
+      var map = DEMO && demoData && demoData.dashboard && demoData.dashboard.text_en;
+      return map && Object.prototype.hasOwnProperty.call(map, s) ? String(map[s]) : s;
     }
 
     function parseTs(value) {
@@ -10386,6 +10534,8 @@
       closeBtn.onclick = function(e) { e.stopPropagation(); closeDocDetail(); };
       if (!overlay) panel.appendChild(closeBtn);
       panel.appendChild(buildStepList(doc, data));
+      var valuesNote = buildValuesNote(data);
+      if (valuesNote) panel.appendChild(valuesNote);
       var confirmBox = buildConfirmReview(doc);
       if (confirmBox) panel.appendChild(confirmBox);
       var exBox = buildExerciseBackLinks(data);

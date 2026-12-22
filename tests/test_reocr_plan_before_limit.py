@@ -20,7 +20,7 @@ import pytest
 from oncofiles.curated import reocr
 from oncofiles.curated.reocr import ReocrReport
 from oncofiles.tools import curated as tool
-from tests.helpers import PRIMARY_TEST_UUID
+from tests.helpers import PRIMARY_TEST_UUID, CappedReads
 from tests.test_curated_runner import LOGS, FakeDrive
 
 PROCESSABLE = [9301, 9302, 9303]
@@ -74,7 +74,7 @@ async def seeded(db):
     return db
 
 
-class CountingDrive:
+class CountingDrive(CappedReads):
     """FakeDrive behind a counter of every read the plan makes."""
 
     def __init__(self, drive: FakeDrive):

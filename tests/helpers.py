@@ -118,3 +118,39 @@ def request_page(user: str, pages) -> str:
     want = {line for line in body.split("\n") if line.strip()}
     hits = [p for p in pages if want <= set(p.split("\n"))]
     return hits[0] if len(hits) == 1 else body
+
+
+class CappedReads:
+    """The size-limited reads of a fake Drive (``drive_ops.DriveOps``'s read
+    interface), on top of the fake's own ``download`` / ``export``: refused by
+    the listed size first, then by what actually arrives."""
+
+    def download_capped(self, file_id, *, max_bytes, listed_size=0):
+        from oncofiles.curated import drive_ops
+
+        drive_ops.check_listed_size(listed_size, max_bytes)
+        data = self.download(file_id)
+        if len(data) > max_bytes:
+            raise drive_ops.DownloadTooLargeError(f"download over {max_bytes} bytes")
+        return data
+
+    def export_capped(self, file_id, mime_type, *, max_bytes):
+        from oncofiles.curated import drive_ops
+
+        data = self.export(file_id, mime_type)
+        if len(data) > max_bytes:
+            raise drive_ops.DownloadTooLargeError(f"download over {max_bytes} bytes")
+        return data
+
+
+def fake_download_capped(gdrive, file_id, *, max_bytes, listed_size=0):
+    """Stand-in for ``drive_ops.download_capped`` over a fake service that keeps
+    ``items[file_id]["content"]`` (googleapiclient's media download needs a real
+    HTTP request); the size limit holds as in the real reader."""
+    from oncofiles.curated import drive_ops
+
+    drive_ops.check_listed_size(listed_size, max_bytes)
+    data = gdrive._service.items[file_id]["content"]
+    if len(data) > max_bytes:
+        raise drive_ops.DownloadTooLargeError(f"download over {max_bytes} bytes")
+    return data

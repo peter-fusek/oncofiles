@@ -44,9 +44,14 @@ background lane.
 State per document and stage is persisted in ``auto_extract_state``
 (migration 117): ``done`` / ``skipped`` (raw genotype excluded, no text) /
 ``failed`` with a code, retried from ``next_attempt_at`` (``BACKOFF_BASE_S``
-doubling to ``BACKOFF_MAX_S``) until ``MAX_ATTEMPTS``. The extractor version
-is recorded; nothing compares it, so a version bump never re-extracts by
-itself (a later requeue is an explicit decision).
+doubling to ``BACKOFF_MAX_S``) until ``MAX_ATTEMPTS``. A stage that failed only
+because the local model was unavailable (transport error, timeout, lane busy,
+HTTP 5xx; ``llm_extract_call.model_unavailable``) is ``failed`` /
+``model_unavailable`` with the same backoff, but is NOT an attempt, and the
+pass stops there. Documents that gave up are counted on the readiness summary
+(``gave_up``) and named to the user in the document detail (``values_state``).
+The extractor version is recorded; nothing compares it, so a version bump
+never re-extracts by itself (a later requeue is an explicit decision).
 
 Telemetry (``AUTO``, ``oncofiles.interval_job``): counts and codes only, on
 operator ``/readiness.jobs.auto_extract`` and the admin job list, never
@@ -206,8 +211,35 @@ def plan(
     return out
 
 
+# What the dashboard says about the values of one document
+# (``/api/doc-detail`` ``values_state``), from its stage rows.
+VALUES_STATES = ("none", "pending", "done", "skipped", "gave_up")
+
+
+def values_state(rows: dict[str, dict] | None) -> str:
+    """``rows``: stage → state row (``db.auto_extract_states``). ``gave_up``
+    when any stage failed ``MAX_ATTEMPTS`` times, ``pending`` while a failed
+    stage will be tried again, ``done`` when a stage stored values, ``skipped``
+    when every stage was skipped, ``none`` without a row (not handled by the
+    automatic stage)."""
+    rows = [r for r in (rows or {}).values() if isinstance(r, dict)]
+    if not rows:
+        return "none"
+    failed = [r for r in rows if r.get("state") == "failed"]
+    if any(int(r.get("attempts") or 0) >= MAX_ATTEMPTS for r in failed):
+        return "gave_up"
+    if failed:
+        return "pending"
+    if any(r.get("state") == "done" for r in rows):
+        return "done"
+    return "skipped"
+
+
 def summarize(c: dict[str, int]) -> dict[str, int]:
-    """Named totals of one pass (counts only)."""
+    """Named totals of one pass (counts only). ``gave_up*``: live documents
+    whose stage gave up after ``MAX_ATTEMPTS`` (all patients, not only this
+    pass); ``model_unavailable``: stage outcomes this pass that were a model
+    outage (no attempt counted)."""
     return {
         "candidates": c.get("candidates", 0),
         "documents": c.get("documents", 0),
@@ -215,6 +247,10 @@ def summarize(c: dict[str, int]) -> dict[str, int]:
         "skipped": c.get("lab_skipped", 0) + c.get("clinical_skipped", 0),
         "failed": c.get("lab_failed", 0) + c.get("clinical_failed", 0),
         "deferred": sum(v for k, v in c.items() if k.startswith("deferred_")),
+        "model_unavailable": c.get("model_unavailable", 0),
+        "gave_up": c.get("gave_up_lab", 0) + c.get("gave_up_clinical", 0),
+        "gave_up_lab": c.get("gave_up_lab", 0),
+        "gave_up_clinical": c.get("gave_up_clinical", 0),
     }
 
 

@@ -16,8 +16,8 @@ from __future__ import annotations
 import hashlib
 from datetime import UTC, datetime
 
+from oncofiles.curated import drive_ops, reocr
 from oncofiles.curated import extract as extract_mod
-from oncofiles.curated import reocr
 from oncofiles.curated.fact_review_journal import content_sha
 from oncofiles.curated.indexer import parse_sidecar
 
@@ -153,8 +153,13 @@ def compare_one(
     reader = reader or reocr.reread_isolated
     cur = (d.get("structured_metadata") or {}).get("curated") or {}
     res: dict = {"document_id": d["id"], "result": "compared", "error": None}
-    raw_side = drive.download(cur.get("sidecar_id") or "")
-    source = drive.download(d["gdrive_id"])
+    try:
+        raw_side = drive.download_capped(
+            cur.get("sidecar_id") or "", max_bytes=drive_ops.MAX_SIDECAR_BYTES
+        )
+        source = reocr.read_source(drive, d["gdrive_id"])
+    except drive_ops.DownloadTooLargeError as exc:  # never read; the job goes on
+        return {**res, "result": "skipped", "error": exc.code}
     sha = content_sha(raw_side)  # #1052: without the fact review journal line
     md5 = hashlib.md5(source).hexdigest()  # noqa: S324 (Drive's own checksum)
     res["sidecar_matches_index"] = bool(cur.get("sidecar_sha")) and sha == cur.get("sidecar_sha")

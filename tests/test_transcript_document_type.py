@@ -509,13 +509,19 @@ async def test_rule_facts_of_a_filed_transcript_are_unverified_spoken(db, index_
     assert ref["verification"] == "unverified"
 
 
-async def test_the_same_text_filed_as_labs_stays_machine(db, index_env):
+async def test_the_same_text_filed_as_labs_is_not_a_spoken_source(db, index_env):
+    # a text note outside the transcript folder: not spoken, and (index v39)
+    # the engine its own front matter claims is not read, so never machine
     d = index_env
     name = f"{VISIT_COMPACT}-JanaNovakova-NOU-Labs-Kovacova-Unknown.txt"
     src = d.add(name, d.folder[LABS], TRANSCRIPT_WITH_LAB.encode())
     await tool.index_patient(db, PRIMARY_TEST_UUID)
     doc = await db.get_document_by_gdrive_id(src, patient_id=PRIMARY_TEST_UUID)
-    assert {f["verification"] for f in await _facts(db, doc.id)} == {"machine"}
+    facts = await _facts(db, doc.id)
+    assert {f["verification"] for f in facts} == {"unverified"}
+    assert all(
+        json.loads(f["metadata_json"])["unverified_reasons"] == ["cowork_ocr"] for f in facts
+    )
 
 
 def test_source_reason_is_one_rule_for_every_extraction_path():

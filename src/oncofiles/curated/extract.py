@@ -939,11 +939,12 @@ def _pdf_render(content: bytes):
         pages = _render_pdf_pages(content)
         return (pages, _pdf_hints(content), _pdf_blanks(content)) if pages else ([], [], [])
     try:
-        out = pdf_child.run("render", content)
+        # in as many child calls as the page budget needs (bounded answers)
+        out = pdf_child.render(content)
     except pdf_child.IsolatedRenderError as exc:
         logger.warning("extract: isolated PDF render refused (%s)", exc.code)
         return Extraction("", "none", 0, "pymupdf", error=f"pdf_render_{exc.code}")
-    pages = [base64.b64decode(p) for p in out.get("pngs") or []]
+    pages = list(out.get("pngs") or [])
     hints = [_hint_of(h) for h in out.get("hints") or []]
     return pages, hints, list(out.get("blanks") or [])
 

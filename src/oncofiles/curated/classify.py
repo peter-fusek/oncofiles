@@ -261,6 +261,11 @@ _warned_variants: set[str] = set()
 
 # CURATED_CLASSIFY_SAMPLING → llm.SAMPLING_PROFILES (#926; v2 only)
 SAMPLING_MODES: dict[str, str] = {"thinking": "qwen_thinking", "greedy": "greedy"}
+# What the classification scorecard's per-job ``sampling`` may name (dry run
+# only, either prompt variant): the env modes plus ``non_thinking`` = the
+# model-card non-thinking profile. Never a value of CURATED_CLASSIFY_SAMPLING:
+# the env is read against ``SAMPLING_MODES`` only.
+SCORECARD_SAMPLING_MODES: dict[str, str] = {**SAMPLING_MODES, "non_thinking": "qwen_non_thinking"}
 _warned_modes: set[str] = set()
 
 
@@ -319,6 +324,8 @@ def sampling_mode(override: str | None = None) -> str:
     """The effective classification sampling mode (v2 only): ``override`` (a
     scorecard job, validated by the caller) or ``CURATED_CLASSIFY_SAMPLING``;
     an unknown env value is ``thinking`` with one warning per value."""
+    if override is not None and override in SCORECARD_SAMPLING_MODES:
+        return override  # a scorecard job's own mode (dry run only)
     mode = (override or config.CURATED_CLASSIFY_SAMPLING or "thinking").strip().lower()
     if mode in SAMPLING_MODES:
         return mode
@@ -326,6 +333,26 @@ def sampling_mode(override: str | None = None) -> str:
         _warned_modes.add(mode)
         logger.warning("CURATED_CLASSIFY_SAMPLING=%r unknown: using 'thinking'", mode[:20])
     return "thinking"
+
+
+def sampling_request(variant: str, sampling: str | None = None) -> tuple[str, dict]:
+    """``(mode, llm.chat sampling keywords)`` of one classification request.
+
+    ``v2``: the profile of ``sampling_mode(sampling)`` (env, or a scorecard
+    job's override). ``v1`` without an override: ``legacy``, no keyword (the
+    pre-#926 request, ``llm.chat`` defaults = temperature 0). ``v1`` with a
+    scorecard override (dry run only): ``greedy`` is that same legacy request
+    (reported as ``legacy``, no keyword, so its body is the production one);
+    ``thinking`` / ``non_thinking`` send that profile's parameters and leave
+    the thinking mode to the request (the per-job ``reasoning_marker``)."""
+    if variant == "v2":
+        mode = sampling_mode(sampling)
+        return mode, llm.sampling_profile(SCORECARD_SAMPLING_MODES[mode])
+    if sampling is None or sampling == "greedy":
+        return "legacy", {}
+    if sampling not in SCORECARD_SAMPLING_MODES:
+        raise ValueError(f"sampling must be one of {tuple(SCORECARD_SAMPLING_MODES)} or None")
+    return sampling, llm.sampling_profile(SCORECARD_SAMPLING_MODES[sampling])
 
 
 def system_prompt(contract: Contract, variant: str | None = None) -> str:
@@ -593,7 +620,9 @@ def propose(
     ``prompt_variant(variant)`` = ``v1`` (default): the pre-#926 request, byte
     for byte (template only, ``llm.chat`` defaults). ``v2`` (#926): reasoning
     explicitly on, the sampling profile of ``sampling_mode(sampling)``, the
-    worked examples; ``sampling`` is ignored under v1. ``stats`` (optional)
+    worked examples. ``sampling`` under v1: only the classification scorecard
+    passes it (dry run; ``sampling_request``), production never does, so the
+    v1 request stays the legacy one. ``stats`` (optional)
     receives counts only: ``finish_reason``, token counts of the last call,
     ``retried``, ``prompt_variant``, ``sampling`` (``legacy`` under v1).
     ``model`` / ``reasoning_effort``: per-job overrides of the classification
@@ -609,11 +638,9 @@ def propose(
     chosen = prompt_variant(variant)
     system = system_prompt(contract, chosen)
     user = f"TEXT:\n{text[:MAX_TEXT_CHARS]}"
+    mode, kwargs = sampling_request(chosen, sampling)
     if chosen == "v2":
-        mode = sampling_mode(sampling)
-        kwargs = {"thinking": True, **llm.sampling_profile(SAMPLING_MODES[mode])}
-    else:
-        mode, kwargs = "legacy", {}
+        kwargs = {"thinking": True, **kwargs}
     kwargs.update(marker_kwargs(reasoning_marker_mode(reasoning_marker)))
     if model is not None:
         kwargs["model"] = model

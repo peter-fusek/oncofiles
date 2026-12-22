@@ -19,7 +19,7 @@ import pytest
 
 from oncofiles.curated import llm, reocr
 from oncofiles.tools import curated as tool
-from tests.helpers import PRIMARY_TEST_UUID
+from tests.helpers import PRIMARY_TEST_UUID, CappedReads
 from tests.test_admin_reread_console import _seed
 from tests.test_curated_reocr import NOW, _scan_pdf, _setup
 from tests.test_pre_store import _clients, _reset_jobs, file_db  # noqa: F401 (fixtures)
@@ -235,7 +235,7 @@ def test_adaptive_deferred_second_pass_is_recorded(monkeypatch):
 # ── the verify-only re-read carries the same fields ─────────────────
 
 
-class _Drive:
+class _Drive(CappedReads):
     def __init__(self, files: dict[str, bytes]):
         self.files = files
 

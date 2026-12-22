@@ -22,8 +22,13 @@
     return realFetch(input, init);
   };
 
-  var lang = 'sk';
-  try { lang = localStorage.getItem('oncofiles_lang') === 'en' ? 'en' : 'sk'; } catch (e) { /* private mode */ }
+  // #1591: nothing stored = the language the server rendered (<html lang>),
+  // else English; a stored choice wins.
+  var lang = String(document.documentElement.getAttribute('lang') || '').toLowerCase() === 'sk' ? 'sk' : 'en';
+  try {
+    var storedLang = localStorage.getItem('oncofiles_lang');
+    if (storedLang === 'sk' || storedLang === 'en') lang = storedLang;
+  } catch (e) { /* private mode */ }
   try {
     var qp = new URLSearchParams(window.location.search).get('lang');
     if (qp === 'en' || qp === 'sk') lang = qp;
@@ -39,11 +44,11 @@
     unverified: ['neoverené', 'unverified']
   };
   var STATE_NOTE = {
-    machine: ['Druhé nezávislé čítanie dokumentu našlo rovnaké číslo aj rovnaký dátum odberu.',
-      'A second independent reading of the document found the same number and the same sample date.'],
+    machine: ['Číslo a jednotka sú vytlačené na tomto riadku dokumentu a dátum odberu na tej istej strane.',
+      'The number and unit are printed on this line of the document and the sample date on the same page.'],
     human: ['Hodnotu skontroloval človek podľa tohto riadku.', 'A person checked the value against this line.'],
-    date_mismatch: ['Pri tejto hodnote je uvedený iný odber ako pri ostatných a druhé čítanie dátum nepotvrdilo. Do trendov sa nepočíta, kým ju niekto neoverí.',
-      'This value refers to a different sample than the rest, and the second reading did not confirm the date. It stays out of trends until someone checks it.'],
+    date_mismatch: ['Pri tejto hodnote je uvedený iný dátum odberu ako pri ostatných a nepodarilo sa ho k nej spoľahlivo priradiť. Do trendov sa nepočíta, kým ju niekto neoverí.',
+      'This value names a different sample date than the rest, and the date could not be matched to it reliably. It stays out of trends until someone checks it.'],
     unverified: ['Hodnotu zatiaľ nikto neoveril, preto sa do trendov nepočíta.',
       'Nobody has checked this value yet, so it stays out of trends.']
   };

@@ -54,7 +54,9 @@ Runs: right after a document is stored (:func:`kick`) and every
 ``WORKER_INTERVAL_MIN`` minutes (the ``holding_extract`` lifespan loop,
 ``holding_loops``, ``local_only_task``; independent of APScheduler, #999).
 DB calls stay on the event loop, one after the other;
-only decryption, the page count and the extractor run in a worker thread.
+only decryption, the page count, the batch cut and the extractor run in a
+worker thread, and a PDF is only ever opened in the isolated child
+(``curated.pdf_child``): this module imports no PDF library.
 Nothing is deleted. Logs: document ids, counts, reason codes and
 ``patient_id[:4]`` only.
 """
@@ -158,6 +160,10 @@ CURATED_PENDING_STALE_S = 6 * 3600
 # PDF pages per model batch: the shared-model check and the claim refresh
 # happen before every batch, not only per document.
 PAGE_BATCH = 5
+# All batches of one PDF together: at most this multiple of the source, never
+# less than the floor (a small PDF whose pages share a font or a logo).
+BATCH_BYTES_RATIO = 2
+BATCH_BYTES_FLOOR = 64 * 1024 * 1024
 
 # pid -> ((pending, parked), first seen unchanged, monotonic seconds)
 _pending_seen: dict[str, tuple[tuple[int, int], float]] = {}
@@ -232,54 +238,70 @@ def lm_busy(now_mono: float | None = None) -> str | None:
 
 
 def count_pages(data: bytes, mime: str) -> int:
-    """Pages the model may read: a PDF's page count, 1 for an image, 0 for text."""
+    """Pages the model may read: a PDF's page count, 1 for an image, 0 for text.
+
+    The PDF is opened in the isolated child (``pdf_child.page_count``), never
+    in this process."""
     mime = (mime or "").lower()
     if mime == "application/pdf":
-        import pymupdf
+        from oncofiles.curated import pdf_child
 
         try:
-            doc = pymupdf.open(stream=data, filetype="pdf")
-        except Exception:
+            return max(1, pdf_child.page_count(data))
+        except pdf_child.IsolatedRenderError:
             return 1  # unreadable here: the extractor decides (and fails it)
-        try:
-            return max(1, int(doc.page_count))
-        finally:
-            doc.close()
     if mime.startswith("image/"):
         return 1
     return 0
 
 
-def _batches(data: bytes, mime: str, pages: int) -> list[bytes]:
-    """The document as model batches: a PDF of more than ``PAGE_BATCH`` pages
-    is cut into PDFs of at most ``PAGE_BATCH`` pages; anything else is one."""
+def batch_count(mime: str, pages: int) -> int:
+    """Model batches of a document: a PDF of more than ``PAGE_BATCH`` pages is
+    read ``PAGE_BATCH`` pages at a time; anything else is one batch."""
     if (mime or "").lower() != "application/pdf" or pages <= PAGE_BATCH:
-        return [data]
-    import pymupdf
+        return 1
+    return (pages + PAGE_BATCH - 1) // PAGE_BATCH
 
+
+def batch_allowance(source_bytes: int) -> int:
+    """Bytes all batches of one document may sum to. A batch carries its own
+    copy of what its pages share with the rest, so the sum can exceed the
+    source; past this the document is failed (``batches_too_large``)."""
+    return max(BATCH_BYTES_FLOOR, BATCH_BYTES_RATIO * source_bytes)
+
+
+class BatchError(RuntimeError):
+    """A batch could not be cut; ``code`` is the stored error code."""
+
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(code)
+
+
+def _batch(data: bytes, mime: str, pages: int, index: int, allowance: int) -> bytes:
+    """Worker thread: batch ``index`` of the document, cut in the isolated
+    child right before it is read (one batch in memory at a time). ``allowance``
+    is what is left of ``batch_allowance``."""
+    if batch_count(mime, pages) == 1:
+        return data
+    from oncofiles.curated import pdf_child
+
+    if allowance <= 0:
+        raise BatchError("batches_too_large")
     try:
-        src = pymupdf.open(stream=data, filetype="pdf")
-    except Exception:
-        return [data]
-    try:
-        out = []
-        for start in range(0, src.page_count, PAGE_BATCH):
-            part = pymupdf.open()
-            part.insert_pdf(src, from_page=start, to_page=min(start + PAGE_BATCH, pages) - 1)
-            out.append(part.tobytes())
-            part.close()
-        return out
-    finally:
-        src.close()
+        return pdf_child.cut(data, index * PAGE_BATCH, PAGE_BATCH, max_bytes=allowance)
+    except pdf_child.IsolatedRenderError as exc:
+        if exc.code == "batch_too_large":
+            raise BatchError("batches_too_large") from None
+        raise BatchError(f"pdf_split_{exc.code}"[:40]) from None
 
 
-def _decrypt_and_split(file_id: str, patient_id: str, mime: str) -> tuple[list[bytes], int]:
-    """Worker thread: decrypt, count pages and cut into batches (no model)."""
+def _decrypt_and_count(file_id: str, patient_id: str, mime: str) -> tuple[bytes, int]:
+    """Worker thread: decrypt and count pages (no split, no model)."""
     from oncofiles import holding_store
 
     data = holding_store.read(file_id, patient_id)
-    pages = count_pages(data, mime)
-    return _batches(data, mime, pages), pages
+    return data, count_pages(data, mime)
 
 
 def _extract(data: bytes, mime: str):
@@ -365,9 +387,8 @@ async def run_pending(db, *, limit: int = MAX_DOCS_PER_RUN) -> Counter:
                 state = {}
             state["claimed_at"] = claimed_at
             try:
-                batches, pages = await asyncio.to_thread(
-                    _decrypt_and_split, row["file_id"], pid, mime
-                )
+                # the page count only: nothing is split before the budget check
+                data, pages = await asyncio.to_thread(_decrypt_and_count, row["file_id"], pid, mime)
             except Exception as exc:  # noqa: BLE001 - one document never stops the run
                 logger.info("holding: doc=%d unreadable (%s)", doc_id, type(exc).__name__)
                 state.update(extract="failed", error="unreadable", extracted_at=_iso(_now()))
@@ -395,11 +416,13 @@ async def run_pending(db, *, limit: int = MAX_DOCS_PER_RUN) -> Counter:
             ext = None
             error: str | None = None
             excluded: str | None = None
+            cut_failed = False
             interrupted = False
             ended = False
             lost = False
-            n_batches = len(batches)
-            for index, batch in enumerate(batches):
+            n_batches = batch_count(mime, pages)
+            allowance = batch_allowance(len(data))
+            for index in range(n_batches):
                 if index:
                     # the trial ended mid-document: read-only from now on
                     if holding_store.trial_ended(await db.get_trial(patient_id=pid)):
@@ -421,12 +444,27 @@ async def run_pending(db, *, limit: int = MAX_DOCS_PER_RUN) -> Counter:
                             break
                         claimed_at = state["claimed_at"] = fresh
                 try:
+                    batch = await asyncio.to_thread(_batch, data, mime, pages, index, allowance)
+                except BatchError as exc:
+                    # over the allowance the same file gives the same answer (no
+                    # retry); a timeout or a killed child is retried like a read
+                    ext, error = None, exc.code
+                    cut_failed = exc.code == "batches_too_large"
+                    break
+                except Exception as exc:  # noqa: BLE001 - one document never stops the run
+                    ext, error = None, type(exc).__name__
+                    break
+                if n_batches > 1:
+                    allowance -= len(batch)
+                try:
                     # the worker thread inherits the zone (and the #1423 attribution)
                     with local_only(JOB), llm_usage.patient_scope(pid):
                         ext = await asyncio.to_thread(_extract, batch, mime)
                 except Exception as exc:  # noqa: BLE001 - one document never stops the run
                     ext, error = None, type(exc).__name__
                     break
+                finally:
+                    batch = b""
                 if ext.excluded:
                     excluded = ext.excluded
                     break
@@ -436,7 +474,7 @@ async def run_pending(db, *, limit: int = MAX_DOCS_PER_RUN) -> Counter:
                 texts.extend(split_pages(ext.text or "") or [""])
                 model_pages += ext.pages if ext.method == "vision" else 0
                 methods.add(ext.method)
-            batches = []
+            data = b""
             if lost:
                 counts["lease_lost"] += 1
                 continue
@@ -489,6 +527,9 @@ async def run_pending(db, *, limit: int = MAX_DOCS_PER_RUN) -> Counter:
                     error=None,
                 )
                 counts["done"] += 1
+            elif cut_failed:
+                state.update(extract="failed", error=error_code(error), extracted_at=_iso(_now()))
+                counts["failed"] += 1
             elif state["attempts"] >= MAX_ATTEMPTS:
                 code = getattr(ext, "llm_failure", None) or "extract_failed"
                 state.update(extract="failed", error=error_code(code), extracted_at=_iso(_now()))
@@ -507,7 +548,7 @@ async def run_pending(db, *, limit: int = MAX_DOCS_PER_RUN) -> Counter:
                 pp,
                 state.get("extract"),
                 state["attempts"],
-                max(1, (pages + PAGE_BATCH - 1) // PAGE_BATCH),
+                n_batches,
             )
     if counts:
         logger.info("holding: extraction run %s", dict(sorted(counts.items())))

@@ -40,10 +40,20 @@ async def user_surface_tools() -> list:
 
 
 def user_tool_count() -> int:
-    """The number of tools on the public connector (the one count for public copy)."""
-    from oncofiles.tool_surface import USER_TOOLS
+    """The one tool count for public copy (#1591): what the public connector
+    lists before sign-in (the anonymous ``tools/list``), with every generally
+    available feature on. Tools listed only after sign-in
+    (``tool_surface.SIGNED_IN_ONLY_TOOLS``) are not in it."""
+    from oncofiles.tool_surface import SIGNED_IN_ONLY_TOOLS, USER_TOOLS
 
-    return len(USER_TOOLS)
+    return len(USER_TOOLS - SIGNED_IN_ONLY_TOOLS)
+
+
+def signed_in_only_tools() -> list[str]:
+    """User tools the anonymous catalogue never lists, by name."""
+    from oncofiles.tool_surface import SIGNED_IN_ONLY_TOOLS, USER_TOOLS
+
+    return sorted(USER_TOOLS & SIGNED_IN_ONLY_TOOLS)
 
 
 def callers(name: str) -> list[str]:
@@ -75,6 +85,17 @@ def _hint(annotations, field: str) -> str:
     return "not set" if value is None else ("yes" if value else "no")
 
 
+def _signed_in_only_sentence(described: int) -> str:
+    extra = signed_in_only_tools()
+    if not extra:
+        return ""
+    names = ", ".join(f"`{n}`" for n in extra)
+    return (
+        f"This reference describes {described}: {len(extra)} more ({names}) are listed only "
+        "after sign-in, and only for accounts the feature is switched on for. "
+    )
+
+
 def render(tools: list) -> str:
     """The whole reference as Markdown."""
     lines = [
@@ -85,7 +106,9 @@ def render(tools: list) -> str:
         "",
         "Endpoint: `https://oncofiles.com/mcp` (Zdravomat, the Slovak edition: "
         "`https://zdravomat.sk/mcp`), streamable HTTP. "
-        f"The public connector lists **{len(tools)} tools**. Maintenance tools are not on it.",
+        f"The public connector lists **{user_tool_count()} tools** before sign-in. "
+        + _signed_in_only_sentence(len(tools))
+        + "Maintenance tools are not on it.",
         "",
         "Who may call a tool:",
         "",

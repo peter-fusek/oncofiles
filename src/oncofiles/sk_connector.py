@@ -119,10 +119,16 @@ def localize_init_options(options):
     itself (the very same object)."""
     if not request_is_sk():
         return options
+    from oncofiles import server_info
+
+    base = site_lang.sk_base()
     return options.model_copy(
         update={
             "server_name": SERVER_NAME_SK,
             "instructions": instructions_for_sk(options.instructions),
+            # #1256: the Slovak site's own website and icon URLs
+            "website_url": base,
+            "icons": server_info.icons(base, sk=True),
         }
     )
 
@@ -134,7 +140,15 @@ def localize_server_info_stamp(stamp):
     copy per access, so renaming it never touches server state."""
     if not request_is_sk() or not isinstance(stamp, dict):
         return stamp
-    return {**stamp, "name": SERVER_NAME_SK}
+    from oncofiles import server_info
+
+    base = site_lang.sk_base()
+    out = {**stamp, "name": SERVER_NAME_SK}
+    if "websiteUrl" in stamp:
+        out["websiteUrl"] = base
+    if "icons" in stamp:
+        out["icons"] = server_info.icon_dicts(base, sk=True)
+    return out
 
 
 def install_init_brand(low_level_server) -> None:

@@ -147,10 +147,12 @@ def boot_guard(environ: Mapping[str, str] | None = None) -> str:
 # that a read-only viewer may call (a subset of sharing.VIEWER_TOOLS). Every
 # other user tool stays LISTED (the same contract as production, so an
 # artifact built on the demo moves to real data unchanged) and answers
-# ``demo_read_only``. Not here: select_patient (stores a default patient),
-# list_patients (account-based; the demo has one fixed patient).
+# ``demo_read_only``. Not here: select_patient (stores a default patient);
+# whoami and list_patients (account-based) get a fixed demo answer from
+# ``play_server.demo_identity`` instead of running.
 PLAY_READ_TOOLS: frozenset[str] = frozenset(
     {
+        "agent_rules",  # the demo record has none: an honest empty list
         "dashboard_feed",
         "document_detail",
         "document_text",
@@ -186,9 +188,11 @@ PLAY_READ_TOOLS: frozenset[str] = frozenset(
     }
 )
 
-# Answered by the demo, yet NOT viewer tools (sharing.VIEWER_TOOLS): the health
-# facts preview and summary (#1560) are the record owner's in production; the
-# demo answers them on its one invented record.
+# Answerable on the demo record, yet NOT viewer tools (sharing.VIEWER_TOOLS):
+# the health facts preview and summary (#1560) are the record owner's in
+# production. Over the demo's HTTP endpoint they are hidden like every
+# health-facts tool (never in an anonymous catalogue, ``feature_hidden``, #1588);
+# they stay here for a surface that lists them (in-process).
 PLAY_READ_NOT_VIEWER_TOOLS: frozenset[str] = frozenset(
     {"health_facts_preview", "health_record_summary"}
 )

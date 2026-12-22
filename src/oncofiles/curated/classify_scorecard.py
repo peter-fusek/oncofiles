@@ -118,19 +118,32 @@ def request_settings(
     ``reasoning_marker`` (#1059, ``classify.marker_kwargs``) adds the
     effective ``reasoning_marker`` and, for "on", ``thinking: off``; without
     it (and without ``CURATED_CLASSIFY_REASONING_MARKER``, which counts the
-    same: ``classify.reasoning_marker_mode``) the shape is unchanged."""
+    same: ``classify.reasoning_marker_mode``) the shape is unchanged. A
+    per-job ``sampling`` works with either variant (``classify.sampling_request``:
+    ``thinking`` | ``greedy`` | the dry-only ``non_thinking``; under v1
+    ``greedy`` is the legacy request and stays ``legacy``)."""
     variant = classify.prompt_variant(prompt_variant)
-    if variant == "v2":
-        out = {"prompt_variant": variant, "sampling": classify.sampling_mode(sampling),
-               "thinking": "on"}  # fmt: skip
-    else:
-        out = {"prompt_variant": variant, "sampling": "legacy", "thinking": "default"}
+    mode, _ = classify.sampling_request(variant, sampling)
+    out = {"prompt_variant": variant, "sampling": mode,
+           "thinking": "on" if variant == "v2" else "default"}  # fmt: skip
     marker = classify.reasoning_marker_mode(reasoning_marker)
     if marker is not None:
         out["reasoning_marker"] = marker
         if marker == "on":
             out["thinking"] = "off"
     return out
+
+
+SAMPLING_PARAM_KEYS = ("temperature", "top_p", "top_k", "presence_penalty")
+
+
+def sampling_params(sampling: str | None = None, prompt_variant: str | None = None) -> dict:
+    """The effective sampling parameters of the job's requests, for
+    ``settings.sampling_params``: every key of ``SAMPLING_PARAM_KEYS``, None =
+    not sent (``legacy`` sends none: ``llm.chat``'s default temperature 0)."""
+    _, kwargs = classify.sampling_request(classify.prompt_variant(prompt_variant), sampling)
+    sent = kwargs or {"temperature": 0.0}
+    return {k: sent.get(k) for k in SAMPLING_PARAM_KEYS}
 
 
 def prompt_version(prompt_variant: str | None = None) -> str:
@@ -149,7 +162,7 @@ def run_once(
     reasoning_effort: str | None = None, reasoning_marker: str | None = None,
 ) -> dict:  # fmt: skip
     """One production ``propose`` (the request a curated run sends; only
-    ``prompt_variant``, under v2 ``sampling``, and ``model`` /
+    ``prompt_variant``, ``sampling`` (either variant), and ``model`` /
     ``reasoning_effort`` / ``reasoning_marker`` may override it for a
     scorecard job, passed
     explicitly) + ``validate`` on a stored text (blocking; one model slot).

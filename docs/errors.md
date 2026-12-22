@@ -78,7 +78,7 @@ Reasons: `conflict`
 
 The action needs a state the item does not have (for example a document that is not waiting for review).
 
-Reasons: `already_assigned`, `archived`, `backup_not_in_logs`, `backup_not_of_this_document`, `candidate_malformed`, `container_folder`, `external_id_reused`, `hard_check`, `index_stale`, `near_empty_unknown_ink`, `no_birth_date`, `no_front_matter`, `no_other_folder`, `no_sidecar`, `no_text`, `not_in_review`, `not_in_trash`, `not_tesseract_sidecar`, `not_utf8`, `override_blocked`, `override_not_recognised`, `override_present`, `preview_required`, `record_mismatch`, `sidecar_unreadable`, `since_missing`, `subject_unknown`, `use_correct_fact`
+Reasons: `already_assigned`, `archived`, `backup_not_in_logs`, `backup_not_of_this_document`, `candidate_malformed`, `container_folder`, `document_too_large`, `document_type_not_viewable`, `external_id_reused`, `hard_check`, `index_stale`, `near_empty_unknown_ink`, `no_birth_date`, `no_front_matter`, `no_other_folder`, `no_sidecar`, `no_text`, `not_in_review`, `not_in_trash`, `not_tesseract_sidecar`, `not_utf8`, `override_blocked`, `override_not_recognised`, `override_present`, `preview_required`, `record_mismatch`, `sidecar_unreadable`, `since_missing`, `subject_unknown`, `use_correct_fact`
 
 ### NOT_PERMITTED
 
@@ -165,3 +165,11 @@ Reasons: `clinical_trials_failed`, `download_failed`, `drive_error`, `drive_fail
 Anything else. The cause is never returned to the caller; the maintainer finds it in the server log by the correlation id.
 
 Reasons: `internal`, `lab_fetch_failed`, `pre_store_failed`, `query_db_execution_failed`, `store_failed`, `sync_failed`
+
+## Reasons with their own texts
+
+A few reasons answer their own `message`, `hint` and `docs_url` in place of the code's; `code` and `retryable` are the code's.
+
+| Reason | Code | Message | Hint | docs_url |
+| --- | --- | --- | --- | --- |
+| `demo_read_only` | `TOOL_NOT_AVAILABLE` | This tool is listed but not served on the read-only demo. | The demo answers read tools on one invented patient: whoami, list_patients, patient_overview, fact_catalog, fact_series, timeline, visit_brief, dashboard_feed, search_documents, document_detail, document_text. For your own records add https://oncofiles.com/mcp as a custom connector and sign in with Google. | https://oncofiles.com/docs/builders |

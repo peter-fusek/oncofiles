@@ -29,7 +29,7 @@ from oncofiles import dashboard_upload, server
 from oncofiles.curated import drive_ops, inbox_upload
 from oncofiles.curated.drive_ops import FOLDER_MIME, WriteVerificationError
 from oncofiles.database import Database
-from tests.helpers import PATIENT_A_UUID
+from tests.helpers import PATIENT_A_UUID, fake_download_capped
 from tests.test_curated_originals_invariant import FakeGDrive, FakeService
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "oncofiles"
@@ -82,9 +82,7 @@ class ContractGDrive(FakeGDrive):
 
 @pytest.fixture(autouse=True)
 def _download_from_fake(monkeypatch):
-    monkeypatch.setattr(
-        drive_ops, "download", lambda g, fid: g._service.items[fid]["content"], raising=True
-    )
+    monkeypatch.setattr(drive_ops, "download_capped", fake_download_capped, raising=True)
 
 
 def _curated_tree(svc: FakeService, *, readme: str = README, index: bool = True):

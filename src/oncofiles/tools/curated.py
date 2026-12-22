@@ -1425,6 +1425,17 @@ class _Found:
     work: set
 
 
+def _read_limit_code(exc: BaseException) -> str | None:
+    """The outcome code when ``exc`` says a curated folder is over a read limit
+    (``drive_ops``: a file's size, a listing's item count), else None."""
+    from oncofiles.curated.drive_ops import DownloadTooLargeError, ListingTooLargeError
+    from oncofiles.curated.runner import ReadmeTooLargeError
+
+    if isinstance(exc, DownloadTooLargeError | ListingTooLargeError | ReadmeTooLargeError):
+        return exc.code
+    return None
+
+
 async def _probe_for_work(db, pid: str, *, settle_s: int) -> tuple[object | None, set]:
     """Probe and update counters. Returns (probe, runnable work); the probe is
     None when there is nothing to run now (idle, unreachable or unsettled)."""
@@ -1432,9 +1443,17 @@ async def _probe_for_work(db, pid: str, *, settle_s: int) -> tuple[object | None
     st = _stats(pid)
     try:
         pr = await probe_patient(db, pid, w.idle_signature)
-    except Exception:
-        _bump(st.probes_skipped, "error")
-        raise
+    except Exception as exc:
+        code = _read_limit_code(exc)
+        if code is None:
+            _bump(st.probes_skipped, "error")
+            raise
+        # the folder is over a read limit (a file or a listing): nothing was
+        # read past it; this patient waits for a person, the round goes on
+        _bump(st.probes_skipped, code)
+        if st.probes_skipped[code] == 1:  # once per process, then only counted
+            logger.warning("curated auto: probe stopped at a read limit (code=%s)", code)
+        return None, set()
     if pr is None:
         _bump(st.probes_skipped, "drive_unavailable")
         return None, set()
@@ -2046,11 +2065,20 @@ async def _index_patient(db, pid: str, *, force_ids: set[int] | None = None) -> 
     from oncofiles.curated.facts_rules import Vocabulary
 
     t0 = time.monotonic()
-    scanned = await asyncio.to_thread(_blocking)
+    try:
+        scanned = await asyncio.to_thread(_blocking)
+    except Exception as exc:
+        code = _read_limit_code(exc)
+        if code is None:
+            raise
+        # over a read limit: nothing is indexed or removed for this patient
+        logger.warning("curated index: stopped at a read limit (code=%s)", code)
+        return {"status": "skipped", "reason": code, "code": code}
     _readme_births[pid] = set(scanned.birth_dates)  # DOB guard of the LLM extractors (#726)
     vocab = Vocabulary.from_rows(await db.fact_code_vocabulary())
     stats = {"created": 0, "updated": 0, "unchanged": 0, "removed": 0, "pages": 0, "errors": 0,
-             "facts": 0, "journal_unreadable": 0}  # fmt: skip
+             "facts": 0, "journal_unreadable": 0,
+             "oversize_sidecars": scanned.oversize_sidecars}  # fmt: skip
     seen: set[str] = set()
     ids: list[int] = []
     for rec in scanned.records:
@@ -2952,8 +2980,15 @@ def _reread_one(drive, d: dict, old: list[dict], vocab, *, fingerprint: bool = F
     res = {"document_id": d["id"], "confirmed": 0, "date_unconfirmed": 0, "unconfirmed": 0,
            "candidates": 0, "result": "previewed"}  # fmt: skip
     cur = (d.get("structured_metadata") or {}).get("curated") or {}
-    raw_side = drive.download(cur.get("sidecar_id") or "")
-    source = drive.download(d["gdrive_id"])
+    from oncofiles.curated import drive_ops
+
+    try:
+        raw_side = drive.download_capped(
+            cur.get("sidecar_id") or "", max_bytes=drive_ops.MAX_SIDECAR_BYTES
+        )
+        source = reocr.read_source(drive, d["gdrive_id"])
+    except drive_ops.DownloadTooLargeError:  # never read; the job goes on
+        return {**res, "result": "skipped", "error": "file_too_large"}
     from oncofiles.curated.fact_review_journal import content_sha
 
     # #1052: the journal line is not part of the re-read key (as in the index)
@@ -3857,7 +3892,7 @@ def _source_reason(meta: dict, category=None) -> str | None:
 
 def _overrides(
     thinking, sampling, timeout_s, reasoning_marker, parallel_docs=None, model=None,
-    reasoning_effort=None, code_proposals=None,
+    reasoning_effort=None, code_proposals=None, answer_budget=None,
 ) -> dict:  # fmt: skip
     """The per-job A/B overrides as echoed in job and report (#767, #770);
     ``parallel_docs`` (#773), ``model`` and ``reasoning_effort`` (scorecards
@@ -3867,7 +3902,8 @@ def _overrides(
            "reasoning_marker": reasoning_marker}  # fmt: skip
     for key, value in (("parallel_docs", parallel_docs), ("model", model),
                        ("reasoning_effort", reasoning_effort),
-                       ("code_proposals", code_proposals)):  # fmt: skip
+                       ("code_proposals", code_proposals),
+                       ("answer_budget", answer_budget)):  # fmt: skip
         if value is not None:
             out[key] = value
     return out
@@ -4378,7 +4414,9 @@ async def curated_llm_extract_preview(
         thinking: "on" / "off" overrides LLM_EXTRACT_THINKING for this job
             only (A/B, #767); null keeps the env setting.
         sampling: "greedy" / "qwen" overrides LLM_EXTRACT_SAMPLING for this
-            job only; null keeps the env setting.
+            job only; null keeps the env setting. Also the dry-only
+            "qwen_pp0" (the non-thinking profile with presence_penalty 0;
+            never an env value).
         timeout_s: per-call timeout in seconds (int, 30-900) for this job only;
             null keeps LLM_EXTRACT_TIMEOUT_S.
         reasoning_marker: "on" / "off" overrides LLM_EXTRACT_REASONING_MARKER for this
@@ -5069,7 +5107,9 @@ async def curated_clinical_extract_preview(
         thinking: "on" / "off" overrides LLM_EXTRACT_THINKING for this preview
             only (A/B, #767); null keeps the env setting.
         sampling: "greedy" / "qwen" overrides LLM_EXTRACT_SAMPLING for this
-            preview only; null keeps the env setting.
+            preview only; null keeps the env setting. Also the dry-only
+            "qwen_pp0" (the non-thinking profile with presence_penalty 0;
+            never an env value).
         timeout_s: per-call timeout in seconds (int, 30-900) for this preview
             only; null keeps LLM_EXTRACT_TIMEOUT_S.
         reasoning_marker: "on" / "off" overrides LLM_EXTRACT_REASONING_MARKER for this
@@ -5731,6 +5771,18 @@ def _auto_code(text: str | None) -> str:
     return code or "unknown"
 
 
+MODEL_UNAVAILABLE = "model_unavailable"  # result code of a model outage (no attempt)
+
+
+def _auto_outage(entry: dict) -> bool:
+    """Was every failed model call of this document a model outage
+    (``llm_extract_call.model_unavailable``: unreachable, timeout, lane busy,
+    HTTP 5xx), so the document itself was never really tried?"""
+    diags = [v for v in (entry.get("page_diagnostics") or {}).values()
+             if isinstance(v, dict) and v.get("error_kind")]  # fmt: skip
+    return bool(diags) and all(v.get("model_unavailable") is True for v in diags)
+
+
 def _auto_outcome(entry: dict | None, job: dict) -> tuple[str, str] | None:
     """(state, code) of one document after a job; None = not attempted (stopping)."""
     if entry is None:
@@ -5741,7 +5793,7 @@ def _auto_outcome(entry: dict | None, job: dict) -> tuple[str, str] | None:
     if result == "skipped" and error == "stopping":
         return None
     if result == "skipped" and _auto_code(error) == "page_not_assessed":
-        return "failed", "page_not_assessed"
+        return "failed", MODEL_UNAVAILABLE if _auto_outage(entry) else "page_not_assessed"
     if result == "skipped":
         return "skipped", _auto_code(entry.get("reason") or error)
     return "failed", _auto_code(error or result)
@@ -5816,12 +5868,17 @@ async def _auto_record(db, pid: str, docs: list[dict], stage: str, job: dict, co
         state, code = outcome
         before = (await db.auto_extract_states(patient_id=pid, document_id=d["id"])).get(stage)
         tries = int((before or {}).get("attempts") or 0)
+        outage = code == MODEL_UNAVAILABLE
         await db.record_auto_extract(
             patient_id=pid, document_id=d["id"], stage=stage, state=state, result_code=code,
             extractor_version=job.get("version"),
             next_attempt_at=ax.next_attempt_at(tries, now) if state == "failed" else None,
+            count_attempt=not outage,  # a model outage is not the document's attempt
         )  # fmt: skip
-        counts[f"{stage}_{state}"] += 1
+        if outage:
+            counts[MODEL_UNAVAILABLE] += 1
+        else:
+            counts[f"{stage}_{state}"] += 1
         logger.info("auto_extract %s doc %s %s: %s/%s", pid[:8], d["id"], stage, state, code)
 
 
@@ -5848,7 +5905,8 @@ async def _auto_ready_patients(db, plan: list, counts) -> list[tuple[str, list[d
 async def _auto_patient(db, pid: str, picked: list[dict], *, pre_store: str, parallel: int,
                         now: datetime, counts) -> bool:  # fmt: skip
     """One patient of a pass: a lab job, then a clinical job, for the picked
-    documents still due. False when the pass must stop (shutdown)."""
+    documents still due. False when the pass must stop (shutdown, or the local
+    model was unavailable)."""
     from oncofiles import auto_extract_loop as ax
     from oncofiles import config
     from oncofiles.curated import llm_lanes
@@ -5877,7 +5935,11 @@ async def _auto_patient(db, pid: str, picked: list[dict], *, pre_store: str, par
             counts[f"deferred_{reason}"] += 1
             return True
         job = await _auto_job(db, pid, todo, stage, pre_store=pre_store, parallel=parallel)
+        outages_before = counts[MODEL_UNAVAILABLE]
         await _auto_record(db, pid, todo, stage, job, counts)
+        if counts[MODEL_UNAVAILABLE] > outages_before:  # the model is down: try again later
+            counts["stopped_model_unavailable"] += 1
+            return False
     return True
 
 
@@ -5921,6 +5983,10 @@ async def auto_extract_pass(db) -> Counter:
         max_attempts=ax.MAX_ATTEMPTS, patient_ids=patient_ids,
     )  # fmt: skip
     counts["candidates"] = len(rows)
+    # documents whose stage gave up (out of attempts): counted every pass, so
+    # the operator sees them on /readiness (they are never candidates again)
+    for stage, n in (await db.auto_extract_gave_up_counts(max_attempts=ax.MAX_ATTEMPTS)).items():
+        counts[f"gave_up_{stage}"] = n
     if not rows:
         return counts
     plan = ax.plan(rows, now=now, active_onboarding=_onboarding_active, onboarding=set(_onboarding))
@@ -6343,6 +6409,7 @@ async def _scorecard_job(
     code_proposals: str | None = None,
     imaging_crop: str | None = None,
     diag_reasons: list[str] | None = None,
+    answer_budget: int | None = None,
 ) -> None:
     """Run the existing extractors + verifiers over a fixed document set and
     score them (#773). DRY RUN: no facts, no Drive; the only write is the
@@ -6369,7 +6436,8 @@ async def _scorecard_job(
     job = _reocr_jobs[pid]
     cfg = llm_extract_call.settings(thinking, sampling, timeout_s, reasoning_marker,
                                     model=model, reasoning_effort=reasoning_effort,
-                                    code_proposals=code_proposals)  # fmt: skip
+                                    code_proposals=code_proposals,
+                                    answer_budget=answer_budget)  # fmt: skip
     if imaging_crop is not None:  # #1137 v21, this dry job only
         cfg = dataclasses.replace(cfg, imaging_crop=imaging_crop == "on")
     crop_on = lx.IMAGING_CROP_DEFAULT if imaging_crop is None else imaging_crop == "on"
@@ -6420,6 +6488,8 @@ async def _scorecard_job(
             reasoning_effort=reasoning_effort, reasoning_marker=reasoning_marker,
             # #814: proposals on (env or override) are another definition
             code_proposals="on" if cfg.code_proposals and lab_docs else None,
+            # the sampling arms: another definition only when the job set them
+            sampling=sampling, answer_budget=answer_budget,
         )  # fmt: skip
         if cfg.code_proposals and lab_docs:
             totals["code_proposals"] = _proposal_totals(cards)
@@ -6436,7 +6506,8 @@ async def _scorecard_job(
                          "reasoning_effort": reasoning_effort or llm.DEFAULT_REASONING_EFFORT,
                          "overrides": {**_overrides(thinking, sampling, timeout_s,
                                                     reasoning_marker, parallel_docs, model,
-                                                    reasoning_effort, code_proposals),
+                                                    reasoning_effort, code_proposals,
+                                                    answer_budget),
                                        **({"imaging_crop": imaging_crop}
                                           if imaging_crop is not None else {})}},
             "totals": totals,
@@ -6486,6 +6557,7 @@ async def curated_extraction_scorecard(
     code_proposals: str | None = None,
     imaging_crop: str | None = None,
     diag_reasons: list[str] | None = None,
+    answer_budget: int | None = None,
 ) -> str:
     """DRY RUN extraction scorecard (#773): measure the LOCAL-model extractors
     on a fixed set of curated documents, as counts and codes only.
@@ -6561,6 +6633,22 @@ async def curated_extraction_scorecard(
             ``unverified_items_masked`` (see curated_llm_extract_preview);
             null = interleaved by reason. In-memory cards only; not a
             definition change.
+        answer_budget: int, 1000-8000, for this dry job only: the
+            ``max_tokens`` of every thinking-off extraction call instead of
+            LLM_EXTRACT_ANSWER_BUDGET (default 4000). Refused when thinking
+            is effectively on (``thinking: "on"`` or LLM_EXTRACT_THINKING).
+            The lab code-proposal step keeps the configured budget. Echoed as
+            ``settings.max_tokens`` and ``settings.overrides.answer_budget``;
+            recorded in ``versions.answer_budget`` (another definition).
+
+    ``sampling`` here also takes the dry-only profile "qwen_pp0" = the
+    model-card non-thinking profile with presence_penalty 0 (T 0.7, top_p 0.8,
+    top_k 20), whatever the thinking mode; never a value of
+    LLM_EXTRACT_SAMPLING. A ``sampling`` override ("greedy" | "qwen" |
+    "qwen_pp0") is echoed in ``settings.sampling`` with its parameters
+    (``temperature``, ``top_p``, ``top_k``, ``presence_penalty``) and
+    ``settings.overrides.sampling``, and recorded in ``versions.sampling``:
+    a baseline with another (or no) override is not comparable.
     """
     from oncofiles import config
     from oncofiles.curated import llm, llm_extract_call
@@ -6574,7 +6662,14 @@ async def curated_extraction_scorecard(
         model,
         reasoning_effort,
         code_proposals,
+        answer_budget,
     )
+    # the effective settings must resolve before any slot or run row (an
+    # ``answer_budget`` with thinking effectively on raises here)
+    llm_extract_call.settings(thinking, sampling, timeout_s, reasoning_marker,
+                              model=model, reasoning_effort=reasoning_effort,
+                              code_proposals=code_proposals,
+                              answer_budget=answer_budget)  # fmt: skip
     from oncofiles.curated.llm_extract import diag_reasons_error
 
     if diag_reasons_error(diag_reasons):
@@ -6617,7 +6712,7 @@ async def curated_extraction_scorecard(
         "state": "running", "kind": "extraction_scorecard", "dry_run": True, "label": label,
         "compare_to_label": compare_to_label, "started_at": datetime.now(UTC).isoformat(),
         "overrides": _overrides(thinking, sampling, timeout_s, reasoning_marker, parallel_docs,
-                                model, reasoning_effort, code_proposals),
+                                model, reasoning_effort, code_proposals, answer_budget),
         "parallel_docs": llm_extract_call.parallel_docs(parallel_docs),
         "documents": [{"document_id": d["id"], "category": d.get("category"),
                        "extractor": "clinical"} for d in clinical_docs]
@@ -6647,6 +6742,7 @@ async def curated_extraction_scorecard(
                 reasoning_marker=reasoning_marker, parallel_docs=parallel_docs,
                 model=model, reasoning_effort=reasoning_effort, code_proposals=code_proposals,
                 imaging_crop=imaging_crop, diag_reasons=diag_reasons,
+                answer_budget=answer_budget,
             )
         )  # fmt: skip
     return json.dumps(_public_job(pid), ensure_ascii=False)
@@ -6750,7 +6846,9 @@ async def _classify_scorecard_job(
                 runs.append(await asyncio.to_thread(
                     csc.run_once, contract, text, d.get("filename") or "",
                     prompt_variant=variant,
-                    sampling=request["sampling"] if variant == "v2" else None,
+                    # v2: the effective mode (env or override); v1: only the
+                    # job's own override (none = the legacy request)
+                    sampling=request["sampling"] if variant == "v2" else sampling,
                     auto_vocab=auto_vocab, model=model, reasoning_effort=reasoning_effort,
                     reasoning_marker=reasoning_marker,
                 ))  # fmt: skip
@@ -6780,6 +6878,8 @@ async def _classify_scorecard_job(
                          "reasoning_effort": reasoning_effort or llm.DEFAULT_REASONING_EFFORT,
                          # effective (#1059): override, else CURATED_CLASSIFY_REASONING_MARKER
                          "reasoning_marker": request.get("reasoning_marker") or "off",
+                         # effective request parameters (None = not sent)
+                         "sampling_params": csc.sampling_params(sampling, variant),
                          "overrides": {k: v for k, v in (("prompt_variant", prompt_variant),
                                                          ("sampling", sampling),
                                                          ("model", model),
@@ -6859,9 +6959,20 @@ async def curated_classify_scorecard(
         compare_to_label: compare with the newest classification scorecard
             whose label starts with this; null = the previous one.
         repeat: runs per document (1-3); 2 measures stability.
-        sampling: "thinking" | "greedy" for this job (#926 step 2); null =
-            CURATED_CLASSIFY_SAMPLING. Only with the v2 request (refused
-            under v1). Echoed in ``settings``.
+        sampling: "thinking" | "greedy" | "non_thinking" for this job (dry
+            run only), with either prompt variant; null = the request's own
+            (v1: legacy = temperature 0; v2: CURATED_CLASSIFY_SAMPLING).
+            "thinking" = model-card thinking profile (T 1.0, top_p 0.95,
+            top_k 20); "non_thinking" = model-card non-thinking profile
+            (T 0.7, top_p 0.8, top_k 20, presence_penalty 1.5), scorecard
+            only, never a value of the env; "greedy" = temperature 0 (under
+            v1 exactly today's request, reported as ``legacy``). Under v1 it
+            changes only the sampling parameters; whether the model reasons
+            is ``reasoning_marker``. Echoed in ``settings.sampling``,
+            ``settings.sampling_params`` (temperature, top_p, top_k,
+            presence_penalty; null = not sent), ``settings.overrides`` and
+            ``versions.sampling`` (listed in ``definition_changed``, the
+            delta and ``per_document_delta`` are still given).
         prompt_variant: "v1" | "v2" for this job (dry run only); null =
             CURATED_CLASSIFY_PROMPT. v1 = the request before #926, v2 =
             reasoning + sampling + worked examples. Echoed in ``settings``
@@ -6898,10 +7009,8 @@ async def curated_classify_scorecard(
             return json.dumps({"error": "invalid_value", "param": name})
     if prompt_variant is not None and prompt_variant not in classify.PROMPT_VARIANTS:
         return json.dumps({"error": "invalid_value", "param": "prompt_variant"})
-    if sampling is not None and sampling not in classify.SAMPLING_MODES:
+    if sampling is not None and sampling not in classify.SCORECARD_SAMPLING_MODES:
         return json.dumps({"error": "invalid_value", "param": "sampling"})
-    if sampling is not None and classify.prompt_variant(prompt_variant) != "v2":
-        return json.dumps({"error": "invalid_input", "param": "sampling"})
     if (
         isinstance(repeat, bool)
         or not isinstance(repeat, int)
@@ -8547,7 +8656,7 @@ def _video_audio_work(own, docs: list[dict], *, dry_run: bool, today, stop) -> d
     holds for every video (``asr.STOP_CODES``) or a Drive error stops the call.
     Codes and counts only."""
     from oncofiles.cloud_guard import local_only
-    from oncofiles.curated import asr, llm_lanes, video, video_audio
+    from oncofiles.curated import asr, llm_lanes, reocr, video, video_audio
     from oncofiles.curated.drive_ops import DownloadTooLargeError, DriveOps
 
     entries: list[dict] = []
@@ -8574,9 +8683,9 @@ def _video_audio_work(own, docs: list[dict], *, dry_run: bool, today, stop) -> d
                         continue
                     scanned += 1
                     try:
-                        text = ops.download(doc["sidecar_id"]).decode("utf-8")
+                        text = reocr.read_sidecar_text(ops, doc["sidecar_id"])
                         code = video_audio.refusal(text, explicit=explicit)
-                    except UnicodeDecodeError:
+                    except (UnicodeDecodeError, DownloadTooLargeError):
                         text, code = "", "sidecar_unreadable"
                     if code:
                         if explicit:
@@ -8854,8 +8963,8 @@ async def curated_folder_status(ctx: Context, patient_slug: str | None = None) -
     """Status and report of the latest curated-folder run for a patient (#562).
 
     The numbers inside ``run`` (files waiting, filed, held for review) are a
-    snapshot taken when that run ended: ``as_of`` is that time (UTC), so say
-    "as of ..." when quoting them. ``live``, when present, is newer: the number
+    snapshot taken when that run ended: ``as_of`` is that time (UTC), and the
+    numbers are as of that time. ``live``, when present, is newer: the number
     of inbox files the next automatic run would process (``pending_inbox_count``)
     as seen by the server's last folder probe at ``live.as_of`` (UTC). It is
     absent until the server has probed the folder since its last restart.

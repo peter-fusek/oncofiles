@@ -26,9 +26,8 @@ def _get_sync_folder_id(ctx: Context) -> str:
 async def gdrive_auth_url(ctx: Context) -> str:
     """Get the Google OAuth authorization URL for the user to visit.
 
-    Returns a URL that the user should open in their browser to authorize
-    Google Drive access. After authorization, Google redirects to the callback
-    URL which stores the tokens automatically.
+    Returns the URL of Google's consent screen for Drive access. After
+    consent, Google redirects to the callback URL, which stores the tokens.
     """
     from oncofiles.oauth import get_auth_url
 

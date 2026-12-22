@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 import os
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 logger = logging.getLogger(__name__)
@@ -25,6 +25,20 @@ DEFAULT_TIMEZONE = "Europe/Bratislava"
 ENV = "CHAT_TIMEZONE"
 
 _warned: set[str] = set()
+# #1588: the play cell's invented patient is dated 2027; its lifespan pins
+# "today" shortly after the last seeded event. Production never pins.
+_pinned: str | None = None
+
+
+def pin_today(iso: str | None) -> None:
+    """Process-wide fixed "today" (``YYYY-MM-DD``), or None to follow the clock
+    again. Only ``play_server.play_lifespan`` calls it."""
+    global _pinned
+    _pinned = date.fromisoformat(iso).isoformat() if iso else None
+
+
+def pinned_today() -> str | None:
+    return _pinned
 
 
 def zone() -> ZoneInfo:
@@ -43,6 +57,8 @@ def zone() -> ZoneInfo:
 def today(now: datetime | None = None) -> str:
     """ISO date (``YYYY-MM-DD``) of ``now`` (default: the current instant) in
     the patient zone. A naive ``now`` is taken as UTC."""
+    if now is None and _pinned:
+        return _pinned
     instant = now or datetime.now(UTC)
     if instant.tzinfo is None:
         instant = instant.replace(tzinfo=UTC)

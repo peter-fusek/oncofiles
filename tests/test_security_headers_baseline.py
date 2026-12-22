@@ -239,6 +239,51 @@ async def test_embeddable_resources_get_no_same_origin_corp(app, path):
     assert "cross-origin-opener-policy" not in r.headers
 
 
+# #1256: the serverInfo / server.json icons are fetched by the connector
+# directories from another origin. Cross-origin CORP on exactly these paths
+# (a deliberate, narrow allowlist); every other resource above gets none.
+ICON_CORP_ALLOWLIST = frozenset({"/icon-256.png", "/favicon.svg", "/favicon-sk.svg"})
+
+
+def test_icon_corp_allowlist_is_exactly_the_server_icons():
+    from oncofiles.server_info import SERVER_ICON_PATHS
+
+    assert SERVER_ICON_PATHS == ICON_CORP_ALLOWLIST
+
+
+@pytest.mark.parametrize("path", ["/icon-256.png", "/favicon.svg"])
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+async def test_server_icons_get_cross_origin_corp(app, path, method):
+    r = await _req(app, method, path)
+    assert r.status_code == 200, path
+    assert r.headers["content-type"].startswith("image/")
+    assert r.headers["cross-origin-resource-policy"] == "cross-origin"
+    assert "cross-origin-opener-policy" not in r.headers
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        f"/mail-assets/{sorted(MAIL_IMAGES)[0]}",
+        "/og-image.png",
+        "/og-image.svg",
+        "/dashboard.js",
+        "/consent.js",
+        "/apple-touch-icon.png",
+        "/favicon.ico",
+    ],
+)
+async def test_other_resources_get_no_corp(app, path):
+    r = await _req(app, "GET", path)
+    assert "cross-origin-resource-policy" not in r.headers, path
+
+
+async def test_icon_paths_404_get_no_cross_origin_corp(app, monkeypatch):
+    # an error answer on an icon path is not an icon
+    r = await _req(app, "GET", "/icon-256.png/x")
+    assert r.headers.get("cross-origin-resource-policy") != "cross-origin"
+
+
 async def test_json_api_untouched_by_corp(app):
     r = await _req(app, "GET", "/api/demo-data")
     assert "cross-origin-resource-policy" not in r.headers

@@ -2742,11 +2742,18 @@ class _OncofilesMCP(FastMCP):
         return app
 
 
+from oncofiles import server_info as _server_info  # noqa: E402
+
+# #1256: serverInfo names the app version (never the library's), the website
+# and absolute icon URLs; the Zdravomat host gets its own (sk_connector)
 mcp = _OncofilesMCP(
     "Oncofiles",
     instructions=_MCP_INSTRUCTIONS,
     lifespan=lifespan,
     auth=auth,
+    version=_server_info.version(),
+    website_url=_server_info.en_base(),
+    icons=_server_info.icons(_server_info.en_base()),
 )
 # #1560: the HEALTH FACTS section of the instructions, only while its switch is
 # on (installed first, so the Zdravomat branding below wraps it)
@@ -2777,13 +2784,27 @@ _LANDING_HTML: str | None = None
 
 
 def _load_landing_html() -> str:
+    """landing.html with its shared-shell includes, release strip and
+    per-language JSON-LD resolved (site_pages, landing-v2)."""
     global _LANDING_HTML  # noqa: PLW0603
     if _LANDING_HTML is None:
         from pathlib import Path
 
+        from oncofiles import site_pages
+
         html_path = Path(__file__).parent / "landing.html"
-        _LANDING_HTML = html_path.read_text().replace("{{VERSION}}", VERSION)
+        _LANDING_HTML = site_pages.render_landing(html_path.read_text(), VERSION)
     return _LANDING_HTML
+
+
+def _shell_response(html: str) -> HTMLResponse:
+    """A shared-shell page: while the Slovak site is off the template carries
+    only its English JSON-LD (site_lang keeps the right one when it is on)."""
+    from oncofiles import site_lang, site_pages
+
+    if not site_lang.enabled():
+        html = site_pages.strip_ld(html, "sk")
+    return _hashed_csp_response(html)
 
 
 def _hashed_csp_response(html: str) -> HTMLResponse:
@@ -2800,7 +2821,114 @@ def _hashed_csp_response(html: str) -> HTMLResponse:
 
 @mcp.custom_route("/", methods=["GET"])
 async def landing(request: Request) -> HTMLResponse:
-    return _hashed_csp_response(_load_landing_html())
+    return _shell_response(_load_landing_html())
+
+
+# ── landing-v2: the subpages of the shared shell (site_pages) ───────────────
+# Both paths of each pair are real routes to one handler (site_lang decides
+# the language per host and maps the links); one bilingual template each.
+
+
+def _shell_page(key: str) -> HTMLResponse:
+    """One subpage of the shared shell (static templates, no DB call)."""
+    from oncofiles import site_pages
+
+    return _shell_response(site_pages.render(key))
+
+
+@mcp.custom_route("/start", methods=["GET"])
+async def shell_page_start_en(request: Request) -> HTMLResponse:
+    return _shell_page("start")
+
+
+@mcp.custom_route("/zacat", methods=["GET"])
+async def shell_page_start_sk(request: Request) -> HTMLResponse:
+    return _shell_page("start")
+
+
+@mcp.custom_route("/how-it-works", methods=["GET"])
+async def shell_page_how_it_works_en(request: Request) -> HTMLResponse:
+    return _shell_page("how_it_works")
+
+
+@mcp.custom_route("/ako-to-funguje", methods=["GET"])
+async def shell_page_how_it_works_sk(request: Request) -> HTMLResponse:
+    return _shell_page("how_it_works")
+
+
+@mcp.custom_route("/ask", methods=["GET"])
+async def shell_page_ask_en(request: Request) -> HTMLResponse:
+    return _shell_page("ask")
+
+
+@mcp.custom_route("/pytajte-sa", methods=["GET"])
+async def shell_page_ask_sk(request: Request) -> HTMLResponse:
+    return _shell_page("ask")
+
+
+@mcp.custom_route("/use-cases", methods=["GET"])
+async def shell_page_use_cases_en(request: Request) -> HTMLResponse:
+    return _shell_page("use_cases")
+
+
+@mcp.custom_route("/pouzitie", methods=["GET"])
+async def shell_page_use_cases_sk(request: Request) -> HTMLResponse:
+    return _shell_page("use_cases")
+
+
+@mcp.custom_route("/your-data", methods=["GET"])
+async def shell_page_your_data_en(request: Request) -> HTMLResponse:
+    return _shell_page("your_data")
+
+
+@mcp.custom_route("/vase-udaje", methods=["GET"])
+async def shell_page_your_data_sk(request: Request) -> HTMLResponse:
+    return _shell_page("your_data")
+
+
+@mcp.custom_route("/faq", methods=["GET"])
+async def shell_page_faq_en(request: Request) -> HTMLResponse:
+    return _shell_page("faq")
+
+
+@mcp.custom_route("/otazky", methods=["GET"])
+async def shell_page_faq_sk(request: Request) -> HTMLResponse:
+    return _shell_page("faq")
+
+
+@mcp.custom_route("/about", methods=["GET"])
+async def shell_page_about_en(request: Request) -> HTMLResponse:
+    return _shell_page("about")
+
+
+@mcp.custom_route("/o-nas", methods=["GET"])
+async def shell_page_about_sk(request: Request) -> HTMLResponse:
+    return _shell_page("about")
+
+
+def _site_asset(path: str, request: Request) -> Response:
+    """/site.css and /site.js: immutable for a year under their own content
+    hash (?v=), else revalidated."""
+    from oncofiles import site_pages
+
+    body, media_type = site_pages.asset_bytes(path)
+    fresh = request.query_params.get("v") == site_pages.asset_version(path)
+    cache = "public, max-age=31536000, immutable" if fresh else "no-cache"
+    return Response(
+        body,
+        media_type=media_type,
+        headers={"Cache-Control": cache, "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@mcp.custom_route("/site.css", methods=["GET"])
+async def site_css(request: Request) -> Response:
+    return _site_asset("/site.css", request)
+
+
+@mcp.custom_route("/site.js", methods=["GET"])
+async def site_js(request: Request) -> Response:
+    return _site_asset("/site.js", request)
 
 
 # ── Legal pages (required for Google OAuth verification) ─────────────────────
@@ -3441,10 +3569,7 @@ async def dashboard_js(request: Request) -> Response:
     return Response(_DASHBOARD_JS, media_type="application/javascript; charset=utf-8")
 
 
-# Only the two photos the landing uses, as crops (Nov 2026): the full-size
-# originals showed an ID-like number, a phone number and an e-mail on a
-# contract (02) and a third person's name in a table row (04). The
-# originals stay in the repo history but are no longer served.
+# Only the two cropped photos the landing uses are in the repository.
 _PILE_PHOTO_NAMES = {
     "02": "02-papers-pile-crop-web.jpg",
     "04": "04-handwritten-ocr-crop-web.jpg",
@@ -3609,6 +3734,14 @@ async def sitemap_xml(request: Request) -> HTMLResponse:
             "</url>\n"
             for loc in ("/dokumentacia/pre-tvorcov", "/docs/builders")
         )
+        + "".join(
+            f"  <url><loc>https://oncofiles.com{loc}</loc><lastmod>{today}</lastmod>"
+            "<priority>0.6</priority><changefreq>weekly</changefreq>"
+            '<xhtml:link rel="alternate" hreflang="sk" href="https://oncofiles.com/novinky"/>'
+            '<xhtml:link rel="alternate" hreflang="en" href="https://oncofiles.com/changelog"/>'
+            "</url>\n"
+            for loc in ("/novinky", "/changelog")
+        )
         + f"  <url><loc>https://oncofiles.com/eu</loc><lastmod>{today}</lastmod>"
         "<priority>0.8</priority><changefreq>monthly</changefreq>"
         '<xhtml:link rel="alternate" hreflang="en" href="https://oncofiles.com/eu"/>'
@@ -3642,57 +3775,116 @@ async def sitemap_xml(request: Request) -> HTMLResponse:
 
 @mcp.custom_route("/llms.txt", methods=["GET"])
 async def llms_txt(request: Request) -> HTMLResponse:
-    """LLM-readable site description following the llms.txt standard."""
-    from oncofiles.connect_guide import llms_lines
+    """LLM-readable site description following the llms.txt standard.
+
+    landing-v2: an agent block first (what it is, what it is not, how to try
+    it without sign-in, the one human step), then one line per page of the
+    split site ("Label (what it is): URL")."""
+    from oncofiles import releases
+    from oncofiles.connect_guide import demo_llms_lines, llms_lines
     from oncofiles.mcp_reference import REFERENCE_URL, user_tool_count
 
     # #1392: the tools the public connector lists, never the operator surface
     tools_count = user_tool_count()
     guide = "".join(line + "\n" for line in llms_lines("en"))
+    # #1588: the anonymous demo MCP server, so an agent can try without sign-in
+    demo = "".join(line + "\n" for line in demo_llms_lines("en"))
+    entries = releases.published()
+    newest = entries[0].day.isoformat() if entries else ""
     return HTMLResponse(
         f"# Oncofiles\n"
-        f"> Find any result in your medical reports in seconds,"
-        f" with the report and page it is from\n"
+        f"> Send your medical reports by e-mail or into a Google Drive folder, then ask"
+        f" about them in the chat on the website or in Claude. Every number comes with"
+        f" the report and page it is from.\n"
+        f"\n"
+        f"For AI agents (read first):\n"
+        f"- What it is: an MCP server and web app for one person's or one family's medical"
+        f" documents. Every value is stored as a fact with its source document, page, printed"
+        f" line and verification state. A local model on our own server in the EU (Slovakia)"
+        f" reads the documents; background processing sends nothing to a cloud AI.\n"
+        f"- What it is not: it does not interpret results, diagnose or recommend treatment."
+        f" It is not connected to any hospital or to the Slovak EZK. It is for your own and"
+        f" your family's records, not for apps over other people's records.\n"
+        f"- Try it without sign-in: tools/list on https://oncofiles.com/mcp answers without"
+        f" sign-in ({tools_count} tools), and a read-only demo MCP server with one invented"
+        f" patient answers at https://demo.oncofiles.com/mcp (details below).\n"
+        f"- The one human step: the person sends documents (photos or PDFs by e-mail from a"
+        f" Gmail address; the page https://oncofiles.com/start shows the address in a"
+        f" browser) or signs in with Google at https://oncofiles.com/dashboard. An agent"
+        f" cannot sign in, connect Google Drive, create access keys or delete data for them.\n"
+        f"- Then: the person asks in the chat on the website, or adds"
+        f" https://oncofiles.com/mcp as a connector in Claude. ChatGPT is coming soon.\n"
+        f"- Details for agents and builders: https://oncofiles.com/docs/builders.md\n"
         f"\n"
         f"## About\n"
-        f"Oncofiles is an open-source MCP (Model Context Protocol) server for cancer\n"
-        f"patients, caregivers and people who want their everyday findings in order.\n"
-        f"It reads the documents in the patient's own Google Drive folder, files them\n"
-        f"and remembers where every value came from. It provides {tools_count} tools to an\n"
-        f"AI assistant. It does not replace a doctor, does not diagnose and does not\n"
-        f"propose treatment.\n"
+        f"Oncofiles is an open-source MCP (Model Context Protocol) server and web app for cancer\n"
+        f"patients, caregivers and people who want their everyday findings in order. It reads the\n"
+        f"patient's medical documents on our own server, files them and remembers where every value\n"  # noqa: E501
+        f"came from. It provides {tools_count} tools to an AI assistant. It does not replace a doctor,"  # noqa: E501
+        f" does\n"
+        f"not diagnose and does not propose treatment. If signing in does not work or you have\n"
+        f"questions, write to us at peter.fusek@instarea.sk.\n"
         f"\n"
-        f"## Key Features\n"
-        f"- Documents stay in the patient's own Google Drive: originals under standard\n"
-        f"  names and a .md transcript next to each file. The folder stays readable\n"
-        f"  without Oncofiles (no lock-in). Nothing is deleted, at most moved to the trash.\n"
-        f"- Documents by e-mail: each patient has a private address. Mail from the\n"
-        f"  caregiver's own address lands unchanged in the Inbox of the Drive folder;\n"
-        f"  attachments from anyone else wait for the caregiver's approval, the sender\n"
-        f"  gets no reply, and no model reads them before approval.\n"
-        f"- OCR and classification run on a local model on our own server in the EU\n"
-        f"  (Slovakia). Document content is not sent to a cloud model in background\n"
-        f"  processing.\n"
-        f"- Every lab value carries its sample date, source document, page and line, and a\n"
-        f"  verification state: machine-verified, unverified or confirmed in review.\n"
-        f"- FHIR R4: read, search and export of a patient's record.\n"
-        f"- A chat in the dashboard answers only from the patient's documents, with\n"
-        f"  sources, on the same local model; no ChatGPT or Claude needed.\n"
-        f"- Diagnoses, biomarkers, treatment, procedures and imaging conclusions are read\n"
-        f"  from new reports automatically, each with its source and verification state.\n"
-        f"- A one-page brief before a doctor's visit: what is new since the last visit.\n"
-        f"- Visit recording transcripts and rehabilitation videos are filed as documents;\n"
-        f"  values said out loud stay unverified.\n"
-        f"- Apple Health import; download of all data as a ZIP.\n"
-        f"- Several patients per account; a caregiver sees only the patients assigned\n"
-        f"  to them.\n"
-        f"- Free up to 500 documents per patient.\n"
-        f"- Live since November 2026. To try it, sign in with Google at\n"
-        f"  https://oncofiles.com/dashboard and pick the Google Drive folder that\n"
-        f"  already holds your documents; if signing in does not work or you have\n"
-        f"  questions, write to us.\n"
-        f"  The demo with an invented patient needs no sign-in:\n"
-        f"  https://oncofiles.com/demo (how to start: https://oncofiles.com/#join).\n"
+        f"## Pages\n"
+        f"- Home (what it is, send then ask, a value with its source): https://oncofiles.com/\n"
+        f"- Get started (by e-mail from Gmail with a free 30-day trial, or with Google Drive;"
+        f" what Google shows at sign-in; leaving): https://oncofiles.com/start\n"
+        f"- How it works (e-mail, the Drive folder, reading on our server, how every value is"
+        f" checked against its page): https://oncofiles.com/how-it-works\n"
+        f"- Ask (the chat on the website, connecting Claude and Claude Code, ChatGPT coming"
+        f" soon, disconnecting): https://oncofiles.com/ask\n"
+        f"- Examples (the visit brief, charts in Claude, everyday findings, the movement"
+        f" atlas): https://oncofiles.com/use-cases\n"
+        f"- Your data (where data is stored, how Google data is used, ZIP export, deletion):"
+        f" https://oncofiles.com/your-data\n"
+        f"- FAQ (all questions and answers): https://oncofiles.com/faq\n"
+        f"- About (who builds it, what works today and what is planned):"
+        f" https://oncofiles.com/about\n"
+        f"- Demo with an invented patient, no sign-in: https://oncofiles.com/demo\n"
+        f"- EZK guide (save Slovak EZK records as PDF and add them):"
+        f" https://oncofiles.com/guides/ezk\n"
+        f"{releases.llms_line('en')}"
+        f"- For AI agents and builders: https://oncofiles.com/docs/builders"
+        f" (Markdown: https://oncofiles.com/docs/builders.md)\n"
+        f"- Privacy policy: https://oncofiles.com/privacy\n"
+        f"- Terms of use: https://oncofiles.com/terms\n"
+        f"\n"
+        f"## Live today\n"
+        f"- Documents by e-mail: photos or PDFs from a Gmail address start a free 30-day trial"
+        f" without Google Drive. The documents are read and can be searched; values with their"
+        f" source page and the visit brief appear once a Drive folder is connected. After 30"
+        f" days the trial becomes read-only and nothing is deleted automatically.\n"
+        f"- Every patient also has a private document address. Attachments from other senders"
+        f" wait for approval, the sender gets no reply, and no model reads them before"
+        f" approval.\n"
+        f"- Google Drive folder: Oncofiles creates it, or the person picks a folder of their"
+        f" own that has no subfolders. Originals under standard names, a .md transcript next to"
+        f" each file; nothing is deleted, at most moved to the trash; the folder stays readable"
+        f" without Oncofiles.\n"
+        f"- Every lab value has its sample date, source document, page, printed line and a"
+        f" verification state: machine-verified, unverified or confirmed in review. Unverified"
+        f" values are left out of statistics.\n"
+        f"- Diagnoses, biomarkers, treatment, procedures and imaging conclusions are read from"
+        f" new reports automatically, each with its source and verification state.\n"
+        f"- The chat on the website answers only from the person's documents, with sources; no"
+        f" other AI app is needed.\n"
+        f"- A one-page brief before a doctor's visit: what is new since the last visit. It"
+        f" assesses nothing.\n"
+        f"- Visit recording transcripts (text files) and rehabilitation videos are filed as"
+        f" documents; values said out loud stay unverified.\n"
+        f"- Apple Health import; FHIR R4 read, search and export through the tools; download of"
+        f" all data as a ZIP; deletion on request within 30 days.\n"
+        f"- A list of connected AI assistants with disconnect; several patients per account, a"
+        f" caregiver sees only their own patients.\n"
+        f"- Free up to 500 documents per patient. Live since November 2026.\n"
+        f"\n"
+        f"## Not available\n"
+        f"- ChatGPT is coming soon; the connection has not been re-verified on the new server.\n"
+        f"- Gmail and Google Calendar are not used as sources.\n"
+        f"- No connection to hospitals or to the Slovak EZK (npz.sk); EZK records can be saved"
+        f" as PDF and added.\n"
+        f"- No interpretation of results, no diagnosis, no treatment advice.\n"
+        f"- No public REST API; access is through MCP (FHIR R4 through the tools).\n"
         f"\n"
         f"## Not only oncology\n"
         f"Oncofiles also has a general (non-oncology) patient profile. Use case: from four\n"
@@ -3704,34 +3896,31 @@ async def llms_txt(request: Request) -> HTMLResponse:
         f"- Use case: https://oncofiles.com/use-cases/movement-atlas\n"
         f"- Interactive atlas (Slovak interface): https://oncofiles.com/movement-atlas\n"
         f"\n"
-        f"## Technical Details\n"
-        f"- Version: {VERSION}\n"
-        f"- Protocol: MCP (Model Context Protocol) via FastMCP\n"
-        f"- Language: Python 3.12+\n"
-        f"- Database: SQLite on our own server in the EU (Slovakia)\n"
-        f"- License: MIT\n"
-        f"- Repository: https://github.com/peter-fusek/oncofiles\n"
-        f"\n"
-        f"## Integration\n"
-        f"Claude works today through MCP. ChatGPT and Gemini CLI are marked coming soon:\n"
-        f"their connection has not been re-verified on the new server yet.\n"
+        f"## Try without sign-in (for agents)\n"
+        f"{demo}"
+        f"## Connect\n"
+        f"Claude works today through MCP. ChatGPT is coming soon: its connection has not been\n"
+        f"re-verified on the new server yet.\n"
         f"Connect via streamable-http transport at https://oncofiles.com/mcp.\n"
-        f"Claude.ai, ChatGPT and Claude Code sign in with Google; other MCP clients\n"
-        f"use an access token.\n"
         f"{guide}"
-        f"Only what the user asks about inside the assistant goes to that assistant.\n"
+        f"Only what the person asks about inside the assistant goes to that assistant.\n"
         f"\n"
         f"## Links\n"
-        f"- Homepage: https://oncofiles.com\n"
-        f"- Demo with an invented patient: https://oncofiles.com/demo\n"
-        f"- Topic page: https://oncofiles.com/oncology\n"
-        f"- For builders (MCP): https://oncofiles.com/docs/builders"
-        f" (Markdown: https://oncofiles.com/docs/builders.md)\n"
         f"- MCP tool reference: {REFERENCE_URL}\n"
+        f"- Oncology topic page: https://oncofiles.com/oncology\n"
+        f"- Europe page: https://oncofiles.com/eu\n"
         f"- Sign in: https://oncofiles.com/dashboard\n"
-        f"- Slovak version: https://oncofiles.com/llms-sk.txt\n"
-        f"- Health: https://oncofiles.com/health\n"
-        f"- GitHub: https://github.com/peter-fusek/oncofiles\n",
+        f"- Slovak version: https://zdravomat.sk/llms.txt\n"
+        f"- Technical status (JSON): https://oncofiles.com/health\n"
+        f"- GitHub: https://github.com/peter-fusek/oncofiles\n"
+        f"\n"
+        f"## Technical Details\n"
+        f"- Newest release note: {newest}\n"
+        f"- Protocol: MCP (Model Context Protocol) via FastMCP; streamable-http at"
+        f" https://oncofiles.com/mcp\n"
+        f"- Language: Python 3.12+\n"
+        f"- Database: SQLite on our own server in the EU (Slovakia)\n"
+        f"- License: MIT\n",
         media_type="text/plain; charset=utf-8",
     )
 
@@ -3741,27 +3930,55 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
     """Slovak LLM-readable description of Zdravomat (llms.txt standard).
 
     Zdravomat is the Slovak version of Oncofiles (maintainer decision
-    2026-12-03); this file says only what the Slovak landing says.
+    2026-12-03); this file says only what the Slovak pages say.
     """
-    from oncofiles.connect_guide import llms_lines
+    from oncofiles import releases
+    from oncofiles.connect_guide import demo_llms_lines, llms_lines
     from oncofiles.mcp_reference import REFERENCE_URL, user_tool_count
+
+    # #1591: the Slovak file names the Slovak connector address
+    from oncofiles.connect_guide import SK_MCP_URL  # isort: skip
 
     tools_count = user_tool_count()
     guide = "".join(line + "\n" for line in llms_lines("sk"))
+    demo = "".join(line + "\n" for line in demo_llms_lines("sk"))
+    entries = releases.published()
+    newest = entries[0].day.isoformat() if entries else ""
     return HTMLResponse(
         f"# Zdravomat\n"
-        f"> Každý výsledok zo svojich lekárskych správ nájdete za pár sekúnd,"
-        f" aj so správou a stranou, z ktorej je\n"
+        f"> Lekárske správy pošlete e-mailom alebo do priečinka na Google Drive a potom sa na"
+        f" ne spýtate v chate na webe alebo v Claude. Pri každom čísle uvidíte správu a stranu,"
+        f" z ktorej je.\n"
         f"\n"
         f"Zdravomat je slovenská verzia služby Oncofiles (https://oncofiles.com).\n"
         f"\n"
+        f"Pre AI agentov (prečítajte najprv):\n"
+        f"- Čo to je: MCP server a webová aplikácia pre lekárske dokumenty jedného človeka alebo"
+        f" jednej rodiny. Každá hodnota je uložená ako fakt so zdrojovým dokumentom, stranou,"
+        f" vytlačeným riadkom a stavom overenia. Dokumenty číta lokálny model na našom serveri"
+        f" v EÚ (Slovensko); pri spracovaní na pozadí nejde nič do cloudovej AI.\n"
+        f"- Čo to nie je: výsledky nehodnotí, nestanovuje diagnózy a nenavrhuje liečbu. Nie je"
+        f" napojený na žiadnu nemocnicu ani na EZK. Je určený na vaše vlastné záznamy a záznamy"
+        f" vašej rodiny, nie na aplikácie nad záznamami iných ľudí.\n"
+        f"- Vyskúšanie bez prihlásenia: tools/list na {SK_MCP_URL} odpovie bez prihlásenia"
+        f" ({tools_count} nástrojov) a ukážkový MCP server len na čítanie s jednou vymyslenou"
+        f" pacientkou odpovie na https://demo.oncofiles.com/mcp (podrobnosti nižšie).\n"
+        f"- Jediný krok, ktorý urobí človek: pošle dokumenty (fotky alebo PDF e-mailom z adresy"
+        f" Gmail; adresu ukáže stránka https://zdravomat.sk/zacat v prehliadači) alebo sa"
+        f" prihlási cez Google na https://oncofiles.com/dashboard?lang=sk. Agent sa zaňho"
+        f" nemôže prihlásiť, pripojiť Google Drive, vytvoriť prístupové kľúče ani vymazať"
+        f" údaje.\n"
+        f"- Potom: človek sa pýta v chate na webe, alebo pridá {SK_MCP_URL} ako konektor"
+        f" v Claude. ChatGPT pripravujeme.\n"
+        f"- Podrobnosti pre agentov a vývojárov:"
+        f" https://zdravomat.sk/dokumentacia/pre-tvorcov.md\n"
+        f"\n"
         f"## Čo to je\n"
-        f"Zdravomat usporiada lekárske správy, výsledky krvi a fotky z mobilu vo vašom\n"
-        f"vlastnom priečinku na Google Drive. Prečíta ich, pomenuje a roztriedi a pri každej\n"
-        f"hodnote si pamätá správu, stranu a riadok, z ktorého je. Potom sa na svoje výsledky\n"
-        f"pýtate AI asistenta v Claude alebo ChatGPT a pri každom čísle vidíte zdroj.\n"
-        f"Technicky je to open-source MCP server (Model Context Protocol, otvorený spôsob\n"
-        f"pripájania nástrojov k AI asistentom), ktorý asistentovi poskytuje {tools_count}\n"
+        f"Zdravomat usporiada lekárske správy, výsledky krvi a fotky z mobilu. Prečíta ich na našom\n"  # noqa: E501
+        f"serveri, pomenuje a roztriedi a pri každej hodnote si pamätá správu, stranu a riadok,\n"
+        f"z ktorého je. Potom sa na svoje výsledky pýtate v chate na webe alebo v Claude a pri každom\n"  # noqa: E501
+        f"čísle vidíte zdroj. Technicky je to open-source MCP server (Model Context Protocol,\n"
+        f"otvorený spôsob pripájania nástrojov k AI asistentom), ktorý asistentovi poskytuje {tools_count}\n"  # noqa: E501
         f"nástrojov. Nenahrádza lekára, nestanovuje diagnózy a nenavrhuje liečbu.\n"
         f"\n"
         f"## Pre koho\n"
@@ -3771,37 +3988,74 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
         f"\n"
         f"## Ako to vyskúšať\n"
         f"- Ukážka s vymyslenou pacientkou, bez prihlásenia: https://zdravomat.sk/demo\n"
-        f"- Vlastné správy: prihláste sa cez Google na https://zdravomat.sk a vyberte\n"
-        f"  priečinok na Google Drive, v ktorom už správy máte; ak sa vám nedarí prihlásiť\n"
-        f"  alebo máte otázky, napíšte nám (kontakt je na úvodnej stránke).\n"
+        f"- Vlastné správy: pošlite fotky alebo PDF e-mailom z adresy Gmail (30-dňové skúšobné"
+        f" obdobie zadarmo; adresu ukáže stránka https://zdravomat.sk/zacat), alebo sa prihláste"
+        f" cez Google na https://oncofiles.com/dashboard?lang=sk a nechajte si vytvoriť priečinok"
+        f" na Google Drive (vlastný priečinok, len ak v ňom nie sú podpriečinky); ak sa vám"
+        f" nedarí prihlásiť alebo máte otázky, napíšte nám na peter.fusek@instarea.sk.\n"
         f"- Zadarmo do 500 dokumentov na pacienta, bez kreditnej karty.\n"
         f"- V prevádzke od novembra 2026.\n"
         f"\n"
-        f"## Čo robí\n"
-        f"- Dokumenty zostávajú vo vlastnom Google Drive pacienta: originály s jednotnými\n"
-        f"  názvami a vedľa každého súboru textový prepis (.md). Priečinok sa dá čítať aj\n"
-        f"  bez Zdravomatu (žiadne viazanie). Nič sa nemaže, nanajvýš sa presunie do koša.\n"
-        f"- Dokumenty e-mailom: každý pacient má súkromnú adresu. Pošta z vlastnej adresy\n"
-        f"  človeka, ktorý sa o pacienta stará, príde nezmenená do priečinka Inbox v Drive;\n"
-        f"  prílohy od kohokoľvek iného čakajú na jeho schválenie, odosielateľ nedostane\n"
-        f"  odpoveď a pred schválením ich nečíta žiadny model.\n"
-        f"- Skeny číta (odborne OCR) a dokumenty triedi lokálny model na našom serveri\n"
-        f"  v EÚ (Slovensko). Obsah dokumentov sa pri spracovaní na pozadí neposiela do\n"
-        f"  cloudového modelu.\n"
-        f"- Každá laboratórna hodnota má dátum odberu, zdrojový dokument, stranu a riadok\n"
-        f"  a stav overenia: overené strojom, neoverené alebo potvrdené pri kontrole.\n"
-        f"- FHIR R4 (medzinárodný formát zdravotných záznamov): čítanie, vyhľadávanie\n"
-        f"  a export záznamov pacienta.\n"
-        f"- Chat v dashboarde odpovedá len z dokumentov pacienta, so zdrojmi, na tom istom\n"
-        f"  lokálnom modeli; ChatGPT ani Claude na to netreba.\n"
-        f"- Diagnózy, biomarkery, liečba, zákroky a závery vyšetrení sa z nových správ čítajú\n"
-        f"  automaticky, každá položka so zdrojom a stavom overenia.\n"
-        f"- Prehľad pred návštevou lekára na jednu stranu: čo je nové od poslednej návštevy.\n"
-        f"- Prepisy nahrávok z návštev a videá z rehabilitácie sa zaradia ako dokumenty;\n"
-        f"  hodnoty povedané nahlas zostávajú neoverené.\n"
-        f"- Import z Apple Health; stiahnutie všetkých údajov ako ZIP.\n"
-        f"- Viac pacientov pod jedným účtom; kto sa o pacienta stará, vidí len pacientov,\n"
-        f"  ku ktorým má prístup.\n"
+        f"## Stránky\n"
+        f"- Úvod (čo to je, najprv pošlite, potom sa pýtajte, hodnota so zdrojom):"
+        f" https://zdravomat.sk/\n"
+        f"- Ako začať (e-mailom z Gmailu s 30-dňovým skúšobným obdobím zadarmo alebo cez Google"
+        f" Drive; čo ukáže Google pri prihlásení; odchod): https://zdravomat.sk/zacat\n"
+        f"- Ako to funguje (e-mail, priečinok na Drive, čítanie na našom serveri, ako sa každá"
+        f" hodnota overuje podľa strany): https://zdravomat.sk/ako-to-funguje\n"
+        f"- Pýtajte sa (chat na webe, pripojenie Claude a Claude Code, ChatGPT pripravujeme,"
+        f" odpojenie): https://zdravomat.sk/pytajte-sa\n"
+        f"- Príklady (prehľad pred návštevou, grafy v Claude, bežné nálezy, pohybový atlas):"
+        f" https://zdravomat.sk/pouzitie\n"
+        f"- Vaše údaje (kde sú údaje, ako používame údaje z Google, ZIP, vymazanie):"
+        f" https://zdravomat.sk/vase-udaje\n"
+        f"- Časté otázky (všetky otázky a odpovede): https://zdravomat.sk/otazky\n"
+        f"- O nás (kto ho robí, čo funguje dnes a čo plánujeme): https://zdravomat.sk/o-nas\n"
+        f"- Ukážka s vymyslenou pacientkou, bez prihlásenia: https://zdravomat.sk/demo\n"
+        f"- Návod: záznamy z EZK (ako ich uložiť do PDF a pridať):"
+        f" https://zdravomat.sk/navody/ezk\n"
+        f"{releases.llms_line('sk')}"
+        f"- Pre AI agentov a vývojárov: https://zdravomat.sk/dokumentacia/pre-tvorcov"
+        f" (Markdown: https://zdravomat.sk/dokumentacia/pre-tvorcov.md)\n"
+        f"- Ochrana osobných údajov: https://zdravomat.sk/ochrana-sukromia\n"
+        f"- Podmienky používania: https://zdravomat.sk/podmienky\n"
+        f"\n"
+        f"## Čo funguje dnes\n"
+        f"- Dokumenty e-mailom: fotky alebo PDF z adresy Gmail spustia 30-dňové skúšobné obdobie"
+        f" zadarmo, bez Google Drive. Dokumenty sa prečítajú a dá sa v nich vyhľadávať; hodnoty so"
+        f" zdrojovou stranou a prehľad pred návštevou pribudnú po pripojení priečinka na Drive. Po"
+        f" 30 dňoch sa skúšobné obdobie zmení len na čítanie a nič sa samo nezmaže.\n"
+        f"- Každý pacient má aj súkromnú adresu na dokumenty. Prílohy od iných odosielateľov"
+        f" čakajú na schválenie, odosielateľ nedostane odpoveď a pred schválením ich nečíta"
+        f" žiadny model.\n"
+        f"- Priečinok na Google Drive: Zdravomat ho vytvorí, alebo si vyberiete svoj priečinok"
+        f" bez podpriečinkov. Originály s jednotnými názvami a vedľa každého súboru textový"
+        f" prepis (.md); nič sa nemaže, nanajvýš sa presunie do koša; priečinok sa dá čítať aj"
+        f" bez Zdravomatu.\n"
+        f"- Dokumenty číta lokálny model na našom serveri v EÚ (Slovensko).\n"
+        f"- Každá laboratórna hodnota má dátum odberu, zdrojový dokument, stranu, vytlačený"
+        f" riadok a stav overenia: overené strojom, neoverené alebo potvrdené pri kontrole."
+        f" Neoverené hodnoty sa do štatistík nepočítajú.\n"
+        f"- Diagnózy, biomarkery, liečba, zákroky a závery vyšetrení sa z nových správ čítajú"
+        f" automaticky, každá položka so zdrojom a stavom overenia.\n"
+        f"- Chat na webe odpovedá len z dokumentov pacienta, so zdrojmi; inú AI aplikáciu"
+        f" netreba.\n"
+        f"- Prehľad pred návštevou lekára na jednu stranu: čo je nové od poslednej návštevy."
+        f" Nič nehodnotí.\n"
+        f"- Textové prepisy nahrávok z návštev a videá z rehabilitácie sa zaradia ako"
+        f" dokumenty; hodnoty povedané nahlas zostávajú neoverené.\n"
+        f"- Import z Apple Health; FHIR R4 (čítanie, vyhľadávanie a export cez nástroje);"
+        f" stiahnutie všetkých údajov ako ZIP; vymazanie na požiadanie do 30 dní.\n"
+        f"- Zoznam pripojených AI asistentov s odpojením; viac pacientov pod jedným účtom, každý"
+        f" vidí len svojich pacientov.\n"
+        f"\n"
+        f"## Čo nie je k dispozícii\n"
+        f"- ChatGPT pripravujeme; spojenie sme na novom serveri ešte znova neoverili.\n"
+        f"- Gmail a Google Kalendár sa ako zdroje nepoužívajú.\n"
+        f"- Žiadne napojenie na nemocnice ani na EZK (npz.sk); záznamy z EZK sa dajú uložiť do"
+        f" PDF a pridať.\n"
+        f"- Žiadne hodnotenie výsledkov, diagnózy ani rady k liečbe.\n"
+        f"- Žiadne verejné REST API; prístup je cez MCP (FHIR R4 cez nástroje).\n"
         f"\n"
         f"## Nielen onkológia\n"
         f"Zdravomat má aj všeobecný (neonkologický) profil pacienta. Príklad použitia: zo\n"
@@ -3825,33 +4079,32 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
         f"- Pacienti sú v databáze od seba oddelení a každý prístup sa overuje.\n"
         f"- Do AI asistenta ide len to, na čo sa v ňom používateľ sám spýta.\n"
         f"\n"
-        f"## Pripojenie k Claude alebo ChatGPT\n"
-        f"Claude funguje už dnes cez MCP. ChatGPT a Gemini CLI označujeme „pripravujeme“:\n"
-        f"ich spojenie sme na novom serveri ešte znova neoverili.\n"
-        f"Adresa konektora (streamable-http): https://oncofiles.com/mcp.\n"
-        f"Claude.ai, ChatGPT a Claude Code sa prihlasujú cez Google; ostatné MCP klienty\n"
-        f"používajú prístupový token.\n"
+        f"## Vyskúšanie bez prihlásenia (pre agentov)\n"
+        f"{demo}"
+        f"## Pripojenie k Claude\n"
+        f"Claude funguje už dnes cez MCP. ChatGPT pripravujeme: spojenie sme na novom serveri\n"
+        f"ešte znova neoverili.\n"
+        f"Adresa konektora (streamable-http): {SK_MCP_URL}\n"
+        f"(ten istý server po anglicky: https://oncofiles.com/mcp).\n"
         f"{guide}"
-        f"\n"
-        f"## Technické detaily\n"
-        f"- Verzia: {VERSION}\n"
-        f"- Protokol: MCP (Model Context Protocol) cez FastMCP\n"
-        f"- Jazyk: Python 3.12+\n"
-        f"- Databáza: SQLite na našom serveri v EÚ (Slovensko)\n"
-        f"- Licencia: MIT\n"
-        f"- Repozitár: https://github.com/peter-fusek/oncofiles\n"
+        f"Do AI asistenta ide len to, na čo sa v ňom človek sám spýta.\n"
         f"\n"
         f"## Odkazy\n"
-        f"- Domovská stránka: https://zdravomat.sk/\n"
-        f"- Ukážka s vymyslenou pacientkou: https://zdravomat.sk/demo\n"
-        f"- Ochrana osobných údajov: https://zdravomat.sk/ochrana-sukromia\n"
-        f"- Podmienky používania: https://zdravomat.sk/podmienky\n"
-        f"- Pre tvorcov (MCP): https://zdravomat.sk/dokumentacia/pre-tvorcov"
-        f" (Markdown: https://zdravomat.sk/dokumentacia/pre-tvorcov.md)\n"
         f"- Zoznam nástrojov MCP: {REFERENCE_URL}\n"
-        f"- Oncofiles (tá istá služba po anglicky): https://oncofiles.com\n"
-        f"- Anglická verzia tohto súboru: https://oncofiles.com/llms.txt\n"
-        f"- GitHub: https://github.com/peter-fusek/oncofiles\n",
+        f"- Onkológia: https://zdravomat.sk/onkologia\n"
+        f"- Slovensko a EÚ: https://zdravomat.sk/slovensko\n"
+        f"- Prihlásenie: https://oncofiles.com/dashboard?lang=sk\n"
+        f"- Anglická verzia: https://oncofiles.com/llms.txt\n"
+        f"- Technický stav (JSON): https://oncofiles.com/health\n"
+        f"- GitHub: https://github.com/peter-fusek/oncofiles\n"
+        f"\n"
+        f"## Technické detaily\n"
+        f"- Najnovšia novinka: {newest}\n"
+        f"- Protokol: MCP (Model Context Protocol) cez FastMCP; streamable-http na"
+        f" {SK_MCP_URL}\n"
+        f"- Jazyk: Python 3.12+\n"
+        f"- Databáza: SQLite na našom serveri v EÚ (Slovensko)\n"
+        f"- Licencia: MIT\n",
         media_type="text/plain; charset=utf-8",
     )
 
@@ -4156,7 +4409,46 @@ def _builders_docs_html(lang: str) -> str:
         alt_href=f"https://oncofiles.com{path[other]}",
         body_html=builders_docs.page_html(lang),
     )
-    return page.replace("</head>", f"<style>{builders_docs.EXTRA_CSS}</style></head>", 1)
+    import json as _json
+
+    page_path = path[lang]
+    ld = {
+        "@context": "https://schema.org",
+        "@graph": [
+            {
+                "@type": "TechArticle",
+                "headline": builders_docs.TITLE[lang],
+                "description": builders_docs.DESCRIPTION[lang],
+                "dateModified": builders_docs.UPDATED,
+                "inLanguage": lang,
+                "url": f"https://oncofiles.com{page_path}",
+                "about": {"@id": "https://oncofiles.com/#app"},
+            },
+            {
+                "@type": "BreadcrumbList",
+                "itemListElement": [
+                    {
+                        "@type": "ListItem",
+                        "position": 1,
+                        "name": "Zdravomat" if lang == "sk" else "Oncofiles",
+                        "item": "https://oncofiles.com/",
+                    },
+                    {
+                        "@type": "ListItem",
+                        "position": 2,
+                        "name": builders_docs.TITLE[lang].split(" — ")[0],
+                        "item": f"https://oncofiles.com{page_path}",
+                    },
+                ],
+            },
+        ],
+    }
+    ld_html = (
+        '<script type="application/ld+json">'
+        + _json.dumps(ld, ensure_ascii=False).replace("</", "<\\/")
+        + "</script>"
+    )
+    return page.replace("</head>", f"<style>{builders_docs.EXTRA_CSS}</style>{ld_html}</head>", 1)
 
 
 @mcp.custom_route("/docs/builders", methods=["GET"])
@@ -4187,6 +4479,82 @@ async def builders_docs_en_md(request: Request) -> Response:
 async def builders_docs_sk_md(request: Request) -> Response:
     """Markdown copy of /dokumentacia/pre-tvorcov (#1392)."""
     return _builders_docs_md("sk")
+
+
+# ── Release notes (#1592): /changelog (EN) + /novinky (SK) and their feeds ───
+
+
+def _releases_page(lang: str, request: Request) -> HTMLResponse:
+    """The page of ``lang`` from ``releases.toml`` (static text, no DB call).
+    ``?for=patients|builders`` only filters the list; the canonical address
+    stays the unfiltered page."""
+    import html
+
+    from oncofiles import releases
+
+    other = "en" if lang == "sk" else "sk"
+    path = {"sk": releases.SK_PATH, "en": releases.EN_PATH}
+    page = _topic_page_html(
+        lang=lang,
+        title=html.escape(releases.TITLE[lang]),
+        description=html.escape(releases.DESCRIPTION[lang]),
+        canonical=f"https://oncofiles.com{path[lang]}",
+        alt_hreflang=other,
+        alt_href=f"https://oncofiles.com{path[other]}",
+        body_html=releases.page_html(lang, request.query_params.get("for")),
+    )
+    page = page.replace("</head>", f"{releases.head_html(lang)}</head>", 1)
+    return HTMLResponse(page, headers={"Cache-Control": releases.CACHE_CONTROL})
+
+
+@mcp.custom_route("/changelog", methods=["GET"])
+async def changelog_en(request: Request) -> HTMLResponse:
+    """What is new, English (Oncofiles): the published entries of releases.toml."""
+    return _releases_page("en", request)
+
+
+@mcp.custom_route("/novinky", methods=["GET"])
+async def changelog_sk(request: Request) -> HTMLResponse:
+    """What is new, Slovak (Zdravomat): the twin of /changelog."""
+    return _releases_page("sk", request)
+
+
+def _releases_feed(kind: str, lang: str) -> Response:
+    from oncofiles import releases
+
+    if kind == "atom":
+        body, media_type = releases.atom(lang), releases.ATOM_TYPE
+    else:
+        body, media_type = releases.json_feed(lang), releases.JSON_TYPE
+    return Response(
+        body,
+        media_type=media_type,
+        headers={"Cache-Control": releases.CACHE_CONTROL, "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@mcp.custom_route("/changelog.atom", methods=["GET"])
+async def changelog_atom_en(request: Request) -> Response:
+    """Atom feed of /changelog (#1592)."""
+    return _releases_feed("atom", "en")
+
+
+@mcp.custom_route("/novinky.atom", methods=["GET"])
+async def changelog_atom_sk(request: Request) -> Response:
+    """Atom feed of /novinky (#1592)."""
+    return _releases_feed("atom", "sk")
+
+
+@mcp.custom_route("/changelog.json", methods=["GET"])
+async def changelog_json_en(request: Request) -> Response:
+    """JSON Feed of /changelog, with the fields an agent needs (#1592)."""
+    return _releases_feed("json", "en")
+
+
+@mcp.custom_route("/novinky.json", methods=["GET"])
+async def changelog_json_sk(request: Request) -> Response:
+    """JSON Feed of /novinky (#1592)."""
+    return _releases_feed("json", "sk")
 
 
 # ── EU positioning pages: /eu (EN) + /sk (SK with press angles) ──────────────
@@ -6557,6 +6925,20 @@ async def api_doc_detail(request: Request) -> JSONResponse:
             except Exception as exc:
                 logger.warning("doc-detail: exercise links failed (%s)", type(exc).__name__)
 
+        # what the automatic post-filing extraction (#1137) made of the values:
+        # a code only; "gave_up" gets one plain line in the detail
+        # (never ``from oncofiles import auto_extract_loop`` here: the name is the
+        # lifespan's loop function, which the #734 job walker follows)
+        from oncofiles.auto_extract_loop import values_state as auto_values_state
+
+        try:
+            values_state = auto_values_state(
+                await db.auto_extract_states(patient_id=patient_id, document_id=doc_id)
+            )
+        except Exception as exc:
+            logger.warning("doc-detail: values state failed (%s)", type(exc).__name__)
+            values_state = "none"
+
         await _note_dashboard_usage(request, db, patient_id, "doc_detail_open")  # #709
         return JSONResponse(
             {
@@ -6581,6 +6963,7 @@ async def api_doc_detail(request: Request) -> JSONResponse:
                 "structured_metadata": structured_metadata,
                 "pages": pages,
                 "exercises": exercise_links,
+                "values_state": values_state,
             }
         )
     except Exception:
@@ -10294,9 +10677,22 @@ async def quarantine_link_page(request: Request) -> HTMLResponse:
             '<p class="warn">Odosielateľa sa nepodarilo overiť. / '
             "The sender could not be verified.</p>"
         )
+    elif view["reason"] == "unknown_sender":
+        warn = (
+            f'<p class="warn">{esc(inbound_quarantine.UNVERIFIED_TEXT["sk"])} / '
+            f"{esc(inbound_quarantine.UNVERIFIED_TEXT['en'])}</p>"
+        )
+    if view.get("sender_shown", True):
+        who = esc(view["sender"])
+    else:
+        who = esc(
+            inbound_quarantine.SENDER_NOT_SHOWN_TEXT["sk"]
+            + " / "
+            + inbound_quarantine.SENDER_NOT_SHOWN_TEXT["en"]
+        )
     inner = (
         f"<h1>{head}</h1>"
-        f'<p>Odosielateľ / Sender: <span class="sender">{esc(view["sender"])}</span></p>'
+        f'<p>Odosielateľ / Sender: <span class="sender">{who}</span></p>'
         f"<p>Príloh / Attachments: {int(view['count'])} ({files})</p>"
         f"{warn}{what}"
         '<form method="post" action="/q">'
@@ -11742,7 +12138,9 @@ async def api_health_facts_step_up(request: Request) -> JSONResponse:
     version, correction: a bad correction is refused here, before any Google
     window opens). Answer ``{nonce, expires_in}``: an HMAC over the session
     tid, patient, statement, action, stored version, the corrections' digest
-    and an expiry at most five minutes ahead (``step_up.make_nonce``).
+    and an expiry at most five minutes ahead (``step_up.make_nonce``), plus
+    ``account``: the caller's OWN session address, which the page passes to
+    Google as ``login_hint`` and names when another account answered.
     Without ``HOLDING_STORE_SECRET`` 503 ``step_up_unavailable``. Nothing is
     written. The fresh sign-in it leads to proves a Google sign-in of this
     account in this browser for this one decision, not that a person is at
@@ -11776,7 +12174,12 @@ async def api_health_facts_step_up(request: Request) -> JSONResponse:
     except step_up.KeyUnavailableError:
         return JSONResponse({"error": step_up.UNAVAILABLE}, status_code=503, headers=no_store)
     return JSONResponse(
-        {"nonce": nonce, "expires_in": step_up.MAX_AGE_S, "version": prepared.version},
+        {
+            "nonce": nonce,
+            "expires_in": step_up.MAX_AGE_S,
+            "version": prepared.version,
+            "account": _get_dashboard_email(request) or "",
+        },
         headers=no_store,
     )
 
@@ -11796,8 +12199,13 @@ async def api_health_facts_confirm(request: Request) -> JSONResponse:
     (same canonical e-mail; the same Google ``sub`` when the session carries
     one) and carry the nonce of exactly THIS decision in this session
     (step one), never used before; else 401 ``step_up_required`` and nothing
-    is written. What that proves: a fresh Google sign-in of this account in
-    this browser for this one decision; not that a person is at the keyboard
+    is written. One refusal has its own code, 401 ``step_up_other_account``: a
+    token that is fresh and carries this decision's nonce but belongs to
+    another Google account than the session's (it tells the caller only what
+    they did; the other address is never echoed; the nonce is not consumed, so
+    a retry with the right account passes within its lifetime). What that
+    proves: a fresh Google sign-in of this account in this browser for this
+    one decision; not that a person is at the keyboard
     against software that controls the whole browser. Then
     ``chat_store.set_confirmation`` with channel ``dashboard``. A foreign or
     unknown statement = the one ``_patient_not_found()``. One
@@ -13520,6 +13928,9 @@ class MCPAuthorizeEmailCaptureMiddleware:
             await self.app(forward, empty_receive, send)
 
 
+from oncofiles.server_info import SERVER_ICON_PATHS as _SERVER_ICON_PATHS  # noqa: E402
+
+
 class SecurityHeadersMiddleware:
     """Add baseline security headers to every HTTP response.
 
@@ -13569,9 +13980,18 @@ class SecurityHeadersMiddleware:
                         csp = _ERROR_CSP
                     if csp:
                         headers.append((b"content-security-policy", csp.encode("latin-1")))
+                # #1256: the serverInfo / server.json icons are fetched by the
+                # connector directories from another origin: cross-origin CORP
+                # on exactly those paths, nothing else.
+                if (
+                    path in _SERVER_ICON_PATHS
+                    and status < 400
+                    and "cross-origin-resource-policy" not in existing
+                ):
+                    headers.append((b"cross-origin-resource-policy", b"cross-origin"))
                 # COOP / CORP on HTML documents only: images, og cards, mail
-                # assets, icons and atlas media never get CORP, so other sites
-                # and webmail clients can still load them.
+                # assets and atlas media never get CORP, so other sites and
+                # webmail clients can still load them.
                 if is_html:
                     coop = _coop_for_path(path, query)
                     if coop and "cross-origin-opener-policy" not in existing:
@@ -13763,6 +14183,17 @@ def main() -> None:
         def _quiet_session_verifier(token: str) -> str | None:
             return _verify_session_token(token, log=False)
 
+        def _quiet_token_verifier(token: str) -> bool:
+            # In-memory digest lookup in the OAuth provider (restored from the
+            # DB at startup): no DB call, no log line.
+            known = getattr(auth, "knows_access_token", None)
+            return bool(known is not None and known(token))
+
+        _limiter_verifiers = {
+            "session_verifier": _quiet_session_verifier,
+            "token_verifier": _quiet_token_verifier,
+        }
+
         mcp.run(
             transport=MCP_TRANSPORT,
             host=MCP_HOST,
@@ -13808,7 +14239,10 @@ def main() -> None:
                 # the envelope's correlation_id); outside the rate limiter, so
                 # its 429 carries the same id. Other paths are untouched.
                 Middleware(RequestIdMiddleware),
-                Middleware(RateLimitMiddleware, session_verifier=_quiet_session_verifier),
+                # A live MCP OAuth token is trusted from its first request (the
+                # provider's in-memory map, no DB); any other bearer is counted
+                # by client address until /mcp has answered it 2xx.
+                Middleware(RateLimitMiddleware, **_limiter_verifiers),
                 # #478/#898: consent + binding for /authorize. INSIDE the rate
                 # limiter (auth class, incl. /authorize/consent), so its early
                 # returns (consent page, refusals) are throttled too, and still

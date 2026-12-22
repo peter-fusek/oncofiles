@@ -68,7 +68,7 @@ async def upload_document(
 ) -> str:
     """Upload a medical document to persistent storage.
 
-    The filename should follow the standard convention:
+    A filename in the standard convention is parsed into its fields:
     YYYYMMDD_PatientName_Institution_Category_DescriptionEN.ext
     (e.g. 20260227_PatientName_NOU_Labs_BloodResultsBeforeCycle2.pdf)
 
@@ -744,7 +744,7 @@ async def get_document(ctx: Context, file_id: str, patient_slug: str | None = No
 async def get_document_by_id(ctx: Context, doc_id: int, patient_slug: str | None = None) -> str:
     """Get a document's metadata by its integer database ID.
 
-    Use this when you have the numeric document ID (e.g. from search results or lab values).
+    Takes the numeric document ID found in search results or lab values.
 
     Args:
         doc_id: The integer database ID of the document.
@@ -1097,7 +1097,7 @@ async def update_document_category(
 ) -> str:
     """Update the category of a document.
 
-    Use this to recategorize documents (e.g. from 'other' to 'reference').
+    Changes the category, e.g. from 'other' to 'reference'.
 
     Args:
         doc_id: The integer database ID of the document.

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from datetime import date
 
+from oncofiles.curated.drive_ops import MAX_SIDECAR_BYTES, DownloadTooLargeError
 from oncofiles.curated.indexer import parse_sidecar
 from oncofiles.curated.review_codes import OTHER, codes_of
 from oncofiles.curated.runner import (
@@ -122,9 +123,11 @@ def confirm(ops, sidecar_id: str, today: date, allowed: frozenset = CONFIRMABLE_
     any Drive error propagates (the caller fails closed).
     """
     try:
-        text = ops.download(sidecar_id).decode("utf-8")
+        text = ops.download_capped(sidecar_id, max_bytes=MAX_SIDECAR_BYTES).decode("utf-8")
     except UnicodeDecodeError:
         # re-encoding a replaced text would change bytes of the sidecar
+        raise ConfirmRefusedError("sidecar_unreadable") from None
+    except DownloadTooLargeError:  # over the sidecar size limit: never read
         raise ConfirmRefusedError("sidecar_unreadable") from None
     new_text, codes = plan(text, today, allowed)
     ops.update_text(sidecar_id, new_text)

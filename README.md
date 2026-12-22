@@ -1,70 +1,71 @@
 # oncofiles
 
-[![Tests](https://img.shields.io/badge/tests-607%20passed-brightgreen)]()
 [![Python](https://img.shields.io/badge/python-3.12+-blue)]()
 [![MCP](https://img.shields.io/badge/protocol-MCP-purple)]()
 [![Claude](https://img.shields.io/badge/Claude-MCP-cc785c)](https://claude.ai)
-[![ChatGPT](https://img.shields.io/badge/ChatGPT-MCP-10a37f)](https://chatgpt.com)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-Your medical records are scattered across Gmail, Google Drive, and Calendar. Oncofiles reads everything, organizes it, and makes it available through AI — so you can ask about your health naturally in Claude or ChatGPT.
+Find any result in your medical reports in seconds, with the report and page it is from. Oncofiles reads the documents in your own Google Drive folder, files them, and remembers where every value came from. You ask in the Oncofiles dashboard or in Claude.
 
-**[oncofiles.com](https://oncofiles.com)** | [Demo Dashboard](https://oncofiles.com/demo) | [Privacy Policy](https://oncofiles.com/privacy)
+**[oncofiles.com](https://oncofiles.com)** | [Demo with an invented patient](https://oncofiles.com/demo) | [Privacy Policy](https://oncofiles.com/privacy) | Slovak edition: [zdravomat.sk](https://zdravomat.sk)
 
 ## What is this?
 
-Oncofiles is an [MCP server](https://modelcontextprotocol.io/) built for cancer patients and their caregivers. It connects to your Google Drive, Gmail, and Calendar, reads all your medical documents (lab results, CT scans, pathology reports, prescriptions), and makes them accessible through any AI chat — Claude, ChatGPT, or any MCP client.
+Oncofiles is an [MCP server](https://modelcontextprotocol.io/) with a web dashboard, built for cancer patients, their caregivers and people who want their everyday findings in order. You connect one Google Drive folder with your medical documents (lab results, CT reports, pathology, discharge summaries, prescriptions). Oncofiles reads them, gives them standard names, sorts them into subfolders and keeps a text transcript next to each file. Every lab value keeps its sample date, source document, page and line.
 
-**Built from real need:** Created by a caregiver managing his wife's cancer treatment. Hundreds of documents, dozens of doctors, constantly changing lab results. Oncofiles organizes the chaos so you can focus on treatment, not on finding papers.
+**Built from real need:** created by a caregiver managing his wife's cancer treatment: hundreds of documents, dozens of doctors, lab results that change every few weeks.
 
-**Your data, your control:** Everything stays in your Google Drive. No third-party data processing. Disconnect anytime — your files are always yours.
+**Where your data is:** the originals and their transcripts stay in your Google Drive, and the folder stays readable without Oncofiles. The document list, the text read from the documents and the values with their source are in a database on our own server in the EU (Slovakia). Documents are read by a local model on that server; their content is not sent to a cloud AI in background processing. An AI assistant you connect gets only what you ask it about. Details: [Privacy Policy](https://oncofiles.com/privacy).
 
-## Multi-Patient Support (v4.0+)
-
-Oncofiles supports multiple patients on a single instance. Each patient gets:
-
-- **Full data isolation** — documents, labs, treatment events, emails, and calendar entries are scoped to the patient
-- **Separate bearer tokens** — each patient (or caregiver) gets their own `onco_*` token
-- **Per-patient OAuth** — Google Drive, Gmail, and Calendar are authorized per patient
-- **Dashboard patient selector** — switch between patients in the web dashboard
-
-### Onboarding a new patient
-
-1. **Dashboard wizard:** Open the dashboard, click "+ New Patient", and follow the 4-step wizard
-2. **API:** `POST /api/patients` with `{patient_id, display_name}` — returns a bearer token
-3. **Connect GDrive:** Visit `/oauth/authorize/drive?patient_id=X` to authorize document sync
-4. **Trigger first sync:** `POST /api/sync-trigger` with `{patient_id}` to import documents
+Oncofiles does not replace a doctor, does not diagnose and does not propose treatment.
 
 ## Features
 
-- **110 MCP tools on the public connector** ([generated reference](docs/mcp-reference.md)); maintenance tools run only on the operator endpoint
-- **14 document categories** — labs, pathology, imaging, genetics, surgery, consultation, prescriptions, and more
-- **Lab value tracking** — values with sample date and source document, trends over time
-- **Google Drive sync** — bidirectional sync with automatic OCR companion files
-- **Gmail & Calendar scanning** — medical emails and appointments are auto-detected and classified
-- **Clinical research** — PubMed / ClinicalTrials.gov search and research log (operator tools, not in the Claude.ai connector)
-- **Treatment timeline** — track chemo cycles, surgeries, and other treatment events
-- **Document versioning** — track document revisions with full history
-- **AI-powered metadata** — automatic summaries, tags, and structured data extraction
-- **Audit logging** — every tool call is logged for accountability
+- **Documents in your own Drive**: standard file names, subfolders by document type, a `.md` transcript next to each file. Nothing is deleted, at most moved to the trash.
+- **Values with their source**: each lab value has its sample date, document, page and line, and a verification state (machine-verified, unverified, or confirmed in review).
+- **Read by a local model**: OCR, classification and extraction of labs, diagnoses, treatment, procedures and imaging conclusions run on a local model on our own server.
+- **Dashboard chat**: answers only from the patient's documents, with sources, on the same local model.
+- **Before a doctor's visit**: a one-page brief of what is new since the last visit.
+- **Ways to add documents**: the Drive folder, upload in the dashboard, or e-mail to the patient's private address.
+- **Apple Health import**, **FHIR R4** read, search and export, and a ZIP download of all data.
+- **MCP connector** for Claude.ai, the Claude desktop and mobile apps and Claude Code: 106 MCP tools ([generated reference](docs/mcp-reference.md)), for example `fact_series` (a lab value over time, each point with its source) and `visit_brief`. ChatGPT is coming soon: its connection has not been re-verified on the current server yet. Maintenance tools run only on the operator endpoint.
+- **Several patients per account**: a caregiver sees only their own patients.
+- **Free up to 500 documents per patient.**
+
+## Patients and access
+
+One instance holds many patients, each isolated from the others:
+
+- **Sign-in with Google.** In the dashboard, a signed-in account sees only the patients it is the caregiver of.
+- **AI clients sign in the same way** (OAuth): Claude.ai and Claude Code open the Oncofiles consent page and act for the signed-in account. Creating a patient creates no token.
+- **Clients without OAuth** can use an access token that the caregiver creates on request in the dashboard ("Connect AI"). It gives access to that one patient and can be revoked.
+- **Google Drive is connected per patient**, to the one folder the caregiver picks.
+
+### Adding a patient
+
+1. Sign in with Google at [oncofiles.com/dashboard](https://oncofiles.com/dashboard) and follow the "New patient" wizard.
+2. Pick the Google Drive folder that holds the documents (or let the wizard create one).
+3. Add documents: put them into the folder, upload them in the dashboard, or send them by e-mail.
+4. Processing starts by itself; the dashboard shows the state of each document.
 
 ## Architecture
 
 ```
-┌─────────────────┐     MCP Protocol      ┌──────────────┐
-│  Claude / GPT   │◄────────────────────►  │  Oncofiles   │
-│  (AI Assistant)  │    streamable-http     │  MCP Server  │
-└─────────────────┘                        └──────┬───────┘
-                                                  │
-                                    ┌─────────────┼─────────────┐
-                                    │             │             │
-                              ┌─────▼─────┐ ┌────▼────┐ ┌─────▼─────┐
-                              │  SQLite    │ │ Google  │ │ Anthropic │
-                              │ (local)    │ │  Drive  │ │ Files API │
-                              └───────────┘ └─────────┘ └───────────┘
+┌──────────────────┐  MCP (streamable HTTP)  ┌───────────────────┐
+│ Claude and other │◄───────────────────────►│     Oncofiles     │
+│   MCP clients    │                         │ MCP server + web  │
+└──────────────────┘                         └─────────┬─────────┘
+                                                       │
+                              ┌────────────────────────┼────────────────────────┐
+                              │                        │                        │
+                       ┌──────▼──────┐        ┌────────▼────────┐      ┌────────▼────────┐
+                       │   SQLite    │        │  Google Drive   │      │   Local model   │
+                       │ (local file)│        │ (the patient's  │      │ (same server,   │
+                       │             │        │   own folder)   │      │  no cloud AI)   │
+                       └─────────────┘        └─────────────────┘      └─────────────────┘
 ```
 
-**Stack:** Python 3.12+ · FastMCP 3.1 · Pydantic · SQLite (local file) · self-hosted Coolify
+**Stack:** Python 3.12+ · FastMCP · Pydantic · SQLite (local file) · a local model behind an OpenAI-compatible endpoint (for example LM Studio) · self-hosted on our own server
 
 ## Quick start
 
@@ -104,9 +105,15 @@ MCP_PORT=8080
 MCP_BEARER_TOKEN=...
 ```
 
+### Try the demo server (no sign-in)
+
+`https://demo.oncofiles.com/mcp` is a public, read-only demo of the same MCP server with one invented patient: every name, value and date in it is made up. It needs no account: `claude mcp add --transport http oncofiles-demo https://demo.oncofiles.com/mcp`, or plain curl. Read tools answer; tools that write are refused with a read-only error. Curl example and the step to your own records: **[docs/builders.md](docs/builders.md#try-it-without-signing-in)**.
+
 ### Connect to Claude Desktop
 
-The hosted server is a remote connector: add `https://oncofiles.com/mcp` as a custom connector in Claude.ai, Claude Desktop, ChatGPT or Claude Code. Sign in with Google. Step-by-step setup and troubleshooting: **[docs/connectors.md](docs/connectors.md)**.
+The hosted server is a remote connector: add `https://oncofiles.com/mcp` as a custom connector in Claude.ai (it then also works in the Claude desktop and mobile apps) or in Claude Code. Sign in with Google. Step-by-step setup and troubleshooting: **[docs/connectors.md](docs/connectors.md)**.
+
+Oncofiles is listed in the Claude connector directory as a community connector: https://claude.ai/directory/connectors/oncofiles.
 
 To run your own copy locally over stdio, add it to your Claude Desktop config (`~/Library/Application Support/Claude/claude_desktop_config.json`):
 
@@ -122,20 +129,23 @@ To run your own copy locally over stdio, add it to your Claude Desktop config (`
 }
 ```
 
-### Connect to ChatGPT
+### ChatGPT (coming soon)
 
-Use ChatGPT's Developer mode connector with the URL `https://oncofiles.com/mcp` and OAuth sign-in. See [docs/connectors.md](docs/connectors.md#chatgpt).
+The ChatGPT connection has not been re-verified on the current server yet, so we do not list it as working. The planned steps (Developer mode connector, the same URL, OAuth sign-in) are in [docs/connectors.md](docs/connectors.md#chatgpt).
 
 ### Deploy
 
-Production runs on a self-hosted [Coolify](https://coolify.io) instance. There is no Dockerfile: Coolify builds the image with Railpack.
+Production runs on our own server with [Coolify](https://coolify.io). The image is built from the [`Dockerfile`](Dockerfile) by CI and pushed to GHCR; the server only pulls it ([`deploy/Dockerfile.coolify`](deploy/Dockerfile.coolify)).
 
-1. Add the repo as an application in Coolify (build pack Railpack, start command `uv run oncofiles-mcp`, port `MCP_PORT`).
-2. Set environment variables as **runtime only** (never "Available at Buildtime"), see `.env.example`.
+To run your own copy:
+
+1. Build the image from the `Dockerfile` (or run `uv run oncofiles-mcp` directly), port `MCP_PORT`.
+2. Set environment variables at runtime only, never at build time; see `.env.example`.
 3. Mount a persistent volume for the SQLite file and point `DATABASE_PATH` at it.
-4. Health check: `GET /health` (liveness only, never touches the DB).
+4. Point `LOCAL_LLM_BASE_URL` / `LOCAL_LLM_MODEL` at a local model with an OpenAI-compatible endpoint; documents are read by it.
+5. Health check: `GET /health` (liveness only, never touches the DB).
 
-CI (`.github/workflows/ci.yml`) runs lint and tests on every push and PR, and after a green push to `main` triggers a Coolify deploy over Tailscale (gated by the `DEPLOY_ENABLED` repo variable).
+CI (`.github/workflows/ci.yml`) runs lint and tests on every push and PR. After a green push to `main` it builds the image and triggers the deploy (gated by the `DEPLOY_ENABLED` repo variable).
 
 Live instance: [oncofiles.com](https://oncofiles.com)
 
@@ -143,21 +153,18 @@ Live instance: [oncofiles.com](https://oncofiles.com)
 
 ```
 src/oncofiles/
-├── server.py           # FastMCP server, auth, routes, scheduler
-├── database/           # Mixin-based DB layer (local SQLite, aiosqlite)
-├── tools/              # MCP tool modules (user tools: docs/mcp-reference.md)
-│   ├── documents.py    # CRUD, search, view, versioning
-│   ├── lab_trends.py   # Lab values, trends, safety checks
-│   ├── clinical.py     # Treatment events, research log
-│   ├── research.py     # PubMed, ClinicalTrials.gov search
-│   └── ...
-├── sync.py             # Bidirectional Google Drive sync
-├── gmail_import.py     # Gmail label source: one chosen label → curated inbox (local)
-├── calendar_sync.py    # Calendar event classification
-├── enhance.py          # AI metadata extraction (Haiku)
-├── patient_middleware.py # Per-patient token → context resolution
-├── patient_context.py  # Patient clinical profile
-└── models.py           # Pydantic models
+├── server.py             # FastMCP server, auth, web routes, background loops
+├── database/             # DB layer (local SQLite file, aiosqlite)
+├── tools/                # MCP tool modules (user tools: docs/mcp-reference.md)
+├── tool_surface.py       # which tools the public connector lists
+├── curated/              # the document pipeline: OCR, classification and
+│                         # extraction on the local model, Drive filing
+├── chat/                 # dashboard chat: answers from one patient's documents
+├── fhir/                 # FHIR R4 read, search and export
+├── dashboard.html/.js    # the web dashboard (also served as /demo)
+├── landing.html          # oncofiles.com / zdravomat.sk
+├── patient_middleware.py # per-request patient resolution and isolation
+└── models.py             # Pydantic models
 ```
 
 ## MCP Registry
@@ -188,7 +195,7 @@ Serial entrepreneur and AI strategist. 4 years at Tatra banka. Co-founded market
 
 Built Oncofiles from personal need — managing his wife's cancer treatment across hundreds of documents, dozens of doctors, and constantly changing lab results.
 
-[LinkedIn](https://www.linkedin.com/in/peterfusek/) · peter.fusek@instarea.com
+[LinkedIn](https://www.linkedin.com/in/peterfusek/) · peter.fusek@instarea.sk
 
 </td>
 <td width="50%">

@@ -721,6 +721,11 @@
     .hf-stepup { margin-top: 0.75rem; padding: 0.75rem; border: 2px solid var(--navy); border-radius: 6px; display: flex; flex-direction: column; gap: 0.5rem; align-items: flex-start; }
     .hf-stepup-title { font-weight: 600; margin: 0; }
     .hf-stepup-what { margin: 0; font-family: var(--num); color: var(--ink); overflow-wrap: anywhere; }
+    /* a refusal: text + a border, never colour alone; stays until the next action */
+    .hf-alert { flex-basis: 100%; margin: 0.25rem 0 0; padding: 0.5rem 0.75rem; border: 2px solid var(--err); border-radius: 6px; font-size: 0.875rem; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; max-width: 46rem; }
+    .hf-alert::before { content: "\25C6\00A0"; color: var(--err); }
+    /* the hidden attribute always wins inside this card (the step-up box sets display) */
+    .hf-confirm-card[hidden], .hf-confirm-card [hidden] { display: none !important; }
     /* #1217: the viewer's own AI connector, off unless the owner allows it */
     .members-ai { display: flex; flex-wrap: wrap; gap: 0.25rem 0.5rem; align-items: center; margin-bottom: 0.75rem; }
     .members-ai input { width: 1.125rem; height: 1.125rem; }
@@ -1721,6 +1726,7 @@
 /* #1353: a transcript / video detail names the exercises it backs */
 .doc-exercises { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin: 0.6rem 0 0.2rem; }
 .doc-exercises-title { margin: 0 0.4rem 0 0; font-weight: 600; color: var(--ink); }
+.doc-values-note { margin: 0.6rem 0 0.2rem; color: var(--ink); }
 .exercise-link-proposed { border-style: dashed; }
 .exercise-item.exercise-flash { outline: 3px solid var(--turq); outline-offset: 4px; border-radius: 6px; }
 @media (prefers-reduced-motion: no-preference) { .exercise-item { transition: outline-color 0.4s; } }

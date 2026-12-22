@@ -502,7 +502,10 @@ def run(db_path: str | Path, migrations_dir: Path = MIGRATIONS_DIR, *,
                 continue
             acc["documents_with_text"] += 1
             meta = doc["meta"]
-            engine = str(meta.get("ocr_engine") or "").lower()
+            # a text note indexed as its own text has no engine of its own
+            # (indexer.TEXT_SOURCE_FRONT_KEYS): rows stored before v39 may hold one
+            own_text = meta.get("text_source") is True
+            engine = "" if own_text else str(meta.get("ocr_engine") or "").lower()
             # #1554: no rule parser reads a document marked exclude_extract
             pages = [] if exclude_extract_set(meta) else doc["pages"]
             typed = typed_text and (engine.strip() == "utf-8" or meta.get("text_source") is True)
