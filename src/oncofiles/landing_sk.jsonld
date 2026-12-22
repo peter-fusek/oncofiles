@@ -4,7 +4,7 @@
     "@type": "SoftwareApplication",
     "name": "Zdravomat",
     "alternateName": "Oncofiles",
-    "description": "Zdravomat, slovenská verzia služby Oncofiles, usporiada lekárske správy a výsledky krvi vo vlastnom priečinku pacienta na Google Drive (podľa pravidiel v súbore README), z laboratórnych výsledkov vytiahne hodnoty s pôvodom (dátum odberu, zdrojový dokument, strana, presný riadok, stav overenia) pomocou lokálneho modelu na vlastnom serveri v EÚ (Slovensko) a sprístupní záznamy AI asistentovi v Claude a ChatGPT cez MCP.",
+    "description": "Zdravomat, slovenská verzia služby Oncofiles, usporiada lekárske správy a výsledky krvi vo vlastnom priečinku pacienta na Google Drive (podľa pravidiel v súbore README), z laboratórnych výsledkov vytiahne hodnoty s pôvodom (dátum odberu, zdrojový dokument, strana, presný riadok, stav overenia) pomocou lokálneho modelu na vlastnom serveri v EÚ (Slovensko) a sprístupní záznamy AI asistentovi v Claude cez MCP (ChatGPT pripravujeme).",
     "applicationCategory": "MedicalApplication",
     "operatingSystem": "Web",
     "url": "https://zdravomat.sk/",
@@ -33,7 +33,7 @@
       "Prepisy nahrávok z návštev a videá z rehabilitácie ako dokumenty",
       "Import z Apple Health",
       "Stiahnutie všetkých údajov ako ZIP",
-      "Funguje s Claude a ChatGPT cez MCP"
+      "Funguje s Claude cez MCP, ChatGPT pripravujeme"
     ]
   },
   {
@@ -41,7 +41,7 @@
     "@type": "MedicalWebPage",
     "name": "Zdravomat – lekárske správy pre onkologických pacientov aj zdravých",
     "url": "https://zdravomat.sk/",
-    "description": "Pri každej laboratórnej hodnote je dátum odberu, zdrojová správa, strana a riadok. Skeny číta lokálny model na našom serveri v EÚ (Slovensko). Funguje s Claude a ChatGPT.",
+    "description": "Pri každej laboratórnej hodnote je dátum odberu, zdrojová správa, strana a riadok. Skeny číta lokálny model na našom serveri v EÚ (Slovensko). Funguje s Claude, ChatGPT pripravujeme.",
     "inLanguage": "sk",
     "about": {
       "@type": "MedicalCondition",

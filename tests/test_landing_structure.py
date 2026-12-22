@@ -791,3 +791,26 @@ def test_machine_verified_is_not_called_a_second_reading_of_every_document(name)
         "druhé čítanie dátum nepotvrdilo",
     ):
         assert old not in text, (name, old)
+
+
+def test_chatgpt_is_never_described_as_working_in_metadata():
+    # Maintainer decision (#1588): ChatGPT stays "coming soon" until re-verified.
+    for name in ("landing.html", "landing_sk.jsonld"):
+        text = (SRC / name).read_text(encoding="utf-8")
+        for old in (
+            "Works with Claude and ChatGPT",
+            "available in Claude and ChatGPT",
+            "in Claude or ChatGPT.",
+            "Funguje s Claude a ChatGPT",
+            "v Claude a ChatGPT cez MCP",
+            "v Claude či ChatGPT.",
+        ):
+            assert old not in text, (name, old)
+
+
+def test_email_trial_line_says_read_only_and_nothing_deleted():
+    block = LANDING[_at("email") : _at("reading")]
+    trial = re.search(r'<li data-when="mail" hidden>.*?</li>', block, re.S).group(0)
+    assert "for at most 30 days" not in trial and "najviac 30 dní" not in trial
+    assert "After 30 days the trial becomes read-only and nothing is deleted automatically" in trial
+    assert "Po 30 dňoch sa skúška zmení len na čítanie a nič sa automaticky nezmaže" in trial
