@@ -542,7 +542,7 @@ class GDriveClient(PerThreadServiceMixin):
             "parents": [parent_id],
         }
         result = self._service.files().create(body=file_metadata, fields="id").execute()
-        logger.info("Created folder %s in %s: %s", _name_len(name), parent_id, result["id"])
+        logger.info("Created folder in %s: %s", parent_id, result["id"])
         self._auto_share(result["id"])
         return result["id"]
 
