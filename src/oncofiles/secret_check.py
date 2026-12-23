@@ -23,6 +23,9 @@ env set. With ``--candidate-stdin`` (default key ``inbound_address``) also
 from stdin under that key's own rule, one trailing newline stripped). The
 top-level ``inbound_address_*`` / ``effective_*`` / ``derived_fingerprint`` /
 ``matches_derived`` fields are the #1244 report of the address key.
+``short_root_env_names`` lists the env names of root secrets
+(``secrets_keys.ROOT_ENV_NAMES``) set but shorter than
+``secrets_keys.ROOT_VALUE_MIN_CHARS``; ``root_values_long_enough`` = none.
 
 Rotate the bearer only when ``bearer_rotation_ready`` is true and every stored
 key's ``effective_fingerprint`` equals the one recorded before the change.
@@ -69,6 +72,11 @@ def key_report(spec: secrets_keys.BearerDerivedKey, bearer: str | None = None) -
     }
 
 
+def _root_report() -> dict:
+    names = secrets_keys.short_root_env_names()
+    return {"short_root_env_names": names, "root_values_long_enough": not names}
+
+
 def report(
     candidate: str | None = None, bearer: str | None = None, key: str = "inbound_address"
 ) -> dict:
@@ -85,6 +93,8 @@ def report(
         "effective_fingerprint": inbound["effective_fingerprint"],
         "derived_fingerprint": inbound["derived_fingerprint"],
         "matches_derived": inbound["matches_derived"],
+        # #1618: env names of root secrets shorter than the minimum (never a value)
+        **_root_report(),
     }
     if candidate is not None:
         spec = secrets_keys.BEARER_DERIVED_BY_NAME[key]

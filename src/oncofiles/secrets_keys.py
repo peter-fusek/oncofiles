@@ -730,3 +730,57 @@ _HEALTH_FACT_STEP_UP_PURPOSE = b"oncofiles.health_facts.step_up_nonce.v1"
 def health_fact_step_up_key() -> bytes:
     """HMAC key of the confirmation card's step-up nonce."""
     return hmac.new(holding_store_key(), _HEALTH_FACT_STEP_UP_PURPOSE, hashlib.sha256).digest()
+
+
+# #1618: root secrets (values we generate ourselves that keys are derived from
+# or that authenticate a caller) must be at least ``ROOT_VALUE_MIN_CHARS``
+# long. A ``hex:`` pin is 64 characters, so it always passes. Checked at
+# startup (one ERROR per short env, names only) and reported on operator
+# readiness as booleans and a count; never a value or a length.
+ROOT_VALUE_MIN_CHARS = 32
+# Plain literals on purpose: CodeQL treats a read of a variable named like a
+# secret as sensitive data, and these names are logged (a test keeps them
+# equal to the *_ENV constants).
+ROOT_ENV_NAMES: tuple[str, ...] = (
+    "MCP_BEARER_TOKEN",
+    "HOLDING_STORE_SECRET",
+    "INBOUND_JOBS_SECRET",
+    "INBOUND_BREVO_TOKEN",
+    "INBOUND_MIME_HMAC_SECRET",
+    "SIGNAL_SECRET",
+    "CHAT_HISTORY_SECRET",
+    "BUILDER_KEY_SECRET",
+    "INBOUND_ADDRESS_SECRET",
+    "AUDIT_EMAIL_HASH_SECRET",
+    "DASHBOARD_SESSION_SECRET",
+    "OAUTH_STATE_SECRET",
+    "MCP_CONSENT_SECRET",
+)
+
+
+def _root_value(env: str) -> str:
+    if env == "MCP_BEARER_TOKEN":
+        # config reads it (also from .env); read fresh so patches are honored
+        return config.MCP_BEARER_TOKEN or ""
+    return os.environ.get(env, "")
+
+
+def _too_short(env: str) -> bool:
+    value = _root_value(env)
+    return bool(value) and len(value) < ROOT_VALUE_MIN_CHARS
+
+
+def short_root_env_names() -> list[str]:
+    """Env names (constants of ``ROOT_ENV_NAMES``) of root values that are set
+    but shorter than the minimum. The value never leaves ``_too_short``."""
+    names: list[str] = []
+    for env in ROOT_ENV_NAMES:
+        if _too_short(env):
+            names.append(env)
+    return names
+
+
+def root_value_flags() -> dict[str, bool | int]:
+    """Operator readiness: ``root_values_long_enough`` + ``short_root_value_count``."""
+    short = short_root_env_names()
+    return {"root_values_long_enough": not short, "short_root_value_count": len(short)}
