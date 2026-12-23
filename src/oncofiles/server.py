@@ -10713,6 +10713,34 @@ async def quarantine_link_page(request: Request) -> HTMLResponse:
     return _quarantine_page(inner)
 
 
+def _quarantine_post_same_site(request: Request) -> bool:
+    """The decision form was posted from our own page (#1618).
+
+    ``Sec-Fetch-Site: cross-site`` is refused. An ``Origin`` must be one of
+    the configured site origins (``EN_SITE_URL``, ``SK_SITE_URL``) or the
+    request's own origin. The page is served with ``Referrer-Policy:
+    no-referrer``, so browsers send ``Origin: null`` on its form post: that is
+    accepted only together with ``Sec-Fetch-Site: same-origin``."""
+    from oncofiles import config as _cfg
+
+    site = request.headers.get("sec-fetch-site", "").lower()
+    if site == "cross-site":
+        return False
+    origin = request.headers.get("origin", "")
+    if not origin:
+        return True
+    if origin == "null":
+        return site == "same-origin"
+    allowed = {
+        _cfg.EN_SITE_URL,
+        f"{request.url.scheme}://{request.url.netloc}",
+        f"https://{request.url.netloc}",
+    }
+    if _cfg.SK_SITE_URL:
+        allowed.add(_cfg.SK_SITE_URL)
+    return origin in allowed
+
+
 @mcp.custom_route("/q", methods=["POST"])
 async def quarantine_link_action(request: Request) -> HTMLResponse:
     """The decision of an e-mail button: token and CSRF value in the form
@@ -10722,12 +10750,7 @@ async def quarantine_link_action(request: Request) -> HTMLResponse:
 
     from oncofiles import inbound_quarantine
 
-    site = request.headers.get("sec-fetch-site", "").lower()
-    origin = request.headers.get("origin", "")
-    if site == "cross-site" or (
-        origin
-        and origin not in ("https://oncofiles.com", f"{request.url.scheme}://{request.url.netloc}")
-    ):
+    if not _quarantine_post_same_site(request):
         logger.info("quarantine link: refused reason=cross_site")
         return _quarantine_neutral()
     raw = b""
@@ -14133,7 +14156,9 @@ def _coop_for_path(path: str, query: str) -> str | None:
     """Cross-Origin-Opener-Policy of an HTML document (None = not sent).
 
     * ``/authorize*`` (the MCP OAuth consent page) and ``/dashboard?next=…``
-      (the sign-in step of that flow): none. Claude.ai / ChatGPT may open the
+      (the sign-in step of that flow, only when ``next`` passes
+      ``_safe_authorize_next``: exactly one, a same-origin ``/authorize``
+      URL; #1618): none. Claude.ai / ChatGPT may open the
       MCP authorization in a popup; any COOP other than ``unsafe-none`` on a
       page whose opener is cross-origin moves it into a new browsing context
       group, and the connector would see its popup as closed.
@@ -14143,7 +14168,9 @@ def _coop_for_path(path: str, query: str) -> str | None:
     if path.startswith("/authorize"):
         return None
     if path.startswith("/dashboard"):
-        if any(part.split("=", 1)[0] == "next" for part in query.split("&")):
+        from oncofiles.site_lang import authorize_sign_in  # the one rule
+
+        if authorize_sign_in(query):
             return None
         return "same-origin-allow-popups"
     return "same-origin"

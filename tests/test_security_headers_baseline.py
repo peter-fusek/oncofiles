@@ -212,6 +212,13 @@ async def test_coop_and_corp_on_html(app, path, coop):
         ("/authorize/consent", "", None),
         ("/dashboard", "", "same-origin-allow-popups"),
         ("/dashboard", "lang=sk&next=/authorize", None),
+        ("/dashboard", urlencode({"next": "/authorize?client_id=x"}), None),
+        # #1618: COOP is dropped only for a next the authorize validator accepts
+        ("/dashboard", "next=https://evil.example/", "same-origin-allow-popups"),
+        ("/dashboard", "next=/dashboard", "same-origin-allow-popups"),
+        ("/dashboard", "next=", "same-origin-allow-popups"),
+        ("/dashboard", "next=/authorize&next=/authorize", "same-origin-allow-popups"),
+        ("/dashboard", "next=//evil.example/authorize", "same-origin-allow-popups"),
         ("/dashboard", "nextx=1", "same-origin-allow-popups"),
         ("/", "", "same-origin"),
         ("/q/abc", "", "same-origin"),
