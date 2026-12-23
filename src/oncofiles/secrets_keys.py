@@ -730,3 +730,44 @@ _HEALTH_FACT_STEP_UP_PURPOSE = b"oncofiles.health_facts.step_up_nonce.v1"
 def health_fact_step_up_key() -> bytes:
     """HMAC key of the confirmation card's step-up nonce."""
     return hmac.new(holding_store_key(), _HEALTH_FACT_STEP_UP_PURPOSE, hashlib.sha256).digest()
+
+
+# #1618: root secrets (values we generate ourselves that keys are derived from
+# or that authenticate a caller) must be at least ``MIN_ROOT_SECRET_CHARS``
+# long. A ``hex:`` pin is 64 characters, so it always passes. Checked at
+# startup (one ERROR per short env, names only) and reported on operator
+# readiness as booleans and a count; never a value or a length.
+MIN_ROOT_SECRET_CHARS = 32
+ROOT_SECRET_ENVS: tuple[str, ...] = (
+    "MCP_BEARER_TOKEN",
+    HOLDING_STORE_SECRET_ENV,
+    INBOUND_JOBS_SECRET_ENV,
+    "INBOUND_BREVO_TOKEN",
+    "INBOUND_MIME_HMAC_SECRET",
+    SIGNAL_SECRET_ENV,
+    CHAT_HISTORY_SECRET_ENV,
+    BUILDER_KEY_SECRET_ENV,
+    *(k.env for k in BEARER_DERIVED_KEYS),
+)
+
+
+def _root_secret_value(env: str) -> str:
+    if env == "MCP_BEARER_TOKEN":
+        # config reads it (also from .env); read fresh so patches are honored
+        return config.MCP_BEARER_TOKEN or ""
+    return os.environ.get(env, "")
+
+
+def short_root_secrets() -> list[str]:
+    """Env names of root secrets that are set but shorter than the minimum."""
+    return [
+        env
+        for env in ROOT_SECRET_ENVS
+        if (value := _root_secret_value(env)) and len(value) < MIN_ROOT_SECRET_CHARS
+    ]
+
+
+def root_secret_flags() -> dict[str, bool | int]:
+    """Operator readiness: ``root_secrets_long_enough`` + ``short_root_secret_count``."""
+    short = short_root_secrets()
+    return {"root_secrets_long_enough": not short, "short_root_secret_count": len(short)}
