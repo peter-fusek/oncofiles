@@ -5073,20 +5073,12 @@ def _readiness_caller_is_operator(request: Request) -> bool:
         if hmac.compare_digest(token.encode(), MCP_BEARER_TOKEN.encode()):
             return True
 
-    # Dashboard session cookie path. A same-origin `fetch('/readiness')`
-    # sends the cookie automatically (default credentials).
-    cookie_header = request.headers.get("cookie", "")
-    if cookie_header:
-        for pair in cookie_header.split(";"):
-            if "=" not in pair:
-                continue
-            cname, _, cvalue = pair.strip().partition("=")
-            if cname != "oncofiles_session":
-                continue
-            from urllib.parse import unquote as _urlunquote
-
-            email = _verify_session_token(_urlunquote(cvalue.strip()))
-            return _is_admin_email(email)
+    # Dashboard session: the one reader (#1618), so /readiness never parses
+    # the cookie header itself. A same-origin `fetch('/readiness')` sends the
+    # cookie automatically.
+    token = _dashboard_session_token(request)
+    if token:
+        return _is_admin_email(_verify_session_token(token, log=False))
     return False
 
 
@@ -5485,16 +5477,19 @@ async def status(request: Request) -> JSONResponse:
             except Exception:
                 logger.warning("Failed to load Google services status for %s", patient_id)
 
-        # Memory
-        rusage = resource.getrusage(resource.RUSAGE_SELF)
-        if sys.platform == "darwin":
-            rss_mb = rusage.ru_maxrss / (1024 * 1024)
-        else:
-            rss_mb = rusage.ru_maxrss / 1024
-
-        # Uptime
-        started_at = lifespan_ctx.get("started_at")
-        uptime_s = int((datetime.now(UTC) - started_at).total_seconds()) if started_at else None
+        # Memory and uptime: operator or admin only (#1618, like /readiness);
+        # a caregiver gets null, so the numbers never help time load.
+        rss_mb: float | None = None
+        uptime_s: int | None = None
+        if _require_admin(request) is None:
+            rusage = resource.getrusage(resource.RUSAGE_SELF)
+            if sys.platform == "darwin":
+                rss_mb = round(rusage.ru_maxrss / (1024 * 1024), 1)
+            else:
+                rss_mb = round(rusage.ru_maxrss / 1024, 1)
+            started_at = lifespan_ctx.get("started_at")
+            if started_at:
+                uptime_s = int((datetime.now(UTC) - started_at).total_seconds())
 
         return JSONResponse(
             {
@@ -5506,7 +5501,7 @@ async def status(request: Request) -> JSONResponse:
                 "document_health": doc_health,
                 "google_services": google_services,
                 "service_sync_times": await _get_service_sync_times_async(db, patient_id),
-                "memory_rss_mb": round(rss_mb, 1),
+                "memory_rss_mb": rss_mb,
                 "sync_7d": {
                     "total": sync_stats.get("total_syncs", 0),
                     "successful": sync_stats.get("successful", 0),
@@ -5728,26 +5723,24 @@ def _parse_session_token(token: str) -> tuple[str, int, str, str, str] | None:
 
     Returns ``(email, expiry, tid, sig, sep)`` on a structurally-valid token
     (no HMAC verification, no expiry check) or ``None`` when unparseable.
-    A 3-part legacy token returns ``tid=""``. ``sep`` is the separator
-    actually used (current ``|`` or legacy ``.``) so signature
-    re-construction stays consistent.
+    Only the four-part ``|`` format of #510 is accepted (#1618): the legacy
+    three-part and ``.``-separated tokens had no revocation handle and were
+    invalidated by the #502 key rotation, so their branch is gone. ``sep`` is
+    kept in the result for the callers that rebuild the signed payload.
     """
-    if not token:
+    if not token or "|" not in token:
         return None
-    sep = "|" if "|" in token else "."
-    parts = token.rsplit(sep, 3)
-    if len(parts) == 4:
-        email, expiry_str, tid, sig = parts
-    elif len(parts) == 3:
-        email, expiry_str, sig = parts
-        tid = ""
-    else:
+    parts = token.rsplit("|", 3)
+    if len(parts) != 4:
+        return None
+    email, expiry_str, tid, sig = parts
+    if not email or not tid or not sig:
         return None
     try:
         expiry = int(expiry_str)
     except ValueError:
         return None
-    return email, expiry, tid, sig, sep
+    return email, expiry, tid, sig, "|"
 
 
 _TID_SUB_SEP = "~"
@@ -5789,10 +5782,8 @@ def _session_cookie(request: Request) -> str:
 def _verify_session_token(token: str, *, log: bool = True) -> str | None:
     """Verify a session token. Returns email if valid, None otherwise.
 
-    Accepts both 4-part (email|expiry|tid|sig, current) and 3-part legacy
-    formats. Legacy 3-part tokens cannot be revoked — they predate #510
-    and were already invalidated by the #502 key rotation, so any still
-    in circulation are stale.
+    Only the four-part ``email|expiry|tid|sig`` format (#510); see
+    ``_parse_session_token``.
     """
     if not MCP_BEARER_TOKEN:
         return None
@@ -5805,13 +5796,13 @@ def _verify_session_token(token: str, *, log: bool = True) -> str | None:
             logger.warning("Session token expired for %s", email)
         return None
     key = dashboard_session_key(MCP_BEARER_TOKEN)
-    signed_payload = f"{email}{sep}{expiry}{sep}{tid}" if tid else f"{email}{sep}{expiry}"
+    signed_payload = f"{email}{sep}{expiry}{sep}{tid}"
     expected = hmac.new(key, signed_payload.encode(), hashlib.sha256).hexdigest()[:32]
     if not hmac.compare_digest(sig, expected):
         if log:
             logger.warning("Session token signature mismatch for %s", email)
         return None
-    if tid and session_revocation.is_revoked(tid):
+    if session_revocation.is_revoked(tid):
         if log:
             logger.info("Session token rejected (revoked) for %s", email)
         return None

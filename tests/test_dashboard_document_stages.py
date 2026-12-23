@@ -497,6 +497,20 @@ async def test_status_counts_curated_names(two_patients):
     }  # fmt: skip
 
 
+async def test_status_memory_and_uptime_only_for_operator_or_admin(two_patients):
+    """#1618: a caregiver's /status has no memory or uptime figures."""
+    db = two_patients
+    with _caller(A_EMAIL):
+        body = _body(await server.status(_request(db)))
+    assert body["memory_rss_mb"] is None and body["uptime_s"] is None
+    with _caller(A_EMAIL, admin=True):
+        body = _body(await server.status(_request(db)))
+    assert isinstance(body["memory_rss_mb"], float)
+    with _caller(None, bearer=True):
+        body = _body(await server.status(_request(db)))
+    assert isinstance(body["memory_rss_mb"], float)
+
+
 # ── GET /api/activity ─────────────────────────────────────────────────────
 
 
