@@ -120,7 +120,29 @@ _COMPUTED_CODES = {
     ("hygiene.py", "_audit_drive_error_code(exc)"),
     ("hygiene.py", "abort.code"),  # _RepairListingError carries an AUDIT_* code
     ("hygiene.py", "AUDIT_PERMISSION_DENIED"),
+    # upload_document: a dashboard_upload.check_file refusal code
+    # (test_upload_check_file_codes_are_reasons)
+    ("documents.py", "checked"),
 }
+
+
+def test_upload_check_file_codes_are_reasons():
+    import ast as _ast
+
+    from oncofiles import dashboard_upload
+
+    tree = _ast.parse((SRC / "dashboard_upload.py").read_text())
+    fn = next(n for n in tree.body if isinstance(n, _ast.FunctionDef) and n.name == "check_file")
+    codes = {
+        n.value.value
+        for n in _ast.walk(fn)
+        if isinstance(n, _ast.Return)
+        and isinstance(n.value, _ast.Constant)
+        and isinstance(n.value.value, str)
+    }
+    codes.add(dashboard_upload.GENOTYPE_REFUSED)
+    assert codes and codes <= set(REASONS), codes - set(REASONS)
+
 
 # A call of a helper whose result is always a REASONS code (checked below):
 # module -> helper function names.

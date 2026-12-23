@@ -308,6 +308,10 @@ REASONS: dict[str, ErrorCode] = {
     "invalid_folder_id": E.INVALID_PARAMETER,
     "not_a_folder": E.INVALID_PARAMETER,
     "file_too_large": E.INVALID_PARAMETER,
+    # upload_document (#1618): the dashboard upload's type and content checks
+    "type_not_allowed": E.INVALID_PARAMETER,
+    "empty_file": E.INVALID_PARAMETER,
+    "content_mismatch": E.INVALID_PARAMETER,
     # view_document: refused on the stored size / type, before any download
     "document_too_large": E.PRECONDITION_FAILED,
     "document_type_not_viewable": E.PRECONDITION_FAILED,

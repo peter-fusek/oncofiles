@@ -639,7 +639,7 @@ async def test_upload_document_files_api_error(db: Database):
     ctx = _mock_ctx(db, mock_files)
     ctx.info = AsyncMock()
 
-    content = base64.b64encode(b"fake pdf content").decode()
+    content = base64.b64encode(b"%PDF-1.4 fake pdf content").decode()
     result = json.loads(await upload_document(ctx, content=content, filename="test.pdf"))
     assert "error" in result
     assert result["error"] == "upload_failed"
@@ -690,7 +690,7 @@ async def test_upload_document_auto_syncs_to_gdrive(db: Database):
         "oncofiles.tools.documents.ensure_folder_structure",
         return_value={"other": "other_folder_id"},
     ):
-        content = base64.b64encode(b"fake pdf content").decode()
+        content = base64.b64encode(b"%PDF-1.4 fake pdf content").decode()
         result = json.loads(
             await upload_document(ctx, content=content, filename="20260301_test.pdf")
         )
@@ -722,7 +722,7 @@ async def test_upload_document_gdrive_failure_nonfatal(db: Database):
         "oncofiles.tools.documents.ensure_folder_structure",
         return_value={"other": "other_folder_id"},
     ):
-        content = base64.b64encode(b"fake pdf content").decode()
+        content = base64.b64encode(b"%PDF-1.4 fake pdf content").decode()
         result = json.loads(
             await upload_document(ctx, content=content, filename="20260301_test.pdf")
         )
@@ -769,3 +769,41 @@ async def test_update_document_category_not_found(db: Database):
     result = json.loads(await update_document_category(ctx, doc_id=9999, category="reference"))
     assert "error" in result
     assert result["error"] == "not_found"
+
+
+# ── #1618: upload_document uses the dashboard upload's checks ────────────
+
+
+@pytest.mark.parametrize(
+    "filename, data, code",
+    [
+        ("20270101_Synth.exe", b"MZ synthetic", "type_not_allowed"),
+        ("20270101_Synth.pdf", b"not a pdf at all", "content_mismatch"),
+        ("20270101_Synth.vcf", b"##fileformat=VCFv4.2", "raw_genotype_excluded"),
+        ("20270101_Synth.pdf", b"", "empty_file"),
+    ],
+)
+async def test_upload_document_refuses_like_the_dashboard(db: Database, filename, data, code):
+    import base64
+
+    from oncofiles.tools.documents import upload_document
+
+    mock_files = MagicMock()
+    ctx = _mock_ctx(db, mock_files)
+    ctx.info = AsyncMock()
+    content = base64.b64encode(data).decode()
+    result = json.loads(await upload_document(ctx, content=content, filename=filename))
+    assert result == {"error": code}
+    mock_files.upload.assert_not_called()
+
+
+def test_sanitize_filename_drops_format_chars_and_caps_length():
+    from oncofiles.files_api import FILENAME_MAX_CHARS, sanitize_filename
+
+    # a right-to-left override would show "report_fdp.exe" as "report_exe.pdf"
+    assert sanitize_filename("report_\u202efdp.exe") == "report_fdp.exe"
+    assert sanitize_filename("a\u200bb\u0085c.pdf") == "abc.pdf"
+    long = sanitize_filename("x" * 500 + ".pdf")
+    assert len(long) == FILENAME_MAX_CHARS and long.endswith(".pdf")
+    assert len(sanitize_filename("y" * 500)) == FILENAME_MAX_CHARS
+    assert sanitize_filename("20270101_Synth_Labs.pdf") == "20270101_Synth_Labs.pdf"

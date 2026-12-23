@@ -13,7 +13,7 @@ from fastmcp import Context
 
 from oncofiles.config import DOC_QUERY_LIMIT
 from oncofiles.filename_parser import parse_filename
-from oncofiles.files_api import drive_only_file_id, name_len, sanitize_filename
+from oncofiles.files_api import drive_only_file_id, name_len
 from oncofiles.gdrive_folders import (
     ensure_folder_structure,
     ensure_year_month_folder,
@@ -103,9 +103,18 @@ async def upload_document(
     # #508: sanitize at the upload boundary so DB rows, GDrive uploads, and the
     # parser all see the safe value. Never trust caller-supplied path-like
     # filenames downstream (../, leading dots, control chars, embedded /).
-    safe_filename = sanitize_filename(filename)
+    # #1618: the dashboard upload's checks (dashboard_upload.check_file, which
+    # sanitizes too): allowed extension, content matching it, raw genotype
+    # exports refused; the mime type comes from the extension, never from
+    # the caller.
+    from oncofiles.dashboard_upload import check_file
+
+    checked = check_file(filename, file_bytes)
+    if isinstance(checked, str):
+        return json.dumps({"error": checked})
+    safe_filename, mime_type = checked
     if safe_filename != filename:
-        await ctx.info(f"Sanitized upload filename: {filename!r} -> {safe_filename!r}")
+        await ctx.info("Sanitized upload filename")
     filename = safe_filename
 
     db = _get_db(ctx)

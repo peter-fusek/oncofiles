@@ -224,13 +224,14 @@ def test_upload_document_sanitizes_filename_at_entry():
     from oncofiles.tools.documents import upload_document
 
     source = inspect.getsource(upload_document)
-    # The sanitizer must be called on the caller-supplied `filename`.
-    assert "sanitize_filename(filename)" in source, (
+    # The sanitizer (since #1618 inside dashboard_upload.check_file, which
+    # calls sanitize_filename) must run on the caller-supplied `filename`.
+    assert "check_file(filename, file_bytes)" in source, (
         "upload_document no longer sanitizes filename at entry — #508 regression"
     )
     # The reassignment must happen BEFORE the value is used downstream
     # (parse_filename, get_active_document_by_filename, Document(...)).
-    sanitize_idx = source.index("sanitize_filename(filename)")
+    sanitize_idx = source.index("check_file(filename, file_bytes)")
     parse_idx = source.index("parse_filename(filename")
     db_lookup_idx = source.index("get_active_document_by_filename(filename")
     assert sanitize_idx < parse_idx, "sanitize must precede parse_filename"
