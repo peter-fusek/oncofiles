@@ -12,7 +12,12 @@
 # build dkimpy's sdist).
 # Nothing is fetched at container start. No build-time secrets (#550).
 
-ARG PYTHON_IMAGE=python:3.12-slim-trixie
+# Pinned by digest (#1618): the tag alone can move under us between two builds.
+# The digest is the multi-arch index of python:3.12-slim-trixie on 2026-12-23.
+# Bump tag and digest together (Dependabot `docker`, or by hand:
+# `docker buildx imagetools inspect python:3.12-slim-trixie`); a stale pin
+# means missed Debian and CPython security updates, so do not let it age.
+ARG PYTHON_IMAGE=python:3.12-slim-trixie@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
 
 # ── build stage: compile the locked environment ──────────────────────────
 FROM ${PYTHON_IMAGE} AS build
