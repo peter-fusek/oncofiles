@@ -1551,3 +1551,59 @@ async def dashboard_view(db, patient_id: str, *, caregiver: bool) -> dict:
         "items": out,
         "trash": trash,
     }
+
+
+# ── origin of an approved file (#1618) ───────────────────────────────────
+
+ORIGIN_KIND = "quarantine_approved"
+
+
+def document_md5(doc) -> str:
+    """The content md5 a document row carries: the Drive md5, a held file's
+    md5 (``holding.md5``) or a curated mirror row's ``curated.source_md5``."""
+    if getattr(doc, "gdrive_md5", None):
+        return str(doc.gdrive_md5)
+    try:
+        meta = json.loads(doc.structured_metadata or "{}")
+    except (TypeError, ValueError):
+        return ""
+    if not isinstance(meta, dict):
+        return ""
+    for key, name in (("holding", "md5"), ("curated", "source_md5")):
+        part = meta.get(key)
+        if isinstance(part, dict) and isinstance(part.get(name), str) and part[name]:
+            return part[name]
+    return ""
+
+
+async def document_origin(db, patient_id: str, doc) -> dict | None:
+    """``{"kind", "reason", "approved_at"}`` when this document's content was
+    filed by approving a quarantined mail (#1618), else None.
+
+    Read time only, nothing stored: the document's md5 is matched against the
+    manifests of this patient's quarantine items that filed something
+    (``filed_count`` > 0; the row and its sealed manifest outlive the purge of
+    the encrypted files). ``reason`` is the item's refusal code
+    (``unknown_sender`` | ``auth_failed``). Never raises; an unreadable
+    manifest is skipped.
+    """
+    md5 = document_md5(doc)
+    if not md5:
+        return None
+    try:
+        items = await db.list_quarantine_filed_items(patient_id=patient_id)
+    except Exception as exc:
+        logger.warning("quarantine: origin lookup failed (%s)", type(exc).__name__)
+        return None
+    for item in items:
+        try:
+            files = unseal(item["files_enc"], patient_id, item["item_uuid"], "files")
+        except Exception:
+            continue
+        if any(isinstance(f, dict) and f.get("md5") == md5 for f in files or []):
+            return {
+                "kind": ORIGIN_KIND,
+                "reason": item.get("refusal_reason") or "",
+                "approved_at": item.get("decided_at") or "",
+            }
+    return None

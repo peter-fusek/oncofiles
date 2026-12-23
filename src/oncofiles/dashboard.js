@@ -9294,6 +9294,27 @@
       return p;
     }
 
+    // #1618: this file was filed by approving a mail from an unverified
+    // sender in the quarantine card. One plain line, codes from the server.
+    function buildOriginNote(data) {
+      var o = data && data.origin;
+      if (!o || o.kind !== 'quarantine_approved') return null;
+      var p = document.createElement('p');
+      p.className = 'doc-values-note doc-origin-note';
+      var day = typeof o.approved_at === 'string' ? o.approved_at.slice(0, 10) : '';
+      var forged = o.reason === 'auth_failed';
+      setI18n(p,
+        (forged
+          ? 'Súbor prišiel e-mailom, ktorý sa vydával za vašu adresu, ale nebol podpísaný vaším poskytovateľom pošty.'
+          : 'Súbor prišiel e-mailom od neovereného odosielateľa.')
+          + ' Do záznamov ste ho pridali schválením v karanténe' + (day ? ' (' + day + ')' : '') + '.',
+        (forged
+          ? 'This file came by an e-mail that claimed your address but was not signed by your mail provider.'
+          : 'This file came by e-mail from an unverified sender.')
+          + ' You added it by approving it in the quarantine' + (day ? ' (' + day + ')' : '') + '.');
+      return p;
+    }
+
     function buildExerciseBackLinks(data) {
       var list = (data && data.exercises) || [];
       if (!list.length || isSharedMode) return null;
@@ -10536,6 +10557,8 @@
       panel.appendChild(buildStepList(doc, data));
       var valuesNote = buildValuesNote(data);
       if (valuesNote) panel.appendChild(valuesNote);
+      var originNote = buildOriginNote(data);
+      if (originNote) panel.appendChild(originNote);
       var confirmBox = buildConfirmReview(doc);
       if (confirmBox) panel.appendChild(confirmBox);
       var exBox = buildExerciseBackLinks(data);

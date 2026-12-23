@@ -159,6 +159,18 @@ class InboundQuarantineMixin(DatabaseBase):
             rows = await cursor.fetchall()
         return [dict(r) for r in rows]
 
+    async def list_quarantine_filed_items(self, *, patient_id: str, limit: int = 500) -> list[dict]:
+        """Items of ``patient_id`` with at least one file filed (#1618: the
+        origin mark of a document approved from the quarantine), any state."""
+        async with self.db.execute(
+            f"""SELECT {_COLS} FROM inbound_quarantine
+                WHERE patient_id = ? AND filed_count > 0
+                ORDER BY id DESC LIMIT ?""",
+            (patient_id, int(limit)),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [dict(r) for r in rows]
+
     async def count_quarantine_pending(self, *, patient_id: str) -> int:
         async with self.db.execute(
             "SELECT COUNT(*) FROM inbound_quarantine WHERE patient_id = ? AND state = 'pending'",

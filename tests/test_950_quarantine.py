@@ -1053,3 +1053,41 @@ async def test_notice_is_text_plain_only(idb, drive, monkeypatch):
     src = Path(inbound_quarantine.__file__).read_text()
     call = src[src.index("ok = await mailer.send_mail(") :]
     assert "html=" not in call[: call.index(")\n")]
+
+
+# ── #1618: an approved file keeps its origin (read time) ──────────────────
+
+
+class _Doc:
+    def __init__(self, md5="", meta=None):
+        self.gdrive_md5 = md5
+        self.structured_metadata = json.dumps(meta) if meta is not None else None
+
+
+async def test_an_approved_file_shows_its_quarantine_origin(idb, drive, mails):
+    approve, _reject = await _tokens(idb, mails)
+    csrf = csrf_of((await get_page(idb, approve)).body)
+    await post_link(idb, approve, csrf)
+    [item] = await rows(idb, "SELECT item_uuid, files_enc FROM inbound_quarantine")
+    [meta] = inbound_quarantine.unseal(item["files_enc"], PID, item["item_uuid"], "files")
+    for doc in (
+        _Doc(md5=meta["md5"]),
+        _Doc(meta={"curated": {"source_md5": meta["md5"]}}),
+        _Doc(meta={"holding": {"md5": meta["md5"]}}),
+    ):
+        origin = await inbound_quarantine.document_origin(idb, PID, doc)
+        assert origin["kind"] == "quarantine_approved"
+        assert origin["reason"] == "unknown_sender" and origin["approved_at"]
+    assert await inbound_quarantine.document_origin(idb, PID, _Doc(md5="0" * 32)) is None
+    assert await inbound_quarantine.document_origin(idb, PID, _Doc()) is None
+    # another patient never sees it
+    assert await inbound_quarantine.document_origin(idb, "other-pid", _Doc(md5=meta["md5"])) is None
+
+
+async def test_a_rejected_file_has_no_origin(idb, drive, mails):
+    _approve, reject = await _tokens(idb, mails)
+    csrf = csrf_of((await get_page(idb, reject)).body)
+    await post_link(idb, reject, csrf)
+    [item] = await rows(idb, "SELECT item_uuid, files_enc FROM inbound_quarantine")
+    [meta] = inbound_quarantine.unseal(item["files_enc"], PID, item["item_uuid"], "files")
+    assert await inbound_quarantine.document_origin(idb, PID, _Doc(md5=meta["md5"])) is None
