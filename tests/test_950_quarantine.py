@@ -392,6 +392,38 @@ async def test_expired_bad_and_wrong_csrf_get_one_neutral_answer(idb, drive, mai
     assert drive.files == []
 
 
+@pytest.mark.parametrize(
+    "headers, ok",
+    [
+        ({}, True),
+        ({"origin": "https://oncofiles.com"}, True),
+        # #1618: the page is no-referrer, so a real browser sends Origin: null
+        ({"origin": "null", "sec-fetch-site": "same-origin"}, True),
+        ({"origin": "null"}, False),
+        ({"origin": "null", "sec-fetch-site": "same-site"}, False),
+        ({"origin": "null", "sec-fetch-site": "cross-site"}, False),
+        ({"origin": "https://evil.example", "sec-fetch-site": "same-origin"}, False),
+        ({"origin": "https://zdravomat.sk"}, False),  # SK site not configured here
+    ],
+)
+async def test_decision_post_origin_rule(idb, drive, mails, headers, ok):
+    approve, _reject = await _tokens(idb, mails)
+    csrf = csrf_of((await get_page(idb, approve)).body)
+    done = await post_link(idb, approve, csrf, headers=headers)
+    assert (b"Approved" in done.body) is ok
+    assert len(drive.files) == (1 if ok else 0)
+
+
+async def test_decision_post_accepts_the_configured_sk_origin(idb, drive, mails, monkeypatch):
+    from oncofiles import config
+
+    monkeypatch.setattr(config, "SK_SITE_URL", "https://zdravomat.sk")
+    approve, _reject = await _tokens(idb, mails)
+    csrf = csrf_of((await get_page(idb, approve)).body)
+    done = await post_link(idb, approve, csrf, headers={"origin": "https://zdravomat.sk"})
+    assert b"Approved" in done.body
+
+
 async def test_tokens_are_random_hashed_and_bound(idb, drive, mails):
     approve, reject = await _tokens(idb, mails)
     assert len(approve) >= 43 and approve != reject  # 32 random bytes, url-safe
