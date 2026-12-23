@@ -2620,8 +2620,9 @@ It records a person's check of the value against the original (``document_detail
 or ``view_document`` shows the source page and the evidence line). Verified
 facts are kept on re-extraction and count in statistics. A corrected fact is
 already human-entered and is left as is. A fact an assistant entered
-(``method`` assistant) is never verified through an assistant: the answer
-is ``human_approval_required`` and nothing changes.
+(``method`` assistant) is never verified through an assistant, and neither
+is a fact that is not machine-verified (``verification`` unverified): the
+answer is ``human_approval_required`` and nothing changes.
 ```
 
 | Parameter | Type | Required | Default | Description |

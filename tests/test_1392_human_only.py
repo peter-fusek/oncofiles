@@ -276,3 +276,38 @@ async def test_unverify_of_an_assistant_entry_changes_nothing(db: Database):
 def test_both_review_tools_pass_the_human_only_flag(tool):
     src = inspect.getsource(getattr(fr, tool))
     assert "human_only=True" in src
+
+
+# ── #1618: an assistant confirms only a machine-verified fact ─────────────
+
+
+async def _rule_fact(db: Database, verification: str) -> int:
+    async with db.db.execute(
+        "INSERT INTO clinical_records (patient_id, record_type, source, param, value_num, "
+        "unit, occurred_at, verification, extracted_by) "
+        "VALUES (?, 'lab', 'curated', 'CEA', 4.2, 'ng/mL', '2027-05-03', ?, 'rules-v1')",
+        (await _pid(db), verification),
+    ) as cur:
+        new_id = cur.lastrowid
+    await db.db.commit()
+    return new_id
+
+
+async def _pid(db: Database) -> str:
+    async with db.db.execute("SELECT patient_id FROM patients ORDER BY rowid LIMIT 1") as cur:
+        return (await cur.fetchone())[0]
+
+
+async def test_verify_fact_refuses_an_unverified_fact(db: Database):
+    fact_id = await _rule_fact(db, "unverified")
+    answer = json.loads(await fr.verify_fact(_Ctx(db), fact_id))
+    assert answer["error"] == HUMAN_APPROVAL_REQUIRED
+    assert "machine-verified" in answer["detail"]
+    assert (await _state(db, fact_id))[0] == "unverified"
+
+
+async def test_verify_fact_confirms_a_machine_fact(db: Database):
+    fact_id = await _rule_fact(db, "machine")
+    answer = json.loads(await fr.verify_fact(_Ctx(db), fact_id))
+    assert "error" not in answer
+    assert (await _state(db, fact_id))[0] == "verified"
