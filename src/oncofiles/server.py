@@ -6939,6 +6939,11 @@ async def api_doc_detail(request: Request) -> JSONResponse:
             logger.warning("doc-detail: values state failed (%s)", type(exc).__name__)
             values_state = "none"
 
+        # #1618: a file approved from the quarantine keeps its origin (read time)
+        from oncofiles import inbound_quarantine
+
+        origin = await inbound_quarantine.document_origin(db, patient_id, doc)
+
         await _note_dashboard_usage(request, db, patient_id, "doc_detail_open")  # #709
         return JSONResponse(
             {
@@ -6964,6 +6969,7 @@ async def api_doc_detail(request: Request) -> JSONResponse:
                 "pages": pages,
                 "exercises": exercise_links,
                 "values_state": values_state,
+                "origin": origin,
             }
         )
     except Exception:
