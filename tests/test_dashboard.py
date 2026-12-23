@@ -750,6 +750,14 @@ def _make_cookie_request(cookie_value: str | None = None, auth_header: str | Non
     mock_headers = MagicMock()
     mock_headers.get = lambda key, default="": headers.get(key, default)
     request.headers = mock_headers
+    request.method = "GET"
+    # Starlette parses the Cookie header into request.cookies.
+    cookies = {}
+    for pair in (cookie_value or "").split(";"):
+        name, sep, value = pair.strip().partition("=")
+        if sep:
+            cookies[name] = value
+    request.cookies = cookies
     return request
 
 
@@ -860,7 +868,7 @@ def test_readiness_redacts_for_unauthenticated_caller_source():
         )._readiness_caller_is_operator
     )
     assert "MCP_BEARER_TOKEN" in helper_src
-    assert "oncofiles_session" in helper_src
+    assert "_dashboard_session_token(request)" in helper_src  # the one cookie reader
     assert "_is_admin_email" in helper_src
 
 

@@ -105,12 +105,9 @@ def test_revoking_one_tid_does_not_affect_other_sessions():
     assert _verify_session_token(b) == "bob@example.com"
 
 
-def test_legacy_3_part_token_still_verifies():
-    """Backward-compat — pre-#510 tokens issued before deploy still work
-    until natural expiry, but cannot be individually revoked. The #502 key
-    rotation already invalidated all in-circulation tokens at deploy time;
-    this test exercises the parser path, not a real-world scenario.
-    """
+def test_legacy_3_part_token_is_refused():
+    """#1618: the pre-#510 three-part format (no revocation handle) is no
+    longer accepted, even with a valid signature."""
     import hashlib
     import hmac as _hmac
 
@@ -118,12 +115,11 @@ def test_legacy_3_part_token_still_verifies():
 
     email = "legacy@example.com"
     expiry = str(int(time.time()) + 3600)
-    payload = f"{email}|{expiry}"
     key = dashboard_session_key("test-secret")
-    sig = _hmac.new(key, payload.encode(), hashlib.sha256).hexdigest()[:32]
-    legacy_token = f"{payload}|{sig}"
-
-    assert _verify_session_token(legacy_token) == email
+    for sep in ("|", "."):
+        payload = f"{email}{sep}{expiry}"
+        sig = _hmac.new(key, payload.encode(), hashlib.sha256).hexdigest()[:32]
+        assert _verify_session_token(f"{payload}{sep}{sig}") is None
 
 
 def test_is_revoked_returns_false_for_unknown_tid():
