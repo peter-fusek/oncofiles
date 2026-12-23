@@ -153,12 +153,20 @@ def _fact_view(row: dict | None) -> dict | None:
     return None if row is None else {k: row.get(k) for k in _FACT_KEYS}
 
 
-async def _run(ctx, tool: str, fact_id, patient_slug, action, *, human_only=False) -> str:
+async def _run(
+    ctx, tool: str, fact_id, patient_slug, action, *, human_only=False, machine_only=False
+) -> str:
     """Resolve the patient, run ``action(db, pid, agent)``, log the call.
 
     ``human_only`` (verify / correct, #1392): a fact an assistant entered
     (``fact_labels.is_assistant``) is never confirmed or corrected through an
     assistant; the answer is ``human_approval_required`` and nothing changes.
+
+    ``machine_only`` (verify, #1618, maintainer decision 2026-12-23): an
+    assistant may confirm only a fact the verifier already rated reliable
+    (verification ``machine``). An ``unverified`` fact (handwriting, a visit
+    transcript, an uncertain OCR line, the reasoning channel) answers
+    ``human_approval_required`` and nothing changes; a person confirms it.
     """
     started = time.monotonic()
     db = _get_db(ctx)
@@ -185,6 +193,21 @@ async def _run(ctx, tool: str, fact_id, patient_slug, action, *, human_only=Fals
                     "detail": (
                         "An assistant entered this record. An assistant cannot confirm or "
                         "correct it; it stays marked as entered by the assistant, not verified."
+                    ),
+                }
+            )
+        if machine_only and target is not None and target.get("verification") == "unverified":
+            await _log(ctx, db, pid=pid, tool=tool, inputs=inputs,
+                       outputs={"error": "human_approval_required"}, status="denied",
+                       started=started, channel=channel)  # fmt: skip
+            return json.dumps(
+                {
+                    "error": "human_approval_required",  # human_only.HUMAN_APPROVAL_REQUIRED
+                    "fact_id": fact_id,
+                    "detail": (
+                        "This value is not machine-verified (for example handwriting, a "
+                        "visit transcript or an uncertain reading). An assistant cannot "
+                        "confirm it; a person confirms it against the source page."
                     ),
                 }
             )
@@ -278,8 +301,9 @@ async def verify_fact(
     or ``view_document`` shows the source page and the evidence line). Verified
     facts are kept on re-extraction and count in statistics. A corrected fact is
     already human-entered and is left as is. A fact an assistant entered
-    (``method`` assistant) is never verified through an assistant: the answer
-    is ``human_approval_required`` and nothing changes.
+    (``method`` assistant) is never verified through an assistant, and neither
+    is a fact that is not machine-verified (``verification`` unverified): the
+    answer is ``human_approval_required`` and nothing changes.
 
     Args:
         fact_id: The fact's integer id (``id`` in fact_series / document_detail),
@@ -291,7 +315,9 @@ async def verify_fact(
     async def action(db, pid, agent):
         return await db.verify_fact(fact_id, patient_id=pid, agent_user=agent, note=note)
 
-    return await _run(ctx, "verify_fact", fact_id, patient_slug, action, human_only=True)
+    return await _run(
+        ctx, "verify_fact", fact_id, patient_slug, action, human_only=True, machine_only=True
+    )
 
 
 async def unverify_fact(
