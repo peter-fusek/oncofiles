@@ -118,7 +118,7 @@ async def test_upload_document_refuses_and_stores_nothing(db: Database, no_key):
     files = MagicMock()
     before = await db.count_documents(patient_id=PRIMARY_TEST_UUID)
 
-    content = base64.b64encode(b"synthetic pdf bytes").decode()
+    content = base64.b64encode(b"%PDF-1.4 synthetic pdf bytes").decode()
     result = json.loads(
         await upload_document(_ctx(db, files), content=content, filename="20270101_Synth.pdf")
     )
@@ -137,7 +137,7 @@ async def test_upload_document_unchanged_when_key_set(db: Database, with_key):
     )
     before = await db.count_documents(patient_id=PRIMARY_TEST_UUID)
 
-    content = base64.b64encode(b"synthetic pdf bytes").decode()
+    content = base64.b64encode(b"%PDF-1.4 synthetic pdf bytes").decode()
     result = json.loads(
         await upload_document(_ctx(db, files), content=content, filename="20270101_Synth.pdf")
     )
@@ -288,7 +288,7 @@ async def test_upload_document_refuses_when_flag_off_and_stores_nothing(
     files = MagicMock()
     before = await db.count_documents(patient_id=PRIMARY_TEST_UUID)
 
-    content = base64.b64encode(b"synthetic pdf bytes").decode()
+    content = base64.b64encode(b"%PDF-1.4 synthetic pdf bytes").decode()
     result = json.loads(
         await upload_document(_ctx(db, files), content=content, filename="20270101_Synth.pdf")
     )
@@ -310,7 +310,7 @@ async def test_upload_document_works_when_flag_on(db: Database, flag_on_with_key
     )
     before = await db.count_documents(patient_id=PRIMARY_TEST_UUID)
 
-    content = base64.b64encode(b"synthetic pdf bytes").decode()
+    content = base64.b64encode(b"%PDF-1.4 synthetic pdf bytes").decode()
     result = json.loads(
         await upload_document(_ctx(db, files), content=content, filename="20270101_Synth.pdf")
     )

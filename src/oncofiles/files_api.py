@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import mimetypes
 import re
+import unicodedata
 from pathlib import Path
 from typing import BinaryIO
 
@@ -17,6 +18,7 @@ logger = logging.getLogger(__name__)
 # Anthropic Files API rejects filenames with characters like ?, :, *, <, >, |, ".
 # iOS Notes ("Scanned 30 Mar 2026 at 11:27:28.pdf") and SK fax scanner outputs
 # ("_ POURICOVANIE FOL FAX?.png") routinely produce such names. See #477.
+FILENAME_MAX_CHARS = 200  # #1618
 _FORBIDDEN_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
 
 
@@ -35,10 +37,26 @@ def sanitize_filename(filename: str) -> str:
     """
     # Take basename only — both POSIX (/) and Windows (\) separators.
     name = filename.replace("\\", "/").rsplit("/", 1)[-1]
+    # #1618: drop Unicode format characters (bidi overrides, zero-width marks)
+    # and the C1 control characters, which can disguise a name. ASCII control
+    # characters are replaced by `_` below, as before.
+    name = "".join(
+        c
+        for c in name
+        if unicodedata.category(c) != "Cf"
+        and not (unicodedata.category(c) == "Cc" and ord(c) >= 0x80)
+    )
     # Replace forbidden characters with underscore, strip surrounding ws.
     name = _FORBIDDEN_FILENAME_CHARS.sub("_", name).strip()
     # Strip leading dots so `..`, `....pdf`, `.hidden` collapse safely.
     name = name.lstrip(".")
+    # #1618: cap the length, keeping a short extension.
+    if len(name) > FILENAME_MAX_CHARS:
+        stem, dot, ext = name.rpartition(".")
+        if dot and stem and len(ext) <= 10:
+            name = stem[: FILENAME_MAX_CHARS - len(ext) - 1].rstrip() + "." + ext
+        else:
+            name = name[:FILENAME_MAX_CHARS].rstrip()
     return name or "file"
 
 
