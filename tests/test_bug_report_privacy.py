@@ -50,6 +50,8 @@ class _Client:
 
 
 async def _call(private: bool, repo: str = "owner/private-bugs"):
+    server._bug_reports.clear()
+    server._bug_reports_global.clear()
     client = _Client(private)
     with (
         patch.object(server, "_check_dashboard_auth", return_value=None),
@@ -94,3 +96,62 @@ def test_dashboard_never_sends_patient_data(field):
     js = (Path(server.__file__).parent / "dashboard.js").read_text(encoding="utf-8")
     payload = js[js.index("var payload = {") : js.index("};", js.index("var payload = {"))]
     assert field not in payload
+
+
+async def test_answer_is_only_ok_without_a_link_into_the_repo():
+    server._bug_reports.clear()
+    server._bug_reports_global.clear()
+    resp, _client = await _call(private=True)
+    assert json.loads(resp.body) == {"ok": True}
+
+
+async def test_console_lines_lose_url_queries_and_fragments():
+    server._bug_reports.clear()
+    server._bug_reports_global.clear()
+    payload = dict(PAYLOAD)
+    payload["console_errors"] = (
+        "GET https://oncofiles.com/api/documents?patient_id=pid-secret-1 404\n"
+        "at /dashboard#doc=77&token=tok-secret-2:10"
+    )
+    req = MagicMock()
+    req.json = AsyncMock(return_value=payload)
+    client = _Client(True)
+    with (
+        patch.object(server, "_check_dashboard_auth", return_value=None),
+        patch("oncofiles.config.GITHUB_TOKEN", "t"),
+        patch("oncofiles.config.BUG_REPORT_REPO", "owner/private-bugs"),
+        patch("httpx.AsyncClient", lambda **kw: client),
+    ):
+        await server.api_bug_report(req)
+    text = json.dumps(next(c[2] for c in client.calls if c[0] == "POST"))
+    assert "pid-secret-1" not in text and "tok-secret-2" not in text
+    assert "/api/documents" in text and "/dashboard" in text
+
+
+def test_global_daily_cap_across_accounts():
+    server._bug_reports.clear()
+    server._bug_reports_global.clear()
+    for i in range(server.BUG_REPORTS_GLOBAL_PER_DAY):
+        assert server._bug_report_allowed(f"acct-{i}@example.test")
+    assert not server._bug_report_allowed("fresh-account@example.test")
+    server._bug_reports_global.clear()
+
+
+def test_dashboard_strips_url_queries_and_shows_no_issue_link():
+    from pathlib import Path
+
+    js = (Path(server.__file__).parent / "dashboard.js").read_text(encoding="utf-8")
+    assert "stripUrlQueries(Array.prototype.slice.call(arguments)" in js
+    assert "issue_url" not in js
+
+
+def test_query_strip_is_linear_and_capped():
+    import time
+
+    start = time.monotonic()
+    out = server._strip_url_queries("/" * 200_000 + "x")
+    assert time.monotonic() - start < 1.0
+    assert len(out) <= server.BUG_CONSOLE_INPUT_MAX
+    assert server._strip_url_queries("see (https://a.test/p?id=1) and /q#t=2 ok") == (
+        "see (https://a.test/p) and /q ok"
+    )

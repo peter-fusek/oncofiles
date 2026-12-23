@@ -12117,14 +12117,22 @@
       var screenshotB64 = '';
       var consoleErrors = [];
 
+      // #1618: a URL's query string or fragment may carry an id or token.
+      function stripUrlQueries(text) {
+        return String(text).slice(0, 4000).split(/([\s'"()]+)/).map(function(part) {
+          if (part.indexOf('/') < 0) return part;
+          var q = part.search(/[?#]/);
+          return q >= 0 ? part.slice(0, q) : part;
+        }).join('');
+      }
       var origError = console.error;
       console.error = function() {
-        consoleErrors.push(Array.prototype.slice.call(arguments).join(' '));
+        consoleErrors.push(stripUrlQueries(Array.prototype.slice.call(arguments).join(' ')));
         if (consoleErrors.length > 20) consoleErrors.shift();
         origError.apply(console, arguments);
       };
       window.addEventListener('error', function(e) {
-        consoleErrors.push(e.message + ' at ' + e.filename + ':' + e.lineno);
+        consoleErrors.push(stripUrlQueries(e.message + ' at ' + e.filename + ':' + e.lineno));
       });
 
       function collectPageState() {
@@ -12213,17 +12221,8 @@
         fetch('/api/bug-report', { method: 'POST', headers: headers, credentials: 'same-origin', body: JSON.stringify(payload) })
           .then(function(r) { return r.json(); })
           .then(function(data) {
-            if (data.ok && data.issue_url) {
-              statusEl.textContent = '';
-              statusEl.style.color = 'var(--green)';
-              statusEl.appendChild(document.createTextNode('Bug reported! '));
-              var link = document.createElement('a');
-              link.href = data.issue_url;
-              link.target = '_blank';
-              link.rel = 'noreferrer';
-              link.style.color = 'var(--accent)';
-              link.textContent = 'View issue';
-              statusEl.appendChild(link);
+            if (data.ok) {
+              showStatus('Bug reported. Thank you!', 'var(--green)');
               submitBtn.textContent = 'Done';
             } else {
               showStatus('Error: ' + (data.error || 'Unknown error'), 'var(--red)');

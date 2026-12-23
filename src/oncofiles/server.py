@@ -7375,22 +7375,47 @@ async def api_cost_leaderboard(request: Request) -> JSONResponse:
 
 
 BUG_REPORTS_PER_DAY = 5
+BUG_REPORTS_GLOBAL_PER_DAY = 30
 _bug_reports: dict[str, list[float]] = {}
+_bug_reports_global: list[float] = []
 
 
 def _bug_report_allowed(reporter: str) -> bool:
-    """At most ``BUG_REPORTS_PER_DAY`` reports per account in 24 h (memory)."""
+    """At most ``BUG_REPORTS_PER_DAY`` reports per account and
+    ``BUG_REPORTS_GLOBAL_PER_DAY`` in all within 24 h (memory, #1618): many
+    accounts together cannot fill the private repository either."""
     from oncofiles.secrets_keys import caller_email_hash
 
     key = caller_email_hash(reporter) or reporter
     now = time.time()
     recent = [t for t in _bug_reports.get(key, []) if now - t < 86_400]
-    if len(recent) >= BUG_REPORTS_PER_DAY:
-        _bug_reports[key] = recent
+    _bug_reports_global[:] = [t for t in _bug_reports_global if now - t < 86_400]
+    _bug_reports[key] = recent
+    if len(recent) >= BUG_REPORTS_PER_DAY or len(_bug_reports_global) >= BUG_REPORTS_GLOBAL_PER_DAY:
         return False
     recent.append(now)
-    _bug_reports[key] = recent
+    _bug_reports_global.append(now)
     return True
+
+
+_URL_TOKEN_SPLIT_RE = re.compile(r"""([\s'"()]+)""")
+BUG_CONSOLE_INPUT_MAX = 4000
+
+
+def _strip_url_queries(text: str) -> str:
+    """Drop the query string and fragment of every URL or path in console
+    lines (#1618): they may carry a patient id, slug or token. Linear: the
+    text is cut first, then split on whitespace, quotes and brackets, and a
+    token holding a ``/`` is cut at its first ``?`` or ``#``."""
+    parts = _URL_TOKEN_SPLIT_RE.split(text[:BUG_CONSOLE_INPUT_MAX])
+    out = []
+    for part in parts:
+        if "/" in part:
+            cut = min((i for i in (part.find("?"), part.find("#")) if i >= 0), default=-1)
+            if cut >= 0:
+                part = part[:cut]
+        out.append(part)
+    return "".join(out)
 
 
 def _bug_text(value, limit: int) -> str:
@@ -7436,7 +7461,7 @@ async def api_bug_report(request: Request) -> JSONResponse:
         page_path = _bug_text(urlsplit(str(body.get("page_url", ""))).path, 200)
         page_section = _bug_text(body.get("page_section", ""), 80)
         user_agent = _bug_text(body.get("user_agent", ""), 100)
-        console_errors = _bug_text(body.get("console_errors", ""), 1000)
+        console_errors = _bug_text(_strip_url_queries(str(body.get("console_errors", ""))), 1000)
         # Deliberately ignored: body["screenshot"], body["page_state"] (patient data).
 
         def _esc(s: str) -> str:
@@ -7484,11 +7509,11 @@ _No screenshot or page data is attached: the dashboard shows patient documents._
                       "labels": ["bug", "dashboard"]},
             )  # fmt: skip
         if resp.status_code == 201:
-            issue_url = resp.json().get("html_url", "")
-            logger.info("Bug report created: %s", issue_url)
-            return JSONResponse({"ok": True, "issue_url": issue_url})
-        logger.error("GitHub issue creation failed: %d %s", resp.status_code, resp.text[:200])
-        return JSONResponse({"error": f"GitHub API error: {resp.status_code}"}, status_code=502)
+            # The reporter gets no link into the private repository (#1618).
+            logger.info("Bug report created")
+            return JSONResponse({"ok": True})
+        logger.error("GitHub issue creation failed: status=%d", resp.status_code)
+        return JSONResponse({"error": "github_failed"}, status_code=502)
     except Exception:
         logger.exception("Bug report endpoint error")
         return JSONResponse({"error": "internal error"}, status_code=500)
