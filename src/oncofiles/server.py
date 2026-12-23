@@ -288,11 +288,11 @@ def _warn_bearer_bound_secrets() -> None:
         pass
     # #1618: a root secret shorter than the minimum is reported, never refused
     # (a refusal would take production down on a deploy); env names only.
-    for env in _sk.short_root_secrets():
+    for env in _sk.short_root_env_names():
         logger.error(
             "%s is shorter than %d characters: replace it with a longer random value (#1618)",
             env,
-            _sk.MIN_ROOT_SECRET_CHARS,
+            _sk.ROOT_VALUE_MIN_CHARS,
         )
 
 
@@ -5134,7 +5134,7 @@ async def readiness(request: Request) -> JSONResponse:
         # bearer_rotation_ready (booleans only, never on /health)
         from oncofiles import secrets_keys as _sk
 
-        result["secrets"] = {**_sk.bearer_derived_flags(), **_sk.root_secret_flags()}
+        result["secrets"] = {**_sk.bearer_derived_flags(), **_sk.root_value_flags()}
         # #552: full detail for structural credential failures. Operator-only,
         # so patient IDs are safe here (unlike /health, which gets counts only).
         if _hard_auth_failures:

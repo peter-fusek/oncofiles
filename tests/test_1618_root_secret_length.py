@@ -8,13 +8,13 @@ import pytest
 
 from oncofiles import config, secret_check, secrets_keys
 
-LONG = "x" * secrets_keys.MIN_ROOT_SECRET_CHARS
+LONG = "x" * secrets_keys.ROOT_VALUE_MIN_CHARS
 SHORT = "short-synthetic-value"
 
 
 @pytest.fixture
 def clean_env(monkeypatch):
-    for env in secrets_keys.ROOT_SECRET_ENVS:
+    for env in secrets_keys.ROOT_ENV_NAMES:
         if env != "MCP_BEARER_TOKEN":
             monkeypatch.delenv(env, raising=False)
     monkeypatch.setattr(config, "MCP_BEARER_TOKEN", LONG)
@@ -24,10 +24,10 @@ def clean_env(monkeypatch):
 def test_long_or_unset_secrets_pass(clean_env):
     clean_env.setenv("HOLDING_STORE_SECRET", LONG)
     clean_env.setenv("INBOUND_ADDRESS_SECRET", "hex:" + "ab" * 32)
-    assert secrets_keys.short_root_secrets() == []
-    assert secrets_keys.root_secret_flags() == {
-        "root_secrets_long_enough": True,
-        "short_root_secret_count": 0,
+    assert secrets_keys.short_root_env_names() == []
+    assert secrets_keys.root_value_flags() == {
+        "root_values_long_enough": True,
+        "short_root_value_count": 0,
     }
 
 
@@ -35,15 +35,15 @@ def test_short_secrets_are_named(clean_env):
     clean_env.setattr(config, "MCP_BEARER_TOKEN", SHORT)
     clean_env.setenv("HOLDING_STORE_SECRET", SHORT)
     clean_env.setenv("DASHBOARD_SESSION_SECRET", SHORT)
-    short = secrets_keys.short_root_secrets()
+    short = secrets_keys.short_root_env_names()
     assert set(short) == {"MCP_BEARER_TOKEN", "HOLDING_STORE_SECRET", "DASHBOARD_SESSION_SECRET"}
-    flags = secrets_keys.root_secret_flags()
-    assert flags == {"root_secrets_long_enough": False, "short_root_secret_count": 3}
+    flags = secrets_keys.root_value_flags()
+    assert flags == {"root_values_long_enough": False, "short_root_value_count": 3}
 
 
 def test_every_bearer_derived_env_is_a_root_secret():
     for spec in secrets_keys.BEARER_DERIVED_KEYS:
-        assert spec.env in secrets_keys.ROOT_SECRET_ENVS
+        assert spec.env in secrets_keys.ROOT_ENV_NAMES
 
 
 def test_startup_logs_env_names_only(clean_env, caplog):
@@ -60,8 +60,8 @@ def test_startup_logs_env_names_only(clean_env, caplog):
 def test_secret_check_reports_names_only(clean_env):
     clean_env.setenv("SIGNAL_SECRET", SHORT)
     out = secret_check.report()
-    assert out["short_root_secrets"] == ["SIGNAL_SECRET"]
-    assert out["root_secrets_long_enough"] is False
+    assert out["short_root_env_names"] == ["SIGNAL_SECRET"]
+    assert out["root_values_long_enough"] is False
     assert SHORT not in str(out)
 
 
@@ -70,4 +70,4 @@ def test_readiness_carries_the_flags():
 
     from oncofiles import server
 
-    assert "root_secret_flags()" in inspect.getsource(server.readiness)
+    assert "root_value_flags()" in inspect.getsource(server.readiness)
