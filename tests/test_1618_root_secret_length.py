@@ -71,3 +71,19 @@ def test_readiness_carries_the_flags():
     from oncofiles import server
 
     assert "root_value_flags()" in inspect.getsource(server.readiness)
+
+
+def test_root_env_names_match_the_env_constants():
+    expected = {
+        "MCP_BEARER_TOKEN",
+        "INBOUND_BREVO_TOKEN",
+        "INBOUND_MIME_HMAC_SECRET",
+        secrets_keys.HOLDING_STORE_SECRET_ENV,
+        secrets_keys.INBOUND_JOBS_SECRET_ENV,
+        secrets_keys.SIGNAL_SECRET_ENV,
+        secrets_keys.CHAT_HISTORY_SECRET_ENV,
+        secrets_keys.BUILDER_KEY_SECRET_ENV,
+        *(k.env for k in secrets_keys.BEARER_DERIVED_KEYS),
+    }
+    assert set(secrets_keys.ROOT_ENV_NAMES) == expected
+    assert len(secrets_keys.ROOT_ENV_NAMES) == len(expected)

@@ -738,16 +738,23 @@ def health_fact_step_up_key() -> bytes:
 # startup (one ERROR per short env, names only) and reported on operator
 # readiness as booleans and a count; never a value or a length.
 ROOT_VALUE_MIN_CHARS = 32
+# Plain literals on purpose: CodeQL treats a read of a variable named like a
+# secret as sensitive data, and these names are logged (a test keeps them
+# equal to the *_ENV constants).
 ROOT_ENV_NAMES: tuple[str, ...] = (
     "MCP_BEARER_TOKEN",
-    HOLDING_STORE_SECRET_ENV,
-    INBOUND_JOBS_SECRET_ENV,
+    "HOLDING_STORE_SECRET",
+    "INBOUND_JOBS_SECRET",
     "INBOUND_BREVO_TOKEN",
     "INBOUND_MIME_HMAC_SECRET",
-    SIGNAL_SECRET_ENV,
-    CHAT_HISTORY_SECRET_ENV,
-    BUILDER_KEY_SECRET_ENV,
-    *(k.env for k in BEARER_DERIVED_KEYS),
+    "SIGNAL_SECRET",
+    "CHAT_HISTORY_SECRET",
+    "BUILDER_KEY_SECRET",
+    "INBOUND_ADDRESS_SECRET",
+    "AUDIT_EMAIL_HASH_SECRET",
+    "DASHBOARD_SESSION_SECRET",
+    "OAUTH_STATE_SECRET",
+    "MCP_CONSENT_SECRET",
 )
 
 
