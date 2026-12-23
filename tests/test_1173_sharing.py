@@ -688,6 +688,33 @@ async def test_viewer_reads_the_allowed_routes(sdb, sent):
         assert detail.status_code == 200
 
 
+async def test_viewer_never_sees_a_quarantine_origin(sdb, sent):
+    """#1618: the origin mark is caregiver-only, like the quarantine card."""
+    from oncofiles import inbound_quarantine
+
+    await _invite_and_accept(sdb)
+    called = []
+
+    async def _origin(*a, **k):
+        called.append(1)
+        return {"kind": "quarantine_approved", "reason": "unknown_sender", "approved_at": "x"}
+
+    with _caller(VIEWER), patch.object(inbound_quarantine, "document_origin", _origin):
+        docs = await server.api_documents(_request(sdb, "share-a"))
+        doc_id = _body(docs)["documents"][0]["id"]
+        detail = await server.api_doc_detail(
+            _request(sdb, "share-a", path_params={"doc_id": str(doc_id)})
+        )
+    assert detail.status_code == 200
+    assert _body(detail)["origin"] is None and called == []
+    # the owner (caregiver) does get it
+    with _caller(OWNER), patch.object(inbound_quarantine, "document_origin", _origin):
+        detail = await server.api_doc_detail(
+            _request(sdb, "share-a", path_params={"doc_id": str(doc_id)})
+        )
+    assert _body(detail)["origin"]["kind"] == "quarantine_approved"
+
+
 async def test_stranger_and_revoked_viewer_read_nothing(sdb, sent):
     mid = await _invite_and_accept(sdb)
     with _caller(STRANGER):
