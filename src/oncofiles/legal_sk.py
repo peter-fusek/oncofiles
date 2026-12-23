@@ -14,7 +14,7 @@ TERMS_TITLE = "Podmienky používania"
 
 PRIVACY_BODY = """
 <p class="meta">Účinné od: 25. marca 2026 · Naposledy aktualizované: 21. decembra 2026 ·
-Verzia súhlasu 2026-12-22</p>
+Verzia súhlasu 2026-12-23</p>
 
 <p>Zdravomat (slovenská verzia služby Oncofiles) prevádzkuje spoločnosť
 <strong>Instarea s.r.o.</strong> („my“). Tieto zásady opisujú, ako Zdravomat
@@ -192,6 +192,11 @@ pacienta a e-mailovou adresou opatrovateľa, nikdy nie s menom pacienta. Neposie
 zdravotné dokumenty ani hodnoty. Poskytovateľ môže do našich e-mailov pridať sledovací pixel
 a presmerovať ich odkazy cez vlastné servery, aby počítal otvorenia a kliknutia; vlastné
 sledovanie nepridávame. Ak naše e-maily nechcete, odpovedzte na ktorýkoľvek z nich.</li>
+<li><strong>GitHub</strong> (USA) — len keď z prehľadu pošlete hlásenie chyby: váš popis,
+cesta stránky (bez parametrov), názov prehliadača a technické riadky chýb (bez parametrov webových
+adries) sa uložia ako záznam v našom súkromnom repozitári na GitHube, ktorý číta len správca.
+Neposielajú sa žiadne dokumenty, hodnoty, snímky obrazovky, mená pacientov ani e-mailové adresy;
+do popisu prosím nepíšte zdravotné údaje.</li>
 <li><strong>Google Analytics</strong> — len na našich verejných stránkach (úvodná stránka
 a demo) a len potom, čo v lište cookies prijmete analytické cookies. Meria návštevy (zobrazené
 stránky, približnú polohu, zariadenie, odkiaľ ste prišli). Aplikácia po prihlásení Google
@@ -290,7 +295,7 @@ Services User Data Policy</a> vrátane požiadaviek Limited Use.</p>
 
 TERMS_BODY = """
 <p class="meta">Účinné od: 25. marca 2026 · Naposledy aktualizované: 3. decembra 2026 ·
-Verzia súhlasu 2026-12-22</p>
+Verzia súhlasu 2026-12-23</p>
 
 <p>Tieto podmienky upravujú používanie služby Zdravomat
 (<a href="https://zdravomat.sk">zdravomat.sk</a>), slovenskej verzie služby Oncofiles

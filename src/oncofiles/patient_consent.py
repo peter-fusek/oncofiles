@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
-CONSENT_VERSION = "2026-12-22"  # #1582: a local model may help tidy a saved health fact
+CONSENT_VERSION = "2026-12-23"  # #1618: dashboard bug reports are stored on GitHub
 
 # ``patient_consents.kind`` (migration 097): ``wizard`` = the #857 checkbox,
 # ``by_sending`` = consent by sending documents to welcome@ (#950 phase 2,

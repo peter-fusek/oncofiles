@@ -3021,7 +3021,7 @@ async def privacy_policy(request: Request) -> HTMLResponse:
             path="/privacy",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 21, 2026 ·
-Consent version 2026-12-22</p>
+Consent version 2026-12-23</p>
 
 <p>Oncofiles is operated by <strong>Instarea s.r.o.</strong> ("we", "us").
 This policy describes how Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>)
@@ -3199,6 +3199,11 @@ e-mail address, never the patient's name. No medical documents or values are sen
 may add a tracking pixel to our e-mails and rewrite their links through its own servers to count
 opens and clicks; we do not add tracking of our own. If you do not want our e-mails, reply to any
 of them.</li>
+<li><strong>GitHub</strong> (USA) — only when you send a bug report from the dashboard: your
+description, the page path (without its parameters), the browser name and technical error lines
+(without web address parameters) are stored as an issue in our private GitHub repository, which
+only the maintainer can read. No documents, values, screenshots, patient names or e-mail
+addresses are sent; please do not write health data into the description.</li>
 <li><strong>Google Analytics</strong> — only on our public web pages (home page and demo), and
 only after you accept analytics cookies in the cookie banner. It measures visits (pages viewed,
 approximate location, device, where you came from). The logged-in app does not load Google
@@ -3312,7 +3317,7 @@ async def terms_of_service(request: Request) -> HTMLResponse:
             path="/terms",
             body_html="""
 <p class="meta">Effective: March 25, 2026 · Last updated: December 3, 2026 ·
-Consent version 2026-12-22</p>
+Consent version 2026-12-23</p>
 
 <p>These terms govern your use of Oncofiles (<a href="https://oncofiles.com">oncofiles.com</a>),
 operated by <strong>Instarea s.r.o.</strong> ("we", "us").</p>

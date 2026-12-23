@@ -7037,7 +7037,7 @@
 
     // #857: version of the privacy + terms text the consent checkbox refers to.
     // Must equal oncofiles.patient_consent.CONSENT_VERSION (a test keeps them equal).
-    var CONSENT_VERSION = '2026-12-22';  // #1582: a local model may help tidy a saved health fact
+    var CONSENT_VERSION = '2026-12-23';  // #1618: dashboard bug reports are stored on GitHub
 
     async function wizardStep1Submit() {
       var btn = document.getElementById('wiz-create-btn');
