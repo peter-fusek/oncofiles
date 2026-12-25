@@ -411,19 +411,29 @@ _STYLE = (
     "table{border-collapse:collapse;width:100%;font-size:.9rem;background:#fff}"
     "th,td{border-bottom:1px solid #e2e8f0;padding:.35rem .5rem;text-align:left;"
     "vertical-align:top}th{color:#475569;font-weight:600}.wrap{overflow-x:auto}"
-    ".muted{color:#64748b;font-size:.85rem}"
+    ".muted{color:#64748b;font-size:.85rem}.nw{white-space:nowrap}"
+    # U-074: on a phone each row is one block (date + item, value, source)
+    "@media (max-width:600px){table,tbody,tr,td{display:block;width:auto}"
+    "thead{display:none}tr{border-bottom:1px solid #e2e8f0;padding:.4rem 0}"
+    "td{border:0;padding:.05rem .25rem}"
+    'td[data-label]::before{content:attr(data-label) ": ";color:#64748b}}'
     "@media (prefers-color-scheme:dark){body{background:#0b1220;color:#e2e8f0}"
-    "table{background:#111a2e}th,td{border-color:#1e293b}.note{background:#0c2a43}}"
+    "table{background:#111a2e}th,td,tr{border-color:#1e293b}.note{background:#0c2a43}}"
 )
+
+# the brand of each language (the page carries no link, only this name)
+_BRAND = {"sk": "Zdravomat", "en": "Oncofiles"}
 
 _T = {
     "title": ("Zdieľané zdravotné záznamy", "Shared health records"),
     "note": (
-        "Len na čítanie. Tento odkaz vytvoril opatrovateľ pacienta; môže ho kedykoľvek "
-        "zrušiť. Informatívny prehľad, nenahrádza ošetrujúceho lekára.",
-        "Read-only. The patient's caregiver created this link and can revoke it at any "
-        "time. An informational overview; it does not replace the treating physician.",
+        "Len na čítanie. Odkaz vytvoril človek, ktorý tieto záznamy spravuje, a môže ho "
+        "kedykoľvek zrušiť. Informatívny prehľad, nenahrádza ošetrujúceho lekára.",
+        "Read-only. The person who manages these records created this link and can revoke "
+        "it at any time. An informational overview; it does not replace the treating "
+        "physician.",
     ),
+    "as_of": ("Stav k {day}, zobrazuje {brand}.", "As of {day}, shown by {brand}."),
     "valid": ("Platí do", "Valid until"),
     "no_expiry": ("Bez dátumu skončenia platnosti", "No expiry date"),
     "facts": ("Posledné hodnoty", "Latest values"),
@@ -439,7 +449,17 @@ _T = {
     "institution": ("Zariadenie", "Institution"),
     "page": ("s.", "p."),
     "unverified": ("neoverené", "unverified"),
+    "generic": ("všeobecný rozsah", "generic range"),
+    "outside": ("mimo vytlačeného rozsahu", "outside the printed range"),
     "empty": ("Žiadne záznamy.", "No entries."),
+    "og_title": (
+        "Zdieľané zdravotné záznamy (len na čítanie)",
+        "Shared health records (read-only)",
+    ),
+    "og_description": (
+        "Záznamy uvidíte po otvorení odkazu. Len na čítanie.",
+        "Open the link to see the records. Read-only.",
+    ),
     "busy_title": ("Priveľa požiadaviek", "Too many requests"),
     "busy": (
         "Na tento server prišlo práve priveľa požiadaviek. Skúste to znova o minútu; "
@@ -447,13 +467,69 @@ _T = {
         "This server received too many requests just now. Try again in a minute; this "
         "does not affect your link.",
     ),
-    "gone_title": ("Odkaz nie je platný", "This link is not valid"),
+    "gone_title": ("Neplatný odkaz", "This link is not valid"),
     "gone": (
-        "Odkaz neexistuje, vypršal alebo ho opatrovateľ zrušil. Požiadajte ho o nový.",
-        "The link does not exist, has expired or was revoked by the caregiver. Ask them "
+        "Odkaz neexistuje, vypršal alebo bol zrušený. Požiadajte toho, kto vám ho poslal, o nový.",
+        "The link does not exist, has expired or was revoked. Ask the person who sent it "
         "for a new one.",
     ),
 }
+
+# U-023: the kind of a timeline row in words (codes of ``timeline_v.kind``);
+# a fact category not listed here takes its ``clinical_record_type`` label
+_KIND = {
+    "planned": ("Plánovaný termín", "Planned date"),
+    "encounter": ("Návšteva", "Visit"),
+    "lab": ("Laboratórna hodnota", "Lab value"),
+    "imaging": ("Zobrazovanie", "Imaging"),
+    "procedure": ("Výkon", "Procedure"),
+    "treatment": ("Liečba", "Treatment"),
+    "medication": ("Liek", "Medicine"),
+    "condition": ("Diagnóza", "Diagnosis"),
+}
+
+_MONTHS_EN = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_DAY_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})")
+_MONTH_RE = re.compile(r"^(\d{4})-(\d{2})$")
+_NUMBER_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
+_ALIAS_RE = re.compile(r"\s*\([^)]*alias[^)]*\)\s*$", re.I)
+
+# U-029: link-preview fetchers of chat apps and social sites. They get one
+# neutral page with only og tags (no lookup, no records, not counted as an
+# open). Lower-case substrings of the User-Agent.
+PREVIEW_AGENTS = (
+    "slackbot",
+    "slack-imgproxy",
+    "facebookexternalhit",
+    "facebot",
+    "meta-externalagent",
+    "twitterbot",
+    "linkedinbot",
+    "telegrambot",
+    "whatsapp",
+    "discordbot",
+    "skypeuripreview",
+    "microsoftpreview",
+    "viber",
+    "redditbot",
+    "pinterest",
+    "embedly",
+    "iframely",
+    "mastodon",
+    "cardyb",
+    "snapchat",
+    "vkshare",
+    "applebot",
+    "googlebot",
+    "bingbot",
+    "bingpreview",
+)
+
+
+def is_preview_agent(user_agent: str | None) -> bool:
+    """True for a known link-preview fetcher (``PREVIEW_AGENTS``)."""
+    ua = (user_agent or "").lower()
+    return bool(ua) and any(a in ua for a in PREVIEW_AGENTS)
 
 
 def page_lang(accept_language: str | None) -> str:
@@ -471,13 +547,23 @@ def _e(value) -> str:
     return html.escape("" if value is None else str(value), quote=True)
 
 
-def _shell(lang: str, title: str, body: str) -> str:
+def _shell(lang: str, title: str, body: str, *, og: bool = False) -> str:
+    # U-029: neutral og tags (no image, no URL: the URL carries the token) on
+    # the records page and the preview page, so a preview never shows a name
+    meta = ""
+    if og:
+        meta = (
+            '<meta property="og:type" content="website">'
+            f'<meta property="og:title" content="{_e(_t("og_title", lang))}">'
+            f'<meta property="og:description" content="{_e(_t("og_description", lang))}">'
+            f'<meta property="og:site_name" content="{_e(_BRAND[lang])}">'
+        )
     return (
         f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         '<meta name="robots" content="noindex,nofollow,noarchive">'
         '<meta name="referrer" content="no-referrer">'
-        f"<title>{_e(title)}</title><style>{_STYLE}</style></head>"
+        f"{meta}<title>{_e(title)}</title><style>{_STYLE}</style></head>"
         f"<body><main>{body}</main></body></html>"
     )
 
@@ -488,6 +574,19 @@ def gone_page(lang: str) -> str:
         lang,
         _t("gone_title", lang),
         f"<h1>{_e(_t('gone_title', lang))}</h1><p>{_e(_t('gone', lang))}</p>",
+    )
+
+
+def preview_page(lang: str) -> str:
+    """U-029: what a link-preview fetcher gets (``is_preview_agent``): only the
+    neutral og tags and the same two sentences, for every token alike. The
+    route answers it without a lookup, so it says nothing about the link and
+    is never counted as an open."""
+    return _shell(
+        lang,
+        _t("og_title", lang),
+        f"<h1>{_e(_t('og_title', lang))}</h1><p>{_e(_t('og_description', lang))}</p>",
+        og=True,
     )
 
 
@@ -506,11 +605,74 @@ def _table(headers: list[str], rows: list[list[str]], lang: str) -> str:
     if not rows:
         return f'<p class="muted">{_e(_t("empty", lang))}</p>'
     head = "".join(f"<th>{_e(h)}</th>" for h in headers)
-    body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
+    labels = [_e(h) for h in headers]
+    body = "".join(
+        "<tr>"
+        + "".join(
+            f'<td data-label="{labels[i]}">{c}</td>' if i else f"<td>{c}</td>"
+            for i, c in enumerate(r)
+        )
+        + "</tr>"
+        for r in rows
+    )
     return (
         f'<div class="wrap"><table><thead><tr>{head}</tr></thead>'
         f"<tbody>{body}</tbody></table></div>"
     )
+
+
+def fmt_date(value, lang: str) -> str:
+    """A day as ``20. 2. 2027`` (sk) or ``20 Feb 2027`` (en); a month as
+    ``2. 2027`` / ``Feb 2027``; anything else as given."""
+    text = "" if value is None else str(value)
+    m = _DAY_RE.match(text)
+    if m:
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if 1 <= mo <= 12:
+            return f"{d}. {mo}. {y}" if lang == "sk" else f"{d} {_MONTHS_EN[mo - 1]} {y}"
+    m = _MONTH_RE.match(text)
+    if m:
+        y, mo = int(m.group(1)), int(m.group(2))
+        if 1 <= mo <= 12:
+            return f"{mo}. {y}" if lang == "sk" else f"{_MONTHS_EN[mo - 1]} {y}"
+    return text
+
+
+def fmt_number(value, lang: str) -> str:
+    """A plain number without a trailing ``.0``, with a decimal comma in sk;
+    any other text as given."""
+    from decimal import Decimal, InvalidOperation
+
+    text = "" if value is None else str(value).strip()
+    if not _NUMBER_RE.match(text):
+        return text
+    try:
+        out = format(Decimal(text).normalize(), "f")
+    except InvalidOperation:
+        return text
+    if out in ("-0", ""):
+        out = "0"
+    return out.replace(".", ",") if lang == "sk" else out
+
+
+def _date_cell(value, lang: str) -> str:
+    text = fmt_date(value, lang)
+    return f'<span class="nw">{_e(text)}</span>' if text else ""
+
+
+def _no_alias(label: str | None) -> str:
+    """A vocabulary label without an internal note such as "(starý alias)"."""
+    return _ALIAS_RE.sub("", label or "")
+
+
+def _kind_label(kind, lang: str) -> str:
+    from oncofiles import vocab
+
+    code = str(kind or "")
+    if code in _KIND:
+        sk, en = _KIND[code]
+        return sk if lang == "sk" else en
+    return vocab.label("clinical_record_type", code, lang) or code
 
 
 def _source_cell(doc: dict | None, page, tokens, lang: str) -> str:
@@ -520,29 +682,53 @@ def _source_cell(doc: dict | None, page, tokens, lang: str) -> str:
         return ""
     sk, en = source_refs.doc_label(doc, tokens)
     day, _ = source_refs.document_date(doc)
-    parts = [sk if lang == "sk" else en]
+    parts = [_e(_no_alias(sk if lang == "sk" else en))]
     if day:
-        parts.append(day)
+        parts.append(_date_cell(day, lang))
     pg = source_refs._positive_int(page)
     if pg:
-        parts.append(f"{_t('page', lang)} {pg}")
-    return _e(", ".join(parts))
+        parts.append(f'<span class="nw">{_e(_t("page", lang))} {pg}</span>')
+    return ", ".join(parts)
 
 
-def _value(row: dict, lang: str) -> str:
+def _value(row: dict, lang: str, *, timeline: bool = False) -> str:
+    """The shown value: number in the page's format, unit, the flag with
+    where it comes from (#929, U-022: a generic flag always says so) and the
+    unverified mark. In the timeline a lab's own flag is spelled out as
+    outside its printed range (U-023)."""
+    from oncofiles.fact_labels import FLAG_GENERIC, flag_source
+
     value = row.get("value_text")
     if value in (None, ""):
         value = row.get("value_num")
     if value in (None, ""):
         value = row.get("value")
-    text = "" if value is None else str(value)
+    text = fmt_number(value, lang)
     if row.get("unit"):
         text = f"{text} {row['unit']}"
-    if row.get("flag"):
-        text = f"{text} ({row['flag']})"
+    flag = row.get("flag")
+    if flag:
+        source = row.get("flag_source")
+        if source is None:
+            source = flag_source(flag, row.get("metadata_json") or row.get("metadata"))
+        if source == FLAG_GENERIC:
+            text = f"{text} ({flag}, {_t('generic', lang)})"
+        elif timeline:
+            text = f"{text} ({flag}, {_t('outside', lang)})"
+        else:
+            text = f"{text} ({flag})"
+    text = text.strip()
     if row.get("verification") == "unverified":
-        text = f"{text} · {_t('unverified', lang)}"
-    return _e(text.strip())
+        text = f"{text}, {_t('unverified', lang)}" if text else _t("unverified", lang)
+    return _e(text)
+
+
+def _as_of(lang: str) -> str:
+    """Today in the patients' zone, as shown in the page header."""
+    from zoneinfo import ZoneInfo
+
+    day = datetime.now(ZoneInfo("Europe/Bratislava")).date().isoformat()
+    return _t("as_of", lang).format(day=fmt_date(day, lang), brand=_BRAND[lang])
 
 
 _RSID = re.compile(r"\brs\d{3,}\b", re.I)
@@ -698,10 +884,35 @@ async def render_page(db, link: dict, lang: str) -> str:
         doc_list.append((d, row))
 
     name_key = "name_sk" if lang == "sk" else "name_en"
+
+    def _fact_name(f: dict) -> str:
+        return str(f.get(name_key) or f.get("name_en") or f.get("code") or "")
+
+    # U-023: each fact once. An imaging row (conclusion, finding, lesion)
+    # shown in the timeline is left out of the latest values.
+    in_timeline = {t.get("entity_id") for t in timeline if t.get("entity") == "fact"}
+    facts = [
+        f for f in facts if not (f.get("category") == "imaging" and f.get("id") in in_timeline)
+    ]
+    facts.sort(key=lambda f: (_fact_name(f).casefold(), str(f.get("code") or "")))
+    names = await db.fact_names(
+        patient_id=pid,
+        ids=[t["entity_id"] for t in timeline if t.get("entity") == "fact"
+             and isinstance(t.get("entity_id"), int)],
+    )  # fmt: skip
+
+    def _timeline_title(t: dict) -> str:
+        if t.get("entity") == "fact" and t.get("entity_id") in names:
+            sk, en = names[t["entity_id"]]
+            title = (sk if lang == "sk" else en) or en or sk
+            if title:
+                return title
+        return source_refs.safe_title(t.get("title"), tokens) or ""
+
     fact_rows = [
         [
-            _e(str(f.get("effective_at") or "")[:10]),
-            _e(f.get(name_key) or f.get("name_en") or f.get("code") or ""),
+            _date_cell(str(f.get("effective_at") or "")[:10], lang),
+            _e(_fact_name(f)),
             _value(f, lang),
             _source_cell(doc_rows.get(f.get("source_document_id")), f.get("page_number"),
                          tokens, lang),
@@ -710,10 +921,10 @@ async def render_page(db, link: dict, lang: str) -> str:
     ]  # fmt: skip
     timeline_rows = [
         [
-            _e(str(t.get("at") or "")[:10]),
-            _e(t.get("kind") or ""),
-            _e(source_refs.safe_title(t.get("title"), tokens) or ""),
-            _value(t, lang),
+            _date_cell(str(t.get("at") or "")[:10], lang),
+            _e(_kind_label(t.get("kind"), lang)),
+            _e(_timeline_title(t)),
+            _value(t, lang, timeline=True),
             _source_cell(doc_rows.get(t.get("source_document_id")), t.get("page_number"),
                          tokens, lang),
         ]
@@ -723,12 +934,17 @@ async def render_page(db, link: dict, lang: str) -> str:
     for d, row in doc_list:
         day, _ = source_refs.document_date(row)
         sk, en = source_refs.doc_label(row, tokens)
-        category = vocab.label("document_category", row["category"], lang) or row["category"]
+        label = _no_alias(sk if lang == "sk" else en)
+        category = _no_alias(
+            vocab.label("document_category", row["category"], lang) or row["category"]
+        )
+        # U-023: the label repeats the category for most documents; a title
+        # (a document of a generic category) is added to it, never doubled
+        shown = category if label == category else f"{category} · {label}"
         document_rows.append(
             [
-                _e(day or ""),
-                _e(sk if lang == "sk" else en),
-                _e(category),
+                _date_cell(day or "", lang),
+                _e(shown),
                 _e(d.institution if d.institution and d.institution != "Unknown" else ""),
             ]
         )
@@ -739,11 +955,16 @@ async def render_page(db, link: dict, lang: str) -> str:
     hidden += len(document_rows) - len(shown_docs)
     document_rows = shown_docs
     expires = effective_expires_at(link)
-    valid = f"{_t('valid', lang)} {_e(str(expires)[:10])}" if expires else _e(_t("no_expiry", lang))
+    valid = (
+        f"{_e(_t('valid', lang))} {_date_cell(str(expires)[:10], lang)}."
+        if expires
+        else _e(_t("no_expiry", lang))
+    )
     name = patient.display_name if patient else ""
     body = (
         f"<h1>{_e(_t('title', lang))}: {_e(name)}</h1>"
-        f'<p class="note">{_e(_t("note", lang))}</p><p class="muted">{valid}</p>'
+        f'<p class="note">{_e(_t("note", lang))}</p>'
+        f'<p class="muted">{_e(_as_of(lang))} {valid}</p>'
         f"<h2>{_e(_t('facts', lang))}</h2>"
         + _table(
             [_t("date", lang), _t("name", lang), _t("value", lang), _t("source", lang)],
@@ -764,14 +985,14 @@ async def render_page(db, link: dict, lang: str) -> str:
         )
         + f"<h2>{_e(_t('documents', lang))}</h2>"
         + _table(
-            [_t("date", lang), _t("name", lang), _t("category", lang), _t("institution", lang)],
+            [_t("date", lang), _t("category", lang), _t("institution", lang)],
             document_rows,
             lang,
         )
         # left-out documents are not "more documents" (never hinted at)
         + _more(total_docs - hidden - len(document_rows), lang)
     )
-    return _shell(lang, _t("title", lang), body)
+    return _shell(lang, _t("title", lang), body, og=True)
 
 
 def _more(hidden: int, lang: str) -> str:

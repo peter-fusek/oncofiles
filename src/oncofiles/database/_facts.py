@@ -1002,6 +1002,24 @@ class FactsMixin:
         ) as cur:
             return _rows(await cur.fetchall())
 
+    async def fact_names(self, *, patient_id: str, ids: list[int]) -> dict[int, tuple[str, str]]:
+        """``{fact id: (name_sk, name_en)}`` of this patient's live facts (the
+        vocabulary names, else the printed label). Patient-scoped in SQL: an id
+        of another patient simply has no entry."""
+        out: dict[int, tuple[str, str]] = {}
+        wanted = sorted({int(i) for i in ids if isinstance(i, int)})
+        for start in range(0, len(wanted), 500):
+            chunk = wanted[start : start + 500]
+            marks = ",".join("?" * len(chunk))
+            async with self.db.execute(
+                "SELECT id, name_sk, name_en FROM fact_series_v "  # noqa: S608
+                f"WHERE patient_id = ? AND id IN ({marks})",
+                (patient_id, *chunk),
+            ) as cur:
+                for row in await cur.fetchall():
+                    out[int(row[0])] = (row[1] or "", row[2] or "")
+        return out
+
     async def trusted_fact_codes(
         self, *, patient_id: str, document_ids: list[int]
     ) -> dict[int, set[str]]:
