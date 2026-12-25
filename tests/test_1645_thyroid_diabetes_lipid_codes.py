@@ -1,10 +1,11 @@
 """Thyroid, diabetes and lipid codes (#1645 U-031, migration 153, ``INDEX_VERSION`` 40).
 
 The thyroid tests (TSH, the free hormones, the two antibodies), HbA1c
-(IFCC in mmol/mol, DCCT in percent), LDL and HDL become lab codes, so the lab rule parsers and the lab LLM verifier
-code these printed labels. HbA1c in percent and in mmol/mol are two codes with
-no conversion between them (the relation is affine, not a factor). Everything
-here is invented (2027+).
+(IFCC in mmol/mol, DCCT in percent), LDL and HDL become lab codes, so the
+lab rule parsers and the lab LLM verifier code these printed labels.
+HbA1c in percent and in mmol/mol are two codes with no conversion between
+them (the relation is affine, not a factor). Everything here is invented
+(2027+).
 """
 
 from __future__ import annotations
