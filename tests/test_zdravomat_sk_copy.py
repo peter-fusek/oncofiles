@@ -214,7 +214,7 @@ def test_slovak_mails_say_zdravomat_english_mails_oncofiles():
     brand prefix (the From name carries it)."""
     from collections import Counter
 
-    from oncofiles import inbound_email, inbound_welcome, trial_funnel
+    from oncofiles import inbound_email, inbound_welcome, mail_text, trial_funnel
 
     def mails(lang):
         return [
@@ -230,7 +230,8 @@ def test_slovak_mails_say_zdravomat_english_mails_oncofiles():
             assert " / " not in subject and ": " not in subject
             assert "Zdravomat" not in subject and "Oncofiles" not in subject
             assert "\n---\n" not in body
-            assert other not in body
+            # B5: the one note at an oncofiles.com address is the only exception
+            assert other not in body.replace(mail_text.SK_BRAND_NOTE, "")
             assert body.endswith(f"\n\n{brand}\n")
 
 

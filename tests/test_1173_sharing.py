@@ -125,12 +125,19 @@ async def test_invite_creates_pending_row_and_mail_without_patient_data(sdb, sen
 
 
 async def test_invitation_text_has_no_patient_or_inviter_and_both_languages():
-    for lang in ("sk", "en"):
-        subject, text = sharing.invitation_mail(lang, "2031-02-03T10:00:00Z")
-        assert "2031-02-03" in text
-        assert "/dashboard" in text
-    assert "Zdravomat" in sharing.invitation_mail("sk", "2031-02-03T10:00:00Z")[0]
-    assert "Oncofiles" in sharing.invitation_mail("en", "2031-02-03T10:00:00Z")[0]
+    sk_subject, sk = sharing.invitation_mail("sk", "2031-02-03T10:00:00Z")
+    en_subject, en = sharing.invitation_mail("en", "2031-02-03T10:00:00Z")
+    # U-033: the day as people write it, never ISO
+    assert "Pozvánka platí do 3. 2. 2031." in sk and "2031-02-03" not in sk
+    assert "valid until 3 February 2031." in en and "2031-02-03" not in en
+    assert "/dashboard" in sk and "/dashboard" in en
+    # U-009: the mail names the Accept step; a sign-in alone never accepts (#1173)
+    assert "kliknete na „Prijať“" in sk and "click Accept" in en
+    assert "nothing happens unless you accept" in en
+    # U-063: no brand prefix; the brand is in the body
+    assert sk_subject == "Pozvánka na prezeranie zdravotných záznamov (len na čítanie)"
+    assert en_subject == "Invitation to view health records (read-only)"
+    assert "používa Zdravomat" in sk and "uses Oncofiles" in en
 
 
 async def test_invite_audit_row_has_hashes_only(sdb, sent):
@@ -309,7 +316,7 @@ async def test_deferred_invitation_is_mailed_after_the_window_passes(sdb, sent, 
     assert (await sharing.retry_deferred_mails(sdb))["retry_sent"] == 1
     assert len(sent) == len(["first", "retried"])
     assert sent[-1][0] == [VIEWER]
-    assert "Zdravomat" in sent[1][1]  # the language chosen at the invitation
+    assert "Pozvánka" in sent[1][1]  # the language chosen at the invitation
     row = await sdb.get_patient_member(res["member_id"], patient_id=A)
     assert row["mail_deferred_at"] is None
     # nothing left to do

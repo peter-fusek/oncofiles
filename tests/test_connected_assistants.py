@@ -683,10 +683,14 @@ async def test_the_inbound_loop_sends_the_due_notices(db, provider, smtp, monkey
 
 def test_notice_text_has_one_language_and_no_supplied_name():
     subject, text = connected_assistants.notice_text("en", "loopback", "2027-03-04T05:06:07Z")
-    assert "an app on your computer" in text and "2027-03-04" in text
+    assert "an app on your computer" in text and "4 March 2027" in text  # U-033
+    # U-127 / B9: the card and the button by name, and the link to that card
+    assert '"Connected assistants"' in text and '"Remove access"' in text
+    assert text.count("/dashboard#assistants-card") == 1
     assert text.rstrip().endswith("Oncofiles")
     subject, text = connected_assistants.notice_text("sk", "other", "2027-03-04T05:06:07Z")
     assert "iná aplikácia" in text and "4. 3. 2027" in text
+    assert "„Pripojení asistenti“" in text and "„Zrušiť prístup“" in text
     assert text.rstrip().endswith("Zdravomat")
 
 

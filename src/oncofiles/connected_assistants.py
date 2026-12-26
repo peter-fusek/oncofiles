@@ -362,15 +362,18 @@ def notice_enabled() -> bool:
 
 
 def dashboard_link(lang: str) -> str:
+    """The Connected assistants card in the mail's language (U-012, U-072)."""
     from oncofiles import site_lang
 
-    base = site_lang.en_base()
-    return f"{base}/dashboard?lang=sk" if lang == "sk" else f"{base}/dashboard"
+    return site_lang.mail_dashboard_url("sk" if lang == "sk" else "en", "assistants-card")
 
 
 def notice_text(lang: str, client_kind: str, granted_at: str) -> tuple[str, str]:
     """(subject, plain text) of the notice in ONE language. No patient data,
-    no client-supplied name, no token: the kind, the day and the link."""
+    no client-supplied name, no token: the kind, the day, where to remove the
+    access (card and button by name, U-127 / B9) and the link."""
+    from oncofiles import mail_text
+
     lang = "sk" if lang == "sk" else "en"
     labels = _KIND_LABELS[lang]
     kind = labels.get(client_kind, labels["other"])
@@ -378,19 +381,21 @@ def notice_text(lang: str, client_kind: str, granted_at: str) -> tuple[str, str]
         day = datetime.strptime(granted_at[:10], "%Y-%m-%d").replace(tzinfo=UTC)
     except (TypeError, ValueError):
         day = datetime.now(UTC)
+    when = mail_text.format_day(lang, day)
     link = dashboard_link(lang)
     if lang == "sk":
         return (
             "Nové pripojenie k vašim záznamom",
-            f"Dňa {day.day}. {day.month}. {day.year} bolo k vašim záznamom v Zdravomate "
-            f"pripojené: {kind}.\n\n"
-            f"Neboli ste to vy? Pripojenie zrušíte tu: {link}\n\n"
+            f"Dňa {when} bolo k vašim záznamom v Zdravomate pripojené: {kind}.\n\n"
+            "Neboli ste to vy? V Zdravomate v časti „Pripojení asistenti“ kliknite na "
+            f"„Zrušiť prístup“: {link}\n\n"
             "Zdravomat\n",
         )
     return (
         "New connection to your records",
-        f"On {day:%Y-%m-%d}, {kind} was connected to your Oncofiles records.\n\n"
-        f"Not you? Revoke it here: {link}\n\n"
+        f"On {when}, {kind} was connected to your Oncofiles records.\n\n"
+        'Not you? In the dashboard, under "Connected assistants", click "Remove access": '
+        f"{link}\n\n"
         "Oncofiles\n",
     )
 

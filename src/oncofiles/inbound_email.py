@@ -1755,7 +1755,7 @@ REASON_TEXT: dict[str, tuple[str, str]] = {
     "fetch_failed": ("prílohu sa nepodarilo stiahnuť", "the attachment could not be downloaded"),
     # #950 phase 2: holding-store limits of a welcome@ trial (infra review)
     "trial_ended": (
-        "skúšobná doba skončila: prihláste sa a pripojte Google Drive",
+        "skúšobné obdobie sa skončilo: prihláste sa a pripojte Google Drive",
         "the trial has ended: sign in and connect Google Drive",
     ),
     "trial_bytes_cap": ("limit veľkosti skúšobného účtu", "trial storage limit reached"),
@@ -1776,29 +1776,57 @@ TERMS_SENTENCE_EN = (
 def receipt_text(accepted: int, skipped: Counter, lang: str = "en") -> tuple[str, str]:
     """(subject, body) in ONE language (``lang``: "sk", anything else English):
     counts and reasons in plain words only, never a name, a file name or an
-    internal reason code (#1262)."""
+    internal reason code (#1262). "Saved" / "not saved", never "received"
+    for both (unslop U-084); the consent sentence is word for word."""
     from oncofiles import mail_text
 
     lang = mail_text.mail_lang(lang)
     files = mail_text.count_phrase(lang, accepted, mail_text.FILES)
     if lang == "sk":
-        subject = f"Prijali sme {files}" if accepted else "Súbory sme nemohli prijať"
-        lines = ["Dobrý deň,", "", f"prijali sme {files} na spracovanie."]
-        closing = [
-            "",
-            "Prijaté súbory idú bez zmeny do priečinka pacienta a spracujú sa automaticky.",
-            TERMS_SENTENCE_SK,
-        ]
+        if accepted:
+            subject = f"Uložili sme {files}"
+            lines = [
+                "Dobrý deň,",
+                "",
+                f"uložili sme {files} bez zmeny do priečinka pacienta. "
+                + ("Prečíta sa automaticky." if accepted == 1 else "Prečítajú sa automaticky."),
+            ]
+        else:
+            subject = "Žiadny súbor sme neuložili"
+            lines = ["Dobrý deň,", "", "žiadny súbor sme neuložili."]
+        closing = ["", TERMS_SENTENCE_SK]
     else:
-        subject = f"We received {files}" if accepted else "We could not accept your files"
-        lines = ["Hello,", "", f"we received {files} for processing."]
-        closing = [
-            "",
-            "Accepted files go unchanged into the patient folder and are processed automatically.",
-            TERMS_SENTENCE_EN,
-        ]
+        if accepted:
+            subject = f"We saved {files}"
+            lines = [
+                "Hello,",
+                "",
+                f"We saved {files} unchanged into the patient folder. "
+                + ("It is" if accepted == 1 else "They are")
+                + " read automatically.",
+            ]
+        else:
+            subject = "We did not save any file"
+            lines = ["Hello,", "", "We did not save any file."]
+        closing = ["", TERMS_SENTENCE_EN]
     lines += mail_text.reason_lines(lang, skipped, REASON_TEXT)
     return subject, mail_text.assemble(lang, lines + closing)
+
+
+async def _trial_ready_mail_pending(db, patient_id: str) -> bool:
+    """Whether the trial's one "ready" mail (``trial_funnel``) is still to
+    come, so the welcome@ reply may announce it (U-011). A read only; False on
+    any doubt (no trial, already sent, the lifecycle "first ready" mail went,
+    an error)."""
+    try:
+        trial = await db.get_trial(patient_id=patient_id)
+        if not trial or trial.get("ready_mail_sent_at"):
+            return False
+        from oncofiles import lifecycle_mail
+
+        return not await lifecycle_mail.first_ready_sent(db, patient_id)
+    except Exception:  # noqa: BLE001 - a sentence of the reply, never a failure
+        return False
 
 
 async def _send_receipt(
@@ -1809,6 +1837,7 @@ async def _send_receipt(
     now: float,
     *,
     welcome_address: str | None = None,
+    ready_mail_pending: bool = False,
     sender=None,
 ) -> bool:
     """The receipt, or with ``welcome_address`` the welcome@ reply (#950 phase
@@ -1826,7 +1855,9 @@ async def _send_receipt(
     if welcome_address is not None:
         from oncofiles.inbound_welcome import welcome_text
 
-        subject, body = welcome_text(accepted, skipped, welcome_address, sender.lang)
+        subject, body = welcome_text(
+            accepted, skipped, welcome_address, sender.lang, ready_mail_pending=ready_mail_pending
+        )
     else:
         subject, body = receipt_text(accepted, skipped, sender.lang)
     from oncofiles import mail_kit
@@ -2255,8 +2286,10 @@ async def _process_message(db, msg: InboundMessage, progress: JobProgress | None
         replied = False
         if (accepted or skipped) and not (progress is not None and progress.receipt_sent):
             welcome_address = None
+            ready_pending = False
             if msg.welcome:
                 welcome_address = (await ensure_address(db, patient_id))["address"]
+                ready_pending = await _trial_ready_mail_pending(db, patient_id)
             from oncofiles import account_prefs, mailer
 
             receipt_lang = await account_prefs.mail_lang(
@@ -2269,6 +2302,7 @@ async def _process_message(db, msg: InboundMessage, progress: JobProgress | None
                 skipped,
                 now,
                 welcome_address=welcome_address,
+                ready_mail_pending=ready_pending,
                 sender=mailer.sender_for(receipt_lang),
             )
             if replied and msg.welcome:
