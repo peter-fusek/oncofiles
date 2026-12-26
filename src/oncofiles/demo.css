@@ -66,12 +66,15 @@ h3 { font: 700 1rem/1.35 var(--sans); color: var(--ink); margin-bottom: 2px; }
 /* Overview */
 .overview { display: grid; gap: 12px 40px; padding: 36px 0 28px; align-items: end; }
 .sub { font: 300 clamp(1.1rem, 2vw, 1.3rem)/1.35 var(--display); color: var(--ink); margin-top: 8px; }
-.verify { color: var(--ink-2); font-size: 0.92rem; max-width: 46ch; padding: 12px 14px; border: 1px solid var(--rule); border-radius: 10px; background: var(--bg-2); }
+/* U-061: the page renders after /api/demo-data answers; the overview line, the
+   sub line and the two columns reserve their height so nothing jumps (CLS). */
+.sub:empty { min-height: 1.35em; }
+.verify { min-height: 4.5em; color: var(--ink-2); font-size: 0.92rem; max-width: 46ch; padding: 12px 14px; border: 1px solid var(--rule); border-radius: 10px; background: var(--bg-2); }
 .verify b { color: var(--ink); font-weight: 700; font-family: var(--num); }
 @media (min-width: 880px) { .overview { grid-template-columns: 1.4fr 1fr; } }
 
 .cols { display: grid; gap: 40px; padding-top: 28px; border-top: 1px solid var(--rule); }
-@media (min-width: 880px) { .cols { grid-template-columns: 1.75fr 1fr; gap: 56px; } }
+@media (min-width: 880px) { .cols { grid-template-columns: 1.75fr 1fr; gap: 56px; min-height: 30rem; } }
 
 /* Tables: clear header row, rules, no boxes */
 table { width: 100%; border-collapse: collapse; }

@@ -159,7 +159,11 @@ def test_exactly_one_h1_on_home_and_it_states_the_problem():
     assert 'data-sk="Každý výsledok zo svojich lekárskych správ nájdete za pár sekúnd."' in h1[0]
     assert 'data-en="Find any result in your medical reports in seconds."' in h1[0]
     hero = LANDING[_at("top") : _at("photos")]
-    assert 'data-en="For patients and families who look after the medical paperwork"' in hero
+    # unslop (#1645, U-004): the h1 opens the hero; no eyebrow, pill or EU line
+    assert hero.index("<h1") < hero.index('class="lede"')
+    for gone in ('class="tagline"', 'class="badge"', 'class="eu-line"', "Live since November"):
+        assert gone not in hero, gone
+    assert 'data-en="For patients and families: send reports, lab results' in hero
 
 
 @pytest.mark.parametrize("key,text", list(ALL_PAGES.items()))
@@ -376,8 +380,10 @@ def test_call_to_action_and_brand_accents_are_readable():
 def test_verification_states_differ_by_shape_not_only_colour():
     assert ".st-human::before { background: var(--human); border-radius: 0;" in STYLE
     assert ".st-unverified::before { background: transparent; border:" in STYLE
-    for sk in ("overené strojom", "potvrdené pri kontrole", "neoverené"):
-        assert LANDING.count(sk) >= 4
+    for sk in ("overené strojom", "potvrdené podľa zdroja", "neoverené"):
+        assert LANDING.count(sk) >= 2
+    # U-021: "kontrola" is the everyday word for a check-up visit, never a review
+    assert "pri kontrole" not in site_source.everything()
 
 
 def test_dark_mode_and_reduced_motion_are_kept():
@@ -479,11 +485,11 @@ def test_faq_keeps_every_question_of_the_old_list():
     for q in (
         "Is the content of my documents sent to a cloud AI?",
         "Where are my documents and data stored?",
-        "What do “machine-verified”, “unverified” and “confirmed in review” mean?",
+        'What do "machine-verified", "unverified" and "confirmed in review" mean?',
         "Will Oncofiles delete anything in my Drive?",
         "How do I start with my own documents?",
         "Is my data safe if I use ChatGPT Free or Plus?",
-        "Does it work with Slovak medical reports?",
+        "Which reports can it read?",  # was "Does it work with Slovak medical reports?" (U-109)
         "How much does it cost and who pays for it?",
         "Can I self-host Oncofiles?",
         "Is Oncofiles only for oncology patients?",
@@ -517,9 +523,8 @@ def test_faq_keeps_every_question_of_the_old_list():
         ("landing", "Oncofiles does not replace your doctor."),
         ("landing", "Zdravomat nenahrádza lekára."),
         ("landing", 'data-en="coming soon"'),
-        ("landing", "free up to 500 documents per patient"),
-        ("landing", "zadarmo do 500 dokumentov na pacienta"),
-        ("landing", "documents per patient free, no credit card"),
+        ("landing", "Free up to 500 documents per patient, no credit card."),
+        ("landing", "Zadarmo do 500 dokumentov na pacienta, bez kreditnej karty."),
         ("landing", "Invented patient."),
         ("landing", "All data here is invented."),
         ("landing", "our database"),
@@ -534,27 +539,40 @@ def test_disclaimers_and_truth_labels_are_kept(key, text):
 @pytest.mark.parametrize(
     "key,anchor,sk,en",
     [
-        ("ask", "ask", "ukážka na vymyslených údajoch", "shown on invented data"),
-        ("use_cases", "dashboard", "ukážka na vymyslených údajoch", "shown on invented data"),
-        ("use_cases", "atlas", "Skutočný prípad autora", "Real case of the author"),
+        ("ask", "ask", "Ukážka na vymyslených údajoch.", "Shown on invented data."),
+        ("use_cases", "dashboard", "Ukážka na vymyslených údajoch.", "Shown on invented data."),
+        (
+            "use_cases",
+            "atlas",
+            "Skutočný prípad autora: jeho vlastné ortopedické správy, zverejnené z jeho"
+            " rozhodnutia.",
+            "A real case of the author: his own orthopaedic reports, published by his choice.",
+        ),
         (
             "landing",
             "atlas",
-            "zverejnený z jeho vlastného rozhodnutia",
-            "published by his own choice",
+            "Skutočný prípad autora: jeho vlastné ortopedické správy, zverejnené z jeho"
+            " rozhodnutia. Claude z nich vytvoril 3D pohybový atlas. Je schematický a nie je to"
+            " lekárska rada.",
+            "A real case of the author: his own orthopaedic reports, published by his choice."
+            " Claude built a 3D movement atlas from them. It is schematic and not medical advice.",
         ),
     ],
 )
 def test_each_use_case_says_what_kind_of_proof_it_is(key, anchor, sk, en):
+    """U-064: the proof kind is one plain sentence, never a row of pills."""
     block = _block(anchor, ALL_PAGES[key])
     assert f'data-sk="{sk}" data-en="{en}"' in block
+    assert 'class="proof"' not in block
 
 
-def test_figures_repeat_claims_made_in_the_text():
-    head = LANDING[_at("trust") : _at("privacy")]
-    assert re.findall(r"<li><b>([^<]+)</b>", head) == ["500", "MIT", "28"]
+def test_no_figures_row_or_demo_band_repeats_the_text():
+    """U-035: the "500 / MIT / 28" counter row and the demo band are gone; the
+    facts stay once, in the sentences that state them."""
+    for key in ("landing", "about"):
+        assert 'class="figures"' not in ALL_PAGES[key], key
+    assert "demo-band" not in LANDING
     assert "which has shipped 28 products since 2008." in LANDING
-    assert "open under the MIT license" in LANDING
     assert "Free up to 500 documents per patient, no credit card." in LANDING
 
 
@@ -574,8 +592,12 @@ def test_hero_offers_mail_drive_and_the_demo():
     assert 'data-en-href="/start#drive"' in drive and " hidden" not in drive
     assert 'data-en="Start with Google Drive"' in drive
     assert trial.index("data-welcome-mailto") < trial.index('data-when="open"')
-    assert 'href="/demo" data-demo-cta' in trial and "no sign-in" in trial
-    assert "Mail from another address gets no reply." in hero
+    assert 'href="/demo" data-demo-cta' in trial and 'data-en="See the demo"' in trial
+    # U-013: the label names the Gmail condition; U-014: the note keeps the rules
+    assert 'data-en="Send photos from Gmail"' in mail
+    assert "(mail from another address gets no reply)" in hero
+    assert "By sending you agree to the" in hero and "from an @gmail.com address" in hero
+    assert "values with their source page and the visit brief appear once you connect" in hero
 
 
 def test_open_state_is_the_static_page_and_closed_lines_are_empty():
@@ -602,8 +624,12 @@ def test_email_elements_are_gated_and_the_address_is_never_in_the_markup(key, te
 def test_start_page_has_the_mail_actions_and_the_nomail_and_noscript_lines():
     start = SUB["start"]
     email = _block("email", start)
-    assert 'data-action="copyWelcomeAddress"' in email and "data-welcome-gmail" in email
-    assert 'aria-live="polite"' in email
+    # U-032: the e-mail box and the Google button sit in the band, on the first screen
+    band = _block("band", start)
+    assert 'data-action="copyWelcomeAddress"' in band and "data-welcome-gmail" in band
+    assert 'aria-live="polite"' in band and 'data-en="Send photos from Gmail"' in band
+    assert "By sending you agree to the" in band and 'data-en="Continue to Google sign-in"' in band
+    assert band.index("data-welcome-mailto") < band.index('href="/dashboard"')
     assert 'data-when="nomail" hidden' in email and "<noscript>" in email
     for en in (
         "Put our address in To or Cc, not in Bcc.",
@@ -630,7 +656,11 @@ def test_trial_script_reads_public_config_and_gates_mail_on_open_and_inbound():
     assert ".catch(function () { /* keep the open state (the static page) */ });" in SCRIPT
     trial = SCRIPT[SCRIPT.index("function applyTrialConfig") :]
     assert "a.textContent = addr;" in trial and ".innerHTML" not in SCRIPT
-    assert "if (mail) a.setAttribute('href', 'mailto:' + addr);" in trial
+    assert "if (mail) { a.textContent = addr; a.setAttribute('href', 'mailto:' + addr); }" in trial
+    # U-013: from 760 px the main mail button opens Gmail compose, else a mailto
+    assert "window.matchMedia('(min-width: 760px)')" in trial
+    assert "a.setAttribute('href', compose); a.setAttribute('target', '_blank');" in trial
+    assert "a.setAttribute('href', 'mailto:' + addr); a.removeAttribute('target');" in trial
     assert "[data-when][hidden] { display: none !important; }" in STYLE
 
 
@@ -727,9 +757,14 @@ def test_join_steps_send_first_then_ask():
     join = _block("join")
     steps = join[join.index('<ol class="try-steps"') : join.index("</ol>")]
     first = steps[steps.index("<li>") : steps.index("</li>")]
-    assert first.index('data-when="mail"') < first.index("With Google Drive:")
-    assert "if it has no subfolders" in first
-    assert "Claude works today, ChatGPT is coming soon." in steps
+    assert first.index('data-when="mail"') < first.index("into a Google Drive folder.")
+    assert "if it has no subfolders" in join
+    assert "Ask in the chat on the web, or in Claude." in steps
+    # U-080: the consent sentence sits next to the mail button; U-039: the
+    # Google button goes through /start (which explains Google's warning first)
+    actions = join[join.index('<p class="try-actions">') :]
+    assert actions.index("data-welcome-mailto") < actions.index("By sending you agree to the")
+    assert 'href="/dashboard"' not in join
 
 
 @pytest.mark.parametrize("key", ["landing", "start"])
@@ -843,3 +878,159 @@ def test_new_paths_never_start_with_a_prefix_the_server_treats_specially():
     for en, sk in NEW_PAIRS.values():
         for path in (en, sk):
             assert not any(path == p.rstrip("/") or path.startswith(p) for p in special), path
+
+
+# ── Unslop pass (#1645): first screen, plain copy, no decoration over text ──
+
+
+def test_cookie_banner_is_never_capped_on_phones():
+    """U-007: Decline and Accept are always fully visible (no inner scroll)."""
+    for rule in re.findall(r"\.cookie-banner\s*\{([^}]*)\}", STYLE):
+        assert "max-height" not in rule and "overflow" not in rule, rule
+
+
+def test_no_decorative_circle_sits_under_text():
+    """U-020: the hero coral circle, the #photos pseudo-circles and the coral
+    circle next to the join links are gone."""
+    assert "circle-coral" not in LANDING
+    assert ".photos::before" not in STYLE and ".photos::after" not in STYLE
+
+
+def test_hero_animation_starts_filed_stops_and_can_be_paused():
+    """U-018: the animation runs two cycles and stops on the filed state, and a
+    pause button (no inline handler) holds or restarts it (WCAG 2.2.2)."""
+    hero = LANDING[_at("top") : _at("photos")]
+    button = re.search(r'<button class="stage-pause"[^>]*>', hero).group(0)
+    assert 'data-action="toggleStage"' in button and " hidden" in button
+    assert 'data-sk="Zastaviť animáciu" data-en="Pause animation"' in button
+    assert "play: ['Spustiť animáciu', 'Play animation']" in SCRIPT
+    assert "toggleStage: toggleStage" in SCRIPT
+    runs = re.findall(r"\.stage\.run [^{]*\{ animation:([^;]*);", STYLE)
+    assert runs and not any("infinite" in r for r in runs), runs
+    land = re.search(r"@keyframes land \{(.*?)\n\}", STYLE, re.S).group(1)
+    assert "0%, 8% { opacity: 1;" in land and "55%, 100% { opacity: 1;" in land
+
+
+def test_hero_has_one_filled_button_and_no_header_duplicate():
+    """U-004 / U-039: with the mail path shown, the Drive button turns outline;
+    the header button and demo link step back while the hero buttons show."""
+    rule = '.hero-cta [data-when="mail"]:not([hidden]) ~ a.btn[data-when="open"]'
+    assert rule + " { background: transparent;" in STYLE
+    assert "document.body.classList.toggle('hero-cta-in-view'" in SCRIPT
+    assert ".hero-cta-in-view .btn-nav" in STYLE
+    nav = _nav()
+    assert 'data-sk="Začať zadarmo" data-en="Start free"' in nav
+
+
+@pytest.mark.parametrize("key,text", list(ALL_PAGES.items()))
+def test_every_mail_button_has_the_consent_sentence_next_to_it(key, text):
+    """U-080: a person who sends by e-mail agrees to the terms; the sentence and
+    its link stand in the same block as every mail button."""
+    for m in re.finditer(r"<a [^>]*data-welcome-mailto[^>]*>", text):
+        near = text[m.start() : m.start() + 4000]
+        assert "By sending you agree to the" in near, key
+
+
+def test_every_google_entry_on_home_goes_through_start():
+    """U-039: a Google button never skips /start (it prepares people for
+    Google's unverified-app warning)."""
+    for tag in re.findall(r'<a class="btn[^"]*"[^>]*>', _main(LANDING)):
+        assert 'href="/dashboard"' not in tag, tag
+
+
+def test_no_floating_bug_button_on_public_pages():
+    """U-034 / U-025: the footer link opens the dialog, which warns that the
+    report is public and names the support address."""
+    for key, text in ALL_PAGES.items():
+        assert 'id="bug-fab"' not in text, key
+    footer = LANDING[LANDING.index("<footer") : LANDING.index("</footer>")]
+    assert 'data-action="openBug"' in footer
+    assert 'data-en="Report a problem (public, on GitHub)"' in footer
+    assert "This report is public on GitHub" in LANDING
+    assert "mailto:support@oncofiles.com" in LANDING and "mailto:podpora@zdravomat.sk" in LANDING
+    assert "e.preventDefault();" in SCRIPT
+
+
+def test_support_aliases_replace_the_personal_address():
+    """U-135: "Write to us" goes to the brand's support alias on both sites."""
+    for key, text in ALL_PAGES.items():
+        assert "peter.fusek@instarea.sk" not in text, key
+
+
+# U-118: typographic ornaments the visitor never types. Literal machine text
+# (<pre>) and real Drive folder names ("00-inbox — nové skeny") are exempt.
+_ORNAMENTS = re.compile(r"[›—–…·]")
+_CURLY = re.compile(r"[“”‘’]")
+_FOLDER_NAME = re.compile(r"^[0-9a-z-]+ — [a-záäčďéíĺľňóôŕšťúýž ]+$")
+# May only shrink.
+ORNAMENT_ALLOWLIST: set[tuple[str, str]] = set()
+
+
+@pytest.mark.parametrize("key,text", list(ALL_PAGES.items()))
+def test_bilingual_text_has_no_typographic_ornaments(key, text):
+    body = text[text.index("<body") :]
+    body = re.sub(r"<pre\b.*?</pre>|<script\b.*?</script>", "", body, flags=re.S)
+    for lang, val in re.findall(r'\sdata-(sk|en)(?:-[a-z]+)?="([^"]*)"', body):
+        if _FOLDER_NAME.match(val) or (key, val) in ORNAMENT_ALLOWLIST:
+            continue
+        assert not _ORNAMENTS.search(val), (key, lang, val[:120])
+        if lang == "en":
+            assert not _CURLY.search(val), (key, val[:120])
+
+
+# U-138: no rule for a class no page uses. May only shrink.
+UNUSED_CLASS_ALLOWLIST: set[str] = set()
+
+
+def test_site_css_has_no_dead_class_rules():
+    css = re.sub(r"/\*.*?\*/", "", STYLE.split("<style>")[-1], flags=re.S)
+    css = re.sub(r"url\([^)]*\)|\d+\.\d+", "", css)
+    classes = set(re.findall(r"\.([a-zA-Z][\w-]*)", css))
+    corpus = ""
+    for path in SRC.rglob("*"):
+        if path.suffix in (".html", ".py", ".js", ".toml") and path.name != "site.css":
+            corpus += path.read_text(encoding="utf-8", errors="ignore")
+    unused = {c for c in classes if not re.search(rf"(?<![\w-]){re.escape(c)}(?![\w-])", corpus)}
+    assert unused <= UNUSED_CLASS_ALLOWLIST, sorted(unused - UNUSED_CLASS_ALLOWLIST)
+
+
+def test_thumb_targets_and_sticky_bar_scroll_padding():
+    """U-152 / U-153: 44 px link targets on phones; a focused link never hides
+    under the sticky bar."""
+    assert "scroll-padding-bottom: calc(84px + env(safe-area-inset-bottom));" in STYLE
+    assert ".foot-col a { min-height: 44px;" in STYLE
+    assert "min-height: 36px" not in STYLE.split(".foot-col a")[-1].split("}")[0]
+
+
+def test_link_cards_align_to_their_text_and_the_chapter_link_to_the_column():
+    """U-086 / U-087."""
+    assert ".link-cards { display: grid; gap: 20px; align-items: start;" in STYLE
+    assert ".chapter-foot { margin: 8px auto 0;" in STYLE
+
+
+def test_release_rows_show_a_link_cue_and_coming_soon_is_neutral():
+    """U-129 / U-128."""
+    assert ".rel-strip a span:last-child { text-decoration: underline;" in STYLE
+    assert ".soon-line .soon { color: var(--ink-3); }" in STYLE
+
+
+def test_home_setup_puts_try_it_first_and_names_the_faq_once():
+    """U-122: the join band follows the chapter heading; the short FAQ follows
+    with its own heading; U-109: the reports question is on home."""
+    assert _at("setup") < _at("join") < _at("connect") < _at("faq")
+    faq = _block("faq")
+    assert 'data-en="Before you start: common questions"' in faq
+    assert 'data-en="Which reports can it read?"' in faq
+    assert "Do I need ChatGPT or another AI assistant?" not in faq
+
+
+def test_ask_page_offers_the_directory_first():
+    """U-054: the directory listing first, the manual steps folded, the jigsaw
+    gone (U-089)."""
+    ask = SUB["ask"]
+    connect = _block("connect", ask)
+    assert connect.index("https://claude.ai/directory/connectors/oncofiles") < connect.index(
+        'class="by-hand"'
+    )
+    assert 'data-en="Add it by hand"' in connect
+    assert 'class="puzzle"' not in ask

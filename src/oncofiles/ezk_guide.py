@@ -46,7 +46,7 @@ DESCRIPTION = {
     "sk": (
         "Návod krok za krokom: prihlásenie na npz.sk, ktoré záznamy v elektronickej "
         "zdravotnej knižke otvoriť, ako ich uložiť do PDF a ako ich dať Zdravomatu: "
-        "cez Google Drive, nahraním v prehľade alebo e-mailom."
+        "cez Google Drive, nahraním v Zdravomate alebo e-mailom."
     ),
     "en": (
         "Step by step: sign in on npz.sk, which records of the Slovak electronic "
@@ -62,8 +62,10 @@ npz.sk ukazuje, čo o vás zapísali lekári. Záznamy si v nej viete pozrieť, 
 tlačidlo na stiahnutie PDF v nej nie je a do inej aplikácie sa samy nestiahnu.
 Tento návod ukazuje ručnú cestu: stránku záznamu uložíte cez tlač v prehliadači do
 PDF a PDF dáte Zdravomatu. Detail záznamu s jedným dátumom (vyšetrenie, výsledok
-testu) Zdravomat zaradí sám; zoznam s mnohými dátumami (očkovací preukaz, recepty,
-pacientsky sumár) čaká na vašu kontrolu.</p>
+testu) Zdravomat zaradí sám.
+Zoznam s mnohými dátumami (očkovací preukaz, recepty, pacientsky sumár) Zdravomat zvyčajne
+zaradí podľa dátumu a času tlače, ak ich prehliadač vytlačil na každú stranu: v nastaveniach
+tlače nechajte zapnuté Hlavičky a päty. Inak taký súbor čaká na vaše potvrdenie.</p>
 
 <div class="note"><p><strong>Zdravomat nie je napojený na EZK.</strong> Do EZK sa
 neprihlasuje za vás, nič z nej nesťahuje a nič do nej nezapisuje. Prihlasujete sa
@@ -114,9 +116,11 @@ každého testu, ktorý chcete mať. Pošlite ich spolu: stránka testu sama neu
 laboratórium, to je len na detaile vyšetrenia.</p>
 
 <h3>Zoznamy: Očkovania, Recepty, Sumár</h3>
-<p>Tieto stránky obsahujú veľa záznamov s rôznymi dátumami. Zdravomat z nich nevie
-vybrať jeden dátum dokumentu, preto také PDF nezaradí sám: čaká na vašu kontrolu
-v prehľade (dlaždica Vyžaduje pozornosť). Ak portál pri zázname ponúka jeho detail
+<p>Tieto stránky obsahujú veľa záznamov s rôznymi dátumami. Zoznam s mnohými dátumami
+(očkovací preukaz, recepty, pacientsky sumár) Zdravomat zvyčajne
+zaradí podľa dátumu a času tlače, ak ich prehliadač vytlačil na každú stranu: v nastaveniach
+tlače nechajte zapnuté Hlavičky a päty. Inak taký súbor čaká na vaše potvrdenie. Nájdete ho
+v Zdravomate pod dlaždicou Vyžaduje pozornosť. Ak portál pri zázname ponúka jeho detail
 (napríklad detail jedného očkovania: Očkovania → riadok → Detail), uložte radšej
 ten: má jeden dátum.</p>
 
@@ -128,6 +132,10 @@ rozbaľte všetky časti.</li>
 v prehliadači zvoľte Tlačiť.</li>
 <li>Ako tlačiareň zvoľte <strong>Uložiť ako PDF</strong> a súbor uložte.</li>
 </ol>
+<p>Na tablete alebo mobile s Androidom: v Chrome otvorte ponuku (tri bodky), ťuknite
+na Zdieľať, potom na Tlačiť a ako tlačiareň zvoľte Uložiť ako PDF. Na iPade alebo
+iPhone: ťuknite na Zdieľať, potom na Tlačiť; v náhľade tlače znova ťuknite na
+Zdieľať a zvoľte Uložiť do Súborov.</p>
 <p>Najlepšie je jeden záznam do jedného PDF; pri laboratórnom výsledku jedno PDF
 pre detail vyšetrenia a jedno pre každý test. Názov súboru môže byť napríklad
 <code>2027-03-15 kontrola.pdf</code>; Zdravomat ho aj tak premenuje podľa dátumu
@@ -136,13 +144,13 @@ a druhu dokumentu, ktoré nájde v texte.</p>
 <h2>4. Dajte PDF Zdravomatu</h2>
 <p>Vyberte si jeden z troch spôsobov. Všetky vedú na to isté miesto.</p>
 <h3>Priečinok na Google Drive</h3>
-<p>Ak máte pripojený priečinok, presuňte PDF do jeho priečinka Inbox. Zdravomat
+<p>Ak máte pripojený priečinok, presuňte PDF do jeho priečinka 00-inbox. Zdravomat
 sa do priečinka pozrie zhruba každé 2 minúty.</p>
-<h3>Nahranie v prehľade</h3>
-<p>Po prihlásení na <a href="/dashboard">prehľad</a> zvoľte Nahrať súbory a vyberte
+<h3>Nahranie v Zdravomate</h3>
+<p>Po prihlásení do <a href="/dashboard">Zdravomatu</a> zvoľte Nahrať súbory a vyberte
 PDF.</p>
 <h3>E-mailom</h3>
-<p>V prehľade nájdete súkromnú adresu na dokumenty, napríklad
+<p>V Zdravomate nájdete súkromnú adresu na dokumenty, napríklad
 <code>meno-abc123@docs.example.test</code> (vaša bude iná). PDF pošlite ako prílohu
 zo svojej adresy, ktorou sa prihlasujete, s touto adresou v poli Komu alebo Kópia
 (nie v Skrytej kópii).</p>
@@ -151,8 +159,8 @@ zo svojej adresy, ktorou sa prihlasujete, s touto adresou v poli Komu alebo Kóp
 <p>PDF prečíta lokálny model na našom serveri v EÚ (Slovensko), rovnako ako každý
 iný dokument. Detail záznamu s jedným dátumom dostane jednotný názov a zaradí sa
 podľa druhu a dátumu; z laboratórnych výsledkov sa vytiahnu hodnoty s odkazom na
-stranu a riadok, z ktorého sú. Zoznam s mnohými dátumami a dokument, pri ktorom
-niečo nesedí, čakajú na vašu kontrolu v prehľade.</p>
+stranu a riadok, z ktorého sú. Zoznam s mnohými dátumami, ktorý sa nezaradí podľa dátumu
+tlače, a dokument, pri ktorom niečo nesedí, čakajú na vaše potvrdenie v Zdravomate.</p>
 <p>Ten istý výsledok máte niekedy dvakrát: raz ako PDF z laboratória a raz z EZK.
 Stačí poslať jeden z nich.</p>
 
@@ -184,8 +192,10 @@ stiahnuť, a my sa za vás na npz.sk neprihlasujeme. Jediná cesta je táto ruč
 záznam uložiť do PDF a poslať ho Zdravomatu.</p>
 <h3>Zaradí sa každé uložené PDF samo?</h3>
 <p>Nie každé. Detail vyšetrenia, správy alebo testu má jeden dátum a Zdravomat ho
-zaradí sám. Zoznam s mnohými dátumami, napríklad očkovací preukaz, recepty alebo
-pacientsky sumár, čaká na vašu kontrolu v prehľade.</p>
+zaradí sám. Zoznam s mnohými dátumami (očkovací preukaz, recepty, pacientsky sumár)
+Zdravomat zvyčajne
+zaradí podľa dátumu a času tlače, ak ich prehliadač vytlačil na každú stranu: v nastaveniach
+tlače nechajte zapnuté Hlavičky a päty. Inak taký súbor čaká na vaše potvrdenie.</p>
 <h3>Zapíše Zdravomat niečo do mojej EZK?</h3>
 <p>Nie. Zdravomat do EZK nič nezapisuje a oficiálnu zdravotnú dokumentáciu
 nemení.</p>
@@ -207,9 +217,10 @@ You can view the records there, but EZK has no button to download a PDF and the
 records do not move into another app by themselves. This guide shows the manual
 path: save a record's page as PDF through your browser's print and hand the PDF
 to Oncofiles. The detail of a record with one date (an examination, a test
-result) is filed by Oncofiles on its own; a list with many dates (the
-vaccination card, prescriptions, the patient summary) waits for your
-review.</p>
+result) is filed by Oncofiles on its own.
+A list with many dates (vaccination card, prescriptions, patient summary) is usually
+filed by its print date and time when the browser printed them on every page: keep Headers
+and footers on in the print settings. Otherwise such a file waits for your confirmation.</p>
 
 <div class="note"><p><strong>Oncofiles is not connected to EZK.</strong> It does
 not sign in for you, downloads nothing from it and writes nothing into it. You
@@ -264,9 +275,12 @@ and, with it, the detail of each test you care about. Send them together: a test
 page does not name the laboratory, only the examination detail does.</p>
 
 <h3>Lists: Očkovania, Recepty, Sumár</h3>
-<p>These pages hold many entries with different dates. Oncofiles cannot choose one
-date for such a document, so it does not file it on its own: the PDF waits for
-your review in the dashboard (the Needs attention tile). Where the portal offers
+<p>These pages hold many entries with different dates. A list with many dates
+(vaccination card, prescriptions, patient summary) is usually
+filed by its print date and time when the browser printed them on every page: keep Headers
+and footers on in the print settings. Otherwise such a file waits for your
+confirmation. You find it in
+the dashboard under the Needs attention tile. Where the portal offers
 an entry's detail (for example the detail of one vaccination: Očkovania → row →
 Detail), save that instead: it has one date.</p>
 
@@ -278,6 +292,10 @@ expand every section first.</li>
 Print in your browser.</li>
 <li>As the printer, choose <strong>Save as PDF</strong> and save the file.</li>
 </ol>
+<p>On an Android tablet or phone: in Chrome open the menu (three dots), tap Share,
+then Print, and choose Save as PDF as the printer. On an iPad or iPhone: tap
+Share, then Print; in the print preview tap Share again and choose Save to
+Files.</p>
 <p>One record per PDF works best; for a lab result, one PDF for the examination
 detail and one for each test. The file name can be, for example,
 <code>2027-03-15 checkup.pdf</code>; Oncofiles renames it anyway by the date and
@@ -286,7 +304,7 @@ the kind of document it finds in the text.</p>
 <h2>4. Hand the PDF to Oncofiles</h2>
 <p>Pick one of three ways. They all lead to the same place.</p>
 <h3>Google Drive folder</h3>
-<p>If you have connected a folder, move the PDF into its Inbox folder. Oncofiles
+<p>If you have connected a folder, move the PDF into its 00-inbox folder. Oncofiles
 checks the folder about every 2 minutes.</p>
 <h3>Upload in the dashboard</h3>
 <p>Sign in to the <a href="/dashboard">dashboard</a>, choose Upload files and pick
@@ -301,8 +319,9 @@ Bcc).</p>
 <p>A local model on our own server in the EU (Slovakia) reads the PDF, like any
 other document. The detail of a record with one date gets a standard name and is
 filed by kind and date; lab values are taken out with a link to the page and line
-they come from. A list with many dates, and a document where something does not
-add up, wait for your review in the dashboard.</p>
+they come from. A list with many dates that is not filed by its print date, and a
+document where something does not add up, wait for your confirmation in the
+dashboard.</p>
 <p>Sometimes you have the same result twice: once as the laboratory's own PDF and
 once from EZK. Sending one of them is enough.</p>
 
@@ -335,9 +354,10 @@ do not sign in to npz.sk for you. The only way is this manual one: save the
 record as PDF and send it to Oncofiles.</p>
 <h3>Is every saved PDF filed on its own?</h3>
 <p>Not every one. The detail of an examination, a report or a test has one date,
-and Oncofiles files it on its own. A list with many dates, such as the
-vaccination card, prescriptions or the patient summary, waits for your review in
-the dashboard.</p>
+and Oncofiles files it on its own. A list with many dates (vaccination card,
+prescriptions, patient summary) is usually
+filed by its print date and time when the browser printed them on every page: keep Headers
+and footers on in the print settings. Otherwise such a file waits for your confirmation.</p>
 <h3>Does Oncofiles write anything into my EZK?</h3>
 <p>No. Oncofiles writes nothing into EZK and does not change official health
 records.</p>

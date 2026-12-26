@@ -3826,7 +3826,7 @@ async def llms_txt(request: Request) -> HTMLResponse:
         f" browser) or signs in with Google at https://oncofiles.com/dashboard. An agent"
         f" cannot sign in, connect Google Drive, create access keys or delete data for them.\n"
         f"- Then: the person asks in the chat on the website, or adds"
-        f" https://oncofiles.com/mcp as a connector in Claude. ChatGPT is coming soon.\n"
+        f" https://oncofiles.com/mcp as a connector in Claude.\n"
         f"- Details for agents and builders: https://oncofiles.com/docs/builders.md\n"
         f"\n"
         f"## About\n"
@@ -3836,7 +3836,7 @@ async def llms_txt(request: Request) -> HTMLResponse:
         f"came from. It provides {tools_count} tools to an AI assistant. It does not replace a doctor,"  # noqa: E501
         f" does\n"
         f"not diagnose and does not propose treatment. If signing in does not work or you have\n"
-        f"questions, write to us at peter.fusek@instarea.sk.\n"
+        f"questions, write to us at support@oncofiles.com.\n"
         f"\n"
         f"## Pages\n"
         f"- Home (what it is, send then ask, a value with its source): https://oncofiles.com/\n"
@@ -3844,8 +3844,8 @@ async def llms_txt(request: Request) -> HTMLResponse:
         f" what Google shows at sign-in; leaving): https://oncofiles.com/start\n"
         f"- How it works (e-mail, the Drive folder, reading on our server, how every value is"
         f" checked against its page): https://oncofiles.com/how-it-works\n"
-        f"- Ask (the chat on the website, connecting Claude and Claude Code, ChatGPT coming"
-        f" soon, disconnecting): https://oncofiles.com/ask\n"
+        f"- Ask (the chat on the website, connecting Claude and Claude Code, disconnecting):"
+        f" https://oncofiles.com/ask\n"
         f"- Examples (the visit brief, charts in Claude, everyday findings, the movement"
         f" atlas): https://oncofiles.com/use-cases\n"
         f"- Your data (where data is stored, how Google data is used, ZIP export, deletion):"
@@ -3892,7 +3892,7 @@ async def llms_txt(request: Request) -> HTMLResponse:
         f"- Free up to 500 documents per patient. Live since November 2026.\n"
         f"\n"
         f"## Not available\n"
-        f"- ChatGPT is coming soon; the connection has not been re-verified on the new server.\n"
+        f"- ChatGPT is coming soon; we will announce it in What's new when it works.\n"
         f"- Gmail and Google Calendar are not used as sources.\n"
         f"- No connection to hospitals or to the Slovak EZK (npz.sk); EZK records can be saved"
         f" as PDF and added.\n"
@@ -3912,8 +3912,8 @@ async def llms_txt(request: Request) -> HTMLResponse:
         f"## Try without sign-in (for agents)\n"
         f"{demo}"
         f"## Connect\n"
-        f"Claude works today through MCP. ChatGPT is coming soon: its connection has not been\n"
-        f"re-verified on the new server yet.\n"
+        f"Claude works today through MCP. So far we have tested Claude and Claude Code; other MCP\n"
+        f"apps may work but are not tested.\n"
         f"Connect via streamable-http transport at https://oncofiles.com/mcp.\n"
         f"{guide}"
         f"Only what the person asks about inside the assistant goes to that assistant.\n"
@@ -3982,7 +3982,7 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
         f" nemôže prihlásiť, pripojiť Google Drive, vytvoriť prístupové kľúče ani vymazať"
         f" údaje.\n"
         f"- Potom: človek sa pýta v chate na webe, alebo pridá {SK_MCP_URL} ako konektor"
-        f" v Claude. ChatGPT pripravujeme.\n"
+        f" v Claude.\n"
         f"- Podrobnosti pre agentov a vývojárov:"
         f" https://zdravomat.sk/dokumentacia/pre-tvorcov.md\n"
         f"\n"
@@ -4005,7 +4005,7 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
         f" obdobie zadarmo; adresu ukáže stránka https://zdravomat.sk/zacat), alebo sa prihláste"
         f" cez Google na https://oncofiles.com/dashboard?lang=sk a nechajte si vytvoriť priečinok"
         f" na Google Drive (vlastný priečinok, len ak v ňom nie sú podpriečinky); ak sa vám"
-        f" nedarí prihlásiť alebo máte otázky, napíšte nám na peter.fusek@instarea.sk.\n"
+        f" nedarí prihlásiť alebo máte otázky, napíšte nám na podpora@zdravomat.sk.\n"
         f"- Zadarmo do 500 dokumentov na pacienta, bez kreditnej karty.\n"
         f"- V prevádzke od novembra 2026.\n"
         f"\n"
@@ -4016,8 +4016,8 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
         f" Drive; čo ukáže Google pri prihlásení; odchod): https://zdravomat.sk/zacat\n"
         f"- Ako to funguje (e-mail, priečinok na Drive, čítanie na našom serveri, ako sa každá"
         f" hodnota overuje podľa strany): https://zdravomat.sk/ako-to-funguje\n"
-        f"- Pýtajte sa (chat na webe, pripojenie Claude a Claude Code, ChatGPT pripravujeme,"
-        f" odpojenie): https://zdravomat.sk/pytajte-sa\n"
+        f"- Pýtajte sa (chat na webe, pripojenie Claude a Claude Code, odpojenie):"
+        f" https://zdravomat.sk/pytajte-sa\n"
         f"- Príklady (prehľad pred návštevou, grafy v Claude, bežné nálezy, pohybový atlas):"
         f" https://zdravomat.sk/pouzitie\n"
         f"- Vaše údaje (kde sú údaje, ako používame údaje z Google, ZIP, vymazanie):"
@@ -4047,7 +4047,7 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
         f" bez Zdravomatu.\n"
         f"- Dokumenty číta lokálny model na našom serveri v EÚ (Slovensko).\n"
         f"- Každá laboratórna hodnota má dátum odberu, zdrojový dokument, stranu, vytlačený"
-        f" riadok a stav overenia: overené strojom, neoverené alebo potvrdené pri kontrole."
+        f" riadok a stav overenia: overené strojom, neoverené alebo potvrdené podľa zdroja."
         f" Neoverené hodnoty sa do štatistík nepočítajú.\n"
         f"- Diagnózy, biomarkery, liečba, zákroky a závery vyšetrení sa z nových správ čítajú"
         f" automaticky, každá položka so zdrojom a stavom overenia.\n"
@@ -4063,7 +4063,7 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
         f" vidí len svojich pacientov.\n"
         f"\n"
         f"## Čo nie je k dispozícii\n"
-        f"- ChatGPT pripravujeme; spojenie sme na novom serveri ešte znova neoverili.\n"
+        f"- ChatGPT pripravujeme; keď bude fungovať, oznámime to v Novinkách.\n"
         f"- Gmail a Google Kalendár sa ako zdroje nepoužívajú.\n"
         f"- Žiadne napojenie na nemocnice ani na EZK (npz.sk); záznamy z EZK sa dajú uložiť do"
         f" PDF a pridať.\n"
@@ -4095,8 +4095,8 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
         f"## Vyskúšanie bez prihlásenia (pre agentov)\n"
         f"{demo}"
         f"## Pripojenie k Claude\n"
-        f"Claude funguje už dnes cez MCP. ChatGPT pripravujeme: spojenie sme na novom serveri\n"
-        f"ešte znova neoverili.\n"
+        f"Claude funguje už dnes cez MCP. Zatiaľ sme otestovali Claude a Claude Code; iné\n"
+        f"aplikácie s MCP môžu fungovať, ale netestovali sme ich.\n"
         f"Adresa konektora (streamable-http): {SK_MCP_URL}\n"
         f"(ten istý server po anglicky: https://oncofiles.com/mcp).\n"
         f"{guide}"
@@ -4246,7 +4246,7 @@ nedostane žiadnu odpoveď.</li>
 Obsah dokumentov sa pri spracovaní na pozadí neposiela do cloudového modelu.</li>
 <li><strong>Každá hodnota má svoj zdroj.</strong> Dátum odberu, dokument, strana
 a riadok, z ktorého bola prečítaná, a stav overenia: overené strojom, neoverené
-alebo potvrdené pri kontrole.</li>
+alebo potvrdené podľa zdroja.</li>
 <li><strong>Pýtate sa vo vlastnom AI asistentovi.</strong> Claude funguje už dnes
 cez MCP (pripojenie AI asistenta k vašim správam); ChatGPT a Gemini CLI
 pripravujeme. Každá odpoveď ukáže svoj zdroj.</li>
@@ -4892,7 +4892,7 @@ nedostane žiadnu odpoveď.</li>
 Obsah dokumentov sa pri spracovaní na pozadí neposiela do cloudového modelu.</li>
 <li><strong>Každá hodnota má svoj zdroj.</strong> Dátum odberu, dokument, strana
 a riadok, z ktorého bola prečítaná, a stav overenia: overené strojom, neoverené
-alebo potvrdené pri kontrole.</li>
+alebo potvrdené podľa zdroja.</li>
 <li><strong>Pýtate sa vo vlastnom AI asistentovi.</strong> Claude funguje už dnes
 cez MCP (pripojenie AI asistenta k vašim správam); ChatGPT a Gemini CLI
 pripravujeme. Každá odpoveď ukáže svoj zdroj.</li>

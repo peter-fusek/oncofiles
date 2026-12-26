@@ -929,3 +929,19 @@ async def test_every_page_mark_follows_the_language(monkeypatch, on, site):
         assert f'data-sk="zdravomat" data-en="oncofiles">{mark}</span>' in html, key
         other = site_lang.BRAND_MARK[EN if site == SK else SK]
         assert f">{other}</span>" not in html, key
+
+
+def test_slovak_hero_keeps_the_oncofiles_com_disclosure(on):
+    """#1645 (U-004, U-053): the trimmed hero keeps, in Slovak, the line saying
+    that sign-in happens on oncofiles.com and that Oncofiles is the English name."""
+    from tests import site_source
+
+    html = render_page(
+        site_source.landing(), Action("serve", SK, page=site_lang.PAGE_BY_KEY["landing"], lang=SK)
+    )
+    hero = html[html.index('id="top"') : html.index('id="photos"')]
+    assert (
+        "Cez Google Drive sa prihlásite na oncofiles.com, anglickej adrese tej istej služby."
+        in hero
+    )
+    assert "Oncofiles je anglický názov Zdravomatu" in hero

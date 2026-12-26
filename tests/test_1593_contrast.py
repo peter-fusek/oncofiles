@@ -51,41 +51,45 @@ def _var(block: str, name: str) -> str:
 
 
 def test_fixed_surfaces_carry_their_own_text_tokens():
-    light = _block(".art-mock, .phone-screen, .pz-chat, .pz-docs, .pz-std")
-    core = [b for b in re.findall(r"\.pz-core\s*\{([^}]*)\}", CSS) if "--ink-2" in b]
-    assert len(core) == 1  # the token block, apart from the layout rule
+    light = _block(".art-mock, .phone-screen")
     for name in ("--ink", "--ink-2", "--ink-3"):
         assert _var(light, name)
-        assert _var(core[0], name)
+    # the jigsaw diagram on /ask is gone (#1645, U-089): no puzzle tokens remain
+    assert ".pz-" not in CSS and ".puzzle" not in CSS
 
 
-def test_puzzle_text_passes_aa_on_every_piece():
-    light = _block(".art-mock, .phone-screen, .pz-chat, .pz-docs, .pz-std")
-    core = [b for b in re.findall(r"\.pz-core\s*\{([^}]*)\}", CSS) if "--ink-2" in b]
-    assert len(core) == 1
-    for piece in (".pz-chat", ".pz-docs", ".pz-std"):
-        bg = _var(_block(piece), "--pz-bg")
-        for name in ("--ink", "--ink-2", "--ink-3"):
-            assert ratio(_var(light, name), bg) >= 4.5, (piece, name)
-    for name in ("--ink", "--ink-2", "--ink-3"):
-        assert ratio(_var(core[0], name), "#000059") >= 4.5, name
-    # The rules use the tokens, never a fixed colour that ignores the scope.
-    assert ".pz h3, .pz h4 { color: var(--ink); }" in CSS
-    assert ".pz p {" in CSS and "color: var(--ink-2)" in _block(".pz p")
+NON_TEXT_MIN = 3.0  # WCAG 1.4.11 non-text contrast
+# art-mock, chat answer, phone screen, user bubble
+MOCK_BACKGROUNDS = (
+    "#f8fafc",
+    "#ffffff",
+    "#f6f3ea",
+    "#ebe5d6",
+)
+BAND_RULE = "var(--rule-2), inset"
+
+
+def test_focus_ring_is_visible_on_fixed_light_surfaces():
+    """U-151: dark mode sets a turquoise ring; links inside the light mocks get
+    the navy ring of the light surface (non-text contrast at least 3:1)."""
+    light = _block(".art-mock, .phone-screen")
+    ring = _var(light, "--focus")
+    for bg in MOCK_BACKGROUNDS:
+        assert ratio(ring, bg) >= NON_TEXT_MIN, bg
 
 
 def test_mock_surfaces_pass_aa_with_generic_paragraph_colour():
-    light = _block(".art-mock, .phone-screen, .pz-chat, .pz-docs, .pz-std")
+    light = _block(".art-mock, .phone-screen")
     ink2 = _var(light, "--ink-2")
-    # art-mock, chat answer, phone screen, user bubble
-    backgrounds = (
-        "#f8fafc",
-        "#ffffff",
-        "#f6f3ea",
-        "#ebe5d6",
-    )
-    for bg in backgrounds:
+    for bg in MOCK_BACKGROUNDS:
         assert ratio(ink2, bg) >= 4.5, bg
+
+
+def test_coming_soon_is_neutral_and_dark_navy_bands_keep_their_edges():
+    """U-128: "coming soon" never borrows the orange of "unverified"; U-130: in
+    dark mode a navy band gets a rule so its edges stay visible."""
+    assert ".soon-line .soon { color: var(--ink-3); }" in CSS
+    assert CSS.count(BAND_RULE) >= 2
 
 
 def test_sheet_line_numbers_pass_aa_on_the_highlight():

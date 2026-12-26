@@ -77,8 +77,11 @@ def test_claude_code_command_is_the_same_everywhere():
     assert (
         cg.CLAUDE_CODE_CMD == "claude mcp add --transport http oncofiles https://oncofiles.com/mcp"
     )
-    # /ask#connect: the command per language (code element with SK/EN twins)
-    assert f'data-sk="{cg.SK_CLAUDE_CODE_CMD}" data-en="{cg.CLAUDE_CODE_CMD}"' in CONNECT
+    # /ask#connect (#1645, U-054): the directory first, the manual Claude.ai
+    # steps folded; the Claude Code command lives in the builder docs
+    assert cg.CLAUDE_CODE_CMD not in CONNECT and cg.SK_CLAUDE_CODE_CMD not in CONNECT
+    assert CONNECT.index(cg.CLAUDE_DIRECTORY_URL) < CONNECT.index('<details class="by-hand"')
+    assert 'data-en-href="/docs/builders"' in CONNECT
     assert "'claude mcp add --transport http oncofiles ' + MCP_URL" in DASH_JS
     for name, answer in _faq_answers().items():
         want = cg.SK_CLAUDE_CODE_CMD if name.endswith("sk") else cg.CLAUDE_CODE_CMD
@@ -97,7 +100,7 @@ def test_connect_steps_show_the_address_of_each_site_and_no_chatgpt_steps():
         assert ("pripravujeme" if lang == "sk" else "coming soon") in answer
         assert (cg.SK_MCP_URL if lang == "sk" else cg.MCP_URL) in answer
     # the home page only points to the steps
-    home = _block(LANDING, 'id="connect"', 'id="join"')
+    home = _block(LANDING, 'id="connect"', 'id="faq"')
     assert 'data-en-href="/ask#connect"' in home and cg.CHATGPT_PATH["en"] not in home
 
 
@@ -130,17 +133,16 @@ async def test_llms_texts_do_not_contradict_themselves_about_chatgpt():
     """#1591 / landing-v2 (C16): ChatGPT is "coming soon" in one line; no
     planned steps an agent could recommend; no line starts with "- ChatGPT:"."""
     en, sk = await _llms()
-    assert "ChatGPT is coming soon: its connection has not been" in en
-    assert (
-        "- ChatGPT is coming soon (the connection has not been re-verified on the new server yet)."
-        in en
-    )
-    assert "- ChatGPT pripravujeme (spojenie sme na novom serveri ešte znova neoverili)." in sk
+    # U-077: ChatGPT is stated once per file, with no history of an old server
+    assert en.count("ChatGPT") == 1 and sk.count("ChatGPT") == 1
+    assert "- ChatGPT is coming soon; we will announce it in What's new when it works." in en
+    assert "- ChatGPT pripravujeme; keď bude fungovať, oznámime to v Novinkách." in sk
+    assert "new server" not in en and "novom serveri" not in sk
     assert "planned steps" not in en and "plánovaný postup" not in sk
     assert "Gemini" not in en + sk
     assert "Claude.ai, ChatGPT and Claude Code sign in" not in en
     connect = en[en.index("## Connect") :]
-    assert connect.index("- Claude Code:") < connect.index("- ChatGPT is coming soon (")
+    assert "- Claude Code:" in connect and "ChatGPT" not in connect
     assert not re.search(r"^- ChatGPT:", en + sk, flags=re.M)
     assert "- Other MCP clients: see https://oncofiles.com/docs/builders.md" in en
     assert "- Ostatné MCP klienty: pozri https://zdravomat.sk/dokumentacia/pre-tvorcov.md" in sk

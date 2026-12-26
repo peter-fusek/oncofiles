@@ -40,7 +40,7 @@
 
   var STATE = {
     machine: ['overené strojom', 'machine-verified'],
-    human: ['potvrdené pri kontrole', 'confirmed in review'],
+    human: ['potvrdené podľa zdroja', 'confirmed in review'],
     unverified: ['neoverené', 'unverified']
   };
   var STATE_NOTE = {

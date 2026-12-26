@@ -87,7 +87,6 @@ def llms_lines(lang: str) -> list[str]:
             f"- Claude Code: {SK_CLAUDE_CODE_CMD}",
             "  a potom /mcp a prihlásenie cez Google v prehliadači.",
             "- Ostatné MCP klienty: pozri https://zdravomat.sk/dokumentacia/pre-tvorcov.md",
-            "- ChatGPT pripravujeme (spojenie sme na novom serveri ešte znova neoverili).",
         ]
     return [
         f"- Claude.ai: {CLAUDE_AI_PATH['en']} → “{CLAUDE_AI_BUTTON}”, Remote MCP server URL",
@@ -98,7 +97,6 @@ def llms_lines(lang: str) -> list[str]:
         f"- Claude Code: {CLAUDE_CODE_CMD}",
         "  then type /mcp and sign in with Google in the browser.",
         "- Other MCP clients: see https://oncofiles.com/docs/builders.md",
-        "- ChatGPT is coming soon (the connection has not been re-verified on the new server yet).",
     ]
 
 
