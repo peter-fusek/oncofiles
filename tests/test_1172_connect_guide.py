@@ -102,11 +102,13 @@ def test_connect_steps_show_the_address_of_each_site_and_no_chatgpt_steps():
 
 
 def test_claude_ai_and_chatgpt_paths_match_the_dashboard_modal():
-    # the modal is the reference (#1181) and keeps its ChatGPT tab (C16)
+    # the modal is the reference (#1181); ChatGPT is "coming soon" there too
+    # (#1645 U-002): its tab keeps no steps
     for lang in ("en", "sk"):
         assert cg.CLAUDE_AI_PATH[lang] in MODAL
-        assert cg.CHATGPT_PATH[lang] in MODAL
-    assert cg.CLAUDE_AI_BUTTON in MODAL and cg.CHATGPT_TOGGLE in MODAL
+        assert cg.CHATGPT_PATH[lang] not in MODAL
+    assert cg.CLAUDE_AI_BUTTON in MODAL and cg.CHATGPT_TOGGLE not in MODAL
+    assert 'data-en="ChatGPT (coming soon)"' in MODAL
 
 
 async def test_llms_texts_render_the_shared_guide():

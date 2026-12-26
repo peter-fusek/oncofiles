@@ -437,8 +437,8 @@ def test_markup_has_both_languages():
         ("Pokyny", "Instructions"),
         ("Chyby, ktorým sa vyhnúť", "Mistakes to avoid"),
         ("z prepisu, neoverené", "from a transcript, unverified"),
-        ("Prečítať", "Read aloud"),
-        ("Potvrdiť", "Confirm"),
+        ("Prečítať nahlas", "Read aloud"),
+        ("Potvrdiť cvik", "Confirm exercise"),
         ("Upraviť", "Edit"),
     )
     for sk, en in pairs:
@@ -489,10 +489,10 @@ def test_source_chip_names_page_and_recording_time():
     block = _js_block()
     start = block.index("function exerciseSourceChip")
     chip = block[start : block.index("function exerciseEditForm")]
-    assert "' · s. '" in chip and "' · p. '" in chip
-    assert "' · čas '" in chip and "' · at '" in chip
-    # a bare "· 1:00" (no word) is gone
-    assert "' · ' + Math.floor" not in chip
+    assert "', strana '" in chip and "', page '" in chip
+    assert "', čas '" in chip and "', at '" in chip
+    # a bare "· 1:00" (no word) is gone; no separator dots (#1645 U-118)
+    assert "' · '" not in chip
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
@@ -522,19 +522,19 @@ def test_source_chip_renders_unambiguous_text():
     assert res.returncode == 0, res.stderr
     out = json.loads(res.stdout)
     assert out[0] == [
-        "Zdroj: Prepis návštevy · 2027-02-11 · čas 1:00",
-        "Source: Visit transcript · 2027-02-11 · at 1:00",
+        "Zdroj: prepis návštevy, 11. 2. 2027, čas 1:00",
+        "From: Visit transcript, 11 Feb 2027, at 1:00",
     ]
     assert out[1] == [
-        "Zdroj: Prepis návštevy · čas 1:02:05",
-        "Source: Visit transcript · at 1:02:05",
+        "Zdroj: prepis návštevy, čas 1:02:05",
+        "From: Visit transcript, at 1:02:05",
     ]
     assert out[2] == [
-        "Zdroj: Prepis návštevy · 2027-02-11 · s. 2",
-        "Source: Visit transcript · 2027-02-11 · p. 2",
+        "Zdroj: prepis návštevy, 11. 2. 2027, strana 2",
+        "From: Visit transcript, 11 Feb 2027, page 2",
     ]
-    assert out[3] == ["Zdroj: Prepis návštevy · čas 0:47", "Source: Visit transcript · at 0:47"]
-    assert out[4] == ["Zdroj: Prepis návštevy", "Source: Visit transcript"]
+    assert out[3] == ["Zdroj: prepis návštevy, čas 0:47", "From: Visit transcript, at 0:47"]
+    assert out[4] == ["Zdroj: prepis návštevy", "From: Visit transcript"]
     assert out[5] == "kneeling" and out[6] == "kľak"
 
 

@@ -134,7 +134,7 @@ def test_viewers_do_not_get_the_route():
 # ── demo twin ─────────────────────────────────────────────────────────────
 
 # demo-only English twins of printed text (the real answer keeps it as printed)
-TWIN_KEYS = {"title_en", "conclusion_en", "topic_en", "question_en"}
+TWIN_KEYS = {"title_en", "conclusion_en", "topic_en", "question_en", "institution_en"}
 
 
 def _keys(demo: dict, real: dict, path: str = "") -> None:
@@ -273,6 +273,7 @@ def test_card_renders_the_demo_brief():
         "  getElementById: function (id) { return nodes[id] || null; } };"
         "function setI18n(el, sk, en) { el.sk = sk; el.en = en; el.textContent = sk; return el; }"
         "function clearEl(el) { el.children = []; }"
+        "function chatCurrentPatient() { return { display_name: 'Jana Testová' }; }"
         + block
         + "renderVisitBrief("
         + json.dumps(demo)
@@ -303,12 +304,26 @@ def test_card_renders_the_demo_brief():
     shown = wbc["values"][1]
     dot = str(shown["value"])
     assert dot + " " in texts and dot.replace(".", ",") + " " in texts
-    # a value: a short chip (its date is on the line), the label + page in the print
-    assert "Zdroj | Source" in texts
-    assert "(Laboratórne výsledky · s. 1) | (Lab results · p. 1)" in texts
-    # a document: its date and label; a conclusion: the full source
-    assert "17. 3. 2027 · Laboratórne výsledky | 17 Mar 2027 · Lab results" in texts
-    assert "Zdroj: Zobrazovanie, 20. 2. 2027 · s. 1" in texts
+    # #1645 U-015: the value itself is the source link; the print keeps the
+    # source in words next to it; no per-value badge, no "Source" button
+    assert "Zdroj | Source" not in texts
+    assert " (laboratórne výsledky 15. 3. 2027, s. 1)" in texts
+    assert " (lab results 15 Mar 2027, p. 1)" in texts
+    assert "Ukazovateľ | Test" in texts and "Posledná hodnota | Latest value" in texts
+    assert "Predtým | Before" in texts and "predtým:  | previously: " in texts
+    assert "×10⁹/L" in texts and "10^9" not in texts
+    assert "overené strojom" not in texts
+    # #1645 U-057: one line per category, documents as "date, institution"
+    assert "Laboratórne výsledky: " in texts
+    assert "17. 3. 2027, Nemocnica Príkladov | 17 Mar 2027, Example Hospital" in texts
+    # #1645 U-027: the examination is the printed name, never an object
+    assert "20. 2. 2027, CT brucha a malej panvy" in texts
+    assert "[object Object]" not in texts
+    # #1645 U-016 / U-028: the fixed note in both languages, a print header
+    assert "Hodnoty označené ako neoverené porovnajte so zdrojom." in texts
+    assert "Values marked unverified should be checked against their source." in texts
+    assert "unverified=true" not in texts
+    assert "Jana Testová, pripravené " in texts and " v Zdravomate z dokumentov pacienta" in texts
     assert out["actions"] and all(a.startswith("openBriefSource|") for a in out["actions"])
     # the unverified demo point says so in words
     assert "neoverené | unverified" in texts

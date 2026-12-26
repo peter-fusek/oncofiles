@@ -101,8 +101,22 @@ NOTE = (
 NOTE_SK = (
     "Len fakty zo záznamov, každý so zdrojom. Nič z toho nie je hodnotenie: hodnota stojí "
     "vedľa predchádzajúcej hodnoty toho istého ukazovateľa a príznaku laboratória. "
-    "Položky s unverified=true sú neoverené. Prázdny blok „Moje otázky“ si doplňte sami."
+    "Položky s unverified=true sú neoverené."
 )
+
+
+def _exam_name(meta: dict) -> str | None:
+    """The examination name as printed (a string), never the stored identity
+    dict (#1645 U-027: the dashboard printed ``[object Object]``)."""
+    printed = meta.get("printed")
+    if isinstance(printed, dict):
+        name = printed.get("exam_as_printed")
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+    name = meta.get("examination")
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+    return None
 
 
 def _today() -> date:
@@ -213,6 +227,11 @@ def _category_label(category: str | None) -> dict:
     }
 
 
+def _institution(value) -> str | None:
+    text = str(value or "").strip()
+    return text if text and text.lower() != "unknown" else None
+
+
 def _documents(rows: list[dict], window_start: str, docs: dict, tokens) -> dict:
     shown = rows[:DOCS_MAX]
     totals: dict[str, int] = {}
@@ -229,6 +248,8 @@ def _documents(rows: list[dict], window_start: str, docs: dict, tokens) -> dict:
             "date_precision": ref["date_precision"],
             "received": str(r.get("created_at") or "")[:10] or None,
             "new_by": "document_date" if day and day >= window_start else "received",
+            # #1645 U-057: where the document is from (the stored token, never "Unknown")
+            "institution": _institution(r.get("institution")),
             "source_ref": ref,
         })  # fmt: skip
     return {
@@ -431,7 +452,7 @@ async def build_brief(
         item = {
             "at": r.get("effective_at"),
             "conclusion": r.get("value_text"),
-            "examination": meta.get("examination"),
+            "examination": _exam_name(meta),
             "response_printed": meta.get("response_printed"),
             "verification": ref["verification"],
             "unverified": _unverified(ref["verification"]),
