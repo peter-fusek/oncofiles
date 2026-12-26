@@ -139,6 +139,7 @@ class ShellPage:
     ld_type: str = "WebPage"
     closing: bool = True
     extra_ids: tuple[str, ...] = field(default_factory=tuple)
+    band_extra: str = ""  # actions under the lead (bilingual HTML, link macros allowed)
 
 
 def _t(sk: str, en: str, tag: str = "span", cls: str = "") -> str:
@@ -147,6 +148,31 @@ def _t(sk: str, en: str, tag: str = "span", cls: str = "") -> str:
         f'<{tag}{c} data-sk="{_html.escape(sk)}" data-en="{_html.escape(en)}">'
         f"{_html.escape(sk, quote=False)}</{tag}>"
     )
+
+
+# Support addresses per brand (maintainer decision 2026-12-26, #1645): Google
+# Workspace aliases of the same inbox; never the sender of any mail.
+SUPPORT = {"sk": "podpora@zdravomat.sk", "en": "support@oncofiles.com"}
+SUPPORT_LINK = (
+    f'<a href="mailto:{SUPPORT["sk"]}" data-sk-href="mailto:{SUPPORT["sk"]}" '
+    f'data-en-href="mailto:{SUPPORT["en"]}" data-sk="{SUPPORT["sk"]}" '
+    f'data-en="{SUPPORT["en"]}">{SUPPORT["sk"]}</a>'
+)
+
+
+# /start band (#1645, U-032, U-013): the e-mail box and the Google button under
+# the lead. From 760 px the mail button opens Gmail compose (site.js); on phones
+# it is a mailto with "Open in Gmail" next to it. The address is filled in from
+# /api/public-config, never in this markup.
+START_ACTIONS = """<div class="band-actions">
+        <div class="copy-row" data-when="mail" hidden>
+          <a class="btn" data-welcome-mailto data-sk="Poslať fotky z Gmailu" data-en="Send photos from Gmail">Poslať fotky z Gmailu</a>
+          <p class="copy-addr"><a data-welcome-address></a> <button type="button" class="btn btn-ghost btn-small" data-action="copyWelcomeAddress" data-sk="Kopírovať adresu" data-en="Copy address">Kopírovať adresu</button> <a class="gmail-link" data-welcome-gmail rel="noreferrer noopener" target="_blank" data-sk="Otvoriť v Gmaile" data-en="Open in Gmail">Otvoriť v Gmaile</a></p>
+          <p class="consent-line"><span data-sk="Len z adresy @gmail.com. Poslaním súhlasíte s" data-en="From an @gmail.com address only. By sending you agree to the">Len z adresy @gmail.com. Poslaním súhlasíte s</span> <a href="@terms" data-sk="podmienkami používania" data-en="terms of use">podmienkami používania</a><span data-sk="." data-en=".">.</span></p>
+          <span class="sr-only" id="copy-live" aria-live="polite"></span>
+        </div>
+        <p class="try-actions"><a class="btn" href="/dashboard" data-when="open" data-sk="Pokračovať na prihlásenie cez Google" data-en="Continue to Google sign-in">Pokračovať na prihlásenie cez Google</a></p>
+      </div>"""
 
 
 SHELL_PAGES: dict[str, ShellPage] = {
@@ -177,6 +203,8 @@ SHELL_PAGES: dict[str, ShellPage] = {
         ),
         sticky=False,
         closing=False,
+        # U-032: the person who chose "try" gets the actions on the first screen
+        band_extra=START_ACTIONS,
     ),
     "how_it_works": ShellPage(
         key="how_it_works",
@@ -197,15 +225,13 @@ SHELL_PAGES: dict[str, ShellPage] = {
             "From a photo of a report to an answer with its source",
         ),
         lead=_t(
-            "Čo sa stane s dokumentom odkedy ho pošlete, až kým sa naň spýtate: kam príde, kto ho "
-            "prečíta, ako dostane názov a ako si overíte každé číslo.",
-            "What happens to a document from the moment you send it until you ask about it: where "
-            "it goes, who reads it, how it gets its name and how you check every number.",
+            "Prečítanie trvá aj niekoľko minút na stranu; každá hodnota si pamätá stranu a riadok.",
+            "Reading takes up to several minutes per page; every value keeps its page and line.",
             "p",
             "page-lead",
         ),
         faq=("ask-verified", "ask-states", "delete-drive", "slovak-reports", "visit-recording"),
-        next_step=("@ask", "Ďalej: ako sa pýtať ›", "Next: how to ask ›"),
+        next_step=("@ask", "Ďalej: ako sa pýtať", "Next: how to ask"),
     ),
     "ask": ShellPage(
         key="ask",
@@ -238,8 +264,8 @@ SHELL_PAGES: dict[str, ShellPage] = {
         faq=("connect-claude", "disconnect", "need-chatgpt"),
         next_step=(
             "@use_cases",
-            "Ďalej: na čo to ľudia používajú ›",
-            "Next: what people use it for ›",
+            "Ďalej: príklady",
+            "Next: examples",
         ),
     ),
     "use_cases": ShellPage(
@@ -256,7 +282,10 @@ SHELL_PAGES: dict[str, ShellPage] = {
             "A one-page brief before a doctor's visit, a chart of your values in Claude, and the "
             "author's real case: not only oncology.",
         ),
-        h1=("Na čo ľudia Zdravomat používajú", "What people use Oncofiles for"),
+        h1=(
+            "Príklady: prehľad pred návštevou, grafy v Claude, bežné nálezy",
+            "Examples: the visit brief, charts in Claude, everyday findings",
+        ),
         lead=_t(
             "Ukážky na vymyslenej pacientke a jeden skutočný prípad autora: pred kontrolou "
             "u lekára, dlhodobý prehľad hodnôt v Claude a nielen onkológia.",
@@ -266,7 +295,7 @@ SHELL_PAGES: dict[str, ShellPage] = {
             "page-lead",
         ),
         faq=("not-only-oncology", "treatment-advice"),
-        next_step=("@your_data", "Ďalej: kde sú vaše údaje ›", "Next: where your data is ›"),
+        next_step=("@your_data", "Ďalej: kde sú vaše údaje", "Next: where your data is"),
     ),
     "your_data": ShellPage(
         key="your_data",
@@ -300,7 +329,7 @@ SHELL_PAGES: dict[str, ShellPage] = {
             'data-en="privacy policy">zásadách ochrany osobných údajov</a>' + _t(".", ".") + "</p>"
         ),
         faq=("where-stored", "cloud-ai", "delete-drive", "download-delete", "self-host"),
-        next_step=("@start", "Ďalej: ako začať ›", "Next: how to start ›"),
+        next_step=("@start", "Ďalej: ako začať", "Next: how to start"),
     ),
     "faq": ShellPage(
         key="faq",
@@ -324,14 +353,15 @@ SHELL_PAGES: dict[str, ShellPage] = {
                 "Napíšte nám na",
                 "Answers to what people ask us most often. Didn't find yours? Write to us at",
             )
-            + ' <a href="mailto:peter.fusek@instarea.sk">peter.fusek@instarea.sk</a>'
+            + " "
+            + SUPPORT_LINK
             + _t(".", ".")
             + "</p>"
         ),
         next_step=(
-            "mailto:peter.fusek@instarea.sk",
-            "Nenašli ste odpoveď? Napíšte nám ›",
-            "Didn't find your answer? Write to us ›",
+            "mailto:",
+            "Nenašli ste odpoveď? Napíšte nám",
+            "Didn't find your answer? Write to us",
         ),
         ld_type="FAQPage",
     ),
@@ -344,21 +374,14 @@ SHELL_PAGES: dict[str, ShellPage] = {
             "Who builds Oncofiles and what comes next",
         ),
         description=(
-            "Prečo Zdravomat vznikol, kto ho vyvíja a prevádzkuje, čo funguje dnes a čo plánujeme. "
-            "Plány, nie sľuby.",
-            "Why Oncofiles exists, who builds and runs it, what works today and what is planned. "
-            "Plans, not promises.",
-        ),
-        h1=("Kto Zdravomat robí a čo pripravujeme", "Who makes Oncofiles and what comes next"),
-        lead=_t(
             "Prečo Zdravomat vznikol, kto ho vyvíja a prevádzkuje, čo funguje dnes a čo plánujeme.",
             "Why Oncofiles exists, who builds and runs it, what works today and what is planned.",
-            "p",
-            "page-lead",
         ),
+        h1=("Kto Zdravomat robí a čo pripravujeme", "Who makes Oncofiles and what comes next"),
+        lead="",
         sticky=False,
         faq=("cost",),
-        next_step=("@start", "Ďalej: ako začať ›", "Next: how to start ›"),
+        next_step=("@start", "Ďalej: ako začať", "Next: how to start"),
         ld_type="AboutPage",
     ),
 }
@@ -426,6 +449,7 @@ def _band(p: ShellPage) -> str:
       </nav>
       {_t(p.h1[0], p.h1[1], "h1")}
       {p.lead}
+      {p.band_extra}
     </div>
   </section>
 """
@@ -467,8 +491,17 @@ def _closing(p: ShellPage) -> str:
     nxt = ""
     if p.next_step:
         href, sk, en = p.next_step
-        href_attr = f'href="{href}"'
-        nxt = f'<p class="closing-next"><a {href_attr} data-sk="{sk}" data-en="{en}">{sk}</a></p>'
+        if href == "mailto:":
+            href_attr = (
+                f'href="mailto:{SUPPORT["sk"]}" data-sk-href="mailto:{SUPPORT["sk"]}" '
+                f'data-en-href="mailto:{SUPPORT["en"]}"'
+            )
+        else:
+            href_attr = f'href="{href}"'
+        nxt = (
+            f'<p class="closing-next"><a class="go" {href_attr} data-sk="{sk}" '
+            f'data-en="{en}">{sk}</a></p>'
+        )
     text = _t(
         "Vyskúšajte to s vlastnými správami alebo si najprv pozrite ukážku s vymyslenou pacientkou.",
         "Try it with your own reports, or first look at the demo with an invented patient.",
@@ -479,7 +512,7 @@ def _closing(p: ShellPage) -> str:
       {nxt}
       {text}
       <p class="try-actions">
-        <a class="btn" href="@start" data-sk="Vyskúšať" data-en="Try it">Vyskúšať</a>
+        <a class="btn" href="@start" data-sk="Začať zadarmo" data-en="Start free">Začať zadarmo</a>
         <a class="btn btn-ghost" href="/demo" data-demo-cta data-sk="Pozrieť ukážku" data-en="See the demo">Pozrieť ukážku</a>
       </p>
     </div>
@@ -630,7 +663,7 @@ def landing_jsonld(html_text: str, title: dict[str, str], description: dict[str,
                 "contactPoint": {
                     "@type": "ContactPoint",
                     "contactType": "customer support",
-                    "email": "peter.fusek@instarea.sk",
+                    "email": SUPPORT[lang],
                     "availableLanguage": ["Slovak", "English"],
                 },
             },

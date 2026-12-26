@@ -134,6 +134,9 @@ def test_every_send_mail_call_passes_a_language_sender_or_is_an_operator_mail():
     assert seen_operator == OPERATOR_MAIL_SITES  # stale entries go
 
 
+PUBLIC_ALIASES = {"support@oncofiles.com", "podpora@zdravomat.sk"}
+
+
 def test_no_template_hardcodes_a_mailbox_on_our_domains():
     """Neither domain has a mailbox: a reply-to comes only from the env."""
     import re
@@ -144,7 +147,12 @@ def test_no_template_hardcodes_a_mailbox_on_our_domains():
             continue
         for line in path.read_text(encoding="utf-8").splitlines():
             m = pat.search(line)
-            assert m is None or m.group(0).startswith("welcome@"), (path.name, m.group(0))
+            # the support aliases are named in public copy by the maintainer's
+            # decision (#1645, B2); they are never a sender (mailer.sender_for)
+            assert m is None or m.group(0) in PUBLIC_ALIASES or m.group(0).startswith("welcome@"), (
+                path.name,
+                m.group(0),
+            )
 
 
 # ── language detection ──────────────────────────────────────────────────

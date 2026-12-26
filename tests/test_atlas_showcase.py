@@ -663,7 +663,9 @@ def test_landing_faq_and_json_ld_answer_the_oncology_only_question():
         for q in faq_ld["mainEntity"]
         if q["name"] == "Is Oncofiles only for oncology patients?"
     )
-    assert answer.startswith("No.") and EN_PATH in answer and "schematic" in answer
+    # #1645 (U-081): the answer says what the general profile does; the atlas
+    # is one link to its use-case page
+    assert answer.startswith("No.") and EN_PATH in answer and "General health" in answer
 
 
 def test_landing_meta_description_is_not_oncology_only():

@@ -108,7 +108,10 @@ def test_slovak_landing_strings_say_zdravomat():
     assert with_origin and all(
         v.startswith("Áno. " + ORIGIN)
         or v.startswith("Oncofiles je anglická adresa")
-        or v == "Oncofiles je v adresári konektorov Claude"
+        or v == "Zdravomat (v angličtine Oncofiles) je v adresári konektorov Claude"
+        # #1645 (U-053, U-054): the first oncofiles address and the directory name
+        or v.startswith(" (Oncofiles je anglický názov Zdravomatu;")
+        or v.startswith("Najrýchlejšie: otvorte Oncofiles (anglický názov Zdravomatu)")
         for v in with_origin
     ), with_origin
     assert "Zdravomat" in " ".join(_sk_values(LANDING))
@@ -174,7 +177,7 @@ async def test_llms_sk_describes_zdravomat_and_its_origin():
         "lokálny model na našom serveri",
         "Zadarmo do 500 dokumentov na pacienta",
         "Nenahrádza lekára",
-        "overené strojom, neoverené alebo potvrdené pri kontrole",
+        "overené strojom, neoverené alebo potvrdené podľa zdroja",
         "vymyslenou pacientkou",
     ):
         assert claim in text, claim

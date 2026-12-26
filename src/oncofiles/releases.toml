@@ -30,7 +30,7 @@ audience = ["patients", "builders"]
 claims = ["/#connect", "/docs/builders"]
 issues = [1256]
 title.en = "Oncofiles is in the Claude connector directory"
-title.sk = "Oncofiles je v adresári konektorov Claude"
+title.sk = "Zdravomat (v angličtine Oncofiles) je v adresári konektorov Claude"
 body.en = """Anthropic approved Oncofiles as a community connector in the Claude connector directory. Anyone using Claude can add it from the directory and sign in with Google; the listing describes only what runs today."""
 body.sk = """Anthropic schválil Oncofiles ako komunitný konektor v adresári konektorov Claude. Ktokoľvek, kto používa Claude, ho môže pridať priamo z adresára a prihlásiť sa cez Google; zápis opisuje len to, čo dnes naozaj funguje."""
 
@@ -54,7 +54,7 @@ issues = [1557, 1562]
 title.en = "See which AI assistants can read your records, and disconnect them"
 title.sk = "Pozrite si, ktorí AI asistenti majú prístup k vašim záznamom, a odpojte ich"
 body.en = """The dashboard now lists every AI assistant connected to your account, with the day it was connected. You can disconnect one of them or all at once; a disconnected assistant can no longer read your records."""
-body.sk = """V prehľade teraz vidíte každého AI asistenta pripojeného k vášmu účtu, aj s dňom pripojenia. Odpojiť môžete jedného alebo všetkých naraz; odpojený asistent už vaše záznamy neprečíta."""
+body.sk = """Po prihlásení v Zdravomate teraz vidíte každého AI asistenta pripojeného k vášmu účtu, aj s dňom pripojenia. Odpojiť môžete jedného alebo všetkých naraz; odpojený asistent už vaše záznamy neprečíta."""
 
 [[release.links]]
 path = "/privacy"
@@ -227,7 +227,7 @@ issues = [1008]
 title.en = "Zdravomat: the Slovak site on its own address"
 title.sk = "Zdravomat: slovenská stránka na vlastnej adrese"
 body.en = """Slovak visitors now have zdravomat.sk: the same service in Slovak, with Slovak page addresses, Slovak legal pages and Slovak e-mails. English stays Oncofiles on oncofiles.com; signing in and the dashboard are on oncofiles.com for both."""
-body.sk = """Zdravomat má vlastnú adresu zdravomat.sk: tá istá služba po slovensky, so slovenskými adresami stránok, slovenskými právnymi stránkami aj e-mailmi. Anglická verzia zostáva Oncofiles na oncofiles.com; prihlásenie a prehľad sú pre obe na oncofiles.com."""
+body.sk = """Zdravomat má vlastnú adresu zdravomat.sk: tá istá služba po slovensky, so slovenskými adresami stránok, slovenskými právnymi stránkami aj e-mailmi. Anglická verzia zostáva Oncofiles na oncofiles.com; prihlásenie a samotná aplikácia sú pre obe na oncofiles.com."""
 
 [[release.links]]
 path = "/"
@@ -305,7 +305,7 @@ issues = [1051, 1052]
 title.en = "Every value links back to the page it came from"
 title.sk = "Každá hodnota odkazuje na stranu, z ktorej pochádza"
 body.en = """Values, timeline rows and chat answers carry their source: the document, the page and the printed line, with a link to the original in your Google Drive and to the document in the dashboard. Unverified values are marked as unverified wherever they are shown."""
-body.sk = """Hodnoty, riadky časovej osi aj odpovede chatu majú svoj zdroj: dokument, stranu a vytlačený riadok, s odkazom na originál vo vašom Google Drive a na dokument v prehľade. Neoverené hodnoty sú označené ako neoverené všade, kde sa zobrazujú."""
+body.sk = """Hodnoty, riadky časovej osi aj odpovede chatu majú svoj zdroj: dokument, stranu a vytlačený riadok, s odkazom na originál vo vašom Google Drive a na dokument v Zdravomate. Neoverené hodnoty sú označené ako neoverené všade, kde sa zobrazujú."""
 
 [[release.links]]
 path = "/#provenance"
@@ -324,8 +324,8 @@ flag_confirmed = { on = 2026-12-21, by = "macmini" }
 title.en = "Ask your records right in the dashboard, no other AI assistant needed"
 title.sk = "Pýtajte sa priamo v Zdravomate, iného AI asistenta nepotrebujete"
 body.en = """The dashboard has a chat that answers only from your documents. A local model on our own server in the EU writes the answer, and every answer lists its sources; a click opens the document. The chat marks unverified values, does not answer questions about other people, and you can reopen or delete your conversations."""
-body.sk = """V prehľade je chat, ktorý odpovedá len z vašich dokumentov. Odpoveď píše lokálny model na našom serveri v EÚ a pri každej odpovedi sú zdroje; kliknutím otvoríte dokument. Chat označí neoverené hodnoty, na otázky o iných ľuďoch neodpovedá a svoje rozhovory si môžete znova otvoriť alebo zmazať."""
-image = { name = "step-chat", alt = { en = "The dashboard chat answering a question about the invented patient, with source chips under the answer", sk = "Chat v prehľade odpovedá na otázku o vymyslenej pacientke, pod odpoveďou sú zdroje" } }
+body.sk = """V Zdravomate je chat, ktorý odpovedá len z vašich dokumentov. Odpoveď píše lokálny model na našom serveri v EÚ a pri každej odpovedi sú zdroje; kliknutím otvoríte dokument. Chat označí neoverené hodnoty, na otázky o iných ľuďoch neodpovedá a svoje rozhovory si môžete znova otvoriť alebo zmazať."""
+image = { name = "step-chat", alt = { en = "The dashboard chat answering a question about the invented patient, with source chips under the answer", sk = "Chat v Zdravomate odpovedá na otázku o vymyslenej pacientke, pod odpoveďou sú zdroje" } }
 
 [[release.links]]
 path = "/#chat-app"
@@ -347,7 +347,7 @@ issues = [856]
 title.en = "Download all your data as one ZIP file, and leave whenever you want"
 title.sk = "Stiahnite si všetky údaje ako jeden súbor ZIP a odíďte, kedy chcete"
 body.en = """One button in the dashboard downloads all your data as a ZIP file. Your originals and their text transcripts stay in your own Google Drive and remain readable without us. If you want your data deleted, write to us and we delete it within 30 days."""
-body.sk = """Jedným tlačidlom v prehľade si stiahnete všetky svoje údaje ako súbor ZIP. Originály a ich textové prepisy zostávajú vo vašom Google Drive a prečítate ich aj bez nás. Ak chcete údaje vymazať, napíšte nám a vymažeme ich do 30 dní."""
+body.sk = """Jedným tlačidlom v Zdravomate si stiahnete všetky svoje údaje ako súbor ZIP. Originály a ich textové prepisy zostávajú vo vašom Google Drive a prečítate ich aj bez nás. Ak chcete údaje vymazať, napíšte nám a vymažeme ich do 30 dní."""
 
 [[release.links]]
 path = "/#no-lock-in"
@@ -372,7 +372,7 @@ note = "The welcome address itself is deliberately not written here (the landing
 title.en = "Send documents by e-mail, even before you connect Google Drive"
 title.sk = "Dokumenty pošlite e-mailom, aj keď ešte nemáte pripojený Google Drive"
 body.en = """Every patient has a private address for documents: attachments sent from your own address arrive unchanged in the inbox folder of your Drive, and attachments from anyone else wait for your approval. Without Drive, a first e-mail with an attachment from a Gmail address starts a 30-day trial: the documents are read and you can search them and ask about them. Values with their source page are added after you connect Drive."""
-body.sk = """Každý pacient má súkromnú adresu na dokumenty: prílohy poslané z vašej vlastnej adresy prídu nezmenené do priečinka Inbox vo vašom Drive a prílohy od kohokoľvek iného čakajú na vaše schválenie. Bez Drive založí prvý e-mail s prílohou z adresy Gmail 30-dňovú skúšku: dokumenty sa prečítajú, môžete v nich hľadať a pýtať sa na ne. Hodnoty so zdrojovou stranou pribudnú po pripojení Drive."""
+body.sk = """Každý pacient má súkromnú adresu na dokumenty: prílohy poslané z vašej vlastnej adresy prídu nezmenené do priečinka 00-inbox vo vašom Drive a prílohy od kohokoľvek iného čakajú na vaše schválenie. Bez Drive založí prvý e-mail s prílohou z adresy Gmail 30-dňovú skúšku: dokumenty sa prečítajú, môžete v nich hľadať a pýtať sa na ne. Hodnoty so zdrojovou stranou pribudnú po pripojení Drive."""
 
 [[release.links]]
 path = "/#email"
@@ -389,7 +389,7 @@ issues = [917, 921, 948]
 title.en = "A clearer document list: one status, page previews, upload from your phone"
 title.sk = "Prehľadnejší zoznam dokumentov: jeden stav, náhľady strán a nahrávanie z mobilu"
 body.en = """Each document shows one status (ready, in progress, needs attention) and a preview of its first page, in a list or a grid. Add files by drag and drop, with a file picker or with your phone camera; they go straight to the inbox folder in your Drive."""
-body.sk = """Pri každom dokumente je jeden stav (hotový, spracúva sa, treba pozrieť) a náhľad prvej strany, v zozname alebo v mriežke. Súbory pridáte potiahnutím, výberom alebo fotoaparátom v mobile; idú rovno do priečinka Inbox vo vašom Drive."""
+body.sk = """Pri každom dokumente je jeden stav (hotový, spracúva sa, treba pozrieť) a náhľad prvej strany, v zozname alebo v mriežke. Súbory pridáte potiahnutím, výberom alebo fotoaparátom v mobile; idú rovno do priečinka 00-inbox vo vašom Drive."""
 
 [[release.links]]
 path = "/demo"

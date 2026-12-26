@@ -119,24 +119,32 @@ def test_acceptance_run_findings_are_in_the_guide(lang):
         for part in (
             "uložte preto detail vyšetrenia a k nemu detail každého testu",
             "stránka testu sama neuvádza laboratórium",
-            "nezaradí sám: čaká na vašu kontrolu",
+            "zvyčajne zaradí podľa dátumu a času tlače",
+            "nechajte zapnuté hlavičky a päty",
+            "inak taký súbor čaká na vaše potvrdenie",
             "detail jedného očkovania",
+            "v náhľade tlače znova ťuknite na zdieľať",
             "ezk nemá vlastné tlačidlo na pdf",
             "zaradí sa každé uložené pdf samo? nie každé.",
         ):
             assert part in text, part
-        assert "čaká na vašu kontrolu" in intro and "ako každý iný dokument" not in intro
+        assert "čaká na vaše potvrdenie" in intro and "ako každý iný dokument" not in intro
+        # U-021: a review is never called "kontrola" (that is a check-up visit)
+        assert "vašu kontrolu" not in text and "v prehľade" not in text
     else:
         for part in (
             "save the examination detail and, with it, the detail of each test",
             "a test page does not name the laboratory",
-            "does not file it on its own: the pdf waits for your review",
+            "is usually filed by its print date and time",
+            "keep headers and footers on",
+            "otherwise such a file waits for your confirmation",
             "the detail of one vaccination",
+            "in the print preview tap share again",
             "ezk has no pdf button of its own",
             "is every saved pdf filed on its own? not every one.",
         ):
             assert part in text, part
-        assert "waits for your review" in intro and "like any other document" not in intro
+        assert "waits for your confirmation" in intro and "like any other document" not in intro
     # the old wording that implied a print button or automatic filing is gone
     assert "view and print" not in text and "vytlačiť na portáli" not in text
 
@@ -167,8 +175,14 @@ def test_landing_faq_links_the_guide_in_both_languages():
     for key in ("start", "use_cases"):
         assert 'data-en-href="/guides/ezk"' in site_source.page(key)
     # the answer never promises that every saved page is filed (#1248 run 1)
-    assert "a list with many dates, such as the vaccination card, waits for your review" in landing
-    assert "zoznam s mnohými dátumami, napríklad očkovací preukaz, čaká na vašu kontrolu" in sk_ld
+    assert (
+        "a list with many dates, such as the vaccination card, is usually filed by its print"
+        " date, otherwise it waits for your confirmation" in landing
+    )
+    assert (
+        "zoznam s mnohými dátumami, napríklad očkovací preukaz, sa zvyčajne zaradí podľa dátumu"
+        " tlače, inak čaká na vaše potvrdenie" in sk_ld
+    )
     assert "like any other document" not in landing and "ako každý iný dokument" not in sk_ld
 
 

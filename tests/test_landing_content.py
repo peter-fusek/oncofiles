@@ -584,7 +584,7 @@ _SK_IN_EN = re.compile(
 # Language-neutral leaf text allowed in the mockups without data-sk/data-en:
 # codes, units, numbers without a decimal comma, tool calls, chrome glyphs.
 _NEUTRAL = re.compile(
-    r"^(\d+|[\d ]+(kB|g/L)|[\d–→ ]+(g/L|×10⁹/L)?( ↑)?|\d+ g/L ↑|\d+ ×10⁹/L ↑"
+    r"^(\d+|[\d ]+(kB|g/L)|[\d–→ -]+(g/L|×10⁹/L)?( ↑)?|\d+ g/L ↑|\d+ ×10⁹/L ↑"
     r"|WBC|RBC|HGB|HCT|PLT|CEA|g/L|L/L|µg/L|×10⁹/L|×10¹²/L"
     r"|IMG_20270118_lab\.jpg|OCR \+ AI|J|PDF|README\.md|9:41"
     r"|ChatGPT|Claude|Gemini CLI|Oncofiles|Oncofiles · \w+|· \w+|\w+|\(oncofiles\)"
@@ -657,9 +657,10 @@ def test_landing_english_variants_contain_no_slovak():
         ("vysledky(1).pdf", "results(1).pdf"),
         ("CT_brucho_final_v2.pdf", "CT_abdomen_final_v2.pdf"),
         ("dokument(3).pdf", "document(3).pdf"),
-        ("Imaging / Zobrazovanie", "Imaging"),
-        ("Report / Správy", "Reports"),
-        ("Labs / Laboratóriá", "Labs"),
+        # U-078: the real folder names (the English page shows the folder token)
+        ("imaging — zobrazovanie", "imaging"),
+        ("report — lekárske správy", "report"),
+        ("labs — laboratórne výsledky", "labs"),
         ("Jana Testová", "Jane Doe"),
         ("NEMOCNICA", "EXAMPLE"),
         ("PRÍKLADOV", "HOSPITAL"),
@@ -707,8 +708,10 @@ def test_no_lock_in_callout_and_eu_first_hosting():
     data = _page("your_data")
     block = data[data.index('id="no-lock-in"') :]
     block = block[: block.index("</section>")]
-    assert "No lock-in" in block and "Nie ste nikde viazaní" in block
-    assert ".md" in block and "our database" in block and "našej databáze" in block
+    # U-123: a plain statement instead of the "No lock-in" slogan
+    assert "You can stop at any time; your files stay yours." in block
+    assert "Kedykoľvek môžete prestať a súbory zostanú vaše." in block
+    assert "text transcript" in block and "our database" in block and "našej databáze" in block
     assert "Slovakia (EU)" not in LANDING and "Slovensku (EÚ)" not in LANDING
     assert "in the EU (Slovakia)" in LANDING and "v EÚ (Slovensko)" in LANDING
     assert '<symbol id="g-eu"' in LANDING
@@ -777,8 +780,14 @@ def test_roadmap_section_is_bilingual_with_three_statuses():
         "in-progress",
         "planned",
     ]
-    for sk, en in (("Funguje", "Live"), ("Rozpracované", "In progress"), ("Plánujeme", "Planned")):
+    # U-064: the column headings carry the status; no status pills repeat them
+    for sk, en in (
+        ("Dnes", "Today"),
+        ("Na čom pracujeme", "What we are building"),
+        ("Čo príde neskôr", "What comes later"),
+    ):
         assert f'data-sk="{sk}" data-en="{en}"' in block
+    assert "rm-status" not in block
     parser = _TextWithoutI18n()
     parser.feed(block)
     assert not parser.offenders, parser.offenders
@@ -837,11 +846,13 @@ def test_vision_sits_above_the_roadmap_and_labels_connections_as_roadmap():
     assert (
         LANDING.index('id="photos"') < LANDING.index('id="vision"') < LANDING.index('id="roadmap"')
     )
-    block = _section("vision")  # the puzzle lives on /ask#vision
-    for piece in ("pz-chat", "pz-docs", "pz-core", "pz-std", "pz-hosp"):
-        assert f'class="pz {piece}"' in block, piece
-    hosp = block[block.index('class="pz pz-hosp"') :]
-    assert 'data-en="roadmap"' in hosp and "No hospital is connected yet" in hosp
+    block = _section("vision")  # the path lives on /ask#vision
+    # unslop (#1645, U-089): one line of three steps instead of the jigsaw; the
+    # roadmap is reached through its link, never mixed into today's flow
+    assert 'class="pz' not in block and 'class="puzzle"' not in block
+    flow = block[block.index('<ol class="flow-line"') : block.index("</ol>")]
+    assert flow.count("<li>") == 3 and "ChatGPT coming soon" in flow
+    assert 'data-en-href="/about#roadmap"' in block
     # devices are named only in the roadmap's planned column
     for name in _DEVICES:
         assert name not in block
@@ -864,7 +875,7 @@ async def test_dashboard_section_is_a_mock_with_the_invented_patient():
     # public page: a mock with the invented demo patient, never a real screenshot
     assert "<img" not in shot
     assert "Example with an invented patient." in shot
-    assert 'data-en="Tumour markers and blood count · Jane Doe"' in shot
+    assert 'data-en="Tumour markers and blood count: Jane Doe"' in shot
     assert 'data-en="2.7 unverified"' in shot
     # the mock's CEA values are the demo payload's values
     data = json.loads((await api_demo_data(_req("/api/demo-data"))).body)

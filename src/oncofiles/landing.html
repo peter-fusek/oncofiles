@@ -61,27 +61,26 @@
     <!-- 1 · The problem: hero (#top) and the real paper pile (#photos) -->
     <section class="chapter" id="problem" aria-labelledby="hero-title">
     <section class="hero tone-navy" id="top">
-      <i class="circle circle-coral" aria-hidden="true"></i>
       <div class="wrap hero-grid">
         <div class="hero-copy">
-          <p class="tagline" data-sk="Pre pacientov a rodiny, ktoré majú na starosti lekárske papiere" data-en="For patients and families who look after the medical paperwork">Pre pacientov a rodiny, ktoré majú na starosti lekárske papiere</p>
           <h1 id="hero-title" data-sk="Každý výsledok zo svojich lekárskych správ nájdete za pár sekúnd." data-en="Find any result in your medical reports in seconds.">Každý výsledok zo svojich lekárskych správ nájdete za pár sekúnd.</h1>
-          <p class="lede" data-sk="Najprv pošlite lekárske správy, výsledky krvi a fotky z mobilu: e-mailom alebo do priečinka na Google Drive. Zdravomat ich prečíta a zaradí. Potom sa spýtajte v chate na webe alebo v Claude, napríklad „Ako sa mi menil hemoglobín od januára?“ Pri každom čísle uvidíte správu a stranu, z ktorej je." data-en="First send your reports, lab results and phone photos: by e-mail or into a Google Drive folder. Oncofiles reads and files them. Then ask in the chat on the web or in Claude, for example “How has my haemoglobin changed since January?” Every number comes with the report and page it is from.">Najprv pošlite lekárske správy, výsledky krvi a fotky z mobilu: e-mailom alebo do priečinka na Google Drive. Zdravomat ich prečíta a zaradí. Potom sa spýtajte v chate na webe alebo v Claude, napríklad „Ako sa mi menil hemoglobín od januára?“ Pri každom čísle uvidíte správu a stranu, z ktorej je.</p>
+          <p class="lede"><span data-sk="Pre pacientov a rodiny: pošlite lekárske správy, výsledky krvi a fotky z mobilu " data-en="For patients and families: send reports, lab results and phone photos by ">Pre pacientov a rodiny: pošlite lekárske správy, výsledky krvi a fotky z mobilu </span><span class="nowrap" data-sk="e-mailom" data-en="e-mail">e-mailom</span><span data-sk=" alebo do priečinka na Google Drive. Potom sa spýtajte v chate, napríklad „Ako sa menil hemoglobín od januára?“, a pri každom čísle uvidíte správu a stranu, z ktorej je." data-en=" or into a Google Drive folder. Then ask in the chat, for example &quot;How has haemoglobin changed since January?&quot;, and see the report and page behind every number."> alebo do priečinka na Google Drive. Potom sa spýtajte v chate, napríklad „Ako sa menil hemoglobín od januára?“, a pri každom čísle uvidíte správu a stranu, z ktorej je.</span></p>
           <!-- Trial paths (GET /api/public-config): until it answers "open", the
                page promises no self-service; the e-mail path shows only while the
                inbound welcome address is live (the address is filled in from the
-               config, it is not in this markup). -->
+               config, it is not in this markup). From 760 px the mail button
+               opens Gmail compose in a new tab; on phones it is a mailto with
+               "Open in Gmail" next to it (site.js). -->
           <div class="hero-cta" id="trial">
-            <a class="btn" data-when="mail" hidden data-welcome-mailto data-sk="Poslať fotky e-mailom" data-en="Send photos by e-mail">Poslať fotky e-mailom</a>
+            <a class="btn" data-when="mail" hidden data-welcome-mailto data-sk="Poslať fotky z Gmailu" data-en="Send photos from Gmail">Poslať fotky z Gmailu</a>
+            <a class="gmail-link" data-when="mail" hidden data-welcome-gmail rel="noreferrer noopener" target="_blank" data-sk="Otvoriť v Gmaile" data-en="Open in Gmail">Otvoriť v Gmaile</a>
             <a class="btn" href="@start#drive" data-when="open" data-sk="Začať cez Google Drive" data-en="Start with Google Drive">Začať cez Google Drive</a>
-            <a class="text-link" href="/demo" data-demo-cta data-sk="Pozrieť ukážku bez prihlásenia ›" data-en="See the demo, no sign-in ›">Pozrieť ukážku bez prihlásenia ›</a>
+            <a class="text-link" href="/demo" data-demo-cta data-sk="Pozrieť ukážku" data-en="See the demo">Pozrieť ukážku</a>
           </div>
-          <p class="trial-note" data-when="mail" hidden><span data-sk="E-mailom: fotky alebo PDF pošlite ako prílohu z adresy @gmail.com na" data-en="By e-mail: send photos or PDFs as attachments from an @gmail.com address to">E-mailom: fotky alebo PDF pošlite ako prílohu z adresy @gmail.com na</span> <a data-welcome-address></a><span data-sk=". Z inej adresy odpoveď nepríde. Spustí sa 30-dňové skúšobné obdobie zadarmo a v odpovedi dostanete odkaz na prihlásenie. Poslaním súhlasíte s" data-en=". Mail from another address gets no reply. This starts a free 30-day trial, and the reply holds a sign-in link. By sending you agree to the">. Z inej adresy odpoveď nepríde. Spustí sa 30-dňové skúšobné obdobie zadarmo a v odpovedi dostanete odkaz na prihlásenie. Poslaním súhlasíte s</span> <a href="@terms" data-sk="podmienkami používania" data-en="terms of use">podmienkami používania</a><span data-sk="." data-en=".">.</span> <a class="" href="@start#email" data-sk="Čo všetko platí" data-en="What applies">Čo všetko platí</a></p>
-          <p class="trial-note" data-when="open"><span data-sk="Cez Google Drive: prihlásite sa účtom Google na oncofiles.com, anglickej adrese tej istej služby. Priečinok na dokumenty vám Zdravomat vytvorí." data-en="With Google Drive: sign in with your Google account. Oncofiles creates a folder for your documents.">Cez Google Drive: prihlásite sa účtom Google na oncofiles.com, anglickej adrese tej istej služby. Priečinok na dokumenty vám Zdravomat vytvorí.</span> <a class="" href="@start#google-consent" data-sk="Čo pri tom ukáže Google" data-en="What Google shows you">Čo pri tom ukáže Google</a></p>
+          <p class="trial-note" data-when="mail" hidden><span data-sk="E-mailom: fotky alebo PDF pošlite ako prílohu z adresy @gmail.com na" data-en="By e-mail: send photos or PDFs as attachments from an @gmail.com address to">E-mailom: fotky alebo PDF pošlite ako prílohu z adresy @gmail.com na</span> <a data-welcome-address></a><span data-sk=" (Oncofiles je anglický názov Zdravomatu; z inej adresy odpoveď nepríde). V odpovedi dostanete odkaz na prihlásenie. Dokumenty si hneď prečítate a vyhľadáte; hodnoty so zdrojovou stranou a prehľad pred návštevou pribudnú po pripojení Google Drive. Po 30 dňoch pokračujete, keď pripojíte Google Drive, stále zadarmo. Poslaním súhlasíte s" data-en=" (mail from another address gets no reply). The reply holds a sign-in link. You can read and search the documents right away; values with their source page and the visit brief appear once you connect Google Drive. After 30 days you continue by connecting Drive, still free. By sending you agree to the"> (Oncofiles je anglický názov Zdravomatu; z inej adresy odpoveď nepríde). V odpovedi dostanete odkaz na prihlásenie. Dokumenty si hneď prečítate a vyhľadáte; hodnoty so zdrojovou stranou a prehľad pred návštevou pribudnú po pripojení Google Drive. Po 30 dňoch pokračujete, keď pripojíte Google Drive, stále zadarmo. Poslaním súhlasíte s</span> <a href="@terms" data-sk="podmienkami používania" data-en="terms of use">podmienkami používania</a><span data-sk="." data-en=".">.</span> <a class="go" href="@start#email" data-sk="Ako funguje začatie e-mailom" data-en="How the e-mail start works">Ako funguje začatie e-mailom</a></p>
+          <p class="trial-note" data-when="open"><span data-sk="Cez Google Drive sa prihlásite na oncofiles.com, anglickej adrese tej istej služby." data-en="With Google Drive you sign in with your Google account.">Cez Google Drive sa prihlásite na oncofiles.com, anglickej adrese tej istej služby.</span> <a class="go" href="@start#google-consent" data-sk="Čo pri tom ukáže Google" data-en="What Google shows you">Čo pri tom ukáže Google</a></p>
           <p class="trial-note" data-when="closed" data-closed-note hidden></p>
-          <p class="price-line" data-sk="Zadarmo do 500 dokumentov na pacienta, bez kreditnej karty." data-en="Free up to 500 documents per patient, no credit card.">Zadarmo do 500 dokumentov na pacienta, bez kreditnej karty.</p>
-          <p class="badge"><i aria-hidden="true"></i><span data-sk="V prevádzke od novembra 2026" data-en="Live since November 2026">V prevádzke od novembra 2026</span></p>
-          <p class="eu-line"><svg class="eu-flag" aria-hidden="true"><use href="#g-eu"/></svg><span data-sk="Beží v EÚ (na Slovensku), na našom vlastnom serveri s lokálnym modelom." data-en="Hosted in the EU (Slovakia), on our own server with a local model.">Beží v EÚ (na Slovensku), na našom vlastnom serveri s lokálnym modelom.</span></p>
+          <p class="price-line" data-sk="Zadarmo do 500 dokumentov na pacienta, bez kreditnej karty. Číta ich lokálny model na našom vlastnom serveri v EÚ (Slovensko)." data-en="Free up to 500 documents per patient, no credit card. Read by a local model on our own server in the EU (Slovakia).">Zadarmo do 500 dokumentov na pacienta, bez kreditnej karty. Číta ich lokálny model na našom vlastnom serveri v EÚ (Slovensko).</p>
           <p class="lede-note" data-sk="Zdravomat nenahrádza lekára. Pomôže vám a vašim blízkym pripraviť sa na rozhovor s ním." data-en="Oncofiles does not replace your doctor. It helps you and your family prepare for the conversation.">Zdravomat nenahrádza lekára. Pomôže vám a vašim blízkym pripraviť sa na rozhovor s ním.</p>
         </div>
         <div class="hero-visual">
@@ -123,14 +122,15 @@
             <div class="gd-main">
               <div class="gd-crumbs"><span data-sk="Môj disk" data-en="My Drive">Môj disk</span> › <b data-sk="Jana Testová" data-en="Jane Doe">Jana Testová</b></div>
               <div class="gd-row h"><span data-sk="Názov" data-en="Name">Názov</span><span data-sk="Umiestnenie" data-en="Location">Umiestnenie</span></div>
-              <div class="gd-row" data-k="0" style="--i:0"><span class="nm"><svg class="fi"><use href="#g-pdf"/></svg><span data-sk="20270309_JanaTestova_NemPrikladov_Labs_BloodCount.pdf" data-en="20270309_JaneDoe_ExampleHospital_Labs_BloodCount.pdf">20270309_JanaTestova_NemPrikladov_Labs_BloodCount.pdf</span></span><span class="loc"><svg class="fi fi-folder"><use href="#g-folder"/></svg><span data-sk="Labs / Laboratóriá" data-en="Labs">Labs / Laboratóriá</span></span></div>
-              <div class="gd-row" data-k="1" style="--i:1"><span class="nm"><svg class="fi"><use href="#g-img"/></svg><span data-sk="20270118_JanaTestova_NemPrikladov_Labs_TumorMarkers.jpg" data-en="20270118_JaneDoe_ExampleHospital_Labs_TumorMarkers.jpg">20270118_JanaTestova_NemPrikladov_Labs_TumorMarkers.jpg</span></span><span class="loc"><svg class="fi fi-folder"><use href="#g-folder"/></svg><span data-sk="Labs / Laboratóriá" data-en="Labs">Labs / Laboratóriá</span></span></div>
-              <div class="gd-row" data-k="2" style="--i:2"><span class="nm"><svg class="fi"><use href="#g-pdf"/></svg><span data-sk="20270315_JanaTestova_NemPrikladov_Labs_BloodCount.pdf" data-en="20270315_JaneDoe_ExampleHospital_Labs_BloodCount.pdf">20270315_JanaTestova_NemPrikladov_Labs_BloodCount.pdf</span></span><span class="loc"><svg class="fi fi-folder"><use href="#g-folder"/></svg><span data-sk="Labs / Laboratóriá" data-en="Labs">Labs / Laboratóriá</span></span></div>
-              <div class="gd-row" data-k="3" style="--i:3"><span class="nm"><svg class="fi"><use href="#g-pdf"/></svg><span data-sk="20270220_JanaTestova_NemPrikladov_CT_AbdomenPelvis.pdf" data-en="20270220_JaneDoe_ExampleHospital_CT_AbdomenPelvis.pdf">20270220_JanaTestova_NemPrikladov_CT_AbdomenPelvis.pdf</span></span><span class="loc"><svg class="fi fi-folder"><use href="#g-folder"/></svg><span data-sk="Imaging / Zobrazovanie" data-en="Imaging">Imaging / Zobrazovanie</span></span></div>
-              <div class="gd-row" data-k="4" style="--i:4"><span class="nm"><svg class="fi"><use href="#g-pdf"/></svg><span data-sk="20270402_JanaTestova_NemPrikladov_Report_OncologyVisit.pdf" data-en="20270402_JaneDoe_ExampleHospital_Report_OncologyVisit.pdf">20270402_JanaTestova_NemPrikladov_Report_OncologyVisit.pdf</span></span><span class="loc"><svg class="fi fi-folder"><use href="#g-folder"/></svg><span data-sk="Report / Správy" data-en="Reports">Report / Správy</span></span></div>
+              <div class="gd-row" data-k="0" style="--i:0"><span class="nm"><svg class="fi"><use href="#g-pdf"/></svg><span data-sk="20270309_JanaTestova_NemPrikladov_Labs_BloodCount.pdf" data-en="20270309_JaneDoe_ExampleHospital_Labs_BloodCount.pdf">20270309_JanaTestova_NemPrikladov_Labs_BloodCount.pdf</span></span><span class="loc"><svg class="fi fi-folder"><use href="#g-folder"/></svg><span data-sk="labs — laboratórne výsledky" data-en="labs">labs — laboratórne výsledky</span></span></div>
+              <div class="gd-row" data-k="1" style="--i:1"><span class="nm"><svg class="fi"><use href="#g-img"/></svg><span data-sk="20270118_JanaTestova_NemPrikladov_Labs_TumorMarkers.jpg" data-en="20270118_JaneDoe_ExampleHospital_Labs_TumorMarkers.jpg">20270118_JanaTestova_NemPrikladov_Labs_TumorMarkers.jpg</span></span><span class="loc"><svg class="fi fi-folder"><use href="#g-folder"/></svg><span data-sk="labs — laboratórne výsledky" data-en="labs">labs — laboratórne výsledky</span></span></div>
+              <div class="gd-row" data-k="2" style="--i:2"><span class="nm"><svg class="fi"><use href="#g-pdf"/></svg><span data-sk="20270315_JanaTestova_NemPrikladov_Labs_BloodCount.pdf" data-en="20270315_JaneDoe_ExampleHospital_Labs_BloodCount.pdf">20270315_JanaTestova_NemPrikladov_Labs_BloodCount.pdf</span></span><span class="loc"><svg class="fi fi-folder"><use href="#g-folder"/></svg><span data-sk="labs — laboratórne výsledky" data-en="labs">labs — laboratórne výsledky</span></span></div>
+              <div class="gd-row" data-k="3" style="--i:3"><span class="nm"><svg class="fi"><use href="#g-pdf"/></svg><span data-sk="20270220_JanaTestova_NemPrikladov_CT_AbdomenPelvis.pdf" data-en="20270220_JaneDoe_ExampleHospital_CT_AbdomenPelvis.pdf">20270220_JanaTestova_NemPrikladov_CT_AbdomenPelvis.pdf</span></span><span class="loc"><svg class="fi fi-folder"><use href="#g-folder"/></svg><span data-sk="imaging — zobrazovanie" data-en="imaging">imaging — zobrazovanie</span></span></div>
+              <div class="gd-row" data-k="4" style="--i:4"><span class="nm"><svg class="fi"><use href="#g-pdf"/></svg><span data-sk="20270402_JanaTestova_NemPrikladov_Report_OncologyVisit.pdf" data-en="20270402_JaneDoe_ExampleHospital_Report_OncologyVisit.pdf">20270402_JanaTestova_NemPrikladov_Report_OncologyVisit.pdf</span></span><span class="loc"><svg class="fi fi-folder"><use href="#g-folder"/></svg><span data-sk="report — lekárske správy" data-en="report">report — lekárske správy</span></span></div>
             </div>
           </div>
         </div>
+          <button class="stage-pause" id="stage-pause" type="button" data-action="toggleStage" hidden data-sk="Zastaviť animáciu" data-en="Pause animation">Zastaviť animáciu</button>
           <p class="stage-cap"><span data-sk="Pred Zdravomatom: súbory roztrúsené v mailoch, v mobile a v priečinku Stiahnuté." data-en="Before Oncofiles: files scattered across email, phone and Downloads.">Pred Zdravomatom: súbory roztrúsené v mailoch, v mobile a v priečinku Stiahnuté.</span><span data-sk="So Zdravomatom: jeden priečinok, jednotné názvy, každý súbor na svojom mieste. Vymyslená pacientka." data-en="With Oncofiles: one folder, standard names, every file in its place. Invented patient.">So Zdravomatom: jeden priečinok, jednotné názvy, každý súbor na svojom mieste. Vymyslená pacientka.</span></p>
         </div>
       </div>
@@ -151,7 +151,7 @@
               <figcaption><b data-sk="Potom." data-en="After.">Potom.</b> <span data-sk="Ten istý papier z roku 1982 ako text, v ktorom sa dá hľadať." data-en="The same 1982 page as text you can search.">Ten istý papier z roku 1982 ako text, v ktorom sa dá hľadať.</span></figcaption>
             </figure>
           </div>
-        <p class="credit" data-sk="Skutočné dokumenty, nafotené iPhonom 22. apríla 2026; fotky sú orezané, aby na nich neboli osobné údaje. Snímka obrazovky je zo vtedajšej verzie. Dnes ich číta a triedi lokálny model na našom serveri; staré správy písané rukou zatiaľ číta slabšie ako tlačené." data-en="Real documents, photographed on an iPhone on 22 April 2026; the photos are cropped to keep personal details out. The screenshot is from the version of that time. Today reading and filing run on a local model on our own server; it still reads old handwriting less well than printed reports.">Skutočné dokumenty, nafotené iPhonom 22. apríla 2026; fotky sú orezané, aby na nich neboli osobné údaje. Snímka obrazovky je zo vtedajšej verzie. Dnes ich číta a triedi lokálny model na našom serveri; staré správy písané rukou zatiaľ číta slabšie ako tlačené.</p>
+        <p class="credit" data-sk="Skutočné dokumenty, nafotené iPhonom 22. apríla 2026; fotky sú orezané, aby na nich neboli osobné údaje. Snímka obrazovky je zo vtedajšej verzie. Staré správy písané rukou sa zatiaľ čítajú horšie ako tlačené." data-en="Real documents, photographed on an iPhone on 22 April 2026; the photos are cropped to keep personal details out. The screenshot is from the version of that time. Old handwritten reports are still read less well than printed ones.">Skutočné dokumenty, nafotené iPhonom 22. apríla 2026; fotky sú orezané, aby na nich neboli osobné údaje. Snímka obrazovky je zo vtedajšej verzie. Staré správy písané rukou sa zatiaľ čítajú horšie ako tlačené.</p>
         <ul class="pains">
           <li><p class="pain" data-sk="Keď v rodine niekto ochorie, stanete sa archivárom." data-en="When someone in the family is ill, you become the archivist.">Keď v rodine niekto ochorie, stanete sa archivárom.</p><p data-sk="Lekárske správy, výsledky z laboratória, fotky z mobilu, prílohy z mailov." data-en="Reports, lab sheets, phone photos, email attachments.">Lekárske správy, výsledky z laboratória, fotky z mobilu, prílohy z mailov.</p></li>
           <li><p class="pain" data-sk="Lekár má desať minút." data-en="The doctor has ten minutes.">Lekár má desať minút.</p><p data-sk="A vy v taške hľadáte posledný výsledok." data-en="And you cannot find the last result.">A vy v taške hľadáte posledný výsledok.</p></li>
@@ -165,7 +165,6 @@
     <section class="chapter" id="how-it-works">
       <div class="wrap chapter-head">
         <h2 data-sk="Ako to funguje: pošlite, spýtajte sa, pozrite si zdroj" data-en="How it works: send, ask, check the source">Ako to funguje: pošlite, spýtajte sa, pozrite si zdroj</h2>
-        <p class="lead" data-sk="Tri kroky od fotky správy po odpoveď so zdrojom." data-en="Three steps from a photo of a report to an answer with its source.">Tri kroky od fotky správy po odpoveď so zdrojom.</p>
       </div>
       <div class="wrap steps">
       <div class="step-card">
@@ -174,15 +173,15 @@
           <section class="keep choice" id="email">
             <h4 data-sk="E-mailom" data-en="By e-mail">E-mailom</h4>
             <p><span data-sk="Fotky alebo PDF pošlete ako prílohu: každý pacient má vlastnú súkromnú adresu na dokumenty." data-en="Send photos or PDFs as attachments: every patient has a private address for documents.">Fotky alebo PDF pošlete ako prílohu: každý pacient má vlastnú súkromnú adresu na dokumenty.</span><span data-when="mail" hidden data-sk=" Z Gmailu môžete začať aj bez účtu: spustí sa 30-dňové skúšobné obdobie zadarmo." data-en=" From Gmail you can also start without an account: this starts a free 30-day trial."> Z Gmailu môžete začať aj bez účtu: spustí sa 30-dňové skúšobné obdobie zadarmo.</span></p>
-            <a class="more" href="@how_it_works#email" data-sk="Ako to funguje e-mailom ›" data-en="How sending by e-mail works ›">Ako to funguje e-mailom ›</a>
+            <a class="more" href="@how_it_works#email" data-sk="Ako to funguje e-mailom" data-en="How sending by e-mail works">Ako to funguje e-mailom</a>
           </section>
           <section class="keep choice" id="folder">
             <h4 data-sk="Do priečinka na Google Drive" data-en="Into a Google Drive folder">Do priečinka na Google Drive</h4>
             <p data-sk="Priečinok vám Zdravomat vytvorí. Originály v ňom zostanú s jednotnými názvami a vedľa každého je textový prepis." data-en="Oncofiles creates the folder. The originals stay in it under standard names, each with a text transcript next to it.">Priečinok vám Zdravomat vytvorí. Originály v ňom zostanú s jednotnými názvami a vedľa každého je textový prepis.</p>
-            <a class="more" href="@how_it_works#folder" data-sk="Čo sa deje vo vašom priečinku ›" data-en="What happens in your folder ›">Čo sa deje vo vašom priečinku ›</a>
+            <a class="more" href="@how_it_works#folder" data-sk="Čo sa deje vo vašom priečinku" data-en="What happens in your folder">Čo sa deje vo vašom priečinku</a>
           </section>
         </div>
-        <p class="keep reading-line" id="reading"><span data-sk="Prečíta ich lokálny model na našom vlastnom serveri v EÚ (Slovensko); obsah dokumentov sa pri tom neposiela žiadnej cloudovej AI. Môže to trvať aj niekoľko minút na stranu." data-en="A local model on our own server in the EU (Slovakia) reads them; document content is not sent to any cloud AI. It can take several minutes per page.">Prečíta ich lokálny model na našom vlastnom serveri v EÚ (Slovensko); obsah dokumentov sa pri tom neposiela žiadnej cloudovej AI. Môže to trvať aj niekoľko minút na stranu.</span> <a class="more" href="@how_it_works#reading" data-sk="Kto vaše dokumenty číta ›" data-en="Who reads your documents ›">Kto vaše dokumenty číta ›</a></p>
+        <p class="keep reading-line" id="reading"><span data-sk="Prečíta ich lokálny model na našom vlastnom serveri v EÚ (Slovensko); obsah dokumentov sa pri tom neposiela žiadnej cloudovej AI. Môže to trvať aj niekoľko minút na stranu." data-en="A local model on our own server in the EU (Slovakia) reads them; document content is not sent to any cloud AI. It can take several minutes per page.">Prečíta ich lokálny model na našom vlastnom serveri v EÚ (Slovensko); obsah dokumentov sa pri tom neposiela žiadnej cloudovej AI. Môže to trvať aj niekoľko minút na stranu.</span> <a class="more" href="@how_it_works#reading" data-sk="Kto vaše dokumenty číta" data-en="Who reads your documents">Kto vaše dokumenty číta</a></p>
       </div>
       <section class="keep step-card" id="ask">
         <h3><span class="step-n" aria-hidden="true">2</span><span data-sk="Spýtajte sa" data-en="Ask">Spýtajte sa</span></h3>
@@ -190,25 +189,25 @@
           <section class="keep choice" id="chat-app">
             <h4 data-sk="V chate na webe" data-en="In the chat on the web">V chate na webe</h4>
             <p data-sk="Po prihlásení sa pýtate priamo v Zdravomate. Chat odpovedá len z vašich dokumentov a pri každej odpovedi ukáže zdroj. ChatGPT ani Claude na to netreba." data-en="After signing in, you ask right in Oncofiles. The chat answers only from your documents and shows the source with every answer. No ChatGPT or Claude needed.">Po prihlásení sa pýtate priamo v Zdravomate. Chat odpovedá len z vašich dokumentov a pri každej odpovedi ukáže zdroj. ChatGPT ani Claude na to netreba.</p>
-            <a class="more" href="@ask#chat-app" data-sk="Ako chat funguje ›" data-en="How the chat works ›">Ako chat funguje ›</a>
+            <a class="more" href="@ask#chat-app" data-sk="Ako chat funguje" data-en="How the chat works">Ako chat funguje</a>
           </section>
           <section class="keep choice" id="vision">
             <h4 data-sk="Vo vlastnom AI asistentovi" data-en="In your own AI assistant">Vo vlastnom AI asistentovi</h4>
             <p data-sk="Claude (na webe, v počítači aj v mobile) si po pripojení sám vyhľadá vaše správy a hodnoty, aj so zdrojom." data-en="Once connected, Claude (web, desktop and mobile) looks up your reports and values itself, with the source.">Claude (na webe, v počítači aj v mobile) si po pripojení sám vyhľadá vaše správy a hodnoty, aj so zdrojom.</p>
             <p class="soon-line" data-client-ref="chatgpt" data-verified="false">ChatGPT <span class="soon" data-sk="pripravujeme" data-en="coming soon">pripravujeme</span></p>
-            <a class="more" href="@ask#vision" data-sk="Ako sa asistent pripojí ›" data-en="How the assistant connects ›">Ako sa asistent pripojí ›</a>
+            <a class="more" href="@ask#vision" data-sk="Ako sa asistent pripojí" data-en="How the assistant connects">Ako sa asistent pripojí</a>
           </section>
         </div>
-        <p class="more-row"><a class="more" href="@ask#ask" data-sk="Ako to vyzerá v Claude ›" data-en="What it looks like in Claude ›">Ako to vyzerá v Claude ›</a></p>
+        <p class="more-row"><a class="more" href="@ask#ask" data-sk="Ako to vyzerá v Claude" data-en="What it looks like in Claude">Ako to vyzerá v Claude</a></p>
       </section>
       <section class="keep step-card" id="provenance">
         <h3><span class="step-n" aria-hidden="true">3</span><span data-sk="Pozrite si zdroj každého čísla" data-en="Check the source of every number">Pozrite si zdroj každého čísla</span></h3>
         <p class="lead" data-sk="Ako viem, že číslo v tabuľke je naozaj z mojej správy?" data-en="How do I know a number in the table really comes from my report?">Ako viem, že číslo v tabuľke je naozaj z mojej správy?</p>
 <!--include:provenance_widget-->
-        <p class="legend"><span data-sk="Stavy overenia: overené strojom, potvrdené pri kontrole, neoverené. Potvrdené pri kontrole znamená, že ste hodnotu porovnali so zdrojovým dokumentom a potvrdili alebo opravili, priamo alebo cez svojho AI asistenta na váš pokyn. Neoverené hodnoty sa do štatistík ani trendov nepočítajú." data-en="Verification states: machine-verified, confirmed in review, unverified. Confirmed in review means you compared the value with its source document and confirmed or corrected it, yourself or through your AI assistant at your request. Unverified values are left out of statistics and trends.">Stavy overenia: overené strojom, potvrdené pri kontrole, neoverené. Potvrdené pri kontrole znamená, že ste hodnotu porovnali so zdrojovým dokumentom a potvrdili alebo opravili, priamo alebo cez svojho AI asistenta na váš pokyn. Neoverené hodnoty sa do štatistík ani trendov nepočítajú.</span> <a class="more" href="@how_it_works#provenance" data-sk="Čo presne znamená „overené strojom“ ›" data-en="What “machine-verified” means exactly ›">Čo presne znamená „overené strojom“ ›</a></p>
+        <p class="legend"><span data-sk="Neoverené hodnoty sa do štatistík ani trendov nepočítajú." data-en="Unverified values are left out of statistics and trends.">Neoverené hodnoty sa do štatistík ani trendov nepočítajú.</span> <a class="more" href="@how_it_works#provenance" data-sk="Čo presne znamená „overené strojom“" data-en="What &quot;machine-verified&quot; means exactly">Čo presne znamená „overené strojom“</a></p>
       </section>
       </div>
-      <p class="wrap chapter-foot"><a class="more" href="@how_it_works" data-sk="Ako to funguje podrobne ›" data-en="How it works in detail ›">Ako to funguje podrobne ›</a></p>
+      <p class="wrap chapter-foot"><a class="more" href="@how_it_works" data-sk="Ako to funguje podrobne" data-en="How it works in detail">Ako to funguje podrobne</a></p>
     </section>
 
     <!-- 3 · What you get (detail: /use-cases) -->
@@ -219,16 +218,15 @@
       <section class="block" id="visit-brief">
         <div class="wrap pad sep row flip">
           <div class="row-head">
-            <p class="proof"><span data-sk="Pred kontrolou" data-en="Before a check-up">Pred kontrolou</span><span data-sk="jedna strana A4" data-en="one A4 page">jedna strana A4</span></p>
             <h3 data-sk="Pred návštevou lekára na jednej strane" data-en="Before a doctor&#x27;s visit, on one page">Pred návštevou lekára na jednej strane</h3>
             <p data-sk="Čo je nové od poslednej návštevy: nové dokumenty, výsledky vedľa predchádzajúcich hodnôt, závery vyšetrení, plánované termíny a vaše otázky na lekára. Prehľad otvoríte po prihlásení, vytlačíte ho na jednu stranu a vypýtate si ho aj v chate alebo v Claude." data-en="What is new since the last visit: new documents, results next to the previous values, examination conclusions, planned dates and your questions for the doctor. Open the brief after signing in, print it on one page, or ask for it in the chat or in Claude.">Čo je nové od poslednej návštevy: nové dokumenty, výsledky vedľa predchádzajúcich hodnôt, závery vyšetrení, plánované termíny a vaše otázky na lekára. Prehľad otvoríte po prihlásení, vytlačíte ho na jednu stranu a vypýtate si ho aj v chate alebo v Claude.</p>
           </div>
           <figure class="artifact-shot">
           <div class="art-mock brief-mock" role="img" aria-label="Ukážka prehľadu pred návštevou lekára s vymyslenou pacientkou" data-sk-label="Ukážka prehľadu pred návštevou lekára s vymyslenou pacientkou" data-en-label="Example of the before-the-visit brief with an invented patient">
-            <div class="art-bar"><b data-sk="Pred návštevou lekára · Jana Testová" data-en="Before a doctor&#x27;s visit · Jane Doe">Pred návštevou lekára · Jana Testová</b><span class="art-tag" data-sk="Vytlačiť" data-en="Print">Vytlačiť</span></div>
+            <div class="art-bar"><b data-sk="Pred návštevou lekára: Jana Testová" data-en="Before a doctor&#x27;s visit: Jane Doe">Pred návštevou lekára: Jana Testová</b><span class="art-tag" data-sk="Vytlačiť" data-en="Print">Vytlačiť</span></div>
             <div class="art-body">
               <p class="bm-when" data-sk="Od poslednej návštevy: 28. 1. 2027 (prepustenie z nemocnice)" data-en="Since the last visit: 28 Jan 2027 (hospital discharge)">Od poslednej návštevy: 28. 1. 2027 (prepustenie z nemocnice)</p>
-              <div><h4 data-sk="Nové dokumenty (6)" data-en="New documents (6)">Nové dokumenty (6)</h4><p data-sk="Laboratórne výsledky 3 · Zobrazovanie 1 · Lekárske správy 1 · Recepty 1" data-en="Lab results 3 · Imaging 1 · Doctors&#x27; reports 1 · Prescriptions 1">Laboratórne výsledky 3 · Zobrazovanie 1 · Lekárske správy 1 · Recepty 1</p></div>
+              <div><h4 data-sk="Nové dokumenty (6)" data-en="New documents (6)">Nové dokumenty (6)</h4><p data-sk="Laboratórne výsledky 3, zobrazovanie 1, lekárske správy 1, recepty 1" data-en="Lab results 3, imaging 1, doctors&#x27; reports 1, prescriptions 1">Laboratórne výsledky 3, zobrazovanie 1, lekárske správy 1, recepty 1</p></div>
               <div><h4 data-sk="Hodnoty vedľa predchádzajúcich" data-en="Values next to the previous ones">Hodnoty vedľa predchádzajúcich</h4>
                 <table class="bm-table"><tr><td data-sk="Hemoglobín" data-en="Haemoglobin">Hemoglobín</td><td>131 g/L</td><td class="bm-prev" data-sk="predtým 138 g/L" data-en="before 138 g/L">predtým 138 g/L</td></tr><tr><td data-sk="Leukocyty" data-en="White cells">Leukocyty</td><td data-sk="6,3 ×10⁹/L" data-en="6.3 ×10⁹/L">6,3 ×10⁹/L</td><td class="bm-prev" data-sk="predtým 6,1" data-en="before 6.1">predtým 6,1</td></tr><tr><td>CEA</td><td class="ok-u" data-sk="2,7 µg/L ○ neoverené" data-en="2.7 µg/L ○ unverified">2,7 µg/L ○ neoverené</td><td class="bm-prev" data-sk="predtým 3,1" data-en="before 3.1">predtým 3,1</td></tr></table></div>
               <div><h4 data-sk="Moje otázky" data-en="My questions">Moje otázky</h4><p data-sk="1. Kedy presne je kontrola o 3 týždne?" data-en="1. When exactly is the follow-up in 3 weeks?">1. Kedy presne je kontrola o 3 týždne?</p><p class="bm-line" aria-hidden="true"></p></div>
@@ -237,7 +235,7 @@
           <figcaption data-sk="Ukážka s vymyslenou pacientkou. Len fakty zo záznamov, každá položka so zdrojom." data-en="Example with an invented patient. Facts from the records only, each item with its source.">Ukážka s vymyslenou pacientkou. Len fakty zo záznamov, každá položka so zdrojom.</figcaption>
         </figure>
           <div class="row-foot">
-            <p><a class="more" href="@use_cases#visit-brief" data-sk="Viac o prehľade pred návštevou ›" data-en="More about the visit brief ›">Viac o prehľade pred návštevou ›</a></p>
+            <p><a class="more" href="@use_cases#visit-brief" data-sk="Viac o prehľade pred návštevou" data-en="More about the visit brief">Viac o prehľade pred návštevou</a></p>
             <p class="lede-note" data-sk="Prehľad nič nehodnotí: hodnota stojí vedľa predchádzajúcej a príznaku laboratória, posúdenie patrí lekárovi." data-en="The brief assesses nothing: a value stands next to the previous one and the lab&#x27;s own flag; the assessment belongs to your doctor.">Prehľad nič nehodnotí: hodnota stojí vedľa predchádzajúcej a príznaku laboratória, posúdenie patrí lekárovi.</p>
           </div>
         </div>
@@ -246,19 +244,17 @@
         <section class="keep lcard" id="dashboard">
           <h4 data-sk="Vlastná aplikácia s grafmi v Claude" data-en="Your own app with charts, in Claude">Vlastná aplikácia s grafmi v Claude</h4>
           <p data-sk="Claude vám z vašich hodnôt postaví malú aplikáciu s grafmi; neoverené hodnoty v nej zostanú označené." data-en="Claude builds you a small app with charts from your values; unverified values stay marked.">Claude vám z vašich hodnôt postaví malú aplikáciu s grafmi; neoverené hodnoty v nej zostanú označené.</p>
-          <a class="more" href="@use_cases#dashboard" data-sk="Ako na to ›" data-en="How to do it ›">Ako na to ›</a>
+          <a class="more" href="@use_cases#dashboard" data-sk="Ako na to" data-en="How to do it">Ako na to</a>
         </section>
         <section class="keep lcard" id="atlas">
-          <img src="/movement-atlas/poster-sk-start.jpg?v=2" data-sk-src="/movement-atlas/poster-sk-start.jpg?v=2" data-en-src="/movement-atlas/poster-en-start.jpg?v=2" width="540" height="540" loading="lazy" alt="Pohybový atlas: schematický 3D model kolena" data-sk-alt="Pohybový atlas: schematický 3D model kolena" data-en-alt="Movement atlas: a schematic 3D model of a knee">
-          <p class="proof"><span class="real" data-sk="Skutočný prípad autora" data-en="Real case of the author">Skutočný prípad autora</span><span data-sk="zverejnený z jeho vlastného rozhodnutia" data-en="published by his own choice">zverejnený z jeho vlastného rozhodnutia</span></p>
           <h4 data-sk="Nielen onkológia" data-en="Not only oncology">Nielen onkológia</h4>
-          <p data-sk="Z ortopedických správ autora vznikol v Claude 3D pohybový atlas. Je schematický a nie je to lekárska rada." data-en="Claude built a 3D movement atlas from the author&#x27;s orthopaedic reports. It is schematic and not medical advice.">Z ortopedických správ autora vznikol v Claude 3D pohybový atlas. Je schematický a nie je to lekárska rada.</p>
-          <a class="more" href="@use_cases#atlas" data-sk="Pozrieť atlas ›" data-en="See the atlas ›">Pozrieť atlas ›</a>
+          <p data-sk="Skutočný prípad autora: jeho vlastné ortopedické správy, zverejnené z jeho rozhodnutia. Claude z nich vytvoril 3D pohybový atlas. Je schematický a nie je to lekárska rada." data-en="A real case of the author: his own orthopaedic reports, published by his choice. Claude built a 3D movement atlas from them. It is schematic and not medical advice.">Skutočný prípad autora: jeho vlastné ortopedické správy, zverejnené z jeho rozhodnutia. Claude z nich vytvoril 3D pohybový atlas. Je schematický a nie je to lekárska rada.</p>
+          <a class="more" href="@use_cases#atlas" data-sk="Pozrieť atlas" data-en="See the atlas">Pozrieť atlas</a>
         </section>
         <section class="keep lcard" id="more-than-labs">
           <h4 data-sk="Nielen výsledky krvi" data-en="Not only lab results">Nielen výsledky krvi</h4>
           <p data-sk="Diagnózy, liečba, závery CT a MR, textové prepisy nahrávok z návštev, videá z rehabilitácie a Apple Health." data-en="Diagnoses, treatment, CT and MRI conclusions, text transcripts of visit recordings, rehabilitation videos and Apple Health.">Diagnózy, liečba, závery CT a MR, textové prepisy nahrávok z návštev, videá z rehabilitácie a Apple Health.</p>
-          <a class="more" href="@how_it_works#more-than-labs" data-sk="Čo všetko prečíta ›" data-en="What else it reads ›">Čo všetko prečíta ›</a>
+          <a class="more" href="@how_it_works#more-than-labs" data-sk="Čo všetko prečíta" data-en="What else it reads">Čo všetko prečíta</a>
         </section>
       </div>
     </section>
@@ -267,33 +263,22 @@
     <section class="chapter" id="trust">
       <div class="wrap chapter-head">
         <h2 data-sk="Vaše údaje a kto za tým stojí" data-en="Your data, and who is behind it">Vaše údaje a kto za tým stojí</h2>
-        <ul class="figures">
-          <li><b>500</b><span data-sk="dokumentov na pacienta zadarmo, bez kreditnej karty" data-en="documents per patient free, no credit card">dokumentov na pacienta zadarmo, bez kreditnej karty</span></li>
-          <li><b>MIT</b><span data-sk="otvorený kód, ktorý si môžete prevádzkovať sami" data-en="open-source code you can host yourself">otvorený kód, ktorý si môžete prevádzkovať sami</span></li>
-          <li><b>28</b><span data-sk="produktov dodala Instarea od roku 2008" data-en="products shipped by Instarea since 2008">produktov dodala Instarea od roku 2008</span></li>
-        </ul>
       </div>
       <section class="block" id="privacy">
         <div class="wrap pad">
           <h3 data-sk="Kde sú moje údaje a kto ich vidí?" data-en="Where is my data and who sees it?">Kde sú moje údaje a kto ich vidí?</h3>
-          <ul class="trust-lines"><li data-sk="Správy číta lokálny model na našom vlastnom serveri v EÚ (Slovensko), nie cloudová AI. Do Claude ide len to, na čo sa tam sami spýtate." data-en="A local model on our own server in the EU (Slovakia) reads the reports, not a cloud AI. Only what you ask about in Claude goes to Claude.">Správy číta lokálny model na našom vlastnom serveri v EÚ (Slovensko), nie cloudová AI. Do Claude ide len to, na čo sa tam sami spýtate.</li><li id="no-lock-in"><span data-sk="Po pripojení Google Drive sú originály a ich textové prepisy vo vašom priečinku a prečítate ich aj bez nás; hodnoty so stavom overenia sú v našej databáze. Všetko si stiahnete ako jeden ZIP súbor a na požiadanie údaje do 30 dní vymažeme." data-en="Once Google Drive is connected, the originals and their text transcripts are in your folder and stay readable without us; the values with their verification states are in our database. Download everything as one ZIP file; on request we delete your data within 30 days.">Po pripojení Google Drive sú originály a ich textové prepisy vo vašom priečinku a prečítate ich aj bez nás; hodnoty so stavom overenia sú v našej databáze. Všetko si stiahnete ako jeden ZIP súbor a na požiadanie údaje do 30 dní vymažeme.</span> <a href="@your_data#no-lock-in" data-sk="Čo vám zostane ›" data-en="What you keep ›">Čo vám zostane ›</a></li><li data-sk="Zdravomat výsledky nehodnotí, nestanovuje diagnózy a nenavrhuje liečbu. Posúdenie patrí lekárovi." data-en="Oncofiles does not assess results, diagnose or propose treatment. The assessment belongs to your doctor.">Zdravomat výsledky nehodnotí, nestanovuje diagnózy a nenavrhuje liečbu. Posúdenie patrí lekárovi.</li></ul>
-          <p class="more-row"><a class="more" href="@your_data#privacy" data-sk="Kde sú moje údaje a kto ich vidí, podrobne ›" data-en="Where is my data and who sees it, in detail ›">Kde sú moje údaje a kto ich vidí, podrobne ›</a></p>
+          <ul class="trust-lines"><li data-sk="Správy číta lokálny model na našom vlastnom serveri v EÚ (Slovensko), nie cloudová AI. Do Claude ide len to, na čo sa tam sami spýtate." data-en="A local model on our own server in the EU (Slovakia) reads the reports, not a cloud AI. Only what you ask about in Claude goes to Claude.">Správy číta lokálny model na našom vlastnom serveri v EÚ (Slovensko), nie cloudová AI. Do Claude ide len to, na čo sa tam sami spýtate.</li><li id="no-lock-in"><span data-sk="Po pripojení Google Drive sú originály a ich textové prepisy vo vašom priečinku a prečítate ich aj bez nás; hodnoty so stavom overenia sú v našej databáze. Všetko si stiahnete ako jeden ZIP súbor a na požiadanie údaje do 30 dní vymažeme." data-en="Once Google Drive is connected, the originals and their text transcripts are in your folder and stay readable without us; the values with their verification states are in our database. Download everything as one ZIP file; on request we delete your data within 30 days.">Po pripojení Google Drive sú originály a ich textové prepisy vo vašom priečinku a prečítate ich aj bez nás; hodnoty so stavom overenia sú v našej databáze. Všetko si stiahnete ako jeden ZIP súbor a na požiadanie údaje do 30 dní vymažeme.</span> <a class="go" href="@your_data#no-lock-in" data-sk="Čo vám zostane" data-en="What you keep">Čo vám zostane</a></li><li data-sk="Zdravomat výsledky nehodnotí, nestanovuje diagnózy a nenavrhuje liečbu. Posúdenie patrí lekárovi." data-en="Oncofiles does not assess results, diagnose or propose treatment. The assessment belongs to your doctor.">Zdravomat výsledky nehodnotí, nestanovuje diagnózy a nenavrhuje liečbu. Posúdenie patrí lekárovi.</li></ul>
+          <p class="more-row"><a class="more" href="@your_data#privacy" data-sk="Kde sú moje údaje a kto ich vidí, podrobne" data-en="Where is my data and who sees it, in detail">Kde sú moje údaje a kto ich vidí, podrobne</a></p>
           <!-- How Google user data is used: must match /privacy §1 and §9 (Google OAuth verification, #413) -->
 <!--include:google_data h=4-->
         </div>
       </section>
-      <div class="band tone-navy demo-band">
-        <div class="wrap">
-          <p data-sk="Pozrite si to na vymyslenej pacientke, bez prihlásenia: správy, hodnoty so zdrojom, chat aj prehľad pred návštevou." data-en="See it with an invented patient, no sign-in: reports, values with their source, the chat and the visit brief.">Pozrite si to na vymyslenej pacientke, bez prihlásenia: správy, hodnoty so zdrojom, chat aj prehľad pred návštevou.</p>
-          <a class="btn" href="/demo" data-demo-cta data-sk="Otvoriť ukážku" data-en="Open the demo">Otvoriť ukážku</a>
-        </div>
-      </div>
       <section class="block" id="family">
         <div class="band alt">
         <div class="wrap pad">
           <h3 data-sk="Môžem viesť záznamy aj za niekoho z rodiny, napríklad za rodiča?" data-en="Can I manage records for someone in my family?">Môžem viesť záznamy aj za niekoho z rodiny, napríklad za rodiča?</h3>
           <p data-sk="Áno. Pod jedným účtom môžete mať viac pacientov, každého s vlastným priečinkom a vlastnými hodnotami; údaje sa medzi nimi nemiešajú. Kto sa o pacienta stará, prihlási sa vlastným účtom Google a vidí len pacientov, ku ktorým má prístup." data-en="Yes. One account can hold several patients, each with their own folder and values; data is never mixed between them. A caregiver signs in with their own Google account and sees only the patients they have access to.">Áno. Pod jedným účtom môžete mať viac pacientov, každého s vlastným priečinkom a vlastnými hodnotami; údaje sa medzi nimi nemiešajú. Kto sa o pacienta stará, prihlási sa vlastným účtom Google a vidí len pacientov, ku ktorým má prístup.</p>
-          <p class="short-team"><span data-sk="Zdravomat vyvíjajú Peter Fusek a Peter Čapkovič v slovenskej technologickej firme Instarea, ktorá od roku 2008 dodala 28 produktov." data-en="Oncofiles is built by Peter Fusek and Peter Čapkovič at the Slovak technology company Instarea, which has shipped 28 products since 2008.">Zdravomat vyvíjajú Peter Fusek a Peter Čapkovič v slovenskej technologickej firme Instarea, ktorá od roku 2008 dodala 28 produktov.</span> <a class="more" href="@about#family" data-sk="Kto za tým stojí ›" data-en="Who is behind it ›">Kto za tým stojí ›</a></p>
+          <p class="short-team"><span data-sk="Zdravomat vyvíjajú Peter Fusek a Peter Čapkovič v slovenskej technologickej firme Instarea, ktorá od roku 2008 dodala 28 produktov." data-en="Oncofiles is built by Peter Fusek and Peter Čapkovič at the Slovak technology company Instarea, which has shipped 28 products since 2008.">Zdravomat vyvíjajú Peter Fusek a Peter Čapkovič v slovenskej technologickej firme Instarea, ktorá od roku 2008 dodala 28 produktov.</span> <a class="more" href="@about#family" data-sk="Kto za tým stojí" data-en="Who is behind it">Kto za tým stojí</a></p>
         </div>
         </div>
       </section>
@@ -301,58 +286,59 @@
         <div class="wrap pad">
           <h3 data-sk="Čo je nové a čo plánujeme" data-en="What is new and what is planned">Čo je nové a čo plánujeme</h3>
           <!--releases:3-->
-          <p class="inline-links"><a class="more" href="@changelog" data-sk="Všetky novinky ›" data-en="All release notes ›">Všetky novinky ›</a><a class="more" href="@about#roadmap" data-sk="Čo plánujeme ›" data-en="What is planned ›">Čo plánujeme ›</a></p>
+          <p class="inline-links"><a class="more" href="@changelog" data-sk="Všetky novinky" data-en="All release notes">Všetky novinky</a><a class="more" href="@about#roadmap" data-sk="Čo plánujeme" data-en="What is planned">Čo plánujeme</a></p>
         </div>
       </section>
     </section>
 
-    <!-- 5 · How to start: short FAQ, connecting Claude, try it (detail: /start, /faq) -->
+    <!-- 5 · How to start: try it, connecting Claude, short FAQ (detail: /start, /faq) -->
     <section class="chapter" id="setup">
       <div class="wrap chapter-head">
         <h2 data-sk="Ako začať" data-en="How to start">Ako začať</h2>
       </div>
-      <section class="block faq-home" id="faq">
-        <div class="wrap pad faq-grid">
-          <div>
-            <h3 data-sk="Na čo sa ľudia pýtajú najčastejšie?" data-en="What do people ask most often?">Na čo sa ľudia pýtajú najčastejšie?</h3>
-            <p class="more-row"><a class="more" href="@faq" data-sk="Všetky otázky ›" data-en="All questions ›">Všetky otázky ›</a></p>
-          </div>
-          <div class="faq">
-<!--include:faq/need-chatgpt h=4-->
-<!--include:faq/cloud-ai h=4-->
-<!--include:faq/cost h=4-->
-<!--include:faq/not-only-oncology h=4-->
-<!--include:faq/download-delete h=4-->
-<!--include:faq/treatment-advice h=4-->
+      <section class="block" id="join">
+        <div class="band tone-navy join-band">
+          <i class="circle circle-turq" aria-hidden="true"></i><i class="circle circle-peach" aria-hidden="true"></i>
+          <div class="wrap pad">
+            <div class="join" id="waitlist">
+              <h3 data-sk="Vyskúšajte to" data-en="Try it">Vyskúšajte to</h3>
+              <ol class="try-steps" data-when="open">
+                <li><span data-sk="Pošlite dokumenty:" data-en="Send documents:">Pošlite dokumenty:</span> <span data-when="mail" hidden data-sk="e-mailom z Gmailu (30 dní na skúšku zadarmo; hodnoty so zdrojovou stranou a prehľad pred návštevou pribudnú po pripojení priečinka na Drive) alebo" data-en="by e-mail from Gmail (a free 30-day trial; values with their source page and the visit brief come once you connect a Drive folder) or">e-mailom z Gmailu (30 dní na skúšku zadarmo; hodnoty so zdrojovou stranou a prehľad pred návštevou pribudnú po pripojení priečinka na Drive) alebo</span> <span data-sk="do priečinka na Google Drive." data-en="into a Google Drive folder.">do priečinka na Google Drive.</span></li>
+                <li data-sk="Zdravomat ich prečíta, pomenuje a zaradí." data-en="Oncofiles reads, names and files them.">Zdravomat ich prečíta, pomenuje a zaradí.</li>
+                <li data-sk="Pýtajte sa v chate na webe alebo v Claude." data-en="Ask in the chat on the web, or in Claude.">Pýtajte sa v chate na webe alebo v Claude.</li>
+              </ol>
+              <p class="fine" id="google-consent" data-when="open"><b data-sk="Čo uvidíte pri pripájaní Google Drive." data-en="What you will see when connecting Google Drive.">Čo uvidíte pri pripájaní Google Drive.</b> <span data-sk="Prihlásenie prebehne na oncofiles.com, anglickej adrese tej istej služby. Google môže upozorniť, že aplikáciu ešte neoveril: overenie u Googlu prebieha. Potom sa Google spýta na prístup k celému vášmu Drive, hoci Zdravomat číta a triedi len priečinok, ktorý vyberiete, a nič nemaže." data-en="Sign-in happens on oncofiles.com. Google may warn that it has not verified the app yet: Google's verification is in progress. Google then asks for access to your whole Drive, although Oncofiles reads and sorts only the folder you pick and deletes nothing.">Prihlásenie prebehne na oncofiles.com, anglickej adrese tej istej služby. Google môže upozorniť, že aplikáciu ešte neoveril: overenie u Googlu prebieha. Potom sa Google spýta na prístup k celému vášmu Drive, hoci Zdravomat číta a triedi len priečinok, ktorý vyberiete, a nič nemaže.</span> <span data-sk="Vlastný priečinok môžete použiť, ak v ňom nie sú podpriečinky." data-en="You can use your own folder if it has no subfolders.">Vlastný priečinok môžete použiť, ak v ňom nie sú podpriečinky.</span> <span data-when="mail" hidden data-sk="Ak sa vám to nepozdáva, začnite e-mailom." data-en="If you would rather not, start by e-mail.">Ak sa vám to nepozdáva, začnite e-mailom.</span> <a href="@privacy#access" data-sk="Podrobnosti v zásadách ochrany súkromia" data-en="Details in the privacy policy">Podrobnosti v zásadách ochrany súkromia</a></p>
+              <p data-when="closed" data-closed-note hidden></p>
+              <p class="try-actions">
+                <a class="btn" data-when="mail" hidden data-welcome-mailto data-sk="Poslať fotky z Gmailu" data-en="Send photos from Gmail">Poslať fotky z Gmailu</a>
+                <a class="gmail-link" data-when="mail" hidden data-welcome-gmail rel="noreferrer noopener" target="_blank" data-sk="Otvoriť v Gmaile" data-en="Open in Gmail">Otvoriť v Gmaile</a>
+                <a class="btn" href="@start#drive" data-when="open" data-sk="Začať cez Google Drive" data-en="Start with Google Drive">Začať cez Google Drive</a>
+                <a class="btn btn-ghost" href="/demo" data-demo-cta data-sk="Pozrieť ukážku" data-en="See the demo">Pozrieť ukážku</a>
+              </p>
+              <p class="fine consent-line" data-when="mail" hidden><span data-sk="Poslaním súhlasíte s" data-en="By sending you agree to the">Poslaním súhlasíte s</span> <a href="@terms" data-sk="podmienkami používania" data-en="terms of use">podmienkami používania</a><span data-sk="." data-en=".">.</span></p>
+              <p class="join-links"><a class="go" href="@start" data-sk="Všetko o začiatku" data-en="Everything about getting started">Všetko o začiatku</a><a href="#connect" data-sk="Ako pripojiť Claude" data-en="How to connect Claude">Ako pripojiť Claude</a><a href="https://github.com/peter-fusek/oncofiles" rel="noreferrer noopener" data-sk="Kód na GitHube" data-en="Code on GitHub">Kód na GitHube</a></p>
+            </div>
           </div>
         </div>
       </section>
       <section class="block" id="connect">
         <div class="wrap">
-          <p class="reading-line"><span data-sk="Používate Claude? Konektor pridáte v nastaveniach Claude za pár minút." data-en="Using Claude? You add the connector in Claude&#x27;s settings in a few minutes.">Používate Claude? Konektor pridáte v nastaveniach Claude za pár minút.</span> <a class="more" href="@ask#connect" data-sk="Návod na pripojenie ›" data-en="How to connect ›">Návod na pripojenie ›</a></p>
+          <p class="reading-line"><span data-sk="Používate Claude? Konektor pridáte v nastaveniach Claude za pár minút." data-en="Using Claude? You add the connector in Claude&#x27;s settings in a few minutes.">Používate Claude? Konektor pridáte v nastaveniach Claude za pár minút.</span> <a class="more" href="@ask#connect" data-sk="Návod na pripojenie" data-en="How to connect">Návod na pripojenie</a></p>
         </div>
       </section>
-      <section class="block" id="join">
-        <div class="band tone-navy join-band">
-          <i class="circle circle-turq" aria-hidden="true"></i><i class="circle circle-coral" aria-hidden="true"></i><i class="circle circle-peach" aria-hidden="true"></i>
-          <div class="wrap pad">
-            <div class="join" id="waitlist">
-              <h3 data-sk="Vyskúšajte to" data-en="Try it">Vyskúšajte to</h3>
-              <p data-sk="Otvorený kód pod licenciou MIT, zadarmo do 500 dokumentov na pacienta. Ukážku s vymyslenou pacientkou si pozriete aj bez prihlásenia." data-en="The code is open under the MIT license, free up to 500 documents per patient. The demo with an invented patient needs no sign-in.">Otvorený kód pod licenciou MIT, zadarmo do 500 dokumentov na pacienta. Ukážku s vymyslenou pacientkou si pozriete aj bez prihlásenia.</p>
-              <ol class="try-steps" data-when="open">
-                <li><span data-sk="Pošlite dokumenty." data-en="Send the documents.">Pošlite dokumenty.</span> <span data-when="mail" hidden><span data-sk="E-mailom: fotky alebo PDF ako prílohu z adresy @gmail.com na" data-en="By e-mail: photos or PDFs as attachments from an @gmail.com address to">E-mailom: fotky alebo PDF ako prílohu z adresy @gmail.com na</span> <a data-welcome-address></a><span data-sk=". Spustí sa 30-dňové skúšobné obdobie zadarmo: dokumenty sa prečítajú a dá sa v nich vyhľadávať; hodnoty so zdrojovou stranou a prehľad pred návštevou pribudnú po pripojení priečinka na Drive. Po 30 dňoch sa zmení len na čítanie a nič sa samo nezmaže." data-en=". This starts a free 30-day trial: the documents are read and can be searched; values with their source page and the visit brief appear once a Drive folder is connected. After 30 days it becomes read-only and nothing is deleted automatically.">. Spustí sa 30-dňové skúšobné obdobie zadarmo: dokumenty sa prečítajú a dá sa v nich vyhľadávať; hodnoty so zdrojovou stranou a prehľad pred návštevou pribudnú po pripojení priečinka na Drive. Po 30 dňoch sa zmení len na čítanie a nič sa samo nezmaže.</span> </span><span data-sk="Cez Google Drive: prihláste sa cez Google, vytvorte pacienta a nechajte si vytvoriť nový priečinok na Drive. Vlastný priečinok môžete použiť, ak v ňom nie sú podpriečinky." data-en="With Google Drive: sign in with Google, create a patient and let Oncofiles create a new Drive folder. You can use your own folder if it has no subfolders.">Cez Google Drive: prihláste sa cez Google, vytvorte pacienta a nechajte si vytvoriť nový priečinok na Drive. Vlastný priečinok môžete použiť, ak v ňom nie sú podpriečinky.</span></li>
-                <li data-sk="Zdravomat ich prečíta, pomenuje a zaradí." data-en="Oncofiles reads, names and files them.">Zdravomat ich prečíta, pomenuje a zaradí.</li>
-                <li data-sk="Potom sa na ne pýtate priamo v Zdravomate, v chate na webe po prihlásení, alebo vo vlastnom AI asistentovi: v Claude to funguje už dnes, ChatGPT pripravujeme." data-en="Then you ask about them right in Oncofiles, in the chat on the web after sign-in, or in your own AI assistant: Claude works today, ChatGPT is coming soon.">Potom sa na ne pýtate priamo v Zdravomate, v chate na webe po prihlásení, alebo vo vlastnom AI asistentovi: v Claude to funguje už dnes, ChatGPT pripravujeme.</li>
-              </ol>
-              <p class="fine" id="google-consent" data-when="open"><b data-sk="Čo uvidíte pri pripájaní Google Drive." data-en="What you will see when connecting Google Drive.">Čo uvidíte pri pripájaní Google Drive.</b> <span data-sk="Prihlásenie prebehne na oncofiles.com, anglickej adrese tej istej služby. Google môže upozorniť, že aplikáciu ešte neoveril: overenie u Googlu prebieha. Potom sa Google spýta na prístup k celému vášmu Drive, hoci Zdravomat číta a triedi len priečinok, ktorý vyberiete, a nič nemaže." data-en="Sign-in happens on oncofiles.com. Google may warn that it has not verified the app yet: Google's verification is in progress. Google then asks for access to your whole Drive, although Oncofiles reads and sorts only the folder you pick and deletes nothing.">Prihlásenie prebehne na oncofiles.com, anglickej adrese tej istej služby. Google môže upozorniť, že aplikáciu ešte neoveril: overenie u Googlu prebieha. Potom sa Google spýta na prístup k celému vášmu Drive, hoci Zdravomat číta a triedi len priečinok, ktorý vyberiete, a nič nemaže.</span> <span data-when="mail" hidden data-sk="Ak sa vám to nepozdáva, začnite e-mailom." data-en="If you would rather not, start by e-mail.">Ak sa vám to nepozdáva, začnite e-mailom.</span> <a href="@privacy#access" data-sk="Podrobnosti v zásadách ochrany súkromia" data-en="Details in the privacy policy">Podrobnosti v zásadách ochrany súkromia</a></p>
-              <p data-when="closed" data-closed-note hidden></p>
-              <p class="try-actions">
-                <a class="btn" data-when="mail" hidden data-welcome-mailto data-sk="Poslať fotky e-mailom" data-en="Send photos by e-mail">Poslať fotky e-mailom</a>
-                <a class="btn" href="/dashboard" data-when="open" data-sk="Prihlásiť sa cez Google" data-en="Sign in with Google">Prihlásiť sa cez Google</a>
-                <a class="btn btn-ghost" href="/demo" data-demo-cta data-sk="Pozrieť ukážku" data-en="See the demo">Pozrieť ukážku</a>
-              </p>
-              <p class="join-links"><a class="" href="@start" data-sk="Všetko o začiatku ›" data-en="Everything about getting started ›">Všetko o začiatku ›</a><a href="#connect" data-sk="Ako pripojiť Claude" data-en="How to connect Claude">Ako pripojiť Claude</a><a href="https://github.com/peter-fusek/oncofiles" rel="noreferrer noopener" data-sk="Kód na GitHube" data-en="Code on GitHub">Kód na GitHube</a></p>
-            </div>
+      <section class="block faq-home" id="faq">
+        <div class="wrap pad faq-grid">
+          <div>
+            <h3 data-sk="Skôr než začnete: časté otázky" data-en="Before you start: common questions">Skôr než začnete: časté otázky</h3>
+            <p class="more-row"><a class="more" href="@faq" data-sk="Všetky otázky" data-en="All questions">Všetky otázky</a></p>
+          </div>
+          <div class="faq">
+<!--include:faq/slovak-reports h=4-->
+<!--include:faq/cloud-ai h=4-->
+<!--include:faq/cost h=4-->
+<!--include:faq/not-only-oncology h=4-->
+<!--include:faq/download-delete h=4-->
+<!--include:faq/treatment-advice h=4-->
           </div>
         </div>
       </section>

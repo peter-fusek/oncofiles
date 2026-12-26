@@ -163,3 +163,45 @@ def test_own_folder_always_names_the_no_subfolders_condition():
         assert "already holds" not in html and "v ktorom už správy máte" not in html
     assert "if it has no subfolders" in site_source.landing()
     assert "ak v ňom nie sú podpriečinky" in site_source.page("start")
+
+
+# ── Unslop pass (#1645) ─────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("site", ["sk", "en"])
+def test_no_history_of_an_old_server_and_no_review_called_a_check_up(on, site):
+    """U-077: visitors never knew an old server; U-021: "kontrola" is the
+    everyday word for a check-up visit, so a review is "potvrdené podľa zdroja"."""
+    for key, html in _rendered(site).items():
+        text = _text(html)
+        for phrase in ("new server", "novom serveri", "re-verified", "pri kontrole"):
+            assert phrase not in text, (site, key, phrase)
+
+
+def test_cost_answer_says_what_happens_past_500_documents():
+    """U-079: the limit behaviour and the no-lock-in fact, the funding sentence kept."""
+    for key in ("landing", "about", "faq"):
+        src = site_source.landing() if key == "landing" else site_source.page(key)
+        assert "Above 500 documents per patient, new documents are not added or read" in src
+        assert "nothing already stored is deleted" in src
+        assert "Peter Fusek currently funds the server and the domain personally" in src
+        assert "Nad 500 dokumentov na pacienta sa nové dokumenty nepridajú ani neprečítajú" in src
+
+
+def test_your_data_lists_the_chat_history():
+    """U-092: the server list names what /privacy names (kept encrypted, 90 days,
+    then 30 days in the trash)."""
+    page = site_source.page("your_data")
+    assert "your chat questions and answers, encrypted; after 90 days" in page
+    assert "vaše otázky a odpovede z chatu, šifrované; po 90 dňoch" in page
+
+
+def test_ezk_guide_and_faq_use_the_real_folder_name():
+    """U-078: the folder people see is "00-inbox", never "Inbox"."""
+    from oncofiles import ezk_guide
+
+    for lang in ("sk", "en"):
+        assert "Inbox" not in ezk_guide.BODY[lang]
+    for html in site_source.subpages().values():
+        for val in re.findall(r'data-(?:sk|en)="([^"]*)"', html):
+            assert not re.search(r"\bInbox\b", val), val[:120]

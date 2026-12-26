@@ -100,8 +100,25 @@
   }
   function toggleLang() { applyLang(lang === 'sk' ? 'en' : 'sk'); }
 
-  /* Hero animation (home): measure where each file flies, then run the CSS loop */
+  /* Hero animation (home): measure where each file flies, then run the CSS
+     animation. It starts and ends on the filed state, runs two cycles and
+     stops (WCAG 2.2.2); the pause button stops or restarts it. */
   var stage = document.getElementById('stage');
+  var stageBtn = document.getElementById('stage-pause');
+  var STAGE_LABEL = { pause: ['Zastaviť animáciu', 'Pause animation'], play: ['Spustiť animáciu', 'Play animation'] };
+  var stageEnded = false;
+  function setStageLabel(kind) {
+    if (!stageBtn) return;
+    var l = STAGE_LABEL[kind];
+    stageBtn.setAttribute('data-sk', l[0]); stageBtn.setAttribute('data-en', l[1]);
+    stageBtn.textContent = lang === 'sk' ? l[0] : l[1];
+  }
+  function toggleStage() {
+    if (!stage) return;
+    if (stageEnded) { stageEnded = false; stage.classList.remove('held'); restartStage(); setStageLabel('pause'); return; }
+    var held = stage.classList.toggle('held');
+    setStageLabel(held ? 'play' : 'pause');
+  }
   function measure() {
     if (!stage) return;
     var proc = document.querySelector('#proc .scan');
@@ -121,11 +138,17 @@
   function restartStage() {
     if (!stage || !stage.classList.contains('run')) return;
     stage.classList.remove('run'); measure(); void stage.offsetWidth; stage.classList.add('run');
+    stageEnded = false; stage.classList.remove('held'); setStageLabel('pause');
   }
   function startStage() {
     if (!stage || reduceMotion) return;
     measure();
     stage.classList.add('run');
+    if (stageBtn) {
+      stageBtn.hidden = false;
+      var last = stage.querySelector('.gd-row[data-k="4"]');
+      if (last) last.addEventListener('animationend', function () { stageEnded = true; setStageLabel('play'); });
+    }
     var t = null;
     window.addEventListener('resize', function () { clearTimeout(t); t = setTimeout(restartStage, 200); });
     if ('IntersectionObserver' in window) {
@@ -160,6 +183,16 @@
     if (refocus && menuBtn) menuBtn.focus();
   }
 
+  /* Header actions (home): the hero already offers both paths, so the header
+     button and the demo link step back while the hero buttons are in view. */
+  (function () {
+    var trial = document.getElementById('trial');
+    if (!trial || document.body.getAttribute('data-page') !== 'landing' || !('IntersectionObserver' in window)) return;
+    new IntersectionObserver(function (es) {
+      document.body.classList.toggle('hero-cta-in-view', es[es.length - 1].isIntersecting);
+    }).observe(trial);
+  })();
+
   /* Bug report */
   function updateBugLink() {
     var t = encodeURIComponent(document.getElementById('bug-title').value.trim() || 'Website bug report');
@@ -192,7 +225,7 @@
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(welcomeAddr).then(done, function () { /* blocked */ });
   }
 
-  var ACTIONS = { toggleMenu: toggleMenu, pickValue: pickValue, toggleLang: toggleLang, openBug: openBug, closeBug: closeBug, showSource: showSource, copyWelcomeAddress: copyWelcomeAddress };
+  var ACTIONS = { toggleStage: toggleStage, toggleMenu: toggleMenu, pickValue: pickValue, toggleLang: toggleLang, openBug: openBug, closeBug: closeBug, showSource: showSource, copyWelcomeAddress: copyWelcomeAddress };
   function dispatch(spec) {
     if (!spec) return;
     var parts = String(spec).split('|');
@@ -201,6 +234,8 @@
   }
   document.addEventListener('click', function (e) {
     var el = e.target.closest('[data-action]');
+    // the footer link keeps its GitHub href for pages without script
+    if (el && el.tagName === 'A' && el.getAttribute('data-action') === 'openBug') e.preventDefault();
     if (el) dispatch(el.getAttribute('data-action'));
     if (e.target.id === 'bug-overlay') closeBug();
     if (!e.target.closest('#menu-toggle') && !(panel && panel.contains(e.target) && !e.target.closest('a'))) closeMenu(false);
@@ -224,11 +259,11 @@
      The e-mail path needs "open" AND a live welcome address. "nomail" = the
      config answered and the welcome address is off. */
   var WELCOME_RE = /^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
-  var CLOSED_MAILTO = 'mailto:peter.fusek@instarea.sk';
+  var SUPPORT_MAILTO = { sk: 'mailto:podpora@zdravomat.sk', en: 'mailto:support@oncofiles.com' };
   var CLOSED_NOTE = [
     ['S vlastnými dokumentmi je to zatiaľ na pozvanie.', 'Using your own documents is by invitation for now.'],
     [' ', ' '],
-    ['Napíšte nám', 'Write to us', CLOSED_MAILTO],
+    ['Napíšte nám', 'Write to us', 'support'],
     [' a pošleme vám pozvánku, alebo si zatiaľ pozrite ', ' and we will send you an invitation, or meanwhile see the '],
     ['ukážku', 'demo', '/demo'],
     ['.', '.']
@@ -237,7 +272,11 @@
     while (p.firstChild) p.removeChild(p.firstChild);
     CLOSED_NOTE.forEach(function (part) {
       var node = document.createElement(part[2] ? 'a' : 'span');
-      if (part[2]) node.setAttribute('href', part[2]);
+      if (part[2] === 'support') {
+        node.setAttribute('href', SUPPORT_MAILTO[lang]);
+        node.setAttribute('data-sk-href', SUPPORT_MAILTO.sk);
+        node.setAttribute('data-en-href', SUPPORT_MAILTO.en);
+      } else if (part[2]) node.setAttribute('href', part[2]);
       node.setAttribute('data-sk', part[0]);
       node.setAttribute('data-en', part[1]);
       node.textContent = lang === 'en' ? part[1] : part[0];
@@ -259,12 +298,18 @@
       if (mail) { a.textContent = addr; a.setAttribute('href', 'mailto:' + addr); }
       else { a.textContent = ''; a.removeAttribute('href'); }
     });
+    // From 760 px the main button opens Gmail compose in a new tab (only Gmail
+    // senders get a reply); on phones it stays a mailto with "Open in Gmail"
+    // next to it (.gmail-link is shown on phones only).
+    var compose = 'https://mail.google.com/mail/?view=cm&fs=1&to=' + encodeURIComponent(addr);
+    var wide = !!(window.matchMedia && window.matchMedia('(min-width: 760px)').matches);
     document.querySelectorAll('[data-welcome-mailto]').forEach(function (a) {
-      if (mail) a.setAttribute('href', 'mailto:' + addr);
-      else a.removeAttribute('href');
+      if (!mail) { a.removeAttribute('href'); a.removeAttribute('target'); return; }
+      if (wide) { a.setAttribute('href', compose); a.setAttribute('target', '_blank'); a.setAttribute('rel', 'noreferrer noopener'); }
+      else { a.setAttribute('href', 'mailto:' + addr); a.removeAttribute('target'); }
     });
     document.querySelectorAll('[data-welcome-gmail]').forEach(function (a) {
-      if (mail) a.setAttribute('href', 'https://mail.google.com/mail/?view=cm&fs=1&to=' + encodeURIComponent(addr));
+      if (mail) a.setAttribute('href', compose);
       else a.removeAttribute('href');
     });
   }

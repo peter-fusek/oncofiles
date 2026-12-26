@@ -100,14 +100,20 @@ def test_closed_note_is_built_from_text_nodes_with_the_existing_links():
     assert "document.createElement" in fill and "textContent" in fill
     assert "innerHTML" not in fill
     assert "setAttribute('data-sk'" in fill and "setAttribute('data-en'" in fill
-    # the one contact link the landing has used all along, plus the demo
-    assert "var CLOSED_MAILTO = 'mailto:peter.fusek@instarea.sk';" in script
+    # the support alias of each brand (#1645, B2), plus the demo
+    assert (
+        "var SUPPORT_MAILTO = { sk: 'mailto:podpora@zdravomat.sk',"
+        " en: 'mailto:support@oncofiles.com' };" in script
+    )
     note = script[script.index("var CLOSED_NOTE") : script.index("function fillClosedNote")]
-    assert "CLOSED_MAILTO]" in note and "'/demo']" in note
+    assert "'support']" in note and "'/demo']" in note
     assert "'Using your own documents is by invitation for now.'" in note
     assert "'S vlastnými dokumentmi je to zatiaľ na pozvanie.'" in note
-    # no other mailto in the static page than that one (FAQ text names it, no link)
-    assert set(re.findall(r'href="(mailto:[^"]+)"', LANDING)) <= {"mailto:peter.fusek@instarea.sk"}
+    # no other mailto in the static page than the support aliases
+    assert set(re.findall(r'href="(mailto:[^"]+)"', LANDING)) <= {
+        "mailto:podpora@zdravomat.sk",
+        "mailto:support@oncofiles.com",
+    }
 
 
 # ── dashboard: the refusal overlay keeps its text in attributes only ──────
