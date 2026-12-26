@@ -9766,8 +9766,9 @@ async def public_link_page(request: Request) -> HTMLResponse:
     the feature switched off (``PUBLIC_LINKS_ENABLED``) alike, so none of them
     can be told apart. A known link-preview fetcher (``public_links.is_preview_agent``)
     gets one neutral og-only page before any lookup, the same for every
-    token. ``no-store``, ``noindex``, ``no-referrer`` and a CSP of its own;
-    the token never reaches our logs (``app_log``). Class ``slink``.
+    token and with the feature switched off (#1651). ``no-store``,
+    ``noindex``, ``no-referrer`` and a CSP of its own; the token never
+    reaches our logs (``app_log``). Class ``slink``.
 
     #1216: Traefik also logs every request of five seconds or more, so the
     lookup and the render together are capped at
@@ -9781,12 +9782,14 @@ async def public_link_page(request: Request) -> HTMLResponse:
 
     lang = public_links.page_lang(request.headers.get("accept-language"))
     neutral = HTMLResponse(public_links.gone_page(lang), headers=public_links.PAGE_HEADERS)
-    if request.method not in ("GET", "HEAD") or not public_links.available():
+    if request.method not in ("GET", "HEAD"):
         return neutral
     if public_links.is_preview_agent(request.headers.get("user-agent")):
         # U-029: a chat app's link preview gets only neutral og tags, for every
         # token alike: no lookup, no records, not counted as an open
         return HTMLResponse(public_links.preview_page(lang), headers=public_links.PAGE_HEADERS)
+    if not public_links.available():
+        return neutral
     token = str(request.path_params.get("token") or "")
     try:
         db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]

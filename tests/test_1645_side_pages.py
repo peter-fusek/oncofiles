@@ -251,11 +251,12 @@ async def test_browser_still_gets_the_records_and_a_view(ldb):
     assert (await public_links.list_links(ldb, A))[0]["view_count"] == 1
 
 
-async def test_preview_fetcher_on_a_switched_off_feature_gets_the_neutral_page(ldb, monkeypatch):
+async def test_preview_fetcher_gets_the_same_page_with_the_feature_off(ldb, monkeypatch):
     _, token = await _create(ldb)
     monkeypatch.setenv("PUBLIC_LINKS_ENABLED", "false")
     page = await _page(ldb, token, ua="Slackbot 1.0")
-    assert page == public_links.gone_page("en")
+    assert page == public_links.preview_page("en")
+    assert await _page(ldb, token) == public_links.gone_page("en")
 
 
 def test_gone_page_copy_is_neutral():
@@ -375,3 +376,47 @@ def test_refused_quarantine_link_uses_the_browser_language(lang, rate_limited):
     body, _ = ratelimit._neutral_body(ratelimit.QLINK, scope, rate_limited)
     assert body == bytes(server._quarantine_neutral(lang).body)
     assert f'<html lang="{lang}"'.encode() in body
+
+
+IOS = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148"
+ANDROID = "Mozilla/5.0 (Linux; Android 15; wv) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"
+
+
+@pytest.mark.parametrize(
+    ("ua", "fetcher"),
+    [
+        ("WhatsApp/2.23.20.0", True),
+        ("WhatsApp/2.22.20.72 A", True),
+        ("Viber/17.8.0.0", True),
+        ("ViberBot/1.0", True),
+        ("Pinterest/0.2 (+https://www.pinterest.com/bot.html)", True),
+        ("Mozilla/5.0 (compatible; Pinterestbot/1.0; +https://www.pinterest.com/bot.html)", True),
+        ("Snap URL Preview Service; bot; snapchat; https://developers.snap.com/robots", True),
+        (f"{IOS} WhatsApp/2.23.20.0", False),
+        (f"{ANDROID} Viber/26.1.2.0", False),
+        (f"{IOS} [Pinterest/iOS]", False),
+        (f"{ANDROID} [Pinterest/Android]", False),
+        (f"{IOS} Snapchat/13.40.0.46 (like Safari/8620.1.16, panda)", False),
+        (IOS, False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_app_fetcher_is_told_from_the_apps_own_browser(ua, fetcher):
+    """#1651: a reader who opens the link inside the app gets the records."""
+    assert public_links.is_preview_agent(ua) is fetcher
+
+
+@pytest.mark.parametrize("lang", ["en", "sk"])
+async def test_printed_text_value_is_shown_as_printed(ldb, lang):
+    """#1651: only ``value_num`` gets the page's number format."""
+    day = "2031-03-04"
+    for code, value in (("SYNTH_TA", "1.50"), ("SYNTH_TB", "007")):
+        await _fact(ldb, code=code, param=code, value_text=value, flag="H", occurred_at=day)
+    await _fact(ldb, code="SYNTH_TC", param="SYNTH_TC", value_num=6.0, flag="H", occurred_at=day)
+    await _fact(ldb, code="SYNTH_TD", param="SYNTH_TD", value_num=2.5, flag="H", occurred_at=day)
+    _, token = await _create(ldb)
+    page = await _page(ldb, token, lang)
+    for shown in ("1.50", "007", "6", "2,5" if lang == "sk" else "2.5"):
+        # once in the latest values, once in the timeline (a flagged fact stands in both)
+        assert len(re.findall(rf"<td[^>]*>{re.escape(shown)} \(H[,)]", page)) == 2, shown
