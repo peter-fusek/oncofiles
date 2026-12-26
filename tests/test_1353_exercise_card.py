@@ -28,6 +28,7 @@ from starlette.responses import JSONResponse
 from oncofiles import demo_dashboard, exercises, server
 from oncofiles.database import Database
 from oncofiles.models import DocumentCategory
+from tests.dash_js import js_dates
 from tests.helpers import PRIMARY_TEST_UUID, make_doc
 
 A_UUID = PRIMARY_TEST_UUID
@@ -505,6 +506,7 @@ def test_source_chip_renders_unambiguous_text():
         "function setI18n(el, sk, en) { el.sk = sk; el.en = en; return el; }"
         "var document = { createElement: function () { return {"
         "  setAttribute: function () {}, appendChild: function () {} }; } };"
+        + js_dates()
         + helpers
         + "var out = [];"
         "function chip(ref) { var c = exerciseSourceChip({source_ref: ref}); return [c.sk, c.en]; }"

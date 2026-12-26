@@ -819,7 +819,7 @@ def test_hidden_always_wins_inside_the_card():
             conflicts.append(sel)
     assert conflicts == [], conflicts
     # the conflict that caused the defect is real (so the rule above is needed)
-    assert any(sel == ".hf-stepup" and "display: flex" in body for sel, body in rules)
+    assert any(sel == ".hf-stepup" and "display: grid" in body for sel, body in rules)
 
 
 def test_alerts_are_role_alert_and_the_google_options():
@@ -869,7 +869,7 @@ var timers = 0, loggedOut = 0;
 var setTimeout = function () { timers += 1; return timers; };
 var clearTimeout = function () {};
 function clearEl(el) { while (el.firstChild) el.removeChild(el.firstChild); }
-function memberDay(v) { return String(v || ''); }
+function dayBoth(v) { return [String(v || ''), String(v || '')]; }
 function logout() { loggedOut += 1; }
 var gis = { init: [], buttons: [] };
 var google = { accounts: { id: {

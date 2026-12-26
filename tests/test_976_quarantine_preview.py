@@ -494,7 +494,7 @@ def test_dashboard_renders_text_and_previews_safely():
     assert "box.textContent = text;" in section
     assert "Text e-mailu" in section and "Text of the e-mail" in section
     assert "/api/inbound-quarantine/preview" in section
-    assert "doc-card quarantine-tile" in section and "doc-grid quarantine-grid" in section
+    assert "'quarantine-mail'" in section and "'quarantine-grid' : 'quarantine-rows'" in section
     assert "if (path === '/api/inbound-quarantine/preview')" in js
 
 

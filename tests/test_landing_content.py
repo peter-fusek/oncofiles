@@ -267,14 +267,20 @@ def test_dynamic_dashboard_labels_are_bilingual():
 
 
 def test_dashboard_phone_layout_does_not_widen_the_page():
-    # #605: at 375 px the header account row, sync rows and analytics cards
-    # pushed scrollWidth to 483. The phone block keeps them inside the viewport.
-    block = DASHBOARD_CSS[DASHBOARD_CSS.index("@media (max-width: 600px)") :]
+    # #605: at 375 px the header account row and wide rows pushed scrollWidth to
+    # 483. Rows wrap, tables scroll inside their own box, grids have two columns.
     for rule in (
-        ".sync-row { flex-wrap: wrap;",
-        "#analytics-cards { grid-template-columns: repeat(2, 1fr) !important; }",
+        ".table-wrap { background: var(--card);",
+        ".adoption-wrap { max-width: 100%; overflow-x: auto; }",
+        ".doc-grid { grid-template-columns: repeat(2, minmax(",
+        ".admin-row { flex-wrap: wrap; }",
     ):
-        assert rule in block, rule
+        assert rule in DASHBOARD_CSS, rule
+    for row in (".members-row", ".artifacts-row", ".form-row", ".inbound-row, .share-field"):
+        assert f"{row} {{ display: flex; flex-wrap: wrap;" in DASHBOARD_CSS, row
+    # what those rules were for is gone from the page
+    for gone in ("sync-row", "analytics-cards"):
+        assert gone not in DASHBOARD_HTML and gone not in DASHBOARD_JS, gone
     # #1645: the account row is one "More" button with a menu no wider than the screen
     assert "width: min(19rem, calc(100vw - 2rem))" in DASHBOARD_CSS
 

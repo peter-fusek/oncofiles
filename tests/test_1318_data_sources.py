@@ -261,7 +261,7 @@ def test_block_uses_no_html_sinks_and_every_action_has_a_function():
     for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
         assert sink not in block
     # the action argument of every sourceButton(...) call: 'name' or 'name|' + kind
-    actions = set(re.findall(r"'(\w+)(?:\|' \+ kind|', (?:true|false))", block))
+    actions = set(re.findall(r"sourceButton\([^,\[]*?,[^,\[]*?,\s*'(\w+)", block))
     assert actions == {
         "startSourceConsent",
         "showGdriveSetup",
@@ -344,6 +344,11 @@ var dashLang = 'sk', isAdminMode = false, DEMO = false, currentPatientId = 'pid-
 function clearEl(el) { while (el.firstChild) el.removeChild(el.firstChild); }
 function stateMark(kind) { var m = new El('span'); m.className = 'state-mark ' + kind; return m; }
 function fmtDateTime(v) { return 'T(' + v + ')'; }
+function timeBoth(v) { return [fmtDateTime(v), fmtDateTime(v)]; }
+var rowState = null;
+function driveConnected() { return !!(window._lastStatus && window._lastStatus.google_services
+  && window._lastStatus.google_services.drive); }
+function setRowState(card, sk, en) { rowState = [card, sk, en]; }
 function loc(o, k) { return o[k]; }
 function demoEn(t) { return String(t == null ? '' : t); }
 function logout() {}

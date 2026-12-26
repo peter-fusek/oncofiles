@@ -33,6 +33,7 @@ from oncofiles import demo_dashboard, lifecycle_mail, onboarding, server
 from oncofiles.database import Database
 from oncofiles.models import ActivityLogEntry
 from oncofiles.tools.hygiene import _build_document_matrix
+from tests.dash_js import js_dates
 from tests.helpers import PRIMARY_TEST_UUID, make_doc
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "oncofiles"
@@ -57,9 +58,9 @@ def _at(day: int, hour: int = 10, minute: int = 0) -> str:
 
 
 def _sk_day(iso: str) -> str:
-    """The card's Slovak day label of an instant ("D. M."), in local time like the page."""
+    """The card's Slovak day label of an instant ("D. M. YYYY"), in local time like the page."""
     local = datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone()
-    return f"{local.day}. {local.month}."
+    return f"{local.day}. {local.month}. {local.year}"
 
 
 # ── fixtures ──────────────────────────────────────────────────────────────
@@ -577,7 +578,7 @@ def _state(next_code, done_codes, **extra) -> dict:
 
 
 def _run(script: str) -> dict:
-    src = _FAKE_DOM + _set_i18n_src() + textwrap.dedent(_card_block()) + script
+    src = _FAKE_DOM + js_dates() + _set_i18n_src() + textwrap.dedent(_card_block()) + script
     res = subprocess.run(["node", "-e", src], capture_output=True, text=True, timeout=20)
     assert res.returncode == 0, res.stderr
     return json.loads(res.stdout)
@@ -675,7 +676,7 @@ def test_documents_step_offers_drive_e_mail_and_upload():
     li = _li(tree, "documents_in")
     assert _actions(li) == ["onboardingUpload"]
     (button,) = _find(li, "onboarding-step-actions")["children"]
-    assert button["cls"] == "btn-primary btn-small"
+    assert button["cls"] == "btn btn-primary"
 
 
 @needs_node
@@ -700,14 +701,14 @@ def test_connected_clients_in_the_card_and_the_modal():
     assert [li["attrs"]["data-step"] for li in tree["steps"]["children"]] == ["first_question"]
     modal = tree["connected"]
     assert [m["children"][1]["text"] for m in modal["children"]] == [
-        f"Pripojené ✓ (Claude.ai, {DONE_SK})",
-        f"Pripojené ✓ (ChatGPT, {DONE_SK})",
+        f"Pripojené (Claude.ai, {DONE_SK})",
+        f"Pripojené (ChatGPT, {DONE_SK})",
     ]
     assert modal["hidden"] is False and len(modal["children"]) == 2
     first = modal["children"][0]
     mark, text = first["children"]
     assert mark["cls"] == "state-mark ready"  # a shape next to the text
-    assert text["attrs"]["data-en"].startswith("Connected ✓ (Claude.ai, ")
+    assert text["attrs"]["data-en"].startswith("Connected (Claude.ai, ")
 
 
 @needs_node

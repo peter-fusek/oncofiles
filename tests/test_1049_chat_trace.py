@@ -443,6 +443,6 @@ def test_demo_twin_and_ui():
     start = JS.index("function chatAppendTrace(")
     block = JS[start : JS.index("function stopChat()", start)]
     assert "innerHTML" not in block and "textContent" in block
-    assert "'Zobraziť priebeh', 'Show trace'" in block
+    assert "'Ako vznikla odpoveď', 'How this answer was found'" in block
     assert "'toggleChatTrace|'" in block
     assert "toggleChatTrace" not in JS[JS.index("var DEMO_BLOCKED_ACTIONS") :][:2000]
