@@ -516,7 +516,14 @@ def _demo(site: str) -> str:
 
 def _source_empty_ids() -> set[str]:
     """Elements whose text lives in the attributes only (#1110)."""
-    return {"onboarding-closed-title", "onboarding-closed-text", "onboarding-closed-waitlist"}
+    return {
+        "onboarding-closed-title",
+        "onboarding-closed-text",
+        "onboarding-closed-waitlist",
+        # both speak of an invitation (to a relative, not to the service)
+        "members-lead",
+        "member-invite-btn",
+    }
 
 
 @pytest.mark.parametrize("site", [SK, EN])
