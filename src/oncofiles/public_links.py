@@ -885,8 +885,14 @@ async def render_page(db, link: dict, lang: str) -> str:
 
     name_key = "name_sk" if lang == "sk" else "name_en"
 
+    # A fact without a vocabulary name falls back to its PRINTED label, which
+    # can hold the patient's name: every name goes through ``safe_title`` and
+    # a refused one is replaced by the fact's code.
     def _fact_name(f: dict) -> str:
-        return str(f.get(name_key) or f.get("name_en") or f.get("code") or "")
+        for name in (f.get(name_key), f.get("name_en"), f.get("code")):
+            if shown := source_refs.safe_title(name, tokens):
+                return shown
+        return ""
 
     # U-023: each fact once. An imaging row (conclusion, finding, lesion)
     # shown in the timeline is left out of the latest values.
@@ -903,10 +909,10 @@ async def render_page(db, link: dict, lang: str) -> str:
 
     def _timeline_title(t: dict) -> str:
         if t.get("entity") == "fact" and t.get("entity_id") in names:
-            sk, en = names[t["entity_id"]]
-            title = (sk if lang == "sk" else en) or en or sk
-            if title:
-                return title
+            sk, en, code = names[t["entity_id"]]
+            for name in (sk if lang == "sk" else en, en, sk, code):
+                if shown := source_refs.safe_title(name, tokens):
+                    return shown
         return source_refs.safe_title(t.get("title"), tokens) or ""
 
     fact_rows = [

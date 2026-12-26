@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from datetime import date
 
 import pytest
@@ -100,6 +101,35 @@ async def test_generic_flag_is_labelled_in_both_tables(ldb):
     assert "3.8 mmol/L (H, outside the printed range)" in en
     assert "3.8 mmol/L (H)<" in en
     assert "3,8 mmol/L (H, mimo vytlačeného rozsahu)" in sk
+
+
+@pytest.mark.parametrize("lang", ["en", "sk"])
+async def test_printed_label_with_the_patient_name_never_reaches_the_page(ldb, lang):
+    """A fact without a vocabulary name falls back to its printed label
+    (``param``); one holding the patient's name is replaced by the code in the
+    latest values and in the timeline."""
+    doc_id = await _seed(ldb)
+    await _fact(
+        ldb, code="SYNTH_NAMED", param="Linda Invented synthmarker", value_num=5.0,
+        unit="g/L", flag="H", occurred_at="2031-03-05", source_document_id=doc_id,
+    )  # fmt: skip
+    # no code: only in the timeline (a flagged lab row), with nothing left to show as its title
+    await _fact(
+        ldb, param="Invented Linda uncodedmarker", value_num=6.0, unit="g/L",
+        flag="H", occurred_at="2031-03-06", source_document_id=doc_id,
+    )  # fmt: skip
+    _, token = await _create(ldb)
+    page = await _page(ldb, token, lang)
+    # both rows are shown, so the name is missing because it was refused
+    assert "5 g/L" in page, "coded row"
+    assert "6 g/L" in page, "uncoded row"
+    assert page.count("SYNTH_NAMED") == 2
+    assert "synthmarker" not in page and "uncodedmarker" not in page
+    # the page heading names the patient on purpose, no table row does
+    rows = re.findall(r"<tr>.*?</tr>", page, re.S)
+    assert rows and not any("Linda" in r for r in rows)
+    # a label without the name stays as printed
+    assert "Alpha synth" in page
 
 
 async def test_slovak_page_has_slovak_kinds_dates_and_no_iso(ldb):
