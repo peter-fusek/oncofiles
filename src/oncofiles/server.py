@@ -7685,10 +7685,13 @@ async def api_onboarding_status(request: Request) -> JSONResponse:
     err = _check_dashboard_auth(request)
     if err:
         return err
-    from oncofiles import onboarding_gate
+    from oncofiles import onboarding_gate, public_config
 
     email, is_admin = _dashboard_caller(request)
-    return JSONResponse(onboarding_gate.status_for(email, is_admin=is_admin))
+    out = dict(onboarding_gate.status_for(email, is_admin=is_admin))
+    # the wizard names "by e-mail" only while that works (public: /api/public-config)
+    out["inbound_welcome_enabled"] = public_config.inbound_welcome_enabled()
+    return JSONResponse(out)
 
 
 @mcp.custom_route("/api/public-config", methods=["GET"])
@@ -8136,11 +8139,26 @@ async def _patient_cap_refusal(db_inst, session_email, creator_is_admin) -> JSON
     )
 
 
+def _slug_for_new_patient(display_name: str) -> str:
+    """A slug for a new patient whose creator gave none (#1645 U-006).
+
+    The name in lowercase ASCII (``patient`` when nothing of it survives, e.g.
+    a name in another script) and ALWAYS a random suffix: a suffix only on a
+    clash would tell the caller that somebody else's patient has that name.
+    """
+    import secrets
+    import unicodedata
+
+    ascii_name = unicodedata.normalize("NFKD", display_name).encode("ascii", "ignore").decode()
+    base = re.sub(r"[^a-z0-9]+", "-", ascii_name.lower())[:40].strip("-")
+    return f"{base or 'patient'}-{secrets.token_hex(4)}"
+
+
 @mcp.custom_route("/api/patients", methods=["POST"])
 async def api_create_patient(request: Request) -> JSONResponse:
     """Create a new patient. Requires bearer or dashboard session auth.
 
-    Body: {patient_id, display_name, consent, consent_version,
+    Body: {patient_id?, display_name, consent, consent_version,
     caregiver_email?, diagnosis_summary?, preferred_lang?, lang?, patient_type?,
     date_of_birth?}
 
@@ -8183,8 +8201,14 @@ async def api_create_patient(request: Request) -> JSONResponse:
         consent_err = patient_consent.consent_error(body)
         if consent_err:
             return JSONResponse(patient_consent.refusal_payload(consent_err), status_code=400)
-        patient_id = body.get("patient_id", "").strip().lower()
-        if not patient_id or len(patient_id) < 2:
+        patient_id = str(body.get("patient_id") or "").strip().lower()
+        if not patient_id:
+            # #1645 U-006: only an admin's wizard asks for a slug; without one
+            # it is made from the name.
+            if not str(body.get("display_name") or "").strip():
+                return _new_patient_refusal("patient_id_invalid", "display_name required")
+            patient_id = _slug_for_new_patient(str(body["display_name"]))
+        if len(patient_id) < 2:
             return _new_patient_refusal("patient_id_invalid", "patient_id required (min 2 chars)")
         # Slug-safe check
         import re

@@ -450,21 +450,22 @@ def test_connect_modal_guides_have_our_own_illustrations():
                  if 'id="share-token-box"' in HTML else HTML.index("share-token-box")]  # fmt: skip
     shots = re.findall(r'<img src="/guide/([a-z-]+\.svg)"', modal)
     # ChatGPT is "coming soon" (#1645 U-002): no steps, no picture
-    assert shots == ["connect-claude.svg", "connect-desktop.svg", "connect-code.svg"]
-    assert set(shots) <= server._GUIDE_FILES
+    assert shots == ["connect-claude.svg", "connect-code.svg"]
+    # #1645 U-046: the Slovak page shows the Slovak address and name
+    twins = {s.replace(".svg", "-sk.svg") for s in shots}
+    assert set(shots) | twins <= server._GUIDE_FILES
     assert 'id="share-connected"' in modal
     assert "renderShareConnected();" in _js_fn("showShareModal")
-    for tab in ("claude-ai", "claude-desktop", "claude-code"):
+    for tab in ("claude-ai", "claude-code"):
         body = modal[modal.index(f'id="share-tab-{tab}"') :]
         body = body[: body.index("</ol>")]
-        assert body.count("<li ") >= 3, tab  # numbered steps
+        assert body.count("<li ") >= 2, tab  # numbered steps
         assert body.count("data-sk=") == body.count("data-en=")
-    chatgpt = modal[
-        modal.index('id="share-tab-chatgpt"') : modal.index('id="share-tab-claude-desktop"')
-    ]
+    full = HTML[HTML.index('id="share-overlay"') :]
+    chatgpt = full[full.index('id="share-tab-chatgpt"') : full.index("hideShareModal")]
     assert "<ol" not in chatgpt and "Developer mode" not in modal
     assert 'data-en="ChatGPT (coming soon)"' in modal
-    assert "claude mcp add --transport http oncofiles " in _js_fn("updateShareInstructions")
+    assert "claude mcp add --transport http ' + mcpName()" in _js_fn("updateShareInstructions")
 
 
 @pytest.mark.parametrize("name", sorted(server._GUIDE_FILES))
@@ -475,7 +476,10 @@ def test_guide_illustrations_are_inert_and_self_contained(name):
         assert bad not in low, (name, bad)
     assert not re.search(r"\son[a-z]+\s*=", low), name  # no event handler attribute
     for url in re.findall(r"https?://[^\s\"'<]+", text):
-        assert url in ("http://www.w3.org/2000/svg", "https://oncofiles.com/mcp"), url
+        own = (
+            "https://zdravomat.sk/mcp" if name.endswith("-sk.svg") else "https://oncofiles.com/mcp"
+        )
+        assert url in ("http://www.w3.org/2000/svg", own), url
 
 
 async def test_guide_route_serves_only_the_allowlist():

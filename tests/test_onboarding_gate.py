@@ -588,7 +588,10 @@ async def test_onboarding_status_endpoint(http, gate, mode, email, allowed):
     body = _body(resp)
     assert body["mode"] == mode
     assert body["allowed"] is allowed
-    assert set(body) == {"mode", "allowed", "legacy_sync_allowed", "waitlist_url"}
+    # the last one is public anyway (/api/public-config): a boolean, no list
+    assert set(body) == {
+        "mode", "allowed", "legacy_sync_allowed", "waitlist_url", "inbound_welcome_enabled",
+    }  # fmt: skip
     assert "invited" not in resp.body.decode().lower()
 
 

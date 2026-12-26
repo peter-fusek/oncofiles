@@ -230,3 +230,45 @@ def test_report_dialog_never_shows_the_server_answer():
     assert "'Hlásenie sa nepodarilo odoslať. Skúste to znova.'" in block
     assert HTML.count('data-action="openBugReport"') == 2  # the menu and the footer
     assert "bug-fab" not in HTML + JS
+
+
+# ── WP9: people with access, Apple Health ──
+
+
+@needs_node
+def test_invitation_language_follows_the_page_until_the_person_picks_one():
+    script = (
+        "var sel = {value: 'sk', dataset: {}};"
+        "var document = {getElementById: function () { return sel; }}; var dashLang = 'en';"
+        + _fn("syncMemberLang")
+        + _fn("pickMemberLang")
+        + "var got = []; syncMemberLang(); got.push(sel.value);"
+        "dashLang = 'sk'; syncMemberLang(); got.push(sel.value);"
+        "sel.value = 'en'; pickMemberLang(sel); syncMemberLang(); got.push(sel.value);"
+        "process.stdout.write(JSON.stringify(got));"
+    )
+    assert _node(script) == ["en", "sk", "en"]
+    assert "syncMemberLang();" in _fn("setDashLang")
+
+
+def test_a_members_ai_access_is_a_checkbox_with_its_disclosure():
+    render = _fn("renderMembers")
+    assert "aiBox.type = 'checkbox'" in render
+    assert "aiBox.setAttribute('aria-describedby', 'member-ai-note')" in render
+    assert "'AI asistent povolený', 'AI assistant allowed'" in render
+    # a refused change puts the box back: it never shows an access nobody has
+    assert "btn.checked = !allowed" in _fn("toggleMemberAi")
+    assert '<details id="links-block" class="links-block" hidden>' in HTML
+
+
+def test_apple_health_has_one_switch_and_shows_the_rest_only_while_on():
+    card = HTML[HTML.index('id="apple-health-card"') :]
+    card = card[: card.index("</section>")]
+    on = card.index('<div id="ah-on" hidden>')
+    assert card.index('id="ah-enabled"') < on
+    for later in ("ah-token-btn", "ah-upload-btn", "ah-disconnect-btn", "ah-metrics", "ah-ask"):
+        assert card.index(f'id="{later}"') > on, later
+    render = _fn("renderAppleHealth")
+    assert "on.hidden = !data.enabled" in render
+    # the chat is named only to somebody who has it
+    assert "ask.hidden = !(data.last_import_at && (chatEnabled || DEMO))" in render

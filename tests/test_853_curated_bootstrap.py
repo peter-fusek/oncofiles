@@ -969,7 +969,7 @@ def test_wizard_shows_the_pipeline_bilingually():
     assert 'id="wiz-step3-pipeline"' in html
     fn = js[js.index("function wizardPipelineNote") :]
     fn = fn[: fn.index("\n    }\n")]
-    assert "wizSetBi(el, sk, en);" in fn and "innerHTML" not in fn
+    assert "wizSetBi(el, sk.join(' '), en.join(' '));" in fn and "innerHTML" not in fn
     assert "processing_enabled" in fn
 
 
@@ -1231,18 +1231,14 @@ def test_pipeline_summary_reports_the_auto_vocab_flag(monkeypatch, env, expected
     assert bootstrap.pipeline_summary()["auto_vocab"] is expected
 
 
-def test_wizard_vocabulary_note_follows_the_flag_in_both_languages():
+def test_wizard_note_makes_no_promise_about_the_vocabulary():
+    """#865: what happens to a new doctor depends on CURATED_AUTO_VOCAB, so the
+    wizard (#1645 U-006: only a pause or files already there) says nothing of it."""
     js = _js()
     fn = js[js.index("function wizardPipelineNote") :]
     fn = fn[: fn.index("\n    }\n")]
-    on, off = fn.split("if (p.auto_vocab) {")[1].split("} else {")
-    off = off.split("}")[0]
-    assert "added to the README automatically" in on and "doplní do README" in on
-    assert "waits in 00-inbox for review" in off and "počká v 00-inbox na kontrolu" in off
-    assert "automatically" not in off and "doplní" not in off
-    # The unconditional part of the note makes no promise about the vocabulary.
-    head = fn.split("if (p.auto_vocab) {")[0]
-    assert "README" not in head
+    for word in ("README", "automatically", "doplní", "auto_vocab"):
+        assert word not in fn, word
 
 
 def test_onboarding_gate_sensitive_refs_cover_the_bootstrap():

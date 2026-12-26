@@ -333,6 +333,27 @@ async def test_create_patient_rejects_bad_type_or_birth_date(db: Database, extra
 
 
 @pytest.mark.usefixtures("open_api")
+@pytest.mark.parametrize(
+    ("name", "slug"),
+    [("Jana Testová", r"jana-testova-[0-9a-f]{8}"), ("Тест", r"patient-[0-9a-f]{8}")],
+)
+async def test_create_patient_without_an_id_gets_one_from_the_name(db: Database, name, slug):
+    """#1645 U-006: the wizard asks only an admin for an ID. The suffix is
+    always there, so it never tells that another patient has the same name."""
+    first, one = await _create(db, patient_id=None, display_name=name)
+    second, two = await _create(db, patient_id="", display_name=name)
+    assert first < 300 and second < 300, (one, two)
+    slugs = [(await db.get_patient(r["patient"]["patient_id"])).slug for r in (one, two)]
+    assert all(re.fullmatch(slug, x) for x in slugs) and slugs[0] != slugs[1]
+
+
+@pytest.mark.usefixtures("open_api")
+async def test_create_patient_needs_a_name_when_no_id_is_given(db: Database):
+    status, _ = await _create(db, patient_id=None, display_name=" ")
+    assert status == 400
+
+
+@pytest.mark.usefixtures("open_api")
 async def test_create_patient_mints_no_token(db: Database):
     status, data = await _create(db, patient_type="general")
     assert status == 201
@@ -391,26 +412,24 @@ def _js_function(name: str) -> str:
 
 
 def test_wizard_step1_has_type_and_birth_date_fields():
-    html = _html()
-    step1 = _wizard_step(html, 1)
-    select = step1[step1.index('<select id="wiz-type"') :]
-    select = select[: select.index("</select>")]
-    assert re.search(
-        r'<option value="oncology" selected[^>]*data-sk="[^"]+" data-en="[^"]+"', select
-    )
-    assert re.search(r'<option value="general"[^>]*data-sk="[^"]+" data-en="[^"]+"', select)
+    step1 = _wizard_step(_html(), 1)
+    radios = re.findall(r'<input type="radio" name="wiz-type"[^>]*>', step1)
+    assert [re.search(r'value="(\w+)"', r).group(1) for r in radios] == ["oncology", "general"]
+    # #1645 U-006: the person says which type it is; nothing is preselected
+    assert all(" required" in r and "checked" not in r for r in radios)
+    assert '<legend data-sk="Typ *" data-en="Type *">' in step1
     assert '<input type="date" id="wiz-dob"' in step1
-    for field in ("wiz-type", "wiz-dob"):
-        assert re.search(rf'<label for="{field}" data-sk="[^"]+" data-en="[^"]+"', step1)
+    assert re.search(r'<label for="wiz-dob" data-sk="[^"]+" data-en="[^"]+"', step1)
 
 
 def test_wizard_posts_type_and_birth_date():
     submit = _js_function("wizardStep1Submit")
-    assert "patient_type: document.getElementById('wiz-type').value" in submit
+    assert "patient_type: type," in submit and "var type = wizardType();" in submit
+    assert "if (!name || !type) {" in submit  # no silent default
     assert "date_of_birth: document.getElementById('wiz-dob').value || null" in submit
     assert "bearer_token" not in submit  # creation returns no token any more
     reset = _js_function("showOnboarding")
-    assert "getElementById('wiz-type').value = 'oncology'" in reset
+    assert "r.checked = false" in reset
     assert "getElementById('wiz-dob').value = ''" in reset
 
 
@@ -429,26 +448,27 @@ def test_add_patient_is_the_last_option_of_the_selector_for_everyone():
     assert "add-patient-btn" not in _html()
 
 
-def test_wizard_token_is_opt_in():
-    html = _html()
-    step2 = _wizard_step(html, 2)
-    assert re.search(
-        r'<button[^>]*id="wiz-token-gen"[^>]*data-action="wizardGenerateToken"'
-        r'[^>]*data-sk="[^"]+" data-en="Generate token"',
-        step2,
-    )
-    assert '<div class="wizard-token-box" id="wiz-token-display" style="display:none">' in step2
-
-    js = _js()
-    gen = _js_function("wizardGenerateToken")
-    assert "'/api/patient-tokens'" in gen and "patient_id: wizardPatientUuid" in gen
-    assert ".textContent = wizardBearerToken" in gen and "innerHTML" not in gen
-    # Only an explicit click reaches the endpoint: the wizard's generate
-    # button and the Connect-AI dialog's (#1390; the header's "regenerate"
-    # button went with the MCP bar in the redesign).
-    assert js.count("'/api/patient-tokens'") == 2
+def test_wizard_has_no_token_and_the_dialog_mints_one_only_on_a_click():
+    """#1645 U-006: the wizard offers no token at all."""
+    html, js = _html(), _js()
+    wizard = html[html.index('id="wizard-overlay"') : html.index('id="share-overlay"')]
+    for gone in ("oken", "ChatGPT", "mcpServers", "patient-tokens", "claude mcp"):
+        assert gone not in wizard, gone
+    assert "wizardGenerateToken" not in js and "wizardBearerToken" not in js
+    # Only an explicit click in the Connect AI dialog reaches the endpoint.
+    assert js.count("'/api/patient-tokens'") == 1
     assert "'/api/patient-tokens'" in _js_function("generateConnectToken")
-    assert "wizardGenerateToken()" not in js.replace("function wizardGenerateToken()", "")
+    assert "generateConnectToken()" not in js.replace("function generateConnectToken()", "")
+
+
+def test_wizard_shows_the_patient_id_only_to_an_admin():
+    step1 = _wizard_step(_html(), 1)
+    assert '<div class="wizard-field" id="wiz-id-field" hidden>' in step1
+    assert "getElementById('wiz-id-field').hidden = !isGlobalAdmin" in _js_function(
+        "showOnboarding"
+    )
+    submit = _js_function("wizardStep1Submit")
+    assert "var pid = isGlobalAdmin ?" in submit and "patient_id: pid || null" in submit
 
 
 def test_wizard_warns_when_context_was_not_saved():

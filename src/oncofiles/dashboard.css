@@ -1777,3 +1777,28 @@ header .menu-item:hover { background: var(--bg-2); color: var(--ink); }
   .onboarding-step.is-waiting .onboarding-step-main { flex-basis: calc(100% - 3rem); }
   .onboarding-step.is-waiting .onboarding-step-actions { flex-basis: 100%; padding-left: 1.75rem; }
 }
+
+/* #1645 WP9: wizard, assistant dialog, people with access */
+.wizard-types { border: none; padding: 0; min-width: 0; }
+.wizard-types legend { font-size: 0.8125rem; font-weight: 600; color: var(--ink); margin-bottom: 0.375rem; }
+.wizard-types label { gap: 0.5rem; font-size: 0.9375rem; font-weight: 400; color: var(--ink); cursor: pointer; }
+.wizard-types input[type="radio"] { flex: none; width: 1.125rem; height: 1.125rem; margin: 0.125rem 0 0; accent-color: #000059; }
+.share-directory { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0.375rem 1rem; text-decoration: none; }
+.share-manual { margin-top: 1rem; border-top: 1px solid var(--rule); }
+.share-manual summary, .links-block summary { cursor: pointer; min-height: 2.75rem; display: flex; align-items: center; gap: 0.5rem; color: var(--ink); font-weight: 600; list-style: none; }
+.share-manual summary::-webkit-details-marker, .links-block summary::-webkit-details-marker { display: none; }
+.share-manual summary::after, .links-block summary::after { content: ""; flex: none; width: 0.4375rem; height: 0.4375rem; margin: 0 0.375rem 0 auto; border-right: 2px solid var(--ink-2); border-bottom: 2px solid var(--ink-2); transform: rotate(45deg); }
+.share-manual[open] summary::after, .links-block[open] summary::after { transform: rotate(-135deg); }
+#share-tab-claude-code .share-note { margin-top: 1rem; }
+.members-lang-label { align-self: center; font-size: 0.8125rem; color: var(--ink-2); }
+.members-ai-row { display: inline-flex; align-items: center; gap: 0.5rem; min-height: 2.25rem; font-size: 0.8125rem; color: var(--ink); cursor: pointer; }
+.wizard-field.wizard-types label { display: flex; align-items: flex-start; margin: 0; padding: 0.375rem 0; }
+.wizard-types input[type="radio"] { padding: 0; min-height: 0; }
+.wizard-step-labels, .wizard-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.25rem; justify-items: center; max-width: none; }
+.wizard-step-labels span { width: auto; text-align: center; line-height: 1.25; overflow-wrap: normal; }
+.members-invite > .members-lang-label { margin-right: -0.125rem; }
+@media (max-width: 600px) {
+  .members-invite .members-email { flex: 1 1 100%; }
+  .members-card .members-ai { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; }
+  .members-ai > .members-ai-note { grid-column: 1 / -1; }
+}

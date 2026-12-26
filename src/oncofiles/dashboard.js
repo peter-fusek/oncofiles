@@ -59,7 +59,7 @@
     }
     // Actions that write or need an account: in the demo they only explain themselves.
     var DEMO_BLOCKED_ACTIONS = {
-      showOnboarding: 1, showGdriveSetup: 1, triggerManualSync: 1,
+      showOnboarding: 1, showGdriveSetup: 1, triggerManualSync: 1, wizardFinishConnect: 1,
       generateConnectToken: 1, togglePatientArchive: 1, logout: 1, rotateInboundAddress: 1,
       approveQuarantine: 1, rejectQuarantine: 1, restoreQuarantine: 1, confirmReviewAsIs: 1,
       confirmInboxAsIs: 1,
@@ -180,6 +180,8 @@
       if (fromServer !== true) saveLangChoice(lang);
       localStorage.setItem('oncofiles_lang', dashLang);
       applyDashLang();
+      applyMcpUrl();
+      syncMemberLang();
       // names, dates and file names are formatted per language: draw them again
       if (typeof relabelPatients === 'function' && patientsCache.length) relabelPatients();
       if (typeof renderTable === 'function' && docsData.length) renderTable();
@@ -2511,6 +2513,12 @@
       appleHealthData = data;
       var enabled = document.getElementById('ah-enabled');
       if (enabled) enabled.checked = !!data.enabled;
+      var on = document.getElementById('ah-on');
+      if (on) on.hidden = !data.enabled;
+      var off = document.getElementById('ah-disconnect-btn');
+      if (off) off.hidden = !data.token;  // it only cancels the phone's token
+      var ask = document.getElementById('ah-ask');
+      if (ask) ask.hidden = !(data.last_import_at && (chatEnabled || DEMO));
       var list = document.getElementById('ah-metrics');
       if (list) {
         while (list.firstChild) list.removeChild(list.firstChild);
@@ -2545,8 +2553,10 @@
             en.push('last used ' + fmtDateTime(data.token.last_used_at));
           }
         } else {
-          sk.push('Žiadny token');
-          en.push('No token');
+          if (data.enabled) {
+            sk.push('Žiadny token');
+            en.push('No token');
+          }
         }
         if (data.last_import_at && data.last_import) {
           var li = data.last_import;
@@ -2568,6 +2578,7 @@
           en.push('a server restart cut the export processing, please upload it again');
         }
         setI18n(state, sk.join(', '), en.join(', '));
+        state.hidden = !sk.length;
       }
       card.hidden = false;
       // #1305: poll while an export import runs in the background
@@ -2935,12 +2946,20 @@
       return iso ? String(iso).slice(0, 10) : '–';
     }
 
+    /** The e-mail language starts as the page's, until the person picks one. */
+    function syncMemberLang() {
+      var sel = document.getElementById('member-lang');
+      if (sel && !sel.dataset.picked) sel.value = dashLang === 'en' ? 'en' : 'sk';
+    }
+    function pickMemberLang(sel) { sel.dataset.picked = '1'; }
+
     function renderMembers(data) {
       var card = document.getElementById('members-card');
       var list = document.getElementById('members-list');
       if (!card || !list) return;
       if (!data || !data.enabled || isAdminMode) { hideMembersCard(); return; }
       clearEl(list);
+      syncMemberLang();
       var members = data.members || [];
       if (!members.length) {
         var empty = document.createElement('p');
@@ -2964,25 +2983,26 @@
         times.className = 'members-times';
         setI18n(times,
           'Prijatá: ' + memberDay(m.accepted_at) + ', Platí do: ' + memberDay(m.access_expires_at) +
-            ', Naposledy: ' + memberDay(m.last_used_at) +
-            ', AI asistent: ' + (m.allow_ai_connector ? 'povolený' : 'nie'),
+            ', Naposledy: ' + memberDay(m.last_used_at),
           'Accepted: ' + memberDay(m.accepted_at) + ', Valid until: ' + memberDay(m.access_expires_at) +
-            ', Last used: ' + memberDay(m.last_used_at) +
-            ', AI assistant: ' + (m.allow_ai_connector ? 'allowed' : 'no'));
+            ', Last used: ' + memberDay(m.last_used_at));
         row.appendChild(times);
         var actions = document.createElement('span');
         actions.className = 'members-actions';
         if (m.status === 'sent' || m.status === 'accepted' || m.status === 'access_expired') {
           // #1217: the owner switches the viewer's own AI connector on or off
-          var aiBtn = document.createElement('button');
-          aiBtn.type = 'button';
-          aiBtn.className = 'copy-btn';
-          aiBtn.setAttribute('aria-pressed', m.allow_ai_connector ? 'true' : 'false');
-          aiBtn.setAttribute('data-action',
+          // (the same checkbox as in the invitation, explained by the same note)
+          var aiLabel = document.createElement('label');
+          aiLabel.className = 'members-ai-row';
+          var aiBox = document.createElement('input');
+          aiBox.type = 'checkbox';
+          aiBox.checked = !!m.allow_ai_connector;
+          aiBox.setAttribute('aria-describedby', 'member-ai-note');
+          aiBox.setAttribute('data-change',
             'toggleMemberAi|' + String(m.id) + '|' + (m.allow_ai_connector ? '0' : '1') + '|@this');
-          if (m.allow_ai_connector) setI18n(aiBtn, 'Vypnúť AI asistenta', 'Turn off AI assistant');
-          else setI18n(aiBtn, 'Povoliť AI asistenta', 'Allow AI assistant');
-          actions.appendChild(aiBtn);
+          aiLabel.appendChild(aiBox);
+          aiLabel.appendChild(setI18n(document.createElement('span'), 'AI asistent povolený', 'AI assistant allowed'));
+          actions.appendChild(aiLabel);
         }
         if (m.status === 'accepted' || m.status === 'access_expired') {
           // #1219: an accepted access lasts 12 months; the owner renews it
@@ -3064,7 +3084,8 @@
         if (aiBox) aiBox.checked = false;
         // #1173: every invitation answers "queued" (the server sends the
         // e-mail now or as soon as it can); the panel never tells them apart
-        membersStatus('Pozvánka je odoslaná.', 'The invitation is sent.');
+        membersStatus('Pozvánka odišla. Povedzte mu, že mu od nás príde e-mail.',
+          'Invitation sent. Tell them an e-mail from us is on its way.');
         await loadMembers();
       } catch (e) {
         memberError(null);
@@ -3102,11 +3123,12 @@
           member_id: parseInt(id, 10), allowed: allowed
         });
         if (!res) return;
-        if (!res.ok) { memberError(res.data); return; }
+        if (!res.ok) { if (btn) btn.checked = !allowed; memberError(res.data); return; }
         if (allowed) membersStatus('AI asistent tejto osoby je povolený.', 'This person’s AI assistant is allowed.');
         else membersStatus('AI asistent tejto osoby je vypnutý.', 'This person’s AI assistant is turned off.');
         await loadMembers();
       } catch (e) {
+        if (btn) btn.checked = String(on) !== '1';
         memberError(null);
       } finally {
         if (btn) btn.disabled = false;
@@ -6867,25 +6889,10 @@
 
     var wizardPatientId = '';
     var wizardPatientUuid = '';  // UUID from POST /api/patients; token rows key on it
-    var wizardBearerToken = '';
+    var wizardExisting = false;  // Drive for a patient that already exists: no "patient created" at the end
     var wizardCurrentStep = 1;
     var wizardPatientType = '';  // oncology | general, '' when unknown (#853 confirmation text)
     var wizardPatientName = '';  // display name, for the default new folder name
-
-    // Step-2 bearer-token block. A token is opt-in (#824): nothing is minted
-    // until the user clicks "Generate token".
-    function resetWizardTokenSection(visible) {
-      var section = document.getElementById('wiz-token-section');
-      if (section) section.style.display = visible ? '' : 'none';
-      var box = document.getElementById('wiz-token-display');
-      if (box) { box.textContent = ''; box.style.display = 'none'; }
-      ['wiz-token-warning', 'wiz-token-error'].forEach(function(id) {
-        var el = document.getElementById(id);
-        if (el) el.style.display = 'none';
-      });
-      var btn = document.getElementById('wiz-token-gen');
-      if (btn) { btn.style.display = ''; btn.disabled = false; }
-    }
 
     // Shown in step 2 when POST /api/patients reports context_saved: false:
     // the patient exists, but type / birth date were not stored (#824).
@@ -6895,38 +6902,6 @@
       if (!el) return;
       el.textContent = el.getAttribute(dashLang === 'sk' ? 'data-sk' : 'data-en');
       el.style.display = visible ? 'block' : 'none';
-    }
-
-    async function wizardGenerateToken() {
-      var btn = document.getElementById('wiz-token-gen');
-      var errEl = document.getElementById('wiz-token-error');
-      if (!wizardPatientUuid || wizardBearerToken) return;
-      errEl.style.display = 'none';
-      btn.disabled = true;
-      try {
-        var resp = await fetch('/api/patient-tokens', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ patient_id: wizardPatientUuid, label: 'wizard' })
-        });
-        var data = await resp.json();
-        if (!resp.ok || !data.bearer_token) {
-          errEl.textContent = (dashLang === 'sk' ? 'Token sa nepodarilo vytvoriť: ' : 'Could not create the token: ') + (data.error || resp.status);
-          errEl.style.display = 'block';
-          btn.disabled = false;
-          return;
-        }
-        wizardBearerToken = data.bearer_token;
-        var box = document.getElementById('wiz-token-display');
-        box.textContent = wizardBearerToken;
-        box.style.display = '';
-        document.getElementById('wiz-token-warning').style.display = '';
-        btn.style.display = 'none';
-      } catch (e) {
-        errEl.textContent = (dashLang === 'sk' ? 'Sieťová chyba: ' : 'Network error: ') + e.message;
-        errEl.style.display = 'block';
-        btn.disabled = false;
-      }
     }
 
     // ── The "More" menu (language, archive, settings, report, sign out) ──
@@ -7015,7 +6990,7 @@
       // #835: the select holds the patient's UUID; keep it so "Go to Dashboard"
       // re-selects this patient by UUID, never by slug.
       wizardPatientUuid = pid;
-      wizardBearerToken = '';
+      wizardExisting = true;
       wizardCurrentStep = 2;
       var current = patientsCache.find(function(x) { return x.patient_id === pid; });
       wizardPatientName = (current && current.display_name) || '';
@@ -7040,8 +7015,6 @@
         var statusEl = document.getElementById('wiz-step2-status');
         if (statusEl) statusEl.style.display = 'none';
       }
-      // Hide the token display (not relevant for existing patient)
-      resetWizardTokenSection(false);
       setWizardContextWarning(false);
       updateWizardDots();
       document.getElementById('wizard-overlay').classList.add('active');
@@ -7054,16 +7027,19 @@
       if (firstVisit) firstVisit.style.display = 'none';  // only maybeStartFirstVisit shows it
       wizardPatientId = '';
       wizardPatientUuid = '';
-      wizardBearerToken = '';
+      wizardExisting = false;
       wizardCurrentStep = 1;
       wizardPatientType = '';
       wizardPatientName = '';
-      resetWizardTokenSection(true);
       setWizardContextWarning(false);
       // Reset form fields
       document.getElementById('wiz-name').value = '';
       document.getElementById('wiz-id').value = '';
-      document.getElementById('wiz-type').value = 'oncology';
+      // no type is preselected: the person says which one it is
+      document.querySelectorAll('input[name="wiz-type"]').forEach(function (r) { r.checked = false; });
+      wizardTypeChanged();
+      document.getElementById('wiz-id-field').hidden = !isGlobalAdmin;
+      delete document.getElementById('wiz-id').dataset.manual;
       document.getElementById('wiz-dob').value = '';
       document.getElementById('wiz-diagnosis').value = '';
       document.getElementById('wiz-email').value = '';
@@ -7083,6 +7059,18 @@
       updateWizardDots();
       document.getElementById('wizard-overlay').classList.add('active');
       wizardScrollTop();
+    }
+
+    function wizardType() {
+      var picked = document.querySelector('input[name="wiz-type"]:checked');
+      return picked ? picked.value : '';
+    }
+
+    /** The diagnosis is asked only for oncology, and never required. */
+    function wizardTypeChanged() {
+      var on = wizardType() === 'oncology';
+      document.getElementById('wiz-diagnosis-field').hidden = !on;
+      if (!on) document.getElementById('wiz-diagnosis').value = '';
     }
 
     // #910: a new step starts at its top, so the step indicator is never clipped.
@@ -7129,6 +7117,8 @@
       showOnboarding();
       var intro = document.getElementById('wiz-first-visit');
       if (intro) intro.style.display = 'block';
+      var byMail = document.getElementById('wiz-first-visit-mail');
+      if (byMail) byMail.hidden = !(onboardingStatus && onboardingStatus.inbound_welcome_enabled === true);
     }
 
     // A refusal body from the server: {error, message_sk, message_en, waitlist_url}.
@@ -7191,7 +7181,7 @@
       var idInput = document.getElementById('wiz-id');
       if (nameInput) {
         nameInput.addEventListener('input', function() {
-          if (!idInput.dataset.manual) {
+          if (isGlobalAdmin && !idInput.dataset.manual) {
             idInput.value = nameInput.value.toLowerCase()
               .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
               .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -7221,9 +7211,12 @@
       btn.textContent = dashLang === 'sk' ? 'Vytváram…' : 'Creating…';
 
       var name = document.getElementById('wiz-name').value.trim();
-      var pid = document.getElementById('wiz-id').value.trim().toLowerCase();
-      if (!name || !pid) {
-        wizSetBi(errEl, 'Meno a ID pacienta sú povinné.', 'Patient name and ID are required.');
+      // an admin's own choice; empty = the server makes it from the name
+      var pid = isGlobalAdmin ? document.getElementById('wiz-id').value.trim().toLowerCase() : '';
+      var type = wizardType();
+      if (!name || !type) {
+        if (!name) wizSetBi(errEl, 'Meno pacienta je povinné.', 'The patient name is required.');
+        else wizSetBi(errEl, 'Vyberte typ: onkológia alebo všeobecné zdravie.', 'Choose the type: oncology or general health.');
         errEl.style.display = 'block';
         btn.disabled = false;
         wizardResetCreateBtn(btn);
@@ -7254,9 +7247,9 @@
       var body = JSON.stringify({
         consent: true,
         consent_version: CONSENT_VERSION,
-        patient_id: pid,
+        patient_id: pid || null,
         display_name: name,
-        patient_type: document.getElementById('wiz-type').value || 'oncology',
+        patient_type: type,
         date_of_birth: document.getElementById('wiz-dob').value || null,
         diagnosis_summary: document.getElementById('wiz-diagnosis').value.trim() || null,
         caregiver_email: document.getElementById('wiz-email').value.trim() || null,
@@ -7325,14 +7318,11 @@
           wizardResetCreateBtn(btn);
           return;
         }
-        wizardPatientId = pid;
-        // No token comes back from patient creation (#824); step 2 offers a
-        // "Generate token" button instead.
+        // No token comes back from patient creation (#824).
         wizardPatientUuid = (data.patient && data.patient.patient_id) || '';
+        wizardPatientId = wizardPatientUuid || pid;
         wizardPatientType = (data.patient && data.patient.patient_type) || '';
         wizardPatientName = name;
-        wizardBearerToken = '';
-        resetWizardTokenSection(true);
         setWizardContextWarning(data.context_saved === false);
         wizardGoToStep(2);
       } catch (e) {
@@ -7744,87 +7734,32 @@
       }
     }
 
-    // Step 3 (#835): a curated folder is skipped by the legacy first sync, so it
-    // gets its own text and a single "Continue" instead of "Start First Sync".
+    // Step 3 (#835): reading starts by itself. curated_root === false: the folder
+    // only overlaps a README folder, so nothing in it is processed.
     function wizardSetStep3Variant(data) {
-      var curated = !!(data && data.curated);
-      wizShow('wiz-step3-legacy', !curated);
-      wizShow('wiz-step3-curated', curated);
-      // curated_root === false: the folder only overlaps a README folder
-      // (lies inside one, or was connected as a parent after confirmation).
-      var isRoot = !data || data.curated_root !== false;
+      var isRoot = !data || (data.curated !== false && data.curated_root !== false);
       wizShow('wiz-step3-curated-root', isRoot);
       wizShow('wiz-step3-curated-overlap', !isRoot);
       wizardPipelineNote(isRoot && data ? data.pipeline : null, data && data.loose_files);
     }
 
-    // #835 / #853: which pipeline processes the folder, and when.
+    // #853: only what differs from "starts by itself": paused, or files already there.
     function wizardPipelineNote(p, looseFiles) {
       var el = document.getElementById('wiz-step3-pipeline');
       if (!el) return;
-      if (!p) { el.style.display = 'none'; return; }
-      var poll = Math.max(1, Math.round((p.poll_s || 120) / 60));
-      var settle = Math.max(1, Math.round((p.settle_s || 120) / 60));
-      var sk, en;
-      if (!p.processing_enabled) {
-        sk = 'Spracovanie je teraz na serveri pozastavené. Priečinok je zaradený a spracuje sa, keď ho správca zapne.';
-        en = 'Processing is paused on the server right now. The folder is enrolled and will be processed once the maintainer switches it on.';
-      } else {
-        sk = 'Spracovanie: lokálny model na našom serveri. Server kontroluje priečinok každé ' + poll + ' min; nové súbory spracuje, keď sú ' + settle +
-          ' min bez zmeny. Prvý beh je náhľad (nič nemení), potom najviac ' + (p.docs_per_run || 5) + ' dokumentov na beh. ';
-        en = 'Processing: the local model on our server. The server checks the folder every ' + poll + ' min and processes new files once they have been unchanged for ' + settle +
-          ' min. The first run is a preview (changes nothing), then up to ' + (p.docs_per_run || 5) + ' documents per run. ';
-        // #865: what happens to a new institution/doctor follows CURATED_AUTO_VOCAB.
-        if (p.auto_vocab) {
-          sk += 'Nového lekára alebo inštitúciu vytlačenú v dokumente Zdravomat sám doplní do README; nejasné prípady počkajú v 00-inbox na vaše potvrdenie.';
-          en += 'A new doctor or institution printed in a document is added to the README automatically; unclear cases wait in 00-inbox for review.';
-        } else {
-          sk += 'Dokument s novým lekárom alebo inštitúciou, ktoré ešte nie sú v README, počká v 00-inbox na kontrolu; po doplnení do README ho zatriedi ďalší beh.';
-          en += 'A document with a new doctor or institution that is not in the README yet waits in 00-inbox for review; once it is added to the README, the next run files it.';
-        }
+      var sk = [], en = [];
+      if (p && !p.processing_enabled) {
+        sk.push('Spracovanie je teraz na serveri pozastavené. Priečinok je zaradený a spracuje sa, keď ho správca zapne.');
+        en.push('Processing is paused on the server right now. The folder is enrolled and will be processed once the maintainer switches it on.');
       }
-      if (looseFiles > 0) {
-        sk += ' Súbory, ktoré už boli v priečinku (' + looseFiles + '), sa zatriedia pri prvých behoch.';
-        en += ' Files that were already in the folder (' + looseFiles + ') are filed during the first runs.';
+      if (p && looseFiles > 0) {
+        sk.push('Súbory, ktoré už boli v priečinku (' + looseFiles + '), sa zatriedia pri prvých behoch.');
+        en.push('Files that were already in the folder (' + looseFiles + ') are filed during the first runs.');
       }
-      wizSetBi(el, sk, en);
+      if (!sk.length) { el.style.display = 'none'; return; }
+      wizSetBi(el, sk.join(' '), en.join(' '));
       el.style.display = '';
     }
-
-    async function wizardStep3Sync() {
-      var btn = document.getElementById('wiz-sync-btn');
-      var statusEl = document.getElementById('wiz-step3-status');
-      btn.disabled = true;
-      statusEl.textContent = 'Syncing...';
-      statusEl.style.display = 'block';
-
-      try {
-        var resp = await fetch('/api/sync-trigger', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({ patient_id: wizardPatientId })
-        });
-        var data = await resp.json();
-        if (!resp.ok) {
-          statusEl.textContent = isGateRefusal(resp, data)
-            ? gateRefusalText(data)
-            : 'Sync issue: ' + (data.error || 'unknown error');
-          statusEl.style.color = 'var(--amber)';
-          btn.disabled = false;
-          // Still allow proceeding
-          setTimeout(function() { wizardGoToStep(4); showWizardSummary(null); }, 2000);
-          return;
-        }
-        showWizardSummary(data.stats);
-        wizardGoToStep(4);
-      } catch (e) {
-        statusEl.textContent = 'Error: ' + e.message;
-        btn.disabled = false;
-      }
-    }
-
 
     // ── #573 Operations panel: curated-folder runs (admin only) ──────────
     var curatedOpsPoll = null;
@@ -8281,45 +8216,9 @@
       }
     }
 
-    function wizardSkipToEnd() {
-      showWizardSummary(null);
+    async function wizardSkipToEnd() {
+      if (wizardExisting) { await wizardFinish(); return; }  // nothing was created
       wizardGoToStep(4);
-    }
-
-    function showWizardSummary(stats) {
-      var el = document.getElementById('wiz-success-summary');
-      // #835: bilingual; textContent only (wizSetBi), so no esc() needed.
-      var sk = 'Pacient „' + wizardPatientId + '“ je vytvorený.';
-      var en = 'Patient "' + wizardPatientId + '" created.';
-      if (stats && stats.new > 0) {
-        sk += ' Importované dokumenty: ' + stats.new + '.';
-        en += ' ' + stats.new + ' documents imported.';
-      }
-      wizSetBi(el, sk, en);
-      // Populate token for copy in step 4 (step-2 box uses same variable but different element)
-      applyMcpUrl();  // #1390: the address of this site
-      var tokenEl = document.getElementById('wiz-token-display-4');
-      if (tokenEl && wizardBearerToken) {
-        wizSetPlain(tokenEl, wizardBearerToken);  // no data-sk/en: applyDashLang must not overwrite it
-      } else if (tokenEl) {
-        wizSetBi(tokenEl, '(vygenerujte cez tlačidlo Pripojiť AI asistenta)', '(generate via the Connect AI assistant button)');
-      }
-    }
-
-    function wizCopy(elementId) {
-      var el = document.getElementById(elementId);
-      if (el && navigator.clipboard) {
-        navigator.clipboard.writeText(el.textContent).then(function() {
-          var btn = el.nextElementSibling;
-          if (btn) {
-            // #835: bilingual; the button's own data-sk / data-en label comes back.
-            btn.textContent = dashLang === 'sk' ? 'Skopírované!' : 'Copied!';
-            setTimeout(function() {
-              btn.textContent = btn.getAttribute(dashLang === 'sk' ? 'data-sk' : 'data-en') || 'Copy';
-            }, 2000);
-          }
-        });
-      }
     }
 
     async function wizardFinish() {
@@ -8333,24 +8232,31 @@
       refresh();
     }
 
-    // ── Share modal ─────────────────────────────────────────────────────
-
-    // #1390: the connector address follows the site the page is on: the
-    // Slovak site (Zdravomat, #1310) has its own address for the same server.
-    var MCP_URL_EN = 'https://oncofiles.com/mcp';
-    var MCP_URL_SK = 'https://zdravomat.sk/mcp';
-    var MCP_SK_HOSTS = { 'zdravomat.sk': 1, 'www.zdravomat.sk': 1, 'zdravomat.localhost': 1 };
-
-    function mcpUrlForHost(host) {
-      return MCP_SK_HOSTS[String(host || '').toLowerCase()] ? MCP_URL_SK : MCP_URL_EN;
+    async function wizardFinishConnect() {
+      await wizardFinish();
+      showShareModal();
     }
 
-    var MCP_URL = mcpUrlForHost(window.location.hostname);
+    // ── Share modal ─────────────────────────────────────────────────────
 
+    // #1390 / #1310: the same server has an address per language; the Slovak
+    // one signs in under the name Zdravomat. Follows the SK/EN switch.
+    var MCP_URL_EN = 'https://oncofiles.com/mcp';
+    var MCP_URL_SK = 'https://zdravomat.sk/mcp';
+    var shareToken = '';  // an onco_ token minted in this dialog, for the command
+
+    function mcpUrl() { return dashLang === 'sk' ? MCP_URL_SK : MCP_URL_EN; }
+    function mcpName() { return dashLang === 'sk' ? 'zdravomat' : 'oncofiles'; }
+
+    /** Address, command and illustrations of the dialog in the page's language. */
     function applyMcpUrl() {
-      ['share-url', 'wiz-mcp-url'].forEach(function(id) {
+      ['share-url', 'share-url-other'].forEach(function(id) {
         var el = document.getElementById(id);
-        if (el) el.textContent = MCP_URL;
+        if (el) el.textContent = mcpUrl();
+      });
+      updateShareInstructions();
+      document.querySelectorAll('img[data-guide]').forEach(function (img) {
+        img.src = '/guide/' + img.getAttribute('data-guide') + (dashLang === 'sk' ? '-sk' : '') + '.svg';
       });
     }
 
@@ -8359,8 +8265,13 @@
       genBtn.disabled = false;
       setI18n(genBtn, 'Vygenerovať token', 'Generate a token');
       setI18n(document.getElementById('share-token'), 'zatiaľ nevygenerovaný', 'not generated yet');
+      shareToken = '';
       applyMcpUrl();
-      updateShareInstructions('');
+      // one credential for scripts: the app key, whenever the server has them on
+      var keysCard = document.getElementById('keys-card');
+      var keysOn = !!(keysCard && !keysCard.hidden);
+      document.getElementById('share-key-note').hidden = !keysOn;
+      document.getElementById('share-token-box').hidden = keysOn;
       renderShareConnected();  // #1172: "Connected ✓ (Claude.ai, 4. 12.)" per client
       // #1645 U-002: ChatGPT is "coming soon"; name the chat only when it is on
       var withChat = chatEnabled || DEMO;
@@ -8411,30 +8322,21 @@
         tokenEl.removeAttribute('data-sk');
         tokenEl.removeAttribute('data-en');
         tokenEl.textContent = data.bearer_token;
-        updateShareInstructions(data.bearer_token);
+        shareToken = data.bearer_token;
+        updateShareInstructions();
       } catch (e) {
         setI18n(btn, 'Nepodarilo sa. Skúsiť znova', 'It did not work. Try again');
         btn.disabled = false;
       }
     }
 
-    function updateShareInstructions(token) {
-      // Desktop config
-      var config = {
-        mcpServers: {
-          oncofiles: { url: MCP_URL }
-        }
-      };
-      if (token) {
-        config.mcpServers.oncofiles.headers = { Authorization: 'Bearer ' + token };
-      }
-      document.getElementById('share-desktop-config').textContent = JSON.stringify(config, null, 2);
-
+    function updateShareInstructions() {
       // Claude Code command (#1172: a remote server needs the http transport;
       // without a token Claude Code signs in through /mcp, OAuth)
-      var cmd = 'claude mcp add --transport http oncofiles ' + MCP_URL;
-      if (token) cmd += " --header 'Authorization: Bearer " + token + "'";
-      document.getElementById('share-code-cmd').textContent = cmd;
+      var cmd = 'claude mcp add --transport http ' + mcpName() + ' ' + mcpUrl();
+      if (shareToken) cmd += " --header 'Authorization: Bearer " + shareToken + "'";
+      var el = document.getElementById('share-code-cmd');
+      if (el) el.textContent = cmd;
     }
 
     function switchShareTab(tabId, btn) {

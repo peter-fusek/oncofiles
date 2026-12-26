@@ -676,8 +676,8 @@ def test_card_markup_is_bilingual_hidden_and_not_app_only():
     assert re.search(r'<section [^>]*id="hf-confirm-card" hidden[^>]*>', HTML)
     card = _card_html()
     assert (
-        'data-sk="Údaje od AI asistenta na potvrdenie" data-en="Values from your AI assistant to confirm"'
-        in card
+        'data-sk="Údaje od AI asistenta na potvrdenie" '
+        'data-en="Values from your AI assistant to confirm"' in card
     )
     assert 'data-sk="Potvrďte svoju identitu"' in card
     pos = HTML.index('id="hf-confirm-card"')
