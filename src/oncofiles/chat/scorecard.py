@@ -502,6 +502,9 @@ def card(
         "finish_reason": _code((done or {}).get("finish_reason")),
         "reasoning_tokens": _int((done or {}).get("reasoning_tokens")),
         "retried_short": bool((done or {}).get("retried_short")),
+        # #1654: also from the error event: a refusal usually ends the turn
+        "bare_refusals": _int(lane_src.get("bare_refusals")),
+        "retried_bare_refusal": bool(lane_src.get("retried_bare_refusal")),
         "not_found_reason": _code((done or {}).get("not_found_reason")),
         "lane_wait_seconds": round(float(lane_src.get("lane_wait_seconds")), 2)
         if isinstance(lane_src.get("lane_wait_seconds"), int | float)
@@ -695,6 +698,9 @@ def totals(cards: list[dict], *, repeat: int = 1, lane_peak: dict | None = None)
             "uncited_replaced": sum(1 for c in turns if c.get("uncited_replaced")),
             "text_search_retries": sum(1 for c in turns if c.get("text_search_retry")),
             "retried_short": sum(1 for c in turns if c.get("retried_short")),
+            # #1654: the scorecard's own turns never retry, so refusals show an outage
+            "bare_refusals": sum(c.get("bare_refusals", 0) for c in turns),
+            "retried_bare_refusal": sum(1 for c in turns if c.get("retried_bare_refusal")),
             "reasoning_tokens": sum(c.get("reasoning_tokens", 0) for c in turns),
             "not_found_reasons": _hist(
                 c["not_found_reason"] for c in turns if c.get("not_found_reason")

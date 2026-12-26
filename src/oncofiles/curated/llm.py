@@ -275,6 +275,13 @@ class LocalLLMLaneBusyError(LocalLLMTransportError):
     does not tell it apart."""
 
 
+class LocalLLMBareRefusalError(LocalLLMTransportError):
+    """HTTP 400 whose error message names no reason (#1654, ``_bare_refusal``);
+    no answer was started. Same message as any other HTTP 400, never the body.
+    A transport error for every caller that does not tell it apart (only the
+    interactive chat does)."""
+
+
 class LocalLLMHostRefusedError(LocalLLMError):
     """LOCAL_LLM_BASE_URL points at a host that is not private (#925); nothing was sent."""
 
@@ -489,6 +496,18 @@ _MODEL_MISSING_RE = re.compile(
     r"|model_not_found|no models? (?:are )?loaded",
     re.I,
 )
+# #1654: a 400 without a reason. While the model server's memory guard refused
+# requests (seconds at a time, 2026-12-26), LiteLLM reported only
+# "litellm.BadRequestError: OpenAIException - Error code: 400", nothing after
+# the number. A genuine bad request might look the same, which is why the chat
+# asks at most once more. Any text after the number is a reason: no match,
+# except LiteLLM's own note about fallbacks, which its router appends to the
+# message a client gets (not to its log line; source of 1.108.33,
+# ``router_utils/common_utils.py``, on by default).
+_GATEWAY_NOTE = "\n\nLiteLLM: model group '"
+_BARE_REFUSAL_RE = re.compile(r"\bError code: 400\Z")
+# what may be logged of an error's ``type`` / ``code``: an identifier or a status
+_ERROR_CODE_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,39}|[0-9]{3}")
 
 
 def _route_error_once(task: str, code: str, message: str, *args) -> None:
@@ -682,6 +701,43 @@ def _model_missing(resp) -> bool:
     if resp.status_code not in (400, 404) or _is_overflow(resp):
         return False
     return bool(_MODEL_MISSING_RE.search((resp.text or "")[:4000]))
+
+
+def _error_object(resp) -> dict:
+    """The ``error`` object of an OpenAI-shaped error body, or ``{}``."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return {}
+    error = body.get("error") if isinstance(body, dict) else None
+    return error if isinstance(error, dict) else {}
+
+
+def _bare_refusal(resp) -> bool:
+    """HTTP 400 whose error message ends right after ``Error code: 400``
+    (#1654). Never a context overflow or a missing model; an empty message or
+    another body shape is an ordinary HTTP 400 (not what was observed)."""
+    if resp.status_code != 400 or _is_overflow(resp) or _model_missing(resp):
+        return False
+    message = _error_object(resp).get("message")
+    if not isinstance(message, str):
+        return False
+    return bool(_BARE_REFUSAL_RE.search(message.split(_GATEWAY_NOTE, 1)[0].strip()))
+
+
+def _log_refusal(resp) -> None:
+    """The status and the error's ``type`` / ``code`` of a refused request, only
+    when they are code-like; never the message, the body or the prompt."""
+    error = _error_object(resp)
+
+    def code_like(key: str) -> str:
+        value = str(error.get(key))
+        return value if key in error and _ERROR_CODE_RE.fullmatch(value) else "-"
+
+    logger.warning(
+        "local llm refused: status=%d type=%s code=%s",
+        resp.status_code, code_like("type"), code_like("code"),
+    )  # fmt: skip
 
 
 def _in_fallback_cooldown(task: str | None) -> bool:
@@ -1013,6 +1069,10 @@ def chat(
         # Our estimate was low: same per-document path as a truncation
         # (review after limited retries), never a run abort.
         raise LocalLLMAnswerError("local LLM answer truncated: context overflow (HTTP 400)")
+    if resp.status_code == 400:
+        _log_refusal(resp)
+    if _bare_refusal(resp):
+        raise LocalLLMBareRefusalError(f"local LLM HTTP {resp.status_code}")
     if resp.status_code != 200:
         raise LocalLLMTransportError(f"local LLM HTTP {resp.status_code}")
     try:

@@ -295,7 +295,8 @@ async def test_errors_come_in_the_question_language(seeded, db, monkeypatch):
     _fake(monkeypatch, lambda s, u, n: llm.LocalLLMTransportError("local LLM HTTP 503"))
     out = await ask(db, "Was war der letzte Wert von CEA?")
     assert out["error"] == {"code": "model_busy", "message": prompts.ERRORS["model_busy"]["de"],
-                            "lane_wait_seconds": 0.0, "lane_timeouts": 0}  # fmt: skip
+                            "lane_wait_seconds": 0.0, "lane_timeouts": 0,
+                            "bare_refusals": 0, "retried_bare_refusal": False}  # fmt: skip
     _fake(monkeypatch, lambda s, u, n: llm.LocalLLMTransportError("unreachable: ConnectError"))
     out = await ask(db, "Jaki był ostatni wynik CEA?")
     assert out["error"]["message"] == prompts.ERRORS["model_unavailable"]["pl"]
