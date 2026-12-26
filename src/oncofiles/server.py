@@ -2747,6 +2747,8 @@ class _OncofilesMCP(FastMCP):
         # ServerErrorMiddleware, outside SecurityHeadersMiddleware; its handler
         # gives that 500 the same body as before plus the error headers
         app.exception_handlers.setdefault(Exception, _server_error_response)
+        # U-052: every 404 (unknown path, hidden route) is one static page
+        app.exception_handlers.setdefault(404, _not_found_response)
         return app
 
 
@@ -10368,8 +10370,10 @@ async def public_link_page(request: Request) -> HTMLResponse:
     GET, else ONE identical neutral page: unknown, malformed, revoked or
     expired token, archived patient, any other method, a failed render and
     the feature switched off (``PUBLIC_LINKS_ENABLED``) alike, so none of them
-    can be told apart. ``no-store``, ``noindex``, ``no-referrer`` and a CSP of
-    its own; the token never reaches our logs (``app_log``). Class ``slink``.
+    can be told apart. A known link-preview fetcher (``public_links.is_preview_agent``)
+    gets one neutral og-only page before any lookup, the same for every
+    token. ``no-store``, ``noindex``, ``no-referrer`` and a CSP of its own;
+    the token never reaches our logs (``app_log``). Class ``slink``.
 
     #1216: Traefik also logs every request of five seconds or more, so the
     lookup and the render together are capped at
@@ -10385,6 +10389,10 @@ async def public_link_page(request: Request) -> HTMLResponse:
     neutral = HTMLResponse(public_links.gone_page(lang), headers=public_links.PAGE_HEADERS)
     if request.method not in ("GET", "HEAD") or not public_links.available():
         return neutral
+    if public_links.is_preview_agent(request.headers.get("user-agent")):
+        # U-029: a chat app's link preview gets only neutral og tags, for every
+        # token alike: no lookup, no records, not counted as an open
+        return HTMLResponse(public_links.preview_page(lang), headers=public_links.PAGE_HEADERS)
     token = str(request.path_params.get("token") or "")
     try:
         db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
@@ -10712,12 +10720,62 @@ _QUARANTINE_HEADERS = {
 _QUARANTINE_FORM_MAX_BYTES = 4096
 
 
-def _quarantine_page(inner: str) -> HTMLResponse:
+# U-107: one language per page. A valid link's confirm page follows the
+# notice's language; the neutral page (bad, used, expired, wrong CSRF) only
+# the browser's Accept-Language, so it never tells a used token from an
+# unknown one.
+_QUARANTINE_BRAND = {"sk": "Zdravomat", "en": "Oncofiles"}
+_QUARANTINE_TEXT = {
+    "neutral_title": ("Odkaz už neplatí.", "This link is no longer valid."),
+    "neutral": (
+        "Prílohy, ktoré čakajú na schválenie, nájdete po prihlásení v Zdravomate.",
+        "Attachments waiting for approval are in Oncofiles after you sign in.",
+    ),
+    "sign_in": ("Prihlásiť sa", "Sign in"),
+    "approve_title": ("Schváliť prílohy?", "Approve the attachments?"),
+    "approve_what": (
+        "Prílohy pôjdu do dokumentov pacienta a spracujú sa automaticky.",
+        "The attachments go into the patient's documents and are processed automatically.",
+    ),
+    "approve_button": ("Schváliť prílohy", "Approve attachments"),
+    "reject_title": ("Odmietnuť prílohy?", "Reject the attachments?"),
+    "reject_what": ("Prílohy sa nespracujú.", "The attachments are not processed."),
+    "reject_button": ("Odmietnuť prílohy", "Reject attachments"),
+    "auth_failed": ("Odosielateľa sa nepodarilo overiť.", "The sender could not be verified."),
+    "sender": ("Odosielateľ", "Sender"),
+    "attachments": ("Príloh", "Attachments"),
+    "approved_title": ("Schválené", "Approved"),
+    "approved": (
+        "Prílohy sú v dokumentoch pacienta.",
+        "The attachments are in the patient's documents.",
+    ),
+    "rejected_title": ("Odmietnuté", "Rejected"),
+    "retry_title": ("Teraz sa to nepodarilo", "This did not work right now"),
+    "retry": (
+        "Skúste to o chvíľu znova alebo rozhodnite po prihlásení v Zdravomate.",
+        "Try again in a while, or decide after signing in to Oncofiles.",
+    ),
+}
+
+
+def _qt(key: str, lang: str) -> str:
+    sk, en = _QUARANTINE_TEXT[key]
+    return sk if lang == "sk" else en
+
+
+def _quarantine_lang(request: Request) -> str:
+    from oncofiles import public_links
+
+    return public_links.page_lang(request.headers.get("accept-language"))
+
+
+def _quarantine_page(inner: str, lang: str = "en") -> HTMLResponse:
+    lang = "sk" if lang == "sk" else "en"
     page = (
-        '<!doctype html><html lang="sk"><head><meta charset="utf-8">'
+        f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         '<meta name="robots" content="noindex, nofollow">'
-        "<title>Oncofiles</title><style>"
+        f"<title>{_QUARANTINE_BRAND[lang]}</title><style>"
         "body{font-family:system-ui,sans-serif;max-width:34rem;margin:2rem auto;"
         "padding:0 16px;color:#1d2a44;background:#fff;line-height:1.5}"
         "h1{font-size:1.3rem}.sender{font-family:monospace;word-break:break-all}"
@@ -10729,14 +10787,14 @@ def _quarantine_page(inner: str) -> HTMLResponse:
     return HTMLResponse(page, headers=dict(_QUARANTINE_HEADERS))
 
 
-def _quarantine_neutral() -> HTMLResponse:
-    """The ONE answer for a bad, used or expired link (and a wrong CSRF value)."""
+def _quarantine_neutral(lang: str = "en") -> HTMLResponse:
+    """The ONE answer for a bad, used or expired link (and a wrong CSRF value).
+    Its language comes only from Accept-Language (never from a token)."""
     return _quarantine_page(
-        "<h1>Odkaz už neplatí / This link is no longer valid</h1>"
-        "<p>Prílohy, ktoré čakajú na schválenie, nájdete po prihlásení v Zdravomate "
-        "(Oncofiles).</p>"
-        "<p>Attachments waiting for approval are in Oncofiles after you sign in.</p>"
-        '<p><a href="/dashboard">oncofiles.com/dashboard</a></p>'
+        f"<h1>{_qt('neutral_title', lang)}</h1>"
+        f"<p>{_qt('neutral', lang)}</p>"
+        f'<p><a href="/dashboard">{_qt("sign_in", lang)}</a></p>',
+        lang,
     )
 
 
@@ -10754,6 +10812,7 @@ async def quarantine_link_page(request: Request) -> HTMLResponse:
 
     from oncofiles import inbound_quarantine
 
+    browser_lang = _quarantine_lang(request)
     token = request.path_params.get("token", "")
     try:
         # inside the try: any failure is the neutral page, never a 5xx (the
@@ -10766,51 +10825,36 @@ async def quarantine_link_page(request: Request) -> HTMLResponse:
         logger.warning("quarantine link page failed (%s)", type(exc).__name__)
         view = None
     if view is None:
-        return _quarantine_neutral()
+        return _quarantine_neutral(browser_lang)
+    lang = view.get("lang") or browser_lang
+    lang = "sk" if lang == "sk" else "en"
     esc = _html.escape
     files = ", ".join(f"{esc(t)} {esc(s)}" for t, s in view["files"])
-    if view["action"] == "approve":
-        head = "Schváliť prílohy? / Approve the attachments?"
-        what = (
-            "<p>Prílohy pôjdu do dokumentov pacienta a spracujú sa automaticky.</p>"
-            "<p>The attachments go into the patient's documents and are processed "
-            "automatically.</p>"
-        )
-        label = "Schváliť / Approve"
-    else:
-        head = "Odmietnuť prílohy? / Reject the attachments?"
-        what = "<p>Prílohy sa nespracujú.</p><p>The attachments are not processed.</p>"
-        label = "Odmietnuť / Reject"
+    action = "approve" if view["action"] == "approve" else "reject"
+    head = _qt(f"{action}_title", lang)
+    what = f"<p>{esc(_qt(f'{action}_what', lang))}</p>"
+    label = _qt(f"{action}_button", lang)
     warn = ""
     if view["reason"] == "auth_failed":
-        warn = (
-            '<p class="warn">Odosielateľa sa nepodarilo overiť. / '
-            "The sender could not be verified.</p>"
-        )
+        warn = f'<p class="warn">{esc(_qt("auth_failed", lang))}</p>'
     elif view["reason"] == "unknown_sender":
-        warn = (
-            f'<p class="warn">{esc(inbound_quarantine.UNVERIFIED_TEXT["sk"])} / '
-            f"{esc(inbound_quarantine.UNVERIFIED_TEXT['en'])}</p>"
-        )
+        warn = f'<p class="warn">{esc(inbound_quarantine.UNVERIFIED_TEXT[lang])}</p>'
     if view.get("sender_shown", True):
         who = esc(view["sender"])
     else:
-        who = esc(
-            inbound_quarantine.SENDER_NOT_SHOWN_TEXT["sk"]
-            + " / "
-            + inbound_quarantine.SENDER_NOT_SHOWN_TEXT["en"]
-        )
+        who = esc(inbound_quarantine.SENDER_NOT_SHOWN_TEXT[lang])
     inner = (
-        f"<h1>{head}</h1>"
-        f'<p>Odosielateľ / Sender: <span class="sender">{who}</span></p>'
-        f"<p>Príloh / Attachments: {int(view['count'])} ({files})</p>"
+        f"<h1>{esc(head)}</h1>"
+        f'<p>{_qt("sender", lang)}: <span class="sender">{who}</span></p>'
+        f"<p>{_qt('attachments', lang)}: {int(view['count'])} ({files})</p>"
         f"{warn}{what}"
         '<form method="post" action="/q">'
         f'<input type="hidden" name="token" value="{esc(token)}">'
         f'<input type="hidden" name="csrf" value="{esc(view["csrf"])}">'
-        f'<button type="submit">{label}</button></form>'
+        f'<input type="hidden" name="lang" value="{lang}">'
+        f'<button type="submit">{esc(label)}</button></form>'
     )
-    return _quarantine_page(inner)
+    return _quarantine_page(inner, lang)
 
 
 def _quarantine_post_same_site(request: Request) -> bool:
@@ -10850,20 +10894,24 @@ async def quarantine_link_action(request: Request) -> HTMLResponse:
 
     from oncofiles import inbound_quarantine
 
+    browser_lang = _quarantine_lang(request)
     if not _quarantine_post_same_site(request):
         logger.info("quarantine link: refused reason=cross_site")
-        return _quarantine_neutral()
+        return _quarantine_neutral(browser_lang)
     raw = b""
     async for chunk in request.stream():
         raw += chunk
         if len(raw) > _QUARANTINE_FORM_MAX_BYTES:
-            return _quarantine_neutral()
+            return _quarantine_neutral(browser_lang)
     try:
         form = parse_qs(raw.decode("ascii"), max_num_fields=4, strict_parsing=False)
     except (UnicodeDecodeError, ValueError):
-        return _quarantine_neutral()
+        return _quarantine_neutral(browser_lang)
     token = (form.get("token") or [""])[0]
     csrf = (form.get("csrf") or [""])[0]
+    # the confirm page's language (only "sk" counts); used for a decided
+    # outcome only, never for the neutral answer
+    lang = "sk" if (form.get("lang") or [""])[0] == "sk" else "en"
     db_inst: Database = request.app.state.fastmcp_server._lifespan_result["db"]
     try:
         outcome = await inbound_quarantine.act_on_link(db_inst, token, csrf)
@@ -10873,23 +10921,17 @@ async def quarantine_link_action(request: Request) -> HTMLResponse:
     logger.info("quarantine link: outcome=%s", outcome)
     if outcome == "approved":
         return _quarantine_page(
-            "<h1>Schválené / Approved</h1>"
-            "<p>Prílohy sú v dokumentoch pacienta.</p>"
-            "<p>The attachments are in the patient's documents.</p>"
+            f"<h1>{_qt('approved_title', lang)}</h1><p>{_qt('approved', lang)}</p>", lang
         )
     if outcome == "rejected":
         return _quarantine_page(
-            "<h1>Odmietnuté / Rejected</h1>"
-            "<p>Prílohy sa nespracujú.</p><p>The attachments are not processed.</p>"
+            f"<h1>{_qt('rejected_title', lang)}</h1><p>{_qt('reject_what', lang)}</p>", lang
         )
     if outcome == "retry_later":
         return _quarantine_page(
-            "<h1>Teraz sa to nepodarilo / This did not work right now</h1>"
-            "<p>Skúste to o chvíľu znova, alebo rozhodnite po prihlásení v Zdravomate "
-            "(Oncofiles).</p>"
-            "<p>Try again in a while, or decide after signing in to Oncofiles.</p>"
+            f"<h1>{_qt('retry_title', lang)}</h1><p>{_qt('retry', lang)}</p>", lang
         )
-    return _quarantine_neutral()
+    return _quarantine_neutral(browser_lang)
 
 
 @mcp.custom_route("/api/curated/confirm-review", methods=["POST"])
@@ -13743,21 +13785,132 @@ async def _send_simple(send, status: int, body: bytes, content_type: bytes, extr
     await send({"type": "http.response.body", "body": body})
 
 
-async def _send_authorize_refusal(send, code: str, status: int = 400, *, sk: bool = False) -> None:
-    if sk:
-        # #1310: the Zdravomat host (user-facing copy; the code stays English)
-        body = (
-            f"Táto žiadosť o pripojenie bola odmietnutá ({code}). Prihláste sa a potom "
-            "pripojte Zdravomat znova zo svojho AI asistenta (napríklad Claude.ai)."
-        ).encode()
-        await _send_simple(send, status, body, b"text/plain; charset=utf-8")
-        return
-    body = (
-        f"This connection request was refused ({code}). Sign in at "
-        "https://oncofiles.com/dashboard, then connect again from your AI assistant "
-        "(for example Claude.ai)."
-    ).encode("ascii")
+_REFUSAL_RESTART_EN = "Start the connection again in your AI assistant."
+_REFUSAL_RESTART_SK = "Spustite pripojenie znova vo svojom AI asistentovi."
+# U-106: one sentence per code, what happened and what to do (EN plain ASCII).
+_AUTHORIZE_REFUSAL_TEXT: dict[str, tuple[str, str]] = {}
+for _codes, _en, _sk in (
+    (
+        ("unsafe_query", "duplicate_param", "missing_param"),
+        "This connection request is incomplete or malformed. " + _REFUSAL_RESTART_EN,
+        "Žiadosť o pripojenie je neúplná alebo poškodená. " + _REFUSAL_RESTART_SK,
+    ),
+    (
+        ("unknown_client",),
+        "This app is not registered. Remove the connector in your AI assistant and add it again.",
+        "Táto aplikácia nie je zaregistrovaná. Odstráňte konektor vo svojom AI asistentovi "
+        "a pridajte ho znova.",
+    ),
+    (
+        ("invalid_redirect_uri", "redirect_uri_not_registered", "redirect_uri_not_allowed"),
+        "This app wants to return to an address that is not allowed, so it cannot connect. "
+        "Use a supported AI assistant, for example Claude.ai.",
+        "Táto aplikácia sa chce vrátiť na adresu, ktorá nie je povolená, preto sa nemôže "
+        "pripojiť. Použite podporovaného AI asistenta, napríklad Claude.ai.",
+    ),
+    (
+        ("client_name_reserved", "client_name_invalid"),
+        "This app uses a name that is not allowed, so it cannot connect.",
+        "Táto aplikácia používa názov, ktorý nie je povolený, preto sa nemôže pripojiť.",
+    ),
+    (
+        ("nonce_expired",),
+        "The consent page expired after 5 minutes. " + _REFUSAL_RESTART_EN,
+        "Stránka so súhlasom vypršala po 5 minútach. " + _REFUSAL_RESTART_SK,
+    ),
+    (
+        ("nonce_replayed",),
+        "This consent page was already used. " + _REFUSAL_RESTART_EN,
+        "Táto stránka so súhlasom už bola použitá. " + _REFUSAL_RESTART_SK,
+    ),
+    (
+        ("nonce_invalid", "nonce_malformed", "form_invalid"),
+        "The consent page could not be checked. " + _REFUSAL_RESTART_EN,
+        "Stránku so súhlasom sa nepodarilo overiť. " + _REFUSAL_RESTART_SK,
+    ),
+    (
+        ("consent_busy",),
+        "There were too many connection attempts from this sign-in. Wait a few minutes, "
+        "then start the connection again.",
+        "Z tohto prihlásenia prišlo priveľa pokusov o pripojenie. Počkajte niekoľko minút "
+        "a spustite pripojenie znova.",
+    ),
+    (
+        ("body_too_large",),
+        "The request was too large. " + _REFUSAL_RESTART_EN,
+        "Žiadosť bola príliš veľká. " + _REFUSAL_RESTART_SK,
+    ),
+    (
+        ("method_not_allowed", "post_not_allowed"),
+        "This address does not take this kind of request. Start the connection from your "
+        "AI assistant.",
+        "Táto adresa takúto žiadosť neprijíma. Spustite pripojenie zo svojho AI asistenta.",
+    ),
+):
+    for _code in _codes:
+        _AUTHORIZE_REFUSAL_TEXT[_code] = (_en, _sk)
+
+
+def _authorize_refusal_text(code: str, *, sk_host: bool, lang: str) -> str:
+    """The refusal sentence for ``code`` in ``lang``, then the code itself.
+    On the Zdravomat host the text never names oncofiles.com (#1310)."""
+    if lang == "sk":
+        if code == "no_session":
+            where = "" if sk_host else " na https://oncofiles.com/dashboard"
+            text = (
+                f"Nie ste prihlásení. Prihláste sa{where} a potom spustite pripojenie znova "
+                "vo svojom AI asistentovi."
+            )
+        elif code in _AUTHORIZE_REFUSAL_TEXT:
+            text = _AUTHORIZE_REFUSAL_TEXT[code][1]
+        elif sk_host:
+            text = (
+                "Táto žiadosť o pripojenie bola odmietnutá. Prihláste sa a potom pripojte "
+                "Zdravomat znova zo svojho AI asistenta (napríklad Claude.ai)."
+            )
+        else:
+            text = (
+                "Táto žiadosť o pripojenie bola odmietnutá. Prihláste sa na "
+                "https://oncofiles.com/dashboard a potom sa pripojte znova zo svojho AI "
+                "asistenta (napríklad Claude.ai)."
+            )
+        return f"{text} (Kód: {code})"
+    if code == "no_session":
+        text = (
+            "You are not signed in. Sign in at https://oncofiles.com/dashboard, then start "
+            "the connection again in your AI assistant."
+        )
+    elif code in _AUTHORIZE_REFUSAL_TEXT:
+        text = _AUTHORIZE_REFUSAL_TEXT[code][0]
+    else:
+        text = (
+            "This connection request was refused. Sign in at "
+            "https://oncofiles.com/dashboard, then connect again from your AI assistant "
+            "(for example Claude.ai)."
+        )
+    return f"{text} (Code: {code})"
+
+
+async def _send_authorize_refusal(
+    send, code: str, status: int = 400, *, sk: bool = False, lang: str | None = None
+) -> None:
+    """A refusal as one plain-text sentence (U-106). ``sk`` = the Zdravomat
+    host (#1310); ``lang`` = the page language (default: sk there, else en;
+    the middleware passes the browser's Accept-Language on oncofiles.com)."""
+    lang = lang or ("sk" if sk else "en")
+    text = _authorize_refusal_text(code, sk_host=sk, lang="sk" if lang == "sk" else "en")
+    body = text.encode("utf-8") if lang == "sk" else text.encode("ascii")
     await _send_simple(send, status, body, b"text/plain; charset=utf-8")
+
+
+def _scope_lang(scope) -> str:
+    """sk when the browser prefers Slovak or Czech, else en (Accept-Language)."""
+    from oncofiles import public_links
+
+    for name, value in scope.get("headers") or ():
+        if name.decode("latin-1").lower() == "accept-language":
+            return public_links.page_lang(value.decode("latin-1", errors="replace"))
+    return "en"
 
 
 def _scope_is_sk(scope) -> bool:
@@ -13767,81 +13920,72 @@ def _scope_is_sk(scope) -> bool:
     return scope_is_sk(scope)
 
 
-async def _send_authorize_to_sign_in(qs: str, send, *, sk: bool = False) -> None:
+async def _send_authorize_to_sign_in(
+    qs: str, send, *, sk: bool = False, lang: str | None = None
+) -> None:
     """#898: GET /authorize without a session: 302 to sign-in, or 400. The
     relative Location keeps the host, so on the Zdravomat host the sign-in
     page is served there (#1310, ``site_lang.authorize_sign_in``)."""
     target = _safe_authorize_next("/authorize" + (f"?{qs}" if qs else ""))
     if target is None:
         logger.info("MCP /authorize refused: code=unsafe_query (no session)")
-        await _send_authorize_refusal(send, "unsafe_query", sk=sk)
+        await _send_authorize_refusal(send, "unsafe_query", sk=sk, lang=lang)
         return
     logger.info("MCP /authorize: no session, redirecting to sign-in (#898)")
     location = "/dashboard?next=" + quote(target, safe="")
     await _send_simple(send, 302, b"", b"text/plain", ((b"location", location.encode("ascii")),))
 
 
-def _consent_page_sk(client, redirect_uri: str, account: str, qs: str, nonce: str) -> bytes:
-    """#1310: the consent page on the Zdravomat host (Slovak copy, same form)."""
+_CONSENT_TEXT = {
+    # (sk, en); {brand} is the name of the site, {brand_in} its Slovak locative
+    "title": ("Pripojiť {brand}?", "Connect {brand}?"),
+    "lead": (
+        "Aplikácia žiada o prístup na čítanie a zápis vašich záznamov {brand_in} pod týmto "
+        "účtom. Povoľte to, len ak ste pripojenie spustili vy.",
+        "An application asks to read and write your {brand} records as this account. "
+        "Allow it only if you started this connection yourself.",
+    ),
+    "warn": (
+        "Ak vám tento odkaz niekto poslal, kliknite na Zrušiť.",
+        "If someone sent you this link, click Cancel.",
+    ),
+    "name": ("Názov, ktorý uvádza aplikácia", "Application name, as supplied by the app"),
+    "returns": ("Vráti sa na", "Returns to"),
+    "account": ("Váš účet", "Your account"),
+    "loopback": ("aplikácia na tomto počítači", "an app on this computer"),
+    "allow": ("Povoliť prístup", "Allow access"),
+    "cancel": ("Zrušiť", "Cancel"),
+}
+_BRAND_IN_SK = {"Zdravomat": "v Zdravomate", "Oncofiles": "v Oncofiles"}
+
+
+def _consent_html(
+    client, redirect_uri: str, account: str, qs: str, nonce: str, *, lang: str, brand: str
+) -> bytes:
+    """The consent page in ONE language (U-105). The form (``q`` + the nonce)
+    is the same in every language: the language never enters the nonce."""
     from html import escape
 
     from oncofiles.persistent_oauth import is_loopback_redirect
 
-    name = escape((client.client_name or client.client_id or "?")[:120])
-    loopback = is_loopback_redirect(redirect_uri)
-    target = escape("aplikácia na tomto počítači" if loopback else redirect_uri)
-    who = escape(account)
-    return f"""<!doctype html>
-<html lang="sk"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
-<title>Pripojiť Zdravomat</title>
-<style>
-body{{font-family:system-ui,sans-serif;background:#f6f7fb;color:#14213d;margin:0;padding:16px}}
-main{{max-width:520px;margin:40px auto;background:#fff;border-radius:12px;padding:24px}}
-dt{{font-weight:600;margin-top:12px}} dd{{margin:2px 0 0;word-break:break-all}}
-button{{background:#ff7f6b;color:#14213d;border:0;border-radius:8px;padding:12px 20px;
-font-size:16px;font-weight:600;cursor:pointer}}
-a{{color:#14213d;margin-left:16px}}
-</style></head><body><main>
-<h1>Pripojiť Zdravomat?</h1>
-<p>Aplikácia žiada o prístup na čítanie a zápis vašich záznamov v Zdravomate pod týmto
-účtom. Povoľte to, len ak ste pripojenie spustili vy.</p>
-<p><strong>Ak vám tento odkaz niekto poslal, kliknite na Zrušiť.</strong></p>
-<dl>
-<dt>Názov, ktorý uvádza aplikácia</dt>
-<dd>&bdquo;{name}&ldquo;</dd>
-<dt>Vráti sa na</dt><dd><code>{target}</code></dd>
-<dt>Váš účet</dt><dd>{who}</dd>
-</dl>
-<form method="post" action="{CONSENT_PATH}">
-<input type="hidden" name="q" value="{escape(qs)}">
-<input type="hidden" name="nonce" value="{escape(nonce)}">
-<p><button type="submit">Povoliť</button><a href="/">Zrušiť</a></p>
-</form>
-</main></body></html>
-""".encode()
+    lang = "sk" if lang == "sk" else "en"
 
-
-def _consent_page(client, redirect_uri: str, account: str, qs: str, nonce: str) -> bytes:
-    from html import escape
-
-    from oncofiles.persistent_oauth import is_loopback_redirect
+    def t(key: str) -> str:
+        sk, en = _CONSENT_TEXT[key]
+        return (sk if lang == "sk" else en).format(brand=brand, brand_in=_BRAND_IN_SK[brand])
 
     name = escape((client.client_name or client.client_id or "?")[:120])
     # The full callback URI for a web client (the host alone is ambiguous on
     # shared vendor hosts); loopback is a local app on this computer.
-    if is_loopback_redirect(redirect_uri):
-        target = "an app on this computer / aplikácia na tomto počítači"
-    else:
-        target = redirect_uri
-    target = escape(target)
+    target = escape(t("loopback") if is_loopback_redirect(redirect_uri) else redirect_uri)
     who = escape(account)
+    quote_open, quote_close = ("&bdquo;", "&ldquo;") if lang == "sk" else ("&ldquo;", "&rdquo;")
+    allow, cancel = escape(t("allow")), escape(t("cancel"))
     return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
+<html lang="{lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>Connect Oncofiles</title>
+<title>{escape(t("title").rstrip("?"))}</title>
 <style>
 body{{font-family:system-ui,sans-serif;background:#f6f7fb;color:#14213d;margin:0;padding:16px}}
 main{{max-width:520px;margin:40px auto;background:#fff;border-radius:12px;padding:24px}}
@@ -13849,28 +13993,35 @@ dt{{font-weight:600;margin-top:12px}} dd{{margin:2px 0 0;word-break:break-all}}
 button{{background:#ff7f6b;color:#14213d;border:0;border-radius:8px;padding:12px 20px;
 font-size:16px;font-weight:600;cursor:pointer}}
 a{{color:#14213d;margin-left:16px}}
-p.sk{{color:#475569}}
 </style></head><body><main>
-<h1>Connect Oncofiles?</h1>
-<p>An application asks to read and write your Oncofiles records as this account.
-Allow it only if you started this connection yourself.</p>
-<p class="sk" lang="sk">Aplikácia žiada prístup k vašim záznamom v Zdravomate (Oncofiles)
-pod týmto účtom. Povoľte to, len ak ste pripojenie spustili vy.</p>
-<p><strong>Ak vám tento odkaz niekto poslal, kliknite Zrušiť. /
-If someone sent you this link, click Cancel.</strong></p>
+<h1>{escape(t("title"))}</h1>
+<p>{escape(t("lead"))}</p>
+<p><strong>{escape(t("warn"))}</strong></p>
 <dl>
-<dt>Application name, as supplied by the app / Názov, ktorý uvádza aplikácia</dt>
-<dd>&ldquo;{name}&rdquo;</dd>
-<dt>Returns to / Vráti sa na</dt><dd><code>{target}</code></dd>
-<dt>Your account / Váš účet</dt><dd>{who}</dd>
+<dt>{escape(t("name"))}</dt>
+<dd>{quote_open}{name}{quote_close}</dd>
+<dt>{escape(t("returns"))}</dt><dd><code>{target}</code></dd>
+<dt>{escape(t("account"))}</dt><dd>{who}</dd>
 </dl>
 <form method="post" action="{CONSENT_PATH}">
 <input type="hidden" name="q" value="{escape(qs)}">
 <input type="hidden" name="nonce" value="{escape(nonce)}">
-<p><button type="submit">Allow / Povoliť</button><a href="/dashboard">Cancel / Zrušiť</a></p>
+<p><button type="submit">{allow}</button><a href="/dashboard">{cancel}</a></p>
 </form>
 </main></body></html>
 """.encode()
+
+
+def _consent_page_sk(client, redirect_uri: str, account: str, qs: str, nonce: str) -> bytes:
+    """#1310: the consent page on the Zdravomat host (Slovak, Zdravomat)."""
+    return _consent_html(client, redirect_uri, account, qs, nonce, lang="sk", brand="Zdravomat")
+
+
+def _consent_page(
+    client, redirect_uri: str, account: str, qs: str, nonce: str, lang: str = "en"
+) -> bytes:
+    """The consent page on oncofiles.com, in the browser's language (U-105)."""
+    return _consent_html(client, redirect_uri, account, qs, nonce, lang=lang, brand="Oncofiles")
 
 
 async def _read_small_body(receive, limit: int) -> bytes | None:
@@ -13928,12 +14079,13 @@ class MCPAuthorizeEmailCaptureMiddleware:
         path = scope.get("path")
         method = scope.get("method")
         sk = _scope_is_sk(scope)
+        lang = "sk" if sk else _scope_lang(scope)
         if path == "/authorize" and method == "GET":
             await self._authorize_get(scope, receive, send)
         elif path in ("/authorize", CONSENT_PATH) and method not in ("GET", "POST"):
             # HEAD (and anything else) never reaches FastMCP's handler.
             logger.info("MCP /authorize refused: code=method_not_allowed")
-            await _send_authorize_refusal(send, "method_not_allowed", status=405, sk=sk)
+            await _send_authorize_refusal(send, "method_not_allowed", status=405, sk=sk, lang=lang)
         elif path == "/authorize" and method == "POST":
             from oncofiles.persistent_oauth import unbound_tokens_allowed
 
@@ -13941,7 +14093,9 @@ class MCPAuthorizeEmailCaptureMiddleware:
                 await self.app(scope, receive, send)
             else:
                 logger.info("MCP /authorize refused: code=post_not_allowed")
-                await _send_authorize_refusal(send, "post_not_allowed", status=405, sk=sk)
+                await _send_authorize_refusal(
+                    send, "post_not_allowed", status=405, sk=sk, lang=lang
+                )
         elif path == CONSENT_PATH and method == "POST":
             await self._consent_post(scope, receive, send)
         else:
@@ -13951,30 +14105,33 @@ class MCPAuthorizeEmailCaptureMiddleware:
         from oncofiles.persistent_oauth import unbound_tokens_allowed
 
         sk = _scope_is_sk(scope)
+        lang = "sk" if sk else _scope_lang(scope)
         qs = scope.get("query_string", b"").decode("latin-1", errors="replace")
         params, err = _authorize_params(qs)
         if err:
             logger.info("MCP /authorize refused: code=%s", err)
-            await _send_authorize_refusal(send, err, sk=sk)
+            await _send_authorize_refusal(send, err, sk=sk, lang=lang)
             return
         session = _session_from_scope(scope)
         if session is None:
             if unbound_tokens_allowed():
                 await self.app(scope, receive, send)
                 return
-            await _send_authorize_to_sign_in(qs, send, sk=sk)
+            await _send_authorize_to_sign_in(qs, send, sk=sk, lang=lang)
             return
         account, tid = session
         client, redirect_uri, err = await _consent_client(params)
         if err:
             logger.info("MCP /authorize refused: code=%s", err)
-            await _send_authorize_refusal(send, err, sk=sk)
+            await _send_authorize_refusal(send, err, sk=sk, lang=lang)
             return
         nonce = _make_consent_nonce(
             account, tid, client.client_id, params["code_challenge"], redirect_uri, qs
         )
-        page = _consent_page_sk if sk else _consent_page
-        body = page(client, redirect_uri, account, qs, nonce)
+        if sk:
+            body = _consent_page_sk(client, redirect_uri, account, qs, nonce)
+        else:
+            body = _consent_page(client, redirect_uri, account, qs, nonce, lang=lang)
         from oncofiles import ai_channels
 
         ai_channels.record_client("consent_shown", client.redirect_uris)  # #1556
@@ -13986,9 +14143,10 @@ class MCPAuthorizeEmailCaptureMiddleware:
         from oncofiles.persistent_oauth import consented_binding, redirect_host_for_log
 
         sk = _scope_is_sk(scope)
+        lang = "sk" if sk else _scope_lang(scope)
         body = await _read_small_body(receive, CONSENT_BODY_MAX)
         if body is None:
-            await _send_authorize_refusal(send, "body_too_large", status=413, sk=sk)
+            await _send_authorize_refusal(send, "body_too_large", status=413, sk=sk, lang=lang)
             return
         try:
             form = parse_qsl(body.decode("ascii"), keep_blank_values=True)
@@ -13997,32 +14155,32 @@ class MCPAuthorizeEmailCaptureMiddleware:
         keys = [k for k, _ in form]
         if keys.count("q") != 1 or keys.count("nonce") != 1:
             logger.info("MCP consent refused: code=form_invalid")
-            await _send_authorize_refusal(send, "form_invalid", sk=sk)
+            await _send_authorize_refusal(send, "form_invalid", sk=sk, lang=lang)
             return
         values = dict(form)
         qs, nonce = values["q"], values["nonce"]
         params, err = _authorize_params(qs)
         if err:
             logger.info("MCP consent refused: code=%s", err)
-            await _send_authorize_refusal(send, err, sk=sk)
+            await _send_authorize_refusal(send, err, sk=sk, lang=lang)
             return
         session = _session_from_scope(scope)
         if session is None:
             logger.info("MCP consent refused: code=no_session")
-            await _send_authorize_refusal(send, "no_session", status=403, sk=sk)
+            await _send_authorize_refusal(send, "no_session", status=403, sk=sk, lang=lang)
             return
         account, tid = session
         client, redirect_uri, err = await _consent_client(params)
         if err:
             logger.info("MCP consent refused: code=%s", err)
-            await _send_authorize_refusal(send, err, sk=sk)
+            await _send_authorize_refusal(send, err, sk=sk, lang=lang)
             return
         err = _check_consent_nonce(
             nonce, account, tid, client.client_id, params["code_challenge"], redirect_uri, qs
         )
         if err:
             logger.info("MCP consent refused: code=%s", err)
-            await _send_authorize_refusal(send, err, status=403, sk=sk)
+            await _send_authorize_refusal(send, err, status=403, sk=sk, lang=lang)
             return
         from oncofiles import ai_channels
 
@@ -14250,6 +14408,42 @@ async def _server_error_response(request, exc):
     from starlette.responses import Response
 
     return Response("Internal Server Error", status_code=500, headers=_SERVER_ERROR_HEADERS)
+
+
+# U-052: the ONE answer for every unknown path, on both hosts, and so for
+# every hidden route (hidden_routes.unknown_path raises the same 404): a
+# static bilingual page without CSS, script or anything external. Its headers
+# are set here, path-independent (the error CSP, COOP / CORP same-origin), so
+# SecurityHeadersMiddleware adds no per-route policy and a hidden route stays
+# byte-identical to an unknown path (tests/test_hidden_routes.py).
+NOT_FOUND_HTML = (
+    '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+    '<meta name="viewport" content="width=device-width,initial-scale=1">'
+    '<meta name="robots" content="noindex">'
+    "<title>This page does not exist / Táto stránka neexistuje</title></head><body>"
+    "<h1>This page does not exist.</h1>"
+    '<p><a href="/">Go to the home page.</a></p>'
+    '<p lang="sk">Táto stránka neexistuje. <a href="/">Prejsť na úvodnú stránku.</a></p>'
+    "</body></html>"
+).encode()
+_NOT_FOUND_HEADERS = {
+    "content-security-policy": _ERROR_CSP,
+    "cross-origin-opener-policy": "same-origin",
+    "cross-origin-resource-policy": "same-origin",
+}
+
+
+async def _not_found_response(request, exc):
+    """The unknown-path page (U-052) for every ``HTTPException(404)``: the
+    router's ``not_found`` and ``hidden_routes.unknown_path`` alike."""
+    from starlette.responses import Response
+
+    return Response(
+        NOT_FOUND_HTML,
+        status_code=404,
+        media_type="text/html; charset=utf-8",
+        headers=_NOT_FOUND_HEADERS,
+    )
 
 
 def _coop_for_path(path: str, query: str) -> str | None:

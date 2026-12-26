@@ -235,7 +235,7 @@ async def test_legacy_link_without_expiry_counts_90_days_from_creation(ldb):
     assert row["expires_at"] == _iso(created + timedelta(days=90))
     page = (await server.public_link_page(_page_request(ldb, token))).body.decode()
     assert "Linda Invented" in page
-    assert _iso(created + timedelta(days=90))[:10] in page
+    assert public_links.fmt_date(_iso(created + timedelta(days=90)), "en") in page
     assert "No expiry" not in page
 
 
@@ -358,7 +358,7 @@ async def test_genotype_documents_and_their_rows_never_show(ldb, monkeypatch):
     _, token = await _create(ldb)
     body = (await server.public_link_page(_page_request(ldb, token))).body.decode()
     assert "Haemoglobin" in body and "SynthVisitKept" in body
-    assert "2031-05-05" in body  # the ordinary document stays
+    assert "5 May 2031" in body  # the ordinary document stays
     for hidden in (
         "SynthGeneFromVcf",
         "SynthFromTxt",
@@ -384,8 +384,8 @@ async def test_exclude_extract_flag_hides_a_document(ldb, monkeypatch):
     await ldb.update_structured_metadata(doc.id, json.dumps({"exclude_extract": True}))
     _, token = await _create(ldb)
     body = (await server.public_link_page(_page_request(ldb, token))).body.decode()
-    assert "2031-12-12" not in body
-    assert "2031-05-05" in body
+    assert "12 Dec 2031" not in body
+    assert "5 May 2031" in body
 
 
 async def test_raw_exports_beyond_the_text_check_budget_are_left_out(ldb, monkeypatch):
@@ -403,7 +403,7 @@ async def test_raw_exports_beyond_the_text_check_budget_are_left_out(ldb, monkey
     )
     _, token = await _create(ldb)
     body = (await server.public_link_page(_page_request(ldb, token))).body.decode()
-    assert "2031-03-03" not in body
+    assert "3 Mar 2031" not in body
 
 
 @pytest.mark.parametrize("field", ["name_sk", "name_en", "code", "unit", "flag", "future_field"])
@@ -450,8 +450,8 @@ async def test_rsid_in_a_document_institution_hides_the_document(ldb):
     )
     _, token = await _create(ldb)
     body = (await server.public_link_page(_page_request(ldb, token))).body.decode()
-    assert "2031-04-04" not in body and "8888888" not in body
-    assert "2031-05-05" in body
+    assert "4 Apr 2031" not in body and "8888888" not in body
+    assert "5 May 2031" in body
     assert "more documents" not in body
 
 

@@ -440,9 +440,10 @@ async def test_refusals_are_slovak_on_the_slovak_host(monkeypatch, on):
     sk = await _req(app, "zdravomat.sk", "/authorize")
     en = await _req(app, EN_TEST_HOST, "/authorize")
     assert sk.status_code == en.status_code == 400
-    assert "odmietnutá" in sk.text and "(missing_param)" in sk.text
+    assert "neúplná" in sk.text and "(Kód: missing_param)" in sk.text
     assert "oncofiles" not in sk.text.lower()
-    assert en.text.startswith("This connection request was refused")
+    assert en.text.startswith("This connection request is incomplete")
+    assert en.text.endswith("(Code: missing_param)")
 
 
 def test_site_lang_serves_only_a_safe_authorize_next(on):

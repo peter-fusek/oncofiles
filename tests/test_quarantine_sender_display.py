@@ -101,8 +101,9 @@ async def test_unknown_sender_is_labelled_not_verified_everywhere(idb, drive, ma
     approve = links(note["text"])[0]
     body = html.unescape((await get_page(idb, approve)).body.decode())
     assert STRANGER in body
+    # U-107: one language, the notice's (Slovak here)
     assert inbound_quarantine.UNVERIFIED_TEXT["sk"] in body
-    assert inbound_quarantine.UNVERIFIED_TEXT["en"] in body
+    assert inbound_quarantine.UNVERIFIED_TEXT["en"] not in body
     view = await inbound_quarantine.dashboard_view(idb, PID, caregiver=True)
     [card] = view["items"]
     assert card["sender"] == STRANGER and card["sender_shown"] is True
@@ -115,7 +116,7 @@ async def test_page_of_an_unshown_sender_uses_the_neutral_text(idb, drive, mails
     assert NOT_SHOWN_SK in note["text"]
     approve = links(note["text"])[0]
     body = (await get_page(idb, approve)).body.decode()
-    assert NOT_SHOWN_SK in body and NOT_SHOWN_EN in body
+    assert NOT_SHOWN_SK in body and NOT_SHOWN_EN not in body  # U-107: one language
     assert "oddsender@example.com" not in body
 
 

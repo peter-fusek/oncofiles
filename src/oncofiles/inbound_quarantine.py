@@ -1363,9 +1363,26 @@ async def resolve_link(db, token: str) -> dict | None:
     return row
 
 
+async def _notice_lang(db, patient_id: str) -> str | None:
+    """The language the notice of this patient's quarantine was written in
+    (the same rule as ``notify_due``), or None when it cannot be read. Only a
+    VALID link's confirm page reads it; the neutral page never does."""
+    from oncofiles import account_prefs, mail_text
+
+    try:
+        patient = await db.get_patient(patient_id)
+        if patient is None:
+            return None
+        lang = await account_prefs.mail_lang(db, _recipient(patient), patient=patient)
+    except Exception:  # noqa: BLE001 - the page then follows the browser
+        return None
+    return mail_text.mail_lang(lang)
+
+
 async def link_view(db, token: str) -> dict | None:
-    """What the confirm page may show: action, sender (escaped by the page),
-    count, types and sizes. Never a file name. None = the neutral answer."""
+    """What the confirm page may show: the notice language, action, sender
+    (escaped by the page), count, types and sizes. Never a file name. None =
+    the neutral answer."""
     row = await resolve_link(db, token)
     if row is None:
         return None
@@ -1377,6 +1394,7 @@ async def link_view(db, token: str) -> dict | None:
     except Exception:
         return None
     return {
+        "lang": await _notice_lang(db, row["patient_id"]),
         "action": row["action"],
         "sender": sender,
         "sender_shown": sender_shown(sender),

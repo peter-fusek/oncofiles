@@ -372,17 +372,18 @@ def _neutral_body(
     again in a minute" page (#1220: never the "link not valid" page, which a
     flood of random tokens would otherwise show a doctor with a valid link);
     any other refusal (body cap) the route's neutral page."""
-    if route_class == SLINK:
-        from oncofiles import public_links
+    from oncofiles import public_links
 
-        lang = public_links.page_lang(_header(scope, b"accept-language") if scope else "")
+    # both pages follow only the browser's Accept-Language, never the token
+    lang = public_links.page_lang(_header(scope, b"accept-language") if scope else "")
+    if route_class == SLINK:
         page = public_links.busy_page if rate_limited else public_links.gone_page
         body = page(lang).encode()
         headers = public_links.PAGE_HEADERS
     else:
         from oncofiles.server import _quarantine_neutral
 
-        resp = _quarantine_neutral()
+        resp = _quarantine_neutral(lang)
         body = bytes(resp.body)
         headers = {k: v for k, v in resp.headers.items() if k.lower() not in ("content-length",)}
     out = [(k.lower().encode("latin-1"), str(v).encode("latin-1")) for k, v in headers.items()]
