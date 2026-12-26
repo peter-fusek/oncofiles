@@ -1,7 +1,8 @@
 """#1654: one short retry of an interactive chat turn when the model gateway
 refuses with a bare HTTP 400 that names no reason.
 
-Only that refusal (the error message ends right after ``Error code: 400``),
+Only that refusal (the error message ends right after ``Error code: 400``,
+leaving out LiteLLM's own fallback note),
 at most once per turn, never for the background scorecard, with no arbiter
 slot held during the pause and within the call's own limits. The log gets the
 status and code-like ``type`` / ``code`` only, never the message or the body.
@@ -339,6 +340,28 @@ def test_only_code_like_values_are_logged(server, replies, caplog, value):
         llm.chat("s", "u")
     assert "local llm refused: status=400 type=- code=-" in caplog.text
     assert SECRET not in caplog.text and "some reason" not in caplog.text
+
+
+# what LiteLLM 1.108.33 appends for a client (router_utils/common_utils.py)
+NO_GROUP = (
+    "\n\nLiteLLM: model group 'alias-x' failed with the error above and no fallback model "
+    "group was found for it, so the request was not retried on another model. No fallbacks are "
+    "configured. Add a fallbacks entry for that model group (Router fallbacks or proxy "
+    "router_settings.fallbacks) to retry on another model."
+)
+NOT_ATTEMPTED = (
+    "\n\nLiteLLM: model group 'alias-x' failed with the error above. No fallback was attempted."
+)
+
+
+@pytest.mark.parametrize("note", [NO_GROUP, NOT_ATTEMPTED])
+def test_the_gateways_own_note_is_no_reason(server, replies, note):
+    replies += [_bad(BARE + note), _bad(BARE + " - {'error': 'invalid parameter'}" + note)]
+    with pytest.raises(llm.LocalLLMBareRefusalError):
+        llm.chat("s", "u")
+    with pytest.raises(llm.LocalLLMTransportError) as err:
+        llm.chat("s", "u")
+    assert not isinstance(err.value, llm.LocalLLMBareRefusalError)
 
 
 def test_other_callers_see_an_ordinary_http_400(server, replies):

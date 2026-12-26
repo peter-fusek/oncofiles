@@ -500,7 +500,11 @@ _MODEL_MISSING_RE = re.compile(
 # requests (seconds at a time, 2026-12-26), LiteLLM reported only
 # "litellm.BadRequestError: OpenAIException - Error code: 400", nothing after
 # the number. A genuine bad request might look the same, which is why the chat
-# asks at most once more. Any text after the number is a reason: no match.
+# asks at most once more. Any text after the number is a reason: no match,
+# except LiteLLM's own note about fallbacks, which its router appends to the
+# message a client gets (not to its log line; source of 1.108.33,
+# ``router_utils/common_utils.py``, on by default).
+_GATEWAY_NOTE = "\n\nLiteLLM: model group '"
 _BARE_REFUSAL_RE = re.compile(r"\bError code: 400\Z")
 # what may be logged of an error's ``type`` / ``code``: an identifier or a status
 _ERROR_CODE_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,39}|[0-9]{3}")
@@ -716,7 +720,9 @@ def _bare_refusal(resp) -> bool:
     if resp.status_code != 400 or _is_overflow(resp) or _model_missing(resp):
         return False
     message = _error_object(resp).get("message")
-    return isinstance(message, str) and bool(_BARE_REFUSAL_RE.search(message.strip()))
+    if not isinstance(message, str):
+        return False
+    return bool(_BARE_REFUSAL_RE.search(message.split(_GATEWAY_NOTE, 1)[0].strip()))
 
 
 def _log_refusal(resp) -> None:
