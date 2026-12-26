@@ -7084,6 +7084,7 @@
 
     function showOnboarding() {
       if (onboardingBlocked()) { showOnboardingClosed(null); return; }
+      syncAccountNote();
       var firstVisit = document.getElementById('wiz-first-visit');
       if (firstVisit) firstVisit.hidden = true;  // only maybeStartFirstVisit shows it
       wizardPatientId = '';
@@ -9862,6 +9863,25 @@
       });
     }
 
+    /** #1657: Google offers the account it remembers after a sign-out. An account
+     *  without any patient names itself (empty page, wizard step 1), so nobody
+     *  creates a second patient by mistake. */
+    function syncAccountNote() {
+      var email = sessionStorage.getItem('oncofiles_email') || '';
+      var show = !DEMO && !!email && patientsListOk && patientsCache.length === 0;
+      document.querySelectorAll('.account-note').forEach(function (box) {
+        box.hidden = !show;
+        if (!show) return;
+        setI18n(box.querySelector('p'), 'Prihlásenie účtom ' + email + '. Čakali ste tu svoje záznamy?',
+          'You are signed in as ' + email + '. Expected your records?');
+      });
+    }
+
+    function useAnotherAccount() {
+      hideOnboarding();
+      logout();
+    }
+
     /** Nobody to show: "Create patient" (or the sharing offer above it), never
      *  an empty table. A list that never answered is an error, not "no patient". */
     function showNoPatientState() {
@@ -9869,6 +9889,7 @@
       if (content) content.hidden = true;
       var empty = document.getElementById('no-patient');
       if (empty) empty.hidden = !patientsListOk;
+      syncAccountNote();
       document.querySelectorAll('header .connect-btn').forEach(function (b) { b.hidden = true; });
       if (!patientsListOk) showRefreshFailed();
       revealPage();
