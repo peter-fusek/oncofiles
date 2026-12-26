@@ -495,7 +495,7 @@ def test_wizard_has_no_token_and_the_dialog_mints_one_only_on_a_click():
 
 def test_wizard_shows_the_patient_id_only_to_an_admin():
     step1 = _wizard_step(_html(), 1)
-    assert '<div class="wizard-field" id="wiz-id-field" hidden>' in step1
+    assert '<div class="field" id="wiz-id-field" hidden>' in step1
     assert "getElementById('wiz-id-field').hidden = !isGlobalAdmin" in _js_function(
         "showOnboarding"
     )
@@ -509,13 +509,13 @@ def test_wizard_shows_the_patient_id_only_to_an_admin():
 def test_wizard_warns_when_context_was_not_saved():
     step2 = _wizard_step(_html(), 2)
     tag = re.search(r'<p id="wiz-context-warning"[^>]*>', step2).group(0)
-    assert "display:none" in tag and 'data-sk="' in tag and 'data-en="' in tag
+    assert re.search(r"\shidden[\s>]", tag) and 'data-sk="' in tag and 'data-en="' in tag
     assert "could not be saved" in tag and "nepodarilo uložiť" in tag
     assert not re.search(r"\son\w+=", tag)  # no inline handler
 
     setter = _js_function("setWizardContextWarning")
     assert "innerHTML" not in setter and "el.textContent = el.getAttribute(" in setter
-    assert "el.style.display = visible ? 'block' : 'none'" in setter
+    assert "el.hidden = !visible;" in setter
     assert "setWizardContextWarning(data.context_saved === false)" in _js_function(
         "wizardStep1Submit"
     )

@@ -50,15 +50,15 @@ def _svg(uri: str) -> str:
 def test_view_switch_is_a_segmented_control_next_to_the_search():
     toolbar = HTML[HTML.index('id="docs-toolbar"') : HTML.index('id="upload-btn"')]
     assert 'id="doc-search"' in toolbar
-    assert '<div class="view-switch" role="group" aria-labelledby="view-switch-label">' in toolbar
+    assert '<div class="seg" role="group" aria-labelledby="view-switch-label">' in toolbar
     for view, pressed in (("list", "false"), ("grid", "true")):  # grid is the default
         button = re.search(rf'<button [^>]*data-action="setDocView\|{view}"[^>]*>', toolbar)
         assert button, view
         assert f'aria-pressed="{pressed}"' in button.group(0)
         # labels live in an inner span, so applyDashLang() never wipes the icon
         assert "data-sk=" not in button.group(0)
-    assert toolbar.count('<span class="view-btn-label" data-sk=') == 2
-    assert toolbar.count('<svg class="view-icon"') == 2  # flat inline icons, no emoji
+    assert toolbar.count('<span class="seg-label" data-sk=') == 2
+    assert toolbar.count('<svg class="btn-svg"') == 2  # flat inline icons, no emoji
 
 
 def test_choice_is_remembered_and_works_without_storage():
@@ -94,8 +94,10 @@ def test_a_card_is_a_button_with_preview_name_category_date_and_status():
     assert "document.createElement('button')" in card
     assert "card.type = 'button';" in card
     # #1645 U-069: the category is the title (once), the date on the second line
-    for part in ("buildThumb(d)", "doc-card-name", "CATEGORY_TEXT[d.category]", "fmtDate(d.date)"):
+    for part in ("buildThumb(d)", "doc-card-name", "docWhat(d)", "docWhere(d)"):
         assert part in card, part
+    assert "CATEGORY_TEXT[d.category]" in _function("docWhat")
+    assert "fmtDate(d.date)" in _function("docWhere")
     assert "stageChip(d, true)" in card  # status = shape + short label
     assert "openQuickLook(d.id, card)" in card
     assert ".doc-card-name { display: -webkit-box;" in CSS and "-webkit-line-clamp: 2;" in CSS
@@ -152,17 +154,23 @@ def test_the_preview_in_a_row_opens_the_quick_look_not_the_row_detail():
         "thumbBtn.addEventListener('click', function(e) { e.stopPropagation(); "
         "openQuickLook(d.id, thumbBtn); });" in row
     )
-    # #1645 U-068: the row opens the same quick look; its keyboard handler ignores the button
-    assert "tr.addEventListener('click', function() { openQuickLook(d.id, tr); });" in row
-    assert "if (e.target !== tr) return;" in row
-    assert "td.setAttribute('colspan', '8');" in _function("tableMessage")
+    # #1645 U-068: the row opens the same quick look; the keyboard has one stop, the name
+    assert "tr.addEventListener('click', function() { openQuickLook(d.id, openBtn); });" in row
+    assert "thumbBtn.tabIndex = -1;" in row
+    assert "openBtn.className = 'row-open';" in row and "openBtn.type = 'button';" in row
+    assert "setAttribute('role', 'button')" not in row and "tr.tabIndex" not in row
+    assert "td.setAttribute('colspan', '7');" in _function("tableMessage")
 
 
 def test_narrow_screens_hide_the_right_columns_after_the_new_first_one():
-    # the new preview column moves category, institution and document date one place right
-    assert "#doc-table th:nth-child(5), #doc-table .doc-row td:nth-child(5)," in CSS
-    assert "#doc-table th:nth-child(6), #doc-table .doc-row td:nth-child(6)" in CSS
-    assert "#doc-table th:nth-child(4), #doc-table .doc-row td:nth-child(4)" in CSS
+    # by column class, so a new column can never hide the wrong one
+    assert "#doc-table .col-inst, #doc-table .col-date { display: none; }" in CSS
+    assert "#doc-table .col-cat, .row-open.has-what .filename-text { display: none; }" in CSS
+    assert "nth-child" not in CSS[CSS.index("#doc-table th, ") : CSS.index(".doc-grid {")]
+    head = HTML[HTML.index("<thead>") : HTML.index("</thead>")]
+    row = _function("buildDocRow")
+    for col in ("col-cat", "col-inst", "col-date"):
+        assert head.count(col) == 1 and row.count(col) == 1, col
 
 
 # ── quick look ───────────────────────────────────────────────────────────

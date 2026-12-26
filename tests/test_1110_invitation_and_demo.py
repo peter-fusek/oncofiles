@@ -134,7 +134,7 @@ def test_onboarding_closed_overlay_has_no_inner_text_and_is_filled_before_showin
     before = DASH_HTML[: DASH_HTML.index('<div id="onboarding-closed-overlay"')]
     assert before.rfind("<!--app-only-->") < before.rfind("<!--/app-only-->")
     show = DASH_JS[DASH_JS.index("function showOnboardingClosed") :]
-    show = show[: show.index("classList.add('active')")]
+    show = show[: show.index("openDialog('onboarding-closed-overlay')")]
     for ident in (
         "onboarding-closed-title",
         "onboarding-closed-text",

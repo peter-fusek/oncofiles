@@ -543,7 +543,10 @@ def test_conversation_js_rules():
     start = block.index("function deleteChatConversation(")
     delete = block[start : start + 1500]
     assert "chatDeleteArmed !== id" in delete and "setTimeout" in delete
-    assert "'Naozaj zmazať? Kliknite znova', 'Delete? Click again'" in block
+    # the first click only arms and returns; the write comes after it
+    first = delete[: delete.index("return;\n      }\n      disarmChatDelete();")]
+    assert "armButton(btn);" in first and "chatConversationWrite" not in first
+    assert "chatConversationWrite('delete', id)" in delete
     assert "'/api/chat/conversations?trash=0'" in block
     assert "'/api/chat/conversations?trash=1'" in block
     assert "payload.conversation_id = sentConversation" in block

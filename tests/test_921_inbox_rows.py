@@ -377,6 +377,7 @@ def test_inbox_rows_never_ask_for_a_preview_and_open_the_quick_look():
     # the category cell and the quick look show '–' without a category; the grid
     # card (#1645 U-069) shows an inbox file's name instead of a category title
     card = _fn("buildDocCard")
-    assert "d.category && !d.inbox" in card and "filenameText(name, 'doc-card-name')" in card
+    assert "var cat = docWhat(d);" in card and "filenameText(name, 'doc-card-name')" in card
+    assert "d.category && !d.inbox" in _fn("docWhat")
     assert "d.category ? categoryBadge(d.category) : noCategoryMark()" in _fn("renderQuickLookNav")
-    assert "else tdCat.textContent = '–';" in _fn("buildDocRow")
+    assert "else tdCat.appendChild(noCategoryMark());" in _fn("buildDocRow")

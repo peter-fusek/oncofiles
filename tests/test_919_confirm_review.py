@@ -520,7 +520,7 @@ def test_dashboard_wiring():
     assert "alert(" not in block
     assert "'Potvrdiť tak, ako je', 'Confirm as is'" in block
     assert "data-action', 'confirmReviewAsIs|" in block
-    assert "classList.add('armed')" in block
+    assert "armButton(btn)" in block  # the shared armed state: a second click acts
     assert "/api/curated/confirm-review" in block
 
 

@@ -61,7 +61,7 @@ def _html() -> str:
 def test_connect_modal_shows_chatgpt_only_as_coming_soon():
     html = _html()
     tab = re.search(
-        r'<button class="share-tab"[^>]*switchShareTab\|chatgpt[^>]*>[^<]*</button>', html
+        r'<button [^>]*class="seg-btn"[^>]*switchShareTab\|chatgpt[^>]*>[^<]*</button>', html
     )
     assert tab, "ChatGPT tab missing"
     assert 'data-en="ChatGPT (coming soon)"' in tab.group(0)

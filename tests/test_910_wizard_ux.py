@@ -38,7 +38,7 @@ def test_header_is_one_row_with_wordmark_patient_assistant_and_menu():
     css = (SRC / "dashboard.css").read_text(encoding="utf-8")
     phone = css[css.index("/* #1645 WP7: one header row") :]
     phone = phone[phone.index("@media (max-width: 768px)") :][:200]
-    assert ".header-top .share-btn { display: none; }" in phone
+    assert ".header-top .connect-btn { display: none; }" in phone
     assert ".menu-item.menu-phone-only { display: flex; }" in phone
 
 

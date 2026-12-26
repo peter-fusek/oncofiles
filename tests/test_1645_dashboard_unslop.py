@@ -164,7 +164,9 @@ def test_long_rows_wrap_and_touch_fields_are_16px():
     touch = CSS[CSS.index("@media (hover: none), (pointer: coarse)") :][:300]
     assert "font-size: 1rem !important" in touch and "select, textarea" in touch
     assert "--field: #64748b;" in CSS
-    assert CSS.count("var(--field)") >= 5
+    # one rule draws every field, so every field has the same visible border
+    field = CSS[CSS.index('input:not([type="checkbox"])') :][:400]
+    assert "select, textarea {" in field and "border: 1px solid var(--field)" in field
 
 
 # ── U-008 / U-073: the sign-in gate speaks the page language ──

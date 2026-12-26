@@ -11,6 +11,7 @@ admin's read-only view and for a viewer. Synthetic values only.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -19,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from oncofiles import connected_assistants, demo_dashboard, server
+from tests.dash_js import js_dates
 from tests.test_connected_assistants import OWNER, _grant, _provider, _request
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "oncofiles"
@@ -127,26 +129,33 @@ def _fn(name: str) -> str:
 
 
 def _node(script: str) -> str:
-    out = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=20)
+    out = subprocess.run(
+        ["node", "-e", script],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        env={**os.environ, "TZ": "Europe/Bratislava"},
+    )
     assert out.returncode == 0, out.stderr
     return out.stdout
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
-def test_connected_time_has_hours_in_bratislava():
-    src = _fn("memberDay") + _fn("assistantWhen")
-    script = src + (
-        "\nprocess.stdout.write([assistantWhen('2028-03-09T11:47:00Z'),"
-        " assistantWhen('2028-08-23T09:31:00Z'), assistantWhen(null),"
-        " assistantWhen('not a date')].join('|'));"
+def test_connected_time_has_hours_in_the_viewers_zone():
+    script = js_dates() + (
+        "\nprocess.stdout.write([].concat(timeBoth('2028-03-09T11:47:00Z'),"
+        " timeBoth('2028-08-23T09:31:00Z'), timeBoth(null),"
+        " timeBoth('not a date')).join('|'));"
     )
-    # Winter CET (+1), summer CEST (+2); missing = dash; unreadable = as given.
-    assert _node(script) == "2028-03-09 12:47|2028-08-23 11:31|–|not a date"
+    # Winter CET (+1), summer CEST (+2); a missing or unreadable time = dash.
+    assert _node(script) == (
+        "9. 3. 2028, 12:47|9 Mar 2028, 12:47|23. 8. 2028, 11:31|23 Aug 2028, 11:31|–|–|–|–"
+    )
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_last_used_is_unknown_for_a_grant_from_before_tracking():
-    src = _fn("memberDay") + _fn("assistantWhen") + _fn("assistantLastUsed")
+    src = js_dates() + _fn("assistantLastUsed")
     script = src + (
         "\nprocess.stdout.write(JSON.stringify(["
         "assistantLastUsed({last_used_at: null, last_used_known: false}),"
@@ -156,18 +165,25 @@ def test_last_used_is_unknown_for_a_grant_from_before_tracking():
     unknown, not_yet, used = json.loads(_node(script))
     assert unknown[0].startswith("neznáme") and unknown[1].startswith("unknown")
     assert not_yet == ["zatiaľ nie", "not yet"]
-    assert used == ["2028-03-09 12:47", "2028-03-09 12:47"]
+    assert used == ["9. 3. 2028, 12:47", "9 Mar 2028, 12:47"]
 
 
 def test_revoke_button_keeps_its_width_and_its_armed_state():
     block = _block()
     css = (SRC / "dashboard.css").read_text(encoding="utf-8")
-    assert re.search(r"\.copy-btn\.assistant-revoke[^{]*\{[^}]*min-width:", css)
+    # room for both labels is reserved, so arming moves nothing
+    assert ".btn[data-armable]::after {" in css and ".btn.armed::before {" in css
+    assert "data-armable" in _card_html() and "setAttribute('data-armable', '')" in block
     # Short armed label (the consequence goes to the status line), six seconds
     # like every other armed button, and a re-render keeps the armed state.
-    assert "var ASSISTANT_REVOKE_ARMED = ['Kliknite znova', 'Click again'];" in block
+    assert "var ARMED_LABEL = ['Kliknite znova', 'Click again'];" in JS
+    assert block.count("armButton(btn)") == 2
     assert "var ASSISTANT_ARM_MS = 6000;" in block
-    assert "if (assistantsArmed === key) {" in block
+    # a button drawn again while armed gets its resting label first (its width)
+    draw = _fn("assistantRevokeButton")
+    assert draw.index("ASSISTANT_REVOKE_REST[0]") < (
+        draw.index("if (assistantsArmed === key) armButton(btn);")
+    )
     assert "querySelectorAll('[data-arm-key]')" in block
     assert 'data-arm-key="all"' in _card_html()
 

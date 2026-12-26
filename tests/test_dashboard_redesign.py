@@ -88,10 +88,10 @@ def test_no_new_inner_html_sinks():
 
 def test_one_status_column_and_newest_upload_first():
     head = HTML[HTML.index("<thead>") : HTML.index("</thead>")]
-    # #948: the first column is the preview tile, no label, no sort; then the chevron
+    # #948: the first column is the preview tile, no label, no sort
     ths = re.findall(r"<th(?:\s[^>]*)?>", head)
-    assert ths[:2] == ['<th class="col-thumb">', '<th class="col-toggle">']
-    assert len(ths) == 8
+    assert ths[0] == '<th class="col-thumb">'
+    assert len(ths) == 7 and all('scope="col"' in th for th in ths[1:])
     assert re.findall(r'data-sort="([a-z_]+)"', head) == [
         "filename",
         "category",
@@ -100,7 +100,9 @@ def test_one_status_column_and_newest_upload_first():
         "uploaded_at",
         "stage_rank",
     ]
-    assert '<th data-sort="uploaded_at" aria-sort="descending">' in head
+    assert '<th scope="col" aria-sort="descending"><button' in head
+    # a header is sorted with a real button, so the keyboard reaches it
+    assert head.count('<button type="button" class="sort-btn" data-sort=') == 6
     assert "let sortCol = 'uploaded_at';" in JS
     assert "let sortAsc = false;" in JS
 
@@ -123,11 +125,10 @@ def test_a_row_opens_the_quick_look_and_never_leaves_the_page():
     row = _function("buildDocRow")
     assert "createElement('a')" not in row and "drive.google.com" not in row
     # #1645 U-068: one component for one thing: row, preview and card open the quick look
-    assert "tr.addEventListener('click', function() { openQuickLook(d.id, tr); });" in row
-    assert "tr.setAttribute('aria-haspopup', 'dialog');" in row
-    assert "row-chevron" in row
+    assert "tr.addEventListener('click', function() { openQuickLook(d.id, openBtn); });" in row
+    assert "openBtn.setAttribute('aria-haspopup', 'dialog');" in row
     # the Drive link lives inside the opened detail
-    assert "gdriveLink.className = 'detail-drive-link';" in _function("renderDocDetail")
+    assert "gdriveLink.className = 'btn';" in _function("renderDocDetail")
     # nothing expands in place any more, so there is no second detail to keep in step
     for gone in ("toggleDocDetail", "openDocDetail", "closeDocDetail", "detail-close"):
         assert gone not in JS and gone not in CSS, gone
@@ -263,7 +264,7 @@ async def test_demo_page_is_the_dashboard_without_the_account_parts():
     app = server._load_dashboard_html()
     for block in (
         r'<table id="doc-table">.*?</table>',
-        r'<div class="view-switch".*?</div>',
+        r'<div class="seg" role="group" aria-labelledby="view-switch-label">.*?</div>',
         r'<div class="doc-grid-wrap".*?</ul>',
         r'<div id="quicklook".*?<div class="ql-detail" id="ql-detail"></div>',
     ):
@@ -302,7 +303,7 @@ async def test_one_export_button_the_zip_in_app_and_demo():
     """#856: the JSON manifest download is gone; the ZIP export is the only
     export button, in the "Your data" card of both variants, blocked in /demo."""
     button = (
-        '<button type="button" class="copy-btn" id="patient-export-btn" '
+        '<button type="button" class="btn" id="patient-export-btn" '
         'data-action="downloadPatientExport" data-sk="Stiahnuť všetky údaje (ZIP)" '
         'data-en="Download all data (ZIP)">'
     )

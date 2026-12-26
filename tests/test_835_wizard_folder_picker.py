@@ -581,7 +581,7 @@ def test_refusals_have_no_connect_anyway():
 def test_try_again_exists_only_in_the_check_failed_variant():
     html, section, ask = _html(), _folder_js(), _ask_confirm_js()
     tag = _element(html, "wiz-folder-confirm-retry")
-    assert "display:none" in tag  # hidden until the check_failed variant shows it
+    assert re.search(r"\shidden[\s>]", tag)  # hidden until the check_failed variant shows it
     assert 'data-action="wizardFolderConfirmRetry"' in tag
     assert 'data-en="Try again"' in tag and re.search(r'data-sk="[^"]+"', tag)
     assert html.count("wizardFolderConfirmRetry") == 1
