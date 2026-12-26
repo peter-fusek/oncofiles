@@ -1520,6 +1520,7 @@ def build(
                     "public_ref": "rec_7k2m9q4x1d",
                     "record_label": "",
                     "record_label_effective": "Môj záznam",
+                    "record_label_effective_en": "My record",
                 }
             ],
             "admin": [],

@@ -17,11 +17,11 @@
  <div class="container">
  <!--app-only-->
  <!-- Auth gate (shown if no session) -->
- <div id="auth-gate" class="auth-gate tone-navy" style="display:none">
+ <div id="auth-gate" class="auth-gate tone-navy" hidden>
  <div class="gate-body">
  <div class="logo">oncofiles<span class="logo-dot">.</span></div>
  <p class="gate-tagline" data-sk="Každý výsledok z lekárskych správ nájdete za pár sekúnd" data-en="Find any result in your medical reports in seconds">Find any result in your medical reports in seconds</p>
- <p id="auth-connect-note" class="gate-tagline" style="display:none" data-sk="Prihláste sa, aby sa váš AI asistent (napríklad Claude) prepojil s vaším účtom. Potom sa vrátite späť automaticky." data-en="Sign in so your AI assistant (for example Claude) is linked to your account. You will then return automatically.">Sign in so your AI assistant (for example Claude) is linked to your account. You will then return automatically.</p>
+ <p id="auth-connect-note" class="gate-tagline" hidden data-sk="Prihláste sa, aby sa váš AI asistent (napríklad Claude) prepojil s vaším účtom. Potom sa vrátite späť automaticky." data-en="Sign in so your AI assistant (for example Claude) is linked to your account. You will then return automatically.">Sign in so your AI assistant (for example Claude) is linked to your account. You will then return automatically.</p>
  <div id="g_id_signin"></div>
  <div id="auth-error" class="auth-error" role="alert"></div>
 
@@ -31,7 +31,7 @@
  <!-- Demo showcase -->
  <div class="gate-or"><span data-sk="alebo" data-en="or">or</span></div>
  <div>
- <a href="/demo" class="gate-demo" data-sk="Pozrieť ukážku bez prihlásenia" data-en="See the demo, no sign-in">See the demo, no sign-in</a>
+ <a href="/demo" class="btn gate-demo" data-sk="Pozrieť ukážku bez prihlásenia" data-en="See the demo, no sign-in">See the demo, no sign-in</a>
  <p class="gate-demo-note" data-sk="Vymyslená pacientka a vymyslené dokumenty, žiadne skutočné údaje." data-en="An invented patient with invented documents, no real data.">An invented patient with invented documents, no real data.</p>
  </div>
 
@@ -40,8 +40,9 @@
 
  <!--/app-only-->
  <!-- Main dashboard (shown when authenticated) -->
- <div id="dashboard" style="display:none">
+ <div id="dashboard" hidden>
  <!-- One row: wordmark, patient, "Connect AI assistant", "More" (a phone hides the button, it is in the menu) -->
+ <button type="button" class="skip-link" data-action="skipToContent" data-sk="Preskočiť na obsah" data-en="Skip to content">Preskočiť na obsah</button>
  <header class="tone-navy">
  <div class="header-top">
  <div class="logo">oncofiles<span class="logo-dot">.</span></div>
@@ -49,31 +50,31 @@
  <label for="patient-select" class="sr-only" data-sk="Pacient" data-en="Patient">Pacient</label>
  <select id="patient-select" disabled data-change="selectPatient|@value"></select>
  </div>
- <button type="button" class="share-btn" data-action="showShareModal" data-sk="Pripojiť AI asistenta" data-en="Connect AI assistant">Pripojiť AI asistenta</button>
+ <button type="button" class="btn connect-btn" data-action="showShareModal" data-sk="Pripojiť AI asistenta" data-en="Connect AI assistant">Pripojiť AI asistenta</button>
  <div class="account">
- <button type="button" class="more-btn" id="account-btn" aria-expanded="false" aria-controls="account-menu" data-action="toggleAccountMenu"><span data-sk="Viac" data-en="More">Viac</span><span class="chevron" aria-hidden="true"></span></button>
+ <button type="button" class="btn" id="account-btn" aria-expanded="false" aria-controls="account-menu" data-action="toggleAccountMenu"><span data-sk="Viac" data-en="More">Viac</span><span class="chevron" aria-hidden="true"></span></button>
  <div class="account-menu tone-light" id="account-menu" hidden>
  <!--app-only-->
  <span class="user-info" id="user-info"></span>
  <!--/app-only-->
- <div class="lang-switcher" id="lang-switcher" role="group" aria-label="Jazyk" data-sk-label="Jazyk" data-en-label="Language">
+ <div class="seg" id="lang-switcher" role="group" aria-label="Jazyk" data-sk-label="Jazyk" data-en-label="Language">
  <button id="lang-btn-sk" data-action="setDashLang|sk">SK</button>
  <button id="lang-btn-en" data-action="setDashLang|en">EN</button>
  </div>
  <button type="button" class="menu-item menu-phone-only" data-action="showShareModal" data-sk="Pripojiť AI asistenta" data-en="Connect AI assistant">Pripojiť AI asistenta</button>
  <button type="button" class="menu-item" data-action="openSettings" data-sk="Nastavenia a pripojenia" data-en="Settings and connections">Nastavenia a pripojenia</button>
  <!--app-only-->
- <button type="button" id="archive-patient-btn" class="menu-item archive-patient-btn" data-action="togglePatientArchive" data-sk="Archivovať pacienta" data-en="Archive patient">Archivovať pacienta</button>
+ <button type="button" id="archive-patient-btn" class="menu-item" data-action="togglePatientArchive" data-sk="Archivovať pacienta" data-en="Archive patient">Archivovať pacienta</button>
  <button type="button" class="menu-item" data-action="openBugReport" data-sk="Nahlásiť problém" data-en="Report a problem">Nahlásiť problém</button>
  <div class="menu-admin" id="account-admin" hidden>
  <a class="menu-item" href="/dashboard/admin" data-sk="Správa systému (len pre admina)" data-en="System administration (admin only)">Správa systému (len pre admina)</a>
  <a class="menu-item" href="/health" data-sk="Stav" data-en="Status">Stav</a>
  <span class="version" id="version-label"></span>
  </div>
- <button type="button" class="menu-item logout-btn" data-action="logout" data-sk="Odhlásiť sa" data-en="Sign out">Odhlásiť sa</button>
+ <button type="button" class="menu-item" data-action="logout" data-sk="Odhlásiť sa" data-en="Sign out">Odhlásiť sa</button>
  <!--/app-only-->
  <!--demo-only-->
- <a class="menu-item demo-signin" href="/dashboard" data-sk="Prihlásiť sa" data-en="Sign in">Prihlásiť sa</a>
+ <a class="menu-item" href="/dashboard" data-sk="Prihlásiť sa" data-en="Sign in">Prihlásiť sa</a>
  <!--/demo-only-->
  </div>
  </div>
@@ -85,29 +86,30 @@
  <span data-sk="Ukážka: vymyslená pacientka a vymyslené dokumenty. Žiadne skutočné údaje, nič sa neukladá." data-en="Demo: an invented patient with invented documents. No real data, nothing is saved.">Ukážka: vymyslená pacientka a vymyslené dokumenty. Žiadne skutočné údaje, nič sa neukladá.</span>
  <span class="demo-banner-links">
  <a href="/demo/assistant" data-sk="Ako odpovedá AI asistent" data-en="How an AI assistant answers">Ako odpovedá AI asistent</a>
- <a class="copy-btn demo-cta" href="/start" data-sk-href="/zacat" data-en-href="/start" data-sk="Začať s vlastnými správami" data-en="Start with your own reports">Začať s vlastnými správami</a>
+ <a class="btn" href="/start" data-sk-href="/zacat" data-en-href="/start" data-sk="Začať s vlastnými správami" data-en="Start with your own reports">Začať s vlastnými správami</a>
  </span>
  </div>
  <!--/demo-only-->
- <div id="admin-readonly-banner" class="notice notice-warn" role="status" style="display:none">
+ <div id="admin-readonly-banner" class="notice notice-warn" role="status" hidden>
  <span data-sk="Prístup správcu: prezeráte pacienta iného opatrovateľa." data-en="Admin access: you are viewing another caregiver's patient.">Prístup správcu: prezeráte pacienta iného opatrovateľa.</span>
  </div>
  <!-- #1173: a patient shared with the signed-in person read-only -->
- <div id="shared-readonly-banner" class="notice notice-info" role="status" style="display:none">
+ <div id="shared-readonly-banner" class="notice notice-info" role="status" hidden>
  <span data-sk="Zdieľané s vami len na čítanie: dokumenty a údaje môžete prezerať, nie meniť." data-en="Shared with you read-only: you can view the documents and data, not change them.">Zdieľané s vami len na čítanie: dokumenty a údaje môžete prezerať, nie meniť.</span>
  </div>
- <div id="germline-banner" class="notice notice-err" style="display:none">
- <div style="display:flex;align-items:baseline;gap:0.6rem;flex-wrap:wrap">
+ <div id="germline-banner" class="notice notice-err" hidden>
+ <div class="germline-line">
  <strong class="notice-title" data-sk="Dedičná genetika:" data-en="Hereditary genetics:">Dedičná genetika:</strong>
- <span id="germline-findings-list" style="flex:1"></span>
+ <span id="germline-findings-list"></span>
  </div>
  <div class="notice-foot" data-sk="Len na informáciu. Overte s onkológom: samotný nález ešte neznamená, že je pre vás vhodná konkrétna liečba." data-en="For information only. Check with your oncologist: a finding alone does not mean a specific treatment is right for you.">Len na informáciu. Overte s onkológom: samotný nález ešte neznamená, že je pre vás vhodná konkrétna liečba.</div>
  </div>
- <div id="error-banner" class="error-banner">
+ <div id="error-banner" class="notice notice-err error-banner" hidden>
  <span id="error-text"></span>
- <button class="refresh-btn" data-action="refresh" style="margin-left:1rem" data-sk="Skúsiť znova" data-en="Retry">Skúsiť znova</button>
+ <button class="btn" data-action="refresh" data-sk="Skúsiť znova" data-en="Retry">Skúsiť znova</button>
  </div>
 
+ <main id="main" tabindex="-1">
  <!-- #1645 U-066: one skeleton until everything above the list has answered; then the page shows at once and nothing moves the list -->
  <div id="page-skeleton" class="page-skeleton" role="status">
  <span class="sr-only" data-sk="Načítavam…" data-en="Loading…">Načítavam…</span>
@@ -122,12 +124,12 @@
  <div id="gdrive-connect-bar" class="wait-row" hidden>
  <span class="state-mark attention" aria-hidden="true"></span>
  <span class="wait-text" data-sk="Google Drive nie je pripojený." data-en="Google Drive is not connected.">Google Drive nie je pripojený.</span>
- <button type="button" class="copy-btn" data-action="showGdriveSetup" data-sk="Pripojiť Google Drive" data-en="Connect Google Drive">Pripojiť Google Drive</button>
+ <button type="button" class="btn" data-action="showGdriveSetup" data-sk="Pripojiť Google Drive" data-en="Connect Google Drive">Pripojiť Google Drive</button>
  </div>
  <div id="review-row" class="wait-row" hidden>
  <span class="state-mark attention" aria-hidden="true"></span>
  <span class="wait-text" id="review-row-text"></span>
- <button type="button" class="copy-btn" data-action="setDocFilter|attention;showDocList" data-sk="Zobraziť" data-en="Show">Zobraziť</button>
+ <button type="button" class="btn" data-action="setDocFilter|attention;showDocList" data-sk="Zobraziť" data-en="Show">Zobraziť</button>
  </div>
  <!-- #950 quarantine: attachments from other senders waiting for the caregiver's approval (hidden while nothing waits) -->
  <section class="wait-card quarantine-card" id="quarantine-card" hidden aria-labelledby="quarantine-title">
@@ -136,10 +138,10 @@
  <summary><span class="state-mark attention" aria-hidden="true"></span><h3 id="quarantine-title" data-sk="Prílohy na schválenie" data-en="Attachments to approve">Prílohy na schválenie</h3> <span class="wait-count" id="quarantine-count"></span></summary>
  <div class="section-head">
  <!-- #976: the same list / grid switch and tiles as the document list (#948) -->
- <div class="view-switch quarantine-view-switch" id="quarantine-view-switch" role="group" aria-labelledby="quarantine-view-label" hidden>
+ <div class="seg" id="quarantine-view-switch" role="group" aria-labelledby="quarantine-view-label" hidden>
  <span id="quarantine-view-label" class="sr-only" data-sk="Zobrazenie príloh na schválenie" data-en="View of the attachments to approve">Zobrazenie príloh na schválenie</span>
- <button type="button" class="view-btn is-active" id="q-view-btn-list" data-action="setQuarantineView|list" aria-pressed="true"><svg class="view-icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2" y="3.5" width="3" height="3" rx="0.8"/><rect x="7" y="4" width="11" height="2" rx="1"/><rect x="2" y="8.5" width="3" height="3" rx="0.8"/><rect x="7" y="9" width="11" height="2" rx="1"/><rect x="2" y="13.5" width="3" height="3" rx="0.8"/><rect x="7" y="14" width="11" height="2" rx="1"/></svg><span class="view-btn-label" data-sk="Zoznam" data-en="List">Zoznam</span></button>
- <button type="button" class="view-btn" id="q-view-btn-grid" data-action="setQuarantineView|grid" aria-pressed="false"><svg class="view-icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="2.5" width="6.5" height="6.5" rx="1.2"/><rect x="11" y="2.5" width="6.5" height="6.5" rx="1.2"/><rect x="2.5" y="11" width="6.5" height="6.5" rx="1.2"/><rect x="11" y="11" width="6.5" height="6.5" rx="1.2"/></svg><span class="view-btn-label" data-sk="Mriežka" data-en="Grid">Mriežka</span></button>
+ <button type="button" class="seg-btn" id="q-view-btn-list" data-action="setQuarantineView|list" aria-pressed="true"><svg class="btn-svg" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2" y="3.5" width="3" height="3" rx="0.8"/><rect x="7" y="4" width="11" height="2" rx="1"/><rect x="2" y="8.5" width="3" height="3" rx="0.8"/><rect x="7" y="9" width="11" height="2" rx="1"/><rect x="2" y="13.5" width="3" height="3" rx="0.8"/><rect x="7" y="14" width="11" height="2" rx="1"/></svg><span class="seg-label" data-sk="Zoznam" data-en="List">Zoznam</span></button>
+ <button type="button" class="seg-btn" id="q-view-btn-grid" data-action="setQuarantineView|grid" aria-pressed="false"><svg class="btn-svg" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="2.5" width="6.5" height="6.5" rx="1.2"/><rect x="11" y="2.5" width="6.5" height="6.5" rx="1.2"/><rect x="2.5" y="11" width="6.5" height="6.5" rx="1.2"/><rect x="11" y="11" width="6.5" height="6.5" rx="1.2"/></svg><span class="seg-label" data-sk="Mriežka" data-en="Grid">Mriežka</span></button>
  </div>
  </div>
  <p class="section-lead" data-sk="Tieto prílohy prišli na adresu pre dokumenty z inej adresy, než je vaša. Kým ich neschválite, nič sa s nimi nedeje. Ak odosielateľa nepoznáte, odmietnite ich." data-en="These attachments came to the document address from an address other than yours. Nothing happens to them until you approve them. If you do not know the sender, reject them.">Tieto prílohy prišli na adresu pre dokumenty z inej adresy, než je vaša. Kým ich neschválite, nič sa s nimi nedeje. Ak odosielateľa nepoznáte, odmietnite ich.</p>
@@ -161,7 +163,7 @@
  <p class="inbound-terms" data-sk="Prihláste sa znova cez Google tým istým účtom v tomto prehliadači. Nové prihlásenie platí len pre toto jedno rozhodnutie." data-en="Sign in with Google again with the same account in this browser. The new sign-in applies to this one decision only.">Prihláste sa znova cez Google tým istým účtom v tomto prehliadači. Nové prihlásenie platí len pre toto jedno rozhodnutie.</p>
  <p id="hf-stepup-alert" class="hf-alert" role="alert" hidden></p>
  <div id="hf-stepup-button"></div>
- <button type="button" class="copy-btn" data-action="cancelHfStepUp" data-sk="Zrušiť" data-en="Cancel">Zrušiť</button>
+ <button type="button" class="btn" data-action="cancelHfStepUp" data-sk="Zrušiť" data-en="Cancel">Zrušiť</button>
  </div>
  <p class="inbound-terms" data-sk="Hodnota vytlačená v dokumente má vždy prednosť pred hodnotou povedanou v rozhovore." data-en="A value printed in a document always takes precedence over a value said in a conversation.">Hodnota vytlačená v dokumente má vždy prednosť pred hodnotou povedanou v rozhovore.</p>
  </details>
@@ -180,7 +182,7 @@
  <!-- #1645 U-110: nobody to show yet -->
  <section class="panel no-patient" id="no-patient" hidden>
  <p data-sk="Zatiaľ tu nie je žiadny pacient. Vytvorte pacienta, ktorého dokumenty spravujete." data-en="No patient yet. Create the patient whose documents you look after.">Zatiaľ tu nie je žiadny pacient. Vytvorte pacienta, ktorého dokumenty spravujete.</p>
- <button type="button" class="btn-primary" data-action="showOnboarding" data-sk="Vytvoriť pacienta" data-en="Create patient">Vytvoriť pacienta</button>
+ <button type="button" class="btn btn-primary" data-action="showOnboarding" data-sk="Vytvoriť pacienta" data-en="Create patient">Vytvoriť pacienta</button>
  </section>
  <div id="patient-content">
  <!-- #1172: first steps, the caregiver's checklist (hidden in an admin's read-only view and once every step is done); the steps are built by dashboard.js from GET /api/onboarding. Generalises the #950 trial card, whose lines stay inside it. -->
@@ -188,7 +190,7 @@
  <div class="section-head onboarding-head">
  <h2 id="onboarding-title" data-sk="Prvé kroky" data-en="First steps">Prvé kroky</h2>
  <span class="onboarding-progress" id="onboarding-progress"></span>
- <button type="button" class="copy-btn onboarding-toggle" id="onboarding-toggle" data-action="toggleOnboarding" aria-expanded="true" aria-controls="onboarding-body" data-sk="Skryť" data-en="Hide">Skryť</button>
+ <button type="button" class="btn" id="onboarding-toggle" data-action="toggleOnboarding" aria-expanded="true" aria-controls="onboarding-body" data-sk="Skryť" data-en="Hide">Skryť</button>
  </div>
  <p class="onboarding-next" id="onboarding-next" hidden></p>
  <div id="onboarding-body">
@@ -198,7 +200,7 @@
  <p class="section-lead" id="trial-days"></p>
  <ul class="trial-steps">
  <li><span class="step-mark" id="trial-step-docs-mark" aria-hidden="true"></span> <span id="trial-step-docs"></span></li>
- <li><span class="step-mark" id="trial-step-drive-mark" aria-hidden="true"></span> <span data-sk="Neskôr pripojte vlastný Google Drive, kde dokumenty zostanú natrvalo." data-en="Later, connect your own Google Drive, where the documents stay for good.">Neskôr pripojte vlastný Google Drive, kde dokumenty zostanú natrvalo.</span> <button type="button" class="copy-btn" id="trial-drive-btn" data-action="showGdriveSetup" data-sk="Pripojiť Google Drive" data-en="Connect Google Drive">Pripojiť Google Drive</button></li>
+ <li><span class="step-mark" id="trial-step-drive-mark" aria-hidden="true"></span> <span data-sk="Neskôr pripojte vlastný Google Drive, kde dokumenty zostanú natrvalo." data-en="Later, connect your own Google Drive, where the documents stay for good.">Neskôr pripojte vlastný Google Drive, kde dokumenty zostanú natrvalo.</span> <button type="button" class="btn" id="trial-drive-btn" data-action="showGdriveSetup" data-sk="Pripojiť Google Drive" data-en="Connect Google Drive">Pripojiť Google Drive</button></li>
  </ul>
  </div>
  </div>
@@ -220,22 +222,34 @@
  <p id="docs-status" class="sr-only" role="status" aria-live="polite"></p>
  <div class="docs-toolbar" id="docs-toolbar">
  <input type="search" id="doc-search" placeholder="Hľadať v dokumentoch…" data-sk-placeholder="Hľadať v dokumentoch…" data-en-placeholder="Search documents…" data-input="searchDocs" aria-label="Search documents">
- <!-- #948: list or grid of previews, like Finder; the choice is remembered per browser -->
- <div class="view-switch" role="group" aria-labelledby="view-switch-label">
- <span id="view-switch-label" class="sr-only" data-sk="Zobrazenie dokumentov" data-en="Document view">Zobrazenie dokumentov</span>
- <button type="button" class="view-btn" id="view-btn-list" data-action="setDocView|list" aria-pressed="false"><svg class="view-icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2" y="3.5" width="3" height="3" rx="0.8"/><rect x="7" y="4" width="11" height="2" rx="1"/><rect x="2" y="8.5" width="3" height="3" rx="0.8"/><rect x="7" y="9" width="11" height="2" rx="1"/><rect x="2" y="13.5" width="3" height="3" rx="0.8"/><rect x="7" y="14" width="11" height="2" rx="1"/></svg><span class="view-btn-label" data-sk="Zoznam" data-en="List">Zoznam</span></button>
- <button type="button" class="view-btn is-active" id="view-btn-grid" data-action="setDocView|grid" aria-pressed="true"><svg class="view-icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="2.5" width="6.5" height="6.5" rx="1.2"/><rect x="11" y="2.5" width="6.5" height="6.5" rx="1.2"/><rect x="2.5" y="11" width="6.5" height="6.5" rx="1.2"/><rect x="11" y="11" width="6.5" height="6.5" rx="1.2"/></svg><span class="view-btn-label" data-sk="Mriežka" data-en="Grid">Mriežka</span></button>
+ <div class="grid-sort" id="grid-sort">
+ <label for="grid-sort-col" class="sr-only" data-sk="Zoradené podľa" data-en="Sorted by">Zoradené podľa</label>
+ <select id="grid-sort-col" data-change="setGridSort|@value">
+ <option value="filename" data-sk="Dokument" data-en="Document">Dokument</option>
+ <option value="category" data-sk="Kategória" data-en="Category">Kategória</option>
+ <option value="institution" data-sk="Inštitúcia" data-en="Institution">Inštitúcia</option>
+ <option value="date" data-sk="Dátum dokumentu" data-en="Document date">Dátum dokumentu</option>
+ <option value="uploaded_at" selected data-sk="Nahraté" data-en="Uploaded">Nahraté</option>
+ <option value="stage_rank" data-sk="Stav" data-en="Status">Stav</option>
+ </select>
+ <button type="button" class="btn" id="grid-sort-dir" data-action="toggleSortDir"><span class="grid-sort-arrow" id="grid-sort-arrow" aria-hidden="true">&#9660;</span> <span id="grid-sort-dir-label">od najnovších</span></button>
  </div>
- <button type="button" class="btn-primary" id="upload-btn" data-action="toggleUploadPanel" aria-expanded="false" aria-controls="upload-panel" data-sk="Pridať dokumenty" data-en="Add documents">Pridať dokumenty</button>
+ <!-- #948: list or grid of previews, like Finder; the choice is remembered per browser -->
+ <div class="seg" role="group" aria-labelledby="view-switch-label">
+ <span id="view-switch-label" class="sr-only" data-sk="Zobrazenie dokumentov" data-en="Document view">Zobrazenie dokumentov</span>
+ <button type="button" class="seg-btn" id="view-btn-list" data-action="setDocView|list" aria-pressed="false"><svg class="btn-svg" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2" y="3.5" width="3" height="3" rx="0.8"/><rect x="7" y="4" width="11" height="2" rx="1"/><rect x="2" y="8.5" width="3" height="3" rx="0.8"/><rect x="7" y="9" width="11" height="2" rx="1"/><rect x="2" y="13.5" width="3" height="3" rx="0.8"/><rect x="7" y="14" width="11" height="2" rx="1"/></svg><span class="seg-label" data-sk="Zoznam" data-en="List">Zoznam</span></button>
+ <button type="button" class="seg-btn" id="view-btn-grid" data-action="setDocView|grid" aria-pressed="true"><svg class="btn-svg" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="2.5" width="6.5" height="6.5" rx="1.2"/><rect x="11" y="2.5" width="6.5" height="6.5" rx="1.2"/><rect x="2.5" y="11" width="6.5" height="6.5" rx="1.2"/><rect x="11" y="11" width="6.5" height="6.5" rx="1.2"/></svg><span class="seg-label" data-sk="Mriežka" data-en="Grid">Mriežka</span></button>
+ </div>
+ <button type="button" class="btn btn-primary" id="upload-btn" data-action="toggleUploadPanel" aria-expanded="false" aria-controls="upload-panel" data-sk="Pridať dokumenty" data-en="Add documents">Pridať dokumenty</button>
  </div>
  <!-- #921: add documents (hidden in the admin read-only view; in /demo nothing is sent) -->
  <div id="upload-panel" class="upload-panel" hidden>
  <div id="drop-zone" class="drop-zone">
  <p class="drop-title" data-sk="Presuňte sem súbory alebo celý priečinok" data-en="Drop files or a whole folder here">Presuňte sem súbory alebo celý priečinok</p>
  <div class="upload-pickers">
- <label class="copy-btn upload-pick"><span data-sk="Vybrať súbory" data-en="Choose files">Vybrať súbory</span><input type="file" id="upload-files" class="sr-only" multiple accept=".pdf,.jpg,.jpeg,.png,.heic,.heif,.tif,.tiff,.webp,.md,.txt,application/pdf,image/*,text/plain,text/markdown" data-change="uploadFromInput|@this"></label>
- <label class="copy-btn upload-pick"><span data-sk="Vybrať priečinok" data-en="Choose a folder">Vybrať priečinok</span><input type="file" id="upload-folder" class="sr-only" multiple webkitdirectory data-change="uploadFromInput|@this"></label>
- <label class="copy-btn upload-pick"><span data-sk="Odfotiť (mobil)" data-en="Take a photo (phone)">Odfotiť (mobil)</span><input type="file" id="upload-camera" class="sr-only" accept="image/*" capture="environment" data-change="uploadFromInput|@this"></label>
+ <label class="btn upload-pick"><span data-sk="Vybrať súbory" data-en="Choose files">Vybrať súbory</span><input type="file" id="upload-files" class="sr-only" multiple accept=".pdf,.jpg,.jpeg,.png,.heic,.heif,.tif,.tiff,.webp,.md,.txt,application/pdf,image/*,text/plain,text/markdown" data-change="uploadFromInput|@this"></label>
+ <label class="btn upload-pick"><span data-sk="Vybrať priečinok" data-en="Choose a folder">Vybrať priečinok</span><input type="file" id="upload-folder" class="sr-only" multiple webkitdirectory data-change="uploadFromInput|@this"></label>
+ <label class="btn upload-pick"><span data-sk="Odfotiť (mobil)" data-en="Take a photo (phone)">Odfotiť (mobil)</span><input type="file" id="upload-camera" class="sr-only" accept="image/*" capture="environment" data-change="uploadFromInput|@this"></label>
  </div>
  <p class="upload-hint" data-sk="PDF, fotografie (JPEG, PNG, HEIC, TIFF, WebP) a poznámky .md alebo .txt; najviac 25 MB na súbor a 20 súborov naraz. Surové genetické dáta (.vcf, .csv, .tsv) sa nenahrávajú. Súbory idú bez zmeny do priečinka pacienta na Google Drive a spracujú sa automaticky." data-en="PDF, photos (JPEG, PNG, HEIC, TIFF, WebP) and .md or .txt notes; at most 25 MB per file and 20 files at a time. Raw genetic data (.vcf, .csv, .tsv) is not accepted. Files go unchanged into the patient folder on Google Drive and are processed automatically.">PDF, fotografie (JPEG, PNG, HEIC, TIFF, WebP) a poznámky .md alebo .txt; najviac 25 MB na súbor a 20 súborov naraz. Surové genetické dáta (.vcf, .csv, .tsv) sa nenahrávajú. Súbory idú bez zmeny do priečinka pacienta na Google Drive a spracujú sa automaticky.</p>
  </div>
@@ -257,34 +271,21 @@
  <thead>
  <tr>
  <th class="col-thumb"><span class="sr-only" data-sk="Náhľad" data-en="Preview">Náhľad</span></th>
- <th class="col-toggle"><span class="sr-only" data-sk="Rozbaliť" data-en="Expand">Rozbaliť</span></th>
- <th data-sort="filename"><span data-sk="Dokument" data-en="Document">Dokument</span> <span class="sort-arrow"></span></th>
- <th data-sort="category"><span data-sk="Kategória" data-en="Category">Kategória</span> <span class="sort-arrow"></span></th>
- <th data-sort="institution"><span data-sk="Inštitúcia" data-en="Institution">Inštitúcia</span> <span class="sort-arrow"></span></th>
- <th data-sort="date"><span data-sk="Dátum dokumentu" data-en="Document date">Dátum dokumentu</span> <span class="sort-arrow"></span></th>
- <th data-sort="uploaded_at" aria-sort="descending"><span data-sk="Nahraté" data-en="Uploaded">Nahraté</span> <span class="sort-arrow">&#9660;</span></th>
- <th data-sort="stage_rank"><span data-sk="Stav" data-en="Status">Stav</span> <span class="sort-arrow"></span></th>
+ <th scope="col"><button type="button" class="sort-btn" data-sort="filename"><span data-sk="Dokument" data-en="Document">Dokument</span> <span class="sort-arrow" aria-hidden="true"></span></button></th>
+ <th scope="col" class="col-cat"><button type="button" class="sort-btn" data-sort="category"><span data-sk="Kategória" data-en="Category">Kategória</span> <span class="sort-arrow" aria-hidden="true"></span></button></th>
+ <th scope="col" class="col-inst"><button type="button" class="sort-btn" data-sort="institution"><span data-sk="Inštitúcia" data-en="Institution">Inštitúcia</span> <span class="sort-arrow" aria-hidden="true"></span></button></th>
+ <th scope="col" class="col-date"><button type="button" class="sort-btn" data-sort="date"><span data-sk="Dátum dokumentu" data-en="Document date">Dátum dokumentu</span> <span class="sort-arrow" aria-hidden="true"></span></button></th>
+ <th scope="col" aria-sort="descending"><button type="button" class="sort-btn" data-sort="uploaded_at"><span data-sk="Nahraté" data-en="Uploaded">Nahraté</span> <span class="sort-arrow" aria-hidden="true">&#9660;</span></button></th>
+ <th scope="col"><button type="button" class="sort-btn" data-sort="stage_rank"><span data-sk="Stav" data-en="Status">Stav</span> <span class="sort-arrow" aria-hidden="true"></span></button></th>
  </tr>
  </thead>
  <tbody id="doc-tbody">
- <tr><td colspan="8" class="table-empty" data-sk="Načítavam…" data-en="Loading…">Načítavam…</td></tr>
+ <tr><td colspan="7" class="table-empty" data-sk="Načítavam…" data-en="Loading…">Načítavam…</td></tr>
  </tbody>
  </table>
  </div>
  <!-- #948 grid: the same filtered and sorted list as cards with a preview -->
  <div class="doc-grid-wrap" id="doc-grid-wrap">
- <div class="grid-sort">
- <label for="grid-sort-col" data-sk="Zoradené podľa" data-en="Sorted by">Zoradené podľa</label>
- <select id="grid-sort-col" data-change="setGridSort|@value">
- <option value="filename" data-sk="Dokument" data-en="Document">Dokument</option>
- <option value="category" data-sk="Kategória" data-en="Category">Kategória</option>
- <option value="institution" data-sk="Inštitúcia" data-en="Institution">Inštitúcia</option>
- <option value="date" data-sk="Dátum dokumentu" data-en="Document date">Dátum dokumentu</option>
- <option value="uploaded_at" selected data-sk="Nahraté" data-en="Uploaded">Nahraté</option>
- <option value="stage_rank" data-sk="Stav" data-en="Status">Stav</option>
- </select>
- <button type="button" class="grid-sort-dir" id="grid-sort-dir" data-action="toggleSortDir"><span class="grid-sort-arrow" id="grid-sort-arrow" aria-hidden="true">&#9660;</span> <span id="grid-sort-dir-label">od najnovších</span></button>
- </div>
  <ul class="doc-grid" id="doc-grid"><li class="grid-empty" data-sk="Načítavam…" data-en="Loading…">Načítavam…</li></ul>
  </div>
  </section>
@@ -299,7 +300,7 @@
  <div class="chat-convs" id="chat-convs" hidden>
  <div class="chat-convs-head">
  <h3 class="chat-convs-title" id="chat-convs-title" data-sk="Rozhovory" data-en="Conversations">Rozhovory</h3>
- <button type="button" class="copy-btn chat-new" id="chat-new-btn" data-action="newChatConversation" data-sk="Nový rozhovor" data-en="New conversation">Nový rozhovor</button>
+ <button type="button" class="btn" id="chat-new-btn" data-action="newChatConversation" data-sk="Nový rozhovor" data-en="New conversation">Nový rozhovor</button>
  </div>
  <ul id="chat-conv-list" class="chat-conv-list" aria-labelledby="chat-convs-title"></ul>
  <p id="chat-conv-empty" class="chat-conv-empty" hidden data-sk="Zatiaľ žiadne uložené rozhovory." data-en="No saved conversations yet.">Zatiaľ žiadne uložené rozhovory.</p>
@@ -317,15 +318,15 @@
  <div class="chat-composer">
  <label for="chat-input" class="sr-only" data-sk="Vaša otázka" data-en="Your question">Vaša otázka</label>
  <textarea id="chat-input" class="chat-input" rows="2" maxlength="2000" data-sk-placeholder="Napíšte otázku… (Enter odošle, Shift+Enter nový riadok)" data-en-placeholder="Type a question… (Enter sends, Shift+Enter new line)" placeholder="Napíšte otázku… (Enter odošle, Shift+Enter nový riadok)"></textarea>
- <button type="button" class="copy-btn chat-send" id="chat-send-btn" data-action="sendChat" data-sk="Odoslať" data-en="Send">Odoslať</button>
- <button type="button" class="copy-btn chat-stop" id="chat-stop-btn" data-action="stopChat" hidden data-sk="Zastaviť" data-en="Stop">Zastaviť</button>
+ <button type="button" class="btn" id="chat-send-btn" data-action="sendChat" data-sk="Odoslať" data-en="Send">Odoslať</button>
+ <button type="button" class="btn" id="chat-stop-btn" data-action="stopChat" hidden data-sk="Zastaviť" data-en="Stop">Zastaviť</button>
  </div>
  <p class="chat-note" data-sk="Odpovedá lokálny model na našom serveri; vaše dokumenty neodchádzajú do cloudovej AI. Nenahrádza lekára." data-en="A local model on our own server answers; your records never go to a cloud AI. It does not replace a doctor.">Odpovedá lokálny model na našom serveri; vaše dokumenty neodchádzajú do cloudovej AI. Nenahrádza lekára.</p>
  </section>
 
  <!-- #1645 U-003: one place before a visit; the exercise program and the DNA results are tabs, each only when it has items (syncVisitTabs) -->
- <section class="visit-section" id="visit-section">
- <div class="seg visit-tabs" id="visit-tabs" role="tablist" aria-label="Pred návštevou lekára" data-sk-label="Pred návštevou lekára" data-en-label="Before a doctor's visit" hidden>
+ <section class="panel visit-section" id="visit-section">
+ <div class="seg" id="visit-tabs" role="tablist" aria-label="Pred návštevou lekára" data-sk-label="Pred návštevou lekára" data-en-label="Before a doctor's visit" hidden>
  <button type="button" class="seg-btn" id="visit-tab-brief" role="tab" aria-controls="visit-panel-brief" aria-selected="true" data-action="showVisitTab|brief" data-sk="Pred návštevou lekára" data-en="Before a doctor's visit">Pred návštevou lekára</button>
  <button type="button" class="seg-btn" id="visit-tab-exercise" role="tab" aria-controls="visit-panel-exercise" aria-selected="false" data-action="showVisitTab|exercise" hidden data-sk="Cvičebný program" data-en="Exercise program">Cvičebný program</button>
  <button type="button" class="seg-btn" id="visit-tab-genetics" role="tab" aria-controls="visit-panel-genetics" aria-selected="false" data-action="showVisitTab|genetics" hidden data-sk="Spotrebiteľský DNA test" data-en="Consumer DNA test">Spotrebiteľský DNA test</button>
@@ -339,8 +340,8 @@
  <p class="section-lead" data-sk="Čo je nové od poslednej návštevy: nové dokumenty, hodnoty vedľa predchádzajúcich, závery vyšetrení a vaše otázky. Len to, čo je v záznamoch, každá položka so zdrojom; nič nehodnotí." data-en="What is new since the last visit: new documents, values next to the previous ones, examination conclusions and your questions. Only what the records hold, each item with its source; nothing is assessed.">Čo je nové od poslednej návštevy: nové dokumenty, hodnoty vedľa predchádzajúcich, závery vyšetrení a vaše otázky. Len to, čo je v záznamoch, každá položka so zdrojom; nič nehodnotí.</p>
  <div class="brief-controls">
  <label class="brief-since"><span data-sk="Od dátumu (nepovinné)" data-en="Since (optional)">Od dátumu (nepovinné)</span> <input type="date" id="brief-since"></label>
- <button type="button" class="copy-btn" data-action="loadVisitBrief" data-sk="Zobraziť prehľad" data-en="Show the brief">Zobraziť prehľad</button>
- <button type="button" class="copy-btn" id="brief-print-btn" data-action="printVisitBrief" hidden data-sk="Vytlačiť" data-en="Print">Vytlačiť</button>
+ <button type="button" class="btn" data-action="loadVisitBrief" data-sk="Zobraziť prehľad" data-en="Show the brief">Zobraziť prehľad</button>
+ <button type="button" class="btn" id="brief-print-btn" data-action="printVisitBrief" hidden data-sk="Vytlačiť" data-en="Print">Vytlačiť</button>
  </div>
  <p id="brief-status" class="inbound-status" role="status" hidden></p>
  <div id="brief-body" class="brief-body" hidden></div>
@@ -382,65 +383,67 @@
  <summary><h2 id="settings-title" data-sk="Nastavenia a pripojenia" data-en="Settings and connections">Nastavenia a pripojenia</h2></summary>
  <div class="settings-body">
  <!-- #1645 U-005: shown only while cloud AI is on (server show_pill); never in production -->
- <p id="budget-pill" class="budget-pill" style="display:none"><span id="bp-text"></span></p>
+ <p id="budget-pill" class="budget-pill" hidden><span id="bp-text"></span></p>
  <!-- #950: the patient's private document e-mail address (caregiver only; hidden until the server enables it) -->
  <section class="panel inbound-card" id="inbound-card" hidden aria-labelledby="inbound-title">
- <div class="section-head">
- <h2 id="inbound-title" data-sk="Posielajte dokumenty na túto adresu" data-en="Send documents to this address">Posielajte dokumenty na túto adresu</h2>
- </div>
+ <details>
+ <summary><h3 id="inbound-title" data-sk="Posielajte dokumenty na túto adresu" data-en="Send documents to this address">Posielajte dokumenty na túto adresu</h3><span class="set-state"></span></summary>
+ <div class="set-body">
  <p class="section-lead" data-sk="Prepošlite sem e-mail s výsledkami alebo pošlite fotku z mobilu, zo svojej adresy, ktorou sa prihlasujete. Prílohy pôjdu bez zmeny do priečinka pacienta a spracujú sa automaticky; dostanete krátke potvrdenie. Prílohy z iných adries čakajú na vaše schválenie." data-en="Forward an e-mail with results here or send a photo from your phone, from the address you sign in with. The attachments go unchanged into the patient folder and are processed automatically; you get a short receipt. Attachments from other addresses wait for your approval.">Prepošlite sem e-mail s výsledkami alebo pošlite fotku z mobilu, zo svojej adresy, ktorou sa prihlasujete. Prílohy pôjdu bez zmeny do priečinka pacienta a spracujú sa automaticky; dostanete krátke potvrdenie. Prílohy z iných adries čakajú na vaše schválenie.</p>
  <div class="inbound-row">
  <code id="inbound-address" class="inbound-address"></code>
  <div class="inbound-actions">
- <button type="button" class="copy-btn" id="inbound-copy-btn" data-action="copyInboundAddress" data-sk="Kopírovať" data-en="Copy">Kopírovať</button>
- <button type="button" class="copy-btn" id="inbound-vcard-btn" data-action="downloadInboundVcard" data-sk="Pridať do kontaktov (vCard)" data-en="Add to contacts (vCard)">Pridať do kontaktov (vCard)</button>
- <button type="button" class="copy-btn" id="inbound-rotate-btn" data-action="rotateInboundAddress" data-sk="Vytvoriť novú adresu" data-en="Create a new address">Vytvoriť novú adresu</button>
+ <button type="button" class="btn" id="inbound-copy-btn" data-action="copyInboundAddress" data-sk="Kopírovať" data-en="Copy">Kopírovať</button>
+ <button type="button" class="btn" id="inbound-vcard-btn" data-action="downloadInboundVcard" data-sk="Pridať do kontaktov (vCard)" data-en="Add to contacts (vCard)">Pridať do kontaktov (vCard)</button>
+ <button type="button" class="btn" id="inbound-rotate-btn" data-armable data-action="rotateInboundAddress" data-sk="Vytvoriť novú adresu" data-en="Create a new address">Vytvoriť novú adresu</button>
  </div>
  </div>
+ <ul class="note-list">
  <!-- #1645 U-053: Slovak pages explain the oncofiles.com domain once (empty, so hidden, in English) -->
- <p class="inbound-terms inbound-brand-note" data-sk="Adresa končí na oncofiles.com: Oncofiles je anglický názov Zdravomatu." data-en="">Adresa končí na oncofiles.com: Oncofiles je anglický názov Zdravomatu.</p>
- <p class="inbound-terms"><span data-sk="Poslaním dokumentov na túto adresu súhlasíte s" data-en="By sending documents to this address you agree to the">Poslaním dokumentov na túto adresu súhlasíte s</span> <a href="/sk/terms" data-sk-href="/sk/terms" data-en-href="/terms" target="_blank" rel="noopener" data-sk="podmienkami používania" data-en="terms of service">podmienkami používania</a>. <span data-sk="Adresou sa dokumenty dajú len poslať, nikdy nie čítať." data-en="The address can only send documents, never read them.">Adresou sa dokumenty dajú len poslať, nikdy nie čítať.</span></p>
- <p class="inbound-terms inbound-bcc-note" data-sk="Adresu dajte do poľa Komu (alebo Kópia). Ako skrytá kópia (Bcc) to nefunguje." data-en="Put the address in To (or Cc). It does not work as a blind copy (Bcc).">Adresu dajte do poľa Komu (alebo Kópia). Ako skrytá kópia (Bcc) to nefunguje.</p>
- <p class="inbound-terms inbound-share-note" data-sk="Adresa obsahuje časť vašej Gmail adresy, zdieľajte ju len v rodine a s ošetrujúcim tímom." data-en="The address contains part of your Gmail address; share it only within the family and the care team.">Adresa obsahuje časť vašej Gmail adresy, zdieľajte ju len v rodine a s ošetrujúcim tímom.</p>
+ <li class="inbound-terms inbound-brand-note" data-sk="Adresa končí na oncofiles.com: Oncofiles je anglický názov Zdravomatu." data-en="">Adresa končí na oncofiles.com: Oncofiles je anglický názov Zdravomatu.</li>
+ <li class="inbound-terms"><span data-sk="Poslaním dokumentov na túto adresu súhlasíte s" data-en="By sending documents to this address you agree to the">Poslaním dokumentov na túto adresu súhlasíte s</span> <a href="/sk/terms" data-sk-href="/sk/terms" data-en-href="/terms" target="_blank" rel="noopener" data-sk="podmienkami používania" data-en="terms of service">podmienkami používania</a>. <span data-sk="Adresou sa dokumenty dajú len poslať, nikdy nie čítať." data-en="The address can only send documents, never read them.">Adresou sa dokumenty dajú len poslať, nikdy nie čítať.</span></li>
+ <li class="inbound-terms inbound-bcc-note" data-sk="Adresu dajte do poľa Komu (alebo Kópia). Ako skrytá kópia (Bcc) to nefunguje." data-en="Put the address in To (or Cc). It does not work as a blind copy (Bcc).">Adresu dajte do poľa Komu (alebo Kópia). Ako skrytá kópia (Bcc) to nefunguje.</li>
+ <li class="inbound-terms inbound-share-note" data-sk="Adresa obsahuje časť vašej Gmail adresy, zdieľajte ju len v rodine a s ošetrujúcim tímom." data-en="The address contains part of your Gmail address; share it only within the family and the care team.">Adresa obsahuje časť vašej Gmail adresy, zdieľajte ju len v rodine a s ošetrujúcim tímom.</li>
+ </ul>
  <p id="inbound-status" class="inbound-status" role="status" hidden></p>
+ </div>
+ </details>
  </section>
  <!-- the quarantine card sits here while only its trash is left (placeQuarantineCard) -->
  <div id="quarantine-trash-slot"></div>
  <!-- #1318: data sources (Drive, Gmail, Calendar; the patient's own caregiver only) -->
  <section class="panel sources-card" id="sources-card" hidden aria-labelledby="sources-title">
- <div class="section-head">
- <h2 id="sources-title" data-sk="Zdroje dát" data-en="Data sources">Zdroje dát</h2>
- <button type="button" class="copy-btn" id="sources-reload-btn" data-action="loadSources" data-sk="Obnoviť" data-en="Refresh">Obnoviť</button>
- </div>
+ <details>
+ <summary><h3 id="sources-title" data-sk="Zdroje dát" data-en="Data sources">Zdroje dát</h3><span class="set-state"></span></summary>
+ <div class="set-body">
  <p class="section-lead" id="sources-lead" data-sk="Odkiaľ Zdravomat berie vaše dokumenty. Všetko spracúvame na našom serveri bez cloudovej AI." data-en="Where Oncofiles takes your documents from. Everything is processed on our server without a cloud AI.">Odkiaľ Zdravomat berie vaše dokumenty. Všetko spracúvame na našom serveri bez cloudovej AI.</p>
  <ul id="sources-list" class="sources-list"></ul>
  <div id="sources-consent" class="sources-consent" role="group" aria-labelledby="sources-consent-title" hidden>
  <h3 id="sources-consent-title" class="sources-consent-title" data-sk="Skôr než vás pošleme na Google" data-en="Before we send you to Google">Skôr než vás pošleme na Google</h3>
  <p id="sources-consent-text" class="sources-consent-text"></p>
  <p id="sources-consent-google" class="inbound-terms"></p>
- <div class="members-ai">
- <input type="checkbox" id="sources-consent-check" data-change="sourceConsentChecked|@this">
- <label for="sources-consent-check" data-sk="Súhlasím, aby Zdravomat čítal tento zdroj takto." data-en="I agree that Oncofiles reads this source this way.">Súhlasím, aby Zdravomat čítal tento zdroj takto.</label>
- </div>
+ <label class="check"><input type="checkbox" id="sources-consent-check" data-change="sourceConsentChecked|@this"> <span data-sk="Súhlasím, aby Zdravomat čítal tento zdroj takto." data-en="I agree that Oncofiles reads this source this way.">Súhlasím, aby Zdravomat čítal tento zdroj takto.</span></label>
  <div class="inbound-actions">
- <button type="button" class="btn-primary btn-small" id="sources-consent-go" data-action="sourceConsentContinue" disabled data-sk="Pokračovať na Google" data-en="Continue to Google">Pokračovať na Google</button>
- <button type="button" class="copy-btn" data-action="sourceConsentCancel" data-sk="Zrušiť" data-en="Cancel">Zrušiť</button>
+ <button type="button" class="btn btn-primary" id="sources-consent-go" data-action="sourceConsentContinue" disabled data-sk="Pokračovať na Google" data-en="Continue to Google">Pokračovať na Google</button>
+ <button type="button" class="btn" data-action="sourceConsentCancel" data-sk="Zrušiť" data-en="Cancel">Zrušiť</button>
  </div>
  </div>
  <p class="inbound-terms" id="sources-stop-note" hidden data-sk="Ak čítanie zastavíte, dokumenty a návštevy, ktoré už sú v Zdravomate, zostanú. Ak ich chcete vymazať, napíšte nám. Prístup aplikácie zrušíte aj v nastaveniach svojho účtu Google." data-en="If you stop reading, the documents and visits already in Oncofiles stay. If you want them deleted, write to us. You can also remove the app's access in your Google Account settings.">Ak čítanie zastavíte, dokumenty a návštevy, ktoré už sú v Zdravomate, zostanú. Ak ich chcete vymazať, napíšte nám. Prístup aplikácie zrušíte aj v nastaveniach svojho účtu Google.</p>
+ <div class="inbound-actions">
+ <button type="button" class="btn" id="sources-reload-btn" data-action="loadSources" data-sk="Obnoviť" data-en="Refresh">Obnoviť</button>
+ </div>
  <p id="sources-status" class="inbound-status" role="status" hidden></p>
+ </div>
+ </details>
  </section>
  <!-- #1305: Apple Health (the caregiver only; hidden until the server enables it) -->
  <section class="panel apple-health-card" id="apple-health-card" hidden aria-labelledby="apple-health-title">
- <div class="section-head">
- <h2 id="apple-health-title" data-sk="Apple Health" data-en="Apple Health">Apple Health</h2>
- </div>
+ <details>
+ <summary><h3 id="apple-health-title" data-sk="Apple Health" data-en="Apple Health">Apple Health</h3><span class="set-state"></span></summary>
+ <div class="set-body">
  <p class="section-lead" data-sk="Hodnoty z iPhonu a hodiniek (hmotnosť, tlak, teplota, pokojový pulz, HRV, saturácia, kroky, aktívna energia, spánok) sa uložia ako merania zariadenia, po dňoch, nie ako dokumenty. Nič z toho nejde do Google Drive ani do cloudovej AI. Uložené merania zostanú, aj keď zdroj odpojíte." data-en="Values from an iPhone and a watch (weight, blood pressure, temperature, resting heart rate, HRV, oxygen saturation, steps, active energy, sleep) are stored as device measurements, per day, not as documents. None of it goes to Google Drive or to a cloud AI. Stored measurements stay when you disconnect the source.">Hodnoty z iPhonu a hodiniek (hmotnosť, tlak, teplota, pokojový pulz, HRV, saturácia, kroky, aktívna energia, spánok) sa uložia ako merania zariadenia, po dňoch, nie ako dokumenty. Nič z toho nejde do Google Drive ani do cloudovej AI. Uložené merania zostanú, aj keď zdroj odpojíte.</p>
  <p id="ah-state" class="inbound-terms" role="status"></p>
- <div class="members-ai">
- <input type="checkbox" id="ah-enabled" data-change="saveAppleHealthSettings">
- <label for="ah-enabled" data-sk="Prijímať údaje z Apple Health" data-en="Accept data from Apple Health">Prijímať údaje z Apple Health</label>
- </div>
+ <label class="check"><input type="checkbox" id="ah-enabled" data-change="saveAppleHealthSettings"> <span data-sk="Prijímať údaje z Apple Health" data-en="Accept data from Apple Health">Prijímať údaje z Apple Health</span></label>
  <!-- one switch: everything below exists only while it is on -->
  <div id="ah-on" hidden>
  <p id="ah-ask" class="inbound-terms" hidden data-sk="Pýtajte sa na ne v chate, napríklad: Ako sa menila hmotnosť za posledný mesiac?" data-en="Ask about them in the chat, for example: How has the weight changed over the last month?">Pýtajte sa na ne v chate, napríklad: Ako sa menila hmotnosť za posledný mesiac?</p>
@@ -449,14 +452,14 @@
  <div id="ah-metrics" class="ah-metric-list"></div>
  </fieldset>
  <div class="inbound-actions">
- <button type="button" class="copy-btn" id="ah-token-btn" data-action="createAppleHealthToken" data-sk="Vytvoriť token pre telefón" data-en="Create a token for the phone">Vytvoriť token pre telefón</button>
- <button type="button" class="copy-btn" id="ah-upload-btn" data-action="uploadAppleHealthExport" data-sk="Nahrať export z aplikácie Zdravie (Apple Health)" data-en="Upload the Apple Health export">Nahrať export z aplikácie Zdravie (Apple Health)</button>
- <button type="button" class="copy-btn" id="ah-disconnect-btn" data-action="disconnectAppleHealth" data-sk="Odpojiť" data-en="Disconnect">Odpojiť</button>
+ <button type="button" class="btn" id="ah-token-btn" data-action="createAppleHealthToken" data-sk="Vytvoriť token pre telefón" data-en="Create a token for the phone">Vytvoriť token pre telefón</button>
+ <button type="button" class="btn" id="ah-upload-btn" data-action="uploadAppleHealthExport" data-sk="Nahrať export z aplikácie Zdravie (Apple Health)" data-en="Upload the Apple Health export">Nahrať export z aplikácie Zdravie (Apple Health)</button>
+ <button type="button" class="btn" id="ah-disconnect-btn" data-armable data-action="disconnectAppleHealth" data-sk="Odpojiť" data-en="Disconnect">Odpojiť</button>
  <input type="file" id="ah-file" accept=".zip,.xml,application/zip,text/xml,application/xml" hidden data-change="sendAppleHealthExport|@this">
  </div>
  <div id="ah-token-new" class="inbound-row" hidden>
  <code id="ah-token-value" class="inbound-address"></code>
- <div class="inbound-actions"><button type="button" class="copy-btn" data-action="copyAppleHealthToken" data-sk="Kopírovať" data-en="Copy">Kopírovať</button></div>
+ <div class="inbound-actions"><button type="button" class="btn" data-action="copyAppleHealthToken" data-sk="Kopírovať" data-en="Copy">Kopírovať</button></div>
  </div>
  <p id="ah-token-note" class="inbound-terms" hidden data-sk="Token sa zobrazí len teraz; uložený je len jeho odtlačok. Nový token zruší predchádzajúci." data-en="The token is shown only now; only its fingerprint is stored. A new token cancels the previous one.">Token sa zobrazí len teraz; uložený je len jeho odtlačok. Nový token zruší predchádzajúci.</p>
  <details class="ah-setup">
@@ -473,108 +476,129 @@
  </details>
  </div>
  <p id="ah-status" class="inbound-status" role="status" hidden></p>
+ </div>
+ </details>
  </section>
  <!-- #1306: Withings (personal use only: shown only for patients the server lists; never in the demo) -->
  <!--app-only-->
  <section class="panel withings-card" id="withings-card" hidden aria-labelledby="withings-title">
- <div class="section-head">
- <h2 id="withings-title" data-sk="Withings" data-en="Withings">Withings</h2>
- </div>
+ <details>
+ <summary><h3 id="withings-title" data-sk="Withings" data-en="Withings">Withings</h3><span class="set-state"></span></summary>
+ <div class="set-body">
  <p class="section-lead" data-sk="Merania z vášho účtu Withings (hmotnosť, tlak, teplota, saturácia, kroky, aktívna energia, spánok) sa sťahujú niekoľkokrát denne a uložia ako merania zariadenia, nie ako dokumenty. Uložené merania zostanú, aj keď účet odpojíte." data-en="Measurements from your Withings account (weight, blood pressure, temperature, oxygen saturation, steps, active energy, sleep) are fetched a few times a day and stored as device measurements, not as documents. Stored measurements stay when you disconnect the account.">Merania z vášho účtu Withings (hmotnosť, tlak, teplota, saturácia, kroky, aktívna energia, spánok) sa sťahujú niekoľkokrát denne a uložia ako merania zariadenia, nie ako dokumenty. Uložené merania zostanú, aj keď účet odpojíte.</p>
  <p id="withings-state" class="inbound-terms" role="status"></p>
  <div class="inbound-actions">
- <button type="button" class="copy-btn" id="withings-connect-btn" data-action="connectWithings" data-sk="Pripojiť Withings" data-en="Connect Withings">Pripojiť Withings</button>
- <button type="button" class="copy-btn" id="withings-disconnect-btn" data-action="disconnectWithings" data-sk="Odpojiť" data-en="Disconnect">Odpojiť</button>
+ <button type="button" class="btn" id="withings-connect-btn" data-action="connectWithings" data-sk="Pripojiť Withings" data-en="Connect Withings">Pripojiť Withings</button>
+ <button type="button" class="btn" id="withings-disconnect-btn" data-armable data-action="disconnectWithings" data-sk="Odpojiť" data-en="Disconnect">Odpojiť</button>
  </div>
  <p class="inbound-terms" data-sk="Prístup aplikácie môžete zrušiť aj vo svojom účte Withings." data-en="You can also remove the app's access in your Withings account.">Prístup aplikácie môžete zrušiť aj vo svojom účte Withings.</p>
  <p id="withings-status" class="inbound-status" role="status" hidden></p>
+ </div>
+ </details>
  </section>
  <!--/app-only-->
  <!-- #1557: whose record this is (the caregiver only); assistants write only into a record that says it -->
  <section class="panel members-card" id="record-card" hidden aria-labelledby="record-title">
- <div class="section-head">
- <h2 id="record-title" data-sk="Komu patria tieto záznamy" data-en="Whose records these are">Komu patria tieto záznamy</h2>
- </div>
+ <details>
+ <summary><h3 id="record-title" data-sk="Komu patria tieto záznamy" data-en="Whose records these are">Komu patria tieto záznamy</h3><span class="set-state"></span></summary>
+ <div class="set-body">
  <p class="section-lead" id="record-lead" data-sk="Vyberte, komu tieto záznamy patria. Až potom do nich môže váš AI asistent niečo zapísať. Asistent vidí len označenie a referenciu záznamu, nikdy nie meno." data-en="Choose whose records these are. Only then can your AI assistant save anything into them. The assistant sees only the label and the record reference, never the name.">Vyberte, komu tieto záznamy patria. Až potom do nich môže váš AI asistent niečo zapísať. Asistent vidí len označenie a referenciu záznamu, nikdy nie meno.</p>
- <div class="members-invite">
- <label for="record-subject" class="sr-only" data-sk="Komu patria" data-en="Whose they are">Komu patria</label>
- <select id="record-subject" class="members-lang"></select>
- <label for="record-label" class="sr-only" data-sk="Označenie" data-en="Label">Označenie</label>
- <input type="text" id="record-label" class="members-email" autocomplete="off" maxlength="40" placeholder="napr. Mamine záznamy" data-sk-placeholder="napr. Mamine záznamy" data-en-placeholder="e.g. Mum's records">
- <button type="button" class="copy-btn" id="record-save-btn" data-action="saveRecordSubject" data-sk="Uložiť" data-en="Save">Uložiť</button>
+ <div class="form-row">
+ <div class="field">
+ <label for="record-subject" data-sk="Komu patria" data-en="Whose they are">Komu patria</label>
+ <select id="record-subject"></select>
+ </div>
+ <div class="field is-wide">
+ <label for="record-label" data-sk="Označenie" data-en="Label">Označenie</label>
+ <input type="text" id="record-label" autocomplete="off" maxlength="40" placeholder="napr. Mamine záznamy" data-sk-placeholder="napr. Mamine záznamy" data-en-placeholder="e.g. Mum's records">
+ </div>
+ <button type="button" class="btn" id="record-save-btn" data-action="saveRecordSubject" data-sk="Uložiť" data-en="Save">Uložiť</button>
  </div>
  <p class="inbound-terms" id="record-unknown-note" data-sk="Kým nenastavíte, komu záznam patrí, asistent doň nič nezapíše." data-en="Until you set whose record this is, no assistant can save into it.">Kým nenastavíte, komu záznam patrí, asistent doň nič nezapíše.</p>
  <p id="record-status" class="inbound-status" role="status" hidden></p>
+ </div>
+ </details>
  </section>
  <!-- #1173: people with read-only access (the caregiver only; hidden while sharing is off) -->
  <section class="panel members-card" id="members-card" hidden aria-labelledby="members-title">
- <div class="section-head">
- <h2 id="members-title" data-sk="Ľudia s prístupom" data-en="People with access">Ľudia s prístupom</h2>
- </div>
+ <details>
+ <summary><h3 id="members-title" data-sk="Ľudia s prístupom" data-en="People with access">Ľudia s prístupom</h3><span class="set-state"></span></summary>
+ <div class="set-body">
  <p id="members-lead" class="section-lead" data-sk="Prístup len na čítanie pre člena rodiny. Dostane od nás e-mail bez vášho mena aj mena pacienta (povedzte mu, že príde), prihlási sa cez Google s touto adresou a pozvánku prijme. Prístup môžete kedykoľvek zrušiť. Lekárovi radšej vytlačte prehľad pred návštevou (alebo mu pošlite odkaz len na čítanie nižšie, ak sa zobrazuje)." data-en="Read-only access for a family member. They get an e-mail from us without your name or the patient's (tell them it is coming), sign in with Google using that address and accept the invitation. You can revoke access at any time. For a doctor, use the printed visit brief (or a read-only link below, when shown)."></p>
- <div class="members-invite">
- <label for="member-email" class="sr-only" data-sk="E-mail osoby" data-en="E-mail of the person">E-mail osoby</label>
- <input type="email" id="member-email" class="members-email" autocomplete="off" placeholder="meno@example.com" data-sk-placeholder="meno@example.com" data-en-placeholder="name@example.com" maxlength="254">
- <label for="member-lang" class="members-lang-label" data-sk="Jazyk e-mailu" data-en="Language of the e-mail">Jazyk e-mailu</label>
- <select id="member-lang" class="members-lang" data-change="pickMemberLang|@this">
+ <div class="form-row">
+ <div class="field is-wide">
+ <label for="member-email" data-sk="E-mail osoby" data-en="E-mail of the person">E-mail osoby</label>
+ <input type="email" id="member-email" autocomplete="off" placeholder="meno@example.com" data-sk-placeholder="meno@example.com" data-en-placeholder="name@example.com" maxlength="254">
+ </div>
+ <div class="field">
+ <label for="member-lang" data-sk="Jazyk e-mailu" data-en="Language of the e-mail">Jazyk e-mailu</label>
+ <select id="member-lang" data-change="pickMemberLang|@this">
  <option value="sk">Slovensky</option>
  <option value="en">English</option>
  </select>
- <button type="button" class="copy-btn" id="member-invite-btn" data-action="inviteMember" data-sk="Poslať pozvánku" data-en="Send invitation"></button>
+ </div>
+ <button type="button" class="btn" id="member-invite-btn" data-action="inviteMember" data-sk="Poslať pozvánku" data-en="Send invitation"></button>
  </div>
  <!-- #1217: the viewer's own AI assistant over MCP, off unless the owner allows it -->
- <div class="members-ai">
- <input type="checkbox" id="member-ai-connector">
- <label for="member-ai-connector" data-sk="Povoliť aj pripojenie vlastného AI asistenta (napríklad Claude)" data-en="Also allow connecting their own AI assistant (for example Claude)">Povoliť aj pripojenie vlastného AI asistenta (napríklad Claude)</label>
+ <label class="check"><input type="checkbox" id="member-ai-connector"> <span data-sk="Povoliť aj pripojenie vlastného AI asistenta (napríklad Claude)" data-en="Also allow connecting their own AI assistant (for example Claude)">Povoliť aj pripojenie vlastného AI asistenta (napríklad Claude)</span></label>
  <p class="members-ai-note" id="member-ai-note" data-sk="Bez tohto povolenia vidí táto osoba záznamy len v Zdravomate. S ním si môže pripojiť vlastného AI asistenta a text dokumentov potom odchádza do jej AI účtu (nie do vášho), kde platia pravidlá toho poskytovateľa. Môžete to kedykoľvek vypnúť." data-en="Without this, the person sees the records only in Oncofiles. With it, they can connect their own AI assistant, and the text of the documents then goes to their AI account (not yours), under that provider's rules. You can switch it off at any time.">Bez tohto povolenia vidí táto osoba záznamy len v Zdravomate. S ním si môže pripojiť vlastného AI asistenta a text dokumentov potom odchádza do jej AI účtu (nie do vášho), kde platia pravidlá toho poskytovateľa. Môžete to kedykoľvek vypnúť.</p>
- </div>
  <div id="members-list" class="members-list"></div>
  <p id="members-status" class="inbound-status" role="status" hidden></p>
  <!-- #1173 slice B: public read-only links (hidden while the server has them off) -->
  <details id="links-block" class="links-block" hidden>
  <summary><h3 data-sk="Odkazy, ktoré otvorí každý, kto ich má (napríklad lekár)" data-en="Links anyone with the link can open (for example for a doctor)">Odkazy, ktoré otvorí každý, kto ich má (napríklad lekár)</h3></summary>
  <p class="section-lead" data-sk="Odkaz ukáže zoznam dokumentov, časovú os a posledné hodnoty bez prihlásenia. Kto ho má, môže záznamy čítať: zdieľajte ho len s ľuďmi, ktorým dôverujete. Môžete ho kedykoľvek zrušiť." data-en="A link shows the document list, the timeline and the latest values without signing in. Whoever has it can read the records: share it only with people you trust. You can revoke it at any time.">Odkaz ukáže zoznam dokumentov, časovú os a posledné hodnoty bez prihlásenia. Kto ho má, môže záznamy čítať: zdieľajte ho len s ľuďmi, ktorým dôverujete. Môžete ho kedykoľvek zrušiť.</p>
- <div class="members-invite">
- <label for="link-label" class="sr-only" data-sk="Označenie odkazu" data-en="Label of the link">Označenie odkazu</label>
- <input type="text" id="link-label" class="members-email" autocomplete="off" maxlength="40" placeholder="onkológ" data-sk-placeholder="onkológ" data-en-placeholder="oncologist">
- <label for="link-expiry" class="sr-only" data-sk="Platnosť" data-en="Valid for">Platnosť</label>
- <select id="link-expiry" class="members-lang">
+ <div class="form-row">
+ <div class="field is-wide">
+ <label for="link-label" data-sk="Označenie odkazu" data-en="Label of the link">Označenie odkazu</label>
+ <input type="text" id="link-label" autocomplete="off" maxlength="40" placeholder="onkológ" data-sk-placeholder="onkológ" data-en-placeholder="oncologist">
+ </div>
+ <div class="field">
+ <label for="link-expiry" data-sk="Platnosť" data-en="Valid for">Platnosť</label>
+ <select id="link-expiry">
  <option value="7" data-sk="7 dní" data-en="7 days">7 dní</option>
  <option value="30" data-sk="30 dní" data-en="30 days">30 dní</option>
  <option value="90" data-sk="90 dní" data-en="90 days">90 dní</option>
  </select>
- <button type="button" class="copy-btn" id="link-create-btn" data-action="createPublicLink" data-sk="Vytvoriť odkaz" data-en="Create link">Vytvoriť odkaz</button>
+ </div>
+ <button type="button" class="btn" id="link-create-btn" data-action="createPublicLink" data-sk="Vytvoriť odkaz" data-en="Create link">Vytvoriť odkaz</button>
  </div>
  <p class="inbound-terms" data-sk="Odkaz platí najviac 90 dní. Platný odkaz môžete predĺžiť." data-en="A link works for at most 90 days. You can renew a link that is still valid.">Odkaz platí najviac 90 dní. Platný odkaz môžete predĺžiť.</p>
  <div id="link-new" class="inbound-row" hidden>
  <code id="link-new-url" class="inbound-address"></code>
- <div class="inbound-actions"><button type="button" class="copy-btn" data-action="copyPublicLink" data-sk="Kopírovať" data-en="Copy">Kopírovať</button></div>
+ <div class="inbound-actions"><button type="button" class="btn" data-action="copyPublicLink" data-sk="Kopírovať" data-en="Copy">Kopírovať</button></div>
  </div>
  <p id="link-new-note" class="inbound-terms" hidden data-sk="Odkaz sa zobrazí len teraz; uložený je len jeho odtlačok." data-en="The link is shown only now; only its fingerprint is stored.">Odkaz sa zobrazí len teraz; uložený je len jeho odtlačok.</p>
  <div id="links-list" class="members-list"></div>
  </details>
+ </div>
+ </details>
  </section>
  <!-- #1386: Apps and keys (owner only; hidden while the server has builder keys off) -->
  <section class="panel members-card" id="keys-card" hidden aria-labelledby="keys-title">
- <div class="section-head">
- <h2 id="keys-title" data-sk="Aplikácie a kľúče" data-en="Apps and keys">Aplikácie a kľúče</h2>
- </div>
+ <details>
+ <summary><h3 id="keys-title" data-sk="Aplikácie a kľúče" data-en="Apps and keys">Aplikácie a kľúče</h3><span class="set-state"></span></summary>
+ <div class="set-body">
  <p class="section-lead" data-sk="Kľúč aplikácie dovolí vášmu vlastnému skriptu alebo aplikácii (napríklad Claude Code) čítať záznamy tohto pacienta cez MCP, len na čítanie. Kľúč nikdy nič nepotvrdí ani nezmení. Kto ho má, môže záznamy čítať: nevkladajte ho do zdieľaného artefaktu ani do kódu na internete." data-en="An app key lets your own script or app (for example Claude Code) read this patient's records over MCP, read-only. A key never confirms or changes anything. Whoever has it can read the records: never put it into a shared artifact or into code on the internet.">Kľúč aplikácie dovolí vášmu vlastnému skriptu alebo aplikácii (napríklad Claude Code) čítať záznamy tohto pacienta cez MCP, len na čítanie. Kľúč nikdy nič nepotvrdí ani nezmení. Kto ho má, môže záznamy čítať: nevkladajte ho do zdieľaného artefaktu ani do kódu na internete.</p>
- <div class="members-invite">
- <label for="key-label" class="sr-only" data-sk="Označenie kľúča" data-en="Label of the key">Označenie kľúča</label>
- <input type="text" id="key-label" class="members-email" autocomplete="off" maxlength="40" placeholder="skript na notebooku" data-sk-placeholder="skript na notebooku" data-en-placeholder="laptop script">
- <label for="key-expiry" class="sr-only" data-sk="Platnosť" data-en="Valid for">Platnosť</label>
- <select id="key-expiry" class="members-lang">
+ <div class="form-row">
+ <div class="field is-wide">
+ <label for="key-label" data-sk="Označenie kľúča" data-en="Label of the key">Označenie kľúča</label>
+ <input type="text" id="key-label" autocomplete="off" maxlength="40" placeholder="skript na notebooku" data-sk-placeholder="skript na notebooku" data-en-placeholder="laptop script">
+ </div>
+ <div class="field">
+ <label for="key-expiry" data-sk="Platnosť" data-en="Valid for">Platnosť</label>
+ <select id="key-expiry">
  <option value="7" data-sk="7 dní" data-en="7 days">7 dní</option>
  <option value="30" selected data-sk="30 dní" data-en="30 days">30 dní</option>
  <option value="90" data-sk="90 dní" data-en="90 days">90 dní</option>
  </select>
- <button type="button" class="copy-btn" id="key-create-btn" data-action="createBuilderKey" data-sk="Vytvoriť kľúč (len na čítanie)" data-en="Create key (read-only)">Vytvoriť kľúč (len na čítanie)</button>
+ </div>
+ <button type="button" class="btn" id="key-create-btn" data-action="createBuilderKey" data-sk="Vytvoriť kľúč (len na čítanie)" data-en="Create key (read-only)">Vytvoriť kľúč (len na čítanie)</button>
  </div>
  <p class="inbound-terms" data-sk="Kľúč platí najviac 90 dní a len pre tohto pacienta." data-en="A key works for at most 90 days and only for this patient.">Kľúč platí najviac 90 dní a len pre tohto pacienta.</p>
  <div id="key-new" class="inbound-row" hidden>
  <code id="key-new-value" class="inbound-address"></code>
- <div class="inbound-actions"><button type="button" class="copy-btn" data-action="copyBuilderKey" data-sk="Kopírovať" data-en="Copy">Kopírovať</button></div>
+ <div class="inbound-actions"><button type="button" class="btn" data-action="copyBuilderKey" data-sk="Kopírovať" data-en="Copy">Kopírovať</button></div>
  </div>
  <p id="key-new-note" class="inbound-terms" hidden data-sk="Kľúč sa zobrazí len teraz; uložený je len jeho odtlačok." data-en="The key is shown only now; only its fingerprint is stored.">Kľúč sa zobrazí len teraz; uložený je len jeho odtlačok.</p>
  <div id="keys-list" class="members-list"></div>
@@ -584,53 +608,65 @@
  <div id="legacy-tokens-list" class="members-list"></div>
  </div>
  <p id="keys-status" class="inbound-status" role="status" hidden></p>
+ </div>
+ </details>
  </section>
  <!-- #1408: the builder's registered apps and artifacts (hidden while off or empty) -->
  <section class="panel artifacts-card" id="artifacts-card" hidden aria-labelledby="artifacts-title">
- <div class="section-head">
- <h2 id="artifacts-title" data-sk="Vaše aplikácie a artefakty" data-en="Your apps and artifacts">Vaše aplikácie a artefakty</h2>
- </div>
+ <details>
+ <summary><h3 id="artifacts-title" data-sk="Vaše aplikácie a artefakty" data-en="Your apps and artifacts">Vaše aplikácie a artefakty</h3><span class="set-state"></span></summary>
+ <div class="set-body">
  <p class="section-lead" data-sk="Nástroje, ktoré ste si s AI postavili nad týmito záznamami a zaregistrovali cez pripojenie. Prístup im dáva vždy vaše prihlásenie, nie tento zoznam." data-en="Tools you built with AI over these records and registered through your connection. Access always comes from your sign-in, never from this list.">Nástroje, ktoré ste si s AI postavili nad týmito záznamami a zaregistrovali cez pripojenie. Prístup im dáva vždy vaše prihlásenie, nie tento zoznam.</p>
  <ul id="artifacts-list" class="artifacts-list"></ul>
  <p id="artifacts-status" class="inbound-status" role="status" hidden></p>
+ </div>
+ </details>
  </section>
  <!-- #1562 / #1557: connected assistants of the signed-in ACCOUNT (not per patient); hidden in an admin's read-only view and for a viewer -->
  <section class="panel members-card assistants-card" id="assistants-card" hidden aria-labelledby="assistants-title">
- <div class="section-head">
- <h2 id="assistants-title" data-sk="Pripojení asistenti" data-en="Connected assistants">Pripojení asistenti</h2>
- </div>
+ <details>
+ <summary><h3 id="assistants-title" data-sk="Pripojení asistenti" data-en="Connected assistants">Pripojení asistenti</h3><span class="set-state"></span></summary>
+ <div class="set-body">
  <p class="section-lead" data-sk="AI asistenti (napríklad Claude alebo aplikácia vo vašom počítači), ktorým ste prihlásením povolili čítať vaše záznamy. Platí to pre celý váš účet, nielen pre tohto pacienta. Asistentovi, ktorého nepoznáte alebo už nepoužívate, prístup zrušte." data-en="AI assistants (for example Claude, or an app on your computer) that you allowed to read your records by signing in. This applies to your whole account, not only to this patient. Remove access for an assistant you do not recognise or no longer use.">AI asistenti (napríklad Claude alebo aplikácia vo vašom počítači), ktorým ste prihlásením povolili čítať vaše záznamy. Platí to pre celý váš účet, nielen pre tohto pacienta. Asistentovi, ktorého nepoznáte alebo už nepoužívate, prístup zrušte.</p>
  <div id="assistants-list" class="members-list"></div>
  <div class="inbound-actions" id="assistants-all-row" hidden>
- <button type="button" class="copy-btn assistant-revoke assistant-revoke-all" id="assistants-revoke-all-btn" data-arm-key="all" data-action="revokeAllAssistants|@this" data-sk="Zrušiť prístup všetkým" data-en="Remove access for all">Zrušiť prístup všetkým</button>
+ <button type="button" class="btn assistant-revoke assistant-revoke-all" id="assistants-revoke-all-btn" data-armable data-arm-key="all" data-action="revokeAllAssistants|@this" data-sk="Zrušiť prístup všetkým" data-en="Remove access for all">Zrušiť prístup všetkým</button>
  </div>
  <p class="inbound-terms assistants-orphan-note" data-sk="Odpojenie v Claude.ai tu prístup nezruší: zrušte ho aj tu." data-en="Disconnecting in Claude.ai does not remove access here: remove it here too.">Odpojenie v Claude.ai tu prístup nezruší: zrušte ho aj tu.</p>
  <p class="inbound-terms" data-sk="Názov v úvodzovkách si zadala sama aplikácia; Zdravomat ho neoveruje." data-en="The name in quotes was supplied by the app itself; Oncofiles does not check it.">Názov v úvodzovkách si zadala sama aplikácia; Zdravomat ho neoveruje.</p>
  <p id="assistants-status" class="inbound-status" role="status" hidden></p>
+ </div>
+ </details>
  </section>
  <!-- #856 data rights: where the export lives (its button is in the docs toolbar) and Drive disconnect (caregiver only) -->
  <section class="panel data-rights" id="data-rights-card" aria-labelledby="data-rights-title">
- <div class="section-head">
- <h2 id="data-rights-title" data-sk="Vaše údaje" data-en="Your data">Vaše údaje</h2>
- </div>
+ <details>
+ <summary><h3 id="data-rights-title" data-sk="Vaše údaje" data-en="Your data">Vaše údaje</h3><span class="set-state"></span></summary>
+ <div class="set-body">
  <p class="section-lead" data-sk="V ZIP súbore dostanete všetko, čo Zdravomat o pacientovi ukladá (súbory JSON). Pôvodné súbory sú vo vašom Google Drive a zostávajú tam." data-en="The ZIP holds everything Oncofiles stores about the patient (JSON files). Your original files are in your Google Drive and stay there.">V ZIP súbore dostanete všetko, čo Zdravomat o pacientovi ukladá (súbory JSON). Pôvodné súbory sú vo vašom Google Drive a zostávajú tam.</p>
  <div class="inbound-actions">
  <!-- #856: the one export button, the full ZIP (caregiver, or an admin for the selected patient); in /demo it only explains itself -->
- <button type="button" class="copy-btn" id="patient-export-btn" data-action="downloadPatientExport" data-sk="Stiahnuť všetky údaje (ZIP)" data-en="Download all data (ZIP)">Stiahnuť všetky údaje (ZIP)</button>
- <button type="button" class="copy-btn" id="drive-disconnect-btn" hidden data-action="disconnectDrive" data-sk="Odpojiť Google Drive" data-en="Disconnect Google Drive">Odpojiť Google Drive</button>
+ <button type="button" class="btn" id="patient-export-btn" data-action="downloadPatientExport" data-sk="Stiahnuť všetky údaje (ZIP)" data-en="Download all data (ZIP)">Stiahnuť všetky údaje (ZIP)</button>
+ <button type="button" class="btn" id="drive-disconnect-btn" data-armable hidden data-action="disconnectDrive" data-sk="Odpojiť Google Drive" data-en="Disconnect Google Drive">Odpojiť Google Drive</button>
  </div>
  <p class="inbound-terms" id="drive-disconnect-note" hidden data-sk="Odpojenie zruší prístup Zdravomatu k vášmu Google Drive a zastaví spracovanie. Súbory na Drive zostanú bez zmeny; dokumenty a údaje v Zdravomate zostanú, kým nepožiadate o vymazanie." data-en="Disconnecting ends Oncofiles' access to your Google Drive and stops processing. Your Drive files stay unchanged; documents and data in Oncofiles stay until you ask for deletion.">Odpojenie zruší prístup Zdravomatu k vášmu Google Drive a zastaví spracovanie. Súbory na Drive zostanú bez zmeny; dokumenty a údaje v Zdravomate zostanú, kým nepožiadate o vymazanie.</p>
  <p class="inbound-terms"><span data-sk="Vymazanie všetkých údajov o pacientovi: napíšte na" data-en="To delete all data about the patient, write to">Vymazanie všetkých údajov o pacientovi: napíšte na</span> <a href="mailto:podpora@zdravomat.sk" data-sk-href="mailto:podpora@zdravomat.sk" data-en-href="mailto:support@oncofiles.com" data-sk="podpora@zdravomat.sk" data-en="support@oncofiles.com">podpora@zdravomat.sk</a>. <span data-sk="Vybavíme do 30 dní." data-en="We handle it within 30 days.">Vybavíme do 30 dní.</span></p>
  <p class="inbound-terms"><a href="/sk/privacy#rights" data-sk-href="/sk/privacy#rights" data-en-href="/privacy#rights" target="_blank" rel="noopener" data-sk="Zásady ochrany súkromia: vaše práva" data-en="Privacy policy: your rights">Zásady ochrany súkromia: vaše práva</a></p>
  <p id="data-rights-status" class="inbound-status" role="status" hidden></p>
+ </div>
+ </details>
  </section>
  <!--app-only-->
  <!-- #1136 phase 2: the account's lifecycle e-mails (the reconnect-Drive mail is always sent) -->
  <section class="panel mail-card" id="mail-pref" hidden aria-labelledby="mail-pref-title">
- <div class="section-head">
- <h2 id="mail-pref-title" data-sk="E-maily od nás" data-en="E-mails from us">E-maily od nás</h2>
+ <details>
+ <summary><h3 id="mail-pref-title" data-sk="E-maily od nás" data-en="E-mails from us">E-maily od nás</h3><span class="set-state"></span></summary>
+ <div class="set-body">
+ <label class="check"><input type="checkbox" id="mail-pref-box" data-change="setLifecycleMails|@this"> <span data-sk="Posielať mi e-maily o spracovaní dokumentov (výzva na opätovné pripojenie Google Drive príde vždy)" data-en="Send me e-mails about document processing (the request to reconnect Google Drive always comes)">Posielať mi e-maily o spracovaní dokumentov (výzva na opätovné pripojenie Google Drive príde vždy)</span></label>
+ <label class="check"><input type="checkbox" id="tips-pref-box" data-change="setTipsPref|@this"> <span data-sk="Posielať mi tipy, ako Zdravomat využiť (najviac jeden týždenne, spolu päť)" data-en="Send me tips on using Oncofiles (at most one a week, five in all)">Posielať mi tipy, ako Zdravomat využiť (najviac jeden týždenne, spolu päť)</span></label>
+ <p id="mail-pref-status" class="inbound-status" role="status"></p>
  </div>
- <p class="foot-mail"><label><input type="checkbox" id="mail-pref-box" data-change="setLifecycleMails|@this"> <span data-sk="Posielať mi e-maily o spracovaní dokumentov (výzva na opätovné pripojenie Google Drive príde vždy)" data-en="Send me e-mails about document processing (the request to reconnect Google Drive always comes)">Posielať mi e-maily o spracovaní dokumentov (výzva na opätovné pripojenie Google Drive príde vždy)</span></label> <br><label><input type="checkbox" id="tips-pref-box" data-change="setTipsPref|@this"> <span data-sk="Posielať mi tipy, ako Zdravomat využiť (najviac jeden týždenne, spolu päť)" data-en="Send me tips on using Oncofiles (at most one a week, five in all)">Posielať mi tipy, ako Zdravomat využiť (najviac jeden týždenne, spolu päť)</span></label> <span id="mail-pref-status" class="foot-mail-status" role="status"></span></p>
+ </details>
  </section>
  <!--/app-only-->
  </div>
@@ -656,8 +692,8 @@
  <div class="ip-row" id="ip-gmail-row" hidden><span class="ip-label">Gmail</span><span class="ip-value"><span class="ip-status off" id="ip-gmail-dot"></span><span id="ip-gmail-text">–</span><span class="ip-sync-time" id="ip-gmail-sync"></span></span></div>
  <div class="ip-row" id="ip-cal-row" hidden><span class="ip-label" data-sk="Kalendár" data-en="Calendar">Kalendár</span><span class="ip-value"><span class="ip-status off" id="ip-cal-dot"></span><span id="ip-cal-text">–</span><span class="ip-sync-time" id="ip-cal-sync"></span></span></div>
  <div class="inbound-actions">
- <button type="button" class="copy-btn" id="ip-folder-btn" data-action="showGdriveSetup" data-sk="Zmeniť priečinok" data-en="Change folder">Zmeniť priečinok</button>
- <button type="button" class="copy-btn" id="ip-sync-btn" data-action="triggerManualSync" data-sk="Synchronizovať" data-en="Sync now">Synchronizovať</button>
+ <button type="button" class="btn" id="ip-folder-btn" data-action="showGdriveSetup" data-sk="Zmeniť priečinok" data-en="Change folder">Zmeniť priečinok</button>
+ <button type="button" class="btn" id="ip-sync-btn" data-action="triggerManualSync" data-sk="Synchronizovať" data-en="Sync now">Synchronizovať</button>
  </div>
  </div>
  </div>
@@ -677,25 +713,25 @@
  <button type="button" class="admin-head" data-action="toggleAdminPanel|reread|@this" aria-expanded="false" aria-controls="admin-body-reread"><span class="chevron" aria-hidden="true"></span><span data-sk="Overovanie a prepis dokumentov (re-OCR)" data-en="Verification and re-OCR">Overovanie a prepis dokumentov (re-OCR)</span></button>
  <div class="admin-body" id="admin-body-reread" hidden>
  <div id="reread-section">
- <p class="rr-banner" data-sk="Pred skutočným uložením (Uložiť overenie / Prepísať naostro) musí infra najprv urobiť čerstvý snapshot databázy. Server si navyše pred každým uložením urobí vlastnú overenú kópiu DB (bez nej úlohu odmietne). Skúšobný beh nič neukladá." data-en="Before a real store (Save verification / Re-OCR for real), infra must first take a fresh database snapshot. The server also makes its own verified DB copy before every store (and refuses the job without it). A dry run stores nothing.">Pred skutočným uložením (Uložiť overenie / Prepísať naostro) musí infra najprv urobiť čerstvý snapshot databázy. Server si navyše pred každým uložením urobí vlastnú overenú kópiu DB (bez nej úlohu odmietne). Skúšobný beh nič neukladá.</p>
+ <p class="notice notice-warn" data-sk="Pred skutočným uložením (Uložiť overenie / Prepísať naostro) musí infra najprv urobiť čerstvý snapshot databázy. Server si navyše pred každým uložením urobí vlastnú overenú kópiu DB (bez nej úlohu odmietne). Skúšobný beh nič neukladá." data-en="Before a real store (Save verification / Re-OCR for real), infra must first take a fresh database snapshot. The server also makes its own verified DB copy before every store (and refuses the job without it). A dry run stores nothing.">Pred skutočným uložením (Uložiť overenie / Prepísať naostro) musí infra najprv urobiť čerstvý snapshot databázy. Server si navyše pred každým uložením urobí vlastnú overenú kópiu DB (bez nej úlohu odmietne). Skúšobný beh nič neukladá.</p>
  <div class="rr-row">
  <label for="rr-patient" class="curated-ops-meta" data-sk="Pacient" data-en="Patient">Pacient</label>
- <select id="rr-patient" class="rr-select" data-change="rrSelectPatient|@value"></select>
+ <select id="rr-patient" data-change="rrSelectPatient|@value"></select>
  </div>
  <p class="curated-ops-note" id="rr-note"></p>
  <div id="rr-candidates" class="curated-ops-report"></div>
  <div class="curated-ops-actions rr-actions">
- <button type="button" id="rr-dry-btn" data-action="rrStart|reread|dry" data-sk="Skúšobne overiť" data-en="Verify (dry run)">Skúšobne overiť</button>
- <button type="button" id="rr-real-btn" data-action="rrStart|reread|real" data-sk="Uložiť overenie" data-en="Save verification">Uložiť overenie</button>
- <button type="button" id="rr-reocr-dry-btn" data-action="rrStart|reocr|dry" data-sk="Skúšobný prepis (re-OCR)" data-en="Re-OCR (dry run)">Skúšobný prepis (re-OCR)</button>
- <button type="button" id="rr-reocr-real-btn" data-action="rrStart|reocr|real" data-sk="Prepísať naostro (re-OCR)" data-en="Re-OCR for real">Prepísať naostro (re-OCR)</button>
+ <button type="button" class="btn" id="rr-dry-btn" data-action="rrStart|reread|dry" data-sk="Skúšobne overiť" data-en="Verify (dry run)">Skúšobne overiť</button>
+ <button type="button" class="btn" id="rr-real-btn" data-action="rrStart|reread|real" data-sk="Uložiť overenie" data-en="Save verification">Uložiť overenie</button>
+ <button type="button" class="btn" id="rr-reocr-dry-btn" data-action="rrStart|reocr|dry" data-sk="Skúšobný prepis (re-OCR)" data-en="Re-OCR (dry run)">Skúšobný prepis (re-OCR)</button>
+ <button type="button" class="btn" id="rr-reocr-real-btn" data-action="rrStart|reocr|real" data-sk="Prepísať naostro (re-OCR)" data-en="Re-OCR for real">Prepísať naostro (re-OCR)</button>
  </div>
- <div id="rr-confirm" class="rr-confirm" style="display:none">
+ <div id="rr-confirm" class="rr-confirm" hidden>
  <p id="rr-confirm-text" class="curated-ops-meta"></p>
- <input type="text" id="rr-confirm-input" class="rr-input" inputmode="numeric" autocomplete="off" data-input="rrConfirmCheck|@value" data-sk-placeholder="počet dokumentov" data-en-placeholder="number of documents">
+ <input type="text" id="rr-confirm-input" inputmode="numeric" autocomplete="off" data-input="rrConfirmCheck|@value" data-sk-placeholder="počet dokumentov" data-en-placeholder="number of documents">
  <div class="curated-ops-actions">
- <button type="button" id="rr-confirm-go" disabled data-action="rrConfirmGo" data-sk="Potvrdiť a uložiť" data-en="Confirm and store">Potvrdiť a uložiť</button>
- <button type="button" data-action="rrConfirmCancel" data-sk="Zrušiť" data-en="Cancel">Zrušiť</button>
+ <button type="button" class="btn" id="rr-confirm-go" disabled data-action="rrConfirmGo" data-sk="Potvrdiť a uložiť" data-en="Confirm and store">Potvrdiť a uložiť</button>
+ <button type="button" class="btn" data-action="rrConfirmCancel" data-sk="Zrušiť" data-en="Cancel">Zrušiť</button>
  </div>
  </div>
  <div id="rr-status" class="curated-ops-report"></div>
@@ -707,19 +743,19 @@
  <button type="button" class="admin-head" data-action="toggleAdminPanel|schedules|@this" aria-expanded="false" aria-controls="admin-body-schedules"><span class="chevron" aria-hidden="true"></span><span data-sk="Naplánované úlohy servera" data-en="Scheduled server jobs">Naplánované úlohy servera</span></button>
  <div class="admin-body" id="admin-body-schedules" hidden>
  <div id="schedules-section">
- <div id="sched-groups" style="display:flex;gap:0.5rem;margin-bottom:0.75rem;flex-wrap:wrap">
- <span class="pill active" data-sched-filter="all" data-sk="Všetko" data-en="All">Všetko</span>
- <span class="pill" data-sched-filter="curated" data-sk="Kurátorská slučka" data-en="Curated loop">Kurátorská slučka</span>
- <span class="pill" data-sched-filter="sync" data-sk="Synchronizácia" data-en="Sync">Synchronizácia</span>
- <span class="pill" data-sched-filter="pipeline" data-sk="Spracovanie" data-en="Pipeline">Spracovanie</span>
- <span class="pill" data-sched-filter="housekeeping" data-sk="Údržba dát" data-en="Housekeeping">Údržba dát</span>
- <span class="pill" data-sched-filter="infra" data-sk="Infraštruktúra" data-en="Infrastructure">Infraštruktúra</span>
+ <div id="sched-groups" class="seg" role="group" aria-label="Skupina úloh" data-sk-label="Skupina úloh" data-en-label="Job group">
+ <button type="button" class="seg-btn" data-sched-filter="all" aria-pressed="true" data-action="setSchedFilter|all" data-sk="Všetko" data-en="All">Všetko</button>
+ <button type="button" class="seg-btn" data-sched-filter="curated" aria-pressed="false" data-action="setSchedFilter|curated" data-sk="Kurátorská slučka" data-en="Curated loop">Kurátorská slučka</button>
+ <button type="button" class="seg-btn" data-sched-filter="sync" aria-pressed="false" data-action="setSchedFilter|sync" data-sk="Synchronizácia" data-en="Sync">Synchronizácia</button>
+ <button type="button" class="seg-btn" data-sched-filter="pipeline" aria-pressed="false" data-action="setSchedFilter|pipeline" data-sk="Spracovanie" data-en="Pipeline">Spracovanie</button>
+ <button type="button" class="seg-btn" data-sched-filter="housekeeping" aria-pressed="false" data-action="setSchedFilter|housekeeping" data-sk="Údržba dát" data-en="Housekeeping">Údržba dát</button>
+ <button type="button" class="seg-btn" data-sched-filter="infra" aria-pressed="false" data-action="setSchedFilter|infra" data-sk="Infraštruktúra" data-en="Infrastructure">Infraštruktúra</button>
  </div>
- <div id="sched-jobs" style="font-size:0.8125rem"></div>
+ <div id="sched-jobs"></div>
  <!-- Prompt stats by call type -->
- <div style="margin-top:1rem">
- <div class="section-label" data-sk="AI volania podľa typu" data-en="AI Calls by Type">AI Calls by Type</div>
- <div id="sched-prompt-stats" style="font-size:0.8125rem"></div>
+ <div id="sched-prompt-block" hidden>
+ <h3 data-sk="Volania AI podľa typu" data-en="AI calls by type">Volania AI podľa typu</h3>
+ <div id="sched-prompt-stats"></div>
  </div>
  </div>
  </div>
@@ -765,13 +801,17 @@
  <div class="admin-body" id="admin-body-ai" hidden>
  <p class="section-lead" data-sk="Volania lokálneho modelu na našom serveri podľa dňa, modelu, úlohy a pacienta. Len počty: volania, tokeny a sekundy modelu, nikdy text dokumentu ani otázky. Dnešné čísla, ktoré ešte neboli zapísané, sú zarátané z pamäte servera." data-en="Calls of the local model on our own server per day, model, job and patient. Counts only: calls, tokens and model seconds, never the text of a document or a question. Today's numbers not yet written are counted from server memory.">Volania lokálneho modelu na našom serveri podľa dňa, modelu, úlohy a pacienta. Len počty: volania, tokeny a sekundy modelu, nikdy text dokumentu ani otázky. Dnešné čísla, ktoré ešte neboli zapísané, sú zarátané z pamäte servera.</p>
  <div class="llm-usage-controls">
- <span class="llm-usage-control-label" data-sk="Obdobie:" data-en="Period:">Obdobie:</span>
- <button type="button" class="pill active" data-llm-days="30" aria-pressed="true" data-action="setLlmUsageDays|30" data-sk="30 dní" data-en="30 days">30 dní</button>
- <button type="button" class="pill" data-llm-days="90" aria-pressed="false" data-action="setLlmUsageDays|90" data-sk="90 dní" data-en="90 days">90 dní</button>
- <span class="llm-usage-control-label" data-sk="Skupina:" data-en="Group:">Skupina:</span>
- <button type="button" class="pill active" data-llm-group="caller" aria-pressed="true" data-action="setLlmUsageGroup|caller" data-sk="Úloha" data-en="Job">Úloha</button>
- <button type="button" class="pill" data-llm-group="model" aria-pressed="false" data-action="setLlmUsageGroup|model" data-sk="Model" data-en="Model">Model</button>
- <button type="button" class="pill" data-llm-group="patient" aria-pressed="false" data-action="setLlmUsageGroup|patient" data-sk="Pacient" data-en="Patient">Pacient</button>
+ <span class="llm-usage-control-label" id="llm-days-label" data-sk="Obdobie:" data-en="Period:">Obdobie:</span>
+ <div class="seg" role="group" aria-labelledby="llm-days-label">
+ <button type="button" class="seg-btn" data-llm-days="30" aria-pressed="true" data-action="setLlmUsageDays|30" data-sk="30 dní" data-en="30 days">30 dní</button>
+ <button type="button" class="seg-btn" data-llm-days="90" aria-pressed="false" data-action="setLlmUsageDays|90" data-sk="90 dní" data-en="90 days">90 dní</button>
+ </div>
+ <span class="llm-usage-control-label" id="llm-group-label" data-sk="Skupina:" data-en="Group:">Skupina:</span>
+ <div class="seg" role="group" aria-labelledby="llm-group-label">
+ <button type="button" class="seg-btn" data-llm-group="caller" aria-pressed="true" data-action="setLlmUsageGroup|caller" data-sk="Úloha" data-en="Job">Úloha</button>
+ <button type="button" class="seg-btn" data-llm-group="model" aria-pressed="false" data-action="setLlmUsageGroup|model" data-sk="Model" data-en="Model">Model</button>
+ <button type="button" class="seg-btn" data-llm-group="patient" aria-pressed="false" data-action="setLlmUsageGroup|patient" data-sk="Pacient" data-en="Patient">Pacient</button>
+ </div>
  </div>
  <p class="curated-ops-note" id="llm-usage-totals"></p>
  <p class="curated-ops-note" id="llm-usage-cloud" hidden></p>
@@ -782,6 +822,7 @@
  </section>
  <!--/admin-page-->
  <!--/app-only-->
+ </main>
 
  <footer>
  <p class="foot-disclaimer" data-sk="Údaje slúžia na orientáciu. Zdravomat nenahrádza lekára. Pred akýmkoľvek rozhodnutím o liečbe sa poraďte s ošetrujúcim lekárom." data-en="The information here is for orientation only. Oncofiles does not replace your doctor. Talk to your treating doctor before any treatment decision.">Údaje slúžia na orientáciu. Zdravomat nenahrádza lekára. Pred akýmkoľvek rozhodnutím o liečbe sa poraďte s ošetrujúcim lekárom.</p>
@@ -790,7 +831,7 @@
  <a href="/sk/privacy" data-sk-href="/sk/privacy" data-en-href="/privacy" data-sk="Ochrana osobných údajov" data-en="Privacy">Ochrana osobných údajov</a>
  <a href="https://github.com/peter-fusek/oncofiles" rel="noreferrer noopener">GitHub</a>
  <!--app-only-->
- <button type="button" class="foot-link" data-action="openBugReport" data-sk="Nahlásiť problém" data-en="Report a problem">Nahlásiť problém</button>
+ <button type="button" class="text-link" data-action="openBugReport" data-sk="Nahlásiť problém" data-en="Report a problem">Nahlásiť problém</button>
  <!--/app-only-->
  <a href="https://www.instarea.com" rel="noreferrer noopener" data-sk="Vytvorila spoločnosť Instarea" data-en="Built by Instarea">Vytvorila spoločnosť Instarea</a>
  </nav>
@@ -800,23 +841,29 @@
 
  <!--app-only-->
  <!-- Report a problem (opened from the "More" menu and the footer) -->
- <div id="bug-overlay" class="bug-overlay" role="dialog" aria-modal="true" aria-labelledby="bug-heading" style="display:none">
- <div class="bug-panel">
- <h3 id="bug-heading" data-sk="Nahlásiť problém" data-en="Report a problem">Nahlásiť problém</h3>
- <p style="color:var(--text-muted);font-size:0.8125rem;margin:0 0 1rem" data-sk="Snímky obrazovky a údaje zo stránky sa neposielajú – dashboard zobrazuje údaje pacienta." data-en="Screenshots and page data are not sent: the dashboard shows patient data.">Snímky obrazovky a údaje zo stránky sa neposielajú – dashboard zobrazuje údaje pacienta.</p>
- <div id="bug-paste-zone" hidden style="border:2px dashed var(--border-light);border-radius:8px;padding:1rem;text-align:center;margin-bottom:1rem;cursor:pointer;color:var(--text-muted);font-size:0.875rem" tabindex="0" data-sk="Vložte snímku (Ctrl+V) alebo nahrajte" data-en="Paste screenshot (Ctrl+V) or upload" data-html="1"><span data-sk="Vložte snímku (Ctrl+V) alebo " data-en="Paste screenshot (Ctrl+V) or ">Vložte snímku (Ctrl+V) alebo </span><label style="color:var(--accent);cursor:pointer;text-decoration:underline" data-sk="nahrajte" data-en="upload">nahrajte<input id="bug-file" type="file" accept="image/*" style="display:none"></label></div>
- <img id="bug-screenshot" hidden style="width:100%;border-radius:6px;border:1px solid var(--border);margin-bottom:1rem;display:none" alt="screenshot">
- <input id="bug-title" type="text" placeholder="Čo nefunguje? (jeden riadok)" data-sk-placeholder="Čo nefunguje? (jeden riadok)" data-en-placeholder="What is not working? (one line)" maxlength="120">
- <textarea id="bug-desc" placeholder="Ďalšie podrobnosti (voliteľné)" data-sk-placeholder="Ďalšie podrobnosti (voliteľné)" data-en-placeholder="More details (optional)" rows="3"></textarea>
- <div style="display:flex;gap:0.75rem;justify-content:flex-end">
- <button id="bug-cancel" data-sk="Zrušiť" data-en="Cancel">Zrušiť</button>
- <button id="bug-submit" disabled data-sk="Odoslať hlásenie" data-en="Send report">Odoslať hlásenie</button>
+ <div id="bug-overlay" class="dialog" role="dialog" aria-modal="true" aria-labelledby="bug-heading" hidden>
+ <div class="dialog-panel" tabindex="-1">
+ <div class="dialog-body">
+ <h2 id="bug-heading" class="dialog-title" data-sk="Nahlásiť problém" data-en="Report a problem">Nahlásiť problém</h2>
+ <p class="section-lead" data-sk="Snímky obrazovky a údaje zo stránky sa neposielajú: dashboard zobrazuje údaje pacienta." data-en="Screenshots and page data are not sent: the dashboard shows patient data.">Snímky obrazovky a údaje zo stránky sa neposielajú: dashboard zobrazuje údaje pacienta.</p>
+ <div class="field">
+ <label for="bug-title" data-sk="Čo nefunguje?" data-en="What is not working?">Čo nefunguje?</label>
+ <input id="bug-title" type="text" maxlength="120">
  </div>
- <p id="bug-status" role="status" style="margin-top:0.75rem;font-size:0.8125rem;color:var(--text-muted);display:none"></p>
- <p class="inbound-terms"><span data-sk="Môžete nám aj napísať na" data-en="You can also write to">Môžete nám aj napísať na</span> <a href="mailto:podpora@zdravomat.sk" data-sk-href="mailto:podpora@zdravomat.sk" data-en-href="mailto:support@oncofiles.com" data-sk="podpora@zdravomat.sk" data-en="support@oncofiles.com">podpora@zdravomat.sk</a>.</p>
+ <div class="field">
+ <label for="bug-desc" data-sk="Ďalšie podrobnosti (nepovinné)" data-en="More details (optional)">Ďalšie podrobnosti (nepovinné)</label>
+ <textarea id="bug-desc" rows="3"></textarea>
+ </div>
+ <div class="dialog-actions">
+ <button type="button" class="btn" id="bug-cancel" data-sk="Zrušiť" data-en="Cancel">Zrušiť</button>
+ <button type="button" class="btn btn-primary" id="bug-submit" disabled data-sk="Odoslať hlásenie" data-en="Send report">Odoslať hlásenie</button>
+ </div>
+ <p id="bug-status" class="form-status" role="status" hidden></p>
+ <p class="form-status"><span data-sk="Môžete nám aj napísať na" data-en="You can also write to">Môžete nám aj napísať na</span> <a href="mailto:podpora@zdravomat.sk" data-sk-href="mailto:podpora@zdravomat.sk" data-en-href="mailto:support@oncofiles.com" data-sk="podpora@zdravomat.sk" data-en="support@oncofiles.com">podpora@zdravomat.sk</a>.</p>
+ </div>
+ <button type="button" class="btn btn-icon dialog-close" data-action="closeBugReport"><svg class="btn-svg" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span class="sr-only" data-sk="Zavrieť" data-en="Close">Zavrieť</span></button>
  </div>
  </div>
- <!-- No third-party DOM capture libraries — screenshot via paste/upload only -->
  <!--/app-only-->
 
  <!-- Large preview, "quick look" (#948): first page left, the document detail right -->
@@ -829,10 +876,10 @@
  <p id="ql-meta" class="ql-meta"></p>
  </div>
  <div class="ql-nav">
- <button type="button" class="ql-btn" id="ql-prev" data-action="quickLookStep|-1"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M12.5 4.5 7 10l5.5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="sr-only" data-sk="Predchádzajúci dokument" data-en="Previous document">Predchádzajúci dokument</span></button>
+ <button type="button" class="btn btn-icon" id="ql-prev" data-action="quickLookStep|-1"><svg class="btn-svg" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M12.5 4.5 7 10l5.5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="sr-only" data-sk="Predchádzajúci dokument" data-en="Previous document">Predchádzajúci dokument</span></button>
  <span class="ql-pos" id="ql-pos"></span>
- <button type="button" class="ql-btn" id="ql-next" data-action="quickLookStep|1"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M7.5 4.5 13 10l-5.5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="sr-only" data-sk="Nasledujúci dokument" data-en="Next document">Nasledujúci dokument</span></button>
- <button type="button" class="ql-btn ql-close" id="ql-close" data-action="closeQuickLook"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span class="sr-only" data-sk="Zavrieť" data-en="Close">Zavrieť</span></button>
+ <button type="button" class="btn btn-icon" id="ql-next" data-action="quickLookStep|1"><svg class="btn-svg" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M7.5 4.5 13 10l-5.5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="sr-only" data-sk="Nasledujúci dokument" data-en="Next document">Nasledujúci dokument</span></button>
+ <button type="button" class="btn btn-icon" id="ql-close" data-action="closeQuickLook"><svg class="btn-svg" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span class="sr-only" data-sk="Zavrieť" data-en="Close">Zavrieť</span></button>
  </div>
  </div>
  <div class="ql-body">
@@ -847,20 +894,23 @@
  </div>
 
  <!-- Shown only when the onboarding gate refuses (#852), instead of the wizard. The text lives in the data-sk/data-en attributes only (#1110: no rollback-mode wording in the static page); dashboard.js fills it before the overlay opens. -->
- <div id="onboarding-closed-overlay" class="wizard-overlay" role="dialog" aria-modal="true" aria-labelledby="onboarding-closed-title">
- <div class="wizard-panel">
- <h2 id="onboarding-closed-title" data-sk="Pripojenie Drive je zatiaľ na pozvanie" data-en="Drive connection is by invitation for now"></h2>
- <p id="onboarding-closed-text" data-sk="Pripojenie vlastného Google Drive je zatiaľ len na pozvanie. Pozrite si ukážku alebo nám napíšte o prístup." data-en="Connecting your own Google Drive is by invitation for now. See the demo, or write to us for access."></p>
- <div class="wizard-actions">
- <a class="wizard-btn-primary onboarding-closed-link" id="onboarding-closed-waitlist" href="/#join" data-sk="Ukážka a ako získať prístup" data-en="Demo and how to get access"></a>
- <button class="wizard-btn-secondary" data-action="hideOnboardingClosed" data-sk="Zavrieť" data-en="Close">Zavrieť</button>
+ <div id="onboarding-closed-overlay" class="dialog" role="dialog" aria-modal="true" aria-labelledby="onboarding-closed-title" hidden>
+ <div class="dialog-panel" tabindex="-1">
+ <div class="dialog-body">
+ <h2 id="onboarding-closed-title" class="dialog-title" data-sk="Pripojenie Drive je zatiaľ na pozvanie" data-en="Drive connection is by invitation for now"></h2>
+ <p id="onboarding-closed-text" class="section-lead" data-sk="Pripojenie vlastného Google Drive je zatiaľ len na pozvanie. Pozrite si ukážku alebo nám napíšte o prístup." data-en="Connecting your own Google Drive is by invitation for now. See the demo, or write to us for access."></p>
+ <div class="dialog-actions">
+ <a class="btn btn-primary" id="onboarding-closed-waitlist" href="/#join" data-sk="Ukážka a ako získať prístup" data-en="Demo and how to get access"></a>
  </div>
+ </div>
+ <button type="button" class="btn btn-icon dialog-close" data-action="hideOnboardingClosed"><svg class="btn-svg" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span class="sr-only" data-sk="Zavrieť" data-en="Close">Zavrieť</span></button>
  </div>
  </div>
 
  <!-- Onboarding Wizard Modal -->
- <div id="wizard-overlay" class="wizard-overlay">
- <div class="wizard-panel">
+ <div id="wizard-overlay" class="dialog" role="dialog" aria-modal="true" aria-labelledby="wiz-title-1" hidden>
+ <div class="dialog-panel" tabindex="-1">
+ <div class="dialog-body">
  <div class="wizard-steps">
  <div id="wiz-dot-1" class="wizard-step-dot active">1</div>
  <div id="wiz-dot-2" class="wizard-step-dot">2</div>
@@ -873,40 +923,40 @@
 
  <!-- Step 1: Create patient -->
  <div id="wiz-step-1">
- <h2 data-sk="Vytvoriť pacienta" data-en="Create patient">Vytvoriť pacienta</h2>
+ <h2 id="wiz-title-1" class="dialog-title" data-sk="Vytvoriť pacienta" data-en="Create patient">Vytvoriť pacienta</h2>
  <!-- First visit (no patient yet, onboarding open): one sentence on the two ways in -->
- <div id="wiz-first-visit" class="wizard-folder-hint" style="display:none">
+ <div id="wiz-first-visit" class="hint" hidden>
  <p data-sk="Vitajte. Najprv vytvorte pacienta, ktorého dokumenty spravujete. Potom vám Zdravomat vytvorí nový priečinok na Google Drive (alebo vyberiete svoj bez podpriečinkov)." data-en="Welcome. First create the patient whose documents you look after. Then Oncofiles creates a new Google Drive folder for you (or you pick your own without subfolders).">Vitajte. Najprv vytvorte pacienta, ktorého dokumenty spravujete. Potom vám Zdravomat vytvorí nový priečinok na Google Drive (alebo vyberiete svoj bez podpriečinkov).</p>
  <p id="wiz-first-visit-mail" hidden data-sk="Dokumenty môžete posielať aj e-mailom z Gmailu." data-en="You can also send documents by e-mail from Gmail.">Dokumenty môžete posielať aj e-mailom z Gmailu.</p>
  </div>
- <div class="wizard-field">
+ <div class="field">
  <label for="wiz-name" data-sk="Meno pacienta *" data-en="Patient name *">Meno pacienta *</label>
  <input type="text" id="wiz-name" placeholder="napr. Meno Priezvisko" data-sk-placeholder="napr. Meno Priezvisko" data-en-placeholder="e.g. First Last" required>
  </div>
  <!-- only an admin sees it (showOnboarding); without one the server picks a random ID, never the name (#834) -->
- <div class="wizard-field" id="wiz-id-field" hidden>
+ <div class="field" id="wiz-id-field" hidden>
  <label for="wiz-id" data-sk="ID pacienta (nepovinné)" data-en="Patient ID (optional)">ID pacienta (nepovinné)</label>
  <input type="text" id="wiz-id" placeholder="napr. pacient-01" data-sk-placeholder="napr. pacient-01" data-en-placeholder="e.g. patient-01" pattern="[a-z0-9_-]+">
  </div>
- <fieldset class="wizard-field wizard-types">
+ <fieldset class="field wizard-types">
  <legend data-sk="Typ *" data-en="Type *">Typ *</legend>
  <label><input type="radio" name="wiz-type" id="wiz-type-oncology" value="oncology" required data-change="wizardTypeChanged"> <span data-sk="Onkológia: liečba nádorového ochorenia" data-en="Oncology: cancer treatment">Onkológia: liečba nádorového ochorenia</span></label>
  <label><input type="radio" name="wiz-type" id="wiz-type-general" value="general" required data-change="wizardTypeChanged"> <span data-sk="Všeobecné zdravie: preventívne prehliadky, očkovania, bežné výsledky" data-en="General health: check-ups, vaccinations, routine results">Všeobecné zdravie: preventívne prehliadky, očkovania, bežné výsledky</span></label>
  </fieldset>
- <div class="wizard-field">
+ <div class="field">
  <label for="wiz-dob" data-sk="Dátum narodenia *" data-en="Date of birth *">Dátum narodenia *</label>
  <input type="date" id="wiz-dob" min="1900-01-01" required aria-describedby="wiz-dob-hint">
- <p id="wiz-dob-hint" class="wizard-folder-hint" data-sk="Potrebný na to, aby sa dátum narodenia nikdy nepoužil ako dátum dokumentu." data-en="Needed so that a birth date is never filed as a document date.">Potrebný na to, aby sa dátum narodenia nikdy nepoužil ako dátum dokumentu.</p>
+ <p id="wiz-dob-hint" class="hint" data-sk="Potrebný na to, aby sa dátum narodenia nikdy nepoužil ako dátum dokumentu." data-en="Needed so that a birth date is never filed as a document date.">Potrebný na to, aby sa dátum narodenia nikdy nepoužil ako dátum dokumentu.</p>
  </div>
- <div class="wizard-field" id="wiz-diagnosis-field" hidden>
+ <div class="field" id="wiz-diagnosis-field" hidden>
  <label for="wiz-diagnosis" data-sk="Diagnóza (nepovinné)" data-en="Diagnosis (optional)">Diagnóza (nepovinné)</label>
  <textarea id="wiz-diagnosis"></textarea>
  </div>
- <div class="wizard-field">
+ <div class="field">
  <label for="wiz-email" data-sk="E-mail opatrovateľa" data-en="Caregiver e-mail">E-mail opatrovateľa</label>
  <input type="email" id="wiz-email" placeholder="opatrovatel@example.com" data-sk-placeholder="opatrovatel@example.com" data-en-placeholder="caregiver@example.com">
  </div>
- <div class="wizard-field">
+ <div class="field">
  <label for="wiz-lang" data-sk="Preferovaný jazyk" data-en="Preferred language">Preferovaný jazyk</label>
  <select id="wiz-lang">
  <option value="sk" selected>Slovenčina</option>
@@ -918,21 +968,21 @@
  <input type="checkbox" id="wiz-consent" required aria-describedby="wiz-consent-links">
  <span data-sk="Potvrdzujem, že som táto osoba, alebo mám jej súhlas či iné oprávnenie (napríklad ako rodič alebo zákonný zástupca) spravovať jej zdravotné údaje v Zdravomate. Súhlasím so spracovaním týchto zdravotných údajov podľa Zásad ochrany osobných údajov a s Podmienkami používania." data-en="I confirm that I am this person, or that I have their consent or another right (for example as a parent or legal guardian) to manage their health data in Oncofiles. I agree to the processing of this health data as described in the Privacy Policy, and to the Terms of Service.">Potvrdzujem, že som táto osoba, alebo mám jej súhlas či iné oprávnenie (napríklad ako rodič alebo zákonný zástupca) spravovať jej zdravotné údaje v Zdravomate. Súhlasím so spracovaním týchto zdravotných údajov podľa Zásad ochrany osobných údajov a s Podmienkami používania.</span>
  </label>
- <p id="wiz-consent-links" class="wizard-consent-links"><a href="/sk/privacy" data-sk-href="/sk/privacy" data-en-href="/privacy" target="_blank" rel="noopener" data-sk="Zásady ochrany osobných údajov" data-en="Privacy Policy">Zásady ochrany osobných údajov</a> &middot; <a href="/sk/terms" data-sk-href="/sk/terms" data-en-href="/terms" target="_blank" rel="noopener" data-sk="Podmienky používania" data-en="Terms of Service">Podmienky používania</a></p>
- <div class="wizard-actions">
- <button class="wizard-btn-secondary" data-action="hideOnboarding" data-sk="Zrušiť" data-en="Cancel">Zrušiť</button>
- <button class="wizard-btn-primary" id="wiz-create-btn" data-action="wizardStep1Submit" data-sk="Vytvoriť pacienta" data-en="Create patient">Vytvoriť pacienta</button>
+ <p id="wiz-consent-links" class="wizard-consent-links"><a href="/sk/privacy" data-sk-href="/sk/privacy" data-en-href="/privacy" target="_blank" rel="noopener" data-sk="Zásady ochrany osobných údajov" data-en="Privacy Policy">Zásady ochrany osobných údajov</a> <a href="/sk/terms" data-sk-href="/sk/terms" data-en-href="/terms" target="_blank" rel="noopener" data-sk="Podmienky používania" data-en="Terms of Service">Podmienky používania</a></p>
+ <div class="dialog-actions">
+ <button class="btn" data-action="hideOnboarding" data-sk="Zrušiť" data-en="Cancel">Zrušiť</button>
+ <button class="btn btn-primary" id="wiz-create-btn" data-action="wizardStep1Submit" data-sk="Vytvoriť pacienta" data-en="Create patient">Vytvoriť pacienta</button>
  </div>
- <p id="wiz-step1-error" style="color:var(--red);font-size:0.8125rem;margin-top:0.75rem;display:none"></p>
+ <p id="wiz-step1-error" class="form-status is-error" role="alert" hidden></p>
  </div>
 
  <!-- Step 2: Connect Google Drive -->
- <div id="wiz-step-2" style="display:none">
- <h2 data-sk="Pripojiť Google Drive" data-en="Connect Google Drive">Pripojiť Google Drive</h2>
- <p id="wiz-context-warning" role="alert" style="color:var(--amber);font-size:0.8125rem;margin-bottom:1rem;display:none" data-sk="Pacient bol vytvorený, ale typ pacienta a dátum narodenia sa nepodarilo uložiť. Nastavte ich prosím neskôr znova." data-en="The patient was created, but the patient type and date of birth could not be saved. Please set them again later.">Pacient bol vytvorený, ale typ pacienta a dátum narodenia sa nepodarilo uložiť. Nastavte ich prosím neskôr znova.</p>
+ <div id="wiz-step-2" hidden>
+ <h2 id="wiz-title-2" class="dialog-title" data-sk="Pripojiť Google Drive" data-en="Connect Google Drive">Pripojiť Google Drive</h2>
+ <p id="wiz-context-warning" role="alert" class="notice notice-warn" hidden data-sk="Pacient bol vytvorený, ale typ pacienta a dátum narodenia sa nepodarilo uložiť. Nastavte ich prosím neskôr znova." data-en="The patient was created, but the patient type and date of birth could not be saved. Please set them again later.">Pacient bol vytvorený, ale typ pacienta a dátum narodenia sa nepodarilo uložiť. Nastavte ich prosím neskôr znova.</p>
  <!-- Phase A: Authorize -->
  <div id="wiz-step2-auth">
- <p style="color:var(--text-muted);font-size:0.875rem;margin-bottom:0.5rem" data-sk="Autorizujte prístup k vášmu Google Drive (čítanie aj zápis: Zdravomat premenúva a triedi dokumenty iba vo vami zvolenom priečinku, nič natrvalo nemaže)." data-en="Authorize access to your Google Drive (read and write: Oncofiles renames and files documents only in the folder you choose, and never permanently deletes anything).">Autorizujte prístup k vášmu Google Drive (čítanie aj zápis: Zdravomat premenúva a triedi dokumenty iba vo vami zvolenom priečinku, nič natrvalo nemaže).</p>
+ <p class="wizard-text" data-sk="Autorizujte prístup k vášmu Google Drive (čítanie aj zápis: Zdravomat premenúva a triedi dokumenty iba vo vami zvolenom priečinku, nič natrvalo nemaže)." data-en="Authorize access to your Google Drive (read and write: Oncofiles renames and files documents only in the folder you choose, and never permanently deletes anything).">Autorizujte prístup k vášmu Google Drive (čítanie aj zápis: Zdravomat premenúva a triedi dokumenty iba vo vami zvolenom priečinku, nič natrvalo nemaže).</p>
  <!-- #857: what Google will show and what access it grants, before the OAuth button -->
  <div class="wizard-explainer" id="wiz-google-explainer">
  <p data-sk="Najprv Google ukáže výber účtu. Vyberte účet, v ktorom máte zdravotné dokumenty (nemusí to byť ten, ktorým ste prihlásení sem)." data-en="First, Google shows an account picker. Choose the account that holds the medical documents (it does not have to be the one you used to sign in here).">Najprv Google ukáže výber účtu. Vyberte účet, v ktorom máte zdravotné dokumenty (nemusí to byť ten, ktorým ste prihlásení sem).</p>
@@ -940,110 +990,113 @@
  <p data-sk="Google potom požiada o prístup k celému vášmu Google Drive (čítanie aj zápis). Užší prístup by Zdravomatu nedovolil vidieť súbory, ktoré do priečinka nahráte sami, napríklad sken z mobilu. Zdravomat pracuje iba v priečinku pacienta, ktorý zvolíte: číta súbory, premenúva ich, triedi do podpriečinkov a pridáva k nim textové prepisy. Nič natrvalo nemaže." data-en="Google then asks for access to your whole Google Drive (read and write). Narrower access would not let Oncofiles see files you add to the folder yourself, such as a scan from your phone. Oncofiles works only in the patient folder you choose: it reads the files, renames them, sorts them into subfolders and adds a text transcript next to each. It never permanently deletes anything.">Google potom požiada o prístup k celému vášmu Google Drive (čítanie aj zápis). Užší prístup by Zdravomatu nedovolil vidieť súbory, ktoré do priečinka nahráte sami, napríklad sken z mobilu. Zdravomat pracuje iba v priečinku pacienta, ktorý zvolíte: číta súbory, premenúva ich, triedi do podpriečinkov a pridáva k nim textové prepisy. Nič natrvalo nemaže.</p>
  <p data-sk="Prístup môžete kedykoľvek zrušiť v nastaveniach účtu Google (myaccount.google.com/permissions)." data-en="You can remove the access at any time in your Google Account settings (myaccount.google.com/permissions).">Prístup môžete kedykoľvek zrušiť v nastaveniach účtu Google (myaccount.google.com/permissions).</p>
  </div>
- <div class="wizard-actions">
- <button class="wizard-btn-secondary" data-action="wizardSkipToEnd" data-sk="Preskočiť" data-en="Skip for now">Preskočiť</button>
- <button class="wizard-btn-primary" data-action="wizardStep2Auth" data-sk="Autorizovať Google Drive" data-en="Authorize Google Drive">Autorizovať Google Drive</button>
+ <div class="dialog-actions">
+ <button class="btn" data-action="wizardSkipToEnd" data-sk="Preskočiť" data-en="Skip for now">Preskočiť</button>
+ <button class="btn btn-primary" data-action="wizardStep2Auth" data-sk="Autorizovať Google Drive" data-en="Authorize Google Drive">Autorizovať Google Drive</button>
  </div>
- <p id="wiz-step2-status" style="color:var(--text-muted);font-size:0.8125rem;margin-top:0.75rem;display:none"></p>
- <div class="wizard-actions" id="wiz-step2-auth-done" style="display:none">
- <button class="wizard-btn-primary" data-action="wizardStep2LoadFolders" data-sk="Hotovo, vybrať priečinok" data-en="Done, choose folder">Hotovo, vybrať priečinok</button>
+ <p id="wiz-step2-status" class="form-status" role="status" hidden></p>
+ <div class="dialog-actions" id="wiz-step2-auth-done" hidden>
+ <button class="btn btn-primary" data-action="wizardStep2LoadFolders" data-sk="Hotovo, vybrať priečinok" data-en="Done, choose folder">Hotovo, vybrať priečinok</button>
  </div>
  </div>
 
  <!-- Phase B: Folder picker (shown after OAuth) -->
- <div id="wiz-step2-folder" style="display:none">
- <p style="color:var(--text-muted);font-size:0.875rem;margin-bottom:0.5rem" data-sk="Vytvorte nový priečinok alebo vyberte existujúci bez podpriečinkov." data-en="Create a new folder, or choose an existing one without subfolders.">Vytvorte nový priečinok alebo vyberte existujúci bez podpriečinkov.</p>
- <p style="color:var(--text-muted);font-size:0.75rem;margin-bottom:1rem;opacity:0.7" data-sk="Najjednoduchšie je vytvoriť nový priečinok. Zdravomat doň zapíše kontrakt README.md a pevnú sadu priečinkov (00-inbox, labs, report, …) podľa typu pacienta. Existujúci priečinok musí byť bez podpriečinkov; súbory v ňom ostanú na mieste. Priečinok s vlastným kontraktom README.md sa nikdy neprestavuje." data-en="Creating a new folder is easiest. Oncofiles writes a README.md contract and a fixed folder set (00-inbox, labs, report, …) for the patient type into it. An existing folder must have no subfolders; files in it stay where they are. A folder with its own README.md contract is never restructured.">Najjednoduchšie je vytvoriť nový priečinok. Zdravomat doň zapíše kontrakt README.md a pevnú sadu priečinkov (00-inbox, labs, report, …) podľa typu pacienta. Existujúci priečinok musí byť bez podpriečinkov; súbory v ňom ostanú na mieste. Priečinok s vlastným kontraktom README.md sa nikdy neprestavuje.</p>
+ <div id="wiz-step2-folder" hidden>
+ <p class="wizard-text" data-sk="Vytvorte nový priečinok alebo vyberte existujúci bez podpriečinkov." data-en="Create a new folder, or choose an existing one without subfolders.">Vytvorte nový priečinok alebo vyberte existujúci bez podpriečinkov.</p>
+ <p class="wizard-text" data-sk="Najjednoduchšie je vytvoriť nový priečinok. Zdravomat doň zapíše kontrakt README.md a pevnú sadu priečinkov (00-inbox, labs, report, …) podľa typu pacienta. Existujúci priečinok musí byť bez podpriečinkov; súbory v ňom ostanú na mieste. Priečinok s vlastným kontraktom README.md sa nikdy neprestavuje." data-en="Creating a new folder is easiest. Oncofiles writes a README.md contract and a fixed folder set (00-inbox, labs, report, …) for the patient type into it. An existing folder must have no subfolders; files in it stay where they are. A folder with its own README.md contract is never restructured.">Najjednoduchšie je vytvoriť nový priečinok. Zdravomat doň zapíše kontrakt README.md a pevnú sadu priečinkov (00-inbox, labs, report, …) podľa typu pacienta. Existujúci priečinok musí byť bez podpriečinkov; súbory v ňom ostanú na mieste. Priečinok s vlastným kontraktom README.md sa nikdy neprestavuje.</p>
  <p class="wizard-folder-path"><span data-sk="Priečinok:" data-en="Folder:">Priečinok:</span> <strong id="wiz-folder-path">My Drive</strong></p>
  <div class="wizard-folder-nav">
- <button class="wizard-btn-secondary" id="wiz-folder-up" hidden data-action="wizardFolderUp" data-sk="▴ O úroveň vyššie" data-en="▴ Up one level">▴ O úroveň vyššie</button>
+ <button class="btn" id="wiz-folder-up" hidden data-action="wizardFolderUp" data-sk="▴ O úroveň vyššie" data-en="▴ Up one level">▴ O úroveň vyššie</button>
  </div>
- <p class="wizard-folder-hint" id="wiz-folder-list-label" data-sk="Podpriečinky (kliknutím priečinok otvoríte):" data-en="Subfolders (click a folder to open it):">Podpriečinky (kliknutím priečinok otvoríte):</p>
+ <p class="hint" id="wiz-folder-list-label" data-sk="Podpriečinky (kliknutím priečinok otvoríte):" data-en="Subfolders (click a folder to open it):">Podpriečinky (kliknutím priečinok otvoríte):</p>
  <ul id="wiz-folder-list" class="wizard-folder-list" aria-labelledby="wiz-folder-list-label"></ul>
- <p class="wizard-folder-hint" id="wiz-folder-empty" style="display:none" data-sk="Tento priečinok nemá žiadne podpriečinky." data-en="This folder has no subfolders.">Tento priečinok nemá žiadne podpriečinky.</p>
- <button type="button" class="wizard-btn-link" id="wiz-folder-new-toggle" data-action="wizardFolderNewToggle" data-sk="+ Vytvoriť tu nový priečinok" data-en="+ Create a new folder here">+ Vytvoriť tu nový priečinok</button>
- <div id="wiz-folder-new" class="wizard-field" style="display:none">
+ <p class="hint" id="wiz-folder-empty" hidden data-sk="Tento priečinok nemá žiadne podpriečinky." data-en="This folder has no subfolders.">Tento priečinok nemá žiadne podpriečinky.</p>
+ <button type="button" class="text-link" id="wiz-folder-new-toggle" data-action="wizardFolderNewToggle" data-sk="+ Vytvoriť tu nový priečinok" data-en="+ Create a new folder here">+ Vytvoriť tu nový priečinok</button>
+ <div id="wiz-folder-new" class="field" hidden>
  <label for="wiz-folder-name" data-sk="Názov nového priečinka" data-en="New folder name">Názov nového priečinka</label>
  <input type="text" id="wiz-folder-name" placeholder="Zdravomat - Meno pacienta" data-sk-placeholder="Zdravomat - Meno pacienta" data-en-placeholder="Oncofiles - Patient name" data-input="wizardFolderTargetUpdate">
  </div>
- <div class="wizard-field">
+ <div class="field">
  <label for="wiz-folder-link" data-sk="Alebo vložte odkaz na priečinok v Google Drive" data-en="Or paste a Google Drive folder link">Alebo vložte odkaz na priečinok v Google Drive</label>
  <input type="text" id="wiz-folder-link" placeholder="https://drive.google.com/drive/folders/…" data-input="wizardFolderTargetUpdate">
- <p class="wizard-folder-hint" data-sk="Ak je odkaz vyplnený, pripojí sa priečinok z odkazu, nie ten vybraný vyššie." data-en="If a link is filled in, the folder from the link is connected, not the one chosen above.">Ak je odkaz vyplnený, pripojí sa priečinok z odkazu, nie ten vybraný vyššie.</p>
+ <p class="hint" data-sk="Ak je odkaz vyplnený, pripojí sa priečinok z odkazu, nie ten vybraný vyššie." data-en="If a link is filled in, the folder from the link is connected, not the one chosen above.">Ak je odkaz vyplnený, pripojí sa priečinok z odkazu, nie ten vybraný vyššie.</p>
  </div>
  <div id="wiz-folder-main">
- <p id="wiz-folder-curated-note" class="wizard-folder-note" style="display:none" data-sk="Tento priečinok má vlastný kontrakt README; pripojením sa v ňom nič nevytvorí ani nepresunie." data-en="This folder has its own README contract; nothing will be created or moved by connecting it.">Tento priečinok má vlastný kontrakt README; pripojením sa v ňom nič nevytvorí ani nepresunie.</p>
+ <p id="wiz-folder-curated-note" class="notice notice-info" hidden data-sk="Tento priečinok má vlastný kontrakt README; pripojením sa v ňom nič nevytvorí ani nepresunie." data-en="This folder has its own README contract; nothing will be created or moved by connecting it.">Tento priečinok má vlastný kontrakt README; pripojením sa v ňom nič nevytvorí ani nepresunie.</p>
  <p class="wizard-folder-target"><span id="wiz-folder-target-label" data-sk="Pripojí sa tento priečinok:" data-en="Connect this folder:">Pripojí sa tento priečinok:</span> <strong id="wiz-folder-target-path"></strong></p>
- <div class="wizard-actions">
- <button class="wizard-btn-secondary" data-action="wizardSkipToEnd" data-sk="Preskočiť" data-en="Skip">Preskočiť</button>
- <button class="wizard-btn-primary" id="wiz-folder-btn" data-action="wizardStep2SetFolder" data-sk="Pripojiť priečinok a pokračovať" data-en="Connect folder &amp; continue">Pripojiť priečinok a pokračovať</button>
+ <div class="dialog-actions">
+ <button class="btn" data-action="wizardSkipToEnd" data-sk="Preskočiť" data-en="Skip">Preskočiť</button>
+ <button class="btn btn-primary" id="wiz-folder-btn" data-action="wizardStep2SetFolder" data-sk="Pripojiť priečinok a pokračovať" data-en="Connect folder &amp; continue">Pripojiť priečinok a pokračovať</button>
  </div>
  </div>
- <div id="wiz-folder-confirm" class="wizard-folder-confirm" role="alert" style="display:none">
+ <div id="wiz-folder-confirm" class="wizard-folder-confirm" role="alert" hidden>
  <p id="wiz-folder-confirm-text"></p>
- <div id="wiz-folder-dob" class="wizard-field" style="display:none">
+ <div id="wiz-folder-dob" class="field" hidden>
  <label for="wiz-folder-dob-input" data-sk="Dátum narodenia pacienta *" data-en="Patient's date of birth *">Dátum narodenia pacienta *</label>
  <input type="date" id="wiz-folder-dob-input" min="1900-01-01">
- <button class="wizard-btn-primary" id="wiz-folder-dob-go" data-action="wizardFolderDobGo" data-sk="Uložiť dátum a pripojiť" data-en="Save the date and connect">Uložiť dátum a pripojiť</button>
+ <button class="btn btn-primary" id="wiz-folder-dob-go" data-action="wizardFolderDobGo" data-sk="Uložiť dátum a pripojiť" data-en="Save the date and connect">Uložiť dátum a pripojiť</button>
  </div>
  <p class="wizard-folder-target"><span id="wiz-folder-confirm-path-label" data-sk="Pripojil by sa priečinok:" data-en="Folder that would be connected:">Pripojil by sa priečinok:</span> <strong id="wiz-folder-confirm-path"></strong></p>
- <div class="wizard-actions">
- <button class="wizard-btn-primary" data-action="wizardFolderConfirmBack" data-sk="Späť" data-en="Back">Späť</button>
- <button class="wizard-btn-secondary" id="wiz-folder-confirm-retry" style="display:none" data-action="wizardFolderConfirmRetry" data-sk="Skúsiť znova" data-en="Try again">Skúsiť znova</button>
- <button class="wizard-btn-secondary" id="wiz-folder-confirm-go" data-action="wizardFolderConfirmGo" data-sk="Nastaviť a pripojiť" data-en="Set up and connect">Nastaviť a pripojiť</button>
+ <div class="dialog-actions">
+ <button class="btn btn-primary" data-action="wizardFolderConfirmBack" data-sk="Späť" data-en="Back">Späť</button>
+ <button class="btn" id="wiz-folder-confirm-retry" hidden data-action="wizardFolderConfirmRetry" data-sk="Skúsiť znova" data-en="Try again">Skúsiť znova</button>
+ <button class="btn" id="wiz-folder-confirm-go" data-action="wizardFolderConfirmGo" data-sk="Nastaviť a pripojiť" data-en="Set up and connect">Nastaviť a pripojiť</button>
  </div>
  </div>
- <p id="wiz-step2-folder-status" style="color:var(--text-muted);font-size:0.8125rem;margin-top:0.75rem;display:none"></p>
+ <p id="wiz-step2-folder-status" class="form-status" role="status" hidden></p>
  </div>
  </div>
 
  <!-- Step 3: the folder is connected; reading starts by itself, there is nothing to press but "Continue" -->
- <div id="wiz-step-3" style="display:none">
- <h2 data-sk="Čítanie" data-en="Reading">Čítanie</h2>
- <p id="wiz-step3-curated-root" class="wizard-folder-hint" data-sk="Priečinok je pripojený. Čítanie sa začne samo do niekoľkých minút." data-en="Folder connected. Reading starts by itself within a few minutes.">Priečinok je pripojený. Čítanie sa začne samo do niekoľkých minút.</p>
- <p id="wiz-step3-pipeline" class="wizard-folder-note" style="display:none"></p>
- <p id="wiz-step3-curated-overlap" style="color:var(--amber);font-size:0.875rem;margin-bottom:0.5rem;display:none" data-sk="Tento priečinok sa prekrýva s priečinkom, ktorý má vlastný kontrakt README, preto je preň synchronizácia vypnutá a nič sa z neho automaticky nespracuje. Ak ste chceli priečinok pacienta, pripojte priamo ten." data-en="This folder overlaps a folder with its own README contract, so sync is switched off for it and nothing in it is processed automatically. If you meant the patient's folder, connect that one directly.">Tento priečinok sa prekrýva s priečinkom, ktorý má vlastný kontrakt README, preto je preň synchronizácia vypnutá a nič sa z neho automaticky nespracuje. Ak ste chceli priečinok pacienta, pripojte priamo ten.</p>
- <div class="wizard-actions">
- <button type="button" class="wizard-btn-primary" id="wiz-curated-continue" data-action="wizardSkipToEnd" data-sk="Pokračovať" data-en="Continue">Pokračovať</button>
+ <div id="wiz-step-3" hidden>
+ <h2 id="wiz-title-3" class="dialog-title" data-sk="Čítanie" data-en="Reading">Čítanie</h2>
+ <p id="wiz-step3-curated-root" class="hint" data-sk="Priečinok je pripojený. Čítanie sa začne samo do niekoľkých minút." data-en="Folder connected. Reading starts by itself within a few minutes.">Priečinok je pripojený. Čítanie sa začne samo do niekoľkých minút.</p>
+ <p id="wiz-step3-pipeline" class="notice notice-info" hidden></p>
+ <p id="wiz-step3-curated-overlap" class="notice notice-warn" hidden data-sk="Tento priečinok sa prekrýva s priečinkom, ktorý má vlastný kontrakt README, preto je preň synchronizácia vypnutá a nič sa z neho automaticky nespracuje. Ak ste chceli priečinok pacienta, pripojte priamo ten." data-en="This folder overlaps a folder with its own README contract, so sync is switched off for it and nothing in it is processed automatically. If you meant the patient's folder, connect that one directly.">Tento priečinok sa prekrýva s priečinkom, ktorý má vlastný kontrakt README, preto je preň synchronizácia vypnutá a nič sa z neho automaticky nespracuje. Ak ste chceli priečinok pacienta, pripojte priamo ten.</p>
+ <div class="dialog-actions">
+ <button type="button" class="btn btn-primary" id="wiz-curated-continue" data-action="wizardSkipToEnd" data-sk="Pokračovať" data-en="Continue">Pokračovať</button>
  </div>
  </div>
 
  <!-- Step 4: done -->
- <div id="wiz-step-4" style="display:none">
- <h2 data-sk="Hotovo" data-en="Done">Hotovo</h2>
- <p id="wiz-success-summary" class="wizard-folder-hint" data-sk="Pacient je vytvorený. Ďalej pridajte dokumenty; prvé kroky na ďalšej obrazovke ukážu ako." data-en="Patient created. Next, add documents; the first steps on the next screen show how.">Pacient je vytvorený. Ďalej pridajte dokumenty; prvé kroky na ďalšej obrazovke ukážu ako.</p>
- <div class="wizard-actions">
- <button type="button" class="wizard-btn-secondary" data-action="wizardFinishConnect" data-sk="Pripojiť AI asistenta" data-en="Connect AI assistant">Pripojiť AI asistenta</button>
- <button type="button" class="wizard-btn-primary" data-action="wizardFinish" data-sk="Prejsť na dokumenty" data-en="Go to the documents">Prejsť na dokumenty</button>
+ <div id="wiz-step-4" hidden>
+ <h2 id="wiz-title-4" class="dialog-title" data-sk="Hotovo" data-en="Done">Hotovo</h2>
+ <p id="wiz-success-summary" class="hint" data-sk="Pacient je vytvorený. Ďalej pridajte dokumenty; prvé kroky na ďalšej obrazovke ukážu ako." data-en="Patient created. Next, add documents; the first steps on the next screen show how.">Pacient je vytvorený. Ďalej pridajte dokumenty; prvé kroky na ďalšej obrazovke ukážu ako.</p>
+ <div class="dialog-actions">
+ <button type="button" class="btn" data-action="wizardFinishConnect" data-sk="Pripojiť AI asistenta" data-en="Connect AI assistant">Pripojiť AI asistenta</button>
+ <button type="button" class="btn btn-primary" data-action="wizardFinish" data-sk="Prejsť na dokumenty" data-en="Go to the documents">Prejsť na dokumenty</button>
  </div>
  </div>
+ </div>
+ <button type="button" class="btn btn-icon dialog-close" data-action="closeWizard"><svg class="btn-svg" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span class="sr-only" data-sk="Zavrieť" data-en="Close">Zavrieť</span></button>
  </div>
  </div>
 
  <!-- Connect an AI assistant (share access) -->
- <div id="share-overlay" class="wizard-overlay" role="dialog" aria-modal="true" aria-labelledby="share-title">
- <div class="wizard-panel" style="max-width:min(36rem, calc(100vw - 1rem))">
- <h2 id="share-title" style="margin-bottom:0.5rem" data-sk="Pripojiť AI asistenta" data-en="Connect an AI assistant">Pripojiť AI asistenta</h2>
- <p class="share-lead" data-sk="Asistent potom odpovedá z dokumentov tohto pacienta. Pripojíte ho prihlásením cez Google." data-en="The assistant then answers from this patient's documents. You connect it by signing in with Google.">Asistent potom odpovedá z dokumentov tohto pacienta. Pripojíte ho prihlásením cez Google.</p>
+ <div id="share-overlay" class="dialog" role="dialog" aria-modal="true" aria-labelledby="share-title" hidden>
+ <div class="dialog-panel" tabindex="-1">
+ <div class="dialog-body">
+ <h2 id="share-title" class="dialog-title" data-sk="Pripojiť AI asistenta" data-en="Connect an AI assistant">Pripojiť AI asistenta</h2>
+ <p class="section-lead" data-sk="Asistent potom odpovedá z dokumentov tohto pacienta. Pripojíte ho prihlásením cez Google." data-en="The assistant then answers from this patient's documents. You connect it by signing in with Google.">Asistent potom odpovedá z dokumentov tohto pacienta. Pripojíte ho prihlásením cez Google.</p>
  <!-- #1172: one "Connected ✓ (client, date)" line per AI client the server has seen for this patient (dashboard.js renderShareConnected) -->
  <ul class="share-connected" id="share-connected" hidden></ul>
- <div class="share-tabs">
- <button class="share-tab active" data-action="switchShareTab|claude-ai|@this">Claude.ai</button>
- <button class="share-tab" data-action="switchShareTab|claude-code|@this" data-sk="Claude Code a iné aplikácie" data-en="Claude Code and other apps">Claude Code a iné aplikácie</button>
- <button class="share-tab" data-action="switchShareTab|chatgpt|@this" data-sk="ChatGPT (pripravujeme)" data-en="ChatGPT (coming soon)">ChatGPT (pripravujeme)</button>
+ <div class="seg share-tabs" role="tablist" aria-labelledby="share-title">
+ <button type="button" class="seg-btn" id="share-tabbtn-claude-ai" role="tab" aria-controls="share-tab-claude-ai" aria-selected="true" data-action="switchShareTab|claude-ai">Claude.ai</button>
+ <button type="button" class="seg-btn" id="share-tabbtn-claude-code" role="tab" aria-controls="share-tab-claude-code" aria-selected="false" data-action="switchShareTab|claude-code" data-sk="Claude Code a iné aplikácie" data-en="Claude Code and other apps">Claude Code a iné aplikácie</button>
+ <button type="button" class="seg-btn" id="share-tabbtn-chatgpt" role="tab" aria-controls="share-tab-chatgpt" aria-selected="false" data-action="switchShareTab|chatgpt" data-sk="ChatGPT (pripravujeme)" data-en="ChatGPT (coming soon)">ChatGPT (pripravujeme)</button>
  </div>
- <div id="share-tab-claude-ai" class="share-tab-content">
+ <div id="share-tab-claude-ai" class="share-tab-content" role="tabpanel" aria-labelledby="share-tabbtn-claude-ai">
  <!-- #1624: a community connector of the Claude directory; the link is connect_guide.CLAUDE_DIRECTORY_URL (test) -->
- <p class="share-lead" data-sk="Najrýchlejšie: otvorte Oncofiles (anglický názov Zdravomatu) v adresári konektorov Claude ako komunitný konektor a pripojte sa tým istým účtom Google ako tu." data-en="Fastest: open Oncofiles in the Claude connector directory (a community connector) and connect with the same Google account as here.">Najrýchlejšie: otvorte Oncofiles (anglický názov Zdravomatu) v adresári konektorov Claude ako komunitný konektor a pripojte sa tým istým účtom Google ako tu.</p>
- <a class="btn-primary share-directory" href="https://claude.ai/directory/connectors/oncofiles" target="_blank" rel="noopener" data-sk="Otvoriť v adresári" data-en="Open in the directory">Otvoriť v adresári</a>
+ <p class="section-lead" data-sk="Najrýchlejšie: otvorte Oncofiles (anglický názov Zdravomatu) v adresári konektorov Claude ako komunitný konektor a pripojte sa tým istým účtom Google ako tu." data-en="Fastest: open Oncofiles in the Claude connector directory (a community connector) and connect with the same Google account as here.">Najrýchlejšie: otvorte Oncofiles (anglický názov Zdravomatu) v adresári konektorov Claude ako komunitný konektor a pripojte sa tým istým účtom Google ako tu.</p>
+ <a class="btn btn-primary share-directory" href="https://claude.ai/directory/connectors/oncofiles" target="_blank" rel="noopener" data-sk="Otvoriť v adresári" data-en="Open in the directory">Otvoriť v adresári</a>
  <details class="share-manual">
  <summary data-sk="Pridať ručne" data-en="Add it by hand">Pridať ručne</summary>
  <div id="share-url-slot">
- <p role="note" class="share-note share-warn" data-sk="Adresu nevkladajte do chatu: patrí do nastavení (Settings) vašej AI aplikácie." data-en="Do not paste the address into a chat: it goes into the Settings of your AI app.">Adresu nevkladajte do chatu: patrí do nastavení (Settings) vašej AI aplikácie.</p>
- <label class="share-label" data-sk="Adresa servera (MCP)" data-en="Server address (MCP)">Adresa servera (MCP)</label>
+ <p role="note" class="hint is-strong" data-sk="Adresu nevkladajte do chatu: patrí do nastavení (Settings) vašej AI aplikácie." data-en="Do not paste the address into a chat: it goes into the Settings of your AI app.">Adresu nevkladajte do chatu: patrí do nastavení (Settings) vašej AI aplikácie.</p>
+ <label class="field-label" data-sk="Adresa servera (MCP)" data-en="Server address (MCP)">Adresa servera (MCP)</label>
  <div class="share-field">
  <span id="share-url">https://oncofiles.com/mcp</span>
- <button class="copy-btn" data-action="copyText|share-url" data-sk="Kopírovať" data-en="Copy">Kopírovať</button>
+ <button class="btn" data-action="copyText|share-url" data-sk="Kopírovať" data-en="Copy">Kopírovať</button>
  </div>
  </div>
  <!-- #1172: numbered guide with a small synthetic illustration (/guide/*.svg, drawn by us, numbers match the steps). Menu names are phrased to survive small renames in the apps. -->
@@ -1060,7 +1113,7 @@
  </figure>
  </details>
  </div>
- <div id="share-tab-claude-code" class="share-tab-content" style="display:none">
+ <div id="share-tab-claude-code" class="share-tab-content" role="tabpanel" aria-labelledby="share-tabbtn-claude-code" hidden>
  <ol class="share-steps">
  <li data-sk="V termináli spustite príkaz nižšie." data-en="Run the command below in a terminal.">V termináli spustite príkaz nižšie.</li>
  <li data-sk="V Claude Code napíšte /mcp, vyberte zdravomat a prihláste sa cez Google." data-en="In Claude Code type /mcp, pick oncofiles and sign in with Google in the browser.">V Claude Code napíšte /mcp, vyberte zdravomat a prihláste sa cez Google.</li>
@@ -1070,31 +1123,30 @@
  <img src="/guide/connect-code.svg" data-guide="connect-code" alt="" width="480" height="270" loading="lazy" decoding="async">
  <figcaption data-sk="Ilustrácia, nie snímka obrazovky." data-en="An illustration, not a screenshot.">Ilustrácia, nie snímka obrazovky.</figcaption>
  </figure>
- <p class="share-note" data-sk="Iné aplikácie s podporou MCP: zadajte túto adresu a prihláste sa cez Google." data-en="Other apps with MCP support: enter this address and sign in with Google.">Iné aplikácie s podporou MCP: zadajte túto adresu a prihláste sa cez Google.</p>
+ <p class="hint" data-sk="Iné aplikácie s podporou MCP: zadajte túto adresu a prihláste sa cez Google." data-en="Other apps with MCP support: enter this address and sign in with Google.">Iné aplikácie s podporou MCP: zadajte túto adresu a prihláste sa cez Google.</p>
  <div class="share-field">
  <span id="share-url-other">https://oncofiles.com/mcp</span>
- <button class="copy-btn" data-action="copyText|share-url-other" data-sk="Kopírovať" data-en="Copy">Kopírovať</button>
+ <button class="btn" data-action="copyText|share-url-other" data-sk="Kopírovať" data-en="Copy">Kopírovať</button>
  </div>
  <!-- #1386: one credential for scripts, the app key; the onco_ token only while the server has app keys off (showShareModal) -->
- <p class="share-note" id="share-key-note" hidden data-sk="Pre skripty a aplikácie bez prihlásenia si vytvorte kľúč aplikácie v časti Aplikácie a kľúče (len na čítanie, najviac 90 dní)." data-en="For scripts and apps without sign-in, create an app key in Apps and keys (read-only, at most 90 days).">Pre skripty a aplikácie bez prihlásenia si vytvorte kľúč aplikácie v časti Aplikácie a kľúče (len na čítanie, najviac 90 dní).</p>
+ <p class="hint" id="share-key-note" hidden data-sk="Pre skripty a aplikácie bez prihlásenia si vytvorte kľúč aplikácie v časti Aplikácie a kľúče (len na čítanie, najviac 90 dní)." data-en="For scripts and apps without sign-in, create an app key in Apps and keys (read-only, at most 90 days).">Pre skripty a aplikácie bez prihlásenia si vytvorte kľúč aplikácie v časti Aplikácie a kľúče (len na čítanie, najviac 90 dní).</p>
  <div class="share-token-box" id="share-token-box">
- <label class="share-label" data-sk="Token pre aplikácie bez prihlásenia" data-en="Token for apps without sign-in">Token pre aplikácie bez prihlásenia</label>
- <p class="share-note" data-sk="Token nikdy nevkladajte do chatu. Platí len pre tohto pacienta." data-en="Never paste the token into a chat. It is valid for this patient only.">Token nikdy nevkladajte do chatu. Platí len pre tohto pacienta.</p>
+ <label class="field-label" data-sk="Token pre aplikácie bez prihlásenia" data-en="Token for apps without sign-in">Token pre aplikácie bez prihlásenia</label>
+ <p class="hint" data-sk="Token nikdy nevkladajte do chatu. Platí len pre tohto pacienta." data-en="Never paste the token into a chat. It is valid for this patient only.">Token nikdy nevkladajte do chatu. Platí len pre tohto pacienta.</p>
  <div class="share-field">
- <span id="share-token" style="font-size:0.6875rem"></span>
+ <span id="share-token"></span>
  </div>
- <button class="wizard-btn-secondary" id="share-gen-btn" data-action="generateConnectToken" data-sk="Vygenerovať token" data-en="Generate a token">Vygenerovať token</button>
+ <button class="btn" id="share-gen-btn" data-action="generateConnectToken" data-sk="Vygenerovať token" data-en="Generate a token">Vygenerovať token</button>
  </div>
  </div>
- <div id="share-tab-chatgpt" class="share-tab-content" style="display:none">
+ <div id="share-tab-chatgpt" class="share-tab-content" role="tabpanel" aria-labelledby="share-tabbtn-chatgpt" hidden>
  <!-- ChatGPT is always "coming soon" (#1645 U-002); the chat clause only when the chat is on for this account (showShareModal) -->
- <p class="share-lead" id="share-chatgpt-soon" data-sk="ChatGPT so Zdravomatom zatiaľ nefunguje. Dovtedy použite Claude." data-en="ChatGPT does not work with Oncofiles yet. Until then, use Claude.">ChatGPT so Zdravomatom zatiaľ nefunguje. Dovtedy použite Claude.</p>
- <p class="share-lead" id="share-chatgpt-soon-chat" hidden data-sk="ChatGPT so Zdravomatom zatiaľ nefunguje. Dovtedy použite chat v Zdravomate alebo Claude." data-en="ChatGPT does not work with Oncofiles yet. Until then, use the chat in Oncofiles or Claude.">ChatGPT so Zdravomatom zatiaľ nefunguje. Dovtedy použite chat v Zdravomate alebo Claude.</p>
+ <p class="section-lead" id="share-chatgpt-soon" data-sk="ChatGPT so Zdravomatom zatiaľ nefunguje. Dovtedy použite Claude." data-en="ChatGPT does not work with Oncofiles yet. Until then, use Claude.">ChatGPT so Zdravomatom zatiaľ nefunguje. Dovtedy použite Claude.</p>
+ <p class="section-lead" id="share-chatgpt-soon-chat" hidden data-sk="ChatGPT so Zdravomatom zatiaľ nefunguje. Dovtedy použite chat v Zdravomate alebo Claude." data-en="ChatGPT does not work with Oncofiles yet. Until then, use the chat in Oncofiles or Claude.">ChatGPT so Zdravomatom zatiaľ nefunguje. Dovtedy použite chat v Zdravomate alebo Claude.</p>
  </div>
 
- <div class="wizard-actions" style="justify-content:flex-end">
- <button class="wizard-btn-secondary" data-action="hideShareModal" data-sk="Zavrieť" data-en="Close">Zavrieť</button>
  </div>
+ <button type="button" class="btn btn-icon dialog-close" data-action="hideShareModal"><svg class="btn-svg" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span class="sr-only" data-sk="Zavrieť" data-en="Close">Zavrieť</span></button>
  </div>
  </div>
 
