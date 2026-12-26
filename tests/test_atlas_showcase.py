@@ -677,9 +677,11 @@ def test_landing_faq_and_json_ld_answer_the_oncology_only_question():
 
 def test_landing_meta_description_is_not_oncology_only():
     tag = re.search(r'<meta name="description"[^>]*>', LANDING).group(0)
-    # #1645 (U-026): medical reports of anyone, no audience named first
-    assert "Lekárske správy pošlite" in tag and "Send medical reports" in tag
-    assert "onkolog" not in tag and "cancer" not in tag
+    # maintainer decision 2026-12-26 (#1645): cancer patients first, everyday
+    # findings named too, then what the person does and sees
+    assert tag.index("onkologických pacientov") < tag.index("bežné nálezy")
+    assert tag.index("cancer patients") < tag.index("everyday findings")
+    assert "lekárske správy pošlite" in tag and "send medical reports" in tag
 
 
 def test_nav_links_to_the_chapter_that_holds_the_section():
