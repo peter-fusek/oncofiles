@@ -883,10 +883,10 @@
  <label for="wiz-name" data-sk="Meno pacienta *" data-en="Patient name *">Meno pacienta *</label>
  <input type="text" id="wiz-name" placeholder="napr. Meno Priezvisko" data-sk-placeholder="napr. Meno Priezvisko" data-en-placeholder="e.g. First Last" required>
  </div>
- <!-- only an admin sees it (showOnboarding); for everyone else the server makes it from the name -->
+ <!-- only an admin sees it (showOnboarding); without one the server picks a random ID, never the name (#834) -->
  <div class="wizard-field" id="wiz-id-field" hidden>
  <label for="wiz-id" data-sk="ID pacienta (nepovinné)" data-en="Patient ID (optional)">ID pacienta (nepovinné)</label>
- <input type="text" id="wiz-id" placeholder="napr. meno-priezvisko" data-sk-placeholder="napr. meno-priezvisko" data-en-placeholder="e.g. first-last" pattern="[a-z0-9_-]+">
+ <input type="text" id="wiz-id" placeholder="napr. pacient-01" data-sk-placeholder="napr. pacient-01" data-en-placeholder="e.g. patient-01" pattern="[a-z0-9_-]+">
  </div>
  <fieldset class="wizard-field wizard-types">
  <legend data-sk="Typ *" data-en="Type *">Typ *</legend>

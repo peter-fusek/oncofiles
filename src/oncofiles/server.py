@@ -8139,19 +8139,16 @@ async def _patient_cap_refusal(db_inst, session_email, creator_is_admin) -> JSON
     )
 
 
-def _slug_for_new_patient(display_name: str) -> str:
-    """A slug for a new patient whose creator gave none (#1645 U-006).
+def _slug_for_new_patient() -> str:
+    """An opaque slug for a new patient whose creator gave none (#1645 U-006).
 
-    The name in lowercase ASCII (``patient`` when nothing of it survives, e.g.
-    a name in another script) and ALWAYS a random suffix: a suffix only on a
-    clash would tell the caller that somebody else's patient has that name.
+    Never made from the name: the slug goes to the server logs and to the
+    onboarding note e-mail, and neither may hold a patient's name (#834). The
+    name stays in ``display_name`` only.
     """
     import secrets
-    import unicodedata
 
-    ascii_name = unicodedata.normalize("NFKD", display_name).encode("ascii", "ignore").decode()
-    base = re.sub(r"[^a-z0-9]+", "-", ascii_name.lower())[:40].strip("-")
-    return f"{base or 'patient'}-{secrets.token_hex(4)}"
+    return f"patient-{secrets.token_hex(6)}"
 
 
 @mcp.custom_route("/api/patients", methods=["POST"])
@@ -8204,10 +8201,10 @@ async def api_create_patient(request: Request) -> JSONResponse:
         patient_id = str(body.get("patient_id") or "").strip().lower()
         if not patient_id:
             # #1645 U-006: only an admin's wizard asks for a slug; without one
-            # it is made from the name.
+            # it is a random one, never the name (#834).
             if not str(body.get("display_name") or "").strip():
                 return _new_patient_refusal("patient_id_invalid", "display_name required")
-            patient_id = _slug_for_new_patient(str(body["display_name"]))
+            patient_id = _slug_for_new_patient()
         if len(patient_id) < 2:
             return _new_patient_refusal("patient_id_invalid", "patient_id required (min 2 chars)")
         # Slug-safe check

@@ -7038,7 +7038,6 @@
       document.querySelectorAll('input[name="wiz-type"]').forEach(function (r) { r.checked = false; });
       wizardTypeChanged();
       document.getElementById('wiz-id-field').hidden = !isGlobalAdmin;
-      delete document.getElementById('wiz-id').dataset.manual;
       document.getElementById('wiz-dob').value = '';
       document.getElementById('wiz-diagnosis').value = '';
       document.getElementById('wiz-email').value = '';
@@ -7174,24 +7173,6 @@
       wizardScrollTop();
     }
 
-    // Auto-generate slug from display name
-    document.addEventListener('DOMContentLoaded', function() {
-      var nameInput = document.getElementById('wiz-name');
-      var idInput = document.getElementById('wiz-id');
-      if (nameInput) {
-        nameInput.addEventListener('input', function() {
-          if (isGlobalAdmin && !idInput.dataset.manual) {
-            idInput.value = nameInput.value.toLowerCase()
-              .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-              .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-          }
-        });
-        idInput.addEventListener('input', function() {
-          idInput.dataset.manual = 'true';
-        });
-      }
-    });
-
     // The button carries data-sk / data-en; put its own label back in the active language.
     function wizardResetCreateBtn(btn) {
       btn.textContent = btn.getAttribute(dashLang === 'sk' ? 'data-sk' : 'data-en');
@@ -7210,7 +7191,7 @@
       btn.textContent = dashLang === 'sk' ? 'Vytváram…' : 'Creating…';
 
       var name = document.getElementById('wiz-name').value.trim();
-      // an admin's own choice; empty = the server makes it from the name
+      // an admin's own choice; empty = the server picks a random one
       var pid = isGlobalAdmin ? document.getElementById('wiz-id').value.trim().toLowerCase() : '';
       var type = wizardType();
       if (!name || !type) {

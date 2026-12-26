@@ -6,6 +6,7 @@ All values are invented. The birth date below is an obviously fake one.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import re
@@ -332,19 +333,49 @@ async def test_create_patient_rejects_bad_type_or_birth_date(db: Database, extra
         assert (await cur.fetchone())[0] == 0
 
 
-@pytest.mark.usefixtures("open_api")
-@pytest.mark.parametrize(
-    ("name", "slug"),
-    [("Jana Testová", r"jana-testova-[0-9a-f]{8}"), ("Тест", r"patient-[0-9a-f]{8}")],
-)
-async def test_create_patient_without_an_id_gets_one_from_the_name(db: Database, name, slug):
-    """#1645 U-006: the wizard asks only an admin for an ID. The suffix is
-    always there, so it never tells that another patient has the same name."""
-    first, one = await _create(db, patient_id=None, display_name=name)
-    second, two = await _create(db, patient_id="", display_name=name)
-    assert first < 300 and second < 300, (one, two)
-    slugs = [(await db.get_patient(r["patient"]["patient_id"])).slug for r in (one, two)]
-    assert all(re.fullmatch(slug, x) for x in slugs) and slugs[0] != slugs[1]
+async def test_a_patient_without_an_id_never_has_the_name_in_slug_logs_or_mail(
+    db: Database, monkeypatch, caplog
+):
+    """#834 / #1645 U-006: the slug goes to the logs and to the onboarding note,
+    so it is opaque; the name stays in display_name."""
+    notify = server._notify_admin_onboarding_event  # the real one, not open_api's stub
+    monkeypatch.setattr(server, "_check_dashboard_auth", lambda req: None)
+    monkeypatch.setattr(server, "_check_rate_limit", lambda label, **_kw: None)
+    monkeypatch.setattr(server, "_get_dashboard_email", lambda req: "caregiver.824@example.com")
+    monkeypatch.setattr(server.mailer, "admin_recipients", lambda: ["admin@example.test"])
+    sent, notes = [], []
+
+    async def _send(to, subject, text, **kwargs):
+        sent.append(f"{subject}\n{text}\n{kwargs}")
+        return True
+
+    async def _note(**kwargs):
+        await notify(**kwargs)
+        notes.append(kwargs["patient_slug"])
+
+    monkeypatch.setattr(server.mailer, "send_mail", _send)
+    monkeypatch.setattr(server, "_notify_admin_onboarding_event", _note)
+    slugs = []
+    with caplog.at_level("INFO"):
+        for missing in (None, ""):
+            status, data = await _create(
+                db, patient_id=missing, display_name="Zdenka Vymyslená-Skúšobná"
+            )
+            assert status < 300, data
+            patient = await db.get_patient(data["patient"]["patient_id"])
+            assert patient.display_name == "Zdenka Vymyslená-Skúšobná"
+            slugs.append(patient.slug)
+        for _ in range(100):  # the note is sent by a background task
+            if len(notes) == 2:
+                break
+            await asyncio.sleep(0.01)
+    assert all(re.fullmatch(r"patient-[0-9a-f]{12}", x) for x in slugs)
+    assert slugs[0] != slugs[1] and notes == slugs
+    assert len(sent) >= 2 and all(any(x in m for m in sent) for x in slugs)
+    seen = "\n".join([*slugs, *sent, caplog.text]).lower()
+    assert slugs[0] in caplog.text  # the log line under test was captured
+    for part in ("zdenka", "vymyslen", "skúšobn", "skusobn"):
+        assert part not in seen, part
 
 
 @pytest.mark.usefixtures("open_api")
@@ -469,6 +500,9 @@ def test_wizard_shows_the_patient_id_only_to_an_admin():
     )
     submit = _js_function("wizardStep1Submit")
     assert "var pid = isGlobalAdmin ?" in submit and "patient_id: pid || null" in submit
+    # nothing fills it from the name, not even for an admin (#834)
+    assert not re.search(r"getElementById\('wiz-id'\)\.value = [^']", _js())
+    assert "idInput" not in _js()
 
 
 def test_wizard_warns_when_context_was_not_saved():
