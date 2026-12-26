@@ -345,11 +345,7 @@ def test_in_inbox_is_a_bilingual_in_progress_state():
     )
 
 
-def test_an_inbox_row_expands_without_a_detail_fetch():
-    opener = _fn("openDocDetail")
-    assert opener.index("if (doc.inbox) { renderInboxDetail(doc, detailTd); return; }") < (
-        opener.index("apiFetch('/api/doc-detail/'")
-    )
+def test_an_inbox_row_is_explained_without_a_detail_fetch():
     detail = _fn("renderInboxDetail")
     assert "apiFetch" not in detail and "fetch(" not in detail
     assert "setI18n(p, 'Súbor je v priečinku pre nové súbory" in detail
@@ -373,7 +369,7 @@ def test_inbox_rows_never_ask_for_a_preview_and_open_the_quick_look():
     assert "var preview = hasPreview(d);" in large
     assert "preview ? thumbCache.get(thumbKey(d.id, 'l')) : null" in large
     ql = _fn("renderQuickLookDetail")
-    assert ql.index("if (d.inbox) { renderInboxDetail(d, host, { overlay: true }); return; }") < (
+    assert ql.index("if (d.inbox) { renderInboxDetail(d, host); return; }") < (
         ql.index("apiFetch('/api/doc-detail/'")
     )
     # no id is ever put into a selector (inbox ids are not numbers)

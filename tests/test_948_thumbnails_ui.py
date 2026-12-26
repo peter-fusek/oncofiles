@@ -156,7 +156,6 @@ def test_the_preview_in_a_row_opens_the_quick_look_not_the_row_detail():
     assert "tr.addEventListener('click', function() { openQuickLook(d.id, tr); });" in row
     assert "if (e.target !== tr) return;" in row
     assert "td.setAttribute('colspan', '8');" in _function("tableMessage")
-    assert "detailTd.setAttribute('colspan', '8');" in _function("openDocDetail")
 
 
 def test_narrow_screens_hide_the_right_columns_after_the_new_first_one():
@@ -199,11 +198,11 @@ def test_quick_look_keys_focus_and_scroll():
 
 def test_quick_look_reuses_the_detail_without_frame_or_second_close_button():
     detail = _function("renderDocDetail")
-    assert "function renderDocDetail(doc, data, detailTd, opts)" in detail
-    assert "if (!overlay) panel.appendChild(closeBtn);" in detail
-    assert "if (qlLink && opts.linkHost) opts.linkHost.appendChild(qlLink);" in detail
+    assert "function renderDocDetail(doc, data, host, linkHost)" in detail
+    assert "closeBtn" not in detail and "iframe" not in detail
+    assert "if (link && linkHost) linkHost.appendChild(link);" in detail
     look = _function("renderQuickLookDetail")
-    assert "renderDocDetail(" in look and "overlay: true" in look
+    assert "renderDocDetail(d, cached, host, links)" in look
     # the Drive link only where the row has an https one (the demo has none)
     assert "if (!data.gdrive_url || !/^https:\\/\\//.test(data.gdrive_url)) return null;" in detail
 

@@ -128,7 +128,9 @@ def test_a_row_opens_the_quick_look_and_never_leaves_the_page():
     assert "row-chevron" in row
     # the Drive link lives inside the opened detail
     assert "gdriveLink.className = 'detail-drive-link';" in _function("renderDocDetail")
-    assert ".doc-row.is-open .row-chevron" in CSS
+    # nothing expands in place any more, so there is no second detail to keep in step
+    for gone in ("toggleDocDetail", "openDocDetail", "closeDocDetail", "detail-close"):
+        assert gone not in JS and gone not in CSS, gone
 
 
 def test_status_is_a_shape_and_a_label():

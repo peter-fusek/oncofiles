@@ -6869,7 +6869,6 @@
       docsData = [];
       deepLinkDoc = null;
       docsSignature = '';
-      openDoc = { id: null, data: null };
       activityData = null;
       hideInboundCard();
       inboundFor = null;
@@ -10011,7 +10010,6 @@
 
     var docFilter = 'all';           // all | ready | in_progress | attention (the tiles)
     var docsSignature = '';          // skip a re-render when a refresh brought nothing new
-    var openDoc = { id: null, data: null };  // the expanded row survives refreshes
 
     var STAGE_RANK = { attention: 0, in_inbox: 1, waiting_text: 2, waiting_name: 3, waiting_filing: 4, ready: 5 };
     var STAGE_TEXT = {
@@ -10170,12 +10168,11 @@
       return d.stage !== 'ready' && d.stage !== 'attention';
     }
 
-    // A new patient starts on the full list: no tile filter, no search, no open
-    // row, no quick look, and none of the previous patient's previews.
+    // A new patient starts on the full list: no tile filter, no search, no quick
+    // look, and none of the previous patient's previews.
     function resetDocView() {
       closeQuickLook();
       resetThumbs();
-      openDoc = { id: null, data: null };
       docsSignature = '';
       var search = document.getElementById('doc-search');
       if (search) search.value = '';
@@ -10392,14 +10389,9 @@
       if (docView === 'grid') { renderGrid(view.sorted); return; }
 
       clearEl(tbody);
-      var reopen = null;
       view.sorted.forEach(function(d) {
-        var tr = buildDocRow(d);
-        tbody.appendChild(tr);
-        if (openDoc.id !== null && d.id === openDoc.id) reopen = { doc: d, tr: tr };
+        tbody.appendChild(buildDocRow(d));
       });
-      if (reopen) openDocDetail(reopen.doc, reopen.tr, true);
-      else openDoc = { id: null, data: null };
     }
 
     function buildDocRow(d) {
@@ -10550,58 +10542,6 @@
       return track;
     }
 
-    function closeDocDetail() {
-      document.querySelectorAll('.doc-detail-row').forEach(function(el) { el.remove(); });
-      document.querySelectorAll('#doc-tbody .doc-row.is-open').forEach(function(el) {
-        el.classList.remove('is-open');
-        el.setAttribute('aria-expanded', 'false');
-      });
-      openDoc = { id: null, data: null };
-    }
-
-    function toggleDocDetail(doc, tr) {
-      if (tr.classList.contains('is-open')) { closeDocDetail(); return; }
-      openDocDetail(doc, tr, false);
-    }
-
-    /** Expand a row in place. `fromRefresh` reuses the detail already loaded. */
-    function openDocDetail(doc, tr, fromRefresh) {
-      var cached = fromRefresh && openDoc.id === doc.id ? openDoc.data : null;
-      closeDocDetail();
-      openDoc = { id: doc.id, data: cached };
-      tr.classList.add('is-open');
-      tr.setAttribute('aria-expanded', 'true');
-
-      var detailRow = document.createElement('tr');
-      detailRow.className = 'doc-detail-row';
-      var detailTd = document.createElement('td');
-      detailTd.setAttribute('colspan', '8');
-      detailRow.appendChild(detailTd);
-      tr.parentNode.insertBefore(detailRow, tr.nextSibling);
-
-      if (doc.inbox) { renderInboxDetail(doc, detailTd); return; }  // no document row: nothing to fetch
-      if (cached) { renderDocDetail(doc, cached, detailTd); return; }
-
-      var loadingDiv = document.createElement('div');
-      loadingDiv.className = 'doc-detail-loading';
-      loadingDiv.appendChild(setI18n(document.createElement('span'), 'Načítavam detail…', 'Loading detail…'));
-      detailTd.appendChild(loadingDiv);
-
-      apiFetch('/api/doc-detail/' + doc.id).then(function(data) {
-        if (openDoc.id !== doc.id || !detailRow.parentNode) return;  // closed or replaced meanwhile
-        if (data.error) {
-          clearEl(loadingDiv);
-          loadingDiv.appendChild(setI18n(document.createElement('span'), 'Detail sa nepodarilo načítať.', 'The detail could not be loaded.'));
-          return;
-        }
-        openDoc.data = data;
-        renderDocDetail(doc, data, detailTd);
-      }).catch(function() {
-        clearEl(loadingDiv);
-        loadingDiv.appendChild(setI18n(document.createElement('span'), 'Detail sa nepodarilo načítať.', 'The detail could not be loaded.'));
-      });
-    }
-
     /** The five-step explanation at the top of the detail. */
     function buildStepList(doc, data) {
       var steps = doc.steps || {};
@@ -10744,7 +10684,6 @@
         try { data = await resp.json(); } catch (e) { data = {}; }
         if (resp.ok) {
           confirmReviewStatus('Potvrdené. Dokument je pripravený.', 'Confirmed. The document is ready.');
-          if (openDoc.id === id) openDoc.data = null;
           await refresh();
           return;
         }
@@ -10846,20 +10785,10 @@
     }
 
     /** A file still in the patient's inbox on Drive: a short explanation, no detail fetch. */
-    function renderInboxDetail(doc, detailTd, opts) {
-      opts = opts || {};
-      clearEl(detailTd);
+    function renderInboxDetail(doc, host) {
+      clearEl(host);
       var panel = document.createElement('div');
-      panel.className = 'doc-detail-panel inbox-detail' + (opts.overlay ? ' is-overlay' : '');
-      if (!opts.overlay) {  // the quick look has its own close button
-        var closeBtn = document.createElement('button');
-        closeBtn.className = 'detail-close';
-        closeBtn.textContent = '×';
-        closeBtn.title = dashLang === 'sk' ? 'Zavrieť' : 'Close';
-        closeBtn.setAttribute('aria-label', closeBtn.title);
-        closeBtn.onclick = function(e) { e.stopPropagation(); closeDocDetail(); };
-        panel.appendChild(closeBtn);
-      }
+      panel.className = 'doc-detail-panel inbox-detail';
       var label = stageLabel(doc);
       panel.appendChild(setI18n(document.createElement('h4'), label[0], label[1]));
       var p = document.createElement('p');
@@ -10882,20 +10811,17 @@
         small.textContent = meta.join(', ');
         panel.appendChild(small);
       }
-      detailTd.appendChild(panel);
+      host.appendChild(panel);
     }
 
-    /** The document detail. In the quick look (`opts.overlay`) the overlay has its
-        own close button and shows the first page itself, so the detail brings no
-        close button and no Drive preview frame; the Drive link goes to
-        `opts.linkHost` under the large preview. */
-    function renderDocDetail(doc, data, detailTd, opts) {
-      opts = opts || {};
-      var overlay = !!opts.overlay;
-      clearEl(detailTd);
+    /** The document detail inside the quick look, which has its own close button
+        and shows the page itself; the Drive link goes to `linkHost` under the
+        large preview. */
+    function renderDocDetail(doc, data, host, linkHost) {
+      clearEl(host);
 
       var panel = document.createElement('div');
-      panel.className = 'doc-detail-panel' + (overlay ? ' is-overlay' : '');
+      panel.className = 'doc-detail-panel';
 
       function driveLink() {
         if (!data.gdrive_url || !/^https:\/\//.test(data.gdrive_url)) return null;
@@ -10912,14 +10838,6 @@
         return gdriveLink;
       }
 
-      // Close button (the quick look has its own)
-      var closeBtn = document.createElement('button');
-      closeBtn.className = 'detail-close';
-      closeBtn.textContent = '\u00d7';
-      closeBtn.title = dashLang === 'sk' ? 'Zavrieť' : 'Close';
-      closeBtn.setAttribute('aria-label', closeBtn.title);
-      closeBtn.onclick = function(e) { e.stopPropagation(); closeDocDetail(); };
-      if (!overlay) panel.appendChild(closeBtn);
       // #1645 U-068: a ready document opens on its values with one status
       // line; the steps are shown only while one is still open
       var ready = doc.stage === 'ready';
@@ -10934,47 +10852,10 @@
       if (confirmBox) panel.appendChild(confirmBox);
       var exBox = buildExerciseBackLinks(data);
       if (exBox) panel.appendChild(exBox);
-      var cols = document.createElement('div');
-      cols.className = 'doc-detail-cols';
-      panel.appendChild(cols);
+      var link = driveLink();
+      if (link && linkHost) linkHost.appendChild(link);
 
-      if (overlay) {
-        var qlLink = driveLink();
-        if (qlLink && opts.linkHost) opts.linkHost.appendChild(qlLink);
-        cols.classList.add('single');
-      } else if (data.preview_url || data.gdrive_url) {
-        // ── Left column: preview (skip if no preview available) ──
-        var left = document.createElement('div');
-        left.className = 'doc-detail-left';
-
-        if (data.preview_url && data.preview_url.startsWith('https://')) {
-          var iframe = document.createElement('iframe');
-          iframe.src = data.preview_url;
-          iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups');
-          iframe.setAttribute('allowfullscreen', '');
-          iframe.setAttribute('loading', 'lazy');
-          left.appendChild(iframe);
-        } else {
-          var noPreview = document.createElement('div');
-          noPreview.className = 'doc-detail-no-preview';
-          var noPreviewSpan = document.createElement('span');
-          noPreviewSpan.setAttribute('data-sk', 'N\u00e1h\u013ead nie je dostupn\u00fd');
-          noPreviewSpan.setAttribute('data-en', 'Preview not available');
-          noPreviewSpan.textContent = 'Preview not available';
-          noPreview.appendChild(noPreviewSpan);
-          left.appendChild(noPreview);
-        }
-
-        var leftLink = driveLink();
-        if (leftLink) left.appendChild(leftLink);
-
-        cols.appendChild(left);
-      } else {
-        // No preview — make right column full width
-        cols.classList.add('single');
-      }
-
-      // ── Right column: OCR + metadata ──
+      // ── The text and the metadata ──
       var right = document.createElement('div');
       right.className = 'doc-detail-right';
 
@@ -10984,7 +10865,7 @@
       if (ready && data.pages && data.pages.length > 0) {
         var disclosure = document.createElement('details');
         disclosure.className = 'doc-transcript';
-        if (overlay && quickLook.page) disclosure.open = true;  // a cited page is shown
+        if (quickLook.page) disclosure.open = true;  // a cited page is shown
         disclosure.appendChild(setI18n(document.createElement('summary'), 'Prepis textu', 'Text transcript'));
         right.appendChild(disclosure);
         pagesHost = disclosure;
@@ -10994,7 +10875,7 @@
           var pageDiv = document.createElement('div');
           pageDiv.className = 'doc-ocr-page';
           // #1051: the cited page of a deep link or a chat chip is marked and scrolled to
-          if (overlay && quickLook.page && Number(page.page_number) === Number(quickLook.page)) {
+          if (quickLook.page && Number(page.page_number) === Number(quickLook.page)) {
             pageDiv.classList.add('is-cited');
             setTimeout(function () { if (pageDiv.isConnected) pageDiv.scrollIntoView({ block: 'nearest' }); }, 0);
           }
@@ -11153,9 +11034,9 @@
       }
 
       right.appendChild(metaSection);
-      cols.appendChild(right);
+      panel.appendChild(right);
 
-      detailTd.appendChild(panel);
+      host.appendChild(panel);
       applyDashLang();
     }
 
@@ -11697,9 +11578,9 @@
       var host = document.getElementById('ql-detail');
       var links = document.getElementById('ql-links');
       clearEl(links);
-      if (d.inbox) { renderInboxDetail(d, host, { overlay: true }); return; }  // nothing to fetch
+      if (d.inbox) { renderInboxDetail(d, host); return; }  // nothing to fetch
       var cached = quickLook.details[d.id];
-      if (cached) { renderDocDetail(d, cached, host, { overlay: true, linkHost: links }); return; }
+      if (cached) { renderDocDetail(d, cached, host, links); return; }
       clearEl(host);
       var loading = document.createElement('div');
       loading.className = 'doc-detail-loading';
@@ -11714,7 +11595,7 @@
       apiFetch('/api/doc-detail/' + id).then(function (data) {
         if (!data || data.error) { failed(); return; }
         quickLook.details[id] = data;
-        if (quickLook.id === id) renderDocDetail(findDoc(id) || d, data, host, { overlay: true, linkHost: links });
+        if (quickLook.id === id) renderDocDetail(findDoc(id) || d, data, host, links);
       }).catch(failed);
     }
 
