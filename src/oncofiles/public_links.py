@@ -496,7 +496,9 @@ _ALIAS_RE = re.compile(r"\s*\([^)]*alias[^)]*\)\s*$", re.I)
 
 # U-029: link-preview fetchers of chat apps and social sites. They get one
 # neutral page with only og tags (no lookup, no records, not counted as an
-# open). Lower-case substrings of the User-Agent.
+# open). Lower-case substrings of the User-Agent, only names a fetcher alone
+# sends. A bare app name is not one (#1651): the app's in-app browser may carry
+# it too, and there a real reader must get the records.
 PREVIEW_AGENTS = (
     "slackbot",
     "slack-imgproxy",
@@ -506,30 +508,34 @@ PREVIEW_AGENTS = (
     "twitterbot",
     "linkedinbot",
     "telegrambot",
-    "whatsapp",
     "discordbot",
     "skypeuripreview",
     "microsoftpreview",
-    "viber",
     "redditbot",
-    "pinterest",
+    "pinterestbot",
     "embedly",
     "iframely",
     "mastodon",
     "cardyb",
-    "snapchat",
+    "snap url preview service",
     "vkshare",
     "applebot",
     "googlebot",
     "bingbot",
     "bingpreview",
 )
+# Fetchers known only by the app's name: the whole User-Agent starts with it
+# ("WhatsApp/2.23.20.0 A", "Pinterest/0.2 (+https://…)"), while an in-app browser
+# starts with "Mozilla/5.0". A Viber fetch that looks like a browser gets the
+# records page, whose og tags are the same neutral ones.
+_PREVIEW_START_RE = re.compile(r"(?:whatsapp|viber|viberbot|pinterest)/\d", re.I)
 
 
 def is_preview_agent(user_agent: str | None) -> bool:
-    """True for a known link-preview fetcher (``PREVIEW_AGENTS``)."""
-    ua = (user_agent or "").lower()
-    return bool(ua) and any(a in ua for a in PREVIEW_AGENTS)
+    """True for a known link-preview fetcher (``PREVIEW_AGENTS``, or an app's
+    fetcher named at the start), never for an app's in-app browser (#1651)."""
+    ua = (user_agent or "").strip().lower()
+    return bool(_PREVIEW_START_RE.match(ua)) or any(a in ua for a in PREVIEW_AGENTS)
 
 
 def page_lang(accept_language: str | None) -> str:
@@ -691,19 +697,22 @@ def _source_cell(doc: dict | None, page, tokens, lang: str) -> str:
     return ", ".join(parts)
 
 
-def _value(row: dict, lang: str, *, timeline: bool = False) -> str:
-    """The shown value: number in the page's format, unit, the flag with
+def _value(row: dict, lang: str, *, timeline: bool = False, numeric: bool = False) -> str:
+    """The shown value: a number (``value_num``) in the page's format, a text
+    value as printed (#1651: "1.50" stays "1.50"), unit, the flag with
     where it comes from (#929, U-022: a generic flag always says so) and the
     unverified mark. In the timeline a lab's own flag is spelled out as
-    outside its printed range (U-023)."""
+    outside its printed range (U-023). A timeline row has one ``value`` column
+    for both kinds: *numeric* says that it holds the fact's ``value_num``."""
     from oncofiles.fact_labels import FLAG_GENERIC, flag_source
 
     value = row.get("value_text")
     if value in (None, ""):
         value = row.get("value_num")
+        numeric = numeric or value is not None
     if value in (None, ""):
         value = row.get("value")
-    text = fmt_number(value, lang)
+    text = fmt_number(value, lang) if numeric else str("" if value is None else value).strip()
     if row.get("unit"):
         text = f"{text} {row['unit']}"
     flag = row.get("flag")
@@ -909,11 +918,14 @@ async def render_page(db, link: dict, lang: str) -> str:
 
     def _timeline_title(t: dict) -> str:
         if t.get("entity") == "fact" and t.get("entity_id") in names:
-            sk, en, code = names[t["entity_id"]]
+            sk, en, code, _ = names[t["entity_id"]]
             for name in (sk if lang == "sk" else en, en, sk, code):
                 if shown := source_refs.safe_title(name, tokens):
                     return shown
         return source_refs.safe_title(t.get("title"), tokens) or ""
+
+    def _is_number(t: dict) -> bool:
+        return t.get("entity") == "fact" and names.get(t.get("entity_id"), ("", "", "", 0))[3]
 
     fact_rows = [
         [
@@ -930,7 +942,7 @@ async def render_page(db, link: dict, lang: str) -> str:
             _date_cell(str(t.get("at") or "")[:10], lang),
             _e(_kind_label(t.get("kind"), lang)),
             _e(_timeline_title(t)),
-            _value(t, lang, timeline=True),
+            _value(t, lang, timeline=True, numeric=_is_number(t)),
             _source_cell(doc_rows.get(t.get("source_document_id")), t.get("page_number"),
                          tokens, lang),
         ]
