@@ -361,3 +361,17 @@ def test_refusal_says_what_happened_per_code():
 def test_every_english_refusal_is_ascii():
     for code in [*server._AUTHORIZE_REFUSAL_TEXT, "no_session", "anything_else"]:
         _refusal(code).encode("ascii")
+
+
+@pytest.mark.parametrize("rate_limited", [True, False])
+@pytest.mark.parametrize("lang", ["sk", "en"])
+def test_refused_quarantine_link_uses_the_browser_language(lang, rate_limited):
+    """The rate limiter's own answer for /q (too many or too large) is the
+    route's neutral page in the browser's language, byte for byte."""
+    from oncofiles import ratelimit
+
+    accept = {"sk": b"sk-SK,sk;q=0.9,en;q=0.8", "en": b"en-GB,en;q=0.9"}[lang]
+    scope = {"headers": [(b"accept-language", accept)]}
+    body, _ = ratelimit._neutral_body(ratelimit.QLINK, scope, rate_limited)
+    assert body == bytes(server._quarantine_neutral(lang).body)
+    assert f'<html lang="{lang}"'.encode() in body
