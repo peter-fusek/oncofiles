@@ -183,6 +183,11 @@
  <section class="panel no-patient" id="no-patient" hidden>
  <p data-sk="Zatiaľ tu nie je žiadny pacient. Vytvorte pacienta, ktorého dokumenty spravujete." data-en="No patient yet. Create the patient whose documents you look after.">Zatiaľ tu nie je žiadny pacient. Vytvorte pacienta, ktorého dokumenty spravujete.</p>
  <button type="button" class="btn btn-primary" data-action="showOnboarding" data-sk="Vytvoriť pacienta" data-en="Create patient">Vytvoriť pacienta</button>
+ <!-- #1657: which Google account this is, and the way to another one -->
+ <div class="account-note" hidden>
+ <p></p>
+ <button type="button" class="text-link" data-action="useAnotherAccount" data-sk="Prihlásiť sa iným účtom" data-en="Sign in with another account">Prihlásiť sa iným účtom</button>
+ </div>
  </section>
  <div id="patient-content">
  <!-- #1172: first steps, the caregiver's checklist (hidden in an admin's read-only view and once every step is done); the steps are built by dashboard.js from GET /api/onboarding. Generalises the #950 trial card, whose lines stay inside it. -->
@@ -928,6 +933,10 @@
  <!-- Step 1: Create patient -->
  <div id="wiz-step-1">
  <h2 id="wiz-title-1" class="dialog-title" data-sk="Vytvoriť pacienta" data-en="Create patient">Vytvoriť pacienta</h2>
+ <div class="account-note" hidden>
+ <p></p>
+ <button type="button" class="text-link" data-action="useAnotherAccount" data-sk="Prihlásiť sa iným účtom" data-en="Sign in with another account">Prihlásiť sa iným účtom</button>
+ </div>
  <!-- First visit (no patient yet, onboarding open): one sentence on the two ways in -->
  <div id="wiz-first-visit" class="hint" hidden>
  <p data-sk="Vitajte. Najprv vytvorte pacienta, ktorého dokumenty spravujete. Potom vám Zdravomat vytvorí nový priečinok na Google Drive (alebo vyberiete svoj bez podpriečinkov)." data-en="Welcome. First create the patient whose documents you look after. Then Oncofiles creates a new Google Drive folder for you (or you pick your own without subfolders).">Vitajte. Najprv vytvorte pacienta, ktorého dokumenty spravujete. Potom vám Zdravomat vytvorí nový priečinok na Google Drive (alebo vyberiete svoj bez podpriečinkov).</p>

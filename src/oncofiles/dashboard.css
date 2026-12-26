@@ -313,6 +313,8 @@
     .hf-alert::before { content: "\25C6\00A0"; }
 
     .no-patient p { max-width: 46rem; margin-bottom: var(--sp-4); }
+    .account-note { margin: var(--sp-4) 0; }
+    .account-note p { margin: 0; color: var(--ink-2); overflow-wrap: anywhere; }
 
     /* ── First steps (#1172): state = shape + label ── */
     .onboarding-head { align-items: center; margin-bottom: 0; }
