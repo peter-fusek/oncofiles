@@ -336,8 +336,8 @@ async def test_create_patient_rejects_bad_type_or_birth_date(db: Database, extra
 async def test_a_patient_without_an_id_never_has_the_name_in_slug_logs_or_mail(
     db: Database, monkeypatch, caplog
 ):
-    """#834 / #1645 U-006: the slug goes to the logs and to the onboarding note,
-    so it is opaque; the name stays in display_name."""
+    """#834 / #1645 U-006: the slug goes to the onboarding note, so it is opaque;
+    the name stays in display_name."""
     notify = server._notify_admin_onboarding_event  # the real one, not open_api's stub
     monkeypatch.setattr(server, "_check_dashboard_auth", lambda req: None)
     monkeypatch.setattr(server, "_check_rate_limit", lambda label, **_kw: None)
@@ -373,7 +373,8 @@ async def test_a_patient_without_an_id_never_has_the_name_in_slug_logs_or_mail(
     assert slugs[0] != slugs[1] and notes == slugs
     assert len(sent) >= 2 and all(any(x in m for m in sent) for x in slugs)
     seen = "\n".join([*slugs, *sent, caplog.text]).lower()
-    assert slugs[0] in caplog.text  # the log line under test was captured
+    created = [r.getMessage() for r in caplog.records if "New patient created" in r.getMessage()]
+    assert created == ["New patient created"] * 2  # captured, and without any ID
     for part in ("zdenka", "vymyslen", "skúšobn", "skusobn"):
         assert part not in seen, part
 
