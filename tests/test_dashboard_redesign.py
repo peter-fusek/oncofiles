@@ -379,3 +379,25 @@ async def test_demo_activity_has_the_keys_of_the_real_log():
         assert set(event["counts"]) == counts_by_kind[event["kind"]]
         kinds.add(event["kind"])
     assert kinds == set(counts_by_kind)  # the demo shows both kinds
+
+
+def test_no_coloured_stripe_on_one_side_of_a_box():
+    """Maintainer, 2026-12-26 (#1645, U-044): no card, notice or selected row has
+    a thicker or coloured left edge. A selection is a tint plus aria-current /
+    aria-selected, a warning a tint with one even border."""
+    src = Path(__file__).resolve().parents[1] / "src" / "oncofiles"
+    sheets = [src / "dashboard.css", src / "demo.css", src / "site.css"]
+    pages = ["dashboard.html", "dashboard.js", "demo.html", "demo.js", "server.py"]
+    pages += ["public_links.py", "inbound_quarantine.py", "mail_kit.py", "site_pages.py"]
+    # the one-pixel-and-a-half line between the two halves of a toggle is no stripe
+    allowed = {".view-btn + .view-btn { border-left: 1.5px solid var(--rule-2); }"}
+    found = []
+    for path in [*sheets, *(src / p for p in pages)]:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip() in allowed:
+                continue
+            if re.search(r"border-(left|inline-start)(-width|-color)?\s*:\s*(?!\s|0|none)", line):
+                found.append(f"{path.name}: {line.strip()[:90]}")
+            if re.search(r"box-shadow:[^;]*inset\s+-?[1-9]\d*px\s+0(px)?\s+0", line):
+                found.append(f"{path.name}: {line.strip()[:90]}")
+    assert found == []

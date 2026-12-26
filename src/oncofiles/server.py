@@ -10175,7 +10175,7 @@ def _quarantine_page(inner: str, lang: str = "en") -> HTMLResponse:
         "h1{font-size:1.3rem}.sender{font-family:monospace;word-break:break-all}"
         "button{font-size:1.1rem;padding:.8rem 1.6rem;border:0;border-radius:6px;"
         "background:#ff8a65;color:#1d2a44;font-weight:600;cursor:pointer}"
-        ".warn{border-left:4px solid #1d2a44;padding-left:.6rem}"
+        ".warn{border:1px solid #1d2a44;border-radius:8px;padding:.6rem .75rem}"
         "</style></head><body>" + inner + "</body></html>"
     )
     return HTMLResponse(page, headers=dict(_QUARANTINE_HEADERS))
