@@ -61,7 +61,9 @@ slug can widen it) and ``cloud_guard.local_only("chat")`` covers every step.
 
 The model is only ``oncofiles.curated.llm.chat`` (the #925 host check
 applies). There is NO cloud fallback: a busy or unavailable model is an
-``error`` event (``model_busy`` / ``model_unavailable``).
+``error`` event (``model_busy`` / ``model_unavailable``). A bare HTTP 400
+that names no reason is asked once more per interactive turn after
+``REFUSAL_RETRY_DELAY_S`` (#1654); nothing else is.
 
 Logs and the one ``activity_log`` row per turn carry counts, codes, seconds,
 route and model only, never question or answer text, names or values.
@@ -73,6 +75,7 @@ import asyncio
 import copy
 import json
 import logging
+import random
 import re
 import time
 from collections.abc import AsyncIterator, Callable
@@ -128,6 +131,12 @@ CALL_TIMEOUT_S = 90.0  # per model call, interactive
 BACKGROUND_CALL_TIMEOUT_S = 300.0
 INTERACTIVE_LANE_WAIT_S = 60.0  # longest wait for an arbiter slot, interactive
 BACKGROUND_LANE_WAIT_S = 300.0
+# #1654: the gateway refused with a bare HTTP 400 that names no reason (the
+# model server's memory guard, for seconds): an interactive turn asks ONCE more
+# after a pause of this range, within what is left of the call's own limits and
+# only with room for an answer.
+REFUSAL_RETRY_DELAY_S = (2.0, 3.0)
+REFUSAL_RETRY_MIN_CALL_S = 30.0
 MAX_CITATIONS = 8
 # Per patient and UTC day (#1052): counted in memory, and the first check of a
 # (patient, day) in this process seeds it from that day's ``chat_turn`` rows in
@@ -198,6 +207,10 @@ class Stats:
     finish_reason: str | None = None  # of the last model call (stop | length | …)
     reasoning_tokens: int = 0  # summed over the turn's model calls
     retried_short: bool = False  # a cut reply was asked again once, shorter
+    # #1654: HTTP 400 answers without a reason (every one, also in the
+    # background scorecard, which never retries) and the turn's one retry
+    bare_refusals: int = 0
+    retried_bare_refusal: bool = False
     # why a not_found / grounding_replaced result: truncated | answer_error |
     # uncited | early_stop | max_steps | no_data | grounding
     not_found_reason: str | None = None
@@ -472,12 +485,20 @@ def lane_limits() -> tuple[float, float]:
     return INTERACTIVE_LANE_WAIT_S, CALL_TIMEOUT_S
 
 
-def _call_llm(system: str, user: str, info: dict, max_tokens: int = ROUTER_ANSWER_BUDGET) -> str:
+def _call_llm(
+    system: str,
+    user: str,
+    info: dict,
+    max_tokens: int = ROUTER_ANSWER_BUDGET,
+    limits: tuple[float, float] | None = None,
+) -> str:
     """The one place the chat hands content to the local model (thinking off).
 
     Content = this patient's tool results (read tools, raw genotype excluded
-    by ``chat.tools``) and the caller's question; no page text is read."""
-    slot_wait, call_timeout = lane_limits()
+    by ``chat.tools``) and the caller's question; no page text is read.
+    ``limits`` = (slot wait, call timeout) of a #1654 retry: what the first
+    attempt left; None = ``lane_limits()``."""
+    slot_wait, call_timeout = limits or lane_limits()
     return llm.chat(
         system,
         user,
@@ -503,6 +524,26 @@ def _unavailable_code(exc: Exception) -> str:
     if re.search(r"HTTP (429|503)|Timeout", text):
         return "model_busy"
     return "model_unavailable"
+
+
+def _refusal_retry_limits(
+    stats: Stats, info: dict, elapsed: float, delay: float
+) -> tuple[float, float] | None:
+    """(slot wait, call timeout) left for the one retry after a bare
+    refusal (#1654), or None: already retried in this turn, a background
+    caller (the scorecard must show an outage, not hide it), or no time left.
+    The slot wait keeps its own bound; the refused request and the pause count against
+    the call timeout, so a retried call never outlasts an ordinary one."""
+    if stats.retried_bare_refusal or _background():
+        return None
+    slot_wait, call_timeout = lane_limits()
+    waited = info.get("lane_wait_s")
+    waited = float(waited) if isinstance(waited, int | float) else 0.0
+    slot_left = slot_wait - waited
+    call_left = call_timeout - max(0.0, elapsed - waited) - delay
+    if slot_left <= 0 or call_left < REFUSAL_RETRY_MIN_CALL_S:
+        return None
+    return slot_left, call_left
 
 
 def _lane_counts(stats: Stats, info: dict) -> None:
@@ -553,16 +594,23 @@ def _trace_model(
 
 
 async def _model_call(
-    system: str, user: str, stats: Stats, max_tokens: int, purpose: str = "answer"
+    system: str,
+    user: str,
+    stats: Stats,
+    max_tokens: int,
+    purpose: str = "answer",
+    limits: tuple[float, float] | None = None,
 ) -> tuple[str, bool]:
     """(text, truncated). A cut reply (``finish_reason=length``, or the
     answer error ``llm.chat`` raises when reasoning used the whole budget) is
-    never shown: ``("", True)``. Tokens are counted on every path."""
+    never shown: ``("", True)``. Tokens are counted on every path.
+    A bare HTTP 400 without a reason is asked once more per turn after
+    ``REFUSAL_RETRY_DELAY_S`` (#1654, ``_refusal_retry_limits``)."""
     stats.model_calls += 1
     info: dict = {}
     t0 = time.monotonic()
     try:
-        text = await asyncio.to_thread(_call_llm, system, user, info, max_tokens)
+        text = await asyncio.to_thread(_call_llm, system, user, info, max_tokens, limits)
     except llm.LocalLLMAnswerError as exc:
         _lane_counts(stats, info)
         _count_tokens(stats, info)
@@ -579,7 +627,19 @@ async def _model_call(
         _lane_counts(stats, info)
         _count_tokens(stats, info)
         _trace_model(purpose, system, user, max_tokens, info, t0, "unavailable", exc=exc)
-        raise ModelUnavailableError(_unavailable_code(exc)) from exc
+        left = None
+        if isinstance(exc, llm.LocalLLMBareRefusalError):
+            stats.bare_refusals += 1
+            delay = random.uniform(*REFUSAL_RETRY_DELAY_S)
+            left = _refusal_retry_limits(stats, info, time.monotonic() - t0, delay)
+        if left is None:
+            raise ModelUnavailableError(_unavailable_code(exc)) from exc
+        stats.retried_bare_refusal = True
+        logger.info("chat: model refused without a reason, one retry in %.1f s", delay)
+        # the arbiter slot was released when the refused call returned; the
+        # retry takes a new one through the arbiter
+        await asyncio.sleep(delay)
+        return await _model_call(system, user, stats, max_tokens, f"{purpose}:refusal_retry", left)
     _lane_counts(stats, info)
     _count_tokens(stats, info)
     reason = info.get("finish_reason")
@@ -1572,6 +1632,7 @@ async def _store_trace(
                 "completion_tokens",
                 "reasoning_tokens",
                 "lane_timeouts",
+                "bare_refusals",
             )
         },
         flags={
@@ -1580,6 +1641,7 @@ async def _store_trace(
                 "max_steps_hit",
                 "early_stop",
                 "retried_short",
+                "retried_bare_refusal",
                 "date_intent",
                 "text_search_retry",
             )
@@ -1728,7 +1790,9 @@ async def _turn(
         err = _error(exc.code, lang)
         # counts only: how long the turn waited for a model slot (scorecard #1025)
         err.data.update(lane_wait_seconds=stats.lane_wait_seconds,
-                        lane_timeouts=stats.lane_timeouts)  # fmt: skip
+                        lane_timeouts=stats.lane_timeouts,
+                        bare_refusals=stats.bare_refusals,
+                        retried_bare_refusal=stats.retried_bare_refusal)  # fmt: skip
         if trace_id:
             err.data["trace_id"] = trace_id
         emit(err)
@@ -1849,6 +1913,8 @@ async def _audit(db, pid, principal, stats: Stats, seconds: float, error_code, l
         "finish_reason": stats.finish_reason,
         "reasoning_tokens": stats.reasoning_tokens,
         "retried_short": stats.retried_short,
+        "bare_refusals": stats.bare_refusals,
+        "retried_bare_refusal": stats.retried_bare_refusal,
         "not_found_reason": stats.not_found_reason,
         "lane_wait_seconds": stats.lane_wait_seconds,
         "lane_timeouts": stats.lane_timeouts,
