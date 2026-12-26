@@ -1063,6 +1063,8 @@ def _transform(src: str, ctx: _Ctx) -> str:
             rel = (a.get("rel") or "").lower()
             if rel in ("icon", "apple-touch-icon") and a.get("href") == "/favicon.svg":
                 changes["href"] = FAVICON_SK
+            elif rel == "manifest" and a.get("href") == "/manifest.json":
+                changes["href"] = "/manifest.json?lang=sk"
         if site and page is not None and el.tag == "link":
             rel = (a.get("rel") or "").lower()
             if rel == "canonical" or (rel == "alternate" and a.get("hreflang")):

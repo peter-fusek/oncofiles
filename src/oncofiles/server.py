@@ -23,7 +23,7 @@ from fastmcp import FastMCP
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 
-from oncofiles import mailer, scheduler_singleton, session_revocation
+from oncofiles import mailer, scheduler_singleton, session_revocation, site_icons
 from oncofiles.cloud_guard import local_only_task
 from oncofiles.config import (
     AI_NIGHT_WINDOW_START_UTC,
@@ -3462,21 +3462,32 @@ async def og_image_png(request: Request) -> Response:
     )
 
 
-_ICON_PNG: bytes | None = None
-
-
 @mcp.custom_route("/icon-256.png", methods=["GET"])
 async def icon_png(request: Request) -> Response:
     """256 px PNG of the favicon. The MCP Registry entry (server.json `icons`)
-    points here: registry clients must support PNG, SVG is optional."""
-    global _ICON_PNG  # noqa: PLW0603
-    if _ICON_PNG is None:
-        _ICON_PNG = (Path(__file__).parent / "icon-256.png").read_bytes()
-    return Response(
-        _ICON_PNG,
-        media_type="image/png",
-        headers={"Cache-Control": "public, max-age=86400"},
-    )
+    points here: registry clients must support PNG, SVG is optional. On the
+    Slovak host it is the Zdravomat mark, like every icon below (#1645)."""
+    return site_icons.icon(request, "icon-256.png")
+
+
+@mcp.custom_route("/icon-192.png", methods=["GET"])
+async def icon_192_png(request: Request) -> Response:
+    return site_icons.icon(request, "icon-192.png")
+
+
+@mcp.custom_route("/icon-512.png", methods=["GET"])
+async def icon_512_png(request: Request) -> Response:
+    return site_icons.icon(request, "icon-512.png")
+
+
+@mcp.custom_route("/icon-192-sk.png", methods=["GET"])
+async def icon_192_sk_png(request: Request) -> Response:
+    return site_icons.icon(request, "icon-192.png", sk=True)
+
+
+@mcp.custom_route("/icon-512-sk.png", methods=["GET"])
+async def icon_512_sk_png(request: Request) -> Response:
+    return site_icons.icon(request, "icon-512.png", sk=True)
 
 
 # Self-hosted web fonts (#695): every page view used to send the visitor's IP
@@ -3511,19 +3522,14 @@ async def font_asset(request: Request) -> Response:
 
 
 @mcp.custom_route("/apple-touch-icon.png", methods=["GET"])
-async def apple_touch_icon(request: Request) -> HTMLResponse:
-    """Serve SVG favicon for Apple devices (modern iOS supports SVG)."""
-    from starlette.responses import RedirectResponse
-
-    return RedirectResponse("/favicon.svg", status_code=301)
+async def apple_touch_icon(request: Request) -> Response:
+    """180 px PNG: iOS ignores an SVG touch icon."""
+    return site_icons.icon(request, "apple-touch-icon.png")
 
 
 @mcp.custom_route("/favicon.ico", methods=["GET"])
-async def favicon_ico(request: Request) -> HTMLResponse:
-    """Redirect favicon.ico to SVG (avoids 404 in browser tabs)."""
-    from starlette.responses import RedirectResponse
-
-    return RedirectResponse("/favicon.svg", status_code=301)
+async def favicon_ico(request: Request) -> Response:
+    return site_icons.icon(request, "favicon.ico")
 
 
 # Dashboard external assets — extracted from inline blocks to let CSP drop
@@ -4314,17 +4320,7 @@ async def changelog_json_sk(request: Request) -> Response:
 
 @mcp.custom_route("/manifest.json", methods=["GET"])
 async def manifest_json(request: Request) -> JSONResponse:
-    return JSONResponse(
-        {
-            "name": "Oncofiles Dashboard",
-            "short_name": "Oncofiles",
-            "start_url": "/dashboard",
-            "display": "standalone",
-            "background_color": "#0f172a",
-            "theme_color": "#14b8a6",
-            "icons": [{"src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml"}],
-        }
-    )
+    return site_icons.manifest(request)
 
 
 # ── Health check ──────────────────────────────────────────────────────────────

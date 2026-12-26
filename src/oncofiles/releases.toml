@@ -35,7 +35,7 @@ body.en = """Anthropic approved Oncofiles as a community connector in the Claude
 body.sk = """Anthropic schválil Oncofiles ako komunitný konektor v adresári konektorov Claude. Ktokoľvek, kto používa Claude, ho môže pridať priamo z adresára a prihlásiť sa cez Google; zápis opisuje len to, čo dnes naozaj funguje."""
 
 [[release.links]]
-path = "/#connect"
+path = "/ask#connect"
 label.en = "How to connect Claude"
 label.sk = "Ako pripojiť Claude"
 
@@ -75,7 +75,7 @@ body.en = """Before a check-up, open the visit brief: new documents, results nex
 body.sk = """Pred kontrolou si otvorte prehľad pred návštevou: nové dokumenty, výsledky vedľa predchádzajúcich hodnôt, závery vyšetrení, naplánované termíny a vaše otázky na lekára. Vytlačíte ho na jednu stranu a o ten istý prehľad môžete požiadať aj Claude alebo chat v Zdravomate. Prehľad nič nehodnotí; hodnotenie patrí vášmu lekárovi."""
 
 [[release.links]]
-path = "/#visit-brief"
+path = "/use-cases#visit-brief"
 label.en = "How the visit brief looks"
 label.sk = "Ako prehľad pred návštevou vyzerá"
 
@@ -97,7 +97,7 @@ body.en = """Put the text export of a visit recording into your folder and it is
 body.sk = """Textový prepis nahrávky z návštevy vložte do svojho priečinka a zaradí sa ako prepis návštevy. Hodnoty, ktoré zazneli len nahlas, sa uložia, ale zostanú neoverené, kým ich nepotvrdíte, a vytlačený výsledok z laboratória z toho istého dňa má vždy prednosť."""
 
 [[release.links]]
-path = "/#more-than-labs"
+path = "/how-it-works#more-than-labs"
 label.en = "What else is read and filed"
 label.sk = "Čo všetko sa číta a zaraďuje"
 
@@ -135,7 +135,7 @@ body.en = """Once a new report is filed, the local model on our own server reads
 body.sk = """Keď sa nová správa zaradí, lokálny model na našom serveri z nej prečíta diagnózy, biomarkery, liečbu, zákroky aj záver rádiológa tak, ako sú napísané. Každá položka má svoju zdrojovú stranu a stav overenia, rovnako ako výsledok krvi."""
 
 [[release.links]]
-path = "/#more-than-labs"
+path = "/how-it-works#more-than-labs"
 label.en = "What is read besides blood results"
 label.sk = "Čo sa číta okrem výsledkov krvi"
 
@@ -152,7 +152,7 @@ body.en = """Slovak users can add the Zdravomat connector address in Claude inst
 body.sk = """V Claude si namiesto anglickej adresy môžete pridať adresu konektora Zdravomat. Je to ten istý server s tými istými záznamami a nástrojmi, ale názvy nástrojov a stránka so súhlasom pri prihlásení sú po slovensky a konektor sa volá Zdravomat."""
 
 [[release.links]]
-path = "/#connect"
+path = "/ask#connect"
 label.en = "How to connect Claude"
 label.sk = "Ako pripojiť Claude"
 
@@ -191,7 +191,7 @@ body.en = """Upload the export from the Health app on your iPhone, or let the ph
 body.sk = """Nahrajte export z aplikácie Zdravie v iPhone alebo nechajte telefón posielať nové údaje sám. Merania, napríklad kroky, spánok, váha a krvný tlak, sa uložia aj so zariadením, z ktorého pochádzajú, a nikdy sa nemiešajú s vytlačenými laboratórnymi výsledkami. Sami si vyberiete, čo sa importuje, a zdroj môžete kedykoľvek vypnúť."""
 
 [[release.links]]
-path = "/#more-than-labs"
+path = "/how-it-works#more-than-labs"
 label.en = "What else is read and filed"
 label.sk = "Čo všetko sa číta a zaraďuje"
 
@@ -252,7 +252,7 @@ body.en = """Sign-up is open: sign in with Google, create a patient and pick the
 body.sk = """Registrácia je otvorená: prihláste sa cez Google, vytvorte pacienta a vyberte priečinok na Google Drive, v ktorom už dokumenty máte. Súbor s pravidlami a podpriečinky si sprievodca v priečinku založí sám. Zdravomat je zadarmo do 500 dokumentov na pacienta, bez kreditnej karty."""
 
 [[release.links]]
-path = "/#join"
+path = "/start"
 label.en = "How to start"
 label.sk = "Ako začať"
 
@@ -308,7 +308,7 @@ body.en = """Values, timeline rows and chat answers carry their source: the docu
 body.sk = """Hodnoty, riadky časovej osi aj odpovede chatu majú svoj zdroj: dokument, stranu a vytlačený riadok, s odkazom na originál vo vašom Google Drive a na dokument v Zdravomate. Neoverené hodnoty sú označené ako neoverené všade, kde sa zobrazujú."""
 
 [[release.links]]
-path = "/#provenance"
+path = "/how-it-works#provenance"
 label.en = "How a value keeps its source"
 label.sk = "Ako si hodnota drží svoj zdroj"
 
@@ -328,7 +328,7 @@ body.sk = """V Zdravomate je chat, ktorý odpovedá len z vašich dokumentov. Od
 image = { name = "step-chat", alt = { en = "The dashboard chat answering a question about the invented patient, with source chips under the answer", sk = "Chat v Zdravomate odpovedá na otázku o vymyslenej pacientke, pod odpoveďou sú zdroje" } }
 
 [[release.links]]
-path = "/#chat-app"
+path = "/ask#chat-app"
 label.en = "How the chat works"
 label.sk = "Ako chat funguje"
 
@@ -350,7 +350,7 @@ body.en = """One button in the dashboard downloads all your data as a ZIP file. 
 body.sk = """Jedným tlačidlom v Zdravomate si stiahnete všetky svoje údaje ako súbor ZIP. Originály a ich textové prepisy zostávajú vo vašom Google Drive a prečítate ich aj bez nás. Ak chcete údaje vymazať, napíšte nám a vymažeme ich do 30 dní."""
 
 [[release.links]]
-path = "/#no-lock-in"
+path = "/your-data#no-lock-in"
 label.en = "No lock-in"
 label.sk = "Žiadne viazanie"
 
@@ -375,7 +375,7 @@ body.en = """Every patient has a private address for documents: attachments sent
 body.sk = """Každý pacient má súkromnú adresu na dokumenty: prílohy poslané z vašej vlastnej adresy prídu nezmenené do priečinka 00-inbox vo vašom Drive a prílohy od kohokoľvek iného čakajú na vaše schválenie. Bez Drive založí prvý e-mail s prílohou z adresy Gmail 30-dňovú skúšku: dokumenty sa prečítajú, môžete v nich hľadať a pýtať sa na ne. Hodnoty so zdrojovou stranou pribudnú po pripojení Drive."""
 
 [[release.links]]
-path = "/#email"
+path = "/start#email"
 label.en = "How sending by e-mail works"
 label.sk = "Ako funguje posielanie e-mailom"
 
@@ -428,12 +428,12 @@ body.sk = """Dokumenty zostávajú vo vašom Google Drive, s jednotnými názvam
 image = { name = "step-folder", alt = { en = "A Google Drive folder of the invented patient with files under standard names", sk = "Priečinok vymyslenej pacientky na Google Drive so súbormi s jednotnými názvami" } }
 
 [[release.links]]
-path = "/#reading"
+path = "/how-it-works#reading"
 label.en = "How the documents are read"
 label.sk = "Ako sa dokumenty čítajú"
 
 [[release.links]]
-path = "/#folder"
+path = "/how-it-works#folder"
 label.en = "What your folder looks like"
 label.sk = "Ako vyzerá váš priečinok"
 

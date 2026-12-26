@@ -36,6 +36,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from oncofiles import site_lang
+from oncofiles.connect_guide import CLAUDE_DIRECTORY_URL
 
 _PKG = Path(__file__).parent
 SITE_DIR = _PKG / "site"
@@ -183,7 +184,7 @@ SHELL_PAGES: dict[str, ShellPage] = {
         crumb=("Vyskúšať", "Try it"),
         title=(
             "Ako poslať lekárske správy: e-mailom alebo cez Google Drive",
-            "Send medical reports by e-mail or Google Drive – Oncofiles",
+            "Send medical reports by e-mail or Google Drive | Oncofiles",
         ),
         description=(
             "Odfoťte správu a pošlite ju z Gmailu, alebo si dajte vytvoriť priečinok na Google "
@@ -239,8 +240,8 @@ SHELL_PAGES: dict[str, ShellPage] = {
         nav="ask",
         crumb=("Pýtajte sa", "Ask"),
         title=(
-            "Pýtajte sa na svoje lekárske správy v chate – Zdravomat",
-            "Ask about your medical reports, with sources – Oncofiles",
+            "Pýtajte sa na svoje lekárske správy v chate | Zdravomat",
+            "Ask about your medical reports, with sources | Oncofiles",
         ),
         description=(
             "Chat na webe odpovedá len z vašich správ a pri odpovedi ukáže zdroj; ChatGPT netreba. "
@@ -303,8 +304,8 @@ SHELL_PAGES: dict[str, ShellPage] = {
         nav="your_data",
         crumb=("Vaše údaje", "Your data"),
         title=(
-            "Kde sú vaše lekárske správy a kto ich vidí – Zdravomat",
-            "Where your records are stored and who sees them – Oncofiles",
+            "Kde sú vaše lekárske správy a kto ich vidí | Zdravomat",
+            "Where your records are stored and who sees them | Oncofiles",
         ),
         description=(
             "Originály zostanú vo vašom Google Drive, čítanie beží na našom serveri na Slovensku. "
@@ -480,7 +481,7 @@ def _head(p: ShellPage) -> str:
   <meta name="twitter:description" content="{e(desc_en)}" data-sk="{e(desc_sk)}" data-en="{e(desc_en)}">
   <meta name="theme-color" content="#000059">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="apple-touch-icon" href="/favicon.svg">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="canonical" href="{url}">
   <link rel="alternate" hreflang="sk" href="{sk_url}">
   <link rel="alternate" hreflang="en" href="{url}">
@@ -619,6 +620,7 @@ def finish(text: str) -> str:
     text = text.replace("{{CSS_V}}", asset_version("/site.css"))
     text = text.replace("{{JS_V}}", asset_version("/site.js"))
     text = text.replace("{{NEWEST_SK}}", sk_day).replace("{{NEWEST_EN}}", en_day)
+    text = text.replace("{{CLAUDE_DIRECTORY_URL}}", CLAUDE_DIRECTORY_URL)
     text = re.sub(r"<!--releases:(\d)-->", lambda m: expand(_releases_strip(int(m.group(1)))), text)
     return text
 
@@ -713,7 +715,7 @@ def landing_jsonld(html_text: str, title: dict[str, str], description: dict[str,
                 "name": BRAND[lang],
                 **({"alternateName": BRAND["en"]} if lang == "sk" else {}),
                 "url": ORIGIN + "/",
-                "logo": ORIGIN + "/og-image.png",
+                "logo": ORIGIN + "/icon-512.png",
                 "sameAs": [OTHER_SITE[lang], "https://github.com/peter-fusek/oncofiles"],
                 "founder": {
                     "@type": "Person",
@@ -1011,7 +1013,7 @@ def _article_head(a: Article) -> str:
   <meta name="twitter:image" content="{image_url}">
   <meta name="theme-color" content="#000059">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="apple-touch-icon" href="/favicon.svg">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   {"".join(link + chr(10) + "  " for link in links).rstrip()}
   <link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt">
   <link rel="preload" href="/fonts/dm-sans-v17-latin.woff2" as="font" type="font/woff2" crossorigin>
@@ -1109,8 +1111,8 @@ def render_landing(raw: str, version: str) -> str:
     """landing.html with its includes, release strip and JSON-LD."""
     text = finish(expand(raw.replace("{{VERSION}}", version)))
     title = {
-        "sk": "Zdravomat – lekárske správy a výsledky krvi na jednom mieste",
-        "en": "Oncofiles – medical reports and lab results in one place",
+        "sk": "Zdravomat: lekárske správy a výsledky krvi na jednom mieste",
+        "en": "Oncofiles: medical reports and lab results in one place",
     }
     description = {
         "sk": (

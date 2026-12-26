@@ -437,10 +437,10 @@ async def test_use_case_page_head_and_video(lang):
     assert "autoplay" not in html and "loop" not in video
     assert ".play(" not in html and "IntersectionObserver" not in html
     assert 'width="1080"' in video and 'height="1080"' in video
-    # the poster is the frame the first play starts at; the intro card is og:image
+    # the poster is the frame the first play starts at; og:image is the wide card
     assert 'data-start="12"' in video
     assert f'poster="/movement-atlas/poster-{lang}-start.jpg{v}"' in video
-    og_image = f"https://oncofiles.com/movement-atlas/poster-{lang}.jpg{v}"
+    og_image = f"https://oncofiles.com/movement-atlas/og-{lang}.jpg{v}"
     assert f'<meta property="og:image" content="{og_image}">' in html
     assert f'<meta name="twitter:image" content="{og_image}">' in html
     assert f'src="/movement-atlas/video-{lang}.mp4{v}"' in video
@@ -453,7 +453,7 @@ async def test_use_case_page_head_and_video(lang):
     data = json.loads(block)
     assert data["@type"] == "VideoObject"
     assert data["contentUrl"] == video_url
-    assert data["thumbnailUrl"] == og_image
+    assert data["thumbnailUrl"] == og_image.replace("/og-", "/poster-")
     assert data["duration"] == "PT82S" and data["inLanguage"] == lang
     uploaded = datetime.fromisoformat(data["uploadDate"])
     assert uploaded.tzinfo is not None  # Search Console requires a timezone
@@ -677,9 +677,9 @@ def test_landing_faq_and_json_ld_answer_the_oncology_only_question():
 
 def test_landing_meta_description_is_not_oncology_only():
     tag = re.search(r'<meta name="description"[^>]*>', LANDING).group(0)
-    # landing-v2 (spec §2.2): oncology first, everyday findings named too
-    assert "aj bežné nálezy" in tag and "everyday findings" in tag
-    assert tag.index("onkologických pacientov") < tag.index("aj bežné nálezy")
+    # #1645 (U-026): medical reports of anyone, no audience named first
+    assert "Lekárske správy pošlite" in tag and "Send medical reports" in tag
+    assert "onkolog" not in tag and "cancer" not in tag
 
 
 def test_nav_links_to_the_chapter_that_holds_the_section():
@@ -857,17 +857,14 @@ def test_lead_count_equals_the_entries_in_the_source_list(lang):
         assert words[mri_word.lower()] == mri, (mri_word, mri)
 
 
-def test_landing_titles_put_cancer_patients_first_and_add_healthy_people():
+def test_landing_titles_name_the_brand_and_the_task():
     title = re.search(r"<title[^>]*>([^<]+)</title>", LANDING).group(1)
-    # landing-v2 (spec §2.2): the title names the task; the description keeps
-    # cancer patients first and adds everyday findings
-    assert title == "Zdravomat – lekárske správy a výsledky krvi na jednom mieste"
-    en = "Oncofiles – medical reports and lab results in one place"
+    # #1645 (U-026): the title names the brand and the task, no dash
+    assert title == "Zdravomat: lekárske správy a výsledky krvi na jednom mieste"
+    en = "Oncofiles: medical reports and lab results in one place"
     assert f'data-en="{en}"' in LANDING
     assert f'<meta property="og:title" content="{en}" data-sk="{title}" data-en="{en}">' in LANDING
     assert len(en) <= 60 and len(title) <= 60
-    desc = re.search(r'<meta name="description"[^>]*>', LANDING).group(0)
-    assert desc.index("cancer patients") < desc.index("everyday findings")
 
 
 def test_atlas_heading_font_is_self_hosted_and_atlas_only():

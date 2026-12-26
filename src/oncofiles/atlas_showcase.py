@@ -41,7 +41,8 @@ VIDEO_SIDE_PX = 1080
 # Where the video starts on its first play: the rotating model with muscles,
 # not the 3-second intro card. The `poster-{lang}-start.jpg` files are this
 # frame, so the <video> does not jump when it starts. The intro-card posters
-# (`poster-{lang}.jpg`) stay as og:image / JSON-LD thumbnails.
+# (`poster-{lang}.jpg`) stay as JSON-LD thumbnails; the link previews use the
+# 1200x630 cards `og-{lang}.jpg` (scripts/atlas_video/og.py).
 VIDEO_START_SECONDS = 12
 PUBLISHED = "2026-11-15"
 # VideoObject.uploadDate must be a full ISO 8601 datetime WITH a timezone
@@ -84,6 +85,8 @@ ASSETS: dict[str, tuple[str, str]] = {
     "poster-en.jpg": ("image/jpeg", _MONTH),
     "poster-sk-start.jpg": ("image/jpeg", _MONTH),
     "poster-en-start.jpg": ("image/jpeg", _MONTH),
+    "og-sk.jpg": ("image/jpeg", _MONTH),
+    "og-en.jpg": ("image/jpeg", _MONTH),
     "video-sk.mp4": ("video/mp4", _MONTH),
     "video-en.mp4": ("video/mp4", _MONTH),
 }
@@ -445,10 +448,10 @@ def use_case_page_html(lang: str) -> str:
             alt_path=USE_CASE_PATHS[c["alt"]],
             closing=True,
             image=(
-                f"{ATLAS_PATH}/poster-{lang}.jpg{MEDIA_QUERY}",
+                f"{ATLAS_PATH}/og-{lang}.jpg{MEDIA_QUERY}",
                 "image/jpeg",
-                VIDEO_SIDE_PX,
-                VIDEO_SIDE_PX,
+                1200,
+                630,
             ),
             head=head,
             scripts=_START_SCRIPT + "\n",

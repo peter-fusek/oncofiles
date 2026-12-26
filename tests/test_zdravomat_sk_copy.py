@@ -111,6 +111,7 @@ def test_slovak_landing_strings_say_zdravomat():
         or v == "Zdravomat (v angličtine Oncofiles) je v adresári konektorov Claude"
         # #1645 (U-053, U-054): the first oncofiles address and the directory name
         or v.startswith(" (Oncofiles je anglický názov Zdravomatu;")
+        or v == "Konektor Oncofiles v adresári Claude"  # the listing's own name (U-148)
         or v.startswith("Najrýchlejšie: otvorte Oncofiles (anglický názov Zdravomatu)")
         for v in with_origin
     ), with_origin
@@ -133,7 +134,7 @@ def test_social_meta_tags_have_slovak_twins():
         if prop != "og:description":
             assert "Zdravomat" in sk, prop
     description = re.search(r'<meta name="description"[^>]*>', LANDING).group(0)
-    for phrase in ("Lekárske správy", "výsledky krvi", "onkologických pacientov", "AI asistenta"):
+    for phrase in ("Lekárske správy", "Google Drive", "v chate alebo v Claude", "správu a stranu"):
         assert phrase in description, phrase
 
 

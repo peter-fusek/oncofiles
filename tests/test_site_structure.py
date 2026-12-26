@@ -383,7 +383,12 @@ def test_call_to_action_and_brand_accents_are_readable():
 
 
 def test_verification_states_differ_by_shape_not_only_colour():
-    assert ".st-human::before { background: var(--human); border-radius: 0;" in STYLE
+    # #1645 (U-055): a check mark; the diamond means "needs attention" on the
+    # dashboard, so a value a person confirmed never carries it
+    human = STYLE[STYLE.index(".st-human::before {") :]
+    human = human[: human.index("}")]
+    assert "border-right: 2px solid var(--human)" in human and "border-radius: 0" in human
+    assert "border-bottom: 2px solid var(--human)" in human and "◆" not in site_source.everything()
     assert ".st-unverified::before { background: transparent; border:" in STYLE
     for sk in ("overené strojom", "potvrdené podľa zdroja", "neoverené"):
         assert LANDING.count(sk) >= 2
