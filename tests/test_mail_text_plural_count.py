@@ -119,16 +119,14 @@ def test_reason_lines_unknown_code_becomes_other_text():
     skipped = Counter({"code_alpha": 4, "unknown_code_xyz": 3})
     lines = mail_text.reason_lines("en", skipped, REASONS)
 
-    # Total line must sum all counts
-    assert lines[0] == f"{mail_text.SKIPPED['en']}: {4 + 3}"
-
-    # The known code must appear as its plain-text label
-    assert f"  - reason alpha: {4}" in lines
-
-    # The unknown code must NOT appear anywhere; instead the 'other reason'
-    # text (English) must carry its count
-    other_lines = [line for line in lines if mail_text.OTHER_REASON["en"] in line]
-    assert other_lines == [f"  - {mail_text.OTHER_REASON['en']}: {3}"]
+    # One sentence: the total of all counts, the known code as its plain-text
+    # label, the unknown code as 'other reason' with its count (U-084)
+    alpha, other = 4, 3
+    total = alpha + other
+    assert lines[0] == (
+        f"{mail_text.NOT_SAVED['en']}: {total} "
+        f"(reason alpha: {alpha}, {mail_text.OTHER_REASON['en']}: {other})."
+    )
 
     # The raw code string must never appear in the output
     body = "\n".join(lines)
@@ -139,11 +137,12 @@ def test_reason_lines_unknown_code_becomes_other_text_slovak():
     skipped = Counter({"code_beta": 2, "unknown_code_abc": 5})
     lines = mail_text.reason_lines("sk", skipped, REASONS)
 
-    assert lines[0] == f"{mail_text.SKIPPED['sk']}: {2 + 5}"
-    assert f"  - dôvod beta: {2}" in lines
-
-    other_lines = [line for line in lines if mail_text.OTHER_REASON["sk"] in line]
-    assert other_lines == [f"  - {mail_text.OTHER_REASON['sk']}: {5}"]
+    beta, other = 2, 5
+    total = beta + other
+    assert lines[0] == (
+        f"{mail_text.NOT_SAVED['sk']}: {total} "
+        f"(dôvod beta: {beta}, {mail_text.OTHER_REASON['sk']}: {other})."
+    )
 
     body = "\n".join(lines)
     assert "unknown_code_abc" not in body

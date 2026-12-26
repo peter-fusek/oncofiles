@@ -66,6 +66,7 @@ from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
 from pathlib import Path
 
+from oncofiles import mail_text
 from oncofiles.mail_kit import (  # noqa: F401 - #1262: moved, names kept here
     _TABLE,
     CORAL,
@@ -124,6 +125,8 @@ SIGN_IN_BACKFILL_CUTOFF = "2026-12-05T00:00:00Z"
 # The landing's tokens (landing.html :root), as plain hex for mail clients.
 BRAND = {"sk": "Zdravomat", "en": "Oncofiles"}
 LOGO = {"sk": "zdravomat", "en": "oncofiles"}
+# B5 / U-053: the one parenthesis at a Slovak mail's first oncofiles.com address
+SK_BRAND_NOTE = mail_text.SK_BRAND_NOTE
 
 _sent_times: list[float] = []  # monotonic instants of sends in the last hour
 _kicked: dict[tuple[str, str], float] = {}
@@ -259,61 +262,57 @@ async def _recipient_lang(db, to: str, patient) -> str:
 @dataclass(frozen=True)
 class Links:
     dashboard: str
+    # the step-by-step connector guide (the /ask page, #connect)
     setup: str
     demo: str
     privacy: str
     terms: str
     mcp: str
+    # the dashboard filtered to the documents that need attention (U-072)
+    attention: str = ""
+    # the dashboard's e-mail switches (U-083)
+    mail_pref: str = ""
+
+
+# Mail step anchors → the subpage that holds the section (U-100: the home
+# page keeps only teasers since the landing-v2 split).
+_SECTION_PAGES = {
+    "folder": "how_it_works",
+    "provenance": "how_it_works",
+    "ask": "ask",
+    "connect": "ask",
+}
 
 
 def section_url(lang: str, anchor: str) -> str:
-    """A section of the landing page in the mail's language: the Slovak site
-    (``SK_SITE_URL``) while it is set, else ``/?lang=sk#…`` on oncofiles.com;
-    English on ``EN_SITE_URL``. The ids are the same on both sites."""
+    """A section of the website in the mail's language: the subpage that holds
+    it (``site_lang.mail_page_url``: the Slovak site while ``SK_SITE_URL`` is
+    set, else the Slovak route on oncofiles.com); English on ``EN_SITE_URL``."""
     from oncofiles import site_lang
 
-    if lang == "sk":
-        if site_lang.enabled():
-            return f"{site_lang.sk_base()}/#{anchor}"
-        return f"{site_lang.en_base()}/?lang=sk#{anchor}"
-    return f"{site_lang.en_base()}/#{anchor}"
+    return site_lang.mail_page_url(lang, _SECTION_PAGES.get(anchor, "landing"), anchor)
 
 
 def links(lang: str) -> Links:
-    """Plain links of one language: Slovak pages on ``SK_SITE_URL`` when set
-    (else the Slovak pages on oncofiles.com); the dashboard is always on the
-    English host (Google sign-in is registered there), in Slovak via ``?lang=sk``."""
+    """Plain links of one language (``site_lang.mail_dashboard_url`` /
+    ``mail_page_url``, the one helper of every mail, U-012). Slovak: the
+    Slovak site while ``SK_SITE_URL`` is set (its ``/dashboard`` forwards to
+    the dashboard on the English host, where Google sign-in is registered),
+    else the Slovak pages on oncofiles.com with ``?lang=sk``. The connector
+    address is the one of the mail's brand (U-046)."""
     from oncofiles import site_lang
 
-    en = site_lang.en_base()
-    mcp = en + "/mcp"
-    if lang != "sk":
-        return Links(
-            dashboard=en + "/dashboard",
-            setup=en + "/#setup",
-            demo=en + "/demo",
-            privacy=en + "/privacy",
-            terms=en + "/terms",
-            mcp=mcp,
-        )
-    if site_lang.enabled():
-        sk = site_lang.sk_base()
-        page = site_lang.PAGE_BY_KEY
-        return Links(
-            dashboard=en + "/dashboard?lang=sk",
-            setup=sk + "/#setup",
-            demo=sk + page["demo"].sk,
-            privacy=sk + page["privacy"].sk,
-            terms=sk + page["terms"].sk,
-            mcp=mcp,
-        )
+    lang = "sk" if lang == "sk" else "en"
+    sk_site = site_lang.sk_base() if lang == "sk" else ""
     return Links(
-        dashboard=en + "/dashboard?lang=sk",
-        setup=en + "/?lang=sk#setup",
-        demo=en + "/demo?lang=sk",
-        privacy=en + "/sk/privacy",
-        terms=en + "/sk/terms",
-        mcp=mcp,
+        dashboard=site_lang.mail_dashboard_url(lang),
+        setup=section_url(lang, "connect"),
+        demo=site_lang.mail_page_url(lang, "demo"),
+        privacy=site_lang.mail_page_url(lang, "privacy"),
+        terms=site_lang.mail_page_url(lang, "terms"),
+        mcp=(sk_site or site_lang.en_base()) + "/mcp",
+        attention=site_lang.mail_dashboard_url(lang, "filter=attention"),
+        mail_pref=site_lang.mail_dashboard_url(lang, "mail-pref"),
     )
 
 
@@ -334,7 +333,8 @@ class MailContext:
     values: int = 0
     reason: str = "needs_reauth"
     # #1172: the patient's next undone onboarding step (``onboarding.STEPS``
-    # code) or None; the welcome names it in one line
+    # code) or None. Since the unslop pass (U-010) the welcome lists the steps
+    # in order itself and shows no separate "next step" line
     next_step: str | None = None
     # False for a welcome sent right after the patient was created, before any
     # Drive folder is linked: the mail then asks to connect one first (the
@@ -351,7 +351,8 @@ class Mail:
     html: str
 
 
-# Example questions of the dashboard chat step (generic, no value of anyone).
+# Example questions of the dashboard chat (generic, no value of anyone). The
+# welcome quotes the first one; the reader is often family, never "my" (U-144).
 CHAT_EXAMPLES = {
     "sk": (
         "Aká je posledná hodnota hemoglobínu?",
@@ -364,428 +365,380 @@ CHAT_EXAMPLES = {
         "What did the last report say?",
     ),
 }
+# the example of the "first documents ready" mail
+READY_EXAMPLE = {
+    "sk": "Aké boli posledné výsledky z odberu krvi?",
+    "en": "What were the latest blood results?",
+}
 
 
 def _guide(lang: str, c: MailContext, ln: Links):
-    """The steps (sign in, documents in, values with their source, ask), each
-    with a picture of the invented demo patient (#834: no real data). When the
-    dashboard chat is open to this recipient (``c.chat`` =
-    ``chat_dashboard.available_to``) it is its own step 4 with example
-    questions, and Claude / ChatGPT becomes an optional step 5; otherwise the
-    four steps never mention the chat."""
+    """Two pictures of the invented demo patient under the action block of the
+    welcome (#834: no real data; unslop U-010: at most two): every value with
+    its source, then where to ask. When the dashboard chat is open to this
+    recipient (``c.chat`` = ``chat_dashboard.available_to``) the second picture
+    is the chat; otherwise a conversation in Claude, and the chat is never
+    mentioned."""
     from oncofiles import mail_assets
 
     def img(step: str) -> str:
         return mail_assets.url(step, lang)
 
     if lang == "sk":
+        values = Step(
+            1,
+            "Hodnoty so zdrojom",
+            "Pri každej hodnote vidíte dátum odberu, dokument, stranu a riadok, aj či je overená.",
+            img("step-values"),
+            "Laboratórne hodnoty vymyslenej pacientky so stranou, riadkom a stavom overenia",
+            "Odkiaľ je každá hodnota",
+            section_url(lang, "provenance"),
+        )
         if c.chat:
-            chat_step = Step(
-                4,
-                "Pýtajte sa priamo v Zdravomate, ChatGPT nepotrebujete",
-                "V prehľade je chat, ktorý odpovedá len z vašich dokumentov a pri každom údaji "
-                "ukáže dokument a stranu. Nepotrebujete účet v ChatGPT ani v Claude a nič "
-                "nepripájate. Skúste napríklad:",
+            ask = Step(
+                2,
+                "Pýtajte sa v chate v Zdravomate",
+                "Chat odpovedá len z vašich dokumentov a pri každom údaji ukáže dokument a "
+                "stranu. Iný účet nepotrebujete.",
                 img("step-chat"),
-                "Chat v prehľade Zdravomatu: otázka na hemoglobín, odpoveď so zdrojmi a "
-                "upozornením (vymyslená pacientka)",
-                "Otvoriť chat v prehľade",
+                "Chat v Zdravomate: otázka na hemoglobín, odpoveď so zdrojmi a upozornením "
+                "(vymyslená pacientka)",
+                "Otvoriť chat",
                 ln.dashboard,
-                CHAT_EXAMPLES["sk"],
             )
-            ask_step = Step(
-                5,
-                "Pripojte Claude (voliteľné, pre pokročilých)",
-                "Ak už Claude používate, pridajte k nemu Zdravomat ako konektor a "
-                "pýtajte sa tam. Aj tam odpoveď uvádza dokument a stranu, z ktorej je.",
+        else:
+            ask = Step(
+                2,
+                "Pýtajte sa v Claude",
+                "Keď k Claude pripojíte Zdravomat, odpoveď uvádza dokument a stranu, z ktorej je.",
                 img("step-ask"),
                 "Rozhovor v Claude, odpovede s odkazom na stranu a riadok (vymyslené údaje)",
                 "Ukážky rozhovorov",
                 section_url(lang, "ask"),
             )
-            last = (chat_step, ask_step)
-        else:
-            last = (
-                Step(
-                    4,
-                    "Pýtajte sa vlastnými slovami",
-                    "Pýtajte sa v Claude, keď k nemu pripojíte Zdravomat. "
-                    "Odpoveď uvádza dokument a stranu, z ktorej je.",
-                    img("step-ask"),
-                    "Rozhovor v Claude, odpovede s odkazom na stranu a riadok (vymyslené údaje)",
-                    "Ukážky rozhovorov",
-                    section_url(lang, "ask"),
-                ),
-            )
-        return _steps(
-            Step(
-                1,
-                "Prihláste sa cez Google",
-                "Otvorte prehľad a prihláste sa svojím účtom Google. Heslo nepotrebujete.",
-                img("step-signin"),
-                "Prihlasovacia stránka Zdravomatu s tlačidlom Prihlásiť sa cez Google",
-                "Otvoriť prehľad",
-                ln.dashboard,
-            ),
-            Step(
-                2,
-                "Pripojte priečinok alebo pošlite dokumenty e-mailom",
-                "Vyberte priečinok na Google Drive, v ktorom už správy máte, alebo ich pošlite "
-                "ako prílohu na svoju adresu pre dokumenty. Súbory zostávajú vo vašom Drive.",
-                img("step-folder"),
-                "Priečinok na Google Drive s pomenovanými správami vymyslenej pacientky",
-                "Ako to funguje",
-                section_url(lang, "folder"),
-            ),
-            Step(
-                3,
-                "Pozrite si hodnoty so zdrojom",
-                "Pri každej hodnote vidíte dátum odberu, dokument, stranu a riadok, aj či je "
-                "overená.",
-                img("step-values"),
-                "Laboratórne hodnoty vymyslenej pacientky so stranou, riadkom a stavom overenia",
-                "Odkiaľ je každá hodnota",
-                section_url(lang, "provenance"),
-            ),
-            *last,
-        )
+        return _steps(values, ask)
+    values = Step(
+        1,
+        "Every value with its source",
+        "Each value shows its sample date, the document, the page and the line, and "
+        "whether it is verified.",
+        img("step-values"),
+        "Lab values of an invented patient with page, line and verification state",
+        "Where each value comes from",
+        section_url(lang, "provenance"),
+    )
     if c.chat:
-        last = (
-            Step(
-                4,
-                "Ask right in Oncofiles, no ChatGPT needed",
-                "The dashboard has a chat that answers only from your documents and names the "
-                "document and page for every value. You need no ChatGPT or Claude account and "
-                "nothing to connect. Try for example:",
-                img("step-chat"),
-                "The Oncofiles dashboard chat: a question about haemoglobin, the answer with its "
-                "sources and the disclaimer (invented patient)",
-                "Open the chat in the dashboard",
-                ln.dashboard,
-                CHAT_EXAMPLES["en"],
-            ),
-            Step(
-                5,
-                "Connect Claude (optional, for advanced users)",
-                "If you already use Claude, add Oncofiles to it as a connector and ask "
-                "there. Those answers name the document and page too.",
-                img("step-ask"),
-                "A conversation in Claude with answers that cite page and line (invented data)",
-                "Example conversations",
-                section_url(lang, "ask"),
-            ),
+        ask = Step(
+            2,
+            "Ask in the chat in the dashboard",
+            "The chat answers only from your documents and names the document and page for "
+            "every value. You need no other account.",
+            img("step-chat"),
+            "The Oncofiles dashboard chat: a question about haemoglobin, the answer with its "
+            "sources and the disclaimer (invented patient)",
+            "Open the chat",
+            ln.dashboard,
         )
     else:
-        last = (
-            Step(
-                4,
-                "Ask in your own words",
-                "Ask in Claude once you connect Oncofiles. Every answer names the "
-                "document and page it comes from.",
-                img("step-ask"),
-                "A conversation in Claude with answers that cite page and line (invented data)",
-                "Example conversations",
-                section_url(lang, "ask"),
-            ),
-        )
-    return _steps(
-        Step(
-            1,
-            "Sign in with Google",
-            "Open the dashboard and sign in with your Google account. There is no password.",
-            img("step-signin"),
-            "The Oncofiles sign-in page with the Sign in with Google button",
-            "Open the dashboard",
-            ln.dashboard,
-        ),
-        Step(
+        ask = Step(
             2,
-            "Connect a Drive folder or send documents by e-mail",
-            "Pick the Google Drive folder that already holds your reports, or send them as "
-            "attachments to your document address. The files stay in your Drive.",
-            img("step-folder"),
-            "A Google Drive folder with neatly named reports of an invented patient",
-            "How it works",
-            section_url(lang, "folder"),
-        ),
-        Step(
-            3,
-            "See every value with its source",
-            "Each value shows its sample date, the document, the page and the line, and "
-            "whether it is verified.",
-            img("step-values"),
-            "Lab values of an invented patient with page, line and verification state",
-            "Where each value comes from",
-            section_url(lang, "provenance"),
-        ),
-        *last,
-    )
+            "Ask in Claude",
+            "Once Oncofiles is connected to Claude, every answer names the document and page "
+            "it comes from.",
+            img("step-ask"),
+            "A conversation in Claude with answers that cite page and line (invented data)",
+            "Example conversations",
+            section_url(lang, "ask"),
+        )
+    return _steps(values, ask)
 
 
 # ── copy (SK: Zdravomat landing tone, formal "vy"; EN: Oncofiles landing tone) ──
-
-# #1172: one line naming the next undone onboarding step (the same steps as the
-# dashboard's "First steps" card); a code without a line adds nothing.
-NEXT_STEP_TEXT = {
-    "sk": {
-        "signed_in": "Ďalší krok: prihláste sa cez Google (tlačidlo vyššie).",
-        "documents_in": "Ďalší krok: dajte do Zdravomatu prvé dokumenty (ako, píšeme nižšie).",
-        "first_ready": "Ďalší krok: počkajte, kým prečítame prvé dokumenty. Medzitým si môžete "
-        "pripojiť Claude.",
-        "ai_connected": "Ďalší krok: pripojte Zdravomat ku Claude (návod nižšie).",
-        "first_question": "Ďalší krok: opýtajte sa na svoje dokumenty vlastnými slovami.",
-    },
-    "en": {
-        "signed_in": "Your next step: sign in with Google (the button above).",
-        "documents_in": "Your next step: add your first documents (how, see below).",
-        "first_ready": "Your next step: wait until we have read your first documents. "
-        "Meanwhile you can connect Claude.",
-        "ai_connected": "Your next step: connect Oncofiles to Claude (see below).",
-        "first_question": "Your next step: ask about your documents in your own words.",
-    },
-}
+# Approved by the maintainer as the unslop copy table (issue #1645): every mail
+# starts with its action, links to the page in the reader's language and says
+# only what happens. Slovak mails name the dashboard by the brand (U-040).
 
 
-def _next_step_blocks(lang: str, c: MailContext) -> list:
-    text = NEXT_STEP_TEXT.get(lang, NEXT_STEP_TEXT["en"]).get(c.next_step or "")
-    return [_p(text)] if text else []
+def _documents_sk(c: MailContext) -> list:
+    """How the first documents get in (welcome, Slovak). Without a Drive
+    folder a non-trial patient's mail and uploads have nowhere to go, so the
+    folder comes first (live-only rule)."""
+    note = " " + SK_BRAND_NOTE
+    mail = (
+        ["z adresy ", Code(c.recipient), " na ", Code(c.document_address, mailto=True), note]
+        if c.document_address
+        else []
+    )
+    if c.trial:
+        blocks = []
+        if mail:
+            blocks.append(
+                _p(
+                    "Ďalšie dokumenty pošlite ako prílohu ",
+                    *mail,
+                    ". Adresu dajte do poľa Komu alebo Kópia, nie do Skrytej kópie.",
+                )
+            )
+        blocks.append(
+            _p(
+                "Keď si v Zdravomate pripojíte vlastný Google Drive, môžete súbory vkladať aj do "
+                "jeho priečinka 00-inbox alebo ich nahrať priamo v Zdravomate. Dovtedy sú vaše "
+                f"dokumenty šifrované na našom serveri. Po {TRIAL_DAYS} dňoch sa účet zmení len "
+                "na čítanie, nič sa nezmaže."
+            )
+        )
+        return blocks
+    if not c.drive_connected:
+        first = _p(
+            "Pridajte prvé dokumenty: najprv si v Zdravomate pripojte priečinok na Google Drive. "
+            "Zdravomat vám môže vytvoriť nový, alebo vyberte priečinok bez podpriečinkov."
+        )
+        if mail:
+            return [
+                first,
+                _p(
+                    "Potom dokumenty pošlite ako prílohu ",
+                    *mail,
+                    " a adresu dajte do poľa Komu alebo Kópia, nie do Skrytej kópie. Súbory "
+                    "môžete aj vložiť do jeho priečinka 00-inbox alebo ich nahrať priamo v "
+                    "Zdravomate.",
+                ),
+            ]
+        return [
+            first,
+            _p(
+                "Potom súbory vložte do jeho priečinka 00-inbox alebo ich nahrajte priamo v "
+                "Zdravomate."
+            ),
+        ]
+    if mail:
+        return [
+            _p(
+                "Pridajte prvé dokumenty: pošlite ich ako prílohu ",
+                *mail,
+                ". Adresu dajte do poľa Komu alebo Kópia, nie do Skrytej kópie.",
+            ),
+            _p(
+                "Alebo súbory vložte do priečinka 00-inbox vo vašom priečinku na Google Drive, "
+                "prípadne ich nahrajte priamo v Zdravomate."
+            ),
+        ]
+    return [
+        _p(
+            "Pridajte prvé dokumenty: súbory vložte do priečinka 00-inbox vo vašom priečinku na "
+            "Google Drive alebo ich nahrajte priamo v Zdravomate."
+        )
+    ]
+
+
+def _documents_en(c: MailContext) -> list:
+    """How the first documents get in (welcome, English); see ``_documents_sk``."""
+    mail = (
+        ["from ", Code(c.recipient), " to ", Code(c.document_address, mailto=True)]
+        if c.document_address
+        else []
+    )
+    if c.trial:
+        blocks = []
+        if mail:
+            blocks.append(
+                _p(
+                    "Send further documents as attachments ",
+                    *mail,
+                    ". Put this address in To or Cc, not in Bcc.",
+                )
+            )
+        blocks.append(
+            _p(
+                "Once you connect your own Google Drive in the dashboard, you can also put files "
+                "into its 00-inbox folder or upload them in the dashboard. Until then we keep "
+                f"your documents encrypted on our server. After {TRIAL_DAYS} days the account "
+                "becomes read-only; nothing is deleted."
+            )
+        )
+        return blocks
+    if not c.drive_connected:
+        first = _p(
+            "Add your first documents: first connect a Google Drive folder in the dashboard. "
+            "Oncofiles can create a new one for you, or you pick a folder without subfolders."
+        )
+        if mail:
+            return [
+                first,
+                _p(
+                    "Then send documents as attachments ",
+                    *mail,
+                    " and put this address in To or Cc, not in Bcc. You can also put files into "
+                    "its 00-inbox folder or upload them in the dashboard.",
+                ),
+            ]
+        return [
+            first,
+            _p("Then put files into its 00-inbox folder, or upload them in the dashboard."),
+        ]
+    if mail:
+        return [
+            _p(
+                "Add your first documents: send them as attachments ",
+                *mail,
+                ". Put this address in To or Cc, not in Bcc.",
+            ),
+            _p(
+                "Or put files into the 00-inbox folder of your Google Drive folder, or upload "
+                "them in the dashboard."
+            ),
+        ]
+    return [
+        _p(
+            "Add your first documents: put files into the 00-inbox folder of your Google Drive "
+            "folder, or upload them in the dashboard."
+        )
+    ]
 
 
 def _welcome(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
     if lang == "sk":
+        ready = (
+            "Prijali sme vaše prvé dokumenty a váš účet v Zdravomate je pripravený."
+            if c.trial
+            else "Váš účet v Zdravomate je pripravený."
+        )
         blocks = [
-            _p("Dobrý deň,"),
             _p(
-                "prijali sme vaše prvé dokumenty a váš účet v Zdravomate je pripravený."
-                if c.trial
-                else "váš účet v Zdravomate je pripravený."
+                ready,
+                " Prihláste sa cez Google účtom ",
+                Code(c.recipient),
+                ". Heslo nepotrebujete.",
             ),
+            _button("Prihlásiť sa cez Google", ln.dashboard),
+            *_documents_sk(c),
             _p(
-                "Zdravomat prečíta, pomenuje a roztriedi lekárske správy vo vašom vlastnom "
-                "priečinku na Google Drive. Skeny číta lokálny model na našom serveri v EÚ "
-                "(na Slovensku). Pri každej hodnote vidíte, odkiaľ je: správu, stranu a riadok. "
-                "Zdravomat nenahrádza lekára. Pomôže vám a vašim blízkym pripraviť sa na "
-                "rozhovor s ním."
+                "Jedna strana sa číta niekoľko minút. Keď budú prvé dokumenty pripravené, "
+                "napíšeme vám."
             ),
-            _h("Ako začať v piatich krokoch" if c.chat else "Ako začať v štyroch krokoch"),
-            _guide(lang, c, ln),
-            _h("Ako sa prihlásiť"),
-            _p("Prihláste sa cez Google účtom ", Code(c.recipient), ". Heslo nepotrebujete."),
-            _button("Otvoriť Zdravomat", ln.dashboard),
-            *_next_step_blocks(lang, c),
-            _h("Ako dať dokumenty do Zdravomatu"),
         ]
-        if c.document_address:
+        if c.chat:
             blocks += [
-                _p("Pošlite ich e-mailom ako prílohu na svoju súkromnú adresu pre dokumenty:"),
-                _box(c.document_address),
-                _ul(
-                    [
-                        "Posielajte ich z adresy ",
-                        Code(c.recipient),
-                        ". Prílohy z iných adries počkajú v prehľade, kým ich schválite.",
-                    ],
-                    "Adresu dajte do poľa Komu alebo Kópia, nie do Skrytej kópie: pri skrytej "
-                    "kópii nevieme overiť, že e-mail je od vás.",
+                _p(
+                    f"Potom sa pýtajte v chate, napríklad: „{CHAT_EXAMPLES['sk'][0]}“ Pri každej "
+                    "odpovedi vidíte dokument a stranu."
+                ),
+                _p(
+                    "Používate Claude? Pridajte k nemu Zdravomat ako konektor: ",
+                    A("návod krok za krokom", ln.setup),
+                    ".",
                 ),
             ]
-        if c.trial:
-            blocks.append(
-                _p(
-                    "Keď si v prehľade pripojíte vlastný Google Drive, môžete súbory vkladať aj "
-                    "do jeho priečinka 00-inbox alebo ich nahrať v prehľade. Dovtedy u nás "
-                    f"dokumenty počkajú šifrované najviac {TRIAL_DAYS} dní."
-                )
-            )
-        elif not c.drive_connected:
-            blocks.append(
-                _p(
-                    "Najprv v prehľade pripojte svoj priečinok na Google Drive (tlačidlo Drive "
-                    "hore). Dokumenty ukladáme len doň. Potom súbory vložte do jeho priečinka "
-                    "00-inbox, nahrajte ich v prehľade"
-                    + (
-                        " alebo ich pošlite e-mailom na adresu vyššie."
-                        if c.document_address
-                        else "."
-                    )
-                )
-            )
         else:
             blocks.append(
                 _p(
-                    "Súbory môžete aj vložiť do priečinka 00-inbox vo vašom priečinku na Google "
-                    "Drive alebo ich nahrať v prehľade."
-                    if c.document_address
-                    else "Súbory vložte do priečinka 00-inbox vo vašom priečinku na Google Drive "
-                    "alebo ich nahrajte v prehľade."
+                    "Potom sa pýtajte v Claude: pridajte k nemu Zdravomat ako konektor (",
+                    A("návod krok za krokom", ln.setup),
+                    "). Pri každej odpovedi vidíte dokument a stranu.",
                 )
             )
-        uses = [
-            [
-                A("Prehľad", ln.dashboard),
-                ": vaše dokumenty s náhľadmi a pri každej hodnote stav overenia.",
-            ],
-        ]
-        if c.chat:
-            uses.append(
-                [
-                    "Chat v prehľade: pýtajte sa vlastnými slovami, odpovede sú len z vašich "
-                    "dokumentov."
-                ]
-            )
-        uses += [
-            [
-                "Claude: pridajte Zdravomat ako vlastný konektor s adresou ",
-                Code(ln.mcp),
-                ". Polia OAuth nechajte prázdne a prihláste sa cez Google. ",
-                A("Návod krok za krokom", ln.setup),
-                ".",
-            ],
-            [A("Ukážka", ln.demo), " s vymyslenou pacientkou, aj bez prihlásenia."],
-            [
-                "Vaše údaje: v prehľade si stiahnete všetky údaje (ZIP). O vymazanie môžete "
-                "kedykoľvek požiadať odpoveďou na tento e-mail. ",
-                A("Ochrana súkromia", ln.privacy),
-                ", ",
-                A("podmienky", ln.terms),
-                ".",
-            ],
-        ]
         blocks += [
-            _h("Čo môžete čakať"),
+            _h("Ako to vyzerá"),
+            _guide(lang, c, ln),
             _p(
-                "Dokumenty čítame na našom serveri lokálnym modelom. Jedna strana trvá niekoľko "
-                "minút, takže väčší priečinok chvíľu potrvá. Keď budú prvé dokumenty pripravené, "
-                "pošleme vám jeden e-mail. Potom vám po spracovaní nových dokumentov pošleme "
-                "krátky prehľad."
+                "Zdravomat číta vaše správy na našom vlastnom serveri v EÚ (na Slovensku). "
+                "Nenahrádza lekára."
             ),
-            _h("Čo môžete používať"),
-            _ul(*uses),
             _p(
-                "Chcete občas krátky tip, ako Zdravomat využiť? Zapnite si tipy v päte "
-                "prehľadu (najviac jeden týždenne, spolu päť)."
+                "Všetky údaje si stiahnete ako ZIP a o vymazanie môžete kedykoľvek požiadať "
+                "odpoveďou na tento e-mail."
             ),
-            _p("Máte otázku? Odpovedzte na tento e-mail."),
         ]
         return (
-            "Vitajte v Zdravomate",
-            "Ako sa prihlásiť, ako posielať dokumenty a čo môžete čakať.",
+            "Váš účet v Zdravomate je pripravený",
+            "Prihláste sa cez Google a pošlite prvé dokumenty.",
             blocks,
         )
+    ready = (
+        "We have received your first documents, and your Oncofiles account is ready."
+        if c.trial
+        else "Your Oncofiles account is ready."
+    )
     blocks = [
-        _p("Hello,"),
+        _p(ready, " Sign in with Google with ", Code(c.recipient), ". There is no password."),
+        _button("Sign in with Google", ln.dashboard),
+        *_documents_en(c),
         _p(
-            "we have received your first documents, and your Oncofiles account is ready."
-            if c.trial
-            else "your Oncofiles account is ready."
+            "Reading takes a few minutes per page. We will e-mail you when the first documents "
+            "are ready."
         ),
-        _p(
-            "Oncofiles reads, names and sorts the medical reports in your own Google Drive "
-            "folder. Scans are read by a local model on our own server in the EU (Slovakia). "
-            "Every value comes with its source: the report, the page and the line. Oncofiles "
-            "does not replace your doctor. It helps you and your family prepare for the "
-            "conversation."
-        ),
-        _h("Get started in five steps" if c.chat else "Get started in four steps"),
-        _guide(lang, c, ln),
-        _h("How you sign in"),
-        _p("Sign in with Google with your account ", Code(c.recipient), ". There is no password."),
-        _button("Open Oncofiles", ln.dashboard),
-        *_next_step_blocks(lang, c),
-        _h("How documents get in"),
     ]
-    if c.document_address:
+    if c.chat:
         blocks += [
-            _p("Send them as e-mail attachments to your private document address:"),
-            _box(c.document_address),
-            _ul(
-                [
-                    "Send them from ",
-                    Code(c.recipient),
-                    ". Attachments from other addresses wait in the dashboard until you "
-                    "approve them.",
-                ],
-                "Put the address in To or Cc, not in Bcc: with a Bcc copy we cannot check "
-                "that the e-mail is from you.",
+            _p(
+                f'Then ask in the chat, for example: "{CHAT_EXAMPLES["en"][0]}" Every answer '
+                "names the document and the page."
+            ),
+            _p(
+                "Already using Claude? Add Oncofiles as a connector: ",
+                A("step by step", ln.setup),
+                ".",
             ),
         ]
-    if c.trial:
-        blocks.append(
-            _p(
-                "Once you connect your own Google Drive in the dashboard, you can also put files "
-                "into its 00-inbox folder or upload them in the dashboard. Until then your "
-                f"documents wait with us, encrypted, for at most {TRIAL_DAYS} days."
-            )
-        )
-    elif not c.drive_connected:
-        blocks.append(
-            _p(
-                "First connect your Google Drive folder in the dashboard (the Drive button at "
-                "the top). Documents are stored only there. Then put files into its 00-inbox "
-                "folder, upload them in the dashboard"
-                + (" or send them by e-mail to the address above." if c.document_address else ".")
-            )
-        )
     else:
         blocks.append(
             _p(
-                ("You can also put files" if c.document_address else "Put files")
-                + " into the 00-inbox folder in your Google Drive folder, or upload them in "
-                "the dashboard."
+                "Then ask in Claude: add Oncofiles as a connector (",
+                A("step by step", ln.setup),
+                "). Every answer names the document and the page.",
             )
         )
-    uses = [
-        [
-            A("The dashboard", ln.dashboard),
-            ": your documents with previews, and the verification state of every value.",
-        ],
-    ]
-    if c.chat:
-        uses.append(
-            [
-                "Chat in the dashboard: ask in your own words. The answers come only from "
-                "your documents."
-            ]
-        )
-    uses += [
-        [
-            "Claude: add Oncofiles as a custom connector with the address ",
-            Code(ln.mcp),
-            ", leave the OAuth fields blank and sign in with Google. ",
-            A("Step by step", ln.setup),
-            ".",
-        ],
-        [A("The demo", ln.demo), " with an invented patient, no sign-in needed."],
-        [
-            "Your data: download all of it as a ZIP in the dashboard, and ask for deletion at "
-            "any time by replying to this e-mail. ",
-            A("Privacy", ln.privacy),
-            ", ",
-            A("terms", ln.terms),
-            ".",
-        ],
-    ]
     blocks += [
-        _h("What to expect"),
+        _h("What it looks like"),
+        _guide(lang, c, ln),
         _p(
-            "We read your documents on our own server with a local model. That takes a few "
-            "minutes per page, so a larger folder takes a while. You will get one e-mail when "
-            "your first documents are ready, and after that a short summary when new documents "
-            "have been processed."
+            "Oncofiles reads your reports on our own server in the EU (Slovakia). It does not "
+            "replace your doctor."
         ),
-        _h("What you can use"),
-        _ul(*uses),
         _p(
-            "Would you like an occasional short tip on using Oncofiles? Turn tips on at the "
-            "bottom of the dashboard (at most one a week, five in all)."
+            "You can download all your data as a ZIP and ask for deletion at any time by "
+            "replying to this e-mail."
         ),
-        _p("Questions? Just reply to this e-mail."),
     ]
     return (
-        "Welcome to Oncofiles",
-        "How to sign in, how to send documents and what to expect.",
+        "Your Oncofiles account is ready",
+        "Sign in with Google, then send your first documents.",
         blocks,
     )
+
+
+# Whole phrase forms, so the verb agrees with the count (U-063): Slovak one /
+# two to four / five and more (zero too), English one / other.
+_READY = {
+    "sk": ("dokument je pripravený", "dokumenty sú pripravené", "dokumentov je pripravených"),
+    "en": ("document is ready", "documents are ready"),
+}
+_NEW_READY = {
+    "sk": (
+        "nový dokument je pripravený",
+        "nové dokumenty sú pripravené",
+        "nových dokumentov je pripravených",
+    ),
+    "en": ("new document is ready", "new documents are ready"),
+}
+_NEED_ATTENTION = {
+    "sk": (
+        "dokument vyžaduje vašu pozornosť",
+        "dokumenty vyžadujú vašu pozornosť",
+        "dokumentov vyžaduje vašu pozornosť",
+    ),
+    "en": ("document needs your attention", "documents need your attention"),
+}
+_NEW_VALUES = {
+    "sk": ("nová hodnota so správou a stranou", "nové hodnoty, každá so správou a stranou",
+           "nových hodnôt, každá so správou a stranou"),
+    "en": ("new value, with its report and page", "new values, each with its report and page"),
+}  # fmt: skip
+
+
+def _phrase(lang: str, n: int, forms) -> str:
+    """``"7 documents are ready"``: the count and its whole phrase form."""
+    return mail_text.count_phrase(lang, n, forms)
 
 
 def _first_ready(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
@@ -793,13 +746,13 @@ def _first_ready(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
         blocks = [
             _p("Dobrý deň,"),
             _p("prečítali sme vaše prvé dokumenty."),
-            _counts(("Pripravené dokumenty", c.filed), ("Čakajú na vašu kontrolu", c.review)),
-            _button("Otvoriť Zdravomat", ln.dashboard),
+            _counts(("Pripravené dokumenty", c.filed), ("Vyžadujú pozornosť", c.review)),
+            _button("Pozrieť dokumenty", ln.dashboard),
             _p(
-                "Skúste sa spýtať, napríklad: „Aké boli moje posledné odbery krvi?“ Pri každej "
-                "odpovedi uvidíte správu a stranu, z ktorej je."
+                f"Skúste sa spýtať, napríklad: „{READY_EXAMPLE['sk']}“ Pri každej odpovedi "
+                "uvidíte správu a stranu, z ktorej je."
             ),
-            _p("Pýtať sa môžete v chate v prehľade alebo v Claude.")
+            _p("Pýtať sa môžete v chate v Zdravomate alebo v Claude.")
             if c.chat
             else _p(
                 "Pýtať sa môžete v Claude, keď si Zdravomat pripojíte ako konektor: ",
@@ -808,21 +761,24 @@ def _first_ready(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
             ),
         ]
         if c.review:
-            blocks.append(_p("Dokumenty na kontrolu nájdete v prehľade pod „Vyžadujú pozornosť“."))
-        blocks.append(_p("Máte otázku? Odpovedzte na tento e-mail."))
+            blocks.append(
+                _p("Dokumenty na kontrolu nájdete v Zdravomate pod „Vyžadujú pozornosť“.")
+            )
         return (
-            "Zdravomat: prvé dokumenty sú pripravené",
-            f"Pripravené dokumenty: {c.filed}. Čakajú na vašu kontrolu: {c.review}.",
+            _phrase(lang, c.filed, _READY),
+            "Pýtajte sa na ne v chate, pri každej odpovedi vidíte dokument a stranu."
+            if c.chat
+            else "Pri každej hodnote vidíte správu a stranu, z ktorej je.",
             blocks,
         )
     blocks = [
         _p("Hello,"),
-        _p("we have read your first documents."),
-        _counts(("Documents ready", c.filed), ("Waiting for your review", c.review)),
-        _button("Open Oncofiles", ln.dashboard),
+        _p("We have read your first documents."),
+        _counts(("Documents ready", c.filed), ("Need attention", c.review)),
+        _button("See the documents", ln.dashboard),
         _p(
-            "Try asking, for example: “What were my latest blood results?” Every answer shows "
-            "the report and the page it comes from."
+            f'Try asking, for example: "{READY_EXAMPLE["en"]}" Every answer shows the report '
+            "and the page it comes from."
         ),
         _p("Ask in the chat in the dashboard or in Claude.")
         if c.chat
@@ -833,13 +789,12 @@ def _first_ready(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
         ),
     ]
     if c.review:
-        blocks.append(
-            _p("Documents waiting for your review are under “Need attention” in the dashboard.")
-        )
-    blocks.append(_p("Questions? Just reply to this e-mail."))
+        blocks.append(_p('Documents to check are under "Need attention" in the dashboard.'))
     return (
-        "Oncofiles: your first documents are ready",
-        f"Documents ready: {c.filed}. Waiting for your review: {c.review}.",
+        _phrase(lang, c.filed, _READY),
+        "Ask about them in the chat; every answer names the document and the page."
+        if c.chat
+        else "Every value shows the report and the page it comes from.",
         blocks,
     )
 
@@ -847,33 +802,33 @@ def _first_ready(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
 def _digest(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
     if lang == "sk":
         return (
-            "Zdravomat: spracovali sme nové dokumenty",
-            f"Nové zaradené dokumenty: {c.filed}. Čakajú na vašu kontrolu: {c.review}.",
+            _phrase(lang, c.filed, _NEW_READY),
+            _phrase(lang, c.values, _NEW_VALUES) + "."
+            if c.values
+            else "Pozrite si ich v Zdravomate.",
             [
                 _p("Dobrý deň,"),
-                _p("od posledného e-mailu sme spracovali nové dokumenty."),
+                _p("od posledného e-mailu sme prečítali a zaradili nové dokumenty."),
                 _counts(
-                    ("Nové zaradené dokumenty", c.filed),
+                    ("Nové prečítané a zaradené dokumenty", c.filed),
                     ("Nové prečítané hodnoty", c.values),
-                    ("Čakajú na vašu kontrolu", c.review),
+                    ("Vyžadujú pozornosť", c.review),
                 ),
-                _button("Otvoriť Zdravomat", ln.dashboard),
-                _p("Pri každej hodnote v prehľade vidíte správu, stranu a riadok, z ktorého je."),
+                _button("Pozrieť nové dokumenty", ln.dashboard),
             ],
         )
     return (
-        "Oncofiles: new documents processed",
-        f"New documents filed: {c.filed}. Waiting for your review: {c.review}.",
+        _phrase(lang, c.filed, _NEW_READY),
+        _phrase(lang, c.values, _NEW_VALUES) + "." if c.values else "See them in the dashboard.",
         [
             _p("Hello,"),
-            _p("since our last e-mail we have processed new documents."),
+            _p("Since our last e-mail we have read and filed new documents."),
             _counts(
-                ("New documents filed", c.filed),
+                ("New documents read and filed", c.filed),
                 ("New values read", c.values),
-                ("Waiting for your review", c.review),
+                ("Need attention", c.review),
             ),
-            _button("Open Oncofiles", ln.dashboard),
-            _p("Every value in the dashboard shows the report, the page and the line it is from."),
+            _button("See the new documents", ln.dashboard),
         ],
     )
 
@@ -881,43 +836,38 @@ def _digest(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
 def _attention(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
     if lang == "sk":
         return (
-            "Zdravomat: dokumenty čakajú na vašu kontrolu",
-            f"Čakajú na vašu kontrolu: {c.review}.",
+            _phrase(lang, c.review, _NEED_ATTENTION),
+            "Pri niektorých dokumentoch sme si neboli istí detailom, napríklad dátumom.",
             [
                 _p("Dobrý deň,"),
-                _p("niektoré dokumenty čakajú na vašu kontrolu."),
-                _counts(("Čakajú na vašu kontrolu", c.review)),
                 _p(
-                    "Dokument necháme na vašu kontrolu, keď si niečím nie sme istí, napríklad "
-                    "dátumom alebo druhom dokumentu."
+                    _phrase(lang, c.review, _NEED_ATTENTION)
+                    + ": niečím sme si neboli istí, napríklad dátumom alebo druhom dokumentu."
                 ),
                 _p(
-                    "V prehľade otvorte dokument pod „Vyžadujú pozornosť“ a skontrolujte ho. Ak "
-                    "sme ho prečítali správne, kliknite na „Potvrdiť tak, ako je“: dokument potom "
-                    "platí ako pripravený a nič sa nepremenuje ani nepresunie. Ak tlačidlo "
-                    "nevidíte, prehľad napíše, čo treba opraviť vo vašom priečinku na Google Drive."
+                    "V Zdravomate otvorte každý z nich pod „Vyžadujú pozornosť“. Ak sme ho "
+                    "prečítali správne, kliknite na „Potvrdiť tak, ako je“. Ak tlačidlo nevidíte, "
+                    "Zdravomat vám napíše, čo treba opraviť vo vašom priečinku na Google Drive."
                 ),
-                _button("Otvoriť Zdravomat", ln.dashboard),
+                _button("Skontrolovať dokumenty", ln.attention),
             ],
         )
     return (
-        "Oncofiles: documents waiting for your review",
-        f"Waiting for your review: {c.review}.",
+        _phrase(lang, c.review, _NEED_ATTENTION),
+        "For some documents we were not sure about a detail, for example the date.",
         [
             _p("Hello,"),
-            _p("some documents are waiting for your review."),
-            _counts(("Waiting for your review", c.review)),
             _p(
-                "We hold a document for your review when we are not sure about something, for "
-                "example its date or what kind of document it is."
+                _phrase(lang, c.review, _NEED_ATTENTION)
+                + ": we were not sure about something, for example the date or the kind of "
+                "document."
             ),
             _p(
-                "In the dashboard, open the document under “Need attention” and check it. If we "
-                "read it right, click “Confirm as is”: the document then counts as ready, and "
-                "nothing is renamed or moved. If the button is not there, the dashboard says "
-                "what needs fixing in your Google Drive folder."
+                'In the dashboard, open each one under "Need attention". If we read it right, '
+                'click "Confirm as is". If the button is not there, the dashboard says what to '
+                "fix in your Google Drive folder."
             ),
-            _button("Open Oncofiles", ln.dashboard),
+            _button("Check the documents", ln.attention),
         ],
     )
 
@@ -926,7 +876,7 @@ def _reauth(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
     folder = c.reason == "folder_not_found"
     if lang == "sk":
         return (
-            "Zdravomat: znova pripojte Google Drive",
+            "Znova pripojte Google Drive: nové dokumenty čakajú",
             "Nové dokumenty nespracúvame, kým znova nepripojíte Google Drive.",
             [
                 _p("Dobrý deň,"),
@@ -951,7 +901,7 @@ def _reauth(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
             ],
         )
     return (
-        "Oncofiles: please reconnect Google Drive",
+        "Reconnect Google Drive: new documents are on hold",
         "New documents are not processed until you reconnect Google Drive.",
         [
             _p("Hello,"),
@@ -980,18 +930,19 @@ def _reauth(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
 # ── "what's next" nudges (maintainer request 2026-12-15) ───────────────────
 # One short mail per missing onboarding step, each at most once per patient;
 # when to send which is ``lifecycle_nudges.choose`` (no mail while the step is
-# done). The examples are generic questions, never this patient's data.
+# done). The examples are generic questions, never this patient's data, and
+# never assume the reader is the patient (U-144).
 
 _ASK_EXAMPLES = {
     "sk": (
-        "Aké výsledky mám z poslednej kontroly a z ktorej správy sú?",
+        "Aké boli výsledky z poslednej kontroly a z ktorej správy sú?",
         "Ktoré hodnoty boli mimo rozsahu?",
-        "Kedy mám ďalšiu plánovanú návštevu?",
+        "Kedy je ďalšia plánovaná návšteva?",
     ),
     "en": (
-        "What results do I have from my last check-up, and from which report?",
+        "What were the results of the last check-up, and from which report?",
         "Which values were out of range?",
-        "When is my next planned visit?",
+        "When is the next planned visit?",
     ),
 }
 
@@ -999,7 +950,7 @@ _ASK_EXAMPLES = {
 def _nudge_drive(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
     if lang == "sk":
         return (
-            "Zdravomat: ešte chýba priečinok na Google Drive",
+            "Ešte chýba priečinok na Google Drive",
             "Dokumenty ukladáme len do vášho priečinka na Google Drive.",
             [
                 _p("Dobrý deň,"),
@@ -1011,7 +962,8 @@ def _nudge_drive(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
                 _p(
                     "Pripojenie trvá minútu: prihláste sa cez Google účtom ",
                     Code(c.recipient),
-                    ", kliknite hore na Drive a vyberte priečinok alebo vytvorte nový.",
+                    ", kliknite hore na Drive a nechajte si vytvoriť nový priečinok alebo "
+                    "vyberte priečinok bez podpriečinkov.",
                 ),
                 _button("Pripojiť Google Drive", ln.dashboard),
                 _p(
@@ -1021,19 +973,20 @@ def _nudge_drive(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
             ],
         )
     return (
-        "Oncofiles: your Google Drive folder is still missing",
+        "Your Google Drive folder is still missing",
         "Documents are stored only in your own Google Drive folder.",
         [
             _p("Hello,"),
             _p(
-                "your Oncofiles account is ready, but it has no Google Drive folder yet. "
+                "Your Oncofiles account is ready, but it has no Google Drive folder yet. "
                 "Documents are stored only there, nowhere else, so without it there is nowhere "
                 "to put them."
             ),
             _p(
                 "Connecting takes a minute: sign in with Google with your account ",
                 Code(c.recipient),
-                ", click Drive at the top and choose a folder or create a new one.",
+                ", click Drive at the top and let Oncofiles create a new folder, or pick a "
+                "folder without subfolders.",
             ),
             _button("Connect Google Drive", ln.dashboard),
             _p("If not now, just ignore this e-mail. We will not remind you about it again."),
@@ -1045,27 +998,31 @@ def _nudge_documents(lang: str, c: MailContext, ln: Links) -> tuple[str, str, li
     if lang == "sk":
         ways: list = [
             ["Vložte súbory do priečinka 00-inbox vo vašom priečinku na Google Drive."],
-            ["Nahrajte ich v prehľade tlačidlom Pridať dokumenty."],
+            ["Nahrajte ich v Zdravomate tlačidlom Pridať dokumenty."],
         ]
         if c.document_address:
             ways.append(
-                ["Pošlite ich e-mailom ako prílohu na adresu ", Code(c.document_address), "."]
+                [
+                    "Pošlite ich e-mailom ako prílohu na adresu ",
+                    Code(c.document_address, mailto=True),
+                    " " + SK_BRAND_NOTE + ".",
+                ]
             )
         return (
-            "Zdravomat: priečinok čaká na prvé dokumenty",
-            "Stačí vložiť prvú správu, zvyšok spravíme my.",
+            "Priečinok čaká na prvé dokumenty",
+            "Stačí fotka alebo sken správy.",
             [
                 _p("Dobrý deň,"),
                 _p(
                     "priečinok na Google Drive je pripojený, ale zatiaľ v ňom nemáme žiadny "
-                    "dokument. Prvé dokumenty môžete dať do Zdravomatu tromi spôsobmi:"
+                    "dokument. Prvé dokumenty môžete dať do Zdravomatu takto:"
                 ),
                 _ul(*ways),
                 _p(
-                    "Stačí fotka alebo sken. Zdravomat ho prečíta, pomenuje a zaradí; jedna "
-                    "strana trvá niekoľko minút. Keď budú dokumenty pripravené, napíšeme vám."
+                    "Zdravomat ich prečíta, pomenuje a zaradí; jedna strana trvá niekoľko minút. "
+                    "Keď budú dokumenty pripravené, napíšeme vám."
                 ),
-                _button("Otvoriť Zdravomat", ln.dashboard),
+                _button("Pridať dokumenty", ln.dashboard),
             ],
         )
     ways = [
@@ -1073,22 +1030,24 @@ def _nudge_documents(lang: str, c: MailContext, ln: Links) -> tuple[str, str, li
         ["Upload them in the dashboard with Add documents."],
     ]
     if c.document_address:
-        ways.append(["Send them by e-mail as attachments to ", Code(c.document_address), "."])
+        ways.append(
+            ["Send them by e-mail as attachments to ", Code(c.document_address, mailto=True), "."]
+        )
     return (
-        "Oncofiles: your folder is waiting for the first documents",
-        "Add the first report; we do the rest.",
+        "Your folder is waiting for the first documents",
+        "A photo or a scan of a report is enough.",
         [
             _p("Hello,"),
             _p(
-                "your Google Drive folder is connected, but it has no documents yet. You can "
-                "add the first ones in three ways:"
+                "Your Google Drive folder is connected, but it has no documents yet. You can "
+                "add the first ones like this:"
             ),
             _ul(*ways),
             _p(
-                "A photo or a scan is enough. Oncofiles reads, names and files it; a page takes "
-                "a few minutes. We will write to you when the documents are ready."
+                "Oncofiles reads, names and files them; a page takes a few minutes. We will "
+                "write to you when the documents are ready."
             ),
-            _button("Open Oncofiles", ln.dashboard),
+            _button("Add documents", ln.dashboard),
         ],
     )
 
@@ -1100,7 +1059,7 @@ def _nudge_ask(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
         if c.chat:
             where.append(
                 _p(
-                    "Pýtajte sa priamo v prehľade v časti Chat. Odpovede sú len "
+                    "Pýtajte sa priamo v Zdravomate v časti Chat. Odpovede sú len "
                     "z vašich dokumentov a pri každej vidíte zdroj."
                 )
             )
@@ -1114,7 +1073,7 @@ def _nudge_ask(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
             )
         )
         return (
-            "Zdravomat: vaše dokumenty sú pripravené, spýtajte sa na ne",
+            "Vaše dokumenty sú pripravené, spýtajte sa na ne",
             "Pýtajte sa vlastnými slovami, odpoveď ukáže aj zdroj.",
             [
                 _p("Dobrý deň,"),
@@ -1146,12 +1105,12 @@ def _nudge_ask(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
         )
     )
     return (
-        "Oncofiles: your documents are ready, ask about them",
+        "Your documents are ready, ask about them",
         "Ask in your own words; every answer shows its source.",
         [
             _p("Hello,"),
             _p(
-                "your documents have been processed. You can now ask about them in your own "
+                "Your documents have been processed. You can now ask about them in your own "
                 "words, for example:"
             ),
             _ul(*examples),
@@ -1165,20 +1124,22 @@ def _nudge_ask(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
 # ── the opt-in tips series (#1136 phase 2, copy approved 2026-12-20) ────────
 # Five tips, at most one a week, only for an account that opted in (when and
 # which: ``lifecycle_nudges.choose_tip``). Facts about the product only.
+# Unslop pass (issue #1645): no brand prefix in the subject, the Slovak text
+# names the dashboard by the brand, the folder is 00-inbox, no slogans.
 TIP_KINDS = ("tip_chat", "tip_brief", "tip_email", "tip_verified", "tip_data")
 
 _TIPS = {
     "tip_chat": {
         "sk": ("Tip: pýtajte sa priamo v Zdravomate",
                "Chat odpovedá len z vašich dokumentov, so zdrojom.",
-               ["V dashboarde je chat, ktorý odpovedá len z vašich dokumentov. Pri každej "
+               ["V Zdravomate je chat, ktorý odpovedá len z vašich dokumentov. Pri každej "
                 "odpovedi sú zdroje, kliknutím otvoríte stranu, z ktorej je.",
-                "Skúste: „Aký bol posledný hemoglobín?“"]),
+                "Skúste: „Aká je posledná hodnota hemoglobínu?“"]),
         "en": ("Tip: ask right in Oncofiles",
                "The chat answers only from your documents, with sources.",
                ["The dashboard has a chat that answers only from your documents. Every "
                 "answer lists its sources; a click opens the page it came from.",
-                "Try: \"What was my latest haemoglobin?\""]),
+                "Try: \"What is the latest haemoglobin value?\""]),
     },
     "tip_brief": {
         "sk": ("Tip: pred návštevou lekára na jednej strane",
@@ -1193,13 +1154,13 @@ _TIPS = {
     "tip_email": {
         "sk": ("Tip: správy aj e-mailom",
                "Prepošlite výsledok zo svojej adresy.",
-               ["Prepošlite výsledok zo svojej adresy na súkromnú adresu pacienta (je "
-                "v dashboarde); dajte ju do poľa Komu alebo Kópia. Príloha príde do priečinka "
-                "Inbox a prečíta sa ako každý iný súbor."]),
+               ["Prepošlite výsledok zo svojej adresy na súkromnú adresu pacienta (nájdete ju "
+                "v Zdravomate); dajte ju do poľa Komu alebo Kópia. Príloha príde do priečinka "
+                "00-inbox a prečíta sa ako každý iný súbor."]),
         "en": ("Tip: documents by e-mail",
                "Forward a result from your own address.",
                ["Forward a result from your own address to the patient's private address "
-                "(in the dashboard), in To or Cc. The attachment arrives in the Inbox folder "
+                "(in the dashboard), in To or Cc. The attachment arrives in the 00-inbox folder "
                 "and is read like any other file."]),
     },
     "tip_verified": {
@@ -1217,12 +1178,12 @@ _TIPS = {
                 "confirm or correct it. It is left out of statistics and trends."]),
     },
     "tip_data": {
-        "sk": ("Tip: vaše údaje sú vaše",
-               "Všetko si stiahnete ako jeden ZIP súbor.",
+        "sk": ("Tip: všetky údaje si stiahnete ako jeden ZIP",
+               "Originály zostávajú vo vašom Google Drive.",
                ["Originály a prepisy sú vo vašom Google Drive. Všetko ostatné si kedykoľvek "
-                "stiahnete z dashboardu ako jeden ZIP súbor."]),
-        "en": ("Tip: your data is yours",
-               "Download everything as one ZIP file.",
+                "stiahnete zo Zdravomatu ako jeden ZIP súbor."]),
+        "en": ("Tip: download all your data as one ZIP",
+               "The originals stay in your Google Drive.",
                ["Originals and transcripts are in your Google Drive. Everything else can be "
                 "downloaded from the dashboard as one ZIP file at any time."]),
     },
@@ -1232,16 +1193,15 @@ _TIPS = {
 def _tip_builder(kind: str):
     def build(lang: str, c: MailContext, ln: Links) -> tuple[str, str, list]:
         subject, preheader, paragraphs = _TIPS[kind]["sk" if lang == "sk" else "en"]
-        brand = "Zdravomat" if lang == "sk" else "Oncofiles"
         greeting = "Dobrý deň," if lang == "sk" else "Hello,"
         button = "Otvoriť Zdravomat" if lang == "sk" else "Open Oncofiles"
         stop = (
-            "Tipy si vypnete v päte prehľadu."
+            "Tipy si vypnete v Zdravomate (odkaz nižšie)."
             if lang == "sk"
-            else "You can turn tips off at the bottom of the dashboard."
+            else "You can turn tips off in the dashboard (link below)."
         )
         return (
-            f"{brand}: {subject}",
+            subject,
             preheader,
             [_p(greeting), *(_p(t) for t in paragraphs), _button(button, ln.dashboard), _p(stop)],
         )
@@ -1266,28 +1226,43 @@ _BUILDERS = {
 
 
 def _footer(lang: str, kind: str, ln: Links) -> list:
+    """Where it runs, the legal pages, then the e-mail switches with the reply
+    as a fallback (U-083; #834: a reply always works, also without signing
+    in). The reauth mail is functional and always sent."""
     if lang == "sk":
-        ask = (
-            "Máte otázku? Odpovedzte na tento e-mail. Tento e-mail posielame vždy, lebo sa týka "
-            "prístupu k vášmu účtu."
-            if kind == "reauth"
-            else "Máte otázku alebo nechcete takéto e-maily? Odpovedzte na tento e-mail."
-        )
+        if kind == "reauth":
+            ask = [
+                _p(
+                    "Máte otázku? Odpovedzte na tento e-mail. Tento e-mail posielame vždy, lebo "
+                    "sa týka prístupu k vášmu účtu."
+                )
+            ]
+        else:
+            ask = [
+                _p("Vyberte si, ktoré e-maily chcete dostávať: ", A(ln.mail_pref, ln.mail_pref)),
+                _p("Máte otázku alebo už nechcete e-maily? Odpovedzte na tento e-mail."),
+            ]
         return [
             _p("Zdravomat beží na našom vlastnom serveri v EÚ (na Slovensku)."),
-            _p(A("Ochrana súkromia", ln.privacy), " · ", A("Podmienky", ln.terms)),
-            _p(ask),
+            _p(A("Ochrana súkromia", ln.privacy), ", ", A("Podmienky", ln.terms)),
+            *ask,
         ]
-    ask = (
-        "Questions? Reply to this e-mail. We always send this e-mail, because it is about "
-        "access to your account."
-        if kind == "reauth"
-        else "Questions, or would you rather not get these e-mails? Reply to this e-mail."
-    )
+    if kind == "reauth":
+        ask = [
+            _p(
+                "Questions? Reply to this e-mail. We always send this e-mail, because it is about "
+                "access to your account."
+            )
+        ]
+    else:
+        ask = [
+            _p("Choose which e-mails you get: ", A(ln.mail_pref, ln.mail_pref)),
+            _p("Questions, or no more e-mails? Reply to this e-mail."),
+        ]
     return [
         _p("Oncofiles runs on our own server in the EU (Slovakia)."),
-        _p(A("Privacy", ln.privacy), " · ", A("Terms", ln.terms)),
-        _p(ask),
+        _p(A("Privacy", ln.privacy), ", ", A("Terms", ln.terms)),
+        *ask,
     ]
 
 

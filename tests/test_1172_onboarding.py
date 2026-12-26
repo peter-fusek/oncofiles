@@ -727,15 +727,22 @@ def test_blocked_storage_never_breaks_the_card():
 
 
 @pytest.mark.parametrize("lang", lifecycle_mail.LANGS)
-def test_welcome_names_the_next_step_only_when_known(lang):
+def test_welcome_puts_the_steps_in_order_without_a_separate_next_step_line(lang):
+    """Unslop U-010 (approved copy, issue #1645): the welcome itself starts
+    with the action (sign in), then how documents get in, then where to ask,
+    so the separate "your next step" line of #1172 is gone."""
     ctx = lifecycle_mail.MailContext(recipient="r@example.test", next_step="ai_connected")
-    with_step = lifecycle_mail.render("welcome", lang, ctx).text
-    without = lifecycle_mail.render(
-        "welcome", lang, lifecycle_mail.MailContext(recipient="r@example.test")
-    ).text
-    line = lifecycle_mail.NEXT_STEP_TEXT[lang]["ai_connected"]
-    assert line in with_step and line not in without
-    assert set(lifecycle_mail.NEXT_STEP_TEXT[lang]) == set(onboarding.STEPS)
+    text = lifecycle_mail.render("welcome", lang, ctx).text
+    assert (
+        text
+        == lifecycle_mail.render(
+            "welcome", lang, lifecycle_mail.MailContext(recipient="r@example.test")
+        ).text
+    )
+    assert "next step" not in text.lower() and "ďalší krok" not in text.lower()
+    sign_in = "Prihlásiť sa cez Google" if lang == "sk" else "Sign in with Google:"
+    documents = "prvé dokumenty" if lang == "sk" else "first documents"
+    assert text.index(sign_in) < text.index(documents)
 
 
 async def test_welcome_uses_the_same_next_step_as_the_card(odb, monkeypatch):
