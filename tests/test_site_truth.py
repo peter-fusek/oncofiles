@@ -1,8 +1,9 @@
 """The split site says only what is true in production (landing-v2, spec §8.3).
 
 A contradiction test over the rendered home page, the seven subpages and the
-shared partials on both hosts, and both llms files. Topic, legal and release
-note bodies are out of scope (their own wording is a follow-up).
+shared partials on both hosts, the rebuilt topic pages, the EZK guide and the
+movement-atlas page, and both llms files. Legal bodies, the builder docs and
+the release notes have their own locks (test_857, test_1392, test_releases).
 """
 
 from __future__ import annotations
@@ -24,6 +25,15 @@ def _rendered(site: str) -> dict[str, str]:
         page = site_lang.PAGE_BY_KEY[key]
         src = site_source.landing() if key == "landing" else site_source.page(key)
         out[key] = render_page(src, Action("serve", site, page=page, lang=site))
+    # #1645: the pages written in one language, inside the same shell
+    from oncofiles import atlas_showcase, server
+
+    for key, build in (
+        ("ezk_guide", server._ezk_guide_html),
+        ("movement_atlas_use_case", atlas_showcase.use_case_page_html),
+    ):
+        page = site_lang.PAGE_BY_KEY[key]
+        out[key] = render_page(build(site), Action("serve", site, page=page, lang=site))
     return out
 
 

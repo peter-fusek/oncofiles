@@ -156,8 +156,13 @@ def test_faq_and_google_consent_link_on():
 def test_exactly_one_h1_on_home_and_it_states_the_problem():
     h1 = re.findall(r"<h1\b[^>]*>", LANDING)
     assert len(h1) == 1
-    assert 'data-sk="Každý výsledok zo svojich lekárskych správ nájdete za pár sekúnd."' in h1[0]
-    assert 'data-en="Find any result in your medical reports in seconds."' in h1[0]
+    # a no-break space keeps the one-letter word off the line end
+    assert 'data-sk="Výsledky z lekárskych správ nájdete aj so stranou, z ktorej sú."' in h1[
+        0
+    ].replace("\N{NO-BREAK SPACE}", " ")
+    assert (
+        'data-en="Find results in your medical reports, with the page each one came from."' in h1[0]
+    )
     hero = LANDING[_at("top") : _at("photos")]
     # unslop (#1645, U-004): the h1 opens the hero; no eyebrow, pill or EU line
     assert hero.index("<h1") < hero.index('class="lede"')
@@ -246,6 +251,11 @@ def test_phone_panel_has_try_demo_pages_news_about_sign_in():
 @pytest.mark.parametrize("key", list(SUB))
 def test_current_page_is_marked_in_the_nav(key):
     nav = _nav(SUB[key])
+    from oncofiles import site_pages
+
+    if site_pages.SHELL_PAGES[key].nav is None:  # topic pages: linked from the footer only
+        assert 'aria-current="page"' not in nav
+        return
     assert nav.count('aria-current="page"') >= 1, key
     if key != "start":
         assert f'data-nav="{key}" aria-current="page"' in nav
@@ -378,7 +388,12 @@ def test_call_to_action_and_brand_accents_are_readable():
 
 
 def test_verification_states_differ_by_shape_not_only_colour():
-    assert ".st-human::before { background: var(--human); border-radius: 0;" in STYLE
+    # #1645 (U-055): a check mark; the diamond means "needs attention" on the
+    # dashboard, so a value a person confirmed never carries it
+    human = STYLE[STYLE.index(".st-human::before {") :]
+    human = human[: human.index("}")]
+    assert "border-right: 2px solid var(--human)" in human and "border-radius: 0" in human
+    assert "border-bottom: 2px solid var(--human)" in human and "◆" not in site_source.everything()
     assert ".st-unverified::before { background: transparent; border:" in STYLE
     for sk in ("overené strojom", "potvrdené podľa zdroja", "neoverené"):
         assert LANDING.count(sk) >= 2
@@ -476,6 +491,8 @@ def test_faq_counts_per_page():
         "use_cases": 2,
         "about": 1,
         "start": 0,
+        "oncology": 3,
+        "eu": 3,
     }
     assert counts == expected
 

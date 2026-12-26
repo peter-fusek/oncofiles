@@ -285,16 +285,6 @@ async def test_lock_no_slash_redirect_of_any_served_path_is_http(prod_app, monke
                         assert (r.status_code, location) == (307, path), (path, suffix, method)
 
 
-@pytest.mark.parametrize(
-    ("path", "expected_location"),
-    [("/favicon.ico", "/favicon.svg"), ("/apple-touch-icon.png", "/favicon.svg")],
-)
-async def test_handler_redirects_stay_relative(prod_app, path, expected_location):
-    async with asgi_client(prod_app) as c:
-        r = await c.get(path)
-    assert r.status_code == 301 and r.headers["location"] == expected_location
-
-
 async def test_authorize_sign_in_redirect_is_relative(prod_app):
     """The #898 consent middleware's 302 to the sign-in page (a middleware
     inside ours) stays a relative reference."""

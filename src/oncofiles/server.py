@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import hmac
 import json
@@ -22,7 +23,7 @@ from fastmcp import FastMCP
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 
-from oncofiles import mailer, scheduler_singleton, session_revocation
+from oncofiles import mailer, scheduler_singleton, session_revocation, site_icons
 from oncofiles.cloud_guard import local_only_task
 from oncofiles.config import (
     AI_NIGHT_WINDOW_START_UTC,
@@ -2950,60 +2951,47 @@ _LEGAL_PAIRS = {"/privacy": "/sk/privacy", "/terms": "/sk/terms"}
 _LEGAL_CONTACT = "peter.fusek@instarea.sk"
 
 
-def _legal_page(title: str, body_html: str, *, lang: str = "en", path: str | None = None) -> str:
-    alternates = switch = ""
-    if path is not None:
-        en_path = path if lang == "en" else next(e for e, s in _LEGAL_PAIRS.items() if s == path)
-        sk_path = _LEGAL_PAIRS[en_path]
-        alternates = (
-            f'\n<link rel="canonical" href="https://oncofiles.com{path}">'
-            f'\n<link rel="alternate" hreflang="en" href="https://oncofiles.com{en_path}">'
-            f'\n<link rel="alternate" hreflang="sk" href="https://oncofiles.com{sk_path}">'
+_LEGAL_DESCRIPTIONS = {
+    "/privacy": (
+        "What Oncofiles stores, where it runs, who can see it and how to download or delete "
+        "everything."
+    ),
+    "/sk/privacy": (
+        "Čo Zdravomat ukladá, kde beží, kto to vidí a ako si všetko stiahnete alebo vymažete."
+    ),
+    "/terms": "The rules for using Oncofiles: what the service does and what it does not do.",
+    "/sk/terms": "Pravidlá používania Zdravomatu: čo služba robí a čo nerobí.",
+    "/oncoteam": "Oncoteam has been retired. Your documents and records stay in Oncofiles.",
+}
+
+
+def _legal_page(title: str, body_html: str, *, lang: str = "en", path: str) -> str:
+    """A legal text in the shared shell; the text itself is passed word for word."""
+    from oncofiles import site_pages
+
+    twins = {**_LEGAL_PAIRS, **{sk: en for en, sk in _LEGAL_PAIRS.items()}}
+    return site_pages.render_article(
+        site_pages.Article(
+            lang=lang,
+            path=path,
+            title=f"{title} | {site_pages.BRAND[lang]}",
+            description=_LEGAL_DESCRIPTIONS[path],
+            crumb=title,
+            body=f"<h1>{title}</h1>\n{body_html}",
+            alt_path=twins.get(path),
+            og_type="website",
         )
-        switch = (
-            f'<p class="lang"><a href="{sk_path}" hreflang="sk" lang="sk">Slovensky</a></p>\n'
-            if lang == "en"
-            else f'<p class="lang"><a href="{en_path}" hreflang="en" lang="en">English</a></p>\n'
-        )
-    if lang == "sk":
-        footer = (
-            f'<footer><a href="/">← Zdravomat</a> · <a href="mailto:{_LEGAL_CONTACT}">Kontakt</a>'
-            '\n · Vytvorila <a href="https://www.instarea.com">Instarea</a></footer>'
-        )
-    else:
-        footer = (
-            f'<footer><a href="/">← Oncofiles</a> · <a href="mailto:{_LEGAL_CONTACT}">Contact</a>'
-            '\n · Built by <a href="https://www.instarea.com">Instarea</a></footer>'
-        )
-    return f"""<!DOCTYPE html>
-<html lang="{lang}"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title} — {"Zdravomat" if lang == "sk" else "Oncofiles"}</title>
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">{alternates}
-<style>
-body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  max-width: 720px; margin: 2rem auto; padding: 0 1.5rem; line-height: 1.7; color: #1a1a1a; }}
-h1 {{ font-size: 1.8rem; margin-bottom: 0.5rem; }}
-h2 {{ font-size: 1.3rem; margin-top: 2rem; }}
-.meta {{ color: #666; font-size: 0.9rem; margin-bottom: 2rem; }}
-a {{ color: #2563eb; }}
-footer {{ margin-top: 3rem; padding-top: 1rem; border-top: 1px solid #e5e5e5;
-  font-size: 0.85rem; color: #666; }}
-.lang {{ float: right; margin: 0; font-size: 0.9rem; }}
-</style></head><body>
-{switch}<h1>{title}</h1>
-{body_html}
-{footer}
-</body></html>"""
+    )
 
 
 @mcp.custom_route("/oncoteam", methods=["GET"])
 async def oncoteam_page(request: Request) -> HTMLResponse:
     # Oncoteam was retired (#721). The route stays so old links get a notice, not a 404.
-    return HTMLResponse(
+    return _hashed_csp_response(
         _legal_page(
             "Oncoteam",
-            """
+            path="/oncoteam",
+            body_html="""
 <p><strong>Oncoteam</strong>, the former sister project of Oncofiles, has been retired.
 Your documents and records stay in Oncofiles.</p>
 """,
@@ -3474,21 +3462,32 @@ async def og_image_png(request: Request) -> Response:
     )
 
 
-_ICON_PNG: bytes | None = None
-
-
 @mcp.custom_route("/icon-256.png", methods=["GET"])
 async def icon_png(request: Request) -> Response:
     """256 px PNG of the favicon. The MCP Registry entry (server.json `icons`)
-    points here: registry clients must support PNG, SVG is optional."""
-    global _ICON_PNG  # noqa: PLW0603
-    if _ICON_PNG is None:
-        _ICON_PNG = (Path(__file__).parent / "icon-256.png").read_bytes()
-    return Response(
-        _ICON_PNG,
-        media_type="image/png",
-        headers={"Cache-Control": "public, max-age=86400"},
-    )
+    points here: registry clients must support PNG, SVG is optional. On the
+    Slovak host it is the Zdravomat mark, like every icon below (#1645)."""
+    return site_icons.icon(request, "icon-256.png")
+
+
+@mcp.custom_route("/icon-192.png", methods=["GET"])
+async def icon_192_png(request: Request) -> Response:
+    return site_icons.icon(request, "icon-192.png")
+
+
+@mcp.custom_route("/icon-512.png", methods=["GET"])
+async def icon_512_png(request: Request) -> Response:
+    return site_icons.icon(request, "icon-512.png")
+
+
+@mcp.custom_route("/icon-192-sk.png", methods=["GET"])
+async def icon_192_sk_png(request: Request) -> Response:
+    return site_icons.icon(request, "icon-192.png", sk=True)
+
+
+@mcp.custom_route("/icon-512-sk.png", methods=["GET"])
+async def icon_512_sk_png(request: Request) -> Response:
+    return site_icons.icon(request, "icon-512.png", sk=True)
 
 
 # Self-hosted web fonts (#695): every page view used to send the visitor's IP
@@ -3523,19 +3522,14 @@ async def font_asset(request: Request) -> Response:
 
 
 @mcp.custom_route("/apple-touch-icon.png", methods=["GET"])
-async def apple_touch_icon(request: Request) -> HTMLResponse:
-    """Serve SVG favicon for Apple devices (modern iOS supports SVG)."""
-    from starlette.responses import RedirectResponse
-
-    return RedirectResponse("/favicon.svg", status_code=301)
+async def apple_touch_icon(request: Request) -> Response:
+    """180 px PNG: iOS ignores an SVG touch icon."""
+    return site_icons.icon(request, "apple-touch-icon.png")
 
 
 @mcp.custom_route("/favicon.ico", methods=["GET"])
-async def favicon_ico(request: Request) -> HTMLResponse:
-    """Redirect favicon.ico to SVG (avoids 404 in browser tabs)."""
-    from starlette.responses import RedirectResponse
-
-    return RedirectResponse("/favicon.svg", status_code=301)
+async def favicon_ico(request: Request) -> Response:
+    return site_icons.icon(request, "favicon.ico")
 
 
 # Dashboard external assets — extracted from inline blocks to let CSP drop
@@ -3649,14 +3643,14 @@ async def mail_asset(request: Request) -> Response:
 async def movement_atlas_use_case_sk(request: Request) -> HTMLResponse:
     from oncofiles import atlas_showcase
 
-    return HTMLResponse(atlas_showcase.use_case_page_html("sk"))
+    return _hashed_csp_response(atlas_showcase.use_case_page_html("sk"))
 
 
 @mcp.custom_route("/use-cases/movement-atlas", methods=["GET"])
 async def movement_atlas_use_case_en(request: Request) -> HTMLResponse:
     from oncofiles import atlas_showcase
 
-    return HTMLResponse(atlas_showcase.use_case_page_html("en"))
+    return _hashed_csp_response(atlas_showcase.use_case_page_html("en"))
 
 
 @mcp.custom_route("/robots.txt", methods=["GET"])
@@ -4124,309 +4118,78 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
     )
 
 
-# ── SEO topic pages: /onkologia (SK) + /oncology (EN) ────────────────────────
-
-_TOPIC_PAGE_CSS = """
-  :root { color-scheme:light dark; --bg:#ffffff; --text:#000059; --text-muted:#475569;
-    --accent:#000059; --border:#cbd5e1; --surface:#f8fafc; --navy:#000059; --coral:#ff4646;
-    --turq:#33d6d6; --peach:#ffd0a8; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#000040; --text:#ffffff;
-    --text-muted:#c9d1ee; --accent:#ffffff; --border:#2e2e90; --surface:#0c0c66; } }
-  * { margin:0; padding:0; box-sizing:border-box; }
-  html { overflow-x:hidden; }
-  body { font-family:'DM Sans',-apple-system,BlinkMacSystemFont,sans-serif;
-    background:var(--bg); color:var(--text); line-height:1.65;
-    overflow-x:hidden; position:relative; }
-  :focus-visible { outline:3px solid var(--accent); outline-offset:3px; }
-  .container { max-width:760px; margin:0 auto; padding:2.5rem 1.5rem 4rem; }
-  header.top { background:var(--navy); }
-  header.top .container { padding:0 1.5rem; min-height:64px; display:flex;
-    justify-content:space-between; align-items:center; }
-  header.top :focus-visible { outline-color:var(--turq); }
-  .logo { font-family:'Outfit','DM Sans',sans-serif; font-weight:700; font-size:1.55rem;
-    letter-spacing:-0.035em; color:#ffffff; text-decoration:none; text-transform:lowercase; }
-  .logo span { color:#ffffff; }
-  .logo::after { content:'.'; color:var(--coral); }
-  .lang-switch a { color:#d6dcf0; text-decoration:none; font-size:0.9rem; font-weight:700;
-    display:inline-flex; align-items:center; justify-content:center; min-width:44px;
-    min-height:44px; }
-  .lang-switch a:hover { color:#ffffff; }
-  h1 { font-family:'Outfit','DM Sans',sans-serif; font-weight:700; font-size:2.35rem;
-    line-height:1.1; margin-bottom:1rem; letter-spacing:-0.02em; }
-  h2 { font-family:'Outfit','DM Sans',sans-serif; font-weight:700; font-size:1.45rem;
-    letter-spacing:-0.01em; margin:2.25rem 0 0.75rem; color:var(--text); }
-  p { margin-bottom:1rem; color:var(--text-muted); }
-  ul { margin:0 0 1.5rem 1.25rem; color:var(--text-muted); }
-  ul li { margin-bottom:0.5rem; }
-  a { color:var(--accent); text-underline-offset:3px; }
-  .cta { display:inline-block; margin-top:1.5rem; padding:0.8rem 1.5rem;
-    background:var(--coral); color:#000059; text-decoration:none; border-radius:10px;
-    font-weight:700; }
-  .cta:hover { background:#ff6b6b; }
-  footer { margin-top:3rem; padding-top:1.5rem; border-top:1px solid var(--border);
-    font-size:0.85rem; color:var(--text-muted); }
-  .intro { font-size:1.075rem; color:var(--text); }
-"""
-
-
-def _topic_page_html(
-    *,
-    lang: str,
-    title: str,
-    description: str,
-    canonical: str,
-    alt_hreflang: str,
-    alt_href: str,
-    body_html: str,
-) -> str:
-    return f"""<!DOCTYPE html>
-<html lang="{lang}">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title}</title>
-<meta name="description" content="{description}">
-<link rel="canonical" href="{canonical}">
-<link rel="alternate" hreflang="{lang}" href="{canonical}">
-<link rel="alternate" hreflang="{alt_hreflang}" href="{alt_href}">
-<link rel="alternate" hreflang="x-default" href="https://oncofiles.com/">
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<meta property="og:title" content="{title}">
-<meta property="og:description" content="{description}">
-<meta property="og:type" content="article">
-<meta property="og:url" content="{canonical}">
-<meta property="og:image" content="https://oncofiles.com/og-image.png">
-<link rel="stylesheet" href="/fonts/fonts.css">
-<style>{_TOPIC_PAGE_CSS}</style>
-</head>
-<body>
-<header class="top"><div class="container">
-  <a class="logo" href="/">Onco<span>files</span></a>
-  <span class="lang-switch">
-    <a href="{alt_href}" hreflang="{alt_hreflang}">{alt_hreflang.upper()}</a>
-  </span>
-</div></header>
-<main class="container">
-{body_html}
-</main>
-<footer class="container">
-<a href="/">&larr; oncofiles.com</a> &middot;
-<a href="https://github.com/peter-fusek/oncofiles">GitHub</a> &middot;
-<a href="mailto:peter.fusek@instarea.sk">peter.fusek@instarea.sk</a>
-</footer>
-</body>
-</html>"""
+# ── Topic pages of the shared shell: /oncology + /onkologia, /eu + /sk ───────
 
 
 @mcp.custom_route("/onkologia", methods=["GET"])
 async def oncology_sk_page(request: Request) -> HTMLResponse:
-    """Slovak topic page: AI for oncology patients (route /onkologia)."""
-    body = """
-<h1>Lekárske správy onkologického pacienta prehľadne na jednom mieste</h1>
-<p class="intro">Pri onkologickej liečbe sa papiere hromadia rýchlo: výsledky krvi,
-popisy CT a MR, lekárske správy, prílohy z mailov a fotky z mobilu. Zdravomat, slovenská
-verzia služby Oncofiles, ich prečíta, pomenuje a zaradí vo vašom Google Drive a pri
-každej hodnote si pamätá stranu a riadok, z ktorého je. Potom sa pýtate v Claude
-a každá odpoveď ukáže svoj zdroj.</p>
-
-<h2>S čím Zdravomat pomôže</h2>
-<p>Keď v rodine niekto ochorie, stanete sa archivárom. Lekár má desať minút a vy
-v taške hľadáte posledný výsledok. Zdravomat drží priečinok v poriadku podľa jeho
-vlastných pravidiel v súbore README a z laboratórnych výsledkov vytiahne hodnoty,
-ktoré si viete overiť v zdrojovom dokumente.</p>
-
-<h2>Ako to funguje</h2>
-<ul>
-<li><strong>Správy zostávajú vo vašom Google Drive.</strong> Originály s jednotnými
-názvami a vedľa každého súboru textový prepis (.md). Priečinok prečítate aj bez
-Zdravomatu, takže môžete kedykoľvek odísť.</li>
-<li><strong>Alebo ich pošlite e-mailom.</strong> Každý pacient má súkromnú adresu
-na dokumenty. Pošta z vašej adresy príde nezmenená do priečinka Inbox vo vašom
-Drive; prílohy od kohokoľvek iného čakajú na vaše schválenie a odosielateľ
-nedostane žiadnu odpoveď.</li>
-<li><strong>Číta ich lokálny model na našom serveri v EÚ (Slovensko).</strong>
-Obsah dokumentov sa pri spracovaní na pozadí neposiela do cloudového modelu.</li>
-<li><strong>Každá hodnota má svoj zdroj.</strong> Dátum odberu, dokument, strana
-a riadok, z ktorého bola prečítaná, a stav overenia: overené strojom, neoverené
-alebo potvrdené podľa zdroja.</li>
-<li><strong>Pýtate sa vo vlastnom AI asistentovi.</strong> Claude funguje už dnes
-cez MCP (pripojenie AI asistenta k vašim správam); ChatGPT a Gemini CLI
-pripravujeme. Každá odpoveď ukáže svoj zdroj.</li>
-<li><strong>Otvorené formáty.</strong> FHIR R4, medzinárodný formát zdravotných
-záznamov, na čítanie, vyhľadávanie a export; kód je otvorený pod licenciou MIT.</li>
-</ul>
-
-<h2>Ako to dopĺňa eZdravie, OnkoAsist a NCZI</h2>
-<p>Štátne systémy (eZdravie, OnkoAsist, NCZI) slúžia na oficiálnu komunikáciu
-medzi zdravotníckymi zariadeniami. Zdravomat je pacientsky nástroj: neprepisuje
-oficiálnu zdravotnú kartu, ale pomáha pacientovi rozumieť vlastným dokumentom a
-pripraviť sa na ďalšiu kontrolu.</p>
-
-<h2>Pre koho je to určené</h2>
-<ul>
-<li>Onkologickí pacienti, ktorí chcú rozumieť vlastným výsledkom.</li>
-<li>Rodina, ktorá vedie záznamy za blízkeho, napríklad za rodiča: pod jedným účtom
-môže byť viac pacientov a údaje sa medzi nimi nemiešajú.</li>
-<li>Ľudia, ktorí chcú mať poriadok aj v bežných nálezoch.</li>
-</ul>
-
-<p>Zdravomat je zadarmo do 500 dokumentov na pacienta. Vyskúšať ho môžete hneď:
-pozrite si ukážku s vymyslenou pacientkou, alebo sa prihláste cez Google a vyberte
-priečinok na Google Drive, v ktorom už správy máte (ak sa vám nedarí
-prihlásiť alebo máte otázky, napíšte nám). Zdravomat nenahrádza lekára, nestanovuje
-diagnózy a nenavrhuje liečbu.</p>
-
-<a class="cta" href="/#join">Vyskúšať &rarr;</a>
-<p style="margin-top:1rem; font-size:0.875rem;"><a href="/demo">Pozrieť ukážku s
-vymyslenou pacientkou</a> &middot; <a href="/pouzitie/pohybovy-atlas">Nielen
-onkológia: pohybový atlas z vlastných správ</a></p>
-"""
-    html = _topic_page_html(
-        lang="sk",
-        title="Lekárske správy a výsledky krvi onkologického pacienta — Zdravomat",
-        description=(
-            "Lekárske správy a výsledky krvi onkologického pacienta prehľadne na jednom "
-            "mieste. Správy zostávajú vo vašom Google Drive, číta ich lokálny model "
-            "na našom serveri v EÚ a každá hodnota má svoj zdroj. Pýtate sa v Claude."
-        ),
-        canonical="https://oncofiles.com/onkologia",
-        alt_hreflang="en",
-        alt_href="https://oncofiles.com/oncology",
-        body_html=body,
-    )
-    return HTMLResponse(html)
+    return _shell_page("oncology")
 
 
 @mcp.custom_route("/oncology", methods=["GET"])
 async def oncology_page(request: Request) -> HTMLResponse:
-    """EN topic page — AI for cancer patients and caregivers."""
-    body = """
-<h1>AI for cancer patients: oncology document management</h1>
-<p class="intro">Oncology paperwork piles up fast: lab results, CT and MRI
-descriptions, doctors&rsquo; reports, email attachments and phone photos.
-Oncofiles reads them, names them and files them in your own Google Drive, and
-remembers the page and line every value came from. Then you ask in Claude, and
-every answer shows its source.</p>
+    return _shell_page("oncology")
 
-<h2>What Oncofiles solves</h2>
-<p>When someone in the family is ill, you become the archivist. The doctor has
-ten minutes and you cannot find the last result. Oncofiles keeps the folder in
-order under its own rules in a README file, and takes the values out of lab
-results so that you can check each one against its source document.</p>
 
-<h2>How it works</h2>
-<ul>
-<li><strong>Your documents stay in your Google Drive.</strong> The originals
-under standard names and a .md transcript next to each file. The folder stays
-readable without Oncofiles, so you can leave at any time.</li>
-<li><strong>Or send them by e-mail.</strong> Every patient has a private address
-for documents. Mail from your own address arrives unchanged in the Inbox of your
-Drive folder; attachments from anyone else wait for your approval, and the sender
-gets no reply.</li>
-<li><strong>A local model reads them on our own server in the EU (Slovakia).</strong>
-Document content is not sent to a cloud model in background processing.</li>
-<li><strong>Every value has its source.</strong> The sample date, the document,
-the page and the line it was read from, and a verification state:
-machine-verified, unverified or confirmed in review.</li>
-<li><strong>You ask in your own AI assistant.</strong> Claude works today through
-MCP; ChatGPT and Gemini CLI are coming soon. Every answer shows its source.</li>
-<li><strong>Open formats.</strong> FHIR R4 for reading, searching and exporting
-records; the code is open under the MIT license.</li>
-</ul>
+@mcp.custom_route("/eu", methods=["GET"])
+async def eu_page(request: Request) -> HTMLResponse:
+    return _shell_page("eu")
 
-<h2>How it complements EHR and patient portals</h2>
-<p>National health records and patient portals are built for provider-to-provider
-handoffs. Oncofiles is a <em>patient-side</em> tool: it does not replace official
-records but helps the patient understand their own documents and prepare for the
-next consultation.</p>
 
-<h2>Who it&rsquo;s for</h2>
-<ul>
-<li>Cancer patients who want to understand their own results.</li>
-<li>Caregivers managing paperwork for someone close: one account can hold several
-patients and their data is never mixed.</li>
-<li>People who want their everyday findings in order too.</li>
-</ul>
-
-<p>Oncofiles is free up to 500 documents per patient. You can try it right away:
-see the demo with an invented patient, or sign in with Google and pick the Google
-Drive folder that already holds your documents (if signing in does not work or
-you have questions, write to us). Oncofiles does not replace your doctor, does not diagnose and does
-not propose treatment.</p>
-
-<a class="cta" href="/#join">Try it &rarr;</a>
-<p style="margin-top:1rem; font-size:0.875rem;"><a href="/demo">See the demo with
-an invented patient</a> &middot; <a href="/use-cases/movement-atlas">Not only
-oncology: a movement atlas from your own reports</a></p>
-"""
-    html = _topic_page_html(
-        lang="en",
-        title="AI for Cancer Patients — Oncology Document Management | Oncofiles",
-        description=(
-            "Oncology document management for cancer patients and caregivers. "
-            "Documents stay in your Google Drive, a local model on our own EU server "
-            "reads them, and every value has its source. Ask in Claude."
-        ),
-        canonical="https://oncofiles.com/oncology",
-        alt_hreflang="sk",
-        alt_href="https://oncofiles.com/onkologia",
-        body_html=body,
-    )
-    return HTMLResponse(html)
+@mcp.custom_route("/sk", methods=["GET"])
+async def sk_page(request: Request) -> HTMLResponse:
+    """The Slovak route of /eu; zdravomat.sk serves it at /slovensko."""
+    return _shell_page("eu")
 
 
 # ── Guide: records from EZK into Zdravomat / Oncofiles (#1248) ───────────────
 
 
 def _ezk_guide_html(lang: str) -> str:
-    from oncofiles import ezk_guide
+    from oncofiles import ezk_guide, site_pages
 
-    other = "en" if lang == "sk" else "sk"
     path = {"sk": ezk_guide.SK_PATH, "en": ezk_guide.EN_PATH}
-    html = _topic_page_html(
+    article = site_pages.Article(
         lang=lang,
+        path=path[lang],
         title=ezk_guide.TITLE[lang],
         description=ezk_guide.DESCRIPTION[lang],
-        canonical=f"https://oncofiles.com{path[lang]}",
-        alt_hreflang=other,
-        alt_href=f"https://oncofiles.com{path[other]}",
-        body_html=ezk_guide.BODY[lang],
+        crumb=ezk_guide.CRUMB[lang],
+        body=ezk_guide.BODY[lang],
+        alt_path=path["en" if lang == "sk" else "sk"],
     )
-    return html.replace("</head>", f"<style>{ezk_guide.EXTRA_CSS}</style></head>", 1)
+    ld = {"@context": "https://schema.org", "@graph": [site_pages.breadcrumb_ld(article)]}
+    return site_pages.render_article(dataclasses.replace(article, head=site_pages.ld_script(ld)))
 
 
 @mcp.custom_route("/navody/ezk", methods=["GET"])
 async def ezk_guide_sk(request: Request) -> HTMLResponse:
     """Slovak guide: importing EZK records into Zdravomat (#1248)."""
-    return HTMLResponse(_ezk_guide_html("sk"))
+    return _hashed_csp_response(_ezk_guide_html("sk"))
 
 
 @mcp.custom_route("/guides/ezk", methods=["GET"])
 async def ezk_guide_en(request: Request) -> HTMLResponse:
     """EN guide: records from EZK into Oncofiles (#1248)."""
-    return HTMLResponse(_ezk_guide_html("en"))
+    return _hashed_csp_response(_ezk_guide_html("en"))
 
 
 # ── Docs for builders (#1392): /docs/builders (EN) + /dokumentacia/pre-tvorcov ──
 
 
 def _builders_docs_html(lang: str) -> str:
-    from oncofiles import builders_docs
+    from oncofiles import builders_docs, site_pages
 
-    other = "en" if lang == "sk" else "sk"
     path = {"sk": builders_docs.SK_PATH, "en": builders_docs.EN_PATH}
-    page = _topic_page_html(
+    article = site_pages.Article(
         lang=lang,
+        path=path[lang],
         title=builders_docs.TITLE[lang],
         description=builders_docs.DESCRIPTION[lang],
-        canonical=f"https://oncofiles.com{path[lang]}",
-        alt_hreflang=other,
-        alt_href=f"https://oncofiles.com{path[other]}",
-        body_html=builders_docs.page_html(lang),
+        crumb=builders_docs.CRUMB[lang],
+        body=builders_docs.page_html(lang),
+        alt_path=path["en" if lang == "sk" else "sk"],
     )
-    import json as _json
-
-    page_path = path[lang]
     ld = {
         "@context": "https://schema.org",
         "@graph": [
@@ -4436,46 +4199,25 @@ def _builders_docs_html(lang: str) -> str:
                 "description": builders_docs.DESCRIPTION[lang],
                 "dateModified": builders_docs.UPDATED,
                 "inLanguage": lang,
-                "url": f"https://oncofiles.com{page_path}",
+                "url": f"https://oncofiles.com{path[lang]}",
                 "about": {"@id": "https://oncofiles.com/#app"},
             },
-            {
-                "@type": "BreadcrumbList",
-                "itemListElement": [
-                    {
-                        "@type": "ListItem",
-                        "position": 1,
-                        "name": "Zdravomat" if lang == "sk" else "Oncofiles",
-                        "item": "https://oncofiles.com/",
-                    },
-                    {
-                        "@type": "ListItem",
-                        "position": 2,
-                        "name": builders_docs.TITLE[lang].split(" — ")[0],
-                        "item": f"https://oncofiles.com{page_path}",
-                    },
-                ],
-            },
+            site_pages.breadcrumb_ld(article),
         ],
     }
-    ld_html = (
-        '<script type="application/ld+json">'
-        + _json.dumps(ld, ensure_ascii=False).replace("</", "<\\/")
-        + "</script>"
-    )
-    return page.replace("</head>", f"<style>{builders_docs.EXTRA_CSS}</style>{ld_html}</head>", 1)
+    return site_pages.render_article(dataclasses.replace(article, head=site_pages.ld_script(ld)))
 
 
 @mcp.custom_route("/docs/builders", methods=["GET"])
 async def builders_docs_en(request: Request) -> HTMLResponse:
     """EN docs page for builders: the MCP server as it is live today (#1392)."""
-    return HTMLResponse(_builders_docs_html("en"))
+    return _hashed_csp_response(_builders_docs_html("en"))
 
 
 @mcp.custom_route("/dokumentacia/pre-tvorcov", methods=["GET"])
 async def builders_docs_sk(request: Request) -> HTMLResponse:
     """Slovak twin of /docs/builders (Zdravomat, #1392)."""
-    return HTMLResponse(_builders_docs_html("sk"))
+    return _hashed_csp_response(_builders_docs_html("sk"))
 
 
 def _builders_docs_md(lang: str) -> Response:
@@ -4503,23 +4245,27 @@ def _releases_page(lang: str, request: Request) -> HTMLResponse:
     """The page of ``lang`` from ``releases.toml`` (static text, no DB call).
     ``?for=patients|builders`` only filters the list; the canonical address
     stays the unfiltered page."""
-    import html
+    from oncofiles import releases, site_pages
 
-    from oncofiles import releases
-
-    other = "en" if lang == "sk" else "sk"
     path = {"sk": releases.SK_PATH, "en": releases.EN_PATH}
-    page = _topic_page_html(
-        lang=lang,
-        title=html.escape(releases.TITLE[lang]),
-        description=html.escape(releases.DESCRIPTION[lang]),
-        canonical=f"https://oncofiles.com{path[lang]}",
-        alt_hreflang=other,
-        alt_href=f"https://oncofiles.com{path[other]}",
-        body_html=releases.page_html(lang, request.query_params.get("for")),
+    page = site_pages.render_article(
+        site_pages.Article(
+            lang=lang,
+            path=path[lang],
+            title=releases.TITLE[lang],
+            description=releases.DESCRIPTION[lang],
+            crumb={"sk": "Novinky", "en": "What's new"}[lang],
+            body=releases.page_html(lang, request.query_params.get("for")),
+            alt_path=path["en" if lang == "sk" else "sk"],
+            nav="changelog",
+            toc=False,
+            og_type="website",
+            head=releases.head_html(lang),
+        )
     )
-    page = page.replace("</head>", f"{releases.head_html(lang)}</head>", 1)
-    return HTMLResponse(page, headers={"Cache-Control": releases.CACHE_CONTROL})
+    response = _hashed_csp_response(page)
+    response.headers["Cache-Control"] = releases.CACHE_CONTROL
+    return response
 
 
 @mcp.custom_route("/changelog", methods=["GET"])
@@ -4572,414 +4318,9 @@ async def changelog_json_sk(request: Request) -> Response:
     return _releases_feed("json", "sk")
 
 
-# ── EU positioning pages: /eu (EN) + /sk (SK with press angles) ──────────────
-
-_EU_PAGE_EXTRA_CSS = """
-  .hero { padding:2.5rem 0 1.5rem; }
-  .eyebrow { display:inline-block; font-size:0.85rem; color:#000059; font-weight:700;
-    background:var(--turq); border-radius:999px; padding:0.15rem 0.8rem;
-    margin-bottom:0.75rem; }
-  h1 .accent { color:var(--text); }
-  .compare { width:100%; border-collapse:collapse; margin:1.5rem 0 2rem;
-    font-size:0.95rem; background:var(--bg); border:1px solid var(--border);
-    border-radius:6px; overflow:hidden; }
-  .compare th, .compare td { padding:0.75rem 0.9rem; text-align:left;
-    border-bottom:1px solid var(--border); vertical-align:top; }
-  .compare th { background:var(--surface); font-weight:700; color:var(--text);
-    font-size:0.85rem; }
-  .compare td:first-child { font-weight:500; color:var(--text); white-space:nowrap; }
-  .compare td strong { color:var(--text); }
-  .callout { background:var(--peach); padding:1rem 1.25rem; margin:1.5rem 0;
-    border-radius:14px; }
-  .callout p, .callout a, .callout strong { margin:0; color:#000059; }
-  .press-angles { background:var(--surface); border:1px solid var(--border);
-    padding:1.25rem 1.5rem; border-radius:14px; margin:1.5rem 0; }
-  .press-angles h3 { font-size:1rem; margin-bottom:0.5rem; }
-  .press-angles p { font-size:0.9rem; margin-bottom:0.5rem; }
-"""
-
-
-def _eu_comparison_schema_jsonld(canonical: str, name: str, description: str) -> str:
-    """JSON-LD for Schema.org SoftwareApplication + ComparisonPage rich results."""
-    return json.dumps(
-        {
-            "@context": "https://schema.org",
-            "@graph": [
-                {
-                    "@type": "SoftwareApplication",
-                    "name": "Oncofiles",
-                    "url": "https://oncofiles.com/",
-                    "applicationCategory": "HealthApplication",
-                    "operatingSystem": "Web",
-                    "offers": {
-                        "@type": "Offer",
-                        "price": "0",
-                        "priceCurrency": "EUR",
-                        "description": "Free up to 500 documents per patient",
-                    },
-                    "availableOnDevice": [
-                        "Desktop",
-                        "Mobile",
-                        "MCP clients (Claude)",
-                    ],
-                    "areaServed": [
-                        {"@type": "AdministrativeArea", "name": "European Union"},
-                        {"@type": "Country", "name": "Slovakia"},
-                        {"@type": "Country", "name": "Czech Republic"},
-                        {"@type": "Country", "name": "Germany"},
-                        {"@type": "Country", "name": "Austria"},
-                        {"@type": "Country", "name": "Switzerland"},
-                        {"@type": "Country", "name": "United Kingdom"},
-                    ],
-                    "license": "https://github.com/peter-fusek/oncofiles/blob/main/LICENSE",
-                    "isAccessibleForFree": True,
-                },
-                {
-                    "@type": "WebPage",
-                    "@id": canonical,
-                    "url": canonical,
-                    "name": name,
-                    "description": description,
-                    "inLanguage": "en" if canonical.endswith("/eu") else "sk",
-                    "isPartOf": {
-                        "@type": "WebSite",
-                        "name": "Oncofiles",
-                        "url": "https://oncofiles.com/",
-                    },
-                    "about": {
-                        "@type": "MedicalAudience",
-                        "audienceType": "Patient",
-                        "healthCondition": {
-                            "@type": "MedicalCondition",
-                            "name": "Cancer",
-                        },
-                    },
-                },
-            ],
-        },
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
-
-
-_EU_COMPARISON_TABLE_EN = """
-<table class="compare" aria-label="Oncofiles vs ChatGPT Health vs HealthEx">
-  <thead>
-    <tr>
-      <th>Feature</th>
-      <th>Oncofiles</th>
-      <th>ChatGPT Health</th>
-      <th>HealthEx (Anthropic US)</th>
-      <th>National EHR<br><small>(eZdravie / ELGA)</small></th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr><td>Available in EU / CH / UK</td>
-      <td><strong>Yes</strong></td>
-      <td>No (excluded)</td>
-      <td>No (US only)</td>
-      <td>National-only</td></tr>
-    <tr><td>Where documents are read</td>
-      <td><strong>Local model on our own server in the EU (Slovakia)</strong></td>
-      <td>N/A</td>
-      <td>N/A</td>
-      <td>Yes</td></tr>
-    <tr><td>Works in your AI assistant</td>
-      <td><strong>Claude today (MCP); ChatGPT coming soon</strong></td>
-      <td>ChatGPT only</td>
-      <td>Via US partnership</td>
-      <td>No</td></tr>
-    <tr><td>Source shown for every value</td>
-      <td><strong>Yes &mdash; document, page, line, verification state</strong></td>
-      <td>N/A</td>
-      <td>N/A</td>
-      <td>N/A</td></tr>
-    <tr><td>Open-source (MIT)</td>
-      <td><strong>Yes</strong></td>
-      <td>No</td>
-      <td>No</td>
-      <td>N/A</td></tr>
-    <tr><td>Price for patients</td>
-      <td><strong>Free up to 500 documents per patient</strong></td>
-      <td>Part of paid ChatGPT</td>
-      <td>Enterprise only</td>
-      <td>Free (state-funded)</td></tr>
-  </tbody>
-</table>
-"""
-
-_EU_COMPARISON_TABLE_SK = """
-<table class="compare" aria-label="Zdravomat vs ChatGPT Health vs HealthEx">
-  <thead>
-    <tr>
-      <th>Funkcia</th>
-      <th>Zdravomat</th>
-      <th>ChatGPT Health</th>
-      <th>HealthEx (Anthropic US)</th>
-      <th>Štátne systémy<br><small>(eZdravie / OnkoAsist)</small></th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr><td>Dostupné v EÚ / CH / UK</td>
-      <td><strong>Áno</strong></td>
-      <td>Nie (vylúčené)</td>
-      <td>Nie (iba US)</td>
-      <td>Len národné</td></tr>
-    <tr><td>Kde sa dokumenty čítajú</td>
-      <td><strong>Lokálny model na našom serveri v EÚ (Slovensko)</strong></td>
-      <td>N/A</td>
-      <td>N/A</td>
-      <td>Áno</td></tr>
-    <tr><td>Funguje vo vašom AI asistentovi</td>
-      <td><strong>Claude už dnes (MCP); ChatGPT pripravujeme</strong></td>
-      <td>Len ChatGPT</td>
-      <td>Cez US partnerstvo</td>
-      <td>Nie</td></tr>
-    <tr><td>Zdroj pri každej hodnote</td>
-      <td><strong>Áno &mdash; dokument, strana, riadok, stav overenia</strong></td>
-      <td>N/A</td>
-      <td>N/A</td>
-      <td>N/A</td></tr>
-    <tr><td>Open-source (MIT)</td>
-      <td><strong>Áno</strong></td>
-      <td>Nie</td>
-      <td>Nie</td>
-      <td>N/A</td></tr>
-    <tr><td>Cena pre pacienta</td>
-      <td><strong>Zadarmo do 500 dokumentov na pacienta</strong></td>
-      <td>Časť platenej ChatGPT</td>
-      <td>Iba podnikové</td>
-      <td>Zadarmo (štátne)</td></tr>
-  </tbody>
-</table>
-"""
-
-
-@mcp.custom_route("/eu", methods=["GET"])
-async def eu_page(request: Request) -> HTMLResponse:
-    """EN EU-positioning landing page — #447 Phase A."""
-    canonical = "https://oncofiles.com/eu"
-    title = "AI for EU Cancer Patients — Read on Our Own Server in the EU | Oncofiles"
-    description = (
-        "Oncofiles is an open-source medical record tool built for European "
-        "cancer patients. Documents stay in your Google Drive, a local model on our "
-        "own server in the EU reads them, and you ask in Claude. Built in the EEA, "
-        "where ChatGPT Health is not offered."
-    )
-    body = f"""
-<section class="hero">
-  <span class="eyebrow">For EU cancer patients &amp; caregivers</span>
-  <h1>AI for European cancer patients &mdash;
-    <span class="accent">read on our own server in the EU</span></h1>
-  <p class="intro">Oncofiles is a medical record tool built for patients in the
-  EEA, Switzerland and the UK. Your documents stay in your own Google Drive, a
-  local model on our own server in the EU (Slovakia) reads them, and you ask in
-  Claude, where every answer shows its source.</p>
-</section>
-
-<div class="callout">
-<p><strong>Why this matters now:</strong> ChatGPT Health launched without the EEA,
-Switzerland and the UK, and HealthEx announced a partnership with Anthropic for
-the US. Oncofiles is built and hosted in the EU.</p>
-</div>
-
-<h2>What makes Oncofiles different</h2>
-<ul>
-<li><strong>Your documents stay in your Google Drive.</strong> The originals
-under standard names and a .md transcript next to each file. The folder stays
-readable without Oncofiles, so you can leave at any time.</li>
-<li><strong>Or send them by e-mail.</strong> Every patient has a private address
-for documents. Mail from your own address arrives unchanged in the Inbox of your
-Drive folder; attachments from anyone else wait for your approval, and the sender
-gets no reply.</li>
-<li><strong>A local model reads them on our own server in the EU (Slovakia).</strong>
-Document content is not sent to a cloud model in background processing.</li>
-<li><strong>Every value has its source.</strong> The sample date, the document,
-the page and the line it was read from, and a verification state:
-machine-verified, unverified or confirmed in review.</li>
-<li><strong>You ask in your own AI assistant.</strong> Claude works today through
-MCP; ChatGPT and Gemini CLI are coming soon. Every answer shows its source.</li>
-<li><strong>Open formats.</strong> FHIR R4 for reading, searching and exporting
-records; the code is open under the MIT license.</li>
-</ul>
-
-<h2>How Oncofiles compares</h2>
-{_EU_COMPARISON_TABLE_EN}
-
-<h2>Documents from many places, in one folder</h2>
-<p>Many EU cancer patients move between a public oncology centre, a private
-laboratory, a second-opinion clinic and a GP, each with its own file names and
-formats. Oncofiles keeps those documents in one folder on the patient&rsquo;s side,
-without replacing the official records.</p>
-
-<h2>Data governance</h2>
-<ul>
-<li>Original files and .md transcripts stay in <strong>your</strong> Google Drive.</li>
-<li>The document index, the extracted text and the values with their provenance
-are stored in a database on our own server in the EU (Slovakia), on an encrypted
-disk.</li>
-<li>Only what you ask about inside your AI assistant goes to that assistant.</li>
-<li>Open-source: inspect what the code does with your data at any time.</li>
-</ul>
-
-<p>Oncofiles is free up to 500 documents per patient. You can try it right away:
-see the demo with an invented patient, or sign in with Google and pick the Google
-Drive folder that already holds your documents (if signing in does not work or
-you have questions, write to us). Oncofiles does not replace your doctor, does not diagnose and does
-not propose treatment.</p>
-
-<a class="cta" href="/#join">Try it &rarr;</a>
-<p style="margin-top:1rem; font-size:0.875rem;"><a href="/demo">See the demo with
-an invented patient</a> &middot; <a href="/use-cases/movement-atlas">Not only
-oncology: a movement atlas from your own reports</a></p>
-<p style="margin-top:1rem; font-size:0.875rem;">Prefer the Slovak version?
-<a href="/sk">Prejsť na slovenskú verziu &rarr;</a></p>
-"""
-    html = _topic_page_html(
-        lang="en",
-        title=title,
-        description=description,
-        canonical=canonical,
-        alt_hreflang="sk",
-        alt_href="https://oncofiles.com/sk",
-        body_html=body,
-    )
-    # Inject comparison-table CSS + Schema.org JSON-LD before </head>.
-    jsonld = _eu_comparison_schema_jsonld(canonical, title, description)
-    injection = (
-        f'<style>{_EU_PAGE_EXTRA_CSS}</style><script type="application/ld+json">{jsonld}</script>'
-    )
-    html = html.replace("</head>", f"{injection}</head>")
-    return HTMLResponse(html)
-
-
-@mcp.custom_route("/sk", methods=["GET"])
-async def sk_page(request: Request) -> HTMLResponse:
-    """SK mirror of /eu with Slovak-specific press angles — #447 Phase A."""
-    canonical = "https://oncofiles.com/sk"
-    title = "Lekárske správy onkologického pacienta s AI asistentom — Zdravomat"
-    description = (
-        "Zdravomat je slovenská verzia služby Oncofiles pre onkologických pacientov "
-        "na Slovensku a v EÚ. Správy zostávajú vo vašom Google Drive, číta ich "
-        "lokálny model na našom serveri v EÚ a pýtate sa v Claude."
-    )
-    body = f"""
-<section class="hero">
-  <span class="eyebrow">Pre slovenských onkologických pacientov a ich rodiny</span>
-  <h1>Lekárske správy s AI asistentom &mdash;
-    <span class="accent">čítajú sa na našom serveri v EÚ</span></h1>
-  <p class="intro">Zdravomat je slovenská verzia služby Oncofiles: open-source nástroj,
-  ktorý drží v poriadku lekárske správy a výsledky pacientov na Slovensku a v ostatných
-  krajinách EÚ. Správy zostávajú vo vašom vlastnom Google Drive, číta ich lokálny
-  model na našom serveri v EÚ (Slovensko) a pýtate sa v Claude, kde každá odpoveď
-  ukáže svoj zdroj.</p>
-</section>
-
-<div class="callout">
-<p><strong>Prečo teraz:</strong> ChatGPT Health bol spustený <em>bez</em> EHP,
-Švajčiarska a UK a HealthEx ohlásil partnerstvo s Anthropic pre americký trh.
-Zdravomat vzniká a beží v EÚ.</p>
-</div>
-
-<h2>Čím je Zdravomat iný</h2>
-<ul>
-<li><strong>Správy zostávajú vo vašom Google Drive.</strong> Originály s jednotnými
-názvami a vedľa každého súboru textový prepis (.md). Priečinok prečítate aj bez
-Zdravomatu, takže môžete kedykoľvek odísť.</li>
-<li><strong>Alebo ich pošlite e-mailom.</strong> Každý pacient má súkromnú adresu
-na dokumenty. Pošta z vašej adresy príde nezmenená do priečinka Inbox vo vašom
-Drive; prílohy od kohokoľvek iného čakajú na vaše schválenie a odosielateľ
-nedostane žiadnu odpoveď.</li>
-<li><strong>Číta ich lokálny model na našom serveri v EÚ (Slovensko).</strong>
-Obsah dokumentov sa pri spracovaní na pozadí neposiela do cloudového modelu.</li>
-<li><strong>Každá hodnota má svoj zdroj.</strong> Dátum odberu, dokument, strana
-a riadok, z ktorého bola prečítaná, a stav overenia: overené strojom, neoverené
-alebo potvrdené podľa zdroja.</li>
-<li><strong>Pýtate sa vo vlastnom AI asistentovi.</strong> Claude funguje už dnes
-cez MCP (pripojenie AI asistenta k vašim správam); ChatGPT a Gemini CLI
-pripravujeme. Každá odpoveď ukáže svoj zdroj.</li>
-<li><strong>Otvorené formáty.</strong> FHIR R4, medzinárodný formát zdravotných
-záznamov, na čítanie, vyhľadávanie a export; kód je otvorený pod licenciou MIT.</li>
-</ul>
-
-<h2>Ako sa Zdravomat porovnáva</h2>
-{_EU_COMPARISON_TABLE_SK}
-
-<h2>Správy z rôznych nemocníc v jednom priečinku</h2>
-<p>Mnohí slovenskí onkologickí pacienti chodia medzi Národným onkologickým
-ústavom (NOU), Onkologickým ústavom sv. Alžbety (OÚSA), súkromnými laboratóriami,
-druhým názorom a praktickým lekárom, a každé miesto má vlastné názvy súborov a
-formáty. Tlačené slovenské správy číta spoľahlivo, staré záznamy písané rukou
-zatiaľ slabšie. Zdravomat tieto dokumenty drží na strane pacienta v jednom
-priečinku a oficiálnu zdravotnú kartu nenahrádza.</p>
-
-<h2>Dopĺňa eZdravie, OnkoAsist a NCZI</h2>
-<p>Štátne systémy slúžia na komunikáciu medzi zdravotníckymi zariadeniami.
-Zdravomat je pacientsky nástroj: nekopíruje eZdravie, ale pomáha pacientovi
-rozumieť vlastným dokumentom a prísť na ďalšiu kontrolu pripravený.</p>
-
-<h2>Ochrana údajov</h2>
-<ul>
-<li>Originálne súbory a textové prepisy (.md) zostávajú vo <strong>vašom</strong>
-Google Drive.</li>
-<li>Zoznam dokumentov, prečítaný text a hodnoty s ich pôvodom sú uložené v databáze
-na našom serveri v EÚ (Slovensko), na šifrovanom disku.</li>
-<li>Do AI asistenta ide len to, na čo sa v ňom sami spýtate.</li>
-<li>Open-source: kedykoľvek si overíte, čo kód s vašimi údajmi robí.</li>
-</ul>
-
-<div class="press-angles">
-<h3>Pre novinárov a redakcie</h3>
-<p><strong>Kľúčové body:</strong> Slovenský open-source projekt. Dokumenty číta
-lokálny model na vlastnom serveri v EÚ a každá hodnota má dohľadateľný zdroj.
-Zadarmo do 500 dokumentov na pacienta. Autor: Peter Fusek,
-peter.fusek@instarea.sk.</p>
-<p><strong>K dispozícii:</strong> rozhovor s autorom a technická ukážka.</p>
-</div>
-
-<p>Zdravomat je zadarmo do 500 dokumentov na pacienta. Vyskúšať ho môžete hneď:
-pozrite si ukážku s vymyslenou pacientkou, alebo sa prihláste cez Google a vyberte
-priečinok na Google Drive, v ktorom už správy máte (ak sa vám nedarí
-prihlásiť alebo máte otázky, napíšte nám). Zdravomat nenahrádza lekára, nestanovuje
-diagnózy a nenavrhuje liečbu.</p>
-
-<a class="cta" href="/#join">Vyskúšať &rarr;</a>
-<p style="margin-top:1rem; font-size:0.875rem;"><a href="/demo">Pozrieť ukážku s
-vymyslenou pacientkou</a> &middot; <a href="/pouzitie/pohybovy-atlas">Nielen
-onkológia: pohybový atlas z vlastných správ</a></p>
-<p style="margin-top:1rem; font-size:0.875rem;">Prefer English?
-<a href="/eu">Switch to the English version &rarr;</a></p>
-"""
-    html = _topic_page_html(
-        lang="sk",
-        title=title,
-        description=description,
-        canonical=canonical,
-        alt_hreflang="en",
-        alt_href="https://oncofiles.com/eu",
-        body_html=body,
-    )
-    jsonld = _eu_comparison_schema_jsonld(canonical, title, description)
-    injection = (
-        f'<style>{_EU_PAGE_EXTRA_CSS}</style><script type="application/ld+json">{jsonld}</script>'
-    )
-    html = html.replace("</head>", f"{injection}</head>")
-    return HTMLResponse(html)
-
-
 @mcp.custom_route("/manifest.json", methods=["GET"])
 async def manifest_json(request: Request) -> JSONResponse:
-    return JSONResponse(
-        {
-            "name": "Oncofiles Dashboard",
-            "short_name": "Oncofiles",
-            "start_url": "/dashboard",
-            "display": "standalone",
-            "background_color": "#0f172a",
-            "theme_color": "#14b8a6",
-            "icons": [{"src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml"}],
-        }
-    )
+    return site_icons.manifest(request)
 
 
 # ── Health check ──────────────────────────────────────────────────────────────

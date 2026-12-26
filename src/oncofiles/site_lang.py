@@ -426,7 +426,9 @@ def map_abs_url(url: str, site: str) -> str:
     if not (url.startswith(LEGACY_ORIGIN + "/") or url == LEGACY_ORIGIN):
         return url
     rest = url[len(LEGACY_ORIGIN) :] or "/"
+    rest, hash_, frag = rest.partition("#")
     path, _, query = rest.partition("?")
+    frag = hash_ + frag
     base = base_url(site)
     if path == "/og-image.png" and site == SK and og_image_sk_exists():
         return base + OG_IMAGE_SK
@@ -436,8 +438,8 @@ def map_abs_url(url: str, site: str) -> str:
         if en_page is not None and en_page.sk:
             page = en_page
     if page is not None and page.path(site):
-        return base + page.path(site)
-    return base + path + ("?" + query if query else "")
+        return base + page.path(site) + frag
+    return base + path + ("?" + query if query else "") + frag
 
 
 # ── request routing ──────────────────────────────────────────────────────────
@@ -746,22 +748,7 @@ def _brand_hooks(src: str) -> str:
         '<title data-sk="Zdravomat Dashboard" data-en="Oncofiles Dashboard">'
         "Oncofiles Dashboard</title>",
     )
-    # topic pages (/oncology, /onkologia, /eu, /sk)
-    src = src.replace(
-        '<a class="logo" href="/">Onco<span>files</span></a>',
-        f'<a class="logo" href="/">{mark}</a>',
-    )
-    sk_host = _hostname(urlsplit(sk_base()).netloc) if sk_base() else "zdravomat.sk"
-    en_host = _hostname(urlsplit(en_base()).netloc)
-    src = src.replace(
-        '<a href="/">&larr; oncofiles.com</a>',
-        f'<a href="/" data-sk="← {sk_host}" data-en="← {en_host}">&larr; oncofiles.com</a>',
-    )
-    # legal pages
-    return src.replace(
-        '<footer><a href="/">← Oncofiles</a>',
-        '<footer><a href="/" data-sk="← Zdravomat" data-en="← Oncofiles">← Oncofiles</a>',
-    )
+    return src
 
 
 def _toggle_hooks(src: str, site: str, alt: str | None) -> str:
@@ -1080,6 +1067,8 @@ def _transform(src: str, ctx: _Ctx) -> str:
             rel = (a.get("rel") or "").lower()
             if rel in ("icon", "apple-touch-icon") and a.get("href") == "/favicon.svg":
                 changes["href"] = FAVICON_SK
+            elif rel == "manifest" and a.get("href") == "/manifest.json":
+                changes["href"] = "/manifest.json?lang=sk"
         if site and page is not None and el.tag == "link":
             rel = (a.get("rel") or "").lower()
             if rel == "canonical" or (rel == "alternate" and a.get("hreflang")):
@@ -1127,6 +1116,13 @@ def _transform(src: str, ctx: _Ctx) -> str:
             inject_at = head.tag_end if head is not None else 0
         edits.append((inject_at, inject_at, assets))
     return _apply(src, edits)
+
+
+def resolve_language(src: str, lang: str) -> str:
+    """``src`` with every ``data-sk`` / ``data-en`` twin resolved to ``lang``
+    and no address moved: the shell around a page that exists in one language
+    per route (``site_pages.render_article``). Works with the feature off."""
+    return _transform(src, _Ctx(lang=lang, mode="app"))
 
 
 def _apply(src: str, edits: list[tuple[int, int, str]]) -> str:

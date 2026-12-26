@@ -5,7 +5,7 @@
 [![Claude](https://img.shields.io/badge/Claude-MCP-cc785c)](https://claude.ai)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-Find any result in your medical reports in seconds, with the report and page it is from. Oncofiles reads the documents in your own Google Drive folder, files them, and remembers where every value came from. You ask in the Oncofiles dashboard or in Claude.
+Find results in your medical reports, with the page each one came from. Oncofiles reads the documents in your own Google Drive folder, files them, and remembers where every value came from. You ask in the Oncofiles dashboard or in Claude.
 
 **[oncofiles.com](https://oncofiles.com)** | [Demo with an invented patient](https://oncofiles.com/demo) | [Privacy Policy](https://oncofiles.com/privacy) | Slovak edition: [zdravomat.sk](https://zdravomat.sk)
 

@@ -62,7 +62,7 @@ Zdravomat nájdete v adresári konektorov Claude ako komunitný konektor (pod me
 ## Prihlásenie
 
 - **Claude.ai:** OAuth. Pridajte vlastný konektor s adresou vyššie a prihláste sa Google účtom, ktorý je opatrovateľom pacienta. Stránka so súhlasom ukáže, ktorá aplikácia žiada o prístup, kam vás vráti a pod akým účtom ste prihlásení. Prijímajú sa len známe návratové adresy (claude.ai, claude.com, chatgpt.com, chat.openai.com).
-- **ChatGPT:** pripravujeme; pripojenie sme na novom serveri ešte znova neoverili.
+- **ChatGPT:** pripravujeme; keď bude fungovať, oznámime to v Novinkách.
 - **Claude Code a iné aplikácie na vašom počítači:** OAuth s návratom na lokálnu adresu vo vašom počítači. Príkaz: `claude mcp add --transport http zdravomat https://zdravomat.sk/mcp`, potom v Claude Code `/mcp` a prihlásenie v prehliadači.
 - **Klienty bez OAuth:** prístupový token pacienta. Vytvoríte ho po [prihlásení](https://oncofiles.com/dashboard?lang=sk) v okne „Pripojiť AI“ a posielate ako `Authorization: Bearer <token>`. Jeden token platí pre jedného pacienta. Narábajte s ním ako s heslom; ak unikne, napíšte nám a zrušíme ho.
 

@@ -41,10 +41,9 @@ SMALL_BYTES = 3_800_000
 COPY = {
     "sk": {
         "intro": (
-            "Oncofiles + Claude",
-            "Z lekárskych správ interaktívne 3D vysvetlenie",
-            "Chrbát · pravé koleno · ľavé rameno",
-            "Môj vlastný nález, nie ukážkové dáta",
+            "Od lekárskych správ k interaktívnemu 3D vysvetleniu",
+            "Driek, pravé koleno a ľavé rameno",
+            "Vlastné nálezy z mojich lekárskych správ",
         ),
         "outro": (
             "MCP backend pre zdravotnú dokumentáciu",
@@ -63,10 +62,9 @@ COPY = {
     },
     "en": {
         "intro": (
-            "Oncofiles + Claude",
             "From medical reports to an interactive 3D explanation",
-            "Lower back · right knee · left shoulder",
-            "My own findings, not demo data",
+            "Lower back, right knee and left shoulder",
+            "My own findings from my reports",
         ),
         "outro": (
             "MCP backend for medical documentation",
@@ -132,8 +130,8 @@ def card_html(lang: str, kind: str) -> str:
         '<i class="c" style="background:#ff4646;width:300px;height:300px;left:-190px;bottom:-200px"></i>'
     )
     if kind == "intro":
-        k, title, line1, line2 = c["intro"]
-        body = f'<div class="rule"></div><p class="k">{k}</p><h1>{title}</h1><p>{line1}<br><b>{line2}</b></p>'
+        title, line1, line2 = c["intro"]
+        body = f'<div class="rule"></div><h1>{title}</h1><p>{line1}<br><b>{line2}</b></p>'
         return circles + f'<div class="body">{body}</div>'
     line1, line2, small = c["outro"]
     body = f'<div class="rule"></div><h1>oncofiles<span>.</span>com</h1><p>{line1}<br>{line2}</p>'

@@ -5,7 +5,7 @@ module reads and checks it and renders every output:
 
 * the page pair ``/changelog`` (English, Oncofiles) and ``/novinky`` (Slovak,
   Zdravomat), one ``site_lang.PAGES`` pair, served by ``server.py`` inside the
-  topic-page shell (:func:`page_html`, :data:`EXTRA_CSS`, :func:`head_html`);
+  shared shell (``site_pages.render_article``; :func:`page_html`, :func:`head_html`);
 * an Atom feed per language (:func:`atom`) and a JSON Feed 1.1 per language
   (:func:`json_feed`, with an ``_oncofiles`` extension for agents);
 * one pointer line for ``llms.txt`` / ``llms-sk.txt`` (:func:`llms_line`);
@@ -552,11 +552,11 @@ TITLE = {EN: "What's new in Oncofiles", SK: "Novinky v Zdravomate"}
 DESCRIPTION = {
     EN: (
         "What changed in Oncofiles, newest first: what you can do now, for patients, "
-        "caregivers and builders."
+        "caregivers and developers."
     ),
     SK: (
         "Čo sa v Zdravomate zmenilo, od najnovšieho: čo už viete urobiť, pre pacientov, "
-        "ich blízkych aj tvorcov."
+        "ich blízkych aj vývojárov."
     ),
 }
 
@@ -572,14 +572,15 @@ _T = {
         ),
     },
     "follow": {EN: "Follow:", SK: "Sledujte:"},
-    "atom": {EN: "Atom feed", SK: "kanál Atom"},
+    "atom": {EN: "Atom feed", SK: "Atom"},
     "json": {EN: "JSON for agents", SK: "JSON pre agentov"},
     "filter": {EN: "Show updates for", SK: "Zobraziť novinky pre"},
     "all": {EN: "Everyone", SK: "Všetkých"},
     "patients_f": {EN: "Patients and caregivers", SK: "Pacientov a blízkych"},
-    "builders_f": {EN: "Builders", SK: "Tvorcov"},
+    "builders_f": {EN: "Developers", SK: "Vývojárov"},
     "patients": {EN: "For patients and caregivers", SK: "Pre pacientov a blízkych"},
-    "builders": {EN: "For builders", SK: "Pre tvorcov"},
+    "builders": {EN: "For developers", SK: "Pre vývojárov"},
+    "builders_only": {EN: "For developers only", SK: "Len pre vývojárov"},
     "permalink": {EN: "link to this update", SK: "odkaz na túto novinku"},
     "invented": {
         EN: "Invented patient, no real data.",
@@ -621,65 +622,24 @@ def format_month(day: date, lang: str) -> str:
     return f"{_MONTHS[_lang(lang)][day.month - 1]} {day.year}"
 
 
-EXTRA_CSS = """
-  .feeds { font-size:0.92rem; }
-  .rel-filter { margin:1.5rem 0 0.5rem; }
-  .rel-filter p { margin-bottom:0.5rem; font-size:0.92rem; }
-  .rel-filter ul { list-style:none; margin:0; display:flex; flex-wrap:wrap; gap:0.5rem; }
-  .rel-filter li { margin:0; }
-  .rel-filter a { display:inline-flex; align-items:center; min-height:44px; padding:0 1rem;
-    border:1px solid var(--border); border-radius:999px; text-decoration:none;
-    font-weight:700; font-size:0.9rem; color:var(--text); }
-  .rel-filter a[aria-current="page"] { background:var(--accent); border-color:var(--accent);
-    color:var(--bg); }
-  h2.rel-month { font-weight:300; font-size:1.5rem; padding-bottom:0.4rem;
-    border-bottom:1px solid var(--border); margin-bottom:0; }
-  .rel { padding:1.5rem 0 1.25rem; border-bottom:1px solid var(--border);
-    scroll-margin-top:1.5rem; }
-  .rel:target { border-left:4px solid var(--peach); padding-left:1rem; }
-  .rel h3 { font-family:'Outfit','DM Sans',sans-serif; font-weight:700; font-size:1.3rem;
-    line-height:1.2; color:var(--text); margin-bottom:0.5rem; }
-  .rel-meta { display:flex; flex-wrap:wrap; align-items:center; gap:0.4rem 0.75rem;
-    font-size:0.9rem; margin-bottom:0.75rem; }
-  .rel-meta time { font-family:'IBM Plex Sans','DM Sans',sans-serif; font-weight:600; }
-  .rel-tag { display:inline-flex; align-items:center; gap:0.45rem; padding:0.15rem 0.7rem;
-    border:1px solid var(--border); border-radius:999px; font-size:0.82rem;
-    color:var(--text); }
-  .rel-shape { display:inline-block; width:0.55rem; height:0.55rem; background:var(--text); }
-  .rel-patients .rel-shape { border-radius:50%; }
-  .rel-builders .rel-shape { transform:rotate(45deg); }
-  .rel figure { margin:0 0 1rem; }
-  .rel img { display:block; max-width:100%; height:auto; background:#ffffff;
-    border:1px solid var(--border); border-radius:16px; }
-  .rel figcaption { font-size:0.85rem; color:var(--text-muted); margin-top:0.4rem; }
-  .rel-links { list-style:none; margin:0 0 0.25rem; display:flex; flex-wrap:wrap;
-    gap:0 1.25rem; }
-  .rel-links li { margin:0; }
-  .rel-links a { display:inline-flex; align-items:center; min-height:44px; font-weight:700; }
-  .rel-small { font-size:0.85rem; margin-bottom:0.25rem; }
-  .rel-small code { font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-  .rel-end { margin-top:2rem; font-size:0.9rem; }
-"""
-
-
 def _e(text: str) -> str:
     return html.escape(text, quote=True)
 
 
-def _entry_html(entry: Release, lang: str) -> str:
+def _entry_html(entry: Release, lang: str, technical: bool = False) -> str:
     rid = entry.id
     day = format_day(entry.day, lang)
-    tags = "".join(
-        f'<span class="rel-tag rel-{a}"><span class="rel-shape" aria-hidden="true"></span>'
-        f"{_e(_T[a][lang])}</span>"
-        for a in entry.audience
+    # the filter above the list says who an entry is for; a line on the entry
+    # itself only where it is of no use to a patient (#1645, U-055)
+    only = (
+        f" <span>{_e(_T['builders_only'][lang])}</span>" if entry.audience == ("builders",) else ""
     )
     parts = [
         f'<article class="rel" id="{rid}" aria-labelledby="t-{rid}">',
         f'<h3 id="t-{rid}">{_e(entry.title[lang])}</h3>',
         f'<p class="rel-meta"><a href="#{rid}" aria-label="{_e(day)}, '
         f'{_e(_T["permalink"][lang])}"><time datetime="{entry.day.isoformat()}">{_e(day)}</time>'
-        f"</a>{tags}</p>",
+        f"</a>{only}</p>",
         f"<p>{_e(entry.body[lang])}</p>",
     ]
     if entry.image is not None:
@@ -696,10 +656,10 @@ def _entry_html(entry: Release, lang: str) -> str:
             for link in entry.links
         )
         parts.append(f'<ul class="rel-links">{items}</ul>')
-    if entry.mcp_tools:
+    if technical and entry.mcp_tools:
         tools = ", ".join(f"<code>{_e(t)}</code>" for t in entry.mcp_tools)
         parts.append(f'<p class="rel-small">{_e(_T["tools"][lang])} {tools}</p>')
-    if entry.issues:
+    if technical and entry.issues:
         refs = ", ".join(f'<a href="{REPO_URL}/issues/{n}">#{n}</a>' for n in entry.issues)
         parts.append(f'<p class="rel-small">{_e(_T["github"][lang])} {refs}</p>')
     parts.append("</article>")
@@ -712,7 +672,7 @@ def audience_of(value: str | None) -> str | None:
 
 
 def page_html(lang: str, audience: str | None = None, today: date | None = None) -> str:
-    """The page body (inside the topic-page shell) in ``lang``."""
+    """The page body (inside the shared shell) in ``lang``."""
     lang = _lang(lang)
     audience = audience_of(audience)
     own = local_path(EN_PATH, lang)
@@ -727,7 +687,7 @@ def page_html(lang: str, audience: str | None = None, today: date | None = None)
         f"<h1>{_e(TITLE[lang])}</h1>",
         f'<p class="intro">{_e(_T["intro"][lang])}</p>',
         f'<p class="feeds">{_e(_T["follow"][lang])} '
-        f'<a href="{local_path(ATOM_PATH[EN], lang)}">{_e(_T["atom"][lang])}</a> &middot; '
+        f'<a href="{local_path(ATOM_PATH[EN], lang)}">{_e(_T["atom"][lang])}</a>, '
         f'<a href="{local_path(JSON_PATH[EN], lang)}">{_e(_T["json"][lang])}</a></p>',
         f'<nav class="rel-filter" aria-label="{_e(_T["filter"][lang])}">'
         f"<p>{_e(_T['filter'][lang])}:</p><ul>{''.join(filters)}</ul></nav>",
@@ -749,7 +709,7 @@ def page_html(lang: str, audience: str | None = None, today: date | None = None)
                 f'<section aria-labelledby="{mid}">'
                 f'<h2 class="rel-month" id="{mid}">{_e(format_month(entry.day, lang))}</h2>'
             )
-        out.append(_entry_html(entry, lang))
+        out.append(_entry_html(entry, lang, technical=audience == "builders"))
     if month is not None:
         out.append("</section>")
     out.append(
@@ -792,12 +752,11 @@ def jsonld(lang: str, today: date | None = None) -> str:
 
 
 def head_html(lang: str, today: date | None = None) -> str:
-    """What the route adds to the shell's ``<head>``: the page CSS, the two
+    """What the route adds to the shell's ``<head>``: the two
     feed links and the JSON-LD block (data, not a script that runs)."""
     lang = _lang(lang)
     title = _e(_T["feed_title"][lang])
     return (
-        f"<style>{EXTRA_CSS}</style>\n"
         f'<link rel="alternate" type="application/atom+xml" title="{title}" '
         f'href="{local_path(ATOM_PATH[EN], lang)}">\n'
         f'<link rel="alternate" type="application/feed+json" title="{title} (JSON)" '

@@ -52,6 +52,22 @@ HASHED_PATHS: frozenset[str] = frozenset(
         "/about",
         "/o-nas",
     }
+    # #1645: the topic pages and the one-language pages (site_pages.render_article)
+    | {
+        "/oncoteam",
+        "/oncology",
+        "/onkologia",
+        "/eu",
+        "/sk",
+        "/guides/ezk",
+        "/navody/ezk",
+        "/docs/builders",
+        "/dokumentacia/pre-tvorcov",
+        "/changelog",
+        "/novinky",
+        "/use-cases/movement-atlas",
+        "/pouzitie/pohybovy-atlas",
+    }
 )
 
 # Script types a browser never executes (data blocks).

@@ -100,7 +100,7 @@ def test_wording_is_honest_and_practical(lang):
             assert part in text, part
         assert "can you pull my data from ezk automatically?" in text
     # the comparison table and the five kinds of records
-    assert '<table class="compare">' in ezk_guide.BODY[lang]
+    assert "<table>" in ezk_guide.BODY[lang]
     assert ezk_guide.BODY[lang].count("<li><strong>") == 5
 
 
@@ -114,7 +114,8 @@ def test_acceptance_run_findings_are_in_the_guide(lang):
     body = ezk_guide.BODY[lang]
     text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", body)).lower()
     assert "výsledky testov" in text and "loinc" in text
-    intro = re.sub(r"\s+", " ", body[body.index('class="intro"') : body.index("</p>")]).lower()
+    # everything a reader sees before the first section
+    intro = re.sub(r"\s+", " ", body[body.index('class="intro"') : body.index("<h2>")]).lower()
     if lang == SK:
         for part in (
             "uložte preto detail vyšetrenia a k nemu detail každého testu",
