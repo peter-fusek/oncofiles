@@ -104,11 +104,11 @@ th.c-num, td.c-num { text-align: right; padding-right: 16px; }
 /* Document list */
 .doc-list { list-style: none; margin-top: 14px; border-top: 2px solid var(--rule-2); }
 .doc-list li { border-bottom: 1px solid var(--rule); }
-.doc-list button { display: grid; grid-template-columns: 86px 1fr; gap: 2px 12px; width: 100%; min-height: 44px; text-align: left; background: none; border: 0; border-left: 4px solid transparent; padding: 10px 8px; cursor: pointer; }
+.doc-list button { display: grid; grid-template-columns: 86px 1fr; gap: 2px 12px; width: 100%; min-height: 44px; text-align: left; background: none; border: 0; padding: 10px 8px; cursor: pointer; }
 .doc-list .d { font-family: var(--num); font-variant-numeric: tabular-nums; color: var(--ink-3); font-size: 0.85rem; }
 .doc-list .t { font-weight: 600; color: var(--ink); }
 .doc-list .c { grid-column: 2; color: var(--ink-3); font-size: 0.82rem; }
-.doc-list button[aria-current="true"] { border-left-color: var(--turq); background: var(--bg-2); }
+.doc-list button[aria-current="true"] { background: var(--bg-2); }
 .doc-list button[aria-current="true"] .t { font-weight: 700; }
 .doc-list button:hover .t { text-decoration: underline; }
 
@@ -205,10 +205,10 @@ th.c-num, td.c-num { text-align: right; padding-right: 16px; }
 
 /* ── Ask: chat frames (generic look-alikes, no logos) ── */
 .chat-tabs { display: grid; margin-top: 22px; border-top: 2px solid var(--rule-2); }
-.chat-tabs button { display: grid; gap: 1px; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--rule); border-left: 4px solid transparent; min-height: 48px; padding: 11px 10px; cursor: pointer; font: inherit; color: var(--ink-2); }
+.chat-tabs button { display: grid; gap: 1px; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--rule); min-height: 48px; padding: 11px 10px; cursor: pointer; font: inherit; color: var(--ink-2); }
 .chat-tabs button b { font-weight: 700; color: var(--ink); }
 .chat-tabs button span { font-size: 0.9rem; }
-.chat-tabs button[aria-selected="true"] { background: var(--bg-2); border-left-color: var(--turq); }
+.chat-tabs button[aria-selected="true"] { background: var(--bg-2); }
 .chat-tabs button:hover b { text-decoration: underline; }
 .works { color: var(--ink-3); font-size: 0.85rem; margin-top: 16px; }
 .chats { min-width: 0; }
