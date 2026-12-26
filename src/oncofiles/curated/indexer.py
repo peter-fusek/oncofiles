@@ -86,7 +86,11 @@ INDEX_ENGINE = "curated-sidecar"
 # v39: a text source indexed as its own text reads only the descriptive keys
 #      of TEXT_SOURCE_FRONT_KEYS from its front matter; engine, review state
 #      and journals come from a sidecar file only
-INDEX_VERSION = 39
+# v40: fact_codes gains TSH, FT4, FT3, ANTI_TPO, ANTI_TG, HBA1C, HBA1C_PCT, LDL
+#      and HDL, GLU and CHOL gain aliases, CHOL and TRIG plausible ranges
+#      (migration 153, #1645 U-031): the lab rule parsers may code these
+#      labels now
+INDEX_VERSION = 40
 TEXT_SOURCE_EXTS = {"md", "txt", "csv", "json"}
 # The only front-matter keys read from a text source's OWN text: its date,
 # the opt-out from extraction, and a request for a person's attention
