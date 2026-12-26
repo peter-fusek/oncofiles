@@ -7649,9 +7649,7 @@ async def _notify_admin_onboarding_event(
     to = mailer.admin_recipients()
     if not to:
         logger.warning(
-            "Onboarding admin notification SKIPPED for patient=%s event=%s — "
-            "NOTIFY_TO_EMAIL is not set",
-            patient_slug,
+            "Onboarding admin notification SKIPPED event=%s: NOTIFY_TO_EMAIL is not set",
             event_type,
         )
         return
@@ -8347,7 +8345,7 @@ async def api_create_patient(request: Request) -> JSONResponse:
         except Exception:
             context_saved = False
             logger.exception("Patient context save failed for new patient %s", created.patient_id)
-        logger.info("New patient created: %s", patient_id)
+        logger.info("New patient created")
         # #1136: only an address that signed in with Google (this session) and
         # is the caregiver may receive lifecycle e-mails.
         await lifecycle_mail.record_verified_recipient(

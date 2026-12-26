@@ -8231,6 +8231,12 @@
     function mcpUrl() { return dashLang === 'sk' ? MCP_URL_SK : MCP_URL_EN; }
     function mcpName() { return dashLang === 'sk' ? 'zdravomat' : 'oncofiles'; }
 
+    // [sk, en] per illustration: a fixed list, never a path built from the page
+    var GUIDE_IMAGES = {
+      'connect-claude': ['/guide/connect-claude-sk.svg', '/guide/connect-claude.svg'],
+      'connect-code': ['/guide/connect-code-sk.svg', '/guide/connect-code.svg']
+    };
+
     /** Address, command and illustrations of the dialog in the page's language. */
     function applyMcpUrl() {
       ['share-url', 'share-url-other'].forEach(function(id) {
@@ -8239,7 +8245,8 @@
       });
       updateShareInstructions();
       document.querySelectorAll('img[data-guide]').forEach(function (img) {
-        img.src = '/guide/' + img.getAttribute('data-guide') + (dashLang === 'sk' ? '-sk' : '') + '.svg';
+        var pair = GUIDE_IMAGES[img.getAttribute('data-guide')];
+        if (pair) img.src = pair[dashLang === 'sk' ? 0 : 1];
       });
     }
 

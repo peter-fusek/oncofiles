@@ -280,3 +280,12 @@ def test_a_link_to_a_filtered_list_moves_to_the_list_once():
     assert "if (listPending) { listPending = false; showDocList(); }" in pending
     assert "listPending = !!(parseViewHash(location.hash) || {}).filter && !pageReloaded();" in JS
     assert "=== 'reload'" in _fn("pageReloaded")
+
+
+def test_guide_illustrations_come_from_a_fixed_list_of_existing_files():
+    """The image address is never built from an attribute of the page."""
+    assert "'/guide/' +" not in JS
+    names = set(re.findall(r"'/guide/([a-z-]+\.svg)'", JS))
+    assert names and all((SRC / "guide" / name).is_file() for name in names)
+    for key in re.findall(r'data-guide="([a-z-]+)"', HTML):
+        assert f"'{key}': ['/guide/{key}-sk.svg', '/guide/{key}.svg']" in JS, key
