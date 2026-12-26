@@ -20,8 +20,8 @@
  <div id="auth-gate" class="auth-gate tone-navy" hidden>
  <div class="gate-body">
  <div class="logo">oncofiles<span class="logo-dot">.</span></div>
- <p class="gate-tagline" data-sk="Každý výsledok z lekárskych správ nájdete za pár sekúnd" data-en="Find any result in your medical reports in seconds">Find any result in your medical reports in seconds</p>
- <p id="auth-connect-note" class="gate-tagline" hidden data-sk="Prihláste sa, aby sa váš AI asistent (napríklad Claude) prepojil s vaším účtom. Potom sa vrátite späť automaticky." data-en="Sign in so your AI assistant (for example Claude) is linked to your account. You will then return automatically.">Sign in so your AI assistant (for example Claude) is linked to your account. You will then return automatically.</p>
+ <h1 class="gate-title" data-sk="Výsledky z lekárskych správ nájdete aj so stranou, z ktorej sú." data-en="Find results in your medical reports, with the page each one came from.">Find results in your medical reports, with the page each one came from.</h1>
+ <p id="auth-connect-note" class="gate-lead" hidden data-sk="Prihláste sa, aby sa váš AI asistent (napríklad Claude) prepojil s vaším účtom. Potom sa vrátite späť automaticky." data-en="Sign in so your AI assistant (for example Claude) is linked to your account. You will then return automatically.">Sign in so your AI assistant (for example Claude) is linked to your account. You will then return automatically.</p>
  <div id="g_id_signin"></div>
  <div id="auth-error" class="auth-error" role="alert"></div>
 
@@ -136,6 +136,7 @@
  <div id="quarantine-forged"></div>
  <details class="wait-details" id="quarantine-details">
  <summary><span class="state-mark attention" aria-hidden="true"></span><h3 id="quarantine-title" data-sk="Prílohy na schválenie" data-en="Attachments to approve">Prílohy na schválenie</h3> <span class="wait-count" id="quarantine-count"></span></summary>
+ <p class="section-lead" data-sk="Tieto prílohy prišli na adresu pre dokumenty z inej adresy, než je vaša. Kým ich neschválite, nič sa s nimi nedeje. Ak odosielateľa nepoznáte, odmietnite ich." data-en="These attachments came to the document address from an address other than yours. Nothing happens to them until you approve them. If you do not know the sender, reject them.">Tieto prílohy prišli na adresu pre dokumenty z inej adresy, než je vaša. Kým ich neschválite, nič sa s nimi nedeje. Ak odosielateľa nepoznáte, odmietnite ich.</p>
  <div class="section-head">
  <!-- #976: the same list / grid switch and tiles as the document list (#948) -->
  <div class="seg" id="quarantine-view-switch" role="group" aria-labelledby="quarantine-view-label" hidden>
@@ -144,7 +145,6 @@
  <button type="button" class="seg-btn" id="q-view-btn-grid" data-action="setQuarantineView|grid" aria-pressed="false"><svg class="btn-svg" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="2.5" width="6.5" height="6.5" rx="1.2"/><rect x="11" y="2.5" width="6.5" height="6.5" rx="1.2"/><rect x="2.5" y="11" width="6.5" height="6.5" rx="1.2"/><rect x="11" y="11" width="6.5" height="6.5" rx="1.2"/></svg><span class="seg-label" data-sk="Mriežka" data-en="Grid">Mriežka</span></button>
  </div>
  </div>
- <p class="section-lead" data-sk="Tieto prílohy prišli na adresu pre dokumenty z inej adresy, než je vaša. Kým ich neschválite, nič sa s nimi nedeje. Ak odosielateľa nepoznáte, odmietnite ich." data-en="These attachments came to the document address from an address other than yours. Nothing happens to them until you approve them. If you do not know the sender, reject them.">Tieto prílohy prišli na adresu pre dokumenty z inej adresy, než je vaša. Kým ich neschválite, nič sa s nimi nedeje. Ak odosielateľa nepoznáte, odmietnite ich.</p>
  <div id="quarantine-list" class="quarantine-list"></div>
  </details>
  <p id="quarantine-status" class="inbound-status" role="status" hidden></p>
@@ -212,16 +212,16 @@
  <h1 id="docs-title" class="page-title" data-sk="Dokumenty" data-en="Documents">Dokumenty</h1>
  <span id="docs-count" class="section-meta"></span>
  </div>
- <div class="cards" id="summary-cards" role="group" aria-label="Filter">
+ <div class="cards" id="summary-cards" role="group" aria-label="Filter dokumentov" data-sk-label="Filter dokumentov" data-en-label="Document filter">
  <button type="button" class="card is-active" data-filter="all" data-action="setDocFilter|all;showDocList" aria-pressed="true"><span class="value" id="card-total">-</span><span class="label"><span data-sk="Všetky dokumenty" data-en="All documents">Všetky dokumenty</span></span></button>
  <button type="button" class="card" data-filter="ready" data-action="setDocFilter|ready;showDocList" aria-pressed="false"><span class="value" id="card-ready">-</span><span class="label"><span class="state-mark ready" aria-hidden="true"></span><span data-sk="Pripravené na použitie" data-en="Ready to use">Pripravené na použitie</span></span></button>
  <button type="button" class="card" data-filter="in_progress" data-action="setDocFilter|in_progress;showDocList" aria-pressed="false"><span class="value" id="card-progress">-</span><span class="label"><span class="state-mark progress" aria-hidden="true"></span><span data-sk="Spracúvajú sa" data-en="In progress">Spracúvajú sa</span></span></button>
  <button type="button" class="card" data-filter="attention" data-action="setDocFilter|attention;showDocList" aria-pressed="false"><span class="value" id="card-attention">-</span><span class="label"><span class="state-mark attention" aria-hidden="true"></span><span data-sk="Vyžadujú pozornosť" data-en="Need attention">Vyžadujú pozornosť</span></span></button>
  </div>
- <p id="progress-note" class="pending-note" hidden><span class="state-mark progress" aria-hidden="true"></span><span data-sk="Nové súbory v priečinku sa spracúvajú automaticky; podľa počtu strán to trvá minúty až hodiny." data-en="New files in the folder are processed automatically; depending on the number of pages it takes minutes to hours.">Nové súbory v priečinku sa spracúvajú automaticky; podľa počtu strán to trvá minúty až hodiny.</span></p>
+ <p id="progress-note" class="pending-note" hidden><span data-sk="Nové súbory v priečinku sa spracúvajú automaticky; podľa počtu strán to trvá minúty až hodiny." data-en="New files in the folder are processed automatically; depending on the number of pages it takes minutes to hours.">Nové súbory v priečinku sa spracúvajú automaticky; podľa počtu strán to trvá minúty až hodiny.</span></p>
  <p id="docs-status" class="sr-only" role="status" aria-live="polite"></p>
  <div class="docs-toolbar" id="docs-toolbar">
- <input type="search" id="doc-search" placeholder="Hľadať v dokumentoch…" data-sk-placeholder="Hľadať v dokumentoch…" data-en-placeholder="Search documents…" data-input="searchDocs" aria-label="Search documents">
+ <input type="search" id="doc-search" placeholder="Hľadať v dokumentoch" data-sk-placeholder="Hľadať v dokumentoch" data-en-placeholder="Search documents" data-input="searchDocs" aria-label="Hľadať v dokumentoch" data-sk-label="Hľadať v dokumentoch" data-en-label="Search documents">
  <div class="grid-sort" id="grid-sort">
  <label for="grid-sort-col" class="sr-only" data-sk="Zoradené podľa" data-en="Sorted by">Zoradené podľa</label>
  <select id="grid-sort-col" data-change="setGridSort|@value">
@@ -303,6 +303,10 @@
  <button type="button" class="btn" id="chat-new-btn" data-action="newChatConversation" data-sk="Nový rozhovor" data-en="New conversation">Nový rozhovor</button>
  </div>
  <ul id="chat-conv-list" class="chat-conv-list" aria-labelledby="chat-convs-title"></ul>
+ <details id="chat-older" class="chat-older" hidden>
+ <summary id="chat-older-summary" data-sk="Viac" data-en="More">Viac</summary>
+ <ul id="chat-older-list" class="chat-conv-list" aria-labelledby="chat-older-summary"></ul>
+ </details>
  <p id="chat-conv-empty" class="chat-conv-empty" hidden data-sk="Zatiaľ žiadne uložené rozhovory." data-en="No saved conversations yet.">Zatiaľ žiadne uložené rozhovory.</p>
  <details id="chat-trash" class="chat-trash" hidden>
  <summary id="chat-trash-summary" data-sk="Kôš" data-en="Trash">Kôš</summary>
@@ -317,7 +321,7 @@
  <p id="chat-state" class="chat-state" role="status" aria-live="polite" hidden></p>
  <div class="chat-composer">
  <label for="chat-input" class="sr-only" data-sk="Vaša otázka" data-en="Your question">Vaša otázka</label>
- <textarea id="chat-input" class="chat-input" rows="2" maxlength="2000" data-sk-placeholder="Napíšte otázku… (Enter odošle, Shift+Enter nový riadok)" data-en-placeholder="Type a question… (Enter sends, Shift+Enter new line)" placeholder="Napíšte otázku… (Enter odošle, Shift+Enter nový riadok)"></textarea>
+ <textarea id="chat-input" class="chat-input" rows="2" maxlength="2000" data-sk-placeholder="Napíšte otázku, napríklad: Ako sa menil hemoglobín?" data-en-placeholder="Type a question, for example: How has haemoglobin changed?" placeholder="Napíšte otázku, napríklad: Ako sa menil hemoglobín?"></textarea>
  <button type="button" class="btn" id="chat-send-btn" data-action="sendChat" data-sk="Odoslať" data-en="Send">Odoslať</button>
  <button type="button" class="btn" id="chat-stop-btn" data-action="stopChat" hidden data-sk="Zastaviť" data-en="Stop">Zastaviť</button>
  </div>
@@ -632,8 +636,8 @@
  <div class="inbound-actions" id="assistants-all-row" hidden>
  <button type="button" class="btn assistant-revoke assistant-revoke-all" id="assistants-revoke-all-btn" data-armable data-arm-key="all" data-action="revokeAllAssistants|@this" data-sk="Zrušiť prístup všetkým" data-en="Remove access for all">Zrušiť prístup všetkým</button>
  </div>
- <p class="inbound-terms assistants-orphan-note" data-sk="Odpojenie v Claude.ai tu prístup nezruší: zrušte ho aj tu." data-en="Disconnecting in Claude.ai does not remove access here: remove it here too.">Odpojenie v Claude.ai tu prístup nezruší: zrušte ho aj tu.</p>
- <p class="inbound-terms" data-sk="Názov v úvodzovkách si zadala sama aplikácia; Zdravomat ho neoveruje." data-en="The name in quotes was supplied by the app itself; Oncofiles does not check it.">Názov v úvodzovkách si zadala sama aplikácia; Zdravomat ho neoveruje.</p>
+ <p class="inbound-terms assistants-orphan-note" id="assistants-orphan-note" data-sk="Odpojenie v Claude.ai tu prístup nezruší: zrušte ho aj tu." data-en="Disconnecting in Claude.ai does not remove access here: remove it here too.">Odpojenie v Claude.ai tu prístup nezruší: zrušte ho aj tu.</p>
+ <p class="inbound-terms" id="assistants-name-note" data-sk="Názov v úvodzovkách si zadala sama aplikácia; Zdravomat ho neoveruje." data-en="The name in quotes was supplied by the app itself; Oncofiles does not check it.">Názov v úvodzovkách si zadala sama aplikácia; Zdravomat ho neoveruje.</p>
  <p id="assistants-status" class="inbound-status" role="status" hidden></p>
  </div>
  </details>

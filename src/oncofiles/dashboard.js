@@ -326,19 +326,91 @@
     // ── Armed buttons (#1645 WP11) ───────────────────────────────────────
     // The first click turns the button red and says "Click again"; what the
     // second click does stands in the card's status line. The button keeps its
-    // size: data-armable makes the CSS reserve the width of the longer label.
+    // size: the CSS reserves both labels, "Click again" while it rests
+    // (data-armable) and the resting label while it is armed (data-rest).
     var ARMED_LABEL = ['Kliknite znova', 'Click again'];
 
     function armButton(btn) {
       if (!btn) return;
+      if (!btn.classList.contains('armed')) btn.setAttribute('data-rest', btn.textContent.trim());
       btn.classList.add('armed');
       setI18n(btn, ARMED_LABEL[0], ARMED_LABEL[1]);
     }
+
+    /** #1645 U-113: the first Tab stop of the page. */
+    function skipToContent() {
+      var main = document.getElementById('main');
+      if (main) main.focus();
+    }
+
+    /** "…" at the end of a row: what else can be done with it. */
+    function rowMenu(items) {
+      var wrap = document.createElement('div');
+      wrap.className = 'row-menu';
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-icon';
+      btn.setAttribute('data-action', 'toggleRowMenu|@this');
+      btn.setAttribute('aria-expanded', 'false');
+      btn.setAttribute('data-sk-label', 'Viac');
+      btn.setAttribute('data-en-label', 'More');
+      btn.setAttribute('aria-label', dashLang === 'sk' ? 'Viac' : 'More');
+      var dots = document.createElement('span');
+      dots.className = 'row-menu-dots';
+      dots.setAttribute('aria-hidden', 'true');
+      btn.appendChild(dots);
+      var panel = document.createElement('div');
+      panel.className = 'row-menu-panel';
+      panel.hidden = true;
+      items.forEach(function (item) { panel.appendChild(item); });
+      wrap.appendChild(btn);
+      wrap.appendChild(panel);
+      return wrap;
+    }
+
+    function toggleRowMenu(btn) {
+      var panel = btn.nextElementSibling;
+      var open = panel.hidden;
+      closeRowMenus();
+      panel.hidden = !open;
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+
+    /** Close every open row menu; true when there was one. */
+    function closeRowMenus(focusBack) {
+      var closed = false;
+      document.querySelectorAll('.row-menu-panel').forEach(function (panel) {
+        if (panel.hidden) return;
+        panel.hidden = true;
+        closed = true;
+        var btn = panel.previousElementSibling;
+        btn.setAttribute('aria-expanded', 'false');
+        if (focusBack) btn.focus();
+      });
+      return closed;
+    }
+    document.addEventListener('click', function (e) {
+      if (!e.target.closest || !e.target.closest('.row-menu')) closeRowMenus();
+    });
 
     function disarmButton(btn, sk, en) {
       if (!btn) return;
       btn.classList.remove('armed');
       setI18n(btn, sk, en);
+    }
+
+    /** Grey lines while something loads; the words are for a screen reader. */
+    function skeletonLines(n, sk, en) {
+      var box = document.createElement('div');
+      var text = document.createElement('span');
+      text.className = 'sr-only';
+      box.appendChild(setI18n(text, sk, en));
+      for (var i = 0; i < n; i++) {
+        var line = document.createElement('div');
+        line.className = 'skeleton skeleton-line';
+        box.appendChild(line);
+      }
+      return box;
     }
 
     /** Clear all children of an element. */
@@ -863,6 +935,8 @@
     var chatHistoryOn = false;   // the server keeps history (a key is configured)
     var chatDeleteArmed = null;  // conversation id armed for delete
     var chatDeleteTimer = null;
+    var chatDeleteBtn = null;    // the armed button itself
+    var CHAT_CONVS_SHOWN = 3;
     var CHAT_MAX_TURNS = 12;     // = chat.core.MAX_MESSAGES
     var CHAT_MAX_CHARS = 2000;   // the composer's maxlength (≤ 4000 bytes in UTF-8 for SK text)
     var CHAT_STATUS_TEXT = {
@@ -1021,18 +1095,17 @@
       li.appendChild(main);
       var act = document.createElement('button');
       act.type = 'button';
+      act.className = 'btn';
       if (inTrash) {
-        act.className = 'btn';
         act.setAttribute('data-action', 'restoreChatConversation|' + id + '|@this');
         setI18n(act, 'Obnoviť', 'Restore');
+        li.appendChild(act);
       } else {
-        var armed = chatDeleteArmed === id;
-        act.className = 'btn chat-conv-delete' + (armed ? ' armed' : '');
         act.setAttribute('data-action', 'deleteChatConversation|' + id + '|@this');
-        if (armed) setI18n(act, 'Naozaj zmazať? Kliknite znova', 'Delete? Click again');
-        else setI18n(act, 'Zmazať', 'Delete');
+        act.setAttribute('data-armable', '');
+        setI18n(act, 'Zmazať', 'Delete');
+        li.appendChild(rowMenu([act]));
       }
-      li.appendChild(act);
       return li;
     }
 
@@ -1044,9 +1117,23 @@
       var trashList = document.getElementById('chat-trash-list');
       var trashSum = document.getElementById('chat-trash-summary');
       if (!box || !list) return;
-      box.hidden = !(chatHistoryOn || chatConvs.length || chatTrash.length);
+      // nothing saved and nothing asked yet: no list and no "new conversation"
+      box.hidden = !(chatConvs.length || chatTrash.length || (chatHistoryOn && chatTurns.length));
+      disarmChatDelete();
       clearEl(list);
-      chatConvs.forEach(function (c) { if (c && c.conversation_id) list.appendChild(chatConvItem(c, false)); });
+      // #1645 U-120: the newest few; the others behind "More (n)"
+      var shown = chatConvs.filter(function (c) { return c && c.conversation_id; });
+      shown.slice(0, CHAT_CONVS_SHOWN).forEach(function (c) { list.appendChild(chatConvItem(c, false)); });
+      var older = shown.slice(CHAT_CONVS_SHOWN);
+      var olderBox = document.getElementById('chat-older');
+      var olderList = document.getElementById('chat-older-list');
+      if (olderBox && olderList) {
+        clearEl(olderList);
+        older.forEach(function (c) { olderList.appendChild(chatConvItem(c, false)); });
+        olderBox.hidden = older.length === 0;
+        if (older.some(function (c) { return String(c.conversation_id) === chatConversationId; })) olderBox.open = true;
+        setI18n(document.getElementById('chat-older-summary'), 'Viac (' + older.length + ')', 'More (' + older.length + ')');
+      }
       if (empty) empty.hidden = chatConvs.length > 0;
       if (trashBox && trashList) {
         clearEl(trashList);
@@ -1058,6 +1145,7 @@
 
     function disarmChatDelete() {
       chatDeleteArmed = null;
+      if (chatDeleteBtn) { disarmButton(chatDeleteBtn, 'Zmazať', 'Delete'); chatDeleteBtn = null; }
       if (chatDeleteTimer) { clearTimeout(chatDeleteTimer); chatDeleteTimer = null; }
     }
 
@@ -1117,7 +1205,7 @@
               document_id: c && c.document_id, page: c && c.page, fact_id: c && c.fact_id,
               doc_label: (c && c.doc_label) || (cat ? cat[0] : ''),
               doc_label_en: (c && c.doc_label_en) || (cat ? cat[1] : ''),
-              doc_date: (c && c.doc_date) || (doc ? doc.document_date : null),
+              doc_date: (c && c.doc_date) || (doc ? doc.date : null),
               dashboard_url: c && c.dashboard_url, drive_url: c && c.drive_url
             };
           });
@@ -1148,8 +1236,9 @@
       if (chatDeleteArmed !== id) {
         disarmChatDelete();
         chatDeleteArmed = id;
-        renderChatConversations();
-        chatDeleteTimer = setTimeout(function () { disarmChatDelete(); renderChatConversations(); }, 6000);
+        chatDeleteBtn = btn || null;
+        armButton(btn);
+        chatDeleteTimer = setTimeout(disarmChatDelete, 6000);
         return;
       }
       disarmChatDelete();
@@ -1389,6 +1478,7 @@
       var label = String(c.doc_label || c.label || '').slice(0, 60);
       var labelEn = String(c.doc_label_en || c.label_en || c.doc_label || c.label || '').slice(0, 60);
       var when = c.doc_date || c.date;
+      if (!when) { var listed = findDoc(c.document_id); when = listed ? listed.date : null; }
       var date = when ? dayBoth(when) : null;
       var parts = [label || 'Dokument'];
       var partsEn = [labelEn || 'Document'];
@@ -1868,6 +1958,8 @@
         await loadChatConversations();
       } else if (sentConversation) {
         await loadChatConversations();
+      } else {
+        renderChatConversations();  // not stored: "New conversation" still clears the page
       }
     }
 
@@ -1906,7 +1998,7 @@
       btn.className = 'text-link chat-trace-toggle';
       btn.setAttribute('aria-expanded', 'false');
       btn.setAttribute('data-action', 'toggleChatTrace|' + traceId + '|@this');
-      answer.msg.appendChild(setI18n(btn, 'Zobraziť priebeh', 'Show trace'));
+      answer.msg.appendChild(setI18n(btn, 'Ako vznikla odpoveď', 'How this answer was found'));
     }
 
     async function toggleChatTrace(traceId, btn) {
@@ -2528,6 +2620,8 @@
       if (!card) return;
       if (!data || !data.available) { hideAppleHealthCard(); return; }
       appleHealthData = data;
+      if (data.token) setRowState('apple-health-card', 'pripojené', 'connected');
+      else setRowState('apple-health-card', '', '');
       var enabled = document.getElementById('ah-enabled');
       if (enabled) enabled.checked = !!data.enabled;
       var on = document.getElementById('ah-on');
@@ -2540,16 +2634,15 @@
       if (list) {
         while (list.firstChild) list.removeChild(list.firstChild);
         (data.groups || []).forEach(function (g) {
-          var row = document.createElement('div');
-          row.className = 'ah-metric';
+          var row = document.createElement('label');
+          row.className = 'check';
           var box = document.createElement('input');
           box.type = 'checkbox';
           box.id = 'ah-metric-' + g;
           box.value = g;
           box.checked = (data.metrics || []).indexOf(g) >= 0;
           box.setAttribute('data-change', 'saveAppleHealthSettings');
-          var label = document.createElement('label');
-          label.htmlFor = box.id;
+          var label = document.createElement('span');
           var t = AH_GROUP_TEXT[g] || [g, g];
           setI18n(label, t[0], t[1]);
           row.appendChild(box);
@@ -2760,6 +2853,7 @@
       if (!data || !data.available) { hideWithingsCard(); return; }
       withingsData = data;
       var connected = data.status === 'connected';
+      setRowState('withings-card', connected ? 'pripojené' : 'nepripojené', connected ? 'connected' : 'not connected');
       var connectBtn = document.getElementById('withings-connect-btn');
       var disconnectBtn = document.getElementById('withings-disconnect-btn');
       if (connectBtn) {
@@ -2973,6 +3067,7 @@
       clearEl(list);
       syncMemberLang();
       var members = data.members || [];
+      setRowCount('members-card', members.length);
       if (!members.length) {
         var empty = document.createElement('p');
         empty.className = 'members-empty';
@@ -3005,7 +3100,7 @@
           // #1217: the owner switches the viewer's own AI connector on or off
           // (the same checkbox as in the invitation, explained by the same note)
           var aiLabel = document.createElement('label');
-          aiLabel.className = 'members-ai-row';
+          aiLabel.className = 'check';
           var aiBox = document.createElement('input');
           aiBox.type = 'checkbox';
           aiBox.checked = !!m.allow_ai_connector;
@@ -3523,6 +3618,7 @@
       if (!data || !data.enabled || isAdminMode || isSharedMode) { hideKeysCard(); return; }
       clearEl(list);
       var keys = data.keys || [];
+      setRowCount('keys-card', keys.filter(function (k) { return k.status === 'active'; }).length);
       if (!keys.length) {
         var empty = document.createElement('p');
         empty.className = 'members-empty';
@@ -3720,11 +3816,10 @@
       if (card) card.hidden = true;
     }
 
-    // The revoke button keeps one width in both states (CSS min-width), so a
+    // The revoke button keeps one width in both states (data-armable), so a
     // second click aimed where the first one landed still hits it; a re-render
     // while armed (the page refresh) keeps the armed state on the new button.
     var ASSISTANT_REVOKE_REST = ['Zrušiť prístup', 'Remove access'];
-    var ASSISTANT_REVOKE_ARMED = ['Kliknite znova', 'Click again'];
     var ASSISTANT_ARM_MS = 6000;  // the same window as every other armed button
 
     function assistantRevokeButton(grantId) {
@@ -3735,12 +3830,8 @@
       btn.setAttribute('data-arm-key', key);
       btn.setAttribute('data-armable', '');
       btn.setAttribute('data-action', 'revokeAssistant|' + String(grantId) + '|@this');
-      if (assistantsArmed === key) {
-        btn.classList.add('armed');
-        setI18n(btn, ASSISTANT_REVOKE_ARMED[0], ASSISTANT_REVOKE_ARMED[1]);
-      } else {
-        setI18n(btn, ASSISTANT_REVOKE_REST[0], ASSISTANT_REVOKE_REST[1]);
-      }
+      setI18n(btn, ASSISTANT_REVOKE_REST[0], ASSISTANT_REVOKE_REST[1]);
+      if (assistantsArmed === key) armButton(btn);
       return btn;
     }
 
@@ -3762,6 +3853,11 @@
       if (!data || isAdminMode || isSharedMode) { hideAssistantsCard(); return; }
       clearEl(list);
       var grants = data.grants || [];
+      setRowCount('assistants-card', grants.length);
+      var orphanNote = document.getElementById('assistants-orphan-note');
+      if (orphanNote) orphanNote.hidden = !grants.length;
+      var nameNote = document.getElementById('assistants-name-note');
+      if (nameNote) nameNote.hidden = !grants.some(function (g) { return g.client_name; });
       if (!grants.length) {
         var empty = document.createElement('p');
         empty.className = 'members-empty';
@@ -3836,7 +3932,7 @@
      *  The disarm finds the button again by its arm key, so a list re-rendered
      *  meanwhile is disarmed too. */
     var assistantsArmTimer = null;
-    function armAssistants(armKey, btn, armSk, armEn, restSk, restEn) {
+    function armAssistants(armKey, btn, restSk, restEn) {
       if (assistantsArmed === armKey) {
         assistantsArmed = null;
         if (assistantsArmTimer) { clearTimeout(assistantsArmTimer); assistantsArmTimer = null; }
@@ -3844,7 +3940,7 @@
       }
       if (assistantsArmed) disarmAssistant(assistantsArmed);
       assistantsArmed = armKey;
-      if (btn) { btn.setAttribute('data-arm-key', armKey); btn.classList.add('armed'); setI18n(btn, armSk, armEn); }
+      if (btn) { btn.setAttribute('data-arm-key', armKey); armButton(btn); }
       if (armKey === 'all') {
         assistantsStatus('Odpojí všetkých asistentov naraz.', 'This disconnects every assistant at once.');
       } else {
@@ -3876,7 +3972,6 @@
     async function revokeAssistant(grantId, btn) {
       if (isAdminMode || isSharedMode || !grantId) return;
       if (!armAssistants('one:' + grantId, btn,
-        ASSISTANT_REVOKE_ARMED[0], ASSISTANT_REVOKE_ARMED[1],
         ASSISTANT_REVOKE_REST[0], ASSISTANT_REVOKE_REST[1])) return;
       if (btn) { btn.classList.remove('armed'); btn.disabled = true; }
       assistantsStatus('', '');
@@ -3896,7 +3991,6 @@
     async function revokeAllAssistants(btn) {
       if (isAdminMode || isSharedMode) return;
       if (!armAssistants('all', btn,
-        'Kliknite znova', 'Click again',
         'Zrušiť prístup všetkým', 'Remove access for all')) return;
       if (btn) { btn.classList.remove('armed'); btn.disabled = true; }
       assistantsStatus('', '');
@@ -4541,6 +4635,7 @@
 
     var Q_VIEW_KEY = 'oncofiles_quarantine_view';
     var Q_MAX_SHOTS = 4;               // previews on one tile; the rest as "+N"
+    var Q_BODY_SHORT = 160;            // about three lines on a phone
     var Q_PREVIEW_MAX_BYTES = 5 * 1024 * 1024;
     var quarantineView = readQuarantineView();
     var quarantineData = null;         // the last card answer
@@ -4779,15 +4874,6 @@
       return out;
     }
 
-    function quarantineTypes(item) {
-      var seen = [];
-      (item.files || []).forEach(function (f) {
-        var t = String(f.type || '?');
-        if (seen.indexOf(t) === -1) seen.push(t);
-      });
-      return seen.join(', ');
-    }
-
     /** The sender as received (code), or a neutral text when the address
      *  holds unusual characters (never a shortened address); an unknown
      *  sender's address is labelled as not verified. */
@@ -4831,10 +4917,6 @@
     function quarantineBodyBlock(item, full) {
       var wrap = document.createElement('div');
       wrap.className = 'quarantine-body-wrap';
-      var label = document.createElement('span');
-      label.className = 'quarantine-body-label';
-      setI18n(label, 'Text e-mailu', 'Text of the e-mail');
-      wrap.appendChild(label);
       var text = String(loc(item, 'body_text') || '');
       if (!text) {
         var none = document.createElement('span');
@@ -4843,11 +4925,16 @@
         wrap.appendChild(none);
         return wrap;
       }
+      var label = document.createElement('span');
+      label.className = 'quarantine-body-label';
+      setI18n(label, 'Text e-mailu', 'Text of the e-mail');
+      wrap.appendChild(label);
       var box = document.createElement('div');
       box.className = 'quarantine-body' + (full ? ' is-open' : '');
       box.textContent = text;
       wrap.appendChild(box);
-      if (!full) {
+      // the button only when lines are cut off (three are shown)
+      if (!full && (text.length > Q_BODY_SHORT || text.split('\n').length > 3)) {
         var more = document.createElement('button');
         more.type = 'button';
         more.className = 'text-link';
@@ -4889,78 +4976,63 @@
       return actions;
     }
 
-    /** One mail = one tile (the document list's .doc-card style): previews, sender,
-        time, files, the first lines of its text, and the decision. */
-    function buildQuarantineTile(item, trash) {
+    /** One mail: previews, sender, time, each file once, the first lines of
+        its text and the decision. A divider between mails, no box (#1645). */
+    function buildQuarantineMail(item, trash) {
       var li = document.createElement('li');
-      li.className = 'doc-card-item quarantine-tile-item';
-      var card = document.createElement('div');
-      card.className = 'doc-card quarantine-tile' + (item.reason === 'auth_failed' ? ' is-attention' : '');
-      card.setAttribute('data-q-item', String(item.id));
-
-      var shot = document.createElement('div');
-      shot.className = 'doc-card-shot quarantine-shots';
+      li.className = 'quarantine-mail';
+      li.setAttribute('data-q-item', String(item.id));
       var files = item.files || [];
-      files.slice(0, Q_MAX_SHOTS).forEach(function (f, n) { shot.appendChild(buildQuarantineThumb(item, n, f)); });
+      var shots = document.createElement('div');
+      shots.className = 'quarantine-shots';
+      files.slice(0, Q_MAX_SHOTS).forEach(function (f, n) { shots.appendChild(buildQuarantineThumb(item, n, f)); });
       if (files.length > Q_MAX_SHOTS) {
         var extra = document.createElement('span');
         extra.className = 'quarantine-more';
         extra.textContent = '+' + (files.length - Q_MAX_SHOTS);
-        shot.appendChild(extra);
+        shots.appendChild(extra);
       }
-      card.appendChild(shot);
+      li.appendChild(shots);
 
-      var body = document.createElement('div');
-      body.className = 'doc-card-body';
+      var main = document.createElement('div');
+      main.className = 'quarantine-main';
       var head = document.createElement('p');
       head.className = 'quarantine-sender';
       quarantineSenderNodes(item).forEach(function (n) { head.appendChild(n); });
-      body.appendChild(head);
+      main.appendChild(head);
       var meta = document.createElement('p');
-      meta.className = 'doc-card-meta quarantine-meta';
-      var when = document.createElement('span');
-      when.className = 'doc-card-date';
-      when.textContent = quarantineWhen(item);
-      meta.appendChild(when);
-      var count = document.createElement('span');
-      count.className = 'section-meta';
-      var nFiles = files.length;
-      setI18n(count, nFiles + (nFiles === 1 ? ' súbor' : (nFiles < 5 ? ' súbory' : ' súborov')) + ', ' + quarantineTypes(item) + ', ' + quarantineSize(item.total_bytes),
-        nFiles + (nFiles === 1 ? ' file' : ' files') + ', ' + quarantineTypes(item) + ', ' + quarantineSize(item.total_bytes));
-      meta.appendChild(count);
+      meta.className = 'section-meta';
+      var when = timeBoth(item.received_at);
       if (trash) {
         var days = Number(item.days_left) || 0;
-        var state = document.createElement('span');
-        state.className = 'section-meta';
-        var stateSk = item.state === 'expired' ? 'vypršalo' : 'odmietnuté';
-        var stateEn = item.state === 'expired' ? 'expired' : 'rejected';
-        setI18n(state, stateSk + ', zostáva ' + days + ' d', stateEn + ', ' + days + ' days left');
-        meta.appendChild(state);
+        when[0] += ', ' + (item.state === 'expired' ? 'vypršalo' : 'odmietnuté') + ', zostáva ' + skDays(days);
+        when[1] += ', ' + (item.state === 'expired' ? 'expired' : 'rejected') + ', ' + days + (days === 1 ? ' day left' : ' days left');
       }
-      body.appendChild(meta);
-      if (item.reason === 'auth_failed') body.appendChild(quarantineWarning(item));
-      var ul = document.createElement('ul');
-      ul.className = 'quarantine-files';
-      files.forEach(function (f) {
-        var fl = document.createElement('li');
-        fl.textContent = (f.name || '?') + ', ' + (f.type || '?') + ', ' + quarantineSize(f.size);
-        ul.appendChild(fl);
-      });
-      body.appendChild(ul);
-      body.appendChild(quarantineBodyBlock(item, false));
-      var foot = document.createElement('div');
-      foot.className = 'doc-card-stage';
-      foot.appendChild(quarantineActions(item, trash));
-      body.appendChild(foot);
-      card.appendChild(body);
-      li.appendChild(card);
+      main.appendChild(setI18n(meta, when[0], when[1]));
+      if (item.reason === 'auth_failed') main.appendChild(quarantineWarning(item));
+      main.appendChild(quarantineFiles(files));
+      main.appendChild(quarantineBodyBlock(item, false));
+      main.appendChild(quarantineActions(item, trash));
+      li.appendChild(main);
       return li;
     }
 
-    function quarantineTileList(items, trash) {
+    /** Name, type and size of each file. */
+    function quarantineFiles(files) {
       var ul = document.createElement('ul');
-      ul.className = quarantineView === 'grid' ? 'doc-grid quarantine-grid' : 'quarantine-rows';
-      items.forEach(function (item) { ul.appendChild(buildQuarantineTile(item, trash)); });
+      ul.className = 'quarantine-files';
+      files.forEach(function (f) {
+        var li = document.createElement('li');
+        li.textContent = (f.name || '?') + ', ' + (f.type || '?') + ', ' + quarantineSize(f.size);
+        ul.appendChild(li);
+      });
+      return ul;
+    }
+
+    function quarantineMailList(items, trash) {
+      var ul = document.createElement('ul');
+      ul.className = quarantineView === 'grid' ? 'quarantine-grid' : 'quarantine-rows';
+      items.forEach(function (item) { ul.appendChild(buildQuarantineMail(item, trash)); });
       return ul;
     }
 
@@ -4983,8 +5055,8 @@
         card.hidden = false;
         return;
       }
-      updateQuarantineViewControls(true);
-      if ((data.items || []).length) list.appendChild(quarantineTileList(data.items, false));
+      updateQuarantineViewControls((data.items || []).length > 1 || (data.trash || []).length > 1);
+      if ((data.items || []).length) list.appendChild(quarantineMailList(data.items, false));
       renderQuarantineTrash(list, data.trash || []);
       card.hidden = false;
       if (qLook) {
@@ -5030,7 +5102,7 @@
       setI18n(note, 'Odmietnuté a vypršané prílohy sa dajú obnoviť 30 dní; potom sa ich súbory aj text e-mailu vymažú.',
         'Rejected and expired attachments can be restored for 30 days; then their files and the text of the e-mail are deleted.');
       box.appendChild(note);
-      box.appendChild(quarantineTileList(trash, true));
+      box.appendChild(quarantineMailList(trash, true));
       list.appendChild(box);
     }
 
@@ -5063,7 +5135,7 @@
       quarantineSenderNodes(item).forEach(function (n) { meta.appendChild(n); });
       var info = document.createElement('span');
       info.className = 'ql-date';
-      info.textContent = (f.type || '?') + ', ' + quarantineSize(f.size) + ', ' + quarantineWhen(item);
+      info.textContent = (f.type || '?') + ', ' + quarantineSize(f.size) + ', ' + fmtDateTime(item.received_at);
       meta.appendChild(info);
       var flat = qFlatFiles();
       var idx = -1;
@@ -5082,22 +5154,8 @@
       clearEl(document.getElementById('ql-links'));
       var panel = document.createElement('div');
       panel.className = 'quarantine-look-detail';
-      var who = document.createElement('p');
-      who.className = 'quarantine-sender';
-      var lead = document.createElement('span');
-      setI18n(lead, 'Odosielateľ: ', 'Sender: ');
-      who.appendChild(lead);
-      quarantineSenderNodes(item).forEach(function (n) { who.appendChild(n); });
-      panel.appendChild(who);
       if (item.reason === 'auth_failed') panel.appendChild(quarantineWarning(item));
-      var ul = document.createElement('ul');
-      ul.className = 'quarantine-files';
-      (item.files || []).forEach(function (other) {
-        var li = document.createElement('li');
-        li.textContent = (other.name || '?') + ', ' + (other.type || '?') + ', ' + quarantineSize(other.size);
-        ul.appendChild(li);
-      });
-      panel.appendChild(ul);
+      if ((item.files || []).length > 1) panel.appendChild(quarantineFiles(item.files));
       panel.appendChild(quarantineBodyBlock(item, true));
       panel.appendChild(quarantineActions(item, found.trash));
       host.appendChild(panel);
@@ -5295,10 +5353,10 @@
       }
     }
 
-    function sourceButton(sk, en, action, primary, id) {
+    function sourceButton(sk, en, action, id) {
       var b = document.createElement('button');
       b.type = 'button';
-      b.className = primary ? 'btn btn-primary' : 'btn';
+      b.className = 'btn';
       b.setAttribute('data-action', action);
       if (id) b.id = id;
       if (action.indexOf('stop') === 0) b.setAttribute('data-armable', '');
@@ -5354,7 +5412,7 @@
       sourceActions(li, [sourceButton(
         (reauth ? 'Znova pripojiť ' : 'Pripojiť ') + nameSk,
         (reauth ? 'Reconnect ' : 'Connect ') + nameEn,
-        'startSourceConsent|' + kind, true)]);
+        'startSourceConsent|' + kind)]);
       return li;
     }
 
@@ -5375,7 +5433,7 @@
         var folder = loc(gs, 'folder_name') || '';
         if (folder) sourceDetail(li, 'Priečinok: ' + folder, 'Folder: ' + folder);
         if (gs.owner_email) sourceDetail(li, 'Účet: ' + gs.owner_email, 'Account: ' + gs.owner_email);
-        sourceActions(li, [sourceButton('Zmeniť priečinok', 'Change folder', 'showGdriveSetup', false)]);
+        sourceActions(li, [sourceButton('Zmeniť priečinok', 'Change folder', 'showGdriveSetup')]);
       }
       return li;
     }
@@ -5435,8 +5493,8 @@
         li.appendChild(wrap);
       }
       var buttons = [];
-      if (labels.length) buttons.push(sourceButton('Uložiť štítok', 'Save the label', 'saveGmailLabel', true));
-      if (d.selected) buttons.push(sourceButton('Zastaviť čítanie', 'Stop reading', 'stopGmailLabel', false, 'src-gmail-stop'));
+      if (labels.length) buttons.push(sourceButton('Uložiť štítok', 'Save the label', 'saveGmailLabel'));
+      if (d.selected) buttons.push(sourceButton('Zastaviť čítanie', 'Stop reading', 'stopGmailLabel', 'src-gmail-stop'));
       if (buttons.length) sourceActions(li, buttons);
       return li;
     }
@@ -5474,14 +5532,13 @@
       setI18n(legend, 'Kalendáre, ktoré čítame', 'Calendars to read');
       fs.appendChild(legend);
       (d.calendars || []).forEach(function (cal, i) {
-        var row = document.createElement('div');
-        row.className = 'members-ai';
+        var row = document.createElement('label');
+        row.className = 'check';
         var box = document.createElement('input');
         box.type = 'checkbox';
         box.id = 'src-cal-' + i;
         box.checked = !!cal.chosen;
-        var lab = document.createElement('label');
-        lab.setAttribute('for', box.id);
+        var lab = document.createElement('span');
         if (cal.name) setI18n(lab, String(cal.name), demoEn(cal.name));
         else setI18n(lab, cal.primary ? 'Hlavný kalendár' : 'Kalendár bez názvu', cal.primary ? 'Main calendar' : 'Untitled calendar');
         row.appendChild(box);
@@ -5489,8 +5546,8 @@
         fs.appendChild(row);
       });
       li.appendChild(fs);
-      var buttons = [sourceButton('Uložiť výber', 'Save the choice', 'saveCalendarSelection', true)];
-      if (reading) buttons.push(sourceButton('Zastaviť čítanie', 'Stop reading', 'stopCalendarSelection', false, 'src-calendar-stop'));
+      var buttons = [sourceButton('Uložiť výber', 'Save the choice', 'saveCalendarSelection')];
+      if (reading) buttons.push(sourceButton('Zastaviť čítanie', 'Stop reading', 'stopCalendarSelection', 'src-calendar-stop'));
       sourceActions(li, buttons);
       return li;
     }
@@ -5501,6 +5558,9 @@
       if (!card || !list || !sourcesData) return;
       clearEl(list);
       list.appendChild(driveSourceRow());
+      var drive = driveConnected();
+      setRowState('sources-card', drive ? 'Google Drive pripojený' : 'Google Drive nie je pripojený',
+        drive ? 'Google Drive connected' : 'Google Drive is not connected');
       // #1645 U-042: while GMAIL_CALENDAR_ENABLED is off there is no Gmail or
       // Calendar row at all (a switched-off feature is not something to connect)
       var lead = document.getElementById('sources-lead');
@@ -5709,15 +5769,15 @@
       return iso && parseTs(iso) ? dayBoth(iso) : null;
     }
 
-    /** "Pripojené ✓ (Claude.ai, 4. 12. 2027)" per connected client, as [SK, EN] pairs. */
+    /** "Pripojené (Claude.ai, 4. 12. 2027)" per connected client, as [SK, EN] pairs. */
     function onboardingClientLines(step) {
       if (!step || !step.done) return [];
       var since = step.ai_clients_since || {};
       return (step.ai_clients || []).map(function (code) {
         var name = ONBOARDING_CLIENTS[code] || [code, code];
         var day = onboardingDay(since[code]);
-        return ['Pripojené ✓ (' + name[0] + (day ? ', ' + day[0] : '') + ')',
-          'Connected ✓ (' + name[1] + (day ? ', ' + day[1] : '') + ')'];
+        return ['Pripojené (' + name[0] + (day ? ', ' + day[0] : '') + ')',
+          'Connected (' + name[1] + (day ? ', ' + day[1] : '') + ')'];
       });
     }
 
@@ -5992,7 +6052,7 @@
       if (input && input.focus) input.focus();
     }
 
-    /** The "Connect AI" modal: one "Connected ✓" line per client the server saw. */
+    /** The "Connect AI" modal: one "Connected" line per client the server saw. */
     function renderShareConnected() {
       var box = document.getElementById('share-connected');
       if (!box) return;
@@ -6096,8 +6156,8 @@
       var dsk = [], den = [];
       Object.keys(days).forEach(function (d) {
         var n = Number((days[d] || {}).total) || 0;
-        dsk.push(d.slice(5) + ' ' + n);
-        den.push(d.slice(5) + ' ' + n);
+        dsk.push(fmtDate(d, 'sk') + ': ' + n);
+        den.push(fmtDate(d, 'en') + ': ' + n);
       });
       chatMonLine(body, 'Po dňoch: ' + (dsk.join(', ') || '–'), 'Per day: ' + (den.join(', ') || '–'));
       var g = data.grounding || {};
@@ -6649,10 +6709,12 @@
         });
         sel.value = p.subject_kind;
       }
+      var kind = SUBJECT_KIND_TEXT[p.subject_kind] || ['', ''];
+      setRowState('record-card', kind[0], kind[1]);
       var label = document.getElementById('record-label');
       if (label) {
         label.value = p.record_label || '';
-        if (p.record_label_effective) label.placeholder = p.record_label_effective;
+        if (p.record_label_effective) label.placeholder = loc(p, 'record_label_effective');
       }
       // #1557 (maintainer decision 2026-12-21): the always-visible rule
       var unknownNote = document.getElementById('record-unknown-note');
@@ -6941,6 +7003,8 @@
       var el = document.querySelector('#' + cardId + ' .set-state');
       if (el) setI18n(el, sk || '', en || '');
     }
+
+    function setRowCount(cardId, n) { setRowState(cardId, n ? String(n) : '', n ? String(n) : ''); }
 
     function openSettings() {
       if (ADMIN_PAGE) { location.href = '/dashboard#settings'; return; }
@@ -7778,9 +7842,9 @@
       var trig = run.trigger ? ' (' + run.trigger + ')' : '';
       var msg = run.message ? ', ' + run.message : '';
       return [
-        'Posledný beh: ' + (run.dry_run ? 'náhľad' : 'naostro') + trig + ', ' + when[0] + ' — ' + run.status +
+        'Posledný beh: ' + (run.dry_run ? 'náhľad' : 'naostro') + trig + ', ' + when[0] + ', ' + run.status +
           ', dokumenty ' + run.documents + ' (zaradené ' + run.filed + ', na kontrolu ' + run.review + ', nespracované ' + run.not_processed + ')' + msg,
-        'Last run: ' + (run.dry_run ? 'preview' : 'real') + trig + ', ' + when[1] + ' — ' + run.status +
+        'Last run: ' + (run.dry_run ? 'preview' : 'real') + trig + ', ' + when[1] + ', ' + run.status +
           ', documents ' + run.documents + ' (filed ' + run.filed + ', for review ' + run.review + ', not processed ' + run.not_processed + ')' + msg
       ];
     }
@@ -7815,8 +7879,8 @@
         var card = coEl('div', null, 'curated-ops-card');
         card.appendChild(coEl('h3', p.name + ' (' + p.slug + ', ' + p.patient_type + ')'));
         card.appendChild(coBilingual('div',
-          'Priečinok: ' + (p.folder_name || '—') + (p.drive_connected ? '' : ', Drive nepripojený'),
-          'Folder: ' + (p.folder_name || '—') + (p.drive_connected ? '' : ', Drive not connected'), 'curated-ops-meta'));
+          'Priečinok: ' + (p.folder_name || '–') + (p.drive_connected ? '' : ', Drive nepripojený'),
+          'Folder: ' + (p.folder_name || '–') + (p.drive_connected ? '' : ', Drive not connected'), 'curated-ops-meta'));
         var runLine = p.running
           ? ['Práve beží: ' + (p.running.dry_run ? 'náhľad' : 'naostro') + ' (' + (p.running.trigger || '') + ')',
              'Running now: ' + (p.running.dry_run ? 'preview' : 'real') + ' (' + (p.running.trigger || '') + ')']
@@ -7826,19 +7890,20 @@
         if (p.last_run && !p.running) st.classList.add(p.last_run.status === 'ok' ? 'curated-ops-status-ok' : 'curated-ops-status-bad');
         card.appendChild(st);
         var actions = coEl('div', null, 'curated-ops-actions');
-        var prev = coBilingual('button', 'Náhľad (dry run)', 'Preview (dry run)');
+        var prev = coBilingual('button', 'Náhľad (dry run)', 'Preview (dry run)', 'btn');
         prev.setAttribute('data-action', 'curatedRun|' + p.patient_id + '|dry|@this');
         prev.disabled = !!p.running || !p.drive_connected;
         actions.appendChild(prev);
-        var real = coBilingual('button', 'Spustiť naostro', 'Run for real');
+        var real = coBilingual('button', 'Spustiť naostro', 'Run for real', 'btn');
+        real.setAttribute('data-armable', '');
         real.setAttribute('data-action', 'curatedRun|' + p.patient_id + '|real|@this');
         real.disabled = !!p.running || !!p.real_run_blocked || !p.drive_connected;
         if (p.real_run_blocked) real.title = p.real_run_blocked;
         actions.appendChild(real);
-        var rep = coBilingual('button', 'Report', 'Report');
+        var rep = coBilingual('button', 'Report', 'Report', 'btn');
         rep.setAttribute('data-action', 'curatedReport|' + p.patient_id);
         actions.appendChild(rep);
-        var lbl = coEl('label', null, 'curated-ops-meta');
+        var lbl = coEl('label', null, 'check');
         var cb = document.createElement('input');
         cb.type = 'checkbox';
         cb.checked = !!p.nightly_enabled;
@@ -7846,7 +7911,7 @@
         lbl.appendChild(cb);
         // One per-patient switch (#665): it enrols the patient in continuous
         // processing AND the nightly sweep, so it is not labelled "nightly".
-        lbl.appendChild(coBilingual('span', ' Automatické spracovanie', ' Automatic processing'));
+        lbl.appendChild(coBilingual('span', 'Automatické spracovanie', 'Automatic processing'));
         actions.appendChild(lbl);
         actions.appendChild(coBilingual('span',
           'Nové súbory sa spracujú do niekoľkých minút, úplná kontrola beží v noci.',
@@ -7887,40 +7952,51 @@
       var box = document.getElementById('curated-ops-report');
       clearEl(box);
       var res = await coFetch('/api/admin/curated/report?patient_id=' + encodeURIComponent(pid));
-      if (!res.ok || !res.data || !res.data.run) { box.appendChild(coEl('p', 'Žiadny report.', 'curated-ops-note')); return; }
+      if (!res.ok || !res.data || !res.data.run) { box.appendChild(coBilingual('p', 'Žiadny report.', 'No report.', 'curated-ops-note')); return; }
       var run = res.data.run, r = run.report || {};
-      box.appendChild(coEl('h4', 'Report ' + (r.run_id || run.id) + ' — ' + (run.dry_run ? 'náhľad' : 'naostro') + ' — ' + run.status));
+      var runId = 'Report ' + (r.run_id || run.id);
+      box.appendChild(coBilingual('h4', runId + ', ' + (run.dry_run ? 'náhľad' : 'naostro') + ', ' + run.status,
+        runId + ', ' + (run.dry_run ? 'preview' : 'real') + ', ' + run.status));
       if (r.message) box.appendChild(coEl('p', r.message, 'curated-ops-note'));
       if (r.gates && r.gates.length) {
-        box.appendChild(coEl('h4', 'Kontroly'));
-        var ul = coEl('ul');
-        r.gates.forEach(function (g) { ul.appendChild(coEl('li', (g.ok ? '✓ ' : (g.blocking === false ? '⚠ ' : '✗ ')) + g.name + (g.detail ? ' — ' + g.detail : ''))); });
+        box.appendChild(coBilingual('h4', 'Kontroly', 'Checks'));
+        var ul = coEl('ul', null, 'curated-ops-gates');
+        r.gates.forEach(function (g) {
+          var li = coEl('li');
+          li.appendChild(stateMark(g.ok ? 'ready' : (g.blocking === false ? 'progress' : 'attention')));
+          li.appendChild(coEl('span', g.name + (g.detail ? ': ' + g.detail : '')));
+          ul.appendChild(li);
+        });
         box.appendChild(ul);
       }
       var docs = r.documents || [];
-      box.appendChild(coEl('h4', 'Dokumenty (' + docs.length + ')'));
+      box.appendChild(coBilingual('h4', 'Dokumenty (' + docs.length + ')', 'Documents (' + docs.length + ')'));
       if (docs.length) {
         var t = coEl('table'), hr = coEl('tr');
-        ['Zdroj', 'Výsledok', 'Cieľ / dôvod'].forEach(function (h) { hr.appendChild(coEl('th', h)); });
+        [['Zdroj', 'Source'], ['Výsledok', 'Result'], ['Cieľ / dôvod', 'Target / reason']].forEach(function (p) { hr.appendChild(coBilingual('th', p[0], p[1])); });
         t.appendChild(hr);
         docs.forEach(function (d) {
           var tr = coEl('tr');
           tr.appendChild(coEl('td', d.source));
           tr.appendChild(coEl('td', d.result));
-          var detail = d.to || (d.reasons ? d.reasons.join('; ') : '') || (d.proposal ? 'návrh: ' + d.proposal : '') || (d.survivor ? 'duplikát: ' + d.survivor : '');
-          tr.appendChild(coEl('td', detail));
+          var plain = d.to || (d.reasons ? d.reasons.join('; ') : '');
+          tr.appendChild(coBilingual('td',
+            plain || (d.proposal ? 'návrh: ' + d.proposal : '') || (d.survivor ? 'duplikát: ' + d.survivor : ''),
+            plain || (d.proposal ? 'proposal: ' + d.proposal : '') || (d.survivor ? 'duplicate: ' + d.survivor : '')));
           t.appendChild(tr);
         });
         box.appendChild(t);
       }
-      [['Upozornenia', r.flags], ['Čaká na kontrolu', r.awaiting_review], ['Nespracované (rozpočet)', r.not_processed]].forEach(function (pair) {
-        if (pair[1] && pair[1].length) {
-          box.appendChild(coEl('h4', pair[0] + ' (' + pair[1].length + ')'));
+      [['Upozornenia', 'Warnings', r.flags], ['Čaká na kontrolu', 'Waiting for review', r.awaiting_review],
+        ['Nespracované (rozpočet)', 'Not processed (budget)', r.not_processed]].forEach(function (p) {
+        if (p[2] && p[2].length) {
+          box.appendChild(coBilingual('h4', p[0] + ' (' + p[2].length + ')', p[1] + ' (' + p[2].length + ')'));
           var ul2 = coEl('ul');
-          pair[1].forEach(function (x) { ul2.appendChild(coEl('li', x)); });
+          p[2].forEach(function (x) { ul2.appendChild(coEl('li', x)); });
           box.appendChild(ul2);
         }
       });
+      applyDashLang();
     }
 
     // ── #573 Verify-only re-read and re-OCR console (admin only) ─────────
@@ -7962,7 +8038,7 @@
       section.hidden = false;
       var sel = document.getElementById('rr-patient');
       clearEl(sel);
-      var blank = coBilingual('option', '— vyber pacienta —', '— pick a patient —');
+      var blank = coBilingual('option', 'Vyberte pacienta', 'Pick a patient');
       blank.value = '';
       sel.appendChild(blank);
       (res.data.patients || []).forEach(function (p) {
@@ -8001,7 +8077,7 @@
         rrUpdateButtons(false);
         return;
       }
-      box.appendChild(coBilingual('h4', 'Kandidáti (' + docs.length + ') — vyber najviac ' + RR_MAX, 'Candidates (' + docs.length + ') — pick at most ' + RR_MAX));
+      box.appendChild(coBilingual('h4', 'Kandidáti (' + docs.length + '), vyberte najviac ' + RR_MAX, 'Candidates (' + docs.length + '), pick at most ' + RR_MAX));
       var t = coEl('table'), hr = coEl('tr');
       hr.appendChild(coEl('th', ''));
       [['ID', 'ID'], ['Súbor', 'File'], ['Kategória', 'Category'], ['Neoverené (Cowork)', 'Unverified (Cowork)']].forEach(function (h) { hr.appendChild(coBilingual('th', h[0], h[1])); });
@@ -8018,7 +8094,7 @@
         tr.appendChild(td);
         tr.appendChild(coEl('td', d.document_id, 'rr-num'));
         tr.appendChild(coEl('td', d.filename));
-        tr.appendChild(coEl('td', d.category || '—'));
+        tr.appendChild(coEl('td', d.category || '–'));
         tr.appendChild(coEl('td', d.cowork_unverified, 'rr-num'));
         t.appendChild(tr);
       });
@@ -8055,8 +8131,8 @@
         rrMsg(txt, 'Uložiť overenie pre ' + expected + ' dokumentov do databázy. Najprv over, že infra urobila čerstvý snapshot DB. Na potvrdenie napíš počet dokumentov (' + expected + ').',
           'Store the verification of ' + expected + ' documents in the database. First make sure infra took a fresh DB snapshot. To confirm, type the number of documents (' + expected + ').');
       } else {
-        rrMsg(txt, 'Prepísať naostro: ' + expected + ' vybraných dokumentov — mení sidecary v Drive (so zálohou) a databázu. Najprv čerstvý snapshot DB. Na potvrdenie napíš ' + expected + '.',
-          'Re-OCR for real: ' + expected + ' selected documents — rewrites sidecars in Drive (with a backup) and the database. Fresh DB snapshot first. To confirm, type ' + expected + '.');
+        rrMsg(txt, 'Prepísať naostro: ' + expected + ' vybraných dokumentov, mení sidecary v Drive (so zálohou) a databázu. Najprv čerstvý snapshot DB. Na potvrdenie napíš ' + expected + '.',
+          'Re-OCR for real: ' + expected + ' selected documents, rewrites sidecars in Drive (with a backup) and the database. Fresh DB snapshot first. To confirm, type ' + expected + '.');
       }
       var input = document.getElementById('rr-confirm-input');
       input.value = '';
@@ -8103,7 +8179,7 @@
     }
 
     function rrCell(v) {
-      return (v === undefined || v === null) ? '—' : v;
+      return (v === undefined || v === null) ? '–' : v;
     }
 
     async function rrLoadStatus() {
@@ -8121,14 +8197,14 @@
       }
       var j = res.data;
       var running = j.state === 'running';
-      var kindSk = j.kind === 'reread' ? 'overenie' : (j.kind ? 're-OCR' : '—');
-      var kindEn = j.kind === 'reread' ? 'verification' : (j.kind ? 're-OCR' : '—');
+      var kindSk = j.kind === 'reread' ? 'overenie' : (j.kind ? 're-OCR' : '–');
+      var kindEn = j.kind === 'reread' ? 'verification' : (j.kind ? 're-OCR' : '–');
       var ended = j.finished_at || j.started_at;
       var when = timeBoth(ended);
       var modeSk = j.dry_run === undefined ? '' : (j.dry_run ? ', skúšobne' : ', naostro');
       var modeEn = j.dry_run === undefined ? '' : (j.dry_run ? ', dry run' : ', real');
-      box.appendChild(coBilingual('h4', 'Posledná úloha: ' + kindSk + modeSk + ' — ' + j.state + (ended ? ' (' + when[0] + ')' : ''),
-        'Last job: ' + kindEn + modeEn + ' — ' + j.state + (ended ? ' (' + when[1] + ')' : '')));
+      box.appendChild(coBilingual('h4', 'Posledná úloha: ' + kindSk + modeSk + ', ' + j.state + (ended ? ' (' + when[0] + ')' : ''),
+        'Last job: ' + kindEn + modeEn + ', ' + j.state + (ended ? ' (' + when[1] + ')' : '')));
       if (j.error) box.appendChild(coBilingual('p', 'Chyba: ' + j.error, 'Error: ' + j.error, 'curated-ops-note'));
       if (j.pre_store) box.appendChild(coBilingual('p', 'Bezpečnostná kópia DB pred uložením: ' + j.pre_store, 'Pre-store DB safety copy: ' + j.pre_store, 'curated-ops-note'));
       if (running) box.appendChild(coBilingual('p', 'Beží… lokálny model číta minúty na stranu; stav sa obnovuje každých 15 s.', 'Running… the local model takes minutes per page; status refreshes every 15 s.', 'curated-ops-note'));
@@ -8143,7 +8219,7 @@
         results.forEach(function (r) {
           var tr = coEl('tr');
           tr.appendChild(coEl('td', r.document_id + ' ' + (r.filename || names[r.document_id] || '')));
-          tr.appendChild(coEl('td', r.result || '—'));
+          tr.appendChild(coEl('td', r.result || '–'));
           ['confirmed', 'date_unconfirmed', 'unconfirmed', 'candidates', 'seconds'].forEach(function (k) { tr.appendChild(coEl('td', rrCell(r[k]), 'rr-num')); });
           tr.appendChild(coEl('td', r.error || (r.lost_count ? ('lost ' + r.lost_count) : '')));
           t.appendChild(tr);
@@ -8254,7 +8330,7 @@
       var keysOn = !!(keysCard && !keysCard.hidden);
       document.getElementById('share-key-note').hidden = !keysOn;
       document.getElementById('share-token-box').hidden = keysOn;
-      renderShareConnected();  // #1172: "Connected ✓ (Claude.ai, 4. 12.)" per client
+      renderShareConnected();  // #1172: "Connected (Claude.ai, 4. 12.)" per client
       // #1645 U-002: ChatGPT is "coming soon"; name the chat only when it is on
       var withChat = chatEnabled || DEMO;
       var soon = document.getElementById('share-chatgpt-soon');
@@ -8272,7 +8348,7 @@
       var text = document.getElementById(elementId).textContent;
       navigator.clipboard.writeText(text).then(function() {
         // Brief visual feedback
-        var btn = document.getElementById(elementId).parentNode.querySelector('.copy-btn');
+        var btn = document.getElementById(elementId).parentNode.querySelector('.btn');
         if (btn) {
           setI18n(btn, 'Skopírované', 'Copied');
           setTimeout(function() { setI18n(btn, 'Kopírovať', 'Copy'); }, 1500);
@@ -8660,25 +8736,28 @@
       if ((ex.instructions || []).length) li.appendChild(exerciseList('instructions', 'Pokyny', 'Instructions', ex.instructions, ex.instructions_en));
       if ((ex.mistakes || []).length) li.appendChild(exerciseList('mistakes', 'Chyby, ktorým sa vyhnúť', 'Mistakes to avoid', ex.mistakes, ex.mistakes_en));
 
+      var sources = document.createElement('div');
+      sources.className = 'exercise-sources';
       var actions = document.createElement('div');
       actions.className = 'exercise-actions';
       var chip = exerciseSourceChip(ex);
-      if (chip) actions.appendChild(chip);
+      if (chip) sources.appendChild(chip);
       (ex.videos || []).forEach(function (v) {
         var c = exerciseLinkChip(v, 'Video', 'Video');
         if (!c) return;
-        actions.appendChild(c);
+        sources.appendChild(c);
         if (!isAdminMode) {
           var un = exerciseButton('Odpojiť', 'Unlink', 'unlinkExerciseVideo|' + String(ex.id) + '|' + String(v.document_id));
-          un.classList.add('exercise-unlink');
-          actions.appendChild(un);
+          un.className = 'text-link exercise-unlink';
+          sources.appendChild(un);
         }
       });
       (ex.transcripts || []).forEach(function (t) {
         if ((ex.source_ref || {}).document_id === t.document_id) return;  // already the source chip
         var c = exerciseLinkChip(t, 'Prepis', 'Transcript');
-        if (c) actions.appendChild(c);
+        if (c) sources.appendChild(c);
       });
+      if (sources.firstChild) li.appendChild(sources);
       if (exerciseSpeechSupported()) {
         var speaking = exerciseSpeaking === ex.id;
         var read = speaking ? exerciseButton('Zastaviť', 'Stop', 'speakExercise|' + String(ex.id) + '|@this')
@@ -9228,14 +9307,14 @@
       if (item.changed_since_last_import) li.appendChild(geneticsBadge('changed', 'Zmenené', 'Changed'));
       var dates = document.createElement('span');
       dates.className = 'genetics-dates';
-      var first = fmtDate(item.first_seen);
-      var last = fmtDate(item.last_seen);
+      var first = dayBoth(item.first_seen);
+      var last = dayBoth(item.last_seen);
       if (item.missing_in_last_import) {
-        setI18n(dates, 'naposledy v správe z ' + last + ', v novšej chýba', 'last in the report of ' + last + ', missing in a newer one');
-      } else if (first === last) {
-        setI18n(dates, 'v správe od ' + first, 'in the report since ' + first);
+        setI18n(dates, 'naposledy v správe z ' + last[0] + ', v novšej chýba', 'last in the report of ' + last[1] + ', missing in a newer one');
+      } else if (first[0] === last[0]) {
+        setI18n(dates, 'v správe od ' + first[0], 'in the report since ' + first[1]);
       } else {
-        setI18n(dates, 'od ' + first + ', naposledy ' + last, 'since ' + first + ', last ' + last);
+        setI18n(dates, 'od ' + first[0] + ', naposledy ' + last[0], 'since ' + first[1] + ', last ' + last[1]);
       }
       li.appendChild(dates);
       return li;
@@ -9282,6 +9361,10 @@
         count.className = 'genetics-count';
         count.textContent = '(' + list.length + ')';
         toggle.appendChild(count);
+        var chevron = document.createElement('span');
+        chevron.className = 'chevron';
+        chevron.setAttribute('aria-hidden', 'true');
+        toggle.appendChild(chevron);
         group.appendChild(toggle);
         var ul = document.createElement('ul');
         ul.className = 'genetics-list';
@@ -9367,9 +9450,9 @@
         var meta = document.createElement('span');
         meta.className = 'artifacts-meta';
         var client = ARTIFACT_CLIENT_TEXT[a.client_kind] || ARTIFACT_CLIENT_TEXT.other;
-        var day = fmtDate(a.last_version_at || a.updated_at);
+        var day = dayBoth(a.last_version_at || a.updated_at);
         var v = String(a.version || 1);
-        setI18n(meta, client[0] + ', verzia ' + v + ', ' + day, client[1] + ', version ' + v + ', ' + day);
+        setI18n(meta, client[0] + ', verzia ' + v + ', ' + day[0], client[1] + ', version ' + v + ', ' + day[1]);
         li.appendChild(meta);
         if (!isAdminMode && a.status === 'active') {
           var btn = document.createElement('button');
@@ -9579,7 +9662,7 @@
     /** The patient's videos in the document list, newest first (#1353 manual links). */
     function exerciseVideoDocs() {
       return (docsData || []).filter(function (d) { return d && d.category === 'video' && /^\d+$/.test(String(d.id)); })
-        .slice().sort(function (a, b) { return String(b.document_date || '').localeCompare(String(a.document_date || '')); });
+        .slice().sort(function (a, b) { return String(b.date || '').localeCompare(String(a.date || '')); });
     }
 
     function exerciseLinkForm(ex) {
@@ -9598,7 +9681,7 @@
         if (linked[String(d.id)]) return;
         var o = document.createElement('option');
         o.value = String(d.id);
-        o.textContent = (d.document_date || '') + ', ' + String(d.filename || '').slice(0, 60);
+        o.textContent = fmtDate(d.date) + ', ' + String(loc(d, 'filename') || '').slice(0, 60);
         sel.appendChild(o);
       });
       label.appendChild(sel);
@@ -10313,7 +10396,7 @@
       clearEl(tbody);
       var tr = document.createElement('tr');
       var td = document.createElement('td');
-      td.setAttribute('colspan', '8');
+      td.setAttribute('colspan', '7');
       td.className = 'table-empty';
       setI18n(td, sk, en);
       tr.appendChild(td);
@@ -10391,14 +10474,22 @@
       });
     }
 
+    /** What a filed document is: its category; null while only a file name is known. */
+    function docWhat(d) {
+      return d.category && !d.inbox && d.is_standard_name !== false ? CATEGORY_TEXT[d.category] || null : null;
+    }
+
+    /** Its institution and date; the date never breaks in the middle. */
+    function docWhere(d) {
+      return [loc(d, 'institution'), d.date ? fmtDate(d.date).replace(/ /g, '\u00a0') : '']
+        .filter(function (x) { return x && x !== '–'; }).join(', ');
+    }
+
     function buildDocRow(d) {
       var tr = document.createElement('tr');
       tr.className = 'doc-row';
-      tr.tabIndex = 0;
-      tr.setAttribute('role', 'button');
-      tr.setAttribute('aria-haspopup', 'dialog');
 
-      // #948: the preview opens the quick look; the rest of the row opens the detail
+      // #948: the preview; a mouse shortcut to what the file name opens
       var tdThumb = document.createElement('td');
       tdThumb.className = 'col-thumb';
       var thumbBtn = document.createElement('button');
@@ -10406,6 +10497,7 @@
       thumbBtn.className = 'thumb-btn';
       thumbBtn.setAttribute('data-doc-id', String(d.id));
       thumbBtn.setAttribute('aria-haspopup', 'dialog');
+      thumbBtn.tabIndex = -1;  // the name next to it is the one stop for the keyboard
       thumbBtn.appendChild(buildThumb(d));
       var thumbLabel = document.createElement('span');
       thumbLabel.className = 'sr-only';
@@ -10414,33 +10506,44 @@
       tdThumb.appendChild(thumbBtn);
       tr.appendChild(tdThumb);
 
-      var tdToggle = document.createElement('td');
-      tdToggle.className = 'col-toggle';
-      var chev = document.createElement('span');
-      chev.className = 'row-chevron';
-      chev.setAttribute('aria-hidden', 'true');
-      tdToggle.appendChild(chev);
-      tr.appendChild(tdToggle);
-
       var name = loc(d, 'filename');
       var tdFn = document.createElement('td');
       tdFn.className = 'filename';
-      tdFn.appendChild(filenameText(name, 'filename-text'));
-      tdFn.title = name;
+      var openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'row-open';
+      openBtn.setAttribute('data-doc-id', String(d.id));
+      openBtn.setAttribute('aria-haspopup', 'dialog');
+      openBtn.appendChild(filenameText(name, 'filename-text'));
+      // on a phone a standard name does not fit: say what the document is and
+      // its date, like the grid card (the CSS shows one of the two)
+      var cat = docWhat(d);
+      if (cat) {
+        openBtn.classList.add('has-what');
+        var what = setI18n(document.createElement('span'), cat[0], cat[1]);
+        what.className = 'row-what';
+        openBtn.appendChild(what);
+        var where = document.createElement('span');
+        where.className = 'row-where';
+        where.textContent = d.date ? fmtDate(d.date).replace(/ /g, '\u00a0') : '';
+        openBtn.appendChild(where);
+      }
+      tdFn.appendChild(openBtn);
       tr.appendChild(tdFn);
 
       var tdCat = document.createElement('td');
+      tdCat.className = 'col-cat';
       if (d.category) tdCat.appendChild(categoryBadge(d.category));
-      else tdCat.textContent = '–';  // an inbox file is not classified yet
+      else tdCat.appendChild(noCategoryMark());  // an inbox file is not classified yet
       tr.appendChild(tdCat);
 
       var tdInst = document.createElement('td');
-      tdInst.className = 'cell-inst';
+      tdInst.className = 'col-inst cell-inst';
       tdInst.textContent = loc(d, 'institution') || '–';
       tr.appendChild(tdInst);
 
       var tdDate = document.createElement('td');
-      tdDate.className = 'cell-date';
+      tdDate.className = 'col-date cell-date';
       tdDate.textContent = fmtDate(d.date);
       tr.appendChild(tdDate);
 
@@ -10462,11 +10565,8 @@
 
       // #1645 U-068: one component for one thing: a row opens the quick look
       // (the page beside its detail), like its preview and the grid card
-      tr.addEventListener('click', function() { openQuickLook(d.id, tr); });
-      tr.addEventListener('keydown', function(e) {
-        if (e.target !== tr) return;
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openQuickLook(d.id, tr); }
-      });
+      // (a click on the name bubbles here; the keyboard uses the name button)
+      tr.addEventListener('click', function() { openQuickLook(d.id, openBtn); });
       return tr;
     }
 
@@ -10558,34 +10658,34 @@
         li.appendChild(mark);
         var body = document.createElement('span');
         body.appendChild(setI18n(document.createElement('strong'), title[0], title[1]));
-        body.appendChild(document.createTextNode(' '));
+        body.appendChild(document.createTextNode(text[0] ? ': ' : ''));
         body.appendChild(setI18n(document.createElement('span'), text[0], text[1]));
         li.appendChild(body);
         list.appendChild(li);
       }
 
-      var up = doc.uploaded_at ? fmtDate(doc.uploaded_at) : '';
+      var up = doc.uploaded_at ? dayBoth(doc.uploaded_at) : null;
       add(true, ['Nahratý', 'Uploaded'],
-        up ? ['– Zdravomat o dokumente vie od ' + up + '.', '– Oncofiles has known the document since ' + up + '.']
-           : ['– Zdravomat o dokumente vie.', '– Oncofiles knows the document.']);
+        up ? ['Zdravomat o dokumente vie od ' + up[0] + '.', 'Oncofiles has known the document since ' + up[1] + '.']
+           : ['Zdravomat o dokumente vie.', 'Oncofiles knows the document.']);
       add(!!steps.extracted, STEP_TEXT.extracted,
         steps.extracted
-          ? (pages ? ['– text je prečítaný (strán: ' + pages + ').', '– the text has been read (pages: ' + pages + ').'] : ['– pri tomto type súboru sa text nečíta.', '– no text is read for this file type.'])
-          : ['– čaká, kým text prečíta model na našom serveri.', '– waiting for the model on our server to read the text.']);
+          ? (pages ? ['text je prečítaný (strán: ' + pages + ').', 'the text has been read (pages: ' + pages + ').'] : ['pri tomto type súboru sa text nečíta.', 'no text is read for this file type.'])
+          : ['čaká, kým text prečíta model na našom serveri.', 'waiting for the model on our server to read the text.']);
       add(!!steps.named, STEP_TEXT.named,
-        steps.named ? ['– názov súboru zodpovedá štandardu.', '– the file name follows the standard.']
-                    : ['– súbor ešte nemá štandardný názov.', '– the file does not have the standard name yet.']);
+        steps.named ? ['názov súboru zodpovedá štandardu.', 'the file name follows the standard.']
+                    : ['súbor ešte nemá štandardný názov.', 'the file does not have the standard name yet.']);
       add(!!steps.filed, STEP_TEXT.filed,
-        steps.filed ? ['– je v priečinku pacienta na Google Drive.', '– it sits in the patient folder on Google Drive.']
-                    : ['– ešte nie je zaradený v priečinku na Google Drive.', '– it is not filed in the Google Drive folder yet.']);
+        steps.filed ? ['je v priečinku pacienta na Google Drive.', 'it sits in the patient folder on Google Drive.']
+                    : ['ešte nie je zaradený v priečinku na Google Drive.', 'it is not filed in the Google Drive folder yet.']);
       if (doc.stage === 'attention') {
         var help = attentionHelp(doc);
         add(false, ATTENTION_TEXT[doc.attention_reason] || STAGE_TEXT.attention,
-          help ? ['– ' + help[0], '– ' + help[1]] : ['', ''], 'final attention');
+          help ? help : ['', ''], 'final attention');
       } else {
         add(doc.stage === 'ready', STAGE_TEXT.ready,
-          doc.stage === 'ready' ? ['– dokument je spracovaný a váš AI asistent v ňom vie hľadať.', '– the document is processed and your AI assistant can search it.']
-                                : ['– bude po dokončení krokov vyššie.', '– once the steps above are done.'], 'final');
+          doc.stage === 'ready' ? ['dokument je spracovaný a váš AI asistent v ňom vie hľadať.', 'the document is processed and your AI assistant can search it.']
+                                : ['bude po dokončení krokov vyššie.', 'once the steps above are done.'], 'final');
       }
       box.appendChild(list);
       return box;
@@ -10921,110 +11021,32 @@
         metaSection.appendChild(row);
       }
 
-      // Category badge
-      var catBadge = document.createElement('span');
-      catBadge.className = 'category-badge';
-      var catText = CATEGORY_TEXT[data.category] || CATEGORY_TEXT.other;
-      setI18n(catBadge, catText[0], catText[1]);
-      addMetaRow('Kateg\u00f3ria', 'Category', catBadge);
+      /** A row of names as plain text; `name` reads one entry. */
+      function addMetaList(labelSk, labelEn, items, name) {
+        if (!Array.isArray(items) || !items.length) return;
+        addMetaRow(labelSk, labelEn, items.map(function (x) {
+          return typeof x === 'string' ? x : ((name && name(x)) || x.name || JSON.stringify(x));
+        }).join(', '));
+      }
 
-      addMetaRow('D\u00e1tum dokumentu', 'Document date', fmtDate(data.document_date));
-      addMetaRow('In\u0161tit\u00facia', 'Institution', loc(data, 'institution') || '\u2013');
-      addMetaRow('S\u00fabor', 'File', loc(data, 'filename') || '\u2013');
-
-      // Handwritten badge
+      // The category, the date and the file name are in the header above.
+      if (loc(data, 'institution')) addMetaRow('Inštitúcia', 'Institution', loc(data, 'institution'));
       var sm = data.structured_metadata || {};
       if (sm.handwritten) {
-        var hwBadge = document.createElement('span');
-        hwBadge.className = 'handwritten-badge';
-        var hwSpan = document.createElement('span');
-        hwSpan.setAttribute('data-sk', 'Ru\u010dne p\u00edsan\u00e9');
-        hwSpan.setAttribute('data-en', 'Handwritten');
-        hwSpan.textContent = 'Handwritten';
-        hwBadge.appendChild(hwSpan);
-        addMetaRow('Form\u00e1t', 'Format', hwBadge);
+        addMetaRow('Formát', 'Format', setI18n(document.createElement('span'), 'Ručne písané', 'Handwritten'));
       }
-
-      // AI Summary
-      if (data.ai_summary) {
-        addMetaRow('Zhrnutie', 'Summary', loc(data, 'ai_summary'));
-      }
-
-      // Plain summary
+      if (data.ai_summary) addMetaRow('Zhrnutie', 'Summary', loc(data, 'ai_summary'));
       if (sm.plain_summary) {
-        var summaryText = dashLang === 'sk' && sm.plain_summary_sk ? sm.plain_summary_sk : sm.plain_summary;
-        addMetaRow('Zhrnutie', 'Summary', summaryText);
+        addMetaRow('Zhrnutie', 'Summary', dashLang === 'sk' && sm.plain_summary_sk ? sm.plain_summary_sk : sm.plain_summary);
       }
-
-      // Providers
-      if (sm.providers && sm.providers.length > 0) {
-        var provTags = document.createElement('span');
-        provTags.className = 'doc-meta-tags';
-        sm.providers.forEach(function(p) {
-          var tag = document.createElement('span');
-          tag.className = 'doc-meta-tag';
-          tag.textContent = typeof p === 'string' ? p : (p.name || JSON.stringify(p));
-          provTags.appendChild(tag);
-        });
-        addMetaRow('Poskytovatelia', 'Providers', provTags);
-      }
-
-      // Doctors
-      if (sm.doctors && sm.doctors.length > 0) {
-        var docTags = document.createElement('span');
-        docTags.className = 'doc-meta-tags';
-        sm.doctors.forEach(function(dr) {
-          var tag = document.createElement('span');
-          tag.className = 'doc-meta-tag';
-          tag.textContent = typeof dr === 'string' ? dr : (dr.name || JSON.stringify(dr));
-          docTags.appendChild(tag);
-        });
-        addMetaRow('Lek\u00e1ri', 'Doctors', docTags);
-      }
-
-      // Diagnoses
-      if (sm.diagnoses && sm.diagnoses.length > 0) {
-        var diagTags = document.createElement('span');
-        diagTags.className = 'doc-meta-tags';
-        sm.diagnoses.forEach(function(dx) {
-          var tag = document.createElement('span');
-          tag.className = 'doc-meta-tag';
-          tag.textContent = typeof dx === 'string' ? dx : (dx.code ? dx.code + (dx.name ? ': ' + dx.name : '') : JSON.stringify(dx));
-          diagTags.appendChild(tag);
-        });
-        addMetaRow('Diagn\u00f3zy', 'Diagnoses', diagTags);
-      }
-
-      // Medications
-      if (sm.medications && sm.medications.length > 0) {
-        var medTags = document.createElement('span');
-        medTags.className = 'doc-meta-tags';
-        sm.medications.forEach(function(m) {
-          var tag = document.createElement('span');
-          tag.className = 'doc-meta-tag';
-          tag.textContent = typeof m === 'string' ? m : (m.name || JSON.stringify(m));
-          medTags.appendChild(tag);
-        });
-        addMetaRow('Lieky', 'Medications', medTags);
-      }
-
-      // Findings
-      if (sm.findings && sm.findings.length > 0) {
-        addMetaRow('N\u00e1lezy', 'Findings', sm.findings.join(', '));
-      }
-
-      // Tags
-      if (data.ai_tags && data.ai_tags.length > 0) {
-        var tagContainer = document.createElement('span');
-        tagContainer.className = 'doc-meta-tags';
-        data.ai_tags.forEach(function(t) {
-          var tag = document.createElement('span');
-          tag.className = 'doc-meta-tag';
-          tag.textContent = t;
-          tagContainer.appendChild(tag);
-        });
-        addMetaRow('\u0160t\u00edtky', 'Tags', tagContainer);
-      }
+      addMetaList('Poskytovatelia', 'Providers', sm.providers);
+      addMetaList('Lekári', 'Doctors', sm.doctors);
+      addMetaList('Diagnózy', 'Diagnoses', sm.diagnoses, function (dx) {
+        return dx.code ? dx.code + (dx.name ? ': ' + dx.name : '') : '';
+      });
+      addMetaList('Lieky', 'Medications', sm.medications);
+      addMetaList('Nálezy', 'Findings', sm.findings);
+      addMetaList('Štítky', 'Tags', data.ai_tags);
 
       right.appendChild(metaSection);
       panel.appendChild(right);
@@ -11455,7 +11477,7 @@
       // the second line where and when; the file name only for inbox and
       // unnamed files (and in the detail). The description part of a standard
       // name tells two documents of one category and day apart (tooltip).
-      var cat = d.category && !d.inbox && d.is_standard_name !== false ? CATEGORY_TEXT[d.category] : null;
+      var cat = docWhat(d);
       var description = loc(d, 'description');
       card.title = cat ? cat[dashLang === 'sk' ? 0 : 1] + (description ? ': ' + description : '') : name;
 
@@ -11475,10 +11497,9 @@
       }
       var meta = document.createElement('span');
       meta.className = 'doc-card-meta';
-      var where = [loc(d, 'institution'), d.date ? fmtDate(d.date) : ''].filter(function (x) { return x && x !== '–'; });
       var date = document.createElement('span');
       date.className = 'doc-card-date';
-      date.textContent = where.join(', ');
+      date.textContent = docWhere(d);
       meta.appendChild(date);
       body.appendChild(meta);
       var foot = document.createElement('span');
@@ -11530,7 +11551,8 @@
       date.className = 'ql-date';
       date.textContent = fmtDate(d.date);
       meta.appendChild(date);
-      meta.appendChild(stageChip(d));
+      // a ready document says so in its detail; anything else already here
+      if (d.stage !== 'ready') meta.appendChild(stageChip(d));
       var list = docListView().sorted;
       var idx = indexOfDoc(list, d.id);
       document.getElementById('ql-pos').textContent = idx >= 0 ? (idx + 1) + ' / ' + list.length : '';
@@ -11579,7 +11601,7 @@
       clearEl(host);
       var loading = document.createElement('div');
       loading.className = 'doc-detail-loading';
-      loading.appendChild(setI18n(document.createElement('span'), 'Načítavam detail…', 'Loading detail…'));
+      loading.appendChild(skeletonLines(4, 'Načítavam detail…', 'Loading detail…'));
       host.appendChild(loading);
       var id = d.id;
       function failed() {
@@ -11619,7 +11641,7 @@
       lockPageScroll(false);
       // Focus goes back where the person was: the tile or card of the document
       // shown last (the opener itself unless they moved on with the arrows).
-      var sel = docView === 'grid' ? '#doc-grid .doc-card' : '#doc-tbody .thumb-btn';
+      var sel = docView === 'grid' ? '#doc-grid .doc-card' : '#doc-tbody .row-open';
       var target = findById(sel, 'data-doc-id', lastId);
       if (!target && opener && opener.isConnected) target = opener;
       if (target) target.focus();
@@ -11718,7 +11740,7 @@
       var byKey = {};
       var laterRun = false;
       function add(ev, kind, n) {
-        var key = String(ev.at || '').slice(0, 10) + ':' + kind;
+        var key = fmtDate(ev.at, 'en') + ':' + kind;  // the day as it is shown
         if (byKey[key]) { byKey[key].n += n; return; }
         byKey[key] = { at: ev.at, kind: kind, n: n };
         rows.push(byKey[key]);
@@ -11913,6 +11935,14 @@
         if (t.cadence === 'daily') return ['denne o ' + skT, 'daily at ' + enT];
         return [next.toLocaleDateString('sk-SK', { weekday: 'long' }) + ' o ' + skT,
                 next.toLocaleDateString('en-GB', { weekday: 'long' }) + ' at ' + enT];
+      }
+      // a fixed daily slot comes as UTC text: show the viewer's local time
+      var utc = /^daily (\d{2}):(\d{2}) UTC$/.exec(t.text || '');
+      if (utc) {
+        var slot = new Date();
+        slot.setUTCHours(Number(utc[1]), Number(utc[2]), 0, 0);
+        var at = timeBoth(slot.toISOString()).map(function (s) { return s.split(', ')[1]; });
+        return ['denne o ' + at[0], 'daily at ' + at[1]];
       }
       return [t.text || '', t.text || ''];
     }
@@ -12156,7 +12186,6 @@
     function llmUsagePills(attr, value) {
       document.querySelectorAll('[' + attr + ']').forEach(function (b) {
         var on = b.getAttribute(attr) === String(value);
-        b.classList.toggle('active', on);
         b.setAttribute('aria-pressed', on ? 'true' : 'false');
       });
     }
@@ -12199,12 +12228,12 @@
       var t = data.totals || {};
       var tok = (t.prompt_tokens || 0) + (t.completion_tokens || 0);
       setI18n(totalsEl,
-        'Posledných ' + data.days + ' dní (' + data.since + ' – ' + data.until + '): ' +
+        'Posledných ' + data.days + ' dní (' + dayBoth(data.since)[0] + ' – ' + dayBoth(data.until)[0] + '): ' +
           fmtCount(t.calls) + ' volaní, ' + fmtCount(tok) + ' tokenov (vstup ' +
           fmtCount(t.prompt_tokens) + ', výstup ' + fmtCount(t.completion_tokens) +
           ', z toho uvažovanie ' + fmtCount(t.reasoning_tokens) + '), ' +
           Math.round(t.model_seconds || 0) + ' s modelu.',
-        'Last ' + data.days + ' days (' + data.since + ' – ' + data.until + '): ' +
+        'Last ' + data.days + ' days (' + dayBoth(data.since)[1] + ' – ' + dayBoth(data.until)[1] + '): ' +
           fmtCount(t.calls) + ' calls, ' + fmtCount(tok) + ' tokens (input ' +
           fmtCount(t.prompt_tokens) + ', output ' + fmtCount(t.completion_tokens) +
           ', of it reasoning ' + fmtCount(t.reasoning_tokens) + '), ' +
@@ -12224,6 +12253,7 @@
       }
       renderLlmUsageChart(chart, data);
       clearEl(tables);
+      if (!t.calls) return;  // the chart already says that there are no calls
       renderLlmUsageTable(tables, data.by_model || [], 'model_alias', 'model', ['Model', 'Model']);
       renderLlmUsageTable(tables, data.by_caller || [], 'caller_code', 'caller', ['Úloha', 'Job']);
       renderLlmUsageTable(tables, data.by_patient || [], null, 'patient', ['Pacient', 'Patient']);
@@ -12294,8 +12324,7 @@
     }
 
     function renderLlmUsageTable(parent, rows, keyField, group, title) {
-      var head = document.createElement('div');
-      head.className = 'section-label';
+      var head = document.createElement('h3');
       setI18n(head, title[0], title[1]);
       parent.appendChild(head);
       if (!rows.length) {
@@ -12366,9 +12395,9 @@
 
     // ── Event Listeners ──────────────────────────────────────────────────
 
-    document.querySelectorAll('th[data-sort]').forEach(function(th) {
-      th.addEventListener('click', function() {
-        var col = th.dataset.sort;
+    document.querySelectorAll('.sort-btn').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        var col = btn.dataset.sort;
         // the same column flips; a new one opens dates newest first, text A to Z
         setSort(col, sortCol === col ? !sortAsc : defaultSortAsc(col));
       });
@@ -12380,6 +12409,7 @@
     document.addEventListener('keydown', function(e) {
       if (e.key !== 'Escape') return;
       if (quickLook.id !== null) { closeQuickLook(); return; }
+      if (closeRowMenus(true)) return;
       if (openDialogId === 'share-overlay') { hideShareModal(); return; }
       if (openDialogId === 'bug-overlay') { closeBugReport(); return; }
       if (openDialogId) return;
