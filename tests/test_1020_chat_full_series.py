@@ -260,7 +260,8 @@ async def test_citations_carry_the_category_label_and_date(seeded, db, monkeypat
 
 def test_doc_label_rules():
     own = router.name_tokens("Alma Vzorová")
-    assert core.doc_label({"category": "report"}, own)[1] == "Medical reports"
+    # #1645 U-036: the per-document (singular) label
+    assert core.doc_label({"category": "report"}, own)[1] == "Medical report"
     assert core.doc_label({"category": None, "title": "Kontrola po cykle"}, own) == (
         "Kontrola po cykle", "Kontrola po cykle")  # fmt: skip
     # a title with the patient's name or a file name is never shown

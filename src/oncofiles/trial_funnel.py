@@ -57,7 +57,6 @@ from statistics import median
 
 logger = logging.getLogger(__name__)
 
-DASHBOARD_URL = "https://oncofiles.com/dashboard"
 READY_MAILS_PER_HOUR = 20
 READY_RETRY_S = 3600
 END_MAILS_PER_HOUR = 20
@@ -91,27 +90,33 @@ def _now_iso() -> str:
 
 def ready_text(done: int, lang: str = "sk") -> tuple[str, str]:
     """(subject, body) of the ready e-mail in ONE language: one count and the
-    dashboard link."""
-    from oncofiles import mail_text
+    dashboard link of that language (``site_lang.mail_dashboard_url``)."""
+    from oncofiles import mail_text, site_lang
 
     lang = mail_text.mail_lang(lang)
+    url = site_lang.mail_dashboard_url(lang)
+    documents = mail_text.count_phrase(lang, done, mail_text.DOCUMENTS)
     if lang == "sk":
         subject = "Vaše dokumenty sú pripravené"
         lines = [
             "Dobrý deň,",
             "",
-            f"prečítali sme dokumenty, ktoré ste poslali. Pripravené: {done}.",
+            f"prečítali sme {documents}, " + ("ktorý" if done == 1 else "ktoré") + " ste poslali.",
             "",
-            "Prihláste sa cez Google adresou, z ktorej ste ich poslali: " + DASHBOARD_URL,
+            "Prihláste sa cez Google adresou, z ktorej ste ich poslali: " + url,
+            "",
+            "Hodnoty so zdrojovou stranou pribudnú, keď si pripojíte vlastný Google Drive.",
         ]
     else:
         subject = "Your documents are ready"
         lines = [
             "Hello,",
             "",
-            f"we have read the documents you sent. Ready: {done}.",
+            f"We have read the {documents} you sent.",
             "",
-            "Sign in with Google with the address you sent them from: " + DASHBOARD_URL,
+            "Sign in with Google with the address you sent them from: " + url,
+            "",
+            "Values with their source page appear once you connect your own Google Drive.",
         ]
     return subject, mail_text.assemble(lang, lines)
 
@@ -186,23 +191,24 @@ async def send_due_ready_mails(db) -> int:
 
 def end_text(lang: str = "sk") -> tuple[str, str]:
     """(subject, body) of the end-of-trial e-mail in ONE language: fixed text
-    and one plain link."""
-    from oncofiles import mail_text
+    and one plain link of that language."""
+    from oncofiles import mail_text, site_lang
 
     lang = mail_text.mail_lang(lang)
+    url = site_lang.mail_dashboard_url(lang)
     if lang == "sk":
-        subject = "Skúšobná doba sa skončila"
+        subject = "Skúšobné obdobie sa skončilo"
         lines = [
             "Dobrý deň,",
             "",
-            "30-dňová skúšobná doba Zdravomatu sa skončila. Nové dokumenty už neprijímame "
+            "30-dňové skúšobné obdobie Zdravomatu sa skončilo. Nové dokumenty už neprijímame "
             "ani nespracúvame. Dokumenty, ktoré ste poslali, si môžete naďalej prezerať a "
             "stiahnuť. Nič sa nemaže automaticky.",
             "",
             "Máte tri možnosti:",
             "",
             "1. Pripojte vlastný Google Drive: dokumenty sa presunú doň a môžete pokračovať. "
-            "Prihláste sa cez Google adresou, z ktorej ste ich poslali: " + DASHBOARD_URL,
+            "Prihláste sa cez Google adresou, z ktorej ste ich poslali: " + url,
             "2. Stiahnite si svoje údaje: po prihlásení tlačidlo „Stiahnuť všetky údaje (ZIP)“.",
             "3. Požiadajte o vymazanie: odpovedzte na tento e-mail. Žiadosť vybavíme do 30 dní.",
         ]
@@ -211,14 +217,14 @@ def end_text(lang: str = "sk") -> tuple[str, str]:
         lines = [
             "Hello,",
             "",
-            "your 30-day Oncofiles trial has ended. New documents are no longer accepted "
+            "Your 30-day Oncofiles trial has ended. New documents are no longer accepted "
             "or processed. You can still view and download the documents you sent. Nothing "
             "is deleted automatically.",
             "",
             "You have three options:",
             "",
             "1. Connect your own Google Drive: the documents move there and you can carry on. "
-            "Sign in with Google with the address you sent them from: " + DASHBOARD_URL,
+            "Sign in with Google with the address you sent them from: " + url,
             '2. Download your data: after signing in, the "Download all data (ZIP)" button.',
             "3. Ask for deletion: reply to this e-mail. We handle the request within 30 days.",
         ]

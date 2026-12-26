@@ -141,7 +141,8 @@ ORIGINAL_SK_EN = {
     ),
     # #1063: the "N more" line of a trimmed document list (a template)
     "MORE_ROWS": (
-        "Ďalšie dokumenty: {n}. Všetky sú v prehľade Oncofiles: {url}",
+        # #1645 U-108: the Slovak line names Zdravomat (the brand of Slovak pages)
+        "Ďalšie dokumenty: {n}. Všetky sú v Zdravomate: {url}",
         "More documents: {n}. All of them are in the Oncofiles dashboard: {url}",
     ),
     "ERRORS.model_busy": (

@@ -157,7 +157,6 @@ PURGE_MAX_ITEMS = 200
 PURGE_APPROVED_AFTER_DAYS = 7
 
 LINK_BASE = "https://oncofiles.com/q/"
-DASHBOARD_URL = "https://oncofiles.com/dashboard"
 # mailer kind and Brevo `X-Mailin-Tag` of the notification (exclude it
 # from click tracking in Brevo's settings; see notify_due)
 QUARANTINE_MAIL_TAG = "inbound_quarantine"
@@ -594,11 +593,15 @@ def notice_text(entries: list[dict], more: int, lang: str = "en") -> tuple[str, 
     anything else English; #1262): sender address as plain text, counts, types
     and sizes, the two links per item. Never a patient name, a file name, the
     mail's subject or any text of the mail."""
-    from oncofiles import mail_text
+    from oncofiles import mail_text, site_lang
 
     lang = mail_text.mail_lang(lang)
     sk = lang == "sk"
+    dashboard = site_lang.mail_dashboard_url(lang)
     several = more > 0 or sum(int(e["count"]) for e in entries) > 1
+    # U-145: the general "do you know the sender" line only when some item is
+    # not a forged claim of the caregiver's own address (which they know)
+    general = any(e["reason"] != "auth_failed" for e in entries) or more > 0
     if sk:
         subject = (
             "Prílohy čakajú na vaše schválenie" if several else "Príloha čaká na vaše schválenie"
@@ -606,9 +609,11 @@ def notice_text(entries: list[dict], more: int, lang: str = "en") -> tuple[str, 
         lines = [
             "Dobrý deň,",
             "",
-            "niekto poslal prílohy na adresu pre dokumenty vo vašom Zdravomate.",
-            "Kým ich neschválite, nič sa s nimi nedeje.",
+            "niekto poslal prílohy na vašu adresu pre dokumenty v Zdravomate.",
+            "Kým nerozhodnete, nič sa s nimi nedeje.",
         ]
+        if general:
+            lines.append("Ak odosielateľa nepoznáte, prílohy odmietnite.")
     else:
         subject = (
             "Attachments are waiting for your approval"
@@ -618,9 +623,11 @@ def notice_text(entries: list[dict], more: int, lang: str = "en") -> tuple[str, 
         lines = [
             "Hello,",
             "",
-            "someone sent attachments to the document address of your Oncofiles.",
-            "Nothing happens to them until you approve them.",
+            "Someone sent attachments to your document address at Oncofiles.",
+            "Nothing happens to them until you decide.",
         ]
+        if general:
+            lines.append("If you do not know the sender, reject the attachments.")
     for e in entries:
         types = ", ".join(f"{t} {human_size(s)}" for t, s in e["files"])
         who = sender_display(e["sender"], lang)
@@ -640,7 +647,7 @@ def notice_text(entries: list[dict], more: int, lang: str = "en") -> tuple[str, 
                     "POZOR: správa sa tvári, že je od vás, ale váš poskytovateľ pošty ju "
                     "nepodpísal.",
                     "Ak ste ju neposlali vy, odmietnite ju. Schváliť sa dá len po prihlásení: "
-                    + DASHBOARD_URL,
+                    + dashboard,
                     f"Odmietnuť: {e['reject']}",
                 ]
             else:
@@ -648,7 +655,7 @@ def notice_text(entries: list[dict], more: int, lang: str = "en") -> tuple[str, 
                     "WARNING: this mail claims to be from you, but it is not signed by your "
                     "mail provider.",
                     "If you did not send it, reject it. Approving is possible only after "
-                    "signing in: " + DASHBOARD_URL,
+                    "signing in: " + dashboard,
                     f"Reject: {e['reject']}",
                 ]
             continue
@@ -659,24 +666,24 @@ def notice_text(entries: list[dict], more: int, lang: str = "en") -> tuple[str, 
     if more:
         lines += [
             "",
-            f"Ďalšie čakajúce prílohy na schválenie: {more} (v Zdravomate)."
+            f"Ďalšie prílohy čakajúce na schválenie: {more} (v Zdravomate)."
             if sk
-            else f"More attachments waiting for approval: {more} (in Oncofiles).",
+            else f"More attachments waiting for approval: {more} (in the dashboard).",
         ]
     within = mail_text.count_phrase(lang, EXPIRE_AFTER_DAYS, _DAYS_WITHIN)
     kept = mail_text.count_phrase(lang, TRASH_DAYS, _DAYS_FOR)
     if sk:
         lines += [
             "",
-            "Ak odosielateľa nepoznáte, prílohy odmietnite. Rozhodnúť sa dá do "
-            f"{within}, cez odkazy alebo po prihlásení: " + DASHBOARD_URL,
+            # B5: the action links are on oncofiles.com, named once
+            "Odkazy vedú na oncofiles.com " + mail_text.SK_BRAND_NOTE + ".",
+            f"Rozhodnúť sa dá do {within}, cez odkazy alebo po prihlásení: " + dashboard,
             f"Potom sa nerozhodnuté prílohy presunú na {kept} do koša.",
         ]
     else:
         lines += [
             "",
-            "If you do not know the sender, reject them. You can decide within "
-            f"{within}, through the links or after signing in: " + DASHBOARD_URL,
+            f"You can decide within {within}, through the links or after signing in: " + dashboard,
             f"After that, undecided attachments move to the trash for {kept}.",
         ]
     return subject, mail_text.assemble(lang, lines)
@@ -1356,9 +1363,26 @@ async def resolve_link(db, token: str) -> dict | None:
     return row
 
 
+async def _notice_lang(db, patient_id: str) -> str | None:
+    """The language the notice of this patient's quarantine was written in
+    (the same rule as ``notify_due``), or None when it cannot be read. Only a
+    VALID link's confirm page reads it; the neutral page never does."""
+    from oncofiles import account_prefs, mail_text
+
+    try:
+        patient = await db.get_patient(patient_id)
+        if patient is None:
+            return None
+        lang = await account_prefs.mail_lang(db, _recipient(patient), patient=patient)
+    except Exception:  # noqa: BLE001 - the page then follows the browser
+        return None
+    return mail_text.mail_lang(lang)
+
+
 async def link_view(db, token: str) -> dict | None:
-    """What the confirm page may show: action, sender (escaped by the page),
-    count, types and sizes. Never a file name. None = the neutral answer."""
+    """What the confirm page may show: the notice language, action, sender
+    (escaped by the page), count, types and sizes. Never a file name. None =
+    the neutral answer."""
     row = await resolve_link(db, token)
     if row is None:
         return None
@@ -1370,6 +1394,7 @@ async def link_view(db, token: str) -> dict | None:
     except Exception:
         return None
     return {
+        "lang": await _notice_lang(db, row["patient_id"]),
         "action": row["action"],
         "sender": sender,
         "sender_shown": sender_shown(sender),

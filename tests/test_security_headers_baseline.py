@@ -65,15 +65,38 @@ async def test_unknown_path_404_has_the_error_csp(app, method):
     r = await _req(app, method, _unknown())
     assert r.status_code == 404
     assert r.headers["content-security-policy"] == server._ERROR_CSP
-    # not an HTML document: no COOP / CORP
-    assert "cross-origin-opener-policy" not in r.headers
-    assert "cross-origin-resource-policy" not in r.headers
+    # U-052: the static HTML page sets its own path-independent COOP / CORP
+    assert r.headers["cross-origin-opener-policy"] == "same-origin"
+    assert r.headers["cross-origin-resource-policy"] == "same-origin"
+    assert r.headers["content-type"].startswith("text/html")
 
 
-async def test_unknown_path_404_body_unchanged(app):
+async def test_unknown_path_404_is_the_static_bilingual_page(app):
     r = await _req(app, "GET", _unknown())
     assert r.status_code == 404
-    assert r.content == b"Not Found"
+    assert r.content == server.NOT_FOUND_HTML
+    page = r.text
+    assert '<html lang="en">' in page and 'name="viewport"' in page
+    assert "This page does not exist." in page and "Táto stránka neexistuje." in page
+    headings = page.count("<h1>")
+    assert headings == page.count("</h1>")
+    assert headings == 1
+    home_links = page.count('href="/"')
+    assert home_links == len(("en", "sk"))
+    # nothing that loads, runs or leaves the site
+    for banned in ("<script", "<style", "<link", "style=", "http://", "https://", "<img"):
+        assert banned not in page
+
+
+@pytest.mark.parametrize("path", ["/authorize/x", "/sk/no-such", "/ops", "/inbound"])
+async def test_unknown_path_404_is_identical_under_every_prefix(app, path):
+    a = await _req(app, "GET", _unknown())
+    b = await _req(app, "GET", path + "-" + secrets.token_hex(3))
+    assert b.status_code == 404
+    assert (sorted(a.headers.multi_items()), a.content) == (
+        sorted(b.headers.multi_items()),
+        b.content,
+    )
 
 
 @pytest.mark.parametrize("path", ["/ops/mcp", "/inbound/brevo", "/inbound/email", "/ops/mcp/x"])

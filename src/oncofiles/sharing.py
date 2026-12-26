@@ -540,38 +540,43 @@ def _lang(value) -> str:
 def invitation_mail(lang: str, expires_at: str) -> tuple[str, str]:
     """(subject, plain text) of the invitation. No patient name, no inviter
     name or address, no token, no tracking parameter: only that someone
-    invited this address to view records read-only, the plain sign-in link and
-    the expiry date (maintainer rule: no patient data in e-mails)."""
-    from oncofiles.lifecycle_mail import BRAND, links
+    invited this address to view records read-only, how to accept (sign in,
+    then Accept: a sign-in alone never accepts, #1173), the plain dashboard
+    link and the expiry day (maintainer rule: no patient data in e-mails;
+    copy: unslop U-009)."""
+    from oncofiles import mail_text, site_lang
+    from oncofiles.lifecycle_mail import BRAND
 
     lang = _lang(lang)
     brand = BRAND[lang]
-    url = links(lang).dashboard
-    day = str(expires_at)[:10]
+    url = site_lang.mail_dashboard_url(lang)
+    day = mail_text.format_day(lang, expires_at)
     if lang == "sk":
-        subject = f"{brand}: pozvánka na prezeranie zdravotných záznamov"
+        subject = "Pozvánka na prezeranie zdravotných záznamov (len na čítanie)"
         text = (
             "Dobrý deň,\n\n"
             f"niekto, kto používa {brand}, pozval túto e-mailovú adresu, aby mohla "
             "prezerať zdravotné záznamy jednej osoby, len na čítanie.\n\n"
-            "Pozvánku prijmete prihlásením cez Google s touto adresou:\n"
+            "Pozvánku prijmete tak, že sa prihlásite cez Google touto adresou a pri "
+            "„Niekto s vami zdieľa záznamy“ kliknete na „Prijať“:\n"
             f"{url}\n\n"
             f"Pozvánka platí do {day}. Ak neviete, kto vás pozval, tento e-mail "
-            "ignorujte: bez vášho prihlásenia sa nič nestane. Kto vás pozval, môže "
+            "ignorujte: kým pozvánku neprijmete, nič sa nestane. Kto vás pozval, môže "
             "prístup kedykoľvek zrušiť.\n\n"
             f"{brand}\n"
         )
     else:
-        subject = f"{brand}: invitation to view health records"
+        subject = "Invitation to view health records (read-only)"
         text = (
             "Hello,\n\n"
-            f"someone who uses {brand} invited this e-mail address to view one "
+            f"Someone who uses {brand} invited this e-mail address to view one "
             "person's health records, read-only.\n\n"
-            "To accept, sign in with Google using this address:\n"
+            "To accept, sign in with Google using this address and click Accept under "
+            '"Someone shares records with you":\n'
             f"{url}\n\n"
             f"The invitation is valid until {day}. If you do not know who invited "
-            "you, ignore this e-mail: nothing happens without your sign-in. The "
-            "person who invited you can remove the access at any time.\n\n"
+            "you, ignore this e-mail: nothing happens unless you accept. The person "
+            "who invited you can remove the access at any time.\n\n"
             f"{brand}\n"
         )
     return subject, text

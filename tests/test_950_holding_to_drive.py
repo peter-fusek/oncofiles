@@ -33,6 +33,7 @@ from oncofiles import (
     inbound_email,
     inbound_welcome,
     server,
+    site_lang,
     trial_funnel,
 )
 from oncofiles.curated import inbox_upload
@@ -452,9 +453,9 @@ async def test_ready_mail_once_counts_only(idb, mails, brevo, model, inbox):
     text = mail["text"]
     # one language per mail (#1262): a welcome@ trial is Slovak
     assert mail["sender"].lang == "sk"
-    assert "Pripravené: 2" in text and "Ready:" not in text
+    assert "prečítali sme 2 dokumenty, ktoré ste poslali." in text and "Ready" not in text
     assert (mail["subject"], text) == trial_funnel.ready_text(2, "sk")
-    assert trial_funnel.DASHBOARD_URL in text
+    assert site_lang.mail_dashboard_url("sk") in text
     address = (await inbound_email.ensure_address(idb, pid))["address"]
     for leak in (FILE_A, FILE_B, SUBJECT, inbound_welcome.TRIAL_DISPLAY_NAME, "token=", address):
         assert leak not in text and leak not in mail["subject"]

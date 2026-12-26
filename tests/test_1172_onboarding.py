@@ -445,18 +445,21 @@ def test_connect_modal_guides_have_our_own_illustrations():
     modal = HTML[HTML.index('id="share-overlay"') : HTML.index('id="share-token-box"')
                  if 'id="share-token-box"' in HTML else HTML.index("share-token-box")]  # fmt: skip
     shots = re.findall(r'<img src="/guide/([a-z-]+\.svg)"', modal)
-    assert shots == ["connect-claude.svg", "connect-chatgpt.svg", "connect-desktop.svg",
-                     "connect-code.svg"]  # fmt: skip
+    # ChatGPT is "coming soon" (#1645 U-002): no steps, no picture
+    assert shots == ["connect-claude.svg", "connect-desktop.svg", "connect-code.svg"]
     assert set(shots) <= server._GUIDE_FILES
     assert 'id="share-connected"' in modal
     assert "renderShareConnected();" in _js_fn("showShareModal")
-    for tab in ("claude-ai", "chatgpt", "claude-desktop", "claude-code"):
+    for tab in ("claude-ai", "claude-desktop", "claude-code"):
         body = modal[modal.index(f'id="share-tab-{tab}"') :]
         body = body[: body.index("</ol>")]
         assert body.count("<li ") >= 3, tab  # numbered steps
         assert body.count("data-sk=") == body.count("data-en=")
-    # generic enough to survive a rename of the ChatGPT menus
-    assert "Apps or Connectors" in modal and "Developer mode" in modal
+    chatgpt = modal[
+        modal.index('id="share-tab-chatgpt"') : modal.index('id="share-tab-claude-desktop"')
+    ]
+    assert "<ol" not in chatgpt and "Developer mode" not in modal
+    assert 'data-en="ChatGPT (coming soon)"' in modal
     assert "claude mcp add --transport http oncofiles " in _js_fn("updateShareInstructions")
 
 
@@ -724,15 +727,22 @@ def test_blocked_storage_never_breaks_the_card():
 
 
 @pytest.mark.parametrize("lang", lifecycle_mail.LANGS)
-def test_welcome_names_the_next_step_only_when_known(lang):
+def test_welcome_puts_the_steps_in_order_without_a_separate_next_step_line(lang):
+    """Unslop U-010 (approved copy, issue #1645): the welcome itself starts
+    with the action (sign in), then how documents get in, then where to ask,
+    so the separate "your next step" line of #1172 is gone."""
     ctx = lifecycle_mail.MailContext(recipient="r@example.test", next_step="ai_connected")
-    with_step = lifecycle_mail.render("welcome", lang, ctx).text
-    without = lifecycle_mail.render(
-        "welcome", lang, lifecycle_mail.MailContext(recipient="r@example.test")
-    ).text
-    line = lifecycle_mail.NEXT_STEP_TEXT[lang]["ai_connected"]
-    assert line in with_step and line not in without
-    assert set(lifecycle_mail.NEXT_STEP_TEXT[lang]) == set(onboarding.STEPS)
+    text = lifecycle_mail.render("welcome", lang, ctx).text
+    assert (
+        text
+        == lifecycle_mail.render(
+            "welcome", lang, lifecycle_mail.MailContext(recipient="r@example.test")
+        ).text
+    )
+    assert "next step" not in text.lower() and "ďalší krok" not in text.lower()
+    sign_in = "Prihlásiť sa cez Google" if lang == "sk" else "Sign in with Google:"
+    documents = "prvé dokumenty" if lang == "sk" else "first documents"
+    assert text.index(sign_in) < text.index(documents)
 
 
 async def test_welcome_uses_the_same_next_step_as_the_card(odb, monkeypatch):

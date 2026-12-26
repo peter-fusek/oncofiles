@@ -684,12 +684,13 @@ async def test_receipt_has_counts_and_the_terms_sentence_only(idb, drive, mails)
     assert sent["sender"].lang == "sk"
     assert inbound_email.TERMS_SENTENCE_SK in text and inbound_email.TERMS_SENTENCE_EN not in text
     assert inbound_email.TERMS_URL_SK in text
-    assert sent["subject"] == "Prijali sme 1 súbor"
-    assert "prijali sme 1 súbor na spracovanie." in text and "1 file" not in text
+    assert sent["subject"] == "Uložili sme 1 súbor"
+    assert "uložili sme 1 súbor bez zmeny do priečinka pacienta." in text
+    assert "1 file" not in text
     # reasons in plain words with their count, never the internal code
     assert "archive_refused" not in text and "type_not_allowed" not in text
     for code in ("archive_refused", "type_not_allowed"):
-        assert f"  - {inbound_email.REASON_TEXT[code][0]}: 1" in text
+        assert f"{inbound_email.REASON_TEXT[code][0]}: 1" in text
     assert "---" not in text and text.endswith("\n\nZdravomat\n")
     for secret in (*FILENAMES, "SynthArchive", "SynthProgram", "Jana", "Synteticka", SUBJECT):
         assert secret not in text

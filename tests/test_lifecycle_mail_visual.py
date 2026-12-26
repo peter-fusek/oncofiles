@@ -1,11 +1,12 @@
-"""The welcome's step-by-step guide with pictures from our own site.
+"""The welcome's two pictures from our own site (unslop U-010: at most two,
+below the action block).
 
 Every picture URL in a mail is on the fixed allowlist and is actually served
 (route test), the same for every recipient (no query, no per-recipient part),
-with alt text in the mail's language; the text part keeps every step. The
-dashboard chat step (a crop of the /demo chat) appears only when the chat is
-open to the recipient (``MailContext.chat``). Synthetic only (invented
-addresses, 2031+); no network.
+with alt text in the mail's language; the text part keeps both steps. The
+dashboard chat picture (a crop of the /demo chat) appears only when the chat
+is open to the recipient (``MailContext.chat``), else a Claude conversation.
+Synthetic only (invented addresses, 2031+); no network.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from starlette.testclient import TestClient
 from oncofiles import lifecycle_mail, mail_assets, server
 
 IMG = re.compile(r'<img src="([^"]+)" width="(\d+)" alt="([^"]*)"')
-MAX_TOTAL_BYTES = 600_000  # five pictures at twice the shown size (retina)
+MAX_TOTAL_BYTES = 600_000  # all five step pictures at twice the shown size (retina)
 
 
 @pytest.fixture(autouse=True)
@@ -47,8 +48,10 @@ def test_every_image_is_allowlisted_served_and_small(lang, sk_site, chat, monkey
     monkeypatch.setattr("oncofiles.config.SK_SITE_URL", sk_site)
     mail = _welcome(lang, chat=chat)
     pics = IMG.findall(mail.html)
-    assert len(pics) == (5 if chat else 4)
+    assert len(pics) == 2  # U-010: at most two pictures
     assert any("/step-chat-" in u for u, *_ in pics) is chat
+    assert any("/step-ask-" in u for u, *_ in pics) is not chat
+    assert any("/step-values-" in u for u, *_ in pics)
     host = "https://zdravomat.sk" if (lang == "sk" and sk_site) else "https://oncofiles.com"
     client = _client()
     total = 0
@@ -116,65 +119,65 @@ def test_same_urls_for_every_recipient():
 def test_alt_text_is_in_the_mail_language():
     sk_alts = " ".join(alt for *_, alt in IMG.findall(_welcome("sk").html))
     en_alts = " ".join(alt for *_, alt in IMG.findall(_welcome("en").html))
-    assert "vymyslen" in sk_alts and "Prihlásiť" in sk_alts
-    assert "invented" in en_alts and "Sign in with Google" in en_alts
+    assert "vymyslen" in sk_alts and "Laboratórne hodnoty" in sk_alts
+    assert "invented" in en_alts and "Lab values" in en_alts
 
 
 @pytest.mark.parametrize("lang", ["sk", "en"])
-def test_steps_link_to_the_site_sections_and_read_without_images(lang, monkeypatch):
+def test_steps_link_to_the_subpages_and_read_without_images(lang, monkeypatch):
     monkeypatch.setattr("oncofiles.config.SK_SITE_URL", "https://zdravomat.sk")
     mail = _welcome(lang)
-    base = "https://zdravomat.sk" if lang == "sk" else "https://oncofiles.com"
-    for anchor in ("folder", "provenance", "ask"):
-        assert f"{base}/#{anchor}" in mail.html and f"{base}/#{anchor}" in mail.text
-    # text/plain keeps the four numbered steps with their links
-    for n in range(1, 5):
+    # U-100: the sections live on subpages since the landing-v2 split
+    if lang == "sk":
+        urls = (
+            "https://zdravomat.sk/ako-to-funguje#provenance",
+            "https://zdravomat.sk/pytajte-sa#ask",
+        )
+    else:
+        urls = ("https://oncofiles.com/how-it-works#provenance", "https://oncofiles.com/ask#ask")
+    for url in urls:
+        assert url in mail.html and url in mail.text
+    assert "/#" not in mail.text
+    # text/plain keeps the two numbered steps with their links
+    for n in (1, 2):
         assert re.search(rf"^{n}\. \S", mail.text, re.M)
+    assert not re.search(r"^3\. ", mail.text, re.M)
     assert "mail-assets" not in mail.text
     # with images blocked every step still has its title, text and link
     blocked = re.sub(r"<img [^>]*>", "", mail.html)
-    assert blocked.count('<table role="presentation" width="100%"') >= 4
-
-
-CHAT_TITLE = {
-    "sk": "Pýtajte sa priamo v Zdravomate, ChatGPT nepotrebujete",
-    "en": "Ask right in Oncofiles, no ChatGPT needed",
-}
-OPTIONAL_TITLE = {
-    "sk": "Pripojte Claude (voliteľné, pre pokročilých)",
-    "en": "Connect Claude (optional, for advanced users)",
-}
+    assert blocked.count('<table role="presentation" width="100%"') >= 2
 
 
 @pytest.mark.parametrize("lang", ["sk", "en"])
-def test_chat_step_only_when_the_chat_is_open(lang):
+def test_step_badge_and_title_sit_in_two_cells(lang):
+    """U-143: a long title wraps beside the badge, never under it."""
+    html = _welcome(lang).html
+    assert re.search(r'<td width="28"[^>]*><span style="[^"]*">1</span></td><td style=', html)
+
+
+CHAT_TITLE = {"sk": "Pýtajte sa v chate v Zdravomate", "en": "Ask in the chat in the dashboard"}
+CLAUDE_TITLE = {"sk": "Pýtajte sa v Claude", "en": "Ask in Claude"}
+
+
+@pytest.mark.parametrize("lang", ["sk", "en"])
+def test_chat_picture_only_when_the_chat_is_open(lang):
     off, on = _welcome(lang), _welcome(lang, chat=True)
     dash = lifecycle_mail.links(lang).dashboard
-    # off: today's four steps, no chat step, no picture of it, no optional label
+    # off: no chat step, no picture of it, no example question of the chat
     for part in (off.text, off.html):
-        assert CHAT_TITLE[lang] not in part and OPTIONAL_TITLE[lang] not in part
+        assert CHAT_TITLE[lang] not in part and CLAUDE_TITLE[lang] in part
         assert "step-chat" not in part
-        for q in lifecycle_mail.CHAT_EXAMPLES[lang]:
-            assert q not in part
-    assert not re.search(r"^5\. ", off.text, re.M)
-    # on: step 4 = the dashboard chat (examples + dashboard link), step 5 = optional
-    assert re.search(rf"^4\. {re.escape(CHAT_TITLE[lang])}$", on.text, re.M)
-    assert re.search(rf"^5\. {re.escape(OPTIONAL_TITLE[lang])}$", on.text, re.M)
+        assert lifecycle_mail.CHAT_EXAMPLES[lang][0] not in part
+    # on: step 2 = the dashboard chat with the dashboard link, one example above
+    assert re.search(rf"^2\. {re.escape(CHAT_TITLE[lang])}$", on.text, re.M)
     for part in (on.text, on.html):
-        assert CHAT_TITLE[lang] in part and OPTIONAL_TITLE[lang] in part
-        for q in lifecycle_mail.CHAT_EXAMPLES[lang]:
-            assert q in part
-        assert part.index(CHAT_TITLE[lang]) < part.index(OPTIONAL_TITLE[lang])
-
-    def between(part: str) -> str:
-        after_chat = part.partition(CHAT_TITLE[lang])[2]
-        return after_chat.partition(OPTIONAL_TITLE[lang])[0]
-
-    assert f": {dash}" in between(on.text) and "mail-assets" not in on.text
-    html_step = between(on.html)
+        assert CHAT_TITLE[lang] in part and CLAUDE_TITLE[lang] not in part
+        assert lifecycle_mail.CHAT_EXAMPLES[lang][0] in part
+    step = on.text.partition(CHAT_TITLE[lang])[2]
+    assert f": {dash}" in step and "mail-assets" not in on.text
+    html_step = on.html.partition(CHAT_TITLE[lang])[2]
     assert f'href="{dash}"' in html_step.replace("&amp;", "&")
-    assert mail_assets.url("step-chat", lang) in html_step
-    assert len(lifecycle_mail.CHAT_EXAMPLES[lang]) in (2, 3)
+    assert mail_assets.url("step-chat", lang) in on.html
 
 
 def test_chat_step_alt_text_in_both_languages():
@@ -187,8 +190,8 @@ def test_chat_step_alt_text_in_both_languages():
 def test_only_the_welcome_carries_pictures():
     for kind in lifecycle_mail.KINDS:
         n = len(IMG.findall(lifecycle_mail.render(kind, "en", lifecycle_mail.PREVIEW_CONTEXT).html))
-        # the preview context has the chat on: four steps + the chat step
-        assert n == (5 if kind == "welcome" else 0), kind
+        # the welcome: two pictures (U-010); every other mail none
+        assert n == (2 if kind == "welcome" else 0), kind
 
 
 def test_render_script_uses_only_the_demo_pages():
@@ -197,7 +200,8 @@ def test_render_script_uses_only_the_demo_pages():
     shots = re.findall(r'\("(step-[a-z]+)", "([^"]+)", "([^"]+)"', src)
     assert {stem for stem, *_ in shots} == set(mail_assets.STEPS)
     for stem, path, selector in shots:
-        assert path in ("/", "/dashboard", "/demo")
+        # U-142: the home page keeps only teasers, the sections are on subpages
+        assert path in ("/dashboard", "/demo", "/how-it-works", "/ask")
         # /demo (invented patient, scripted answers) only for the chat card
         assert (path == "/demo") is (stem == "step-chat")
         if path == "/demo":

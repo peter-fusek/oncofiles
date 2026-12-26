@@ -428,9 +428,7 @@ async def test_sources_as_short_lines(db, family):
     text = parts[0]
     assert "Zdroje:" in text
     # #1051: the label (category, never the file name) and the deep link
-    assert (
-        f"• Ostatné, 2027-01-15, s. 2 https://oncofiles.com/dashboard#doc={doc.id}&page=2" in text
-    )
+    assert f"• Iné, 2027-01-15, s. 2 https://oncofiles.com/dashboard#doc={doc.id}&page=2" in text
     assert "AlphaOne" not in text
     assert "• dokument #999999, 2027-01-16 https://oncofiles.com/dashboard#doc=999999" in text
     assert text.endswith(prompts.DISCLAIMER["sk"])

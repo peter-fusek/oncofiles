@@ -638,10 +638,9 @@ def test_dashboard_breaker_banner_bilingual():
 
     html = _dashboard_combined()
     assert "showBreakerBanner" in html
-    # SK text — includes the "Databáza je krátko nedostupná" phrase
-    assert "Databáza je krátko nedostupná" in html
-    # EN text — "Database briefly unavailable"
-    assert "Database briefly unavailable" in html
+    # #1645 U-073: plain words in both languages (no database is named)
+    assert "Časť údajov sa nepodarilo načítať. Skúsime to znova o " in html
+    assert "Some data could not be loaded. We will try again in " in html
     # Live countdown via setInterval
     assert "_breakerCountdownTimer" in html
     # Auto-retry fires refresh() when countdown reaches zero

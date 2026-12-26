@@ -35,6 +35,7 @@ from oncofiles import (
     inbound_queue,
     inbound_welcome,
     server,
+    site_lang,
     trial_funnel,
 )
 from oncofiles.curated.extract import Extraction
@@ -353,7 +354,7 @@ async def test_existing_caregiver_without_drive_gets_no_drive(idb, mails, brevo,
     [reply] = mails
     # the phase 1 refusal, reported in the receipt in plain words (#1262: no code)
     assert "no_drive" not in reply["text"]
-    assert inbound_email.REASON_TEXT["no_drive"][0] + ": 2" in reply["text"]
+    assert "Neuložené: 2 (" + inbound_email.REASON_TEXT["no_drive"][0] + ")." in reply["text"]
 
 
 async def test_existing_caregiver_of_several_patients_is_listed_only(idb, mails, brevo, model):
@@ -418,14 +419,14 @@ async def test_welcome_reply_has_counts_terms_sign_in_and_the_address(idb, mails
     assert reply["to"] == [NEW] and reply["headers"] == {"Auto-Submitted": "auto-replied"}
     # one language per mail (#1262): a welcome@ trial is Slovak
     assert reply["sender"].lang == "sk"
-    assert "prijali sme 2 dokumenty a čítame ich." in text and "we received" not in text
+    assert "prijali sme 2 dokumenty. Čítame ich" in text and "We received" not in text
     assert "Poslaním dokumentov ste súhlasili s podmienkami používania" in text
     assert inbound_email.TERMS_URL_SK in text
     english = inbound_welcome.welcome_text(2, Counter(), address, "en")[1]
-    assert "we received 2 documents and are reading them." in english
+    assert "We received 2 documents. We read them" in english
     assert "By sending them you agreed to the terms" in english
     assert inbound_email.TERMS_URL in english and address in english
-    assert "https://oncofiles.com/dashboard" in text
+    assert site_lang.mail_dashboard_url("sk") in text
     assert address in text and address.endswith("@" + inbound_email.INBOUND_DOMAIN)
     for leak in (FILE_A, FILE_B, SUBJECT, inbound_welcome.TRIAL_DISPLAY_NAME, "token="):
         assert leak not in text
@@ -916,10 +917,12 @@ async def test_a_refused_file_is_counted_in_the_reply(idb, mails, brevo, model, 
     [trial] = await trials(idb)
     assert len(await held_docs(idb, trial["patient_id"])) == 1
     [reply] = replies(mails)
-    assert "prijali sme 1 dokument a čítame ho." in reply["text"]
+    assert "prijali sme 1 dokument. Čítame ho" in reply["text"]
     # the reason in plain words with its count, never the code (#1262)
     assert "trial_bytes_cap" not in reply["text"]
-    assert inbound_email.REASON_TEXT["trial_bytes_cap"][0] + ": 1" in reply["text"]
+    assert (
+        "Neuložené: 1 (" + inbound_email.REASON_TEXT["trial_bytes_cap"][0] + ")." in reply["text"]
+    )
     assert inbound_email.unmatched_overview()["totals"]["skipped_trial_bytes_cap"] == 1
 
 
@@ -1047,9 +1050,10 @@ async def test_ended_trial_takes_no_mail_and_says_sign_in(idb, mails, brevo, mod
     # one language per mail (#1262): the trial's sender is Slovak
     ended = (mails[-1]["subject"], mails[-1]["text"])
     assert ended == inbound_welcome.trial_ended_text(mails[-1]["sender"].lang)
-    assert "skúšobná doba sa skončila" in ended[1] and inbound_welcome.SIGN_IN_URL in ended[1]
+    assert "skúšobné obdobie sa skončilo" in ended[1]
+    assert site_lang.mail_dashboard_url("sk") in ended[1]
     english = inbound_welcome.trial_ended_text("en")[1]
-    assert "trial has ended" in english and inbound_welcome.SIGN_IN_URL in english
+    assert "trial has ended" in english and site_lang.mail_dashboard_url("en") in english
     assert mails[-1]["headers"] == {"Auto-Submitted": "auto-replied"}
     # the personal address: the file is refused as trial_ended, the receipt says so
     address = (await inbound_email.ensure_address(idb, pid))["address"]
@@ -1058,7 +1062,8 @@ async def test_ended_trial_takes_no_mail_and_says_sign_in(idb, mails, brevo, mod
     # in plain words and one language (#1262): never the code, here Slovak
     assert "trial_ended" not in mails[-1]["text"]
     ended_reason = inbound_email.REASON_TEXT["trial_ended"]
-    assert f"  - {ended_reason[0]}: " in mails[-1]["text"]
+    last_text = mails[-1]["text"]
+    assert "Neuložené: 1 (" + ended_reason[0] + ")." in last_text
     assert "pripojte Google Drive" in mails[-1]["text"]
     assert "connect Google Drive" in ended_reason[-1]
 
@@ -1421,7 +1426,7 @@ async def test_a_full_store_stops_the_rest_of_the_mail(idb, mails, brevo, model,
     [reply] = mails
     # the reason in plain words with its count, never the code (#1262)
     assert "holding_full" not in reply["text"]
-    assert inbound_email.REASON_TEXT["holding_full"][0] + ": 2" in reply["text"]
+    assert "Neuložené: 2 (" + inbound_email.REASON_TEXT["holding_full"][0] + ")." in reply["text"]
 
 
 async def test_own_held_file_opens_after_the_trial_ended(idb, monkeypatch, model):

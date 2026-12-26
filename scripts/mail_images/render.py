@@ -9,13 +9,15 @@ Dev tool only, never an app dependency (the installed Chrome is used):
 
 The Slovak pictures come from the Slovak site host (``zdravomat.localhost``,
 a development name of ``site_lang``), the English ones from ``127.0.0.1``, so
-each shows its own brand. Every picture is a crop of the landing page or the
-dashboard sign-in, or the dashboard chat of ``/demo`` answering its first
-scripted question; all of them show the INVENTED demo patient only, never a
-real document. One JPEG per step and language, drawn at twice the size the mail
-shows (``SCALE``: 1040 px wide for a 520 px slot, sharp on high-density screens),
-at most ~1280 px tall, quality ``QUALITY``; ``mail_assets.MAIL_IMAGES`` is the
-allowlist that serves them.
+each shows its own brand. Every picture is a crop of a public subpage
+(``/how-it-works``, ``/ask``; the home page keeps only teasers since the
+landing-v2 split, unslop U-142) or the dashboard sign-in, or the dashboard
+chat of ``/demo`` answering its first scripted question; all of them show
+the INVENTED demo patient only, never a real document. One JPEG per step and
+language, drawn at twice the size the mail shows (``SCALE``: 1040 px wide for
+a 520 px slot, sharp on high-density screens), at most ~1280 px tall,
+quality ``QUALITY``; ``mail_assets.MAIL_IMAGES`` is the allowlist that serves
+them.
 """
 
 from __future__ import annotations
@@ -28,14 +30,16 @@ from playwright.sync_api import sync_playwright
 # (file stem, page path, CSS selector, max height in px, selectors hidden first)
 SHOTS = (
     ("step-signin", "/dashboard", "#auth-gate", 330, ("#auth-error",)),
-    ("step-folder", "/", "#folder .folder-shot", 400, ()),
-    ("step-values", "/", "#provenance .prov .app", 420, ()),
-    ("step-ask", "/", "#ask .chats", 560, ()),
+    ("step-folder", "/how-it-works", "#folder .folder-shot", 400, ()),
+    ("step-values", "/how-it-works", "#provenance .prov-grid", 420, ()),
+    ("step-ask", "/ask", "#ask .mock-pair", 560, ()),
     # the dashboard chat of /demo after its first scripted question (answer,
     # citation chips, disclaimer); the saved-conversation list and the trace
     # toggle are hidden so the crop shows one question and its answer
     ("step-chat", "/demo", "#chat-card", 600, ("#chat-convs", ".chat-trace-toggle")),
 )
+# the Slovak site serves the subpages under their Slovak slugs (site_lang.PAGES)
+SK_PATHS = {"/how-it-works": "/ako-to-funguje", "/ask": "/pytajte-sa"}
 WIDTH = 520
 SCALE = 2  # device pixels per CSS pixel: retina-sharp pictures
 QUALITY = 82
@@ -69,7 +73,7 @@ def main() -> None:
                 url = (
                     f"{hosts['en']}{path}?lang={lang}"
                     if path in ("/dashboard", "/demo")
-                    else base + path
+                    else base + (SK_PATHS.get(path, path) if lang == "sk" else path)
                 )
                 # the dashboard keeps polling and loads Google's sign-in script: wait for
                 # the load event plus a moment, not for an idle network

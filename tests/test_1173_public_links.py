@@ -161,7 +161,7 @@ async def test_page_shows_one_patient_read_only_with_strict_headers(ldb):
     assert resp.status_code == 200
     body = resp.body.decode()
     assert "Linda Invented" in body
-    assert "2031-05-05" in body
+    assert "5 May 2031" in body
     assert "Boris" not in body and "OtherDoc" not in body
     # no file name, no script, no form, no link out
     assert "LinkDoc" not in body and ".pdf" not in body
