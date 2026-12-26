@@ -482,7 +482,9 @@ def _between(text: str, start: str, end: str) -> str:
 def _folder_js() -> str:
     js = _js()
     return js[
-        js.index("// #563 / #835: folder browser") : js.index("async function wizardStep3Sync")
+        js.index("// #563 / #835: folder browser") : js.index(
+            "// Step 3 (#835): reading starts by itself"
+        )
     ]
 
 
@@ -592,15 +594,15 @@ def test_try_again_exists_only_in_the_check_failed_variant():
     assert "Tento priečinok sa teraz nepodarilo skontrolovať" in retry_branch
 
 
-def test_step3_has_a_curated_variant_without_first_sync():
+def test_step3_starts_nothing_and_only_continues():
     html, js = _html(), _js()
-    legacy = _between(html, 'id="wiz-step3-legacy"', 'id="wiz-step3-curated"')
-    curated = _between(html, 'id="wiz-step3-curated"', "<!-- Step 4")
-    assert "wizardStep3Sync" in legacy
-    assert "wizardStep3Sync" not in curated and "Start First Sync" not in curated
-    assert "read by the local model on our server" in curated
-    assert curated.count("<button") == 1 and 'data-en="Continue"' in curated
-    assert "function wizardSetStep3Variant" in js
+    reading = html[html.index('id="wiz-step-3"') :]
+    reading = reading[: reading.index("<!-- Step 4")]
+    assert "Folder connected. Reading starts by itself within a few minutes." in reading
+    assert len(re.findall("<button", reading)) == 1
+    assert 'data-en="Continue"' in reading
+    # #1645 U-006: no "first sync"; the trigger is admin-only on the server
+    assert "wizardStep3Sync" not in js + html and "Start First Sync" not in html
     assert "wizardSetStep3Variant(data);" in js
 
 
@@ -608,7 +610,4 @@ def test_leftover_wizard_strings_are_bilingual():
     js = _js()
     assert "btn.textContent = 'Create Patient'" not in js
     assert "wizardResetCreateBtn(btn);" in js
-    assert (
-        "wizSetBi(tokenEl, '(vygenerujte cez tlačidlo Pripojiť AI asistenta)', "
-        "'(generate via the Connect AI assistant button)')" in js
-    )
+    assert "wizSetBi(errEl, 'Meno pacienta je povinné.', 'The patient name is required.')" in js

@@ -6,6 +6,7 @@ All values are invented. The birth date below is an obviously fake one.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import re
@@ -332,6 +333,58 @@ async def test_create_patient_rejects_bad_type_or_birth_date(db: Database, extra
         assert (await cur.fetchone())[0] == 0
 
 
+async def test_a_patient_without_an_id_never_has_the_name_in_slug_logs_or_mail(
+    db: Database, monkeypatch, caplog
+):
+    """#834 / #1645 U-006: the slug goes to the onboarding note, so it is opaque;
+    the name stays in display_name."""
+    notify = server._notify_admin_onboarding_event  # the real one, not open_api's stub
+    monkeypatch.setattr(server, "_check_dashboard_auth", lambda req: None)
+    monkeypatch.setattr(server, "_check_rate_limit", lambda label, **_kw: None)
+    monkeypatch.setattr(server, "_get_dashboard_email", lambda req: "caregiver.824@example.com")
+    monkeypatch.setattr(server.mailer, "admin_recipients", lambda: ["admin@example.test"])
+    sent, notes = [], []
+
+    async def _send(to, subject, text, **kwargs):
+        sent.append(f"{subject}\n{text}\n{kwargs}")
+        return True
+
+    async def _note(**kwargs):
+        await notify(**kwargs)
+        notes.append(kwargs["patient_slug"])
+
+    monkeypatch.setattr(server.mailer, "send_mail", _send)
+    monkeypatch.setattr(server, "_notify_admin_onboarding_event", _note)
+    slugs = []
+    with caplog.at_level("INFO"):
+        for missing in (None, ""):
+            status, data = await _create(
+                db, patient_id=missing, display_name="Zdenka Vymyslená-Skúšobná"
+            )
+            assert status < 300, data
+            patient = await db.get_patient(data["patient"]["patient_id"])
+            assert patient.display_name == "Zdenka Vymyslená-Skúšobná"
+            slugs.append(patient.slug)
+        for _ in range(100):  # the note is sent by a background task
+            if len(notes) == 2:
+                break
+            await asyncio.sleep(0.01)
+    assert all(re.fullmatch(r"patient-[0-9a-f]{12}", x) for x in slugs)
+    assert slugs[0] != slugs[1] and notes == slugs
+    assert len(sent) >= 2 and all(any(x in m for m in sent) for x in slugs)
+    seen = "\n".join([*slugs, *sent, caplog.text]).lower()
+    created = [r.getMessage() for r in caplog.records if "New patient created" in r.getMessage()]
+    assert created == ["New patient created"] * 2  # captured, and without any ID
+    for part in ("zdenka", "vymyslen", "skúšobn", "skusobn"):
+        assert part not in seen, part
+
+
+@pytest.mark.usefixtures("open_api")
+async def test_create_patient_needs_a_name_when_no_id_is_given(db: Database):
+    status, _ = await _create(db, patient_id=None, display_name=" ")
+    assert status == 400
+
+
 @pytest.mark.usefixtures("open_api")
 async def test_create_patient_mints_no_token(db: Database):
     status, data = await _create(db, patient_type="general")
@@ -391,55 +444,66 @@ def _js_function(name: str) -> str:
 
 
 def test_wizard_step1_has_type_and_birth_date_fields():
-    html = _html()
-    step1 = _wizard_step(html, 1)
-    select = step1[step1.index('<select id="wiz-type"') :]
-    select = select[: select.index("</select>")]
-    assert re.search(
-        r'<option value="oncology" selected[^>]*data-sk="[^"]+" data-en="[^"]+"', select
-    )
-    assert re.search(r'<option value="general"[^>]*data-sk="[^"]+" data-en="[^"]+"', select)
+    step1 = _wizard_step(_html(), 1)
+    radios = re.findall(r'<input type="radio" name="wiz-type"[^>]*>', step1)
+    assert [re.search(r'value="(\w+)"', r).group(1) for r in radios] == ["oncology", "general"]
+    # #1645 U-006: the person says which type it is; nothing is preselected
+    assert all(" required" in r and "checked" not in r for r in radios)
+    assert '<legend data-sk="Typ *" data-en="Type *">' in step1
     assert '<input type="date" id="wiz-dob"' in step1
-    for field in ("wiz-type", "wiz-dob"):
-        assert re.search(rf'<label for="{field}" data-sk="[^"]+" data-en="[^"]+"', step1)
+    assert re.search(r'<label for="wiz-dob" data-sk="[^"]+" data-en="[^"]+"', step1)
 
 
 def test_wizard_posts_type_and_birth_date():
     submit = _js_function("wizardStep1Submit")
-    assert "patient_type: document.getElementById('wiz-type').value" in submit
+    assert "patient_type: type," in submit and "var type = wizardType();" in submit
+    assert "if (!name || !type) {" in submit  # no silent default
     assert "date_of_birth: document.getElementById('wiz-dob').value || null" in submit
     assert "bearer_token" not in submit  # creation returns no token any more
     reset = _js_function("showOnboarding")
-    assert "getElementById('wiz-type').value = 'oncology'" in reset
+    assert "r.checked = false" in reset
     assert "getElementById('wiz-dob').value = ''" in reset
 
 
-def test_add_patient_button_is_restored_outside_admin_mode():
-    body = _js_function("updateAdminMode")
-    assert "addPatientBtn.style.display = isAdminMode ? 'none' : ''" in body
-    assert "addPatientBtn && isAdminMode" not in body
-
-
-def test_wizard_token_is_opt_in():
-    html = _html()
-    step2 = _wizard_step(html, 2)
-    assert re.search(
-        r'<button[^>]*id="wiz-token-gen"[^>]*data-action="wizardGenerateToken"'
-        r'[^>]*data-sk="[^"]+" data-en="Generate token"',
-        step2,
+def test_add_patient_is_the_last_option_of_the_selector_for_everyone():
+    """#1645 U-001: no separate button that an admin's view had to hide and restore."""
+    load = _js_function("loadPatients")
+    assert "setI18n(add, 'Pridať pacienta', 'Add patient')" in load
+    assert load.index("add.value = ADD_PATIENT_OPTION") > load.index(
+        "select.disabled = patientsCache.length === 0"
     )
-    assert '<div class="wizard-token-box" id="wiz-token-display" style="display:none">' in step2
+    # nothing is appended to the selector after it
+    assert "select.appendChild" not in load[load.index("select.appendChild(setI18n(add") + 5 :]
+    pick = _js_function("selectPatient")
+    assert "if (value !== ADD_PATIENT_OPTION) { switchPatient(value); return; }" in pick
+    assert "select.value = currentPatientId" in pick and "showOnboarding();" in pick
+    assert "add-patient-btn" not in _html()
 
-    js = _js()
-    gen = _js_function("wizardGenerateToken")
-    assert "'/api/patient-tokens'" in gen and "patient_id: wizardPatientUuid" in gen
-    assert ".textContent = wizardBearerToken" in gen and "innerHTML" not in gen
-    # Only an explicit click reaches the endpoint: the wizard's generate
-    # button and the Connect-AI dialog's (#1390; the header's "regenerate"
-    # button went with the MCP bar in the redesign).
-    assert js.count("'/api/patient-tokens'") == 2
+
+def test_wizard_has_no_token_and_the_dialog_mints_one_only_on_a_click():
+    """#1645 U-006: the wizard offers no token at all."""
+    html, js = _html(), _js()
+    wizard = html[html.index('id="wizard-overlay"') : html.index('id="share-overlay"')]
+    for gone in ("oken", "ChatGPT", "mcpServers", "patient-tokens", "claude mcp"):
+        assert gone not in wizard, gone
+    assert "wizardGenerateToken" not in js and "wizardBearerToken" not in js
+    # Only an explicit click in the Connect AI dialog reaches the endpoint.
+    assert js.count("'/api/patient-tokens'") == 1
     assert "'/api/patient-tokens'" in _js_function("generateConnectToken")
-    assert "wizardGenerateToken()" not in js.replace("function wizardGenerateToken()", "")
+    assert "generateConnectToken()" not in js.replace("function generateConnectToken()", "")
+
+
+def test_wizard_shows_the_patient_id_only_to_an_admin():
+    step1 = _wizard_step(_html(), 1)
+    assert '<div class="wizard-field" id="wiz-id-field" hidden>' in step1
+    assert "getElementById('wiz-id-field').hidden = !isGlobalAdmin" in _js_function(
+        "showOnboarding"
+    )
+    submit = _js_function("wizardStep1Submit")
+    assert "var pid = isGlobalAdmin ?" in submit and "patient_id: pid || null" in submit
+    # nothing fills it from the name, not even for an admin (#834)
+    assert not re.search(r"getElementById\('wiz-id'\)\.value = [^']", _js())
+    assert "idInput" not in _js()
 
 
 def test_wizard_warns_when_context_was_not_saved():

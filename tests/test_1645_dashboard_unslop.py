@@ -130,10 +130,10 @@ async def test_budget_pill_is_hidden_while_cloud_ai_is_refused():
 
 
 def test_gmail_and_calendar_are_hidden_while_switched_off():
-    for chip in ('id="svc-gmail"', 'id="svc-cal"', 'id="ip-gmail-row"', 'id="ip-cal-row"'):
+    for chip in ('id="ip-gmail-row"', 'id="ip-cal-row"'):
         tag = HTML[HTML.rindex("<", 0, HTML.index(chip)) : HTML.index(">", HTML.index(chip))]
         assert " hidden" in tag, chip
-    assert '<button type="button" id="svc-drive"' in HTML  # a real, focusable control
+    assert "svc-badge" not in HTML  # WP7: the state of the connections is in the settings
     assert "Cal</" not in HTML
     status = _fn("renderStatus")
     assert "var gcOn = !!gs.gmail_calendar_enabled;" in status
@@ -151,12 +151,16 @@ def test_hidden_always_wins_and_no_per_class_patches():
     plain = re.sub(r"/\*.*?\*/", "", CSS, flags=re.S)
     assert "[hidden] { display: none !important; }" in plain
     patches = [m for m in re.findall(r"([^{}]+)\{([^{}]*)\}", plain) if "[hidden]" in m[0]]
+    # a section may hide with its last visible row: `:has(… :not([hidden]))` reads the
+    # attribute, it does not fight it
+    patches = [m for m in patches if ":not([hidden])" not in m[0]]
     assert [sel.strip() for sel, _ in patches] == ["[hidden]"]
 
 
 def test_long_rows_wrap_and_touch_fields_are_16px():
     assert ".exercise-source { max-width: 100%; white-space: normal;" in CSS
-    assert ".integration-popover { max-width: calc(100vw - 32px); }" in CSS
+    assert "integration-popover" not in CSS + HTML + JS  # WP7: gone
+    assert "width: min(19rem, calc(100vw - 2rem))" in CSS  # the "More" menu
     touch = CSS[CSS.index("@media (hover: none), (pointer: coarse)") :][:300]
     assert "font-size: 1rem !important" in touch and "select, textarea" in touch
     assert "--field: #64748b;" in CSS
@@ -318,6 +322,7 @@ def test_exercise_card_names_its_actions_and_says_vy():
 
 
 def test_admin_view_is_not_called_read_only():
-    banner = HTML[HTML.index('id="admin-readonly-banner"') :][:400]
+    banner = HTML[HTML.index('id="admin-readonly-banner"') :]
+    banner = banner[: banner.index("</div>")]
     assert "read-only" not in banner and "len na čítanie" not in banner
     assert "Admin (read-only)" not in JS and "Admin (len na čítanie)" not in JS

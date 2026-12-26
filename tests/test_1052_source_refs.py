@@ -219,7 +219,8 @@ def test_deep_link_js_parses_opens_and_falls_back_neutrally():
     assert "window.addEventListener('hashchange'" in block
     assert "!adminPatientIds.has(p.patient_id)" in block  # only the caregiver's own patients
     assert "switchPatient(others[i].patient_id)" in block  # the existing selector path
-    assert "history.replaceState" in block  # consumed once
+    assert "writeViewHash();" in block  # consumed once: the list state takes the URL back
+    assert "history.replaceState" in _js_fn("writeViewHash")
     assert "openPendingDeepLink();" in _js_fn("refresh")
 
 

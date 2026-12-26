@@ -1536,7 +1536,9 @@ async def operator_send(
         recipient=to,
         document_address=await _document_address(db, patient_id),
         chat=_chat_for(to),
-        next_step=await onboarding.next_step(db, patient_id),  # #1172
+        next_step=await onboarding.next_step(  # #1172
+            db, patient_id, chat_available=_chat_for(to)
+        ),
     )
     if again:
         return {"result": await _resend(db, target, "welcome", ctx), "kind": kind, "resend": True}
@@ -1689,7 +1691,9 @@ async def send_welcome(db, patient_id: str) -> str:
             document_address=await _document_address(db, patient_id),
             chat=_chat_for(target.to),
             # #1172: the same next step as the dashboard's "First steps" card
-            next_step=await onboarding.next_step(db, patient_id),
+            next_step=await onboarding.next_step(
+                db, patient_id, chat_available=_chat_for(target.to)
+            ),
             drive_connected=await _drive_connected(db, patient_id),
         )
         return await _send(db, target, "welcome", ctx, window_s=None)

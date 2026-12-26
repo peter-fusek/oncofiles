@@ -57,7 +57,9 @@ def test_token_is_minted_directly_and_shown_once():
     assert "fetch('/api/patient-tokens'" in gen
     assert "label: 'connect-ai'" in gen and "patient_id: currentPatientId" in gen
     assert "tokenEl.textContent = data.bearer_token" in gen
-    assert "updateShareInstructions(data.bearer_token)" in gen
+    assert "shareToken = data.bearer_token" in gen and "updateShareInstructions()" in gen
+    # a token of an earlier opening is never carried into the next one
+    assert "shareToken = ''" in _function("showShareModal")
     for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML"):
         assert sink not in gen
     # the demo explains itself instead of minting anything
@@ -68,32 +70,55 @@ def test_token_is_minted_directly_and_shown_once():
 # ── (b) the address of this site ─────────────────────────────────────────
 
 
-def test_address_is_picked_by_host_and_applied_in_modal_and_wizard():
-    assert "var MCP_URL = mcpUrlForHost(window.location.hostname);" in JS
+def test_address_follows_the_page_language():
+    """#1645 U-046: the dashboard runs on oncofiles.com for both languages, so
+    the host says nothing; the SK/EN switch picks the address and the name."""
     assert "'https://oncofiles.com/mcp'" in JS and "'https://zdravomat.sk/mcp'" in JS
+    assert "mcpUrlForHost" not in JS
     assert "applyMcpUrl();" in _function("showShareModal")
-    assert "applyMcpUrl();" in _function("showWizardSummary")
+    assert "applyMcpUrl();" in _function("setDashLang")
     apply = _function("applyMcpUrl")
-    assert "'share-url', 'wiz-mcp-url'" in apply and "el.textContent = MCP_URL" in apply
-    # the shown address and every command built from it are the same value
-    instr = _function("updateShareInstructions")
-    assert "url: MCP_URL" in instr and "+ MCP_URL" in instr
+    assert "'share-url', 'share-url-other'" in apply and "el.textContent = mcpUrl()" in apply
+    # the shown address and the command built from it are the same value
+    assert "mcpName() + ' ' + mcpUrl()" in _function("updateShareInstructions")
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
-def test_mcp_url_for_host_in_node():
+def test_command_in_node_per_language_with_and_without_a_token():
     start = JS.index("    var MCP_URL_EN =")
-    src = JS[start : JS.index("    var MCP_URL = mcpUrlForHost", start)]
-    hosts = [
-        "zdravomat.sk", "www.zdravomat.sk", "ZDRAVOMAT.SK", "zdravomat.localhost",
-        "oncofiles.com", "localhost", "127.0.0.1", "zdravomat.sk.example.test", "",
-    ]  # fmt: skip
-    call = f"JSON.stringify({json.dumps(hosts)}.map(mcpUrlForHost))"
-    script = src + f"\nprocess.stdout.write({call});"
+    src = JS[start : JS.index("    /** Address, command and illustrations", start)]
+    script = (
+        "var out = {}; var document = {getElementById: function (id) {"
+        " return out[id] = out[id] || {}; }}; var dashLang;\n"
+        + src
+        + _function("updateShareInstructions")
+        + "\n    }\nvar got = [];"
+        "[['sk', ''], ['en', ''], ['en', 'onco_Synthetic']].forEach(function (c) {"
+        " dashLang = c[0]; shareToken = c[1]; updateShareInstructions();"
+        " got.push(out['share-code-cmd'].textContent); });"
+        "process.stdout.write(JSON.stringify(got));"
+    )
     out = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=20)
     assert out.returncode == 0, out.stderr
-    sk, en = "https://zdravomat.sk/mcp", "https://oncofiles.com/mcp"
-    assert json.loads(out.stdout) == [sk, sk, sk, sk, en, en, en, en, en]
+    base = "claude mcp add --transport http "
+    assert json.loads(out.stdout) == [
+        base + "zdravomat https://zdravomat.sk/mcp",
+        base + "oncofiles https://oncofiles.com/mcp",
+        base
+        + "oncofiles https://oncofiles.com/mcp --header 'Authorization: Bearer onco_Synthetic'",
+    ]
+
+
+def test_directory_link_comes_first_and_app_keys_replace_the_token():
+    from oncofiles import connect_guide
+
+    modal = _modal()
+    assert f'href="{connect_guide.CLAUDE_DIRECTORY_URL}"' in modal
+    assert modal.index("share-directory") < modal.index('class="share-manual"')
+    assert "community connector" in modal and "verified" not in modal.lower()
+    show = _function("showShareModal")
+    assert "getElementById('share-key-note').hidden = !keysOn" in show
+    assert "getElementById('share-token-box').hidden = keysOn" in show
 
 
 # ── the remaining redemption route names the site's address too ──────────

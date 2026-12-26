@@ -226,7 +226,7 @@ def _js_function(name: str) -> str:
 
 
 def test_dashboard_loads_the_line_only_when_its_admin_panel_opens():
-    page = server._load_dashboard_html()
+    page = server._load_admin_dashboard_html()
     assert 'id="admin-body-oauth" hidden' in page
     assert 'data-action="toggleAdminPanel|oauth|@this"' in page
     assert "'/api/admin/oauth-users'" in _js_function("loadAdminPanel")

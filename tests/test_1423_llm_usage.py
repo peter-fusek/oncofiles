@@ -415,7 +415,7 @@ def _js_function(name: str) -> str:
 
 
 def test_panel_replaces_the_cloud_cost_panel():
-    page = server._load_dashboard_html()
+    page = server._load_admin_dashboard_html()
     assert 'data-en="Local model usage"' in page and 'data-sk="Využitie lokálneho modelu"' in page
     assert "Cloud AI calls and cost" not in page
     assert 'id="admin-body-ai" hidden' in page

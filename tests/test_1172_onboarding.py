@@ -393,8 +393,12 @@ def test_card_markup_generalises_the_trial_card():
     assert 'id="trial-card"' in card and 'id="trial-drive-btn"' in card  # #950 lines inside
     assert 'data-action="toggleOnboarding"' in card and 'aria-expanded="true"' in card
     assert 'aria-controls="onboarding-body"' in card
-    # the patient page title comes first, then the checklist
-    assert HTML.index('id="overview-title"') < HTML.index('id="onboarding-card"')
+    # #1645: what waits for the person, then the checklist, then the documents
+    assert (
+        HTML.index('id="waiting-section"')
+        < HTML.index('id="onboarding-card"')
+        < HTML.index('id="docs-title"')
+    )
 
 
 def test_refresh_loads_the_checklist_and_hides_it_for_admins():
@@ -446,21 +450,22 @@ def test_connect_modal_guides_have_our_own_illustrations():
                  if 'id="share-token-box"' in HTML else HTML.index("share-token-box")]  # fmt: skip
     shots = re.findall(r'<img src="/guide/([a-z-]+\.svg)"', modal)
     # ChatGPT is "coming soon" (#1645 U-002): no steps, no picture
-    assert shots == ["connect-claude.svg", "connect-desktop.svg", "connect-code.svg"]
-    assert set(shots) <= server._GUIDE_FILES
+    assert shots == ["connect-claude.svg", "connect-code.svg"]
+    # #1645 U-046: the Slovak page shows the Slovak address and name
+    twins = {s.replace(".svg", "-sk.svg") for s in shots}
+    assert set(shots) | twins <= server._GUIDE_FILES
     assert 'id="share-connected"' in modal
     assert "renderShareConnected();" in _js_fn("showShareModal")
-    for tab in ("claude-ai", "claude-desktop", "claude-code"):
+    for tab in ("claude-ai", "claude-code"):
         body = modal[modal.index(f'id="share-tab-{tab}"') :]
         body = body[: body.index("</ol>")]
-        assert body.count("<li ") >= 3, tab  # numbered steps
+        assert body.count("<li ") >= 2, tab  # numbered steps
         assert body.count("data-sk=") == body.count("data-en=")
-    chatgpt = modal[
-        modal.index('id="share-tab-chatgpt"') : modal.index('id="share-tab-claude-desktop"')
-    ]
+    full = HTML[HTML.index('id="share-overlay"') :]
+    chatgpt = full[full.index('id="share-tab-chatgpt"') : full.index("hideShareModal")]
     assert "<ol" not in chatgpt and "Developer mode" not in modal
     assert 'data-en="ChatGPT (coming soon)"' in modal
-    assert "claude mcp add --transport http oncofiles " in _js_fn("updateShareInstructions")
+    assert "claude mcp add --transport http ' + mcpName()" in _js_fn("updateShareInstructions")
 
 
 @pytest.mark.parametrize("name", sorted(server._GUIDE_FILES))
@@ -471,7 +476,10 @@ def test_guide_illustrations_are_inert_and_self_contained(name):
         assert bad not in low, (name, bad)
     assert not re.search(r"\son[a-z]+\s*=", low), name  # no event handler attribute
     for url in re.findall(r"https?://[^\s\"'<]+", text):
-        assert url in ("http://www.w3.org/2000/svg", "https://oncofiles.com/mcp"), url
+        own = (
+            "https://zdravomat.sk/mcp" if name.endswith("-sk.svg") else "https://oncofiles.com/mcp"
+        )
+        assert url in ("http://www.w3.org/2000/svg", own), url
 
 
 async def test_guide_route_serves_only_the_allowlist():
@@ -531,7 +539,7 @@ var localStorage = {
 var dashLang = 'sk', isAdminMode = false, DEMO = false, chatEnabled = false;
 var inboundData = null, currentPatientId = 'pid-a';
 function clearEl(el) { while (el.firstChild) el.removeChild(el.firstChild); }
-function copyInboundAddress() {} function openUploadPanel() {}
+function syncDrivePrompt() {} function copyInboundAddress() {} function openUploadPanel() {}
 function dump(e) { return { tag: e.tagName, cls: e.className, text: e._text, hidden: e.hidden,
   attrs: e.attrs, children: e.children.map(dump) }; }
 function out() {
@@ -617,25 +625,43 @@ needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="node is no
 @needs_node
 def test_card_shows_progress_the_next_step_as_a_ring_and_its_action():
     tree = _render(_state("ai_connected", {"signed_in", "documents_in", "first_ready"}))
-    assert tree["card"]["hidden"] is False and tree["progress"] == "3/5"
+    # #1645 U-037: the finished steps are one line; the sign-in is not a step to count
+    assert tree["card"]["hidden"] is False and tree["progress"] == "Hotové: 2 z 4"
     lis = tree["steps"]["children"]
-    assert [li["attrs"]["data-step"] for li in lis] == list(onboarding.STEPS)  # optional hidden
-    marks = [_find(li, "step-mark")["cls"] for li in lis]
-    assert marks == ["step-mark done"] * 3 + ["step-mark next", "step-mark"]
-    states = [_find(li, "onboarding-step-state")["text"] for li in lis]
-    assert states == ["Hotové " + DONE_SK] * 3 + ["Ďalší krok", "Čaká"]
+    assert [li["attrs"]["data-step"] for li in lis] == ["ai_connected"]
     nxt = _li(tree, "ai_connected")
+    assert _find(nxt, "step-mark")["cls"] == "step-mark next"
+    assert _find(nxt, "onboarding-step-state")["text"] == "Ďalší krok"
     assert nxt["cls"] == "onboarding-step is-next" and nxt["attrs"]["aria-current"] == "step"
     assert _actions(nxt) == ["showShareModal"]
-    assert _actions(_li(tree, "documents_in")) == []  # a done step offers nothing
-
-    def classes(node):
-        return [node["cls"]] + [c for ch in node["children"] for c in classes(ch)]
-
-    assert "onboarding-step-help" in classes(nxt)  # the next step explains itself
-    assert "onboarding-step-help" not in classes(_li(tree, "first_question"))  # a later one not
+    assert _find(nxt, "onboarding-step-help") is not None  # the next step explains itself
     title = _find(nxt, "onboarding-step-title")
-    assert title["attrs"]["data-en"] == "Connect your AI assistant (for example Claude)"
+    assert title["attrs"]["data-en"] == "Connect your AI assistant, for example Claude"
+
+
+@needs_node
+def test_with_the_chat_on_the_assistant_is_an_extra_and_never_counted():
+    state = _state("first_ready", {"signed_in", "documents_in"})
+    next(s for s in state["steps"] if s["code"] == "ai_connected")["optional"] = True
+    tree = _render(state)
+    assert tree["progress"] == "Hotové: 1 z 3"
+    lis = tree["steps"]["children"]
+    assert [li["attrs"]["data-step"] for li in lis] == ["first_ready", "ai_connected"]
+    ai = _li(tree, "ai_connected")
+    assert "aria-current" not in ai["attrs"] and _actions(ai) == ["showShareModal"]
+    assert _find(ai, "onboarding-step-title")["attrs"]["data-en"].endswith("(optional)")
+    assert _find(ai, "btn-primary") is None  # one coral action at most
+
+
+async def test_state_makes_the_assistant_optional_only_with_the_chat(db):
+    plain = await onboarding.state(db, PRIMARY_TEST_UUID, viewer_signed_in=True)
+    chat = await onboarding.state(db, PRIMARY_TEST_UUID, viewer_signed_in=True, chat_available=True)
+
+    def step(out):
+        return next(s for s in out["steps"] if s["code"] == "ai_connected")
+
+    assert step(plain)["optional"] is False and step(chat)["optional"] is True
+    assert chat["total"] == plain["total"] - 1
 
 
 @needs_node
@@ -670,9 +696,13 @@ def test_connected_clients_in_the_card_and_the_modal():
         _state("first_question", done, ai_clients=["claude", "chatgpt"]),
         post="\nrenderShareConnected();",
     )
-    lines = [t for t in _texts(_li(tree, "ai_connected")) if t.startswith("Pripojené")]
-    assert lines == [f"Pripojené ✓ (Claude.ai, {DONE_SK})", f"Pripojené ✓ (ChatGPT, {DONE_SK})"]
+    # a finished step is no row of the card any more; the dialog lists the clients
+    assert [li["attrs"]["data-step"] for li in tree["steps"]["children"]] == ["first_question"]
     modal = tree["connected"]
+    assert [m["children"][1]["text"] for m in modal["children"]] == [
+        f"Pripojené ✓ (Claude.ai, {DONE_SK})",
+        f"Pripojené ✓ (ChatGPT, {DONE_SK})",
+    ]
     assert modal["hidden"] is False and len(modal["children"]) == 2
     first = modal["children"][0]
     mark, text = first["children"]

@@ -66,7 +66,7 @@ def test_connect_modal_shows_chatgpt_only_as_coming_soon():
     assert tab, "ChatGPT tab missing"
     assert 'data-en="ChatGPT (coming soon)"' in tab.group(0)
     assert 'data-sk="ChatGPT (pripravujeme)"' in tab.group(0)
-    body = html[html.index('id="share-tab-chatgpt"') : html.index('id="share-tab-claude-desktop"')]
+    body = html[html.index('id="share-tab-chatgpt"') : html.index("hideShareModal")]
     assert "<ol" not in body and "Developer mode" not in body and "<img" not in body
     assert "does not work with Oncofiles yet" in body
 

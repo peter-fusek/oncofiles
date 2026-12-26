@@ -683,8 +683,7 @@ def test_dashboard_swr_refresh_hydrates_before_skeletons():
     refresh_start = html.index("async function refresh()")
     refresh_slice = html[refresh_start : refresh_start + 2000]
     assert "_hydrateFromSwrCache" in refresh_slice
-    # And skeletons only show when nothing was hydrated
-    assert "if (!hydrated) showSkeletons()" in refresh_slice
+    assert refresh_slice.index("_hydrateFromSwrCache();") < refresh_slice.index("'/status'")
 
 
 def test_dashboard_swr_writes_cache_on_success():

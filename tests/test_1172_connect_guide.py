@@ -82,7 +82,11 @@ def test_claude_code_command_is_the_same_everywhere():
     assert cg.CLAUDE_CODE_CMD not in CONNECT and cg.SK_CLAUDE_CODE_CMD not in CONNECT
     assert CONNECT.index(cg.CLAUDE_DIRECTORY_URL) < CONNECT.index('<details class="by-hand"')
     assert 'data-en-href="/docs/builders"' in CONNECT
-    assert "'claude mcp add --transport http oncofiles ' + MCP_URL" in DASH_JS
+    # the dashboard dialog builds the same two commands from one name + address
+    assert "'claude mcp add --transport http ' + mcpName() + ' ' + mcpUrl()" in DASH_JS
+    assert "dashLang === 'sk' ? 'zdravomat' : 'oncofiles'" in DASH_JS
+    for url in (cg.MCP_URL, cg.SK_MCP_URL):
+        assert f"'{url}'" in DASH_JS
     for name, answer in _faq_answers().items():
         want = cg.SK_CLAUDE_CODE_CMD if name.endswith("sk") else cg.CLAUDE_CODE_CMD
         assert want in answer, name

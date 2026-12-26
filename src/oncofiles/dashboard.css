@@ -87,7 +87,7 @@
 
     /* Controls shared by the bar, panels and modals */
     .refresh-btn, .share-btn, .archive-patient-btn, .logout-btn, .copy-btn, .wizard-btn-secondary,
-    .curated-ops-actions button, .integration-popover .ip-actions button, #bug-cancel {
+    .curated-ops-actions button, #bug-cancel {
       background: transparent;
       border: 1.5px solid var(--rule-2);
       color: var(--ink);
@@ -97,12 +97,12 @@
       transition: background-color 0.15s, border-color 0.15s, color 0.15s;
     }
     .refresh-btn:hover, .share-btn:hover, .copy-btn:hover, .wizard-btn-secondary:hover,
-    .curated-ops-actions button:hover, .integration-popover .ip-actions button:hover, #bug-cancel:hover {
+    .curated-ops-actions button:hover, #bug-cancel:hover {
       border-color: var(--ink);
       background: var(--bg-2);
       color: var(--ink);
     }
-    .add-patient-btn, .wizard-btn-primary, .btn-primary, #bug-submit {
+    .wizard-btn-primary, .btn-primary, #bug-submit {
       background: var(--coral);
       border: 1.5px solid var(--coral);
       color: #000059;
@@ -111,7 +111,7 @@
       cursor: pointer;
       transition: background-color 0.15s, border-color 0.15s;
     }
-    .add-patient-btn:hover, .wizard-btn-primary:hover, .btn-primary:hover, #bug-submit:hover { background: #ff6b6b; border-color: #ff6b6b; }
+    .wizard-btn-primary:hover, .btn-primary:hover, #bug-submit:hover { background: #ff6b6b; border-color: #ff6b6b; }
     .wizard-btn-primary:disabled, #bug-submit:disabled, .btn-primary:disabled { background: var(--slate-200); border-color: var(--slate-200); color: #475569; cursor: not-allowed; }
 
     /* Top bar: navy, full width, wordmark left */
@@ -134,7 +134,6 @@
     }
     .header-top .logo { flex-shrink: 0; }
     .header-top .patient-controls { flex: 1; min-width: 0; }
-    .header-top .header-account { display: flex; align-items: center; gap: 0.5rem; flex-shrink: 0; margin-left: auto; }
     .logo {
       font: 700 1.5rem/1 var(--display);
       letter-spacing: -0.035em;
@@ -142,9 +141,7 @@
       white-space: nowrap;
     }
     .logo .logo-dot { color: var(--coral); }
-    .header-right { display: flex; align-items: center; gap: 0.75rem; width: 100%; justify-content: flex-end; }
     .version { font: 0.75rem var(--num); color: var(--text-muted); }
-    #last-refreshed { font-family: var(--num); font-variant-numeric: tabular-nums; }
     .refresh-btn {
       padding: 0.3125rem 0.75rem;
       font-size: 0.8125rem;
@@ -167,12 +164,6 @@
       cursor: pointer;
       min-width: 10rem;
       max-width: 16rem;
-      min-height: 2.25rem;
-    }
-    .add-patient-btn {
-      padding: 0.3125rem 0.75rem;
-      font-size: 0.8125rem;
-      white-space: nowrap;
       min-height: 2.25rem;
     }
     .archive-patient-btn {
@@ -386,14 +377,6 @@
       min-height: 1.875rem;
     }
 
-    .patient-diagnosis {
-      font-size: 0.75rem;
-      color: var(--text-muted);
-      max-width: 12rem;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
 
     /* Sign-in screen: the landing hero in miniature (navy, wordmark, one circle) */
     .auth-gate {
@@ -506,7 +489,7 @@
     }
     button.card { cursor: pointer; transition: border-color 0.15s, background-color 0.15s, color 0.15s; }
     button.card:hover { border-color: var(--ink); }
-    button.card.is-active { background: #000059; border-color: #000059; color: #ffffff; }
+    button.card.is-active { border-color: var(--navy); box-shadow: inset 0 0 0 1px var(--navy); }
     .card .value {
       font: 600 2rem/1.1 var(--num);
       font-variant-numeric: tabular-nums;
@@ -521,7 +504,6 @@
       font-weight: 500;
       color: var(--text-muted);
     }
-    button.card.is-active .label { color: #d6dcf0; }
     .card.has-items:not(.is-active) { border-color: var(--warn); }
     .card.has-items:not(.is-active) .value { color: var(--warn); }
     .card.warning, .card.danger { border-left-width: 4px; }
@@ -529,7 +511,6 @@
     .card.warning .value { color: var(--warn); }
     .card.danger { border-left-color: var(--err); }
     .card.danger .value { color: var(--err); }
-    .pending-note { display: flex; align-items: center; gap: 0.5rem; font-size: 0.875rem; color: var(--ink-2); margin: 0 0 0.25rem; }
 
     /* State marks: the state is a shape, never colour alone.
        Ready = filled disc, in progress = hollow ring, needs attention = diamond. */
@@ -537,9 +518,6 @@
     .state-mark.ready { border-radius: 50%; background: var(--ok); }
     .state-mark.progress { border-radius: 50%; border: 2px solid var(--ink-3); background: transparent; }
     .state-mark.attention { background: var(--warn); transform: rotate(45deg); width: 0.5625rem; height: 0.5625rem; margin: 0 0.0625rem; }
-    button.card.is-active .state-mark.ready { background: var(--turq); }
-    button.card.is-active .state-mark.progress { border-color: #d6dcf0; }
-    button.card.is-active .state-mark.attention { background: var(--peach); }
 
     /* Panels */
     .panel {
@@ -845,7 +823,6 @@
     .genetics-mark.not-found { border: 2px solid var(--ink-2); background: transparent; }
     .genetics-mark.other { border-radius: 1px; height: 0.1875rem; width: 0.75rem; background: var(--ink-2); }
     /* #950 quarantine: attachments from other senders waiting for approval */
-    .quarantine-card { margin-top: 1.25rem; border-left: 4px solid var(--coral); }
     .quarantine-item { border-top: 1px solid var(--rule); padding: 0.75rem 0; }
     .quarantine-sender code { word-break: break-all; }
     .quarantine-files { margin: 0.25rem 0 0.5rem 1.25rem; font-size: 0.8125rem; word-break: break-word; }
@@ -868,7 +845,7 @@
     .quarantine-tile .quarantine-sender { margin: 0; font-weight: 600; font-size: 0.875rem; }
     .quarantine-tile .quarantine-files { margin: 0 0 0 1.125rem; font-size: 0.75rem; color: var(--ink-2); }
     .quarantine-body-wrap { display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; }
-    .quarantine-body-label { font: 600 0.6875rem/1.2 var(--sans); text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-2); }
+    .quarantine-body-label { font: 600 0.75rem/1.2 var(--sans); color: var(--ink-2); }
     .quarantine-body-none { font-size: 0.8125rem; color: var(--ink-2); }
     .quarantine-body { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.8125rem; line-height: 1.45; color: var(--ink); background: var(--slate-100); border-radius: 6px; padding: 0.375rem 0.5rem; max-height: 4.75em; overflow: hidden; }
     .quarantine-body.is-open { max-height: 18rem; overflow-y: auto; }
@@ -882,23 +859,21 @@
     }
     /* #1172: first steps, the caregiver's checklist. State = shape + label:
        done = filled bar, next = highlighted ring, waiting = hollow bar. */
-    .onboarding-card { margin-top: 1.25rem; border-left: 4px solid var(--peach); }
+    .onboarding-card { margin-top: 1.25rem; }
     .onboarding-head { align-items: center; gap: 0.5rem 0.75rem; flex-wrap: wrap; }
-    .onboarding-progress { font-family: var(--num); font-weight: 600; font-size: 0.9375rem; color: var(--ink); background: var(--bg-2); border: 1px solid var(--rule); border-radius: 999px; padding: 0.0625rem 0.625rem; }
+    .onboarding-progress { display: inline-flex; align-items: center; gap: 0.25rem; font-size: 0.875rem; color: var(--ink-2); }
+    .onboarding-progress > span:last-child { margin-left: 0.375rem; }
     .onboarding-toggle { margin-left: auto; min-height: 2.5rem; padding: 0.3125rem 0.75rem; font-size: 0.8125rem; }
     .onboarding-next { margin: 0; color: var(--ink); font-weight: 600; font-size: 0.9375rem; }
     .onboarding-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
     .onboarding-step { display: flex; align-items: flex-start; gap: 0.75rem; padding: 0.625rem 0.75rem; border-radius: 8px; border: 1px solid transparent; }
     .onboarding-step .step-mark { margin-top: 0.4375rem; }
-    .onboarding-step.is-done { padding-top: 0.25rem; padding-bottom: 0.25rem; }
     .onboarding-step.is-next { border-color: var(--rule); border-left: 3px solid var(--coral); background: var(--bg-2); }
     .onboarding-step-main { flex: 1; min-width: 0; display: grid; gap: 0.375rem; }
     .onboarding-step-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; }
     .onboarding-step-title { color: var(--ink); font-weight: 600; font-size: 0.9375rem; }
-    .onboarding-step.is-done .onboarding-step-title { font-weight: 500; color: var(--ink-2); }
-    .onboarding-step-state { font-size: 0.75rem; font-weight: 600; letter-spacing: 0.02em; text-transform: uppercase; color: var(--ink-3); }
+    .onboarding-step-state { font-size: 0.8125rem; font-weight: 600; color: var(--ink-2); }
     .onboarding-step.is-next .onboarding-step-state { color: var(--ink); }
-    .onboarding-step.is-done .onboarding-step-state { color: var(--ok); }
     .onboarding-step-help, .onboarding-connected { margin: 0; font-size: 0.875rem; color: var(--ink-2); overflow-wrap: anywhere; }
     .onboarding-connected { color: var(--ok); font-weight: 600; }
     .onboarding-step-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
@@ -976,9 +951,7 @@
       border-right: 2px solid var(--ink); border-bottom: 2px solid var(--ink);
       transform: rotate(-45deg); transition: transform 0.15s; margin: 0 0.25rem 0.0625rem 0.125rem;
     }
-    .doc-row.is-open .row-chevron, .admin-head[aria-expanded="true"] .chevron { transform: rotate(45deg); }
-    .doc-row.is-open td { background: var(--slate-100); border-bottom-color: transparent; font-weight: 600; }
-    .doc-row.is-open td:first-child { box-shadow: inset 4px 0 0 var(--coral); }
+    .admin-head[aria-expanded="true"] .chevron { transform: rotate(45deg); }
     .cell-inst, .cell-date { color: var(--ink-2); font-size: 0.8125rem; }
     .cell-stage { white-space: nowrap; }
     .stage-box { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
@@ -1024,13 +997,7 @@
       color: var(--text-muted);
       font-size: 0.9375rem;
     }
-    .doc-detail-row td {
-      border-bottom: 1px solid var(--border) !important;
-      background: var(--bg-2) !important;
-      white-space: normal;
-    }
-    /* Document detail split-pane */
-    .doc-detail-cols { display: flex; gap: 1rem; }
+    /* Document detail (in the quick look) */
     .detail-steps { margin-bottom: 1rem; padding-bottom: 0.875rem; border-bottom: 1px solid var(--border); }
     .detail-steps h4 { font: 700 1rem/1.2 var(--display); color: var(--ink); margin-bottom: 0.5rem; }
     /* #919: caregiver confirms a reviewed document as is (two-click arming) */
@@ -1053,49 +1020,7 @@
     .step-list li.final.attention .step-mark { border-color: var(--warn); border-radius: 0; transform: rotate(45deg) scale(0.7); width: 0.625rem; height: 0.625rem; background: var(--warn); }
     .detail-drive-link { display: inline-block; align-self: flex-start; padding: 0.4375rem 0.875rem; background: var(--coral); color: #000059; border-radius: 8px; font: 700 0.8125rem/1.3 var(--sans); text-decoration: none; }
     .detail-drive-link:hover { background: #ff6b6b; }
-    .doc-detail-panel {
-      padding: 1rem 2.75rem 1rem 1rem;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      position: relative;
-    }
-    .doc-detail-panel .detail-close {
-      position: absolute;
-      top: 0.375rem;
-      right: 0.375rem;
-      background: none;
-      border: none;
-      color: var(--text-muted);
-      font-size: 1.25rem;
-      cursor: pointer;
-      line-height: 1;
-      min-width: 2rem;
-      min-height: 2rem;
-      border-radius: 6px;
-    }
-    .doc-detail-panel .detail-close:hover {
-      color: var(--text);
-      background: var(--slate-100);
-    }
-    /* Split ratio biased toward metadata side (#464). Left is the preview
-       iframe — useful to have but not a full reading surface. Right carries
-       structured data + OCR text that must stay discoverable without a
-       horizontal scroll. flex 1 / 1.3 keeps both legible at typical widths. */
-    .doc-detail-left {
-      flex: 1 1 0;
-      min-width: 0;
-      display: flex;
-      flex-direction: column;
-      gap: 0.75rem;
-    }
-    .doc-detail-left iframe {
-      width: 100%;
-      height: 420px;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      background: var(--bg-deep);
-    }
+    .doc-detail-panel { padding: 0; }
     .doc-detail-right {
       flex: 1.3 1 0;
       min-width: 0;
@@ -1159,17 +1084,6 @@
       color: var(--text-muted);
       font-size: 0.875rem;
     }
-    .doc-detail-no-preview {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      height: 300px;
-      background: var(--bg-deep);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      color: var(--text-muted);
-      font-size: 0.875rem;
-    }
     .handwritten-badge {
       display: inline-block;
       background: var(--warn-bg);
@@ -1179,14 +1093,6 @@
       border-radius: 9999px;
       font-size: 0.75rem;
       font-weight: 600;
-    }
-    @media (max-width: 768px) {
-      .doc-detail-panel {
-        flex-direction: column;
-      }
-      .doc-detail-left iframe {
-        height: 280px;
-      }
     }
 
     /* Sync history */
@@ -1208,7 +1114,7 @@
 
     /* Footer */
     footer {
-      padding: 1rem 0 5rem;
+      padding: 1rem 0 2rem;
       border-top: 1px solid var(--border);
       text-align: center;
       font-size: 0.8125rem;
@@ -1216,7 +1122,10 @@
     }
     footer a { color: var(--ink-2); }
     footer a:hover { color: var(--ink); }
-    footer > a, footer > span a { display: inline-block; padding: 0.75rem 0.25rem; }
+    .foot-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 0 1rem; }
+    .foot-links a, .foot-link { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0 0.25rem; color: var(--ink-2); font-size: 0.8125rem; text-decoration: underline; text-underline-offset: 3px; }
+    .foot-link { background: none; border: none; cursor: pointer; }
+    .foot-link:hover { color: var(--ink); }
 
     /* Responsive */
     /* Narrow windows: the status column must stay in view, so institution and
@@ -1233,18 +1142,12 @@
       .filename { min-width: 9rem; max-width: none; }
       .legend-key { margin-left: 0; }
       td { padding: 0.75rem 0.75rem; }
-      .header-right { gap: 0.5rem; flex-wrap: wrap; }
-      .header-top { flex-wrap: wrap; }
-      .header-account { flex-wrap: wrap; }
-      .version { display: none; }
-      .patient-controls { flex-wrap: wrap; gap: 0.375rem; }
       /* Tablets and phones: name, upload date and status stay in view; category,
          institution and document date are in the row detail */
       .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
       #doc-table th:nth-child(4), #doc-table .doc-row td:nth-child(4) { display: none; }
       #doc-table { min-width: 0; }
       .cell-stage { white-space: normal; }
-      .doc-detail-cols { flex-direction: column; }
       /* Schedule rows: wrap on mobile */
       #sched-jobs > div { flex-wrap: wrap; gap: 0.375rem !important; }
     }
@@ -1276,38 +1179,17 @@
       font-size: 0.8125rem;
       min-height: 2rem;
     }
-    /* Connection: online is a filled disc, offline a hollow ring, loading a pulsing square */
-    .connection-dot {
-      display: inline-block;
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      background: var(--ok);
-      margin-right: 0.125rem;
-      vertical-align: middle;
-      box-sizing: border-box;
-    }
-    .connection-dot.offline, .connection-dot.error { background: transparent; border: 2px solid var(--err); }
-    .connection-dot.loading { background: var(--warn); border-radius: 2px; animation: pulse 1s infinite; }
     @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
     .budget-pill { display: inline-flex; align-items: center; gap: 0.25rem; font: 0.75rem var(--num); color: var(--text-muted); font-variant-numeric: tabular-nums; padding: 0.1875rem 0.5rem; border: 1.5px solid var(--rule-2); border-radius: 999px; }
     .budget-pill.state-warn { color: var(--warn); border-color: var(--warn); border-style: dashed; }
     .budget-pill.state-over { color: var(--err); border-color: var(--err); border-width: 2px; font-weight: 700; }
-    .svc-badges { display: inline-flex; gap: 0.3125rem; vertical-align: middle; }
-    /* Connected service: filled. Not connected: outlined and dimmed. */
-    .svc-badge { display: inline-flex; align-items: center; font-size: 0.75rem; padding: 0.125rem 0.5rem; border-radius: 999px; font-weight: 600; }
-    .svc-badge.on { background: var(--turq); color: #000059; border: 1.5px solid var(--turq); cursor: pointer; }
-    .svc-badge.off { background: transparent; color: var(--text-dim); border: 1.5px dashed var(--rule-2); cursor: pointer; }
-    .integration-popover { display:none; position:absolute; top:100%; right:0; z-index:100; background:var(--surface); border:1px solid var(--rule-2); border-radius:10px; padding:0.75rem 1rem; min-width:260px; max-width: calc(100vw - 2rem); box-shadow:0 14px 30px -14px rgba(0, 0, 64, 0.45); margin-top:0.375rem; font-weight: 400; }
-    .integration-popover .ip-row { display:flex; justify-content:space-between; align-items:center; gap: 0.75rem; padding:0.25rem 0; font-size:0.8125rem; }
-    .integration-popover .ip-label { color:var(--text-muted); }
-    .integration-popover .ip-value { color:var(--text); font-weight:500; overflow-wrap: anywhere; text-align: right; }
-    .integration-popover .ip-status { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:5px; box-sizing: border-box; }
-    .integration-popover .ip-status.on { background:var(--ok); }
-    .integration-popover .ip-status.off { background:transparent; border: 1.5px solid var(--text-dim); }
-    .integration-popover .ip-actions { margin-top:0.5rem; padding-top:0.625rem; border-top:1px solid var(--border); display: flex; gap: 0.5rem; flex-wrap: wrap; }
-    .integration-popover .ip-actions button { font-size:0.8125rem; padding:0.25rem 0.625rem; min-height: 2rem; }
-    .integration-popover .ip-sync-time { font-size:0.6875rem; color:var(--text-muted); margin-left:6px; }
+    .ip-row { display:flex; justify-content:space-between; align-items:center; gap: 0.75rem; padding:0.25rem 0; font-size:0.8125rem; }
+    .ip-label { color:var(--text-muted); }
+    .ip-value { color:var(--text); font-weight:500; overflow-wrap: anywhere; text-align: right; }
+    .ip-status { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:5px; box-sizing: border-box; }
+    .ip-status.on { background:var(--ok); }
+    .ip-status.off { background:transparent; border: 1.5px solid var(--text-dim); }
+    .ip-sync-time { font-size:0.6875rem; color:var(--text-muted); margin-left:6px; }
     /* Loading placeholder: a flat block that pulses (no gradient shimmer) */
     .skeleton {
       background: var(--slate-200);
@@ -1316,7 +1198,7 @@
     }
     .card .value.skeleton { height: 2rem; width: 3rem; color: transparent; }
     @media (prefers-reduced-motion: reduce) {
-      .skeleton, .connection-dot.loading, .wizard-spinner { animation: none; }
+      .skeleton, .wizard-spinner { animation: none; }
       .row-chevron, .admin-head .chevron { transition: none; }
     }
     .auth-error {
@@ -1444,9 +1326,7 @@
     .tag-solid { font-size: 0.75rem; font-weight: 600; background: #000059; color: #ffffff; padding: 0.125rem 0.5rem; border-radius: 999px; }
     .section-label { font-size: 0.8125rem; font-weight: 600; color: var(--text-muted); margin-bottom: 0.5rem; }
 
-    /* Feedback button: quiet, outlined, bottom right */
-    #bug-fab { position: fixed; bottom: 1.25rem; right: 1.25rem; width: 48px; height: 48px; border-radius: 50%; background: #ffffff; color: #000059; border: 2px solid #000059; cursor: pointer; z-index: 1000; display: flex; align-items: center; justify-content: center; transition: background-color 0.15s, color 0.15s; }
-    #bug-fab:hover { background: #000059; color: #ffffff; }
+    /* Report a problem */
     #bug-overlay { background: rgba(0, 0, 64, 0.72); padding: 1rem; }
     .bug-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; max-width: 560px; width: 100%; padding: 1.5rem; max-height: 90vh; overflow-y: auto; }
     .bug-panel h3 { font: 700 1.375rem/1.15 var(--display); letter-spacing: -0.02em; margin-bottom: 0.75rem; }
@@ -1458,15 +1338,12 @@
     /* Phones (#605): nothing may widen the page; wide content scrolls inside
        its own container (.table-wrap already does). */
     @media (max-width: 600px) {
-      .header-top .header-account { margin-left: 0; flex-shrink: 1; min-width: 0; flex-wrap: wrap; row-gap: 0.375rem; }
       .sync-row { flex-wrap: wrap; gap: 0.25rem 0.75rem; }
       .sync-time { width: auto; }
       #analytics-cards { grid-template-columns: repeat(2, 1fr) !important; }
       #patient-select { max-width: 100%; }
       .panel, .admin-body { padding: 1rem; }
       .page-title { font-size: 1.5rem; }
-      .activity-row { grid-template-columns: auto 1fr; }
-      .activity-row .activity-text, .activity-row .activity-meta { grid-column: 2; }
     }
 
     /* #573 verify-only re-read console (admin only) */
@@ -1478,35 +1355,16 @@
     .rr-confirm .rr-input { width: 10rem; margin-bottom: 0.5rem; }
     .rr-num { text-align: right; white-space: nowrap; }
 
-    /* Narrow desktop windows (#910): the patient controls get their own row
-       before they can run into the account block. */
-    @media (min-width: 769px) and (max-width: 1100px) {
-      .header-top { flex-wrap: wrap; row-gap: 0.5rem; }
-      .header-top .patient-controls { order: 3; flex: 1 1 100%; flex-wrap: wrap; }
-    }
-
-    /* Phones and tablets: bar in three tidy rows, every control at least 44px tall */
+    /* Phones and tablets: every control at least 44px tall */
     @media (max-width: 768px) {
-      /* The bar is three rows tall here: let it scroll away instead of covering the work */
-      header { position: relative; }
-      .header-top { flex-wrap: wrap; row-gap: 0.5rem; }
-      .header-top .header-account { flex: 1 1 auto; justify-content: flex-end; min-width: 0; }
-      .header-top .patient-controls { order: 3; flex: 1 1 100%; flex-wrap: wrap; gap: 0.5rem; }
-      #patient-select { flex: 1 1 100%; max-width: none; }
-      .patient-diagnosis { flex: 1 1 100%; max-width: none; }
-      .patient-diagnosis:empty { display: none; }
-      .header-right { justify-content: flex-start; }
-      .header-right .refresh-btn { margin-left: auto; }
-      .user-info { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 9rem; }
+      #patient-select { max-width: none; width: 100%; min-width: 0; }
       /* Touch: every control is at least 44px tall */
-      header button, .refresh-btn, .share-btn, .add-patient-btn, .archive-patient-btn, .logout-btn, .copy-btn,
+      header button, .refresh-btn, .share-btn, .archive-patient-btn, .logout-btn, .copy-btn,
       .pill, .share-tab, .lang-switcher button, #patient-select, .btn-primary,
-      .curated-ops-actions button, .integration-popover .ip-actions button, .rr-select, .rr-input,
+      .curated-ops-actions button, .rr-select, .rr-input,
       .wizard-btn-link, .wizard-folder-row, .wizard-panel button, #doc-search, th { min-height: 2.75rem; }
       th { height: 2.75rem; }
       .lang-switcher button { min-width: 2.75rem; }
-      .svc-badge { min-height: 2.75rem; padding: 0 0.75rem; }
-      .doc-detail-panel .detail-close { min-width: 2.75rem; min-height: 2.75rem; }
       .pill { flex: none; }
       .admin-head, .doc-row td { min-height: 2.75rem; }
       .wizard-panel { padding: 1.25rem; }
@@ -1516,17 +1374,13 @@
     .onboarding-closed-link { display: inline-flex; align-items: center; text-decoration: none; }
 
     /* One event log */
-    .activity-row { display: grid; grid-template-columns: auto 10.5rem 1fr auto; align-items: baseline; gap: 0.25rem 0.75rem; padding: 0.4375rem 0; font-size: 0.875rem; border-bottom: 1px solid var(--border); }
+    .activity-row { display: flex; align-items: baseline; gap: 0.75rem; padding: 0.4375rem 0; font-size: 0.875rem; border-bottom: 1px solid var(--border); }
     .activity-row:last-child { border-bottom: none; }
     .activity-row .state-mark { align-self: center; }
-    .activity-time { font: 0.8125rem var(--num); font-variant-numeric: tabular-nums; color: var(--ink-2); }
     .activity-text { color: var(--ink); }
-    .activity-meta { font-size: 0.8125rem; color: var(--ink-3); }
-    .activity-empty { padding: 0.5rem 0; color: var(--ink-2); font-size: 0.875rem; }
-    .activity-more { margin-top: 0.75rem; padding: 0.3125rem 0.75rem; font-size: 0.8125rem; min-height: 2rem; }
 
     /* Administration: visibly a different zone from the patient's own view */
-    .admin-area { margin: 2rem 0 1.25rem; padding: 1.125rem 1.25rem 0.5rem; border: 1.5px dashed var(--rule-2); border-radius: 12px; background: var(--slate-100); }
+    .admin-area { margin-top: 1.25rem; margin-bottom: 1.25rem; }
     .admin-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; margin-bottom: 0.75rem; }
     .admin-head { display: flex; align-items: center; gap: 0.5rem; width: 100%; background: transparent; border: none; text-align: left; padding: 0.75rem 1rem; font: 700 1rem/1.25 var(--display); letter-spacing: -0.01em; color: var(--ink); cursor: pointer; border-radius: 10px; }
     .admin-head:hover { background: var(--bg-2); }
@@ -1535,8 +1389,7 @@
     #analytics-cards .card { border-width: 1px; }
 
     /* Footer line */
-    .foot-disclaimer { font-size: 0.78rem; color: var(--text-dim); margin: 0 0 0.75rem; padding: 0.6rem 0.9rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); font-style: italic; text-align: left; }
-    footer .version { display: inline; }
+    .foot-disclaimer { font-size: 0.78rem; color: var(--text-dim); margin: 0 0 0.75rem; padding: 0.6rem 0.9rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); text-align: left; }
     .ip-value a { color: var(--link); text-decoration: underline; text-underline-offset: 3px; }
 
     /* Demo page (/demo): the same dashboard with an invented patient */
@@ -1574,7 +1427,6 @@
     .share-shot { margin: 0.75rem 0 0; }
     .share-shot img { display: block; width: 100%; max-width: 30rem; height: auto; border: 1px solid var(--rule); border-radius: 8px; background: var(--bg-2); }
     .share-shot figcaption { font-size: 0.75rem; color: var(--ink-3); margin-top: 0.25rem; }
-    header .archive-patient-btn.armed { border-color: var(--peach); color: var(--peach); border-width: 2px; }
     /* #950 admin zone: unmatched senders (counts only) */
     .inbound-admin-table { width: 100%; border-collapse: collapse; font-size: 0.8125rem; }
     .inbound-admin-table th, .inbound-admin-table td { text-align: left; padding: 0.3125rem 0.5rem; border-bottom: 1px solid var(--border); }
@@ -1673,8 +1525,7 @@
     .ql-links:empty { display: none; }
     .ql-hint { max-width: 26rem; text-align: center; font-size: 0.75rem; color: var(--ink-2); }
     .ql-detail { min-height: 0; overflow-y: auto; padding: 1.25rem 1.5rem 1.5rem; }
-    .doc-detail-panel.is-overlay { padding: 0; border: none; border-radius: 0; background: transparent; }
-    .doc-detail-panel.is-overlay .doc-ocr-text { max-height: 22rem; }
+    .doc-detail-panel .doc-ocr-text { max-height: 22rem; }
     @media (hover: none) { .ql-hint { display: none; } }
     @media (prefers-reduced-motion: reduce) {
       .ql-page.is-loading:not(.has-img) .type-mark { animation: none; }
@@ -1752,13 +1603,12 @@
 .foot-mail input { vertical-align: middle; margin-right: 0.25rem; }
 .foot-mail-status { margin-left: 0.5rem; }
 
-/* #1645 U-017: nothing inside a modal or the integration popover may be wider
+/* #1645 U-017: nothing inside a modal may be wider
    than the screen (a long row used to widen the page and clip every overlay) */
 .wizard-panel { box-sizing: border-box; max-width: min(32rem, calc(100vw - 1rem)); }
 .wizard-panel > *, .share-field, .share-steps li, .share-pre { min-width: 0; max-width: 100%; }
 .share-field span { min-width: 0; overflow-wrap: anywhere; }
 .share-pre { overflow-x: auto; }
-.integration-popover { max-width: calc(100vw - 32px); }
 
 /* #1645 U-111: 16 px fields on touch screens, so iOS Safari does not zoom on focus */
 @media (hover: none), (pointer: coarse) {
@@ -1770,3 +1620,113 @@
 /* the brief's tables carry no zebra rows (each test is one plain row) */
 .brief-table tbody tr, .doc-values-table tbody tr { background: none; }
 .brief-table tbody th, .doc-values-table th { border-bottom: 0; background: none; }
+
+/* #1645 WP7: one header row (wordmark, patient, assistant, "More") */
+.account { position: relative; flex: none; margin-left: auto; }
+.header-top .share-btn + .account { margin-left: 0; }
+.header-top .share-btn { padding: 0.3125rem 0.75rem; font-size: 0.8125rem; min-height: 2.25rem; white-space: nowrap; }
+.more-btn { display: inline-flex; align-items: center; gap: 0.5rem; min-height: 2.25rem; padding: 0.3125rem 0.75rem; background: transparent; border: 1.5px solid var(--rule-2); border-radius: 8px; color: var(--ink); font-size: 0.8125rem; font-weight: 600; cursor: pointer; }
+.more-btn:hover { background: #ffffff; border-color: #ffffff; color: #000059; }
+.more-btn .chevron { width: 0.4375rem; height: 0.4375rem; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: translateY(-0.125rem) rotate(45deg); }
+.more-btn[aria-expanded="true"] .chevron { transform: translateY(0.125rem) rotate(-135deg); }
+.account-menu { position: absolute; top: calc(100% + 0.5rem); right: 0; z-index: 60; width: min(19rem, calc(100vw - 2rem)); padding: 0.5rem; background: #ffffff; color: var(--ink); border: 1px solid var(--rule-2); border-radius: 10px; box-shadow: 0 14px 30px -14px rgba(0, 0, 64, 0.35); }
+.account-menu .user-info { display: block; max-width: none; padding: 0.375rem 0.75rem; overflow-wrap: anywhere; white-space: normal; }
+.account-menu .user-info:empty { display: none; }
+.account-menu .lang-switcher { margin: 0.25rem 0.75rem 0.5rem; }
+.account-menu .lang-switcher button.lang-active { background: #000059; color: #ffffff; }
+.menu-item { display: flex; align-items: center; width: 100%; min-height: 2.75rem; padding: 0.375rem 0.75rem; background: none; border: none; border-radius: 6px; color: var(--ink); font: 500 0.9375rem/1.3 var(--sans); text-align: left; text-decoration: none; white-space: normal; cursor: pointer; }
+header .menu-item:hover { background: var(--bg-2); color: var(--ink); }
+.menu-item.menu-phone-only { display: none; }
+.menu-item.archive-patient-btn.armed { outline: 2px solid var(--err); outline-offset: -2px; color: var(--err); font-weight: 700; }
+.menu-admin { margin: 0.25rem 0; padding: 0.25rem 0; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
+.menu-admin .version { display: block; padding: 0.25rem 0.75rem 0.375rem; }
+@media (max-width: 768px) {
+  .header-top .share-btn { display: none; }
+  .menu-item.menu-phone-only { display: flex; }
+}
+
+/* One skeleton until the page shows at once: the blocks have the size of what follows */
+.page-skeleton { padding-top: 1.25rem; }
+.skeleton-tile { height: 5rem; border-radius: 12px; }
+.skeleton-card { height: 16rem; border-radius: 12px; }
+
+/* "Waiting for you": one row per kind, details open in place */
+.waiting-section { margin-top: 1.25rem; padding-top: 1rem; padding-bottom: 0.5rem; }
+.waiting-section > h2 { font: 700 1.125rem/1.2 var(--display); color: var(--ink); margin: 0 0 0.25rem; }
+.wait-row, .wait-details > summary { display: flex; align-items: center; gap: 0.625rem; min-height: 3rem; }
+.wait-row, .wait-card { border-top: 1px solid var(--rule); }
+.wait-row .wait-text { flex: 1; min-width: 0; color: var(--ink); font-weight: 600; font-size: 0.9375rem; }
+.wait-row .copy-btn { flex: none; min-height: 2.25rem; padding: 0.3125rem 0.75rem; font-size: 0.8125rem; }
+.wait-details > summary { cursor: pointer; list-style: none; }
+.wait-details > summary::-webkit-details-marker { display: none; }
+.wait-details > summary::after, .settings-section > summary::after, .activity > summary::after { content: ""; flex: none; width: 0.4375rem; height: 0.4375rem; margin: 0 0.375rem 0 auto; border-right: 2px solid var(--ink-2); border-bottom: 2px solid var(--ink-2); transform: rotate(45deg); }
+.wait-details[open] > summary::after, .settings-section[open] > summary::after, .activity[open] > summary::after { transform: rotate(-135deg); }
+.wait-details h3, .wait-card .section-head h3 { font: 600 0.9375rem/1.3 var(--sans); color: var(--ink); margin: 0; }
+.wait-card > .section-head { margin: 0.75rem 0 0.25rem; }
+.wait-count { font: 600 0.875rem var(--num); color: var(--ink-2); }
+.wait-details[open] { padding-bottom: 0.75rem; }
+.wait-card.is-trash-only .wait-details > summary, .wait-card.is-trash-only .section-lead { display: none; }
+.waiting-section:not(:has(> .wait-row:not([hidden]), > .wait-card:not([hidden]))) { display: none; }
+.settings-body .wait-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 0.75rem 1.25rem; margin-bottom: 1.25rem; }
+.settings-body > *:first-child, .settings-section[open] > summary { margin-bottom: 1.25rem; }
+.settings-section:not(:has(.settings-body > section:not([hidden]))) { display: none; }
+.no-patient { margin-top: 1.25rem; }
+.no-patient p { margin: 0 0 0.875rem; max-width: 46rem; }
+
+/* Tabs of "Before a doctor's visit" */
+.seg { display: inline-flex; flex-wrap: wrap; border: 1.5px solid var(--rule-2); border-radius: 8px; overflow: hidden; background: #ffffff; margin: 1.25rem 0 -0.5rem; }
+.seg-btn { background: transparent; border: none; color: var(--ink-2); padding: 0 0.875rem; min-height: 2.5rem; font: 600 0.875rem/1.2 var(--sans); cursor: pointer; }
+.seg-btn:hover { background: var(--bg-2); color: var(--ink); }
+.seg-btn[aria-selected="true"] { background: #000059; color: #ffffff; }
+.seg-btn:focus-visible { outline-offset: -3px; }
+
+#progress-note { display: flex; align-items: center; gap: 0.5rem; font-size: 0.875rem; color: var(--ink-2); margin: 0 0 0.875rem; }
+.demo-cta { display: inline-flex; align-items: center; min-height: 2.25rem; text-decoration: none; }
+
+/* Collapsed: the event log and "Settings and connections" */
+.settings-section { margin: 1.5rem 0; scroll-margin-top: 4.5rem; }
+.settings-section > summary, .activity > summary { display: flex; align-items: center; gap: 0.75rem; min-height: 2.75rem; cursor: pointer; list-style: none; }
+.settings-section > summary::-webkit-details-marker, .activity > summary::-webkit-details-marker { display: none; }
+.settings-section > summary { padding: 0.5rem 1.25rem; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+.settings-section > summary h2, .activity > summary h2 { font: 700 1.125rem/1.2 var(--display); color: var(--ink); margin: 0; }
+.activity { padding-top: 0.5rem; padding-bottom: 0.5rem; }
+.settings-body > *, #docs-toolbar { scroll-margin-top: 4.5rem; }
+
+/* Report a problem */
+.bug-overlay { position: fixed; inset: 0; z-index: 1001; align-items: center; justify-content: center; }
+
+/* Administration page */
+.admin-area .ip-row { justify-content: flex-start; font-size: 0.875rem; }
+.admin-area .ip-label { flex: none; width: 9rem; }
+.admin-area .ip-value { text-align: left; }
+.ip-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.75rem; }
+@media (max-width: 600px) {
+  .onboarding-step.is-waiting { flex-wrap: wrap; }
+  .onboarding-step.is-waiting .onboarding-step-main { flex-basis: calc(100% - 3rem); }
+  .onboarding-step.is-waiting .onboarding-step-actions { flex-basis: 100%; padding-left: 1.75rem; }
+}
+
+/* #1645 WP9: wizard, assistant dialog, people with access */
+.wizard-types { border: none; padding: 0; min-width: 0; }
+.wizard-types legend { font-size: 0.8125rem; font-weight: 600; color: var(--ink); margin-bottom: 0.375rem; }
+.wizard-types label { gap: 0.5rem; font-size: 0.9375rem; font-weight: 400; color: var(--ink); cursor: pointer; }
+.wizard-types input[type="radio"] { flex: none; width: 1.125rem; height: 1.125rem; margin: 0.125rem 0 0; accent-color: #000059; }
+.share-directory { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0.375rem 1rem; text-decoration: none; }
+.share-manual { margin-top: 1rem; border-top: 1px solid var(--rule); }
+.share-manual summary, .links-block summary { cursor: pointer; min-height: 2.75rem; display: flex; align-items: center; gap: 0.5rem; color: var(--ink); font-weight: 600; list-style: none; }
+.share-manual summary::-webkit-details-marker, .links-block summary::-webkit-details-marker { display: none; }
+.share-manual summary::after, .links-block summary::after { content: ""; flex: none; width: 0.4375rem; height: 0.4375rem; margin: 0 0.375rem 0 auto; border-right: 2px solid var(--ink-2); border-bottom: 2px solid var(--ink-2); transform: rotate(45deg); }
+.share-manual[open] summary::after, .links-block[open] summary::after { transform: rotate(-135deg); }
+#share-tab-claude-code .share-note { margin-top: 1rem; }
+.members-lang-label { align-self: center; font-size: 0.8125rem; color: var(--ink-2); }
+.members-ai-row { display: inline-flex; align-items: center; gap: 0.5rem; min-height: 2.25rem; font-size: 0.8125rem; color: var(--ink); cursor: pointer; }
+.wizard-field.wizard-types label { display: flex; align-items: flex-start; margin: 0; padding: 0.375rem 0; }
+.wizard-types input[type="radio"] { padding: 0; min-height: 0; }
+.wizard-step-labels, .wizard-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.25rem; justify-items: center; max-width: none; }
+.wizard-step-labels span { width: auto; text-align: center; line-height: 1.25; overflow-wrap: normal; }
+.members-invite > .members-lang-label { margin-right: -0.125rem; }
+@media (max-width: 600px) {
+  .members-invite .members-email { flex: 1 1 100%; }
+  .members-card .members-ai { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; }
+  .members-ai > .members-ai-note { grid-column: 1 / -1; }
+}

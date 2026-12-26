@@ -32,6 +32,7 @@ EXPECTED = NO_STORE_VALUE.decode()
         "/api/activity?patient_id=synthetic-patient",
         "/api/patients",
         "/dashboard",
+        "/dashboard/admin",
         "/dashboard/config",
     ],
 )

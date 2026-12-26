@@ -369,13 +369,17 @@ def _query_lang(query: str) -> str | None:
     return None
 
 
+# The signed-in app: the dashboard and its administration page (#1645, B11).
+DASHBOARD_PATHS = frozenset({"/dashboard", "/dashboard/admin"})
+
+
 def link_target(path: str, query: str, site: str) -> str | None:
     """Where a site-relative link ``path?query`` on a page of ``site`` must
     point, or None to leave it. Cross-site links are absolute; a link from the
     Slovak site to an English page carries ``lang=en`` (stored there, so the
     visitor is never sent back)."""
     if site == SK:
-        if path == "/dashboard":
+        if path in DASHBOARD_PATHS:
             return _with_query(en_base() + path, query, set_lang=SK)
         if path in _SK_PATHS:
             return None
@@ -511,8 +515,8 @@ def resolve(method: str, host: str, path: str, query: str = "") -> Action:
         return Action("asset", site, asset=path)
     lang_q = _query_lang(query)
     if site == SK:
-        if path == "/dashboard":
-            if authorize_sign_in(query):
+        if path in DASHBOARD_PATHS:
+            if path == "/dashboard" and authorize_sign_in(query):
                 # #1310: the sign-in step of the Zdravomat connector's OAuth
                 # flow stays on this host, so the session cookie is set here
                 # and the way back to /authorize does not leave it
@@ -538,7 +542,7 @@ def resolve(method: str, host: str, path: str, query: str = "") -> Action:
     page = _LEGACY.get(path) or _SK_PATHS.get(path)
     if page is not None:
         return Action("redirect", site, 301, _with_query(sk_base() + page.sk, query))
-    if path == "/dashboard":
+    if path in DASHBOARD_PATHS:
         lang = lang_q if lang_q in LANGS else EN
         return Action("serve", site, route=path, render=True, mode="app", lang=lang)
     return Action("pass", site)

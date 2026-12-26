@@ -347,8 +347,8 @@ def test_dashboard_panel_and_demo_twin():
     js = (SRC / "dashboard.js").read_text()
     assert 'data-action="toggleAdminPanel|chat|@this"' in html
     assert 'id="admin-body-chat"' in html
-    start = html.index("<!--app-only-->\n <!-- Administration")
-    assert start < html.index('id="admin-body-chat"')
+    start = html.index("<!--admin-page-->")
+    assert start < html.index('id="admin-body-chat"') < html.index("<!--/admin-page-->")
     assert "apiFetch('/api/admin/chat')" in js and "function renderChatMonitor" in js
     assert "path === '/api/admin/chat'" in js
     body = js[js.index("function renderChatMonitor") : js.index("// #709 adoption")]
