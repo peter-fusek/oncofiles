@@ -67,6 +67,8 @@ LLM_NOTE = (
     "layout: label, value, unit and date were checked against the printed line."
 )
 
+# #1645 U-021: Slovak says "potvrdené", never the noun "kontrola" (a check-up
+# visit): a reading must never look confirmed by a doctor at a visit.
 _LABELS = {
     "llm": {"en": "text verified on page, read by the model",
             "sk": "prečítané modelom, text overený"},
@@ -78,10 +80,10 @@ _LABELS = {
                             "sk": "z vášho kalendára, neoverené"},
     "assistant_unverified": {"en": "entered by the assistant, not verified",
                              "sk": "zadané asistentom, neoverené"},
-    "verified": {"en": "confirmed in a review", "sk": "potvrdené pri kontrole"},
-    "corrected": {"en": "corrected in a review", "sk": "opravené pri kontrole"},
-    "verified_person": {"en": "verified by a person", "sk": "overené človekom"},
-    "corrected_person": {"en": "corrected by a person", "sk": "opravené človekom"},
+    "verified": {"en": "confirmed in a review", "sk": "potvrdené podľa zdroja"},
+    "corrected": {"en": "corrected in a review", "sk": "opravené podľa zdroja"},
+    "verified_person": {"en": "verified by a person", "sk": "potvrdené ručne"},
+    "corrected_person": {"en": "corrected by a person", "sk": "opravené ručne"},
     "verified_assistant": {"en": "confirmed via an AI assistant",
                            "sk": "potvrdené cez AI asistenta"},
     "corrected_assistant": {"en": "corrected via an AI assistant",

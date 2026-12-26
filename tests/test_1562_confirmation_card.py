@@ -788,13 +788,10 @@ def _rules(css: str) -> list[tuple[str, str]]:
 def test_hidden_always_wins_inside_the_card():
     """`.hf-stepup` sets `display: flex`, which used to show the identity box
     although it carried `hidden`. One scoped rule makes the attribute win for
-    every element of the card, and no other rule may fight it."""
+    every element of the card, and no other rule may fight it. Since #1645
+    U-043 that rule is the page-wide `[hidden]` rule."""
     rules = _rules(CSS)
-    winners = [
-        body for sel, body in rules
-        if {p.strip() for p in sel.split(",")}
-        == {".hf-confirm-card[hidden]", ".hf-confirm-card [hidden]"}
-    ]  # fmt: skip
+    winners = [body for sel, body in rules if sel == "[hidden]"]
     assert len(winners) == 1
     assert re.fullmatch(r"\s*display:\s*none\s*!important;?\s*", winners[0])
     card = _card_html()

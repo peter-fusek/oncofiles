@@ -378,7 +378,9 @@ def test_inbox_rows_never_ask_for_a_preview_and_open_the_quick_look():
     )
     # no id is ever put into a selector (inbox ids are not numbers)
     assert "Number(lastId)" not in JS and "Number(id) + '\"]'" not in JS
-    # the category cell, the grid card and the quick look show '–' without a category
-    assert "d.category ? categoryBadge(d.category) : noCategoryMark()" in _fn("buildDocCard")
+    # the category cell and the quick look show '–' without a category; the grid
+    # card (#1645 U-069) shows an inbox file's name instead of a category title
+    card = _fn("buildDocCard")
+    assert "d.category && !d.inbox" in card and "filenameText(name, 'doc-card-name')" in card
     assert "d.category ? categoryBadge(d.category) : noCategoryMark()" in _fn("renderQuickLookNav")
     assert "else tdCat.textContent = '–';" in _fn("buildDocRow")

@@ -50,9 +50,12 @@ class A:
 
 @dataclass(frozen=True)
 class Code:
-    """An inline address (bold, never broken by the client)."""
+    """An inline address (bold). An e-mail address breaks only before its
+    ``@`` (U-103: a break at its hyphen could send records to a wrong token);
+    ``mailto`` makes it a tappable link."""
 
     text: str
+    mailto: bool = False
 
 
 def _p(*segs):
@@ -72,7 +75,9 @@ def _button(label: str, url: str):
 
 
 def _counts(*rows):
-    return ("counts", list(rows))
+    """Label + number rows; a row whose number is zero is left out (U-101:
+    a "0" row makes people look for a problem)."""
+    return ("counts", [(label, n) for label, n in rows if int(n)])
 
 
 def _box(text: str):
@@ -107,6 +112,24 @@ def _esc(text) -> str:
     return _html.escape(str(text), quote=True)
 
 
+def _address_html(text: str, style: str, *, mailto: bool) -> str:
+    """An e-mail address that breaks only before its ``@``: the local part
+    (with its token) and ``@domain`` each in a no-wrap span, a break
+    opportunity between them. Never a non-breaking hyphen character (it would
+    be copied into the address). With ``mailto`` the address is a link."""
+    local, at, domain = text.rpartition("@")
+    nowrap = "white-space:nowrap;"
+    inner = (
+        f'<span style="{nowrap}">{_esc(local)}</span><wbr>'
+        f'<span style="{nowrap}">{_esc(at + domain)}</span>'
+    )
+    if mailto:
+        return (
+            f'<a href="mailto:{_esc(text)}" style="{style}text-decoration:underline;">{inner}</a>'
+        )
+    return f'<span style="{style}">{inner}</span>'
+
+
 def _seg_text(seg) -> str:
     if isinstance(seg, A):
         return seg.url if seg.label == seg.url else f"{seg.label} ({seg.url})"
@@ -122,6 +145,8 @@ def _seg_html(seg, *, color: str = NAVY) -> str:
             f"{_esc(seg.label)}</a>"
         )
     if isinstance(seg, Code):
+        if "@" in seg.text and " " not in seg.text:
+            return _address_html(seg.text, f"font-weight:700;color:{NAVY};", mailto=seg.mailto)
         style = f"font-weight:700;color:{NAVY};overflow-wrap:anywhere;"
         return f'<span style="{style}">{_esc(seg.text)}</span>'
     return _esc(seg)
@@ -132,7 +157,7 @@ def _text_block(block) -> str:
     if kind == "p":
         return "".join(_seg_text(s) for s in block[1])
     if kind == "h":
-        return block[1].upper()
+        return block[1]  # sentence case, never upper-cased (U-118)
     if kind == "ul":
         return "\n".join("- " + "".join(_seg_text(s) for s in item) for item in block[1])
     if kind == "button":
@@ -158,7 +183,7 @@ def _html_block(block, *, gap: str = "16px") -> str:
         return f'<p style="margin:0 0 {gap};">{body}</p>'
     if kind == "h":
         return (
-            f'<h2 style="margin:28px 0 8px;font-family:{FONT_DISPLAY};font-size:19px;'
+            f'<h2 style="margin:28px 0 8px;font-family:{FONT_DISPLAY};font-size:18px;'
             f'line-height:1.3;font-weight:700;color:{NAVY};">{_esc(block[1])}</h2>'
         )
     if kind == "ul":
@@ -178,12 +203,14 @@ def _html_block(block, *, gap: str = "16px") -> str:
             "</td></tr></table>"
         )
     if kind == "counts":
+        if not block[1]:
+            return ""
         rows = "".join(
             "<tr>"
             f'<td style="padding:10px 0;border-bottom:1px solid {RULE};color:{SLATE};">'
             f"{_esc(label)}</td>"
             f'<td align="right" style="padding:10px 0 10px 16px;border-bottom:1px solid {RULE};'
-            f"font-family:{FONT_NUM};font-size:20px;font-weight:700;color:{NAVY};"
+            f"font-family:{FONT_NUM};font-size:18px;font-weight:700;color:{NAVY};"
             f'white-space:nowrap;">{int(n)}</td>'
             "</tr>"
             for label, n in block[1]
@@ -193,11 +220,16 @@ def _html_block(block, *, gap: str = "16px") -> str:
             f'style="margin:4px 0 20px;border-collapse:collapse;">{rows}</table>'
         )
     if kind == "box":
-        return (
-            f'<p style="margin:0 0 16px;padding:12px 16px;background-color:{PAGE};'
+        box = (
+            f"margin:0 0 16px;padding:12px 16px;background-color:{PAGE};"
             f"border:1px solid {RULE};border-radius:8px;font-family:{FONT_MONO};font-size:16px;"
-            f'font-weight:700;color:{NAVY};overflow-wrap:anywhere;">{_esc(block[1])}</p>'
+            f"font-weight:700;color:{NAVY};"
         )
+        text = block[1]
+        if "@" in text and " " not in text:
+            link = _address_html(text, f"color:{NAVY};", mailto=True)
+            return f'<p style="{box}">{link}</p>'
+        return f'<p style="{box}overflow-wrap:anywhere;">{_esc(text)}</p>'
     if kind == "steps":
         return "\n".join(_html_step(s) for s in block[1])
     raise ValueError(kind)
@@ -210,16 +242,16 @@ def _html_step(s: Step) -> str:
 
     badge = (
         f"display:inline-block;width:28px;height:28px;line-height:28px;border-radius:14px;"
-        f"background-color:{CORAL};color:{NAVY};font-family:{FONT_NUM};font-size:15px;"
+        f"background-color:{CORAL};color:{NAVY};font-family:{FONT_NUM};font-size:13px;"
         "font-weight:700;text-align:center;"
     )
     title = (
-        f"font-family:{FONT_DISPLAY};font-size:17px;line-height:1.3;font-weight:700;"
-        f"color:{NAVY};padding-left:10px;"
+        f"font-family:{FONT_DISPLAY};font-size:16px;line-height:1.3;font-weight:700;"
+        f"color:{NAVY};padding-left:10px;vertical-align:middle;"
     )
     img = (
         f"display:block;width:100%;max-width:{mail_assets.WIDTH}px;height:auto;border:1px solid "
-        f"{RULE};border-radius:8px;font-family:{FONT_TEXT};font-size:14px;line-height:1.4;"
+        f"{RULE};border-radius:8px;font-family:{FONT_TEXT};font-size:13px;line-height:1.4;"
         f"color:{SLATE};background-color:{PAGE};"
     )
     examples = (
@@ -233,7 +265,13 @@ def _html_step(s: Step) -> str:
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
         'style="margin:0 0 24px;">'
         '<tr><td style="padding:0 0 10px;">'
-        f'<span style="{badge}">{int(s.n)}</span><span style="{title}">{_esc(s.title)}</span>'
+        # badge and title in two cells: a long title wraps beside the badge,
+        # never under it (U-143)
+        '<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>'
+        f'<td width="28" style="width:28px;vertical-align:middle;">'
+        f'<span style="{badge}">{int(s.n)}</span></td>'
+        f'<td style="{title}">{_esc(s.title)}</td>'
+        "</tr></table>"
         "</td></tr>"
         '<tr><td style="padding:0 0 10px;">'
         f'<a href="{_esc(s.link_url)}" style="text-decoration:none;">'
@@ -254,6 +292,10 @@ def _tag(name: str, style: str, **attrs: str) -> str:
 
 
 _TABLE = {"role": "presentation", "cellpadding": "0", "cellspacing": "0", "border": "0"}
+
+# A run of invisible characters after the preheader: mail clients fill the
+# preview line with it instead of the start of the body ("Hello, …").
+PREHEADER_SPACER = "&#847;&zwnj;&nbsp;" * 60
 
 
 def _logo_html(logo: str, logo_img: tuple[str, int, int] | None, style: str) -> str:
@@ -281,8 +323,8 @@ def _html_page(
     """The HTML part: table layout, inline styles only. The only remote
     resources are the welcome's step pictures from our own site
     (``mail_assets``, fixed allowlist, no per-recipient URL)."""
-    body = "\n".join(_html_block(b) for b in blocks)
-    foot = "\n".join(_html_block(b, gap="8px") for b in footer)
+    body = "\n".join(h for h in (_html_block(b) for b in blocks) if h)
+    foot = "\n".join(h for h in (_html_block(b, gap="8px") for b in footer) if h)
     logo_style = (
         f"font-family:{FONT_DISPLAY};font-size:28px;font-weight:700;line-height:1;"
         f"letter-spacing:-0.5px;color:{WHITE};"
@@ -307,12 +349,14 @@ def _html_page(
         "<head>",
         '<meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
-        '<meta name="color-scheme" content="light dark">',
-        '<meta name="supported-color-schemes" content="light dark">',
+        # light only until a tested dark palette exists (U-141)
+        '<meta name="color-scheme" content="light">',
+        '<meta name="supported-color-schemes" content="light">',
         f"<title>{_esc(subject)}</title>",
         "</head>",
         _tag("body", f"margin:0;padding:0;background-color:{PAGE};"),
-        _tag("div", hidden) + _esc(preheader) + "</div>",
+        # the invisible spacer keeps the greeting out of the inbox preview (U-102)
+        _tag("div", hidden) + _esc(preheader) + PREHEADER_SPACER + "</div>",
         _tag("table", f"background-color:{PAGE};", width="100%", bgcolor=PAGE, **_TABLE),
         "<tr>" + _tag("td", "padding:24px 12px;", align="center"),
         _tag("table", card_style, width="600", bgcolor=WHITE, **_TABLE),
@@ -345,28 +389,34 @@ def render_parts(
     logo_img: tuple[str, int, int] | None = None,
 ) -> tuple[str, str]:
     """(text, html) of one mail from its blocks and footer blocks."""
-    text = "\n\n".join(_text_block(b) for b in blocks)
-    text += "\n\n-- \n" + "\n".join(_text_block(b) for b in footer) + "\n"
+    text = "\n\n".join(t for t in (_text_block(b) for b in blocks) if t)
+    text += "\n\n-- \n" + "\n".join(t for t in (_text_block(b) for b in footer) if t) + "\n"
     return text, _html_page(lang, subject, preheader, blocks, footer, logo=logo, logo_img=logo_img)
 
 
 # ── the plain-text mails in the same look (#1262 phase 2) ────────────────────
 
 _URL = re.compile(r"https://[^\s<>\"']+")
+_ADDRESS = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+_LINKABLE = re.compile(_URL.pattern + "|" + _ADDRESS.pattern)
 _LIST_ITEM = re.compile(r"^\s*- ")
 
 
 def _segments(line: str) -> list:
     """A line as text and links: every https URL becomes a link to itself
-    (trailing punctuation stays text)."""
+    (trailing punctuation stays text), every e-mail address a tappable
+    address that breaks only before its ``@`` (U-103)."""
     segs: list = []
     pos = 0
-    for m in _URL.finditer(line):
-        url = m.group(0).rstrip(".,;:)")
+    for m in _LINKABLE.finditer(line):
+        found = m.group(0).rstrip(".,;:)")
         if m.start() > pos:
             segs.append(line[pos : m.start()])
-        segs.append(A(url, url))
-        pos = m.start() + len(url)
+        if found.startswith("https://"):
+            segs.append(A(found, found))
+        else:
+            segs.append(Code(found, mailto=True))
+        pos = m.start() + len(found)
     if pos < len(line):
         segs.append(line[pos:])
     return segs or [line]
@@ -414,6 +464,7 @@ def plain_mail_html(lang: str, subject: str, body: str) -> str:
         ),
         subject,
     )  # the first sentence after the greeting
+    preheader = preheader[:1].upper() + preheader[1:]  # it opens the preview line
     return _html_page(
         lang,
         subject,

@@ -262,7 +262,7 @@ def test_dynamic_dashboard_labels_are_bilingual():
     )
     assert "setI18n(badge, cat[0], cat[1]);" in DASHBOARD_JS
     assert "var main = setI18n(document.createElement('span'), text[0], text[1]);" in DASHBOARD_JS
-    assert "ready: ['Pripravený na použitie', 'Ready to use']" in DASHBOARD_JS
+    assert "ready: ['Pripravené', 'Ready']" in DASHBOARD_JS  # #1645 U-038: the tile's word
     assert 'data-sk="Dokumenty pacienta"' in DASHBOARD_HTML
 
 

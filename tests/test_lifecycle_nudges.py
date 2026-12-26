@@ -76,7 +76,8 @@ def test_nudges_render_in_one_language_with_a_button(kind, lang):
         recipient=CARER, document_address="x-abc123@docs.example.test", chat=True
     )
     mail = lifecycle_mail.render(kind, lang, ctx)
-    assert mail.subject.startswith("Zdravomat" if lang == "sk" else "Oncofiles")
+    # U-063: no brand prefix in the subject, the From name carries the brand
+    assert not mail.subject.startswith(("Zdravomat", "Oncofiles"))
     assert "<a " in mail.html and mail.text.strip()
     other = "Oncofiles:" if lang == "sk" else "Zdravomat:"
     assert other not in mail.text

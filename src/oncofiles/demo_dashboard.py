@@ -155,8 +155,8 @@ _CLINIC = ("Správa z onkologickej ambulancie", "Oncology clinic report")
 # model, no request but /api/demo-data). Everything is invented, dated 2027.
 CHAT_SCRIPT = [
     {
-        "q": "Aká je posledná hodnota HGB?",
-        "q_en": "What is the latest HGB value?",
+        "q": "Hemoglobín: aká je posledná hodnota?",
+        "q_en": "Haemoglobin: what is the latest value?",
         "status": ["fact_series"],
         "text": (
             "Posledná hodnota HGB (hemoglobín) je 127 g/L z odberu 13. 4. 2027. "
@@ -171,8 +171,8 @@ CHAT_SCRIPT = [
         "citations": [_cite(11, "2027-04-13", *_BLOOD), _cite(10, "2027-04-12", *_LAB)],
     },
     {
-        "q": "Ako sa menil PLT v čase?",
-        "q_en": "How has PLT changed over time?",
+        "q": "Trombocyty: ako sa menila hodnota v čase?",
+        "q_en": "Platelets: how has the value changed over time?",
         "status": ["fact_catalog", "fact_series"],
         "text": (
             "Trombocyty (PLT) v ×10⁹/L: 262 (12. 1. 2027), 198 (9. 2. 2027), 219 (9. 3. 2027), "
@@ -201,7 +201,7 @@ CHAT_SCRIPT = [
             "Posledná správa je z onkologickej ambulancie z 2. 4. 2027: liečbu znáša dobre, "
             "bez nových ťažkostí; krvný obraz z 15. 3. 2027 nebráni ďalšiemu cyklu. "
             "Odporúčanie: pokračovať podľa plánu, kontrola o 3 týždne. Neskoršia rukou písaná "
-            "poznámka z 9. 4. 2027 ešte čaká na kontrolu, preto je označená ako neoverená."
+            "poznámka z 9. 4. 2027 ešte čaká na potvrdenie, preto je označená ako neoverená."
         ),
         "text_en": (
             "The last report is from the oncology clinic on 2 Apr 2027: treatment is well "
@@ -274,8 +274,8 @@ CHAT_SCRIPT = [
         # #1353: the invented exercise program (the exercise_program demo twin:
         # dead bug, bird dog, banded side step from the visit of 11 Feb 2027,
         # source = the invented discharge summary, id 7)
-        "q": "Aké cviky mám robiť a koľko opakovaní?",
-        "q_en": "Which exercises should I do, and how many repetitions?",
+        "q": "Aké cviky sú v cvičebnom programe a koľko opakovaní?",
+        "q_en": "Which exercises are in the exercise program, and how many repetitions?",
         "status": ["exercise_program"],
         "text": (
             "Podľa terapeuta z návštevy 11. 2. 2027 [doc 7]:\n"
@@ -530,11 +530,16 @@ def _plus_days(iso_date: str, days: int) -> str:
 def _row(
     doc_id, date, uploaded_at, category, name, name_en, *, has_text, named, filed, attention
 ) -> dict:
+    from oncofiles.document_stage import title_description
+
     stage = stage_of(extracted=has_text, named=named, filed=filed, attention=attention)
+    filename, filename_en = _standard_name(name, en=False), _standard_name(name_en, en=True)
     return {
         "id": doc_id,
-        "filename": _standard_name(name, en=False),
-        "filename_en": _standard_name(name_en, en=True),
+        "filename": filename,
+        "filename_en": filename_en,
+        "description": title_description(filename),
+        "description_en": title_description(filename_en),
         "category": category,
         "date": date,
         "institution": _HOSPITAL[0] if named else None,
@@ -577,6 +582,7 @@ def _detail(row: dict, summary: tuple[str, str], pages: list[tuple[str, str]]) -
             for n, (sk, en) in enumerate(pages, 1)
         ],
         "values_state": "done",  # the automatic extraction read the values (#1137)
+        "values": [],  # #1645 U-068: filled from the lab series below
     }
 
 
@@ -1021,14 +1027,14 @@ def _brief_ref(
     page: int | None = None,
     verification: str | None = None,
 ) -> dict:
-    from oncofiles import source_refs, vocab
+    from oncofiles import source_refs
     from oncofiles.fact_labels import verification_label
 
     ref = {key: None for key in source_refs.SOURCE_KEYS}
     ref.update(
         document_id=doc_id, category=category, date=date, date_kind=date_kind,
         date_precision="day", page=page,
-        label={lang: vocab.label("document_category", category, lang) for lang in ("sk", "en")},
+        label=source_refs.document_label(category),  # #1645 U-036: per-document label
         verification=verification,
         verification_label=verification_label(verification, None) if verification else None,
         dashboard_url=source_refs.dashboard_url(doc_id, page, demo=True),
@@ -1055,6 +1061,8 @@ def _visit_brief_demo() -> dict:
             "date_precision": "day",
             "received": received,
             "new_by": "document_date",
+            "institution": _HOSPITAL[0],
+            "institution_en": _HOSPITAL[1],
             "source_ref": _brief_ref(doc_id, cat, day),
         })  # fmt: skip
     by_category = [
@@ -1181,7 +1189,7 @@ def _exercise_program_demo() -> dict:
         "position_en": None, "equipment_en": None, "frequency_text_en": None,
         "instructions_en": [], "mistakes_en": [],
     }  # fmt: skip
-    label = {lang: vocab.label("document_category", "discharge", lang) for lang in ("sk", "en")}
+    label = source_refs.document_label("discharge")  # #1645 U-036: per-document label
     items = []
     for n, raw in enumerate(_EXERCISE_ROWS):
         row = {**defaults, **raw, "prescribed_date": "2027-02-11"}
@@ -1429,6 +1437,29 @@ def build(
             }
         )
 
+    # #1645 U-068: the values of each lab report, as GET /api/doc-detail lists them
+    from oncofiles.demo_data import showcase
+    from oncofiles.fact_labels import verification_label
+
+    for series in showcase()["series"]:
+        for p in series["points"]:
+            detail = details.get(str(p["doc"]))
+            if detail is None:
+                continue
+            state = _BRIEF_STATE.get(p["state"], "machine")
+            detail["values"].append({
+                "code": series["code"],
+                "label": series["name_sk"],
+                "label_en": series["name_en"],
+                "value": p["value"],
+                "unit": series["unit"],
+                "flag": None,
+                "flag_source": None,
+                "page": p.get("page"),
+                "verification": state,
+                "verification_label": verification_label(state, None),
+            })  # fmt: skip
+
     # Files still in the inbox: the same rows GET /api/documents builds from the
     # probe's snapshot (dashboard_inbox), so they have no detail entry.
     inbox_rows = dashboard_inbox.rows(_INBOX, set())
@@ -1518,6 +1549,7 @@ def build(
                 "folder_name": "Zdravie – Jana (ukážka)",
                 "folder_name_en": "Health – Jane (demo)",
                 "owner_email": "jana.testova@example.com",
+                "gmail_calendar_enabled": False,
             },
             "service_sync_times": {},
         },

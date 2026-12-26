@@ -347,5 +347,9 @@ def test_demo_labels_are_rendered_in_both_languages():
 
 def test_slovak_dashboard_text_names_zdravomat():
     html = (SRC / "dashboard.html").read_text(encoding="utf-8")
-    assert not re.findall(r'data-sk="[^"]*Oncofiles[^"]*"', html)
+    # the one approved exception (#1645 U-053): the line that explains the
+    # oncofiles.com domain of the document address on Slovak pages
+    explained = 'data-sk="Adresa končí na oncofiles.com: Oncofiles je anglický názov Zdravomatu."'
+    assert html.count(explained) == 1
+    assert not re.findall(r'data-sk="[^"]*Oncofiles[^"]*"', html.replace(explained, ""))
     assert "Oncofiles cviky" not in (SRC / "demo_data.py").read_text(encoding="utf-8")

@@ -96,6 +96,12 @@ async def test_loaded_ranges_equal_the_old_constant(db):
     # ranges set by later vocabulary migrations (data, #929), never by 094
     later = {"PSA", "PSA_FREE", "PSA_FREE_RATIO", "TESTO"}  # migration 126 (#1248)
     later |= {"HR_SPOT"}  # migration 152 (#1560): a new code no printed label maps to
+    # migration 153 (#1645 U-031): nine new codes, plus wide ranges for the
+    # existing CHOL and TRIG, which 091 seeded without one
+    later |= {"TSH", "ANTI_TPO", "ANTI_TG", "LDL", "HDL"}
+    later |= {"FT4", "FT3"}
+    later |= {"HBA1C", "HBA1C_PCT"}
+    later |= {"CHOL", "TRIG"}
     assert seeded == set(OLD_PLAUSIBLE) | later  # no other code got a range
 
 

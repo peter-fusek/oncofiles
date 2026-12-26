@@ -151,8 +151,12 @@ def test_every_kind_renders_text_and_html_with_its_brand(kind, lang):
     assert mail.subject and mail.text.strip() and mail.html.startswith("<!DOCTYPE html>")
     brand = "Zdravomat" if lang == "sk" else "Oncofiles"
     other = "Oncofiles" if lang == "sk" else "Zdravomat"
-    assert brand in mail.subject and brand in mail.text
-    assert other not in mail.subject and other not in mail.text
+    # U-063: the sender name carries the brand, the subject has no brand prefix
+    assert brand in mail.text and not mail.subject.startswith(brand + ":")
+    assert other not in mail.subject
+    # B5: a Slovak mail names the English brand only inside the one note
+    assert mail.text.count(lifecycle_mail.SK_BRAND_NOTE) <= 1
+    assert other not in mail.text.replace(lifecycle_mail.SK_BRAND_NOTE, "")
     logo = "zdravomat" if lang == "sk" else "oncofiles"
     # the wordmark picture (#1262), its alt the name with the dot
     assert f'alt="{logo}." width=' in mail.html and f"/logo-{lang}.png" in mail.html
@@ -171,7 +175,9 @@ def test_html_loads_nothing_remotely(kind, lang):
     for needle in ("<img", " src=", "<link", "url(", "@import", "<script", "<style", "http://"):
         assert needle not in page, needle
     hrefs = re.findall(r'href="([^"]+)"', page)
-    assert hrefs and all(h.startswith("https://") for h in hrefs)
+    # https links, plus the tappable document address of the welcome (U-103)
+    assert hrefs and all(h.startswith(("https://", "mailto:")) for h in hrefs)
+    assert all(h.count("@") == 1 for h in hrefs if h.startswith("mailto:"))
     # no tracking parameters of ours: only the language switch is a query
     for href in hrefs:
         query = href.partition("?")[2].partition("#")[0]
@@ -181,8 +187,9 @@ def test_html_loads_nothing_remotely(kind, lang):
 def test_dynamic_values_are_escaped_in_html():
     ctx = lifecycle_mail.MailContext(recipient='a<b>"@example.com', document_address="x&y@d.e")
     page = lifecycle_mail.render("welcome", "en", ctx).html
-    assert "a<b>" not in page and "a&lt;b&gt;&quot;@example.com" in page
-    assert "x&amp;y@d.e" in page
+    joined = re.sub(r"<wbr>|</?span[^>]*>|</?a[^>]*>", "", page)  # address spans (U-103)
+    assert "a<b>" not in page and "a&lt;b&gt;&quot;@example.com" in joined
+    assert "x&amp;y@d.e" in joined and 'href="mailto:x&amp;y@d.e"' in page
 
 
 def test_preview_writes_every_kind_in_both_languages(tmp_path):
@@ -199,13 +206,16 @@ def test_sk_links_use_the_slovak_site_when_set(monkeypatch):
     for url in (
         "https://zdravomat.sk/ochrana-sukromia",
         "https://zdravomat.sk/podmienky",
-        "https://zdravomat.sk/demo",
-        "https://zdravomat.sk/#setup",
-        "https://oncofiles.com/dashboard?lang=sk",  # sign-in lives on oncofiles.com
-        "https://oncofiles.com/mcp",
+        "https://zdravomat.sk/pytajte-sa#connect",  # U-100: the subpage
+        # U-012: the Slovak site forwards /dashboard to oncofiles.com?lang=sk
+        "https://zdravomat.sk/dashboard",
+        "https://zdravomat.sk/dashboard#mail-pref",
     ):
         assert url in text, url
-    assert "oncofiles.com/sk/privacy" not in text
+    assert "oncofiles.com/sk/privacy" not in text and "oncofiles.com/dashboard" not in text
+    ln = lifecycle_mail.links("sk")
+    assert ln.mcp == "https://zdravomat.sk/mcp"  # U-046: the connector of the brand
+    assert ln.demo == "https://zdravomat.sk/demo"
     en = lifecycle_mail.render("welcome", "en", lifecycle_mail.PREVIEW_CONTEXT).text
     assert "zdravomat.sk" not in en and "https://oncofiles.com/privacy" in en
 
@@ -214,13 +224,14 @@ def test_sk_links_fall_back_to_oncofiles_while_the_sk_site_is_off():
     text = lifecycle_mail.render("welcome", "sk", lifecycle_mail.PREVIEW_CONTEXT).text
     assert "https://oncofiles.com/sk/privacy" in text
     assert "https://oncofiles.com/sk/terms" in text
-    assert "https://oncofiles.com/?lang=sk#setup" in text
+    assert "https://oncofiles.com/pytajte-sa#connect" in text
+    assert "https://oncofiles.com/dashboard?lang=sk" in text
     assert "zdravomat.sk" not in text
 
 
 def test_chat_is_mentioned_only_when_available():
     base = lifecycle_mail.PREVIEW_CONTEXT
-    for kind, needle in (("welcome", "Chat in the dashboard"), ("first_ready", "the chat")):
+    for kind, needle in (("welcome", "ask in the chat"), ("first_ready", "the chat")):
         with_chat = lifecycle_mail.render(kind, "en", base).text
         without = lifecycle_mail.render(
             kind, "en", lifecycle_mail.MailContext(**{**base.__dict__, "chat": False})
@@ -229,7 +240,7 @@ def test_chat_is_mentioned_only_when_available():
     sk = lifecycle_mail.render(
         "welcome", "sk", lifecycle_mail.MailContext(**{**base.__dict__, "chat": False})
     )
-    assert "Chat v prehľade" not in sk.text
+    assert "v chate" not in sk.text
 
 
 def test_reauth_names_the_reason():
@@ -506,9 +517,10 @@ async def test_welcome_once_with_sign_in_and_document_address(db, smtp, monkeypa
     assert address.endswith("@" + inbound_email.INBOUND_DOMAIN)
     parts = _parts(msg)
     for body in parts.values():
+        body = re.sub(r"<wbr>|</?span[^>]*>", "", body)  # address spans (U-103)
         assert CARER in body and address in body
         assert "Komu alebo Kópia" in body  # To / Cc, not Bcc
-    assert str(msg["Subject"]) == "Vitajte v Zdravomate"
+    assert str(msg["Subject"]) == "Váš účet v Zdravomate je pripravený"
     (row,) = await _rows(db)
     assert row["kind"] == "welcome" and row["sent_count"] == 1 and row["sent_at"]
 
@@ -552,7 +564,7 @@ async def test_welcome_mentions_chat_only_when_available(db, smtp, monkeypatch):
     await _setup(db)
     monkeypatch.setattr("oncofiles.chat_dashboard.available_to", lambda e: e == CARER)
     assert await lifecycle_mail.send_welcome(db, PID) == "sent"
-    assert "Chat in the dashboard" in _parts(_messages(smtp)[0])["text/plain"]
+    assert "Then ask in the chat" in _parts(_messages(smtp)[0])["text/plain"]
 
 
 async def test_sent_mail_is_multipart_text_and_html(db, smtp):
@@ -621,7 +633,7 @@ async def test_no_patient_or_document_name_in_any_mail(db, smtp, monkeypatch):
         for secret in (SECRET_NAME, "Secretname", "SecretPanel", SECRET_FILE, "nové skeny"):
             assert secret not in everything, (msg["X-Mailin-Tag"], secret)
     first = _parts(messages[1])["text/plain"]
-    assert "Documents ready: 2" in first and "Waiting for your review: 2" in first
+    assert "Documents ready: 2" in first and "Need attention: 2" in first
 
 
 # ── claim / release and throttles ────────────────────────────────────────
@@ -721,7 +733,7 @@ async def test_digest_window_follows_the_env(db, smtp, monkeypatch):
     assert await lifecycle_mail.after_sequence(db, PID, _reports(filed=1)) == "digest_sent"
     digests = [_parts(m)["text/plain"] for m in _messages(smtp)[1:]]
     assert len(digests) == 2
-    assert all("New documents filed: 1" in d for d in digests)  # only what is new since
+    assert all("New documents read and filed: 1" in d for d in digests)  # only what is new
 
 
 async def test_attention_only_when_the_review_count_rises(db, smtp):
@@ -745,7 +757,7 @@ async def test_attention_only_when_the_review_count_rises(db, smtp):
     state = await db.lifecycle_mail_state(patient_id=PID, kind="attention")
     assert state["review_count"] == 1  # a fall lowers the bar
     text = _parts(_messages(smtp)[-1])["text/plain"]
-    assert "Waiting for your review: 5" in text and "Confirm as is" in text
+    assert "5 documents need your attention" in text and "Confirm as is" in text
 
 
 async def test_nothing_before_the_inbox_is_drained(db, smtp):
@@ -927,7 +939,8 @@ async def test_welcome_without_a_drive_folder_asks_to_connect_one_first(db, smtp
     await _setup(db)
     assert await lifecycle_mail.send_welcome(db, PID) == "sent"
     text = _parts(_messages(smtp)[0])["text/plain"]
-    assert "First connect your Google Drive folder" in text
+    assert "first connect a Google Drive folder in the dashboard" in text
+    assert "a folder without subfolders" in text  # U-082: what the wizard accepts
 
 
 async def test_welcome_with_a_drive_folder_keeps_the_old_wording(db, smtp, monkeypatch):
@@ -939,8 +952,8 @@ async def test_welcome_with_a_drive_folder_keeps_the_old_wording(db, smtp, monke
     monkeypatch.setattr(lifecycle_mail, "_drive_connected", linked)
     assert await lifecycle_mail.send_welcome(db, PID) == "sent"
     text = _parts(_messages(smtp)[0])["text/plain"]
-    assert "First connect" not in text
-    assert "into the 00-inbox folder in your Google Drive folder" in text
+    assert "first connect" not in text
+    assert "into the 00-inbox folder of your Google Drive folder" in text
 
 
 async def test_drive_connected_reads_the_patient_s_folder(db):
@@ -953,7 +966,8 @@ def test_slovak_welcome_without_drive_says_connect_first():
         "sk",
         lifecycle_mail.MailContext(recipient=CARER, drive_connected=False),
     )
-    assert "Najprv v prehľade pripojte svoj priečinok na Google Drive" in mail.text
+    assert "najprv si v Zdravomate pripojte priečinok na Google Drive" in mail.text
+    assert "prehľad" not in mail.text  # U-040: the dashboard is named by the brand
 
 
 @pytest.mark.usefixtures("api")

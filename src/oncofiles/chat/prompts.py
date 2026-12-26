@@ -52,7 +52,7 @@ DISCLAIMER = {
         "Ez nem orvosi tanács. A kezeléssel kapcsolatos bármely döntés előtt kérdezze meg orvosát."
     ),
     "pl": (
-        "To nie jest porada medyczna. Przed każdą decyzją dotyczącą leczenia zapytaj swojego "
+        "To nie jest porada medyczna. Przed każdą decyzją dotyczącą leczenia proszę zapytać "
         "lekarza."
     ),
     "uk": (
@@ -73,7 +73,7 @@ SEARCHED = {
     "hu": "Átnézve", "pl": "Przeszukano", "uk": "Переглянуто",
 }  # fmt: skip
 DOCUMENTS_SEEN = {
-    "sk": "dokumenty", "cs": "dokumenty", "en": "documents", "de": "dokumente",
+    "sk": "dokumenty", "cs": "dokumenty", "en": "documents", "de": "Dokumente",
     "hu": "dokumentumok", "pl": "dokumenty", "uk": "документи",
 }  # fmt: skip
 NOTHING_SEARCHED = {
@@ -157,7 +157,7 @@ UNVERIFIED_NOTE = {
 # the dashboard link. ``{n}`` = rows not shown, ``{url}`` = the dashboard.
 # "Label: count" wording, so no language needs plural forms.
 MORE_ROWS = {
-    "sk": "Ďalšie dokumenty: {n}. Všetky sú v prehľade Oncofiles: {url}",
+    "sk": "Ďalšie dokumenty: {n}. Všetky sú v Zdravomate: {url}",
     "cs": "Další dokumenty: {n}. Všechny jsou v přehledu Oncofiles: {url}",
     "en": "More documents: {n}. All of them are in the Oncofiles dashboard: {url}",
     "de": "Weitere Dokumente: {n}. Alle finden Sie im Oncofiles-Dashboard: {url}",
@@ -172,7 +172,7 @@ ERRORS = {
         "en": "The model is busy right now. Please try again in a moment.",
         "de": "Das Modell ist gerade ausgelastet. Bitte versuchen Sie es gleich noch einmal.",
         "hu": "A modell éppen foglalt. Kérjük, próbálja újra egy pillanat múlva.",
-        "pl": "Model jest teraz zajęty. Spróbuj ponownie za chwilę.",
+        "pl": "Model jest teraz zajęty. Proszę spróbować ponownie za chwilę.",
         "uk": "Модель зараз зайнята. Спробуйте, будь ласка, за хвилину.",
     },
     "model_unavailable": {
@@ -181,7 +181,7 @@ ERRORS = {
         "en": "The model is unavailable right now. Please try again later.",
         "de": "Das Modell ist gerade nicht verfügbar. Bitte versuchen Sie es später noch einmal.",
         "hu": "A modell jelenleg nem érhető el. Kérjük, próbálja újra később.",
-        "pl": "Model jest teraz niedostępny. Spróbuj ponownie później.",
+        "pl": "Model jest teraz niedostępny. Proszę spróbować ponownie później.",
         "uk": "Модель зараз недоступна. Спробуйте, будь ласка, пізніше.",
     },
     "busy": {
@@ -190,7 +190,7 @@ ERRORS = {
         "en": "I am still answering your previous question.",
         "de": "Ich beantworte noch Ihre vorherige Frage.",
         "hu": "Még az előző kérdésére válaszolok.",
-        "pl": "Wciąż odpowiadam na Twoje poprzednie pytanie.",
+        "pl": "Wciąż odpowiadam na poprzednie pytanie.",
         "uk": "Я ще відповідаю на ваше попереднє запитання.",
     },
     "daily_limit": {
@@ -217,7 +217,7 @@ ERRORS = {
         "en": "Something went wrong. Please try again.",
         "de": "Etwas ist schiefgelaufen. Bitte versuchen Sie es erneut.",
         "hu": "Hiba történt. Kérjük, próbálja újra.",
-        "pl": "Coś poszło nie tak. Spróbuj ponownie.",
+        "pl": "Coś poszło nie tak. Proszę spróbować ponownie.",
         "uk": "Сталася помилка. Спробуйте, будь ласка, ще раз.",
     },
 }
@@ -251,10 +251,12 @@ def more_rows(n: int, lang: str | None, url: str) -> str:
     return phrase(MORE_ROWS, lang).format(n=int(n), url=url)
 
 
+# earlier wordings, so a line stored before a phrase change is still stripped
+_MORE_ROWS_EARLIER = ("Ďalšie dokumenty: {n}. Všetky sú v prehľade Oncofiles: {url}",)
 _MORE_ROWS_RE = re.compile(
     "|".join(
         re.escape(t).replace(re.escape("{n}"), r"\d+").replace(re.escape("{url}"), r"\S+")
-        for t in MORE_ROWS.values()
+        for t in (*MORE_ROWS.values(), *_MORE_ROWS_EARLIER)
     )
 )
 

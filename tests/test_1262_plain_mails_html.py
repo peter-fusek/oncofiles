@@ -41,6 +41,8 @@ def _bodies(lang):
 def _visible(page: str) -> str:
     body = page.split("<body", 1)[1]
     body = re.sub(r"<div style=\"display:none[^>]*>.*?</div>", " ", body, count=1, flags=re.S)
+    # an address is two no-wrap spans with a break opportunity (U-103): no space
+    body = re.sub(r"<wbr>|</?span[^>]*>", "", body)
     return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", body)).split())
 
 
@@ -58,8 +60,11 @@ def test_the_html_says_what_the_text_says(lang, which):
             assert words in seen, words
     # every link of the text is a link of the HTML, nothing else is
     urls = {u.rstrip(".,;:)") for u in re.findall(r"https://\S+", body)}
-    hrefs = set(re.findall(r'href="([^"]+)"', page))
-    assert {html.unescape(h) for h in hrefs} == urls
+    hrefs = {html.unescape(h) for h in re.findall(r'href="([^"]+)"', page)}
+    assert {h for h in hrefs if not h.startswith("mailto:")} == urls
+    # every e-mail address of the text is tappable (U-103), nothing else is
+    addresses = set(re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", body))
+    assert {h.removeprefix("mailto:") for h in hrefs if h.startswith("mailto:")} == addresses
     assert f'lang="{lang}"' in page and f"<title>{html.escape(subject)}</title>" in page
 
 
@@ -74,20 +79,35 @@ def test_the_wordmark_is_the_only_remote_resource(lang):
         assert needle not in page.lower()
 
 
-def test_reasons_become_a_list_and_the_brand_the_footer():
+def test_reasons_become_one_sentence_and_the_brand_the_footer():
     subject, body = inbound_email.receipt_text(3, SKIPPED, "en")
     blocks, footer = mail_kit.blocks_from_text(body, "Oncofiles")
     assert footer == [mail_kit._p("Oncofiles")]
-    [items] = [b[1] for b in blocks if b[0] == "ul"]
-    assert len(items) == 2  # the known reason and "other reason"
-    assert not any("code_nobody_knows" in mail_kit._text_block(b) for b in blocks)
+    texts = [mail_kit._text_block(b) for b in blocks]
+    # U-084: one sentence with the total and both reasons, then how to ask why
+    dup, other = SKIPPED["duplicate"], SKIPPED["code_nobody_knows"]
+    total = dup + other
+    assert (
+        f"Not saved: {total} (already among the documents: {dup}, other reason: {other})." in texts
+    )
+    assert "To find out why, reply to this e-mail and we will check." in texts
+    assert not any(b[0] == "ul" for b in blocks)
+    assert not any("code_nobody_knows" in t for t in texts)
 
 
 def test_the_preheader_is_the_first_sentence_after_the_greeting():
     subject, body = trial_funnel.ready_text(4, "en")
     page = mail_kit.plain_mail_html("en", subject, body)
     hidden = re.search(r'<div style="display:none[^>]*>(.*?)</div>', page, re.S).group(1)
-    assert hidden.startswith("we have read the documents")
+    assert hidden.startswith("We have read the 4 documents")
+    # an invisible spacer keeps the start of the body out of the preview (U-102)
+    assert hidden.endswith(mail_kit.PREHEADER_SPACER)
+
+
+def test_a_derived_preheader_starts_with_a_capital_letter():
+    page = mail_kit.plain_mail_html("en", "S", "Hello,\n\nlower case start.\n\nOncofiles\n")
+    hidden = re.search(r'<div style="display:none[^>]*>(.*?)</div>', page, re.S).group(1)
+    assert hidden.startswith("Lower case start.")
 
 
 def test_a_link_keeps_its_trailing_full_stop_as_text():

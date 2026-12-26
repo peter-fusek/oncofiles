@@ -92,16 +92,25 @@ def test_nothing_skipped_gives_no_lines(skipped):
 
 def test_reasons_are_sorted_by_code_and_counted():
     lines = mail_text.reason_lines("en", Counter({"code_beta": B, "code_alpha": A}), REASONS)
-    assert lines[0] == f"{mail_text.SKIPPED['en']}: {A + B}"
-    assert lines[1:] == [f"  - reason alpha: {A}", f"  - reason beta: {B}"]
+    # one sentence: the total, then each reason with its count (unslop U-084)
+    total = A + B
+    assert lines == [f"{mail_text.NOT_SAVED['en']}: {total} (reason alpha: {A}, reason beta: {B})."]
 
 
-def test_unknown_codes_are_summed_into_one_other_reason_line():
+def test_one_reason_shows_the_total_only():
+    lines = mail_text.reason_lines("en", Counter({"code_beta": B}), REASONS)
+    assert lines == [f"{mail_text.NOT_SAVED['en']}: {B} (reason beta)."]
+
+
+def test_unknown_codes_are_summed_into_one_other_reason():
     skipped = Counter({"code_alpha": A, "unknown_one": B, "unknown_two": C})
     lines = mail_text.reason_lines("sk", skipped, REASONS)
-    others = [line for line in lines if mail_text.OTHER_REASON["sk"] in line]
-    assert others == [f"  - {mail_text.OTHER_REASON['sk']}: {B + C}"]
-    assert lines[0] == f"{mail_text.SKIPPED['sk']}: {A + B + C}"
+    other = mail_text.OTHER_REASON["sk"]
+    total, others = A + B + C, B + C
+    assert lines[0] == f"{mail_text.NOT_SAVED['sk']}: {total} (dôvod alfa: {A}, {other}: {others})."
+    assert lines[0].count(other) == 1
+    # an "other reason" gets its own sentence on how to find out why
+    assert lines[1:] == [mail_text.ASK_WHY["sk"]]
 
 
 def test_no_line_ever_shows_a_code():
@@ -112,20 +121,18 @@ def test_no_line_ever_shows_a_code():
             assert code not in body
 
 
-def test_the_total_equals_the_sum_of_the_lines():
+def test_the_total_equals_the_sum_of_the_reasons():
     skipped = Counter({"code_alpha": C, "code_beta": A, "unknown_one": B})
-    lines = mail_text.reason_lines("en", skipped, REASONS)
-
-    def count_of(line: str) -> int:
-        return int(line.rpartition(":")[2])
-
-    assert count_of(lines[0]) == sum(map(count_of, lines[1:])) == sum(skipped.values())
+    [sentence, _ask] = mail_text.reason_lines("en", skipped, REASONS)
+    head, _, detail = sentence.partition(" (")
+    counts = [int(part.rpartition(":")[2]) for part in detail.rstrip(").").split(", ")]
+    assert int(head.rpartition(":")[2]) == sum(counts) == sum(skipped.values())
 
 
 def test_the_language_picks_the_column():
     lines_sk = mail_text.reason_lines("sk", Counter({"code_alpha": 1}), REASONS)
     lines_en = mail_text.reason_lines("en", Counter({"code_alpha": 1}), REASONS)
-    assert "dôvod alfa" in lines_sk[1] and "reason alpha" in lines_en[1]
+    assert "dôvod alfa" in lines_sk[0] and "reason alpha" in lines_en[0]
 
 
 # ── assemble ─────────────────────────────────────────────────────────────

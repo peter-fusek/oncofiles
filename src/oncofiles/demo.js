@@ -46,7 +46,8 @@
   var STATE_NOTE = {
     machine: ['Číslo a jednotka sú vytlačené na tomto riadku dokumentu a dátum odberu na tej istej strane.',
       'The number and unit are printed on this line of the document and the sample date on the same page.'],
-    human: ['Hodnotu skontroloval človek podľa tohto riadku.', 'A person checked the value against this line.'],
+    human: ['Potvrdené podľa zdroja znamená, že ste hodnotu porovnali so zdrojovým dokumentom a potvrdili alebo opravili, priamo alebo cez svojho AI asistenta na váš pokyn.',
+      'Confirmed in review means you compared the value with its source document and confirmed or corrected it, yourself or through your AI assistant at your request.'],
     date_mismatch: ['Pri tejto hodnote je uvedený iný dátum odberu ako pri ostatných a nepodarilo sa ho k nej spoľahlivo priradiť. Do trendov sa nepočíta, kým ju niekto neoverí.',
       'This value names a different sample date than the rest, and the date could not be matched to it reliably. It stays out of trends until someone checks it.'],
     unverified: ['Hodnotu zatiaľ nikto neoveril, preto sa do trendov nepočíta.',

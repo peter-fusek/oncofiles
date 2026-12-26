@@ -16,13 +16,14 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import zipfile
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 
 import pytest
 
-from oncofiles import holding_extract, holding_move, holding_store, trial_funnel
+from oncofiles import holding_extract, holding_move, holding_store, site_lang, trial_funnel
 from oncofiles.curated.extract import Extraction
 from oncofiles.database import Database
 from oncofiles.models import OAuthToken
@@ -266,12 +267,15 @@ async def test_ended_trial_gets_exactly_one_mail(db, smtp):
     subject, text = msg["Subject"], _plain(msg)
     # one language (#1262; a trial is Slovak), the three options, a plain
     # unsigned dashboard link
-    assert subject == "Skúšobná doba sa skončila"
-    assert "skúšobná doba" in text and "trial has ended" not in text
+    assert subject == "Skúšobné obdobie sa skončilo"  # U-038: one term
+    assert "skúšobné obdobie" in text and "trial has ended" not in text
     assert "Google Drive" in text and "ZIP" in text
     assert "odpovedzte na tento e-mail" in text and "reply to this e-mail" not in text
-    assert trial_funnel.DASHBOARD_URL in text
-    assert trial_funnel.DASHBOARD_URL + "?" not in text  # no query string
+    url = site_lang.mail_dashboard_url("sk")
+    assert url in text
+    # no query string of ours: at most the language switch (U-012)
+    assert re.findall(r"https://\S+/dashboard\S*", text) == [url]
+    assert url.partition("?")[2] in ("", "lang=sk")
     assert "/q/" not in text and "token" not in text.lower()
     # no patient data
     for leak in (A_NAME, FILE_A, "trial-end950a", A, "holding:", ENDED[:10]):
@@ -361,10 +365,10 @@ def test_end_text_is_one_language_and_carries_no_placeholder():
     assert trial_funnel.end_text() == (sk_subject, sk)  # trials default to Slovak
     assert "Dobrý deň" in sk and "Hello" not in sk and "reply to this e-mail" not in sk
     assert "Hello" in en and "Dobrý deň" not in en and "odpovedzte" not in en
-    assert "skončila" in sk_subject and "ended" in en_subject
+    assert "skončilo" in sk_subject and "ended" in en_subject
     assert "reply to this e-mail" in en and "trial has ended" in en
-    for part in (sk, en):
-        assert trial_funnel.DASHBOARD_URL in part
+    for part, lang in ((sk, "sk"), (en, "en")):
+        assert site_lang.mail_dashboard_url(lang) in part
         for option in "123":
             assert part.count(f"\n{option}. ") == 1
         assert "\n---\n" not in part

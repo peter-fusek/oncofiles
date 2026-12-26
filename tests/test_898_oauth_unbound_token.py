@@ -1104,9 +1104,11 @@ async def test_consent_page_warns_about_forwarded_links_and_cancel_binds_nothing
     app = _FastMCPLike(provider)
     _, page = await _call(app, qs=_qs(), cookie=_cookie())
     html = page.decode("utf-8")
-    assert "Ak vám tento odkaz niekto poslal, kliknite Zrušiť." in html
+    # U-105: one language (English without an Accept-Language header)
+    assert '<html lang="en">' in html
     assert "If someone sent you this link, click Cancel." in html
-    assert '<a href="/dashboard">Cancel / Zrušiť</a>' in html
+    assert '<a href="/dashboard">Cancel</a>' in html
+    assert "Zrušiť" not in html
     assert _binding_for_code == {} and provider.auth_codes == {}
 
 
