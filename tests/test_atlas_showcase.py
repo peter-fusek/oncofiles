@@ -414,11 +414,11 @@ async def _page(lang: str) -> str:
 async def test_use_case_page_head_and_video(lang):
     html = await _page(lang)
     own, other = (SK_PATH, EN_PATH) if lang == "sk" else (EN_PATH, SK_PATH)
-    assert f'<html lang="{lang}">' in html
+    assert f'<html lang="{lang}"' in html
     assert f'<link rel="canonical" href="https://oncofiles.com{own}">' in html
     assert f'hreflang="sk" href="https://oncofiles.com{SK_PATH}"' in html
     assert f'hreflang="en" href="https://oncofiles.com{EN_PATH}"' in html
-    assert f'<a class="lang" href="{other}"' in html
+    assert f'<a href="{other}" hreflang=' in html
     assert len(re.findall(r"<h1[\s>]", html)) == 1
     assert not re.search(r"\son[a-z]+\s*=", html), "no inline event handlers"
     assert '<link rel="stylesheet" href="/fonts/fonts.css">' in html
@@ -467,7 +467,11 @@ async def test_use_case_page_head_and_video(lang):
     [
         (
             "sk",
-            ("Skutočný prípad, nie ukážkové dáta.", "zverejnený z jeho vlastného rozhodnutia"),
+            (
+                "Skutočný prípad autora: jeho vlastné ortopedické správy, zverejnené z jeho "
+                "rozhodnutia.",
+                "Vymyslená pacientka z",
+            ),
             (
                 "Model je schematický a zostavený z textu lekárskych správ.",
                 "Nezobrazuje skutočné snímky.",
@@ -477,7 +481,10 @@ async def test_use_case_page_head_and_video(lang):
         ),
         (
             "en",
-            ("A real case, not demo data.", "published by his own choice"),
+            (
+                "A real case of the author: his own orthopaedic reports, published by his choice.",
+                "The invented patient in the",
+            ),
             (
                 "The model is schematic and built from the text of the medical reports.",
                 "It does not show real scans.",
@@ -717,8 +724,11 @@ def _published_texts() -> dict[str, str]:
         name: (ATLAS_DIR / name).read_text(encoding="utf-8")
         for name in ("index.html", "atlas.css", "app.js", "ATTRIBUTION.md")
     }
-    texts["use-case sk"] = atlas_showcase.use_case_page_html("sk")
-    texts["use-case en"] = atlas_showcase.use_case_page_html("en")
+    # #1645: the page uses the shared shell; its own words are the head and
+    # <main> (the site's header, footer and report dialog are the same everywhere)
+    for lang in ("sk", "en"):
+        html = atlas_showcase.use_case_page_html(lang)
+        texts[f"use-case {lang}"] = html[: html.index("<body")] + site_source.main_of(html)
     texts["landing #atlas"] = _section("atlas")
     return texts
 

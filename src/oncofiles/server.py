@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import hmac
 import json
@@ -2950,60 +2951,47 @@ _LEGAL_PAIRS = {"/privacy": "/sk/privacy", "/terms": "/sk/terms"}
 _LEGAL_CONTACT = "peter.fusek@instarea.sk"
 
 
-def _legal_page(title: str, body_html: str, *, lang: str = "en", path: str | None = None) -> str:
-    alternates = switch = ""
-    if path is not None:
-        en_path = path if lang == "en" else next(e for e, s in _LEGAL_PAIRS.items() if s == path)
-        sk_path = _LEGAL_PAIRS[en_path]
-        alternates = (
-            f'\n<link rel="canonical" href="https://oncofiles.com{path}">'
-            f'\n<link rel="alternate" hreflang="en" href="https://oncofiles.com{en_path}">'
-            f'\n<link rel="alternate" hreflang="sk" href="https://oncofiles.com{sk_path}">'
+_LEGAL_DESCRIPTIONS = {
+    "/privacy": (
+        "What Oncofiles stores, where it runs, who can see it and how to download or delete "
+        "everything."
+    ),
+    "/sk/privacy": (
+        "Čo Zdravomat ukladá, kde beží, kto to vidí a ako si všetko stiahnete alebo vymažete."
+    ),
+    "/terms": "The rules for using Oncofiles: what the service does and what it does not do.",
+    "/sk/terms": "Pravidlá používania Zdravomatu: čo služba robí a čo nerobí.",
+    "/oncoteam": "Oncoteam has been retired. Your documents and records stay in Oncofiles.",
+}
+
+
+def _legal_page(title: str, body_html: str, *, lang: str = "en", path: str) -> str:
+    """A legal text in the shared shell; the text itself is passed word for word."""
+    from oncofiles import site_pages
+
+    twins = {**_LEGAL_PAIRS, **{sk: en for en, sk in _LEGAL_PAIRS.items()}}
+    return site_pages.render_article(
+        site_pages.Article(
+            lang=lang,
+            path=path,
+            title=f"{title} | {site_pages.BRAND[lang]}",
+            description=_LEGAL_DESCRIPTIONS[path],
+            crumb=title,
+            body=f"<h1>{title}</h1>\n{body_html}",
+            alt_path=twins.get(path),
+            og_type="website",
         )
-        switch = (
-            f'<p class="lang"><a href="{sk_path}" hreflang="sk" lang="sk">Slovensky</a></p>\n'
-            if lang == "en"
-            else f'<p class="lang"><a href="{en_path}" hreflang="en" lang="en">English</a></p>\n'
-        )
-    if lang == "sk":
-        footer = (
-            f'<footer><a href="/">← Zdravomat</a> · <a href="mailto:{_LEGAL_CONTACT}">Kontakt</a>'
-            '\n · Vytvorila <a href="https://www.instarea.com">Instarea</a></footer>'
-        )
-    else:
-        footer = (
-            f'<footer><a href="/">← Oncofiles</a> · <a href="mailto:{_LEGAL_CONTACT}">Contact</a>'
-            '\n · Built by <a href="https://www.instarea.com">Instarea</a></footer>'
-        )
-    return f"""<!DOCTYPE html>
-<html lang="{lang}"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title} — {"Zdravomat" if lang == "sk" else "Oncofiles"}</title>
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">{alternates}
-<style>
-body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  max-width: 720px; margin: 2rem auto; padding: 0 1.5rem; line-height: 1.7; color: #1a1a1a; }}
-h1 {{ font-size: 1.8rem; margin-bottom: 0.5rem; }}
-h2 {{ font-size: 1.3rem; margin-top: 2rem; }}
-.meta {{ color: #666; font-size: 0.9rem; margin-bottom: 2rem; }}
-a {{ color: #2563eb; }}
-footer {{ margin-top: 3rem; padding-top: 1rem; border-top: 1px solid #e5e5e5;
-  font-size: 0.85rem; color: #666; }}
-.lang {{ float: right; margin: 0; font-size: 0.9rem; }}
-</style></head><body>
-{switch}<h1>{title}</h1>
-{body_html}
-{footer}
-</body></html>"""
+    )
 
 
 @mcp.custom_route("/oncoteam", methods=["GET"])
 async def oncoteam_page(request: Request) -> HTMLResponse:
     # Oncoteam was retired (#721). The route stays so old links get a notice, not a 404.
-    return HTMLResponse(
+    return _hashed_csp_response(
         _legal_page(
             "Oncoteam",
-            """
+            path="/oncoteam",
+            body_html="""
 <p><strong>Oncoteam</strong>, the former sister project of Oncofiles, has been retired.
 Your documents and records stay in Oncofiles.</p>
 """,
@@ -3649,14 +3637,14 @@ async def mail_asset(request: Request) -> Response:
 async def movement_atlas_use_case_sk(request: Request) -> HTMLResponse:
     from oncofiles import atlas_showcase
 
-    return HTMLResponse(atlas_showcase.use_case_page_html("sk"))
+    return _hashed_csp_response(atlas_showcase.use_case_page_html("sk"))
 
 
 @mcp.custom_route("/use-cases/movement-atlas", methods=["GET"])
 async def movement_atlas_use_case_en(request: Request) -> HTMLResponse:
     from oncofiles import atlas_showcase
 
-    return HTMLResponse(atlas_showcase.use_case_page_html("en"))
+    return _hashed_csp_response(atlas_showcase.use_case_page_html("en"))
 
 
 @mcp.custom_route("/robots.txt", methods=["GET"])
@@ -4379,54 +4367,50 @@ oncology: a movement atlas from your own reports</a></p>
 
 
 def _ezk_guide_html(lang: str) -> str:
-    from oncofiles import ezk_guide
+    from oncofiles import ezk_guide, site_pages
 
-    other = "en" if lang == "sk" else "sk"
     path = {"sk": ezk_guide.SK_PATH, "en": ezk_guide.EN_PATH}
-    html = _topic_page_html(
+    article = site_pages.Article(
         lang=lang,
+        path=path[lang],
         title=ezk_guide.TITLE[lang],
         description=ezk_guide.DESCRIPTION[lang],
-        canonical=f"https://oncofiles.com{path[lang]}",
-        alt_hreflang=other,
-        alt_href=f"https://oncofiles.com{path[other]}",
-        body_html=ezk_guide.BODY[lang],
+        crumb=ezk_guide.CRUMB[lang],
+        body=ezk_guide.BODY[lang],
+        alt_path=path["en" if lang == "sk" else "sk"],
     )
-    return html.replace("</head>", f"<style>{ezk_guide.EXTRA_CSS}</style></head>", 1)
+    ld = {"@context": "https://schema.org", "@graph": [site_pages.breadcrumb_ld(article)]}
+    return site_pages.render_article(dataclasses.replace(article, head=site_pages.ld_script(ld)))
 
 
 @mcp.custom_route("/navody/ezk", methods=["GET"])
 async def ezk_guide_sk(request: Request) -> HTMLResponse:
     """Slovak guide: importing EZK records into Zdravomat (#1248)."""
-    return HTMLResponse(_ezk_guide_html("sk"))
+    return _hashed_csp_response(_ezk_guide_html("sk"))
 
 
 @mcp.custom_route("/guides/ezk", methods=["GET"])
 async def ezk_guide_en(request: Request) -> HTMLResponse:
     """EN guide: records from EZK into Oncofiles (#1248)."""
-    return HTMLResponse(_ezk_guide_html("en"))
+    return _hashed_csp_response(_ezk_guide_html("en"))
 
 
 # ── Docs for builders (#1392): /docs/builders (EN) + /dokumentacia/pre-tvorcov ──
 
 
 def _builders_docs_html(lang: str) -> str:
-    from oncofiles import builders_docs
+    from oncofiles import builders_docs, site_pages
 
-    other = "en" if lang == "sk" else "sk"
     path = {"sk": builders_docs.SK_PATH, "en": builders_docs.EN_PATH}
-    page = _topic_page_html(
+    article = site_pages.Article(
         lang=lang,
+        path=path[lang],
         title=builders_docs.TITLE[lang],
         description=builders_docs.DESCRIPTION[lang],
-        canonical=f"https://oncofiles.com{path[lang]}",
-        alt_hreflang=other,
-        alt_href=f"https://oncofiles.com{path[other]}",
-        body_html=builders_docs.page_html(lang),
+        crumb=builders_docs.CRUMB[lang],
+        body=builders_docs.page_html(lang),
+        alt_path=path["en" if lang == "sk" else "sk"],
     )
-    import json as _json
-
-    page_path = path[lang]
     ld = {
         "@context": "https://schema.org",
         "@graph": [
@@ -4436,46 +4420,25 @@ def _builders_docs_html(lang: str) -> str:
                 "description": builders_docs.DESCRIPTION[lang],
                 "dateModified": builders_docs.UPDATED,
                 "inLanguage": lang,
-                "url": f"https://oncofiles.com{page_path}",
+                "url": f"https://oncofiles.com{path[lang]}",
                 "about": {"@id": "https://oncofiles.com/#app"},
             },
-            {
-                "@type": "BreadcrumbList",
-                "itemListElement": [
-                    {
-                        "@type": "ListItem",
-                        "position": 1,
-                        "name": "Zdravomat" if lang == "sk" else "Oncofiles",
-                        "item": "https://oncofiles.com/",
-                    },
-                    {
-                        "@type": "ListItem",
-                        "position": 2,
-                        "name": builders_docs.TITLE[lang].split(" — ")[0],
-                        "item": f"https://oncofiles.com{page_path}",
-                    },
-                ],
-            },
+            site_pages.breadcrumb_ld(article),
         ],
     }
-    ld_html = (
-        '<script type="application/ld+json">'
-        + _json.dumps(ld, ensure_ascii=False).replace("</", "<\\/")
-        + "</script>"
-    )
-    return page.replace("</head>", f"<style>{builders_docs.EXTRA_CSS}</style>{ld_html}</head>", 1)
+    return site_pages.render_article(dataclasses.replace(article, head=site_pages.ld_script(ld)))
 
 
 @mcp.custom_route("/docs/builders", methods=["GET"])
 async def builders_docs_en(request: Request) -> HTMLResponse:
     """EN docs page for builders: the MCP server as it is live today (#1392)."""
-    return HTMLResponse(_builders_docs_html("en"))
+    return _hashed_csp_response(_builders_docs_html("en"))
 
 
 @mcp.custom_route("/dokumentacia/pre-tvorcov", methods=["GET"])
 async def builders_docs_sk(request: Request) -> HTMLResponse:
     """Slovak twin of /docs/builders (Zdravomat, #1392)."""
-    return HTMLResponse(_builders_docs_html("sk"))
+    return _hashed_csp_response(_builders_docs_html("sk"))
 
 
 def _builders_docs_md(lang: str) -> Response:
@@ -4503,23 +4466,27 @@ def _releases_page(lang: str, request: Request) -> HTMLResponse:
     """The page of ``lang`` from ``releases.toml`` (static text, no DB call).
     ``?for=patients|builders`` only filters the list; the canonical address
     stays the unfiltered page."""
-    import html
+    from oncofiles import releases, site_pages
 
-    from oncofiles import releases
-
-    other = "en" if lang == "sk" else "sk"
     path = {"sk": releases.SK_PATH, "en": releases.EN_PATH}
-    page = _topic_page_html(
-        lang=lang,
-        title=html.escape(releases.TITLE[lang]),
-        description=html.escape(releases.DESCRIPTION[lang]),
-        canonical=f"https://oncofiles.com{path[lang]}",
-        alt_hreflang=other,
-        alt_href=f"https://oncofiles.com{path[other]}",
-        body_html=releases.page_html(lang, request.query_params.get("for")),
+    page = site_pages.render_article(
+        site_pages.Article(
+            lang=lang,
+            path=path[lang],
+            title=releases.TITLE[lang],
+            description=releases.DESCRIPTION[lang],
+            crumb={"sk": "Novinky", "en": "What's new"}[lang],
+            body=releases.page_html(lang, request.query_params.get("for")),
+            alt_path=path["en" if lang == "sk" else "sk"],
+            nav="changelog",
+            toc=False,
+            og_type="website",
+            head=releases.head_html(lang),
+        )
     )
-    page = page.replace("</head>", f"{releases.head_html(lang)}</head>", 1)
-    return HTMLResponse(page, headers={"Cache-Control": releases.CACHE_CONTROL})
+    response = _hashed_csp_response(page)
+    response.headers["Cache-Control"] = releases.CACHE_CONTROL
+    return response
 
 
 @mcp.custom_route("/changelog", methods=["GET"])

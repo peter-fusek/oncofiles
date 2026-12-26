@@ -673,10 +673,9 @@ def test_brand_hooks_match_every_template():
 async def test_brand_hooks_match_the_python_pages(monkeypatch, on):
     app = production_http_app(monkeypatch)
     legal = (await get(app, "zdravomat.sk", "/ochrana-sukromia")).text
-    # the legal footer names the brand of the page's language (a hook while the
-    # shell still says Oncofiles, as written by the Slovak copy otherwise)
-    assert re.search(r'<footer><a href="/"[^>]*>← Zdravomat</a>', legal)
-    assert "— Zdravomat</title>" in legal
+    # #1645: legal pages use the shared shell, so the logo names the brand
+    assert 'data-en="oncofiles">zdravomat</span><span>.</span></a>' in legal
+    assert "| Zdravomat</title>" in legal
     topic = (await get(app, "zdravomat.sk", "/onkologia")).text
     assert 'data-en="oncofiles">zdravomat</span></a>' in topic
     assert (

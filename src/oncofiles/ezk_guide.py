@@ -2,7 +2,7 @@
 
 A page pair in ``site_lang.PAGES``: ``/navody/ezk`` (Slovak, Zdravomat) and
 ``/guides/ezk`` (English, Oncofiles), served by the two routes in ``server.py``
-with the topic-page shell (``server._topic_page_html``).
+inside the shared shell (``site_pages.render_article``).
 
 EZK has no interface for patient apps and takes no uploads: this guide is the
 manual path (sign in on npz.sk, open a record, print it to PDF, hand the PDF
@@ -18,40 +18,21 @@ from __future__ import annotations
 SK_PATH = "/navody/ezk"
 EN_PATH = "/guides/ezk"
 
-# Comparison table + step list, on top of the topic-page CSS.
-EXTRA_CSS = """
-  ol.steps { margin:0 0 1.5rem 1.25rem; color:var(--text-muted); }
-  ol.steps li { margin-bottom:0.6rem; }
-  .compare-wrap { overflow-x:auto; margin:1.25rem 0 2rem; }
-  .compare { width:100%; border-collapse:collapse; font-size:0.95rem;
-    border:1px solid var(--border); }
-  .compare th, .compare td { padding:0.7rem 0.85rem; text-align:left;
-    border-bottom:1px solid var(--border); vertical-align:top; color:var(--text-muted); }
-  .compare th { background:var(--surface); font-weight:700; color:var(--text);
-    font-size:0.85rem; }
-  .compare td:first-child { font-weight:700; color:var(--text); }
-  .note { background:var(--surface); border:1px solid var(--border); border-radius:14px;
-    padding:1rem 1.25rem; margin:1.5rem 0; }
-  .note p { margin:0; }
-  h3 { font-family:'Outfit','DM Sans',sans-serif; font-weight:700; font-size:1.1rem;
-    margin:1.5rem 0 0.5rem; color:var(--text); }
-"""
-
 TITLE = {
-    "sk": "Ako dostať záznamy z EZK do Zdravomatu — návod",
-    "en": "How to get your records from EZK into Oncofiles — guide",
+    "sk": "Záznamy z EZK, návod krok za krokom | Zdravomat",
+    "en": "Slovak EZK records, step by step | Oncofiles",
 }
+
+CRUMB = {"sk": "Návod: záznamy z EZK", "en": "Guide: EZK records"}
 
 DESCRIPTION = {
     "sk": (
-        "Návod krok za krokom: prihlásenie na npz.sk, ktoré záznamy v elektronickej "
-        "zdravotnej knižke otvoriť, ako ich uložiť do PDF a ako ich dať Zdravomatu: "
-        "cez Google Drive, nahraním v Zdravomate alebo e-mailom."
+        "Ako sa prihlásiť na npz.sk, ktoré záznamy v elektronickej zdravotnej knižke otvoriť, "
+        "ako ich uložiť do PDF a ako ich poslať Zdravomatu."
     ),
     "en": (
-        "Step by step: sign in on npz.sk, which records of the Slovak electronic "
-        "health record (EZK) to open, how to save them as PDF and how to hand them "
-        "to Oncofiles: through Google Drive, an upload in the dashboard or by e-mail."
+        "How to sign in on npz.sk, which records of the Slovak electronic health record to open, "
+        "how to save them as PDF and send them to Oncofiles."
     ),
 }
 
@@ -59,15 +40,15 @@ BODY_SK = """
 <h1>Ako dostať záznamy z EZK do Zdravomatu</h1>
 <p class="intro">Elektronická zdravotná knižka (EZK) na Národnom portáli zdravia
 npz.sk ukazuje, čo o vás zapísali lekári. Záznamy si v nej viete pozrieť, ale
-tlačidlo na stiahnutie PDF v nej nie je a do inej aplikácie sa samy nestiahnu.
-Tento návod ukazuje ručnú cestu: stránku záznamu uložíte cez tlač v prehliadači do
+tlačidlo na stiahnutie PDF v nej nie je a do inej aplikácie sa samy nestiahnu.</p>
+<p>Tento návod ukazuje ručnú cestu: stránku záznamu uložíte cez tlač v prehliadači do
 PDF a PDF dáte Zdravomatu. Detail záznamu s jedným dátumom (vyšetrenie, výsledok
 testu) Zdravomat zaradí sám.
 Zoznam s mnohými dátumami (očkovací preukaz, recepty, pacientsky sumár) Zdravomat zvyčajne
 zaradí podľa dátumu a času tlače, ak ich prehliadač vytlačil na každú stranu: v nastaveniach
 tlače nechajte zapnuté Hlavičky a päty. Inak taký súbor čaká na vaše potvrdenie.</p>
 
-<div class="note"><p><strong>Zdravomat nie je napojený na EZK.</strong> Do EZK sa
+<div class="callout"><p><strong>Zdravomat nie je napojený na EZK.</strong> Do EZK sa
 neprihlasuje za vás, nič z nej nesťahuje a nič do nej nezapisuje. Prihlasujete sa
 vy, na stránke štátu, a do Zdravomatu idú len PDF, ktoré mu sami pošlete.</p></div>
 
@@ -165,8 +146,8 @@ tlače, a dokument, pri ktorom niečo nesedí, čakajú na vaše potvrdenie v Zd
 Stačí poslať jeden z nich.</p>
 
 <h2>EZK a Zdravomat: čo robí ktoré</h2>
-<div class="compare-wrap">
-<table class="compare">
+<div class="table-wrap">
+<table>
 <thead><tr><th scope="col"></th><th scope="col">EZK (npz.sk)</th>
 <th scope="col">Zdravomat</th></tr></thead>
 <tbody>
@@ -204,9 +185,8 @@ nemení.</p>
 výsledky krvi a poslednú správu. Ďalšie môžete pridávať postupne.</p>
 
 <p>Zdravomat nenahrádza lekára, nestanovuje diagnózy a nenavrhuje liečbu.</p>
-<a class="cta" href="/dashboard">Prihlásiť sa a pridať PDF &rarr;</a>
-<p style="margin-top:1rem; font-size:0.875rem;"><a href="/demo">Pozrieť ukážku
-s vymyslenou pacientkou</a></p>
+<p class="try-actions"><a class="btn" href="/dashboard">Prihlásiť sa a pridať PDF</a>
+<a class="btn btn-ghost" href="/demo">Pozrieť ukážku</a></p>
 """
 
 BODY_EN = """
@@ -214,7 +194,8 @@ BODY_EN = """
 <p class="intro">The Slovak electronic health record (EZK, elektronická zdravotná
 knižka) on the National Health Portal npz.sk shows what doctors wrote about you.
 You can view the records there, but EZK has no button to download a PDF and the
-records do not move into another app by themselves. This guide shows the manual
+records do not move into another app by themselves.</p>
+<p>This guide shows the manual
 path: save a record's page as PDF through your browser's print and hand the PDF
 to Oncofiles. The detail of a record with one date (an examination, a test
 result) is filed by Oncofiles on its own.
@@ -222,7 +203,7 @@ A list with many dates (vaccination card, prescriptions, patient summary) is usu
 filed by its print date and time when the browser printed them on every page: keep Headers
 and footers on in the print settings. Otherwise such a file waits for your confirmation.</p>
 
-<div class="note"><p><strong>Oncofiles is not connected to EZK.</strong> It does
+<div class="callout"><p><strong>Oncofiles is not connected to EZK.</strong> It does
 not sign in for you, downloads nothing from it and writes nothing into it. You
 sign in yourself, on the state's website, and only the PDFs you send reach
 Oncofiles.</p></div>
@@ -326,8 +307,8 @@ dashboard.</p>
 once from EZK. Sending one of them is enough.</p>
 
 <h2>EZK and Oncofiles: what each one does</h2>
-<div class="compare-wrap">
-<table class="compare">
+<div class="table-wrap">
+<table>
 <thead><tr><th scope="col"></th><th scope="col">EZK (npz.sk)</th>
 <th scope="col">Oncofiles</th></tr></thead>
 <tbody>
@@ -367,9 +348,8 @@ blood results and the latest report. You can add more over time.</p>
 
 <p>Oncofiles does not replace your doctor, does not diagnose and does not propose
 treatment.</p>
-<a class="cta" href="/dashboard">Sign in and add a PDF &rarr;</a>
-<p style="margin-top:1rem; font-size:0.875rem;"><a href="/demo">See the demo with
-an invented patient</a></p>
+<p class="try-actions"><a class="btn" href="/dashboard">Sign in and add a PDF</a>
+<a class="btn btn-ghost" href="/demo">See the demo</a></p>
 """
 
 BODY = {"sk": BODY_SK, "en": BODY_EN}

@@ -138,97 +138,29 @@ def asset_response(name: str) -> Response:
 
 # ── Use-case page ─────────────────────────────────────────────────────────
 
-_CSS = """
-:root { color-scheme: light dark;
-  --bg:#ffffff; --ink:#000059; --ink-2:#475569; --ink-3:#5b6b82; --rule:#e2e8f0; --rule-2:#cbd5e1;
-  --navy:#000059; --coral:#ff4646; --turq:#33d6d6; --peach:#ffd0a8; --warn:#b54708;
-  --display:'Outfit','DM Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
-  --sans:'DM Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
-  --bg:#000040; --ink:#ffffff; --ink-2:#c9d1ee; --ink-3:#9aa5cf; --rule:#1c1c78; --rule-2:#2e2e90;
-  --warn:#ffd0a8; } }
-:root[data-theme="dark"] {
-  --bg:#000040; --ink:#ffffff; --ink-2:#c9d1ee; --ink-3:#9aa5cf; --rule:#1c1c78; --rule-2:#2e2e90;
-  --warn:#ffd0a8; }
-* { margin:0; padding:0; box-sizing:border-box; }
-html { overflow-x:hidden; }
-body { font:400 1.0625rem/1.65 var(--sans); background:var(--bg); color:var(--ink-2);
-  -webkit-font-smoothing:antialiased; }
-a { color:var(--ink); text-underline-offset:3px; }
-:focus-visible { outline:3px solid var(--ink); outline-offset:3px; }
-.wrap { max-width:760px; margin:0 auto; padding:0 20px; }
-@media (min-width:760px) { .wrap { padding:0 32px; } }
-header.site { background:var(--navy); }
-header.site .wrap { display:flex; align-items:center; gap:18px; min-height:64px; }
-header.site :focus-visible { outline-color:var(--turq); }
-.logo { font:700 1.55rem/1 var(--display); color:#ffffff; text-decoration:none;
-  letter-spacing:-0.035em; padding:10px 0; }
-.logo span { color:var(--coral); }
-.lang { margin-left:auto; min-width:44px; min-height:44px; display:inline-flex;
-  align-items:center; justify-content:center; font-weight:700; font-size:0.9rem; color:#d6dcf0;
-  text-decoration:none; }
-.lang:hover { color:#ffffff; }
-main { padding:48px 0 64px; }
-h1, h2 { font-family:var(--display); font-weight:700; letter-spacing:-0.02em; color:var(--ink);
-  text-wrap:balance; }
-h1 { font-size:clamp(2.1rem,5.6vw,3.25rem); line-height:1.05; }
-h2 { font-size:clamp(1.45rem,3vw,1.85rem); line-height:1.15; margin:48px 0 12px; }
-p { margin-top:12px; color:var(--ink-2); }
-.lede { font:300 clamp(1.2rem,2.2vw,1.45rem)/1.4 var(--display); color:var(--ink);
-  margin-top:18px; }
-ul, ol { margin:12px 0 0 1.25em; color:var(--ink-2); }
-li { margin-top:6px; }
-li b, p b { color:var(--ink); font-weight:700; }
-.real { margin-top:24px; padding:14px 18px; border-radius:14px; background:var(--peach);
-  font-size:0.97rem; }
-.real p, .real p b, .real a { color:#000059; }
-.real p:first-child, .limits p:first-child { margin-top:0; }
-figure { margin:28px 0 0; }
-video { display:block; width:100%; max-width:560px; height:auto; aspect-ratio:1 / 1;
-  border-radius:14px; background:#0c1a1d; }
-figcaption { margin-top:10px; font-size:0.92rem; color:var(--ink-3); max-width:60ch; }
-.docs { list-style:none; margin-left:0; border-top:1px solid var(--rule-2); }
-.docs li { display:flex; flex-wrap:wrap; justify-content:space-between; gap:2px 16px; margin:0;
-  padding:9px 0; border-bottom:1px solid var(--rule-2); }
-.docs span { color:var(--ink-3); font-variant-numeric:tabular-nums; }
-.limits { margin-top:14px; padding:18px 20px; border:2px solid var(--ink); border-radius:14px; }
-.limits p { color:var(--ink); }
-.btn { display:inline-flex; align-items:center; min-height:48px; background:var(--coral);
-  color:#000059; border-radius:10px; padding:11px 22px; font:700 1rem/1.2 var(--sans);
-  text-decoration:none; }
-.btn:hover { background:#ff6b6b; }
-.try { margin-top:22px; display:flex; flex-wrap:wrap; align-items:center; gap:10px 16px; }
-.try small { color:var(--ink-3); font-size:0.88rem; }
-footer { background:#000040; padding:32px 0 64px; color:#aab4d8; font-size:0.88rem; }
-footer p { color:#aab4d8; max-width:72ch; margin:0 0 10px; }
-footer a { color:#ffffff; }
-footer :focus-visible { outline-color:var(--turq); }
-"""
-
 _COPY: dict[str, dict] = {
     "sk": {
-        "html_lang": "sk",
-        "og_locale": "sk_SK",
         "alt": "en",
-        "alt_label": "EN",
-        "title": "Pohybový atlas: z lekárskych správ interaktívne 3D vysvetlenie | Zdravomat",
+        "crumb": "Pohybový atlas",
+        "title": "Pohybový atlas z lekárskych správ | Zdravomat",
         "description": (
-            "Zdravomat nie je len pre onkologických pacientov. Skutočný prípad: Claude si cez "
-            "Zdravomat prečítal štyri ortopedické dokumenty a jeden popis MR a postavil z nich 3D "
-            "atlas chrbta, kolena a ramena s návrhmi cvikov pre fyzioterapeuta."
+            "Skutočný prípad autora: štyri ortopedické dokumenty a jeden popis MR, z ktorých "
+            "Claude postavil 3D atlas chrbta, kolena a ramena."
         ),
-        "video_name": "Pohybový atlas: z lekárskych správ interaktívne 3D vysvetlenie",
+        "video_name": "Od lekárskych správ k interaktívnemu 3D vysvetleniu",
         "video_label": "Video: ukážka pohybového atlasu",
-        "h1": "Z lekárskych správ interaktívne 3D vysvetlenie",
+        "h1": "Od lekárskych správ k interaktívnemu 3D vysvetleniu",
         "lede": (
             "Zdravomat nie je len pre onkologických pacientov. Tu si človek s ťažkosťami s "
             "chrbtom, kolenom a ramenom nechal v Claude zo svojich ortopedických správ postaviť "
             "3D model nálezu a cviky, ktoré si vezme k fyzioterapeutovi."
         ),
         "real": (
-            "<p><b>Skutočný prípad, nie ukážkové dáta.</b> Ide o vlastný nález Petra Fuseka, "
-            "autora Zdravomatu, zverejnený z jeho vlastného rozhodnutia. "
-            'Vymyslená pacientka z <a href="/demo">ukážky</a> s tým nemá nič spoločné.</p>'
+            "<p>Skutočný prípad autora: jeho vlastné ortopedické správy, zverejnené z jeho "
+            "rozhodnutia. Claude z nich vytvoril 3D pohybový atlas. Je schematický a nie je to "
+            "lekárska rada.</p>"
+            "<p>Autorom Zdravomatu je Peter Fusek. Vymyslená pacientka z "
+            '<a href="/demo">ukážky</a> s týmto prípadom nemá nič spoločné.</p>'
         ),
         "video_alt": (
             "Video (82 sekúnd, bez zvuku) prejde tri oblasti: driekovú chrbticu, pravé koleno a "
@@ -298,9 +230,10 @@ _COPY: dict[str, dict] = {
         "how_h": "Ako si spraviť to isté",
         "how": (
             "<ol>"
-            "<li><b>Dajte správy do Zdravomatu.</b> Prihláste sa cez Google a vyberte priečinok "
-            'na Drive so správami (<a href="/#waitlist">ako začať</a>).</li>'
-            '<li><b>Pripojte Zdravomat ku Claude</b> ako konektor (<a href="/#connect">'
+            "<li><b>Dajte správy do Zdravomatu.</b> Pošlite ich e-mailom, alebo sa prihláste "
+            "cez Google a nechajte si vytvoriť nový priečinok na Google Drive "
+            '(<a href="@start">ako začať</a>).</li>'
+            '<li><b>Pripojte Zdravomat ku Claude</b> ako konektor (<a href="@ask#connect">'
             "postup</a>).</li>"
             "<li><b>Požiadajte vlastnými slovami:</b> „Prečítaj si moje ortopedické správy a "
             "postav z nich interaktívne vysvetlenie nálezu. Pri každom fakte uveď dokument a "
@@ -311,29 +244,14 @@ _COPY: dict[str, dict] = {
             "samostatná služba, ktorú si pripájate vy: to, na čo sa v nej pýtate, ide tomuto "
             "asistentovi.</p>"
         ),
-        "back": "Späť na zdravomat.sk",
-        "disc": (
-            "Zdravomat je informačný nástroj pre pacienta a jeho blízkych. Nenahrádza lekára, "
-            "nestanovuje diagnózy a nenavrhuje liečbu. Každý medicínsky záver si overte u svojho "
-            "lekára."
-        ),
-        "legal": (
-            "Claude je ochranná známka Anthropic. Zdravomat s touto spoločnosťou nie je spojený; "
-            "funguje s jej aplikáciami cez otvorený protokol MCP."
-        ),
     },
     "en": {
-        "html_lang": "en",
-        "og_locale": "en_US",
         "alt": "sk",
-        "alt_label": "SK",
-        "title": "Movement atlas: from medical reports to an interactive 3D explanation | "
-        "Oncofiles",
+        "crumb": "Movement atlas",
+        "title": "Movement atlas from medical reports | Oncofiles",
         "description": (
-            "Oncofiles is not only for oncology patients. A real case: Claude read four "
-            "orthopaedic documents and one MRI description through Oncofiles and built an "
-            "interactive 3D atlas of the "
-            "lower back, knee and shoulder, with exercise suggestions for a physiotherapist."
+            "A real case of the author: from four orthopaedic documents and one MRI description "
+            "Claude built a 3D atlas of the back, knee and shoulder."
         ),
         "video_name": "Movement atlas: from medical reports to an interactive 3D explanation",
         "video_label": "Video: the movement atlas in use",
@@ -344,9 +262,11 @@ _COPY: dict[str, dict] = {
             "findings and exercises to take to a physiotherapist."
         ),
         "real": (
-            "<p><b>A real case, not demo data.</b> These are the own findings of Peter Fusek, "
-            "the author of Oncofiles, published by his own choice. "
-            'The invented patient in the <a href="/demo">demo</a> has nothing to do with it.</p>'
+            "<p>A real case of the author: his own orthopaedic reports, published by his choice. "
+            "Claude built a 3D movement atlas from them. It is schematic and not medical "
+            "advice.</p>"
+            "<p>The author of Oncofiles is Peter Fusek. The invented patient in the "
+            '<a href="/demo">demo</a> has nothing to do with this case.</p>'
         ),
         "video_alt": (
             "The video (82 seconds, no sound) goes through three areas: the lower back, the right "
@@ -419,9 +339,10 @@ _COPY: dict[str, dict] = {
         "how_h": "How to do the same",
         "how": (
             "<ol>"
-            "<li><b>Have your reports in Oncofiles.</b> Sign in with Google and pick the Drive "
-            'folder that holds them (<a href="/?lang=en#waitlist">how to start</a>).</li>'
-            '<li><b>Connect Oncofiles to Claude</b> as a connector (<a href="/?lang=en#connect">'
+            "<li><b>Put your reports into Oncofiles.</b> Send them by e-mail, or sign in with "
+            "Google and let Oncofiles create a new Google Drive folder "
+            '(<a href="@start">how to start</a>).</li>'
+            '<li><b>Connect Oncofiles to Claude</b> as a connector (<a href="@ask#connect">'
             "steps</a>).</li>"
             "<li><b>Ask in your own words:</b> “Read my orthopaedic reports and build an "
             "interactive explanation of the findings. Name the document behind every fact and "
@@ -431,16 +352,6 @@ _COPY: dict[str, dict] = {
             "<p>The Oncofiles server runs in the EU (Slovakia) on our own hardware. The AI "
             "assistant is a separate service that you connect: what you ask about in it goes to "
             "that assistant.</p>"
-        ),
-        "back": "Back to oncofiles.com",
-        "disc": (
-            "Oncofiles is an information tool for the patient and caregiver. It does not replace "
-            "a physician, does not diagnose, and does not propose treatment. Verify every "
-            "clinical conclusion with your doctor."
-        ),
-        "legal": (
-            "Claude is a trademark of Anthropic. Oncofiles is not affiliated with this company; "
-            "it works with its apps through the open MCP protocol."
         ),
     },
 }
@@ -491,80 +402,55 @@ _START_SCRIPT = """<script>
 
 
 def use_case_page_html(lang: str) -> str:
+    """The use-case page in the shared shell (#1645). Its one executable inline
+    script is hashed by the route (``csp_hashes``)."""
+    from oncofiles import site_pages
+
     c = _COPY[lang]
-    canonical = f"{SITE}{USE_CASE_PATHS[lang]}"
-    alt_href = USE_CASE_PATHS[c["alt"]]
-    home = "/" if lang == "sk" else "/?lang=en"
     video = f"{ATLAS_PATH}/video-{lang}.mp4{MEDIA_QUERY}"
-    poster = f"{ATLAS_PATH}/poster-{lang}.jpg{MEDIA_QUERY}"  # intro card: og:image
     # the frame the video starts at
     start_poster = f"{ATLAS_PATH}/poster-{lang}-start.jpg{MEDIA_QUERY}"
     sections = "\n".join(f"<h2>{h}</h2>\n{body}" for h, body in c["sections"])
-    try_note = f"<small>{c['try_note']}</small>" if c["try_note"] else ""
-    return f"""<!DOCTYPE html>
-<html lang="{c["html_lang"]}">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{c["title"]}</title>
-<meta name="description" content="{c["description"]}">
-<link rel="canonical" href="{canonical}">
-<link rel="alternate" hreflang="sk" href="{SITE}{USE_CASE_PATHS["sk"]}">
-<link rel="alternate" hreflang="en" href="{SITE}{USE_CASE_PATHS["en"]}">
-<link rel="alternate" hreflang="x-default" href="{SITE}{USE_CASE_PATHS["en"]}">
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<meta property="og:title" content="{c["title"]}">
-<meta property="og:description" content="{c["description"]}">
-<meta property="og:type" content="article">
-<meta property="og:url" content="{canonical}">
-<meta property="og:site_name" content="Oncofiles">
-<meta property="og:locale" content="{c["og_locale"]}">
-<meta property="og:image" content="{SITE}{poster}">
-<meta property="og:image:type" content="image/jpeg">
-<meta property="og:image:width" content="{VIDEO_SIDE_PX}">
-<meta property="og:image:height" content="{VIDEO_SIDE_PX}">
-<meta property="og:video" content="{SITE}{video}">
-<meta property="og:video:type" content="video/mp4">
-<meta property="og:video:width" content="{VIDEO_SIDE_PX}">
-<meta property="og:video:height" content="{VIDEO_SIDE_PX}">
-<meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="{SITE}{poster}">
-<meta name="theme-color" content="#000059" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#000059" media="(prefers-color-scheme: dark)">
-<link rel="stylesheet" href="/fonts/fonts.css">
-<script type="application/ld+json">
+    try_note = f' <span class="fine">{c["try_note"]}</span>' if c["try_note"] else ""
+    head = f"""  <meta property="og:video" content="{SITE}{video}">
+  <meta property="og:video:type" content="video/mp4">
+  <meta property="og:video:width" content="{VIDEO_SIDE_PX}">
+  <meta property="og:video:height" content="{VIDEO_SIDE_PX}">
+  <script type="application/ld+json">
 {_video_json_ld(lang)}
-</script>
-<style>{_CSS}</style>
-</head>
-<body>
-<header class="site"><div class="wrap">
-  <a class="logo" href="{home}" aria-label="Oncofiles">oncofiles<span>.</span></a>
-  <a class="lang" href="{alt_href}" hreflang="{c["alt"]}" lang="{c["alt"]}">{c["alt_label"]}</a>
-</div></header>
-<main class="wrap">
-<h1>{c["h1"]}</h1>
-<p class="lede">{c["lede"]}</p>
-<div class="real">{c["real"]}</div>
+</script>"""
+    body = f"""<h1>{c["h1"]}</h1>
+<p class="intro">{c["lede"]}</p>
+{c["real"]}
 <figure>
   <video controls muted playsinline preload="metadata" data-start="{VIDEO_START_SECONDS}"
     width="{VIDEO_SIDE_PX}" height="{VIDEO_SIDE_PX}" poster="{start_poster}" src="{video}"
     aria-label="{c["video_label"]}" aria-describedby="video-alt"></video>
   <figcaption id="video-alt">{c["video_alt"]}</figcaption>
 </figure>
+<p class="try-actions"><a class="btn" href="{ATLAS_PATH}">{c["try"]}</a>{try_note}</p>
 {sections}
-<p class="try"><a class="btn" href="{ATLAS_PATH}">{c["try"]}</a>{try_note}</p>
 <h2>{c["limits_h"]}</h2>
-<div class="limits">{c["limits"]}</div>
+{c["limits"]}
 <h2>{c["how_h"]}</h2>
-{c["how"]}
-</main>
-<footer><div class="wrap">
-<p>{c["disc"]}</p>
-<p>{c["legal"]}</p>
-<p><a href="{home}">&larr; {c["back"]}</a> &middot;
-<a href="https://github.com/peter-fusek/oncofiles" rel="noreferrer noopener">GitHub</a></p>
-</div></footer>
-{_START_SCRIPT}
-</body>
-</html>"""
+{c["how"]}"""
+    return site_pages.render_article(
+        site_pages.Article(
+            lang=lang,
+            path=USE_CASE_PATHS[lang],
+            title=c["title"],
+            description=c["description"],
+            crumb=c["crumb"],
+            body=body,
+            alt_path=USE_CASE_PATHS[c["alt"]],
+            closing=True,
+            image=(
+                f"{ATLAS_PATH}/poster-{lang}.jpg{MEDIA_QUERY}",
+                "image/jpeg",
+                VIDEO_SIDE_PX,
+                VIDEO_SIDE_PX,
+            ),
+            head=head,
+            scripts=_START_SCRIPT + "\n",
+        )
+    )

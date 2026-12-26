@@ -100,7 +100,7 @@ def test_wording_is_honest_and_practical(lang):
             assert part in text, part
         assert "can you pull my data from ezk automatically?" in text
     # the comparison table and the five kinds of records
-    assert '<table class="compare">' in ezk_guide.BODY[lang]
+    assert "<table>" in ezk_guide.BODY[lang]
     assert ezk_guide.BODY[lang].count("<li><strong>") == 5
 
 

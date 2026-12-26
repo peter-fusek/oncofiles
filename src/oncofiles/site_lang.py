@@ -1125,6 +1125,13 @@ def _transform(src: str, ctx: _Ctx) -> str:
     return _apply(src, edits)
 
 
+def resolve_language(src: str, lang: str) -> str:
+    """``src`` with every ``data-sk`` / ``data-en`` twin resolved to ``lang``
+    and no address moved: the shell around a page that exists in one language
+    per route (``site_pages.render_article``). Works with the feature off."""
+    return _transform(src, _Ctx(lang=lang, mode="app"))
+
+
 def _apply(src: str, edits: list[tuple[int, int, str]]) -> str:
     """Apply non-overlapping edits; an edit inside a replaced range is dropped
     (applyLang: an outer element's textContent wins over its children)."""

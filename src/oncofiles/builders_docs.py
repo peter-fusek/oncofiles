@@ -3,7 +3,7 @@
 
 A page pair in ``site_lang.PAGES``: ``/docs/builders`` (English, Oncofiles) and
 ``/dokumentacia/pre-tvorcov`` (Slovak, Zdravomat), served by two routes in
-``server.py`` with the topic-page shell, plus their Markdown copies at
+``server.py`` inside the shared shell, plus their Markdown copies at
 ``/docs/builders.md`` and ``/dokumentacia/pre-tvorcov.md`` (and committed as
 ``docs/builders.md`` / ``docs/builders-sk.md``, checked for drift with the tool
 reference by ``scripts/render_mcp_reference.py --check``).
@@ -101,39 +101,22 @@ REPO_URL = "https://github.com/peter-fusek/oncofiles"
 GLAMA_URL = "https://glama.ai/mcp/connectors/io.github.peter-fusek/oncofiles"
 
 TITLE = {
-    "en": "Oncofiles for AI agents and builders — MCP server for your family's health records",
-    "sk": "Zdravomat pre AI agentov a vývojárov — MCP server pre zdravotné záznamy vašej rodiny",
+    "en": "Oncofiles for AI agents and builders: MCP server docs",
+    "sk": "Zdravomat pre AI agentov a vývojárov | dokumentácia MCP",
 }
+
+CRUMB = {"en": "For AI agents and builders", "sk": "Pre AI agentov a vývojárov"}
 
 DESCRIPTION = {
     "en": (
-        "How to build on Oncofiles today: the MCP address, sign-in options, stable fact "
-        "ids and source references, limits, what an agent may never do, and the "
-        "generated tool reference."
+        "The MCP address, sign-in, stable fact ids with their source, limits and the tool "
+        "reference. There is a public demo server without sign-in."
     ),
     "sk": (
-        "Ako dnes stavať na Zdravomate: adresa MCP servera, spôsoby prihlásenia, stabilné "
-        "identifikátory hodnôt a odkazy na zdroj, limity, čo agent nikdy nesmie urobiť "
-        "a vygenerovaný zoznam nástrojov."
+        "Adresa MCP servera, prihlásenie, stabilné identifikátory hodnôt so zdrojom, limity "
+        "a zoznam nástrojov. Verejná ukážka funguje bez prihlásenia."
     ),
 }
-
-EXTRA_CSS = """
-  .updated { color:var(--text-muted); font-size:0.9rem; margin:-0.5rem 0 1.25rem; }
-  blockquote { border:1.5px solid var(--turq); background:var(--surface);
-    padding:0.75rem 1rem; margin:0 0 1.25rem; border-radius:10px; }
-  blockquote p { margin:0; color:var(--text); }
-  pre { background:var(--surface); border:1px solid var(--border); border-radius:10px;
-    padding:0.75rem 1rem; overflow-x:auto; margin:0 0 1.25rem; font-size:0.9rem; }
-  code { font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:0.92em; }
-  .table-wrap { overflow-x:auto; margin:0 0 1.5rem; }
-  table { width:100%; border-collapse:collapse; font-size:0.95rem; border:1px solid var(--border); }
-  th, td { padding:0.6rem 0.8rem; text-align:left; border-bottom:1px solid var(--border);
-    vertical-align:top; color:var(--text-muted); }
-  th { background:var(--surface); color:var(--text); font-weight:700; }
-  h3 { font-family:'Outfit','DM Sans',sans-serif; font-weight:700; font-size:1.1rem;
-    margin:1.5rem 0 0.5rem; color:var(--text); }
-"""
 
 
 def _limits() -> dict[str, int]:
@@ -462,5 +445,5 @@ def _text_blocks(md: str) -> list[str]:
 
 
 def page_html(lang: str) -> str:
-    """The page body (inside the topic-page shell)."""
+    """The page body (inside the shared shell)."""
     return to_html(markdown(lang))

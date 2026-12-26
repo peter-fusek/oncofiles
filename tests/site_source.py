@@ -58,3 +58,9 @@ def subpages() -> dict[str, str]:
 def everything() -> str:
     """Home + every subpage, one text (for "is it still on the site" locks)."""
     return landing() + "\n".join(subpages().values())
+
+
+def main_of(html: str) -> str:
+    """What a page of the shared shell says itself: its ``<main>`` (band and
+    body), without the shared header, footer and dialogs."""
+    return html[html.index('<main id="main">') : html.index("</main>")]

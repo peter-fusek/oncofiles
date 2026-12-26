@@ -19,7 +19,7 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from oncofiles import mail_assets, releases
+from oncofiles import mail_assets, releases, site_pages
 from oncofiles.site_lang import EN, PAGE_BY_KEY, SK
 from oncofiles.tool_surface import USER_TOOLS
 from tests.test_redirect_location import production_http_app
@@ -308,9 +308,15 @@ def test_page_has_one_article_per_entry_with_its_anchor(lang):
         assert f'<time datetime="{e.day.isoformat()}">' in body
     months = re.findall(r'<h2 class="rel-month" id="(m-[0-9-]+)">', body)
     assert months == sorted(set(months), reverse=True)
-    # the audience tag is a shape plus text, never colour alone
-    assert 'class="rel-shape" aria-hidden="true"' in body
-    assert ("For builders" if lang == EN else "Pre tvorcov") in body
+    # #1645 (U-055): no audience pill or shape per entry (the filter says it);
+    # a plain line only on the entries of no use to a patient
+    assert "rel-tag" not in body and "rel-shape" not in body
+    only = "For developers only" if lang == EN else "Len pre vývojárov"
+    assert body.count(only) == sum(e.audience == ("builders",) for e in live) > 0
+    # tool names and issue numbers are for the developers' list and the JSON feed
+    assert "/issues/" not in body and "rel-small" not in body
+    technical = releases.page_html(lang, "builders")
+    assert "/issues/" in technical and "rel-small" in technical
     assert ("What's new in Oncofiles" if lang == EN else "Novinky v Zdravomate") in (
         releases.TITLE[lang]
     )
@@ -345,7 +351,8 @@ def test_the_audience_filter_keeps_only_its_entries():
     assert re.findall(r'<article class="rel" id="([^"]+)"', body) == [e.id for e in builders]
     assert '<a href="/changelog?for=builders" aria-current="page">' in body
     assert (
-        f"Builders ({len(builders)})" in body and f"Everyone ({len(releases.published())})" in body
+        f"Developers ({len(builders)})" in body
+        and f"Everyone ({len(releases.published())})" in body
     )
     assert releases.audience_of("x") is None and releases.audience_of(None) is None
     assert releases.page_html(EN, "nonsense") == releases.page_html(EN)
@@ -475,6 +482,11 @@ def test_page_pair_and_feeds_are_in_the_table():
     assert not atom.priority and not feed.priority  # feeds are no sitemap pages
 
 
+def _body(lang: str, audience: str | None = None) -> str:
+    """The page body below its title band (the shell moves the h1 and intro)."""
+    return site_pages.split_h1(releases.page_html(lang, audience))[2]
+
+
 async def test_routes_serve_while_the_slovak_site_is_off(monkeypatch, off):  # noqa: F811
     app = production_http_app(monkeypatch)
     en = await get(app, "oncofiles.com", "/changelog")
@@ -490,10 +502,14 @@ async def test_routes_serve_while_the_slovak_site_is_off(monkeypatch, off):  # n
         (en.text, "/changelog.atom", "/changelog.json"),
         (sk.text, "/novinky.atom", "/novinky.json"),
     ):
-        feeds = {a["type"]: a["href"] for a in _links(html, "alternate") if "type" in a}
+        feeds = {
+            a["type"]: a["href"]
+            for a in _links(html, "alternate")
+            if a.get("type", "text/plain") != "text/plain"
+        }
         assert feeds == {"application/atom+xml": atom_href, "application/feed+json": json_href}
         assert html.count("<h1>") == 1 and "<title>" in html
-    assert releases.page_html(EN) in en.text and releases.page_html(SK) in sk.text
+    assert _body(EN) in en.text and _body(SK) in sk.text
     # same public policy as the other topic pages: nothing new is allowed
     docs = await get(app, "oncofiles.com", "/docs/builders")
     assert en.headers["content-security-policy"] == docs.headers["content-security-policy"]
@@ -523,11 +539,12 @@ async def test_filter_parameter_only_filters(monkeypatch, off):  # noqa: F811
     app = production_http_app(monkeypatch)
     r = await get(app, "oncofiles.com", "/changelog?for=builders")
     assert r.status_code == 200
-    assert releases.page_html(EN, "builders") in r.text
+    assert _body(EN, "builders") in r.text
     assert '<link rel="canonical" href="https://oncofiles.com/changelog">' in r.text
     odd = await get(app, "oncofiles.com", "/changelog?for=%3Cscript%3E&x=y")
-    assert odd.status_code == 200 and releases.page_html(EN) in odd.text
-    assert "<script>" not in odd.text.replace('<script type="application/ld+json">', "")
+    assert odd.status_code == 200 and _body(EN) in odd.text
+    # nothing of the query reaches the page: its one inline script is the shell's
+    assert odd.text.count("<script>") == 1 and site_pages.JS_CLASS_SCRIPT in odd.text
 
 
 async def test_each_host_serves_its_page_and_redirects_the_other(monkeypatch, on):  # noqa: F811
@@ -554,7 +571,11 @@ async def test_each_host_serves_its_page_and_redirects_the_other(monkeypatch, on
         }
     assert _links(sk.text, "canonical") == [{"rel": "canonical", "href": SK_URL + "/novinky"}]
     assert 'data-en="oncofiles">zdravomat</span>' in sk.text
-    feeds = {a["type"]: a["href"] for a in _links(sk.text, "alternate") if "type" in a}
+    feeds = {
+        a["type"]: a["href"]
+        for a in _links(sk.text, "alternate")
+        if a.get("type", "text/plain") != "text/plain"
+    }
     assert feeds == {
         "application/atom+xml": "/novinky.atom",
         "application/feed+json": "/novinky.json",
