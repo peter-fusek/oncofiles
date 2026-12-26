@@ -414,10 +414,19 @@ def test_wizard_posts_type_and_birth_date():
     assert "getElementById('wiz-dob').value = ''" in reset
 
 
-def test_add_patient_button_is_restored_outside_admin_mode():
-    body = _js_function("updateAdminMode")
-    assert "addPatientBtn.style.display = isAdminMode ? 'none' : ''" in body
-    assert "addPatientBtn && isAdminMode" not in body
+def test_add_patient_is_the_last_option_of_the_selector_for_everyone():
+    """#1645 U-001: no separate button that an admin's view had to hide and restore."""
+    load = _js_function("loadPatients")
+    assert "setI18n(add, 'Pridať pacienta', 'Add patient')" in load
+    assert load.index("add.value = ADD_PATIENT_OPTION") > load.index(
+        "select.disabled = patientsCache.length === 0"
+    )
+    # nothing is appended to the selector after it
+    assert "select.appendChild" not in load[load.index("select.appendChild(setI18n(add") + 5 :]
+    pick = _js_function("selectPatient")
+    assert "if (value !== ADD_PATIENT_OPTION) { switchPatient(value); return; }" in pick
+    assert "select.value = currentPatientId" in pick and "showOnboarding();" in pick
+    assert "add-patient-btn" not in _html()
 
 
 def test_wizard_token_is_opt_in():

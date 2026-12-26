@@ -15,7 +15,7 @@
                      "fnName|@this"         → fn(targetElement)
                      "fnName|@value"        → fn(targetElement.value)
                      "foo|x|@this|y"        → fn('x', targetElement, 'y')
-       Multiple actions chain with `;`:  "showGdriveSetup;toggleIntegrationPanel"
+       Multiple actions chain with `;`:  "setDocFilter|ready;showDocList"
     */
     /* Demo mode (the public /demo page): the same page and script, fed by one
        invented patient from /api/demo-data. No sign-in, nothing is written. */
@@ -59,7 +59,7 @@
     }
     // Actions that write or need an account: in the demo they only explain themselves.
     var DEMO_BLOCKED_ACTIONS = {
-      showOnboarding: 1, showGdriveSetup: 1, showGdriveSetupAndToggle: 1, triggerManualSync: 1,
+      showOnboarding: 1, showGdriveSetup: 1, triggerManualSync: 1,
       generateConnectToken: 1, togglePatientArchive: 1, logout: 1, rotateInboundAddress: 1,
       approveQuarantine: 1, rejectQuarantine: 1, restoreQuarantine: 1, confirmReviewAsIs: 1,
       confirmInboxAsIs: 1,
@@ -131,18 +131,16 @@
       if (t) window._dispatch(t.dataset.input, t);
     });
 
-    /* Named wrappers for the few inline expressions that don't fit the
-       fnName(args) shape — keeps `data-action` purely declarative. */
-    window.showGdriveSetupAndToggle = function () {
-      if (typeof showGdriveSetup === 'function') showGdriveSetup();
-      if (typeof toggleIntegrationPanel === 'function') toggleIntegrationPanel();
-    };
-
     // #529: the session is the HttpOnly `oncofiles_session` cookie, which
     // every same-origin fetch/XHR carries (fetch's default credentials are
     // 'same-origin'). No script ever holds the session token; `authMode`
     // is only a non-secret "signed in" marker for this tab.
     let authMode = '';  // 'session' when signed in
+    // #1645 (B11): the administration is its own page. Same shell, same sign-in;
+    // a signed-in person who is no admin is sent to the documents (openAdminPage).
+    var ADMIN_PAGE = !DEMO && /^\/dashboard\/admin\/?$/.test(location.pathname);
+    var PAGE_REVEAL_MAX_MS = 6000;  // a slow answer never keeps the page back longer
+    var pageRevealTimer = null;
     let sortCol = 'uploaded_at';  // newest upload first on load
     let sortAsc = false;
     let docsData = [];
@@ -519,6 +517,14 @@
       var name = sessionStorage.getItem('oncofiles_name') || '';
       var userEl = document.getElementById('user-info');
       if (email && userEl) userEl.textContent = name || email;
+      if (ADMIN_PAGE) {
+        openAdminPage();
+        if (autoRefreshTimer) clearInterval(autoRefreshTimer);
+        autoRefreshTimer = setInterval(refresh, 60000);
+        return;
+      }
+      if (DEMO) arrangeDemoPage();
+      showPageSkeleton();
       var patientsLoaded = loadPatients().then(function() { loadGermlineBanner(); refresh(); });
       if (DEMO) return;  // static invented data: nothing to poll
       var statusLoaded = loadOnboardingStatus();
@@ -930,6 +936,7 @@
       chatSuggestionsData = (data && Array.isArray(data.suggestions)) ? data.suggestions : [];
       renderChatSuggestions();
       await loadChatConversations();
+      if (DEMO) await openDemoConversation();
     }
 
     // ── saved conversations (#1022) ──
@@ -2002,6 +2009,27 @@
         return { thumbnails: out };
       }
       return null;
+    }
+
+    /** The demo opens on an answered question, then the documents, then the
+     *  brief before a visit; what waits and the steps come after (U-003). */
+    function arrangeDemoPage() {
+      var content = document.getElementById('patient-content');
+      if (!content) return;
+      ['chat-card', 'docs-section', 'visit-section', 'waiting-section', 'onboarding-card'].forEach(function (id, i) {
+        var el = document.getElementById(id);
+        if (el) content.insertBefore(el, content.children[i] || null);
+      });
+    }
+
+    var demoOpened = false;
+    /** The first saved conversation of the demo is open from the start. */
+    async function openDemoConversation() {
+      if (demoOpened || !chatConvs.length) return;
+      demoOpened = true;
+      await openChatConversation(chatConvs[0].conversation_id, null);
+      var log = document.getElementById('chat-log');
+      if (log) log.scrollTop = 0;
     }
 
     var demoNoticeTimer = null;
@@ -4043,6 +4071,9 @@
       var more = document.getElementById('hf-confirm-more');
       if (!card || !list) return;
       var items = (data && data.items) || [];
+      var total = items.length + (Number(data && data.omitted) || 0);
+      var countEl = document.getElementById('hf-confirm-count');
+      if (countEl) countEl.textContent = total ? '(' + total + ')' : '';
       // Empty right after a saved decision: the card stays to say so (hfDoneNote).
       if (!data || isAdminMode || isSharedMode || (!items.length && !hfDoneNote && !hfAlert)) { hideHealthFactsCard(); return; }
       clearEl(list);
@@ -4926,6 +4957,7 @@
       if (qObserver) { qObserver.disconnect(); qObserver = null; }
       if (!data || !data.enabled || (!data.pending && !(data.trash || []).length)) { hideQuarantineCard(); updateQuarantineViewControls(false); return; }
       quarantineData = data;
+      placeQuarantineCard(data);
       if (data.read_only) {
         updateQuarantineViewControls(false);
         var ro = document.createElement('p');
@@ -4943,6 +4975,28 @@
       if (qLook) {
         if (qFindFile(qLook.itemId, qLook.n)) renderQuarantineLook();
         else closeQuickLook();  // decided or gone meanwhile
+      }
+    }
+
+    /** Something to decide: the card is a row of "Waiting for you", with its
+     *  count and, always visible, the warning about a mail that claims to be the
+     *  caregiver's own. Only the trash left: the card moves to the settings. */
+    function placeQuarantineCard(data) {
+      var card = document.getElementById('quarantine-card');
+      var pending = Number(data.pending) || 0;
+      var home = document.getElementById(pending ? 'waiting-section' : 'quarantine-trash-slot');
+      if (home && card.parentNode !== home) {
+        if (pending) home.insertBefore(card, document.getElementById('hf-confirm-card'));
+        else home.appendChild(card);
+      }
+      card.classList.toggle('is-trash-only', !pending);
+      var count = document.getElementById('quarantine-count');
+      if (count) count.textContent = pending ? '(' + pending + ')' : '';
+      var forged = document.getElementById('quarantine-forged');
+      if (!forged) return;
+      clearEl(forged);
+      if ((data.items || []).some(function (it) { return it.reason === 'auth_failed'; })) {
+        forged.appendChild(quarantineWarning({ reason: 'auth_failed' }));
       }
     }
 
@@ -5304,8 +5358,8 @@
       if (connected) {
         var folder = loc(gs, 'folder_name') || '';
         if (folder) sourceDetail(li, 'Priečinok: ' + folder, 'Folder: ' + folder);
-      } else {
-        sourceActions(li, [sourceButton('Pripojiť Google Drive', 'Connect Google Drive', 'showGdriveSetup', true)]);
+        if (gs.owner_email) sourceDetail(li, 'Účet: ' + gs.owner_email, 'Account: ' + gs.owner_email);
+        sourceActions(li, [sourceButton('Zmeniť priečinok', 'Change folder', 'showGdriveSetup', false)]);
       }
       return li;
     }
@@ -5612,9 +5666,12 @@
       signed_in: ['Prihláste sa do prehľadu', 'Sign in to the dashboard'],
       documents_in: ['Dajte sem prvé dokumenty', 'Add your first documents'],
       first_ready: ['Počkajte, kým prečítame prvý dokument', 'Wait until the first document is read'],
-      ai_connected: ['Pripojte svojho AI asistenta (napríklad Claude)', 'Connect your AI assistant (for example Claude)'],
+      ai_connected: ['Pripojte svojho AI asistenta, napríklad Claude', 'Connect your AI assistant, for example Claude'],
       first_question: ['Položte prvú otázku', 'Ask your first question']
     };
+    // with the chat on, an AI assistant is an extra, never a step still missing
+    var ONBOARDING_AI_OPTIONAL = ['Pripojte svojho AI asistenta, napríklad Claude (nepovinné)',
+      'Connect your AI assistant, for example Claude (optional)'];
     var ONBOARDING_HELP = {
       documents_in: ['Vyberte si jeden spôsob: pripojte priečinok na Google Drive, pošlite dokumenty e-mailom na svoju súkromnú adresu alebo ich nahrajte tu.',
         'Pick one way: connect a Google Drive folder, send documents by e-mail to your private address, or upload them here.'],
@@ -5731,105 +5788,121 @@
       return out;
     }
 
+    /** The steps the card counts: required ones, without the sign-in (whoever
+     *  reads the card has done it; the server keeps the step for the funnel). */
+    function onboardingVisible(data) {
+      return ((data && data.steps) || []).filter(function (s) {
+        return !s.optional && s.code !== 'signed_in' && ONBOARDING_STEPS[s.code];
+      });
+    }
+
+    /** The card offers "Connect Google Drive" right now (the Drive row then stays away). */
+    function onboardingOffersDrive() {
+      var card = document.getElementById('onboarding-card');
+      var body = document.getElementById('onboarding-body');
+      if (!card || card.hidden || !body || body.hidden) return false;
+      var step = onboardingStep('documents_in');
+      if (step && !step.done && !step.drive_connected && onboardingData.next === 'documents_in') return true;
+      var trial = onboardingData && onboardingData.trial;
+      return !!(trial && trial.trial && !trial.drive_connected);
+    }
+
+    /** One row: the next step (ring), or the optional assistant (hollow bar). */
+    function onboardingRow(step, isNext) {
+      var li = document.createElement('li');
+      li.className = 'onboarding-step ' + (isNext ? 'is-next' : 'is-waiting');
+      li.setAttribute('data-step', step.code);
+      if (isNext) li.setAttribute('aria-current', 'step');
+      var mark = document.createElement('span');
+      mark.className = 'step-mark' + (isNext ? ' next' : '');
+      mark.setAttribute('aria-hidden', 'true');
+      li.appendChild(mark);
+      var main = document.createElement('div');
+      main.className = 'onboarding-step-main';
+      var head = document.createElement('div');
+      head.className = 'onboarding-step-head';
+      var name = isNext ? ONBOARDING_STEPS[step.code] : ONBOARDING_AI_OPTIONAL;
+      var title = document.createElement('span');
+      title.className = 'onboarding-step-title';
+      setI18n(title, name[0], name[1]);
+      head.appendChild(title);
+      if (isNext) {
+        var state = document.createElement('span');
+        state.className = 'onboarding-step-state';
+        setI18n(state, 'Ďalší krok', 'Next step');
+        head.appendChild(state);
+      }
+      main.appendChild(head);
+      var help = isNext ? ONBOARDING_HELP[step.code] : null;
+      if (isNext && step.code === 'first_question' && (chatEnabled || DEMO)) {
+        help = ['Opýtajte sa v chate alebo v Claude, napríklad: „Aké boli moje posledné odbery krvi?“',
+          'Ask in the chat or in Claude, for example: “What were my latest blood results?”'];
+      }
+      if (help) {
+        var hp = document.createElement('p');
+        hp.className = 'onboarding-step-help';
+        setI18n(hp, help[0], help[1]);
+        main.appendChild(hp);
+      }
+      if (isNext && step.code === 'documents_in') {
+        // #1248: records from the national EZK reach us only as PDFs
+        var guide = document.createElement('a');
+        guide.className = 'onboarding-step-guide';
+        guide.setAttribute('data-sk-href', '/navody/ezk');
+        guide.setAttribute('data-en-href', '/guides/ezk');
+        guide.setAttribute('href', dashLang === 'sk' ? '/navody/ezk' : '/guides/ezk');
+        guide.setAttribute('target', '_blank');
+        guide.setAttribute('rel', 'noopener');
+        setI18n(guide, 'Ako dostať záznamy z EZK (npz.sk)', 'How to get your records from EZK (npz.sk)');
+        var gp = document.createElement('p');
+        gp.className = 'onboarding-step-help';
+        gp.appendChild(guide);
+        main.appendChild(gp);
+      }
+      li.appendChild(main);
+      var actions = onboardingActions(step, isNext);
+      if (actions.length) {
+        var box = document.createElement('div');
+        box.className = 'onboarding-step-actions';
+        actions.forEach(function (b) { box.appendChild(b); });
+        (isNext ? main : li).appendChild(box);
+      }
+      return li;
+    }
+
     function renderOnboarding(data) {
       var card = document.getElementById('onboarding-card');
       var list = document.getElementById('onboarding-steps');
       if (!card || !list) return;
       onboardingData = data;
-      var steps = (data.steps || []).filter(function (s) { return !s.optional && ONBOARDING_STEPS[s.code]; });
+      var steps = onboardingVisible(data);
       var trial = data.trial && data.trial.trial ? data.trial : null;
       if (trial) showTrialCard(trial); else hideTrialCard();
-      var allDone = !data.next;
-      if (allDone && !(trial && !trial.converted)) { card.hidden = true; return; }
+      if (!data.next && !(trial && !trial.converted)) { card.hidden = true; return; }
 
+      // Only what is still open: the next step, and the optional assistant.
       clearEl(list);
       steps.forEach(function (step) {
-        var isNext = step.code === data.next;
-        var li = document.createElement('li');
-        li.className = 'onboarding-step ' + (step.done ? 'is-done' : (isNext ? 'is-next' : 'is-waiting'));
-        li.setAttribute('data-step', step.code);
-        if (isNext) li.setAttribute('aria-current', 'step');
-        var mark = document.createElement('span');
-        mark.className = 'step-mark' + (step.done ? ' done' : (isNext ? ' next' : ''));
-        mark.setAttribute('aria-hidden', 'true');
-        li.appendChild(mark);
-        var main = document.createElement('div');
-        main.className = 'onboarding-step-main';
-        var head = document.createElement('div');
-        head.className = 'onboarding-step-head';
-        var title = document.createElement('span');
-        title.className = 'onboarding-step-title';
-        setI18n(title, ONBOARDING_STEPS[step.code][0], ONBOARDING_STEPS[step.code][1]);
-        head.appendChild(title);
-        var state = document.createElement('span');
-        state.className = 'onboarding-step-state';
-        var day = step.done ? onboardingDay(step.first_at) : null;
-        if (step.done) {
-          setI18n(state, 'Hotové' + (day ? ' ' + day[0] : ''), 'Done' + (day ? ' ' + day[1] : ''));
-        } else if (isNext) {
-          setI18n(state, 'Ďalší krok', 'Next step');
-        } else {
-          setI18n(state, 'Čaká', 'Waiting');
-        }
-        head.appendChild(state);
-        main.appendChild(head);
-        if (step.code === 'ai_connected') {
-          onboardingClientLines(step).forEach(function (pair) {
-            var p = document.createElement('p');
-            p.className = 'onboarding-connected';
-            setI18n(p, pair[0], pair[1]);
-            main.appendChild(p);
-          });
-        }
-        if (!step.done) {
-          // the explanation only for the next step; a later one keeps its action
-          var help = isNext ? ONBOARDING_HELP[step.code] : null;
-          if (isNext && step.code === 'first_question' && (chatEnabled || DEMO)) {
-            help = ['Opýtajte sa v chate nižšie alebo v Claude, napríklad: „Aké boli moje posledné odbery krvi?“',
-              'Ask in the chat below or in Claude, for example: “What were my latest blood results?”'];
-          }
-          if (help) {
-            var hp = document.createElement('p');
-            hp.className = 'onboarding-step-help';
-            setI18n(hp, help[0], help[1]);
-            main.appendChild(hp);
-          }
-          if (isNext && step.code === 'documents_in') {
-            // #1248: records from the national EZK reach us only as PDFs
-            var guide = document.createElement('a');
-            guide.className = 'onboarding-step-guide';
-            guide.setAttribute('data-sk-href', '/navody/ezk');
-            guide.setAttribute('data-en-href', '/guides/ezk');
-            guide.setAttribute('href', dashLang === 'sk' ? '/navody/ezk' : '/guides/ezk');
-            guide.setAttribute('target', '_blank');
-            guide.setAttribute('rel', 'noopener');
-            setI18n(guide, 'Ako dostať záznamy z EZK (npz.sk)', 'How to get your records from EZK (npz.sk)');
-            var gp = document.createElement('p');
-            gp.className = 'onboarding-step-help';
-            gp.appendChild(guide);
-            main.appendChild(gp);
-          }
-          var actions = onboardingActions(step, isNext);
-          if (actions.length) {
-            var box = document.createElement('div');
-            box.className = 'onboarding-step-actions';
-            actions.forEach(function (b) { box.appendChild(b); });
-            main.appendChild(box);
-          }
-        }
-        li.appendChild(main);
-        list.appendChild(li);
+        if (step.code === data.next) list.appendChild(onboardingRow(step, true));
       });
+      var ai = onboardingStep('ai_connected');
+      if (ai && ai.optional && !ai.done) list.appendChild(onboardingRow(ai, false));
 
+      // The finished steps are one line: a filled bar each, and the count.
       var progress = document.getElementById('onboarding-progress');
       if (progress) {
-        var done = Number(data.done_count || 0), total = Number(data.total || steps.length);
-        progress.textContent = done + '/' + total;
-        var skLabel = 'Hotové ' + done + ' z ' + total + ' krokov';
-        var enLabel = done + ' of ' + total + ' steps done';
-        progress.setAttribute('data-sk-label', skLabel);
-        progress.setAttribute('data-en-label', enLabel);
-        progress.setAttribute('aria-label', dashLang === 'sk' ? skLabel : enLabel);
+        clearEl(progress);
+        var done = 0;
+        steps.forEach(function (step) {
+          var bar = document.createElement('span');
+          bar.className = 'step-mark' + (step.done ? ' done' : (step.code === data.next ? ' next' : ''));
+          bar.setAttribute('aria-hidden', 'true');
+          progress.appendChild(bar);
+          if (step.done) done += 1;
+        });
+        var count = document.createElement('span');
+        setI18n(count, 'Hotové: ' + done + ' z ' + steps.length, 'Done: ' + done + ' of ' + steps.length);
+        progress.appendChild(count);
       }
       var nextLine = document.getElementById('onboarding-next');
       if (nextLine) {
@@ -5868,6 +5941,7 @@
       else delete map[key];
       writeOnboardingCollapsed(map);
       setOnboardingCollapsed(collapse);
+      syncDrivePrompt();  // a collapsed card offers nothing
     }
 
     async function loadOnboarding() {
@@ -5886,8 +5960,7 @@
 
     /** documents_in, "send by e-mail": show the address card and copy the address. */
     function onboardingSendByEmail() {
-      var card = document.getElementById('inbound-card');
-      if (card && !card.hidden && card.scrollIntoView) card.scrollIntoView({ block: 'center' });
+      openSettingsAnchor('inbound-card');
       copyInboundAddress();
     }
 
@@ -6381,7 +6454,6 @@
         var p = patientsCache.find(function(x) { return x.patient_id === opt.value; });
         if (p) opt.textContent = patientLabel(p);
       });
-      updatePatientDiagnosis();
     }
 
     async function loadPatients() {
@@ -6393,6 +6465,7 @@
           var resp = await fetch('/api/patients', {
             credentials: 'same-origin'
           });
+          if (resp.status === 401) { logout(); return; }
           if (!resp.ok) return;
           data = await resp.json();
         }
@@ -6418,11 +6491,9 @@
 
         var select = document.getElementById('patient-select');
         clearEl(select);
+        select.disabled = patientsCache.length === 0;
         if (patientsCache.length === 0) {
-          var emptyOpt = document.createElement('option');
-          emptyOpt.value = '';
-          emptyOpt.textContent = dashLang === 'sk' ? 'Žiadny pacient' : 'No patients';
-          select.appendChild(emptyOpt);
+          // an empty disabled selector; the page itself offers "Create patient"
           // #1159: a remembered id of another session is no patient of this one.
           currentPatientId = '';
           isAdminMode = false;
@@ -6466,6 +6537,13 @@
           });
         }
 
+        // The once-a-year action is the last option, not a button (U-001)
+        if (!DEMO) {
+          var add = document.createElement('option');
+          add.value = ADD_PATIENT_OPTION;
+          select.appendChild(setI18n(add, 'Pridať pacienta', 'Add patient'));
+        }
+
         // Restore selection from localStorage or default to first
         if (currentPatientId && patientsCache.some(function(p) {
           return p.patient_id === currentPatientId;
@@ -6478,7 +6556,6 @@
         }
         await loadOffers();  // #1173: sharing offers of this account (hidden while none)
         updateAdminMode();
-        updatePatientDiagnosis();
         updateArchiveButton();
       } catch (e) {
         console.warn('Failed to load patients:', e);
@@ -6505,9 +6582,6 @@
       // Disable modify controls in admin mode
       var archiveBtn = document.getElementById('archive-patient-btn');
       if (archiveBtn) archiveBtn.style.display = isAdminMode ? 'none' : '';
-      var addPatientBtn = document.querySelector('.add-patient-btn');
-      // Restore it when admin mode ends (#824), same as the archive button.
-      if (addPatientBtn) addPatientBtn.style.display = isAdminMode ? 'none' : '';
       // #921: an admin's read-only view cannot add documents (the server refuses too).
       var uploadBtn = document.getElementById('upload-btn');
       if (uploadBtn) uploadBtn.hidden = isAdminMode;
@@ -6517,8 +6591,8 @@
       // #1172: the first steps are the caregiver's own checklist (the server refuses an admin).
       if (isAdminMode) hideOnboardingCard();
       // #856: only the caregiver disconnects Drive (the server refuses an admin too).
-      var disconnectBtn = document.getElementById('drive-disconnect-btn');
-      if (disconnectBtn) disconnectBtn.hidden = isAdminMode;
+      syncDriveDisconnect();
+      syncDrivePrompt();
       dataRightsStatus('', '');
       // #1023: the chat is the caregiver's only (an admin's read-only view has none).
       updateChatVisibility();
@@ -6551,7 +6625,7 @@
       var card = document.getElementById('record-card');
       if (!card) return;
       var p = patientsCache.find(function (x) { return x.patient_id === currentPatientId; }) || null;
-      if (!p || isAdminMode || !p.subject_kind) { card.hidden = true; return; }
+      if (!p || isAdminMode || !p.subject_kind || !assistantConnected()) { card.hidden = true; return; }
       var sel = document.getElementById('record-subject');
       if (sel) {
         clearEl(sel);
@@ -6572,10 +6646,35 @@
       // #1557 (maintainer decision 2026-12-21): the always-visible rule
       var unknownNote = document.getElementById('record-unknown-note');
       if (unknownNote) unknownNote.classList.toggle('is-emphasis', p.subject_kind === 'unknown');
-      var ref = document.getElementById('record-ref');
-      if (ref) ref.textContent = p.public_ref || '–';
+      var lead = document.getElementById('record-lead');
+      if (lead) lead.title = p.public_ref || '';  // the reference the assistant sees (U-047)
       recordStatus('', '');
       card.hidden = false;
+    }
+
+    /** One coral button per screen: "Add documents" steps back while the first
+     *  steps show their own. */
+    function syncPrimaryButton() {
+      var btn = document.getElementById('upload-btn');
+      if (!btn) return;
+      var card = document.getElementById('onboarding-card');
+      var body = document.getElementById('onboarding-body');
+      var taken = !!(card && !card.hidden && body && !body.hidden && card.querySelector('.btn-primary'));
+      btn.classList.toggle('btn-primary', !taken);
+      btn.classList.toggle('copy-btn', taken);
+    }
+
+    /** Whose record this is matters only once an assistant can write into it (U-047). */
+    function assistantConnected() {
+      var step = onboardingStep('ai_connected');
+      return !!(step && step.done) || !!(assistantsData && (assistantsData.grants || []).length);
+    }
+
+    /** After the steps and the assistants have loaded: show or hide the card,
+     *  never touching a choice the person is making in it. */
+    function syncRecordCard() {
+      var card = document.getElementById('record-card');
+      if (card && (card.hidden || !assistantConnected())) renderRecordCard();
     }
 
     async function saveRecordSubject() {
@@ -6617,11 +6716,21 @@
       }
     }
 
+    var ADD_PATIENT_OPTION = '__add_patient__';
+
+    /** The patient selector: a patient, or "Add patient" (the last option),
+     *  which opens the wizard and leaves the selection as it was. */
+    function selectPatient(value) {
+      if (value !== ADD_PATIENT_OPTION) { switchPatient(value); return; }
+      var select = document.getElementById('patient-select');
+      if (select) select.value = currentPatientId;
+      showOnboarding();
+    }
+
     function switchPatient(patientId) {
       currentPatientId = patientId;
       localStorage.setItem('oncofiles_patient_id', patientId);
       updateAdminMode();
-      updatePatientDiagnosis();
       updateArchiveButton();
       clearAllPatientData();
       // Tile filter, search and open row belong to the previous patient: a
@@ -6679,14 +6788,10 @@
       var p = patientsCache.find(function(x) { return x.patient_id === currentPatientId; });
       if (!p) return;
       if (p.is_active) {
-        btn.textContent = dashLang === 'sk' ? 'Archivovať' : 'Archive';
-        btn.setAttribute('data-sk', 'Archivovať');
-        btn.setAttribute('data-en', 'Archive');
+        setI18n(btn, 'Archivovať pacienta', 'Archive patient');
         btn.classList.remove('restore');
       } else {
-        btn.textContent = dashLang === 'sk' ? 'Obnoviť' : 'Restore';
-        btn.setAttribute('data-sk', 'Obnoviť');
-        btn.setAttribute('data-en', 'Restore');
+        setI18n(btn, 'Obnoviť pacienta', 'Restore patient');
         btn.classList.add('restore');
       }
     }
@@ -6735,8 +6840,10 @@
     }
 
     function clearAllPatientData() {
-      // Clear the tiles and the list at once so the previous patient's data never lingers
-      showSkeletons();
+      // Nothing of the previous patient lingers: the page is the skeleton again
+      // until everything above the list has answered for the new one.
+      showPageSkeleton();
+      visitTab = 'brief';
       docsData = [];
       deepLinkDoc = null;
       docsSignature = '';
@@ -6750,19 +6857,10 @@
       tableMessage('Načítavam…', 'Loading…');
       var countEl = document.getElementById('docs-count');
       if (countEl) countEl.textContent = '';
-      var note = document.getElementById('pending-note');
+      var note = document.getElementById('progress-note');
       if (note) note.hidden = true;
       var act = document.getElementById('activity-rows');
       if (act) clearEl(act);
-    }
-
-    function updatePatientDiagnosis() {
-      var el = document.getElementById('patient-diagnosis');
-      var p = patientsCache.find(function(p) {
-        return p.patient_id === currentPatientId;
-      });
-      el.textContent = p ? loc(p, 'diagnosis_summary') : '';
-      el.title = el.textContent;
     }
 
     // ── Onboarding wizard ───────────────────────────────────────────────
@@ -6831,30 +6929,86 @@
       }
     }
 
-    function setIntegrationPanel(open) {
-      var p = document.getElementById('integration-popover');
-      if (!p) return;
-      p.style.display = open ? 'block' : 'none';
-      document.querySelectorAll('#svc-badges .svc-badge').forEach(function (b) {
-        b.setAttribute('aria-expanded', open ? 'true' : 'false');
+    // ── The "More" menu (language, archive, settings, report, sign out) ──
+    function setAccountMenu(open) {
+      var menu = document.getElementById('account-menu');
+      var btn = document.getElementById('account-btn');
+      if (!menu || !btn) return;
+      menu.hidden = !open;
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+    function toggleAccountMenu() {
+      var menu = document.getElementById('account-menu');
+      if (menu) setAccountMenu(menu.hidden);
+    }
+    // An item closes the menu, except the language and the armed archive click.
+    document.addEventListener('click', function(e) {
+      var menu = document.getElementById('account-menu');
+      if (!menu || menu.hidden || !e.target.closest || e.target.closest('#account-btn')) return;
+      if (e.target.closest('#account-menu') &&
+          (!e.target.closest('.menu-item') || e.target.closest('#archive-patient-btn'))) return;
+      setAccountMenu(false);
+    });
+
+    // ── Settings and connections (collapsed, B10) ──
+    // Mails and the connector link here: #settings opens the section, a card's
+    // own id opens it and moves to that card (openSettingsAnchor).
+    var SETTINGS_ANCHORS = ['settings', 'mail-pref', 'assistants-card', 'record-card', 'keys-card', 'members-card',
+      'inbound-card', 'sources-card', 'apple-health-card', 'withings-card', 'artifacts-card', 'data-rights-card'];
+    var settingsPending = null;  // an anchor waiting until its card has loaded
+
+    function parseSettingsHash(hash) {
+      var id = String(hash || '').replace(/^#/, '');
+      return SETTINGS_ANCHORS.indexOf(id) === -1 ? null : id;
+    }
+
+    /** Open the section and move to a card in it (to the section while the card is hidden). */
+    function openSettingsAnchor(id) {
+      var box = document.getElementById('settings');
+      if (!box) return;
+      box.open = true;
+      var card = id && id !== 'settings' ? document.getElementById(id) : null;
+      var target = card && !card.hidden ? card : box;
+      if (target.scrollIntoView) target.scrollIntoView({ block: 'start' });
+    }
+
+    function openSettings() {
+      if (ADMIN_PAGE) { location.href = '/dashboard#settings'; return; }
+      openSettingsAnchor('settings');
+      var head = document.querySelector('#settings > summary');
+      if (head && head.focus) head.focus({ preventScroll: true });
+    }
+
+    /** `last` = every card has loaded: move to the card itself, once. */
+    function openPendingSettings(last) {
+      if (!settingsPending) return;
+      openSettingsAnchor(settingsPending);
+      if (last) settingsPending = null;
+    }
+
+    // ── The Drive prompt: one row, one place (U-049) ──
+    function driveConnected() {
+      var gs = (window._lastStatus && window._lastStatus.google_services) || {};
+      return !!(gs.drive && (gs.folder_id || gs.folder_name));
+    }
+
+    function syncDrivePrompt() {
+      var row = document.getElementById('gdrive-connect-bar');
+      syncPrimaryButton();
+      if (row) row.hidden = !window._lastStatus || isAdminMode || driveConnected() || onboardingOffersDrive();
+    }
+
+    function syncDriveDisconnect() {
+      var show = !isAdminMode && driveConnected();
+      ['drive-disconnect-btn', 'drive-disconnect-note'].forEach(function (id) {
+        var el = document.getElementById(id);
+        if (el) el.hidden = !show;
       });
     }
-    function toggleIntegrationPanel() {
-      var p = document.getElementById('integration-popover');
-      if (!p) return;
-      setIntegrationPanel(p.style.display !== 'block');
-    }
-    // Close popover on outside click
-    document.addEventListener('click', function(e) {
-      var p = document.getElementById('integration-popover');
-      if (p && p.style.display === 'block' && !e.target.closest('#svc-badges')) {
-        setIntegrationPanel(false);
-      }
-    });
 
     function showGdriveSetup() {
       // Open wizard Step 2 directly for the current patient (skip patient creation)
-      var pid = document.getElementById('patient-select').value;
+      var pid = currentPatientId;
       if (!pid) return;
       if (onboardingBlocked()) { showOnboardingClosed(null); return; }
       wizardPatientId = pid;
@@ -8290,29 +8444,70 @@
       if (btn) btn.classList.add('active');
     }
 
-    function setConnectionState(state) {
-      var dot = document.getElementById('connection-dot');
-      dot.className = 'connection-dot ' + (state === 'ok' ? '' : state);
-      dot.title = state === 'ok' ? 'Connected' : state === 'loading' ? 'Loading...' : 'Offline';
+    // ── One skeleton until everything above the list has answered (U-003, U-066) ──
+    // The blocks above the list (what waits, first steps) show and hide in one
+    // step with it, so a card that arrives late never moves the list.
+    function showPageSkeleton() {
+      var skel = document.getElementById('page-skeleton');
+      var body = document.getElementById('page-body');
+      if (skel) skel.hidden = false;
+      if (body) body.hidden = true;
+      if (pageRevealTimer) clearTimeout(pageRevealTimer);
+      pageRevealTimer = setTimeout(revealPage, PAGE_REVEAL_MAX_MS);
     }
 
-    var TILE_IDS = ['card-total', 'card-ready', 'card-progress', 'card-attention'];
+    function revealPage() {
+      if (pageRevealTimer) { clearTimeout(pageRevealTimer); pageRevealTimer = null; }
+      var skel = document.getElementById('page-skeleton');
+      var body = document.getElementById('page-body');
+      if (skel) skel.hidden = true;
+      if (body) body.hidden = false;
+    }
 
-    function showSkeletons() {
-      TILE_IDS.forEach(function(id) {
-        var el = document.getElementById(id);
-        if (!el) return;
-        el.textContent = '';
-        el.className = 'value skeleton';
+    /** "Before a doctor's visit": the exercise program and the DNA results are
+     *  tabs next to the brief, each only while its card has something. */
+    var VISIT_TABS = [['brief', 'visit-brief-card'], ['exercise', 'exercise-card'], ['genetics', 'genetics-card']];
+    var visitTab = 'brief';
+
+    function syncVisitTabs() {
+      var there = VISIT_TABS.filter(function (t) {
+        var card = document.getElementById(t[1]);
+        return card && !card.hidden;
+      }).map(function (t) { return t[0]; });
+      if (there.length && there.indexOf(visitTab) === -1) visitTab = there[0];
+      VISIT_TABS.forEach(function (t) {
+        var on = t[0] === visitTab;
+        var tab = document.getElementById('visit-tab-' + t[0]);
+        var panel = document.getElementById('visit-panel-' + t[0]);
+        if (tab) {
+          tab.hidden = there.indexOf(t[0]) === -1;
+          tab.setAttribute('aria-selected', on ? 'true' : 'false');
+          tab.tabIndex = on ? 0 : -1;
+        }
+        if (panel) panel.hidden = !on;
       });
+      var bar = document.getElementById('visit-tabs');
+      if (bar) bar.hidden = there.length < 2;
+      var section = document.getElementById('visit-section');
+      if (section) section.hidden = there.length === 0;
     }
 
-    function hideSkeletons() {
-      TILE_IDS.forEach(function(id) {
-        var el = document.getElementById(id);
-        if (el) el.className = 'value';
-      });
+    function showVisitTab(key) {
+      visitTab = key;
+      syncVisitTabs();
     }
+
+    var visitTabBar = document.getElementById('visit-tabs');
+    if (visitTabBar) visitTabBar.addEventListener('keydown', function (e) {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      var tabs = Array.prototype.filter.call(visitTabBar.querySelectorAll('[role="tab"]'), function (t) { return !t.hidden; });
+      var at = tabs.indexOf(document.activeElement);
+      if (at === -1) return;
+      e.preventDefault();
+      var next = tabs[(at + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+      showVisitTab(next.id.replace('visit-tab-', ''));
+      next.focus();
+    });
 
     // #1159: patient-scoped routes are called only while a patient is selected
     // and is in the list the server returned (never for an admin session with
@@ -9701,28 +9896,45 @@
       });
     }
 
+    /** Nobody to show: "Create patient" (or the sharing offer above it), never
+     *  an empty table. A list that never answered is an error, not "no patient". */
     function showNoPatientState() {
-      hideSkeletons();
-      setConnectionState('ok');
-      tableMessage('Zatiaľ nie je vybraný žiadny pacient.', 'No patient selected yet.');
-      var pill = document.getElementById('budget-pill');
-      if (pill) pill.style.display = 'none';
+      var content = document.getElementById('patient-content');
+      if (content) content.hidden = true;
+      var empty = document.getElementById('no-patient');
+      if (empty) empty.hidden = !patientsListOk;
+      document.querySelectorAll('header .share-btn').forEach(function (b) { b.hidden = true; });
+      if (!patientsListOk) showRefreshFailed();
+      revealPage();
+    }
+
+    function hideNoPatientState() {
+      var content = document.getElementById('patient-content');
+      if (content) content.hidden = false;
+      var empty = document.getElementById('no-patient');
+      if (empty) empty.hidden = true;
+      document.querySelectorAll('header .share-btn').forEach(function (b) { b.hidden = false; });
+    }
+
+    /** U-001: the only word about the connection, and only when a refresh failed. */
+    function showRefreshFailed() {
+      showError(dashLang === 'sk' ? 'Údaje sa nepodarilo obnoviť. Skúsime to znova o minútu.'
+        : 'Could not refresh. Trying again in a minute.');
     }
 
     async function refresh() {
+      if (ADMIN_PAGE) { await refreshAdminPage(); return; }
       hideError();
       if (!hasActivePatient()) {
         // /api/patients is not patient-scoped: retry it only when it never answered.
         if (!patientsListOk) await loadPatients();
         if (!hasActivePatient()) { showNoPatientState(); return; }
       }
-      setConnectionState('loading');
+      hideNoPatientState();
 
-      // Stale-while-revalidate: render last known state instantly so the UI
-      // stays populated during the fetch. Only fall back to skeletons on
-      // first-ever load (no cache yet). See #469 Phase 5.
-      var hydrated = _hydrateFromSwrCache();
-      if (!hydrated) showSkeletons();
+      // Stale-while-revalidate: draw the last known state before the fetch, so
+      // a slow or failed answer still has something to show (#469 Phase 5).
+      _hydrateFromSwrCache();
 
       var anyOk = false;
       var errors = [];
@@ -9744,7 +9956,7 @@
         _swrSet('status', status);
         anyOk = true;
       } catch (e) {
-        if (e.message === 'Unauthorized') { setConnectionState('offline'); hideSkeletons(); return; }
+        if (e.message === 'Unauthorized') return;
         if (!trackBreaker(e)) errors.push('status: ' + e.message);
       }
       try {
@@ -9766,56 +9978,62 @@
       } catch (e) {
         if (!trackBreaker(e)) { console.warn('Activity fetch failed:', e); renderActivity(null); }
       }
-      // #950: the document e-mail address (once per patient; hides itself on any error).
+      // Everything above the list, then the page shows at once (revealPage).
+      // #950: the document e-mail address (once per patient; hides itself on any
+      // error); the first step offers it, so it comes before the steps.
       await loadInboundAddress(false);
       // #1172: first steps (incl. the #950 trial lines); steps change as documents are read.
       await loadOnboarding();
+      if (DEMO) await loadChat();  // the demo opens on it, above the list
       // #950 quarantine: attachments from other senders waiting for approval.
       await loadQuarantine();
-      // #1173: people with read-only access (owner only; hides itself otherwise).
-      await loadMembers();
-      // #1386: apps and keys (owner only; hides itself otherwise).
-      await loadBuilderKeys();
-      // #1562: connected assistants of the account (fetched once per page; hidden for a viewer / admin view).
-      await loadConnectedAssistants(false);
       // #1562: health facts an assistant saved, waiting for the owner (hidden while empty / off / viewer / admin view).
       await loadHealthFactsCard();
-      // #1305: Apple Health (owner only; hides itself otherwise).
-      await loadAppleHealth();
-      // #1306: Withings (listed patients only; hides itself otherwise).
-      await loadWithings();
-      // #1318: data sources (owner only; hides itself otherwise).
-      await loadSources();
-      // #1258: the visit brief card (loaded on request; hidden for a viewer).
+      syncDrivePrompt();
+      syncDriveDisconnect();
       syncVisitBrief();
+      syncVisitTabs();
+      revealPage();
+      openPendingSettings(false);
+      // Below the list. #1023: the chat's suggested questions (once per patient; no model call).
+      await loadChat();
       // #1353: the exercise program (hidden while empty or for a viewer).
       await loadExerciseProgram();
       // #1459: consumer DNA test results (listed patients, owner only; hides itself otherwise).
       await loadGenetics();
+      syncVisitTabs();
+      // Settings and connections. #1318: data sources (owner only; hides itself otherwise).
+      await loadSources();
+      // #1305: Apple Health (owner only; hides itself otherwise).
+      await loadAppleHealth();
+      // #1306: Withings (listed patients only; hides itself otherwise).
+      await loadWithings();
+      // #1562: connected assistants of the account (fetched once per page; hidden for a viewer / admin view).
+      await loadConnectedAssistants(false);
+      syncRecordCard();
+      // #1173: people with read-only access (owner only; hides itself otherwise).
+      await loadMembers();
+      // #1386: apps and keys (owner only; hides itself otherwise).
+      await loadBuilderKeys();
       // #1408: the registered apps and artifacts (hidden while off, empty or for a viewer).
       await loadArtifacts();
-      // #1023: the chat's suggested questions (once per patient; no model call).
-      await loadChat();
+      openPendingSettings(true);
       // Budget pill (#442) — fire-and-forget, hides itself when tier is admin/paid_*.
       updateBudgetPill();
-      // Admin panels load only when an admin has opened them.
-      updateAdminArea();
-      hideSkeletons();
+      updateAccountAdmin();
 
       // 503 — show friendly SK/EN countdown + auto-retry instead of a
       // red cascade. Any data we DID render during the partial load stays visible.
       if (breakerError) {
-        setConnectionState('loading');
         showBreakerBanner(breakerError.retryAfterMs);
         return;
       }
 
-      setConnectionState(anyOk ? 'ok' : 'offline');
-      if (anyOk) updateLastRefreshed();
       if (errors.length) {
         // #1645 U-073: plain words; the failing request is in the console only
         console.warn('Dashboard refresh failed:', errors.join('; '));
-        showError(dashLang === 'sk' ? 'Časť údajov sa nepodarilo načítať. Skúsime to znova o minútu.'
+        if (!anyOk) showRefreshFailed();
+        else showError(dashLang === 'sk' ? 'Časť údajov sa nepodarilo načítať. Skúsime to znova o minútu.'
           : 'Some data could not be loaded. We will try again in a minute.');
       }
     }
@@ -9835,21 +10053,14 @@
       var versionEl = document.getElementById('version-label');
       if (versionEl) versionEl.textContent = 'v' + (s.version || '?');
 
-      // Google service connection badges
       var gs = s.google_services || {};
       // #1645 U-042: Gmail and Calendar exist only while their switch is on
       var gcOn = !!gs.gmail_calendar_enabled;
-      ['drive', 'gmail', 'calendar'].forEach(function(svc) {
-        var id = svc === 'calendar' ? 'svc-cal' : 'svc-' + svc;
-        var el = document.getElementById(id);
-        if (el) el.className = 'svc-badge ' + (gs[svc] ? 'on' : 'off');
-        if (el && svc !== 'drive') el.hidden = !gcOn;
-      });
       ['ip-gmail-row', 'ip-cal-row'].forEach(function(id) {
         var row = document.getElementById(id);
         if (row) row.hidden = !gcOn;
       });
-      // Integration popover
+      // The selected patient's Google connection (the admin page only)
       var ipEmail = document.getElementById('ip-email');
       if (ipEmail) ipEmail.textContent = gs.owner_email || '–';
       [['drive', 'drive'], ['gmail', 'gmail'], ['cal', 'calendar']].forEach(function(pair) {
@@ -9883,9 +10094,8 @@
           ipFolder.textContent = folderName || '–';
         }
       }
-      // Show GDrive connect banner if no folder set for this patient
-      var gdriveBar = document.getElementById('gdrive-connect-bar');
-      if (gdriveBar) gdriveBar.style.display = (!gs.drive || (!gs.folder_id && !gs.folder_name)) ? 'flex' : 'none';
+      var folderBtn = document.getElementById('ip-folder-btn');
+      if (folderBtn) folderBtn.hidden = !driveConnected();
 
       var serverLine = document.getElementById('admin-server-line');
       if (serverLine) {
@@ -10072,12 +10282,95 @@
 
     function setDocFilter(filter) {
       docFilter = filter;
+      syncFilterTiles();
+      renderTable();
+      writeViewHash();
+    }
+
+    function syncFilterTiles() {
       document.querySelectorAll('#summary-cards .card').forEach(function(card) {
-        var on = card.dataset.filter === filter;
+        var on = card.dataset.filter === docFilter;
         card.classList.toggle('is-active', on);
         card.setAttribute('aria-pressed', on ? 'true' : 'false');
       });
+    }
+
+    var FILTER_TEXT = {
+      all: ['Všetky dokumenty', 'All documents'],
+      ready: ['Pripravené na použitie', 'Ready to use'],
+      in_progress: ['Spracúvajú sa', 'In progress'],
+      attention: ['Vyžadujú pozornosť', 'Need attention']
+    };
+
+    /** After a click on a tile: say what the list shows and keep the list in view (U-003). */
+    function showDocList() {
+      var n = docsData.filter(matchesFilter).length;
+      var t = FILTER_TEXT[docFilter] || FILTER_TEXT.all;
+      var status = document.getElementById('docs-status');
+      if (status) setI18n(status, 'Zobrazené: ' + t[0] + ' (' + n + ')', 'Showing: ' + t[1] + ' (' + n + ')');
+      var bar = document.getElementById('docs-toolbar');
+      if (!bar || !bar.getBoundingClientRect) return;
+      var top = bar.getBoundingClientRect().top;
+      if (top < 0 || top > window.innerHeight * 0.6) bar.scrollIntoView({ block: 'start' });
+    }
+
+    // ── The list's state in the URL: #filter=…&view=…&sort=…&q=… (U-072) ──
+    // The fragment never reaches a server. Only what differs from the default is
+    // written; a mail links to #filter=attention. `-date` sorts newest first.
+    var DOC_SORT_COLS = ['filename', 'category', 'institution', 'date', 'uploaded_at', 'stage_rank'];
+    var VIEW_HASH_Q_MAX = 100;
+
+    function parseViewHash(hash) {
+      var out = {};
+      String(hash || '').replace(/^#/, '').split('&').forEach(function (part) {
+        var i = part.indexOf('=');
+        if (i < 1) return;
+        var value;
+        try { value = decodeURIComponent(part.slice(i + 1).replace(/\+/g, ' ')); } catch (e) { return; }
+        var key = part.slice(0, i);
+        if (key === 'filter' && Object.prototype.hasOwnProperty.call(FILTER_TEXT, value)) out.filter = value;
+        else if (key === 'view' && (value === 'list' || value === 'grid')) out.view = value;
+        else if (key === 'sort' && DOC_SORT_COLS.indexOf(value.replace(/^-/, '')) !== -1) out.sort = value;
+        else if (key === 'q') out.q = value.slice(0, VIEW_HASH_Q_MAX);
+      });
+      return Object.keys(out).length ? out : null;
+    }
+
+    function viewHash() {
+      var parts = [];
+      var search = document.getElementById('doc-search');
+      var q = search ? String(search.value || '').trim().slice(0, VIEW_HASH_Q_MAX) : '';
+      if (docFilter !== 'all') parts.push('filter=' + docFilter);
+      if (docView !== 'grid') parts.push('view=' + docView);
+      if (sortCol !== 'uploaded_at' || sortAsc) parts.push('sort=' + (sortAsc ? '' : '-') + sortCol);
+      if (q) parts.push('q=' + encodeURIComponent(q));
+      return parts.length ? '#' + parts.join('&') : '';
+    }
+
+    function writeViewHash() {
+      if (ADMIN_PAGE) return;
+      try { history.replaceState(null, '', location.pathname + location.search + viewHash()); } catch (e) { /* sandboxed */ }
+    }
+
+    /** Apply a list state from the URL; false when the hash holds none. */
+    function applyViewHash(hash) {
+      var v = parseViewHash(hash);
+      if (!v) return false;
+      if (v.filter) docFilter = v.filter;
+      if (v.view) docView = v.view;
+      if (v.sort) { sortCol = v.sort.replace(/^-/, ''); sortAsc = v.sort.charAt(0) !== '-'; }
+      var search = document.getElementById('doc-search');
+      if (search && v.q !== undefined) search.value = v.q;
+      syncFilterTiles();
+      updateDocViewControls();
+      syncSortHeaders();
       renderTable();
+      return true;
+    }
+
+    function searchDocs() {
+      renderTable();
+      writeViewHash();
     }
 
     function renderDocs(data) {
@@ -10093,6 +10386,15 @@
       document.getElementById('card-attention').textContent = attention;
       var attentionTile = document.querySelector('#summary-cards .card[data-filter="attention"]');
       if (attentionTile) attentionTile.classList.toggle('has-items', attention > 0);
+      var progressNote = document.getElementById('progress-note');
+      if (progressNote) progressNote.hidden = !(progress > 0);
+      // the documents that wait for the person (not for someone reading a shared record)
+      var reviewRow = document.getElementById('review-row');
+      if (reviewRow) {
+        reviewRow.hidden = !(attention > 0) || isSharedMode;
+        setI18n(document.getElementById('review-row-text'),
+          'Dokumenty, ktoré vyžadujú pozornosť: ' + attention, 'Documents that need attention: ' + attention);
+      }
 
       // An unchanged list draws nothing again: no flicker, no preview asked twice.
       var signature = JSON.stringify(rows);
@@ -10168,8 +10470,10 @@
       resetThumbObserver();
       if (quickLook.id !== null) renderQuickLookNav();
       if (countEl) {
-        if (docsData.length === 0) { countEl.removeAttribute('data-sk'); countEl.removeAttribute('data-en'); countEl.textContent = ''; }
-        else setI18n(countEl, 'zobrazených ' + filtered.length + ' z ' + docsData.length, 'showing ' + filtered.length + ' of ' + docsData.length);
+        // U-071: only while a filter or a search hides something
+        if (docsData.length === 0 || (docFilter === 'all' && !query)) {
+          countEl.removeAttribute('data-sk'); countEl.removeAttribute('data-en'); countEl.textContent = '';
+        } else setI18n(countEl, filtered.length + ' z ' + docsData.length, filtered.length + ' of ' + docsData.length);
       }
 
       if (docsData.length === 0) {
@@ -11099,12 +11403,16 @@
       if (!link || !currentPatientId) return;
       deepLinkPending = null;
       // consumed: the 60 s refresh never reopens it
-      try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+      writeViewHash();
       openDocById(link.id, link.page, null);
     }
 
     window.addEventListener('hashchange', function () {
-      if (parseDocHash(location.hash)) openPendingDeepLink();
+      if (parseDocHash(location.hash)) { openPendingDeepLink(); return; }
+      if (ADMIN_PAGE) return;
+      var anchor = parseSettingsHash(location.hash);
+      if (anchor) { openSettingsAnchor(anchor); return; }
+      if (applyViewHash(location.hash)) showDocList();
     });
 
     function indexOfDoc(list, id) {
@@ -11291,6 +11599,7 @@
       try { localStorage.setItem(DOC_VIEW_KEY, docView); } catch (e) { /* no storage: the choice lasts this page */ }
       updateDocViewControls();
       renderTable();
+      writeViewHash();
     }
 
     function updateDocViewControls() {
@@ -11330,14 +11639,19 @@
     function setSort(col, asc) {
       sortCol = col;
       sortAsc = asc;
+      syncSortHeaders();
+      renderTable();
+      writeViewHash();
+    }
+
+    function syncSortHeaders() {
       document.querySelectorAll('th[data-sort]').forEach(function (th) {
-        var on = th.dataset.sort === col;
-        if (on) th.setAttribute('aria-sort', asc ? 'ascending' : 'descending');
+        var on = th.dataset.sort === sortCol;
+        if (on) th.setAttribute('aria-sort', sortAsc ? 'ascending' : 'descending');
         else th.removeAttribute('aria-sort');
-        th.querySelector('.sort-arrow').textContent = on ? (asc ? '▲' : '▼') : '';
+        th.querySelector('.sort-arrow').textContent = on ? (sortAsc ? '▲' : '▼') : '';
       });
       syncGridSort();
-      renderTable();
     }
 
     function setGridSort(col) { setSort(col, defaultSortAsc(col)); }
@@ -11569,127 +11883,115 @@
     });
 
     updateDocViewControls();
+    // the URL this page was opened with: a list state, or a card of the settings
+    applyViewHash(location.hash);
+    settingsPending = parseSettingsHash(location.hash);
 
     // ── One event log ────────────────────────────────────────────────────
 
     var activityData = null;
-    var activityShowAll = false;
-    var ACTIVITY_SHORT = 6;
-    var TRIGGER_TEXT = {
-      auto: ['automaticky', 'automatic'], nightly: ['nočná kontrola', 'nightly check'],
-      manual: ['ručne', 'manual'], admin: ['ručne', 'manual'], scheduled: ['podľa plánu', 'scheduled'],
-      startup: ['po štarte servera', 'after server start']
-    };
+    var ACTIVITY_ROWS = 3;
 
-    function activityText(ev) {
-      var c = ev.counts || {};
-      if (ev.kind === 'drive_sync') {
-        if (ev.status === 'failed') return ['Synchronizácia s Google Drive zlyhala', 'Google Drive sync failed'];
-        var extra = c.errors ? [', chyby: ' + c.errors, ', errors: ' + c.errors] : ['', ''];
-        return c.new
-          ? ['Synchronizácia s Google Drive: nové dokumenty ' + c.new + extra[0], 'Google Drive sync: new documents ' + c.new + extra[1]]
-          : ['Synchronizácia s Google Drive: nič nové' + extra[0], 'Google Drive sync: nothing new' + extra[1]];
+    function skDocs(n, one, few, many) {
+      return n === 1 ? one + ' 1 dokument' : (n >= 2 && n <= 4) ? few + ' ' + n + ' dokumenty' : many + ' ' + n + ' dokumentov';
+    }
+
+    /** What happened to the documents, newest first, one line per day and kind:
+     *  filed, waiting for a review, and a run that stopped with none after it.
+     *  Checks that found nothing and technical re-reads are not news (U-126). */
+    function activityRows(events) {
+      var rows = [];
+      var byKey = {};
+      var laterRun = false;
+      function add(ev, kind, n) {
+        var key = String(ev.at || '').slice(0, 10) + ':' + kind;
+        if (byKey[key]) { byKey[key].n += n; return; }
+        byKey[key] = { at: ev.at, kind: kind, n: n };
+        rows.push(byKey[key]);
       }
-      if (ev.kind === 'text_reread') {
-        if (ev.status === 'running') return ['Práve sa znova číta text dokumentov', 'Re-reading document text now'];
-        if (ev.status !== 'ok') return ['Opätovné čítanie textu sa nedokončilo', 'Re-reading document text did not finish'];
-        var parts = [[], []];
-        if (c.rewritten) { parts[0].push('lepší text uložený ' + c.rewritten); parts[1].push('better text saved ' + c.rewritten); }
-        if (c.kept) { parts[0].push('pôvodný text ponechaný ' + c.kept); parts[1].push('original text kept ' + c.kept); }
-        if (!parts[0].length) return ['Opätovné čítanie textu: bez zmeny', 'Text re-read: no change'];
-        return ['Opätovné čítanie textu: ' + parts[0].join(', '), 'Text re-read: ' + parts[1].join(', ')];
+      (events || []).forEach(function (ev) {
+        if (ev.kind === 'text_reread') return;
+        var c = ev.counts || {};
+        var filed = Number(ev.kind === 'drive_sync' ? c.new : c.filed) || 0;
+        if (filed > 0) add(ev, 'filed', filed);
+        if (Number(c.review) > 0) add(ev, 'review', Number(c.review));
+        if ((ev.status === 'interrupted' || ev.status === 'failed') && !laterRun) add(ev, 'interrupted', 1);
+        laterRun = true;
+      });
+      return rows.slice(0, ACTIVITY_ROWS);
+    }
+
+    function activityText(row) {
+      var day = fmtDate(row.at);
+      if (row.kind === 'filed') {
+        return [day + ', ' + skDocs(row.n, 'zaradený', 'zaradené', 'zaradených'),
+          day + ', ' + row.n + (row.n === 1 ? ' document filed' : ' documents filed')];
       }
-      if (ev.status === 'running') return ['Práve prebieha spracovanie priečinka', 'Folder processing is running now'];
-      if (ev.status === 'failed') return ['Spracovanie priečinka sa nedokončilo', 'Folder processing did not finish'];
-      if (ev.status === 'interrupted') return ['Spracovanie bolo prerušené; dokončí sa pri ďalšom behu', 'Processing was interrupted; the next run finishes it'];
-      if (!c.documents) return ['Kontrola priečinka: nič nové', 'Folder check: nothing new'];
-      // only what happened: zero counts are left out
-      var sk = [], en = [];
-      if (c.filed) { sk.push('zaradené: ' + c.filed); en.push('filed: ' + c.filed); }
-      if (c.review) { sk.push('čaká na vaše potvrdenie: ' + c.review); en.push('waiting for your review: ' + c.review); }
-      if (c.not_processed) { sk.push('nedokončené: ' + c.not_processed); en.push('not finished: ' + c.not_processed); }
-      return ['Spracované dokumenty: ' + c.documents + (sk.length ? ' (' + sk.join(', ') + ')' : ''),
-        'Documents processed: ' + c.documents + (en.length ? ' (' + en.join(', ') + ')' : '')];
+      if (row.kind === 'review') {
+        return [day + ', ' + skDocs(row.n, 'na vaše potvrdenie čaká', 'na vaše potvrdenie čakajú', 'na vaše potvrdenie čaká'),
+          day + ', ' + row.n + (row.n === 1 ? ' document waiting for your review' : ' documents waiting for your review')];
+      }
+      return [day + ', spracovanie bolo prerušené; dokončí sa pri ďalšom behu',
+        day + ', processing was interrupted; the next run finishes it'];
     }
 
     function renderActivity(data) {
       if (data) activityData = data;
+      var card = document.getElementById('activity-section');
       var box = document.getElementById('activity-rows');
-      var more = document.getElementById('activity-more');
-      var note = document.getElementById('pending-note');
       if (!box) return;
       clearEl(box);
-      var events = (activityData && activityData.events) || [];
-
-      var inbox = activityData && activityData.pending ? activityData.pending.inbox : null;
-      if (note) {
-        note.hidden = !(inbox > 0);
-        if (inbox > 0) {
-          clearEl(note);
-          note.appendChild(stateMark('progress'));
-          note.appendChild(setI18n(document.createElement('span'),
-            'Nové súbory v priečinku, ktoré čakajú na spracovanie: ' + inbox + '.',
-            'New files in the folder waiting to be processed: ' + inbox + '.'));
-        }
-      }
-
-      if (events.length === 0) {
-        var empty = document.createElement('div');
-        empty.className = 'activity-empty';
-        setI18n(empty, activityData ? 'Zatiaľ žiadne spracovanie.' : 'Záznam sa nepodarilo načítať.',
-          activityData ? 'No processing yet.' : 'The log could not be loaded.');
-        box.appendChild(empty);
-        if (more) more.hidden = true;
-        return;
-      }
-      var shown = activityShowAll ? events : events.slice(0, ACTIVITY_SHORT);
-      shown.forEach(function(ev) {
+      var rows = activityRows(activityData && activityData.events);
+      if (card) card.hidden = rows.length === 0;
+      rows.forEach(function (r) {
         var row = document.createElement('div');
         row.className = 'activity-row';
-        var kind = ev.status === 'ok' ? 'ready' : ev.status === 'running' ? 'progress' : 'attention';
-        row.appendChild(stateMark(kind));
-        var time = document.createElement('span');
-        time.className = 'activity-time';
-        time.textContent = fmtDateTime(ev.at);
-        row.appendChild(time);
-        var text = activityText(ev);
+        row.appendChild(stateMark(r.kind === 'filed' ? 'ready' : 'attention'));
+        var text = activityText(r);
         var main = setI18n(document.createElement('span'), text[0], text[1]);
         main.className = 'activity-text';
         row.appendChild(main);
-        var trig = TRIGGER_TEXT[ev.trigger];
-        if (trig) {
-          var t = setI18n(document.createElement('span'), trig[0], trig[1]);
-          t.className = 'activity-meta';
-          row.appendChild(t);
-        }
         box.appendChild(row);
       });
-      if (more) {
-        more.hidden = events.length <= ACTIVITY_SHORT;
-        setI18n(more, activityShowAll ? 'Zobraziť menej' : 'Zobraziť staršie (' + (events.length - ACTIVITY_SHORT) + ')',
-          activityShowAll ? 'Show fewer' : 'Show older (' + (events.length - ACTIVITY_SHORT) + ')');
-      }
-    }
-
-    function toggleActivityAll() {
-      activityShowAll = !activityShowAll;
-      renderActivity(null);
     }
 
     // ── Administration (admin sessions only; a panel loads when opened) ──
 
     var adminOpen = {};
 
-    function updateAdminArea() {
-      // The manual Drive sync is an admin-only trigger on the server (#852):
-      // nobody else gets a button that can only refuse.
-      var syncBtn = document.getElementById('ip-sync-btn');
-      if (syncBtn) syncBtn.style.display = isGlobalAdmin ? '' : 'none';
+    /** The admin's entries of the "More" menu; nobody else sees them. */
+    function updateAccountAdmin() {
+      var box = document.getElementById('account-admin');
+      if (box) box.hidden = !isGlobalAdmin;
+    }
+
+    /** /dashboard/admin: the page holds no data, every panel's route checks the
+     *  admin itself (`_require_admin`). Anyone else goes to the documents. */
+    async function openAdminPage() {
+      var skel = document.getElementById('page-skeleton');
+      if (skel) skel.hidden = true;
+      await loadPatients();
+      if (authMode !== 'session') return;  // the session ended: the sign-in gate is up
+      if (!patientsListOk) { showRefreshFailed(); return; }
+      if (!isGlobalAdmin) { location.replace('/dashboard'); return; }
+      updateAccountAdmin();
       var area = document.getElementById('admin-area');
-      if (!area) return;
-      area.style.display = isGlobalAdmin ? 'block' : 'none';
+      if (area) area.hidden = false;
+      await refreshAdminPage();
+    }
+
+    async function refreshAdminPage() {
+      if (!patientsListOk) { hideError(); await openAdminPage(); return; }
       if (!isGlobalAdmin) return;
-      Object.keys(adminOpen).forEach(function(key) { if (adminOpen[key]) loadAdminPanel(key); });
+      hideError();
+      try {
+        renderStatus(await apiFetch('/status'));
+      } catch (e) {
+        if (e.message !== 'Unauthorized') showRefreshFailed();
+        return;
+      }
+      var open = Object.keys(adminOpen);
+      for (var i = 0; i < open.length; i++) if (adminOpen[open[i]]) await loadAdminPanel(open[i]);
     }
 
     function toggleAdminPanel(key, headEl) {
@@ -11705,6 +12007,7 @@
     async function loadAdminPanel(key) {
       if (!isGlobalAdmin) return;
       try {
+        if (key === 'drive') return;  // filled by /status (renderStatus)
         if (key === 'curated') { await loadCuratedOps(); return; }
         if (key === 'reread') { await loadRereadConsole(); return; }
         if (key === 'inbound') {
@@ -12002,11 +12305,6 @@
       });
     }
 
-    function updateLastRefreshed() {
-      var el = document.getElementById('last-refreshed');
-      el.textContent = new Date().toLocaleTimeString();
-    }
-
     // ── Local model usage (#1423, admin only) ───────────────────────────
     // Counts only: calls, tokens and model seconds per day, model, job and
     // patient, from GET /api/admin/llm-usage. Built with createElement /
@@ -12278,18 +12576,26 @@
       if (quickLook.id !== null) { closeQuickLook(); return; }
       var share = document.getElementById('share-overlay');
       if (share && share.classList.contains('active')) { hideShareModal(); return; }
-      var pop = document.getElementById('integration-popover');
-      if (pop && pop.style.display === 'block') setIntegrationPanel(false);
+      var bug = document.getElementById('bug-overlay');
+      if (bug && bug.style.display === 'flex') { closeBugReport(); return; }
+      var menu = document.getElementById('account-menu');
+      if (menu && !menu.hidden) {
+        setAccountMenu(false);
+        document.getElementById('account-btn').focus();
+      }
     });
     document.getElementById('share-overlay').addEventListener('click', function(e) {
       if (e.target === this) hideShareModal();
     });
 
     /* ── Bug Report ──────────────────────────────────────────────────── */
+    var bugReport = null;  // {open, close}; absent in the demo
+    function openBugReport(opener) { if (bugReport) bugReport.open(opener); }
+    function closeBugReport() { if (bugReport) bugReport.close(); }
+
     (function() {
-      var fab = document.getElementById('bug-fab');
-      if (!fab) return;  // the demo page has no bug report
       var overlay = document.getElementById('bug-overlay');
+      if (!overlay) return;  // the demo page has no bug report
       var screenshot = document.getElementById('bug-screenshot');
       var pasteZone = document.getElementById('bug-paste-zone');
       var fileInput = document.getElementById('bug-file');
@@ -12362,22 +12668,33 @@
         });
       }
 
-      fab.addEventListener('click', function() {
+      var opener = null;
+      function open() {
+        opener = document.activeElement;
         overlay.style.display = 'flex';
         screenshot.style.display = 'none';
         pasteZone.style.display = 'block';
         titleInput.value = '';
         descInput.value = '';
         statusEl.style.display = 'none';
+        setI18n(submitBtn, 'Odoslať hlásenie', 'Send report');
         submitBtn.disabled = false;
         screenshotB64 = '';
-      });
+        titleInput.focus();
+      }
+      function close() {
+        overlay.style.display = 'none';
+        // the menu item that opened it is hidden again: focus its button
+        var back = opener && opener.offsetParent ? opener : document.getElementById('account-btn');
+        if (back) back.focus();
+      }
+      bugReport = { open: open, close: close };
 
-      cancelBtn.addEventListener('click', function() { overlay.style.display = 'none'; });
-      overlay.addEventListener('click', function(e) { if (e.target === overlay) overlay.style.display = 'none'; });
+      cancelBtn.addEventListener('click', close);
+      overlay.addEventListener('click', function(e) { if (e.target === overlay) close(); });
 
-      function showStatus(text, color) {
-        statusEl.textContent = text;
+      function showStatus(sk, en, color) {
+        setI18n(statusEl, sk, en);
         statusEl.style.color = color;
         statusEl.style.display = 'block';
       }
@@ -12386,8 +12703,7 @@
         var title = titleInput.value.trim();
         if (!title) { titleInput.focus(); return; }
         submitBtn.disabled = true;
-        submitBtn.textContent = 'Submitting...';
-        showStatus('Creating GitHub issue...', 'var(--text-muted)');
+        showStatus('Odosielam', 'Sending', 'var(--text-muted)');
 
         var payload = {
           title: title,
@@ -12405,18 +12721,11 @@
         fetch('/api/bug-report', { method: 'POST', headers: headers, credentials: 'same-origin', body: JSON.stringify(payload) })
           .then(function(r) { return r.json(); })
           .then(function(data) {
-            if (data.ok) {
-              showStatus('Bug reported. Thank you!', 'var(--green)');
-              submitBtn.textContent = 'Done';
-            } else {
-              showStatus('Error: ' + (data.error || 'Unknown error'), 'var(--red)');
-              submitBtn.textContent = 'Submit Bug';
-              submitBtn.disabled = false;
-            }
+            if (!data.ok) throw new Error('refused');
+            showStatus('Ďakujeme, hlásenie sme dostali.', 'Thank you, we received the report.', 'var(--green)');
           })
-          .catch(function(e) {
-            showStatus('Network error: ' + e.message, 'var(--red)');
-            submitBtn.textContent = 'Submit Bug';
+          .catch(function() {
+            showStatus('Hlásenie sa nepodarilo odoslať. Skúste to znova.', 'The report could not be sent. Try again.', 'var(--red)');
             submitBtn.disabled = false;
           });
       });

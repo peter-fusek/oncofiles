@@ -48,7 +48,7 @@ def _svg(uri: str) -> str:
 
 
 def test_view_switch_is_a_segmented_control_next_to_the_search():
-    toolbar = HTML[HTML.index('<div class="docs-toolbar">') : HTML.index('id="patient-export-btn"')]
+    toolbar = HTML[HTML.index('id="docs-toolbar"') : HTML.index('id="upload-btn"')]
     assert 'id="doc-search"' in toolbar
     assert '<div class="view-switch" role="group" aria-labelledby="view-switch-label">' in toolbar
     for view, pressed in (("list", "false"), ("grid", "true")):  # grid is the default
@@ -85,7 +85,8 @@ def test_grid_shares_filter_search_and_sort_with_the_table():
     assert "setSort(col, sortCol === col ? !sortAsc : defaultSortAsc(col));" in JS
     assert 'data-change="setGridSort|@value"' in HTML
     assert 'data-action="toggleSortDir"' in HTML
-    assert "syncGridSort();" in _function("setSort")
+    assert "syncSortHeaders();" in _function("setSort")
+    assert "syncGridSort();" in _function("syncSortHeaders")
 
 
 def test_a_card_is_a_button_with_preview_name_category_date_and_status():

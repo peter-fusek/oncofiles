@@ -5693,15 +5693,27 @@ _SESSION_MAX_AGE = 86400
 
 
 _DEMO_DASHBOARD_HTML: str | None = None
+_ADMIN_DASHBOARD_HTML: str | None = None
 # dashboard.html is one file for two pages: the signed-in app (/dashboard) and
 # the public demo (/demo). Blocks wrapped in <!--app-only--> / <!--demo-only-->
 # exist in one of them only; the other variant never ships them.
-_VARIANT_MARKERS = ("<!--app-only-->", "<!--/app-only-->", "<!--demo-only-->", "<!--/demo-only-->")
+# <!--admin-page--> is the static markup of the admin panels (#1645, B11): only
+# /dashboard/admin ships it, and it holds no data (every panel's route checks
+# the admin itself).
+_VARIANT_MARKERS = (
+    "<!--app-only-->",
+    "<!--/app-only-->",
+    "<!--demo-only-->",
+    "<!--/demo-only-->",
+    "<!--admin-page-->",
+    "<!--/admin-page-->",
+)
 
 
-def _dashboard_variant(html: str, *, demo: bool) -> str:
-    drop = "app-only" if demo else "demo-only"
-    html = re.sub(rf"[ \t]*<!--{drop}-->.*?<!--/{drop}-->[ \t]*\n?", "", html, flags=re.DOTALL)
+def _dashboard_variant(html: str, *, demo: bool, admin: bool = False) -> str:
+    drops = ["app-only" if demo else "demo-only"] + ([] if admin else ["admin-page"])
+    for drop in drops:
+        html = re.sub(rf"[ \t]*<!--{drop}-->.*?<!--/{drop}-->[ \t]*\n?", "", html, flags=re.DOTALL)
     for marker in _VARIANT_MARKERS:
         html = re.sub(rf"[ \t]*{re.escape(marker)}[ \t]*\n?", "", html)
     return html
@@ -5714,6 +5726,17 @@ def _load_dashboard_html() -> str:
         raw = (Path(__file__).parent / "dashboard.html").read_text()
         _DASHBOARD_HTML = _dashboard_variant(raw, demo=False).replace("<!--demo-head-->\n", "")
     return _DASHBOARD_HTML
+
+
+def _load_admin_dashboard_html() -> str:
+    """/dashboard/admin: the same sign-in-gated shell plus the empty admin panels."""
+    global _ADMIN_DASHBOARD_HTML  # noqa: PLW0603
+    if _ADMIN_DASHBOARD_HTML is None:
+        raw = (Path(__file__).parent / "dashboard.html").read_text()
+        _ADMIN_DASHBOARD_HTML = _dashboard_variant(raw, demo=False, admin=True).replace(
+            "<!--demo-head-->\n", ""
+        )
+    return _ADMIN_DASHBOARD_HTML
 
 
 def _load_demo_dashboard_html() -> str:
@@ -6444,6 +6467,17 @@ async def _dashboard_patient_or_refusal(
 async def dashboard(request: Request) -> HTMLResponse:
     """Dashboard page. Open to all — auth happens client-side via Google Sign-In."""
     return HTMLResponse(_load_dashboard_html())
+
+
+@mcp.custom_route("/dashboard/admin", methods=["GET"])
+async def dashboard_admin(request: Request) -> HTMLResponse:
+    """System administration (#1645, B11): the dashboard shell with the admin panels.
+
+    Static and without data, like /dashboard: the sign-in happens client-side,
+    every admin API keeps its own ``_require_admin``, and the script sends a
+    signed-in person who is no admin to /dashboard.
+    """
+    return HTMLResponse(_load_admin_dashboard_html())
 
 
 _DEMO_ASSETS: dict[str, str] = {}
@@ -11568,10 +11602,15 @@ async def api_onboarding(request: Request) -> JSONResponse:
     ro_err = await _dashboard_write_refusal(request, db_inst, patient_id)
     if ro_err is not None:
         return ro_err
-    from oncofiles import onboarding
+    from oncofiles import chat_dashboard, onboarding
 
     try:
-        out = await onboarding.state(db_inst, patient_id, viewer_signed_in=True)
+        out = await onboarding.state(
+            db_inst,
+            patient_id,
+            viewer_signed_in=True,
+            chat_available=chat_dashboard.available_to(_get_dashboard_email(request)),
+        )
         out["trial"] = await _trial_status_payload(db_inst, patient_id)
         return JSONResponse(out, headers={"Cache-Control": "no-store"})
     except Exception as exc:

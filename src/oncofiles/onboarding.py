@@ -30,6 +30,9 @@ Required steps, in order (``STEPS``):
   scorecard), or the first OAuth MCP call that is not a setup call
   (``SETUP_TOOLS``: identity, patient choice, status polls).
 
+``ai_connected`` is optional too for a caller who has the dashboard chat
+(``state(..., chat_available=True)``).
+
 Optional steps (``OPTIONAL_STEPS``) are reported with ``optional: true`` and
 never counted nor offered as ``next``: ``signal_connected`` (an active Signal
 binding, #1032) and ``source_connected`` (#1318: a Gmail label or at least one
@@ -161,19 +164,25 @@ async def _first_ready_at(db, patient_id: str) -> tuple[bool, str | None]:
     return False, None
 
 
-def _step(code: str, done: bool, first_at: str | None, **extra) -> dict:
+def _step(
+    code: str, done: bool, first_at: str | None, *, optional: bool | None = None, **extra
+) -> dict:
     return {
         "code": code,
         "done": bool(done),
         "first_at": first_at if done else None,
-        "optional": code in OPTIONAL_STEPS,
+        "optional": code in OPTIONAL_STEPS if optional is None else optional,
         **extra,
     }
 
 
-async def state(db, patient_id: str, *, viewer_signed_in: bool = False) -> dict:
+async def state(
+    db, patient_id: str, *, viewer_signed_in: bool = False, chat_available: bool = False
+) -> dict:
     """``{steps: [{code, done, first_at, optional, …}], next, done_count, total}``.
 
+    ``chat_available``: the caller has the dashboard chat, so an AI assistant is
+    an extra: ``ai_connected`` is then optional (unslop U-037).
     ``next`` is the first required step not done (None when all are);
     ``done_count`` / ``total`` count the required steps only. Extra keys:
     ``documents_in.drive_connected``, ``ai_connected.ai_clients`` (codes),
@@ -219,6 +228,7 @@ async def state(db, patient_id: str, *, viewer_signed_in: bool = False) -> dict:
             "ai_connected",
             oauth_at is not None,
             oauth_at,
+            optional=chat_available,
             ai_clients=list(kinds),
             ai_clients_since={k: v for k, v in kinds.items() if v},
         ),
@@ -241,11 +251,11 @@ async def state(db, patient_id: str, *, viewer_signed_in: bool = False) -> dict:
     }
 
 
-async def next_step(db, patient_id: str) -> str | None:
+async def next_step(db, patient_id: str, *, chat_available: bool = False) -> str | None:
     """The patient's next undone step code for an e-mail (#1136), or None.
     Never raises: a mail goes out without the line rather than not at all."""
     try:
-        return (await state(db, patient_id))["next"]
+        return (await state(db, patient_id, chat_available=chat_available))["next"]
     except Exception as exc:  # noqa: BLE001
         logger.warning("onboarding: next step unavailable (%s)", type(exc).__name__)
         return None

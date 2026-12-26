@@ -255,6 +255,7 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     ("/readiness", "readiness"): "DB ping (5 s timeout); detail only for the operator",
     ("/api/stats", "api_stats"): "public counts, cached 5 min (#591)",
     ("/dashboard", "dashboard"): "static HTML; the dashboard authenticates client-side",
+    ("/dashboard/admin", "dashboard_admin"): "static HTML without data; every admin API checks",
     ("/demo", "demo_dashboard"): "static HTML",
     ("/demo/assistant", "demo_assistant"): "static HTML",
     ("/api/demo-data", "api_demo_data"): "constant JSON, no DB",

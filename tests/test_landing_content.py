@@ -263,7 +263,7 @@ def test_dynamic_dashboard_labels_are_bilingual():
     assert "setI18n(badge, cat[0], cat[1]);" in DASHBOARD_JS
     assert "var main = setI18n(document.createElement('span'), text[0], text[1]);" in DASHBOARD_JS
     assert "ready: ['Pripravené', 'Ready']" in DASHBOARD_JS  # #1645 U-038: the tile's word
-    assert 'data-sk="Dokumenty pacienta"' in DASHBOARD_HTML
+    assert 'data-sk="Dokumenty" data-en="Documents"' in DASHBOARD_HTML
 
 
 def test_dashboard_phone_layout_does_not_widen_the_page():
@@ -271,12 +271,12 @@ def test_dashboard_phone_layout_does_not_widen_the_page():
     # pushed scrollWidth to 483. The phone block keeps them inside the viewport.
     block = DASHBOARD_CSS[DASHBOARD_CSS.index("@media (max-width: 600px)") :]
     for rule in (
-        ".header-top .header-account { margin-left: 0;",
         ".sync-row { flex-wrap: wrap;",
         "#analytics-cards { grid-template-columns: repeat(2, 1fr) !important; }",
-        ".activity-row { grid-template-columns: auto 1fr; }",
     ):
         assert rule in block, rule
+    # #1645: the account row is one "More" button with a menu no wider than the screen
+    assert "width: min(19rem, calc(100vw - 2rem))" in DASHBOARD_CSS
 
 
 # ── Standalone demo (Nov 2026 redesign) ───────────────────────────────

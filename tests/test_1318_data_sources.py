@@ -468,7 +468,8 @@ def test_not_connected_offers_connect_through_the_consent_step():
         )  # fmt: skip
     )
     rows = _rows(tree)
-    assert _actions(rows["drive"]) == ["showGdriveSetup"]
+    # #1645 U-049: the one "Connect Google Drive" is the row of "Waiting for you"
+    assert _actions(rows["drive"]) == []
     assert _actions(rows["gmail"]) == ["startSourceConsent|gmail"]
     assert _actions(rows["calendar"]) == ["startSourceConsent|calendar"]
     assert tree["consent"]["hidden"] is True

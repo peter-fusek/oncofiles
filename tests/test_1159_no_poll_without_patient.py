@@ -37,10 +37,15 @@ def _js_fn(name: str) -> str:
 # Everything refresh() calls besides apiFetch is stubbed and recorded by name.
 _STUBS = [
     "hideError",
-    "setConnectionState",
     "_hydrateFromSwrCache",
-    "showSkeletons",
-    "hideSkeletons",
+    "revealPage",
+    "hideNoPatientState",
+    "showRefreshFailed",
+    "syncDrivePrompt",
+    "syncDriveDisconnect",
+    "syncVisitTabs",
+    "syncRecordCard",
+    "openPendingSettings",
     "renderStatus",
     "renderDocs",
     "renderActivity",
@@ -62,19 +67,19 @@ _STUBS = [
     "loadArtifacts",
     "loadChat",
     "updateBudgetPill",
-    "updateAdminArea",
+    "updateAccountAdmin",
     "showBreakerBanner",
-    "updateLastRefreshed",
     "showError",
-    "tableMessage",
 ]
 
 _PREAMBLE = """
 var calls = [];
 var fetched = [];
-var DEMO = false, dashLang = 'en';
+var DEMO = false, ADMIN_PAGE = false, dashLang = 'en';
 var currentPatientId = '', patientsCache = [], patientsListOk = false, isAdminMode = false;
-var document = { getElementById: function () { return null; } };
+var ids = { 'no-patient': { hidden: true }, 'patient-content': { hidden: false } };
+var document = { getElementById: function (id) { return ids[id] || null; },
+  querySelectorAll: function () { return []; } };
 async function apiFetch(url) { fetched.push(url); return {}; }
 var loadPatientsAnswer = null;
 async function loadPatients() {
@@ -97,7 +102,8 @@ def _run(setup: str) -> dict:
         + _js_fn("refresh")
         + setup
         + "\nrefresh().then(function () {"
-        " process.stdout.write(JSON.stringify({calls: calls, fetched: fetched}));"
+        " process.stdout.write(JSON.stringify({calls: calls, fetched: fetched,"
+        " empty: !ids['no-patient'].hidden, list: !ids['patient-content'].hidden}));"
         " });\n"
     )
     out = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=20)
@@ -115,7 +121,8 @@ def test_no_patient_selected_calls_no_patient_route():
                "loadExerciseProgram", "loadGenetics", "loadArtifacts", "loadChat",
                "updateBudgetPill", "loadPatients"):  # fmt: skip
         assert fn not in res["calls"]
-    assert "tableMessage" in res["calls"]  # the empty state is shown instead
+    # the empty state is shown instead of the list, and the skeleton ends
+    assert res["empty"] is True and res["list"] is False and "revealPage" in res["calls"]
 
 
 def test_remembered_id_of_another_session_is_not_polled():
@@ -133,6 +140,8 @@ def test_patients_list_never_answered_is_retried_once_per_tick():
     res = _run("patientsListOk = false;")
     assert res["calls"].count("loadPatients") == 1
     assert res["fetched"] == []
+    # an error, never "no patient yet"
+    assert res["empty"] is False and "showRefreshFailed" in res["calls"]
     # The retry finds a patient: the same tick goes on and polls it.
     res = _run("patientsListOk = false; loadPatientsAnswer = [{patient_id: 'p-1'}];")
     assert "/status" in res["fetched"]

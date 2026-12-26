@@ -139,7 +139,7 @@ def test_status_is_a_shape_and_a_label():
     for shape in (".state-mark.ready", ".state-mark.progress", ".state-mark.attention"):
         assert shape in CSS, shape
     for card in ("all", "ready", "in_progress", "attention"):
-        assert f'data-filter="{card}" data-action="setDocFilter|{card}"' in HTML, card
+        assert f'data-filter="{card}" data-action="setDocFilter|{card};showDocList"' in HTML, card
 
 
 def test_every_action_in_the_page_has_a_function():
@@ -166,7 +166,9 @@ def test_refresh_does_not_load_admin_data():
         "/api/admin/",
     ):
         assert path not in refresh, path
-    assert "updateAdminArea();" in refresh
+    # #1645 (B11): the panels live on /dashboard/admin; the documents page only shows the link
+    assert "updateAccountAdmin();" in refresh
+    assert refresh.index("if (ADMIN_PAGE) { await refreshAdminPage(); return; }") < 80
     panel = _function("loadAdminPanel")
     assert "if (!isGlobalAdmin) return;" in panel
     for path in ("/api/schedules", "/api/admin/adoption"):
@@ -176,12 +178,33 @@ def test_refresh_does_not_load_admin_data():
     assert "/api/admin/llm-usage" in _function("llmUsageUrl")
 
 
-def test_admin_area_is_hidden_until_an_admin_signs_in():
-    page = server._load_dashboard_html()
-    assert '<section class="admin-area" id="admin-area" style="display:none"' in page
-    assert "area.style.display = isGlobalAdmin ? 'block' : 'none';" in _function("updateAdminArea")
-    for panel in ("curated", "reread", "schedules", "ai"):
+def test_admin_area_is_its_own_page_and_hidden_until_an_admin_signs_in():
+    """#1645 (B11): /dashboard/admin; the documents page ships no admin markup."""
+    page = server._load_admin_dashboard_html()
+    assert '<section class="admin-area" id="admin-area" hidden' in page
+    for panel in ("drive", "curated", "reread", "schedules", "ai"):
         assert f'id="admin-body-{panel}" hidden' in page, panel
+    assert 'id="admin-area"' not in server._load_dashboard_html()
+    assert "admin-page-->" not in page + server._load_dashboard_html()
+    open_page = _function("openAdminPage")
+    # nobody but an admin gets past the redirect, and nothing is fetched before it
+    assert open_page.index("if (!isGlobalAdmin) { location.replace('/dashboard'); return; }") < (
+        open_page.index("area.hidden = false")
+    )
+    assert "apiFetch" not in open_page[: open_page.index("location.replace")]
+    assert "if (!isGlobalAdmin) return;" in _function("refreshAdminPage")
+    assert "box.hidden = !isGlobalAdmin" in _function("updateAccountAdmin")
+
+
+async def test_admin_page_is_the_dashboard_shell_with_equal_headers():
+    from oncofiles import api_cache, ratelimit
+
+    resp = await server.dashboard_admin(_req("/dashboard/admin"))
+    assert resp.status_code == 200 and 'id="auth-gate"' in resp.body.decode()
+    assert server._csp_for_path("/dashboard/admin") == server._csp_for_path("/dashboard")
+    assert server._coop_for_path("/dashboard/admin", "") == server._coop_for_path("/dashboard", "")
+    assert ratelimit.classify("/dashboard/admin") == ratelimit.classify("/dashboard")
+    assert api_cache.covers("/dashboard/admin")
 
 
 # ── two pages from one file ──────────────────────────────────────────────
@@ -200,7 +223,7 @@ def test_app_page_carries_nothing_of_the_demo():
         "/demo/assistant",
     ):
         assert absent not in page, absent
-    for present in ("accounts.google.com/gsi/client", 'id="auth-gate"', 'id="bug-fab"'):
+    for present in ("accounts.google.com/gsi/client", 'id="auth-gate"', 'id="bug-overlay"'):
         assert present in page, present
     assert page.count("<title") == 1
 
@@ -212,7 +235,8 @@ async def test_demo_page_is_the_dashboard_without_the_account_parts():
         "accounts.google.com",
         'id="auth-gate"',
         'id="admin-area"',
-        'id="bug-fab"',
+        'id="bug-overlay"',
+        "openBugReport",
         'data-action="logout"',
         'id="archive-patient-btn"',
         "-only-->",
@@ -274,7 +298,7 @@ def test_demo_blocks_the_actions_that_write():
 
 async def test_one_export_button_the_zip_in_app_and_demo():
     """#856: the JSON manifest download is gone; the ZIP export is the only
-    export button, in the docs toolbar of both variants, blocked in /demo."""
+    export button, in the "Your data" card of both variants, blocked in /demo."""
     button = (
         '<button type="button" class="copy-btn" id="patient-export-btn" '
         'data-action="downloadPatientExport" data-sk="Stiahnuť všetky údaje (ZIP)" '
@@ -287,8 +311,8 @@ async def test_one_export_button_the_zip_in_app_and_demo():
             assert gone not in page, gone
         assert page.count(button) == 1
         assert page.count('data-action="downloadPatientExport"') == 1
-        toolbar = page[page.index('<div class="docs-toolbar">') : page.index('id="upload-btn"')]
-        assert button in toolbar
+        card = page[page.index('id="data-rights-card"') :]
+        assert button in card[: card.index("</section>")]
     # the dashboard no longer calls the JSON route, so it has no demo twin either
     assert "downloadManifest" not in JS and "/api/manifest" not in JS
     assert "downloadPatientExport: 1" in JS  # the demo only explains itself

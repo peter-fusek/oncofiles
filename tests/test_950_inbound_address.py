@@ -946,9 +946,9 @@ def test_address_card_markup():
     assert 'data-en="The address contains part of your Gmail address' in note
     assert "only within the family and the care team" in note
     # the card is in both variants; the admin panel is app-only
-    app_only = HTML[HTML.index("<!--app-only-->\n <!-- Administration") :]
+    app_only = HTML[HTML.index("<!--admin-page-->") :]
     assert "toggleAdminPanel|inbound|@this" in app_only[: app_only.index("<!--/app-only-->")]
-    assert HTML.index('id="inbound-card"') < HTML.index("<!--app-only-->\n <!-- Administration")
+    assert HTML.index('id="inbound-card"') < HTML.index("<!--admin-page-->")
 
 
 def test_dashboard_js_wiring():

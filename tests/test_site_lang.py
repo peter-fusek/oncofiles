@@ -312,6 +312,22 @@ async def test_dashboard_stays_on_the_english_host_and_honours_lang(monkeypatch,
     assert 'data-action="setDashLang|sk"' in en and 'data-action="setDashLang|en"' in en
 
 
+async def test_the_admin_page_follows_the_dashboard_on_both_hosts(monkeypatch, on):
+    """#1645 (B11): /dashboard/admin is app, not site: 302 to the English host
+    with the language, never served on the Slovak one (no sign-in step there)."""
+    app = production_http_app(monkeypatch)
+    for query in ("", "?next=%2Fauthorize"):
+        r = await get(app, "zdravomat.sk", "/dashboard/admin" + query)
+        assert r.status_code == 302
+        assert r.headers["location"].startswith(EN_URL + "/dashboard/admin?")
+        assert "lang=sk" in r.headers["location"]
+    sk = (await get(app, "oncofiles.com", "/dashboard/admin?lang=sk")).text
+    assert '<html lang="sk"' in sk and "Správa systému (len pre admina)" in sk
+    assert site_lang.link_target("/dashboard/admin", "", SK) == (
+        EN_URL + "/dashboard/admin?lang=sk"
+    )
+
+
 @pytest.mark.parametrize(
     "path",
     [
