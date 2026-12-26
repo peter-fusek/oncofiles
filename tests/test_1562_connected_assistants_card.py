@@ -41,7 +41,7 @@ def test_card_markup_is_bilingual_hidden_and_not_app_only():
     assert re.search(r'<section [^>]*id="assistants-card" hidden[^>]*>', HTML)
     card = _card_html()
     assert 'data-sk="Pripojení asistenti" data-en="Connected assistants"' in card
-    assert 'data-sk="Odpojiť všetkých" data-en="Sign out all assistants"' in card
+    assert 'data-sk="Zrušiť prístup všetkým" data-en="Remove access for all"' in card
     assert 'data-action="revokeAllAssistants|@this"' in card
     # In /demo too: the card must not sit inside an app-only block.
     pos = HTML.index('id="assistants-card"')
@@ -174,8 +174,10 @@ def test_revoke_button_keeps_its_width_and_its_armed_state():
 
 def test_card_says_a_vendor_disconnect_keeps_access_here():
     card = _card_html()
-    assert "Odpojenie v Claude.ai alebo ChatGPT tu prístup nezruší" in card
-    assert "Disconnecting in Claude.ai or ChatGPT does not remove access here" in card
+    # #1645 U-002 / U-038: ChatGPT is "coming soon"; the action is "Remove access"
+    assert "Odpojenie v Claude.ai tu prístup nezruší: zrušte ho aj tu." in card
+    assert "Disconnecting in Claude.ai does not remove access here: remove it here too." in card
+    assert "ChatGPT" not in card
 
 
 async def test_last_use_is_unknown_only_for_grants_from_before_tracking(db, monkeypatch):

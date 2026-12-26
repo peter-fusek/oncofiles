@@ -70,6 +70,7 @@ def row(entry: dict) -> dict:
         "is_synced": False,
         "is_standard_name": False,
         "fully_complete": False,
+        "description": None,
         "uploaded_at": entry.get("modified") or None,
         "curated": True,
         # codes only (never the reason sentences, never the sidecar id)

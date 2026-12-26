@@ -449,8 +449,22 @@ async def test_suggestions_from_the_patients_data(chat_db, monkeypatch):
         "fact_catalog_rows",
         AsyncMock(
             return_value=[
-                {"code": "HGB", "category": "lab", "count": 3, "last_at": "2027-05-02"},
-                {"code": "PLT", "category": "lab", "count": 1, "last_at": "2027-04-01"},
+                {
+                    "code": "HGB",
+                    "name_sk": "Hemoglobín",
+                    "name_en": "Haemoglobin",
+                    "category": "lab",
+                    "count": 3,
+                    "last_at": "2027-05-02",
+                },
+                {
+                    "code": "PLT",
+                    "name_sk": "Trombocyty",
+                    "name_en": "Platelets",
+                    "category": "lab",
+                    "count": 1,
+                    "last_at": "2027-04-01",
+                },
                 {"code": "EGFR_GENE", "category": "genetic_variant", "count": 1, "last_at": "x"},
             ]
         ),
@@ -467,8 +481,13 @@ async def test_suggestions_from_the_patients_data(chat_db, monkeypatch):
     assert 3 <= len(items) <= 5
     assert all(set(q) == {"sk", "en"} and q["sk"] and q["en"] for q in items)
     joined = " ".join(q["en"] for q in items)
-    assert "latest HGB" in joined and "PLT" in joined and "next planned date" in joined
-    assert "EGFR_GENE" not in joined
+    assert "next planned date" in joined and "EGFR_GENE" not in joined
+    # #1645 U-051: chips name the test, never a database code
+    assert "Haemoglobin: what is the latest value?" in joined and "Platelets:" in joined
+    sk = [q["sk"] for q in items]
+    assert "Hemoglobín: aká je posledná hodnota?" in sk
+    assert "Hemoglobín: ako sa menila hodnota v čase?" in sk
+    assert "HGB" not in joined + " ".join(sk) and "PLT" not in joined + " ".join(sk)
 
 
 async def test_suggestions_without_data_still_three(chat_db):

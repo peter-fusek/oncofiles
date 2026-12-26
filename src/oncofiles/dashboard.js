@@ -187,6 +187,8 @@
       if (typeof renderTable === 'function' && docsData.length) renderTable();
       if (typeof renderActivity === 'function' && activityData) renderActivity(null);
       if (typeof renderQuickLook === 'function' && quickLook && quickLook.id !== null) renderQuickLook();
+      var gate = document.getElementById('auth-gate');
+      if (gate && gate.style.display !== 'none' && gate.style.display !== '') renderGoogleButton();
     }
 
     function saveLangChoice(lang) {
@@ -421,7 +423,7 @@
         .then(function(r) { return r.json(); })
         .then(function(cfg) {
           if (!cfg.client_id) {
-            showAuthError('Google OAuth not configured on server');
+            showAuthError('failed');
             return;
           }
           // Wait for GSI library to load (max 10 seconds)
@@ -434,20 +436,17 @@
                 ux_mode: 'popup',
                 use_fedcm_for_prompt: true
               });
-              google.accounts.id.renderButton(
-                document.getElementById('g_id_signin'),
-                { theme: 'filled_black', size: 'large', text: 'signin_with', shape: 'rectangular' }
-              );
+              renderGoogleButton();
             } else if (gsiRetries++ < 50) {
               setTimeout(tryInit, 200);
             } else {
-              showAuthError('Google Sign-In library failed to load. Check your network connection.');
+              showAuthError('failed');
             }
           }
           tryInit();
         })
         .catch(function(e) {
-          showAuthError('Failed to load config: ' + e.message);
+          showAuthError('failed');
         });
     }
 
@@ -460,9 +459,10 @@
         body: JSON.stringify({ credential: response.credential, entry_lang: entryLang || undefined })
       })
         .then(function(r) {
-          if (r.status === 403) throw new Error('Access denied — your email is not authorized');
-          if (r.status === 401) throw new Error('Invalid Google token — please try again');
-          if (!r.ok) throw new Error('Server error (' + r.status + ')');
+          // #1645 U-073: a code per answer, the text in the page language
+          if (r.status === 403) throw new Error('no_access');
+          if (r.status === 401) throw new Error('google_failed');
+          if (!r.ok) throw new Error('failed');
           return r.json();
         })
         .then(function(data) {
@@ -480,14 +480,34 @@
           showDashboard();
         })
         .catch(function(e) {
-          showAuthError(e.message);
+          showAuthError(e && e.message);
         });
     }
 
-    function showAuthError(msg) {
+    // #1645 U-073: sign-in errors are codes; the text is always in the page
+    // language, never a server sentence or an exception message
+    var AUTH_ERROR_TEXT = {
+      google_failed: ['Prihlásenie cez Google sa nepodarilo. Skúste to znova.', 'Google sign-in did not go through. Try again.'],
+      no_access: ['Tento účet Google zatiaľ nemá prístup. Skúste iný účet alebo ukážku.', 'This Google account has no access yet. Try another account or the demo.'],
+      failed: ['Prihlásenie sa nepodarilo. Skúste to o minútu znova.', 'Sign-in failed. Try again in a minute.']
+    };
+    function showAuthError(code) {
       var el = document.getElementById('auth-error');
-      el.textContent = msg;
+      var t = AUTH_ERROR_TEXT[code] || AUTH_ERROR_TEXT.failed;
+      setI18n(el, t[0], t[1]);
       el.style.display = 'block';
+    }
+
+    // #1645 U-008: the Google button follows the page language (drawn again
+    // on a language change); an explicit width keeps it from collapsing
+    function renderGoogleButton() {
+      var holder = document.getElementById('g_id_signin');
+      if (!holder || typeof google === 'undefined' || !google.accounts || !google.accounts.id) return;
+      clearEl(holder);
+      google.accounts.id.renderButton(holder, {
+        theme: 'filled_black', size: 'large', text: 'signin_with', shape: 'rectangular',
+        locale: dashLang === 'sk' ? 'sk' : 'en', width: 280
+      });
     }
 
     function showDashboard() {
@@ -604,21 +624,11 @@
         var ratio = cap > 0 ? (used / cap) : 0;
         if (ratio >= 1) pill.classList.add('state-over');
         else if (ratio >= 0.8) pill.classList.add('state-warn');
-        var iconEl = document.getElementById('bp-icon');
-        // Text, not an emoji: "Starter" while the onboarding credit applies, else €.
-        if (iconEl) {
-          if (resp.in_onboarding) setI18n(iconEl, 'Štart', 'Starter');
-          else { iconEl.removeAttribute('data-sk'); iconEl.removeAttribute('data-en'); iconEl.textContent = '€'; }
-        }
-        var spentEl = document.getElementById('bp-spent');
-        if (spentEl) spentEl.textContent = '€' + used.toFixed(2);
-        var capEl = document.getElementById('bp-cap');
-        if (capEl) capEl.textContent = '€' + cap.toFixed(0);
-        var tip = resp.in_onboarding
-          ? 'Onboarding bonus — prvý mesiac zadarmo / free trial first month'
-          : 'Mesačný rozpočet AI / Monthly AI budget';
-        if (resp.onboarding_ends_at) tip += ' · ends ' + resp.onboarding_ends_at.slice(0, 10);
-        pill.title = tip;
+        // #1645 U-005: one euro sign, the amount in the page's number format
+        setI18n(document.getElementById('bp-text'),
+          'Rozpočet AI tento mesiac: ' + used.toFixed(2).replace('.', ',') + ' € z ' + cap.toFixed(0) + ' €',
+          'AI budget this month: €' + used.toFixed(2) + ' of €' + cap.toFixed(0));
+        pill.removeAttribute('title');
       } catch (e) {
         // Silent — pill stays at last known state; the 503 banner handles UX
       }
@@ -690,8 +700,8 @@
       function render() {
         var s = _breakerSecondsRemaining;
         text.textContent = dashLang === 'sk'
-          ? 'Databáza je krátko nedostupná. Skúsim znova o ' + s + ' s…'
-          : 'Database briefly unavailable. Retrying in ' + s + 's…';
+          ? 'Časť údajov sa nepodarilo načítať. Skúsime to znova o ' + s + ' s.'
+          : 'Some data could not be loaded. We will try again in ' + s + ' s.';
       }
       render();
 
@@ -955,7 +965,6 @@
       var li = document.createElement('li');
       li.className = 'chat-conv' + (!inTrash && id === chatConversationId ? ' is-current' : '');
       var title = chatConvTitle(c);
-      var turns = Number(c.turns) || 0;
       var when = c.last_at ? fmtDate(String(c.last_at).slice(0, 10)) : '';
       var main;
       if (inTrash) {
@@ -973,12 +982,13 @@
       main.appendChild(setI18n(tEl, title[0], title[1]));
       var meta = document.createElement('span');
       meta.className = 'chat-conv-meta';
-      var sk = (when ? when + ' · ' : '') + turns + ' správ';
-      var en = (when ? when + ' · ' : '') + turns + ' messages';
+      // #1645 U-058: the date only (no message counter, no wrong plural)
+      var sk = when || '';
+      var en = when || '';
       if (inTrash && c.purge_in_days != null) {
         var left = Math.max(0, Number(c.purge_in_days) || 0);
-        sk += ' · vymaže sa o ' + skDays(left);
-        en += ' · deleted in ' + left + (left === 1 ? ' day' : ' days');
+        sk += (sk ? ', ' : '') + 'vymaže sa o ' + skDays(left);
+        en += (en ? ', ' : '') + 'deleted in ' + left + (left === 1 ? ' day' : ' days');
       }
       main.appendChild(setI18n(meta, sk, en));
       li.appendChild(main);
@@ -1296,8 +1306,8 @@
       var en = elapsed + ' s';
       if (p.eta !== null && !over) {
         var left = p.eta - elapsed;
-        sk += ' · asi ešte ' + left + ' s';
-        en += ' · about ' + left + ' s left';
+        sk += ', asi ešte ' + left + ' s';
+        en += ', about ' + left + ' s left';
       }
       setI18n(p.timeEl, sk, en);
       p.retryEl.hidden = silent < CHAT_RETRY_MS;
@@ -1356,8 +1366,8 @@
       var parts = [label || 'Dokument'];
       var partsEn = [labelEn || 'Document'];
       if (date) { parts.push(date); partsEn.push(date); }
-      var sk = parts.join(' · ') + (c.page ? ' · s. ' + Number(c.page) : '');
-      var en = partsEn.join(' · ') + (c.page ? ' · p. ' + Number(c.page) : '');
+      var sk = parts.join(', ') + (c.page ? ', s. ' + Number(c.page) : '');
+      var en = partsEn.join(', ') + (c.page ? ', p. ' + Number(c.page) : '');
       if (c.unverified) {
         var mark = document.createElement('span');
         mark.className = 'state-mark progress';
@@ -2189,7 +2199,7 @@
               if (data.path === 'curated_inbox') {
                 row.done('ready', 'V priečinku pre nové súbory; spracovanie začne o niekoľko minút.', 'In the inbox; processing starts in a few minutes.');
               } else {
-                row.done('ready', 'Uložené na Google Drive; čaká na vyťaženie.', 'Saved to Google Drive; waiting for extraction.');
+                row.done('ready', 'Uložené na Google Drive; čaká na prečítanie.', 'Saved to Google Drive; waiting to be read.');
               }
             } else {
               var text = UPLOAD_CODE_TEXT[f.code] || UPLOAD_CODE_TEXT.failed;
@@ -2513,8 +2523,9 @@
         if (data.last_import_at && data.last_import) {
           var li = data.last_import;
           var n = (li.inserted || 0) + (li.versioned || 0);
-          sk.push('posledný import ' + fmtDateTime(data.last_import_at) + ': ' + n + ' nových alebo zmenených hodnôt, ' + (li.unchanged || 0) + ' bez zmeny');
-          en.push('last import ' + fmtDateTime(data.last_import_at) + ': ' + n + ' new or changed values, ' + (li.unchanged || 0) + ' unchanged');
+          // #1645 U-058: counts after a colon (no Slovak plural to get wrong)
+          sk.push('posledný import ' + fmtDateTime(data.last_import_at) + ': nové alebo zmenené hodnoty: ' + n + ', bez zmeny: ' + (li.unchanged || 0));
+          en.push('last import ' + fmtDateTime(data.last_import_at) + ': new or changed values: ' + n + ', unchanged: ' + (li.unchanged || 0));
         }
         var imp = data.import;
         if (imp && imp.state === 'running') {
@@ -2528,7 +2539,7 @@
           sk.push('spracovanie exportu prerušil reštart servera, nahrajte ho prosím znova');
           en.push('a server restart cut the export processing, please upload it again');
         }
-        setI18n(state, sk.join(' · '), en.join(' · '));
+        setI18n(state, sk.join(', '), en.join(', '));
       }
       card.hidden = false;
       // #1305: poll while an export import runs in the background
@@ -2720,8 +2731,8 @@
           var lp = data.last_pull || {};
           var n = (lp.inserted || 0) + (lp.versioned || 0);
           if (data.last_pull_result === 'ok') {
-            sk.push('posledné stiahnutie ' + fmtDateTime(data.last_pull_at) + ': ' + n + ' nových alebo zmenených hodnôt');
-            en.push('last fetch ' + fmtDateTime(data.last_pull_at) + ': ' + n + ' new or changed values');
+            sk.push('posledné stiahnutie ' + fmtDateTime(data.last_pull_at) + ': nové alebo zmenené hodnoty: ' + n);
+            en.push('last fetch ' + fmtDateTime(data.last_pull_at) + ': new or changed values: ' + n);
           } else {
             sk.push('posledné stiahnutie ' + fmtDateTime(data.last_pull_at) + ': ' + t[0]);
             en.push('last fetch ' + fmtDateTime(data.last_pull_at) + ': ' + t[1]);
@@ -2730,7 +2741,7 @@
           sk.push('prvé stiahnutie prebehne do niekoľkých minút');
           en.push('the first fetch runs within a few minutes');
         }
-        setI18n(state, sk.join(' · '), en.join(' · '));
+        setI18n(state, sk.join(', '), en.join(', '));
       }
       card.hidden = false;
     }
@@ -2919,17 +2930,17 @@
         var st = document.createElement('span');
         st.className = 'members-state members-state-' + String(m.status || '');
         var label = MEMBER_STATUS_TEXT[m.status] || [String(m.status || ''), String(m.status || '')];
-        setI18n(st, label[0] + ' · len na čítanie', label[1] + ' · read-only');
+        setI18n(st, label[0] + ', len na čítanie', label[1] + ', read-only');
         row.appendChild(st);
         var times = document.createElement('span');
         times.className = 'members-times';
         setI18n(times,
-          'Prijatá: ' + memberDay(m.accepted_at) + ' · Platí do: ' + memberDay(m.access_expires_at) +
-            ' · Naposledy: ' + memberDay(m.last_used_at) +
-            ' · AI asistent: ' + (m.allow_ai_connector ? 'povolený' : 'nie'),
-          'Accepted: ' + memberDay(m.accepted_at) + ' · Valid until: ' + memberDay(m.access_expires_at) +
-            ' · Last used: ' + memberDay(m.last_used_at) +
-            ' · AI assistant: ' + (m.allow_ai_connector ? 'allowed' : 'no'));
+          'Prijatá: ' + memberDay(m.accepted_at) + ', Platí do: ' + memberDay(m.access_expires_at) +
+            ', Naposledy: ' + memberDay(m.last_used_at) +
+            ', AI asistent: ' + (m.allow_ai_connector ? 'povolený' : 'nie'),
+          'Accepted: ' + memberDay(m.accepted_at) + ', Valid until: ' + memberDay(m.access_expires_at) +
+            ', Last used: ' + memberDay(m.last_used_at) +
+            ', AI assistant: ' + (m.allow_ai_connector ? 'allowed' : 'no'));
         row.appendChild(times);
         var actions = document.createElement('span');
         actions.className = 'members-actions';
@@ -2967,7 +2978,7 @@
           revokeBtn.type = 'button';
           revokeBtn.className = 'copy-btn';
           revokeBtn.setAttribute('data-action', 'revokeMember|' + String(m.id) + '|@this');
-          setI18n(revokeBtn, 'Zrušiť prístup', 'Revoke');
+          setI18n(revokeBtn, 'Zrušiť prístup', 'Remove access');
           actions.appendChild(revokeBtn);
         }
         row.appendChild(actions);
@@ -3101,7 +3112,7 @@
         setTimeout(function () {
           if (membersArmed !== key) return;
           membersArmed = null;
-          if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Zrušiť prístup', 'Revoke'); }
+          if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Zrušiť prístup', 'Remove access'); }
         }, 6000);
         return;
       }
@@ -3151,8 +3162,8 @@
         row.appendChild(who);
         var st = document.createElement('span');
         st.className = 'members-state';
-        setI18n(st, 'Opatrovateľ ponúka prístup len na čítanie · do ' + memberDay(inv.expires_at),
-          'A caregiver offers read-only access · until ' + memberDay(inv.expires_at));
+        setI18n(st, 'Opatrovateľ ponúka prístup len na čítanie, do ' + memberDay(inv.expires_at),
+          'A caregiver offers read-only access, until ' + memberDay(inv.expires_at));
         row.appendChild(st);
         var actions = document.createElement('span');
         actions.className = 'members-actions';
@@ -3273,13 +3284,13 @@
         st.className = 'members-state';
         var label = LINK_STATUS_TEXT[l.status] || [String(l.status || ''), String(l.status || '')];
         var until = memberDay(l.expires_at);
-        setI18n(st, label[0] + ' · do ' + until, label[1] + ' · until ' + until);
+        setI18n(st, label[0] + ', do ' + until, label[1] + ', until ' + until);
         row.appendChild(st);
         var times = document.createElement('span');
         times.className = 'members-times';
         setI18n(times,
-          'Otvorený: ' + String(l.view_count || 0) + '× · Naposledy: ' + memberDay(l.last_used_at),
-          'Opened: ' + String(l.view_count || 0) + '× · Last: ' + memberDay(l.last_used_at));
+          'Otvorený: ' + String(l.view_count || 0) + '×, Naposledy: ' + memberDay(l.last_used_at),
+          'Opened: ' + String(l.view_count || 0) + '×, Last: ' + memberDay(l.last_used_at));
         row.appendChild(times);
         var actions = document.createElement('span');
         actions.className = 'members-actions';
@@ -3436,7 +3447,7 @@
       btn.type = 'button';
       btn.className = 'copy-btn';
       btn.setAttribute('data-action', action + '|' + String(id) + '|@this');
-      setI18n(btn, 'Zrušiť', 'Revoke');
+      setI18n(btn, 'Zrušiť prístup', 'Remove access');
       return btn;
     }
 
@@ -3460,19 +3471,19 @@
         row.className = 'members-row';
         var name = document.createElement('span');
         name.className = 'members-email-cell';
-        setI18n(name, (k.label || '–') + ' · ' + String(k.key_id || ''), demoEn(k.label || '–') + ' · ' + String(k.key_id || ''));
+        setI18n(name, (k.label || '–') + ', ' + String(k.key_id || ''), demoEn(k.label || '–') + ', ' + String(k.key_id || ''));
         row.appendChild(name);
         var st = document.createElement('span');
         st.className = 'members-state';
         var label = KEY_STATUS_TEXT[k.status] || [String(k.status || ''), String(k.status || '')];
         var until = memberDay(k.expires_at);
-        setI18n(st, label[0] + ' · len na čítanie · do ' + until, label[1] + ' · read-only · until ' + until);
+        setI18n(st, label[0] + ', len na čítanie, do ' + until, label[1] + ', read-only, until ' + until);
         row.appendChild(st);
         var times = document.createElement('span');
         times.className = 'members-times';
         setI18n(times,
-          'Vytvorený: ' + memberDay(k.created_at) + ' · Naposledy: ' + memberDay(k.last_used_at),
-          'Created: ' + memberDay(k.created_at) + ' · Last used: ' + memberDay(k.last_used_at));
+          'Vytvorený: ' + memberDay(k.created_at) + ', Naposledy: ' + memberDay(k.last_used_at),
+          'Created: ' + memberDay(k.created_at) + ', Last used: ' + memberDay(k.last_used_at));
         row.appendChild(times);
         var actions = document.createElement('span');
         actions.className = 'members-actions';
@@ -3493,8 +3504,8 @@
           var st = document.createElement('span');
           st.className = 'members-state';
           var lab = KEY_STATUS_TEXT[t.status] || [String(t.status || ''), String(t.status || '')];
-          setI18n(st, lab[0] + ' · bez platnosti · vytvorený ' + memberDay(t.created_at),
-            lab[1] + ' · no expiry · created ' + memberDay(t.created_at));
+          setI18n(st, lab[0] + ', bez platnosti, vytvorený ' + memberDay(t.created_at),
+            lab[1] + ', no expiry, created ' + memberDay(t.created_at));
           row.appendChild(st);
           var actions = document.createElement('span');
           actions.className = 'members-actions';
@@ -3578,7 +3589,7 @@
         setTimeout(function () {
           if (keysArmed !== armKey) return;
           keysArmed = null;
-          if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Zrušiť', 'Revoke'); }
+          if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Zrušiť prístup', 'Remove access'); }
         }, 6000);
         return;
       }
@@ -3647,7 +3658,7 @@
     // The revoke button keeps one width in both states (CSS min-width), so a
     // second click aimed where the first one landed still hits it; a re-render
     // while armed (the page refresh) keeps the armed state on the new button.
-    var ASSISTANT_REVOKE_REST = ['Odpojiť', 'Revoke'];
+    var ASSISTANT_REVOKE_REST = ['Zrušiť prístup', 'Remove access'];
     var ASSISTANT_REVOKE_ARMED = ['Kliknite znova', 'Click again'];
     var ASSISTANT_ARM_MS = 6000;  // the same window as every other armed button
 
@@ -3706,8 +3717,8 @@
       if (!grants.length) {
         var empty = document.createElement('p');
         empty.className = 'members-empty';
-        setI18n(empty, 'Žiadny asistent nie je pripojený. Pripojíte ho tlačidlom „Pripojiť AI“.',
-          'No assistant is connected. Connect one with the “Connect AI” button.');
+        setI18n(empty, 'Žiadny asistent nie je pripojený. Pripojíte ho tlačidlom „Pripojiť AI asistenta“.',
+          'No assistant is connected. Connect one with the "Connect AI assistant" button.');
         list.appendChild(empty);
       }
       grants.forEach(function (g) {
@@ -3734,8 +3745,8 @@
         var when = assistantWhen(g.connected_at);
         var used = assistantLastUsed(g);
         setI18n(times,
-          'Pripojený: ' + when + ' · Naposledy použitý: ' + used[0],
-          'Connected: ' + when + ' · Last used: ' + used[1]);
+          'Pripojený: ' + when + ', Naposledy použitý: ' + used[0],
+          'Connected: ' + when + ', Last used: ' + used[1]);
         row.appendChild(times);
         var actions = document.createElement('span');
         actions.className = 'members-actions';
@@ -3809,7 +3820,7 @@
       for (var i = 0; i < btns.length; i++) {
         if (btns[i].getAttribute('data-arm-key') !== armKey) continue;
         btns[i].classList.remove('armed');
-        if (armKey === 'all') setI18n(btns[i], 'Odpojiť všetkých', 'Sign out all assistants');
+        if (armKey === 'all') setI18n(btns[i], 'Zrušiť prístup všetkým', 'Remove access for all');
         else setI18n(btns[i], restSk || ASSISTANT_REVOKE_REST[0], restEn || ASSISTANT_REVOKE_REST[1]);
       }
     }
@@ -3838,7 +3849,7 @@
       if (isAdminMode || isSharedMode) return;
       if (!armAssistants('all', btn,
         'Kliknite znova', 'Click again',
-        'Odpojiť všetkých', 'Sign out all assistants')) return;
+        'Zrušiť prístup všetkým', 'Remove access for all')) return;
       if (btn) { btn.classList.remove('armed'); btn.disabled = true; }
       assistantsStatus('', '');
       try {
@@ -3850,7 +3861,7 @@
       } catch (e) {
         assistantsError('');
       } finally {
-        if (btn) { btn.disabled = false; setI18n(btn, 'Odpojiť všetkých', 'Sign out all assistants'); }
+        if (btn) { btn.disabled = false; setI18n(btn, 'Zrušiť prístup všetkým', 'Remove access for all'); }
       }
     }
 
@@ -3907,7 +3918,7 @@
       conflict: ['Položka sa medzitým zmenila. Zoznam je obnovený.', 'The item changed meanwhile. The list is refreshed.'],
       already_decided: ['O tejto položke už je rozhodnuté.', 'This item is already decided.'],
       not_found: ['Táto položka už nečaká na potvrdenie.', 'This item is no longer waiting.'],
-      read_only: ['Tento záznam je pre vás len na čítanie.', 'This record is read-only for you.'],
+      read_only: ['Túto zmenu môže urobiť len opatrovateľ pacienta.', 'Only the patient\'s caregiver can make this change.'],
       unit_missing: ['Zadajte jednotku, ktorú pozná slovník (napr. g/L).', 'Enter a unit the vocabulary knows (e.g. g/L).'],
       implausible_value: ['Táto hodnota nie je pre tento údaj možná.', 'This value is not possible for this item.'],
       several_values: ['Zadajte jedno číslo.', 'Enter one number.'],
@@ -4054,15 +4065,15 @@
         value.className = 'members-state hf-value';
         var v = hfValueText(it.value_num, it.unit, it.value_comparator, it.value_text);
         var when = it.date ? String(it.date).slice(0, 10) : '–';
-        setI18n(value, v + ' · ' + when, v + ' · ' + when);
+        setI18n(value, v + ', ' + when, v + ', ' + when);
         row.appendChild(value);
         var src = document.createElement('span');
         src.className = 'members-times';
         var client = HF_CLIENT_TEXT[it.client_kind] || HF_CLIENT_TEXT.other;
         var day = memberDay(it.saved_day);
         setI18n(src,
-          kind[0] + ' · povedané v rozhovore, neoverené · uložil ' + client[0] + ' ' + day,
-          kind[1] + ' · said in a conversation, not verified · saved by ' + client[1] + ' ' + day);
+          kind[0] + ', povedané v rozhovore, neoverené, uložil ' + client[0] + ' ' + day,
+          kind[1] + ', said in a conversation, not verified, saved by ' + client[1] + ' ' + day);
         row.appendChild(src);
         (it.flags || []).forEach(function (f) {
           var t = HF_FLAG_TEXT[f];
@@ -4174,11 +4185,11 @@
           : (HF_KIND_TEXT[it.kind] || [it.kind || '', it.kind || '']));
       var a = HF_ACTION_TEXT[action] || [action, action];
       var said = hfValueText(it.value_num, it.unit, it.value_comparator, it.value_text) +
-        ' · ' + (it.date ? String(it.date).slice(0, 10) : '–');
+        ', ' + (it.date ? String(it.date).slice(0, 10) : '–');
       if (action === 'correct' && corrections) {
         var v = corrections.value ? corrections.value + (corrections.unit ? ' ' + corrections.unit : '') : '';
         var d = corrections.date || '';
-        var what = [v, d].filter(function (x) { return x; }).join(' · ');
+        var what = [v, d].filter(function (x) { return x; }).join(', ');
         return [name[0] + ' (' + said + '): ' + a[0] + ' ' + what,
                 name[1] + ' (' + said + '): ' + a[1] + ' ' + what];
       }
@@ -4749,7 +4760,7 @@
       if (item.reason === 'unknown_sender') {
         var note = document.createElement('span');
         note.className = 'quarantine-unverified section-meta';
-        setI18n(note, ' · adresa neoverená', ' · address not verified');
+        setI18n(note, ', adresa neoverená', ', address not verified');
         nodes.push(note);
       }
       return nodes;
@@ -4868,8 +4879,8 @@
       var count = document.createElement('span');
       count.className = 'section-meta';
       var nFiles = files.length;
-      setI18n(count, nFiles + (nFiles === 1 ? ' súbor' : (nFiles < 5 ? ' súbory' : ' súborov')) + ' · ' + quarantineTypes(item) + ' · ' + quarantineSize(item.total_bytes),
-        nFiles + (nFiles === 1 ? ' file' : ' files') + ' · ' + quarantineTypes(item) + ' · ' + quarantineSize(item.total_bytes));
+      setI18n(count, nFiles + (nFiles === 1 ? ' súbor' : (nFiles < 5 ? ' súbory' : ' súborov')) + ', ' + quarantineTypes(item) + ', ' + quarantineSize(item.total_bytes),
+        nFiles + (nFiles === 1 ? ' file' : ' files') + ', ' + quarantineTypes(item) + ', ' + quarantineSize(item.total_bytes));
       meta.appendChild(count);
       if (trash) {
         var days = Number(item.days_left) || 0;
@@ -4877,7 +4888,7 @@
         state.className = 'section-meta';
         var stateSk = item.state === 'expired' ? 'vypršalo' : 'odmietnuté';
         var stateEn = item.state === 'expired' ? 'expired' : 'rejected';
-        setI18n(state, stateSk + ' · zostáva ' + days + ' d', stateEn + ' · ' + days + ' days left');
+        setI18n(state, stateSk + ', zostáva ' + days + ' d', stateEn + ', ' + days + ' days left');
         meta.appendChild(state);
       }
       body.appendChild(meta);
@@ -4886,7 +4897,7 @@
       ul.className = 'quarantine-files';
       files.forEach(function (f) {
         var fl = document.createElement('li');
-        fl.textContent = (f.name || '?') + ' · ' + (f.type || '?') + ' · ' + quarantineSize(f.size);
+        fl.textContent = (f.name || '?') + ', ' + (f.type || '?') + ', ' + quarantineSize(f.size);
         ul.appendChild(fl);
       });
       body.appendChild(ul);
@@ -4983,7 +4994,7 @@
       quarantineSenderNodes(item).forEach(function (n) { meta.appendChild(n); });
       var info = document.createElement('span');
       info.className = 'ql-date';
-      info.textContent = (f.type || '?') + ' · ' + quarantineSize(f.size) + ' · ' + quarantineWhen(item);
+      info.textContent = (f.type || '?') + ', ' + quarantineSize(f.size) + ', ' + quarantineWhen(item);
       meta.appendChild(info);
       var flat = qFlatFiles();
       var idx = -1;
@@ -5014,7 +5025,7 @@
       ul.className = 'quarantine-files';
       (item.files || []).forEach(function (other) {
         var li = document.createElement('li');
-        li.textContent = (other.name || '?') + ' · ' + (other.type || '?') + ' · ' + quarantineSize(other.size);
+        li.textContent = (other.name || '?') + ', ' + (other.type || '?') + ', ' + quarantineSize(other.size);
         ul.appendChild(li);
       });
       panel.appendChild(ul);
@@ -5299,14 +5310,6 @@
       return li;
     }
 
-    function comingSoonRow(kind, nameSk, nameEn) {
-      var li = sourceRow(kind, nameSk, nameEn, 'progress', 'Pripravujeme', 'Coming soon');
-      sourceDetail(li,
-        'Tento zdroj ešte nie je zapnutý. Keď ho spustíme, pred pripojením vás požiadame o samostatný súhlas.',
-        'This source is not switched on yet. When we start it, we will ask for your separate consent before connecting.');
-      return li;
-    }
-
     function gmailSourceRow() {
       var g = sourcesData.gmail || { status: 0, data: null };
       var code = (g.data && g.data.error) || '';
@@ -5331,8 +5334,8 @@
         var n = Number(imp.messages_imported || 0), f = Number(imp.files_filed || 0);
         var when = imp.last_ok_at ? fmtDateTime(imp.last_ok_at) : null;
         sourceDetail(li,
-          (when ? 'Naposledy načítané ' + when : 'Prvé načítanie ešte prebieha') + ' · e-mailov: ' + n + ', uložených príloh: ' + f,
-          (when ? 'Last read ' + when : 'The first read is still running') + ' · e-mails: ' + n + ', attachments filed: ' + f);
+          (when ? 'Naposledy načítané ' + when : 'Prvé načítanie ešte prebieha') + ', e-mailov: ' + n + ', uložených príloh: ' + f,
+          (when ? 'Last read ' + when : 'The first read is still running') + ', e-mails: ' + n + ', attachments filed: ' + f);
       }
       if (!labels.length) {
         sourceDetail(li,
@@ -5387,8 +5390,8 @@
         var last = null;
         chosen.forEach(function (r) { if (r.last_sync_at && (!last || r.last_sync_at > last)) last = r.last_sync_at; });
         sourceDetail(li,
-          'Vybrané kalendáre: ' + chosen.length + ' · ' + (last ? 'naposledy načítané ' + fmtDateTime(last) : 'prvé načítanie ešte prebieha'),
-          'Chosen calendars: ' + chosen.length + ' · ' + (last ? 'last read ' + fmtDateTime(last) : 'the first read is still running'));
+          'Vybrané kalendáre: ' + chosen.length + ', ' + (last ? 'naposledy načítané ' + fmtDateTime(last) : 'prvé načítanie ešte prebieha'),
+          'Chosen calendars: ' + chosen.length + ', ' + (last ? 'last read ' + fmtDateTime(last) : 'the first read is still running'));
       }
       var missing = (d.chosen_not_listed || []).length;
       if (missing) {
@@ -5428,13 +5431,21 @@
       if (!card || !list || !sourcesData) return;
       clearEl(list);
       list.appendChild(driveSourceRow());
+      // #1645 U-042: while GMAIL_CALENDAR_ENABLED is off there is no Gmail or
+      // Calendar row at all (a switched-off feature is not something to connect)
+      var lead = document.getElementById('sources-lead');
+      var stopNote = document.getElementById('sources-stop-note');
       if (sourcesData.enabled) {
         list.appendChild(gmailSourceRow());
         list.appendChild(calendarSourceRow());
-      } else {
-        list.appendChild(comingSoonRow('gmail', 'Gmail', 'Gmail'));
-        list.appendChild(comingSoonRow('calendar', 'Kalendár Google', 'Google Calendar'));
+        if (lead) setI18n(lead,
+          'Odkiaľ Zdravomat berie vaše dokumenty a návštevy. Gmail a Kalendár Google čítame len v rozsahu, ktorý si tu vyberiete, a všetko spracúvame na našom serveri bez cloudovej AI.',
+          'Where Oncofiles takes your documents and visits from. Gmail and Google Calendar are read only as far as you choose here, and everything is processed on our server without a cloud AI.');
+      } else if (lead) {
+        setI18n(lead, 'Odkiaľ Zdravomat berie vaše dokumenty. Všetko spracúvame na našom serveri bez cloudovej AI.',
+          'Where Oncofiles takes your documents from. Everything is processed on our server without a cloud AI.');
       }
+      if (stopNote) stopNote.hidden = !sourcesData.enabled;
       card.hidden = false;
     }
 
@@ -5609,8 +5620,8 @@
         'Pick one way: connect a Google Drive folder, send documents by e-mail to your private address, or upload them here.'],
       first_ready: ['Dokumenty čítame na našom serveri lokálnym modelom; jedna strana trvá niekoľko minút. Medzitým si môžete pripojiť AI.',
         'We read your documents on our own server with a local model; one page takes a few minutes. Meanwhile you can connect your AI.'],
-      ai_connected: ['Claude.ai sa pripája prihlásením cez Google, bez tokenu. Návod krok za krokom je v okne Pripojiť AI.',
-        'Claude.ai connects by signing in with Google, no token needed. The step-by-step guide is in the Connect AI window.'],
+      ai_connected: ['Claude.ai sa pripája prihlásením cez Google, bez tokenu. Návod krok za krokom je v okne Pripojiť AI asistenta.',
+        'Claude.ai connects by signing in with Google, no token needed. The step-by-step guide is in the Connect AI assistant window.'],
       first_question: ['V Claude sa opýtajte napríklad: „Aké boli moje posledné odbery krvi?“ Pri odpovedi uvidíte, z ktorej správy a strany je.',
         'In Claude ask, for example: “What were my latest blood results?” The answer shows the report and the page it comes from.']
     };
@@ -5713,7 +5724,7 @@
         }
         out.push(onboardingButton('Nahrať súbory', 'Upload files', 'onboardingUpload', isNext && !!step.drive_connected));
       } else if (step.code === 'ai_connected') {
-        out.push(onboardingButton('Pripojiť AI', 'Connect AI', 'showShareModal', isNext));
+        out.push(onboardingButton('Pripojiť AI asistenta', 'Connect AI assistant', 'showShareModal', isNext));
       } else if (step.code === 'first_question' && (chatEnabled || DEMO)) {
         out.push(onboardingButton('Opýtať sa v chate', 'Ask in the chat', 'onboardingAsk', isNext));
       }
@@ -6110,10 +6121,10 @@
         var meta = document.createElement('div');
         meta.className = 'curated-ops-meta';
         setI18n(meta,
-          (p.slug || '') + ' · ' + (p.patient_type || '') + (p.trial ? ' · skúšobný' : '') +
-            ' · od ' + String(p.created_at || '').slice(0, 10),
-          (p.slug || '') + ' · ' + (p.patient_type || '') + (p.trial ? ' · trial' : '') +
-            ' · since ' + String(p.created_at || '').slice(0, 10));
+          (p.slug || '') + ', ' + (p.patient_type || '') + (p.trial ? ', skúšobný' : '') +
+            ', od ' + String(p.created_at || '').slice(0, 10),
+          (p.slug || '') + ', ' + (p.patient_type || '') + (p.trial ? ', trial' : '') +
+            ', since ' + String(p.created_at || '').slice(0, 10));
         who.appendChild(meta);
         row.appendChild(who);
         // inline bars: one per ISO week, height = active days of 7
@@ -6132,7 +6143,7 @@
         barsTd.appendChild(bars);
         var barsText = document.createElement('span');
         barsText.className = 'curated-ops-meta';
-        barsText.textContent = days.join(' · ');
+        barsText.textContent = days.join(', ');
         barsTd.appendChild(barsText);
         row.appendChild(barsTd);
         var mcp = adoptionPairs(p.mcp_by_client, ADOPTION_CLIENTS);
@@ -6445,7 +6456,7 @@
         if (isAdmin && adminPatients.length > 0) {
           var sep = document.createElement('option');
           sep.disabled = true;
-          sep.textContent = dashLang === 'sk' ? '── Admin (len na čítanie) ──' : '── Admin (read-only) ──';
+          sep.textContent = dashLang === 'sk' ? '── Pacienti iných opatrovateľov ──' : '── Other caregivers\' patients ──';
           select.appendChild(sep);
           adminPatients.forEach(function(p) {
             var opt = document.createElement('option');
@@ -6650,7 +6661,7 @@
           var text = String(gene);
           if (f.classification) text += ' (' + String(f.classification) + ')';
           if (f.variant) text += ' ' + String(f.variant);
-          if (f.test_lab) text += ' · ' + String(f.test_lab);
+          if (f.test_lab) text += ', ' + String(f.test_lab);
           strong.textContent = text;
           span.appendChild(strong);
           list.appendChild(span);
@@ -6820,16 +6831,24 @@
       }
     }
 
+    function setIntegrationPanel(open) {
+      var p = document.getElementById('integration-popover');
+      if (!p) return;
+      p.style.display = open ? 'block' : 'none';
+      document.querySelectorAll('#svc-badges .svc-badge').forEach(function (b) {
+        b.setAttribute('aria-expanded', open ? 'true' : 'false');
+      });
+    }
     function toggleIntegrationPanel() {
       var p = document.getElementById('integration-popover');
       if (!p) return;
-      p.style.display = p.style.display === 'block' ? 'none' : 'block';
+      setIntegrationPanel(p.style.display !== 'block');
     }
     // Close popover on outside click
     document.addEventListener('click', function(e) {
       var p = document.getElementById('integration-popover');
       if (p && p.style.display === 'block' && !e.target.closest('#svc-badges')) {
-        p.style.display = 'none';
+        setIntegrationPanel(false);
       }
     });
 
@@ -7101,7 +7120,7 @@
         var resp = await doCreate();
         // Auto-retry once on transient server errors (503/500).
         if (resp.status === 503 || resp.status === 500) {
-          btn.textContent = dashLang === 'sk' ? 'Pripájam databázu… skúšam znova' : 'Reconnecting database… retrying';
+          btn.textContent = dashLang === 'sk' ? 'Skúšam to znova' : 'Trying again';
           await new Promise(function (r) { setTimeout(r, 3500); });
           resp = await doCreate();
         }
@@ -7113,9 +7132,8 @@
           return;
         }
         if (resp.status === 409) {
-          errEl.textContent = dashLang === 'sk'
-            ? 'Tento pacient už existuje. Zvoľte iné ID.'
-            : 'This patient already exists — pick a different ID.';
+          wizSetBi(errEl, 'Tento pacient už existuje. Zvoľte iné ID.',
+            'This patient already exists. Choose a different ID.');
           errEl.style.display = 'block';
           btn.disabled = false;
           wizardResetCreateBtn(btn);
@@ -7130,7 +7148,7 @@
           return;
         }
         if (resp.status === 400 && data.error_sk && data.error_en) {
-          // Consent refusal (#857): bilingual message from the server.
+          // Every refusal carries both texts (#857 consent, #1645 U-073 fields).
           wizSetBi(errEl, data.error_sk, data.error_en);
           errEl.style.display = 'block';
           btn.disabled = false;
@@ -7138,17 +7156,16 @@
           return;
         }
         if (resp.status === 400) {
-          // Validation error (slug, patient type, birth date): show it as is.
-          errEl.textContent = data.error || 'Invalid input';
+          // #1645 U-073: never the server's English sentence
+          wizSetBi(errEl, 'Skontrolujte zadané údaje a skúste to znova.', 'Check the details and try again.');
           errEl.style.display = 'block';
           btn.disabled = false;
           wizardResetCreateBtn(btn);
           return;
         }
         if (!resp.ok) {
-          errEl.textContent = dashLang === 'sk'
-            ? 'Databáza je krátko nedostupná, prosím skúste znova o ~30s. (' + (data.error || resp.status) + ')'
-            : 'Database briefly unavailable, please try again in ~30s. (' + (data.error || resp.status) + ')';
+          wizSetBi(errEl, 'Pacienta sa nepodarilo vytvoriť. Skúste to o minútu znova.',
+            'The patient could not be created. Try again in a minute.');
           errEl.style.display = 'block';
           btn.disabled = false;
           wizardResetCreateBtn(btn);
@@ -7165,7 +7182,7 @@
         setWizardContextWarning(data.context_saved === false);
         wizardGoToStep(2);
       } catch (e) {
-        errEl.textContent = (dashLang === 'sk' ? 'Sieťová chyba: ' : 'Network error: ') + e.message;
+        wizSetBi(errEl, 'Spojenie zlyhalo. Skúste to o minútu znova.', 'The connection failed. Try again in a minute.');
         errEl.style.display = 'block';
       }
       btn.disabled = false;
@@ -7605,7 +7622,7 @@
           ' min. The first run is a preview (changes nothing), then up to ' + (p.docs_per_run || 5) + ' documents per run. ';
         // #865: what happens to a new institution/doctor follows CURATED_AUTO_VOCAB.
         if (p.auto_vocab) {
-          sk += 'Nového lekára alebo inštitúciu vytlačenú v dokumente Zdravomat sám doplní do README; nejasné prípady počkajú v 00-inbox na kontrolu.';
+          sk += 'Nového lekára alebo inštitúciu vytlačenú v dokumente Zdravomat sám doplní do README; nejasné prípady počkajú v 00-inbox na vaše potvrdenie.';
           en += 'A new doctor or institution printed in a document is added to the README automatically; unclear cases wait in 00-inbox for review.';
         } else {
           sk += 'Dokument s novým lekárom alebo inštitúciou, ktoré ešte nie sú v README, počká v 00-inbox na kontrolu; po doplnení do README ho zatriedi ďalší beh.';
@@ -7695,12 +7712,12 @@
       if (!run) return ['Zatiaľ žiadny beh.', 'No run yet.'];
       var when = coWhen(run.finished_at || run.started_at);
       var trig = run.trigger ? ' (' + run.trigger + ')' : '';
-      var msg = run.message ? ' · ' + run.message : '';
+      var msg = run.message ? ', ' + run.message : '';
       return [
         'Posledný beh: ' + (run.dry_run ? 'náhľad' : 'naostro') + trig + ', ' + when[0] + ' — ' + run.status +
-          ' · dokumenty ' + run.documents + ' (zaradené ' + run.filed + ', na kontrolu ' + run.review + ', nespracované ' + run.not_processed + ')' + msg,
+          ', dokumenty ' + run.documents + ' (zaradené ' + run.filed + ', na kontrolu ' + run.review + ', nespracované ' + run.not_processed + ')' + msg,
         'Last run: ' + (run.dry_run ? 'preview' : 'real') + trig + ', ' + when[1] + ' — ' + run.status +
-          ' · documents ' + run.documents + ' (filed ' + run.filed + ', for review ' + run.review + ', not processed ' + run.not_processed + ')' + msg
+          ', documents ' + run.documents + ' (filed ' + run.filed + ', for review ' + run.review + ', not processed ' + run.not_processed + ')' + msg
       ];
     }
 
@@ -7734,8 +7751,8 @@
         var card = coEl('div', null, 'curated-ops-card');
         card.appendChild(coEl('h3', p.name + ' (' + p.slug + ', ' + p.patient_type + ')'));
         card.appendChild(coBilingual('div',
-          'Priečinok: ' + (p.folder_name || '—') + (p.drive_connected ? '' : ' · Drive nepripojený'),
-          'Folder: ' + (p.folder_name || '—') + (p.drive_connected ? '' : ' · Drive not connected'), 'curated-ops-meta'));
+          'Priečinok: ' + (p.folder_name || '—') + (p.drive_connected ? '' : ', Drive nepripojený'),
+          'Folder: ' + (p.folder_name || '—') + (p.drive_connected ? '' : ', Drive not connected'), 'curated-ops-meta'));
         var runLine = p.running
           ? ['Práve beží: ' + (p.running.dry_run ? 'náhľad' : 'naostro') + ' (' + (p.running.trigger || '') + ')',
              'Running now: ' + (p.running.dry_run ? 'preview' : 'real') + ' (' + (p.running.trigger || '') + ')']
@@ -7886,7 +7903,7 @@
       blank.value = '';
       sel.appendChild(blank);
       (res.data.patients || []).forEach(function (p) {
-        var o = coEl('option', p.name + ' (' + p.slug + ')' + (p.drive_connected ? '' : ' · Drive ✗'));
+        var o = coEl('option', p.name + ' (' + p.slug + ')' + (p.drive_connected ? '' : ', Drive ✗'));
         o.value = p.slug || p.patient_id;
         sel.appendChild(o);
       });
@@ -8131,7 +8148,7 @@
       if (tokenEl && wizardBearerToken) {
         wizSetPlain(tokenEl, wizardBearerToken);  // no data-sk/en: applyDashLang must not overwrite it
       } else if (tokenEl) {
-        wizSetBi(tokenEl, '(vygenerujte cez tlačidlo Pripojiť AI)', '(generate via the Connect AI button)');
+        wizSetBi(tokenEl, '(vygenerujte cez tlačidlo Pripojiť AI asistenta)', '(generate via the Connect AI assistant button)');
       }
     }
 
@@ -8191,6 +8208,12 @@
       applyMcpUrl();
       updateShareInstructions('');
       renderShareConnected();  // #1172: "Connected ✓ (Claude.ai, 4. 12.)" per client
+      // #1645 U-002: ChatGPT is "coming soon"; name the chat only when it is on
+      var withChat = chatEnabled || DEMO;
+      var soon = document.getElementById('share-chatgpt-soon');
+      var soonChat = document.getElementById('share-chatgpt-soon-chat');
+      if (soon) soon.hidden = withChat;
+      if (soonChat) soonChat.hidden = !withChat;
       document.getElementById('share-overlay').classList.add('active');
     }
 
@@ -8425,28 +8448,39 @@
       return h ? h + ':' + String(m).padStart(2, '0') + ':' + r : m + ':' + r;
     }
 
-    // Source chip: label · date · where in the source. A page is "s. N" / "p. N"
-    // (as the chat citation chips); a recording time is "čas m:ss" / "at m:ss".
+    var EXERCISE_MONTHS_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    // [sk, en] of an ISO day ("11. 2. 2027" / "11 Feb 2027"), else null
+    function exerciseDay(value) {
+      var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value == null ? '' : value));
+      if (!m) return null;
+      var d = Number(m[3]), mo = Number(m[2]);
+      return [d + '. ' + mo + '. ' + m[1], d + ' ' + EXERCISE_MONTHS_EN[mo - 1] + ' ' + m[1]];
+    }
+
+    // #1645 U-125: the source as a text link: label, date, where in the source.
+    // A page is "strana N" / "page N"; a recording time is "čas m:ss" / "at m:ss".
     function exerciseSourceChip(ex) {
       var ref = ex.source_ref || {};
       if (!ref.document_id) return null;
       var label = ref.label || {};
-      var when = ref.date ? ' · ' + ref.date : '';
-      var atSk = '', atEn = '';
+      var labelSk = label.sk || 'Dokument';
+      labelSk = labelSk.charAt(0).toLowerCase() + labelSk.slice(1);
+      var day = exerciseDay(ref.date);
+      var sk = 'Zdroj: ' + labelSk + (day ? ', ' + day[0] : '');
+      var en = 'From: ' + (label.en || 'Document') + (day ? ', ' + day[1] : '');
       if (typeof ref.offset_s === 'number') {
         var clock = exerciseClock(ref.offset_s);
-        atSk = ' · čas ' + clock;
-        atEn = ' · at ' + clock;
+        sk += ', čas ' + clock;
+        en += ', at ' + clock;
       } else if (Number(ref.page) > 0) {
-        atSk = ' · s. ' + Number(ref.page);
-        atEn = ' · p. ' + Number(ref.page);
+        sk += ', strana ' + Number(ref.page);
+        en += ', page ' + Number(ref.page);
       }
       var chip = document.createElement('button');
       chip.type = 'button';
-      chip.className = 'copy-btn exercise-source';
+      chip.className = 'text-link exercise-source';
       chip.setAttribute('data-action', 'openExerciseSource|' + String(ref.document_id) + '|@this');
-      setI18n(chip, 'Zdroj: ' + (label.sk || 'Dokument') + when + atSk,
-        'Source: ' + (label.en || 'Document') + when + atEn);
+      setI18n(chip, sk, en);
       return chip;
     }
 
@@ -8485,15 +8519,15 @@
       var ref = link.source_ref || {};
       var id = link.document_id || ref.document_id;
       if (!id) return null;
-      var when = ref.date ? ' · ' + ref.date : '';
+      var day = exerciseDay(ref.date);
       var at = typeof link.offset_s === 'number' ? exerciseClock(link.offset_s) : '';
       var chip = document.createElement('button');
       chip.type = 'button';
-      chip.className = 'copy-btn exercise-source exercise-link-' + (link.is_confirmed ? 'confirmed' : 'proposed');
+      chip.className = 'text-link exercise-source exercise-link-' + (link.is_confirmed ? 'confirmed' : 'proposed');
       chip.setAttribute('data-action', 'openExerciseSource|' + String(id) + '|@this');
       setI18n(chip,
-        kindSk + when + (at ? ' · čas ' + at : '') + (link.is_confirmed ? '' : ' (návrh)'),
-        kindEn + when + (at ? ' · at ' + at : '') + (link.is_confirmed ? '' : ' (proposed)'));
+        kindSk + (day ? ', ' + day[0] : '') + (at ? ', čas ' + at : '') + (link.is_confirmed ? '' : ' (návrh)'),
+        kindEn + (day ? ', ' + day[1] : '') + (at ? ', at ' + at : '') + (link.is_confirmed ? '' : ' (proposed)'));
       return chip;
     }
 
@@ -8514,7 +8548,7 @@
         // #1353 v5: shown or dosed in the visit, but nobody said its name
         var unnamed = document.createElement('p');
         unnamed.className = 'exercise-meta';
-        setI18n(unnamed, 'Názov nebol vyslovený, toto je všeobecný návrh. Over ho s terapeutom.',
+        setI18n(unnamed, 'Názov nikto nevyslovil, toto je všeobecný návrh. Overte ho s terapeutom.',
           'Nobody said its name; this is a generic suggestion. Check it with the therapist.');
         li.appendChild(unnamed);
       }
@@ -8530,7 +8564,7 @@
       if (parts[0].length) {
         var dose = document.createElement('p');
         dose.className = 'exercise-dose';
-        setI18n(dose, parts[0].join(' · '), parts[1].join(' · '));
+        setI18n(dose, parts[0].join(', '), parts[1].join(', '));
         li.appendChild(dose);
       }
       var freq = ex.frequency || {};
@@ -8538,9 +8572,9 @@
         var fp = document.createElement('p');
         fp.className = 'exercise-frequency';
         var sk = [], en = [];
-        if (freq.per_week != null) { sk.push(exerciseNum(freq.per_week) + '× týždenne'); en.push(String(freq.per_week) + '× a week'); }
+        if (freq.per_week != null) { sk.push(exerciseNum(freq.per_week) + '-krát týždenne'); en.push(String(freq.per_week) + (Number(freq.per_week) === 1 ? ' time a week' : ' times a week')); }
         if (freq.text) { sk.push(freq.text); en.push(exerciseTwin(freq, 'text')); }
-        setI18n(fp, 'Frekvencia: ' + sk.join(' · '), 'Frequency: ' + en.join(' · '));
+        setI18n(fp, 'Frekvencia: ' + sk.join(', '), 'Frequency: ' + en.join(', '));
         li.appendChild(fp);
       }
       [['position', 'Poloha', 'Position'], ['equipment', 'Pomôcky', 'Equipment']].forEach(function (f) {
@@ -8575,13 +8609,13 @@
       if (exerciseSpeechSupported()) {
         var speaking = exerciseSpeaking === ex.id;
         var read = speaking ? exerciseButton('Zastaviť', 'Stop', 'speakExercise|' + String(ex.id) + '|@this')
-          : exerciseButton('Prečítať', 'Read aloud', 'speakExercise|' + String(ex.id) + '|@this');
+          : exerciseButton('Prečítať nahlas', 'Read aloud', 'speakExercise|' + String(ex.id) + '|@this');
         read.setAttribute('aria-pressed', speaking ? 'true' : 'false');
         actions.appendChild(read);
       }
       if (!isAdminMode) {
         if (ex.verification === 'unverified' || ex.verification === 'machine') {
-          actions.appendChild(exerciseButton('Potvrdiť', 'Confirm', 'confirmExercise|' + String(ex.id) + '|@this'));
+          actions.appendChild(exerciseButton('Potvrdiť cvik', 'Confirm exercise', 'confirmExercise|' + String(ex.id) + '|@this'));
         }
         actions.appendChild(exerciseButton('Upraviť', 'Edit', 'editExercise|' + String(ex.id)));
         if (exerciseVideoDocs().length) {
@@ -8697,53 +8731,60 @@
       return briefText('p', sk.replace('{n}', n), en.replace('{n}', n), 'brief-more');
     }
 
-    function briefMark(unverified, vlabel) {
+    // #1645 U-015: only an exception carries a mark: the unverified ring + word
+    // (a verified value is plain; its label is the link's tooltip)
+    function briefMark() {
       var wrap = document.createElement('span');
       wrap.className = 'brief-mark';
       var mark = document.createElement('span');
-      mark.className = unverified ? 'state-mark progress' : 'state-mark ready';
+      mark.className = 'state-mark progress';
       mark.setAttribute('aria-hidden', 'true');
       wrap.appendChild(mark);
-      var t = document.createElement('span');
-      if (unverified) setI18n(t, 'neoverené', 'unverified');
-      else setI18n(t, (vlabel && vlabel.sk) || 'overené', (vlabel && vlabel.en) || 'verified');
-      wrap.appendChild(t);
+      wrap.appendChild(setI18n(document.createElement('span'), 'neoverené', 'unverified'));
       return wrap;
     }
 
-    // a source chip (opens the document) plus its text twin for the print.
-    // mode 'doc': the document itself (date · label); 'compact': a short
-    // "Zdroj" chip next to a value whose date is already shown (full text in
-    // its aria-label, label + page in the print); default: the full source.
-    function briefSource(ref, mode) {
-      var frag = document.createDocumentFragment();
-      if (!ref || !(Number(ref.document_id) > 0)) return frag;
+    // units as on the landing page: "10^9/L" -> "×10⁹/L"
+    var BRIEF_SUP = { '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹', '-': '⁻' };
+    function briefUnit(unit) {
+      var u = String(unit == null ? '' : unit);
+      if (!/10\s*[\^*]\s*-?\d/.test(u)) return u;
+      return u.replace(/(?:[×x*]\s*)?10\s*[\^*]\s*(-?\d+)/g, function (_m, exp) {
+        return '×10' + exp.split('').map(function (c) { return BRIEF_SUP[c] || c; }).join('');
+      }).replace(/\/l\b/, '/L');
+    }
+
+    // [sk, en] of the source in words: "laboratórne výsledky 17. 3. 2027, s. 1"
+    function briefSourceWords(ref) {
       var label = ref.label || {};
       var day = briefDay(ref.date);
-      var pageSk = Number(ref.page) > 0 ? ' · s. ' + Number(ref.page) : '';
-      var pageEn = Number(ref.page) > 0 ? ' · p. ' + Number(ref.page) : '';
-      var sk = (label.sk || 'Dokument') + ', ' + day[0] + pageSk;
-      var en = (label.en || 'Document') + ', ' + day[1] + pageEn;
-      var chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = 'copy-btn brief-source';
-      chip.setAttribute('data-action', 'openBriefSource|' + String(Number(ref.document_id)) + '|@this');
-      var twinSk = '(' + sk + ')';
-      var twinEn = '(' + en + ')';
-      if (mode === 'doc') {
-        setI18n(chip, day[0] + ' · ' + (label.sk || 'Dokument'), day[1] + ' · ' + (label.en || 'Document'));
-        twinSk = ''; twinEn = '';
-      } else if (mode === 'compact') {
-        setI18n(chip, 'Zdroj', 'Source');
-        chip.setAttribute('aria-label', (dashLang === 'sk' ? 'Zdroj: ' + sk : 'Source: ' + en));
-        chip.setAttribute('title', dashLang === 'sk' ? sk : en);
-        twinSk = '(' + (label.sk || 'Dokument') + pageSk + ')';
-        twinEn = '(' + (label.en || 'Document') + pageEn + ')';
-      } else {
-        setI18n(chip, 'Zdroj: ' + sk, 'Source: ' + en);
-      }
-      frag.appendChild(chip);
-      if (twinSk) frag.appendChild(briefText('span', twinSk, twinEn, 'brief-source-text'));
+      var low = function (t) { return t ? t.charAt(0).toLowerCase() + t.slice(1) : t; };
+      var hasDay = day[0] !== '–';
+      var sk = low(label.sk || 'Dokument') + (hasDay ? ' ' + day[0] : '') + (Number(ref.page) > 0 ? ', s. ' + Number(ref.page) : '');
+      var en = low(label.en || 'Document') + (hasDay ? ' ' + day[1] : '') + (Number(ref.page) > 0 ? ', p. ' + Number(ref.page) : '');
+      return [sk, en];
+    }
+
+    // #1645 U-015: the value or date itself is the source link (a visible
+    // underline as the cue); the print keeps the source in words next to it
+    // `asText`: the link text already names the document (date, institution):
+    // no source words beside it in the print
+    function briefLink(ref, sk, en, vlabel, asText) {
+      var frag = document.createDocumentFragment();
+      var hasRef = ref && Number(ref.document_id) > 0;
+      if (!hasRef) { frag.appendChild(briefText('span', sk, en)); return frag; }
+      var words = briefSourceWords(ref);
+      var link = document.createElement('button');
+      link.type = 'button';
+      link.className = 'brief-link';
+      link.setAttribute('data-action', 'openBriefSource|' + String(Number(ref.document_id)) + '|@this');
+      setI18n(link, sk, en);
+      var tip = dashLang === 'sk' ? 'Zdroj: ' + words[0] : 'Source: ' + words[1];
+      if (vlabel && (vlabel.sk || vlabel.en)) tip += ' (' + (dashLang === 'sk' ? vlabel.sk : vlabel.en) + ')';
+      link.setAttribute('title', tip);
+      link.setAttribute('aria-label', (dashLang === 'sk' ? sk : en) + '. ' + tip);
+      frag.appendChild(link);
+      if (!asText) frag.appendChild(briefText('span', ' (' + words[0] + ')', ' (' + words[1] + ')', 'brief-source-text'));
       return frag;
     }
 
@@ -8764,27 +8805,30 @@
       if (src === 'argument') {
         return briefText('p', 'Od zvoleného dátumu: ' + start[0], 'Since the chosen date: ' + start[1], 'brief-window');
       }
-      return briefText('p', 'Posledných 90 dní (od ' + start[0] + '): návšteva sa v záznamoch nenašla',
-        'The last 90 days (since ' + start[1] + '): no visit found in the records', 'brief-window');
+      // #1645 U-057: a plain line, not an error
+      return briefText('p', 'Od ' + start[0] + ' (posledných 90 dní). Ak bola posledná kontrola inokedy, zmeňte dátum vyššie.',
+        'Since ' + start[1] + ' (the last 90 days). If your last visit was on another day, change the date above.', 'brief-window');
     }
 
+    // #1645 U-057: one line per category, each document a tappable "date, institution"
     function briefDocuments(data) {
       var nd = data.new_documents || {};
       var sec = briefSection('Nové dokumenty (' + (nd.count || 0) + ')', 'New documents (' + (nd.count || 0) + ')');
       if (!nd.count) { sec.appendChild(briefText('p', 'Žiadne nové dokumenty.', 'No new documents.', 'brief-empty')); return sec; }
       (nd.by_category || []).forEach(function (g) {
         var lab = g.label || {};
-        sec.appendChild(briefText('h4', (lab.sk || g.category) + ' (' + g.count + ')', (lab.en || g.category) + ' (' + g.count + ')'));
-        var ul = document.createElement('ul');
-        ul.className = 'brief-list';
-        (g.documents || []).forEach(function (doc) {
-          var li = document.createElement('li');
-          li.appendChild(briefSource(doc.source_ref, 'doc'));
-          ul.appendChild(li);
+        var line = document.createElement('p');
+        line.className = 'brief-doc-line';
+        line.appendChild(briefText('span', (lab.sk || g.category) + ': ', (lab.en || g.category) + ': ', 'brief-doc-cat'));
+        (g.documents || []).forEach(function (doc, i) {
+          if (i) line.appendChild(briefText('span', '; ', '; '));
+          var day = briefDay((doc.source_ref || {}).date || doc.date);
+          var inst = doc.institution || '';
+          var instEn = doc.institution_en || inst;
+          line.appendChild(briefLink(doc.source_ref, day[0] + (inst ? ', ' + inst : ''), day[1] + (instEn ? ', ' + instEn : ''), null, true));
         });
-        sec.appendChild(ul);
-        var more = briefMore(g.omitted, 'A ďalšie: {n}', 'And {n} more');
-        if (more) sec.appendChild(more);
+        if (g.omitted) line.appendChild(briefText('span', '; a ďalšie: ' + g.omitted, '; and ' + g.omitted + ' more'));
+        sec.appendChild(line);
       });
       return sec;
     }
@@ -8793,55 +8837,66 @@
       var span = document.createElement('span');
       span.className = 'brief-value';
       var num = briefNum(p.value);
-      var unit = p.unit ? ' ' + p.unit : '';
+      var unit = p.unit ? ' ' + briefUnit(p.unit) : '';
       var day = briefDay(p.at);
       var flagSk = '', flagEn = '';
       if (p.flag) {
         flagSk = ' [' + p.flag + (p.flag_source === 'generic' ? ', všeobecný rozsah' : '') + ']';
         flagEn = ' [' + p.flag + (p.flag_source === 'generic' ? ', generic range' : '') + ']';
       }
-      span.appendChild(briefText('span', num[0] + unit + flagSk + ' · ' + day[0], num[1] + unit + flagEn + ' · ' + day[1]));
-      span.appendChild(briefMark(p.unverified, p.verification_label || (p.source_ref || {}).verification_label));
-      span.appendChild(briefSource(p.source_ref, 'compact'));
+      var ref = p.source_ref || {};
+      span.appendChild(briefLink(ref, num[0] + unit + flagSk + ' (' + day[0] + ')', num[1] + unit + flagEn + ' (' + day[1] + ')',
+        p.verification_label || ref.verification_label));
+      if (p.unverified) span.appendChild(briefMark());
       return span;
     }
 
+    // #1645 U-015: one row per test: the latest value, the one before the
+    // visit, older values of the window behind "More values (N)"
     function briefLabs(data) {
       var lv = data.lab_values || {};
       var codes = lv.codes || [];
       var sec = briefSection('Laboratórne hodnoty', 'Lab values');
       if (!codes.length) { sec.appendChild(briefText('p', 'Žiadne nové laboratórne hodnoty.', 'No new lab values.', 'brief-empty')); return sec; }
-      var wrap = document.createElement('div');
-      wrap.className = 'brief-table-wrap';
       var table = document.createElement('table');
       table.className = 'brief-table';
       var head = document.createElement('tr');
       head.appendChild(briefText('th', 'Ukazovateľ', 'Test'));
-      head.appendChild(briefText('th', 'Od návštevy (najnovšie hore)', 'Since the visit (newest first)'));
-      head.appendChild(briefText('th', 'Predchádzajúca hodnota', 'Previous value'));
+      head.appendChild(briefText('th', 'Posledná hodnota', 'Latest value'));
+      head.appendChild(briefText('th', 'Predtým', 'Before'));
       var thead = document.createElement('thead');
       thead.appendChild(head);
       table.appendChild(thead);
       var tbody = document.createElement('tbody');
       codes.forEach(function (c) {
         var tr = document.createElement('tr');
-        tr.appendChild(briefText('td', c.name_sk || c.code, c.name_en || c.code));
+        tr.appendChild(briefText('th', c.name_sk || c.code, c.name_en || c.code));
         var now = document.createElement('td');
-        (c.values || []).forEach(function (p) { now.appendChild(briefValue(p)); });
-        var moreVals = briefMore(c.values_omitted, 'a ďalšie hodnoty: {n}', 'and {n} more values');
-        if (moreVals) now.appendChild(moreVals);
+        var values = c.values || [];
+        if (values.length) now.appendChild(briefValue(values[0]));
+        var older = values.slice(1);
+        var more = older.length + (Number(c.values_omitted) || 0);
+        if (more) {
+          var det = document.createElement('details');
+          det.className = 'brief-older';
+          det.appendChild(briefText('summary', 'Ďalšie hodnoty (' + more + ')', 'More values (' + more + ')'));
+          older.forEach(function (p) { det.appendChild(briefValue(p)); });
+          var rest = briefMore(c.values_omitted, 'A ďalšie: {n}', 'And {n} more');
+          if (rest) det.appendChild(rest);
+          now.appendChild(det);
+        }
         tr.appendChild(now);
         var prev = document.createElement('td');
+        prev.appendChild(briefText('span', 'predtým: ', 'previously: ', 'brief-cell-label'));
         if (c.previous) prev.appendChild(briefValue(c.previous));
-        else prev.textContent = '–';
+        else prev.appendChild(briefText('span', '–', '–'));
         tr.appendChild(prev);
         tbody.appendChild(tr);
       });
       table.appendChild(tbody);
-      wrap.appendChild(table);
-      sec.appendChild(wrap);
-      var more = briefMore(lv.omitted, 'Ďalšie ukazovatele: {n}', 'More tests: {n}');
-      if (more) sec.appendChild(more);
+      sec.appendChild(table);
+      var moreCodes = briefMore(lv.omitted, 'Ďalšie ukazovatele: {n}', 'More tests: {n}');
+      if (moreCodes) sec.appendChild(moreCodes);
       return sec;
     }
 
@@ -8855,12 +8910,14 @@
       items.forEach(function (it) {
         var li = document.createElement('li');
         var day = briefDay(it.at);
-        var box = document.createElement('div');
-        box.appendChild(briefText('strong', day[0] + (it.examination ? ' · ' + it.examination : ''), day[1] + (it.examination ? ' · ' + it.examination : '')));
-        box.appendChild(briefText('p', '„' + (it.conclusion || '') + '“', '“' + (it.conclusion_en || it.conclusion || '') + '”', 'brief-quote'));
-        li.appendChild(box);
-        li.appendChild(briefMark(it.unverified, it.verification_label || (it.source_ref || {}).verification_label));
-        li.appendChild(briefSource(it.source_ref));
+        // #1645 U-027: the examination name only when it is a printed string
+        var exam = typeof it.examination === 'string' ? it.examination : '';
+        var head = document.createElement('div');
+        head.appendChild(briefLink(it.source_ref, day[0] + (exam ? ', ' + exam : ''), day[1] + (exam ? ', ' + exam : ''),
+          it.verification_label || (it.source_ref || {}).verification_label));
+        if (it.unverified) head.appendChild(briefMark());
+        li.appendChild(head);
+        li.appendChild(briefText('p', '„' + (it.conclusion || '') + '“', '"' + (it.conclusion_en || it.conclusion || '') + '"', 'brief-quote'));
         ul.appendChild(li);
       });
       sec.appendChild(ul);
@@ -8883,10 +8940,9 @@
         var li = document.createElement('li');
         var day = briefDay(it.at);
         var what = it.title || it.value || it.detail || '';
-        li.appendChild(briefText('span', day[0] + (what ? ' · ' + what : '') + (it.location ? ' · ' + it.location : ''),
-          day[1] + (what ? ' · ' + what : '') + (it.location ? ' · ' + it.location : '')));
-        if (it.unverified) li.appendChild(briefMark(true));
-        li.appendChild(briefSource(it.source_ref));
+        var tail = (what ? ', ' + what : '') + (it.location ? ', ' + it.location : '');
+        li.appendChild(briefLink(it.source_ref, day[0] + tail, day[1] + tail));
+        if (it.unverified) li.appendChild(briefMark());
         ul.appendChild(li);
       });
       sec.appendChild(ul);
@@ -8898,12 +8954,15 @@
     function briefReview(data) {
       var nr = data.needs_review || {};
       if (!nr.count) return null;
-      var sec = briefSection('Čaká na kontrolu (' + nr.count + ')', 'Waiting for review (' + nr.count + ')');
+      var sec = briefSection('Vyžadujú pozornosť (' + nr.count + ')', 'Need attention (' + nr.count + ')');
       var ul = document.createElement('ul');
       ul.className = 'brief-list';
       (nr.items || []).forEach(function (it) {
         var li = document.createElement('li');
-        li.appendChild(briefSource(it.source_ref, 'doc'));
+        var ref = it.source_ref || {};
+        var label = ref.label || {};
+        var day = briefDay(ref.date);
+        li.appendChild(briefLink(ref, day[0] + ', ' + (label.sk || 'Dokument'), day[1] + ', ' + (label.en || 'Document'), null, true));
         ul.appendChild(li);
       });
       sec.appendChild(ul);
@@ -8926,9 +8985,10 @@
         });
         sec.appendChild(ol);
       }
+      // two writing lines, on paper only (#1645 U-057)
       var lines = document.createElement('div');
       lines.className = 'brief-blank-lines';
-      for (var i = 0; i < 4; i++) {
+      for (var i = 0; i < 2; i++) {
         var line = document.createElement('div');
         line.className = 'brief-blank';
         line.setAttribute('aria-hidden', 'true');
@@ -8938,18 +8998,36 @@
       return sec;
     }
 
+    // #1645 U-028: the printed page says whose it is, when and where it was made
+    function briefPrintHead(data) {
+      var p = chatCurrentPatient();
+      var name = p ? String(p.display_name || '') : '';
+      var nameEn = p ? String(p.display_name_en || name) : '';
+      var day = briefDay(data.today);
+      return briefText('p',
+        (name ? name + ', ' : '') + 'pripravené ' + day[0] + ' v Zdravomate z dokumentov pacienta',
+        (nameEn ? nameEn + ', ' : '') + 'prepared on ' + day[1] + ' in Oncofiles from the patient\'s documents',
+        'brief-print-head');
+    }
+
+    // #1645 U-016: a fixed line in the page language (the tool's note stays for MCP)
+    var BRIEF_NOTE = ['Len fakty zo záznamov, každý so zdrojom. Nič z toho nie je hodnotenie: hodnota stojí vedľa predchádzajúcej hodnoty toho istého ukazovateľa a príznaku laboratória. Hodnoty označené ako neoverené porovnajte so zdrojom.',
+      'Facts from the records only, each with its source. Nothing here is an assessment: each value stands next to the previous value of the same test and the lab\'s own flag. Values marked unverified should be checked against their source.'];
+
     function renderVisitBrief(data) {
       var body = document.getElementById('brief-body');
       var printBtn = document.getElementById('brief-print-btn');
       if (!body) return;
       briefData = data;
       clearEl(body);
+      body.appendChild(briefPrintHead(data));
       body.appendChild(briefWindowLine(data));
-      [briefDocuments, briefLabs, briefImaging, briefPlanned, briefReview, briefQuestions].forEach(function (fn) {
+      // #1645 U-057: values first, the documents after them
+      [briefLabs, briefImaging, briefPlanned, briefReview, briefDocuments, briefQuestions].forEach(function (fn) {
         var sec = fn(data);
         if (sec) body.appendChild(sec);
       });
-      body.appendChild(briefText('p', data.note_sk || '', data.note_sk || '', 'brief-note'));
+      body.appendChild(briefText('p', BRIEF_NOTE[0], BRIEF_NOTE[1], 'brief-note'));
       body.hidden = false;
       if (printBtn) printBtn.hidden = false;
     }
@@ -9099,8 +9177,8 @@
         var last = data.last_snapshot || {};
         var sk = 'Posledný import: ' + fmtDate(last.imported_at) + ' (správa z ' + fmtDate(last.captured_at) + ')';
         var en = 'Last import: ' + fmtDate(last.imported_at) + ' (report of ' + fmtDate(last.captured_at) + ')';
-        if (data.new_count) { sk += ' · nové: ' + data.new_count; en += ' · new: ' + data.new_count; }
-        if (data.changed_count) { sk += ' · zmenené: ' + data.changed_count; en += ' · changed: ' + data.changed_count; }
+        if (data.new_count) { sk += ', nové: ' + data.new_count; en += ', new: ' + data.new_count; }
+        if (data.changed_count) { sk += ', zmenené: ' + data.changed_count; en += ', changed: ' + data.changed_count; }
         setI18n(meta, sk, en);
       }
       var groups = {};
@@ -9216,7 +9294,7 @@
         var client = ARTIFACT_CLIENT_TEXT[a.client_kind] || ARTIFACT_CLIENT_TEXT.other;
         var day = fmtDate(a.last_version_at || a.updated_at);
         var v = String(a.version || 1);
-        setI18n(meta, client[0] + ' · verzia ' + v + ' · ' + day, client[1] + ' · version ' + v + ' · ' + day);
+        setI18n(meta, client[0] + ', verzia ' + v + ', ' + day, client[1] + ', version ' + v + ', ' + day);
         li.appendChild(meta);
         if (!isAdminMode && a.status === 'active') {
           var btn = document.createElement('button');
@@ -9284,6 +9362,64 @@
     /** The "In the exercise program" box of a transcript / video detail. */
     // #1137: the automatic extraction gave up on this document's values.
     // One plain line; the document itself stays stored and "Ready".
+    /** #1645 U-068: the one status line of a ready document. */
+    function buildReadyLine() {
+      var p = document.createElement('p');
+      p.className = 'detail-ready';
+      p.appendChild(stateMark('ready'));
+      p.appendChild(setI18n(document.createElement('span'),
+        'Pripravené: dokument je spracovaný a váš AI asistent v ňom vie hľadať.',
+        'Ready: the document is processed and your AI assistant can search it.'));
+      return p;
+    }
+
+    /** #1645 U-068: the values read from this document (name, value, unit,
+        flag, verification). Unverified values say so in a shape and a word;
+        a flag against a generic range says so too. */
+    function buildDocValues(data) {
+      var list = (data && data.values) || [];
+      if (!list.length) return null;
+      var box = document.createElement('section');
+      box.className = 'doc-values';
+      box.appendChild(setI18n(document.createElement('h4'), 'Hodnoty z tejto správy', 'Values in this report'));
+      var table = document.createElement('table');
+      table.className = 'doc-values-table';
+      var tbody = document.createElement('tbody');
+      list.forEach(function (v) {
+        var tr = document.createElement('tr');
+        var label = String(v.label || v.code || '');
+        tr.appendChild(setI18n(document.createElement('th'), label, v.label_en || label));
+        var num = v.value == null ? '' : String(v.value);
+        var numSk = typeof v.value === 'number' ? num.replace('.', ',') : num;
+        var unit = v.unit ? ' ' + briefUnit(v.unit) : '';
+        var flagSk = '', flagEn = '';
+        if (v.flag) {
+          flagSk = ' [' + v.flag + (v.flag_source === 'generic' ? ', všeobecný rozsah' : '') + ']';
+          flagEn = ' [' + v.flag + (v.flag_source === 'generic' ? ', generic range' : '') + ']';
+        }
+        tr.appendChild(setI18n(document.createElement('td'), numSk + unit + flagSk, num + unit + flagEn));
+        var state = document.createElement('td');
+        var unverified = v.verification === 'unverified';
+        var mark = document.createElement('span');
+        mark.className = 'state-mark ' + (unverified ? 'progress' : 'ready');
+        mark.setAttribute('aria-hidden', 'true');
+        state.appendChild(mark);
+        var vl = v.verification_label || {};
+        state.appendChild(setI18n(document.createElement('span'),
+          unverified ? 'neoverené' : (vl.sk || 'overené'), unverified ? 'unverified' : (vl.en || 'verified')));
+        tr.appendChild(state);
+        if (Number(v.page) > 0) {
+          tr.appendChild(setI18n(document.createElement('td'), 'strana ' + Number(v.page), 'page ' + Number(v.page)));
+        } else {
+          tr.appendChild(document.createElement('td'));
+        }
+        tbody.appendChild(tr);
+      });
+      table.appendChild(tbody);
+      box.appendChild(table);
+      return box;
+    }
+
     function buildValuesNote(data) {
       if (!data || data.values_state !== 'gave_up') return null;
       var p = document.createElement('p');
@@ -9307,11 +9443,11 @@
         (forged
           ? 'Súbor prišiel e-mailom, ktorý sa vydával za vašu adresu, ale nebol podpísaný vaším poskytovateľom pošty.'
           : 'Súbor prišiel e-mailom od neovereného odosielateľa.')
-          + ' Do záznamov ste ho pridali schválením v karanténe' + (day ? ' (' + day + ')' : '') + '.',
+          + ' Do záznamov ste ho pridali schválením v časti Čaká na vaše schválenie' + (day ? ' (' + day + ')' : '') + '.',
         (forged
           ? 'This file came by an e-mail that claimed your address but was not signed by your mail provider.'
           : 'This file came by e-mail from an unverified sender.')
-          + ' You added it by approving it in the quarantine' + (day ? ' (' + day + ')' : '') + '.');
+          + ' You added it by approving it under Waiting for your approval' + (day ? ' (' + day + ')' : '') + '.');
       return p;
     }
 
@@ -9331,8 +9467,8 @@
         b.type = 'button';
         b.className = 'copy-btn';
         b.setAttribute('data-action', 'showExercise|' + String(ex.id));
-        setI18n(b, (nm.sk || '') + (at ? ' · čas ' + at : '') + (ex.is_confirmed ? '' : ' (návrh)'),
-          (nm.en || nm.sk || '') + (at ? ' · at ' + at : '') + (ex.is_confirmed ? '' : ' (proposed)'));
+        setI18n(b, (nm.sk || '') + (at ? ', čas ' + at : '') + (ex.is_confirmed ? '' : ' (návrh)'),
+          (nm.en || nm.sk || '') + (at ? ', at ' + at : '') + (ex.is_confirmed ? '' : ' (proposed)'));
         box.appendChild(b);
       });
       return box;
@@ -9386,7 +9522,7 @@
         if (linked[String(d.id)]) return;
         var o = document.createElement('option');
         o.value = String(d.id);
-        o.textContent = (d.document_date || '') + ' · ' + String(d.filename || '').slice(0, 60);
+        o.textContent = (d.document_date || '') + ', ' + String(d.filename || '').slice(0, 60);
         sel.appendChild(o);
       });
       label.appendChild(sel);
@@ -9494,7 +9630,7 @@
         setTimeout(function () {
           if (exerciseArmed !== key) return;
           exerciseArmed = null;
-          if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Potvrdiť', 'Confirm'); }
+          if (btn) { btn.classList.remove('armed'); setI18n(btn, 'Potvrdiť cvik', 'Confirm exercise'); }
         }, 6000);
         return;
       }
@@ -9677,7 +9813,10 @@
       setConnectionState(anyOk ? 'ok' : 'offline');
       if (anyOk) updateLastRefreshed();
       if (errors.length) {
-        showError((dashLang === 'sk' ? 'Časť údajov sa nepodarilo načítať: ' : 'Some data could not be loaded: ') + errors.join('; '));
+        // #1645 U-073: plain words; the failing request is in the console only
+        console.warn('Dashboard refresh failed:', errors.join('; '));
+        showError(dashLang === 'sk' ? 'Časť údajov sa nepodarilo načítať. Skúsime to znova o minútu.'
+          : 'Some data could not be loaded. We will try again in a minute.');
       }
     }
 
@@ -9698,14 +9837,21 @@
 
       // Google service connection badges
       var gs = s.google_services || {};
+      // #1645 U-042: Gmail and Calendar exist only while their switch is on
+      var gcOn = !!gs.gmail_calendar_enabled;
       ['drive', 'gmail', 'calendar'].forEach(function(svc) {
         var id = svc === 'calendar' ? 'svc-cal' : 'svc-' + svc;
         var el = document.getElementById(id);
         if (el) el.className = 'svc-badge ' + (gs[svc] ? 'on' : 'off');
+        if (el && svc !== 'drive') el.hidden = !gcOn;
+      });
+      ['ip-gmail-row', 'ip-cal-row'].forEach(function(id) {
+        var row = document.getElementById(id);
+        if (row) row.hidden = !gcOn;
       });
       // Integration popover
       var ipEmail = document.getElementById('ip-email');
-      if (ipEmail) ipEmail.textContent = gs.owner_email || '—';
+      if (ipEmail) ipEmail.textContent = gs.owner_email || '–';
       [['drive', 'drive'], ['gmail', 'gmail'], ['cal', 'calendar']].forEach(function(pair) {
         var dot = document.getElementById('ip-' + pair[0] + '-dot');
         var txt = document.getElementById('ip-' + pair[0] + '-text');
@@ -9734,7 +9880,7 @@
           folderLink.textContent = folderName || (gs.folder_id.substring(0, 12) + '…');
           ipFolder.appendChild(folderLink);
         } else {
-          ipFolder.textContent = folderName || '—';
+          ipFolder.textContent = folderName || '–';
         }
       }
       // Show GDrive connect banner if no folder set for this patient
@@ -9744,8 +9890,8 @@
       var serverLine = document.getElementById('admin-server-line');
       if (serverLine) {
         setI18n(serverLine,
-          'Server beží ' + fmtUptime(s.uptime_s) + ' · verzia ' + (s.version || '?') + ' · pamäť ' + (s.memory_rss_mb || '?') + ' MB. Panely nižšie sa načítajú až po rozbalení.',
-          'Server up ' + fmtUptime(s.uptime_s) + ' · version ' + (s.version || '?') + ' · memory ' + (s.memory_rss_mb || '?') + ' MB. The panels below load when opened.');
+          'Server beží ' + fmtUptime(s.uptime_s) + ', verzia ' + (s.version || '?') + ', pamäť ' + (s.memory_rss_mb || '?') + ' MB. Panely nižšie sa načítajú až po rozbalení.',
+          'Server up ' + fmtUptime(s.uptime_s) + ', version ' + (s.version || '?') + ', memory ' + (s.memory_rss_mb || '?') + ' MB. The panels below load when opened.');
       }
     }
 
@@ -9757,15 +9903,15 @@
 
     var STAGE_RANK = { attention: 0, in_inbox: 1, waiting_text: 2, waiting_name: 3, waiting_filing: 4, ready: 5 };
     var STAGE_TEXT = {
-      ready: ['Pripravený na použitie', 'Ready to use'],
+      ready: ['Pripravené', 'Ready'],
       in_inbox: ['Čaká na spracovanie', 'Waiting to be processed'],
-      waiting_text: ['Čaká na vyťaženie', 'Waiting for extraction'],
-      waiting_name: ['Čaká na premenovanie', 'Waiting to be renamed'],
+      waiting_text: ['Čaká na prečítanie', 'Waiting to be read'],
+      waiting_name: ['Čaká na pomenovanie', 'Waiting to be named'],
       waiting_filing: ['Čaká na zaradenie', 'Waiting to be filed'],
       attention: ['Vyžaduje pozornosť', 'Needs attention']
     };
     var ATTENTION_TEXT = {
-      review_needed: ['Čaká na vašu kontrolu', 'Needs your review'],
+      review_needed: ['Čaká na vaše potvrdenie', 'Needs your review'],
       missing_in_drive: ['Súbor chýba na Drive', 'File missing in Drive'],
       outside_folder: ['Súbor je mimo priečinka pacienta', 'File is outside the patient folder'],
       missing_date: ['Nenašiel sa dátum dokumentu', 'No document date found']
@@ -9819,23 +9965,27 @@
       }
       return ATTENTION_HELP[doc.attention_reason] || null;
     }
+    // #1645 U-045: the step names in plain words
     var STEP_TEXT = {
-      extracted: ['Vyťažený', 'Extracted'],
-      named: ['Premenovaný', 'Renamed'],
-      filed: ['Zaradený', 'Filed']
+      extracted: ['Prečítaný', 'Read'],
+      named: ['Pomenovaný', 'Named'],
+      filed: ['V priečinku', 'In the folder']
     };
+    // every sub-state of "in progress" shows the tile's own label on a row
+    var IN_PROGRESS_TEXT = ['Spracúva sa', 'In progress'];
+    // #1645 U-036: the per-document labels; equal to source_refs.DOCUMENT_LABELS (test)
     var CATEGORY_TEXT = {
       labs: ['Laboratórne výsledky', 'Lab results'], report: ['Lekárska správa', 'Medical report'],
       imaging: ['Zobrazovacie vyšetrenie', 'Imaging'], pathology: ['Patológia', 'Pathology'],
-      genetics: ['Genetika', 'Genetics'], surgery: ['Operácia', 'Surgery'],
-      surgical_report: ['Operačný protokol', 'Surgical report'], prescription: ['Recept', 'Prescription'],
-      referral: ['Odporúčanie', 'Referral'], discharge: ['Prepustenie', 'Discharge'],
+      genetics: ['Genetické vyšetrenie', 'Genetic test'], hereditary_genetics: ['Dedičná genetika', 'Hereditary genetics'],
+      surgery: ['Operácia', 'Surgery'], surgical_report: ['Operačný protokol', 'Surgical report'],
+      consultation: ['Konzultácia', 'Consultation'], prescription: ['Recept', 'Prescription'],
+      referral: ['Odporúčanie', 'Referral'], discharge: ['Prepúšťacia správa', 'Discharge summary'],
       discharge_summary: ['Prepúšťacia správa', 'Discharge summary'], chemo_sheet: ['Chemoterapia', 'Chemotherapy'],
       reference: ['Referenčný materiál', 'Reference'], advocate: ['Poznámky', 'Notes'],
-      vaccination: ['Očkovanie', 'Vaccination'], dental: ['Zubné', 'Dental'],
-      preventive: ['Prevencia', 'Preventive care'], transcript: ['Prepis návštevy', 'Visit transcript'],
-      video: ['Video (cvičenia, rehabilitácia)', 'Video (exercises, rehabilitation)'],
-      other: ['Iné', 'Other']
+      vaccination: ['Očkovanie', 'Vaccination'], dental: ['Zubný záznam', 'Dental record'],
+      preventive: ['Preventívna prehliadka', 'Preventive check-up'], transcript: ['Prepis návštevy', 'Visit transcript'],
+      video: ['Video (cvičenia, rehabilitácia)', 'Video (exercises, rehabilitation)'], other: ['Iné', 'Other']
     };
 
     /** Demo rows carry an English twin of a few text fields (`*_en`); real rows never do. */
@@ -9892,6 +10042,12 @@
 
     function stageLabel(d) {
       if (d.stage === 'attention' && ATTENTION_TEXT[d.attention_reason]) return ATTENTION_TEXT[d.attention_reason];
+      if (d.stage === 'ready' || d.stage === 'attention') return STAGE_TEXT[d.stage];
+      return IN_PROGRESS_TEXT;
+    }
+
+    /** The exact sub-state of a document in progress (the chip's tooltip). */
+    function stageDetail(d) {
       return STAGE_TEXT[d.stage] || STAGE_TEXT.waiting_text;
     }
 
@@ -10045,7 +10201,7 @@
       tr.className = 'doc-row';
       tr.tabIndex = 0;
       tr.setAttribute('role', 'button');
-      tr.setAttribute('aria-expanded', 'false');
+      tr.setAttribute('aria-haspopup', 'dialog');
 
       // #948: the preview opens the quick look; the rest of the row opens the detail
       var tdThumb = document.createElement('td');
@@ -10104,14 +10260,17 @@
       var stageBox = document.createElement('div');
       stageBox.className = 'stage-box';
       stageBox.appendChild(stageChip(d));
-      stageBox.appendChild(buildStepTrack(d));
+      // #1645 U-045: step bars only where a step is still open
+      if (d.stage !== 'ready') stageBox.appendChild(buildStepTrack(d));
       tdStage.appendChild(stageBox);
       tr.appendChild(tdStage);
 
-      tr.addEventListener('click', function() { toggleDocDetail(d, tr); });
+      // #1645 U-068: one component for one thing: a row opens the quick look
+      // (the page beside its detail), like its preview and the grid card
+      tr.addEventListener('click', function() { openQuickLook(d.id, tr); });
       tr.addEventListener('keydown', function(e) {
         if (e.target !== tr) return;
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleDocDetail(d, tr); }
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openQuickLook(d.id, tr); }
       });
       return tr;
     }
@@ -10161,8 +10320,9 @@
       var chip = document.createElement('span');
       chip.className = 'stage-chip ' + kind;
       chip.appendChild(stateMark(kind));
-      var label = short && d.stage === 'ready' ? ['Pripravený', 'Ready'] : stageLabel(d);
+      var label = stageLabel(d);
       chip.appendChild(setI18n(document.createElement('span'), label[0], label[1]));
+      if (kind === 'progress') chip.title = stageDetail(d)[dashLang === 'sk' ? 0 : 1];
       return chip;
     }
 
@@ -10300,11 +10460,11 @@
       no_sidecar: ['Tento dokument nemá prepis, do ktorého by sa potvrdenie zapísalo.', 'This document has no transcript to record the confirmation in.'],
       no_front_matter: ['Prepis dokumentu nemá očakávanú hlavičku; potvrdenie sa nezapísalo.', 'The document transcript lacks the expected header; nothing was recorded.'],
       sidecar_unreadable: ['Prepis dokumentu sa nedá prečítať; potvrdenie sa nezapísalo.', 'The document transcript cannot be read; nothing was recorded.'],
-      not_in_review: ['Dokument už nečaká na kontrolu.', 'The document no longer waits for a review.'],
+      not_in_review: ['Dokument už nečaká na potvrdenie.', 'The document no longer waits for a review.'],
       not_curated: ['Tento dokument sa takto potvrdiť nedá.', 'This document cannot be confirmed this way.'],
       drive_not_connected: ['Google Drive nie je pripojený.', 'Google Drive is not connected.'],
       drive_failed: ['Zápis do Google Drive sa nepodaril; nič sa nezmenilo. Skúste to znova neskôr.', 'Writing to Google Drive failed; nothing changed. Try again later.'],
-      read_only: ['Tento pacient je pre vás len na čítanie.', 'This patient is read-only for you.'],
+      read_only: ['Túto zmenu môže urobiť len opatrovateľ pacienta.', 'Only the patient\'s caregiver can make this change.'],
       not_found: ['Súbor už v priečinku pre nové súbory nie je; obnovte stránku.', 'The file is no longer in the inbox folder; reload the page.']
     };
     var confirmReviewArmed = null;
@@ -10498,7 +10658,7 @@
       panel.appendChild(setI18n(document.createElement('h4'), label[0], label[1]));
       var p = document.createElement('p');
       if (doc.stage === 'attention') {
-        setI18n(p, 'Súbor je v priečinku pre nové súbory na Google Drive. Pri čítaní si systém nebol istý (napríklad rukopis alebo otočená strana), preto súbor čaká na kontrolu a zatiaľ sa nezaradí. Kým ho niekto neskontroluje, zostáva v tomto priečinku nezmenený.',
+        setI18n(p, 'Súbor je v priečinku pre nové súbory na Google Drive. Pri čítaní si systém nebol istý (napríklad rukopis alebo otočená strana), preto súbor čaká na vaše potvrdenie a zatiaľ sa nezaradí. Kým ho nepotvrdíte, zostáva v tomto priečinku nezmenený.',
           'The file is in the inbox folder on Google Drive. The system was not sure when reading it (for example handwriting or a rotated page), so it waits for a review and is not filed yet. Until someone reviews it, it stays unchanged in that folder.');
       } else {
         setI18n(p, 'Súbor je v priečinku pre nové súbory na Google Drive. Model na našom serveri ho o niekoľko minút prečíta, pomenuje a zaradí; potom sa tu zobrazí ako bežný dokument s textom a údajmi.',
@@ -10513,7 +10673,7 @@
       if (meta.length) {
         var small = document.createElement('p');
         small.className = 'inbox-detail-meta';
-        small.textContent = meta.join(' · ');
+        small.textContent = meta.join(', ');
         panel.appendChild(small);
       }
       detailTd.appendChild(panel);
@@ -10554,7 +10714,12 @@
       closeBtn.setAttribute('aria-label', closeBtn.title);
       closeBtn.onclick = function(e) { e.stopPropagation(); closeDocDetail(); };
       if (!overlay) panel.appendChild(closeBtn);
-      panel.appendChild(buildStepList(doc, data));
+      // #1645 U-068: a ready document opens on its values with one status
+      // line; the steps are shown only while one is still open
+      var ready = doc.stage === 'ready';
+      panel.appendChild(ready ? buildReadyLine() : buildStepList(doc, data));
+      var valuesBox = buildDocValues(data);
+      if (valuesBox) panel.appendChild(valuesBox);
       var valuesNote = buildValuesNote(data);
       if (valuesNote) panel.appendChild(valuesNote);
       var originNote = buildOriginNote(data);
@@ -10607,7 +10772,17 @@
       var right = document.createElement('div');
       right.className = 'doc-detail-right';
 
-      // OCR pages
+      // OCR pages: behind a disclosure for a ready document; open while the
+      // document waits for a person (comparing the text with the page IS the task)
+      var pagesHost = right;
+      if (ready && data.pages && data.pages.length > 0) {
+        var disclosure = document.createElement('details');
+        disclosure.className = 'doc-transcript';
+        if (overlay && quickLook.page) disclosure.open = true;  // a cited page is shown
+        disclosure.appendChild(setI18n(document.createElement('summary'), 'Prepis textu', 'Text transcript'));
+        right.appendChild(disclosure);
+        pagesHost = disclosure;
+      }
       if (data.pages && data.pages.length > 0) {
         data.pages.forEach(function(page) {
           var pageDiv = document.createElement('div');
@@ -10620,9 +10795,7 @@
 
           var header = document.createElement('div');
           header.className = 'doc-ocr-page-header';
-          var pgLabel = dashLang === 'sk' ? 'Strana' : 'Page';
-          var chLabel = dashLang === 'sk' ? 'znakov' : 'chars';
-          header.textContent = pgLabel + ' ' + page.page_number + ' (' + page.char_count + ' ' + chLabel + ')';
+          setI18n(header, 'Strana ' + page.page_number, 'Page ' + page.page_number);
           pageDiv.appendChild(header);
 
           var textDiv = document.createElement('div');
@@ -10630,7 +10803,7 @@
           textDiv.textContent = loc(page, 'text');
           pageDiv.appendChild(textDiv);
 
-          right.appendChild(pageDiv);
+          pagesHost.appendChild(pageDiv);
         });
       } else {
         var noOcr = document.createElement('div');
@@ -10678,7 +10851,6 @@
       addMetaRow('D\u00e1tum dokumentu', 'Document date', fmtDate(data.document_date));
       addMetaRow('In\u0161tit\u00facia', 'Institution', loc(data, 'institution') || '\u2013');
       addMetaRow('S\u00fabor', 'File', loc(data, 'filename') || '\u2013');
-      addMetaRow('ID', 'ID', '#' + data.id);
 
       // Handwritten badge
       var sm = data.structured_metadata || {};
@@ -11187,7 +11359,13 @@
       card.setAttribute('data-doc-id', String(d.id));
       card.setAttribute('aria-haspopup', 'dialog');
       var name = loc(d, 'filename');
-      card.title = name;
+      // #1645 U-069: the title says what the document is (its category, once),
+      // the second line where and when; the file name only for inbox and
+      // unnamed files (and in the detail). The description part of a standard
+      // name tells two documents of one category and day apart (tooltip).
+      var cat = d.category && !d.inbox && d.is_standard_name !== false ? CATEGORY_TEXT[d.category] : null;
+      var description = loc(d, 'description');
+      card.title = cat ? cat[dashLang === 'sk' ? 0 : 1] + (description ? ': ' + description : '') : name;
 
       var shot = document.createElement('span');
       shot.className = 'doc-card-shot';
@@ -11196,13 +11374,19 @@
 
       var body = document.createElement('span');
       body.className = 'doc-card-body';
-      body.appendChild(filenameText(name, 'doc-card-name'));
+      if (cat) {
+        var title = setI18n(document.createElement('span'), cat[0], cat[1]);
+        title.className = 'doc-card-name';
+        body.appendChild(title);
+      } else {
+        body.appendChild(filenameText(name, 'doc-card-name'));
+      }
       var meta = document.createElement('span');
       meta.className = 'doc-card-meta';
-      meta.appendChild(d.category ? categoryBadge(d.category) : noCategoryMark());
+      var where = [loc(d, 'institution'), d.date ? fmtDate(d.date) : ''].filter(function (x) { return x && x !== '–'; });
       var date = document.createElement('span');
       date.className = 'doc-card-date';
-      date.textContent = fmtDate(d.date);
+      date.textContent = where.join(', ');
       meta.appendChild(date);
       body.appendChild(meta);
       var foot = document.createElement('span');
@@ -11421,9 +11605,9 @@
       if (!c.documents) return ['Kontrola priečinka: nič nové', 'Folder check: nothing new'];
       // only what happened: zero counts are left out
       var sk = [], en = [];
-      if (c.filed) { sk.push('zaradené ' + c.filed); en.push('filed ' + c.filed); }
-      if (c.review) { sk.push('na vašu kontrolu ' + c.review); en.push('for your review ' + c.review); }
-      if (c.not_processed) { sk.push('nedokončené ' + c.not_processed); en.push('not finished ' + c.not_processed); }
+      if (c.filed) { sk.push('zaradené: ' + c.filed); en.push('filed: ' + c.filed); }
+      if (c.review) { sk.push('čaká na vaše potvrdenie: ' + c.review); en.push('waiting for your review: ' + c.review); }
+      if (c.not_processed) { sk.push('nedokončené: ' + c.not_processed); en.push('not finished: ' + c.not_processed); }
       return ['Spracované dokumenty: ' + c.documents + (sk.length ? ' (' + sk.join(', ') + ')' : ''),
         'Documents processed: ' + c.documents + (en.length ? ' (' + en.join(', ') + ')' : '')];
     }
@@ -11641,8 +11825,8 @@
       var txt = document.createElement('span');
       if (s.running) {
         var since = schedTimeBoth(s.started_at);
-        setI18n(txt, 'Plánovač beží od ' + since[0] + ' · úloh: ' + (s.job_count || 0),
-                'Scheduler running since ' + since[1] + ' · jobs: ' + (s.job_count || 0));
+        setI18n(txt, 'Plánovač beží od ' + since[0] + ', úloh: ' + (s.job_count || 0),
+                'Scheduler running since ' + since[1] + ', jobs: ' + (s.job_count || 0));
       } else {
         var off = s.off_reason || {};
         var r = schedReasonText(off.reason || 'scheduler_not_running', off.switch);
@@ -11677,15 +11861,15 @@
         var sweep = c.nightly_hour == null
           ? ['súhrnný beh každú hodinu', 'sweep every hour']
           : ['nočný súhrnný beh o ' + c.nightly_hour + ':00 (Bratislava)', 'nightly sweep at ' + c.nightly_hour + ':00 (Bratislava)'];
-        schedLine(info, mode[0] + ' · ' + sweep[0], mode[1] + ' · ' + sweep[1]);
+        schedLine(info, mode[0] + ', ' + sweep[0], mode[1] + ', ' + sweep[1]);
         var probe = schedTimeBoth(c.last_probe_at);
         var auto = schedTimeBoth(c.last_auto_run_at);
         schedLine(info,
-          'posledná kontrola: ' + probe[0] + ' · kontrol: ' + c.probes_total + ' · pacientov: ' + c.patients_probed,
-          'last probe: ' + probe[1] + ' · probes: ' + c.probes_total + ' · patients: ' + c.patients_probed);
+          'posledná kontrola: ' + probe[0] + ', kontrol: ' + c.probes_total + ', pacientov: ' + c.patients_probed,
+          'last probe: ' + probe[1] + ', probes: ' + c.probes_total + ', patients: ' + c.patients_probed);
         schedLine(info,
-          'automatických behov: ' + c.auto_runs_total + ' (posledný ' + auto[0] + ') · čaká v inboxe: ' + c.pending_inbox_total + ' · zablokovaných: ' + c.runs_blocked_total,
-          'auto runs: ' + c.auto_runs_total + ' (last ' + auto[1] + ') · pending in inbox: ' + c.pending_inbox_total + ' · blocked: ' + c.runs_blocked_total);
+          'automatických behov: ' + c.auto_runs_total + ' (posledný ' + auto[0] + '), čaká v inboxe: ' + c.pending_inbox_total + ', zablokovaných: ' + c.runs_blocked_total,
+          'auto runs: ' + c.auto_runs_total + ' (last ' + auto[1] + '), pending in inbox: ' + c.pending_inbox_total + ', blocked: ' + c.runs_blocked_total);
       }
       row.appendChild(info);
       container.appendChild(row);
@@ -11810,8 +11994,8 @@
 
         var stats = document.createElement('span');
         stats.style.cssText = 'font-size:0.7rem;color:var(--text);min-width:120px;text-align:right;white-space:nowrap';
-        stats.textContent = v.count + ' calls · $' + (v.cost_usd || 0).toFixed(3);
-        if (v.errors > 0) stats.textContent += ' · ' + v.errors + ' err';
+        stats.textContent = v.count + ' calls, $' + (v.cost_usd || 0).toFixed(3);
+        if (v.errors > 0) stats.textContent += ', ' + v.errors + ' err';
         row.appendChild(stats);
 
         psContainer.appendChild(row);
@@ -12095,7 +12279,7 @@
       var share = document.getElementById('share-overlay');
       if (share && share.classList.contains('active')) { hideShareModal(); return; }
       var pop = document.getElementById('integration-popover');
-      if (pop && pop.style.display === 'block') pop.style.display = 'none';
+      if (pop && pop.style.display === 'block') setIntegrationPanel(false);
     });
     document.getElementById('share-overlay').addEventListener('click', function(e) {
       if (e.target === this) hideShareModal();

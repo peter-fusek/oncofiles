@@ -303,6 +303,36 @@ def sk_terms_url(sk_site_url: str | None = None) -> str:
     return base + PAGE_BY_KEY["terms"].sk if base else LEGACY_ORIGIN + "/sk/terms"
 
 
+def mail_dashboard_url(lang: str, fragment: str = "") -> str:
+    """The dashboard link of an e-mail in its language (the ONE helper of
+    every mail, unslop U-012). Slovak: the Slovak site's ``/dashboard`` while
+    it is on (it answers 302 to ``{EN}/dashboard?lang=sk``, and browsers keep
+    the ``#fragment`` across the redirect), else ``{EN}/dashboard?lang=sk``.
+    Anything else: ``{EN}/dashboard``. ``fragment`` without the ``#``."""
+    frag = f"#{fragment}" if fragment else ""
+    if lang == SK:
+        base = sk_base()
+        return f"{base}/dashboard{frag}" if base else f"{en_base()}/dashboard?lang=sk{frag}"
+    return f"{en_base()}/dashboard{frag}"
+
+
+def mail_page_url(lang: str, key: str, fragment: str = "") -> str:
+    """A page of :data:`PAGES` (by key) for an e-mail in its language.
+    Slovak: the Slovak site while it is on; else the page's Slovak route on
+    the English host (every subpage pair is a real route there), or the
+    English path with ``?lang=sk`` for a page shared by both sites."""
+    page = PAGE_BY_KEY[key]
+    frag = f"#{fragment}" if fragment else ""
+    if lang == SK and page.sk is not None:
+        base = sk_base()
+        if base:
+            return base + page.sk + frag
+        if page.shared:
+            return en_base() + page.en + "?lang=sk" + frag
+        return en_base() + (page.route_sk or page.sk) + frag
+    return en_base() + page.en + frag
+
+
 def og_image_sk_exists() -> bool:
     return (_PKG / OG_IMAGE_SK.lstrip("/")).is_file()
 

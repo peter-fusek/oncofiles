@@ -147,17 +147,24 @@ def test_unknown_kind_is_refused():
 @pytest.mark.parametrize("lang", ["sk", "en"])
 def test_every_tip_renders_in_both_languages_with_the_stop_line(kind, lang):
     mail = lifecycle_mail.render(kind, lang, lifecycle_mail.MailContext(recipient=CARER))
-    brand = "Zdravomat" if lang == "sk" else "Oncofiles"
-    assert mail.subject.startswith(f"{brand}: Tip")
+    # U-063: no brand prefix, the sender name carries the brand
+    assert mail.subject.startswith("Tip: ")
     stop = "Tipy si vypnete" if lang == "sk" else "turn tips off"
     assert stop in mail.text and stop in mail.html
+    # the footer links the dashboard's e-mail switches (U-083)
+    assert lifecycle_mail.links(lang).mail_pref in mail.text
 
 
 @pytest.mark.parametrize("lang", ["sk", "en"])
-def test_welcome_offers_the_tips(lang):
+def test_welcome_links_the_mail_switches_instead_of_a_tips_paragraph(lang):
+    """U-010: the tips paragraph left the welcome; the footer links the
+    switches (tips included) and keeps the reply as a fallback (U-083)."""
     mail = lifecycle_mail.render("welcome", lang, lifecycle_mail.MailContext(recipient=CARER))
-    words = "Zapnite si tipy" if lang == "sk" else "Turn tips on"
-    assert words in mail.text
+    assert "Zapnite si tipy" not in mail.text and "Turn tips on" not in mail.text
+    assert lifecycle_mail.links(lang).mail_pref in mail.text
+    assert mail.text.rstrip().endswith(
+        "Odpovedzte na tento e-mail." if lang == "sk" else "Reply to this e-mail."
+    )
 
 
 def test_footer_checkbox_is_bilingual_and_uses_the_dispatcher():

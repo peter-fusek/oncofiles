@@ -721,6 +721,15 @@ def _today() -> str:
     return datetime.now(UTC).date().isoformat()
 
 
+def _lab_names(row: dict) -> tuple[str, str]:
+    """(SK, EN) name of a lab test for a suggested question; the code only
+    when the vocabulary has no name."""
+    code = str(row.get("code") or "")
+    sk = str(row.get("name_sk") or row.get("name_en") or code).strip()
+    en = str(row.get("name_en") or row.get("name_sk") or code).strip()
+    return sk[:1].upper() + sk[1:], en[:1].upper() + en[1:]
+
+
 async def suggestions(db, patient_id: str) -> list[dict]:
     """Three to five questions from this patient's data (sequential reads)."""
     out: list[dict] = []
@@ -731,13 +740,20 @@ async def suggestions(db, patient_id: str) -> list[dict]:
         if r.get("code") and str(r.get("category") or "") == "lab" and r.get("last_at")
     ]
     labs.sort(key=lambda r: (str(r.get("last_at") or ""), str(r.get("code"))), reverse=True)
+    # #1645 U-051: the test's name, never a database code; a declension-free
+    # pattern ("Name: question") so the verb never has to agree with the name
     for row in labs[:2]:
-        code = str(row["code"])
-        out.append(_q(f"Aká je posledná hodnota {code}?", f"What is the latest {code} value?"))
+        sk, en = _lab_names(row)
+        out.append(_q(f"{sk}: aká je posledná hodnota?", f"{en}: what is the latest value?"))
     trend = next((r for r in labs if int(r.get("count") or 0) >= 2), None)
     if trend is not None:
-        code = str(trend["code"])
-        out.append(_q(f"Ako sa menil {code} v čase?", f"How has {code} changed over time?"))
+        sk, en = _lab_names(trend)
+        out.append(
+            _q(
+                f"{sk}: ako sa menila hodnota v čase?",
+                f"{en}: how has the value changed over time?",
+            )
+        )
     planned = await db.timeline_rows(
         patient_id=patient_id, date_from=_today(), kinds=["planned"], limit=1
     )

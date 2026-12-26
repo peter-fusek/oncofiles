@@ -16,6 +16,7 @@ from oncofiles import (
     inbound_quarantine,
     inbound_welcome,
     mail_text,
+    site_lang,
     trial_funnel,
 )
 
@@ -121,7 +122,11 @@ def test_every_mail_is_one_language(lang, brand, other, greeting, other_greeting
         assert other_greeting not in body, kind
         assert "\n---\n" not in body, kind
         assert body.endswith(f"\n\n{brand}\n"), kind
-        assert other not in body and other not in subject, kind
+        # B5 (maintainer decision, unslop #1645): a Slovak mail may name the
+        # English brand once, only inside the one note at an oncofiles.com address
+        assert body.count(mail_text.SK_BRAND_NOTE) <= 1, kind
+        assert other not in body.replace(mail_text.SK_BRAND_NOTE, ""), kind
+        assert other not in subject, kind
         # subject: one language, no brand prefix, short
         assert " / " not in subject and brand not in subject, kind
         assert not re.match(r"^\w+: ", subject), kind
@@ -184,23 +189,40 @@ def test_path_defaults_are_kept():
 def test_receipt_subject_and_body_carry_the_count_with_its_form(n, sk, en):
     sk, en = f"{n} {sk}", f"{n} {en}"
     subject, body = inbound_email.receipt_text(n, Counter(), "sk")
-    assert subject == f"Prijali sme {sk}"
-    assert f"prijali sme {sk} na spracovanie." in body
+    assert subject == f"Uložili sme {sk}"
+    assert f"uložili sme {sk} bez zmeny do priečinka pacienta." in body
     subject, body = inbound_email.receipt_text(n, Counter(), "en")
-    assert subject == f"We received {en}"
-    assert f"we received {en} for processing." in body
+    assert subject == f"We saved {en}"
+    assert f"We saved {en} unchanged into the patient folder." in body
 
 
 def test_receipt_with_nothing_accepted_says_so_in_the_subject():
     skipped = Counter(duplicate=2)
     subject, body = inbound_email.receipt_text(0, skipped, "sk")
-    assert subject == "Súbory sme nemohli prijať"
-    assert "prijali sme 0 súborov na spracovanie." in body
-    assert "Preskočené: 2\n  - už je medzi dokumentmi: 2\n" in body
+    assert subject == "Žiadny súbor sme neuložili"
+    assert "žiadny súbor sme neuložili." in body and " 0 " not in body
+    # one reason: the total only, the reason in plain words (U-084)
+    assert "Neuložené: 2 (už je medzi dokumentmi).\n" in body
     subject, body = inbound_email.receipt_text(0, skipped, "en")
-    assert subject == "We could not accept your files"
-    assert "we received 0 files for processing." in body
-    assert "Skipped: 2\n  - already among the documents: 2\n" in body
+    assert subject == "We did not save any file"
+    assert "We did not save any file." in body and " 0 " not in body
+    assert "Not saved: 2 (already among the documents).\n" in body
+    # no "other reason": nothing to ask about
+    assert "reply to this e-mail" not in inbound_email.receipt_text(0, skipped, "en")[-1]
+
+
+def test_several_reasons_get_a_count_each():
+    skipped = Counter(duplicate=ONE, type_not_allowed=TWO)
+    _, sk = inbound_email.receipt_text(THREE, skipped, "sk")
+    assert (
+        f"Neuložené: {THREE} (už je medzi dokumentmi: {ONE}, nepodporovaný typ súboru: {TWO})."
+        in sk
+    )
+    _, en = inbound_email.receipt_text(THREE, skipped, "en")
+    assert (
+        f"Not saved: {THREE} (already among the documents: {ONE}, file type not accepted: {TWO})."
+        in en
+    )
 
 
 def test_an_unknown_reason_code_is_shown_as_other_reason_never_raw():
@@ -210,10 +232,12 @@ def test_an_unknown_reason_code_is_shown_as_other_reason_never_raw():
     for lang, other in (("sk", "iný dôvod"), ("en", "other reason")):
         _, body = inbound_email.receipt_text(1, skipped, lang)
         assert "invented_code" not in body
-        assert body.count(other) == 1 and f"  - {other}: 5\n" in body
-        assert ": 6\n" in body  # the total still counts every skipped file
+        assert body.count(other) == 1 and f", {other}: 5)." in body
+        assert ": 6 (" in body  # the total still counts every skipped file
+        # an "other reason" gets its own sentence on how to find out why (U-084)
+        assert mail_text.ASK_WHY[lang] in body
         _, body = inbound_welcome.welcome_text(1, skipped, ADDRESS, lang)
-        assert "invented_code" not in body and f"  - {other}: 5\n" in body
+        assert "invented_code" not in body and f", {other}: 5)." in body
 
 
 def test_the_consent_sentence_is_word_for_word_in_its_language():
@@ -247,23 +271,54 @@ def test_the_consent_sentence_is_word_for_word_in_its_language():
 @pytest.mark.parametrize(
     ("n", "sk", "en"),
     [
-        (ONE, "dokument a čítame ho.", "document and are reading it."),
-        (THREE, "dokumenty a čítame ich.", "documents and are reading them."),
-        (FIVE, "dokumentov a čítame ich.", "documents and are reading them."),
+        (ONE, "dokument. Čítame ho", "document. We read it"),
+        (THREE, "dokumenty. Čítame ich", "documents. We read them"),
+        (FIVE, "dokumentov. Čítame ich", "documents. We read them"),
     ],
 )
 def test_welcome_reply_plurals(n, sk, en):
-    sk, en = f"prijali sme {n} {sk}", f"we received {n} {en}"
+    sk, en = f"prijali sme {n} {sk}", f"We received {n} {en}"
     assert sk in inbound_welcome.welcome_text(n, Counter(), ADDRESS, "sk")[1]
     assert en in inbound_welcome.welcome_text(n, Counter(), ADDRESS, "en")[1]
 
 
 def test_welcome_reply_keeps_sign_in_address_and_trial_days():
+    from oncofiles import site_lang
+
     for lang in ("sk", "en"):
         _, body = inbound_welcome.welcome_text(2, Counter(), ADDRESS, lang)
-        assert inbound_welcome.SIGN_IN_URL in body and ADDRESS in body
+        assert site_lang.mail_dashboard_url(lang) in body and ADDRESS in body
         assert str(inbound_welcome.TRIAL_DAYS) in body
-        assert "token" not in body.lower() and "?" not in body
+        # the only query is the language switch of the Slovak dashboard link
+        assert "token" not in body.lower() and "?" not in body.replace("?lang=sk", "")
+
+
+def test_welcome_reply_says_nothing_is_deleted_and_values_need_drive():
+    """U-011: the trial becomes read-only, never "documents wait at most 30
+    days" (which read as deletion); values with their page need Drive."""
+    _, sk = inbound_welcome.welcome_text(2, Counter(), ADDRESS, "sk")
+    _, en = inbound_welcome.welcome_text(2, Counter(), ADDRESS, "en")
+    assert "nič sa samo nezmaže" in sk and "najviac" not in sk
+    assert "nothing is deleted automatically" in en and "at most" not in en
+    assert "Hodnoty so zdrojovou stranou pribudnú" in sk
+    assert "Values with their source page appear" in en
+    # the consent sentence stays the last line before the brand
+    assert sk.rstrip().splitlines()[-3].startswith("Poslaním dokumentov ste súhlasili")
+    assert en.rstrip().splitlines()[-3].startswith("By sending them you agreed")
+
+
+def test_welcome_reply_announces_the_ready_mail_only_while_it_is_pending():
+    for lang, line in (("sk", "pošleme vám ešte jeden e-mail"), ("en", "one more e-mail")):
+        assert line not in inbound_welcome.welcome_text(2, Counter(), ADDRESS, lang)[1]
+        pending = inbound_welcome.welcome_text(
+            2, Counter(), ADDRESS, lang, ready_mail_pending=True
+        )[1]
+        assert line in pending
+        # nothing accepted: nothing to announce
+        none = inbound_welcome.welcome_text(
+            0, Counter(duplicate=1), ADDRESS, lang, ready_mail_pending=True
+        )[1]
+        assert line not in none
 
 
 # ── the reply to a stranger keeps both languages ─────────────────────────
@@ -319,8 +374,11 @@ def test_forged_claim_has_the_warning_and_no_approve_link_in_each_language():
     _, en = inbound_quarantine.notice_text([_entry(1, "auth_failed")], 0, "en")
     assert "not signed by your mail provider" in en
     assert "Approve:" not in en and "Reject: " in en
-    for body in (sk, en):
-        assert "approve-token" not in body and inbound_quarantine.DASHBOARD_URL in body
+    for body, lang in ((sk, "sk"), (en, "en")):
+        assert "approve-token" not in body
+        assert site_lang.mail_dashboard_url(lang) in body
+    # U-145: the generic "do you know the sender" line would undo the warning
+    assert "Ak odosielateľa nepoznáte" not in sk and "do not know the sender" not in en
 
 
 def test_quarantine_links_are_the_only_ones_and_are_unchanged():
@@ -329,7 +387,7 @@ def test_quarantine_links_are_the_only_ones_and_are_unchanged():
         _, body = inbound_quarantine.notice_text([entry], 0, lang)
         assert entry["approve"] in body and entry["reject"] in body
         urls = set(re.findall(r"https://\S+", body))
-        assert urls == {entry["approve"], entry["reject"], inbound_quarantine.DASHBOARD_URL}
+        assert urls == {entry["approve"], entry["reject"], site_lang.mail_dashboard_url(lang)}
 
 
 # ── the text follows the sender's language at every call site ────────────

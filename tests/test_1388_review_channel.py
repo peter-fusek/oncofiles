@@ -21,7 +21,7 @@ from oncofiles.tools import fact_review as fr
 from tests.helpers import PRIMARY_TEST_UUID
 from tests.test_fact_review import CARER, COUNT_UNIT, _all, _Ctx, _lab, _row, _seed
 
-PERSON = {"en": "verified by a person", "sk": "overené človekom"}
+PERSON = {"en": "verified by a person", "sk": "potvrdené ručne"}
 
 
 @pytest.fixture(autouse=True)
@@ -52,7 +52,7 @@ def claude_client():
 
 def _person_words(value) -> bool:
     text = json.dumps(value, ensure_ascii=False)
-    return "by a person" in text or "človekom" in text
+    return "by a person" in text or "ručne" in text
 
 
 # ── the MCP channel ──

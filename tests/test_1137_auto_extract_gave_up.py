@@ -306,7 +306,8 @@ def test_the_detail_panel_adds_the_note_after_the_steps():
     block = _note_block()
     assert "innerHTML" not in block and "onclick" not in block
     assert SK_LINE in block and EN_LINE in block
-    steps = js.index("panel.appendChild(buildStepList(doc, data));")
+    # #1645 U-068: the status line (or the open steps) comes first
+    steps = js.index("panel.appendChild(ready ? buildReadyLine() : buildStepList(doc, data));")
     assert js.index("buildValuesNote(data)", steps) < js.index("buildConfirmReview(doc)", steps)
 
 

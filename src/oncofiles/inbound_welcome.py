@@ -215,7 +215,7 @@ def not_open_text() -> tuple[str, str]:
         [
             "Hello,",
             "",
-            "thank you for your interest. We are opening new accounts step by step, so the "
+            "Thank you for your interest. We are opening new accounts step by step, so the "
             "files you sent were not kept for now.",
             "Try the demo with an invented patient: " + DEMO_URL,
             "Once your account opens, sign in with Google: " + SIGN_IN_URL,
@@ -226,58 +226,91 @@ def not_open_text() -> tuple[str, str]:
 def trial_ended_text(lang: str = "sk") -> tuple[str, str]:
     """(subject, body) for mail to an ended trial, in ONE language: sign in,
     connect Drive."""
-    from oncofiles import mail_text
+    from oncofiles import mail_text, site_lang
 
     lang = mail_text.mail_lang(lang)
+    url = site_lang.mail_dashboard_url(lang)
     if lang == "sk":
-        subject = "Skúšobná doba sa skončila, súbory sme neuložili"
+        subject = "Skúšobné obdobie sa skončilo"
         lines = [
             "Dobrý deň,",
             "",
-            "skúšobná doba sa skončila, preto sme poslané súbory neuložili. Prihláste sa "
+            "skúšobné obdobie sa skončilo, preto sme poslané súbory neuložili. Prihláste sa "
             "cez Google a pripojte vlastný Google Drive, potom môžete dokumenty posielať "
-            "znova: " + SIGN_IN_URL,
+            "znova: " + url,
         ]
     else:
         subject = "The trial has ended, the files were not kept"
         lines = [
             "Hello,",
             "",
-            "the trial has ended, so the files you sent were not kept. Sign in with Google "
-            "and connect your own Google Drive, then you can send documents again: " + SIGN_IN_URL,
+            "The trial has ended, so the files you sent were not kept. Sign in with Google "
+            "and connect your own Google Drive, then you can send documents again: " + url,
         ]
     return subject, mail_text.assemble(lang, lines)
 
 
-def welcome_text(accepted: int, skipped, address: str, lang: str = "sk") -> tuple[str, str]:
+def welcome_text(
+    accepted: int,
+    skipped,
+    address: str,
+    lang: str = "sk",
+    *,
+    ready_mail_pending: bool = False,
+) -> tuple[str, str]:
     """(subject, body) of the welcome reply in ONE language: counts, reasons in
-    plain words and fixed links only.
+    plain words and fixed links only (unslop U-011).
 
     Never a name, a file name, a token, a signed link (#834) or an internal
     reason code (#1262). ``address`` is the patient's personal document address
-    (phase 1), as plain text.
+    (phase 1), as plain text. ``ready_mail_pending``: the trial's one "ready"
+    mail (``trial_funnel``) is still to come, so the reply may announce it;
+    False (the default) leaves that sentence out. The consent sentence is word
+    for word and stays last.
     """
-    from oncofiles import mail_text
+    from oncofiles import mail_text, site_lang
 
     lang = mail_text.mail_lang(lang)
     documents = mail_text.count_phrase(lang, accepted, mail_text.DOCUMENTS)
+    url = site_lang.mail_dashboard_url(lang)
     if lang == "sk":
         subject = (
             "Dokumenty sme prijali a čítame ich" if accepted else "Dokumenty sme nemohli prijať"
         )
-        reading = "čítame ho" if accepted == 1 else "čítame ich"
-        lines = ["Dobrý deň,", "", f"prijali sme {documents} a {reading}."]
-        closing = [
+        if accepted:
+            reading = "Čítame ho" if accepted == 1 else "Čítame ich"
+            lines = [
+                "Dobrý deň,",
+                "",
+                f"prijali sme {documents}. {reading} na našom vlastnom serveri, jedna strana "
+                "trvá niekoľko minút.",
+            ]
+        else:
+            lines = ["Dobrý deň,", "", "žiadny dokument sme neuložili."]
+        lines += mail_text.reason_lines(lang, skipped, inbound_email.REASON_TEXT)
+        if accepted and ready_mail_pending:
+            lines += [
+                "",
+                "Keď bude pripravený, pošleme vám ešte jeden e-mail."
+                if accepted == 1
+                else "Keď budú pripravené, pošleme vám ešte jeden e-mail.",
+            ]
+        lines += [
+            "",
+            "Dokumenty uvidíte po prihlásení cez Google adresou, z ktorej ste ich poslali: " + url,
+            "",
+            "Hodnoty so zdrojovou stranou pribudnú, keď si pripojíte vlastný Google Drive.",
+            "",
+            f"Dokumenty môžete posielať {TRIAL_DAYS} dní zadarmo; potom sa účet zmení len na "
+            "čítanie a nič sa samo nezmaže.",
+            "",
+            "Ďalšie dokumenty posielajte na svoju osobnú adresu: "
+            + address
+            + " "
+            + mail_text.SK_BRAND_NOTE,
             "",
             "Poslaním dokumentov ste súhlasili s podmienkami používania a so spracovaním "
             "týchto údajov: " + inbound_email.TERMS_URL_SK,
-            "",
-            "Prihláste sa cez Google touto adresou a uvidíte ich: " + SIGN_IN_URL,
-            "",
-            "Ďalšie dokumenty posielajte na svoju osobnú adresu: " + address,
-            "",
-            f"Dokumenty u nás počkajú najviac {TRIAL_DAYS} dní, kým si pripojíte vlastný "
-            "Google Drive.",
         ]
     else:
         subject = (
@@ -285,22 +318,39 @@ def welcome_text(accepted: int, skipped, address: str, lang: str = "sk") -> tupl
             if accepted
             else "We could not accept your documents"
         )
-        reading = "are reading it" if accepted == 1 else "are reading them"
-        lines = ["Hello,", "", f"we received {documents} and {reading}."]
-        closing = [
+        if accepted:
+            reading = "We read it" if accepted == 1 else "We read them"
+            lines = [
+                "Hello,",
+                "",
+                f"We received {documents}. {reading} on our own server; a page takes a few "
+                "minutes.",
+            ]
+        else:
+            lines = ["Hello,", "", "We did not save any document."]
+        lines += mail_text.reason_lines(lang, skipped, inbound_email.REASON_TEXT)
+        if accepted and ready_mail_pending:
+            lines += [
+                "",
+                "You will get one more e-mail when "
+                + ("it is ready." if accepted == 1 else "they are ready."),
+            ]
+        lines += [
             "",
-            "By sending them you agreed to the terms of service and to the processing of "
-            "this data: " + inbound_email.TERMS_URL,
+            "To see your documents, sign in with Google using the address you sent them "
+            "from: " + url,
             "",
-            "Sign in with Google with this address to see them: " + SIGN_IN_URL,
+            "Values with their source page appear once you connect your own Google Drive.",
+            "",
+            f"You can send documents for {TRIAL_DAYS} days, free; after that the account "
+            "becomes read-only and nothing is deleted automatically.",
             "",
             "Send further documents to your personal address: " + address,
             "",
-            f"The documents wait with us for at most {TRIAL_DAYS} days, until you connect "
-            "your own Google Drive.",
+            "By sending them you agreed to the terms of service and to the processing of "
+            "this data: " + inbound_email.TERMS_URL,
         ]
-    lines += mail_text.reason_lines(lang, skipped, inbound_email.REASON_TEXT)
-    return subject, mail_text.assemble(lang, lines + closing)
+    return subject, mail_text.assemble(lang, lines)
 
 
 async def _send(to: str, text: tuple[str, str], tag: str, sender=None) -> None:

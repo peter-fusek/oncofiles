@@ -19,7 +19,7 @@
  <!-- Auth gate (shown if no session) -->
  <div id="auth-gate" class="auth-gate tone-navy" style="display:none">
  <div class="gate-body">
- <div class="logo">oncofiles<span class="logo-dot">.</span><span class="logo-sub">dashboard</span></div>
+ <div class="logo">oncofiles<span class="logo-dot">.</span></div>
  <p class="gate-tagline" data-sk="Každý výsledok z lekárskych správ nájdete za pár sekúnd" data-en="Find any result in your medical reports in seconds">Find any result in your medical reports in seconds</p>
  <p id="auth-connect-note" class="gate-tagline" style="display:none" data-sk="Prihláste sa, aby sa váš AI asistent (napríklad Claude) prepojil s vaším účtom. Potom sa vrátite späť automaticky." data-en="Sign in so your AI assistant (for example Claude) is linked to your account. You will then return automatically.">Sign in so your AI assistant (for example Claude) is linked to your account. You will then return automatically.</p>
  <div id="g_id_signin"></div>
@@ -31,28 +31,10 @@
  <!-- Demo showcase -->
  <div class="gate-or"><span data-sk="alebo" data-en="or">or</span></div>
  <div>
- <a href="/demo" class="gate-demo" data-sk="Vyskúšajte demo s ukážkovými dátami" data-en="Try the demo with sample data">Try the demo with sample data</a>
- <p class="gate-demo-note" data-sk="Žiadna registrácia &mdash; vymyslený pacient, vymyslené dokumenty, žiadne skutočné dáta" data-en="No sign-up needed &mdash; an invented patient with invented documents, no real data">No sign-up needed &mdash; an invented patient with invented documents, no real data</p>
+ <a href="/demo" class="gate-demo" data-sk="Pozrieť ukážku bez prihlásenia" data-en="See the demo, no sign-in">See the demo, no sign-in</a>
+ <p class="gate-demo-note" data-sk="Vymyslená pacientka a vymyslené dokumenty, žiadne skutočné údaje." data-en="An invented patient with invented documents, no real data.">An invented patient with invented documents, no real data.</p>
  </div>
 
- <!-- Three trust points -->
- <div class="gate-points">
- <div>
- <div class="gate-icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg></div>
- <div class="gate-point-title" data-sk="Lokálne OCR" data-en="Local OCR">Local OCR</div>
- <div class="gate-point-text" data-sk="Model na našom serveri v EÚ" data-en="Model on our own EU server">Model on our own EU server</div>
- </div>
- <div>
- <div class="gate-icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/></svg></div>
- <div class="gate-point-title" data-sk="Laby s pôvodom" data-en="Labs with provenance">Labs with provenance</div>
- <div class="gate-point-text" data-sk="Dátum odberu, strana, riadok" data-en="Sample date, page, line">Sample date, page, line</div>
- </div>
- <div>
- <div class="gate-icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></div>
- <div class="gate-point-title" data-sk="Nič sa nemaže" data-en="Nothing is deleted">Nothing is deleted</div>
- <div class="gate-point-text" data-sk="Len presun do koša" data-en="Only moved to trash">Only moved to trash</div>
- </div>
- </div>
  </div>
  </div>
 
@@ -61,13 +43,13 @@
  <div id="dashboard" style="display:none">
  <header class="tone-navy">
  <div class="header-top">
- <div class="logo">oncofiles<span class="logo-dot">.</span><span class="logo-sub">dashboard</span></div>
+ <div class="logo">oncofiles<span class="logo-dot">.</span></div>
  <div class="patient-controls">
  <select id="patient-select" data-change="switchPatient|@value">
  <option value="">Loading...</option>
  </select>
  <span id="patient-diagnosis" class="patient-diagnosis"></span>
- <button class="share-btn" data-action="showShareModal" data-sk="Pripojiť AI" data-en="Connect AI">Pripojiť AI</button>
+ <button class="share-btn" data-action="showShareModal" data-sk="Pripojiť AI asistenta" data-en="Connect AI assistant">Pripojiť AI asistenta</button>
  <button class="add-patient-btn" data-action="showOnboarding" data-sk="+ Nový pacient" data-en="+ New Patient">+ Nový pacient</button>
  <!--app-only-->
  <button id="archive-patient-btn" class="archive-patient-btn" data-action="togglePatientArchive" data-sk="Archivovať" data-en="Archive">Archive</button>
@@ -90,15 +72,16 @@
  <div class="header-right">
  <span id="connection-dot" class="connection-dot loading" title="Connecting..."></span>
  <span id="svc-badges" class="svc-badges" style="position:relative">
- <span id="svc-drive" class="svc-badge off" title="Google Drive" data-action="toggleIntegrationPanel">Drive</span>
- <span id="svc-gmail" class="svc-badge off" title="Gmail" data-action="toggleIntegrationPanel">Gmail</span>
- <span id="svc-cal" class="svc-badge off" title="Google Calendar" data-action="toggleIntegrationPanel">Cal</span>
+ <!-- #1645 U-042: real buttons; Gmail and Calendar only while GMAIL_CALENDAR_ENABLED is on (renderStatus) -->
+ <button type="button" id="svc-drive" class="svc-badge off" aria-expanded="false" aria-controls="integration-popover" data-action="toggleIntegrationPanel">Google Drive</button>
+ <button type="button" id="svc-gmail" class="svc-badge off" hidden aria-expanded="false" aria-controls="integration-popover" data-action="toggleIntegrationPanel">Gmail</button>
+ <button type="button" id="svc-cal" class="svc-badge off" hidden aria-expanded="false" aria-controls="integration-popover" data-action="toggleIntegrationPanel" data-sk="Kalendár" data-en="Calendar">Kalendár</button>
  <div id="integration-popover" class="integration-popover tone-light">
  <div class="ip-row"><span class="ip-label" data-sk="Účet" data-en="Account">Account</span><span class="ip-value" id="ip-email">—</span></div>
  <div class="ip-row"><span class="ip-label">Drive</span><span class="ip-value"><span class="ip-status off" id="ip-drive-dot"></span><span id="ip-drive-text">—</span><span class="ip-sync-time" id="ip-drive-sync"></span></span></div>
  <div class="ip-row"><span class="ip-label" data-sk="Priečinok" data-en="Folder">Folder</span><span class="ip-value" id="ip-folder">—</span></div>
- <div class="ip-row"><span class="ip-label">Gmail</span><span class="ip-value"><span class="ip-status off" id="ip-gmail-dot"></span><span id="ip-gmail-text">—</span><span class="ip-sync-time" id="ip-gmail-sync"></span></span></div>
- <div class="ip-row"><span class="ip-label" data-sk="Kalendár" data-en="Calendar">Calendar</span><span class="ip-value"><span class="ip-status off" id="ip-cal-dot"></span><span id="ip-cal-text">—</span><span class="ip-sync-time" id="ip-cal-sync"></span></span></div>
+ <div class="ip-row" id="ip-gmail-row" hidden><span class="ip-label">Gmail</span><span class="ip-value"><span class="ip-status off" id="ip-gmail-dot"></span><span id="ip-gmail-text">—</span><span class="ip-sync-time" id="ip-gmail-sync"></span></span></div>
+ <div class="ip-row" id="ip-cal-row" hidden><span class="ip-label" data-sk="Kalendár" data-en="Calendar">Calendar</span><span class="ip-value"><span class="ip-status off" id="ip-cal-dot"></span><span id="ip-cal-text">—</span><span class="ip-sync-time" id="ip-cal-sync"></span></span></div>
  <div class="ip-actions">
  <button data-action="showGdriveSetupAndToggle" data-sk="Zmeniť priečinok" data-en="Change folder">Change folder</button>
  <button id="ip-sync-btn" data-action="triggerManualSync" data-sk="Synchronizovať" data-en="Sync now">Sync now</button>
@@ -106,12 +89,8 @@
  </div>
  </span>
  <span id="last-refreshed" style="font-size:0.6875rem;color:var(--text-muted)"></span>
- <span id="budget-pill" class="budget-pill" style="display:none" title="">
- <span class="bp-icon" id="bp-icon">€</span>
- <span id="bp-spent">€0</span>
- <span style="color:var(--text-dim)">/</span>
- <span id="bp-cap">€0</span>
- </span>
+ <!-- #1645 U-005: shown only while cloud AI is on (server show_pill); never in production -->
+ <span id="budget-pill" class="budget-pill" style="display:none"><span id="bp-text"></span></span>
  <button class="refresh-btn" data-action="refresh" data-sk="Obnoviť" data-en="Refresh">Refresh</button>
  </div>
  </header>
@@ -126,7 +105,7 @@
  </div>
  <!--/demo-only-->
  <div id="admin-readonly-banner" class="notice notice-warn" role="status" style="display:none">
- <span data-sk="Admin prístup (len na čítanie) — nemôžete upravovať údaje tohto pacienta" data-en="Admin access (read-only) — you cannot modify this patient's data">Admin prístup (len na čítanie) — nemôžete upravovať údaje tohto pacienta</span>
+ <span data-sk="Prístup správcu: prezeráte pacienta iného opatrovateľa." data-en="Admin access: you are viewing another caregiver's patient.">Prístup správcu: prezeráte pacienta iného opatrovateľa.</span>
  </div>
  <!-- #1173: sharing offers for the signed-in account (accept / decline; hidden while none) -->
  <section class="panel members-card" id="offers-card" hidden aria-labelledby="offers-title">
@@ -156,7 +135,7 @@
  <!-- GDrive connect banner (shown when patient has no GDrive folder) -->
  <div id="gdrive-connect-bar" class="notice notice-info" style="display:none">
  <span style="font-size:0.875rem;color:var(--text)" data-sk="Google Drive nie je pripojený pre tohto pacienta." data-en="Google Drive is not connected for this patient.">Google Drive nie je pripojený pre tohto pacienta.</span>
- <button class="btn-primary" data-action="showGdriveSetup" data-sk="Pripojiť GDrive" data-en="Connect GDrive">Pripojiť GDrive</button>
+ <button class="btn-primary" data-action="showGdriveSetup" data-sk="Pripojiť Google Drive" data-en="Connect Google Drive">Pripojiť Google Drive</button>
  </div>
 
  <!-- Overview: four tiles that are also the document filter -->
@@ -241,6 +220,8 @@
  <button type="button" class="copy-btn" id="inbound-rotate-btn" data-action="rotateInboundAddress" data-sk="Vytvoriť novú adresu" data-en="Create a new address">Vytvoriť novú adresu</button>
  </div>
  </div>
+ <!-- #1645 U-053: Slovak pages explain the oncofiles.com domain once (empty, so hidden, in English) -->
+ <p class="inbound-terms inbound-brand-note" data-sk="Adresa končí na oncofiles.com: Oncofiles je anglický názov Zdravomatu." data-en="">Adresa končí na oncofiles.com: Oncofiles je anglický názov Zdravomatu.</p>
  <p class="inbound-terms"><span data-sk="Poslaním dokumentov na túto adresu súhlasíte s" data-en="By sending documents to this address you agree to the">Poslaním dokumentov na túto adresu súhlasíte s</span> <a href="/sk/terms" data-sk-href="/sk/terms" data-en-href="/terms" target="_blank" rel="noopener" data-sk="podmienkami používania" data-en="terms of service">podmienkami používania</a>. <span data-sk="Adresou sa dokumenty dajú len poslať, nikdy nie čítať." data-en="The address can only send documents, never read them.">Adresou sa dokumenty dajú len poslať, nikdy nie čítať.</span></p>
  <p class="inbound-terms inbound-bcc-note" data-sk="Adresu dajte do poľa Komu (alebo Kópia). Ako skrytá kópia (Bcc) to nefunguje." data-en="Put the address in To (or Cc). It does not work as a blind copy (Bcc).">Adresu dajte do poľa Komu (alebo Kópia). Ako skrytá kópia (Bcc) to nefunguje.</p>
  <p class="inbound-terms inbound-share-note" data-sk="Adresa obsahuje časť vašej Gmail adresy, zdieľajte ju len v rodine a s ošetrujúcim tímom." data-en="The address contains part of your Gmail address; share it only within the family and the care team.">Adresa obsahuje časť vašej Gmail adresy, zdieľajte ju len v rodine a s ošetrujúcim tímom.</p>
@@ -253,7 +234,7 @@
  <h2 id="sources-title" data-sk="Zdroje dát" data-en="Data sources">Zdroje dát</h2>
  <button type="button" class="copy-btn" id="sources-reload-btn" data-action="loadSources" data-sk="Obnoviť" data-en="Refresh">Obnoviť</button>
  </div>
- <p class="section-lead" data-sk="Odkiaľ Zdravomat berie vaše dokumenty a návštevy. Gmail a Kalendár čítame len v rozsahu, ktorý si tu vyberiete, a všetko spracúvame na našom serveri bez cloudovej AI." data-en="Where Oncofiles takes your documents and visits from. Gmail and Calendar are read only as far as you choose here, and everything is processed on our server without a cloud AI.">Odkiaľ Zdravomat berie vaše dokumenty a návštevy. Gmail a Kalendár čítame len v rozsahu, ktorý si tu vyberiete, a všetko spracúvame na našom serveri bez cloudovej AI.</p>
+ <p class="section-lead" id="sources-lead" data-sk="Odkiaľ Zdravomat berie vaše dokumenty. Všetko spracúvame na našom serveri bez cloudovej AI." data-en="Where Oncofiles takes your documents from. Everything is processed on our server without a cloud AI.">Odkiaľ Zdravomat berie vaše dokumenty. Všetko spracúvame na našom serveri bez cloudovej AI.</p>
  <ul id="sources-list" class="sources-list"></ul>
  <div id="sources-consent" class="sources-consent" role="group" aria-labelledby="sources-consent-title" hidden>
  <h3 id="sources-consent-title" class="sources-consent-title" data-sk="Skôr než vás pošleme na Google" data-en="Before we send you to Google">Skôr než vás pošleme na Google</h3>
@@ -268,7 +249,7 @@
  <button type="button" class="copy-btn" data-action="sourceConsentCancel" data-sk="Zrušiť" data-en="Cancel">Zrušiť</button>
  </div>
  </div>
- <p class="inbound-terms" data-sk="Ak čítanie zastavíte, dokumenty a návštevy, ktoré už sú v Zdravomate, zostanú. Ak ich chcete vymazať, napíšte nám. Prístup aplikácie zrušíte aj v nastaveniach svojho účtu Google." data-en="If you stop reading, the documents and visits already in Oncofiles stay. If you want them deleted, write to us. You can also remove the app's access in your Google Account settings.">Ak čítanie zastavíte, dokumenty a návštevy, ktoré už sú v Zdravomate, zostanú. Ak ich chcete vymazať, napíšte nám. Prístup aplikácie zrušíte aj v nastaveniach svojho účtu Google.</p>
+ <p class="inbound-terms" id="sources-stop-note" hidden data-sk="Ak čítanie zastavíte, dokumenty a návštevy, ktoré už sú v Zdravomate, zostanú. Ak ich chcete vymazať, napíšte nám. Prístup aplikácie zrušíte aj v nastaveniach svojho účtu Google." data-en="If you stop reading, the documents and visits already in Oncofiles stay. If you want them deleted, write to us. You can also remove the app's access in your Google Account settings.">Ak čítanie zastavíte, dokumenty a návštevy, ktoré už sú v Zdravomate, zostanú. Ak ich chcete vymazať, napíšte nám. Prístup aplikácie zrušíte aj v nastaveniach svojho účtu Google.</p>
  <p id="sources-status" class="inbound-status" role="status" hidden></p>
  </section>
 
@@ -289,7 +270,7 @@
  </fieldset>
  <div class="inbound-actions">
  <button type="button" class="copy-btn" id="ah-token-btn" data-action="createAppleHealthToken" data-sk="Vytvoriť token pre telefón" data-en="Create a token for the phone">Vytvoriť token pre telefón</button>
- <button type="button" class="copy-btn" id="ah-upload-btn" data-action="uploadAppleHealthExport" data-sk="Nahrať export z Apple Zdravia" data-en="Upload the Apple Health export">Nahrať export z Apple Zdravia</button>
+ <button type="button" class="copy-btn" id="ah-upload-btn" data-action="uploadAppleHealthExport" data-sk="Nahrať export z aplikácie Zdravie (Apple Health)" data-en="Upload the Apple Health export">Nahrať export z aplikácie Zdravie (Apple Health)</button>
  <button type="button" class="copy-btn" id="ah-disconnect-btn" data-action="disconnectAppleHealth" data-sk="Odpojiť" data-en="Disconnect">Odpojiť</button>
  <input type="file" id="ah-file" accept=".zip,.xml,application/zip,text/xml,application/xml" hidden data-change="sendAppleHealthExport|@this">
  </div>
@@ -439,7 +420,7 @@
  <div id="keys-list" class="members-list"></div>
  <div id="legacy-tokens-block" class="links-block" hidden>
  <h3 data-sk="Staršie tokeny" data-en="Older tokens">Staršie tokeny</h3>
- <p class="section-lead" data-sk="Tokeny onco_ zo staršieho okna Pripojiť AI. Fungujú ďalej, nové sa už nevytvárajú. Token, ktorý nepoužívate, zrušte." data-en="onco_ tokens from the older Connect AI dialog. They keep working, no new ones are created. Revoke a token you do not use.">Tokeny onco_ zo staršieho okna Pripojiť AI. Fungujú ďalej, nové sa už nevytvárajú. Token, ktorý nepoužívate, zrušte.</p>
+ <p class="section-lead" data-sk="Tokeny onco_ zo staršieho okna Pripojiť AI asistenta. Fungujú ďalej, nové sa už nevytvárajú. Token, ktorý nepoužívate, zrušte." data-en="onco_ tokens from the older Connect AI assistant dialog. They keep working, no new ones are created. Remove a token you do not use.">Tokeny onco_ zo staršieho okna Pripojiť AI asistenta. Fungujú ďalej, nové sa už nevytvárajú. Token, ktorý nepoužívate, zrušte.</p>
  <div id="legacy-tokens-list" class="members-list"></div>
  </div>
  <p id="keys-status" class="inbound-status" role="status" hidden></p>
@@ -477,12 +458,16 @@
  <p id="upload-note" class="upload-note" role="status" hidden></p>
  <ul id="upload-list" class="upload-list" aria-live="polite"></ul>
  </div>
- <ol class="steps-legend" aria-label="Processing steps" hidden>
- <li><span class="legend-num">1</span><span><strong data-sk="Vyťažený" data-en="Extracted">Vyťažený</strong> <span data-sk="– text a údaje sú prečítané" data-en="– text and data have been read">– text a údaje sú prečítané</span></span></li>
- <li><span class="legend-num">2</span><span><strong data-sk="Premenovaný" data-en="Renamed">Premenovaný</strong> <span data-sk="– má štandardný názov" data-en="– has the standard name">– má štandardný názov</span></span></li>
- <li><span class="legend-num">3</span><span><strong data-sk="Zaradený" data-en="Filed">Zaradený</strong> <span data-sk="– je v správnom priečinku na Drive" data-en="– sits in the right Drive folder">– je v správnom priečinku na Drive</span></span></li>
+ <!-- #1645 U-045: the step marks are explained on request (only rows not ready carry them) -->
+ <details class="steps-legend" hidden>
+ <summary data-sk="Čo znamenajú kroky" data-en="What the steps mean">Čo znamenajú kroky</summary>
+ <ol>
+ <li><span class="legend-num">1</span><span><strong data-sk="Prečítaný" data-en="Read">Prečítaný</strong> <span data-sk="– text a údaje sú prečítané" data-en="– text and data have been read">– text a údaje sú prečítané</span></span></li>
+ <li><span class="legend-num">2</span><span><strong data-sk="Pomenovaný" data-en="Named">Pomenovaný</strong> <span data-sk="– má štandardný názov" data-en="– has the standard name">– má štandardný názov</span></span></li>
+ <li><span class="legend-num">3</span><span><strong data-sk="V priečinku" data-en="In the folder">V priečinku</strong> <span data-sk="– je v správnom priečinku na Drive" data-en="– sits in the right Drive folder">– je v správnom priečinku na Drive</span></span></li>
  <li class="legend-key"><span class="step-mark done" aria-hidden="true"></span><span data-sk="hotové" data-en="done">hotové</span><span class="step-mark" aria-hidden="true"></span><span data-sk="čaká" data-en="waiting">čaká</span></li>
  </ol>
+ </details>
  <div class="table-wrap" id="doc-table-wrap" hidden>
  <table id="doc-table">
  <thead>
@@ -597,12 +582,12 @@
  <div class="section-head">
  <h2 id="assistants-title" data-sk="Pripojení asistenti" data-en="Connected assistants">Pripojení asistenti</h2>
  </div>
- <p class="section-lead" data-sk="AI asistenti (Claude, ChatGPT, aplikácie na vašom počítači), ktorým ste cez prihlásenie povolili prístup k vašim záznamom. Platí to pre celý váš účet, nie len pre tohto pacienta. Asistenta, ktorého nepoznáte alebo nepoužívate, odpojte: pri ďalšej požiadavke už nič neprečíta." data-en="AI assistants (Claude, ChatGPT, apps on your computer) you allowed to access your records by signing in. This applies to your whole account, not only to this patient. Disconnect an assistant you do not recognise or no longer use: its next request reads nothing.">AI asistenti (Claude, ChatGPT, aplikácie na vašom počítači), ktorým ste cez prihlásenie povolili prístup k vašim záznamom. Platí to pre celý váš účet, nie len pre tohto pacienta. Asistenta, ktorého nepoznáte alebo nepoužívate, odpojte: pri ďalšej požiadavke už nič neprečíta.</p>
+ <p class="section-lead" data-sk="AI asistenti (napríklad Claude alebo aplikácia vo vašom počítači), ktorým ste prihlásením povolili čítať vaše záznamy. Platí to pre celý váš účet, nielen pre tohto pacienta. Asistentovi, ktorého nepoznáte alebo už nepoužívate, prístup zrušte." data-en="AI assistants (for example Claude, or an app on your computer) that you allowed to read your records by signing in. This applies to your whole account, not only to this patient. Remove access for an assistant you do not recognise or no longer use.">AI asistenti (napríklad Claude alebo aplikácia vo vašom počítači), ktorým ste prihlásením povolili čítať vaše záznamy. Platí to pre celý váš účet, nielen pre tohto pacienta. Asistentovi, ktorého nepoznáte alebo už nepoužívate, prístup zrušte.</p>
  <div id="assistants-list" class="members-list"></div>
  <div class="inbound-actions" id="assistants-all-row" hidden>
- <button type="button" class="copy-btn assistant-revoke assistant-revoke-all" id="assistants-revoke-all-btn" data-arm-key="all" data-action="revokeAllAssistants|@this" data-sk="Odpojiť všetkých" data-en="Sign out all assistants">Odpojiť všetkých</button>
+ <button type="button" class="copy-btn assistant-revoke assistant-revoke-all" id="assistants-revoke-all-btn" data-arm-key="all" data-action="revokeAllAssistants|@this" data-sk="Zrušiť prístup všetkým" data-en="Remove access for all">Zrušiť prístup všetkým</button>
  </div>
- <p class="inbound-terms assistants-orphan-note" data-sk="Odpojenie v Claude.ai alebo ChatGPT tu prístup nezruší: asistenta odpojte aj tu." data-en="Disconnecting in Claude.ai or ChatGPT does not remove access here: disconnect the assistant here too.">Odpojenie v Claude.ai alebo ChatGPT tu prístup nezruší: asistenta odpojte aj tu.</p>
+ <p class="inbound-terms assistants-orphan-note" data-sk="Odpojenie v Claude.ai tu prístup nezruší: zrušte ho aj tu." data-en="Disconnecting in Claude.ai does not remove access here: remove it here too.">Odpojenie v Claude.ai tu prístup nezruší: zrušte ho aj tu.</p>
  <p class="inbound-terms" data-sk="Názov v úvodzovkách si zadala sama aplikácia; Zdravomat ho neoveruje." data-en="The name in quotes was supplied by the app itself; Oncofiles does not check it.">Názov v úvodzovkách si zadala sama aplikácia; Zdravomat ho neoveruje.</p>
  <p id="assistants-status" class="inbound-status" role="status" hidden></p>
  </section>
@@ -1050,7 +1035,7 @@
 
  <!-- Connect an AI assistant (share access) -->
  <div id="share-overlay" class="wizard-overlay" role="dialog" aria-modal="true" aria-labelledby="share-title">
- <div class="wizard-panel" style="max-width:36rem">
+ <div class="wizard-panel" style="max-width:min(36rem, calc(100vw - 1rem))">
  <h2 id="share-title" style="margin-bottom:0.5rem" data-sk="Pripojiť AI asistenta" data-en="Connect an AI assistant">Pripojiť AI asistenta</h2>
  <p class="share-lead" data-sk="Asistent potom odpovedá z dokumentov tohto pacienta. Claude.ai sa pripája prihlásením cez Google, token nepotrebuje." data-en="The assistant then answers from this patient's documents. Claude.ai connects by signing in with Google; it needs no token.">Asistent potom odpovedá z dokumentov tohto pacienta. Claude.ai sa pripája prihlásením cez Google, token nepotrebuje.</p>
  <!-- #1172: one "Connected ✓ (client, date)" line per AI client the server has seen for this patient (dashboard.js renderShareConnected) -->
@@ -1067,7 +1052,7 @@
  <div style="margin:1rem 0">
  <div class="share-tabs">
  <button class="share-tab active" data-action="switchShareTab|claude-ai|@this">Claude.ai</button>
- <button class="share-tab" data-action="switchShareTab|chatgpt|@this">ChatGPT</button>
+ <button class="share-tab" data-action="switchShareTab|chatgpt|@this" data-sk="ChatGPT (pripravujeme)" data-en="ChatGPT (coming soon)">ChatGPT (pripravujeme)</button>
  <button class="share-tab" data-action="switchShareTab|claude-desktop|@this">Claude Desktop</button>
  <button class="share-tab" data-action="switchShareTab|claude-code|@this">Claude Code</button>
  </div>
@@ -1086,17 +1071,9 @@
  </figure>
  </div>
  <div id="share-tab-chatgpt" class="share-tab-content" style="display:none">
- <ol class="share-steps">
- <li data-sk="V ChatGPT otvorte Settings (Nastavenia) → Apps alebo Connectors → Advanced settings a zapnite Developer mode." data-en="In ChatGPT open Settings → Apps or Connectors → Advanced settings and turn on Developer mode.">V ChatGPT otvorte Settings (Nastavenia) → Apps alebo Connectors → Advanced settings a zapnite Developer mode.</li>
- <li data-sk="Vytvorte novú aplikáciu alebo konektor (Create). Name: Zdravomat, MCP server URL: adresa vyššie." data-en="Create a new app or connector (Create). Name: Oncofiles, MCP server URL: the address above.">Vytvorte novú aplikáciu alebo konektor (Create). Name: Zdravomat, MCP server URL: adresa vyššie.</li>
- <li data-sk="Ako overenie (Authentication) zvoľte OAuth, potvrďte a kliknite Create." data-en="Choose OAuth as the authentication, confirm and click Create.">Ako overenie (Authentication) zvoľte OAuth, potvrďte a kliknite Create.</li>
- <li data-sk="Prihláste sa tým istým Google účtom ako tu." data-en="Sign in with the same Google account as here.">Prihláste sa tým istým Google účtom ako tu.</li>
- <li data-sk="V novom chate ho zapnite cez + pri poli na správu (Developer mode)." data-en="In a new chat, turn it on from the + next to the message box (Developer mode).">V novom chate ho zapnite cez + pri poli na správu (Developer mode).</li>
- </ol>
- <figure class="share-shot">
- <img src="/guide/connect-chatgpt.svg" alt="" width="480" height="270" loading="lazy" decoding="async">
- <figcaption data-sk="Ilustrácia, nie snímka obrazovky: názvy menu sa môžu mierne líšiť." data-en="An illustration, not a screenshot: menu names may differ slightly.">Ilustrácia, nie snímka obrazovky: názvy menu sa môžu mierne líšiť.</figcaption>
- </figure>
+ <!-- ChatGPT is always "coming soon" (#1645 U-002); the chat clause only when the chat is on for this account (showShareModal) -->
+ <p class="share-lead" id="share-chatgpt-soon" data-sk="ChatGPT so Zdravomatom zatiaľ nefunguje. Dovtedy použite Claude." data-en="ChatGPT does not work with Oncofiles yet. Until then, use Claude.">ChatGPT so Zdravomatom zatiaľ nefunguje. Dovtedy použite Claude.</p>
+ <p class="share-lead" id="share-chatgpt-soon-chat" hidden data-sk="ChatGPT so Zdravomatom zatiaľ nefunguje. Dovtedy použite chat v Zdravomate alebo Claude." data-en="ChatGPT does not work with Oncofiles yet. Until then, use the chat in Oncofiles or Claude.">ChatGPT so Zdravomatom zatiaľ nefunguje. Dovtedy použite chat v Zdravomate alebo Claude.</p>
  </div>
  <div id="share-tab-claude-desktop" class="share-tab-content" style="display:none">
  <ol class="share-steps">

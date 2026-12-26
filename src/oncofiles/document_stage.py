@@ -318,3 +318,20 @@ def describe(
             review_reason_codes(structured_metadata) if reason == REASON_REVIEW_NEEDED else []
         ),
     }
+
+
+_CAMEL_BREAK = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
+def title_description(filename: str | None) -> str | None:
+    """#1645 U-069: the description part of a README-standard file name, as
+    words ("BloodCountAndBiochemistry" -> "Blood Count And Biochemistry"),
+    the part that tells two documents of one category and day apart; None for
+    any other name (inbox and unnamed files keep their file name)."""
+    from oncofiles.curated.naming import parse_filename as parse_standard_name
+
+    fields = parse_standard_name(filename or "")
+    subject = (fields.subject if fields else "") or ""
+    if not subject or subject.lower() == "unknown":
+        return None
+    return _CAMEL_BREAK.sub(" ", subject).strip() or None
