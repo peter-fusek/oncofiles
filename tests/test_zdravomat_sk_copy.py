@@ -137,7 +137,7 @@ def test_social_meta_tags_have_slovak_twins():
         if prop != "og:description":
             assert "Zdravomat" in sk, prop
     description = re.search(r'<meta name="description"[^>]*>', LANDING).group(0)
-    for phrase in ("Lekárske správy", "Google Drive", "v chate alebo v Claude", "správu a stranu"):
+    for phrase in ("Pre onkologických pacientov", "Google Drive", "pýtajte sa", "správu a stranu"):
         assert phrase in description, phrase
 
 
