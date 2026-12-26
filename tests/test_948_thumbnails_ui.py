@@ -92,7 +92,8 @@ def test_a_card_is_a_button_with_preview_name_category_date_and_status():
     card = _function("buildDocCard")
     assert "document.createElement('button')" in card
     assert "card.type = 'button';" in card
-    for part in ("buildThumb(d)", "doc-card-name", "categoryBadge(d.category)", "fmtDate(d.date)"):
+    # #1645 U-069: the category is the title (once), the date on the second line
+    for part in ("buildThumb(d)", "doc-card-name", "CATEGORY_TEXT[d.category]", "fmtDate(d.date)"):
         assert part in card, part
     assert "stageChip(d, true)" in card  # status = shape + short label
     assert "openQuickLook(d.id, card)" in card
@@ -150,8 +151,8 @@ def test_the_preview_in_a_row_opens_the_quick_look_not_the_row_detail():
         "thumbBtn.addEventListener('click', function(e) { e.stopPropagation(); "
         "openQuickLook(d.id, thumbBtn); });" in row
     )
-    # the row keeps its own click and its keyboard handler ignores the button
-    assert "tr.addEventListener('click', function() { toggleDocDetail(d, tr); });" in row
+    # #1645 U-068: the row opens the same quick look; its keyboard handler ignores the button
+    assert "tr.addEventListener('click', function() { openQuickLook(d.id, tr); });" in row
     assert "if (e.target !== tr) return;" in row
     assert "td.setAttribute('colspan', '8');" in _function("tableMessage")
     assert "detailTd.setAttribute('colspan', '8');" in _function("openDocDetail")

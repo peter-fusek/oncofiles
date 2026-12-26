@@ -52,3 +52,28 @@ def test_authorize_refusal_does_not_present_chatgpt_as_working():
         assert "test_code" in body
         assert "ChatGPT" not in body
         assert "Claude.ai" in body
+
+
+def _html() -> str:
+    return (SRC / "dashboard.html").read_text(encoding="utf-8")
+
+
+def test_connect_modal_shows_chatgpt_only_as_coming_soon():
+    html = _html()
+    tab = re.search(
+        r'<button class="share-tab"[^>]*switchShareTab\|chatgpt[^>]*>[^<]*</button>', html
+    )
+    assert tab, "ChatGPT tab missing"
+    assert 'data-en="ChatGPT (coming soon)"' in tab.group(0)
+    assert 'data-sk="ChatGPT (pripravujeme)"' in tab.group(0)
+    body = html[html.index('id="share-tab-chatgpt"') : html.index('id="share-tab-claude-desktop"')]
+    assert "<ol" not in body and "Developer mode" not in body and "<img" not in body
+    assert "does not work with Oncofiles yet" in body
+
+
+def test_assistants_card_does_not_name_chatgpt():
+    html = _html()
+    start = html.index('id="assistants-card"')
+    card = html[start : html.index("</section>", start)]
+    assert "ChatGPT" not in card
+    assert "nielen pre tohto pacienta" in card and "nie len" not in card

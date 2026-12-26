@@ -127,7 +127,8 @@ def _category_labels() -> dict[str, tuple[str, str]]:
     for code, en in _CATEGORY_EN.items():
         sk = _CATEGORY_SK.get(code) or folder_sk.get(merges.get(code, code), "")
         sk = sk[:1].upper() + sk[1:]
-        out[code] = (f"{sk} (starý alias)" if code in merges else sk, en)
+        # #1645 U-036: a merged (legacy) code shows a plain label, never a database note
+        out[code] = (sk, en)
     return out
 
 
@@ -763,13 +764,20 @@ _CATEGORY_EN = {
     "preventive": "Preventive check-ups",
     "transcript": "Visit transcript",
     "video": "Video (exercises, rehabilitation)",
-    "surgical_report": "Surgery (legacy alias)",
-    "discharge_summary": "Discharge reports (legacy alias)",
+    "surgical_report": "Surgical reports",
+    "discharge_summary": "Discharge summaries",
 }
 # SK labels that differ from the Drive folder name (``gdrive_folders.FOLDER_SK``):
 # a visit transcript is labelled per document ("Prepis návštevy"), its folder
 # in the plural ("prepisy návštev").
-_CATEGORY_SK = {"transcript": "Prepis návštevy", "video": "Video (cvičenia, rehabilitácia)"}
+_CATEGORY_SK = {
+    "transcript": "Prepis návštevy",
+    "video": "Video (cvičenia, rehabilitácia)",
+    # #1645 U-036: group labels in the reader's words
+    "imaging": "Zobrazovacie vyšetrenia",
+    "surgical_report": "Operačné protokoly",
+    "discharge_summary": "Prepúšťacie správy",
+}
 _INTERPRETATION_SK = {
     "H": "Vysoká hodnota",
     "L": "Nízka hodnota",
@@ -1557,7 +1565,7 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "welcome": ("Uvítací e-mail", "Welcome e-mail"),
         "first_ready": ("Prvé dokumenty pripravené", "First documents ready"),
         "digest": ("Prehľad spracovania", "Processing digest"),
-        "attention": ("Dokumenty na kontrolu", "Documents to review"),
+        "attention": ("Dokumenty vyžadujú pozornosť", "Documents need attention"),
         "reauth": ("Znova pripojiť Google Drive", "Reconnect Google Drive"),
         "nudge_drive": ("Pripomienka: pripojiť Drive", "Reminder: connect Drive"),
         "nudge_documents": ("Pripomienka: prvé dokumenty", "Reminder: first documents"),

@@ -1015,6 +1015,8 @@ async def _build_document_matrix(
                 "is_synced": s["is_synced"],
                 "is_standard_name": s["is_standard"],
                 "fully_complete": s["fully_complete"],
+                # #1645 U-069: the grid card title (description part of a standard name)
+                "description": document_stage.title_description(doc.filename),
                 # the user-facing lifecycle (document_stage)
                 "uploaded_at": iso_utc(doc.created_at),
                 "curated": s["curated"],
