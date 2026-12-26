@@ -385,6 +385,65 @@ SHELL_PAGES: dict[str, ShellPage] = {
         next_step=("@start", "Ďalej: ako začať", "Next: how to start"),
         ld_type="AboutPage",
     ),
+    # #1645 (decision B1): the topic pages, rebuilt true to production
+    "oncology": ShellPage(
+        key="oncology",
+        nav=None,
+        crumb=("Onkológia", "Oncology"),
+        title=(
+            "Lekárske správy onkologického pacienta | Zdravomat",
+            "A cancer patient's medical reports in one place | Oncofiles",
+        ),
+        description=(
+            "Výsledky krvi, popisy CT a MR a lekárske správy v jednom priečinku na Google Drive. "
+            "Pri každej hodnote vidíte správu a stranu, z ktorej je.",
+            "Blood results, CT and MRI descriptions and doctors' reports in one Google Drive "
+            "folder. Each value shows the report and page it came from.",
+        ),
+        h1=(
+            "Lekárske správy onkologického pacienta na jednom mieste",
+            "A cancer patient's medical reports in one place",
+        ),
+        lead=_t(
+            "Zdravomat správy prečíta, pomenuje a zaradí vo vašom Google Drive a pri každej "
+            "hodnote si pamätá stranu a riadok, z ktorého je.",
+            "Oncofiles reads the reports, names them and files them in your own Google Drive, and "
+            "remembers the page and line every value came from.",
+            "p",
+            "page-lead",
+        ),
+        sticky=False,
+        faq=("treatment-advice", "ask-verified", "family"),
+    ),
+    "eu": ShellPage(
+        key="eu",
+        nav=None,
+        crumb=("Slovensko a EÚ", "Europe"),
+        title=(
+            "Lekárske správy číta náš server v EÚ | Zdravomat",
+            "Cancer records read on our own server in the EU | Oncofiles",
+        ),
+        description=(
+            "Správy zostávajú vo vašom Google Drive, číta ich lokálny model na našom serveri na "
+            "Slovensku a pýtate sa v chate na webe alebo v Claude.",
+            "Reports stay in your Google Drive, a local model on our own server in Slovakia reads "
+            "them, and you ask in the chat on the web or in Claude.",
+        ),
+        h1=(
+            "Lekárske správy, ktoré číta náš server v EÚ",
+            "Medical reports read on our own server in the EU",
+        ),
+        lead=_t(
+            "Originály zostávajú vo vašom Google Drive. Číta ich lokálny model na našom serveri "
+            "na Slovensku.",
+            "The originals stay in your Google Drive. A local model on our own server in Slovakia "
+            "reads them.",
+            "p",
+            "page-lead",
+        ),
+        sticky=False,
+        faq=("where-stored", "cloud-ai", "why-oncofiles-com"),
+    ),
 }
 
 

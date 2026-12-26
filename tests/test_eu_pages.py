@@ -1,107 +1,82 @@
-"""Smoke tests for the EU / SK positioning landing pages (#447 Phase A)."""
+"""The topic pages /oncology + /onkologia and /eu + /slovensko (#1645, B1).
+
+Rebuilt in the shared shell from what production does. The lock on what they
+may claim is ``tests/test_site_truth.py`` (they are shell pages like the rest);
+this file keeps the invented and unprovable claims of the old pages out.
+"""
 
 from __future__ import annotations
 
-import json
-import re
-
 import pytest
-from starlette.requests import Request
 
-from oncofiles.server import eu_page, sitemap_xml, sk_page
+from oncofiles import site_pages
+from oncofiles.site_lang import PAGE_BY_KEY
+from tests import site_source
+from tests.test_redirect_location import production_http_app
+from tests.test_site_lang import EN_URL, SK_URL, get, on  # noqa: F401
 
-
-def _fake_request(path: str) -> Request:
-    return Request({"type": "http", "method": "GET", "path": path, "headers": []})
-
-
-async def _render(handler) -> str:
-    response = await handler(_fake_request("/"))
-    assert response.status_code == 200
-    return response.body.decode()
+TOPICS = ("oncology", "eu")
 
 
-@pytest.mark.parametrize(
-    "handler,marker",
-    [
-        (eu_page, "European cancer patients"),
-        (sk_page, "slovenských onkologických"),
-    ],
-)
-async def test_page_renders(handler, marker):
-    html = await _render(handler)
-    assert marker in html
-    assert "<!DOCTYPE html>" in html
-    assert "Oncofiles" in html
+@pytest.fixture(autouse=True)
+def _no_rate_limit(monkeypatch):
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "false")
 
 
-async def test_eu_mentions_key_competitors_and_gap():
-    html = await _render(eu_page)
-    # The positioning hinges on the EEA/CH/UK gap — if any of these strings
-    # disappear the page stops being useful for the intended narrative.
-    assert "ChatGPT Health" in html
-    assert "HealthEx" in html
-    assert "EEA" in html
+@pytest.mark.parametrize("key", TOPICS)
+def test_no_competitor_or_unprovable_claim_in_either_language(key):
+    text = site_source.page(key)
+    for word in (
+        "ChatGPT Health",
+        "HealthEx",
+        "Gemini",
+        "Switzerland",
+        "Švajčiarsk",
+        "Why this matters",
+        "Prečo teraz",
+        "OnkoAsist",
+        "peter.fusek@",
+        "already holds",
+        "v ktorom už správy máte",
+        "priečinka Inbox",
+        "the Inbox",
+        "eyebrow",
+        "<table",
+    ):
+        assert word not in text, (key, word)
 
 
-async def test_sk_mentions_sk_specific_context():
-    html = await _render(sk_page)
-    # SK press angles require these national touchpoints.
-    assert "NOU" in html
-    assert "OÚSA" in html
-    assert "eZdravie" in html or "OnkoAsist" in html
-    # Press block is the whole reason /sk exists separately from /onkologia.
-    assert "Pre novinárov" in html
+@pytest.mark.parametrize("key", TOPICS)
+def test_approved_sentences_are_there_word_for_word(key):
+    text = site_source.page(key)
+    for sentence in (
+        "You ask in the chat on the web, no other AI app needed, or in Claude once you connect it."
+        " ChatGPT is coming soon. Every answer shows its source.",
+        "Pýtate sa v chate na webe, bez ďalšej AI aplikácie, alebo v Claude, keď ho pripojíte."
+        " ChatGPT pripravujeme. Pri každej odpovedi uvidíte zdroj.",
+        "you can use your own folder only if it has no subfolders. Oncofiles does not replace"
+        " your doctor, does not diagnose and does not propose treatment.",
+        "vlastný priečinok môžete použiť, len ak v ňom nie sú podpriečinky. Zdravomat nenahrádza"
+        " lekára, nestanovuje diagnózy a nenavrhuje liečbu.",
+    ):
+        assert sentence in text, (key, sentence)
+    assert "00-inbox" in text
 
 
-@pytest.mark.parametrize(
-    "handler,canonical_path,alternate_path",
-    [
-        (eu_page, "/eu", "/sk"),
-        (sk_page, "/sk", "/eu"),
-    ],
-)
-async def test_canonical_and_hreflang_links(handler, canonical_path, alternate_path):
-    html = await _render(handler)
-    assert f'<link rel="canonical" href="https://oncofiles.com{canonical_path}">' in html
-    # hreflang alternates must round-trip so Google shows the right language.
-    assert f'href="https://oncofiles.com{alternate_path}"' in html
-    # x-default always pins to the home page.
-    assert 'hreflang="x-default"' in html
-
-
-async def test_jsonld_is_valid_and_describes_software_application():
-    html = await _render(eu_page)
-    match = re.search(r'<script type="application/ld\+json">(.*?)</script>', html, flags=re.DOTALL)
-    assert match is not None
-    payload = json.loads(match.group(1))
-    graph = payload["@graph"]
-    app = next(n for n in graph if n["@type"] == "SoftwareApplication")
-    assert app["name"] == "Oncofiles"
-    assert app["applicationCategory"] == "HealthApplication"
-    # MedicalWebPage anchor survives so Google can surface the rich result.
-    web = next(n for n in graph if n["@type"] == "WebPage")
-    assert web["@id"] == "https://oncofiles.com/eu"
-    assert web["inLanguage"] == "en"
-    # areaServed names the EU scope — this is the whole positioning pitch.
-    names = {a.get("name") for a in app.get("areaServed", [])}
-    assert "European Union" in names
-    assert "Slovakia" in names
-
-
-async def test_sitemap_lists_new_pages_with_hreflang():
-    response = await sitemap_xml(_fake_request("/sitemap.xml"))
-    xml = response.body.decode()
-    assert "https://oncofiles.com/eu" in xml
-    assert "https://oncofiles.com/sk" in xml
-    # Both new URLs carry hreflang alternates back to each other.
-    eu_block = xml[xml.index("https://oncofiles.com/eu") : xml.index("</url>", xml.index("/eu"))]
-    assert 'href="https://oncofiles.com/eu"' in eu_block
-    assert 'href="https://oncofiles.com/sk"' in eu_block
-
-
-async def test_pages_cross_link_to_each_other():
-    eu_html = await _render(eu_page)
-    sk_html = await _render(sk_page)
-    assert 'href="/sk"' in eu_html
-    assert 'href="/eu"' in sk_html
+async def test_each_host_serves_its_language_and_redirects_the_other(monkeypatch, on):  # noqa: F811
+    app = production_http_app(monkeypatch)
+    for key in TOPICS:
+        page = PAGE_BY_KEY[key]
+        for host, path, lang, base in (
+            ("oncofiles.com", page.en, "en", EN_URL),
+            ("zdravomat.sk", page.sk, "sk", SK_URL),
+        ):
+            r = await get(app, host, path)
+            assert r.status_code == 200 and f'<html lang="{lang}"' in r.text
+            assert f'<link rel="canonical" href="{base}{path}">' in r.text
+            heading = dict(zip(("sk", "en"), site_pages.SHELL_PAGES[key].h1, strict=True))[lang]
+            assert f">{heading}</h" in r.text
+        r = await get(app, "zdravomat.sk", page.en)
+        assert (r.status_code, r.headers["location"]) == (301, EN_URL + page.en)
+        r = await get(app, "oncofiles.com", page.route_sk or page.sk)
+        assert (r.status_code, r.headers["location"]) == (301, SK_URL + page.sk)

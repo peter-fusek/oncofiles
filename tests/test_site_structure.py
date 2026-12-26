@@ -246,6 +246,11 @@ def test_phone_panel_has_try_demo_pages_news_about_sign_in():
 @pytest.mark.parametrize("key", list(SUB))
 def test_current_page_is_marked_in_the_nav(key):
     nav = _nav(SUB[key])
+    from oncofiles import site_pages
+
+    if site_pages.SHELL_PAGES[key].nav is None:  # topic pages: linked from the footer only
+        assert 'aria-current="page"' not in nav
+        return
     assert nav.count('aria-current="page"') >= 1, key
     if key != "start":
         assert f'data-nav="{key}" aria-current="page"' in nav
@@ -476,6 +481,8 @@ def test_faq_counts_per_page():
         "use_cases": 2,
         "about": 1,
         "start": 0,
+        "oncology": 3,
+        "eu": 3,
     }
     assert counts == expected
 

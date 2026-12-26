@@ -114,7 +114,8 @@ def test_acceptance_run_findings_are_in_the_guide(lang):
     body = ezk_guide.BODY[lang]
     text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", body)).lower()
     assert "výsledky testov" in text and "loinc" in text
-    intro = re.sub(r"\s+", " ", body[body.index('class="intro"') : body.index("</p>")]).lower()
+    # everything a reader sees before the first section
+    intro = re.sub(r"\s+", " ", body[body.index('class="intro"') : body.index("<h2>")]).lower()
     if lang == SK:
         for part in (
             "uložte preto detail vyšetrenia a k nemu detail každého testu",

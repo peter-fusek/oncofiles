@@ -422,7 +422,9 @@ def map_abs_url(url: str, site: str) -> str:
     if not (url.startswith(LEGACY_ORIGIN + "/") or url == LEGACY_ORIGIN):
         return url
     rest = url[len(LEGACY_ORIGIN) :] or "/"
+    rest, hash_, frag = rest.partition("#")
     path, _, query = rest.partition("?")
+    frag = hash_ + frag
     base = base_url(site)
     if path == "/og-image.png" and site == SK and og_image_sk_exists():
         return base + OG_IMAGE_SK
@@ -432,8 +434,8 @@ def map_abs_url(url: str, site: str) -> str:
         if en_page is not None and en_page.sk:
             page = en_page
     if page is not None and page.path(site):
-        return base + page.path(site)
-    return base + path + ("?" + query if query else "")
+        return base + page.path(site) + frag
+    return base + path + ("?" + query if query else "") + frag
 
 
 # ── request routing ──────────────────────────────────────────────────────────
@@ -742,22 +744,7 @@ def _brand_hooks(src: str) -> str:
         '<title data-sk="Zdravomat Dashboard" data-en="Oncofiles Dashboard">'
         "Oncofiles Dashboard</title>",
     )
-    # topic pages (/oncology, /onkologia, /eu, /sk)
-    src = src.replace(
-        '<a class="logo" href="/">Onco<span>files</span></a>',
-        f'<a class="logo" href="/">{mark}</a>',
-    )
-    sk_host = _hostname(urlsplit(sk_base()).netloc) if sk_base() else "zdravomat.sk"
-    en_host = _hostname(urlsplit(en_base()).netloc)
-    src = src.replace(
-        '<a href="/">&larr; oncofiles.com</a>',
-        f'<a href="/" data-sk="← {sk_host}" data-en="← {en_host}">&larr; oncofiles.com</a>',
-    )
-    # legal pages
-    return src.replace(
-        '<footer><a href="/">← Oncofiles</a>',
-        '<footer><a href="/" data-sk="← Zdravomat" data-en="← Oncofiles">← Oncofiles</a>',
-    )
+    return src
 
 
 def _toggle_hooks(src: str, site: str, alt: str | None) -> str:

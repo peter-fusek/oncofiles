@@ -677,12 +677,9 @@ async def test_brand_hooks_match_the_python_pages(monkeypatch, on):
     assert 'data-en="oncofiles">zdravomat</span><span>.</span></a>' in legal
     assert "| Zdravomat</title>" in legal
     topic = (await get(app, "zdravomat.sk", "/onkologia")).text
-    assert 'data-en="oncofiles">zdravomat</span></a>' in topic
-    assert (
-        '<a href="/" data-sk="← zdravomat.sk" data-en="← oncofiles.com">← zdravomat.sk</a>' in topic
-    )
+    assert 'data-en="oncofiles">zdravomat</span><span>.</span></a>' in topic
     en_topic = (await get(app, "oncofiles.com", "/oncology")).text
-    assert 'data-en="oncofiles">oncofiles</span></a>' in en_topic
+    assert 'data-en="oncofiles">oncofiles</span><span>.</span></a>' in en_topic
 
 
 @pytest.mark.parametrize(("site", "other_url"), [(SK, EN_URL + "/?lang=en"), (EN, SK_URL + "/")])
@@ -903,7 +900,8 @@ async def test_use_case_and_eu_json_ld_follow_the_language(monkeypatch, on):
     text = json.dumps(use_case, ensure_ascii=False)
     assert '"name": "Oncofiles"' not in text and "Zdravomat" in text
     eu = json.dumps(_ld((await get(app, "zdravomat.sk", "/slovensko")).text), ensure_ascii=False)
-    assert '"name": "Oncofiles"' not in eu and '"alternateName": "Oncofiles"' in eu
+    assert '"name": "Oncofiles"' not in eu and '"name": "Zdravomat"' in eu
+    assert '"@id": "https://zdravomat.sk/slovensko#webpage"' in eu
 
 
 def test_slovak_dashboard_gets_the_slovak_icon(monkeypatch, on):

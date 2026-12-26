@@ -482,6 +482,12 @@ def test_page_pair_and_feeds_are_in_the_table():
     assert not atom.priority and not feed.priority  # feeds are no sitemap pages
 
 
+def _feeds(page: str) -> dict[str, str]:
+    """The page's own feed links (the shell also links /llms.txt)."""
+    links = [a for a in _links(page, "alternate") if "type" in a]
+    return {a["type"]: a["href"] for a in links if a["type"] != "text/plain"}
+
+
 def _body(lang: str, audience: str | None = None) -> str:
     """The page body below its title band (the shell moves the h1 and intro)."""
     return site_pages.split_h1(releases.page_html(lang, audience))[2]
