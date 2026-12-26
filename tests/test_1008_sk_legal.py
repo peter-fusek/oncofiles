@@ -21,6 +21,7 @@ from oncofiles.server import (
     terms_of_service,
     terms_of_service_sk,
 )
+from tests import site_source
 
 SRC = Path(server.__file__).parent
 
@@ -49,7 +50,7 @@ def _ids(html: str) -> list[str]:
 
 def _numbers(html: str) -> list[str]:
     """Every number in the visible body (tags and URLs dropped, months as words)."""
-    body = html.split("<body>", 1)[1]
+    body = site_source.main_of(html)
     body = re.sub(r"<[^>]+>", " ", body)
     body = re.sub(r"https?://\S+", " ", body)
     return sorted(re.findall(r"\d+", body))
@@ -73,14 +74,18 @@ async def test_same_numbers_in_both_languages(en, sk, en_path, sk_path):
 @pytest.mark.parametrize("en,sk,en_path,sk_path", PAIRS)
 async def test_pages_link_each_other_and_declare_language(en, sk, en_path, sk_path):
     en_html, sk_html = await _html(en), await _html(sk)
-    assert '<html lang="en">' in en_html and '<html lang="sk">' in sk_html
+    assert '<html lang="en"' in en_html and '<html lang="sk"' in sk_html
     for html in (en_html, sk_html):
         assert f'hreflang="en" href="https://oncofiles.com{en_path}"' in html
         assert f'hreflang="sk" href="https://oncofiles.com{sk_path}"' in html
     assert f'<a href="{sk_path}" hreflang="sk"' in en_html
     assert f'<a href="{en_path}" hreflang="en"' in sk_html
     # inside its text, the Slovak page links Slovak pages only (the switch is the exception)
-    assert not re.search(r'href="/(terms|privacy)"(?! hreflang="en")', sk_html)
+    text = site_source.main_of(sk_html)
+    assert not re.search(r'href="/(terms|privacy)"', text)
+    # the shared footer of the Slovak page links the Slovak pages too
+    assert sk_html.count('href="/privacy"') == (en_path == "/privacy")
+    assert sk_html.count('href="/terms"') == (en_path == "/terms")
     assert "__CONTACT__" not in sk_html and "mailto:" in sk_html
 
 

@@ -30,11 +30,13 @@ import hashlib
 import html as _html
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
 from oncofiles import site_lang
+from oncofiles.connect_guide import CLAUDE_DIRECTORY_URL
 
 _PKG = Path(__file__).parent
 SITE_DIR = _PKG / "site"
@@ -182,7 +184,7 @@ SHELL_PAGES: dict[str, ShellPage] = {
         crumb=("Vyskúšať", "Try it"),
         title=(
             "Ako poslať lekárske správy: e-mailom alebo cez Google Drive",
-            "Send medical reports by e-mail or Google Drive – Oncofiles",
+            "Send medical reports by e-mail or Google Drive | Oncofiles",
         ),
         description=(
             "Odfoťte správu a pošlite ju z Gmailu, alebo si dajte vytvoriť priečinok na Google "
@@ -238,8 +240,8 @@ SHELL_PAGES: dict[str, ShellPage] = {
         nav="ask",
         crumb=("Pýtajte sa", "Ask"),
         title=(
-            "Pýtajte sa na svoje lekárske správy v chate – Zdravomat",
-            "Ask about your medical reports, with sources – Oncofiles",
+            "Pýtajte sa na svoje lekárske správy v chate | Zdravomat",
+            "Ask about your medical reports, with sources | Oncofiles",
         ),
         description=(
             "Chat na webe odpovedá len z vašich správ a pri odpovedi ukáže zdroj; ChatGPT netreba. "
@@ -302,8 +304,8 @@ SHELL_PAGES: dict[str, ShellPage] = {
         nav="your_data",
         crumb=("Vaše údaje", "Your data"),
         title=(
-            "Kde sú vaše lekárske správy a kto ich vidí – Zdravomat",
-            "Where your records are stored and who sees them – Oncofiles",
+            "Kde sú vaše lekárske správy a kto ich vidí | Zdravomat",
+            "Where your records are stored and who sees them | Oncofiles",
         ),
         description=(
             "Originály zostanú vo vašom Google Drive, čítanie beží na našom serveri na Slovensku. "
@@ -384,6 +386,65 @@ SHELL_PAGES: dict[str, ShellPage] = {
         next_step=("@start", "Ďalej: ako začať", "Next: how to start"),
         ld_type="AboutPage",
     ),
+    # #1645 (decision B1): the topic pages, rebuilt true to production
+    "oncology": ShellPage(
+        key="oncology",
+        nav=None,
+        crumb=("Onkológia", "Oncology"),
+        title=(
+            "Lekárske správy onkologického pacienta | Zdravomat",
+            "A cancer patient's medical reports in one place | Oncofiles",
+        ),
+        description=(
+            "Výsledky krvi, popisy CT a MR a lekárske správy v jednom priečinku na Google Drive. "
+            "Pri každej hodnote vidíte správu a stranu, z ktorej je.",
+            "Blood results, CT and MRI descriptions and doctors' reports in one Google Drive "
+            "folder. Each value shows the report and page it came from.",
+        ),
+        h1=(
+            "Lekárske správy onkologického pacienta na jednom mieste",
+            "A cancer patient's medical reports in one place",
+        ),
+        lead=_t(
+            "Zdravomat správy prečíta, pomenuje a zaradí vo vašom Google Drive a pri každej "
+            "hodnote si pamätá stranu a riadok, z ktorého je.",
+            "Oncofiles reads the reports, names them and files them in your own Google Drive, and "
+            "remembers the page and line every value came from.",
+            "p",
+            "page-lead",
+        ),
+        sticky=False,
+        faq=("treatment-advice", "ask-verified", "family"),
+    ),
+    "eu": ShellPage(
+        key="eu",
+        nav=None,
+        crumb=("Slovensko a EÚ", "Europe"),
+        title=(
+            "Lekárske správy číta náš server v EÚ | Zdravomat",
+            "Cancer records read on our own server in the EU | Oncofiles",
+        ),
+        description=(
+            "Správy zostávajú vo vašom Google Drive, číta ich lokálny model na našom serveri na "
+            "Slovensku a pýtate sa v chate na webe alebo v Claude.",
+            "Reports stay in your Google Drive, a local model on our own server in Slovakia reads "
+            "them, and you ask in the chat on the web or in Claude.",
+        ),
+        h1=(
+            "Lekárske správy, ktoré číta náš server v EÚ",
+            "Medical reports read on our own server in the EU",
+        ),
+        lead=_t(
+            "Originály zostávajú vo vašom Google Drive. Číta ich lokálny model na našom serveri "
+            "na Slovensku.",
+            "The originals stay in your Google Drive. A local model on our own server in Slovakia "
+            "reads them.",
+            "p",
+            "page-lead",
+        ),
+        sticky=False,
+        faq=("where-stored", "cloud-ai", "why-oncofiles-com"),
+    ),
 }
 
 
@@ -420,7 +481,7 @@ def _head(p: ShellPage) -> str:
   <meta name="twitter:description" content="{e(desc_en)}" data-sk="{e(desc_sk)}" data-en="{e(desc_en)}">
   <meta name="theme-color" content="#000059">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="apple-touch-icon" href="/favicon.svg">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="canonical" href="{url}">
   <link rel="alternate" hreflang="sk" href="{sk_url}">
   <link rel="alternate" hreflang="en" href="{url}">
@@ -485,11 +546,11 @@ def _questions(p: ShellPage) -> str:
 """
 
 
-def _closing(p: ShellPage) -> str:
+def _closing(p: ShellPage, with_next: bool = True) -> str:
     if not p.closing:
         return ""
     nxt = ""
-    if p.next_step:
+    if p.next_step and with_next:
         href, sk, en = p.next_step
         if href == "mailto:":
             href_attr = (
@@ -559,6 +620,7 @@ def finish(text: str) -> str:
     text = text.replace("{{CSS_V}}", asset_version("/site.css"))
     text = text.replace("{{JS_V}}", asset_version("/site.js"))
     text = text.replace("{{NEWEST_SK}}", sk_day).replace("{{NEWEST_EN}}", en_day)
+    text = text.replace("{{CLAUDE_DIRECTORY_URL}}", CLAUDE_DIRECTORY_URL)
     text = re.sub(r"<!--releases:(\d)-->", lambda m: expand(_releases_strip(int(m.group(1)))), text)
     return text
 
@@ -653,7 +715,7 @@ def landing_jsonld(html_text: str, title: dict[str, str], description: dict[str,
                 "name": BRAND[lang],
                 **({"alternateName": BRAND["en"]} if lang == "sk" else {}),
                 "url": ORIGIN + "/",
-                "logo": ORIGIN + "/og-image.png",
+                "logo": ORIGIN + "/icon-512.png",
                 "sameAs": [OTHER_SITE[lang], "https://github.com/peter-fusek/oncofiles"],
                 "founder": {
                     "@type": "Person",
@@ -815,12 +877,242 @@ def _page_body(p: ShellPage) -> str:
     return expand(body)
 
 
+# ── articles: pages written in one language per route ───────────────────────
+
+# Every inline script of an article page: the menu disclosure needs the class
+# before paint; the language is fixed by the route, so none is restored.
+JS_CLASS_SCRIPT = "  <script>document.documentElement.classList.add('js');</script>"
+
+_H1_RE = re.compile(r"\s*<h1>(.*?)</h1>\s*", re.S)
+_LEAD_RE = re.compile(r'<p class="(intro|meta|updated)">(.*?)</p>\s*', re.S)
+_H2_RE = re.compile(r"<h2((?:\s[^>]*)?)>(.*?)</h2>", re.S)
+_TAGS_RE = re.compile(r"<[^>]+>")
+TOC_MIN = 4  # an "On this page" list only where there is something to find
+
+
+@dataclass(frozen=True)
+class Article:
+    """One page in ONE language inside the shared shell: legal pages, topic
+    pages, guides, release notes, builder docs, the atlas use case. ``body`` is
+    HTML starting with the page's ``<h1>`` (moved to the navy band, together
+    with a first ``p.intro`` / ``p.meta`` / ``p.updated``)."""
+
+    lang: str
+    path: str  # this language's route (the canonical path on oncofiles.com)
+    title: str
+    description: str
+    crumb: str
+    body: str
+    alt_path: str | None = None  # the other language's route
+    nav: str | None = None
+    toc: bool = True
+    closing: bool = False
+    og_type: str = "article"
+    image: tuple[str, str, int, int] | None = None  # (path, media type, width, height)
+    head: str = ""  # extra head markup (feeds, og:video, JSON-LD)
+    scripts: str = ""  # inline scripts at the end of the body (hashed)
+
+
+def split_h1(body: str) -> tuple[str, str, str]:
+    """``(h1, band line, rest)`` of an article body, texts word for word."""
+    m = _H1_RE.match(body)
+    if m is None:
+        return "", "", body
+    rest = body[m.end() :]
+    lead = _LEAD_RE.match(rest)
+    if lead is None:
+        return m.group(1), "", rest
+    cls = "page-lead" if lead.group(1) == "intro" else "page-meta"
+    return m.group(1), f'<p class="{cls}">{lead.group(2)}</p>', rest[lead.end() :]
+
+
+def _slug(text: str) -> str:
+    plain = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", plain).strip("-")[:48].strip("-")
+
+
+def _with_ids(body: str) -> tuple[str, list[tuple[str, str]]]:
+    """Every ``h2`` gets an anchor (its own id, else ``s-<slug>``); returns the
+    body and the ``(id, text)`` rows of its "On this page" list."""
+    rows: list[tuple[str, str]] = []
+    seen = set(ids_of(body))
+
+    def one(m: re.Match) -> str:
+        attrs, inner = m.group(1), m.group(2)
+        text = " ".join(_TAGS_RE.sub("", inner).split())
+        own = _ID_RE.search(attrs)
+        if own:
+            rows.append((own.group(1), text))
+            return m.group(0)
+        base = sid = "s-" + (_slug(_html.unescape(text)) or "section")
+        n = 2
+        while sid in seen:
+            sid, n = f"{base}-{n}", n + 1
+        seen.add(sid)
+        rows.append((sid, text))
+        return f'<h2 id="{sid}"{attrs}>{inner}</h2>'
+
+    return _H2_RE.sub(one, body), rows
+
+
+def breadcrumb_ld(a: Article) -> dict:
+    return {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+            {"@type": "ListItem", "position": 1, "name": BRAND[a.lang], "item": ORIGIN + "/"},
+            {"@type": "ListItem", "position": 2, "name": a.crumb, "item": ORIGIN + a.path},
+        ],
+    }
+
+
+def ld_script(data: dict | list) -> str:
+    body = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
+    return f'<script type="application/ld+json">{body}</script>'
+
+
+def _article_head(a: Article) -> str:
+    e = _html.escape
+    url = ORIGIN + a.path
+    title, desc = e(a.title), e(a.description)
+    locale = site_lang.LOCALE
+    links = [f'<link rel="canonical" href="{url}">']
+    alternate = ""
+    if a.alt_path:
+        paths = {a.lang: a.path, "sk" if a.lang == "en" else "en": a.alt_path}
+        links += [
+            f'<link rel="alternate" hreflang="sk" href="{ORIGIN}{paths["sk"]}">',
+            f'<link rel="alternate" hreflang="en" href="{ORIGIN}{paths["en"]}">',
+            f'<link rel="alternate" hreflang="x-default" href="{ORIGIN}{paths["en"]}">',
+        ]
+        other = locale["en" if a.lang == "sk" else "sk"]
+        alternate = f'\n  <meta property="og:locale:alternate" content="{other}">'
+    image = a.image or ("/og-image.png", "image/png", 1200, 630)
+    image_url = ORIGIN + image[0]
+    return f"""<!DOCTYPE html>
+<html lang="{a.lang}" data-site="{a.lang}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+{JS_CLASS_SCRIPT}
+  <script src="/consent.js" defer></script>
+  <title>{e(a.title, quote=False)}</title>
+  <meta name="description" content="{desc}">
+  <meta property="og:title" content="{title}">
+  <meta property="og:description" content="{desc}">
+  <meta property="og:type" content="{a.og_type}">
+  <meta property="og:url" content="{url}">
+  <meta property="og:site_name" content="{BRAND[a.lang]}">
+  <meta property="og:image" content="{image_url}">
+  <meta property="og:image:type" content="{image[1]}">
+  <meta property="og:image:width" content="{image[2]}">
+  <meta property="og:image:height" content="{image[3]}">
+  <meta property="og:locale" content="{locale[a.lang]}">{alternate}
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{title}">
+  <meta name="twitter:description" content="{desc}">
+  <meta name="twitter:image" content="{image_url}">
+  <meta name="theme-color" content="#000059">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  {"".join(link + chr(10) + "  " for link in links).rstrip()}
+  <link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt">
+  <link rel="preload" href="/fonts/dm-sans-v17-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/outfit-v15-latin-700.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/fonts/fonts.css">
+  <link rel="stylesheet" href="/site.css?v={{{{CSS_V}}}}">
+  <script src="/site.js?v={{{{JS_V}}}}" defer></script>
+{a.head}
+</head>
+<body data-page="article">
+"""
+
+
+# Resolved twins are dropped: no script switches an article page's language.
+_TWIN_RE = re.compile(
+    r'\s+data-(?:placeholder-)?(?:sk|en)(?:-(?:label|title|href|placeholder|alt))?="[^"]*"'
+)
+_TOGGLE_RE = re.compile(r'\s*<button id="lang-toggle"[^>]*>[^<]*</button>')
+
+
+def _article_header(a: Article) -> str:
+    """The shared header; its language switch is a plain link to the twin route
+    (no script can translate a page that exists in one language only)."""
+    link = ""
+    if a.alt_path:
+        other = "en" if a.lang == "sk" else "sk"
+        label = "English" if other == "en" else "Slovensky"
+        link = (
+            f'\n        <a href="{a.alt_path}" hreflang="{other}" lang="{other}" class="lang"'
+            f' id="lang-toggle" aria-label="{label}">{other.upper()}</a>'
+        )
+    return _TOGGLE_RE.sub(lambda _m: link, _header(a.nav), count=1)
+
+
+def _article_toc(rows: list[tuple[str, str]]) -> tuple[str, str]:
+    if len(rows) < TOC_MIN:
+        return "", ""
+    items = "".join(f'<li><a href="#{sid}">{text}</a></li>' for sid, text in rows)
+    label = _t("Na tejto stránke", "On this page")
+    rail = (
+        '<aside class="toc-rail"><nav class="toc" aria-label="Na tejto stránke" '
+        'data-sk-label="Na tejto stránke" data-en-label="On this page">'
+        f'<p class="toc-h">{label}</p><ol>{items}</ol></nav></aside>'
+    )
+    return rail, f'<details class="toc-m"><summary>{label}</summary><ol>{items}</ol></details>'
+
+
+@lru_cache(maxsize=48)
+def render_article(a: Article) -> str:
+    """The whole page of one :class:`Article`, complete with the Slovak site
+    off; ``site_lang`` still moves its addresses per host when it is on."""
+    h1, lead, rest = split_h1(a.body)
+    rest, rows = _with_ids(rest)
+    rail, mobile_toc = _article_toc(rows) if a.toc else ("", "")
+    closing = _closing(SHELL_PAGES["use_cases"], with_next=False) if a.closing else ""
+    grid = "page-grid" if rail else "page-grid page-single"
+    text = "".join(
+        [
+            _article_head(a),
+            '  <a class="skip" href="#main" data-sk="Preskočiť na obsah" '
+            'data-en="Skip to content">Preskočiť na obsah</a>\n',
+            _read("_sprite"),
+            _article_header(a),
+            '  <main id="main">\n',
+            f"""  <section class="page-band tone-navy" id="band">
+    <div class="wrap">
+      <nav class="crumbs" aria-label="Navigačná cesta" data-sk-label="Navigačná cesta" data-en-label="Breadcrumb">
+        <ol>
+          <li class="crumb-home"><a href="/"><span class="crumb-back" aria-hidden="true">‹ </span>{_t("Zdravomat", "Oncofiles")}</a></li>
+          <li class="crumb-here" aria-current="page">{_html.escape(a.crumb, quote=False)}</li>
+        </ol>
+      </nav>
+      <h1>{h1}</h1>
+      {lead}
+    </div>
+  </section>
+""",
+            f'  <div class="wrap {grid}">\n    {rail}\n    <div class="page-body">\n'
+            f'      {mobile_toc}\n<div class="article">\n',
+            rest,
+            "\n</div>\n    </div>\n  </div>\n",
+            closing,
+            "  </main>\n",
+            _read("_footer"),
+            _read("_chrome"),
+            a.scripts,
+            "</body>\n</html>\n",
+        ]
+    )
+    resolved = site_lang.resolve_language(finish(expand(text)), a.lang)
+    return _TWIN_RE.sub("", resolved)
+
+
 def render_landing(raw: str, version: str) -> str:
     """landing.html with its includes, release strip and JSON-LD."""
     text = finish(expand(raw.replace("{{VERSION}}", version)))
     title = {
-        "sk": "Zdravomat – lekárske správy a výsledky krvi na jednom mieste",
-        "en": "Oncofiles – medical reports and lab results in one place",
+        "sk": "Zdravomat: lekárske správy a výsledky krvi na jednom mieste",
+        "en": "Oncofiles: medical reports and lab results in one place",
     }
     description = {
         "sk": (

@@ -14,9 +14,9 @@
   </script>
   <!-- Analytics only after opt-in consent (#700); see /consent.js -->
   <script src="/consent.js" defer></script>
-  <title data-sk="Zdravomat – lekárske správy a výsledky krvi na jednom mieste" data-en="Oncofiles – medical reports and lab results in one place">Zdravomat – lekárske správy a výsledky krvi na jednom mieste</title>
-  <meta name="description" content="Send medical reports and lab results by e-mail or Google Drive, then ask in the chat or your AI assistant. For cancer patients and everyday findings." data-sk="Lekárske správy a výsledky krvi pošlite e-mailom alebo cez Google Drive a pýtajte sa v chate či AI asistenta. Pre onkologických pacientov aj bežné nálezy." data-en="Send medical reports and lab results by e-mail or Google Drive, then ask in the chat or your AI assistant. For cancer patients and everyday findings.">
-  <meta property="og:title" content="Oncofiles – medical reports and lab results in one place" data-sk="Zdravomat – lekárske správy a výsledky krvi na jednom mieste" data-en="Oncofiles – medical reports and lab results in one place">
+  <title data-sk="Zdravomat: lekárske správy a výsledky krvi na jednom mieste" data-en="Oncofiles: medical reports and lab results in one place">Zdravomat: lekárske správy a výsledky krvi na jednom mieste</title>
+  <meta name="description" content="For cancer patients and everyday findings: send medical reports by e-mail or Google Drive and ask about them. Each value shows its report and page." data-sk="Pre onkologických pacientov aj na bežné nálezy: lekárske správy pošlite e-mailom alebo cez Google Drive a pýtajte sa. Pri hodnote vidíte správu a stranu." data-en="For cancer patients and everyday findings: send medical reports by e-mail or Google Drive and ask about them. Each value shows its report and page.">
+  <meta property="og:title" content="Oncofiles: medical reports and lab results in one place" data-sk="Zdravomat: lekárske správy a výsledky krvi na jednom mieste" data-en="Oncofiles: medical reports and lab results in one place">
   <meta property="og:description" content="Send reports by e-mail or Google Drive, then ask in the chat on the web or in Claude (ChatGPT coming soon). Read by a local model on our own server in Slovakia, EU." data-sk="Pošlite správy e-mailom alebo cez Google Drive a pýtajte sa v chate na webe alebo v Claude (ChatGPT pripravujeme). Číta ich lokálny model na našom serveri na Slovensku." data-en="Send reports by e-mail or Google Drive, then ask in the chat on the web or in Claude (ChatGPT coming soon). Read by a local model on our own server in Slovakia, EU.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://oncofiles.com/">
@@ -30,13 +30,13 @@
   <meta property="og:locale:alternate" content="en_US">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:image" content="https://oncofiles.com/og-image.png">
-  <meta name="twitter:title" content="Oncofiles – medical reports and lab results in one place" data-sk="Zdravomat – lekárske správy a výsledky krvi na jednom mieste" data-en="Oncofiles – medical reports and lab results in one place">
+  <meta name="twitter:title" content="Oncofiles: medical reports and lab results in one place" data-sk="Zdravomat: lekárske správy a výsledky krvi na jednom mieste" data-en="Oncofiles: medical reports and lab results in one place">
   <meta name="twitter:description" content="Send reports by e-mail or Google Drive, then ask in the chat on the web or in Claude (ChatGPT coming soon). Read by a local model on our own server in Slovakia, EU." data-sk="Pošlite správy e-mailom alebo cez Google Drive a pýtajte sa v chate na webe alebo v Claude (ChatGPT pripravujeme). Číta ich lokálny model na našom serveri na Slovensku." data-en="Send reports by e-mail or Google Drive, then ask in the chat on the web or in Claude (ChatGPT coming soon). Read by a local model on our own server in Slovakia, EU.">
   <meta name="theme-color" content="#000059" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#000059" media="(prefers-color-scheme: dark)">
   <meta name="google-site-verification" content="o3Lvo0V02iRMKmlqMrXSBPDlL9hqE4NZQoABj6Arhek">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="apple-touch-icon" href="/favicon.svg">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="canonical" href="https://oncofiles.com/">
   <link rel="alternate" hreflang="sk" href="https://oncofiles.com/">
   <link rel="alternate" hreflang="en" href="https://oncofiles.com/?lang=en">
@@ -63,7 +63,7 @@
     <section class="hero tone-navy" id="top">
       <div class="wrap hero-grid">
         <div class="hero-copy">
-          <h1 id="hero-title" data-sk="Každý výsledok zo svojich lekárskych správ nájdete za pár sekúnd." data-en="Find any result in your medical reports in seconds.">Každý výsledok zo svojich lekárskych správ nájdete za pár sekúnd.</h1>
+          <h1 id="hero-title" data-sk="Výsledky z lekárskych správ nájdete aj so stranou, z ktorej sú." data-en="Find results in your medical reports, with the page each one came from.">Výsledky z lekárskych správ nájdete aj so stranou, z ktorej sú.</h1>
           <p class="lede"><span data-sk="Pre pacientov a rodiny: pošlite lekárske správy, výsledky krvi a fotky z mobilu " data-en="For patients and families: send reports, lab results and phone photos by ">Pre pacientov a rodiny: pošlite lekárske správy, výsledky krvi a fotky z mobilu </span><span class="nowrap" data-sk="e-mailom" data-en="e-mail">e-mailom</span><span data-sk=" alebo do priečinka na Google Drive. Potom sa spýtajte v chate, napríklad „Ako sa menil hemoglobín od januára?“, a pri každom čísle uvidíte správu a stranu, z ktorej je." data-en=" or into a Google Drive folder. Then ask in the chat, for example &quot;How has haemoglobin changed since January?&quot;, and see the report and page behind every number."> alebo do priečinka na Google Drive. Potom sa spýtajte v chate, napríklad „Ako sa menil hemoglobín od januára?“, a pri každom čísle uvidíte správu a stranu, z ktorej je.</span></p>
           <!-- Trial paths (GET /api/public-config): until it answers "open", the
                page promises no self-service; the e-mail path shows only while the

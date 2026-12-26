@@ -31,8 +31,8 @@ from playwright.sync_api import sync_playwright
 SHOTS = (
     ("step-signin", "/dashboard", "#auth-gate", 330, ("#auth-error",)),
     ("step-folder", "/how-it-works", "#folder .folder-shot", 400, ()),
-    ("step-values", "/how-it-works", "#provenance .prov-grid", 420, ()),
-    ("step-ask", "/ask", "#ask .mock-pair", 560, ()),
+    ("step-values", "/how-it-works", "#provenance .prov .app", 440, ("header", ".sticky-cta")),
+    ("step-ask", "/ask", "#ask .mock-pair", 560, ("header", ".sticky-cta")),
     # the dashboard chat of /demo after its first scripted question (answer,
     # citation chips, disclaimer); the saved-conversation list and the trace
     # toggle are hidden so the crop shows one question and its answer

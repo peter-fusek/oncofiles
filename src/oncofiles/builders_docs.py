@@ -3,7 +3,7 @@
 
 A page pair in ``site_lang.PAGES``: ``/docs/builders`` (English, Oncofiles) and
 ``/dokumentacia/pre-tvorcov`` (Slovak, Zdravomat), served by two routes in
-``server.py`` with the topic-page shell, plus their Markdown copies at
+``server.py`` inside the shared shell, plus their Markdown copies at
 ``/docs/builders.md`` and ``/dokumentacia/pre-tvorcov.md`` (and committed as
 ``docs/builders.md`` / ``docs/builders-sk.md``, checked for drift with the tool
 reference by ``scripts/render_mcp_reference.py --check``).
@@ -101,39 +101,22 @@ REPO_URL = "https://github.com/peter-fusek/oncofiles"
 GLAMA_URL = "https://glama.ai/mcp/connectors/io.github.peter-fusek/oncofiles"
 
 TITLE = {
-    "en": "Oncofiles for AI agents and builders — MCP server for your family's health records",
-    "sk": "Zdravomat pre AI agentov a vývojárov — MCP server pre zdravotné záznamy vašej rodiny",
+    "en": "Oncofiles for AI agents and builders: MCP server docs",
+    "sk": "Zdravomat pre AI agentov a vývojárov | dokumentácia MCP",
 }
+
+CRUMB = {"en": "For AI agents and builders", "sk": "Pre AI agentov a vývojárov"}
 
 DESCRIPTION = {
     "en": (
-        "How to build on Oncofiles today: the MCP address, sign-in options, stable fact "
-        "ids and source references, limits, what an agent may never do, and the "
-        "generated tool reference."
+        "The MCP address, sign-in, stable fact ids with their source, limits and the tool "
+        "reference. There is a public demo server without sign-in."
     ),
     "sk": (
-        "Ako dnes stavať na Zdravomate: adresa MCP servera, spôsoby prihlásenia, stabilné "
-        "identifikátory hodnôt a odkazy na zdroj, limity, čo agent nikdy nesmie urobiť "
-        "a vygenerovaný zoznam nástrojov."
+        "Adresa MCP servera, prihlásenie, stabilné identifikátory hodnôt so zdrojom, limity "
+        "a zoznam nástrojov. Verejná ukážka funguje bez prihlásenia."
     ),
 }
-
-EXTRA_CSS = """
-  .updated { color:var(--text-muted); font-size:0.9rem; margin:-0.5rem 0 1.25rem; }
-  blockquote { border:1.5px solid var(--turq); background:var(--surface);
-    padding:0.75rem 1rem; margin:0 0 1.25rem; border-radius:10px; }
-  blockquote p { margin:0; color:var(--text); }
-  pre { background:var(--surface); border:1px solid var(--border); border-radius:10px;
-    padding:0.75rem 1rem; overflow-x:auto; margin:0 0 1.25rem; font-size:0.9rem; }
-  code { font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:0.92em; }
-  .table-wrap { overflow-x:auto; margin:0 0 1.5rem; }
-  table { width:100%; border-collapse:collapse; font-size:0.95rem; border:1px solid var(--border); }
-  th, td { padding:0.6rem 0.8rem; text-align:left; border-bottom:1px solid var(--border);
-    vertical-align:top; color:var(--text-muted); }
-  th { background:var(--surface); color:var(--text); font-weight:700; }
-  h3 { font-family:'Outfit','DM Sans',sans-serif; font-weight:700; font-size:1.1rem;
-    margin:1.5rem 0 0.5rem; color:var(--text); }
-"""
 
 
 def _limits() -> dict[str, int]:
@@ -223,7 +206,7 @@ Zdravomat nájdete v adresári konektorov Claude ako komunitný konektor (pod me
 ## Prihlásenie
 
 - **Claude.ai:** OAuth. Pridajte vlastný konektor s adresou vyššie a prihláste sa Google účtom, ktorý je opatrovateľom pacienta. Stránka so súhlasom ukáže, ktorá aplikácia žiada o prístup, kam vás vráti a pod akým účtom ste prihlásení. Prijímajú sa len známe návratové adresy (claude.ai, claude.com, chatgpt.com, chat.openai.com).
-- **ChatGPT:** pripravujeme; pripojenie sme na novom serveri ešte znova neoverili.
+- **ChatGPT:** pripravujeme; keď bude fungovať, oznámime to v Novinkách.
 - **Claude Code a iné aplikácie na vašom počítači:** OAuth s návratom na lokálnu adresu vo vašom počítači. Príkaz: `claude mcp add --transport http zdravomat https://zdravomat.sk/mcp`, potom v Claude Code `/mcp` a prihlásenie v prehliadači.
 - **Klienty bez OAuth:** prístupový token pacienta. Vytvoríte ho po [prihlásení](https://oncofiles.com/dashboard?lang=sk) v okne „Pripojiť AI“ a posielate ako `Authorization: Bearer <token>`. Jeden token platí pre jedného pacienta. Narábajte s ním ako s heslom; ak unikne, napíšte nám a zrušíme ho.
 
@@ -320,7 +303,7 @@ Oncofiles is listed in the Claude connector directory as a community connector: 
 ## Signing in
 
 - **Claude.ai:** OAuth. Add a custom connector with the address above and sign in with the Google account that is the patient's caregiver. A consent page shows which app is asking, where it sends you back and which account you are signed in with. Only known return addresses are accepted (claude.ai, claude.com, chatgpt.com, chat.openai.com).
-- **ChatGPT:** coming soon; the connection has not been re-verified on the new server yet.
+- **ChatGPT:** coming soon; we will announce it in What's new when it works.
 - **Claude Code and other apps on your computer:** OAuth with a return to a local address on your computer. Command: `claude mcp add --transport http oncofiles https://oncofiles.com/mcp`, then `/mcp` in Claude Code and sign in in the browser.
 - **Clients without OAuth:** a patient access token. Create it in the [dashboard](https://oncofiles.com/dashboard) under "Connect AI" and send it as `Authorization: Bearer <token>`. One token gives access to one patient. Treat it like a password; if it leaks, write to us and we revoke it.
 
@@ -462,5 +445,5 @@ def _text_blocks(md: str) -> list[str]:
 
 
 def page_html(lang: str) -> str:
-    """The page body (inside the topic-page shell)."""
+    """The page body (inside the shared shell)."""
     return to_html(markdown(lang))

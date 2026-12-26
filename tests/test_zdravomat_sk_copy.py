@@ -111,6 +111,7 @@ def test_slovak_landing_strings_say_zdravomat():
         or v == "Zdravomat (v angličtine Oncofiles) je v adresári konektorov Claude"
         # #1645 (U-053, U-054): the first oncofiles address and the directory name
         or v.startswith(" (Oncofiles je anglický názov Zdravomatu;")
+        or v == "Konektor Oncofiles v adresári Claude"  # the listing's own name (U-148)
         or v.startswith("Najrýchlejšie: otvorte Oncofiles (anglický názov Zdravomatu)")
         for v in with_origin
     ), with_origin
@@ -120,7 +121,10 @@ def test_slovak_landing_strings_say_zdravomat():
 def test_english_landing_strings_still_say_oncofiles():
     english = re.findall(r'\sdata-en(?:-[a-z]+)?="([^"]*)"', LANDING)
     assert not any("Zdravomat" in v for v in english)
-    assert 'data-en="Find any result in your medical reports in seconds."' in LANDING
+    assert (
+        'data-en="Find results in your medical reports, with the page each one came from."'
+        in LANDING
+    )
 
 
 def test_social_meta_tags_have_slovak_twins():
@@ -133,7 +137,7 @@ def test_social_meta_tags_have_slovak_twins():
         if prop != "og:description":
             assert "Zdravomat" in sk, prop
     description = re.search(r'<meta name="description"[^>]*>', LANDING).group(0)
-    for phrase in ("Lekárske správy", "výsledky krvi", "onkologických pacientov", "AI asistenta"):
+    for phrase in ("Pre onkologických pacientov", "Google Drive", "pýtajte sa", "správu a stranu"):
         assert phrase in description, phrase
 
 
@@ -196,9 +200,9 @@ async def test_slovak_legal_pages_name_the_service_and_its_origin():
         assert "Zdravomat (slovenská verzia služby Oncofiles)" in html or (
             "služby Zdravomat" in html and "slovenskej verzie služby Oncofiles" in html
         )
-        assert "— Zdravomat</title>" in html and "← Zdravomat</a>" in html
+        assert "| Zdravomat</title>" in html
         assert "Instarea s.r.o." in html  # the operator is unchanged
-        body = html.split("<body>", 1)[1]
+        body = site_source.main_of(html)
         mentions = re.findall(r"[^.]*Oncofiles[^.]*", body)
         assert mentions and all("verzi" in m or "po anglicky" in m for m in mentions), mentions
 
@@ -206,7 +210,7 @@ async def test_slovak_legal_pages_name_the_service_and_its_origin():
 async def test_english_legal_pages_keep_oncofiles():
     for route in (server.privacy_policy, server.terms_of_service):
         html = (await route(None)).body.decode()
-        assert "Zdravomat" not in html and "— Oncofiles</title>" in html
+        assert "Zdravomat" not in html and "| Oncofiles</title>" in html
 
 
 # ── e-mails ──────────────────────────────────────────────────────────────

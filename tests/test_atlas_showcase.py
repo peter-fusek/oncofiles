@@ -414,11 +414,11 @@ async def _page(lang: str) -> str:
 async def test_use_case_page_head_and_video(lang):
     html = await _page(lang)
     own, other = (SK_PATH, EN_PATH) if lang == "sk" else (EN_PATH, SK_PATH)
-    assert f'<html lang="{lang}">' in html
+    assert f'<html lang="{lang}"' in html
     assert f'<link rel="canonical" href="https://oncofiles.com{own}">' in html
     assert f'hreflang="sk" href="https://oncofiles.com{SK_PATH}"' in html
     assert f'hreflang="en" href="https://oncofiles.com{EN_PATH}"' in html
-    assert f'<a class="lang" href="{other}"' in html
+    assert f'<a href="{other}" hreflang=' in html
     assert len(re.findall(r"<h1[\s>]", html)) == 1
     assert not re.search(r"\son[a-z]+\s*=", html), "no inline event handlers"
     assert '<link rel="stylesheet" href="/fonts/fonts.css">' in html
@@ -437,10 +437,10 @@ async def test_use_case_page_head_and_video(lang):
     assert "autoplay" not in html and "loop" not in video
     assert ".play(" not in html and "IntersectionObserver" not in html
     assert 'width="1080"' in video and 'height="1080"' in video
-    # the poster is the frame the first play starts at; the intro card is og:image
+    # the poster is the frame the first play starts at; og:image is the wide card
     assert 'data-start="12"' in video
     assert f'poster="/movement-atlas/poster-{lang}-start.jpg{v}"' in video
-    og_image = f"https://oncofiles.com/movement-atlas/poster-{lang}.jpg{v}"
+    og_image = f"https://oncofiles.com/movement-atlas/og-{lang}.jpg{v}"
     assert f'<meta property="og:image" content="{og_image}">' in html
     assert f'<meta name="twitter:image" content="{og_image}">' in html
     assert f'src="/movement-atlas/video-{lang}.mp4{v}"' in video
@@ -453,7 +453,7 @@ async def test_use_case_page_head_and_video(lang):
     data = json.loads(block)
     assert data["@type"] == "VideoObject"
     assert data["contentUrl"] == video_url
-    assert data["thumbnailUrl"] == og_image
+    assert data["thumbnailUrl"] == og_image.replace("/og-", "/poster-")
     assert data["duration"] == "PT82S" and data["inLanguage"] == lang
     uploaded = datetime.fromisoformat(data["uploadDate"])
     assert uploaded.tzinfo is not None  # Search Console requires a timezone
@@ -467,7 +467,11 @@ async def test_use_case_page_head_and_video(lang):
     [
         (
             "sk",
-            ("Skutočný prípad, nie ukážkové dáta.", "zverejnený z jeho vlastného rozhodnutia"),
+            (
+                "Skutočný prípad autora: jeho vlastné ortopedické správy, zverejnené z jeho "
+                "rozhodnutia.",
+                "Vymyslená pacientka z",
+            ),
             (
                 "Model je schematický a zostavený z textu lekárskych správ.",
                 "Nezobrazuje skutočné snímky.",
@@ -477,7 +481,10 @@ async def test_use_case_page_head_and_video(lang):
         ),
         (
             "en",
-            ("A real case, not demo data.", "published by his own choice"),
+            (
+                "A real case of the author: his own orthopaedic reports, published by his choice.",
+                "The invented patient in the",
+            ),
             (
                 "The model is schematic and built from the text of the medical reports.",
                 "It does not show real scans.",
@@ -670,9 +677,11 @@ def test_landing_faq_and_json_ld_answer_the_oncology_only_question():
 
 def test_landing_meta_description_is_not_oncology_only():
     tag = re.search(r'<meta name="description"[^>]*>', LANDING).group(0)
-    # landing-v2 (spec §2.2): oncology first, everyday findings named too
-    assert "aj bežné nálezy" in tag and "everyday findings" in tag
-    assert tag.index("onkologických pacientov") < tag.index("aj bežné nálezy")
+    # maintainer decision 2026-12-26 (#1645): cancer patients first, everyday
+    # findings named too, then what the person does and sees
+    assert tag.index("onkologických pacientov") < tag.index("bežné nálezy")
+    assert tag.index("cancer patients") < tag.index("everyday findings")
+    assert "lekárske správy pošlite" in tag and "send medical reports" in tag
 
 
 def test_nav_links_to_the_chapter_that_holds_the_section():
@@ -717,8 +726,11 @@ def _published_texts() -> dict[str, str]:
         name: (ATLAS_DIR / name).read_text(encoding="utf-8")
         for name in ("index.html", "atlas.css", "app.js", "ATTRIBUTION.md")
     }
-    texts["use-case sk"] = atlas_showcase.use_case_page_html("sk")
-    texts["use-case en"] = atlas_showcase.use_case_page_html("en")
+    # #1645: the page uses the shared shell; its own words are the head and
+    # <main> (the site's header, footer and report dialog are the same everywhere)
+    for lang in ("sk", "en"):
+        html = atlas_showcase.use_case_page_html(lang)
+        texts[f"use-case {lang}"] = html[: html.index("<body")] + site_source.main_of(html)
     texts["landing #atlas"] = _section("atlas")
     return texts
 
@@ -847,17 +859,14 @@ def test_lead_count_equals_the_entries_in_the_source_list(lang):
         assert words[mri_word.lower()] == mri, (mri_word, mri)
 
 
-def test_landing_titles_put_cancer_patients_first_and_add_healthy_people():
+def test_landing_titles_name_the_brand_and_the_task():
     title = re.search(r"<title[^>]*>([^<]+)</title>", LANDING).group(1)
-    # landing-v2 (spec §2.2): the title names the task; the description keeps
-    # cancer patients first and adds everyday findings
-    assert title == "Zdravomat – lekárske správy a výsledky krvi na jednom mieste"
-    en = "Oncofiles – medical reports and lab results in one place"
+    # #1645 (U-026): the title names the brand and the task, no dash
+    assert title == "Zdravomat: lekárske správy a výsledky krvi na jednom mieste"
+    en = "Oncofiles: medical reports and lab results in one place"
     assert f'data-en="{en}"' in LANDING
     assert f'<meta property="og:title" content="{en}" data-sk="{title}" data-en="{en}">' in LANDING
     assert len(en) <= 60 and len(title) <= 60
-    desc = re.search(r'<meta name="description"[^>]*>', LANDING).group(0)
-    assert desc.index("cancer patients") < desc.index("everyday findings")
 
 
 def test_atlas_heading_font_is_self_hosted_and_atlas_only():
