@@ -272,3 +272,11 @@ def test_apple_health_has_one_switch_and_shows_the_rest_only_while_on():
     assert "on.hidden = !data.enabled" in render
     # the chat is named only to somebody who has it
     assert "ask.hidden = !(data.last_import_at && (chatEnabled || DEMO))" in render
+
+
+def test_a_link_to_a_filtered_list_moves_to_the_list_once():
+    """A mail links to #filter=attention: the list comes into view, not on a reload."""
+    pending = _fn("openPendingSettings")
+    assert "if (listPending) { listPending = false; showDocList(); }" in pending
+    assert "listPending = !!(parseViewHash(location.hash) || {}).filter && !pageReloaded();" in JS
+    assert "=== 'reload'" in _fn("pageReloaded")

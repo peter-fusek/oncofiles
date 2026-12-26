@@ -6930,6 +6930,7 @@
     var SETTINGS_ANCHORS = ['settings', 'mail-pref', 'assistants-card', 'record-card', 'keys-card', 'members-card',
       'inbound-card', 'sources-card', 'apple-health-card', 'withings-card', 'artifacts-card', 'data-rights-card'];
     var settingsPending = null;  // an anchor waiting until its card has loaded
+    var listPending = false;  // opened from a link to a filtered list (#filter=…)
 
     function parseSettingsHash(hash) {
       var id = String(hash || '').replace(/^#/, '');
@@ -6953,8 +6954,10 @@
       if (head && head.focus) head.focus({ preventScroll: true });
     }
 
-    /** `last` = every card has loaded: move to the card itself, once. */
+    /** Go where the link that opened the page points, once the cards are shown.
+     *  `last` = every card has loaded: move to the card itself, once. */
     function openPendingSettings(last) {
+      if (listPending) { listPending = false; showDocList(); }
       if (!settingsPending) return;
       openSettingsAnchor(settingsPending);
       if (last) settingsPending = null;
@@ -10232,6 +10235,11 @@
       try { history.replaceState(null, '', location.pathname + location.search + viewHash()); } catch (e) { /* sandboxed */ }
     }
 
+    /** A reload keeps the browser's own scroll position. */
+    function pageReloaded() {
+      try { return performance.getEntriesByType('navigation')[0].type === 'reload'; } catch (e) { return false; }
+    }
+
     /** Apply a list state from the URL; false when the hash holds none. */
     function applyViewHash(hash) {
       var v = parseViewHash(hash);
@@ -11650,6 +11658,7 @@
     // the URL this page was opened with: a list state, or a card of the settings
     applyViewHash(location.hash);
     settingsPending = parseSettingsHash(location.hash);
+    listPending = !!(parseViewHash(location.hash) || {}).filter && !pageReloaded();
 
     // ── One event log ────────────────────────────────────────────────────
 
