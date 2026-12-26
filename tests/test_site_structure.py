@@ -969,7 +969,7 @@ ORNAMENT_ALLOWLIST: set[tuple[str, str]] = set()
 @pytest.mark.parametrize("key,text", list(ALL_PAGES.items()))
 def test_bilingual_text_has_no_typographic_ornaments(key, text):
     body = text[text.index("<body") :]
-    body = re.sub(r"<pre\b.*?</pre>|<script\b.*?</script>", "", body, flags=re.S)
+    body = re.sub(r"<pre\b.*?</pre>", "", body, flags=re.S)  # literal machine text
     for lang, val in re.findall(r'\sdata-(sk|en)(?:-[a-z]+)?="([^"]*)"', body):
         if _FOLDER_NAME.match(val) or (key, val) in ORNAMENT_ALLOWLIST:
             continue
