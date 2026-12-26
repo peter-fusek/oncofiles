@@ -145,25 +145,56 @@ def safe_title(title, patient_tokens: Iterable[str] = ()) -> str | None:
     return title
 
 
-def doc_label(row: dict | None, patient_tokens: Iterable[str] = ()) -> tuple[str, str]:
-    """(SK, EN) label of a cited document: the category label, else a short
-    title from its metadata (no patient name, no file name), else
-    "Dokument" / "Document". Never the raw filename."""
-    from oncofiles import vocab
+# #1645 U-036: the ONE per-document label of each category (singular), shared
+# by every user-facing label: the dashboard list, chat chips, the visit brief,
+# exercise sources, the /s page and MCP source_ref.label. The vocab labels
+# (plural) are group headings only.
+DOCUMENT_LABELS: dict[str, tuple[str, str]] = {
+    "labs": ("Laboratórne výsledky", "Lab results"),
+    "report": ("Lekárska správa", "Medical report"),
+    "imaging": ("Zobrazovacie vyšetrenie", "Imaging"),
+    "pathology": ("Patológia", "Pathology"),
+    "genetics": ("Genetické vyšetrenie", "Genetic test"),
+    "hereditary_genetics": ("Dedičná genetika", "Hereditary genetics"),
+    "surgery": ("Operácia", "Surgery"),
+    "surgical_report": ("Operačný protokol", "Surgical report"),
+    "consultation": ("Konzultácia", "Consultation"),
+    "prescription": ("Recept", "Prescription"),
+    "referral": ("Odporúčanie", "Referral"),
+    "discharge": ("Prepúšťacia správa", "Discharge summary"),
+    "discharge_summary": ("Prepúšťacia správa", "Discharge summary"),
+    "chemo_sheet": ("Chemoterapia", "Chemotherapy"),
+    "reference": ("Referenčný materiál", "Reference"),
+    "advocate": ("Poznámky", "Notes"),
+    "vaccination": ("Očkovanie", "Vaccination"),
+    "dental": ("Zubný záznam", "Dental record"),
+    "preventive": ("Preventívna prehliadka", "Preventive check-up"),
+    "transcript": ("Prepis návštevy", "Visit transcript"),
+    "video": ("Video (cvičenia, rehabilitácia)", "Video (exercises, rehabilitation)"),
+    "other": ("Iné", "Other"),
+}
 
+
+def document_label(category: str | None) -> dict | None:
+    """``{"sk", "en"}`` per-document label of a category, or None."""
+    pair = DOCUMENT_LABELS.get(str(category or ""))
+    return {"sk": pair[0], "en": pair[1]} if pair else None
+
+
+def doc_label(row: dict | None, patient_tokens: Iterable[str] = ()) -> tuple[str, str]:
+    """(SK, EN) label of a cited document: the category's per-document label
+    (``DOCUMENT_LABELS``), else a short title from its metadata (no patient
+    name, no file name), else "Dokument" / "Document". Never the raw filename."""
     if not row:
         return _FALLBACK_LABEL["sk"], _FALLBACK_LABEL["en"]
     category = str(row.get("category") or "")
-    if category not in _GENERIC_CATEGORIES:
-        sk = vocab.label("document_category", category, "sk")
-        en = vocab.label("document_category", category, "en")
-        if sk and en:
-            return sk, en
+    if category not in _GENERIC_CATEGORIES and category in DOCUMENT_LABELS:
+        return DOCUMENT_LABELS[category]
     title = safe_title(row.get("title"), patient_tokens)
     if title:
         return title, title
     if category == "other":
-        return vocab.label("document_category", "other", "sk") or "Iné", "Other"
+        return DOCUMENT_LABELS["other"]
     return _FALLBACK_LABEL["sk"], _FALLBACK_LABEL["en"]
 
 

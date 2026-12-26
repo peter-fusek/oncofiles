@@ -1174,7 +1174,7 @@ class FactsMixin:
 
         async with self.db.execute(
             "SELECT id, title, filename, category, document_date, created_at, gdrive_id, "
-            "file_id, structured_metadata FROM documents WHERE patient_id = ? "
+            "file_id, structured_metadata, institution FROM documents WHERE patient_id = ? "
             f"AND deleted_at IS NULL AND {HOLDING_VISIBLE_SQL} "
             "AND (document_date >= ? OR created_at >= ?) "
             "ORDER BY COALESCE(document_date, substr(created_at, 1, 10)) DESC, id DESC",

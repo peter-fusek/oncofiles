@@ -609,6 +609,6 @@ def test_leftover_wizard_strings_are_bilingual():
     assert "btn.textContent = 'Create Patient'" not in js
     assert "wizardResetCreateBtn(btn);" in js
     assert (
-        "wizSetBi(tokenEl, '(vygenerujte cez tlačidlo Pripojiť AI)', "
-        "'(generate via the Connect AI button)')" in js
+        "wizSetBi(tokenEl, '(vygenerujte cez tlačidlo Pripojiť AI asistenta)', "
+        "'(generate via the Connect AI assistant button)')" in js
     )

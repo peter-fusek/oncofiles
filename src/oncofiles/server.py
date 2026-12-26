@@ -5475,6 +5475,8 @@ async def status(request: Request) -> JSONResponse:
             from oncofiles.oauth import SCOPE_CALENDAR, SCOPE_DRIVE, SCOPE_GMAIL
 
             google_services = {"drive": False, "gmail": False, "calendar": False}
+            # #1645 U-042: the dashboard shows Gmail / Calendar only while on
+            google_services["gmail_calendar_enabled"] = gmail_calendar_enabled()
             try:
                 oauth_token = await db.get_oauth_token(patient_id=patient_id)
                 if oauth_token:
@@ -6943,6 +6945,38 @@ async def api_doc_detail(request: Request) -> JSONResponse:
             logger.warning("doc-detail: values state failed (%s)", type(exc).__name__)
             values_state = "none"
 
+        # #1645 U-068: a ready document opens on its values (name, value, unit,
+        # verification), read from the facts model, never re-read here.
+        values: list[dict] = []
+        try:
+            from oncofiles.fact_labels import flag_source as _flag_source
+            from oncofiles.fact_labels import verification_label as _vlabel
+
+            for f in (await db.facts_of_document(patient_id=patient_id, document_id=doc_id))[:60]:
+                value = (
+                    f.get("value_num") if f.get("value_num") is not None else f.get("value_text")
+                )
+                if value in (None, ""):
+                    continue
+                values.append(
+                    {
+                        "code": f.get("code"),
+                        "label": f.get("label_original") or f.get("code") or "",
+                        "value": value,
+                        "unit": f.get("unit"),
+                        "flag": f.get("flag"),
+                        "flag_source": _flag_source(f.get("flag"), f.get("metadata_json")),
+                        "page": f.get("page_number"),
+                        "verification": f.get("verification"),
+                        "verification_label": _vlabel(
+                            f.get("verification"), f.get("extracted_by"), f.get("updated_by")
+                        ),
+                    }
+                )
+        except Exception as exc:
+            logger.warning("doc-detail: values failed (%s)", type(exc).__name__)
+            values = []
+
         # #1618: a file approved from the quarantine keeps its origin (read time).
         # Caregiver only, like the quarantine card: a read-only viewer, an
         # admin's read-only view and the operator bearer never learn of it.
@@ -6977,6 +7011,7 @@ async def api_doc_detail(request: Request) -> JSONResponse:
                 "pages": pages,
                 "exercises": exercise_links,
                 "values_state": values_state,
+                "values": values,
                 "origin": origin,
             }
         )
@@ -7941,6 +7976,7 @@ async def api_patient_budget(request: Request) -> JSONResponse:
             return refusal
 
         from oncofiles.budget import check_patient_budget
+        from oncofiles.files_api import files_api_refusal_reason
 
         status = await check_patient_budget(db_inst, target_pid)
         patient = await db_inst.get_patient(target_pid)
@@ -7954,8 +7990,11 @@ async def api_patient_budget(request: Request) -> JSONResponse:
             {
                 **status.as_dict(),
                 "onboarding_ends_at": onboarding_ends_at,
-                # Pill should hide for admin + paid_* (no cap or paid for it).
-                "show_pill": status.tier in ("free_onboarding", "free"),
+                # Pill should hide for admin + paid_* (no cap or paid for it),
+                # and whenever cloud AI is refused (#1645 U-005: never a money
+                # meter while nothing is spent on a cloud model).
+                "show_pill": status.tier in ("free_onboarding", "free")
+                and files_api_refusal_reason() is None,
             }
         )
     except Exception:
@@ -7995,6 +8034,33 @@ def _parse_new_patient_context_fields(body: dict) -> tuple[dict, str | None]:
             return {}, dob_error
         fields["date_of_birth"] = dob.isoformat()
     return fields, None
+
+
+_NEW_PATIENT_ERRORS = {
+    # #1645 U-073: every refusal of POST /api/patients carries a code and the
+    # text in both languages; the dashboard never shows the English sentence.
+    "invalid_body": ("Údaje sa nepodarilo prečítať. Skúste to znova.",
+                     "The data could not be read. Try again."),
+    "patient_id_invalid": (
+        "Zadajte ID pacienta: 2 až 50 znakov, malé písmená, číslice, pomlčka alebo podčiarkovník.",
+        "Enter a patient ID: 2 to 50 characters, lowercase letters, digits, hyphen or underscore.",
+    ),
+    "patient_type_invalid": ("Vyberte typ pacienta.", "Choose a patient type."),
+    "date_of_birth_invalid": (
+        "Zadajte skutočný dátum narodenia, ktorý nie je v budúcnosti.",
+        "Enter a real date of birth that is not in the future.",
+    ),
+    "lang_invalid": ("Vyberte jazyk e-mailov.", "Choose the e-mail language."),
+    "caregiver_email_invalid": ("Zadajte platnú e-mailovú adresu.",
+                                "Enter a valid e-mail address."),
+}  # fmt: skip
+
+
+def _new_patient_refusal(code: str, error: str) -> JSONResponse:
+    sk, en = _NEW_PATIENT_ERRORS[code]
+    return JSONResponse(
+        {"error": error, "code": code, "error_sk": sk, "error_en": en}, status_code=400
+    )
 
 
 _patient_create_lock = asyncio.Lock()
@@ -8076,26 +8142,31 @@ async def api_create_patient(request: Request) -> JSONResponse:
 
         body = await request.json()
         if not isinstance(body, dict):
-            return JSONResponse({"error": "JSON object required"}, status_code=400)
+            return _new_patient_refusal("invalid_body", "JSON object required")
         # #857: no patient without recorded consent, checked before any write.
         consent_err = patient_consent.consent_error(body)
         if consent_err:
             return JSONResponse(patient_consent.refusal_payload(consent_err), status_code=400)
         patient_id = body.get("patient_id", "").strip().lower()
         if not patient_id or len(patient_id) < 2:
-            return JSONResponse({"error": "patient_id required (min 2 chars)"}, status_code=400)
+            return _new_patient_refusal("patient_id_invalid", "patient_id required (min 2 chars)")
         # Slug-safe check
         import re
 
         if not re.match(r"^[a-z0-9][a-z0-9_-]{1,49}$", patient_id):
-            return JSONResponse(
-                {"error": "patient_id must be lowercase alphanumeric with - or _ (2-50 chars)"},
-                status_code=400,
+            return _new_patient_refusal(
+                "patient_id_invalid",
+                "patient_id must be lowercase alphanumeric with - or _ (2-50 chars)",
             )
         # Validate the context fields before anything is written (#824).
         context_fields, field_error = _parse_new_patient_context_fields(body)
         if field_error:
-            return JSONResponse({"error": field_error}, status_code=400)
+            code = (
+                "date_of_birth_invalid"
+                if "date_of_birth" in field_error
+                else ("patient_type_invalid")
+            )
+            return _new_patient_refusal(code, field_error)
         # #1136: the language of the lifecycle e-mails (sk = Zdravomat, en =
         # Oncofiles): the wizard's choice, then the UI language, then the host.
         from oncofiles import lifecycle_mail
@@ -8104,13 +8175,13 @@ async def api_create_patient(request: Request) -> JSONResponse:
             body, host=request.headers.get("host", "")
         )
         if lang_error:
-            return JSONResponse({"error": lang_error}, status_code=400)
+            return _new_patient_refusal("lang_invalid", lang_error)
         # #1136 security review: every caregiver address must be a plain
         # addr-spec (a comma list stays allowed, each entry checked).
         if body.get("caregiver_email") not in (None, ""):
             cg_error = lifecycle_mail.caregiver_email_error(body.get("caregiver_email"))
             if cg_error:
-                return JSONResponse({"error": cg_error}, status_code=400)
+                return _new_patient_refusal("caregiver_email_invalid", cg_error)
         existing = await db_inst.get_patient_by_slug(patient_id)
         if existing:
             return JSONResponse(

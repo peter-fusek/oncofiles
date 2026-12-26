@@ -445,18 +445,21 @@ def test_connect_modal_guides_have_our_own_illustrations():
     modal = HTML[HTML.index('id="share-overlay"') : HTML.index('id="share-token-box"')
                  if 'id="share-token-box"' in HTML else HTML.index("share-token-box")]  # fmt: skip
     shots = re.findall(r'<img src="/guide/([a-z-]+\.svg)"', modal)
-    assert shots == ["connect-claude.svg", "connect-chatgpt.svg", "connect-desktop.svg",
-                     "connect-code.svg"]  # fmt: skip
+    # ChatGPT is "coming soon" (#1645 U-002): no steps, no picture
+    assert shots == ["connect-claude.svg", "connect-desktop.svg", "connect-code.svg"]
     assert set(shots) <= server._GUIDE_FILES
     assert 'id="share-connected"' in modal
     assert "renderShareConnected();" in _js_fn("showShareModal")
-    for tab in ("claude-ai", "chatgpt", "claude-desktop", "claude-code"):
+    for tab in ("claude-ai", "claude-desktop", "claude-code"):
         body = modal[modal.index(f'id="share-tab-{tab}"') :]
         body = body[: body.index("</ol>")]
         assert body.count("<li ") >= 3, tab  # numbered steps
         assert body.count("data-sk=") == body.count("data-en=")
-    # generic enough to survive a rename of the ChatGPT menus
-    assert "Apps or Connectors" in modal and "Developer mode" in modal
+    chatgpt = modal[
+        modal.index('id="share-tab-chatgpt"') : modal.index('id="share-tab-claude-desktop"')
+    ]
+    assert "<ol" not in chatgpt and "Developer mode" not in modal
+    assert 'data-en="ChatGPT (coming soon)"' in modal
     assert "claude mcp add --transport http oncofiles " in _js_fn("updateShareInstructions")
 
 

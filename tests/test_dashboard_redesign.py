@@ -119,11 +119,12 @@ def test_whole_list_is_loaded_in_one_call():
     assert "limit=200'" not in JS
 
 
-def test_a_row_expands_in_place_and_never_leaves_the_page():
+def test_a_row_opens_the_quick_look_and_never_leaves_the_page():
     row = _function("buildDocRow")
     assert "createElement('a')" not in row and "drive.google.com" not in row
-    assert "tr.addEventListener('click', function() { toggleDocDetail(d, tr); });" in row
-    assert "tr.setAttribute('aria-expanded', 'false');" in row
+    # #1645 U-068: one component for one thing: row, preview and card open the quick look
+    assert "tr.addEventListener('click', function() { openQuickLook(d.id, tr); });" in row
+    assert "tr.setAttribute('aria-haspopup', 'dialog');" in row
     assert "row-chevron" in row
     # the Drive link lives inside the opened detail
     assert "gdriveLink.className = 'detail-drive-link';" in _function("renderDocDetail")

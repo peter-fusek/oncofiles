@@ -253,7 +253,7 @@ def test_card_markup_is_hidden_bilingual_and_handler_free():
     for name in re.findall(r'data-(?:action|change)="(\w+)', card):
         assert re.search(rf"function {name}\(", JS), name
     assert 'data-action="sourceConsentContinue" disabled' in card  # only after the checkbox
-    assert ".sources-card[hidden] { display: none; }" in CSS
+    assert "[hidden] { display: none !important; }" in CSS
 
 
 def test_block_uses_no_html_sinks_and_every_action_has_a_function():
@@ -405,7 +405,7 @@ def _with(data: dict) -> str:
 
 
 @needs_node
-def test_feature_off_renders_coming_soon_without_buttons():
+def test_feature_off_renders_only_drive():
     tree = _run(
         f"\nwindow._lastStatus = {json.dumps(DRIVE_ON)};"
         + _with(
@@ -418,11 +418,9 @@ def test_feature_off_renders_coming_soon_without_buttons():
     )
     assert tree["card"] is False
     rows = _rows(tree)
-    assert list(rows) == ["drive", "gmail", "calendar"]
+    # #1645 U-042: a switched-off source is no row at all
+    assert list(rows) == ["drive"]
     assert "Pripojené" in _texts(rows["drive"])
-    for kind in ("gmail", "calendar"):
-        assert "Pripravujeme" in _texts(rows[kind])
-        assert _actions(rows[kind]) == []
     assert _i18n_ok(tree["list"])
 
 
