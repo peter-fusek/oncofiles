@@ -100,3 +100,13 @@ def test_footer_links_the_claude_directory_without_a_badge_word():
     assert "Konektor Oncofiles v adresári Claude" in foot
     for word in ("verified", "official", "overený", "oficiáln"):
         assert word not in foot.lower(), word
+
+
+def test_link_cards_say_the_h1_of_the_home_page():
+    """The og cards and the h1 are changed together (scripts/og_image/render.py)."""
+    h1 = re.search(r"<h1[^>]*>", site_source.landing()).group().replace("\N{NO-BREAK SPACE}", " ")
+    twins = dict(re.findall(r'data-(sk|en)="([^"]*)"', h1))
+    for name, lang in (("og-image-sk.svg", "sk"), ("og-image.svg", "en")):
+        svg = (site_icons._PKG / name).read_text(encoding="utf-8")
+        words = " ".join(re.findall(r'<tspan x="80"[^>]*>([^<]+)</tspan>', svg))
+        assert words == twins[lang].rstrip("."), name

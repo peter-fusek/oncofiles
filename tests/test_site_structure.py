@@ -156,8 +156,13 @@ def test_faq_and_google_consent_link_on():
 def test_exactly_one_h1_on_home_and_it_states_the_problem():
     h1 = re.findall(r"<h1\b[^>]*>", LANDING)
     assert len(h1) == 1
-    assert 'data-sk="Každý výsledok zo svojich lekárskych správ nájdete za pár sekúnd."' in h1[0]
-    assert 'data-en="Find any result in your medical reports in seconds."' in h1[0]
+    # a no-break space keeps the one-letter word off the line end
+    assert 'data-sk="Výsledky z lekárskych správ nájdete aj so stranou, z ktorej sú."' in h1[
+        0
+    ].replace("\N{NO-BREAK SPACE}", " ")
+    assert (
+        'data-en="Find results in your medical reports, with the page each one came from."' in h1[0]
+    )
     hero = LANDING[_at("top") : _at("photos")]
     # unslop (#1645, U-004): the h1 opens the hero; no eyebrow, pill or EU line
     assert hero.index("<h1") < hero.index('class="lede"')

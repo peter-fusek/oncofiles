@@ -121,7 +121,10 @@ def test_slovak_landing_strings_say_zdravomat():
 def test_english_landing_strings_still_say_oncofiles():
     english = re.findall(r'\sdata-en(?:-[a-z]+)?="([^"]*)"', LANDING)
     assert not any("Zdravomat" in v for v in english)
-    assert 'data-en="Find any result in your medical reports in seconds."' in LANDING
+    assert (
+        'data-en="Find results in your medical reports, with the page each one came from."'
+        in LANDING
+    )
 
 
 def test_social_meta_tags_have_slovak_twins():
