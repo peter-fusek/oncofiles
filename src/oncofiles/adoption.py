@@ -21,6 +21,9 @@ chat turns and dashboard sign-ins), the top ten user tools and the error rate
 of people's MCP calls. All queries run one after another and are bounded by
 the window (the funnel's first instants read the whole retained log).
 Never a document, a filename, a value or an address.
+
+``week(db, now=)`` is the input of the weekly digest: the last FINISHED week
+(Monday to Sunday) next to the week before it, counts only.
 """
 
 from __future__ import annotations
@@ -168,4 +171,107 @@ async def overview(db, *, weeks: int = WEEKS_DEFAULT, now: datetime | None = Non
                 1 for p in out_patients if p["weekly_active_days"] and p["weekly_active_days"][-1]
             ),
         },
+    }
+
+
+def last_week(day: date) -> tuple[date, date]:
+    """Monday and Sunday of the last finished week before ``day``'s own week."""
+    monday = day - timedelta(days=day.weekday() + 7)
+    return monday, monday + timedelta(days=6)
+
+
+def _held_in_inbox(pid: str) -> int:
+    """Inbox files held for a person, from the in-memory probe snapshot (0 when
+    unknown)."""
+    from oncofiles.tools.curated import inbox_snapshot
+
+    return sum(1 for e in inbox_snapshot(pid) if e.get("review"))
+
+
+async def week(db, *, now: datetime | None = None, day: date | None = None) -> dict:
+    """The last finished week before ``day`` (default: today in UTC), with the
+    week before it for comparison. Days are UTC days, as everywhere in #709."""
+    now = (now or datetime.now(UTC)).astimezone(UTC)
+    first, last = last_week(day or now.date())
+    end = last + timedelta(days=1)
+    before = first - timedelta(days=7)
+
+    def at(d: date) -> str:
+        return d.isoformat() + "T00:00:00Z"
+
+    # sequential: one DB connection
+    patients = await db.adoption_patients()
+    mcp = await db.adoption_mcp_rows(since=at(before))
+    chat = await db.adoption_chat_rows(since=at(before))
+    usage_rows = await db.usage_daily_rows(since=before.isoformat())
+    docs = await db.adoption_new_documents(since=first.isoformat(), until=end.isoformat())
+    docs_before = await db.adoption_new_documents(since=before.isoformat(), until=first.isoformat())
+    people = await db.adoption_distinct_callers(since=at(first), until=at(end))
+    people_before = await db.adoption_distinct_callers(since=at(before), until=at(first))
+    people_30d = await db.adoption_distinct_callers(
+        since=at(end - timedelta(days=30)), until=at(end)
+    )
+
+    now_c: Counter = Counter()
+    before_c: Counter = Counter()
+    per: dict[str, Counter] = defaultdict(Counter)
+    active: dict[str, set[date]] = defaultdict(set)
+
+    def add(pid: str, d: date | None, key: str, n: int) -> bool:
+        """Count one row in its week; True when it belongs to the reported week."""
+        if d is None or not before <= d < end:
+            return False
+        if d < first:
+            before_c[key] += n
+            return False
+        now_c[key] += n
+        per[pid][key] += n
+        active[pid].add(d)
+        return True
+
+    for r in mcp:
+        n = int(r["n"])
+        if add(r["patient_id"], _day(r["day"]), "ai_calls", n) and r["status"] == "error":
+            now_c["ai_errors"] += n
+    for r in chat:
+        n = int(r["n"])
+        if add(r["patient_id"], _day(r["day"]), "chat_turns", n) and r["result"] == "error":
+            now_c["chat_errors"] += n
+    for r in usage_rows:
+        key = "web_visits" if r["signal"] == "session" else "other_use"
+        add(r["patient_id"], _day(r["usage_date"]), key, int(r["event_count"]))
+
+    out = []
+    for p in patients:
+        pid = p["patient_id"]
+        c = per.get(pid, Counter())
+        review = await db.count_curated_review_rows(patient_id=pid) + _held_in_inbox(pid)
+        out.append(
+            {
+                "slug": p.get("slug") or "",
+                "display_name": p.get("display_name") or "",
+                "trial": bool(p.get("trial")),
+                "is_new": first <= (_day(p.get("created_at") or "") or date.min) < end,
+                "active_days": len(active.get(pid, ())),
+                "ai_calls": c["ai_calls"],
+                "chat_turns": c["chat_turns"],
+                "web_visits": c["web_visits"],
+                "review": review,
+            }
+        )
+    return {
+        "first": first,
+        "last": last,
+        "people": people,
+        "people_before": people_before,
+        "people_30d": people_30d,
+        "ai_calls": now_c["ai_calls"],
+        "ai_calls_before": before_c["ai_calls"],
+        "ai_errors": now_c["ai_errors"],
+        "chat_turns": now_c["chat_turns"],
+        "chat_turns_before": before_c["chat_turns"],
+        "chat_errors": now_c["chat_errors"],
+        "documents": sum(docs.values()),
+        "documents_before": sum(docs_before.values()),
+        "patients": out,
     }

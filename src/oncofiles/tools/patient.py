@@ -605,7 +605,7 @@ async def dtc_genetics_import(
     return json.dumps({"dry_run": False, "patient_slug": slug, **out}, default=str)
 
 
-async def adoption_digest_send(ctx: Context, dry_run: bool = True) -> str:
+async def adoption_digest_send(ctx: Context, dry_run: bool = True, rearm: bool = False) -> str:
     """Send this week's adoption digest NOW to NOTIFY_TO_EMAIL (admin, operator, #709).
 
     A one-off preview of the Monday mail: it never touches the once-per-week
@@ -614,8 +614,12 @@ async def adoption_digest_send(ctx: Context, dry_run: bool = True) -> str:
     slugs. Dry run (default) reports counts only; a real run leaves one
     activity_log row (result code, caller as keyed hash).
 
+    With rearm=true nothing is sent now: the scheduled loop sends this week's
+    digest once more at tomorrow's slot (no test mark), then goes on weekly.
+
     Args:
-        dry_run: True (default) reports only; False sends.
+        dry_run: True (default) reports only; False sends (or rearms).
+        rearm: True schedules one more send for tomorrow instead of sending now.
     """
     from oncofiles import adoption_digest
     from oncofiles.constants import SYSTEM_NO_PATIENT
@@ -628,7 +632,8 @@ async def adoption_digest_send(ctx: Context, dry_run: bool = True) -> str:
     except ValueError:
         return json.dumps({"error": "forbidden"})
     db = _get_db(ctx)
-    out = await adoption_digest.send_test(db, dry_run=bool(dry_run))
+    action = adoption_digest.rearm if rearm else adoption_digest.send_test
+    out = await action(db, dry_run=bool(dry_run))
     out["dry_run"] = bool(dry_run)
     if not dry_run:
         await db.insert_activity_log(
@@ -638,7 +643,11 @@ async def adoption_digest_send(ctx: Context, dry_run: bool = True) -> str:
                 agent_id="mcp",
                 tool_name="adoption_digest_send",
                 input_summary=json.dumps(
-                    {"caller_email_hash": caller_email_hash(_caller_email()), "dry_run": False}
+                    {
+                        "caller_email_hash": caller_email_hash(_caller_email()),
+                        "dry_run": False,
+                        "rearm": bool(rearm),
+                    }
                 ),
                 output_summary=json.dumps({"result": out.get("result"), "code": out.get("code")}),
             )

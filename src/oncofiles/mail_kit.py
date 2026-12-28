@@ -8,7 +8,8 @@ so both always say the same thing:
   numbered ``Step``;
 * blocks ``_p`` (paragraph), ``_h`` (heading), ``_ul`` (list), ``_button``,
   ``_counts`` (label + number rows), ``_box`` (an address in a box),
-  ``_steps``;
+  ``_steps``, ``_title``, ``_tiles`` (a few big numbers) and ``_table`` (a small
+  table with real columns; the last three for the weekly operator summary);
 * ``render_parts(lang, subject, preheader, blocks, footer, logo=)`` → (text,
   html): table layout, inline styles only; the only remote resources are the
   ``mail_assets`` pictures on our own site.
@@ -105,6 +106,23 @@ def _steps(*steps: Step):
     return ("steps", list(steps))
 
 
+def _title(text: str):
+    """The one big line at the top of a mail."""
+    return ("title", text)
+
+
+def _tiles(*tiles: tuple[str, str, str]):
+    """Big numbers two in a row: (label, value, note under it). The note says
+    the change in words, so nothing depends on a colour."""
+    return ("tiles", [tuple(str(x) for x in t) for t in tiles])
+
+
+def _table(head: tuple[str, ...], *rows: tuple[str, ...]):
+    """A small table: the first column is text, the others are numbers aligned
+    right. An empty cell shows a dash in HTML and is left out of the text."""
+    return ("table", tuple(head), [tuple(str(c) for c in r) for r in rows])
+
+
 # ── rendering ────────────────────────────────────────────────────────────────
 
 
@@ -173,6 +191,23 @@ def _text_block(block) -> str:
             + f"   {s.link_label}: {s.link_url}"
             for s in block[1]
         )
+    if kind == "title":
+        return block[1]
+    if kind == "tiles":
+        return "\n".join(
+            f"{label}: {value}" + (f" ({note})" if note else "") for label, value, note in block[1]
+        )
+    if kind == "table":
+        head = block[1]
+        return "\n".join(
+            f"- {row[0]}: "
+            + ", ".join(
+                f"{name[:1].lower()}{name[1:]} {cell}"
+                for name, cell in zip(head[1:], row[1:], strict=True)
+                if cell
+            )
+            for row in block[2]
+        )
     raise ValueError(kind)
 
 
@@ -232,7 +267,73 @@ def _html_block(block, *, gap: str = "16px") -> str:
         return f'<p style="{box}overflow-wrap:anywhere;">{_esc(text)}</p>'
     if kind == "steps":
         return "\n".join(_html_step(s) for s in block[1])
+    if kind == "title":
+        return (
+            f'<h1 style="margin:0 0 10px;font-family:{FONT_DISPLAY};font-size:24px;'
+            f'line-height:1.25;font-weight:700;color:{NAVY};">{_esc(block[1])}</h1>'
+        )
+    if kind == "tiles":
+        return _html_tiles(block[1])
+    if kind == "table":
+        return _html_table(block[1], block[2])
     raise ValueError(kind)
+
+
+def _html_tiles(tiles: list[tuple[str, str, str]]) -> str:
+    """Two tiles in a row at every width (a mail has no reliable media query)."""
+    cell = (
+        f"width:49%;padding:14px 16px;background-color:{PAGE};border:1px solid {RULE};"
+        "border-radius:8px;vertical-align:top;"
+    )
+    small = f"font-size:13px;line-height:1.4;color:{MUTED};"
+    big = (
+        f"font-family:{FONT_NUM};font-size:30px;line-height:1.25;font-weight:700;"
+        f"color:{NAVY};white-space:nowrap;"
+    )
+    gap = '<td width="2%" style="width:2%;font-size:0;line-height:0;">&nbsp;</td>'
+    rows = []
+    for i in range(0, len(tiles), 2):
+        cells = [
+            f'<td width="49%" bgcolor="{PAGE}" style="{cell}">'
+            f'<div style="font-size:14px;line-height:1.4;color:{SLATE};">{_esc(label)}</div>'
+            f'<div style="{big}">{_esc(value)}</div>'
+            f'<div style="{small}">{_esc(note)}</div></td>'
+            for label, value, note in tiles[i : i + 2]
+        ]
+        if len(cells) == 1:
+            cells.append('<td width="49%"></td>')
+        rows.append("<tr>" + gap.join(cells) + "</tr>")
+    between = '<tr><td colspan="3" style="height:10px;font-size:0;line-height:0;">&nbsp;</td></tr>'
+    return (
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+        'style="margin:4px 0 20px;border-collapse:separate;">' + between.join(rows) + "</table>"
+    )
+
+
+def _html_table(head: tuple[str, ...], rows: list[tuple[str, ...]]) -> str:
+    """A data table (real header cells, so a screen reader names the column)."""
+    line = f"border-bottom:1px solid {RULE};"
+    th = f"padding:6px 0 8px 10px;{line}font-size:12px;line-height:1.3;color:{MUTED};"
+    th += "font-weight:400;vertical-align:bottom;"
+    num = f"padding:10px 0 10px 10px;{line}font-family:{FONT_NUM};font-weight:700;color:{NAVY};"
+    num += "white-space:nowrap;"
+    first = f"padding:10px 0;{line}color:{SLATE};line-height:1.35;"
+    out = [f'<tr><th align="left" style="{th}padding-left:0;">{_esc(head[0])}</th>']
+    out += [f'<th align="right" style="{th}">{_esc(h)}</th>' for h in head[1:]]
+    out.append("</tr>")
+    for row in rows:
+        out.append(f'<tr><td style="{first}">{_esc(row[0])}</td>')
+        out += [
+            f'<td align="right" style="{num}">{_esc(c)}</td>'
+            if c
+            else f'<td align="right" style="{num}color:{MUTED};font-weight:400;">–</td>'
+            for c in row[1:]
+        ]
+        out.append("</tr>")
+    return (
+        '<table width="100%" cellpadding="0" cellspacing="0" border="0" '
+        f'style="margin:4px 0 16px;border-collapse:collapse;">{"".join(out)}</table>'
+    )
 
 
 def _html_step(s: Step) -> str:

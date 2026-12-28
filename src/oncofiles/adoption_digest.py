@@ -1,12 +1,10 @@
 """The #709 weekly adoption digest e-mail to the operator (lifespan loop).
 
 Every Monday from 07:00 Europe/Bratislava, at most once per ISO week, one
-plain-text Slovak e-mail to ``NOTIFY_TO_EMAIL`` (``mailer.admin_recipients``)
-through ``mailer.send_mail``: the counts of ``adoption.overview`` for the
-previous week (WAU / MAU, people's MCP calls and errors, chat turns, active
-patients) and one line per patient (active days, MCP calls, chat turns,
-dashboard sessions, uploaded files). Never a document, a value, a file name or
-an address.
+Slovak e-mail (HTML + text) to ``NOTIFY_TO_EMAIL`` (``mailer.admin_recipients``)
+through ``mailer.send_mail``: the counts of ``adoption.week`` (the last finished
+week next to the one before) laid out by ``adoption_digest_mail``. Never a
+document, a value, a file name or an address.
 
 Runtime switches (only the exact value ``true`` turns one on):
 
@@ -24,7 +22,8 @@ winter, 08:00 in summer), so the Monday run is never before 07:00 local; a
 run later in the same ISO week catches up a missed Monday. Once per ISO week:
 an in-memory marker plus a DB marker (``agent_state``, system row
 ``adoption_digest`` / ``last_week``), claimed BEFORE the send and put back
-when the relay refuses it, so a restart never sends twice. Telemetry on
+when the relay refuses it, so a restart never sends twice. ``rearm`` lets the
+loop send the current week once more at tomorrow's slot. Telemetry on
 operator ``/readiness.jobs.adoption_digest``; logs carry codes and counts.
 """
 
@@ -34,7 +33,6 @@ import asyncio
 import json
 import logging
 import os
-import re
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -52,7 +50,6 @@ NAMES_ENV = "ADOPTION_DIGEST_NAMES"
 MARKER_AGENT = "adoption_digest"
 MARKER_KEY = "last_week"
 MAIL_TAG = "adoption_digest"
-LABEL_MAX = 60
 
 _state: dict[str, str | None] = {"sent_week": None}
 
@@ -82,74 +79,78 @@ def due_week(now: datetime) -> str | None:
     return iso_week(local.date())
 
 
-def _label(patient: dict, names: bool) -> str:
-    raw = patient.get("display_name") if names else patient.get("slug")
-    text = re.sub(r"[\x00-\x1f\x7f]+", " ", str(raw or patient.get("slug") or "-")).strip()
-    return text[:LABEL_MAX] or "-"
+def build_mail(data: dict, *, names: bool) -> tuple[str, str, str]:
+    """(subject, text, html) of the digest: ``data`` from ``adoption.week`` plus
+    the release notes published in that week (patients' ones, from the file)."""
+    from oncofiles import mail_assets, releases, site_lang
+    from oncofiles.adoption_digest_mail import digest_mail
 
-
-def digest_text(data: dict, week: str, *, names: bool) -> tuple[str, str]:
-    """(subject, plain-text body) in Slovak; counts, and names only when ``names``."""
-    t = data.get("totals", {})
-    rate = t.get("error_rate")
-    rows = data.get("patients", [])
-    active = sum(1 for p in rows if (p.get("weekly_active_days") or [0])[0])
-    lines = [
-        "Dobrý deň,",
-        "",
-        f"týždenný prehľad používania Oncofiles (týždeň {week}, len počty).",
-        f"Údaje od {data.get('since', '?')}; aktívne dni za predchádzajúci týždeň.",
-        "",
-        f"Aktívni používatelia: 7 dní {t.get('wau', 0)}, 30 dní {t.get('mau', 0)}.",
-        f"MCP volania ľudí: {t.get('mcp_calls', 0)} "
-        f"(chyby: {t.get('mcp_errors', 0)}"
-        + (f", {round(rate * 100, 1)} %" if rate is not None else "")
-        + ").",
-        f"Otázky v chate: {t.get('chat_turns', 0)}.",
-        f"Pacienti aktívni v predchádzajúcom týždni: {active} z {len(rows)}.",
-        "",
-        "Pacienti:",
+    news = [
+        (e.title["sk"], releases.entry_url(e, "sk"))
+        for e in releases.published(audience="patients")
+        if data["first"] <= e.day <= data["last"]
     ]
-    for p in rows:
-        usage = p.get("usage") or {}
-        lines.append(
-            f"- {_label(p, names)}: aktívne dni {(p.get('weekly_active_days') or [0])[0]}, "
-            f"MCP {sum((p.get('mcp_by_client') or {}).values())}, "
-            f"chat {sum((p.get('chat_by_result') or {}).values())}, "
-            f"dashboard {usage.get('session', 0)}, "
-            f"nahrané súbory {usage.get('upload_file', 0)}"
-            + (", skúšobný účet" if p.get("trial") else "")
-        )
-    if not rows:
-        lines.append("- žiadni aktívni pacienti")
-    lines += ["", "Podrobnosti: https://oncofiles.com/dashboard (Správa systému, Adopcia)."]
-    return f"Oncofiles: týždenný prehľad používania {week}", "\n".join(lines) + "\n"
+    return digest_mail(
+        data,
+        names=names,
+        news=news,
+        admin_url=f"{site_lang.en_base()}/dashboard/admin",
+        logo_img=mail_assets.logo("en"),
+    )
 
 
-async def _marker(db) -> str | None:
+async def _state_of(db) -> dict:
+    """The stored marker: ``week`` (last ISO week sent) and, after
+    :func:`rearm`, ``resend_on`` (the first local day it may go out again)."""
     from oncofiles.constants import SYSTEM_NO_PATIENT
 
     state = await db.get_agent_state(MARKER_KEY, MARKER_AGENT, patient_id=SYSTEM_NO_PATIENT)
     if state is None:
-        return None
+        return {}
     try:
-        return json.loads(state.value).get("week")
-    except (ValueError, AttributeError):
-        return None
+        value = json.loads(state.value)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
-async def _set_marker(db, week: str | None) -> None:
+async def _marker(db) -> str | None:
+    return (await _state_of(db)).get("week")
+
+
+async def _set_marker(db, week: str | None, *, resend_on: str | None = None) -> None:
     from oncofiles.constants import SYSTEM_NO_PATIENT
     from oncofiles.models import AgentState
 
+    value = {"week": week}
+    if resend_on:
+        value["resend_on"] = resend_on
     await db.set_agent_state(
         AgentState(
             agent_id=MARKER_AGENT,
             key=MARKER_KEY,
-            value=json.dumps({"week": week}),
+            value=json.dumps(value),
             patient_id=SYSTEM_NO_PATIENT,
         )
     )
+
+
+async def rearm(db, *, dry_run: bool = True, now: datetime | None = None) -> dict:
+    """Operator one-off (``adoption_digest_send(rearm=True)``): this week's
+    digest goes out once more at TOMORROW's daily slot, by the normal loop,
+    then the weekly rhythm continues. The day is stored with the marker, so a
+    restart before the slot neither sends early nor forgets it. Sends nothing
+    itself."""
+    now = (now or datetime.now(UTC)).astimezone(UTC)
+    on = (now.astimezone(TZ).date() + timedelta(days=1)).isoformat()
+    if not digest_enabled():
+        return {"result": "refused", "code": "disabled"}
+    if dry_run:
+        return {"result": "would_rearm", "resend_on": on}
+    await _set_marker(db, None, resend_on=on)
+    _state["sent_week"] = None
+    logger.info("Adoption digest: goes out again on %s", on)
+    return {"result": "rearmed", "resend_on": on}
 
 
 def summarize(c: dict[str, int]) -> dict[str, int]:
@@ -188,23 +189,30 @@ async def adoption_digest_iteration(
         logger.warning("Adoption digest: NOTIFY_TO_EMAIL is not set, nothing sent")
         return {"no_recipient": 1}
     async with semaphore:
-        previous = await _marker(db)
+        stored = await _state_of(db)
+        previous, resend_on = stored.get("week"), stored.get("resend_on")
         if previous == week:
             _state["sent_week"] = week
             return {"already_sent": 1}
-        data = await adoption.overview(db, weeks=2, now=now)
+        today = now.astimezone(TZ).date()
+        if resend_on and today.isoformat() < resend_on:
+            return {"not_due": 1}
+        data = await adoption.week(db, now=now, day=today)
+        # built before the claim: a mail that cannot be built claims no week
+        subject, body, html = build_mail(data, names=digest_names())
         await _set_marker(db, week)  # claim before the send: a restart never resends
-    subject, body = digest_text(data, week, names=digest_names())
     ok = await mailer.send_mail(
         recipients,
         subject,
         body,
+        html=html,
         tags=[MAIL_TAG],
         headers={"Auto-Submitted": "auto-generated"},
     )
     if not ok:
         async with semaphore:
-            await _set_marker(db, previous)  # released: the next run tries again
+            # released: the next run tries again
+            await _set_marker(db, previous, resend_on=resend_on)
         logger.warning("Adoption digest: the relay refused the mail (week %s)", week)
         return {"send_failed": 1}
     _state["sent_week"] = week
@@ -227,18 +235,20 @@ async def send_test(db, *, dry_run: bool = True, now: datetime | None = None) ->
     if not recipients:
         return {"result": "refused", "code": "no_recipient"}
     now = (now or datetime.now(UTC)).astimezone(UTC)
-    week = iso_week(now.astimezone(ZoneInfo("Europe/Bratislava")).date())
-    data = await adoption.overview(db, weeks=2, now=now)
+    today = now.astimezone(TZ).date()
+    week = iso_week(today)
+    data = await adoption.week(db, now=now, day=today)
     names = digest_names()
     out = {"week": week, "patients": len(data["patients"]), "names": names,
            "recipients": len(recipients)}  # fmt: skip
     if dry_run:
         return {"result": "would_send", **out}
-    subject, body = digest_text(data, week, names=names)
+    subject, body, html = build_mail(data, names=names)
     ok = await mailer.send_mail(
         recipients,
         "[test] " + subject,
         body,
+        html=html,
         tags=[MAIL_TAG],
         headers={"Auto-Submitted": "auto-generated"},
     )
@@ -256,3 +266,49 @@ async def adoption_digest_loop(
 def _reset_for_tests() -> None:
     ADOPTION_DIGEST.reset()
     _state["sent_week"] = None
+
+
+def write_preview(outdir: str) -> list[str]:
+    """Two variants (a busy and a quiet week) with invented data as files."""
+    from datetime import date
+    from pathlib import Path
+
+    names = ("Jana Vzorová", "Ivan Príklad", "Eva Skúšobná", "Karol Testovací")
+    use = ((6, 184, 0, 1), (5, 51, 2, 12), (0, 0, 0, 0), (0, 0, 0, 0))
+    rows = [
+        {
+            "slug": f"patient-{i}", "display_name": n, "trial": i == 1, "is_new": False,
+            "active_days": u[0], "ai_calls": u[1], "chat_turns": u[2], "web_visits": u[3],
+            "review": 3 if i == 0 else 0,
+        }
+        for i, (n, u) in enumerate(zip(names, use, strict=True))
+    ]  # fmt: skip
+    busy = {
+        "first": date(2027, 9, 20), "last": date(2027, 9, 26), "people": 2, "people_before": 2,
+        "people_30d": 5, "ai_calls": 1235, "ai_calls_before": 1271, "ai_errors": 4,
+        "chat_turns": 2, "chat_turns_before": 0, "chat_errors": 0, "documents": 7,
+        "documents_before": 3, "patients": rows,
+    }  # fmt: skip
+    quiet = {k: 0 for k in busy} | {
+        "first": date(2027, 9, 27),
+        "last": date(2027, 10, 3),
+        "patients": [r | {"active_days": 0, "review": 0} for r in rows],
+    }
+    out = Path(outdir)
+    out.mkdir(parents=True, exist_ok=True)
+    written = []
+    for name, data in (("busy", busy), ("quiet", quiet)):
+        subject, text, html = build_mail(data, names=True)
+        for ext, body in (("html", html), ("txt", f"Subject: {subject}\n\n{text}")):
+            path = out / f"weekly_{name}.{ext}"
+            path.write_text(body, encoding="utf-8")
+            written.append(str(path))
+    return written
+
+
+if __name__ == "__main__":  # python -m oncofiles.adoption_digest --preview DIR
+    import sys
+
+    if len(sys.argv) != 3 or sys.argv[1] != "--preview":
+        sys.exit("usage: python -m oncofiles.adoption_digest --preview DIR")
+    print("\n".join(write_preview(sys.argv[2])))
