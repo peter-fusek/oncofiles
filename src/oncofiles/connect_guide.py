@@ -23,6 +23,8 @@ link, never a resource a page loads, so it is in no CSP.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 MCP_URL = "https://oncofiles.com/mcp"
 # The same server on the Slovak site (#1310); the Slovak texts name this one.
 SK_MCP_URL = "https://zdravomat.sk/mcp"
@@ -62,6 +64,28 @@ CHATGPT_PATH = {
     "sk": "Settings (Nastavenia) → Apps alebo Connectors → Advanced settings",
 }
 CHATGPT_TOGGLE = "Developer mode"
+
+# The ONE client-status table (#1591): ``key`` = the ``data-client`` /
+# ``data-client-ref`` value of the templates, ``live`` = the connection works in
+# production. A client that is not live reads ``SOON`` on every public page;
+# a live one never does (drift test: tests/test_1591_client_status.py). ChatGPT
+# and Gemini CLI turn live only by the maintainer's decision.
+SOON = {"en": "coming soon", "sk": "pripravujeme"}
+
+
+@dataclass(frozen=True)
+class Client:
+    key: str
+    name: str
+    live: bool
+
+
+CLIENTS = (
+    Client("claude", "Claude", True),
+    Client("claude-code", "Claude Code", True),
+    Client("chatgpt", "ChatGPT", False),
+    Client("gemini-cli", "Gemini CLI", False),
+)
 
 # Strings that must not come back on any guide surface.
 RETIRED = (

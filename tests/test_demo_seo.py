@@ -94,6 +94,7 @@ async def test_sitemap_lists_demo_but_not_health_or_dashboard():
     xml = (await sitemap_xml(_req("/sitemap.xml"))).body.decode()
     locs = re.findall(r"<loc>([^<]+)</loc>", xml)
     assert "https://oncofiles.com/demo" in locs
+    assert "https://oncofiles.com/demo/assistant" in locs
     assert "https://oncofiles.com/health" not in locs
     assert "https://oncofiles.com/dashboard" not in locs
     assert "/health" not in xml

@@ -291,13 +291,13 @@ class GDriveClient(PerThreadServiceMixin):
                 body={"type": "user", "role": role, "emailAddress": email},
                 sendNotificationEmail=False,
             ).execute()
-            logger.debug("Granted %s access to %s on %s", role, email, file_id)
+            logger.debug("Granted %s access on %s", role, file_id)
         except Exception as e:
             # 400 = already has access, skip silently
             if "already" in str(e).lower() or "400" in str(e):
-                logger.debug("Already shared %s with %s", file_id, email)
+                logger.debug("Already shared %s", file_id)
             else:
-                logger.warning("Failed to share %s with %s: %s", file_id, email, e)
+                logger.warning("Failed to share %s: %s", file_id, type(e).__name__)
 
     def _auto_share(self, file_id: str) -> None:
         """Share with owner_email if set (service account created files)."""

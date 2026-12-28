@@ -188,12 +188,10 @@ async def consolidate_documents(
                 )
 
         logger.info(
-            "Consolidated doc %d → part %d/%d: %s → %s",
+            "Consolidated doc %d → part %d/%d",
             doc.id,
             part_number,
             total_parts,
-            doc.filename,
-            new_filename,
         )
 
     await db.db.commit()

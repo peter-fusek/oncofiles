@@ -1154,7 +1154,7 @@ async def update_document_category(
                     gdrive_moved = True
         except Exception:
             logger.warning(
-                "Category changed but GDrive move failed for %s", doc.filename, exc_info=True
+                "Category changed but GDrive move failed for doc %s", doc.id, exc_info=True
             )
 
     return json.dumps(
@@ -1227,9 +1227,8 @@ async def reassign_document(ctx: Context, doc_id: int, target_patient_slug: str)
     await db.db.commit()
 
     logger.info(
-        "reassign_document: doc %d (%s) moved from %s to %s",
+        "reassign_document: doc %d moved from %s to %s",
         doc_id,
-        doc.filename,
         old_pid[:8],
         target_pid[:8],
     )

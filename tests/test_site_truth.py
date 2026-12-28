@@ -47,8 +47,8 @@ def on(monkeypatch):
 
 def _text(html: str) -> str:
     """Visible text plus attribute values a reader or an agent may see."""
-    body = re.sub(r"<script\b[^>]*>(?!\s*\[|\s*\{).*?</script>", " ", html, flags=re.S)
-    body = re.sub(r"<style\b.*?</style>", " ", body, flags=re.S)
+    body = re.sub(r"<script\b[^>]*>(?!\s*\[|\s*\{).*?</script>", " ", html, flags=re.S | re.I)
+    body = re.sub(r"<style\b.*?</style>", " ", body, flags=re.S | re.I)
     return re.sub(r"\s+", " ", body)
 
 
@@ -123,7 +123,7 @@ def test_slovak_pages_show_the_slovak_connector_and_no_dashboard_word(on):
             r'\sdata-en[a-z-]*="[^"]*"', " ", text
         )  # the English twins stay for the script
         assert not re.search(r"(?<!demo\.)oncofiles\.com/mcp", shown), key
-        no_code = re.sub(r"<script\b.*?</script>|<style\b.*?</style>", " ", html, flags=re.S)
+        no_code = re.sub(r"<script\b.*?</script>|<style\b.*?</style>", " ", html, flags=re.S | re.I)
         words = re.sub(r"<[^>]+>", " ", no_code) + " ".join(
             re.findall(r'data-sk="([^"]*)"', no_code)
         )

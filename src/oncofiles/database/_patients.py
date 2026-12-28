@@ -415,12 +415,7 @@ class PatientsMixin:
             (patient_id, token_hash, label),
         ):
             await self.db.commit()
-        logger.info(
-            "Created token for patient %s (label=%s, hash=%s...)",
-            patient_id,
-            label,
-            token_hash[:12],
-        )
+        logger.info("Created token for patient %s", patient_id)
         return token
 
     async def revoke_patient_token(self, token: str) -> bool:

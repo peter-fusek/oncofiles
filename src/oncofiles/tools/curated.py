@@ -40,7 +40,7 @@ from fastmcp import Context
 
 from oncofiles import llm_usage
 from oncofiles.curated.llm_extract_call import DATE_NULL_KEYS
-from oncofiles.network_errors import NETWORK_UNAVAILABLE
+from oncofiles.network_errors import NETWORK_UNAVAILABLE, is_network_unavailable
 from oncofiles.secrets_keys import caller_email_hash
 from oncofiles.tools._helpers import _caller_email, _get_db, _resolve_patient_id
 
@@ -1565,8 +1565,11 @@ async def continuous_round(
         try:
             pr, work = await _probe_for_work(db, pid, settle_s=settle_s)
             await _note_onboarding(db, pid, len(work), canary=bool(pr and pr.canary))
-        except Exception:
-            logger.exception("curated auto %s: probe failed", pid)
+        except Exception as exc:
+            if is_network_unavailable(exc):  # Google unreachable: the next poll tries again
+                logger.warning("curated auto %s: probe failed (%s)", pid, NETWORK_UNAVAILABLE)
+            else:
+                logger.exception("curated auto %s: probe failed", pid)
             continue
         if pr is not None:
             found[pid] = _Found(pr, work)
