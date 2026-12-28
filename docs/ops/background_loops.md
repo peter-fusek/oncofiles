@@ -23,7 +23,7 @@ fix.
 | ``oauth_token_cleanup`` | daily 04:00 UTC | yes | — (always runs) | ``python -m oncofiles.job_dryrun oauth_token_cleanup`` | ``/readiness.jobs.oauth_token_cleanup`` |
 | ``chat_history_retention`` | daily 04:45 UTC | yes | ``CHAT_RETENTION_MODE`` (off) | ``python -m oncofiles.job_dryrun chat_history_retention`` | ``/readiness.jobs.chat_history_retention`` |
 | ``adoption_retention`` | daily 04:55 UTC | yes | ``ADOPTION_RETENTION_MODE`` (off) | ``python -m oncofiles.job_dryrun adoption_retention`` | ``/readiness.jobs.adoption_retention`` |
-| ``adoption_digest`` | daily 06:00 UTC (Mon) | yes | ``ADOPTION_DIGEST_ENABLED`` (false), ``ADOPTION_DIGEST_NAMES`` (false) | none | ``/readiness.jobs.adoption_digest`` |
+| ``adoption_digest`` | daily 06:00 UTC (Mon; once more the next day after ``adoption_digest_send`` with ``rearm=true``) | yes | ``ADOPTION_DIGEST_ENABLED`` (false), ``ADOPTION_DIGEST_NAMES`` (false) | none | ``/readiness.jobs.adoption_digest`` |
 | ``memory_check`` | every 5 min | no (reads only) | ``MEMORY_CHECK_RESTART`` (false) | none | ``/readiness.jobs.memory_check`` |
 | ``auto_extract`` | every 2 min | no (no semaphore) | ``AUTO_EXTRACT_ENABLED`` (off), ``AUTO_EXTRACT_SINCE`` (required) | none | ``/readiness.jobs.auto_extract`` |
 | ``gmail_import`` | every 15 min | yes | ``GMAIL_CALENDAR_ENABLED`` (off) | none | ``/readiness.jobs.gmail_import`` |

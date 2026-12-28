@@ -16,6 +16,7 @@ import pytest
 from oncofiles import (
     adoption,
     adoption_digest,
+    adoption_digest_mail,
     adoption_retention,
     adoption_sql,
     job_dryrun,
@@ -272,33 +273,176 @@ def test_due_week(now, week):
     assert adoption_digest.due_week(now) == week
 
 
-def _data():
+LAST_DAY = "9. 3."
+WEEK = f"3. – {LAST_DAY}"
+
+
+def _row(name="Nora Synthetic", slug="nova-synthetic", **over):
     return {
-        "since": "2031-03-03",
-        "totals": {
-            "wau": 2,
-            "mau": 3,
-            "mcp_calls": 4,
-            "mcp_errors": 1,
-            "error_rate": 0.25,
-            "chat_turns": 5,
-        },
-        "patients": [{
-            "slug": "nova-synthetic", "display_name": "Nora Synthetic", "trial": False,
-            "weekly_active_days": [3, 1],
-            "mcp_by_client": {"claude": 4},
-            "chat_by_result": {"answered": 5},
-            "usage": {"session": 2, "upload_file": 1},
-        }],
-    }  # fmt: skip
+        "slug": slug, "display_name": name, "trial": False, "is_new": False,
+        "active_days": 6, "ai_calls": 4417,
+        "chat_turns": 58, "web_visits": 73,
+        "review": 0,
+    } | over  # fmt: skip
+
+
+def _data(*rows, **over):
+    return {
+        "first": date(2031, 3, 3), "last": date(2031, 3, 9),
+        "people": 2,
+        "people_before": 1,
+        "people_30d": 5,
+        "ai_calls": 12760, "ai_calls_before": 12796, "ai_errors": 0,
+        "chat_turns": 58, "chat_turns_before": 58,
+        "chat_errors": 0, "documents": 1,
+        "documents_before": 0, "patients": list(rows) or [_row()],
+    } | over  # fmt: skip
+
+
+def _mail(data, names=True, news=()):
+    return adoption_digest_mail.digest_mail(
+        data, names=names, news=list(news), admin_url="https://example.test/dashboard/admin"
+    )
 
 
 def test_digest_uses_slugs_unless_names_are_on():
-    _s, body = adoption_digest.digest_text(_data(), "2031-W11", names=False)
-    assert "nova-synthetic" in body and "Nora Synthetic" not in body
-    _s, body = adoption_digest.digest_text(_data(), "2031-W11", names=True)
-    assert "Nora Synthetic" in body and "nova-synthetic" not in body
-    assert "aktívne dni 3" in body and "MCP 4" in body
+    for part in _mail(_data(), names=False):
+        assert "Nora Synthetic" not in part
+    _s, text, html = _mail(_data(), names=False)
+    assert "nova-synthetic" in text and "nova-synthetic" in html
+    _s, text, html = _mail(_data(), names=True)
+    assert "Nora Synthetic" in text and "Nora Synthetic" in html
+    assert "nova-synthetic" not in text + html
+    assert "aktívne dni 6, cez AI asistenta 4 417" in text
+    assert "otázky v chate 58, návštevy webu 73" in text
+
+
+def test_digest_reads_like_a_letter_not_like_a_log():
+    subject, text, html = _mail(_data())
+    assert subject == f"Oncofiles {WEEK}: 2 ľudia, 12 760 použití cez AI asistenta"
+    assert "Minulý týždeň Oncofiles používali 2 ľudia, za posledných 30 dní 5 ľudí." in text
+    assert "AI asistenti aj chat odpovedali bez chýb." in text
+    assert "Nič nečaká." in text
+    assert "Ľudia: 2 (o 1 viac)" in text
+    assert "Použitia cez AI asistenta: 12 760 (o 36 menej)" in text
+    assert "Otázky v chate: 58 (bez zmeny)" in text
+    for part in (subject, text, html):
+        assert "MCP" not in part and "2031-W" not in part and "2031-03" not in part
+        assert "|" not in part and "border-left" not in part
+    assert html.startswith("<!DOCTYPE html>") and "<th " in html and "NBSP" not in html
+
+
+def test_digest_names_what_needs_a_look():
+    held = _data(
+        _row(review=2),
+        _row("Ivan Synthetic", "ivan-synthetic", review=1),
+        ai_errors=3,
+        chat_errors=1,
+    )
+    _s, text, _h = _mail(held)
+    assert "AI asistent dostal chybu pri 3 z 12 760 použití." in text
+    assert "Chat skončil chybou pri 1 z 58 otázok." in text
+    assert "Na kontrolu čakajú 3 dokumenty: " in text
+    assert "Nora Synthetic 2, Ivan Synthetic 1." in text
+    assert "bez chýb" not in text and "Nič nečaká" not in text
+    _s, text, _h = _mail(_data(_row(review=1)))
+    assert "Na kontrolu čaká 1 dokument: Nora Synthetic." in text
+
+
+def test_digest_folds_idle_records_and_zero_cells():
+    rows = [_row(web_visits=0), _row("Ivan Synthetic", "ivan", active_days=0),
+            _row("Eva Synthetic", "eva", active_days=0, is_new=True)]  # fmt: skip
+    _s, text, html = _mail(_data(*rows))
+    assert "Bez aktivity: Ivan Synthetic, Eva Synthetic." in text
+    assert "návštevy webu" not in text  # a zero is left out of the text part
+    assert html.count("<tr><td style=") >= 1 and ">–</td>" in html
+    assert "Pribudol 1 nový záznam." in text
+
+
+def test_digest_of_a_quiet_week():
+    zero = {k: 0 for k in _data() if k not in ("first", "last", "patients")}
+    subject, text, _h = _mail(_data(_row(active_days=0), **zero))
+    assert subject == f"Oncofiles {WEEK}: bez aktivity"
+    assert "Minulý týždeň Oncofiles nikto nepoužil." in text
+    assert "bez chýb" not in text
+
+
+def test_digest_escapes_names_and_caps_the_list():
+    rows = [_row(f"R{i} <b>", f"r{i}") for i in range(12)]
+    news = [(f"Novinka {i}", f"https://example.test/{i}") for i in range(5)]
+    _s, text, html = _mail(_data(*rows), news=news)
+    assert "<b>" not in html and "&lt;b&gt;" in html
+    assert "A ďalšie aktívne záznamy: 2." in text
+    assert "Novinka 2" in text and "Novinka 3" not in text
+
+
+@pytest.mark.parametrize(
+    ("first", "last", "text"),
+    [
+        (date(2031, 3, 3), date(2031, 3, 9), f"{WEEK} 2031"),
+        (date(2031, 9, 29), date(2031, 10, 5), "29. 9. – 5. 10. 2031"),
+        (date(2031, 12, 29), date(2032, 1, 4), "29. 12. 2031 – 4. 1. 2032"),
+    ],
+)
+def test_period(first, last, text):
+    assert adoption_digest_mail.period(first, last).replace("\u00a0", " ") == text
+
+
+async def test_week_is_the_last_finished_week_next_to_the_one_before(db: Database):
+    """NOW is a Monday: its own day never counts, the week before it does."""
+    await _set_patient(db)
+    await _log(db, at=ts("2031-03-10", "08:00:00"))  # today: next week's mail
+    await _log(db, at=ts("2031-03-09", "23:59:59"))
+    await _log(db, at=ts("2031-03-03", "00:00:00"), status="error", caller="h2")
+    await _log(db, at=ts("2031-03-02", "23:59:59"), caller="h3")  # the week before
+    await _log(db, at=ts("2031-02-23", "12:00:00"), caller="h4")  # older: only the 30 days
+    await _log(db, at=ts("2031-03-05", "11:00:00"), auth="static_bearer", kind="bearer")
+    await _log(db, at=ts("2031-03-05", "11:00:00"), tool="chat_turn", agent="chat",
+               auth="dashboard_session", kind="", result="error", channel="dashboard")  # fmt: skip
+    await usage.record(db, PRIMARY_TEST_UUID, "session", day="2031-03-04")
+    data = await adoption.week(db, now=NOW)
+    assert (data["first"], data["last"]) == (date(2031, 3, 3), date(2031, 3, 9))
+    assert (data["ai_calls"], data["ai_calls_before"]) == (2, 1)
+    assert (data["ai_errors"], data["chat_errors"]) == (1, 1)
+    assert data["chat_turns"] == 1
+    assert (data["people"], data["people_before"]) == (2, 1)
+    assert data["people_30d"] == 4
+    (p,) = [x for x in data["patients"] if x["slug"] == "nova-synthetic"]
+    assert (p["active_days"], p["ai_calls"]) == (4, 2)
+    assert p["web_visits"] == 1
+    assert p["review"] == 0 and p["is_new"] is False
+
+
+async def test_rearm_sends_once_more_tomorrow_then_goes_on_weekly(db: Database, monkeypatch):
+    monkeypatch.setenv("ADOPTION_DIGEST_ENABLED", "true")
+    monkeypatch.setenv("NOTIFY_TO_EMAIL", "ops.synthetic@example.invalid")
+    sem = asyncio.Semaphore(1)
+    send = AsyncMock(return_value=True)
+
+    async def run(at):
+        return await adoption_digest.adoption_digest_iteration(db, sem, now=utc(at))
+
+    with patch("oncofiles.mailer.send_mail", send):
+        assert (await run("2031-03-10 06:00"))["sent"] == 1  # Monday
+        dry = await adoption_digest.rearm(db, now=NOW)
+        assert dry == {"result": "would_rearm", "resend_on": "2031-03-11"}
+        assert await run("2031-03-10 10:00") == {"already_sent": 1}
+        out = await adoption_digest.rearm(db, dry_run=False, now=NOW)
+        assert out["result"] == "rearmed"
+        adoption_digest._state["sent_week"] = None  # a restart the same evening
+        assert await run("2031-03-10 21:00") == {"not_due": 1}
+        assert (await run("2031-03-11 06:00"))["sent"] == 1  # Tuesday
+        assert await run("2031-03-12 06:00") == {"already_sent": 1}
+        assert (await run("2031-03-17 06:00"))["sent"] == 1  # the next Monday
+    assert send.await_count == 3
+    subjects = [c.args[1] for c in send.await_args_list]
+    monday, tuesday, next_monday = subjects
+    assert monday == tuesday != next_monday
+
+
+async def test_rearm_is_refused_while_the_digest_is_off(db: Database):
+    out = await adoption_digest.rearm(db, dry_run=False, now=NOW)
+    assert out == {"result": "refused", "code": "disabled"}
 
 
 def test_names_switch_needs_the_exact_value(monkeypatch):
@@ -325,7 +469,8 @@ async def test_digest_sends_once_per_week_and_survives_a_restart(db: Database, m
     assert out == {"already_sent": 1}
     assert send.await_count == 1
     _to, subject, body = send.await_args.args
-    assert "2031-W11" in subject and "nova-synthetic" in body and "Nora Synthetic" not in body
+    assert WEEK in subject and "nova-synthetic" in body and "Nora Synthetic" not in body
+    assert "nova-synthetic" in send.await_args.kwargs["html"]
     assert send.await_args.kwargs["tags"] == ["adoption_digest"]
 
 
@@ -339,6 +484,17 @@ async def test_refused_send_releases_the_claim(db: Database, monkeypatch):
     assert await adoption_digest._marker(db) is None
     with patch("oncofiles.mailer.send_mail", AsyncMock(return_value=True)):
         assert (await adoption_digest.adoption_digest_iteration(db, sem, now=NOW))["sent"] == 1
+
+
+async def test_a_mail_that_cannot_be_built_claims_no_week(db: Database, monkeypatch):
+    monkeypatch.setenv("ADOPTION_DIGEST_ENABLED", "true")
+    monkeypatch.setenv("NOTIFY_TO_EMAIL", "ops.synthetic@example.invalid")
+    with (
+        patch("oncofiles.adoption_digest.build_mail", side_effect=ValueError),
+        pytest.raises(ValueError),
+    ):
+        await adoption_digest.adoption_digest_iteration(db, asyncio.Semaphore(1), now=NOW)
+    assert await adoption_digest._marker(db) is None
 
 
 async def test_no_recipient_sends_nothing(db: Database, monkeypatch):

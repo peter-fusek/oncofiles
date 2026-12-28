@@ -105,16 +105,33 @@ class AdoptionMixin:
         ) as cur:
             return [dict(r) for r in await cur.fetchall()]
 
-    async def adoption_distinct_callers(self, *, since: str) -> int:
-        """Distinct keyed caller hashes since ``since``: OAuth MCP, dashboard chat, sign-ins."""
+    async def adoption_new_documents(self, *, since: str, until: str) -> dict[str, int]:
+        """Documents added per patient from the UTC day ``since`` to the day
+        before ``until`` (the trash and a held copy already moved to Drive are
+        left out)."""
+        from oncofiles.database._documents import HOLDING_VISIBLE_SQL
+
+        async with self.db.execute(
+            "SELECT patient_id, COUNT(*) FROM documents WHERE deleted_at IS NULL "
+            "AND substr(created_at, 1, 10) >= ? AND substr(created_at, 1, 10) < ? "
+            f"AND {HOLDING_VISIBLE_SQL} GROUP BY patient_id",
+            (since, until),
+        ) as cur:
+            return {r[0]: int(r[1]) for r in await cur.fetchall()}
+
+    async def adoption_distinct_callers(self, *, since: str, until: str = "9999") -> int:
+        """Distinct keyed caller hashes from ``since`` to before ``until``:
+        OAuth MCP, dashboard chat, sign-ins."""
         async with self.db.execute(
             "SELECT COUNT(DISTINCT h) FROM ("
-            "SELECT caller_email_hash AS h FROM activity_log WHERE created_at >= ? "
+            "SELECT caller_email_hash AS h FROM activity_log "
+            "WHERE created_at >= ? AND created_at < ? "
             "AND caller_email_hash IS NOT NULL AND caller_email_hash != '' "
             "AND auth_method IN ('oauth', 'dashboard_session') "
-            "UNION SELECT caller_hash AS h FROM dashboard_access_log WHERE created_at >= ? "
+            "UNION SELECT caller_hash AS h FROM dashboard_access_log "
+            "WHERE created_at >= ? AND created_at < ? "
             "AND event = 'sign_in' AND caller_hash IS NOT NULL)",
-            (since, since),
+            (since, until, since, until),
         ) as cur:
             row = await cur.fetchone()
         return int(row[0]) if row else 0
