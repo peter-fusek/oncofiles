@@ -141,7 +141,7 @@ class Page:
 PAGES: tuple[Page, ...] = (
     Page("landing", "/", "/", priority="1.0", changefreq="weekly"),
     Page("demo", "/demo", "/demo", priority="0.8"),
-    Page("demo_assistant", "/demo/assistant", "/demo/assistant"),
+    Page("demo_assistant", "/demo/assistant", "/demo/assistant", priority="0.5"),
     Page(
         "privacy",
         "/privacy",

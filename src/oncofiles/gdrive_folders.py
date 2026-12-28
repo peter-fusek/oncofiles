@@ -275,9 +275,9 @@ def find_or_create_folder(gdrive, name: str, parent_id: str) -> str:
         if len(all_matching) > 1:
             keep = all_matching[0]["id"]  # oldest by createdTime
             logger.warning(
-                "Duplicate folder '%s' under %s: using %s, leaving %s in place "
+                "Duplicate folder (name_len=%d) under %s: using %s, leaving %s in place "
                 "(merge with repair_gdrive_folder_hygiene)",
-                name,
+                len(name),
                 parent_id,
                 keep,
                 [dup["id"] for dup in all_matching[1:]],

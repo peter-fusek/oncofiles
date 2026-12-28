@@ -400,6 +400,18 @@ async def test_continuous_round_is_unaffected(monkeypatch):
     assert tool._nightly_retry is None
 
 
+@pytest.mark.parametrize("network", [True, False])
+async def test_a_probe_without_network_logs_one_line(monkeypatch, caplog, network):
+    """An outage is one warning without a traceback; any other error keeps it."""
+    error = socket.gaierror(8, "synthetic") if network else KeyError("synthetic")
+    monkeypatch.setattr(tool, "probe_patient", AsyncMock(side_effect=error))
+    with caplog.at_level("WARNING", logger=tool.logger.name):
+        assert await tool.continuous_round(None, [PID], settle_s=120, chunk=5) is False
+    (record,) = [r for r in caplog.records if "probe failed" in r.getMessage()]
+    assert bool(record.exc_info) is not network
+    assert (NETWORK_UNAVAILABLE in record.getMessage()) is network
+
+
 def test_readiness_exposes_counts_and_health_does_not():
     import inspect
 

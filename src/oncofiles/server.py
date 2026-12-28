@@ -2315,7 +2315,7 @@ def _start_sync_scheduler(
                 if doc.category.value == "surgical_report":
                     await db.update_document_category(doc.id, "surgery")
                     corrected += 1
-                    logger.info("Category remap: %s surgical_report → surgery", doc.filename)
+                    logger.info("Category remap: doc %s surgical_report → surgery", doc.id)
 
             # Phase 1: AI category from structured_metadata.category field
             for doc in docs:
@@ -2334,8 +2334,8 @@ def _start_sync_scheduler(
                         await db.update_document_category(doc.id, valid_cat.value)
                         corrected += 1
                         logger.info(
-                            "Category AI-corrected: %s other → %s",
-                            doc.filename,
+                            "Category AI-corrected: doc %s other → %s",
+                            doc.id,
                             valid_cat.value,
                         )
                     except ValueError:
@@ -3707,6 +3707,8 @@ async def sitemap_xml(request: Request) -> HTMLResponse:
         '<xhtml:link rel="alternate" hreflang="sk" href="https://oncofiles.com/demo"/>'
         '<xhtml:link rel="alternate" hreflang="en" href="https://oncofiles.com/demo?lang=en"/>'
         "</url>\n"
+        f"  <url><loc>https://oncofiles.com/demo/assistant</loc><lastmod>{today}</lastmod>"
+        "<priority>0.5</priority><changefreq>monthly</changefreq></url>\n"
         + "".join(
             f"  <url><loc>https://oncofiles.com{loc}</loc><lastmod>{today}</lastmod>"
             "<priority>0.5</priority><changefreq>monthly</changefreq>"
@@ -3790,7 +3792,7 @@ async def llms_txt(request: Request) -> HTMLResponse:
     it without sign-in, the one human step), then one line per page of the
     split site ("Label (what it is): URL")."""
     from oncofiles import releases
-    from oncofiles.connect_guide import demo_llms_lines, llms_lines
+    from oncofiles.connect_guide import SOON, demo_llms_lines, llms_lines
     from oncofiles.mcp_reference import REFERENCE_URL, user_tool_count
 
     # #1392: the tools the public connector lists, never the operator surface
@@ -3888,7 +3890,7 @@ async def llms_txt(request: Request) -> HTMLResponse:
         f"- Free up to 500 documents per patient. Live since November 2026.\n"
         f"\n"
         f"## Not available\n"
-        f"- ChatGPT is coming soon; we will announce it in What's new when it works.\n"
+        f"- ChatGPT is {SOON['en']}; we will announce it in What's new when it works.\n"
         f"- Gmail and Google Calendar are not used as sources.\n"
         f"- No connection to hospitals or to the Slovak EZK (npz.sk); EZK records can be saved"
         f" as PDF and added.\n"
@@ -3942,7 +3944,7 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
     2026-12-03); this file says only what the Slovak pages say.
     """
     from oncofiles import releases
-    from oncofiles.connect_guide import demo_llms_lines, llms_lines
+    from oncofiles.connect_guide import SOON, demo_llms_lines, llms_lines
     from oncofiles.mcp_reference import REFERENCE_URL, user_tool_count
 
     # #1591: the Slovak file names the Slovak connector address
@@ -4059,7 +4061,7 @@ async def llms_sk_txt(request: Request) -> HTMLResponse:
         f" vidí len svojich pacientov.\n"
         f"\n"
         f"## Čo nie je k dispozícii\n"
-        f"- ChatGPT pripravujeme; keď bude fungovať, oznámime to v Novinkách.\n"
+        f"- ChatGPT {SOON['sk']}; keď bude fungovať, oznámime to v Novinkách.\n"
         f"- Gmail a Google Kalendár sa ako zdroje nepoužívajú.\n"
         f"- Žiadne napojenie na nemocnice ani na EZK (npz.sk); záznamy z EZK sa dajú uložiť do"
         f" PDF a pridať.\n"
@@ -5174,18 +5176,19 @@ def _verify_session_token(token: str, *, log: bool = True) -> str | None:
     email, expiry, tid, sig, sep = parsed
     if time.time() > expiry:
         if log:
-            logger.warning("Session token expired for %s", email)
+            logger.warning("Session token expired caller=%s", _acl_caller_log_id(email))
         return None
     key = dashboard_session_key(MCP_BEARER_TOKEN)
     signed_payload = f"{email}{sep}{expiry}{sep}{tid}"
     expected = hmac.new(key, signed_payload.encode(), hashlib.sha256).hexdigest()[:32]
     if not hmac.compare_digest(sig, expected):
         if log:
-            logger.warning("Session token signature mismatch for %s", email)
+            # the e-mail of a forged token is the sender's own text: never logged
+            logger.warning("Session token signature mismatch")
         return None
     if session_revocation.is_revoked(tid):
         if log:
-            logger.info("Session token rejected (revoked) for %s", email)
+            logger.info("Session token rejected (revoked) caller=%s", _acl_caller_log_id(email))
         return None
     return email
 
@@ -12615,7 +12618,7 @@ async def oauth_authorize(request: Request) -> JSONResponse:
         patient_id = await _resolve_body_patient_id(db_inst, raw_pid)
         patient = await db_inst.get_patient(patient_id) if patient_id else None
     except Exception:
-        logger.error("OAuth connect: patient resolution failed for '%s'", raw_pid, exc_info=True)
+        logger.error("OAuth connect: patient resolution failed", exc_info=True)
         return JSONResponse({"error": "internal error"}, status_code=500)
     # #867/#590: unknown and not-your-patient give the same answer; only the
     # log line says which.
