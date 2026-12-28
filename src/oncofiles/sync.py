@@ -934,7 +934,7 @@ async def sync_to_gdrive(
             rename_stats = await _rename_to_standard(db, gdrive, patient_id=patient_id)
             stats["renamed"] = rename_stats["renamed"]
         except Exception as e:
-            logger.warning("sync_to_gdrive: standard rename failed — %s", str(e)[:200])
+            logger.warning("sync_to_gdrive: standard rename failed — %s", type(e).__name__)
             rename_stats = {"renamed": 0, "renamed_ids": []}
 
         # Post-rename: immediately organize renamed docs into correct folders
@@ -1031,9 +1031,9 @@ async def sync_to_gdrive(
         await _export_metadata(db, gdrive, folder_id, folder_map, patient_id=patient_id)
         stats["metadata_exported"] += 1
     except Exception as e:
-        err_str = str(e)
-        logger.warning("sync_to_gdrive: metadata export failed — %s", err_str)
-        stats["metadata_error"] = err_str[:200]
+        # the class only: the text of a Google error may name a file or an account
+        logger.warning("sync_to_gdrive: metadata export failed — %s", type(e).__name__)
+        stats["metadata_error"] = type(e).__name__
 
     logger.info("sync_to_gdrive: done — %s", stats)
     return stats
@@ -1187,7 +1187,7 @@ async def _assert_doc_pipeline_complete(
         return [f"doc {doc_id}: not found in DB"]
 
     if not is_standard_format(doc.filename, patient_id=patient_id):
-        gaps.append(f"doc {doc_id}: filename not in standard format ({doc.filename})")
+        gaps.append(f"doc {doc_id}: filename not in standard format")
     if not doc.gdrive_id:
         gaps.append(f"doc {doc_id}: no gdrive_id (not exported)")
     if not doc.ai_summary:
@@ -1199,10 +1199,7 @@ async def _assert_doc_pipeline_complete(
         try:
             parents = await asyncio.to_thread(gdrive.get_file_parents, doc.gdrive_id)
             if not any(p in organized_folder_ids for p in parents):
-                gaps.append(
-                    f"doc {doc_id}: not in organized folder "
-                    f"(parents={parents}, filename={doc.filename})"
-                )
+                gaps.append(f"doc {doc_id}: not in organized folder (parents={parents})")
         except Exception:
             logger.warning("pipeline assert: could not fetch parents for doc %d", doc_id)
 
