@@ -1,33 +1,30 @@
-"""CORS for browser-based local MCP clients on the protocol paths (#1256).
+"""CORS without credentials for MCP clients in a browser (#1256, #1618).
 
-A browser MCP client running on the user's own machine (MCP Inspector at
-``http://localhost:6274``, a local dev UI) calls the OAuth and MCP endpoints
-with ``fetch``. Our app-wide ``CORSMiddleware`` allows exactly three
-first-party origins (with credentials), so the preflight of ``POST /register``
-or ``/token`` from a loopback origin was refused with 400 and the browser
-showed "Failed to fetch", although the #898 redirect allowlist deliberately
-lets loopback clients through OAuth.
+A browser MCP client calls the OAuth and MCP endpoints with ``fetch``: one on
+the user's own machine (MCP Inspector at ``http://localhost:6274``, a local dev
+UI) or a vendor's web app. The app-wide ``CORSMiddleware`` allows only our own
+origin, with credentials, so any other origin is served here.
 
-``LoopbackProtocolCORSMiddleware`` sits directly OUTSIDE that
-``CORSMiddleware`` in ``server.main()``. It acts only when BOTH hold:
+``ProtocolCORSMiddleware`` sits directly OUTSIDE that ``CORSMiddleware`` in
+``server.main()``. It acts only when BOTH hold:
 
 * the path is a protocol path: ``/mcp``, ``/register``, ``/token``,
   ``/revoke``, or ``/.well-known/oauth-authorization-server`` /
   ``/.well-known/oauth-protected-resource`` (exactly, or followed by ``/``);
-* the single ``Origin`` header is a loopback origin: ``http`` or ``https``,
-  host exactly ``localhost``, ``127.0.0.1`` or ``[::1]``, optional port
-  1-65535, nothing else (a full-string match, so ``localhost.evil.test`` or
-  ``127.0.0.1.evil.test`` never qualify).
+* the single ``Origin`` header is one of ``VENDOR_ORIGINS`` (exact strings) or
+  a loopback origin: ``http`` or ``https``, host exactly ``localhost``,
+  ``127.0.0.1`` or ``[::1]``, optional port 1-65535, nothing else (a
+  full-string match, so ``localhost.evil.test`` never qualifies).
 
 Then a preflight (``OPTIONS`` + ``Access-Control-Request-Method``) is answered
 here, before the rate limiter, as every preflight is answered by
-``CORSMiddleware`` today; an actual request goes down the stack unchanged and
-on the way out every ``Access-Control-*`` header any inner layer set is
-replaced by ours. **Never ``Access-Control-Allow-Credentials``:** these
-endpoints are bearer-only, so a browser must never send our session cookie
-along with a loopback page's request. Everything else (other origins, other
-paths, ``/authorize``, which is a top-level navigation) is passed on
-untouched, so the three first-party origins behave byte for byte as before.
+``CORSMiddleware``; an actual request goes down the stack unchanged and on the
+way out every ``Access-Control-*`` header any inner layer set is replaced by
+ours. **Never ``Access-Control-Allow-Credentials``:** these endpoints are
+bearer-only, so a browser must never send our session cookie along with
+another site's request. Everything else (other origins, other paths,
+``/authorize``, which is a top-level navigation) is passed on untouched: a
+vendor's origin gets nothing on the dashboard and its API.
 
 This module imports nothing from oncofiles.
 """
@@ -44,6 +41,8 @@ PROTOCOL_PREFIXES = (
     "/.well-known/oauth-authorization-server",
     "/.well-known/oauth-protected-resource",
 )
+
+VENDOR_ORIGINS = frozenset({"https://claude.ai", "https://chatgpt.com"})
 
 _LOOPBACK_ORIGIN_RE = re.compile(
     r"https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::(?P<port>[0-9]{1,5}))?",
@@ -73,12 +72,13 @@ def is_loopback_origin(origin: str | None) -> bool:
     return port is None or 1 <= int(port) <= 65535
 
 
-def _loopback_origin(scope: Scope) -> str | None:
-    """The request's loopback Origin, or None (absent, repeated, other)."""
+def _allowed_origin(scope: Scope) -> str | None:
+    """The request's vendor or loopback Origin, or None (absent, repeated, other)."""
     origins = Headers(scope=scope).getlist("origin")
     if len(origins) != 1:
         return None
-    return origins[0] if is_loopback_origin(origins[0]) else None
+    origin = origins[0]
+    return origin if origin in VENDOR_ORIGINS or is_loopback_origin(origin) else None
 
 
 def _vary_origin(headers: MutableHeaders) -> None:
@@ -98,7 +98,7 @@ def _apply(headers: MutableHeaders, origin: str) -> None:
     _vary_origin(headers)
 
 
-class LoopbackProtocolCORSMiddleware:
+class ProtocolCORSMiddleware:
     """See the module docstring."""
 
     def __init__(self, app: ASGIApp) -> None:
@@ -108,7 +108,7 @@ class LoopbackProtocolCORSMiddleware:
         if scope["type"] != "http" or not is_protocol_path(scope.get("path", "")):
             await self.app(scope, receive, send)
             return
-        origin = _loopback_origin(scope)
+        origin = _allowed_origin(scope)
         if origin is None:
             await self.app(scope, receive, send)
             return

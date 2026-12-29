@@ -11,7 +11,7 @@ from __future__ import annotations
 import pytest
 
 from oncofiles.protocol_cors import (
-    LoopbackProtocolCORSMiddleware,
+    ProtocolCORSMiddleware,
     is_loopback_origin,
     is_protocol_path,
 )
@@ -40,7 +40,8 @@ FOREIGN_ORIGINS = [
     "http://LOCALHOST:6274",
     " http://localhost:6274",
 ]
-FIRST_PARTY = ["https://oncofiles.com", "https://claude.ai", "https://chatgpt.com"]
+FIRST_PARTY = ["https://oncofiles.com"]
+VENDORS = ["https://claude.ai", "https://chatgpt.com"]
 
 PREFLIGHT_PATHS = [
     "/mcp",
@@ -187,6 +188,43 @@ async def test_loopback_mcp_401_exposes_www_authenticate(monkeypatch):
     assert "mcp-session-id" in exposed
 
 
+# ── a vendor's web app: the protocol paths, never with credentials (#1618) ───
+
+
+@pytest.mark.parametrize("origin", VENDORS)
+@pytest.mark.parametrize("path", PREFLIGHT_PATHS)
+async def test_vendor_preflight_is_allowed_without_credentials(monkeypatch, path, origin):
+    app = production_http_app(monkeypatch)
+    async with asgi_client(app) as client:
+        r = await client.options(path, headers=_preflight_headers(origin))
+    assert r.status_code == 204
+    _assert_loopback_cors(r, origin)
+
+
+@pytest.mark.parametrize("origin", VENDORS)
+async def test_vendor_mcp_answer_carries_no_credentials(monkeypatch, origin):
+    app = production_http_app(monkeypatch)
+    async with asgi_client(app) as client:
+        r = await client.post("/mcp", json={}, headers={"Origin": origin})
+    assert r.status_code == 401
+    _assert_loopback_cors(r, origin)
+
+
+@pytest.mark.parametrize(
+    "origin", [*VENDORS, "https://sub.claude.ai", "https://claude.ai.evil.test"]
+)
+@pytest.mark.parametrize("path", ["/api/documents", "/dashboard/verify", "/authorize"])
+async def test_a_vendor_origin_gets_nothing_outside_the_protocol(monkeypatch, path, origin):
+    app = production_http_app(monkeypatch)
+    async with asgi_client(app) as client:
+        pre = await client.options(path, headers=_preflight_headers(origin))
+        act = await client.get("/api/documents", headers={"Origin": origin})
+    # without an allowed origin a browser hands the page nothing
+    for r in (pre, act):
+        assert "access-control-allow-origin" not in r.headers
+    assert pre.status_code == 400
+
+
 # ── nothing for other origins or other paths ─────────────────────────────────
 
 
@@ -230,7 +268,7 @@ async def test_loopback_origin_on_authorize_gets_nothing(monkeypatch):
     assert "access-control-allow-origin" not in r.headers
 
 
-# ── the three first-party origins: byte for byte as without the layer ────────
+# ── our own origin: byte for byte as without the layer ────────
 
 
 def _app_without_layer(monkeypatch):
@@ -241,7 +279,7 @@ def _app_without_layer(monkeypatch):
     from tests.test_redirect_location import HOST, OPERATOR_TOKEN
 
     wiring = main_wiring(monkeypatch)
-    middleware = [m for m in wiring["middleware"] if m.cls is not LoopbackProtocolCORSMiddleware]
+    middleware = [m for m in wiring["middleware"] if m.cls is not ProtocolCORSMiddleware]
     assert len(middleware) == len(wiring["middleware"]) - 1
     monkeypatch.setattr("oncofiles.config.MCP_BEARER_TOKEN", OPERATOR_TOKEN)
     provider = PersistentOAuthProvider(
@@ -296,7 +334,7 @@ def test_main_places_the_layer_directly_outside_cors_and_rate_limit(monkeypatch)
     from oncofiles.ratelimit import RateLimitMiddleware
 
     classes = [m.cls for m in main_wiring(monkeypatch)["middleware"]]
-    assert classes.count(LoopbackProtocolCORSMiddleware) == 1
-    i = classes.index(LoopbackProtocolCORSMiddleware)
+    assert classes.count(ProtocolCORSMiddleware) == 1
+    i = classes.index(ProtocolCORSMiddleware)
     assert classes[i + 1] is CORSMiddleware
     assert i < classes.index(RateLimitMiddleware)

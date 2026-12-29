@@ -111,6 +111,20 @@ _RATE_LIMITS = {
 }
 
 
+_rate_limits_swept_at = 0.0
+
+
+def _sweep_rate_limits(now: float) -> None:
+    """Drop the buckets of callers with nothing left in the window, at most once
+    per window (#1618): one entry per address would otherwise stay for ever."""
+    global _rate_limits_swept_at
+    if 0 <= now - _rate_limits_swept_at < _RATE_WINDOW:
+        return
+    _rate_limits_swept_at = now
+    for key in [k for k, b in _rate_limits.items() if not b or now - b[-1] >= _RATE_WINDOW]:
+        del _rate_limits[key]
+
+
 def _check_rate_limit(key: str, *, request: Request | None = None) -> JSONResponse | None:
     """Check rate limit for a given key, per client IP when ``request`` is given.
 
@@ -139,6 +153,7 @@ def _check_rate_limit(key: str, *, request: Request | None = None) -> JSONRespon
             client_ip = "unknown"
         rate_key = f"{key}:{client_ip}"
     now = time.time()
+    _sweep_rate_limits(now)
     bucket = [t for t in _rate_limits.get(rate_key, []) if now - t < _RATE_WINDOW]
     if len(bucket) >= limit:
         # Keep the full bucket so subsequent calls in the window also see 429.
@@ -6851,6 +6866,8 @@ def _bug_report_allowed(reporter: str) -> bool:
     now = time.time()
     recent = [t for t in _bug_reports.get(key, []) if now - t < 86_400]
     _bug_reports_global[:] = [t for t in _bug_reports_global if now - t < 86_400]
+    for old in [k for k, times in _bug_reports.items() if now - max(times, default=0) >= 86_400]:
+        del _bug_reports[old]
     _bug_reports[key] = recent
     if len(recent) >= BUG_REPORTS_PER_DAY or len(_bug_reports_global) >= BUG_REPORTS_GLOBAL_PER_DAY:
         return False
@@ -13953,7 +13970,7 @@ def main() -> None:
 
         from oncofiles.api_cache import NoStoreDefaultMiddleware
         from oncofiles.mcp_errors import RequestIdMiddleware
-        from oncofiles.protocol_cors import LoopbackProtocolCORSMiddleware
+        from oncofiles.protocol_cors import ProtocolCORSMiddleware
         from oncofiles.ratelimit import RateLimitMiddleware
         from oncofiles.redirect_location import RelativeRedirectMiddleware
         from oncofiles.register_guard import RegisterJSONGuardMiddleware
@@ -13996,14 +14013,13 @@ def main() -> None:
                 # limiter (as CORS does for every preflight) and rewrites the
                 # Access-Control-* headers of their responses; any other
                 # origin or path goes to CORS below unchanged.
-                Middleware(LoopbackProtocolCORSMiddleware),
+                Middleware(ProtocolCORSMiddleware),
                 Middleware(
                     CORSMiddleware,
-                    allow_origins=[
-                        "https://oncofiles.com",
-                        "https://claude.ai",
-                        "https://chatgpt.com",
-                    ],
+                    # #1618: cookies only for our own origin; the vendors'
+                    # origins get the protocol paths, without credentials,
+                    # from the layer above
+                    allow_origins=["https://oncofiles.com"],
                     allow_credentials=True,
                     allow_methods=["GET", "POST", "OPTIONS", "DELETE"],
                     allow_headers=["Authorization", "Content-Type", "mcp-protocol-version"],
