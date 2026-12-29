@@ -1387,7 +1387,9 @@ def _start_sync_scheduler(
                     # Sync succeeded — reset 404 counter
                     _folder_404_counts.pop(pid, None)
                     _record_service_sync(pid, "gdrive")
-                    logger.info("Sync [%s]: %s (RSS: %.1f MB)", pid, stats, get_rss_mb())
+                    logger.info(
+                        "Sync [%s]: %s (RSS: %.1f MB)", pid, _log_counts(stats), get_rss_mb()
+                    )
                     # Post-sync auto-enhance removed in #433 — enhancement now
                     # runs only inside _run_nightly_ai_pipeline (AI_NIGHTLY_ONLY=true)
                     # or via the separate enhancement_sweep / metadata_extraction
@@ -1436,7 +1438,7 @@ def _start_sync_scheduler(
                     timeout=metadata_timeout,
                 )
                 if stats["processed"] > 0:
-                    logger.info("Metadata extraction [%s]: %s", p.patient_id, stats)
+                    logger.info("Metadata extraction [%s]: %s", p.patient_id, _log_counts(stats))
         except TimeoutError:
             logger.error("Metadata extraction timed out after %ds", metadata_timeout)
         except Exception:
@@ -1460,7 +1462,7 @@ def _start_sync_scheduler(
                     timeout=metadata_timeout,
                 )
                 if stats["processed"] > 0:
-                    logger.info("Enhancement sweep [%s]: %s", p.patient_id, stats)
+                    logger.info("Enhancement sweep [%s]: %s", p.patient_id, _log_counts(stats))
         except TimeoutError:
             logger.error("Enhancement sweep timed out after %ds", metadata_timeout)
         except Exception:
@@ -1524,7 +1526,9 @@ def _start_sync_scheduler(
                                 )
                                 if eh_stats["processed"] > 0:
                                     logger.info(
-                                        "Pipeline integrity enhance [%s]: %s", pid, eh_stats
+                                        "Pipeline integrity enhance [%s]: %s",
+                                        pid,
+                                        _log_counts(eh_stats),
                                     )
                             except Exception:
                                 logger.warning(
@@ -1540,7 +1544,9 @@ def _start_sync_scheduler(
                                 )
                                 if e_stats["processed"] > 0:
                                     logger.info(
-                                        "Pipeline integrity metadata [%s]: %s", pid, e_stats
+                                        "Pipeline integrity metadata [%s]: %s",
+                                        pid,
+                                        _log_counts(e_stats),
                                     )
                             except Exception:
                                 logger.warning(
@@ -1605,7 +1611,7 @@ def _start_sync_scheduler(
                             split_stats.get("splits_created", 0) > 0
                             or split_stats.get("multi_doc", 0) > 0
                         ):
-                            logger.info("Backfill splits [%s]: %s", pid, split_stats)
+                            logger.info("Backfill splits [%s]: %s", pid, _log_counts(split_stats))
                     except TimeoutError:
                         logger.error("Backfill splits [%s] timed out", pid)
                     except Exception:
@@ -1620,7 +1626,9 @@ def _start_sync_scheduler(
                             consol_stats.get("consolidated", 0) > 0
                             or consol_stats.get("groups_found", 0) > 0
                         ):
-                            logger.info("Backfill consolidate [%s]: %s", pid, consol_stats)
+                            logger.info(
+                                "Backfill consolidate [%s]: %s", pid, _log_counts(consol_stats)
+                            )
                     except TimeoutError:
                         logger.error("Backfill consolidate [%s] timed out", pid)
                     except Exception:
@@ -1639,7 +1647,9 @@ def _start_sync_scheduler(
                             timeout=60,
                         )
                         if unblock_stats.get("updated", 0) > 0:
-                            logger.info("Institution fallback [%s]: %s", pid, unblock_stats)
+                            logger.info(
+                                "Institution fallback [%s]: %s", pid, _log_counts(unblock_stats)
+                            )
                     except TimeoutError:
                         logger.error("Institution fallback [%s] timed out", pid)
                     except Exception:
@@ -1806,7 +1816,7 @@ def _start_sync_scheduler(
                         )
                         _record_service_sync(pid, "gdrive")
                         _folder_404_counts.pop(pid, None)
-                        logger.info("Nightly sync [%s]: %s", pid, sync_stats)
+                        logger.info("Nightly sync [%s]: %s", pid, _log_counts(sync_stats))
                     except TimeoutError:
                         sync_failed += 1
                         logger.error("Nightly sync [%s] timed out", pid)
@@ -1846,7 +1856,7 @@ def _start_sync_scheduler(
                         )
                         enhance_failed += eh_stats.get("errors", 0)
                         if eh_stats.get("processed", 0) > 0:
-                            logger.info("Nightly enhance [%s]: %s", pid, eh_stats)
+                            logger.info("Nightly enhance [%s]: %s", pid, _log_counts(eh_stats))
                     except Exception:
                         enhance_attempted += 1
                         enhance_failed += 1
@@ -1872,7 +1882,7 @@ def _start_sync_scheduler(
                         )
                         enhance_failed += md_stats.get("errors", 0)
                         if md_stats.get("processed", 0) > 0:
-                            logger.info("Nightly metadata [%s]: %s", pid, md_stats)
+                            logger.info("Nightly metadata [%s]: %s", pid, _log_counts(md_stats))
                     except Exception:
                         enhance_attempted += 1
                         enhance_failed += 1
@@ -2014,7 +2024,7 @@ def _start_sync_scheduler(
                         )
                         total_split += split_stats.get("splits_created", 0)
                         if split_stats.get("splits_created", 0) > 0:
-                            logger.info("Weekly splits [%s]: %s", pid, split_stats)
+                            logger.info("Weekly splits [%s]: %s", pid, _log_counts(split_stats))
                     except Exception:
                         logger.exception("Weekly splits [%s] failed", pid)
 
@@ -2032,7 +2042,7 @@ def _start_sync_scheduler(
                         )
                         total_consolidated += cons_stats.get("consolidated", 0)
                         if cons_stats.get("consolidated", 0) > 0:
-                            logger.info("Weekly consolidate [%s]: %s", pid, cons_stats)
+                            logger.info("Weekly consolidate [%s]: %s", pid, _log_counts(cons_stats))
                     except Exception:
                         logger.exception("Weekly consolidate [%s] failed", pid)
 
@@ -2430,7 +2440,7 @@ def _start_sync_scheduler(
                     ),
                     timeout=180,  # 3 min max for import
                 )
-                logger.info("Startup import [%s]: %s", pid, import_stats)
+                logger.info("Startup import [%s]: %s", pid, _log_counts(import_stats))
                 if sync_id:
                     try:
                         async with db_slot("startup_complete_sync", priority=False):
@@ -5160,6 +5170,20 @@ def _session_cookie(request: Request) -> str:
     ``request.cookies`` does not decode it, so a raw read never verifies.
     """
     return unquote(request.cookies.get("oncofiles_session", ""))
+
+
+def _log_counts(stats: dict) -> dict[str, int]:
+    """The numbers of a job's statistics for a log line; a list counts its items.
+
+    Text values (an error, a file name in a list) never reach the log.
+    """
+    out: dict[str, int] = {}
+    for key, value in stats.items():
+        if isinstance(value, int):
+            out[key] = int(value)
+        elif isinstance(value, (list, tuple, set)):
+            out[key] = len(value)
+    return out
 
 
 def _verify_session_token(token: str, *, log: bool = True) -> str | None:

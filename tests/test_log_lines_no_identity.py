@@ -54,3 +54,34 @@ def test_no_log_call_passes_a_bare_email_or_filename():
                 if ast.unparse(arg) in ("email", "doc.filename", "raw_pid"):
                     found.append(f"{path.relative_to(SRC)}:{node.lineno} {ast.unparse(arg)}")
     assert found == []
+
+
+def test_job_statistics_reach_the_log_as_numbers_only():
+    stats = {
+        "processed": 2,
+        "curated": True,
+        "metadata_error": "Karol_Synthetic.pdf",
+        "pipeline_gaps": ["doc 1: Karol_Synthetic.pdf"],
+    }
+    counts = server._log_counts(stats)
+    assert set(counts) == {"processed", "curated", "pipeline_gaps"}
+    assert all(type(value) is int for value in counts.values())
+    assert counts["pipeline_gaps"] == len(stats["pipeline_gaps"])
+    src = (SRC / "server.py").read_text(encoding="utf-8")
+    raw = []
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, ast.Call) and ast.unparse(node.func).startswith("logger."):
+            raw += [ast.unparse(a) for a in node.args[1:] if ast.unparse(a).endswith("stats")]
+    assert raw == []
+
+
+async def test_a_pipeline_gap_names_the_document_by_id_only(db: Database, caplog):
+    from oncofiles.sync import _assert_doc_pipeline_complete
+    from tests.helpers import make_doc
+
+    doc = await db.insert_document(
+        make_doc(filename="Karol_Synthetic.pdf"), patient_id=PRIMARY_TEST_UUID
+    )
+    gaps = await _assert_doc_pipeline_complete(db, doc.id, patient_id=PRIMARY_TEST_UUID)
+    assert gaps and all("Karol" not in gap for gap in gaps)
+    assert "Karol" not in "".join(r.getMessage() for r in caplog.records if "gap" in r.getMessage())
