@@ -267,12 +267,19 @@ def _play_transform_cls():
 
 async def verify_play_db(db) -> str:
     """The one demo patient's id; refuses a DB with any other shape."""
-    async with db.db.execute("SELECT patient_id, is_active FROM patients") as cur:
+    async with db.db.execute("SELECT patient_id, is_active, slug FROM patients") as cur:
         rows = [tuple(r) for r in await cur.fetchall()]
     if len(rows) != 1 or not rows[0][1]:
         raise cells.CellConfigError(
             f"the play DB must hold exactly one active patient, found {len(rows)} "
             "(code: play_db_patients)"
+        )
+    # #1618: the seed's own patient, never a copy of some other database
+    from oncofiles.demo_seed import SEED_PATIENT_ID, SEED_SLUG
+
+    if (rows[0][0], rows[0][2]) != (SEED_PATIENT_ID, SEED_SLUG):
+        raise cells.CellConfigError(
+            "the play DB does not hold the seeded demo patient (code: play_db_identity)"
         )
     async with db.db.execute("SELECT name FROM sqlite_master WHERE type = 'table'") as cur:
         tables = {r[0] for r in await cur.fetchall()}

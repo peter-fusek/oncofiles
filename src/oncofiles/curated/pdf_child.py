@@ -77,6 +77,8 @@ VIEW_MAX_PAGES = 40  # further pages are not rendered (the answer says how many 
 VIEW_PAGE_PIXELS = 8_000_000  # per page; a larger page box is rendered at a lower zoom
 VIEW_TOTAL_PIXELS = 160_000_000  # all rendered pages of one document together
 ENV_ALLOW = ("PATH", "HOME", "LANG", "LC_ALL", "PYTHONPATH", "VIRTUAL_ENV", "TMPDIR")
+# Every child's env carries this: ``config`` then reads no ``.env`` (#1618).
+NO_DOTENV = {"ONCOFILES_NO_DOTENV": "1"}
 # Tests (and a rollback) run the same functions in-process: ``off``.
 ISOLATION_ENV = "PDF_RENDER_ISOLATION"
 
@@ -93,7 +95,8 @@ def enabled() -> bool:
 
 
 def child_env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if k in ENV_ALLOW}
+    env = {k: v for k, v in os.environ.items() if k in ENV_ALLOW}
+    return {**env, **NO_DOTENV}
 
 
 def limits(limit_bytes: int | None) -> tuple[int, int]:
@@ -284,12 +287,12 @@ def shrink_jpeg(content: bytes, scale: float) -> bytes:
 # ── child side ──────────────────────────────────────────────────────────────
 
 
-def _limits(address_space: int = AS_LIMIT_DEFAULT) -> None:
+def _limits(address_space: int = AS_LIMIT_DEFAULT, cpu_s: int = TIMEOUT_S) -> None:
     # macOS does not enforce RLIMIT_AS; the parent's timeout still holds there
     address_space = min(AS_LIMIT_MAX, max(AS_LIMIT_FLOOR, int(address_space)))
     with contextlib.suppress(ValueError, OSError):
         resource.setrlimit(resource.RLIMIT_AS, (address_space, address_space))
-    cpu = int(TIMEOUT_S) + 5
+    cpu = int(cpu_s) + 5
     with contextlib.suppress(ValueError, OSError):
         resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
 

@@ -1409,12 +1409,15 @@ def reread_isolated(
     except Exception as exc:  # spawn failure, bad JSON, …
         logger.warning("re-OCR child failed for doc %s", doc_ref, exc_info=True)
         return Reread([], "none", "-", error=f"worker: {type(exc).__name__}")
-    peak = out.pop("peak_rss_mb", None)
+    peak, peak_vm = out.pop("peak_rss_mb", None), out.pop("peak_vm_mb", None)
     # #1423: the child's model calls count here, for the parent's patient scope
     from oncofiles import llm_usage
 
     llm_usage.merge_rows(out.pop("llm_usage", None))
-    logger.info("re-OCR child for doc %s: peak RSS %s MB", doc_ref, peak)  # sizing #667
+    # sizing: memory (#667) and address space, which the child's limit counts (#1618)
+    logger.info(
+        "re-OCR child for doc %s: peak RSS %s MB, peak address space %s MB", doc_ref, peak, peak_vm
+    )
     return Reread(**out)
 
 

@@ -837,7 +837,11 @@ def test_the_child_installs_the_header_routes(monkeypatch, capsys):
 def test_the_child_inherits_the_per_model_budgets_but_no_secret():
     env = reocr_child.child_env({"LLM_MODEL_SLOTS": "{}", "LOCAL_LLM_MODEL_OCR": OCR_VLM,
                                  "MCP_BEARER_TOKEN": "x", "LLM_SLOTS_TOTAL": "2"})  # fmt: skip
-    assert env == {"LLM_MODEL_SLOTS": "{}", "LOCAL_LLM_MODEL_OCR": OCR_VLM}
+    assert env == {
+        "LLM_MODEL_SLOTS": "{}",
+        "LOCAL_LLM_MODEL_OCR": OCR_VLM,
+        **reocr_child.NO_DOTENV,
+    }
 
 
 def test_compare_settings_show_the_env_second_reader_but_not_as_an_override(server):

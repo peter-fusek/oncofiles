@@ -48,7 +48,7 @@ from tests.conftest import PRIMARY_TEST_UUID
 from tests.helpers import make_doc
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "oncofiles"
-DEMO_SLUG = "play-demo-test"
+DEMO_SLUG = "jana-testova"  # the seed's slug: the start check requires it (#1618)
 DEMO_VALUE = 7.31  # invented
 HEALTH_FACTS_TOOLS = frozenset(
     {"health_facts_preview", "health_facts_save", "health_record_summary", "health_facts_retract"}

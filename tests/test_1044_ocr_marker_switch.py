@@ -274,7 +274,11 @@ def test_the_reocr_child_inherits_the_rollback_env():
     env = {"LOCAL_LLM_OCR_REASONING_MARKER": "false", "REOCR_THINKING": "on",
            "MCP_BEARER_TOKEN": "invented"}  # fmt: skip
     kept = reocr_child.child_env(env)
-    assert kept == {"LOCAL_LLM_OCR_REASONING_MARKER": "false", "REOCR_THINKING": "on"}
+    assert kept == {
+        "LOCAL_LLM_OCR_REASONING_MARKER": "false",
+        "REOCR_THINKING": "on",
+        **reocr_child.NO_DOTENV,
+    }
 
 
 @pytest.mark.parametrize(("value", "expected"), [(None, True), ("true", True), ("TRUE", True),

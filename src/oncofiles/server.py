@@ -297,6 +297,18 @@ def _warn_bearer_bound_secrets() -> None:
         )
 
 
+def _warn_security_switches() -> None:
+    """One startup WARNING per loosened security switch (#1618), names only."""
+    from oncofiles import security_switches
+
+    for switch in security_switches.weaker():
+        logger.warning(
+            "security switch %s is weaker than its default: %s", switch.env, switch.effect
+        )
+    if not DASHBOARD_ADMIN_EMAILS:
+        logger.warning("DASHBOARD_ADMIN_EMAILS is empty: nobody is an admin")
+
+
 @asynccontextmanager
 async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
     """Initialize database and Files API client on startup."""
@@ -317,6 +329,7 @@ async def lifespan(server: FastMCP) -> AsyncIterator[dict]:
     _assert_local_database()
     logger.info("Database mode: local file")
     _warn_bearer_bound_secrets()
+    _warn_security_switches()
     db = Database(DATABASE_PATH)
     await db.connect()
     await db.migrate()
@@ -4495,6 +4508,10 @@ async def readiness(request: Request) -> JSONResponse:
         from oncofiles import secrets_keys as _sk
 
         result["secrets"] = {**_sk.bearer_derived_flags(), **_sk.root_value_flags()}
+        from oncofiles import security_switches
+
+        result["security_switches"] = security_switches.status()  # #1618
+        result["dashboard_admins"] = len(DASHBOARD_ADMIN_EMAILS)  # a count only
         # #552: full detail for structural credential failures. Operator-only,
         # so patient IDs are safe here (unlike /health, which gets counts only).
         if _hard_auth_failures:
