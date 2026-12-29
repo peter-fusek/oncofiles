@@ -13,4 +13,4 @@ What this repository covers:
 - `docs/architecture/store_map.md`: where each kind of data is authoritative and what can be rebuilt from Google Drive;
 - `src/oncofiles/pre_store.py`: the verified database copy made before a write job.
 
-The earlier plan (Railway, Turso Cloud, Google Cloud Storage) and its scripts were removed in December 2026: none of those services is used any more. They remain in the git history.
+The earlier plan and its scripts were removed in December 2026 and are no longer used. They remain in the git history.
