@@ -69,5 +69,8 @@ line-length = 100
 select = ["E", "F", "I", "N", "UP", "B", "SIM"]
 
 [tool.pytest.ini_options]
+# a test that hangs prints the stack of every thread after this many seconds
+# (#1537): the job timeout alone does not say which test it was
+faulthandler_timeout = 240
 asyncio_mode = "auto"
 testpaths = ["tests"]
