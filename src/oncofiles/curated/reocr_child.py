@@ -100,7 +100,6 @@ def _second_pass_model(value) -> str | None:
 def main() -> int:
     from oncofiles.cloud_guard import CloudForbiddenError, check_cloud_allowed, local_only
 
-    limit_resources()
     with local_only("curated re-OCR child"):
         if "--probe" in sys.argv:
             try:
@@ -145,4 +144,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # only in the real child: a limit set in-process would stay on the caller
+    limit_resources()
     sys.exit(main())

@@ -69,6 +69,19 @@ def test_a_child_never_reads_a_dotenv_file(child, tmp_path):
     assert run(env) == b"read\n"
 
 
+def test_an_in_process_child_never_limits_its_caller(monkeypatch, capsys):
+    """Tests call ``reocr_child.main`` directly: a limit set there would stay on
+    the test process, which then could not start a thread (seen on x86-64)."""
+    import resource
+
+    kinds = (resource.RLIMIT_AS, resource.RLIMIT_CPU)
+    before = [resource.getrlimit(kind) for kind in kinds]
+    monkeypatch.setattr(sys, "argv", ["reocr_child", "--probe"])
+    assert reocr_child.main() == 0
+    assert "cloud_forbidden" in capsys.readouterr().out
+    assert [resource.getrlimit(kind) for kind in kinds] == before
+
+
 @pytest.fixture
 def defaults(monkeypatch):
     for name in ("RATE_LIMIT_ENABLED", "TRUSTED_PROXIES", "PDF_RENDER_ISOLATION"):
