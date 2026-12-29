@@ -43,7 +43,8 @@ def test_nobody_is_an_admin_by_default(tmp_path):
 def test_the_documented_name_wins_and_the_older_one_still_works(tmp_path):
     new, old = "New@example.invalid", "old@example.invalid"
     assert _admins(tmp_path, **{OLDER: old}) == [old]
-    assert _admins(tmp_path, **{DOCUMENTED: " ", OLDER: old}) == [old]
+    for nobody in ("", " ", ",", " , ,"):
+        assert _admins(tmp_path, **{DOCUMENTED: nobody, OLDER: old}) == [old]
     assert _admins(tmp_path, **{DOCUMENTED: f"{new}, ", OLDER: old}) == [new.lower()]
 
 

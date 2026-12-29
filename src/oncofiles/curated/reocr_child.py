@@ -10,7 +10,7 @@ by the raw file bytes (header may carry ``parallel``,
 ``second_pass_pages``, ``purpose``, ``routes`` (#1162: the parent's validated
 per-task model routes, only when a task is routed) and, for the dry compare
 only, ``model``, ``reasoning_marker``, ``ocr_prompt`` and ``second_pass_model``);
-stdout = one JSON object (the ``Reread`` fields plus ``peak_rss_mb`` and
+stdout = one JSON object (the ``Reread`` fields plus ``peak_rss_mb``, ``peak_vm_mb`` and
 ``llm_usage``, the child's local-model usage rows for the parent, #1423).
 ``--probe`` instead reports what the child can see, for tests.
 """
@@ -61,6 +61,17 @@ def limit_resources() -> None:
 def _peak_rss_mb() -> float:
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return peak / (1024 * 1024) if sys.platform == "darwin" else peak / 1024
+
+
+def _peak_vm_mb() -> float | None:
+    """The most address space this process held, what ``RLIMIT_AS`` counts
+    (Linux ``VmPeak``; None elsewhere)."""
+    try:
+        with open("/proc/self/status", encoding="ascii") as fh:
+            line = next(row for row in fh if row.startswith("VmPeak:"))
+        return round(int(line.split()[1]) / 1024, 1)
+    except (OSError, StopIteration, ValueError, IndexError):
+        return None
 
 
 def _marker(value) -> bool | None:
@@ -123,6 +134,7 @@ def main() -> int:
             from oncofiles import llm_usage
 
             out = {**asdict(rr), "peak_rss_mb": round(_peak_rss_mb(), 1),
+                   "peak_vm_mb": _peak_vm_mb(),
                    # #1423: this process's model calls, folded in by the parent
                    "llm_usage": llm_usage.export_rows()}  # fmt: skip
     sys.stdout.write(json.dumps(out, ensure_ascii=False))
