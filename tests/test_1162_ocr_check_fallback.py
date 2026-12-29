@@ -156,7 +156,8 @@ def test_min_numbers_env(monkeypatch, raw, expected):
 def test_the_child_inherits_both_settings():
     child = {"OCR_CHECK_MIN_NUMBERS": "5", "OCR_CHECK_MIN_CONFIRM": "0.5", "MCP_BEARER_TOKEN": "x"}
     assert reocr_child.child_env(child) == {"OCR_CHECK_MIN_NUMBERS": "5",
-                                          "OCR_CHECK_MIN_CONFIRM": "0.5"}  # fmt: skip
+                                          "OCR_CHECK_MIN_CONFIRM": "0.5",
+                                          **reocr_child.NO_DOTENV}  # fmt: skip
 
 
 # ── the read ────────────────────────────────────────────────────────────────

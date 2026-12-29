@@ -197,11 +197,11 @@ def test_the_real_renderer_scales_with_the_dpi():
 
 
 def test_the_child_inherits_the_dpi_and_mode_settings():
-    from oncofiles.curated.reocr_child import child_env
+    from oncofiles.curated.reocr_child import NO_DOTENV, child_env
 
     knobs = {"REOCR_DPI": "160", "REOCR_SECOND_PASS_DPI": "230", "REREAD_DPI": "120",
              "REREAD_SECOND_PASS_DPI": "180", "REOCR_PASSES_MODE": "adaptive"}  # fmt: skip
-    assert child_env({**knobs, "MCP_BEARER_TOKEN": "x"}) == knobs
+    assert child_env({**knobs, "MCP_BEARER_TOKEN": "x"}) == {**knobs, **NO_DOTENV}
 
 
 # ── adaptive ──

@@ -77,6 +77,8 @@ VIEW_MAX_PAGES = 40  # further pages are not rendered (the answer says how many 
 VIEW_PAGE_PIXELS = 8_000_000  # per page; a larger page box is rendered at a lower zoom
 VIEW_TOTAL_PIXELS = 160_000_000  # all rendered pages of one document together
 ENV_ALLOW = ("PATH", "HOME", "LANG", "LC_ALL", "PYTHONPATH", "VIRTUAL_ENV", "TMPDIR")
+# Every child's env carries this: ``config`` then reads no ``.env`` (#1618).
+NO_DOTENV = {"ONCOFILES_NO_DOTENV": "1"}
 # Tests (and a rollback) run the same functions in-process: ``off``.
 ISOLATION_ENV = "PDF_RENDER_ISOLATION"
 
@@ -94,7 +96,7 @@ def enabled() -> bool:
 
 def child_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k in ENV_ALLOW}
-    return {**env, "ONCOFILES_NO_DOTENV": "1"}  # #1618: never refilled from a .env
+    return {**env, **NO_DOTENV}
 
 
 def limits(limit_bytes: int | None) -> tuple[int, int]:

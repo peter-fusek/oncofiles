@@ -23,6 +23,8 @@ import resource
 import sys
 from dataclasses import asdict
 
+from oncofiles.curated.pdf_child import NO_DOTENV
+
 # Exact names and prefixes the child may inherit. An allowlist, so a new
 # secret added to the server env can never leak into the child by default.
 # LLM_MODEL_SLOTS (#1162): the per-model budgets, so a child's passes on a
@@ -44,7 +46,7 @@ SECRET_PROBES = (
 def child_env(env: dict[str, str] | None = None) -> dict[str, str]:
     src = os.environ if env is None else env
     out = {k: v for k, v in src.items() if k in ENV_ALLOW or k.startswith(ENV_ALLOW_PREFIXES)}
-    return {**out, "ONCOFILES_NO_DOTENV": "1"}  # #1618: never refilled from a .env
+    return {**out, **NO_DOTENV}
 
 
 def limit_resources() -> None:
