@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from oncofiles import config
 
@@ -29,6 +30,22 @@ def _off(name: str) -> bool:
 def _trusts_everyone() -> bool:
     entries = {e.strip() for e in os.environ.get("TRUSTED_PROXIES", "").split(",")}
     return bool(entries & {"0.0.0.0/0", "::/0"})
+
+
+def _model_host_outside() -> bool:
+    """An allowed model host other than the one in use under a name without a dot.
+
+    Such a name (a Docker service) resolves only inside the container network,
+    so allowing exactly it loosens nothing."""
+    allowed = {h.strip().lower().rstrip(".") for h in config.LOCAL_LLM_ALLOWED_HOSTS.split(",")}
+    allowed.discard("")
+    try:
+        in_use = (urlsplit(config.LOCAL_LLM_BASE_URL).hostname or "").lower().rstrip(".")
+    except ValueError:
+        in_use = ""
+    if in_use and "." not in in_use and ":" not in in_use and not in_use.isdigit():
+        allowed.discard(in_use)
+    return bool(allowed)
 
 
 SWITCHES: tuple[Switch, ...] = (
@@ -56,7 +73,7 @@ SWITCHES: tuple[Switch, ...] = (
     ),
     Switch(
         "LOCAL_LLM_ALLOWED_HOSTS",
-        lambda: bool(config.LOCAL_LLM_ALLOWED_HOSTS.strip()),
+        _model_host_outside,
         "the model may run on a host outside the private network",
     ),
     Switch(
