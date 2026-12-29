@@ -71,6 +71,7 @@ FORBIDDEN_ENV_NAMES: frozenset[str] = frozenset(
         "CLOUD_AI_ENABLED",
         "DATABASE_PATH",  # the production DB; play reads PLAY_DB_PATH only
         "DASHBOARD_ADMIN_EMAILS",
+        "DASHBOARD_ALLOWED_EMAILS",  # the older name of the same list
         "NOTIFY_TO_EMAIL",
         "GOOGLE_OAUTH_CLIENT_ID",
         "SK_SITE_URL",

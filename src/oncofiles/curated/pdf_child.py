@@ -93,7 +93,8 @@ def enabled() -> bool:
 
 
 def child_env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if k in ENV_ALLOW}
+    env = {k: v for k, v in os.environ.items() if k in ENV_ALLOW}
+    return {**env, "ONCOFILES_NO_DOTENV": "1"}  # #1618: never refilled from a .env
 
 
 def limits(limit_bytes: int | None) -> tuple[int, int]:
@@ -284,12 +285,12 @@ def shrink_jpeg(content: bytes, scale: float) -> bytes:
 # ── child side ──────────────────────────────────────────────────────────────
 
 
-def _limits(address_space: int = AS_LIMIT_DEFAULT) -> None:
+def _limits(address_space: int = AS_LIMIT_DEFAULT, cpu_s: int = TIMEOUT_S) -> None:
     # macOS does not enforce RLIMIT_AS; the parent's timeout still holds there
     address_space = min(AS_LIMIT_MAX, max(AS_LIMIT_FLOOR, int(address_space)))
     with contextlib.suppress(ValueError, OSError):
         resource.setrlimit(resource.RLIMIT_AS, (address_space, address_space))
-    cpu = int(TIMEOUT_S) + 5
+    cpu = int(cpu_s) + 5
     with contextlib.suppress(ValueError, OSError):
         resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
 

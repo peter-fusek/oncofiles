@@ -8,7 +8,10 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-load_dotenv()
+# A child process that got an allowlisted environment must not fill it up again
+# from a ``.env`` next to the source (#1618): its parent sets this name.
+if os.environ.get("ONCOFILES_NO_DOTENV") != "1":
+    load_dotenv()
 
 BASE_DIR = Path(__file__).parent.parent.parent.resolve()
 # ONCOFILES_DATA_DIR: optional override (offline tools on a read-only checkout,
@@ -558,11 +561,13 @@ BUG_REPORT_REPO: str = os.environ.get("BUG_REPORT_REPO", "")
 
 # Dashboard auth — comma-separated admin emails (see all patients)
 # Non-admin users can still sign in but only see their own patients.
+# DASHBOARD_ALLOWED_EMAILS is the older name, read only while the documented one
+# is unset or empty; nobody is an admin by default (#1618).
 DASHBOARD_ADMIN_EMAILS: list[str] = [
     e.strip().lower()
-    for e in os.environ.get(
-        "DASHBOARD_ALLOWED_EMAILS",  # env var kept for backward compat
-        "peterfusek1980@gmail.com,peter.fusek@instarea.sk",
+    for e in (
+        os.environ.get("DASHBOARD_ADMIN_EMAILS", "").strip()
+        or os.environ.get("DASHBOARD_ALLOWED_EMAILS", "")
     ).split(",")
     if e.strip()
 ]

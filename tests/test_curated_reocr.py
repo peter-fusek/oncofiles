@@ -293,7 +293,14 @@ def test_child_is_local_only_and_gets_no_secrets(monkeypatch):
         capture_output=True, env=env, check=True,
     )  # fmt: skip
     seen = _json.loads(proc.stdout)
+    address_space, cpu = seen.pop("limits")
     assert seen == {"cloud_forbidden": True, "secrets": []}
+    # #1618: bounded like the PDF child (macOS refuses the address-space limit)
+    assert cpu == reocr.CHILD_TIMEOUT_S + 5
+    if sys.platform.startswith("linux"):
+        from oncofiles.curated import pdf_child
+
+        assert pdf_child.AS_LIMIT_DEFAULT <= address_space <= pdf_child.AS_LIMIT_MAX
 
 
 async def test_no_document_starts_above_the_rss_limit(vocab):

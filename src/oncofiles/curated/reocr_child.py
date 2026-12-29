@@ -43,7 +43,19 @@ SECRET_PROBES = (
 
 def child_env(env: dict[str, str] | None = None) -> dict[str, str]:
     src = os.environ if env is None else env
-    return {k: v for k, v in src.items() if k in ENV_ALLOW or k.startswith(ENV_ALLOW_PREFIXES)}
+    out = {k: v for k, v in src.items() if k in ENV_ALLOW or k.startswith(ENV_ALLOW_PREFIXES)}
+    return {**out, "ONCOFILES_NO_DOTENV": "1"}  # #1618: never refilled from a .env
+
+
+def limit_resources() -> None:
+    """The PDF child's address-space rule for this process (#1618), never below
+    its default: the passes run in threads and each reserves address space. CPU
+    time is capped by the parent's own deadline."""
+    from oncofiles.curated import pdf_child
+    from oncofiles.curated.reocr import CHILD_TIMEOUT_S
+
+    share, _output = pdf_child.current_limits()
+    pdf_child._limits(max(share, pdf_child.AS_LIMIT_DEFAULT), cpu_s=CHILD_TIMEOUT_S)
 
 
 def _peak_rss_mb() -> float:
@@ -75,6 +87,7 @@ def _second_pass_model(value) -> str | None:
 def main() -> int:
     from oncofiles.cloud_guard import CloudForbiddenError, check_cloud_allowed, local_only
 
+    limit_resources()
     with local_only("curated re-OCR child"):
         if "--probe" in sys.argv:
             try:
@@ -83,7 +96,9 @@ def main() -> int:
             except CloudForbiddenError:
                 forbidden = True
             out = {"cloud_forbidden": forbidden,
-                   "secrets": [k for k in SECRET_PROBES if k in os.environ]}  # fmt: skip
+                   "secrets": [k for k in SECRET_PROBES if k in os.environ],
+                   "limits": [resource.getrlimit(resource.RLIMIT_AS)[0],
+                              resource.getrlimit(resource.RLIMIT_CPU)[0]]}  # fmt: skip
         else:
             from oncofiles.curated.llm import install_routes
             from oncofiles.curated.reocr import reread
