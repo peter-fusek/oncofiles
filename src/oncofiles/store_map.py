@@ -159,6 +159,11 @@ TABLES: dict[str, tuple[str, str]] = {
         "health facts a person asked an AI assistant to save (#1558): the source of the "
         "derived assistant chat facts; free text AES-GCM sealed",
     ),
+    "admin_events": (
+        _A,
+        "sick leave and other administrative events (#1674): what happened, as said or "
+        "printed; the current state is derived at read time; text AES-GCM sealed",
+    ),
     "artifact_versions": (
         _A,
         "append-only artifact versions (#1408); the optional source text AES-GCM sealed",

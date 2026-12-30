@@ -51,6 +51,11 @@ is the one source, not repeated here.
   audit row). Exported and erased with the patient through `clinical_records`.
   The `devices` row they name is shared reference data (a device model, never
   a serial number).
+- **Administrative events** (#1674): `admin_events` is authoritative (sick
+  leave, benefit decisions and similar, as the person asked an assistant to
+  save them; text AES-GCM sealed, withdrawn = status). Since when and until
+  when something holds is derived at read time (`admin_events.periods`).
+  Exported (text decrypted) and erased with the patient.
 - **Health facts saved from AI chats** (#1558, epic #1552): `chat_statements`
   is authoritative (what the person asked an assistant to save, tidied; every
   free-text field AES-GCM sealed; idempotent per grant + external id; retract

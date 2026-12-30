@@ -508,6 +508,11 @@ _SPECS: dict[str, _Spec] = {
     "chat_confirmation_state": _from("oncofiles.chat_store", "CONFIRMATION_STATES"),
     "chat_confirmed_channel": _from("oncofiles.chat_store", "CONFIRMED_CHANNELS"),
     "chat_document_relation": _from("oncofiles.chat_store", "DOCUMENT_RELATIONS"),
+    # administrative events (#1674)
+    "admin_event_kind": _from("oncofiles.admin_events", "KINDS"),
+    "admin_event_action": _from("oncofiles.admin_events", "ACTIONS"),
+    "admin_event_form": _from("oncofiles.admin_events", "FORMS"),
+    "admin_event_status": _from("oncofiles.admin_events", "STATUSES"),
     # direct-to-consumer genetics (#1455, personal use)
     "dtc_provider": _from("oncofiles.dtc_genetics", "PROVIDERS"),
     "dtc_status": _from("oncofiles.dtc_genetics", "STATUSES"),
@@ -675,6 +680,13 @@ COLUMN_DOMAINS: dict[tuple[str, str], str] = {
     ("chat_statements", "confirmation_state"): "chat_confirmation_state",
     ("chat_statements", "confirmed_channel"): "chat_confirmed_channel",
     ("chat_statements", "document_relation"): "chat_document_relation",
+    ("admin_events", "kind"): "admin_event_kind",
+    ("admin_events", "action"): "admin_event_action",
+    ("admin_events", "document_form"): "admin_event_form",
+    ("admin_events", "status"): "admin_event_status",
+    ("admin_events", "client_kind"): "mcp_client_kind",
+    ("admin_events", "retract_reason"): "chat_statement_retract_reason",
+    ("admin_events", "verification"): "verification",
     ("genetic_test_snapshots", "provider"): "dtc_provider",
     ("genetic_predispositions", "provider"): "dtc_provider",
     ("genetic_predispositions", "status"): "dtc_status",
@@ -1280,6 +1292,27 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
     "artifact_status": {
         "active": ("Aktívna", "Active"),
         "archived": ("Archivovaná", "Archived"),
+    },
+    "admin_event_kind": {
+        "sick_leave": ("Práceneschopnosť (PN)", "Sick leave"),
+        "benefit_decision": ("Rozhodnutie o dávke", "Benefit decision"),
+        "disability_assessment": ("Posudok o invalidite", "Disability assessment"),
+        "insurance": ("Poistenie", "Insurance"),
+        "admin_other": ("Iná úradná vec", "Other administrative matter"),
+    },
+    "admin_event_action": {
+        "started": ("Začiatok", "Started"),
+        "extended": ("Predĺženie", "Extended"),
+        "ended": ("Koniec", "Ended"),
+        "decided": ("Rozhodnutie", "Decided"),
+    },
+    "admin_event_form": {
+        "paper": ("Papierová", "Paper"),
+        "electronic": ("Elektronická", "Electronic"),
+    },
+    "admin_event_status": {
+        "active": ("Platné", "Active"),
+        "retracted": ("Stiahnuté", "Withdrawn"),
     },
     "chat_statement_kind": {
         "lab_result": ("Laboratórny výsledok", "Lab result"),

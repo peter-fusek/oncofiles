@@ -16,7 +16,7 @@ from datetime import UTC, date, datetime
 
 from fastmcp import Context
 
-from oncofiles import imaging_exams, lesion_links, source_refs
+from oncofiles import admin_events, imaging_exams, lesion_links, source_refs
 from oncofiles.curated.facts_rules import _unit_key, norm_label, range_window
 from oncofiles.database._facts import LLM_LAB_FAMILY
 from oncofiles.fact_labels import (
@@ -916,6 +916,13 @@ def _stats(points: list[dict]) -> dict | None:
     }
 
 
+async def _administrative(db, pid: str) -> dict:
+    """The ``administrative`` key (#1674) for the record's caregiver, else nothing."""
+    if not admin_events.may_see(pid):
+        return {}
+    return {"administrative": await admin_events.current(db, pid)}
+
+
 async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str:
     """Where do we stand? Diagnoses, markers, documents by type, latest key values,
     last visits, upcoming planned dates.
@@ -923,13 +930,12 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
     ``diagnoses_and_markers`` lists conditions (printed text, code, stage) and
     biomarker / genomic results, each with its verification, document and
     page (a biomarker: the newest per code; a genetic variant: one row per
-    distinct printed result, so two variants of one gene both show). A
+    distinct printed result). A
     marker carries ``specimen`` (tumour_tissue, bone_marrow, peripheral_blood,
     other) and ``test_method`` (ngs, pcr, fish, cytogenetics, ihc, other) when
-    the report printed them; results of another specimen are separate rows,
-    and tumour-tissue results come first.
-    ``latest_key_values`` rows carry a stable ``fact_id`` and a ``source_ref``
-    (document, page, ``drive_url``, ``dashboard_url``).
+    the report printed them; another specimen is a separate row, tumour
+    tissue first.
+    ``latest_key_values`` rows carry a stable ``fact_id`` and a ``source_ref``.
     ``latest_device_values`` is the newest value per code a device
     measured (``method: device``, ``device_source``, ``device``; #1304).
     Every row says how it was obtained (``method``, ``verification_label``):
@@ -939,6 +945,8 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
     documents are one item with ``sources``. A visit in ``upcoming`` or
     ``recent_visits`` with ``source: "calendar"`` comes from the caregiver's
     chosen Google calendar (title and ``location`` as typed, not verified).
+    ``administrative`` (caregiver only): sick leave and similar periods;
+    ``missing`` = dates the record does not know, never a guess.
     The broadest summary of a patient's records. Read-only.
 
     Args:
@@ -1030,6 +1038,7 @@ async def patient_overview(ctx: Context, patient_slug: str | None = None) -> str
                 *sorted(newest.values(), key=lambda m: SPECIMEN_ORDER.get(m.get("specimen"), 2)),
             ],
             "upcoming": upcoming,
+            **await _administrative(db, pid),
             "latest_key_values": [
                 label_row(
                     {
@@ -1109,6 +1118,7 @@ async def timeline(
     Values an AI assistant entered through a tool are never timeline rows: they
     are listed apart in ``entered_by_assistant`` (``rows``, newest first, at most
     50, ``omitted`` = how many more), each labelled ``method: assistant``.
+    ``administrative`` (caregiver only): sick leave and similar periods.
     Read-only.
 
     Args:
@@ -1199,6 +1209,7 @@ async def timeline(
             "omitted": max(0, typed_total - len(typed)),
             "note": ASSISTANT_SECTION_NOTE,
         },
+        **({} if kinds else await _administrative(db, pid)),
         "note": UNVERIFIED_NOTE,
         "llm_note": LLM_NOTE,
     })  # fmt: skip

@@ -719,6 +719,23 @@ def chat_statement_hash_key() -> bytes:
     return hmac.new(holding_store_key(), _CHAT_STATEMENT_HASH_PURPOSE, hashlib.sha256).digest()
 
 
+# #1674 administrative events: name, words said and issuer are sealed AES-GCM,
+# repeats found by a keyed hash; both keys from the MANDATORY
+# ``HOLDING_STORE_SECRET`` (never the bearer). Unset = nothing is stored.
+_ADMIN_EVENT_PURPOSE = b"oncofiles.admin_event.text_enc.v1"
+_ADMIN_EVENT_HASH_PURPOSE = b"oncofiles.admin_event.hash.v1"
+
+
+def admin_event_key() -> bytes:
+    """32-byte AES-GCM key of ``admin_events.text_enc``."""
+    return hmac.new(holding_store_key(), _ADMIN_EVENT_PURPOSE, hashlib.sha256).digest()
+
+
+def admin_event_hash_key() -> bytes:
+    """HMAC key of ``admin_events.payload_hash`` / ``content_hash``."""
+    return hmac.new(holding_store_key(), _ADMIN_EVENT_HASH_PURPOSE, hashlib.sha256).digest()
+
+
 # #1562 the confirmation card's step-up: the nonce the page passes to Google
 # Identity Services binds the fresh ID token to ONE decision (session, record,
 # statement, action, version, corrections, expiry). From the MANDATORY

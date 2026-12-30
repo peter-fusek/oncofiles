@@ -45,7 +45,7 @@ from datetime import UTC, date, datetime, timedelta
 
 from fastmcp import Context
 
-from oncofiles import document_stage, source_refs, vocab
+from oncofiles import admin_events, document_stage, source_refs, vocab
 from oncofiles.curated.facts_rules import _unit_key
 from oncofiles.fact_labels import FLAG_GENERIC, flag_source, is_device
 from oncofiles.tools._helpers import _get_db, _is_admin_caller, _resolve_patient_id
@@ -549,6 +549,14 @@ async def build_brief(
             "omitted": max(0, len(review) - REVIEW_MAX),
         },
         "my_questions": await _my_questions(db, pid) if include_questions else [],
+        # #1674: caregiver only, like the questions: what still runs or just ran out
+        "administrative": [
+            p
+            for p in await admin_events.current(db, pid, today)
+            if admin_events.worth_showing(p, today)
+        ]
+        if include_questions
+        else [],
         "unverified_items": unverified,
         "note": NOTE,
         "note_sk": NOTE_SK,
