@@ -378,7 +378,7 @@ async def test_unknown_token_is_404_before_reading(adb, headers):
 
 async def test_session_cookie_is_never_an_ingest_credential(adb):
     body = _Body(b"{}")
-    h = {"cookie": "oncofiles_session=synthetic", "content-length": "2"}
+    h = {"cookie": "__Host-oncofiles_session=synthetic", "content-length": "2"}
     with (
         patch.object(server, "_get_dashboard_email", return_value=OWNER),
         pytest.raises(HTTPException) as exc,

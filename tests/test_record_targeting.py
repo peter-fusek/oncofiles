@@ -360,7 +360,7 @@ def _client(db) -> httpx.AsyncClient:
 def _sign(client, email: str) -> None:
     client.cookies.clear()
     token = server._make_session_token(email)
-    client.cookies.set("oncofiles_session", quote(token, safe=""), domain=HOST)
+    client.cookies.set("__Host-oncofiles_session", quote(token, safe=""), domain=HOST)
 
 
 async def test_owner_sets_subject_and_patients_lists_the_fields(rdb):

@@ -178,7 +178,7 @@
       if (t) window._dispatch(t.dataset.input, t);
     });
 
-    // #529: the session is the HttpOnly `oncofiles_session` cookie, which
+    // #529: the session is the HttpOnly `__Host-oncofiles_session` cookie, which
     // every same-origin fetch/XHR carries (fetch's default credentials are
     // 'same-origin'). No script ever holds the session token; `authMode`
     // is only a non-secret "signed in" marker for this tab.

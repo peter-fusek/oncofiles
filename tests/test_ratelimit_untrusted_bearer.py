@@ -266,7 +266,9 @@ async def test_ip_only_config_ignores_every_credential():
             ).status_code
             for _ in range(4)
         ]
-        cookie = await c.post("/mcp", headers={"cookie": "oncofiles_session=x"}, content=b"{}")
+        cookie = await c.post(
+            "/mcp", headers={"cookie": "__Host-oncofiles_session=x"}, content=b"{}"
+        )
     assert codes[2:] == [429, 429] and cookie.status_code == 429
     assert not mw._known_good
     assert list(mw._principal) == [(MCP, "ip:" + NOISY)]

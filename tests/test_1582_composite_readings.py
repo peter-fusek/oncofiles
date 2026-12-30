@@ -720,6 +720,23 @@ async def test_another_record_only_touches_its_own_statements(hdb, model, switch
     assert await _confirmations(hdb) == 1
 
 
+async def test_an_erased_record_takes_its_confirmations_along(hdb, model, switch_on):
+    """#1618: the shared count is recounted in the erasure's transaction."""
+    from oncofiles import patient_erasure
+    from tests.test_health_facts_tools import OTHER, B
+
+    with oauth("owner-1560@example.test"):
+        await save(hdb, [bp_item()])
+    with oauth(OTHER, grant="grant-uuid-1560-b"):
+        await save(hdb, [bp_item("e-bp-b", value="131/85", span="krvný tlak 131/85 mmHg")])
+    for record in (A, B):
+        fact = (await _derived(hdb, record))[0]
+        await hdb.verify_fact(fact["id"], patient_id=record, agent_user=PERSON)
+    assert await _confirmations(hdb) == 2
+    await hdb.db._execute(patient_erasure._delete_rows_sync, hdb.db._conn, A)
+    assert await _confirmations(hdb) == 1
+
+
 def test_components_signature_is_the_stored_one():
     assert chat_tidy.composite_components_json(["BP_SYS", "BP_DIA"]) == json.dumps(
         ["BP_SYS", "BP_DIA"]

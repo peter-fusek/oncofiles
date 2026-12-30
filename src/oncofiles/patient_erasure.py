@@ -52,6 +52,7 @@ import stat
 from contextlib import AsyncExitStack
 
 from oncofiles import data_rights
+from oncofiles.database._chat_statements import RECOUNT_CONFIRMATIONS_SQL
 
 logger = logging.getLogger(__name__)
 
@@ -154,6 +155,9 @@ def _delete_rows_sync(conn, patient_id: str) -> dict[str, int]:
                     f"DELETE FROM {table} WHERE {rule.erase_scope}", {"pid": patient_id}
                 )
                 counts[rule.table] = int(cursor.rowcount or 0)
+            # #1618: the shared counts must not keep the erased person's confirmations
+            if "chat_statements" in counts:
+                conn.execute(RECOUNT_CONFIRMATIONS_SQL)
             conn.commit()
         except BaseException as exc:
             fk: dict[str, int] = {}

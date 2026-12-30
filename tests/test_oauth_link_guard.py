@@ -258,7 +258,7 @@ async def test_session_state_needs_the_same_session(http_mode, db, monkeypatch):
             PRIMARY_TEST_UUID, service="drive", principal={"k": "s", "tid": tid}
         )
 
-    for cookies in ({}, {"oncofiles_session": other}):
+    for cookies in ({}, {"__Host-oncofiles_session": other}):
         resp = await server.oauth_callback(_request(db, state=state(), cookies=cookies))
         assert resp.status_code == 403
     assert calls == []
@@ -267,7 +267,7 @@ async def test_session_state_needs_the_same_session(http_mode, db, monkeypatch):
     assert [r["status"] for r in rows] == ["error", "error"]  # each refusal audited
 
     resp = await server.oauth_callback(
-        _request(db, state=state(), cookies={"oncofiles_session": mine})
+        _request(db, state=state(), cookies={"__Host-oncofiles_session": mine})
     )
     assert resp.status_code == 200
     assert (
@@ -287,7 +287,7 @@ async def test_authorize_state_binds_session_patient_and_service(http_mode, db, 
     token = server._make_session_token(CARER)
     req = SimpleNamespace(
         headers={},
-        cookies={"oncofiles_session": token},
+        cookies={"__Host-oncofiles_session": token},
         query_params={"patient_id": PRIMARY_TEST_UUID},
         path_params={"service": "gmail"},
         client=SimpleNamespace(host="203.0.113.7"),
@@ -389,7 +389,7 @@ async def test_session_state_completed_by_a_third_account_is_refused(http_mode, 
         PRIMARY_TEST_UUID, service="drive", principal={"k": "s", "tid": tid}
     )
     resp = await server.oauth_callback(
-        _request(db, state=state, cookies={"oncofiles_session": session})
+        _request(db, state=state, cookies={"__Host-oncofiles_session": session})
     )
     assert resp.status_code == 403
     assert await db.get_oauth_token(patient_id=PRIMARY_TEST_UUID) is None
@@ -436,7 +436,7 @@ async def test_caregiver_can_relink_another_account(http_mode, db, monkeypatch):
         PRIMARY_TEST_UUID, service="drive", principal={"k": "s", "tid": tid}
     )
     resp = await server.oauth_callback(
-        _request(db, state=state, cookies={"oncofiles_session": session})
+        _request(db, state=state, cookies={"__Host-oncofiles_session": session})
     )
     assert resp.status_code == 200
 
@@ -540,8 +540,8 @@ async def test_drive_link_works_with_the_cookie_as_the_browser_sends_it(http_mod
     await _set_caregiver(db, PRIMARY_TEST_UUID, CARER)
     calls = _exchange(monkeypatch, _tokens(CARER))
     token = server._make_session_token(CARER)
-    cookies = cookie_parser("oncofiles_session=" + quote(token, safe=""))
-    assert cookies["oncofiles_session"] != token  # still encoded, as in production
+    cookies = cookie_parser("__Host-oncofiles_session=" + quote(token, safe=""))
+    assert cookies["__Host-oncofiles_session"] != token  # still encoded, as in production
 
     req = SimpleNamespace(
         headers={},

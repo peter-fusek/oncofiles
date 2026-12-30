@@ -233,7 +233,7 @@ async def test_dashboard_js_route_serves_extracted_file():
 #
 # #1027: `_csp_for_path` is only the middleware's fallback. The routes in
 # `csp_hashes.HASHED_PATHS` (landing, legal) set their own policy with sha256
-# hashes instead of script-src 'unsafe-inline' (tests/test_1027_pentest_low.py).
+# hashes of their inline scripts (tests/test_1027_pentest_low.py).
 
 
 @pytest.mark.parametrize(
@@ -251,33 +251,15 @@ async def test_dashboard_js_route_serves_extracted_file():
         "/oauth/callback",
     ],
 )
-def test_public_html_csp_permits_inline_blocks(path: str) -> None:
-    """Public HTML routes must NOT carry the strict #501 *-elem directives —
-    those would block the inline <script>/<style>/onclick that the public
-    pages still depend on. Falling back to the legacy `script-src` /
-    `style-src` 'unsafe-inline' shape is the documented hotfix shape (#534)."""
+def test_public_html_csp_allows_inline_style_and_no_inline_script(path: str) -> None:
+    """The fallback policy of the public routes keeps the ``script-src`` /
+    ``style-src`` shape (#534: a ``*-elem`` directive would block the inline
+    ``<style>`` of a page) and allows no inline script (#1618): a page with an
+    inline ``<script>`` sets its own policy with that block's hash."""
     directives = _csp_directives(path)
-    assert "script-src-elem" not in directives, (
-        f"{path}: script-src-elem must NOT appear on public routes — its "
-        f"presence would override the legacy script-src and block inline "
-        f"<script> blocks (gtag bootstrap, JSON-LD, lang switch). #534."
-    )
-    assert "style-src-elem" not in directives, (
-        f"{path}: style-src-elem must NOT appear on public routes — its "
-        f"presence would override the legacy style-src and block the "
-        f"inline <style> block that owns the entire page layout. #534."
-    )
-    assert "script-src-attr" not in directives, (
-        f"{path}: script-src-attr 'none' must NOT appear on public routes — "
-        f"it would block the inline onclick CTAs on the landing pages. #534."
-    )
-    # Legacy directives must still be present and permit inline.
-    assert "'unsafe-inline'" in directives.get("script-src", ""), (
-        f"{path}: script-src must include 'unsafe-inline' for inline <script> blocks."
-    )
-    assert "'unsafe-inline'" in directives.get("style-src", ""), (
-        f"{path}: style-src must include 'unsafe-inline' for the inline <style> block."
-    )
+    assert "script-src-elem" not in directives and "style-src-elem" not in directives
+    assert "'unsafe-inline'" not in directives["script-src"]
+    assert "'unsafe-inline'" in directives["style-src"]
 
 
 def test_dashboard_csp_stays_strict_after_split() -> None:

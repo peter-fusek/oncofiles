@@ -164,7 +164,7 @@ def test_principal_kinds():
         _scope([("authorization", f"Bearer session:{SESSION_TOKEN}")]), API, cfg, _verifier
     )
     cookie = principal_for(
-        _scope([("cookie", f"theme=dark; oncofiles_session={SESSION_COOKIE}")]),
+        _scope([("cookie", f"theme=dark; __Host-oncofiles_session={SESSION_COOKIE}")]),
         API,
         cfg,
         _verifier,

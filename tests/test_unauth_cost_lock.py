@@ -1152,7 +1152,7 @@ async def test_oauth_authorize_rejects_other_caregiver(http_mode, db):
     server = http_mode
     token = server._make_session_token("stranger@example.test")
     req = _FakeRequest(
-        cookies={"oncofiles_session": token},
+        cookies={"__Host-oncofiles_session": token},
         query={"patient_id": PRIMARY_TEST_UUID},
         path={"service": "drive"},
         db=db,
@@ -1176,7 +1176,7 @@ async def test_oauth_authorize_allows_caregiver_cookie(http_mode, db, monkeypatc
     await db.db.commit()
     token = server._make_session_token("carer@example.test")
     req = _FakeRequest(
-        cookies={"oncofiles_session": token},
+        cookies={"__Host-oncofiles_session": token},
         query={"patient_id": PRIMARY_TEST_UUID},
         path={"service": "drive"},
         db=db,
@@ -1218,8 +1218,8 @@ async def test_logout_revokes_through_the_cookie_as_the_browser_sends_it(http_mo
 
     server = http_mode
     token = server._make_session_token("carer@example.test")
-    cookies = cookie_parser("oncofiles_session=" + quote(token, safe=""))
-    assert cookies["oncofiles_session"] != token
+    cookies = cookie_parser("__Host-oncofiles_session=" + quote(token, safe=""))
+    assert cookies["__Host-oncofiles_session"] != token
     resp = await server.api_logout(_FakeRequest(cookies=cookies, db=db))
     assert resp.status_code == 200
     assert server._verify_session_token(token) is None
