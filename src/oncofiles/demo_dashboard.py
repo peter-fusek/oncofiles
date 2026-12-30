@@ -1347,7 +1347,7 @@ def _health_facts_pending_demo() -> dict:
                 },
                 "client_kind": "claude",
                 "saved_day": "2027-03-20",
-                "flags": [],
+                "flags": ["date_resolved_by_assistant"],
                 "conflict": None,
             },
             {

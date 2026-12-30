@@ -365,12 +365,15 @@ def periods(rows: list[dict], today: date) -> list[dict]:
             if opens or cur is None or cur["ended_on"] or cur["decided"]:
                 cur = {"kind": kind, "valid_from": r["valid_from"] if opens else None,
                        "valid_until": None, "ended_on": None, "events": [],
+                       "from_event": r if opens and r["valid_from"] else None,
+                       "until_event": None,
                        "decided": action == "decided"}  # fmt: skip
                 found.append(cur)
             if action == "ended":
                 cur["ended_on"] = cur["valid_until"] = r["valid_until"] or r["event_date"]
+                cur["until_event"] = r
             elif r["valid_until"]:
-                cur["valid_until"] = r["valid_until"]
+                cur["valid_until"], cur["until_event"] = r["valid_until"], r
             cur["events"].append(r)
         for p in reversed(found):
             p["state"] = _state(p, today.isoformat())
@@ -382,13 +385,21 @@ def periods(rows: list[dict], today: date) -> list[dict]:
     return out
 
 
+def _weakest(period: dict) -> dict:
+    """The event that speaks for the period's verification: a period counts as
+    confirmed only when every event giving one of its dates is."""
+    giving = [e for e in (period["from_event"], period["until_event"]) if e]
+    order = ("unverified", "machine", "corrected", "verified")
+    return min(giving or period["events"], key=lambda e: order.index(e["verification"]))
+
+
 def view(period: dict, patient_id: str) -> dict:
     """One period as the read tools return it."""
     from oncofiles import vocab
     from oncofiles.fact_labels import verification_label
     from oncofiles.health_facts import clean_text
 
-    last = period["events"][-1]
+    last, weakest = period["events"][-1], _weakest(period)
     text = open_text(last, patient_id) or {}
     return {
         "kind": period["kind"],
@@ -404,9 +415,9 @@ def view(period: dict, patient_id: str) -> dict:
         "document_form": last["document_form"],
         "source": "document" if last["source_document_id"] else "said",
         "source_document_id": last["source_document_id"],
-        "verification": last["verification"],
+        "verification": weakest["verification"],
         "verification_label": verification_label(
-            last["verification"], last["extracted_by"], last["reviewed_by"]
+            weakest["verification"], weakest["extracted_by"], weakest["reviewed_by"]
         ),
         "event_ids": [e["event_uuid"] for e in period["events"]],
     }  # fmt: skip

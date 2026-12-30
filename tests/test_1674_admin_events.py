@@ -216,7 +216,8 @@ async def test_export_opens_the_text_and_hides_the_hashes(hdb):  # noqa: F811
     assert ae.open_text(stored, B) is None  # sealed for its own record
     rule = next(r for r in data_rights.REGISTRY if r.table == "admin_events")
     exported = data_rights.exported_columns(rule, list(stored))
-    assert "text_enc" not in exported and not [c for c in exported if c.endswith("_hash")]
+    assert not {"text_enc", "created_by", "reviewed_by"} & set(exported)
+    assert not [c for c in exported if c.endswith("_hash")]
 
 
 # ── the person decides on the dashboard card ──────────────────────────────
@@ -267,6 +268,8 @@ async def test_the_card_confirms_corrects_and_dismisses(hdb):  # noqa: F811
     ] == "confirmed"
     out = await _decide(hdb, sid, "correct", {"valid_until": "2027-07-25"}, version=1)
     assert out["result"] == "corrected"
+    # a confirmed start does not make the assistant's end look confirmed
+    assert items["extended"]["flags"] == ["date_resolved_by_assistant"]
     assert (await _decide(hdb, items["ended"]["statement_id"], "dismiss"))["result"] == "dismissed"
     (now,) = await ae.current(hdb, A, h.TODAY)
     assert (now["state"], now["valid_from"], now["valid_until"]) == (
@@ -318,3 +321,17 @@ async def test_the_demo_item_has_the_shape_of_a_real_one(hdb):  # noqa: F811
     (real,) = (await card.pending(hdb, A))["items"]
     twin = demo_dashboard._health_facts_pending_demo()["items"][0]
     assert set(twin) == set(real) and set(twin["admin"]) == set(real["admin"])
+
+
+async def test_a_period_is_confirmed_only_when_every_date_is(hdb):  # noqa: F811
+    with h.oauth(h.OWNER):
+        start = await _one(hdb, leave("e-1", "started", when_iso="2027-05-10"))
+        more = await _one(hdb, leave("e-2", "extended", when_iso="2027-06-20",
+                                     valid_until="2027-07-20"))  # fmt: skip
+    await _decide(hdb, more["statement_id"], "confirm")
+    (now,) = await ae.current(hdb, A, h.TODAY)
+    assert now["verification"] == "unverified"  # the start is still only said
+    assert "person" not in now["verification_label"]["en"]
+    await _decide(hdb, start["statement_id"], "confirm")
+    (now,) = await ae.current(hdb, A, h.TODAY)
+    assert now["verification"] == "verified"

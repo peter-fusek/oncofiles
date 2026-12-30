@@ -326,6 +326,7 @@ _SECRET_EXACT = frozenset(
         # who did something: a keyed hash or an identity of a caller, maybe not the patient's
         "caller_identity",
         "created_by",
+        "reviewed_by",
         "updated_by",
         "deleted_by",
         "changed_by",

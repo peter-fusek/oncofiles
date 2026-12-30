@@ -4205,7 +4205,10 @@
       return [0, 1].map(function (i) {
         var from = a.valid_from ? dayBoth(a.valid_from)[i] : '';
         var until = a.valid_until ? dayBoth(a.valid_until)[i] : '';
-        var parts = [act[i]];
+        // the day it happened, unless it is one of the two dates below
+        var on = a.event_date && a.event_date !== a.valid_from && a.event_date !== a.valid_until
+          ? ' ' + dayBoth(a.event_date)[i] : '';
+        var parts = [act[i] + on];
         if (from) parts.push((i ? 'from ' : 'od ') + from);
         else if (a.action === 'started') parts.push(i ? 'start date unknown' : 'začiatok nepoznáme');
         if (until) parts.push((i ? 'until ' : 'do ') + until);
@@ -4428,7 +4431,7 @@
           return [a[0] + ': ' + name[0] + ', ' + now[0], a[1] + ': ' + name[1] + ', ' + now[1]];
         }
         var fixed = hfAdminText({
-          action: it.admin.action,
+          action: it.admin.action, event_date: it.admin.event_date,
           valid_from: corrections.valid_from || it.admin.valid_from,
           valid_until: corrections.valid_until || it.admin.valid_until
         });

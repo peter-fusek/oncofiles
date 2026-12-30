@@ -46,6 +46,7 @@ the app's unknown-path 404. Logs carry codes and counts only.
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 
@@ -167,6 +168,19 @@ async def _item(db, patient_id: str, row: dict, codes: dict[str, dict]) -> dict:
     }
 
 
+def _admin_flags(row: dict) -> list[str]:
+    """What the person must know before deciding: a date the assistant worked
+    out rather than heard, or no date at all."""
+    try:
+        sources = json.loads(row["date_sources_json"]) or {}
+    except ValueError:
+        sources = {}
+    out = ["date_resolved_by_assistant"] if "assistant_resolved" in sources.values() else []
+    if not any(row[k] for k in admin_events.DATE_FIELDS):
+        out.append("no_date")
+    return out
+
+
 def _admin_item(row: dict, patient_id: str) -> dict:
     text = admin_events.open_text(row, patient_id) or {}
     return {
@@ -183,7 +197,7 @@ def _admin_item(row: dict, patient_id: str) -> dict:
         },
         "client_kind": row.get("client_kind") or "other",
         "saved_day": str(row["created_at"])[:10],
-        "flags": [],
+        "flags": _admin_flags(row),
         "conflict": None,
     }
 
