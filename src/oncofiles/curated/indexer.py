@@ -90,7 +90,9 @@ INDEX_ENGINE = "curated-sidecar"
 #      and HDL, GLU and CHOL gain aliases, CHOL and TRIG plausible ranges
 #      (migration 153, #1645 U-031): the lab rule parsers may code these
 #      labels now
-INDEX_VERSION = 40
+# v41: DocumentType ``Admin`` has its own category ``admin`` (#1674) instead of
+#      ``other``; no fact changes
+INDEX_VERSION = 41
 TEXT_SOURCE_EXTS = {"md", "txt", "csv", "json"}
 # The only front-matter keys read from a text source's OWN text: its date,
 # the opt-out from extraction, and a request for a person's attention
@@ -107,7 +109,7 @@ _DATE_PREFIX_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})[-_]")
 _FRONT_RE = re.compile(r"^---\n(.*?)\n---\n?", re.S)
 
 # Contract DocumentType → DB category. Names match the enum except these.
-_CATEGORY_ALIASES = {"treatment": DocumentCategory.CHEMO_SHEET, "admin": DocumentCategory.OTHER}
+_CATEGORY_ALIASES = {"treatment": DocumentCategory.CHEMO_SHEET}
 
 
 # ── cloud guard ──────────────────────────────────────────────────────────

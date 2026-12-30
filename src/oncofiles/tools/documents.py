@@ -20,6 +20,7 @@ from oncofiles.gdrive_folders import (
     resolve_category_folder,
 )
 from oncofiles.models import Document, DocumentCategory, SearchQuery
+from oncofiles.search_match import has_word, whole_word, word_starts
 from oncofiles.tools._helpers import (
     _clamp_limit,
     _cloud_ai_disabled_response,
@@ -467,7 +468,7 @@ async def search_documents(
         category: Filter by category (labs, report, imaging,
                   pathology, genetics, surgery, surgical_report, prescription,
                   referral, discharge, discharge_summary, chemo_sheet,
-                  vaccination, dental, preventive, transcript, video, other).
+                  vaccination, dental, preventive, transcript, video, admin, other).
         date_from: Filter from this date (YYYY-MM-DD).
         date_to: Filter to this date (YYYY-MM-DD).
         limit: Maximum results to return (max 200).
@@ -569,11 +570,26 @@ def snippet_terms(terms: list[str]) -> list[str]:
     return out
 
 
-def snippet_hits(low: str, needles: list[str]) -> list[tuple[int, str]]:
+def _word_needles(terms: list[str]) -> set[str]:
+    """The case-folded terms the search matched as whole words (#1674)."""
+    return {t.casefold() for t in terms if whole_word(t)}
+
+
+def _on_page(text: str, low: str, needle: str, words: set[str]) -> bool:
+    return bool(has_word(text, needle)) if needle in words else needle in low
+
+
+def snippet_hits(
+    low: str, needles: list[str], *, text: str = "", words: set[str] | None = None
+) -> list[tuple[int, str]]:
     """(start, term) of every occurrence, sorted, at most
-    ``SNIPPET_MAX_HITS_PER_TERM`` per term and ``SNIPPET_MAX_HITS`` in all."""
+    ``SNIPPET_MAX_HITS_PER_TERM`` per term and ``SNIPPET_MAX_HITS`` in all.
+    A term of ``words`` counts only as a whole word of ``text`` (its case)."""
     hits: list[tuple[int, str]] = []
     for n in needles:
+        if words and n in words:
+            hits.extend((i, n) for i in word_starts(text, n, SNIPPET_MAX_HITS_PER_TERM))
+            continue
         for i, m in enumerate(re.finditer(re.escape(n), low)):
             if i >= SNIPPET_MAX_HITS_PER_TERM:
                 break
@@ -592,10 +608,11 @@ def page_snippet(text: str, terms: list[str]) -> tuple[int, str] | None:
     pass over the sorted hits (linear in the hits)."""
     flat = " ".join((text or "").split())
     low = flat.casefold()
-    needles = [n for n in snippet_terms(terms) if n in low]
+    words = _word_needles(terms)
+    needles = [n for n in snippet_terms(terms) if _on_page(flat, low, n, words)]
     if not needles:
         return None
-    hits = snippet_hits(low, needles)
+    hits = snippet_hits(low, needles, text=flat, words=words)
     # a hit counts when it starts at most ``reach`` after the window start, so
     # the whole term lies inside the snippet (the last char may become "…")
     reach = SNIPPET_MAX_CHARS - SNIPPET_BEFORE_CHARS - 1 - max(len(n) for n in needles)
@@ -622,8 +639,8 @@ def page_snippet(text: str, terms: list[str]) -> tuple[int, str] | None:
 
 
 def _terms_in(snippet: str, terms: list[str]) -> int:
-    low = snippet.casefold()
-    return sum(1 for n in snippet_terms(terms) if n in low)
+    low, words = snippet.casefold(), _word_needles(terms)
+    return sum(1 for n in snippet_terms(terms) if _on_page(snippet, low, n, words))
 
 
 def _snippet_excluded(doc: Document, snippet: str) -> bool:
@@ -1113,7 +1130,7 @@ async def update_document_category(
         category: New category (labs, report, imaging,
                   pathology, genetics, surgery, surgical_report, prescription,
                   referral, discharge, discharge_summary, chemo_sheet,
-                  vaccination, dental, preventive, transcript, video,
+                  vaccination, dental, preventive, transcript, video, admin,
                   reference, advocate, other).
         patient_slug: Optional — explicit patient slug (#429).
     """

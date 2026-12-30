@@ -758,6 +758,7 @@ _CATEGORY_EN = {
     "chemo_sheet": "Chemotherapy protocols",
     "reference": "Reference material",
     "advocate": "Patient advocate notes",
+    "admin": "Administrative documents",
     "other": "Other",
     "vaccination": "Vaccination",
     "dental": "Dental records",
@@ -773,6 +774,7 @@ _CATEGORY_EN = {
 _CATEGORY_SK = {
     "transcript": "Prepis návštevy",
     "video": "Video (cvičenia, rehabilitácia)",
+    "admin": "Administratívne doklady",
     # #1645 U-036: group labels in the reader's words
     "imaging": "Zobrazovacie vyšetrenia",
     "surgical_report": "Operačné protokoly",

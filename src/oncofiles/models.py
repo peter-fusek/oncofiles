@@ -35,6 +35,8 @@ class DocumentCategory(StrEnum):
     CHEMO_SHEET = "chemo_sheet"
     REFERENCE = "reference"
     ADVOCATE = "advocate"
+    # Insurance, invoices, certificates, decisions (curated DocumentType ``Admin``)
+    ADMIN = "admin"
     OTHER = "other"
     # General health categories (v5.2+)
     VACCINATION = "vaccination"
