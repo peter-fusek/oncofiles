@@ -36,6 +36,9 @@ removed:
 6. then the Google grant is revoked, by the Drive disconnect's fail-safe
    rule: only a grant proven unused by any other patient; a failed revoke is
    reported, the stored token is gone anyway;
+   an account whose last record this was then loses its assistant connections
+   (#1557) and what still names it outside the patient tables
+   (``account_erasure``, #1618);
 7. one ``activity_log`` row under ``SYSTEM_NO_PATIENT`` with counts, the
    copy's name and the caller's keyed hash: no slug, no patient id, no name.
 
@@ -257,7 +260,13 @@ async def erase_patient(
     caller_email: str | None = None,
 ) -> dict:
     """Erase ONE patient (see the module docstring). Returns codes and counts."""
-    from oncofiles import connected_assistants, inbound_email, inbound_quarantine, pre_store
+    from oncofiles import (
+        account_erasure,
+        connected_assistants,
+        inbound_email,
+        inbound_quarantine,
+        pre_store,
+    )
     from oncofiles.constants import SYSTEM_NO_PATIENT
     from oncofiles.tools import curated
 
@@ -275,6 +284,10 @@ async def erase_patient(
         "drive_files": "untouched",
     }
     if dry_run:
+        accounts = await account_erasure.accounts_without_record(
+            db, patient.caregiver_email, erased_patient_id=patient_id
+        )
+        plan["account_traces"] = await account_erasure.forget_accounts(db, accounts, dry_run=True)
         return {"status": "dry_run", **plan}
 
     def refused(code: str) -> dict:
@@ -350,6 +363,15 @@ async def erase_patient(
         assistants = await connected_assistants.revoke_for_erased_accounts(
             db, patient.caregiver_email, provider=_oauth_provider()
         )
+        # #1618: what still names that account goes too, once its connections
+        # are revoked (a live one keeps its address)
+        traces = {"error": "accounts_unknown"}
+        try:
+            traces = await account_erasure.forget_accounts(
+                db, await account_erasure.accounts_without_record(db, patient.caregiver_email)
+            )
+        except Exception as exc:  # noqa: BLE001 - the erasure is already committed
+            logger.warning("erasure: accounts not checked (%s)", type(exc).__name__)
     _forget_runtime(patient_id)
     leftover = {"quarantine_items": q.pop("refused_items", []), "held_files": held_left}
     if leftover["quarantine_items"] or leftover["held_files"]:
@@ -371,6 +393,7 @@ async def erase_patient(
         "leftover_files": leftover,
         "google_revoke": google,
         "assistant_grants_revoked": assistants,
+        "account_traces": traces,
         "pre_store_copy": copy_name,
         "drive_files": "untouched",
     }
