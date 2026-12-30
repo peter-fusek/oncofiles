@@ -4569,6 +4569,7 @@ async def readiness(request: Request) -> JSONResponse:
         from oncofiles import capacity_limits
 
         result["capacity"] = capacity_limits.status()
+        result["mail_budget"] = mailer.budget_status()  # #1618, counts only
         # #1021: local-model lanes (interactive first): per-lane active/waiting,
         # wait p50/p95, interactive turns per hour. In-memory counts, no DB.
         # #1162: ``models`` per routed model (its lanes + routed_fallbacks) and
@@ -7033,6 +7034,11 @@ async def _notify_admin_pipeline_alert(*, condition: str, subject: str, body: st
         logger.info("Pipeline alert sent to admin (%s)", condition)
 
 
+ONBOARDING_NOTES_PER_HOUR = 10
+_onboarding_notes: list[float] = []  # when the notes of the last hour went out
+_onboarding_notes_held = 0  # not sent since the last note that went out
+
+
 async def _notify_admin_onboarding_event(
     *,
     patient_slug: str,
@@ -7056,6 +7062,18 @@ async def _notify_admin_onboarding_event(
         )
         return
 
+    # #1618: many sign-ups in a row are a few notes, not one mail each; the next
+    # note says how many were held back
+    global _onboarding_notes_held
+    now = time.time()
+    _onboarding_notes[:] = [t for t in _onboarding_notes if now - t < 3600]
+    if len(_onboarding_notes) >= ONBOARDING_NOTES_PER_HOUR:
+        _onboarding_notes_held += 1
+        logger.info("Onboarding admin note held back event=%s: hourly limit", event_type)
+        return
+    _onboarding_notes.append(now)
+    held, _onboarding_notes_held = _onboarding_notes_held, 0
+
     label_sk = {
         "created": "Nový pacient",
         "oauth_ok": "OAuth dokončený",
@@ -7072,6 +7090,8 @@ async def _notify_admin_onboarding_event(
         f"  time:            {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())}\n"
         f"  dashboard:       https://oncofiles.com/dashboard?patient={patient_slug}\n"
     )
+    if held:
+        text += f"  held_back:       {held}\n"
     await mailer.send_mail(to, subject, text, tags=["onboarding", event_type])
 
 

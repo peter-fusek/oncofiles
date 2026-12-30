@@ -23,6 +23,14 @@ Configuration is read from the environment at call time:
   zdravomat.sk has a mailbox: a Reply-To comes ONLY from the env (a read
   inbox), never from a template or a default here.
 - ``NOTIFY_TO_EMAIL`` (admin alerts; comma-separated list allowed)
+- ``MAIL_DAILY_BUDGET`` (#1618, default ``DEFAULT_DAILY_BUDGET``; ``0`` = no
+  limit): recipients of all mails together in a rolling 24 h, counted in this
+  process. Over it a mail is refused like a relay failure (its caller retries
+  or drops it as before) with the code ``mail_budget_exhausted``. Notices
+  about a person's data (``ACCOUNT_KINDS``) have a pool of their own; the
+  notice of a new assistant connection (``SECURITY_KINDS``) shares no pool with
+  anybody else, and ``OPERATOR_KINDS`` always go out.
+  The relay account may be shared with other apps, so the default is low.
 
 Logging rule: never an address, a password, a subject or a body. A send is
 logged with its kind, the recipient count and a short hash of the Message-ID;
@@ -32,12 +40,15 @@ a failure with the exception class and, for SMTP replies, the numeric code.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import os
 import re
 import smtplib
 import ssl
+import time
+from collections import Counter, deque
 from dataclasses import dataclass
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid, parseaddr
@@ -46,6 +57,97 @@ logger = logging.getLogger(__name__)
 
 SMTP_TIMEOUT_S = 10.0
 DEFAULT_SMTP_PORT = 587
+BUDGET_ENV = "MAIL_DAILY_BUDGET"
+DEFAULT_DAILY_BUDGET = 100
+ACCOUNT_BUDGET = 50  # recipients a day of ACCOUNT_KINDS, counted apart
+SECURITY_PER_RECIPIENT = 5  # SECURITY_KINDS a day to one address
+BUDGET_CODE = "mail_budget_exhausted"  # in the log and on readiness (infra alert)
+BUDGET_WINDOW_S = 24 * 3600
+OPERATOR_KINDS = frozenset({"pipeline_alert", "adoption_digest"})  # never limited
+# "A new assistant was connected to your account". No pool shared with other
+# people: whoever fills one could silence the notice of a break-in. Only the
+# same address is limited, after it has already been told several times.
+# (Sign-in itself is Google's; the app sends no sign-in mail.)
+SECURITY_KINDS = frozenset({"oauth_grant_notice"})
+# Notices about a person's data: mail waiting for approval, a lost Google
+# connection, the end of a trial. A pool of their own, so other mails never
+# use it up.
+ACCOUNT_KINDS = frozenset({"inbound_quarantine", "lifecycle_reauth", "trial_ended"})
+# (when, pool) per recipient handed to the relay; a security notice's pool is a
+# digest of the address, never the address
+_sent_at: deque[tuple[float, str]] = deque()
+_budget_refused = 0  # since the process started
+
+
+def daily_budget() -> int:
+    raw = os.environ.get(BUDGET_ENV, "").strip()
+    return int(raw) if raw.isascii() and raw.isdigit() else DEFAULT_DAILY_BUDGET
+
+
+def _pools(kind: str, recipients: list[str]) -> list[str]:
+    """The pool each recipient of this mail counts in."""
+    if kind in SECURITY_KINDS:
+        return [
+            "to:" + hashlib.sha256(parseaddr(r)[1].lower().encode()).hexdigest() for r in recipients
+        ]
+    if kind in OPERATOR_KINDS:
+        return ["operator"] * len(recipients)
+    return ["account" if kind in ACCOUNT_KINDS else "general"] * len(recipients)
+
+
+def _pool_cap(pool: str) -> int | None:
+    if pool == "operator" or not daily_budget():
+        return None
+    if pool.startswith("to:"):
+        return SECURITY_PER_RECIPIENT
+    return ACCOUNT_BUDGET if pool == "account" else daily_budget()
+
+
+def _used() -> Counter[str]:
+    oldest = time.monotonic() - BUDGET_WINDOW_S
+    while _sent_at and _sent_at[0][0] <= oldest:
+        _sent_at.popleft()
+    return Counter(pool for _t, pool in _sent_at)
+
+
+def _over_budget(pools: list[str]) -> bool:
+    used = _used()
+    for pool, wanted in Counter(pools).items():
+        cap = _pool_cap(pool)
+        if cap is not None and used[pool] + wanted > cap:
+            return True
+    return False
+
+
+def security_notice_capped(address: str) -> bool:
+    """This address already got its day's ``SECURITY_KINDS`` notices."""
+    return _over_budget(_pools(next(iter(SECURITY_KINDS)), [address]))
+
+
+def budget_status() -> dict:
+    """Operator readiness: counts, and ``code`` while a shared pool is used up.
+
+    Mails the relay accepted in the last 24 h, counted in THIS process only:
+    every restart and deploy starts at zero, so the numbers are a lower bound."""
+    used, cap = _used(), daily_budget()
+    full = bool(cap) and (used["general"] >= cap or used["account"] >= ACCOUNT_BUDGET)
+    return {
+        "counted_since": "process_start",
+        "sent_24h": sum(used.values()),
+        "general_24h": used["general"],
+        "budget": cap,
+        "account_24h": used["account"],
+        "account_budget": ACCOUNT_BUDGET,
+        "refused": _budget_refused,
+        "code": BUDGET_CODE if full else None,
+    }
+
+
+def reset_budget() -> None:
+    """Forget the counts (tests)."""
+    global _budget_refused
+    _sent_at.clear()
+    _budget_refused = 0
 
 
 @dataclass(frozen=True)
@@ -270,9 +372,22 @@ async def send_mail(
         msg.add_alternative(html, subtype="html")
 
     ref = _ref(msg["Message-ID"])
+    pools = _pools(kind, recipients)
+    if _over_budget(pools):
+        global _budget_refused
+        _budget_refused += 1
+        logger.warning("Mail not sent (kind=%s): %s", kind, BUDGET_CODE)
+        return False
+    # taken before the send (two at once cannot both take the last place) and
+    # given back when it fails: retries during an outage use nothing up
+    places = [(time.monotonic(), pool) for pool in pools]
+    _sent_at.extend(places)
     try:
         await asyncio.to_thread(_deliver, cfg, msg, recipients)
     except Exception as exc:  # noqa: BLE001 - every failure is reported, never raised
+        for place in places:
+            with contextlib.suppress(ValueError):
+                _sent_at.remove(place)
         logger.warning(
             "Mail not sent (kind=%s ref=%s recipients=%d): %s",
             kind,
