@@ -280,8 +280,8 @@ class LocalLLMLaneBusyError(LocalLLMTransportError):
 class LocalLLMBareRefusalError(LocalLLMTransportError):
     """HTTP 400 whose error message names no reason (#1654, ``_bare_refusal``);
     no answer was started. Same message as any other HTTP 400, never the body.
-    A transport error for every caller that does not tell it apart (only the
-    interactive chat does)."""
+    A transport error for every caller that does not tell it apart (the
+    interactive chat and the extractors' ``llm_extract_call`` do)."""
 
 
 class LocalLLMHostRefusedError(LocalLLMError):

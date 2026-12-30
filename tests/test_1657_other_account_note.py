@@ -54,3 +54,29 @@ def test_note_stands_in_the_empty_state_and_in_the_first_wizard_step():
 def test_other_account_closes_the_wizard_and_signs_out():
     body = js_fn("useAnotherAccount")
     assert body.index("hideOnboarding();") < body.index("logout();")
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize("open_id", ["wizard-overlay", None])
+def test_sign_out_leaves_no_dialog_over_the_sign_in_page(open_id):
+    code = f"""
+      var els = {{}}, locked = null, signIn = 0;
+      function el(id) {{
+        return els[id] || (els[id] = {{ hidden: false, focus: function () {{}} }});
+      }}
+      var document = {{ getElementById: el }}, dialogOpener = null, authMode = 'google';
+      var openDialogId = {json.dumps(open_id)}, autoRefreshTimer = null;
+      var sessionStorage = {{ removeItem: function () {{}} }};
+      function fetch() {{ return Promise.resolve(); }}
+      function _swrCacheClearAll() {{}} function closeQuickLook() {{}} function resetThumbs() {{}}
+      function lockPageScroll(on) {{ locked = on; }}
+      function initGoogleSignIn() {{ signIn += 1; }}
+      {js_fn("closeDialog")}
+      {js_fn("logout")}
+      logout();
+      console.log(JSON.stringify([el('wizard-overlay').hidden, openDialogId, locked,
+                                  el('dashboard').hidden, signIn]));
+    """
+    run = subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True)
+    expected = [True, None, False, True, 1] if open_id else [False, None, None, True, 1]
+    assert json.loads(run.stdout) == expected

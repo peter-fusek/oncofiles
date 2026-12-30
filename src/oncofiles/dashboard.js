@@ -692,6 +692,7 @@
       sessionStorage.removeItem('oncofiles_name');
       _swrCacheClearAll();
       closeQuickLook();
+      if (openDialogId) closeDialog(openDialogId);  // nothing stays over the sign-in page
       resetThumbs();  // previews belong to this sign-in
       authMode = '';
       if (autoRefreshTimer) clearInterval(autoRefreshTimer);

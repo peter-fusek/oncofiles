@@ -358,6 +358,7 @@ class PageResult:
     error_class: str | None = None
     # the error was the local model being unavailable (``model_unavailable``)
     unavailable: bool = False
+    refusal_retries: int = 0  # calls asked once more after a bare refusal (``_ask``)
     structured_output: str | None = None  # accepted | rejected (HTTP 400) | off
     answer: dict | None = None  # answer_shape() of the lab extractor: masked, in memory only
     answer_source: str | None = None  # content | reasoning
@@ -394,6 +395,8 @@ class PageResult:
             out.update(error_kind=self.error_kind, error_class=self.error_class)
             if self.unavailable:
                 out["model_unavailable"] = True
+        if self.refusal_retries:
+            out["refusal_retries"] = self.refusal_retries
         if self.answer:
             out["answer"] = self.answer
         out["split"] = self.split
@@ -415,6 +418,24 @@ class PageResult:
         """False for a truncated, empty or unparseable answer: the page was
         NOT read, which is never the same as "the model found nothing"."""
         return self.error is None and not self.truncated
+
+
+# The model server's memory guard refuses a request for seconds at a time and
+# the gateway passes that on as an HTTP 400 without a reason (#1654). A
+# background read waits this long, holding no slot, and asks ONCE more; a second
+# refusal, a timeout or any other error is not asked again.
+REFUSAL_RETRY_DELAY_S = 20.0
+
+
+def _ask(call: Callable[..., str], res: PageResult, info: dict, *args, **kwargs) -> str:
+    try:
+        return call(*args, info=info, **kwargs)
+    except llm.LocalLLMBareRefusalError:
+        res.refusal_retries += 1
+        logger.info("llm call refused without a reason, one retry in %.0f s", REFUSAL_RETRY_DELAY_S)
+        time.sleep(REFUSAL_RETRY_DELAY_S)
+        info.clear()
+        return call(*args, info=info, **kwargs)
 
 
 def call_and_parse(
@@ -455,10 +476,12 @@ def call_and_parse(
     try:
         try:
             if response_format is not None:
-                answer = call(system, user, response_format=response_format, info=info, **kwargs)
+                answer = _ask(
+                    call, res, info, system, user, response_format=response_format, **kwargs
+                )
                 res.structured_output = "accepted"
             else:
-                answer = call(system, user, info=info, **kwargs)
+                answer = _ask(call, res, info, system, user, **kwargs)
                 res.structured_output = "off"
         except llm.LocalLLMError as exc:
             if response_format is None or "HTTP 400" not in str(exc) or "truncated" in str(exc):
@@ -466,7 +489,7 @@ def call_and_parse(
             # this server/model rejects structured output: strict instructions only
             res.structured_output = "rejected"
             info.clear()
-            answer = call(system, user, info=info, **kwargs)
+            answer = _ask(call, res, info, system, user, **kwargs)
         _counts(res, info)
         res.finish_reason = info.get("finish_reason")
         raw, field_used = info.get("raw_content", answer or ""), "content"
@@ -1059,6 +1082,7 @@ def _call_chunks(
     res.sampling, res.reasoning_marker = cfg.sampling, cfg.reasoning_marker
     calls = ([res] if first is not None else []) + called
     res.seconds = sum(r.seconds for r in calls)
+    res.refusal_retries = sum(r.refusal_retries for r in calls)
     res.prompt_tokens = _sum(r.prompt_tokens for r in calls)
     res.completion_tokens = _sum(r.completion_tokens for r in calls)
     res.reasoning_tokens = _sum(r.reasoning_tokens for r in calls)
