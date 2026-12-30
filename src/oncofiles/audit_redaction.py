@@ -56,6 +56,7 @@ _RECORD_REF_RE = re.compile(r"rec_[0-9a-z]{10}")
 # audit row the middleware writes (dry runs included).
 TOOL_REDACTED_KEYS: dict[str, frozenset[str]] = {
     "erase_patient": frozenset({"patient_slug", "confirm_slug"}),
+    "erase_account_traces": frozenset({"account_email", "confirm_email"}),
 }
 INT_KEYS = frozenset(
     {

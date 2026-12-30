@@ -709,6 +709,47 @@ async def erase_patient(
     return json.dumps({"patient_slug": slug, "dry_run": bool(dry_run), **result}, default=str)
 
 
+async def erase_account_traces(
+    ctx: Context,
+    account_email: str,
+    confirm_email: str | None = None,
+    dry_run: bool = True,
+    reason: str | None = None,
+) -> str:
+    """Finish an erasure on request for ONE account (admin only, operator surface, #1618).
+
+    For an address whose last record was erased, when erase_patient answered
+    account_traces.error: ends its remaining assistant connections and removes what
+    still names it (the address on ended connections, language and mail preferences,
+    the waitlist address). Refused while the address is a caregiver of any record,
+    views somebody else's record or is an administrator. Makes a verified pre-store
+    copy first. Answers counts and codes, never the address.
+
+    Args:
+        account_email: Required. The address of the erased person's account.
+        confirm_email: Required for a real run; must equal account_email.
+        dry_run: True (default) counts only; False erases.
+        reason: Required for a real run, e.g. the request's date and channel.
+    """
+    from oncofiles import account_erasure, patient_erasure
+    from oncofiles.tools._helpers import _caller_email, _require_admin_or_raise
+
+    try:
+        _require_admin_or_raise("erase_account_traces")
+    except ValueError:
+        return json.dumps({"error": "forbidden"})
+    result = await account_erasure.erase_account(
+        _get_db(ctx),
+        account_email,
+        confirm=confirm_email,
+        reason=reason,
+        dry_run=bool(dry_run),
+        caller_email=_caller_email(),
+        provider=patient_erasure._oauth_provider(),
+    )
+    return json.dumps(result, default=str)
+
+
 def register(mcp):
     mcp.tool()(get_patient_context)
     mcp.tool()(update_patient_context)
@@ -721,3 +762,4 @@ def register(mcp):
     mcp.tool()(dtc_genetics_import)
     mcp.tool()(adoption_digest_send)
     mcp.tool()(erase_patient)
+    mcp.tool()(erase_account_traces)

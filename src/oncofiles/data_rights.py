@@ -654,7 +654,9 @@ async def audit(db, *, patient_id: str, tool: str, caller_email: str | None, dat
             ActivityLogEntry(
                 patient_id=patient_id,
                 session_id="data-rights",
-                agent_id="dashboard" if tool != "erase_patient" else "mcp",
+                agent_id="mcp"
+                if tool in ("erase_patient", "erase_account_traces")
+                else "dashboard",
                 tool_name=tool,
                 input_summary=json.dumps({"caller_email_hash": _caller_hash(caller_email)}),
                 output_summary=json.dumps(data, ensure_ascii=False, default=str),

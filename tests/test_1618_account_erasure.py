@@ -4,6 +4,8 @@ account outside the patient tables, when no record of it is left."""
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from oncofiles import account_erasure, config, connected_assistants, patient_erasure, sharing
@@ -78,8 +80,7 @@ async def test_an_account_with_another_record_keeps_everything(edb):
     assert await _left(edb, A_EMAIL) == (0, True, 1)
 
 
-@pytest.mark.parametrize("why", ["viewer", "admin"])
-async def test_an_account_still_in_use_keeps_everything(edb, monkeypatch, why):
+def _in_use(edb, monkeypatch, why: str) -> None:
     if why == "admin":
         monkeypatch.setattr(config, "DASHBOARD_ADMIN_EMAILS", [A_EMAIL.upper()])
     else:
@@ -89,6 +90,11 @@ async def test_an_account_still_in_use_keeps_everything(edb, monkeypatch, why):
             return [{"patient_id": B}]
 
         monkeypatch.setattr(edb, "member_rows_for_email_hash", members)
+
+
+@pytest.mark.parametrize("why", ["viewer", "admin"])
+async def test_an_account_still_in_use_keeps_everything(edb, monkeypatch, why):
+    _in_use(edb, monkeypatch, why)
     traces = (await _erase(edb))["account_traces"]
     assert (traces["accounts"], traces["still_used"]) == (0, 1)
     assert await _left(edb, A_EMAIL) == (0, True, 1)
@@ -118,3 +124,86 @@ async def test_a_failure_changes_nothing_and_is_reported(edb, monkeypatch, caplo
     out = await account_erasure.forget_accounts(edb, [A_EMAIL])
     assert out["error"] == "forget_failed"
     assert await _all_counts(edb) == before and A_EMAIL not in caplog.text
+
+
+# ── repeating it for one address (operator tool erase_account_traces) ─────
+
+
+async def _again(db, address=A_EMAIL, **kw) -> dict:
+    kw = {"confirm": address, "reason": "synthetic", "dry_run": False} | kw
+    return await account_erasure.erase_account(db, address, **kw)
+
+
+async def test_a_failed_step_can_be_repeated_after_the_record_is_gone(edb, monkeypatch, fake_copy):
+    p = await _provider(edb, monkeypatch)
+    _, tok = await _grant(p, A_EMAIL, challenge="ca")
+
+    async def failed(*_args, **_kw):
+        return {"error": "forget_failed"}
+
+    with monkeypatch.context() as m:
+        m.setattr(account_erasure, "forget_accounts", failed)
+        assert (await _erase(edb))["account_traces"] == {"error": "forget_failed"}
+    assert await _left(edb, A_EMAIL) == (2, True, 1)
+
+    plan = await _again(edb, dry_run=True)
+    assert plan["status"] == "dry_run" and await _left(edb, A_EMAIL) == (2, True, 1)
+    out = await _again(edb, provider=p)
+    assert out["status"] == "erased" and out["account_traces"] == plan["account_traces"]
+    assert await _left(edb, A_EMAIL) == (0, False, 0)
+    assert await p.verify_token(tok.access_token) is None
+    assert fake_copy == ["erase", "erase"]
+    assert A_EMAIL not in repr(out)
+    async with edb.db.execute(
+        "SELECT input_summary || output_summary FROM activity_log "
+        "WHERE tool_name = 'erase_account_traces'"
+    ) as cur:
+        (row,) = await cur.fetchall()
+    assert A_EMAIL.lower() not in row[0].lower()
+
+
+async def test_the_repeat_refuses_everything_but_an_account_without_a_record(edb, fake_copy):
+    assert (await _again(edb))["code"] == "has_record"  # nothing erased yet
+    await _erase(edb)
+    fake_copy.clear()
+    assert (await _again(edb, confirm="other@example.test"))["code"] == "confirm_mismatch"
+    assert (await _again(edb, reason=" "))["code"] == "reason_required"
+    assert (await _again(edb, address=B_EMAIL))["code"] == "has_record"
+    for address in ("", "no-address", f"{A_EMAIL},{B_EMAIL}"):
+        assert (await _again(edb, address=address))["code"] == "invalid_address"
+    assert fake_copy == [] and await _left(edb, B_EMAIL) == (0, True, 1)
+
+
+@pytest.mark.parametrize("why", ["viewer", "admin"])
+async def test_the_repeat_refuses_an_account_still_in_use(edb, monkeypatch, fake_copy, why):
+    """No record of its own, but a viewer of another one or an administrator:
+    refused before the copy, and its connection keeps working."""
+    p = await _provider(edb, monkeypatch)
+    await _erase(edb)
+    await edb.set_account_pref(account_pref_hash(A_EMAIL.lower()), "sk", "explicit")
+    # connected again some time after the erasure, not in the same second
+    await edb.db.execute(
+        "UPDATE mcp_oauth_revocations "
+        "SET revoked_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day')"
+    )
+    await edb.db.commit()
+    _, tok = await _grant(p, A_EMAIL, challenge="later")
+    _in_use(edb, monkeypatch, why)
+    fake_copy.clear()
+    assert await _again(edb, provider=p) == {"status": "refused", "code": "still_used"}
+    assert (await _again(edb, dry_run=True))["account_traces"]["still_used"] == 1
+    assert fake_copy == [] and (await _left(edb, A_EMAIL))[:2] == (2, True)
+    assert await p.verify_token(tok.access_token) is not None
+
+
+async def test_the_tool_is_for_the_operator_only_and_its_audit_keeps_no_address(edb):
+    from oncofiles.audit_redaction import summarize_args
+    from oncofiles.tool_annotations import DESTRUCTIVE_TOOLS
+    from oncofiles.tool_surface import OPERATOR_TOOLS
+    from oncofiles.tools import patient
+
+    name = "erase_account_traces"
+    assert name in OPERATOR_TOOLS and name in DESTRUCTIVE_TOOLS
+    assert json.loads(await patient.erase_account_traces(None, A_EMAIL)) == {"error": "forbidden"}
+    summary = summarize_args({"account_email": A_EMAIL, "confirm_email": A_EMAIL}, name)
+    assert A_EMAIL not in summary

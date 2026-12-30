@@ -141,8 +141,11 @@ HUMAN_ONLY: tuple[HumanOnlyAction, ...] = (
         "Erase a patient's data",
         "Vymazať údaje pacienta",
         ON_REQUEST,
-        operator_tools=("erase_patient",),
-        completers=("oncofiles.patient_erasure.erase_patient",),
+        operator_tools=("erase_patient", "erase_account_traces"),
+        completers=(
+            "oncofiles.patient_erasure.erase_patient",
+            "oncofiles.account_erasure.erase_account",
+        ),
     ),
     HumanOnlyAction(
         "confirm_assistant_record",
