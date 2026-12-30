@@ -1,0 +1,96 @@
+"""A daily budget over every outgoing mail and an hourly limit on the admin's
+sign-up notes (#1618)."""
+
+from __future__ import annotations
+
+import pytest
+
+from oncofiles import mailer
+from oncofiles import server as srv
+from tests import fake_smtp
+
+TO = ["person@example.invalid"]
+
+
+@pytest.fixture
+def smtp(monkeypatch):
+    yield fake_smtp.install(monkeypatch)
+    mailer.reset_budget()
+
+
+def _sent(instances) -> list:
+    return [m for i in instances for m in i.sent]
+
+
+async def _send(kind: str = "welcome", to: list[str] = TO) -> bool:
+    return await mailer.send_mail(to, "Synthetic", "Synthetic", tags=[kind])
+
+
+async def test_over_the_budget_only_operator_mails_go_out(smtp, monkeypatch, caplog):
+    monkeypatch.setenv(mailer.BUDGET_ENV, "2")
+    assert await _send() and await _send()
+    assert not await _send()
+    assert "budget used up" in caplog.text and "example.invalid" not in caplog.text
+    for kind in sorted(mailer.OPERATOR_KINDS):
+        assert await _send(kind)
+    assert len(_sent(smtp)) == 2 + len(mailer.OPERATOR_KINDS)
+    status = mailer.budget_status()
+    assert status["refused"] == 1 and status["sent_24h"] == len(_sent(smtp))
+
+
+async def test_every_recipient_counts_and_the_window_rolls(smtp, monkeypatch):
+    now = {"t": 1000.0}
+    monkeypatch.setattr(mailer.time, "monotonic", lambda: now["t"])
+    monkeypatch.setenv(mailer.BUDGET_ENV, "3")
+    assert await _send(to=["a@example.invalid", "b@example.invalid"])
+    assert not await _send(to=["c@example.invalid", "d@example.invalid"])
+    now["t"] += mailer.BUDGET_WINDOW_S
+    assert await _send(to=["c@example.invalid", "d@example.invalid"])
+
+
+async def test_a_mail_the_relay_refused_still_counts(monkeypatch):
+    fake_smtp.install(monkeypatch, fail_with=OSError("synthetic"))
+    assert not await _send()
+    assert mailer.budget_status()["sent_24h"] == 1
+    mailer.reset_budget()
+
+
+@pytest.mark.parametrize(
+    ("value", "budget"),
+    [("", mailer.DEFAULT_DAILY_BUDGET), ("x", mailer.DEFAULT_DAILY_BUDGET), ("-1", 250), ("7", 7)],
+)
+def test_the_budget_is_read_from_the_environment(monkeypatch, value, budget):
+    monkeypatch.setenv(mailer.BUDGET_ENV, value)
+    assert mailer.daily_budget() == budget
+
+
+async def test_zero_means_no_limit(smtp, monkeypatch):
+    monkeypatch.setenv(mailer.BUDGET_ENV, "0")
+    for _ in range(4):
+        assert await _send()
+
+
+async def test_sign_up_notes_are_limited_and_the_next_one_says_how_many_waited(smtp, monkeypatch):
+    now = {"t": 1_900_000_000.0}
+    monkeypatch.setattr(srv.time, "time", lambda: now["t"])
+    monkeypatch.setattr(srv, "_onboarding_notes", [])
+    monkeypatch.setattr(srv, "_onboarding_notes_held", 0)
+    monkeypatch.setenv("NOTIFY_TO_EMAIL", "admin@example.invalid")
+
+    async def note():
+        await srv._notify_admin_onboarding_event(
+            patient_slug="patient-synthetic",
+            display_name="Synthetic",
+            caregiver_email="",
+            event_type="created",
+        )
+
+    for _ in range(srv.ONBOARDING_NOTES_PER_HOUR + 3):
+        await note()
+    assert len(_sent(smtp)) == srv.ONBOARDING_NOTES_PER_HOUR
+    now["t"] += 3601
+    await note()
+    last = _sent(smtp)[-1][0].get_content()
+    assert "held_back:       3" in last
+    await note()
+    assert "held_back" not in _sent(smtp)[-1][0].get_content()

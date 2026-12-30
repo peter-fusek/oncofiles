@@ -23,6 +23,11 @@ Configuration is read from the environment at call time:
   zdravomat.sk has a mailbox: a Reply-To comes ONLY from the env (a read
   inbox), never from a template or a default here.
 - ``NOTIFY_TO_EMAIL`` (admin alerts; comma-separated list allowed)
+- ``MAIL_DAILY_BUDGET`` (#1618, default ``DEFAULT_DAILY_BUDGET``; ``0`` = no
+  limit): recipients of all mails together in a rolling 24 h, counted in this
+  process. Over it a mail is refused like a relay failure (its caller retries
+  or drops it as before); ``OPERATOR_KINDS`` still go out, so an alert is never
+  lost to a flood of other mails.
 
 Logging rule: never an address, a password, a subject or a body. A send is
 logged with its kind, the recipient count and a short hash of the Message-ID;
@@ -38,6 +43,8 @@ import os
 import re
 import smtplib
 import ssl
+import time
+from collections import deque
 from dataclasses import dataclass
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid, parseaddr
@@ -46,6 +53,41 @@ logger = logging.getLogger(__name__)
 
 SMTP_TIMEOUT_S = 10.0
 DEFAULT_SMTP_PORT = 587
+BUDGET_ENV = "MAIL_DAILY_BUDGET"
+DEFAULT_DAILY_BUDGET = 250  # under the 300 a day of the relay's free plan
+BUDGET_WINDOW_S = 24 * 3600
+OPERATOR_KINDS = frozenset({"pipeline_alert", "adoption_digest"})
+_sent_at: deque[float] = deque()  # one entry per recipient handed to the relay
+_budget_refused = 0  # since the process started
+
+
+def daily_budget() -> int:
+    raw = os.environ.get(BUDGET_ENV, "").strip()
+    return int(raw) if raw.isascii() and raw.isdigit() else DEFAULT_DAILY_BUDGET
+
+
+def _sent_in_window() -> int:
+    oldest = time.monotonic() - BUDGET_WINDOW_S
+    while _sent_at and _sent_at[0] <= oldest:
+        _sent_at.popleft()
+    return len(_sent_at)
+
+
+def _over_budget(kind: str, recipients: int) -> bool:
+    cap = daily_budget()
+    return bool(cap) and kind not in OPERATOR_KINDS and _sent_in_window() + recipients > cap
+
+
+def budget_status() -> dict:
+    """Operator readiness: counts only."""
+    return {"sent_24h": _sent_in_window(), "budget": daily_budget(), "refused": _budget_refused}
+
+
+def reset_budget() -> None:
+    """Forget the counts (tests)."""
+    global _budget_refused
+    _sent_at.clear()
+    _budget_refused = 0
 
 
 @dataclass(frozen=True)
@@ -270,6 +312,13 @@ async def send_mail(
         msg.add_alternative(html, subtype="html")
 
     ref = _ref(msg["Message-ID"])
+    if _over_budget(kind, len(recipients)):
+        global _budget_refused
+        _budget_refused += 1
+        logger.warning("Mail not sent (kind=%s): daily mail budget used up", kind)
+        return False
+    # counted before the send: a refusal after DATA may have been delivered
+    _sent_at.extend([time.monotonic()] * len(recipients))
     try:
         await asyncio.to_thread(_deliver, cfg, msg, recipients)
     except Exception as exc:  # noqa: BLE001 - every failure is reported, never raised

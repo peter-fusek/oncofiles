@@ -63,6 +63,9 @@ class FakeSMTP:
 
 def install(monkeypatch, *, env: bool = True, fail_with: BaseException | None = None):
     """Patch smtplib with fakes; optionally set the synthetic SMTP env."""
+    from oncofiles import mailer
+
+    mailer.reset_budget()  # #1618: the day's count is process-wide
     instances: list[FakeSMTP] = []
 
     class _Plain(FakeSMTP):

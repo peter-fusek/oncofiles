@@ -57,6 +57,53 @@
         return _nativeXhrOpen.apply(this, arguments);
       };
     }
+    // #1618: the only functions markup may call. A data-action naming anything
+    // else on `window` is refused, so injected markup cannot reach a browser
+    // API or a helper. A new action is added here (tests/test_1618_action_registry.py).
+    var ACTIONS = Object.assign(Object.create(null), {
+      approveQuarantine: 1, archiveArtifact: 1, askChatSuggestion: 1, cancelExerciseEdit: 1,
+      cancelExerciseLink: 1, cancelHfStepUp: 1, closeBugReport: 1,
+      closeHealthFactCorrection: 1, closeQuickLook: 1, closeWizard: 1, confirmExercise: 1,
+      confirmHealthFact: 1, confirmInboxAsIs: 1, confirmReviewAsIs: 1, connectWithings: 1,
+      copyAppleHealthToken: 1, copyBuilderKey: 1, copyInboundAddress: 1, copyPublicLink: 1,
+      copyText: 1, createAppleHealthToken: 1, createBuilderKey: 1, createPublicLink: 1,
+      curatedNightly: 1, curatedReport: 1, curatedRun: 1, decideOffer: 1,
+      deleteChatConversation: 1, disconnectAppleHealth: 1, disconnectDrive: 1,
+      disconnectWithings: 1, dismissHealthFact: 1, downloadInboundVcard: 1,
+      downloadPatientExport: 1, editExercise: 1, generateConnectToken: 1, hideOnboarding: 1,
+      hideOnboardingClosed: 1, hideShareModal: 1, inviteMember: 1, loadSources: 1,
+      loadVisitBrief: 1, logout: 1, newChatConversation: 1, onboardingAsk: 1,
+      onboardingSendByEmail: 1, onboardingUpload: 1, openBriefSource: 1, openBugReport: 1,
+      openChatCitation: 1, openChatConversation: 1, openDocById: 1, openExerciseLink: 1,
+      openExerciseSource: 1, openHealthFactCorrection: 1, openSettings: 1,
+      pickMemberLang: 1, printVisitBrief: 1, quickLookStep: 1, refresh: 1,
+      rejectQuarantine: 1, renewMember: 1, renewPublicLink: 1, resendMember: 1,
+      restoreChatConversation: 1, restoreQuarantine: 1, retryChat: 1,
+      revokeAllAssistants: 1, revokeAssistant: 1, revokeBuilderKey: 1, revokeLegacyToken: 1,
+      revokeMember: 1, revokePublicLink: 1, rotateInboundAddress: 1, rrConfirmCancel: 1,
+      rrConfirmCheck: 1, rrConfirmGo: 1, rrSelectPatient: 1, rrStart: 1, rrToggle: 1,
+      saveAppleHealthSettings: 1, saveCalendarSelection: 1, saveExerciseCorrection: 1,
+      saveExerciseLink: 1, saveGmailLabel: 1, saveHealthFactCorrection: 1,
+      saveRecordSubject: 1, searchDocs: 1, selectPatient: 1, sendAppleHealthExport: 1,
+      sendChat: 1, setDashLang: 1, setDocFilter: 1, setDocView: 1, setGridSort: 1,
+      setLifecycleMails: 1, setLlmUsageDays: 1, setLlmUsageGroup: 1, setQuarantineView: 1,
+      setSchedFilter: 1, setTipsPref: 1, showDocList: 1, showExercise: 1,
+      showGdriveSetup: 1, showOnboarding: 1, showShareModal: 1, showVisitTab: 1,
+      skipToContent: 1, sourceConsentCancel: 1, sourceConsentChecked: 1,
+      sourceConsentContinue: 1, speakExercise: 1, startSourceConsent: 1,
+      stopCalendarSelection: 1, stopChat: 1, stopGmailLabel: 1, switchShareTab: 1,
+      toggleAccountMenu: 1, toggleAdminPanel: 1, toggleChatTrace: 1, toggleGeneticsGroup: 1,
+      toggleMemberAi: 1, toggleOnboarding: 1, togglePatientArchive: 1,
+      toggleQuarantineBody: 1, toggleRowMenu: 1, toggleSortDir: 1, toggleUploadPanel: 1,
+      triggerManualSync: 1, unlinkExerciseVideo: 1, uploadAppleHealthExport: 1,
+      uploadFromInput: 1, useAnotherAccount: 1, wizardFinish: 1, wizardFinishConnect: 1,
+      wizardFolderConfirmBack: 1, wizardFolderConfirmGo: 1, wizardFolderConfirmRetry: 1,
+      wizardFolderDobGo: 1, wizardFolderNewToggle: 1, wizardFolderOpen: 1,
+      wizardFolderTargetUpdate: 1, wizardFolderUp: 1, wizardSkipToEnd: 1,
+      wizardStep1Submit: 1, wizardStep2Auth: 1, wizardStep2LoadFolders: 1,
+      wizardStep2SetFolder: 1, wizardTypeChanged: 1
+    });
+
     // Actions that write or need an account: in the demo they only explain themselves.
     var DEMO_BLOCKED_ACTIONS = {
       showOnboarding: 1, showGdriveSetup: 1, triggerManualSync: 1, wizardFinishConnect: 1,
@@ -105,7 +152,7 @@
         if (!one) return;
         var parts = one.split('|');
         if (DEMO && DEMO_BLOCKED_ACTIONS[parts[0]]) { demoNotice(); return; }
-        var fn = window[parts[0]];
+        var fn = ACTIONS[parts[0]] ? window[parts[0]] : null;
         if (typeof fn !== 'function') {
           console.warn('data-action: function not found:', parts[0]);
           return;
