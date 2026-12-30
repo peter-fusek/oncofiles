@@ -132,6 +132,13 @@ def _extractor_days(row: dict) -> set[str]:
     return days
 
 
+def _newest_of_pairs(rows: list[dict]) -> list[dict]:
+    """Without the older value of a printed pair ("7,3 .. 6,1" under one
+    period, ``metadata.pair_index`` 1): both share the period's end day, and
+    only the second is the newest."""
+    return [r for r in rows if '"pair_index": 1' not in (r.get("metadata_json") or "")]
+
+
 class FactsMixin:
     """Entities, facts and the timeline/series views."""
 
@@ -1000,7 +1007,7 @@ class FactsMixin:
             "SELECT * FROM latest_fact_v WHERE patient_id = ? ORDER BY category, code",
             (patient_id,),
         ) as cur:
-            return _rows(await cur.fetchall())
+            return _newest_of_pairs(_rows(await cur.fetchall()))
 
     async def fact_names(
         self, *, patient_id: str, ids: list[int]
@@ -1324,7 +1331,7 @@ class FactsMixin:
             "ORDER BY s.category, s.code",
             (patient_id,),
         ) as cur:
-            return _rows(await cur.fetchall())
+            return _newest_of_pairs(_rows(await cur.fetchall()))
 
     # ── dashboard feed (#726) ─────────────────────────────────────────
 

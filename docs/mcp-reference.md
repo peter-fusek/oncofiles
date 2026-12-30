@@ -1139,12 +1139,12 @@ count (``out_of_range_generic`` = flagged against a generic range, not the
 lab's own; each point says so in ``flag_source``). Unverified values are
 listed separately and left out of the statistics unless
 include_unverified=true; ``latest_any`` is the newest value of any
-verification (its ``verification`` field says which). ``duplicates``
+verification (see its ``verification``). ``duplicates``
 lists hidden points with both documents. A value printed under a date
-range has ``date_precision="range"``
-with ``at_from``/``at_to``: for a range, ``at`` is the latest possible day,
-not a sample date. ``unit_source``: ``printed``, or ``inferred_same_lab``
-(no unit printed; the same lab printed this code in one unit, given with
+range has ``date_precision="range"`` with ``at_from``/``at_to``: for a
+range, ``at`` is the latest possible day, not a sample date
+(``pair_index`` 1 older, 2 newer: printed "a .. b"). ``unit_source``: ``printed``, or
+``inferred_same_lab`` (no unit printed; the same lab's unit, from
 ``unit_document_id``: an offer, never converted). Read-only.
 ```
 
