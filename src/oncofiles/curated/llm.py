@@ -88,6 +88,7 @@ CALLERS = frozenset(
         "health_facts_split",  # components of a reading said as "128/82" (#1582)
         "extract_clinical",  # LLM clinical extractor (#726)
         "extract_exercise",  # exercise programs from visit transcripts (#1353)
+        "extract_admin",  # administrative events from documents (#1674)
         "chat",  # the dashboard / Signal chat core (#1020)
         "chat_scorecard",  # the chat scorecard (#1025)
         "holding_extract",  # ingest transcription of a held trial document (#950)
@@ -134,6 +135,7 @@ CALLER_TASKS: dict[str, str | None] = {
     "health_facts_split": "extract_lab",  # the lab extractor's model (#1582)
     "extract_clinical": "extract_clinical",
     "extract_exercise": "extract_clinical",  # the clinical extractor's model (#1353)
+    "extract_admin": "extract_clinical",  # the clinical extractor's model (#1674)
     "chat": "chat",
     "chat_scorecard": "chat",  # the scorecard measures what the chat would use
     "video_audio": "asr",  # only curated/asr.py; off unless routed (NO_FALLBACK_TASKS)

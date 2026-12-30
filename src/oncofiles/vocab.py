@@ -1143,6 +1143,7 @@ _LABELS: dict[str, dict[str, tuple[str, str]]] = {
         "health_facts_split": ("Rozdelenie hodnoty z rozhovoru", "Split of a value from a chat"),
         "extract_clinical": ("Extrakcia klinických údajov", "Clinical extraction"),
         "extract_exercise": ("Extrakcia cvičení", "Exercise extraction"),
+        "extract_admin": ("Extrakcia úradných udalostí", "Administrative event extraction"),
         "chat": ("Chat", "Chat"),
         "chat_scorecard": ("Hodnotenie chatu", "Chat scorecard"),
         "holding_extract": ("Prepis dokumentu skúšobného účtu", "Trial document transcription"),

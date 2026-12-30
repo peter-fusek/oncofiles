@@ -200,6 +200,7 @@ OPERATOR_TOOLS: frozenset[str] = frozenset(
         # #1353: exercise programs from visit transcripts (tools.exercise_extract)
         "curated_exercise_extract",
         "curated_exercise_extract_preview",
+        "curated_admin_extract_preview",  # #1674: administrative events, dry run only
         "curated_fact_review_backfill",
         # #1554: pre-#1387 assistant rows -> unverified (admin, dry run by default)
         "assistant_rows_backfill",

@@ -243,6 +243,7 @@ _NO_WRITE_KINDS = frozenset(
         "classify_scorecard",
         "chat_scorecard",
         "exercise_preview",  # #1353: tools.exercise_extract, a dry run
+        "admin_preview",  # #1674: tools.admin_extract, a dry run
     }  # fmt: skip
 )
 
@@ -273,6 +274,7 @@ REOCR_JOB_KINDS = frozenset(
         "video_audio",
         "exercise_preview",
         "exercise_extract",
+        "admin_preview",
         *(f"{family}_retract" for family in RETRACT_FAMILIES),
         *(f"auto_{stage}" for stage in AUTO_STAGES),
     }

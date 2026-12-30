@@ -454,12 +454,14 @@ def test_text_extractors_get_text_only_from_load_for_llm():
         mods = {m for m, _ in _refs(attr)}
         assert mods <= {"curated/llm_extract_call.py", "curated/llm_extract.py",
                         "curated/llm_extract_clinical.py", "curated/llm_extract_exercise.py",
+                        "curated/llm_extract_admin.py",
                         "curated/llm_code_proposals.py"}, (attr, mods)  # fmt: skip
     assert {m for m, _ in _refs("call_page")} <= {
         "curated/llm_extract_call.py",
         "curated/llm_extract.py",
         "curated/llm_extract_clinical.py",
         "curated/llm_extract_exercise.py",  # #1353: visit transcripts
+        "curated/llm_extract_admin.py",  # #1674: administrative events, dry run
     }
     propose = set()
     for mod, tree in _modules():
@@ -476,6 +478,7 @@ def test_text_extractors_get_text_only_from_load_for_llm():
     callers -= {("curated/clinical_store.py", "<module>"), ("curated/lab_store.py", "<module>")}
     assert callers == {("tools/curated.py", "_lab_shadow_work"),
                        ("tools/curated.py", "_clinical_work"),
+                       ("tools/admin_extract.py", "_admin_work"),
                        ("tools/exercise_extract.py", "_exercise_work")}, callers  # fmt: skip
     for mod, builder in callers:
         assert _calls(_fn(mod, builder), "_doc_work"), builder
@@ -491,7 +494,8 @@ def test_no_llm_module_reads_page_text_except_llm_input():
     llm_mods = ("oncofiles.curated.llm", "oncofiles.curated.llm_extract",
                 "oncofiles.curated.llm_extract_clinical", "oncofiles.curated.llm_extract_call",
                 "oncofiles.curated.reocr", "oncofiles.curated.classify",
-                "oncofiles.curated.llm_extract_exercise")  # fmt: skip
+                "oncofiles.curated.llm_extract_exercise",
+                "oncofiles.curated.llm_extract_admin")  # fmt: skip
     offenders = []
     for mod, tree in _modules():
         imports = set()
