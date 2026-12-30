@@ -3,6 +3,8 @@ sign-up notes (#1618)."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from oncofiles import mailer
@@ -30,12 +32,34 @@ async def test_over_the_budget_only_operator_mails_go_out(smtp, monkeypatch, cap
     monkeypatch.setenv(mailer.BUDGET_ENV, "2")
     assert await _send() and await _send()
     assert not await _send()
-    assert "budget used up" in caplog.text and "example.invalid" not in caplog.text
+    assert mailer.BUDGET_CODE in caplog.text and "example.invalid" not in caplog.text
     for kind in sorted(mailer.OPERATOR_KINDS):
         assert await _send(kind)
     assert len(_sent(smtp)) == 2 + len(mailer.OPERATOR_KINDS)
     status = mailer.budget_status()
     assert status["refused"] == 1 and status["sent_24h"] == len(_sent(smtp))
+    assert status["code"] == mailer.BUDGET_CODE
+
+
+async def test_account_notices_have_a_reserve_of_their_own(smtp, monkeypatch):
+    monkeypatch.setenv(mailer.BUDGET_ENV, "1")
+    monkeypatch.setattr(mailer, "ACCOUNT_RESERVE", 1)
+    assert mailer.budget_status()["code"] is None
+    assert await _send()
+    assert not await _send()
+    assert await _send("inbound_quarantine")
+    assert not await _send("trial_ended")
+
+
+def test_the_reserved_kinds_are_tags_the_app_sends():
+    """A renamed tag would silently lose its reserve."""
+    from oncofiles import connected_assistants, inbound_quarantine, lifecycle_mail, trial_funnel
+
+    assert connected_assistants.NOTICE_TAG in mailer.ACCOUNT_KINDS
+    assert inbound_quarantine.QUARANTINE_MAIL_TAG in mailer.ACCOUNT_KINDS
+    assert "reauth" in lifecycle_mail.KINDS
+    assert '"trial_ended"' in Path(trial_funnel.__file__).read_text(encoding="utf-8")
+    assert len(mailer.ACCOUNT_KINDS) == 4
 
 
 async def test_every_recipient_counts_and_the_window_rolls(smtp, monkeypatch):
@@ -57,7 +81,7 @@ async def test_a_mail_the_relay_refused_still_counts(monkeypatch):
 
 @pytest.mark.parametrize(
     ("value", "budget"),
-    [("", mailer.DEFAULT_DAILY_BUDGET), ("x", mailer.DEFAULT_DAILY_BUDGET), ("-1", 250), ("7", 7)],
+    [("", mailer.DEFAULT_DAILY_BUDGET), ("x", mailer.DEFAULT_DAILY_BUDGET), ("-1", 100), ("7", 7)],
 )
 def test_the_budget_is_read_from_the_environment(monkeypatch, value, budget):
     monkeypatch.setenv(mailer.BUDGET_ENV, value)

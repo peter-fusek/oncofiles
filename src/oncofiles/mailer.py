@@ -26,8 +26,10 @@ Configuration is read from the environment at call time:
 - ``MAIL_DAILY_BUDGET`` (#1618, default ``DEFAULT_DAILY_BUDGET``; ``0`` = no
   limit): recipients of all mails together in a rolling 24 h, counted in this
   process. Over it a mail is refused like a relay failure (its caller retries
-  or drops it as before); ``OPERATOR_KINDS`` still go out, so an alert is never
-  lost to a flood of other mails.
+  or drops it as before) with the code ``mail_budget_exhausted``. Security and
+  account notices (``ACCOUNT_KINDS``) have ``ACCOUNT_RESERVE`` more, and
+  ``OPERATOR_KINDS`` always go out, so neither is lost to a flood of others.
+  The relay account may be shared with other apps, so the default is low.
 
 Logging rule: never an address, a password, a subject or a body. A send is
 logged with its kind, the recipient count and a short hash of the Message-ID;
@@ -54,9 +56,17 @@ logger = logging.getLogger(__name__)
 SMTP_TIMEOUT_S = 10.0
 DEFAULT_SMTP_PORT = 587
 BUDGET_ENV = "MAIL_DAILY_BUDGET"
-DEFAULT_DAILY_BUDGET = 250  # under the 300 a day of the relay's free plan
+DEFAULT_DAILY_BUDGET = 100
+ACCOUNT_RESERVE = 50  # recipients on top of the budget, for ACCOUNT_KINDS only
+BUDGET_CODE = "mail_budget_exhausted"  # in the log and on readiness (infra alert)
 BUDGET_WINDOW_S = 24 * 3600
 OPERATOR_KINDS = frozenset({"pipeline_alert", "adoption_digest"})
+# Notices about access to an account or its data: a new assistant connection,
+# mail waiting for approval, a lost Google connection, the end of a trial.
+# (Sign-in itself is Google's; the app sends no sign-in mail.)
+ACCOUNT_KINDS = frozenset(
+    {"oauth_grant_notice", "inbound_quarantine", "lifecycle_reauth", "trial_ended"}
+)
 _sent_at: deque[float] = deque()  # one entry per recipient handed to the relay
 _budget_refused = 0  # since the process started
 
@@ -75,12 +85,23 @@ def _sent_in_window() -> int:
 
 def _over_budget(kind: str, recipients: int) -> bool:
     cap = daily_budget()
-    return bool(cap) and kind not in OPERATOR_KINDS and _sent_in_window() + recipients > cap
+    if not cap or kind in OPERATOR_KINDS:
+        return False
+    if kind in ACCOUNT_KINDS:
+        cap += ACCOUNT_RESERVE
+    return _sent_in_window() + recipients > cap
 
 
 def budget_status() -> dict:
-    """Operator readiness: counts only."""
-    return {"sent_24h": _sent_in_window(), "budget": daily_budget(), "refused": _budget_refused}
+    """Operator readiness: counts, and ``code`` while the budget is used up."""
+    sent, cap = _sent_in_window(), daily_budget()
+    return {
+        "sent_24h": sent,
+        "budget": cap,
+        "account_reserve": ACCOUNT_RESERVE,
+        "refused": _budget_refused,
+        "code": BUDGET_CODE if cap and sent >= cap else None,
+    }
 
 
 def reset_budget() -> None:
@@ -315,7 +336,7 @@ async def send_mail(
     if _over_budget(kind, len(recipients)):
         global _budget_refused
         _budget_refused += 1
-        logger.warning("Mail not sent (kind=%s): daily mail budget used up", kind)
+        logger.warning("Mail not sent (kind=%s): %s", kind, BUDGET_CODE)
         return False
     # counted before the send: a refusal after DATA may have been delivered
     _sent_at.extend([time.monotonic()] * len(recipients))
