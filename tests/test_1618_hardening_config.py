@@ -112,6 +112,28 @@ LOOSENED = {
 }
 
 
+@pytest.mark.parametrize(
+    ("base_url", "allowed", "reported"),
+    [
+        ("http://model-proxy:4000/v1", "model-proxy", False),
+        ("http://model-proxy:4000/v1", " Model-Proxy. ,", False),
+        ("http://model-proxy:4000/v1", "model-proxy,other", True),
+        ("http://model-proxy:4000/v1", "other", True),
+        ("https://model.example.invalid/v1", "model.example.invalid", True),
+        ("http://8.8.8.8/v1", "8.8.8.8", True),
+        ("http://134744072/v1", "134744072", True),  # an address written as one number
+        ("", "model-proxy", True),
+    ],
+)
+def test_the_docker_name_in_use_is_no_loosened_switch(
+    defaults, monkeypatch, base_url, allowed, reported
+):
+    monkeypatch.setattr(config, "LOCAL_LLM_BASE_URL", base_url)
+    monkeypatch.setattr(config, "LOCAL_LLM_ALLOWED_HOSTS", allowed)
+    named = security_switches.status()["weaker_than_default"]
+    assert named == (["LOCAL_LLM_ALLOWED_HOSTS"] if reported else [])
+
+
 def test_every_switch_has_a_case():
     assert set(LOOSENED) == {s.env for s in security_switches.SWITCHES}
 

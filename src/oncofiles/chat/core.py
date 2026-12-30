@@ -259,6 +259,10 @@ async def _seed_turns(db, day_key: tuple[str, str, str]) -> None:
     if day_key in _seeded:
         return
     pid, day, agent = day_key
+    # #1618: only today's counts are ever read; earlier days leave the memory
+    for old in [k for k in _turns if k[1] < day]:
+        del _turns[old]
+    _seeded.difference_update([k for k in _seeded if k[1] < day])
     try:
         stored = await db.count_chat_turns_on_day(patient_id=pid, day=day, agent_id=agent)
     except Exception as exc:  # noqa: BLE001 - the limit falls back to memory
