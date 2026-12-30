@@ -39,6 +39,7 @@ import time
 import uuid
 from datetime import UTC, datetime
 
+from oncofiles import account_erasure
 from oncofiles.persistent_oauth import (
     _email_matches_caregiver,
     account_revocation_hash,
@@ -324,14 +325,8 @@ async def revoke_for_erased_accounts(db, caregiver_email: str | None, *, provide
     has no record left (active or archived) loses all its grants. Never
     raises; counts only."""
     out = {"accounts": 0, "grants": 0}
-    addresses = [a.strip() for a in (caregiver_email or "").split(",") if a.strip()]
-    if not addresses:
-        return out
     try:
-        patients = await db.list_patients(active_only=False)
-        for address in dict.fromkeys(a.lower() for a in addresses):
-            if any(_email_matches_caregiver(address, p.caregiver_email) for p in patients):
-                continue
+        for address in await account_erasure.accounts_without_record(db, caregiver_email):
             res = await revoke_all(db, address, provider=provider)
             if res["grants"]:
                 out["accounts"] += 1

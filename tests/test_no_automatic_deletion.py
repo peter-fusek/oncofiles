@@ -70,6 +70,14 @@ SQL_DELETE_ALLOWLIST: dict[tuple[str, str], str] = {
     ("persistent_oauth.py", "mcp_oauth_rotated_tokens"): (
         "oauth_token_cleanup: digests of refresh tokens exchanged 90 days ago (credential, #1618)"
     ),
+    ("account_erasure.py", "account_preferences"): (
+        "user-invoked erasure on request: the erased person's account has no record left "
+        "(#1618, maintainer decision 2026-12-30)"
+    ),
+    ("account_erasure.py", "newsletter_subscribers"): (
+        "user-invoked erasure on request: the erased person's waitlist address "
+        "(#1618, maintainer decision 2026-12-30)"
+    ),
     ("session_revocation.py", "session_revocations"): "expired logout denylist rows (auth state)",
     ("server.py", "prompt_log"): "prompt_log_cleanup: 90-day AI telemetry retention (#734 open)",
     ("dashboard_audit.py", "dashboard_access_log"): (
@@ -414,6 +422,7 @@ FORBIDDEN_IN_JOBS = (
     | _DOC_TRASH_ATTRS
     | {
         "delete",
+        "forget_accounts",  # erasure on request only (#1618)
         "purge_expired_trash",
         "delete_ocr_pages",
         "delete_treatment_event",
