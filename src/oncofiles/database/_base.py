@@ -29,6 +29,7 @@ class DatabaseBase:
         self._db.row_factory = aiosqlite.Row
         await self._db.execute("PRAGMA journal_mode=WAL")
         await self._db.execute("PRAGMA foreign_keys=ON")
+        await self._register_functions()
 
     async def connect_read_only(self) -> None:
         """Open the file strictly read-only (#1386 play cell), creating no file.
@@ -50,6 +51,13 @@ class DatabaseBase:
         self._db = await aiosqlite.connect(f"file:{quote(str(p))}?mode=ro&immutable=1", uri=True)
         self._db.row_factory = aiosqlite.Row
         await self._db.execute("PRAGMA query_only = 1")
+        await self._register_functions()
+
+    async def _register_functions(self) -> None:
+        """SQL functions of our own statements (``query_db`` has its own connection)."""
+        from oncofiles.search_match import has_word
+
+        await self.db.create_function("has_word", 2, has_word, deterministic=True)
 
     async def close(self) -> None:
         if self._db:

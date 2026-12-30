@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 
 from oncofiles.models import Document, SearchQuery, search_terms
+from oncofiles.search_match import whole_word
 
 from ._converters import _row_to_document
 from ._tenant import require_patient_id
@@ -561,7 +562,7 @@ class DocumentMixin:
         self, *, patient_id: str, document_ids: list[int], terms: list[str]
     ) -> dict[int, list[tuple[int, str]]]:
         """Pages (number, text) of THIS patient's documents ``document_ids``
-        whose text contains any of ``terms`` (SQL ``LIKE``, as the search),
+        whose text contains any of ``terms`` (``_term_sql``, as the search),
         ordered by page number (#1061: the page a search hit matched)."""
         ids = [i for i in document_ids if isinstance(i, int) and not isinstance(i, bool)]
         terms = [t for t in terms if t]
@@ -571,14 +572,14 @@ class DocumentMixin:
         for start in range(0, len(ids), 200):
             chunk = ids[start : start + 200]
             marks = ",".join("?" * len(chunk))
-            likes = " OR ".join("dp.extracted_text LIKE ?" for _ in terms)
+            likes = " OR ".join(_term_sql("dp.extracted_text", t) for t in terms)
             sql = (
                 "SELECT dp.document_id, dp.page_number, dp.extracted_text FROM document_pages dp "
                 "JOIN documents d ON d.id = dp.document_id "
                 f"WHERE d.patient_id = ? AND dp.document_id IN ({marks}) AND ({likes}) "
                 "ORDER BY dp.document_id, dp.page_number"
             )
-            params = (patient_id, *chunk, *(f"%{t}%" for t in terms))
+            params = (patient_id, *chunk, *(p for t in terms for p in _term_params(t)))
             async with self.db.execute(sql, params) as cursor:
                 for r in await cursor.fetchall():
                     row = dict(r)
@@ -983,6 +984,18 @@ class DocumentMixin:
             return [d for r in rows if (d := _safe_row_to_document(r)) is not None]
 
 
+def _term_sql(field: str, term: str) -> str:
+    """One term against one text column: a substring (``LIKE``), and for a short
+    abbreviation also a whole word (#1674; ``LIKE`` stays as the cheap first test)."""
+    if whole_word(term):
+        return f"({field} LIKE ? AND has_word({field}, ?))"
+    return f"{field} LIKE ?"
+
+
+def _term_params(term: str) -> list[str]:
+    return [f"%{term}%", term] if whole_word(term) else [f"%{term}%"]
+
+
 def _search_sql(
     query: SearchQuery, patient_id: str
 ) -> tuple[str, list[str | int], list[str], list[str | int]]:
@@ -1013,8 +1026,11 @@ def _search_sql(
         ),
     ]
 
-    def _like(field: str) -> str:
-        return f"{field} LIKE ?)" if field.startswith("EXISTS") else f"{field} LIKE ?"
+    def _like(field: str, term: str) -> str:
+        if field.startswith("EXISTS"):
+            head, column = field.rsplit(" ", 1)
+            return f"{head} {_term_sql(column, term)})"
+        return _term_sql(field, term)
 
     if query.text:
         # Split into terms — all must match somewhere (AND semantics).
@@ -1024,19 +1040,18 @@ def _search_sql(
         # distinct terms only; SearchQuery caps their count (input bound)
         terms = search_terms(query.text)
         for term in terms:
-            like_param = f"%{term}%"
-            field_checks = " OR ".join(_like(f) for f, _ in search_fields)
+            field_checks = " OR ".join(_like(f, term) for f, _ in search_fields)
             conditions.append(f"({field_checks})")
-            params.extend([like_param] * len(search_fields))
+            params.extend(_term_params(term) * len(search_fields))
 
         # Relevance score: sum of weights for each field that matches
         # any term. Higher score = more relevant.
         # Score params are separate because they bind to SELECT clause
         # placeholders, which precede WHERE clause placeholders.
         for field, weight in search_fields:
-            term_cases = " OR ".join(_like(field) for _ in terms)
+            term_cases = " OR ".join(_like(field, t) for t in terms)
             score_parts.append(f"(CASE WHEN ({term_cases}) THEN {weight} ELSE 0 END)")
-            score_params.extend(f"%{t}%" for t in terms)
+            score_params.extend(p for t in terms for p in _term_params(t))
         # #1071: a multi-term query ranks a document whose ONE page holds
         # every term above one whose terms are scattered over pages and
         # fields ("krvn skupi": the page printing the blood group, not a
@@ -1045,13 +1060,13 @@ def _search_sql(
         # bounded like the snippet scan: the first SAME_PAGE_MAX_TERMS terms
         page_terms = terms[:SAME_PAGE_MAX_TERMS]
         if len(page_terms) >= 2:
-            same_page = " AND ".join("dp.extracted_text LIKE ?" for _ in page_terms)
+            same_page = " AND ".join(_term_sql("dp.extracted_text", t) for t in page_terms)
             score_parts.append(
                 "(CASE WHEN EXISTS (SELECT 1 FROM document_pages dp "
                 f"WHERE dp.document_id = documents.id AND {same_page}) "
                 f"THEN {SAME_PAGE_WEIGHT} ELSE 0 END)"
             )
-            score_params.extend(f"%{t}%" for t in page_terms)
+            score_params.extend(p for t in page_terms for p in _term_params(t))
 
     if query.institution:
         conditions.append("institution = ?")

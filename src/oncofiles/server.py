@@ -2712,7 +2712,7 @@ intervals; the intervals are a general reference, not advice for the patient.
 
 Available categories: labs, report, imaging, pathology, genetics, \
 surgery, surgical_report, prescription, referral, discharge, discharge_summary, chemo_sheet, \
-reference, advocate, other, vaccination, dental, preventive, transcript, video.
+reference, advocate, other, vaccination, dental, preventive, transcript, video, admin.
 A `transcript` is the text of a recorded doctor's visit (speech to text, not a printed record): \
 every value read from it is unverified, so say so when you quote it.
 A `video` is a phone video of rehabilitation / physiotherapy exercises: its text describes a few \

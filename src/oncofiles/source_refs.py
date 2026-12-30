@@ -171,6 +171,7 @@ DOCUMENT_LABELS: dict[str, tuple[str, str]] = {
     "preventive": ("Preventívna prehliadka", "Preventive check-up"),
     "transcript": ("Prepis návštevy", "Visit transcript"),
     "video": ("Video (cvičenia, rehabilitácia)", "Video (exercises, rehabilitation)"),
+    "admin": ("Administratívny doklad", "Administrative document"),
     "other": ("Iné", "Other"),
 }
 

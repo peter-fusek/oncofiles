@@ -2348,7 +2348,7 @@ filename/description matches rank highest, then AI summaries, then tags.
 | --- | --- | --- | --- | --- |
 | `text` | string or null | no | `null` | Search query (searches filename, institution, description, AI summary, tags, and structured metadata). Multiple words are AND-ed together. |
 | `institution` | string or null | no | `null` | Filter by institution code (e.g. NOUonko, OUSA). |
-| `category` | string or null | no | `null` | Filter by category (labs, report, imaging, pathology, genetics, surgery, surgical_report, prescription, referral, discharge, discharge_summary, chemo_sheet, vaccination, dental, preventive, transcript, video, other). |
+| `category` | string or null | no | `null` | Filter by category (labs, report, imaging, pathology, genetics, surgery, surgical_report, prescription, referral, discharge, discharge_summary, chemo_sheet, vaccination, dental, preventive, transcript, video, admin, other). |
 | `date_from` | string or null | no | `null` | Filter from this date (YYYY-MM-DD). |
 | `date_to` | string or null | no | `null` | Filter to this date (YYYY-MM-DD). |
 | `limit` | integer | no | `50` | Maximum results to return (max 200). |
@@ -2539,7 +2539,7 @@ Changes the category, e.g. from 'other' to 'reference'.
 | Parameter | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `doc_id` | integer | yes |  | The integer database ID of the document. |
-| `category` | string | yes |  | New category (labs, report, imaging, pathology, genetics, surgery, surgical_report, prescription, referral, discharge, discharge_summary, chemo_sheet, vaccination, dental, preventive, transcript, video, reference, advocate, other). |
+| `category` | string | yes |  | New category (labs, report, imaging, pathology, genetics, surgery, surgical_report, prescription, referral, discharge, discharge_summary, chemo_sheet, vaccination, dental, preventive, transcript, video, admin, reference, advocate, other). |
 | `patient_slug` | string or null | no | `null` | Optional — explicit patient slug (#429). |
 
 ## update_patient_context

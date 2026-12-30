@@ -121,6 +121,7 @@ CATEGORY_FILENAME_TOKENS: dict[DocumentCategory, str] = {
     DocumentCategory.CHEMO_SHEET: "ChemoSheet",
     DocumentCategory.REFERENCE: "Reference",
     DocumentCategory.ADVOCATE: "Advocate",
+    DocumentCategory.ADMIN: "Admin",
     DocumentCategory.OTHER: "Other",
     DocumentCategory.VACCINATION: "Vaccination",
     DocumentCategory.DENTAL: "Dental",
@@ -265,6 +266,7 @@ CATEGORY_ALIASES: dict[str, DocumentCategory] = {
     "prehliadka": DocumentCategory.PREVENTIVE,
     "transcript": DocumentCategory.TRANSCRIPT,
     "video": DocumentCategory.VIDEO,
+    "admin": DocumentCategory.ADMIN,
 }
 
 _DATE_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})")
@@ -328,7 +330,7 @@ def _patient_prefix_re(patient_id: str = "") -> re.Pattern:
 _BILINGUAL_PREFIX_RE = re.compile(
     r"^(labs|report|pathology|imaging|genetics|surgery|"
     r"surgical_report|prescription|referral|discharge_summary|discharge|"
-    r"chemo_sheet|reference|advocate|other|vaccination|dental|preventive|transcript|video)-",
+    r"chemo_sheet|reference|advocate|other|vaccination|dental|preventive|transcript|video|admin)-",
     re.IGNORECASE,
 )
 

@@ -65,7 +65,7 @@ def test_parse_sidecar_without_front_matter_is_one_page():
 def test_category_mapping():
     assert indexer.category_for("Labs") is DocumentCategory.LABS
     assert indexer.category_for("Treatment") is DocumentCategory.CHEMO_SHEET
-    assert indexer.category_for("Admin") is DocumentCategory.OTHER
+    assert indexer.category_for("Admin") is DocumentCategory.ADMIN
     assert indexer.category_for("Nonsense") is DocumentCategory.OTHER
 
 

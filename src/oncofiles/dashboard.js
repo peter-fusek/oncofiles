@@ -10255,7 +10255,8 @@
       reference: ['Referenčný materiál', 'Reference'], advocate: ['Poznámky', 'Notes'],
       vaccination: ['Očkovanie', 'Vaccination'], dental: ['Zubný záznam', 'Dental record'],
       preventive: ['Preventívna prehliadka', 'Preventive check-up'], transcript: ['Prepis návštevy', 'Visit transcript'],
-      video: ['Video (cvičenia, rehabilitácia)', 'Video (exercises, rehabilitation)'], other: ['Iné', 'Other']
+      video: ['Video (cvičenia, rehabilitácia)', 'Video (exercises, rehabilitation)'],
+      admin: ['Administratívny doklad', 'Administrative document'], other: ['Iné', 'Other']
     };
 
     /** Demo rows carry an English twin of a few text fields (`*_en`); real rows never do. */

@@ -2268,7 +2268,8 @@ _CATEGORY_TITLE = {
     "pathology": "Patológia", "genetics": "Genetika", "surgery": "Operácia / zákrok",
     "discharge": "Prepúšťacia správa", "referral": "Odporúčanie", "prescription": "Lieky",
     "chemo_sheet": "Liečba", "reference": "Referenčný materiál", "advocate": "Poznámka advokáta",
-    "transcript": "Prepis návštevy", "video": "Video cvičení", "other": "Dokument",
+    "transcript": "Prepis návštevy", "video": "Video cvičení", "admin": "Administratívny doklad",
+    "other": "Dokument",
 }  # fmt: skip
 _ENCOUNTER_KIND = {
     "labs": "lab_draw", "imaging": "imaging", "surgery": "procedure",
@@ -2283,7 +2284,7 @@ def _known(token: str | None) -> str | None:
 
 _TITLES = {"mudr", "mgr", "phd", "doc", "prof", "ing", "bc", "mph", "mha", "prim", "dr", "phdr",
            "rndr", "mba", "csc", "drsc", "mudrmgr"}  # fmt: skip
-_NO_ENCOUNTER = ("reference", "advocate", "other", "prescription")
+_NO_ENCOUNTER = ("reference", "advocate", "other", "admin", "prescription")
 
 
 def _surname(token: str) -> str:
