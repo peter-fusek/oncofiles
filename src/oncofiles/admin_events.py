@@ -282,6 +282,51 @@ async def retract(db, *, patient_id: str, event_uuid: str, reason: str) -> str:
     return "retracted" if done else "not_retractable"
 
 
+# ── a person's decision (the dashboard card, #1562) ─────────────────────────
+
+
+def corrected_dates(row: dict, corrections: dict, ctx) -> dict | None:
+    """``{valid_from, valid_until}`` after a correction (YYYY-MM-DD each), or
+    None when it is no valid period. An empty field keeps the stored date."""
+    out = {k: row[k] for k in ("valid_from", "valid_until")}
+    for key, value in corrections.items():
+        if not (text := (value or "").strip()):
+            continue
+        day = _iso(text)
+        if day is None or day.year < 1900 or day > ctx.today + MAX_AHEAD or day == ctx.birth_date:
+            return None
+        out[key] = day.isoformat()
+    if out["valid_from"] and out["valid_until"] and out["valid_from"] > out["valid_until"]:
+        return None
+    return out
+
+
+async def review(
+    db, *, patient_id: str, row: dict, action: str, dates: dict | None, agent: str
+) -> bool:
+    """Confirm, correct or dismiss ``row`` as the version it holds. False = it
+    changed or was decided meanwhile."""
+    if action == "dismiss":
+        values = {"status": "retracted", "retract_reason": "wrong", "reviewed_by": agent,
+                  "retracted_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}  # fmt: skip
+    elif action == "correct" and dates:
+        content = {"kind": row["kind"], "action": row["action"],
+                   "event_date": row["event_date"], **dates}  # fmt: skip
+        before = {k: row[k] for k in dates}
+        values = {
+            "verification": "corrected", "reviewed_by": agent,
+            "valid_from_date": dates["valid_from"], "valid_until_date": dates["valid_until"],
+            "corrected_from_json": json.dumps(before, sort_keys=True),
+            "content_hash": _keyed(content, "content"),
+        }  # fmt: skip
+    else:
+        values = {"verification": "verified", "reviewed_by": agent}
+    return await db.review_admin_event(
+        patient_id=patient_id, event_uuid=row["event_uuid"], expected_version=row["version"],
+        values=values,
+    )  # fmt: skip
+
+
 # ── the derived state ──────────────────────────────────────────────────────
 
 
@@ -360,7 +405,9 @@ def view(period: dict, patient_id: str) -> dict:
         "source": "document" if last["source_document_id"] else "said",
         "source_document_id": last["source_document_id"],
         "verification": last["verification"],
-        "verification_label": verification_label(last["verification"], last["extracted_by"]),
+        "verification_label": verification_label(
+            last["verification"], last["extracted_by"], last["reviewed_by"]
+        ),
         "event_ids": [e["event_uuid"] for e in period["events"]],
     }  # fmt: skip
 

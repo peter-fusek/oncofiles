@@ -742,9 +742,11 @@ def test_demo_twin_is_invented():
     # #1591: no card in the public demo while the feature is off or limited
     assert demo_dashboard.build([], "0", features={})["health_facts_pending"] is None
     twin = demo_dashboard.build([], "0", features={"health_facts": True})["health_facts_pending"]
-    assert len(twin["items"]) == 2
+    assert [bool(it.get("admin")) for it in twin["items"]] == [True, False, False]  # #1674
     for it in twin["items"]:
-        assert it["date"].startswith("2027") and it["saved_day"].startswith("2027")
+        assert (it.get("date") or it["admin"]["event_date"]).startswith("2027") and it[
+            "saved_day"
+        ].startswith("2027")
         assert "said_span" not in it
 
 
@@ -754,9 +756,10 @@ async def test_demo_twin_has_the_real_route_shape(hdb):
     real = _json(await _get(hdb))
     twin = demo_dashboard._health_facts_pending_demo()
     assert set(twin) == set(real)
-    for it in twin["items"]:
+    values = [it for it in twin["items"] if "admin" not in it]
+    for it in values:
         assert set(it) == set(real["items"][0])
-    assert set(twin["items"][0]["conflict"]) == set(real["items"][0]["conflict"])
+    assert set(values[0]["conflict"]) == set(real["items"][0]["conflict"])
 
 
 def test_pending_cap_is_bounded():

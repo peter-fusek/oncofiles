@@ -77,6 +77,21 @@ class AdminEventsMixin(DatabaseBase):
         await self.db.commit()
         return await self.admin_event_by_uuid(patient_id=pid, event_uuid=row["event_uuid"])
 
+    async def review_admin_event(
+        self, *, patient_id: str, event_uuid: str, expected_version: int, values: dict
+    ) -> bool:
+        """A person's decision on an unreviewed event, on the version they saw."""
+        sets = ", ".join(f"{c} = ?" for c in values)
+        cur = await self.db.execute(
+            f"UPDATE admin_events SET {sets}, version = version + 1, "
+            "updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') "
+            "WHERE patient_id = ? AND event_uuid = ? AND version = ? AND status = 'active' "
+            "AND verification = 'unverified' AND deleted_at IS NULL",
+            (*values.values(), patient_id, event_uuid, expected_version),
+        )
+        await self.db.commit()
+        return cur.rowcount == 1
+
     async def retract_admin_event(self, *, patient_id: str, event_uuid: str, reason: str) -> bool:
         """Withdraw an active event nobody confirmed. False = nothing matched."""
         cur = await self.db.execute(

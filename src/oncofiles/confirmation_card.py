@@ -35,6 +35,10 @@ returned only for an uncoded statement (the item has no other name), the same
 text ``health_record_summary`` already gives the owner, sanitised by
 ``health_facts.clean_text``.
 
+Administrative events (#1674: a sick leave, a benefit decision …) wait in the
+same list, with ``admin`` = what happened and the two dates; ``correct`` then
+takes ``valid_from`` / ``valid_until``. The same step-up, nonce and routes.
+
 Gating follows the MCP tools exactly (:func:`hidden`): ``HEALTH_FACTS_ENABLED``
 off, or ``HEALTH_FACTS_ALLOWED_EMAILS`` set without the session's account =
 the app's unknown-path 404. Logs carry codes and counts only.
@@ -45,7 +49,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from oncofiles import chat_store, chat_tidy
+from oncofiles import admin_events, chat_store, chat_tidy
 from oncofiles import health_facts as hf
 from oncofiles.chat_store import ChatStoreError
 
@@ -55,6 +59,7 @@ PENDING_MAX = 50
 NAME_MAX = 80
 ACTIONS = ("confirm", "correct", "dismiss")
 CORRECTION_FIELDS = ("value", "unit", "date")
+ADMIN_CORRECTION_FIELDS = ("valid_from", "valid_until")
 _STATE_OF = {"confirm": "confirmed", "correct": "corrected", "dismiss": "dismissed"}
 _VALUE_KEYS = ("value_num", "value_text", "value_comparator", "unit_canonical")
 
@@ -162,15 +167,43 @@ async def _item(db, patient_id: str, row: dict, codes: dict[str, dict]) -> dict:
     }
 
 
+def _admin_item(row: dict, patient_id: str) -> dict:
+    text = admin_events.open_text(row, patient_id) or {}
+    return {
+        "statement_id": row["event_uuid"],
+        "version": row["version"],
+        "kind": row["kind"],
+        "admin": {
+            "action": row["action"],
+            "event_date": row["event_date"],
+            "valid_from": row["valid_from"],
+            "valid_until": row["valid_until"],
+            "issued_by": hf.clean_text(text.get("issued_by"), NAME_MAX),
+            "document_form": row["document_form"],
+        },
+        "client_kind": row.get("client_kind") or "other",
+        "saved_day": str(row["created_at"])[:10],
+        "flags": [],
+        "conflict": None,
+    }
+
+
 async def pending(db, patient_id: str) -> dict:
     """The record's undecided statements, newest first (see the module doc)."""
     rows = await db.chat_statements_of_patient(patient_id=patient_id)
     waiting = [
         r for r in rows if r.get("status") == "active" and r.get("confirmation_state") == "none"
     ]
+    waiting += [
+        r for r in await db.admin_event_rows(patient_id=patient_id)
+        if r["verification"] == "unverified"
+    ]  # fmt: skip
     waiting.sort(key=lambda r: (r.get("created_at") or "", r["id"]), reverse=True)
     codes = {r["code"]: r for r in await db.fact_code_vocabulary()}
-    items = [await _item(db, patient_id, r, codes) for r in waiting[:PENDING_MAX]]
+    items = [
+        _admin_item(r, patient_id) if "event_uuid" in r else await _item(db, patient_id, r, codes)
+        for r in waiting[:PENDING_MAX]
+    ]
     return {"items": items, "omitted": max(0, len(waiting) - PENDING_MAX)}
 
 
@@ -198,7 +231,7 @@ def check_request(body: dict) -> tuple[str, str, dict | None, int | None]:
     if not isinstance(corrections, dict) or not corrections:
         raise CardError("bad_request", field="corrections")
     for key, value in corrections.items():
-        if key not in CORRECTION_FIELDS:
+        if key not in CORRECTION_FIELDS + ADMIN_CORRECTION_FIELDS:
             raise CardError("bad_request", field="corrections")
         if value is not None and not isinstance(value, str):
             raise CardError("bad_request", field=key)
@@ -249,6 +282,7 @@ class Prepared:
     action: str
     correction: dict | None
     corrections_digest: str
+    admin_row: dict | None = None  # an administrative event (#1674)
 
 
 async def prepare(
@@ -267,8 +301,14 @@ async def prepare(
     from oncofiles import step_up
 
     stmt = await db.chat_statement_by_uuid(patient_id=patient_id, statement_uuid=statement_id)
-    if stmt is None or stmt.get("status") != "active":
+    if stmt is None:
+        return await _prepare_admin(
+            db, patient_id, statement_id, action, corrections, expected_version
+        )
+    if stmt.get("status") != "active":
         raise CardError("not_found", 404)
+    if corrections and set(corrections) - set(CORRECTION_FIELDS):
+        raise CardError("bad_request", field="corrections")
     if stmt.get("confirmation_state") != "none":
         raise CardError("already_decided", 409)
     if expected_version is not None and stmt["version"] != expected_version:
@@ -280,6 +320,39 @@ async def prepare(
         action=action,
         correction=correction,
         corrections_digest=step_up.corrections_digest(corrections),
+    )
+
+
+async def _prepare_admin(
+    db, patient_id: str, event_uuid: str, action: str, corrections: dict | None,
+    expected_version: int | None,
+) -> Prepared:  # fmt: skip
+    from oncofiles import step_up
+    from oncofiles.tools.health_facts import _tidy_context
+
+    row = await db.admin_event_by_uuid(patient_id=patient_id, event_uuid=event_uuid)
+    if row is None or row["status"] != "active":
+        raise CardError("not_found", 404)
+    if row["verification"] != "unverified":
+        raise CardError("already_decided", 409)
+    if expected_version is not None and row["version"] != expected_version:
+        raise CardError("conflict", 409, current_version=row["version"])
+    dates = None
+    if corrections:
+        if set(corrections) - set(ADMIN_CORRECTION_FIELDS):
+            raise CardError("bad_request", field="corrections")
+        dates = admin_events.corrected_dates(row, corrections, await _tidy_context(db, patient_id))
+        if dates is None:
+            raise CardError("invalid_period")
+        if all(dates[k] == row[k] for k in dates):
+            raise CardError("bad_request", field="corrections")
+    return Prepared(
+        statement_id=event_uuid,
+        version=int(row["version"]),
+        action=action,
+        correction=dates,
+        corrections_digest=step_up.corrections_digest(corrections),
+        admin_row=row,
     )
 
 
@@ -300,6 +373,16 @@ async def apply(db, patient_id: str, prepared: Prepared, *, agent: str) -> dict:
     on the version :func:`prepare` read (a change in between = ``conflict``).
     Any listed caregiver of the record may decide (the route's ACL)."""
     statement_id = prepared.statement_id
+    if prepared.admin_row is not None:
+        if not await admin_events.review(
+            db, patient_id=patient_id, row=prepared.admin_row, action=prepared.action,
+            dates=prepared.correction, agent=agent,
+        ):  # fmt: skip
+            now = await db.admin_event_by_uuid(patient_id=patient_id, event_uuid=statement_id)
+            raise CardError("conflict", 409, current_version=(now or {}).get("version"))
+        logger.info("confirmation card: action=%s admin event", prepared.action)
+        return {"statement_id": statement_id, "result": _STATE_OF[prepared.action], "fact": None,
+                "fields": sorted(prepared.correction or {})}  # fmt: skip
     try:
         result = await chat_store.set_confirmation(
             db,

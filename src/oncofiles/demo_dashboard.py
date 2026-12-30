@@ -21,7 +21,7 @@ for every API path the dashboard calls an answer of the same shape:
     answer unless its production switch is on, see ``live_features``, #1591)
     text_en    English twins of the invented free-text labels (``TEXT_EN``)
     connected_assistants ~ GET /api/connected-assistants   (#1562, two invented grants)
-    health_facts_pending ~ GET /api/health-facts/pending   (#1562, two invented saved facts)
+    health_facts_pending ~ GET /api/health-facts/pending   (#1562, three invented saved items)
     apple_health ~ GET /api/apple-health   (#1305, invented import state, never a token)
     exercise_program ~ GET /api/exercise-program   (#1353, an invented program)
     visit_brief      ~ GET /api/visit-brief        (#1258, an invented brief)
@@ -1304,7 +1304,7 @@ def _connected_assistants_demo() -> dict:
 
 
 def _health_facts_pending_demo() -> dict:
-    """Two invented health facts an assistant saved, waiting for confirmation
+    """Three invented items an assistant saved, waiting for confirmation
     (#1562), in the shape of ``confirmation_card.pending``: one that differs
     from a printed value of a demo document (its link opens the demo
     document), one with a unit the model added. Confirming, correcting and
@@ -1313,6 +1313,23 @@ def _health_facts_pending_demo() -> dict:
 
     return {
         "items": [
+            {  # #1674: a sick leave whose start nobody said yet
+                "statement_id": "7e1f0c52-2b6d-4a83-9c14-6f5e4d3c2b1a",
+                "version": 1,
+                "kind": "sick_leave",
+                "admin": {
+                    "action": "extended",
+                    "event_date": "2027-03-19",
+                    "valid_from": None,
+                    "valid_until": "2027-04-16",
+                    "issued_by": "MUDr. Vzorová",
+                    "document_form": "electronic",
+                },
+                "client_kind": "claude",
+                "saved_day": "2027-03-20",
+                "flags": [],
+                "conflict": None,
+            },
             {
                 "statement_id": "5c2d8e41-9a7b-4f36-b1e0-3d4c5b6a7f80",
                 "version": 1,

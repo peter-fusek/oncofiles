@@ -4085,7 +4085,16 @@
       symptom: ['Príznak', 'Symptom'],
       procedure: ['Výkon', 'Procedure'],
       vaccination: ['Očkovanie', 'Vaccination'],
-      visit: ['Návšteva', 'Visit']
+      visit: ['Návšteva', 'Visit'],
+      sick_leave: ['Práceneschopnosť (PN)', 'Sick leave'],
+      benefit_decision: ['Rozhodnutie o dávke', 'Benefit decision'],
+      disability_assessment: ['Posudok o invalidite', 'Disability assessment'],
+      insurance: ['Poistenie', 'Insurance'],
+      admin_other: ['Iná úradná vec', 'Other administrative matter']
+    };
+    var HF_ADMIN_ACTION_TEXT = {  // #1674
+      started: ['začiatok', 'started'], extended: ['predĺženie', 'extended'],
+      ended: ['koniec', 'ended'], decided: ['rozhodnutie', 'decided']
     };
     var HF_CLIENT_TEXT = {
       claude: ['Claude', 'Claude'],
@@ -4114,6 +4123,7 @@
       several_values: ['Zadajte jedno číslo.', 'Enter one number.'],
       value_not_in_quote: ['Zadajte hodnotu ako číslo.', 'Enter the value as a number.'],
       date_ambiguous: ['Dátum zadajte ako RRRR-MM-DD alebo RRRR-MM (nie v budúcnosti).', 'Enter the date as YYYY-MM-DD or YYYY-MM (not in the future).'],
+      invalid_period: ['Dátumy zadajte ako RRRR-MM-DD. Začiatok nesmie byť po konci.', 'Enter the dates as YYYY-MM-DD. The start cannot be after the end.'],
       invalid_item: ['Takto to uložiť nejde. Skontrolujte hodnotu, jednotku a dátum.', 'That cannot be saved. Check the value, unit and date.']
     };
     var HF_CONFIRMED_LABEL = ['povedané v rozhovore, potvrdené vami', 'said in a conversation, confirmed by you'];
@@ -4188,6 +4198,22 @@
       return (cmp || '') + String(v) + (unit ? ' ' + unit : '');
     }
 
+    /** What an administrative event says (#1674): what happened, since when,
+     *  until when. A date nobody said is named as unknown. [sk, en] */
+    function hfAdminText(a) {
+      var act = HF_ADMIN_ACTION_TEXT[a.action] || [a.action || '', a.action || ''];
+      return [0, 1].map(function (i) {
+        var from = a.valid_from ? dayBoth(a.valid_from)[i] : '';
+        var until = a.valid_until ? dayBoth(a.valid_until)[i] : '';
+        var parts = [act[i]];
+        if (from) parts.push((i ? 'from ' : 'od ') + from);
+        else if (a.action === 'started') parts.push(i ? 'start date unknown' : 'začiatok nepoznáme');
+        if (until) parts.push((i ? 'until ' : 'do ') + until);
+        if (a.issued_by) parts.push((i ? 'issued by ' : 'vystavil/a ') + a.issued_by);
+        return parts.join(', ');
+      });
+    }
+
     function hfButton(label, action) {
       var btn = document.createElement('button');
       btn.type = 'button';
@@ -4215,16 +4241,26 @@
         lab.appendChild(input);
         form.appendChild(lab);
       }
+      if (it.admin) {
+        field('hf-c-valid_from', 'Platí od', 'Valid from', it.admin.valid_from, 'RRRR-MM-DD');
+        field('hf-c-valid_until', 'Platí do', 'Valid until', it.admin.valid_until, 'RRRR-MM-DD');
+        form.appendChild(hfFormActions(it));
+        return form;
+      }
       var numeric = it.value_num !== null && it.value_num !== undefined;
       field('hf-c-value', 'Hodnota', 'Value', numeric ? String(it.value_num) : (it.value_text || ''), '');
       if (it.code) field('hf-c-unit', 'Jednotka', 'Unit', it.unit || '', '');
       field('hf-c-date', 'Dátum', 'Date', it.date ? String(it.date).slice(0, 10) : '', 'RRRR-MM-DD');
+      form.appendChild(hfFormActions(it));
+      return form;
+    }
+
+    function hfFormActions(it) {
       var row = document.createElement('div');
       row.className = 'members-actions';
       row.appendChild(hfButton(['Uložiť opravu', 'Save correction'], 'saveHealthFactCorrection|' + it.statement_id));
       row.appendChild(hfButton(['Zrušiť', 'Cancel'], 'closeHealthFactCorrection'));
-      form.appendChild(row);
-      return form;
+      return row;
     }
 
     function renderHealthFactsCard(data) {
@@ -4258,15 +4294,18 @@
         value.className = 'members-state hf-value';
         var v = hfValueText(it.value_num, it.unit, it.value_comparator, it.value_text);
         var when = dayBoth(it.date);
-        setI18n(value, v + ', ' + when[0], v + ', ' + when[1]);
+        if (it.admin) {
+          var said = hfAdminText(it.admin);
+          setI18n(value, said[0], said[1]);
+        } else setI18n(value, v + ', ' + when[0], v + ', ' + when[1]);
         row.appendChild(value);
         var src = document.createElement('span');
         src.className = 'members-times';
         var client = HF_CLIENT_TEXT[it.client_kind] || HF_CLIENT_TEXT.other;
         var day = dayBoth(it.saved_day);
         setI18n(src,
-          kind[0] + ', povedané v rozhovore, neoverené, uložil ' + client[0] + ' ' + day[0],
-          kind[1] + ', said in a conversation, not verified, saved by ' + client[1] + ' ' + day[1]);
+          (it.admin ? 'Povedané' : kind[0] + ', povedané') + ' v rozhovore, neoverené, uložil ' + client[0] + ' ' + day[0],
+          (it.admin ? 'Said' : kind[1] + ', said') + ' in a conversation, not verified, saved by ' + client[1] + ' ' + day[1]);
         row.appendChild(src);
         (it.flags || []).forEach(function (f) {
           var t = HF_FLAG_TEXT[f];
@@ -4353,11 +4392,17 @@
 
     function saveHealthFactCorrection(statementId) {
       var corrections = {};
-      ['value', 'unit', 'date'].forEach(function (k) {
+      var item = hfItem(statementId);
+      var admin = !!(item && item.admin);
+      (admin ? ['valid_from', 'valid_until'] : ['value', 'unit', 'date']).forEach(function (k) {
         var el = document.getElementById('hf-c-' + k);
         if (el && el.value.trim()) corrections[k] = el.value.trim();
       });
-      if (!corrections.value && !corrections.date) {
+      if (admin && !corrections.valid_from && !corrections.valid_until) {
+        hfShowAlert(statementId, 'Zadajte aspoň jeden dátum.', 'Enter at least one date.');
+        return;
+      }
+      if (!admin && !corrections.value && !corrections.date) {
         hfShowAlert(statementId, 'Zadajte opravenú hodnotu alebo dátum.', 'Enter the corrected value or date.');
         return;
       }
@@ -4377,6 +4422,19 @@
         : (it.name_as_said ? [String(it.name_as_said), String(it.name_as_said)]
           : (HF_KIND_TEXT[it.kind] || [it.kind || '', it.kind || '']));
       var a = HF_ACTION_TEXT[action] || [action, action];
+      if (it.admin) {
+        var now = hfAdminText(it.admin);
+        if (action !== 'correct' || !corrections) {
+          return [a[0] + ': ' + name[0] + ', ' + now[0], a[1] + ': ' + name[1] + ', ' + now[1]];
+        }
+        var fixed = hfAdminText({
+          action: it.admin.action,
+          valid_from: corrections.valid_from || it.admin.valid_from,
+          valid_until: corrections.valid_until || it.admin.valid_until
+        });
+        return [name[0] + ' (' + now[0] + '): ' + a[0] + ' ' + fixed[0],
+                name[1] + ' (' + now[1] + '): ' + a[1] + ' ' + fixed[1]];
+      }
       var value = hfValueText(it.value_num, it.unit, it.value_comparator, it.value_text);
       var said = dayBoth(it.date).map(function (d) { return value + ', ' + d; });
       if (action === 'correct' && corrections) {

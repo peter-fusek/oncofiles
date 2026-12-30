@@ -217,3 +217,104 @@ async def test_export_opens_the_text_and_hides_the_hashes(hdb):  # noqa: F811
     rule = next(r for r in data_rights.REGISTRY if r.table == "admin_events")
     exported = data_rights.exported_columns(rule, list(stored))
     assert "text_enc" not in exported and not [c for c in exported if c.endswith("_hash")]
+
+
+# ── the person decides on the dashboard card ──────────────────────────────
+
+
+async def _decide(db, sid: str, action: str, corrections=None, version=None, pid=A):
+    from oncofiles import confirmation_card as card
+
+    prepared = await card.prepare(
+        db, pid, statement_id=sid, action=action, corrections=corrections, expected_version=version
+    )
+    return await card.apply(db, pid, prepared, agent="dashboard:synthetic")
+
+
+async def test_the_card_confirms_corrects_and_dismisses(hdb):  # noqa: F811
+    from oncofiles import confirmation_card as card
+
+    with h.oauth(h.OWNER):
+        for item in (
+            leave("e-1", "started", when_iso="2027-05-10"),
+            leave("e-2", "extended", when_iso="2027-06-20", valid_until="2027-07-20",
+                  issued_by=ISSUER),
+            leave("e-3", "ended", when_iso="2027-06-30"),
+        ):  # fmt: skip
+            await _one(hdb, item)
+    items = {i["admin"]["action"]: i for i in (await card.pending(hdb, A))["items"]}
+    assert set(items) == {"started", "extended", "ended"}
+    assert items["extended"]["admin"]["issued_by"] == ISSUER
+    assert "said_span" not in json.dumps(items)
+
+    sid = items["extended"]["statement_id"]
+    for bad, code in (
+        ({"valid_until": "20.7."}, "invalid_period"),
+        ({"valid_from": "2027-08-01"}, "invalid_period"),
+        ({"value": "5"}, "bad_request"),
+        ({"valid_until": "2027-07-20"}, "bad_request"),
+    ):
+        with pytest.raises(card.CardError) as err:
+            await card.prepare(hdb, A, statement_id=sid, action="correct", corrections=bad,
+                               expected_version=1)  # fmt: skip
+        assert err.value.code == code
+    with pytest.raises(card.CardError) as err:
+        await _decide(hdb, sid, "confirm", pid=B)
+    assert err.value.code == "not_found"
+
+    assert (await _decide(hdb, items["started"]["statement_id"], "confirm"))[
+        "result"
+    ] == "confirmed"
+    out = await _decide(hdb, sid, "correct", {"valid_until": "2027-07-25"}, version=1)
+    assert out["result"] == "corrected"
+    assert (await _decide(hdb, items["ended"]["statement_id"], "dismiss"))["result"] == "dismissed"
+    (now,) = await ae.current(hdb, A, h.TODAY)
+    assert (now["state"], now["valid_from"], now["valid_until"]) == (
+        "active", "2027-05-10", "2027-07-25",
+    )  # fmt: skip
+    assert now["verification"] == "corrected" and "person" in now["verification_label"]["en"]
+    assert (await card.pending(hdb, A))["items"] == []
+    with pytest.raises(card.CardError) as err:
+        await _decide(hdb, sid, "dismiss")
+    assert err.value.code == "already_decided"
+    assert await ae.retract(hdb, patient_id=A, event_uuid=sid, reason="wrong") == "not_retractable"
+    row = await hdb.admin_event_by_uuid(patient_id=A, event_uuid=sid)
+    assert json.loads(row["corrected_from_json"])["valid_until"] == "2027-07-20"
+
+
+async def test_a_decision_on_an_older_version_changes_nothing(hdb):  # noqa: F811
+    from oncofiles import confirmation_card as card
+
+    with h.oauth(h.OWNER):
+        sid = (await _one(hdb, leave("e-1", "started", when_iso="2027-05-10")))["statement_id"]
+    first = await card.prepare(hdb, A, statement_id=sid, action="dismiss", corrections=None,
+                               expected_version=1)  # fmt: skip
+    await _decide(hdb, sid, "confirm")
+    with pytest.raises(card.CardError) as err:
+        await card.apply(hdb, A, first, agent="dashboard:synthetic")
+    assert err.value.code == "conflict"
+    assert (await ae.current(hdb, A, h.TODAY))[0]["verification"] == "verified"
+
+
+def test_the_dashboard_names_every_kind_and_action():
+    from pathlib import Path
+
+    from oncofiles import vocab
+
+    js = Path(ae.__file__).with_name("dashboard.js").read_text(encoding="utf-8")
+    for kind in ae.KINDS:
+        sk, en = (vocab.label("admin_event_kind", kind, lang) for lang in ("sk", "en"))
+        assert f"{kind}: ['{sk}', '{en}']" in js
+    for action in ae.ACTIONS:
+        assert f"{action}: ['" in js
+
+
+async def test_the_demo_item_has_the_shape_of_a_real_one(hdb):  # noqa: F811
+    from oncofiles import confirmation_card as card
+    from oncofiles import demo_dashboard
+
+    with h.oauth(h.OWNER):
+        await _one(hdb, leave("e-1", "started", when_iso="2027-05-10"))
+    (real,) = (await card.pending(hdb, A))["items"]
+    twin = demo_dashboard._health_facts_pending_demo()["items"][0]
+    assert set(twin) == set(real) and set(twin["admin"]) == set(real["admin"])

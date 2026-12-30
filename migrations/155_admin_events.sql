@@ -25,6 +25,8 @@
 --                     the printed words (later step).
 --   verification:     unverified until the person confirms or corrects it.
 --   extracted_by, created_by: assistant:<client kind>[:<who>], never an e-mail.
+--   reviewed_by:      who confirmed or corrected it (dashboard:<keyed hash prefix>).
+--   corrected_from_json: the dates before a person's correction.
 --   status:           active | retracted (soft, nothing is ever deleted, #734).
 CREATE TABLE IF NOT EXISTS admin_events (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -54,6 +56,8 @@ CREATE TABLE IF NOT EXISTS admin_events (
     client_kind        TEXT    NOT NULL CHECK (client_kind IN ('claude', 'chatgpt', 'loopback',
                            'bearer', 'stdio', 'other')),
     created_by         TEXT    NOT NULL,
+    reviewed_by        TEXT,
+    corrected_from_json TEXT,
     status             TEXT    NOT NULL CHECK (status IN ('active', 'retracted')),
     retract_reason     TEXT    CHECK (retract_reason IN ('wrong', 'duplicate', 'not_mine',
                            'outdated')),
