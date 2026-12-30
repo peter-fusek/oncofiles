@@ -336,8 +336,7 @@ console.log(JSON.stringify(out));
 
 def test_demo_labels_are_rendered_in_both_languages():
     for call in (
-        "setI18n(anchor, String(a.title || ''), demoEn(a.title));",
-        "setI18n(name, String(a.title || ''), demoEn(a.title));",
+        "setI18n(link || name, String(a.title || ''), demoEn(a.title));",
         "demoEn(g.client_name)",
         "setI18n(name, l.label || '–', demoEn(l.label || '–'));",
         "demoEn(k.label || '–')",

@@ -45,6 +45,7 @@ import json
 import re
 from typing import Any
 
+from oncofiles import link_check
 from oncofiles.outreach import _BIRTH_DATE_TEXT_RE as BIRTH_DATE_TEXT_RE
 from oncofiles.outreach import _BIRTH_NUMBER_RE as BIRTH_NUMBER_RE
 from oncofiles.outreach import (
@@ -368,8 +369,8 @@ OPTION_COLUMNS = tuple(OPTION_FIELDS.values())
 
 def url(field: str, value: Any) -> str | None:
     out = text(field, value, URL_MAX)
-    if out is not None and not re.fullmatch(r"https?://\S+", out):
-        raise CareError("invalid_value", field, "http(s) URL expected")
+    if out is not None and (why := link_check.problem(out, schemes=link_check.WEB)):
+        raise CareError("invalid_value", field, why)
     return out
 
 

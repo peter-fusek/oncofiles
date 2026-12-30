@@ -37,7 +37,8 @@ import os
 import re
 import uuid
 from typing import Any
-from urllib.parse import urlsplit
+
+from oncofiles import link_check
 
 logger = logging.getLogger(__name__)
 
@@ -58,10 +59,6 @@ LIST_MAX = 200
 
 _MAGIC = b"OAR1"
 _FACT_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
-_HOST_RE = re.compile(
-    r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"
-)
 
 
 class ArtifactError(ValueError):
@@ -120,19 +117,8 @@ def url(value: Any) -> str | None:
     value = value.strip()
     if len(value) > MAX_URL_CHARS:
         raise ArtifactError("too_long", "url", f"at most {MAX_URL_CHARS} characters")
-    if _CONTROL_RE.search(value) or any(c.isspace() for c in value) or "\\" in value:
-        raise ArtifactError("invalid_url", "url")
-    try:
-        parts = urlsplit(value)
-        port = parts.port
-    except ValueError as exc:
-        raise ArtifactError("invalid_url", "url") from exc
-    if parts.scheme != "https" or not parts.hostname:
-        raise ArtifactError("invalid_url", "url", "an https link is required")
-    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
-        raise ArtifactError("invalid_url", "url", "no credentials in the link")
-    if not _HOST_RE.match(parts.hostname) or port == 0:
-        raise ArtifactError("invalid_url", "url")
+    if (why := link_check.problem(value)) is not None:
+        raise ArtifactError("invalid_url", "url", why)
     return value
 
 

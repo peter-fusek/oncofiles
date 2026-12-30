@@ -916,6 +916,21 @@
  </div>
  </div>
 
+ <!-- #1618: before a link an assistant saved is opened. The host is filled by openAssistantLink. -->
+ <div id="assistant-link-overlay" class="dialog" role="dialog" aria-modal="true" aria-labelledby="assistant-link-title" aria-describedby="assistant-link-text" hidden>
+ <div class="dialog-panel" tabindex="-1">
+ <div class="dialog-body">
+ <h2 id="assistant-link-title" class="dialog-title" data-sk="Otvoriť odkaz mimo Zdravomatu?" data-en="Open a link outside Oncofiles?">Otvoriť odkaz mimo Zdravomatu?</h2>
+ <p id="assistant-link-text" class="section-lead"><span data-sk="Tento odkaz uložil asistent. Vedie na stránku" data-en="This link was saved by an assistant. It leads to">Tento odkaz uložil asistent. Vedie na stránku</span> <strong id="assistant-link-host" class="assistant-link-host"></strong>.</p>
+ <div class="dialog-actions">
+ <a class="btn btn-primary" id="assistant-link-open" target="_blank" rel="noopener noreferrer" data-action="closeAssistantLink" data-sk="Otvoriť" data-en="Open">Otvoriť</a>
+ <button type="button" class="btn" data-action="closeAssistantLink" data-sk="Zrušiť" data-en="Cancel">Zrušiť</button>
+ </div>
+ </div>
+ <button type="button" class="btn btn-icon dialog-close" data-action="closeAssistantLink"><svg class="btn-svg" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span class="sr-only" data-sk="Zavrieť" data-en="Close">Zavrieť</span></button>
+ </div>
+ </div>
+
  <!-- Onboarding Wizard Modal -->
  <div id="wizard-overlay" class="dialog" role="dialog" aria-modal="true" aria-labelledby="wiz-title-1" hidden>
  <div class="dialog-panel" tabindex="-1">

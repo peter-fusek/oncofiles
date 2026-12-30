@@ -61,7 +61,8 @@
     // else on `window` is refused, so injected markup cannot reach a browser
     // API or a helper. A new action is added here (tests/test_1618_action_registry.py).
     var ACTIONS = Object.assign(Object.create(null), {
-      approveQuarantine: 1, archiveArtifact: 1, askChatSuggestion: 1, cancelExerciseEdit: 1,
+      approveQuarantine: 1, archiveArtifact: 1, askChatSuggestion: 1,
+      closeAssistantLink: 1, openAssistantLink: 1, cancelExerciseEdit: 1,
       cancelExerciseLink: 1, cancelHfStepUp: 1, closeBugReport: 1,
       closeHealthFactCorrection: 1, closeQuickLook: 1, closeWizard: 1, confirmExercise: 1,
       confirmHealthFact: 1, confirmInboxAsIs: 1, confirmReviewAsIs: 1, connectWithings: 1,
@@ -9466,6 +9467,40 @@
       el.hidden = false;
     }
 
+    // #1618: a link an assistant stored is never a plain link: the person first
+    // sees where it leads. Use assistantLink() wherever such a link is shown.
+
+    /** The parsed URL of a stored link, or null when it may not be opened. */
+    function safeAssistantUrl(value) {
+      try {
+        var u = new URL(String(value || ''));
+        return u.protocol === 'https:' && u.hostname && !u.username && !u.password ? u : null;
+      } catch (e) { return null; }
+    }
+
+    /** A button that asks before it opens the link; null = show plain text. */
+    function assistantLink(value) {
+      var url = safeAssistantUrl(value);
+      if (!url) return null;
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'assistant-link';
+      btn.setAttribute('data-link', url.href);
+      btn.setAttribute('data-action', 'openAssistantLink|@this');
+      return btn;
+    }
+
+    function openAssistantLink(btn) {
+      var url = safeAssistantUrl(btn.getAttribute('data-link'));
+      if (!url) return;
+      // the host as the browser resolves it: look-alike letters show as xn--…
+      document.getElementById('assistant-link-host').textContent = url.host;
+      document.getElementById('assistant-link-open').href = url.href;
+      openDialog('assistant-link-overlay');
+    }
+
+    function closeAssistantLink() { closeDialog('assistant-link-overlay'); }
+
     function hideArtifactsCard() {
       var card = document.getElementById('artifacts-card');
       if (card) card.hidden = true;
@@ -9483,17 +9518,9 @@
         li.className = 'artifacts-row';
         var name = document.createElement('span');
         name.className = 'artifacts-title';
-        var link = String(a.url || '');
-        if (/^https:\/\//.test(link)) {
-          var anchor = document.createElement('a');
-          anchor.href = link;
-          anchor.target = '_blank';
-          anchor.rel = 'noopener noreferrer';
-          setI18n(anchor, String(a.title || ''), demoEn(a.title));
-          name.appendChild(anchor);
-        } else {
-          setI18n(name, String(a.title || ''), demoEn(a.title));
-        }
+        var link = assistantLink(a.url);
+        setI18n(link || name, String(a.title || ''), demoEn(a.title));
+        if (link) name.appendChild(link);
         li.appendChild(name);
         var meta = document.createElement('span');
         meta.className = 'artifacts-meta';
@@ -12480,12 +12507,16 @@
       if (closeRowMenus(true)) return;
       if (openDialogId === 'share-overlay') { hideShareModal(); return; }
       if (openDialogId === 'bug-overlay') { closeBugReport(); return; }
+      if (openDialogId === 'assistant-link-overlay') { closeAssistantLink(); return; }
       if (openDialogId) return;
       var menu = document.getElementById('account-menu');
       if (menu && !menu.hidden) {
         setAccountMenu(false);
         document.getElementById('account-btn').focus();
       }
+    });
+    document.getElementById('assistant-link-overlay').addEventListener('click', function(e) {
+      if (e.target === this) closeAssistantLink();
     });
     document.getElementById('share-overlay').addEventListener('click', function(e) {
       if (e.target === this) hideShareModal();

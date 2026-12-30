@@ -37,6 +37,8 @@ import re
 from datetime import UTC, date, datetime
 from typing import Any
 
+from oncofiles import link_check
+
 # ── vocabularies (vocab.py loads them from here) ───────────────────────────
 
 STAGES: tuple[str, ...] = (
@@ -252,8 +254,8 @@ def _url(field: str, value: Any) -> str | None:
     text = _text(field, value, URL_MAX)
     if text is None:
         return None
-    if not re.fullmatch(r"https?://\S+", text):
-        raise OutreachError("invalid_value", field, "http(s) URL expected")
+    if (why := link_check.problem(text, schemes=link_check.WEB)) is not None:
+        raise OutreachError("invalid_value", field, why)
     return text
 
 
